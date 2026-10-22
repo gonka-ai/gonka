@@ -134,17 +134,23 @@ var (
 	PoCChallengePrefix             = collections.NewPrefix(111)
 	PoCChallengeCommitPrefix       = collections.NewPrefix(112)
 	PoCChallengeValidationPrefix   = collections.NewPrefix(113)
+	// Append-only pass_count records keyed by version name. Survives delete of
+	// the matching approved-version row so a later re-approval cannot flip SPRT
+	// scoring. v0.2.17 left 114 unused; moving it hides rows an older binary
+	// already wrote.
+	DevshardVersionPoliciesPrefix = collections.NewPrefix(114)
 	// ConfirmationPoCCleanupCursorPrefix is the durable position of the
 	// bounded confirmation-prefix cleanup. It is not one of the regular
-	// pruner epoch fields.
+	// pruner epoch fields. 115 is ASCII 's', the first byte of the "stats/"
+	// keys, so a collection that walks this prefix decodes those records.
+	// The cursor is one key. A counter must not live here.
 	ConfirmationPoCCleanupCursorPrefix = collections.NewPrefix(115)
 	// Pending inbound bridge records by (epoch, id), and the epochs to re-check
-	// after a member is removed. 114 is reserved and 115 is the cleanup cursor.
-	// Not 115: 's' is the first byte of the "stats/" keys in this store.
+	// after a member is removed.
 	BridgePendingByEpochPrefix = collections.NewPrefix(117)
 	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
-	// 114, 115, and 117-119 are taken by v0.2.17.
+	// 114-119 are taken. Key links stay at 144, where v0.2.17 put them.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	ParamsKey            = []byte("p_inference")
 )
