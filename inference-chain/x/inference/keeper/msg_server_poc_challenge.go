@@ -8,6 +8,7 @@ import (
 	sdkerrors "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
+	"github.com/productscience/inference/x/inference/utils"
 )
 
 func (k msgServer) CreatePoCChallenge(goCtx context.Context, msg *types.MsgCreatePoCChallenge) (*types.MsgCreatePoCChallengeResponse, error) {
@@ -162,25 +163,23 @@ func (k msgServer) SubmitPoCChallengeValidations(goCtx context.Context, msg *typ
 		return nil, types.ErrEffectiveEpochNotFound
 	}
 
-	// Only votes from validators with voting power in the segment's snapshot
-	// are counted when the segment is decided, so anything else is dropped
-	// here instead of occupying state until the decision.
-	snapshot, found, err := k.GetPoCValidationSnapshot(goCtx, snapshotKey)
+	// Keep model voters and enabled guardians, whose tiebreaker votes count
+	// even without model voting power. Use the same admission rule as regular
+	// PoC validations so unrelated accounts cannot accumulate challenge rows.
+	eligibleModels, found, err := k.challengeVoterEligibleModels(goCtx, snapshotKey, validator)
 	if err != nil {
 		return nil, err
 	}
 	if !found {
 		return nil, sdkerrors.Wrapf(types.ErrPoCChallengeSnapshotMissing, "snapshot key %d", snapshotKey)
 	}
-	creatorPowerByModel := challengeVoterPowerByModel(snapshot, validator)
-
 	storedCount := 0
 	skippedNoPower := 0
 	for _, validation := range msg.Validations {
 		if validation == nil || validation.ParticipantAddress == "" || validation.ModelId == "" {
 			continue
 		}
-		if creatorPowerByModel[validation.ModelId] <= 0 {
+		if !eligibleModels[validation.ModelId] {
 			skippedNoPower++
 			continue
 		}
@@ -238,24 +237,43 @@ func (k msgServer) SubmitPoCChallengeValidations(goCtx context.Context, msg *typ
 	return &types.MsgSubmitPoCChallengeValidationsResponse{}, nil
 }
 
-// challengeVoterPowerByModel returns the voting power the validator holds per
-// model in the snapshot. Snapshot addresses are canonical bech32, the same
-// spelling the segment decision keys votes by, so a plain string comparison
-// matches the decision exactly.
-func challengeVoterPowerByModel(snapshot types.PoCValidationSnapshot, validator string) map[string]int64 {
-	result := make(map[string]int64, len(snapshot.ModelVotingPowers))
-	for _, mvw := range snapshot.ModelVotingPowers {
-		if mvw == nil {
-			continue
-		}
-		for _, vp := range mvw.VotingPowers {
-			if vp != nil && vp.Address == validator {
-				result[mvw.ModelId] = vp.VotingPower
+func (k msgServer) challengeVoterEligibleModels(ctx context.Context, snapshotKey int64, validator string) (map[string]bool, bool, error) {
+	snapshot, found, err := k.GetPoCValidationSnapshot(ctx, snapshotKey)
+	if err != nil || !found || len(snapshot.ModelVotingPowers) == 0 {
+		return nil, false, err
+	}
+	isGuardian := false
+	if k.GetGenesisGuardianEnabled(ctx) {
+		for _, opAddr := range k.GetGenesisGuardianAddresses(ctx) {
+			accAddr, err := utils.OperatorAddressToAccAddress(opAddr)
+			if err == nil && accAddr == validator {
+				isGuardian = true
 				break
 			}
 		}
 	}
-	return result
+	eligible := make(map[string]bool, len(snapshot.ModelVotingPowers))
+	hasActiveModel := false
+	for _, mvw := range snapshot.ModelVotingPowers {
+		if mvw == nil || mvw.ModelId == "" || len(mvw.VotingPowers) == 0 {
+			continue
+		}
+		hasActiveModel = true
+		if isGuardian {
+			eligible[mvw.ModelId] = true
+			continue
+		}
+		for _, vp := range mvw.VotingPowers {
+			if vp != nil && vp.Address == validator && vp.VotingPower > 0 {
+				eligible[mvw.ModelId] = true
+				break
+			}
+		}
+	}
+	if !hasActiveModel {
+		return nil, false, nil
+	}
+	return eligible, true, nil
 }
 
 // validateChallengeVoteWindow checks that the current height is inside an open
