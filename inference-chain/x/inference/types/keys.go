@@ -145,11 +145,18 @@ var (
 	// keys, so a collection that walks this prefix decodes those records.
 	// The cursor is one key. A counter must not live here.
 	ConfirmationPoCCleanupCursorPrefix = collections.NewPrefix(115)
+	// Warm-key log (devshard key rotation): entries by (granter, id). The
+	// next-id counter is a string key, not prefix 115, for the stats reason
+	// above. The live entry id was 117 until v0.2.17 took 117-119.
+	WarmKeyLogPrefix       = collections.NewPrefix(116)
+	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
 	// Pending inbound bridge records by (epoch, id), and the epochs to re-check
 	// after a member is removed.
 	BridgePendingByEpochPrefix = collections.NewPrefix(117)
 	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
+	// Live warm-key entry id per (granter, grantee). 117 is the bridge index.
+	WarmKeyLivePrefix = collections.NewPrefix(120)
 	// 114-119 are taken. Key links stay at 144, where v0.2.17 put them.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	ParamsKey            = []byte("p_inference")
