@@ -123,7 +123,7 @@ func (h *Host) applyDurablePagesLocked(ctx context.Context, from, to uint64, err
 				logging.Info(logEvent, args...)
 				observability.IncReconcileFastForward()
 			}
-			if err := h.applyDurableRecordLocked(rec); err != nil {
+			if err := h.applyDurableRecordLocked(ctx, rec); err != nil {
 				return err
 			}
 		}
@@ -148,8 +148,8 @@ func loadOneDiffPage(store storage.DiffReader, escrowID string, from, to uint64)
 }
 
 // applyDurableRecordLocked applies a diff that is already durable in the store.
-// It must not AppendDiff. Caller must hold h.mu.
-func (h *Host) applyDurableRecordLocked(rec types.DiffRecord) error {
+// Only unmarked v7 rows require revalidation and a durable admission mark.
+func (h *Host) applyDurableRecordLocked(ctx context.Context, rec types.DiffRecord) error {
 	currentNonce := h.sm.LatestNonce()
 	if rec.Nonce <= currentNonce {
 		return nil
@@ -163,7 +163,16 @@ func (h *Host) applyDurableRecordLocked(rec types.DiffRecord) error {
 	}
 
 	phaseBefore := h.sm.Phase()
-	root, err := h.sm.ApplyDiff(rec.Diff)
+	var root []byte
+	var err error
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		root, err = replayStoredDiff(ctx, h.sm, h.store, h.escrowID, rec, h.validateForAdmissionLocked)
+		if errors.Is(err, errAdmissionAdvanced) {
+			return nil // another catch-up already applied this record
+		}
+	} else {
+		root, err = h.sm.ApplyDiff(rec.Diff)
+	}
 	if err != nil {
 		return fmt.Errorf("reconcile apply durable nonce %d: %w", rec.Nonce, err)
 	}

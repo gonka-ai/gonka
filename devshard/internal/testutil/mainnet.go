@@ -35,7 +35,9 @@ func PinMainnet(t testing.TB, cfg *types.SessionConfig) PinnedChain {
 		validator := MustGenerateKey(t)
 		addr, err := blocks.AddressBytes(validator.CompressedPublicKeyBytes())
 		require.NoError(t, err)
-		fixtureChain.oracle, err = mockoracle.NewMock(mockoracle.MockConfig{LightBlocks: true, ChainID: "fixture", InitialHeight: 100, Validators: []mockoracle.MockValidator{{Signer: validator, Address: addr, Power: 10}}, Start: time.Now().Add(-3 * time.Second), BlockInterval: time.Second})
+		// The fixed v7 checkpoint must cover every synthetic floor, including
+		// the jump to height 1,000,000 in the stamp-time tests.
+		fixtureChain.oracle, err = mockoracle.NewMock(mockoracle.MockConfig{LightBlocks: true, ChainID: "fixture", InitialHeight: 1_000_000, Validators: []mockoracle.MockValidator{{Signer: validator, Address: addr, Power: 10}}, Start: time.Now().Add(-3 * time.Second), BlockInterval: time.Second})
 		require.NoError(t, err)
 		fixtureChain.anchor, err = fixtureChain.oracle.AdvanceOne()
 		require.NoError(t, err)

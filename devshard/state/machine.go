@@ -160,6 +160,7 @@ type StateMachine struct {
 	// and in tests. Apply never reads it.
 	stampWallClock     func() time.Time
 	warmConfirm        WarmKeyConfirmer // optional chain-log confirmation of binds
+	warmAdmission      *warmAdmission
 	warmHeightCheck    WarmKeyHeightChecker
 	warmRevision       func(string) uint64
 	warmHeightValidity map[warmGrantKey]bool
@@ -548,6 +549,10 @@ func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 // for every diff of the valid prefix, in order, and the error that ended it.
 // The handles must be committed in order with CommitValidated.
 func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, error) {
+	return sm.validateDiffs(diffs, nil)
+}
+
+func (sm *StateMachine) validateDiffs(diffs []types.Diff, admission *warmAdmission) ([]*ValidatedDiff, error) {
 	var sigErr error
 	for i, diff := range diffs {
 		if err := sm.verifyDiffUserSig(diff); err != nil {
@@ -557,7 +562,7 @@ func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, err
 	}
 
 	sm.mu.Lock()
-	out, err := sm.tryValidateDiffsLocked(diffs)
+	out, err := sm.tryValidateDiffsLocked(diffs, admission)
 	sm.mu.Unlock()
 	if err != nil {
 		return out, err
@@ -567,7 +572,14 @@ func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, err
 
 // tryValidateDiffsLocked trial-applies diffs on top of each other. Journals are
 // undone before return; the handles keep them for CommitValidated. Caller holds sm.mu.
-func (sm *StateMachine) tryValidateDiffsLocked(diffs []types.Diff) (out []*ValidatedDiff, err error) {
+func (sm *StateMachine) tryValidateDiffsLocked(diffs []types.Diff, admission *warmAdmission) (out []*ValidatedDiff, err error) {
+	if admission != nil {
+		admission.source, admission.check, admission.revision = sm.mainnetHeights, sm.warmHeightCheck, sm.warmRevision
+		sm.warmAdmission = admission
+		defer func() { sm.warmAdmission = nil }()
+	}
+
+	out = make([]*ValidatedDiff, 0, len(diffs))
 	defer func() {
 		for i := len(out) - 1; i >= 0; i-- {
 			sm.undoJournalLocked(out[i].journal)
@@ -583,6 +595,9 @@ func (sm *StateMachine) tryValidateDiffsLocked(diffs []types.Diff) (out []*Valid
 		sm.marksDeferred = nil
 		if aerr != nil {
 			return out, aerr
+		}
+		if admission != nil {
+			admission.finishDiff(len(out), sm.state.MainnetCheckpoint)
 		}
 		sm.detachJournalLocked(j)
 		sm.installJournalLocked(j)
@@ -846,6 +861,9 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	// before checking messages that can use them at this nonce.
 	keyTxs, rest := splitWarmKeyTxs(txs)
 	if len(rest) > 0 && rest[0].GetMainnetHeight() != nil {
+		if err := sm.checkLogPlaneLocked(nonce, rest[:1]); err != nil {
+			return nil, nil, nil, err
+		}
 		applied = append(applied, rest[0])
 		rest = rest[1:]
 	}
@@ -1571,9 +1589,12 @@ func (sm *StateMachine) applyWarmKeyBind(msg *types.MsgWarmKeyBind, diffNonce ui
 		return err
 	}
 	if types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion) {
-		if !sm.warmHeightValidity[warmGrantKey{cold, msg.GrantId, addr}] {
+		key := warmGrantKey{cold, msg.GrantId, addr}
+		if !sm.warmHeightValidity[key] {
 			return fmt.Errorf("%w: grant %s/%d is not valid at authenticated height %d", types.ErrWarmKeyUnconfirmed, cold, msg.GrantId, sm.state.MainnetCheckpoint.Height)
 		}
+		// The creator can bind a key without including any host signature.
+		sm.requireWarmAdmissionLocked(key)
 	} else if sm.warmConfirm != nil && !sm.replayingPersisted {
 		if err := sm.warmConfirm(cold, addr, msg.GrantId); err != nil {
 			return fmt.Errorf("%w: slot %d %s grant %d: %v", types.ErrWarmKeyUnconfirmed, msg.SlotId, addr, msg.GrantId, err)
@@ -1616,6 +1637,9 @@ func (sm *StateMachine) applyWarmKeyRevoke(msg *types.MsgWarmKeyRevoke, diffNonc
 		recovered, err := sm.verifier.RecoverAddress(data, msg.ParticipantSig)
 		if err != nil || (recovered != cold && recovered != addr) {
 			return fmt.Errorf("%w: live grant revoke requires consent of slot %d participant", types.ErrInvalidWarmKeyEntry, msg.SlotId)
+		}
+		if recovered == addr {
+			sm.requireWarmAdmissionLocked(warmGrantKey{cold, msg.GrantId, addr})
 		}
 	}
 	sm.setWarmHistoryLocked(msg.SlotId, scratch[msg.SlotId])
@@ -2562,9 +2586,20 @@ func (sm *StateMachine) consensusActorsAtLocked(nonce uint64) signing.SlotActors
 		actors.NonceOnly = true
 		return actors
 	}
-	return restrictWarmActors(actors, func(slot uint32, b signing.WarmKeyBinding) bool {
+	actors = restrictWarmActors(actors, func(slot uint32, b signing.WarmKeyBinding) bool {
 		return sm.warmHeightValidity[warmGrantKey{sm.slotToAddress[slot], b.GrantID, b.Addr}]
 	})
+	if sm.warmAdmission != nil {
+		historical := actors.BindingAllowed
+		actors.BindingAllowed = func(slot uint32, b signing.WarmKeyBinding) bool {
+			if !historical(slot, b) {
+				return false
+			}
+			sm.requireWarmAdmissionLocked(warmGrantKey{sm.slotToAddress[slot], b.GrantID, b.Addr})
+			return true
+		}
+	}
+	return actors
 }
 
 // localActorsAt is the local-admission identity set at nonce: the consensus

@@ -43,7 +43,7 @@ func TestHostGossipActorsUseTheSignedNoncesGrantHeight(t *testing.T) {
 	txs := []*types.DevshardTx{height, testutil.WarmKeyBindTx(0, warm.Address(), 1)}
 	root, err := sm.ApplyLocal(1, txs)
 	require.NoError(t, err)
-	require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: 1, Txs: txs}, StateHash: root}))
+	require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: 1, Txs: txs}, StateHash: root, HostAdmitted: true}))
 	require.True(t, h.SlotActorsAt(1).Allows(0, warm.Address()))
 	sig, _, _, err := h.signIfAccepted(t.Context(), nil)
 	require.NoError(t, err)
@@ -59,7 +59,7 @@ func TestHostGossipActorsUseTheSignedNoncesGrantHeight(t *testing.T) {
 	require.NoError(t, err)
 	root, err = sm.ApplyLocal(2, []*types.DevshardTx{height}) // gateway omits a revoke
 	require.NoError(t, err)
-	require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: 2, Txs: []*types.DevshardTx{height}}, StateHash: root}))
+	require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: 2, Txs: []*types.DevshardTx{height}}, StateHash: root, HostAdmitted: true}))
 	sig, _, _, err = h.signIfAccepted(t.Context(), nil)
 	require.NoError(t, err)
 	sigs, err := h.GetSignatures(2)

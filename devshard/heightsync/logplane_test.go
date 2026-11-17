@@ -376,6 +376,29 @@ func TestCheckDiffLogPlane_LongOpenSessionBounded(t *testing.T) {
 	require.NoError(t, res.Err)
 }
 
+func TestLogPlane_MainnetCheckpointHonorsDiffFloor(t *testing.T) {
+	st, _ := baseState(t, 3)
+	seedFloor(st.Floor, 1, 80, []byte{0xaa})
+	seedFloor(st.Floor, 2, 85, []byte{0xbb})
+	check := func(height int64) heightsync.LogPlaneResult {
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_MainnetHeight{
+			MainnetHeight: &types.MsgMainnetHeight{Height: height},
+		}}
+		return heightsync.CheckDiffLogPlane(t.Context(), heightsync.LogPlaneInput{
+			Nonce: 3, Txs: []*types.DevshardTx{tx},
+		}, st)
+	}
+
+	below := check(84)
+	require.ErrorIs(t, below.Err, heightsync.ErrHeightRegression)
+	require.Equal(t, "height_regression", below.Reason)
+	for _, h := range []int64{85, 86} {
+		res := check(h)
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Marks, "an authenticated checkpoint may exceed the floor")
+	}
+}
+
 func TestLogPlane_RefStampBelowFloorRejected(t *testing.T) {
 	// L0 on a reference height: the floor as of the producing nonce is 80, so a
 	// confirm claiming 50 is a regression no honest producer could author — it

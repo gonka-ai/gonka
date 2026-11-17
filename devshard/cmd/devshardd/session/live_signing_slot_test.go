@@ -11,6 +11,7 @@ import (
 	"devshard/stub"
 	"devshard/types"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"testing"
 	"time"
 )
@@ -39,7 +40,7 @@ func TestValidationRetrySelectsRemainingWarmSlot(t *testing.T) {
 		txs := append([]*types.DevshardTx{height}, extra...)
 		root, err := sm.ApplyLocal(nonce, txs)
 		require.NoError(t, err)
-		require.NoError(t, shared.AppendDiff("live-slots", types.DiffRecord{Diff: testutil.SignDiffWithRoot(t, user, "live-slots", nonce, txs, root), StateHash: root}))
+		require.NoError(t, shared.AppendDiff("live-slots", types.DiffRecord{Diff: testutil.SignDiffWithRoot(t, user, "live-slots", nonce, txs, root), StateHash: root, HostAdmitted: true}))
 	}
 	apply(testutil.WarmKeyBindTx(0, warm.Address(), 1), testutil.WarmKeyBindTx(1, warm.Address(), 1))
 	h, err := host.NewHost(sm, warm, stub.NewInferenceEngine(), "live-slots", group, nil, host.WithStorage(shared), host.WithVerifier(signing.NewSecp256k1Verifier()), host.WithChainOracle(source))
@@ -57,9 +58,9 @@ func TestValidationRetrySelectsRemainingWarmSlot(t *testing.T) {
 	msg := txs[0].GetValidation()
 	require.NotNil(t, msg)
 	require.Equal(t, uint32(1), msg.ValidatorSlot)
-	copy := *msg
+	copy := proto.Clone(msg).(*types.MsgValidation)
 	copy.ProposerSig = nil
-	data, err := types.CanonicalSignedBytes(&copy)
+	data, err := types.CanonicalSignedBytes(copy)
 	require.NoError(t, err)
 	recovered, err := signing.NewSecp256k1Verifier().RecoverAddress(data, msg.ProposerSig)
 	require.NoError(t, err)

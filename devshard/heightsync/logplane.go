@@ -356,9 +356,9 @@ func checkL3(hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 // *producer* could have known, and pins sequencer-composed stamps to F(m)
 // exactly.
 //
-// Scope is every Diff-resident height, heartbeats and acks included: the log has
-// one height semantics, not two (spec §14). Basis is F(producing nonce), not
-// F(landing nonce) — see RefProducingNonce for how each message type names it.
+// Reference stamps, including heartbeats and acks, use F(producing nonce).
+// The v7 checkpoint authenticates this diff and must cover F(nonce). It can
+// exceed the floor without a mark and does not itself raise the floor.
 //
 // An honest producer can always satisfy the lower bound — it stamps
 // max(own_tip, F(m)) or omits — so a violation is real misbehaviour and INVALID
@@ -380,6 +380,18 @@ func checkL0(nonce uint64, txs []*types.DevshardTx, st LogPlaneState, out *LogPl
 		return nil
 	}
 	for _, tx := range txs {
+		if cp := tx.GetMainnetHeight(); cp != nil {
+			floor, _, known := st.Floor.AsOf(nonce)
+			if known && (cp.Height < 0 || uint64(cp.Height) < floor) {
+				err := fmt.Errorf("%w: mainnet checkpoint height %d < floor %d as of nonce %d",
+					ErrHeightRegression, cp.Height, floor, nonce)
+				logLogPlane(nonce, 0, "L0", "INVALID", err.Error(),
+					"escrow", st.EscrowID, LogFieldLeg, "mainnet",
+					LogFieldHeight, cp.Height, LogFieldFloor, floor, LogFieldProducingNonce, nonce)
+				return err
+			}
+			continue
+		}
 		h, _, ok := RefStamp(tx)
 		if !ok {
 			continue

@@ -1361,7 +1361,8 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 	replayFrom := uint64(1)
 	if meta.LatestNonce > 0 {
 		snapNonce, snapData, snapErr := m.store.LoadSnapshot(escrowID)
-		if snapErr == nil && snapNonce > 0 && snapNonce <= meta.LatestNonce {
+		if snapErr == nil && snapNonce > 0 && snapNonce <= meta.LatestNonce &&
+			(!types.RequiresMainnetHeightProof(sm.ProtocolVersion()) || snapNonce <= meta.HostAdmissionNonce) {
 			snapState, committedEntries, sealedNonces, floorProto, decodeErr := host.UnmarshalStateSnapshotWithCommitted(snapData)
 			if decodeErr != nil {
 				logging.Error("failed to decode devshard snapshot, replaying full history", inferenceTypes.System,
@@ -1412,7 +1413,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 		if replayFrom <= meta.LatestNonce {
 			err = storage.ReadDiffPages(m.store, escrowID, replayFrom, meta.LatestNonce, func(page []types.DiffRecord) error {
 				for _, rec := range page {
-					root, applyErr := sm.ApplyLocalPersistedRecord(rec)
+					root, applyErr := host.ReplayStoredDiff(context.Background(), sm, m.store, escrowID, rec)
 					if applyErr != nil {
 						return fmt.Errorf("replay nonce %d: %w", rec.Nonce, applyErr)
 					}

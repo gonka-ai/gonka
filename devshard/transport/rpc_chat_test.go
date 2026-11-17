@@ -170,14 +170,13 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 	dapi := &chatTipOracle{Mock: chain}
 	direct := &chatTipOracle{Mock: chain}
 	var floor *blocks.Header
-	var producerSource state.MainnetHeightSource = chain
 	if expireBefore == "floor carry" {
 		floor, err = chain.AdvanceOne()
 		require.NoError(t, err)
+		// The gateway proof covers the floor even while the host's outbound anchor lags.
 		dapi.tip, direct.tip = anchor, anchor
-		producerSource = dapi
 	}
-	producer := newState(producerSource)
+	producer := newState(chain)
 	var prior []types.Diff
 	if floor != nil {
 		apply := func(tx *types.DevshardTx) types.Diff {
