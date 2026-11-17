@@ -31,6 +31,11 @@ This recovery check needs retained bootstrap/transition evidence from the
 mainnet oracle. Consumers of a past diff
 can read its authenticated height and time directly from its prelude.
 
+At nonce `n`, the checkpoint height must be at least `F(n)`, the mainnet
+height already established by the escrow's height-sync floor. The L0 rule
+rejects a lower checkpoint during both gateway preview and host validation.
+A higher checkpoint does not raise the floor by itself.
+
 Freshness is separate live signing policy. A host withholds new state
 signatures if the checkpoint is over two minutes old, over ten seconds in
 the future, over two blocks behind its own tip, or disagrees with its own
@@ -66,10 +71,12 @@ A fresh local canonical header is required for new signatures, while replay
 of the authenticated journal remains deterministic. Settlement is not an
 exception: replaying a never-signed stale history into its terminal phase must
 not make that history eligible for signatures.
-An unavailable or stale live checkpoint withholds the state signature without
-aborting recovery or the executor receipt/job of an authenticated diff. A
-later fresh diff can resume state signing; a canonical hash mismatch is still
-an error.
+
+Once the host has admitted a diff, a stale checkpoint can withhold a state
+signature without blocking replay or the executor job. A later fresh diff
+can resume signing only over an admitted prefix. A canonical hash mismatch
+is still an error. Before persisting new bindings or warm-signed work, the
+host separately [checks current grant authority](warm-keys-v7.md#first-seen-work-and-accepted-local-history).
 When only a temporary oracle failure withheld a signature, signature collection
 also asks an already caught-up v7 host to retry signing its current state without
 appending a diff. The ordinary freshness and acceptance checks still run; an

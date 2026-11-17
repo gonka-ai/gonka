@@ -105,8 +105,47 @@ SQLite to PostgreSQL migration preserves the legacy `warm_keys_json` column
 verbatim and checks it on resume. V7 derives signing rights from the diff
 history and ignores this column.
 
-Before rollout, check newly submitted work against a fresh tip (#2279) to prevent
-the sender from selecting an old checkpoint after revocation.
+## First-seen work and accepted local history
+
+A key can be valid at the block named in a diff and already revoked when a
+host first receives it. An old block proof cannot tell the host when someone
+signed a message. The host therefore makes two checks before writing new work
+to its journal, including work received through gossip and remote catch-up.
+
+1. Trial-apply the diff at its authenticated checkpoint. Record every new
+   binding and every warm grant used to verify a signature. A creator can send
+   `MsgWarmKeyBind` without any host signatures, so the bind itself requires a
+   live check.
+2. Roll back the trial, release the host and state machine locks, and verify
+   the current mainnet tip from the first relevant checkpoint. Check each
+   distinct grant at that tip's height and exact block time. The tip must
+   satisfy the signing time window and trail the latest local observation by
+   at most two blocks. Check freshness again after the grant queries.
+
+A point lookup can reveal a replacement missing from the dAPI event feed.
+If a participant's log revision changes, the host discards the provisional
+results and retries the entire batch once, including earlier diffs. A second
+change returns `ErrHeaderPending` without writing any part of the batch.
+The host also discards trial results if local HA catch-up advances the nonce.
+
+A revoked, replaced or expired grant returns `ErrInvalidWarmKeyEntry`. An
+unavailable proof, stale tip or incomplete grant view returns
+`ErrHeaderPending`. In either case the host can commit an earlier verified
+prefix, but the affected diff stays out of the database.
+
+The host stores the last contiguous nonce it admitted in the private
+`host_admission_nonce` column, in the same transaction as the journal rows.
+It signs state roots only through that nonce. Peers, snapshots and gateway
+writes cannot advance this value. It stays out of the wire format and state
+root. Trusted local SQLite-to-PostgreSQL migration preserves it.
+
+HA replicas sharing the same database can replay that prefix at the original
+checkpoints after a key retires. Recovery skips snapshots beyond the prefix
+and checks unmarked rows against live grants before advancing it. A retired
+key can therefore stop recovery of previously unchecked history. Before
+revoking a key, drain its work and let independently stored replicas catch
+up. A host receiving the work for the first time after revocation cannot
+rely on another participant's signatures as proof of earlier acceptance.
 
 Run `go test ./warmkeys ./bridge ./hostevents ./signing ./types ./state ./user`
 from `devshard`.
@@ -117,7 +156,8 @@ A participant can run two hosts against one Postgres store while changing
 keys. Grant the replacement key first and wait for its binding to appear in
 the gateway's `/devshard/{id}/v1/debug/state` response. During the overlap,
 each replica signs with its own key. Once the new replica serves requests,
-retire the previous key. A restart is not required for a replica to learn
+drain outstanding work and synchronize independent replicas before retiring
+the previous key. A restart is not required for a replica to learn
 that its signing permissions have changed.
 
 For new host messages, a replica chooses an authorized slot of its participant.
