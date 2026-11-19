@@ -1,6 +1,6 @@
 # Public validation assignment
 
-Implementation plan. Each step lands on its own, with the tests named in that step green, before the next step starts. The challenge protocol is a later document. This plan stops at the moment the network is allowed to open one. The two chat-frame votes that document will carry are named in [Chat-frame mismatch votes](#chat-frame-mismatch-votes).
+Implementation plan. Each step lands on its own, with the tests named in that step green, before the next step starts. The challenge protocol is [unified-gateway-challenge-plan.md](./unified-gateway-challenge-plan.md). This plan stops at the moment the network is allowed to open one. The chat-frame structural kinds that document carries are named in [Chat-frame mismatch votes](#chat-frame-mismatch-votes).
 
 Related design notes: [proposals/VALIDATION_PROTOCOL_PROPOSAL.md](./proposals/VALIDATION_PROTOCOL_PROPOSAL.md), [inference-lifecycle.md](./inference-lifecycle.md) (seal triggers), [proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) (floor and heartbeats). This plan is the protocol to build. It does not use the three-party `MsgFinishInferenceCommit` sketch in the validation proposal.
 
@@ -133,7 +133,7 @@ Sessions are not resumable across the cut. Mixed binaries in one group diverge o
 
 ## Out of scope
 
-- Challenge messages, the bond, and slashing after `ChallengeDue`. The two chat-frame votes and the evidence each one carries are named in [Chat-frame mismatch votes](#chat-frame-mismatch-votes). This plan does not add the messages.
+- Challenge messages, the bond, and slashing after `ChallengeDue`. The chat-frame structural kinds and evidence are named in [Chat-frame mismatch votes](#chat-frame-mismatch-votes) and built in [unified-gateway-challenge-plan.md](./unified-gateway-challenge-plan.md). This plan does not add the messages.
 - Replacing logprob scoring, payload storage, or the shared validation scheduler. The scheduler keeps running whatever the owed set contains.
 - A light-block proof of the seed. The header-time lookup is the check this version has. A proof can replace it when the height-sync strong path exists.
 - User-paid "validate every inference". The rate is the only sample size here. `ValidationRate = 10000` is the always-on setting.
@@ -365,28 +365,32 @@ The complete design takes the validation-series seed from commitments the group 
 
 ## Chat-frame mismatch votes
 
-The sparse chat-frame branch does not keep `content_hash` and `sig` on the gateway's `ChatFrameCheck` after the stream ends. Those values are the evidence of a vote, and the vote belongs here. The gateway still logs a bad signature and a token-count mismatch. It does not open a challenge from either one. This section names the two votes. The messages, the bond, and the slash stay later.
+**Canonical kinds:** [unified-gateway-challenge-plan.md](./unified-gateway-challenge-plan.md) (Case 1) and [proposals/unified-gateway-challenge.md](./proposals/unified-gateway-challenge.md). This section only names the structural kinds so assignment and challenge docs stay aligned. Messages, bond, slash, and vote collection live in the unified plan.
 
-Both votes carry one `ChatFrameEvidence`: `escrow_id`, `inference_id`, `content_hash`, `token_count`, and `sig`. The gzip chunk is not in it. The preimage is `devshard.chatframe.v1` followed by the protobuf of the two ids, the hash, and the count. `Verify` checks `sig` against the executor key. The newest signature covers the whole uncompressed prefix, so one evidence set is enough. A count or a hash that was substituted after signing fails `Verify`.
+The sparse chat-frame path must retain evidence past stream end (tail frame, stream-complete flag, span snapshots) — see unified plan Step 6 (`ChallengeEvidenceStore`). Until that path ships, the gateway may still only log a bad signature or count mismatch.
 
-### The finish claim is above the signed count
+Shared evidence pieces:
 
-`MsgFinishInference.OutputTokens` is what the executor claims it processed. The host copies that number from vLLM `completion_tokens`. The signed `token_count` is the content SSE events in the hashed prefix. The gateway recounts those events with the same predicate the executor used to sign.
+- Tail / frame `ChatFrameEvidence`: `escrow_id`, `inference_id`, `content_hash`, `token_count`, `sig` (preimage `devshard.chatframe.v1` + protobuf of the ids, hash, and count).
+- Span evidence: bytes between two signatures plus the SHA-256 midstate at the earlier one (unified plan [Span evidence](./unified-gateway-challenge-plan.md#span-evidence)). Full body and prompt are **not** carried for these kinds.
 
-A vote opens when `OutputTokens` is greater than that signed count. The finish says the executor responded with more tokens than the signed stream contains. The evidence is `output_tokens` from the finish together with the tail `ChatFrameEvidence`. A verifier checks the signature, then compares the two numbers. The SSE body is not required for this comparison: the count is already bound to the hash.
+### `EMPTY_CHUNK`
 
-### The signed prefix is not the SSE artifact
+Strike when a **signed** span proves an empty stream under the shared classifier (Rule 1 empty-content `data:`, spill-exempt when oversized; Rule 2 zero-content only-`[DONE]` span). Evidence is span evidence. See unified plan Step 8.
 
-A vote opens when the SSE prefix is not what the signature attests. Either failure is enough:
+### `SIGNED_COUNT_MISMATCH`
 
-- The SHA-256 of the uncompressed prefix is not `content_hash`.
-- The content events in that prefix are not `token_count`.
+Strike when an intermediate signed span’s `token_count` delta does not equal the content tokens the shared classifier finds in that span (either direction). Evidence is span evidence. See unified plan Step 9.
 
-The evidence is the same `ChatFrameEvidence` plus the SSE prefix. A verifier recomputes the hash and the content-token count. A signature that does not verify is this same vote: the chunk was signed over a different artifact.
+### `TOKEN_COUNT` (Finish vs signed)
+
+After the final signed count is aligned to engine `completion_tokens` (unified plan Step 7), any difference on a **complete** signed stream is WARN below ×1.2; a strike challenge only at ×1.2 (`Finish.OutputTokens × 10 ≥ signed × 12`). Evidence is the tail `ChatFrameEvidence` plus Finish numbers — no SSE body required. A cut stream is never evidence. See unified plan Step 10.
+
+Hash / signature failure on a frame is rejected at verify time on these same evidence types (substituted hash or count fails `Verify`); it is not a separate named kind here.
 
 ## Residuals the challenge document inherits
 
-- The two votes in [Chat-frame mismatch votes](#chat-frame-mismatch-votes). The evidence is named. The messages are not.
+- The kinds in [Chat-frame mismatch votes](#chat-frame-mismatch-votes). Evidence shapes are named; the messages are in [unified-gateway-challenge-plan.md](./unified-gateway-challenge-plan.md).
 
 - `ChallengeDue` with no messages defined for it. Settlement still seals leftover live records on the way into `PhaseSettlement` (`drainLiveIntoSealedAccLocked`). The pin, header-read, and `ChallengeDue` hooks have already stopped. Until the challenge document says otherwise, a challenge-due inference that reaches settlement is sealed there with the bit set in its snapshot and with no extra penalty. A `MsgFinalizeRound` before the answer quorum drains a finished record that was never pinned. `SeedHeight` is empty, nothing was sampled, and `ChallengeDue` is clear. That record is the same leftover: sealed at settlement, with no witness and no penalty.
 - The heartbeat loop is what keeps a quiet session moving. A new-version gateway runs it. A gateway that does not produces no pin and no header read. While turns are applied, the read runs from the chain header once the floor reaches `SeedHeight`, and there is no seed transaction to drop.
