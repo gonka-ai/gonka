@@ -20,10 +20,8 @@ import (
 	"devshard/user"
 )
 
-// otherRouteLabel is the single label every unmatched path folds into. See observability.md, "Cardinality rules".
 const otherRouteLabel = "other"
 
-// route is one registered pattern; an empty label leaves it uninstrumented. See README.md, "The route table".
 type route struct {
 	pattern  string
 	label    string
@@ -47,7 +45,6 @@ func (s *Server) routes() []route {
 		{pattern: "/devshard/{id}/v1/status", label: "/devshard/{id}/v1/status", handler: s.handleDevshardStatus},
 		{pattern: "/devshard/{id}/v1/finalize", label: "/devshard/{id}/v1/finalize", admin: true, alwaysOn: true, handler: s.handleDevshardFinalize},
 
-		// Recovery surface: admin and alwaysOn. See operations.md, "What is exposed".
 		{pattern: "/devshard/{id}/v1/state", label: "/devshard/{id}/v1/state", admin: true, alwaysOn: true, handler: s.handleDevshardState},
 		{pattern: "/devshard/{id}/v1/debug/state", label: "/devshard/{id}/v1/debug/state", admin: true, alwaysOn: true, handler: s.handleDevshardDebugState},
 		{pattern: "/devshard/{id}/v1/debug/inferences", label: "/devshard/{id}/v1/debug/inferences", admin: true, alwaysOn: true, handler: s.handleDevshardDebugInferences},
@@ -58,9 +55,7 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/state", label: "/v1/admin/state", admin: true, alwaysOn: true, handler: s.handleAdminState},
 		{pattern: "/v1/admin/settings", label: "/v1/admin/settings", admin: true, alwaysOn: true, handler: s.handleAdminSettings},
 		{pattern: "/v1/admin/devshards", label: "/v1/admin/devshards", admin: true, alwaysOn: true, handler: s.handleAdminDevshards},
-		// The templated label is deliberate: a label of its own would split the panel that reads the series.
 		{pattern: "/v1/admin/devshards/import", label: "/v1/admin/devshards/{id}", admin: true, alwaysOn: true, handler: s.handleAdminDevshardImport},
-		// A literal beats the {id} template, and escrow ids are numeric, so this shadows no escrow.
 		{pattern: "/v1/admin/devshards/settle", label: "/v1/admin/devshards/settle", admin: true, alwaysOn: true, handler: s.handleAdminDevshardsSettleBatch},
 		{pattern: "/v1/admin/devshards/deactivate", label: "/v1/admin/devshards/deactivate", admin: true, alwaysOn: true, handler: s.handleAdminDevshardsDeactivateBatch},
 		{pattern: "/v1/admin/devshards/{id}", label: "/v1/admin/devshards/{id}", admin: true, alwaysOn: true, handler: s.handleAdminDevshardDelete},
@@ -182,7 +177,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.chat(w, r, "")
 }
 
-// handleDevshardChat pins the race to one escrow, refusing a pin it no longer routes to. See operations.md, "What is exposed".
 func (s *Server) handleDevshardChat(w http.ResponseWriter, r *http.Request) {
 	if !allowMethods(w, r, http.MethodPost) {
 		return
@@ -287,27 +281,27 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	}
 	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, int64(counted.tokens)) })
 	defer slot.done()
-	// The limiter can hold a request for minutes: a block that began meanwhile refuses it before any nonce is spent.
 	afterWait := s.config.Load()
 	if refusal := admission(s.snapshots.Snapshot(), afterWait.Modes, s.now(), afterWait.Chain.SnapshotMaxAgeSeconds); refusal != nil {
 		s.writeErrorFor(w, refusal)
 		return
 	}
 
+	modelConfig := configuration.For(normalized.Model)
 	if s.cache == nil || !directive.stores() {
 		// Nothing to store, so the outcome and the hidden failure the cache path reads are both moot.
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, modelConfig, slot, nil)
 		return
 	}
 	if normalized.ClientStream {
 		log := newStreamLog(key, s.cache.currentGeneration(), s.cache.entryLimit(), s.buffers, s.streams)
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, modelConfig, slot, log)
 		return
 	}
 	generation := s.cache.currentGeneration()
 	recorder := newCacheRecorder(w, s.cache.entryLimit(), normalized.ClientStream, s.buffers)
 	defer recorder.releaseBudget()
-	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, counted, escrowPin, modelConfig, slot, nil)
 	unstorable := cmp.Or(r.Context().Err(), hiddenFailure)
 	entry, storable := recorder.entry(outcome.EscrowID, normalized.ClientStream, unstorable)
 	if !storable {
@@ -365,7 +359,6 @@ func (s *Server) servedModelVocabulary(model string) int {
 	return s.stopTokenVocabulary(model)
 }
 
-// routableModel refuses a model before it can take a limiter slot. See README.md, "The route table".
 func (s *Server) routableModel(configured *config.Config, model string) error {
 	served := s.escrows.Models()
 	if len(served) == 0 {
@@ -413,7 +406,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 }
 
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
-func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, prompt promptCount, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
+func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, prompt promptCount, escrowPin string, configuration *config.Config, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
 	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
 	client.recordTo(log)
@@ -450,7 +443,8 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			InputLength:                  uint64(len(normalized.Body)),
 			MaxTokens:                    outputTokens,
 			StartedAt:                    s.now().Unix(),
-			LogprobsOptimizationOverride: logprobsOptimization,
+			LogprobsOptimizationOverride: configuration.Limits.LogprobsOptimization,
+			ChatFrames:                   newChatFrameSchedule(configuration.ChatFrames),
 		},
 	}, client)
 	if err != nil {
@@ -474,11 +468,9 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 		}
 		return outcome, nil
 	}
-	// The authoritative X-Devshard-ID write. See README.md, "Streaming the reply".
 	if outcome.EscrowID != "" {
 		client.Header().Set(EscrowHeader, outcome.EscrowID)
 	}
-	// Returned, not just logged, so the cache refuses a body that stops mid-answer.
 	closeErr := client.Close()
 	delivery := deliveryServed
 	if closeErr != nil || !log.socketAttached() {

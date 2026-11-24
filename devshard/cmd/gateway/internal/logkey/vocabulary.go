@@ -1,8 +1,10 @@
-// Package logkey is the gateway's log vocabulary: every key a log line may carry, declared once and
-// referenced by name, so a rename reaches every emitter through the compiler.
+// Package logkey declares the gateway log keys once so renames reach every emitter through the compiler.
 package logkey
 
 const (
+	hostLabelLength     = 8
+	ChatFrames          = "chat_frames"
+	ChatFramesSigned    = "chat_frames_signed"
 	Request             = "request"
 	RequestID           = "request_id"
 	TraceID             = "trace_id"
@@ -44,29 +46,20 @@ const (
 	ContextLimit         = "context_limit"
 	PreviousContextLimit = "previous_context_limit"
 
-	ParticipantsTrust       = "participants_trust"
-	ParticipantsShadow      = "participants_shadow"
-	ParticipantsUnthrottled = "participants_unthrottled"
-	ParticipantsByModel     = "participants_by_model"
-)
-
-const (
-	ReceiptTimeoutMS       = "receipt_timeout_ms"
-	FirstTokenFloorMS      = "first_token_floor_ms"
-	FirstTokenCeilingMS    = "first_token_ceiling_ms"
-	InterChunkStallMS      = "inter_chunk_stall_ms"
-	LoserGraceMS           = "loser_grace_ms"
-	HedgeFirstTokenFloorMS = "hedge_first_token_floor_ms"
-	MaxAttemptsPerRequest  = "max_attempts_per_request"
-)
-
-// Which deadlines an attempt's host was narrowed for.
-const (
+	ParticipantsTrust        = "participants_trust"
+	ParticipantsShadow       = "participants_shadow"
+	ParticipantsUnthrottled  = "participants_unthrottled"
+	ParticipantsByModel      = "participants_by_model"
+	ReceiptTimeoutMS         = "receipt_timeout_ms"
+	FirstTokenFloorMS        = "first_token_floor_ms"
+	FirstTokenCeilingMS      = "first_token_ceiling_ms"
+	InterChunkStallMS        = "inter_chunk_stall_ms"
+	LoserGraceMS             = "loser_grace_ms"
+	HedgeFirstTokenFloorMS   = "hedge_first_token_floor_ms"
+	MaxAttemptsPerRequest    = "max_attempts_per_request"
 	MissedReceiptDeadline    = "missed_receipt_deadline"
 	MissedFirstTokenDeadline = "missed_first_token_deadline"
 )
-
-const hostLabelLength = 8
 
 func ShortHost(address string) string {
 	if len(address) <= hostLabelLength {
@@ -75,7 +68,6 @@ func ShortHost(address string) string {
 	return address[len(address)-hostLabelLength:]
 }
 
-// What an attempt delivered and how long each stage took.
 const (
 	Terminal          = "terminal"
 	NonceFinished     = "nonce_finished"
@@ -103,10 +95,6 @@ const (
 	FirstContentMS    = "first_content_ms"
 	AttemptMS         = "attempt_ms"
 	FinishLagMS       = "finish_lag_ms"
-)
-
-// What the client asked for and what it got.
-const (
 	APIKeyID          = "api_key_id"
 	APIKeyLabel       = "api_key_label"
 	Stream            = "stream"
@@ -189,16 +177,8 @@ const (
 	Status           = "status"
 
 	SkippedLines = "skipped_lines"
-)
-
-// Which sources the height follower came up on. See ../../heights/README.md.
-const (
-	NodeManager = "node_manager"
-	DirectChain = "direct_chain"
-	CometRPC    = "comet_rpc"
-)
-
-// Which feed answers for the chain's operational governance. See ../../runtime_params.go.
-const (
+	NodeManager  = "node_manager"
+	DirectChain  = "direct_chain"
+	CometRPC     = "comet_rpc"
 	ParamsSource = "params_source"
 )
