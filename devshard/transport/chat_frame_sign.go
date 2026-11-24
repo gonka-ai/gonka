@@ -117,31 +117,52 @@ func (e ChatFrameEvidence) Verify(pubkey []byte) bool {
 	return signing.VerifyCompact(pubkey, preimage, e.Sig)
 }
 
-// ChatFrameSigner signs the uncompressed prefix of one Chat stream. Every
-// signature covers the whole prefix, so a cut stream needs only the newest one.
+// ChatFrameSigner signs the uncompressed prefix of one Chat stream. Each
+// chunk is hashed on its own. A signature covers the chain of those hashes
+// back to the previous signature, so the newest signature still covers the
+// whole prefix and a proof can open one chunk.
 type ChatFrameSigner struct {
 	signer         signing.Signer
 	escrowID       string
 	inferenceID    uint64
-	stream         hash.Hash
+	chunk          hash.Hash
+	chunkOpen      uint64
+	group          [][]byte
+	prev           []byte
 	streamBytes    uint64
 	signedBytes    uint64
 	signedPreimage []byte
 }
 
-// NewChatFrameSigner starts the prefix hash for one inference.
+// NewChatFrameSigner starts the chunk-hash chain for one inference.
 func NewChatFrameSigner(signer signing.Signer, escrowID string, inferenceID uint64, promptHash []byte) *ChatFrameSigner {
 	return &ChatFrameSigner{
 		signer:      signer,
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
-		stream:      newChatStreamHash(escrowID, inferenceID, promptHash),
+		chunk:       sha256.New(),
+		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
 
 func (s *ChatFrameSigner) add(p []byte) {
-	s.stream.Write(p)
+	if len(p) == 0 {
+		return
+	}
+	s.chunk.Write(p)
+	s.chunkOpen += uint64(len(p))
 	s.streamBytes += uint64(len(p))
+}
+
+// endChunk records the hash of the uncompressed bytes added since the
+// previous chunk. A chunk with no new bytes is skipped.
+func (s *ChatFrameSigner) endChunk() {
+	if s == nil || s.chunkOpen == 0 {
+		return
+	}
+	s.group = append(s.group, append([]byte(nil), s.chunk.Sum(nil)...))
+	s.chunk = sha256.New()
+	s.chunkOpen = 0
 }
 
 // hasUnsigned reports bytes the last signature does not cover.
@@ -154,7 +175,12 @@ func (s *ChatFrameSigner) hasUnsigned() bool {
 // tokens in that prefix. The token held back to open the next chunk is not
 // part of it, because its bytes are not added until that chunk is sent.
 func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, error) {
-	preimage, err := chatFramePreimage(s.escrowID, s.inferenceID, s.stream.Sum(nil), tokenCount)
+	s.endChunk()
+	if len(s.group) == 0 {
+		return nil, 0, fmt.Errorf("sign chat frame: no chunk")
+	}
+	contentHash := types.ChatFrameCombine(s.prev, s.group)
+	preimage, err := chatFramePreimage(s.escrowID, s.inferenceID, contentHash, tokenCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -166,6 +192,8 @@ func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	s.prev = append([]byte(nil), contentHash...)
+	s.group = nil
 	s.signedBytes = s.streamBytes
 	s.signedPreimage = preimage
 	return sig, s.streamBytes, nil
@@ -186,7 +214,11 @@ type ChatFrameVerifier struct {
 	escrowID        string
 	inferenceID     uint64
 	authorized      func(address string) bool
-	stream          hash.Hash
+	chunk           hash.Hash
+	chunkOpen       uint64
+	chunkEnds       []uint64
+	group           [][]byte
+	prev            []byte
 	streamBytes     uint64
 	candidates      [][]byte
 	verified        uint64
@@ -224,7 +256,8 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
 		authorized:  authorized,
-		stream:      newChatStreamHash(escrowID, inferenceID, promptHash),
+		chunk:       sha256.New(),
+		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
 
@@ -233,31 +266,65 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 // carries neither.
 func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64) {
 	v.check.Frames++
-	if len(sig) == 0 {
+	if len(sig) != 0 && v.check.Invalid == "" {
+		// Checked before queueing, so a signature waiting for its bytes holds at
+		// most CompactSignatureSize of them.
+		if len(sig) != signing.CompactSignatureSize {
+			v.fail("frame %d: its signature is %d bytes, not %d", v.check.Frames, len(sig), signing.CompactSignatureSize)
+			return
+		}
+		// Each signature covers new bytes. This also bounds the verification work
+		// on a stream by its size.
+		if streamBytes <= v.lastAt || streamBytes < v.streamBytes {
+			v.fail("frame %d: its signature covers %d bytes, behind the stream", v.check.Frames, streamBytes)
+			return
+		}
+		v.lastAt = streamBytes
+		if len(v.pending) >= maxPendingFrameSigs {
+			v.fail("frame %d: more than %d signatures ahead of the stream", v.check.Frames, maxPendingFrameSigs)
+			return
+		}
+		v.pending = append(v.pending, pendingFrameSig{frame: v.check.Frames, at: streamBytes, tokens: tokenCount, sig: sig})
+	}
+	if streamBytes > 0 {
+		v.noteChunkEnd(streamBytes)
+	}
+}
+
+// noteChunkEnd closes the uncompressed chunk that ends at. A frame whose
+// cursor does not move, such as a trailer with no new bytes, adds nothing.
+// The signature, when this frame has one, is queued before this runs so a
+// chunk that has already arrived is checked immediately.
+func (v *ChatFrameVerifier) noteChunkEnd(at uint64) {
+	if v == nil || at == 0 || v.check.Invalid != "" {
 		return
 	}
-	if v.check.Invalid != "" {
+	last := v.streamBytes
+	if n := len(v.chunkEnds); n > 0 {
+		last = v.chunkEnds[n-1]
+	}
+	if at < last {
+		v.fail("frame %d: its chunk ends at %d, behind the stream", v.check.Frames, at)
 		return
 	}
-	// Checked before queueing, so a signature waiting for its bytes holds at
-	// most CompactSignatureSize of them.
-	if len(sig) != signing.CompactSignatureSize {
-		v.fail("frame %d: its signature is %d bytes, not %d", v.check.Frames, len(sig), signing.CompactSignatureSize)
+	if at == last {
 		return
 	}
-	// Each signature covers new bytes. This also bounds the verification work
-	// on a stream by its size.
-	if streamBytes <= v.lastAt || streamBytes < v.streamBytes {
-		v.fail("frame %d: its signature covers %d bytes, behind the stream", v.check.Frames, streamBytes)
+	v.chunkEnds = append(v.chunkEnds, at)
+	if at == v.streamBytes {
+		v.finishChunk()
+		v.chunkEnds = v.chunkEnds[:len(v.chunkEnds)-1]
+		v.checkReached()
+	}
+}
+
+func (v *ChatFrameVerifier) finishChunk() {
+	if v.chunkOpen == 0 {
 		return
 	}
-	v.lastAt = streamBytes
-	if len(v.pending) >= maxPendingFrameSigs {
-		v.fail("frame %d: more than %d signatures ahead of the stream", v.check.Frames, maxPendingFrameSigs)
-		return
-	}
-	v.pending = append(v.pending, pendingFrameSig{frame: v.check.Frames, at: streamBytes, tokens: tokenCount, sig: sig})
-	v.checkReached()
+	v.group = append(v.group, append([]byte(nil), v.chunk.Sum(nil)...))
+	v.chunk = sha256.New()
+	v.chunkOpen = 0
 }
 
 // Write folds decompressed stream bytes into the prefix hash, stopping at
@@ -265,21 +332,31 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64) {
 // reader that already has a finished event reports it with NoteEvent, and the
 // token count is compared once those events cover the signature's prefix.
 func (v *ChatFrameVerifier) Write(p []byte) {
-	for len(p) > 0 {
-		if len(v.pending) == 0 || v.check.Invalid != "" {
-			v.absorb(p)
-			return
-		}
-		take := min(uint64(len(p)), v.pending[0].at-v.streamBytes)
-		v.absorb(p[:take])
-		p = p[take:]
-		v.checkReached()
-	}
+	v.absorb(p)
 }
 
 func (v *ChatFrameVerifier) absorb(p []byte) {
-	v.stream.Write(p)
-	v.streamBytes += uint64(len(p))
+	for len(p) > 0 && v.check.Invalid == "" {
+		take := len(p)
+		if len(v.chunkEnds) > 0 && v.chunkEnds[0] > v.streamBytes {
+			remain := v.chunkEnds[0] - v.streamBytes
+			if remain < uint64(take) {
+				take = int(remain)
+			}
+		}
+		if take == 0 {
+			return
+		}
+		v.chunk.Write(p[:take])
+		v.chunkOpen += uint64(take)
+		v.streamBytes += uint64(take)
+		p = p[take:]
+		if len(v.chunkEnds) > 0 && v.streamBytes == v.chunkEnds[0] {
+			v.finishChunk()
+			v.chunkEnds = v.chunkEnds[1:]
+			v.checkReached()
+		}
+	}
 }
 
 // maxChatFrameEventScan is the unfinished-event size where the executor stops
@@ -377,7 +454,12 @@ func (v *ChatFrameVerifier) checkReached() {
 }
 
 func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
-	preimage, err := chatFramePreimage(v.escrowID, v.inferenceID, v.stream.Sum(nil), p.tokens)
+	if len(v.group) == 0 {
+		v.fail("frame %d: it covers no chunk", p.frame)
+		return
+	}
+	contentHash := types.ChatFrameCombine(v.prev, v.group)
+	preimage, err := chatFramePreimage(v.escrowID, v.inferenceID, contentHash, p.tokens)
 	if err != nil {
 		v.fail("%v", err)
 		return
@@ -389,6 +471,8 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 			return
 		}
 		v.verified++
+		v.prev = append([]byte(nil), contentHash...)
+		v.group = nil
 		v.noteVerifiedCount(p.tokens, p.at)
 		return
 	}
@@ -404,6 +488,8 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	}
 	v.candidates = kept
 	v.verified++
+	v.prev = append([]byte(nil), contentHash...)
+	v.group = nil
 	v.noteVerifiedCount(p.tokens, p.at)
 }
 

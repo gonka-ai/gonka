@@ -262,14 +262,15 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 					require.Equal(t, want.count, got.frame.tokens, "token_count")
 					prefix := inflateSent(t, sentOnly(frames)[:got.end+1])
 					require.Equal(t, uint64(len(prefix)), got.frame.streamBytes)
-					requireContentHash(t, key, got.frame.tokens, prefix, got.frame.sig)
+					requireContentHash(t, key, got.frame.tokens, frames, got.end, got.frame.sig)
 					if want.absent != "" {
 						require.NotContains(t, prefix, contentMarker(want.absent), "the token that opened the next chunk is not in the signed prefix")
 						require.Contains(t, inflateSent(t, sentOnly(frames)), contentMarker(want.absent))
 					}
 				} else {
 					require.Empty(t, got.frame.sig)
-					require.Zero(t, got.frame.streamBytes)
+					prefix := inflateSent(t, sentOnly(frames)[:got.end+1])
+					require.Equal(t, uint64(len(prefix)), got.frame.streamBytes)
 				}
 				for _, tok := range want.tokens {
 					require.Contains(t, got.text, contentMarker(tok))
@@ -317,7 +318,7 @@ func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
 	require.Contains(t, prefix, contentMarker("t4"))
 	require.Contains(t, prefix, contentMarker("t5"))
 	require.Contains(t, prefix, "data: [DONE]")
-	requireContentHash(t, key, chunks[2].frame.tokens, prefix, chunks[2].frame.sig)
+	requireContentHash(t, key, chunks[2].frame.tokens, frames, chunks[2].end, chunks[2].frame.sig)
 	require.Equal(t, uint64(len(prefix)), chunks[2].frame.streamBytes)
 
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
@@ -383,8 +384,7 @@ func TestChatFrameSink_OneFlushWithDoneKeepsTheAnswer(t *testing.T) {
 		require.NotEqual(t, "data: [DONE]\n\n", chunks[0].text)
 		require.NotEmpty(t, chunks[0].frame.sig)
 		require.Equal(t, uint64(1), chunks[0].frame.tokens)
-		prefix := inflateSent(t, sentOnly(frames)[:chunks[0].end+1])
-		requireContentHash(t, key, 1, prefix, chunks[0].frame.sig)
+		requireContentHash(t, key, 1, frames, chunks[0].end, chunks[0].frame.sig)
 
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
@@ -885,7 +885,7 @@ func TestChatFrameSink_ErrorSignsTheOpenMessage(t *testing.T) {
 	require.Contains(t, prefix, contentMarker("t1"))
 	require.Contains(t, prefix, contentMarker("t2"))
 	require.Contains(t, prefix, "boom")
-	requireContentHash(t, key, chunks[1].frame.tokens, prefix, chunks[1].frame.sig)
+	requireContentHash(t, key, chunks[1].frame.tokens, frames, chunks[1].end, chunks[1].frame.sig)
 
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 	require.Empty(t, check.Invalid)
@@ -976,13 +976,21 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	}
 	require.NotNil(t, signed)
 	require.Equal(t, uint64(4), signed.tokenCount)
+
+	full := inflateSent(t, sentOnly(frames))
+	var hashes [][]byte
+	var prev uint64
+	for _, f := range frames {
+		if f.streamBytes <= prev {
+			continue
+		}
+		hashes = append(hashes, types.ChatFrameChunkHash([]byte(full[prev:f.streamBytes])))
+		prev = f.streamBytes
+	}
+	contentHash := types.ChatFrameCombine(types.ChatFrameSeed("escrow-1", 1, testPromptHash), hashes)
 	signed.chunk = []byte("not the gzip chunk")
 
-	h := newChatStreamHash("escrow-1", 1, testPromptHash)
-	_, err := h.Write([]byte(plain.String()))
-	require.NoError(t, err)
-
-	evidence := NewChatFrameEvidence("escrow-1", 1, h.Sum(nil), signed.tokenCount, signed.sig)
+	evidence := NewChatFrameEvidence("escrow-1", 1, contentHash, signed.tokenCount, signed.sig)
 	got, err := evidence.Preimage()
 	require.NoError(t, err)
 	require.Equal(t, signer.signedPreimage, got)
@@ -1338,12 +1346,26 @@ func contentChunks(t *testing.T, frames []scheduleFrame) []textChunk {
 	return out
 }
 
-func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount uint64, prefix string, sig []byte) {
+func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount uint64, frames []scheduleFrame, end int, sig []byte) {
 	t.Helper()
-	h := newChatStreamHash("escrow-1", 1, testPromptHash)
-	_, err := h.Write([]byte(prefix))
+	full := inflateSent(t, sentOnly(frames[:end+1]))
+	prev := types.ChatFrameSeed("escrow-1", 1, testPromptHash)
+	var group [][]byte
+	var cursor uint64
+	for _, frame := range frames[:end+1] {
+		if frame.streamBytes <= cursor {
+			continue
+		}
+		group = append(group, types.ChatFrameChunkHash([]byte(full[cursor:frame.streamBytes])))
+		cursor = frame.streamBytes
+		if len(frame.sig) > 0 {
+			prev = types.ChatFrameCombine(prev, group)
+			group = nil
+		}
+	}
+	require.Equal(t, uint64(len(full)), cursor)
+	require.Empty(t, group, "the signature closes the chunk group")
+	preimage, err := chatFramePreimage("escrow-1", 1, prev, tokenCount)
 	require.NoError(t, err)
-	preimage, err := chatFramePreimage("escrow-1", 1, h.Sum(nil), tokenCount)
-	require.NoError(t, err)
-	require.True(t, signing.VerifyCompact(key.PublicKeyBytes(), preimage, sig), "the signature is over the running hash and token count of this prefix")
+	require.True(t, signing.VerifyCompact(key.PublicKeyBytes(), preimage, sig), "the signature is over the chunk-hash chain and token count of this prefix")
 }

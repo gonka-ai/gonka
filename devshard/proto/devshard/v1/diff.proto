@@ -131,14 +131,16 @@ message ErrorMissVoteContent {
 }
 
 // ChatFrameSignatureContent is what the executor signs on a peer RPC
-// ChatFrame. content_hash is the running hash over every uncompressed byte of
-// the Chat stream up to and including that frame, so the newest valid
-// signature covers the whole prefix. token_count is the content tokens in
-// that prefix. CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+// ChatFrame. content_hash is ChatFrameCombine of the previous content hash
+// (or the stream seed) and the hash of each uncompressed chunk since that
+// signature. The newest valid signature still covers the whole prefix. A
+// proof opens one chunk and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. CanonicalSignedBytes
+// prefixes "devshard.chatframe.v1".
 message ChatFrameSignatureContent {
   string escrow_id    = 1;
   uint64 inference_id = 2;
-  bytes  content_hash = 3; // running hash of the uncompressed prefix
+  bytes  content_hash = 3; // chain of per-chunk hashes since the previous signature
   uint64 token_count  = 4; // content tokens in that prefix
 }
 

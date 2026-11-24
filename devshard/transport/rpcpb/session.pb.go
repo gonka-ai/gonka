@@ -249,9 +249,10 @@ type ChatFrame struct {
 	// ChatFrameSignatureContent, outside the gzip body. Empty on a frame the
 	// schedule does not sign and on hosts that predate signed frames.
 	Sig []byte `protobuf:"bytes,2,opt,name=sig,proto3" json:"sig,omitempty"`
-	// stream_bytes is how many uncompressed bytes of the stream sig covers:
-	// everything up to the end of this frame. It is a cursor, not part of the
-	// signature. Set only with sig.
+	// stream_bytes is how many uncompressed bytes of the stream this frame
+	// ends at. It is a cursor, not part of the signature. Every frame sets it
+	// so the verifier can hash one chunk at a time. A trailer with no new
+	// bytes repeats the previous cursor.
 	StreamBytes uint64 `protobuf:"varint,3,opt,name=stream_bytes,json=streamBytes,proto3" json:"stream_bytes,omitempty"`
 	// token_count is the content tokens in the prefix sig covers. Set only
 	// with sig. The signature binds it; changing it without re-signing fails

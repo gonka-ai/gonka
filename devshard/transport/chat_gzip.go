@@ -623,8 +623,14 @@ func (s *ChatFrameSink) signedAny() bool {
 func (s *ChatFrameSink) emit(chunk []byte) error {
 	sign := s.signNext
 	s.signNext = false
-	if !sign || s.signer == nil || !s.signer.hasUnsigned() {
+	if s.signer == nil {
 		return s.send(chunk, nil, 0, 0)
+	}
+	// Every wire frame is one chunk, signed or not. The cursor lets the
+	// verifier hash that chunk on its own. The cursor is not signed.
+	s.signer.endChunk()
+	if !sign || !s.signer.hasUnsigned() {
+		return s.send(chunk, nil, s.signer.streamBytes, 0)
 	}
 	sig, streamBytes, err := s.signer.sign(s.signTokens)
 	if err != nil {
