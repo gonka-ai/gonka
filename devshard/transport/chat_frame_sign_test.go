@@ -25,15 +25,19 @@ type sentFrame struct {
 	sig         []byte
 	streamBytes uint64
 	tokenCount  uint64
+	timestamp   int64
 }
 
+const testChunkTime int64 = 1_700_000_000_000
+
 func newRecordingSink(frames *[]sentFrame) *ChatFrameSink {
-	return NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64) error {
+	return NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error {
 		*frames = append(*frames, sentFrame{
 			chunk:       append([]byte(nil), chunk...),
 			sig:         append([]byte(nil), sig...),
 			streamBytes: streamBytes,
 			tokenCount:  tokenCount,
+			timestamp:   timestampUnixMs,
 		})
 		return nil
 	})
@@ -117,7 +121,7 @@ func (f *frameFeed) Read(p []byte) (int, error) {
 		}
 		frame := f.frames[0]
 		f.frames = f.frames[1:]
-		f.verifier.Frame(frame.sig, frame.streamBytes, frame.tokenCount)
+		f.verifier.Frame(frame.sig, frame.streamBytes, frame.tokenCount, frame.timestamp)
 		f.buf = frame.chunk
 	}
 	n := copy(p, f.buf)
@@ -623,11 +627,11 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		body := contentEvent("Hi") + line + "\n" + contentEvent("after") + "data: [DONE]\n\n"
 		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 		signer.add([]byte(body))
-		sig, n, err := signer.sign(0)
+		sig, n, err := signer.sign(0, testChunkTime)
 		require.NoError(t, err)
 
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-		v.Frame(sig, n, 0)
+		v.Frame(sig, n, 0, testChunkTime)
 		v.Write([]byte(body))
 		noteFinishedEvents(v, []byte(body))
 		v.Close()
@@ -941,13 +945,14 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	var frames []scheduleFrame
-	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64) error {
+	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64) error {
 		frames = append(frames, scheduleFrame{
 			sentFrame: sentFrame{
 				chunk:       append([]byte(nil), chunk...),
 				sig:         append([]byte(nil), sig...),
 				streamBytes: n,
 				tokenCount:  tokenCount,
+				timestamp:   timestampUnixMs,
 			},
 			tokens: tokenCount,
 		})
@@ -984,7 +989,7 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 		if f.streamBytes <= prev {
 			continue
 		}
-		hashes = append(hashes, types.ChatFrameChunkHash([]byte(full[prev:f.streamBytes])))
+		hashes = append(hashes, types.ChatFrameChunkHash([]byte(full[prev:f.streamBytes]), f.timestamp))
 		prev = f.streamBytes
 	}
 	contentHash := types.ChatFrameCombine(types.ChatFrameSeed("escrow-1", 1, testPromptHash), hashes)
@@ -1031,11 +1036,11 @@ func TestChatFrameVerifier_DetectsAWrongTokenCount(t *testing.T) {
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	body := contentEvent("t1") + contentEvent("t2")
 	signer.add([]byte(body))
-	sig, n, err := signer.sign(9)
+	sig, n, err := signer.sign(9, testChunkTime)
 	require.NoError(t, err)
 
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-	v.Frame(sig, n, 9)
+	v.Frame(sig, n, 9, testChunkTime)
 	v.Write([]byte(body))
 	require.Zero(t, v.Check().ContentTokens, "Write hashes the bytes and leaves them uncounted")
 	require.False(t, v.Check().TokenCountMismatch)
@@ -1054,11 +1059,11 @@ func TestChatFrameVerifier_NonJSONCountsAsAContentToken(t *testing.T) {
 	body := "data: not json\n\ndata: [DONE]\n\n"
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	signer.add([]byte(body))
-	sig, n, err := signer.sign(0)
+	sig, n, err := signer.sign(0, testChunkTime)
 	require.NoError(t, err)
 
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-	v.Frame(sig, n, 0)
+	v.Frame(sig, n, 0, testChunkTime)
 	cr := &countingReader{r: strings.NewReader(body), frames: v}
 	_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), cr, io.Discard, nil)
 	require.NoError(t, err)
@@ -1080,6 +1085,23 @@ func TestChatFrameVerifier_TokenCountMatchesThePrefix(t *testing.T) {
 	require.Equal(t, uint64(4), check.ContentTokens)
 }
 
+func TestChatFrameVerifier_TimestampIsCovered(t *testing.T) {
+	key, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 5, SignEvery: 13}, 4, true)
+	sent := sentOnly(frames)
+	var flipped bool
+	for i := range sent {
+		if sent[i].streamBytes == 0 {
+			continue
+		}
+		sent[i].timestamp++
+		flipped = true
+		break
+	}
+	require.True(t, flipped)
+	_, check := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
+	require.NotEmpty(t, check.Invalid)
+}
+
 func TestChatFrameVerifier_RejectsTheSamePrefixSignedTwice(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
 	_, frames := executorStream(t, nil, signer, 6)
@@ -1093,7 +1115,7 @@ func TestChatFrameVerifier_RejectsAWrongSizeSignatureBeforeQueueingIt(t *testing
 	for _, size := range []int{signing.CompactSignatureSize - 1, signing.CompactSignatureSize + 1, 1 << 20} {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 		// Far ahead of the stream, so a queued signature would wait.
-		v.Frame(make([]byte, size), 1<<30, 1)
+		v.Frame(make([]byte, size), 1<<30, 1, testChunkTime)
 		require.Contains(t, v.Check().Invalid, "signature is", "size %d", size)
 		require.Empty(t, v.pending, "size %d", size)
 	}
@@ -1130,7 +1152,7 @@ func TestChatFrameVerifier_DetectsChangedBytes(t *testing.T) {
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == signer.Address() })
 	for _, f := range frames {
 		if len(f.sig) > 0 {
-			v.Frame(f.sig, f.streamBytes, f.tokenCount)
+			v.Frame(f.sig, f.streamBytes, f.tokenCount, f.timestamp)
 		}
 	}
 	v.Write([]byte(tampered))
@@ -1256,13 +1278,14 @@ type textChunk struct {
 
 func newScheduleSink(schedule *host.ChatFrameSchedule, key signing.Signer, frames *[]scheduleFrame) *ChatFrameSink {
 	cs := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
-	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64) error {
+	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64) error {
 		*frames = append(*frames, scheduleFrame{
 			sentFrame: sentFrame{
 				chunk:       append([]byte(nil), chunk...),
 				sig:         append([]byte(nil), sig...),
 				streamBytes: n,
 				tokenCount:  tokenCount,
+				timestamp:   timestampUnixMs,
 			},
 			tokens: tokenCount,
 		})
@@ -1356,7 +1379,7 @@ func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount u
 		if frame.streamBytes <= cursor {
 			continue
 		}
-		group = append(group, types.ChatFrameChunkHash([]byte(full[cursor:frame.streamBytes])))
+		group = append(group, types.ChatFrameChunkHash([]byte(full[cursor:frame.streamBytes]), frame.timestamp))
 		cursor = frame.streamBytes
 		if len(frame.sig) > 0 {
 			prev = types.ChatFrameCombine(prev, group)

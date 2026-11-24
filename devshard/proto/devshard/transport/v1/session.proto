@@ -45,6 +45,11 @@ message ChatFrame {
   // with sig. The signature binds it; changing it without re-signing fails
   // verification.
   uint64 token_count = 4;
+  // timestamp_unix_ms is when this chunk was closed, unix milliseconds.
+  // The chunk hash is SHA-256(chunk || timestamp_be8). The signature covers
+  // that hash through the content-hash chain. A trailer with no new bytes
+  // does not enter a chunk hash.
+  int64 timestamp_unix_ms = 5;
 }
 
 message HeightSyncSection {

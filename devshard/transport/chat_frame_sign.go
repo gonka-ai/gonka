@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"strings"
+	"time"
 
 	"devshard/host"
 	"devshard/signing"
@@ -155,11 +156,13 @@ func (s *ChatFrameSigner) add(p []byte) {
 }
 
 // endChunk records the hash of the uncompressed bytes added since the
-// previous chunk. A chunk with no new bytes is skipped.
-func (s *ChatFrameSigner) endChunk() {
+// previous chunk, closed at timestampUnixMs. A chunk with no new bytes is
+// skipped, and its timestamp is not hashed.
+func (s *ChatFrameSigner) endChunk(timestampUnixMs int64) {
 	if s == nil || s.chunkOpen == 0 {
 		return
 	}
+	s.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
 	s.group = append(s.group, append([]byte(nil), s.chunk.Sum(nil)...))
 	s.chunk = sha256.New()
 	s.chunkOpen = 0
@@ -174,8 +177,8 @@ func (s *ChatFrameSigner) hasUnsigned() bool {
 // the number of uncompressed bytes it covers. tokenCount is the content
 // tokens in that prefix. The token held back to open the next chunk is not
 // part of it, because its bytes are not added until that chunk is sent.
-func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, error) {
-	s.endChunk()
+func (s *ChatFrameSigner) sign(tokenCount uint64, timestampUnixMs int64) ([]byte, uint64, error) {
+	s.endChunk(timestampUnixMs)
 	if len(s.group) == 0 {
 		return nil, 0, fmt.Errorf("sign chat frame: no chunk")
 	}
@@ -216,7 +219,7 @@ type ChatFrameVerifier struct {
 	authorized      func(address string) bool
 	chunk           hash.Hash
 	chunkOpen       uint64
-	chunkEnds       []uint64
+	chunkEnds       []chunkMark
 	group           [][]byte
 	prev            []byte
 	streamBytes     uint64
@@ -238,6 +241,15 @@ type ChatFrameVerifier struct {
 type pendingTokenCount struct {
 	at, claimed uint64
 }
+
+// chunkMark is one chunk the frame cursor closed, and the timestamp that
+// entered its hash.
+type chunkMark struct {
+	at        uint64
+	timestamp int64
+}
+
+func chatFrameNow() int64 { return time.Now().UnixMilli() }
 
 type pendingFrameSig struct {
 	frame, at, tokens uint64
@@ -263,8 +275,9 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 
 // Frame records one received frame. tokenCount is the content-token count
 // the signature claims for the prefix streamBytes names. An empty signature
-// carries neither.
-func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64) {
+// carries neither. timestampUnixMs closes the chunk streamBytes names and
+// is part of that chunk's hash.
+func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) {
 	v.check.Frames++
 	if len(sig) != 0 && v.check.Invalid == "" {
 		// Checked before queueing, so a signature waiting for its bytes holds at
@@ -287,7 +300,7 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64) {
 		v.pending = append(v.pending, pendingFrameSig{frame: v.check.Frames, at: streamBytes, tokens: tokenCount, sig: sig})
 	}
 	if streamBytes > 0 {
-		v.noteChunkEnd(streamBytes)
+		v.noteChunkEnd(streamBytes, timestampUnixMs)
 	}
 }
 
@@ -295,13 +308,13 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64) {
 // cursor does not move, such as a trailer with no new bytes, adds nothing.
 // The signature, when this frame has one, is queued before this runs so a
 // chunk that has already arrived is checked immediately.
-func (v *ChatFrameVerifier) noteChunkEnd(at uint64) {
+func (v *ChatFrameVerifier) noteChunkEnd(at uint64, timestampUnixMs int64) {
 	if v == nil || at == 0 || v.check.Invalid != "" {
 		return
 	}
 	last := v.streamBytes
 	if n := len(v.chunkEnds); n > 0 {
-		last = v.chunkEnds[n-1]
+		last = v.chunkEnds[n-1].at
 	}
 	if at < last {
 		v.fail("frame %d: its chunk ends at %d, behind the stream", v.check.Frames, at)
@@ -310,18 +323,19 @@ func (v *ChatFrameVerifier) noteChunkEnd(at uint64) {
 	if at == last {
 		return
 	}
-	v.chunkEnds = append(v.chunkEnds, at)
+	v.chunkEnds = append(v.chunkEnds, chunkMark{at: at, timestamp: timestampUnixMs})
 	if at == v.streamBytes {
-		v.finishChunk()
+		v.finishChunk(timestampUnixMs)
 		v.chunkEnds = v.chunkEnds[:len(v.chunkEnds)-1]
 		v.checkReached()
 	}
 }
 
-func (v *ChatFrameVerifier) finishChunk() {
+func (v *ChatFrameVerifier) finishChunk(timestampUnixMs int64) {
 	if v.chunkOpen == 0 {
 		return
 	}
+	v.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
 	v.group = append(v.group, append([]byte(nil), v.chunk.Sum(nil)...))
 	v.chunk = sha256.New()
 	v.chunkOpen = 0
@@ -338,8 +352,8 @@ func (v *ChatFrameVerifier) Write(p []byte) {
 func (v *ChatFrameVerifier) absorb(p []byte) {
 	for len(p) > 0 && v.check.Invalid == "" {
 		take := len(p)
-		if len(v.chunkEnds) > 0 && v.chunkEnds[0] > v.streamBytes {
-			remain := v.chunkEnds[0] - v.streamBytes
+		if len(v.chunkEnds) > 0 && v.chunkEnds[0].at > v.streamBytes {
+			remain := v.chunkEnds[0].at - v.streamBytes
 			if remain < uint64(take) {
 				take = int(remain)
 			}
@@ -351,8 +365,8 @@ func (v *ChatFrameVerifier) absorb(p []byte) {
 		v.chunkOpen += uint64(take)
 		v.streamBytes += uint64(take)
 		p = p[take:]
-		if len(v.chunkEnds) > 0 && v.streamBytes == v.chunkEnds[0] {
-			v.finishChunk()
+		if len(v.chunkEnds) > 0 && v.streamBytes == v.chunkEnds[0].at {
+			v.finishChunk(v.chunkEnds[0].timestamp)
 			v.chunkEnds = v.chunkEnds[1:]
 			v.checkReached()
 		}

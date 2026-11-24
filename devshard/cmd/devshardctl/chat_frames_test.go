@@ -164,18 +164,20 @@ func gatewayChatCheck(t *testing.T, body string) (string, host.ChatFrameCheck) {
 	key := testutil.MustGenerateKey(t)
 	prompt := bytes.Repeat([]byte{7}, 32)
 	type frame struct {
-		chunk  []byte
-		sig    []byte
-		at     uint64
-		tokens uint64
+		chunk     []byte
+		sig       []byte
+		at        uint64
+		tokens    uint64
+		timestamp int64
 	}
 	var frames []frame
-	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, at, tokens uint64) error {
+	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, at, tokens uint64, timestamp int64) error {
 		frames = append(frames, frame{
-			chunk:  append([]byte(nil), chunk...),
-			sig:    append([]byte(nil), sig...),
-			at:     at,
-			tokens: tokens,
+			chunk:     append([]byte(nil), chunk...),
+			sig:       append([]byte(nil), sig...),
+			at:        at,
+			tokens:    tokens,
+			timestamp: timestamp,
 		})
 		return nil
 	})
@@ -194,7 +196,7 @@ func gatewayChatCheck(t *testing.T, body string) (string, host.ChatFrameCheck) {
 		}
 		f := rest[0]
 		rest = rest[1:]
-		v.Frame(f.sig, f.at, f.tokens)
+		v.Frame(f.sig, f.at, f.tokens, f.timestamp)
 		return f.chunk, true
 	}})
 	gz, err := gzip.NewReader(r)

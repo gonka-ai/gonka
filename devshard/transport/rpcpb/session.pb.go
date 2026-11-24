@@ -257,9 +257,14 @@ type ChatFrame struct {
 	// token_count is the content tokens in the prefix sig covers. Set only
 	// with sig. The signature binds it; changing it without re-signing fails
 	// verification.
-	TokenCount    uint64 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TokenCount uint64 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
+	// timestamp_unix_ms is when this chunk was closed, unix milliseconds.
+	// The chunk hash is SHA-256(chunk || timestamp_be8). The signature covers
+	// that hash through the content-hash chain. A trailer with no new bytes
+	// does not enter a chunk hash.
+	TimestampUnixMs int64 `protobuf:"varint,5,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ChatFrame) Reset() {
@@ -316,6 +321,13 @@ func (x *ChatFrame) GetStreamBytes() uint64 {
 func (x *ChatFrame) GetTokenCount() uint64 {
 	if x != nil {
 		return x.TokenCount
+	}
+	return 0
+}
+
+func (x *ChatFrame) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
 	}
 	return 0
 }
@@ -1475,13 +1487,14 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\x05nonce\x18\x02 \x01(\x04R\x05nonce\x128\n" +
 	"\apayload\x18\x03 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x12\x16\n" +
 	"\x06stream\x18\x04 \x01(\bR\x06stream\x127\n" +
-	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"w\n" +
+	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"\xa3\x01\n" +
 	"\tChatFrame\x12\x14\n" +
 	"\x05chunk\x18\x01 \x01(\fR\x05chunk\x12\x10\n" +
 	"\x03sig\x18\x02 \x01(\fR\x03sig\x12!\n" +
 	"\fstream_bytes\x18\x03 \x01(\x04R\vstreamBytes\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
-	"tokenCount\"\xbe\x03\n" +
+	"tokenCount\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\"\xbe\x03\n" +
 	"\x11HeightSyncSection\x12\x19\n" +
 	"\bchain_id\x18\x01 \x01(\tR\achainId\x12\x1d\n" +
 	"\n" +

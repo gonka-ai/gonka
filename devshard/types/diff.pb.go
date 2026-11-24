@@ -1011,10 +1011,13 @@ func (x *ErrorMissVoteContent) GetResponseHash() []byte {
 }
 
 // ChatFrameSignatureContent is what the executor signs on a peer RPC
-// ChatFrame. content_hash is the running hash over every uncompressed byte of
-// the Chat stream up to and including that frame, so the newest valid
-// signature covers the whole prefix. token_count is the content tokens in
-// that prefix. CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+// ChatFrame. content_hash is ChatFrameCombine of the previous content hash
+// (or the stream seed) and the hash of each uncompressed chunk since that
+// signature. The newest valid signature still covers the whole prefix. A
+// proof opens one chunk and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. Each chunk hash in
+// content_hash is the chunk bytes with the chunk's timestamp appended.
+// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
 type ChatFrameSignatureContent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`

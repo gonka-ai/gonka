@@ -115,7 +115,7 @@ type ChatFrameSink struct {
 	header  http.Header
 	status  int
 	gzip    *ChatGzipEmitter
-	send    func(chunk, sig []byte, streamBytes, tokenCount uint64) error
+	send    func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error
 	sendErr error
 	pending int
 	tail    [2]byte
@@ -165,12 +165,12 @@ var perEventChatFrames = &host.ChatFrameSchedule{Join: 1}
 // NewChatFrameSink emits one unsigned frame per finished event: the wire
 // shape a gateway that predates signed frames reads.
 func NewChatFrameSink(send func([]byte) error) *ChatFrameSink {
-	return NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64) error { return send(chunk) })
+	return NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64, _ int64) error { return send(chunk) })
 }
 
 // NewSignedChatFrameSink emits one unsigned frame per finished event unless
 // SignFrames sets a schedule and a signer first.
-func NewSignedChatFrameSink(send func(chunk, sig []byte, streamBytes, tokenCount uint64) error) *ChatFrameSink {
+func NewSignedChatFrameSink(send func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error) *ChatFrameSink {
 	sink := &ChatFrameSink{header: make(http.Header), send: send, schedule: perEventChatFrames}
 	sink.gzip = NewChatGzipEmitter(sink.emit)
 	return sink
@@ -623,20 +623,22 @@ func (s *ChatFrameSink) signedAny() bool {
 func (s *ChatFrameSink) emit(chunk []byte) error {
 	sign := s.signNext
 	s.signNext = false
+	timestamp := chatFrameNow()
 	if s.signer == nil {
-		return s.send(chunk, nil, 0, 0)
+		return s.send(chunk, nil, 0, 0, timestamp)
 	}
 	// Every wire frame is one chunk, signed or not. The cursor lets the
-	// verifier hash that chunk on its own. The cursor is not signed.
-	s.signer.endChunk()
+	// verifier hash that chunk on its own. The cursor is not signed. The
+	// timestamp is: it is appended to the chunk before the chunk is hashed.
+	s.signer.endChunk(timestamp)
 	if !sign || !s.signer.hasUnsigned() {
-		return s.send(chunk, nil, s.signer.streamBytes, 0)
+		return s.send(chunk, nil, s.signer.streamBytes, 0, timestamp)
 	}
-	sig, streamBytes, err := s.signer.sign(s.signTokens)
+	sig, streamBytes, err := s.signer.sign(s.signTokens, timestamp)
 	if err != nil {
 		return err
 	}
-	return s.send(chunk, sig, streamBytes, s.signTokens)
+	return s.send(chunk, sig, streamBytes, s.signTokens, timestamp)
 }
 
 func (s *ChatFrameSink) Close() error {
