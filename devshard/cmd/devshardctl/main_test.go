@@ -87,7 +87,7 @@ func TestBuildGatewayRuntimesDeactivatesMissingEscrow(t *testing.T) {
 		gatewayRuntimeBuilder = savedBuilder
 	})
 
-	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 	require.Equal(t, "24", runtimes[0].id)
@@ -139,7 +139,7 @@ func TestBuildGatewayRuntimesDeactivatesMissingPrivateKey(t *testing.T) {
 		gatewayRuntimeBuilder = savedBuilder
 	})
 
-	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
 	require.Equal(t, "24", runtimes[0].id)
@@ -183,7 +183,7 @@ func TestBuildGatewayRuntimesPreservesActiveOnOtherErrors(t *testing.T) {
 		gatewayRuntimeBuilder = savedBuilder
 	})
 
-	_, _, err = buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	_, _, err = buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 	require.Error(t, err)
 
 	reloaded, ok, err := store.LoadState(context.Background())
@@ -231,7 +231,7 @@ func TestBuildGatewayRuntimesDeactivatesUnrecoverableLocalState(t *testing.T) {
 		log.SetFlags(previousFlags)
 	})
 
-	runtimes, skipped, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	runtimes, skipped, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 
 	require.NoError(t, err)
 	require.Len(t, runtimes, 1)
@@ -291,7 +291,7 @@ func TestBuildGatewayRuntimesKeepsCreateStorageSessionFailureFatal(t *testing.T)
 	}
 	t.Cleanup(func() { gatewayRuntimeBuilder = savedBuilder })
 
-	_, skipped, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	_, skipped, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 
 	require.ErrorContains(t, err, "create storage session")
 	require.Empty(t, skipped)
@@ -336,7 +336,7 @@ func TestBuildGatewayRuntimesFailsWhenRecoveryQuarantineCannotPersist(t *testing
 	}
 	t.Cleanup(func() { gatewayRuntimeBuilder = savedBuilder })
 
-	_, _, err = buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	_, _, err = buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 
 	require.ErrorContains(t, err, "deactivate devshard 12")
 	require.ErrorContains(t, err, "forced quarantine persistence failure")
@@ -386,7 +386,7 @@ func measurePeakRuntimeBuildConcurrency(t *testing.T, n int) int64 {
 	}
 	t.Cleanup(func() { gatewayRuntimeBuilder = savedBuilder })
 
-	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 	require.NoError(t, err)
 	require.Len(t, runtimes, n)
 	return peakInFlight.Load()
@@ -466,7 +466,7 @@ func TestBuildGatewayRuntimesBoundedFanoutSurvivesRateLimitingLCD(t *testing.T) 
 	}
 	t.Cleanup(func() { gatewayRuntimeBuilder = savedBuilder })
 
-	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t))
+	runtimes, _, err := buildGatewayRuntimes(context.Background(), store, &state, t.TempDir(), NewPerfTracker(nil), dialTestChainGRPC(t), nil)
 
 	require.False(t, rateLimited.Load(), "fan-out exceeded the chain's concurrency tolerance and tripped a 429")
 	require.NoError(t, err, "bounded startup must survive a rate-limiting chain")

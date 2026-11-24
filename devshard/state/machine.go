@@ -15,6 +15,7 @@ import (
 
 	"devshard/heightsync"
 	"devshard/logging"
+	"devshard/observability"
 	"devshard/signing"
 	"devshard/storage"
 	"devshard/types"
@@ -149,6 +150,12 @@ type StateMachine struct {
 	// flushes to heightSyncMarks. A rejected apply discards the buffer.
 	marksDeferred *[]heightsync.AttributableMark
 
+	// strikesDeferred buffers structural-strike WARN/metrics the same way.
+	// A live apply emits them on success. A trial apply (ValidateDiff /
+	// PreviewLocalBestEffort) keeps them on ValidatedDiff and CommitValidated
+	// emits them. Replay and a skipped commit discard them.
+	strikesDeferred *[]structuralStrikeNote
+
 	// journal is the undo log of the apply in progress, nil between applies.
 	// Set only while sm.mu is held.
 	journal *mutationJournal
@@ -185,6 +192,7 @@ type ValidatedDiff struct {
 	journal   *mutationJournal
 	obs       []deferredObsWrite
 	marks     []heightsync.AttributableMark
+	strikes   []structuralStrikeNote
 }
 
 // Nonce reports the nonce this validated diff will commit.
@@ -365,18 +373,21 @@ func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 
 	var obs []deferredObsWrite
 	var marks []heightsync.AttributableMark
+	var strikes []structuralStrikeNote
 	sm.obsDeferred = &obs
 	sm.marksDeferred = &marks
+	sm.strikesDeferred = &strikes
 	root, j, err := sm.applyCoreJournaled(diff.Nonce, diff.Txs, diff.PostStateRoot, "host")
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
+	sm.strikesDeferred = nil
 	if err != nil {
 		// applyCore undoes its journal on every error path.
 		return nil, err
 	}
 	warmAfter := copyStringMap(sm.state.WarmKeys)
 	sm.detachJournalLocked(j)
-	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, nonce: diff.Nonce, journal: j, obs: obs, marks: marks}, nil
+	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, nonce: diff.Nonce, journal: j, obs: obs, marks: marks, strikes: strikes}, nil
 }
 
 // ValidateDiffs is ValidateDiff for a contiguous run. Each diff is
@@ -405,18 +416,21 @@ func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, err
 	for _, diff := range diffs {
 		var obs []deferredObsWrite
 		var marks []heightsync.AttributableMark
+		var strikes []structuralStrikeNote
 		sm.obsDeferred = &obs
 		sm.marksDeferred = &marks
+		sm.strikesDeferred = &strikes
 		root, j, err := sm.applyCoreJournaled(diff.Nonce, diff.Txs, diff.PostStateRoot, "host")
 		sm.obsDeferred = nil
 		sm.marksDeferred = nil
+		sm.strikesDeferred = nil
 		if err != nil {
 			return out, err
 		}
 		warmAfter := copyStringMap(sm.state.WarmKeys)
 		sm.detachJournalLocked(j)
 		sm.installJournalLocked(j)
-		out = append(out, &ValidatedDiff{Root: root, WarmAfter: warmAfter, nonce: diff.Nonce, journal: j, obs: obs, marks: marks})
+		out = append(out, &ValidatedDiff{Root: root, WarmAfter: warmAfter, nonce: diff.Nonce, journal: j, obs: obs, marks: marks, strikes: strikes})
 	}
 	return out, sigErr
 }
@@ -489,18 +503,21 @@ func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.Devsha
 
 	var obs []deferredObsWrite
 	var marks []heightsync.AttributableMark
+	var strikes []structuralStrikeNote
 	sm.obsDeferred = &obs
 	sm.marksDeferred = &marks
+	sm.strikesDeferred = &strikes
 	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs)
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
+	sm.strikesDeferred = nil
 	if err != nil {
 		// localBestEffortLocked undoes its journal on every error path.
 		return nil, err
 	}
 	warmAfter := copyStringMap(sm.state.WarmKeys)
 	sm.detachJournalLocked(j)
-	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
+	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks, strikes: strikes}, nil
 }
 
 // CommitValidated installs a previously validated diff's post-state and flushes
@@ -522,6 +539,7 @@ func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	sm.redoJournalLocked(vd.journal)
 	sm.flushDeferredObsLocked(vd.obs)
 	sm.heightSyncMarks.AppendAll(vd.marks)
+	emitStructuralStrikes(vd.strikes)
 	return true
 }
 
@@ -613,6 +631,8 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 
 	scope := sm.pushMarkScopeLocked()
 	defer scope.discard()
+	strikeScope := sm.pushStrikeScopeLocked()
+	defer strikeScope.discard()
 
 	// Fee charging and root computation stay atomic with this nonce, matching
 	// applyCore: every error return below is undone by closeJournalLocked.
@@ -721,6 +741,7 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		"config_fee_per_nonce", sm.state.Config.FeePerNonce,
 	)
 	scope.commit()
+	strikeScope.commit()
 	j.kept = true
 	return root, applied, j, nil
 }
@@ -735,10 +756,17 @@ func (sm *StateMachine) applyTxAtomicLocked(tx *types.DevshardTx, nonce uint64) 
 	if sm.marksDeferred != nil {
 		marksLen = len(*sm.marksDeferred)
 	}
+	strikesLen := 0
+	if sm.strikesDeferred != nil {
+		strikesLen = len(*sm.strikesDeferred)
+	}
 	if err := sm.applyTx(tx, nonce); err != nil {
 		sm.rollbackSavepointLocked(sp)
 		if sm.marksDeferred != nil {
 			*sm.marksDeferred = (*sm.marksDeferred)[:marksLen]
+		}
+		if sm.strikesDeferred != nil {
+			*sm.strikesDeferred = (*sm.strikesDeferred)[:strikesLen]
 		}
 		return err
 	}
@@ -799,6 +827,79 @@ func (s *markScope) commit() {
 	s.discard()
 }
 
+// structuralStrikeNote is the WARN/metric payload for one applied strike.
+// It is not part of the state root.
+type structuralStrikeNote struct {
+	kind            string
+	escrowID        string
+	inferenceID     uint64
+	executorSlot    uint32
+	executorAddress string
+	strikeWeight    uint32
+}
+
+// strikeScope buffers structural-strike notes for one apply. If the caller
+// already installed strikesDeferred (ValidateDiff / Preview), this is a no-op
+// wrapper and the caller emits on CommitValidated. Otherwise notes are held
+// until commit() on a successful live apply.
+type strikeScope struct {
+	sm    *StateMachine
+	owned bool
+	buf   []structuralStrikeNote
+	done  bool
+}
+
+func (sm *StateMachine) pushStrikeScopeLocked() *strikeScope {
+	s := &strikeScope{sm: sm}
+	if sm.strikesDeferred == nil {
+		sm.strikesDeferred = &s.buf
+		s.owned = true
+	}
+	return s
+}
+
+func (s *strikeScope) discard() {
+	if s == nil || s.done {
+		return
+	}
+	s.done = true
+	if s.owned {
+		s.sm.strikesDeferred = nil
+	}
+}
+
+func (s *strikeScope) commit() {
+	if s == nil || s.done {
+		return
+	}
+	if s.owned {
+		emitStructuralStrikes(s.buf)
+	}
+	s.discard()
+}
+
+func (sm *StateMachine) noteStructuralStrikeLocked(n structuralStrikeNote) {
+	if sm.replayingPersisted || sm.strikesDeferred == nil {
+		return
+	}
+	*sm.strikesDeferred = append(*sm.strikesDeferred, n)
+}
+
+func emitStructuralStrikes(notes []structuralStrikeNote) {
+	for _, n := range notes {
+		logging.Warn("structural strike applied",
+			"subsystem", "state",
+			"kind", n.kind,
+			"escrow_id", n.escrowID,
+			"inference_id", n.inferenceID,
+			"executor_slot", n.executorSlot,
+			"executor_address", n.executorAddress,
+			"strike_weight", n.strikeWeight,
+		)
+		observability.IncStructuralStrike(n.kind)
+	}
+}
+
 // applyCore validates nonce, applies txs, updates nonce, and returns the state root.
 // If postStateRoot is non-nil, the computed root must match; on mismatch the entire
 // operation is rolled back (including nonce) and an error is returned.
@@ -840,6 +941,8 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 
 	scope := sm.pushMarkScopeLocked()
 	defer scope.discard()
+	strikeScope := sm.pushStrikeScopeLocked()
+	defer strikeScope.discard()
 
 	if err := sm.checkLogPlaneLocked(nonce, txs); err != nil {
 		return nil, nil, err
@@ -939,6 +1042,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 
 	logging.Debug("applied diff", "subsystem", "state", "nonce", nonce, "txs", len(txs))
 	scope.commit()
+	strikeScope.commit()
 	j.kept = true
 	return root, j, nil
 }
@@ -1226,6 +1330,12 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 		return sm.applyTimeout(inner.TimeoutInference, diffNonce)
 	case *types.DevshardTx_ErrorMiss:
 		return sm.applyErrorMiss(inner.ErrorMiss)
+	case *types.DevshardTx_SignedError:
+		return sm.applySignedError(inner.SignedError)
+	case *types.DevshardTx_EmptyChunk:
+		return sm.applyEmptyChunk(inner.EmptyChunk)
+	case *types.DevshardTx_Challenge:
+		return sm.applyChallenge(inner.Challenge)
 	case *types.DevshardTx_RevealSeed:
 		return sm.applyRevealSeed(inner.RevealSeed)
 	case *types.DevshardTx_FinalizeRound:
@@ -1830,6 +1940,94 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference, diffNonce u
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// applyChallenge invalidates an inference from strike votes on a structural
+// kind: EMPTY_CHUNK, SIGNED_COUNT_MISMATCH, TOKEN_COUNT, CONTEXT_LIMIT.
+// UNSPECIFIED and VALIDATION are refused; validation stays on MsgValidation.
+// Accepts Started (Finish withheld — C10) or Finished. Soft / NONE votes are
+// refused; nothing is recorded below threshold so the gateway may retry.
+// There is no in-process protocol-name gate: the binary that contains
+// MsgChallenge only applies sessions bound to that protocol name.
+func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
+	if !types.StructuralChallengeKind(msg.GetKind()) {
+		return fmt.Errorf("%w: %s", types.ErrUnsupportedChallengeKind, msg.GetKind())
+	}
+	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
+	if !ok {
+		if sm.isInferenceEvictedFromLive(msg.InferenceId) {
+			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.InferenceId)
+		}
+		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+		// ok — Started when Finish was withheld; Finished for legacy / already applied
+	case types.StatusValidated, types.StatusChallenged, types.StatusInvalidated:
+		return fmt.Errorf("%w: challenge refuses status %d", types.ErrInvalidTransition, rec.Status)
+	default:
+		return fmt.Errorf("%w: challenge requires started or finished, got %d", types.ErrInvalidTransition, rec.Status)
+	}
+
+	strikeWeight := uint32(0)
+	seenAddrs := make(map[string]bool, len(msg.Votes))
+	for _, vote := range msg.Votes {
+		if vote.Fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("%w: challenge vote fault must be STRIKE, got %v", types.ErrInvalidVoteSig, vote.Fault)
+		}
+		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
+		if !ok {
+			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, vote.VoterSlot)
+		}
+		if seenAddrs[voterAddr] {
+			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
+		}
+		seenAddrs[voterAddr] = true
+		if voterAddr == sm.slotToAddress[rec.ExecutorSlot] {
+			return types.ErrSelfValidation
+		}
+
+		voteContent := &types.ChallengeVoteContent{
+			EscrowId:     sm.state.EscrowID,
+			InferenceId:  msg.InferenceId,
+			Kind:         msg.Kind,
+			Fault:        vote.Fault,
+			ResponseHash: rec.ResponseHash,
+		}
+		voteData, err := types.CanonicalSignedBytes(voteContent)
+		if err != nil {
+			return fmt.Errorf("marshal challenge vote: %w", err)
+		}
+		recovered, err := sm.verifier.RecoverAddress(voteData, vote.Signature)
+		if err != nil {
+			return fmt.Errorf("%w: vote from slot %d: %v", types.ErrInvalidVoteSig, vote.VoterSlot, err)
+		}
+		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
+			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
+				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
+		}
+		strikeWeight += sm.addressToSlotCount[voterAddr]
+	}
+
+	threshold := sm.state.Config.VoteThreshold
+	if strikeWeight <= threshold {
+		return fmt.Errorf("%w: need >%d strike votes, got %d", types.ErrInsufficientVotes, threshold, strikeWeight)
+	}
+
+	if err := sm.invalidateLocked(rec); err != nil {
+		return err
+	}
+
+	sm.noteStructuralStrikeLocked(structuralStrikeNote{
+		kind:            types.StructuralStrikeKindLabel(msg.Kind),
+		escrowID:        sm.state.EscrowID,
+		inferenceID:     msg.InferenceId,
+		executorSlot:    rec.ExecutorSlot,
+		executorAddress: sm.slotToAddress[rec.ExecutorSlot],
+		strikeWeight:    strikeWeight,
+	})
+
+	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
+}
+
 func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1882,6 +2080,85 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 		return fmt.Errorf("%w: need >%d accept votes, got %d", types.ErrInsufficientVotes, threshold, acceptCount)
 	}
 
+	if err := sm.missFinishedLocked(rec, msg.InferenceId, "error_miss"); err != nil {
+		return err
+	}
+	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
+}
+
+func (sm *StateMachine) applySignedError(msg *types.MsgSignedError) error {
+	rec, ok := sm.inferenceForWriteLocked(msg.GetInferenceId())
+	if !ok {
+		if sm.isInferenceEvictedFromLive(msg.GetInferenceId()) {
+			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.GetInferenceId())
+		}
+		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.GetInferenceId())
+	}
+	if rec.Status != types.StatusFinished {
+		return fmt.Errorf("%w: signed error requires finished, got %d", types.ErrInvalidTransition, rec.Status)
+	}
+	frame := msg.GetFrame()
+	if frame.GetInferenceId() != msg.GetInferenceId() {
+		return fmt.Errorf("signed error frame inference does not match")
+	}
+	allowed := func(addr string) bool {
+		return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+	}
+	if err := CheckSignedError(sm.state.EscrowID, rec.PromptHash, rec.ResponseHash, rec.ServedHash, msg.GetEvent(), msg.GetResponse(), frame, allowed); err != nil {
+		return err
+	}
+	if err := sm.missFinishedLocked(rec, msg.GetInferenceId(), "signed_error"); err != nil {
+		return err
+	}
+	return sm.updateCommittedEntryLocked(msg.GetInferenceId(), rec)
+}
+
+func (sm *StateMachine) applyEmptyChunk(msg *types.MsgEmptyChunk) error {
+	rec, ok := sm.inferenceForWriteLocked(msg.GetInferenceId())
+	if !ok {
+		if sm.isInferenceEvictedFromLive(msg.GetInferenceId()) {
+			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.GetInferenceId())
+		}
+		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.GetInferenceId())
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	case types.StatusValidated, types.StatusChallenged, types.StatusInvalidated:
+		return fmt.Errorf("%w: empty chunk refuses status %d", types.ErrInvalidTransition, rec.Status)
+	default:
+		return fmt.Errorf("%w: empty chunk requires started or finished, got %d", types.ErrInvalidTransition, rec.Status)
+	}
+	span := msg.GetSpan()
+	if len(span.GetSpanBytes()) > types.RevealedChunkCap(sm.state.Config.ChatFrameJoin) {
+		return fmt.Errorf("empty chunk exceeds the chunk cap")
+	}
+	if cur := span.GetCur(); cur.GetInferenceId() != msg.GetInferenceId() {
+		return fmt.Errorf("empty chunk span inference does not match")
+	}
+	allowed := func(addr string) bool {
+		return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+	}
+	fault, err := EmptyChunkFault(span, rec.PromptHash, allowed)
+	if err != nil {
+		return err
+	}
+	if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		return fmt.Errorf("empty chunk span is not a strike")
+	}
+	if err := sm.invalidateLocked(rec); err != nil {
+		return err
+	}
+	sm.noteStructuralStrikeLocked(structuralStrikeNote{
+		kind:            types.StructuralStrikeKindLabel(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK),
+		escrowID:        sm.state.EscrowID,
+		inferenceID:     msg.GetInferenceId(),
+		executorSlot:    rec.ExecutorSlot,
+		executorAddress: sm.slotToAddress[rec.ExecutorSlot],
+	})
+	return sm.updateCommittedEntryLocked(msg.GetInferenceId(), rec)
+}
+
+func (sm *StateMachine) missFinishedLocked(rec *types.InferenceRecord, inferenceID uint64, reason string) error {
 	rec.Status = types.StatusTimedOut
 	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
 	hs.Missed++
@@ -1901,13 +2178,38 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	} else {
 		hs.Validated -= passes
 	}
-
 	logging.Debug("inference -> timed_out", "subsystem", "state",
-		"inference_id", msg.InferenceId,
+		"inference_id", inferenceID,
 		"executor_slot", rec.ExecutorSlot,
-		"reason", "error_miss",
+		"reason", reason,
 	)
-	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
+	return nil
+}
+
+func (sm *StateMachine) invalidateLocked(rec *types.InferenceRecord) error {
+	fromStarted := rec.Status == types.StatusStarted
+	rec.Status = types.StatusInvalidated
+	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
+	hs.Invalid++
+	if fromStarted {
+		sm.state.Balance += rec.ReservedCost
+		return nil
+	}
+	sm.state.Balance += rec.ActualCost
+	if hs.Cost < rec.ActualCost {
+		hs.Cost = 0
+	} else {
+		hs.Cost -= rec.ActualCost
+	}
+	if hs.Finished > 0 {
+		hs.Finished--
+	}
+	if passes := rec.ValidatedBy.Count(); hs.Validated < passes {
+		hs.Validated = 0
+	} else {
+		hs.Validated -= passes
+	}
+	return nil
 }
 
 func (sm *StateMachine) applyRevealSeed(msg *types.MsgRevealSeed) error {

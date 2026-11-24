@@ -323,14 +323,19 @@ type Session struct {
 	// must not be drained by a concurrent composeDiffLocked (heartbeat,
 	// PrepareInference, unrelated SendPendingDiff). HandleErrorMiss pins
 	// the nonce for the vote round and compose so Finish+ErrorMiss land together.
-	pinnedFinishIDs  map[uint64]int
-	signatures       map[uint64]map[uint32][]byte // nonce -> slotID -> sig
-	signatureSigners map[uint64]map[uint32]cachedSignatureSigner
-	store            storage.Storage          // optional persistent storage
-	nonceStates      map[uint64]*nonceOutcome // nonce -> protocol outcome
-	confirmWait      chan struct{}            // closed when a receipt is queued, so a refusal wait can stop
-	verifierQueue    *verifierHostQueue       // per-verifier RPC limiter for timeout votes
-	diffObserver     func(types.Diff)
+	pinnedFinishIDs map[uint64]int
+	// strikeWithholdIDs holds inferences whose Finish must stay out of every
+	// compose, including an error-miss compose that passes includePinned.
+	// It does not hold MsgErrorMiss. Release clears an id only when
+	// WithholdFinishForStrike put it here.
+	strikeWithholdIDs map[uint64]struct{}
+	signatures        map[uint64]map[uint32][]byte // nonce -> slotID -> sig
+	signatureSigners  map[uint64]map[uint32]cachedSignatureSigner
+	store             storage.Storage          // optional persistent storage
+	nonceStates       map[uint64]*nonceOutcome // nonce -> protocol outcome
+	confirmWait       chan struct{}            // closed when a receipt is queued, so a refusal wait can stop
+	verifierQueue     *verifierHostQueue       // per-verifier RPC limiter for timeout votes
+	diffObserver      func(types.Diff)
 
 	// sigsTrimmedThrough is the highest nonce whose signatures may be missing
 	// from s.signatures. signaturesAtLocked reads those nonces from the store.
@@ -473,6 +478,11 @@ type Session struct {
 	quietSettleDelay  time.Duration
 	quietSettle       *time.Timer
 	quietSettleClosed bool
+
+	// challengeSettle is the one decision between strike collection and
+	// Finalize. challengeInFlight is the inference ids inside RunChallenge.
+	challengeSettle   sync.Mutex
+	challengeInFlight map[uint64]struct{}
 }
 
 // SessionOption configures optional Session behavior.
@@ -611,26 +621,28 @@ func NewSession(
 		addrToSlots[s.ValidatorAddress] = append(addrToSlots[s.ValidatorAddress], s.SlotID)
 	}
 	sess := &Session{
-		sm:               sm,
-		signer:           signer,
-		verifier:         verifier,
-		warmChecks:       make(map[warmCheckKey]*warmCheckResult),
-		escrowID:         escrowID,
-		group:            group,
-		addrToSlots:      addrToSlots,
-		participantKeys:  make([]string, len(group)),
-		clients:          clients,
-		hostSyncNonce:    make(map[int]uint64),
-		catchingUp:       make([]atomic.Int32, len(group)),
-		pendingTxKeys:    make(map[string]struct{}),
-		appliedTxKeys:    make(map[string]struct{}),
-		pinnedFinishIDs:  make(map[uint64]int),
-		signatures:       make(map[uint64]map[uint32][]byte),
-		signatureSigners: make(map[uint64]map[uint32]cachedSignatureSigner),
-		nonceStates:      make(map[uint64]*nonceOutcome),
-		confirmWait:      make(chan struct{}),
-		verifierQueue:    SharedVerifierQueue,
-		diffObserver:     func(types.Diff) {},
+		sm:                sm,
+		signer:            signer,
+		verifier:          verifier,
+		warmChecks:        make(map[warmCheckKey]*warmCheckResult),
+		escrowID:          escrowID,
+		group:             group,
+		addrToSlots:       addrToSlots,
+		participantKeys:   make([]string, len(group)),
+		clients:           clients,
+		hostSyncNonce:     make(map[int]uint64),
+		catchingUp:        make([]atomic.Int32, len(group)),
+		pendingTxKeys:     make(map[string]struct{}),
+		appliedTxKeys:     make(map[string]struct{}),
+		pinnedFinishIDs:   make(map[uint64]int),
+		strikeWithholdIDs: make(map[uint64]struct{}),
+		challengeInFlight: make(map[uint64]struct{}),
+		signatures:        make(map[uint64]map[uint32][]byte),
+		signatureSigners:  make(map[uint64]map[uint32]cachedSignatureSigner),
+		nonceStates:       make(map[uint64]*nonceOutcome),
+		confirmWait:       make(chan struct{}),
+		verifierQueue:     SharedVerifierQueue,
+		diffObserver:      func(types.Diff) {},
 		//TODO: check if we should move it from Session
 		signatureCollectMaxRetries:  3,
 		signatureCollectBaseDelay:   2 * time.Second,
@@ -675,12 +687,18 @@ func txPriority(tx *types.DevshardTx) int {
 		return 0
 	case *types.DevshardTx_FinishInference:
 		return 1
-	case *types.DevshardTx_Validation:
+	case *types.DevshardTx_SignedError:
 		return 2
-	case *types.DevshardTx_ValidationVote:
+	case *types.DevshardTx_EmptyChunk:
+		return 2
+	case *types.DevshardTx_Challenge:
+		return 2
+	case *types.DevshardTx_Validation:
 		return 3
-	default:
+	case *types.DevshardTx_ValidationVote:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -1264,7 +1282,8 @@ type PreparedInference struct {
 	isProbe   bool
 	// onSend, when set, runs once the catch-up is done, right before the
 	// request goes out.
-	onSend func()
+	onSend         func()
+	onChatEvidence func(host.ChatEvidenceSnapshot)
 }
 
 // NeedsCatchUp reports whether SendOnly must first run a chunked catch-up.
@@ -1273,6 +1292,12 @@ func (p *PreparedInference) NeedsCatchUp() bool { return p.farBehind }
 // OnSend registers fn to run once SendOnly has finished any catch-up and is
 // about to send the request. Set it before SendOnly.
 func (p *PreparedInference) OnSend(fn func()) { p.onSend = fn }
+
+// OnChatEvidence registers fn for tail, violation, and close updates from the
+// frame verifier. Set it before SendOnly.
+func (p *PreparedInference) OnChatEvidence(fn func(host.ChatEvidenceSnapshot)) {
+	p.onChatEvidence = fn
+}
 
 // HostBinding describes the host slot that the next nonce will be
 // dispatched to. It is supplied to ParamsForHost so the chooser can make
@@ -1338,7 +1363,9 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 
 	candidates := make([]*types.DevshardTx, 0, len(pending)+len(extraTxs))
 	candidates = append(candidates, pending...)
-	candidates = append(candidates, extraTxs...)
+	for _, tx := range extraTxs {
+		candidates = s.admitExtraLocked(candidates, tx)
+	}
 
 	hasStart := false
 	for _, tx := range candidates {
@@ -1454,6 +1481,34 @@ func (s *Session) UnpinPendingFinish(inferenceID uint64) {
 	s.unpinPendingFinish(inferenceID)
 }
 
+// WithholdFinishForStrike keeps Finish out of compose when the gateway has
+// strike-eligible evidence (C10). It does not take the error-miss pin.
+// Soft WARN-only mismatches must not call this.
+func (s *Session) WithholdFinishForStrike(inferenceID uint64) bool {
+	if s == nil || s.sm == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.strikeWithholdIDs == nil {
+		s.strikeWithholdIDs = make(map[uint64]struct{})
+	}
+	s.strikeWithholdIDs[inferenceID] = struct{}{}
+	return true
+}
+
+// ReleaseStrikeFinishWithhold drops a strike hold taken by
+// WithholdFinishForStrike. A release with no matching hold leaves the
+// error-miss pin unchanged.
+func (s *Session) ReleaseStrikeFinishWithhold(inferenceID uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.strikeWithholdIDs, inferenceID)
+}
+
 func (s *Session) unpinPendingFinish(inferenceID uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1511,6 +1566,12 @@ func (s *Session) splitPendingForComposeLocked(includePinned []uint64) (candidat
 		include[id] = struct{}{}
 	}
 	for _, tx := range s.pendingTxs {
+		if id, isFinish := finishInferenceID(tx); isFinish {
+			if _, withheld := s.strikeWithholdIDs[id]; withheld {
+				held = append(held, tx)
+				continue
+			}
+		}
 		if id, ok := errorMissPendingID(tx); ok && s.pinnedFinishIDs[id] > 0 {
 			if _, ok := include[id]; !ok {
 				held = append(held, tx)
@@ -1630,6 +1691,14 @@ func (s *Session) executorSlotLocked(inferenceID uint64) (uint32, bool) {
 		return 0, false
 	}
 	return s.group[inferenceID%uint64(len(s.group))].SlotID, true
+}
+
+// EscrowID is the escrow this session sequences.
+func (s *Session) EscrowID() string {
+	if s == nil {
+		return ""
+	}
+	return s.escrowID
 }
 
 func (s *Session) nowLocked() time.Time {
@@ -1976,6 +2045,7 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 		ChatFrames:                   p.params.ChatFrames,
 		PromptHash:                   p.promptHash,
 		FrameSignerAllowed:           s.frameSignerAllowed(p.hostIdx),
+		OnChatEvidence:               p.onChatEvidence,
 	}, stream, func(partial *host.HostResponse) {
 		if s.confirmStartOnReceipt(p.diff.Nonce, partial) && receiptHandler != nil {
 			receiptHandler()
@@ -2461,8 +2531,8 @@ func (s *Session) SyncHosts(ctx context.Context) error {
 // diffs created. Sends catch-up diffs so every host reaches the final
 // nonce and signs the same state.
 func (s *Session) Finalize(ctx context.Context) error {
-	if !s.finalizeInFlight.CompareAndSwap(false, true) {
-		return fmt.Errorf("finalize already in progress")
+	if err := s.beginFinalize(); err != nil {
+		return err
 	}
 	defer s.finalizeInFlight.Store(false)
 
@@ -2608,6 +2678,16 @@ func devshardTxKey(tx *types.DevshardTx) string {
 			return ""
 		}
 		return fmt.Sprintf("height_ack:%d:%d", inner.HeightAck.RefNonce, inner.HeightAck.SlotId)
+	case *types.DevshardTx_EmptyChunk:
+		if inner.EmptyChunk == nil {
+			return ""
+		}
+		return fmt.Sprintf("empty_chunk:%d", inner.EmptyChunk.InferenceId)
+	case *types.DevshardTx_SignedError:
+		if inner.SignedError == nil {
+			return ""
+		}
+		return fmt.Sprintf("signed_error:%d", inner.SignedError.InferenceId)
 	default:
 		return ""
 	}
@@ -2662,6 +2742,28 @@ func (s *Session) addPendingTx(tx *types.DevshardTx) {
 		s.pendingTxKeys[key] = struct{}{}
 	}
 	s.pendingTxs = append(s.pendingTxs, tx)
+}
+
+// admitExtraLocked appends tx unless its dedup key is already in candidates,
+// already pending, or already in the journal. A tx with no key is always
+// appended. Caller holds s.mu.
+func (s *Session) admitExtraLocked(candidates []*types.DevshardTx, tx *types.DevshardTx) []*types.DevshardTx {
+	if tx == nil {
+		return candidates
+	}
+	key := devshardTxKey(tx)
+	if key == "" {
+		return append(candidates, tx)
+	}
+	if s.txKeyQueuedOrApplied(key) {
+		return candidates
+	}
+	for _, have := range candidates {
+		if devshardTxKey(have) == key {
+			return candidates
+		}
+	}
+	return append(candidates, tx)
 }
 
 func (s *Session) txKeyQueuedOrApplied(key string) bool {
@@ -3559,6 +3661,141 @@ func timeoutInferenceTx(inferenceID uint64, reason types.TimeoutReason, votes []
 	}
 }
 
+// SubmitSignedError puts Finish and MsgSignedError in one diff. There is no
+// vote round. The caller has already checked the event against the frame.
+func (s *Session) SubmitSignedError(ctx context.Context, nonce uint64, msg *types.MsgSignedError) (TimeoutResult, error) {
+	s.pinPendingFinish(nonce)
+	defer s.unpinPendingFinish(nonce)
+
+	result := TimeoutResult{Reason: "error"}
+	st := s.sm.SnapshotState()
+	if rec, ok := st.Inferences[nonce]; !ok {
+		return result, fmt.Errorf("signed error inference %d not found", nonce)
+	} else if rec.Status == types.StatusPending {
+		if err := s.SendPendingDiff(ctx); err != nil {
+			return result, fmt.Errorf("publish receipt before signed error: %w", err)
+		}
+	}
+	if rec, ok := s.sm.GetInference(nonce); ok && rec.Status == types.StatusTimedOut {
+		result.Accepted = true
+		return result, nil
+	}
+	tx := &types.DevshardTx{Tx: &types.DevshardTx_SignedError{SignedError: msg}}
+	_, sendErr := s.sendPendingDiff(ctx, []*types.DevshardTx{tx}, []uint64{nonce})
+	rec, ok := s.sm.GetInference(nonce)
+	if !ok || rec.Status != types.StatusTimedOut {
+		if sendErr != nil {
+			return result, fmt.Errorf("send signed-error diff: %w", sendErr)
+		}
+		return result, fmt.Errorf("inference %d signed error not applied", nonce)
+	}
+	result.Accepted = true
+	return result, sendErr
+}
+
+// QueueEmptyChunk withholds Finish and queues one MsgEmptyChunk when the span
+// is a strike. A second span for the same inference does not append another
+// tx. A proof already in the journal, or an inference that is no longer
+// Started or Finished, queues nothing. Returns whether a proof is pending.
+// RunChallenge is not called.
+func (s *Session) QueueEmptyChunk(hostIdx int, inferenceID uint64, span *types.ChatFrameSpanEvidence) bool {
+	if s == nil || s.sm == nil || span == nil {
+		return false
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	key := fmt.Sprintf("empty_chunk:%d", inferenceID)
+	s.mu.Lock()
+	if _, applied := s.appliedTxKeys[key]; applied {
+		s.mu.Unlock()
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	allowed := func(addr string) bool {
+		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
+	}
+	fault, err := state.EmptyChunkFault(span, rec.PromptHash, allowed)
+	if err != nil || fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		return false
+	}
+	s.WithholdFinishForStrike(inferenceID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_EmptyChunk{EmptyChunk: &types.MsgEmptyChunk{
+		InferenceId: inferenceID,
+		Span:        span,
+	}}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// RestoreEmptyChunks queues one empty-chunk proof for each live inference
+// whose durable evidence still holds a strike span. A proof already queued
+// or already in the journal is left as it is. rows come from the evidence
+// store after a gateway restart.
+func (s *Session) RestoreEmptyChunks(rows []host.ChallengeEvidence) {
+	if s == nil {
+		return
+	}
+	for _, ev := range rows {
+		if ev.Discarded || ev.InferenceID == 0 || len(ev.Violations) == 0 || s.sm == nil {
+			continue
+		}
+		slot, ok := s.sm.InferenceExecutorSlot(ev.InferenceID)
+		if !ok {
+			continue
+		}
+		for _, span := range ev.Violations {
+			if s.QueueEmptyChunk(int(slot), ev.InferenceID, span) {
+				break
+			}
+		}
+	}
+}
+
+// SignedErrorMessage returns the diff message when prefix is a capped signed
+// terminal error and envelope is the stored response the pending Finish
+// hashes. A Started record has empty response hashes, so those come from the
+// queued Finish. An oversized proof, a context-window error, and a frame that
+// does not cover prefix return nil so the caller keeps MsgErrorMiss.
+func (s *Session) SignedErrorMessage(hostIdx int, inferenceID uint64, prefix, envelope []byte, frame *types.ChatFrameEvidence) *types.MsgSignedError {
+	if s == nil || s.sm == nil || frame == nil {
+		return nil
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return nil
+	}
+	responseHash, servedHash := rec.ResponseHash, rec.ServedHash
+	if fin := s.pendingFinish(inferenceID).GetFinishInference(); fin != nil {
+		responseHash = fin.ResponseHash
+		servedHash = fin.ServedHash
+	}
+	allowed := func(addr string) bool {
+		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
+	}
+	if err := state.CheckSignedError(s.escrowID, rec.PromptHash, responseHash, servedHash, prefix, envelope, frame, allowed); err != nil {
+		return nil
+	}
+	return &types.MsgSignedError{
+		InferenceId: inferenceID,
+		Event:       append([]byte(nil), prefix...),
+		Response:    append([]byte(nil), envelope...),
+		Frame:       frame,
+	}
+}
+
 func errorMissTx(inferenceID uint64, votes []*types.ErrorMissVote) *types.DevshardTx {
 	return &types.DevshardTx{
 		Tx: &types.DevshardTx_ErrorMiss{ErrorMiss: &types.MsgErrorMiss{
@@ -3828,6 +4065,15 @@ func (s *Session) HostLabel(hostIdx int) string {
 		return fmt.Sprintf("%d", hostIdx)
 	}
 	return shortAddress(s.group[hostIdx].ValidatorAddress)
+}
+
+// HostValidatorAddress returns the full validator address for the host slot.
+// Finish and slot signatures use this same address.
+func (s *Session) HostValidatorAddress(hostIdx int) string {
+	if s == nil || hostIdx < 0 || hostIdx >= len(s.group) {
+		return ""
+	}
+	return s.group[hostIdx].ValidatorAddress
 }
 
 // SetParticipantKeys overrides the per-slot participant identifiers

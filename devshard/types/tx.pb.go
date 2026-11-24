@@ -70,6 +70,121 @@ func (TimeoutReason) EnumDescriptor() ([]byte, []int) {
 	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{0}
 }
 
+// ChallengeKind identifies the structural or validation dispute on the
+// unified gateway challenge bus. See unified-gateway-challenge-plan.md.
+type ChallengeKind int32
+
+const (
+	ChallengeKind_CHALLENGE_KIND_UNSPECIFIED           ChallengeKind = 0
+	ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK           ChallengeKind = 1
+	ChallengeKind_CHALLENGE_KIND_SIGNED_COUNT_MISMATCH ChallengeKind = 2
+	ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT           ChallengeKind = 3
+	ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT         ChallengeKind = 4
+	ChallengeKind_CHALLENGE_KIND_VALIDATION            ChallengeKind = 5
+)
+
+// Enum value maps for ChallengeKind.
+var (
+	ChallengeKind_name = map[int32]string{
+		0: "CHALLENGE_KIND_UNSPECIFIED",
+		1: "CHALLENGE_KIND_EMPTY_CHUNK",
+		2: "CHALLENGE_KIND_SIGNED_COUNT_MISMATCH",
+		3: "CHALLENGE_KIND_TOKEN_COUNT",
+		4: "CHALLENGE_KIND_CONTEXT_LIMIT",
+		5: "CHALLENGE_KIND_VALIDATION",
+	}
+	ChallengeKind_value = map[string]int32{
+		"CHALLENGE_KIND_UNSPECIFIED":           0,
+		"CHALLENGE_KIND_EMPTY_CHUNK":           1,
+		"CHALLENGE_KIND_SIGNED_COUNT_MISMATCH": 2,
+		"CHALLENGE_KIND_TOKEN_COUNT":           3,
+		"CHALLENGE_KIND_CONTEXT_LIMIT":         4,
+		"CHALLENGE_KIND_VALIDATION":            5,
+	}
+)
+
+func (x ChallengeKind) Enum() *ChallengeKind {
+	p := new(ChallengeKind)
+	*p = x
+	return p
+}
+
+func (x ChallengeKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ChallengeKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[1].Descriptor()
+}
+
+func (ChallengeKind) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[1]
+}
+
+func (x ChallengeKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ChallengeKind.Descriptor instead.
+func (ChallengeKind) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{1}
+}
+
+// ChallengeFault is the grade a host computed for a challenge vote.
+// OBSERVED is reserved for a future observe-mode challenge; apply refuses
+// anything other than STRIKE on MsgChallenge.
+type ChallengeFault int32
+
+const (
+	ChallengeFault_CHALLENGE_FAULT_UNSPECIFIED ChallengeFault = 0
+	ChallengeFault_CHALLENGE_FAULT_NONE        ChallengeFault = 1
+	ChallengeFault_CHALLENGE_FAULT_STRIKE      ChallengeFault = 2
+	ChallengeFault_CHALLENGE_FAULT_OBSERVED    ChallengeFault = 3 // reserved; not collected in this plan
+)
+
+// Enum value maps for ChallengeFault.
+var (
+	ChallengeFault_name = map[int32]string{
+		0: "CHALLENGE_FAULT_UNSPECIFIED",
+		1: "CHALLENGE_FAULT_NONE",
+		2: "CHALLENGE_FAULT_STRIKE",
+		3: "CHALLENGE_FAULT_OBSERVED",
+	}
+	ChallengeFault_value = map[string]int32{
+		"CHALLENGE_FAULT_UNSPECIFIED": 0,
+		"CHALLENGE_FAULT_NONE":        1,
+		"CHALLENGE_FAULT_STRIKE":      2,
+		"CHALLENGE_FAULT_OBSERVED":    3,
+	}
+)
+
+func (x ChallengeFault) Enum() *ChallengeFault {
+	p := new(ChallengeFault)
+	*p = x
+	return p
+}
+
+func (x ChallengeFault) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ChallengeFault) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[2].Descriptor()
+}
+
+func (ChallengeFault) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[2]
+}
+
+func (x ChallengeFault) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ChallengeFault.Descriptor instead.
+func (ChallengeFault) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{2}
+}
+
 type MsgStartInference struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId       uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
@@ -857,6 +972,128 @@ func (*MsgFinalizeRound) Descriptor() ([]byte, []int) {
 	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{10}
 }
 
+// MsgChallenge applies a strike-only structural (or validation-bus) challenge.
+// Votes must all carry fault=STRIKE; soft / NONE suspicions stay gateway-local.
+type MsgChallenge struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Kind          ChallengeKind          `protobuf:"varint,2,opt,name=kind,proto3,enum=devshard.v1.ChallengeKind" json:"kind,omitempty"`
+	Votes         []*ChallengeVote       `protobuf:"bytes,3,rep,name=votes,proto3" json:"votes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgChallenge) Reset() {
+	*x = MsgChallenge{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgChallenge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgChallenge) ProtoMessage() {}
+
+func (x *MsgChallenge) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgChallenge.ProtoReflect.Descriptor instead.
+func (*MsgChallenge) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *MsgChallenge) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgChallenge) GetKind() ChallengeKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ChallengeKind_CHALLENGE_KIND_UNSPECIFIED
+}
+
+func (x *MsgChallenge) GetVotes() []*ChallengeVote {
+	if x != nil {
+		return x.Votes
+	}
+	return nil
+}
+
+type ChallengeVote struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VoterSlot     uint32                 `protobuf:"varint,1,opt,name=voter_slot,json=voterSlot,proto3" json:"voter_slot,omitempty"`
+	Fault         ChallengeFault         `protobuf:"varint,2,opt,name=fault,proto3,enum=devshard.v1.ChallengeFault" json:"fault,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChallengeVote) Reset() {
+	*x = ChallengeVote{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChallengeVote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChallengeVote) ProtoMessage() {}
+
+func (x *ChallengeVote) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChallengeVote.ProtoReflect.Descriptor instead.
+func (*ChallengeVote) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ChallengeVote) GetVoterSlot() uint32 {
+	if x != nil {
+		return x.VoterSlot
+	}
+	return 0
+}
+
+func (x *ChallengeVote) GetFault() ChallengeFault {
+	if x != nil {
+		return x.Fault
+	}
+	return ChallengeFault_CHALLENGE_FAULT_UNSPECIFIED
+}
+
+func (x *ChallengeVote) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
 var File_devshard_v1_tx_proto protoreflect.FileDescriptor
 
 const file_devshard_v1_tx_proto_rawDesc = "" +
@@ -928,11 +1165,32 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12!\n" +
 	"\fproposer_sig\x18\x03 \x01(\fR\vproposerSig\x12\x1b\n" +
 	"\tescrow_id\x18\x04 \x01(\tR\bescrowId\"\x12\n" +
-	"\x10MsgFinalizeRound*\x85\x01\n" +
+	"\x10MsgFinalizeRound\"\x93\x01\n" +
+	"\fMsgChallenge\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12.\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1a.devshard.v1.ChallengeKindR\x04kind\x120\n" +
+	"\x05votes\x18\x03 \x03(\v2\x1a.devshard.v1.ChallengeVoteR\x05votes\"\x7f\n" +
+	"\rChallengeVote\x12\x1d\n" +
+	"\n" +
+	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x121\n" +
+	"\x05fault\x18\x02 \x01(\x0e2\x1b.devshard.v1.ChallengeFaultR\x05fault\x12\x1c\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature*\x85\x01\n" +
 	"\rTimeoutReason\x12\x1e\n" +
 	"\x1aTIMEOUT_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TIMEOUT_REASON_REFUSED\x10\x01\x12\x1c\n" +
-	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERRORB\x10Z\x0edevshard/typesb\x06proto3"
+	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERROR*\xda\x01\n" +
+	"\rChallengeKind\x12\x1e\n" +
+	"\x1aCHALLENGE_KIND_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aCHALLENGE_KIND_EMPTY_CHUNK\x10\x01\x12(\n" +
+	"$CHALLENGE_KIND_SIGNED_COUNT_MISMATCH\x10\x02\x12\x1e\n" +
+	"\x1aCHALLENGE_KIND_TOKEN_COUNT\x10\x03\x12 \n" +
+	"\x1cCHALLENGE_KIND_CONTEXT_LIMIT\x10\x04\x12\x1d\n" +
+	"\x19CHALLENGE_KIND_VALIDATION\x10\x05*\x85\x01\n" +
+	"\x0eChallengeFault\x12\x1f\n" +
+	"\x1bCHALLENGE_FAULT_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14CHALLENGE_FAULT_NONE\x10\x01\x12\x1a\n" +
+	"\x16CHALLENGE_FAULT_STRIKE\x10\x02\x12\x1c\n" +
+	"\x18CHALLENGE_FAULT_OBSERVED\x10\x03B\x10Z\x0edevshard/typesb\x06proto3"
 
 var (
 	file_devshard_v1_tx_proto_rawDescOnce sync.Once
@@ -946,31 +1204,38 @@ func file_devshard_v1_tx_proto_rawDescGZIP() []byte {
 	return file_devshard_v1_tx_proto_rawDescData
 }
 
-var file_devshard_v1_tx_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_devshard_v1_tx_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_devshard_v1_tx_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_devshard_v1_tx_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_devshard_v1_tx_proto_goTypes = []any{
 	(TimeoutReason)(0),          // 0: devshard.v1.TimeoutReason
-	(*MsgStartInference)(nil),   // 1: devshard.v1.MsgStartInference
-	(*MsgConfirmStart)(nil),     // 2: devshard.v1.MsgConfirmStart
-	(*MsgFinishInference)(nil),  // 3: devshard.v1.MsgFinishInference
-	(*MsgTimeoutInference)(nil), // 4: devshard.v1.MsgTimeoutInference
-	(*TimeoutVote)(nil),         // 5: devshard.v1.TimeoutVote
-	(*MsgErrorMiss)(nil),        // 6: devshard.v1.MsgErrorMiss
-	(*ErrorMissVote)(nil),       // 7: devshard.v1.ErrorMissVote
-	(*MsgValidation)(nil),       // 8: devshard.v1.MsgValidation
-	(*MsgValidationVote)(nil),   // 9: devshard.v1.MsgValidationVote
-	(*MsgRevealSeed)(nil),       // 10: devshard.v1.MsgRevealSeed
-	(*MsgFinalizeRound)(nil),    // 11: devshard.v1.MsgFinalizeRound
+	(ChallengeKind)(0),          // 1: devshard.v1.ChallengeKind
+	(ChallengeFault)(0),         // 2: devshard.v1.ChallengeFault
+	(*MsgStartInference)(nil),   // 3: devshard.v1.MsgStartInference
+	(*MsgConfirmStart)(nil),     // 4: devshard.v1.MsgConfirmStart
+	(*MsgFinishInference)(nil),  // 5: devshard.v1.MsgFinishInference
+	(*MsgTimeoutInference)(nil), // 6: devshard.v1.MsgTimeoutInference
+	(*TimeoutVote)(nil),         // 7: devshard.v1.TimeoutVote
+	(*MsgErrorMiss)(nil),        // 8: devshard.v1.MsgErrorMiss
+	(*ErrorMissVote)(nil),       // 9: devshard.v1.ErrorMissVote
+	(*MsgValidation)(nil),       // 10: devshard.v1.MsgValidation
+	(*MsgValidationVote)(nil),   // 11: devshard.v1.MsgValidationVote
+	(*MsgRevealSeed)(nil),       // 12: devshard.v1.MsgRevealSeed
+	(*MsgFinalizeRound)(nil),    // 13: devshard.v1.MsgFinalizeRound
+	(*MsgChallenge)(nil),        // 14: devshard.v1.MsgChallenge
+	(*ChallengeVote)(nil),       // 15: devshard.v1.ChallengeVote
 }
 var file_devshard_v1_tx_proto_depIdxs = []int32{
-	0, // 0: devshard.v1.MsgTimeoutInference.reason:type_name -> devshard.v1.TimeoutReason
-	5, // 1: devshard.v1.MsgTimeoutInference.votes:type_name -> devshard.v1.TimeoutVote
-	7, // 2: devshard.v1.MsgErrorMiss.votes:type_name -> devshard.v1.ErrorMissVote
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0,  // 0: devshard.v1.MsgTimeoutInference.reason:type_name -> devshard.v1.TimeoutReason
+	7,  // 1: devshard.v1.MsgTimeoutInference.votes:type_name -> devshard.v1.TimeoutVote
+	9,  // 2: devshard.v1.MsgErrorMiss.votes:type_name -> devshard.v1.ErrorMissVote
+	1,  // 3: devshard.v1.MsgChallenge.kind:type_name -> devshard.v1.ChallengeKind
+	15, // 4: devshard.v1.MsgChallenge.votes:type_name -> devshard.v1.ChallengeVote
+	2,  // 5: devshard.v1.ChallengeVote.fault:type_name -> devshard.v1.ChallengeFault
+	6,  // [6:6] is the sub-list for method output_type
+	6,  // [6:6] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_tx_proto_init() }
@@ -983,8 +1248,8 @@ func file_devshard_v1_tx_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_tx_proto_rawDesc), len(file_devshard_v1_tx_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   11,
+			NumEnums:      3,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

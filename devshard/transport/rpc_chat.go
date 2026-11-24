@@ -15,6 +15,7 @@ import (
 	"devshard/host"
 	"devshard/transport/rpcpb"
 	"devshard/transport/rpcpb/rpcpbconnect"
+	"devshard/types"
 )
 
 // chatReadyTimeout caps WaitReady for Chat and GetPayload. A dead origin
@@ -131,7 +132,14 @@ func (c *RPCClient) chatFrameVerifier(req host.HostRequest) *ChatFrameVerifier {
 	if req.Payload == nil || req.FrameSignerAllowed == nil || len(req.PromptHash) == 0 {
 		return nil
 	}
-	return NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
+	v := NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
+	if req.ChatFrames != nil {
+		v.SetSpanBudget(types.SpanEvidenceBudget(req.ChatFrames.Join, req.ChatFrames.SignEvery))
+	}
+	if req.OnChatEvidence != nil {
+		v.SetEvidenceSink(req.OnChatEvidence)
+	}
+	return v
 }
 
 // finishChatError refunds a server quota rejection (those arrive on the first
@@ -193,6 +201,8 @@ func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerS
 		if frames != nil {
 			frames.Close()
 			result.ChatFrames = frames.Check()
+			snap := frames.EvidenceSnapshot()
+			result.ChatEvidence = &snap
 		}
 	}
 	if err != nil && result != nil {

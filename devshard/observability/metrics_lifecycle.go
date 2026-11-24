@@ -71,8 +71,9 @@ var (
 
 	refusalChallengePages *prometheus.CounterVec
 	refusalChallengeBytes prometheus.Histogram
-	challengeDiffsTotal   *prometheus.CounterVec
-	challengeClaimRetries *prometheus.CounterVec
+	challengeDiffsTotal      *prometheus.CounterVec
+	challengeClaimRetries    *prometheus.CounterVec
+	structuralStrikeTotal    *prometheus.CounterVec
 
 	// Concrete counters resolved once so a request increments with one atomic.
 	pageOK           prometheus.Counter
@@ -328,6 +329,10 @@ func initRegistry() {
 		Name: "devshard_challenge_claim_retries_total",
 		Help: "Challenge claim retries by cause (claim_failed, gap).",
 	}, []string{"cause"})
+	structuralStrikeTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_structural_strike_total",
+		Help: "Applied structural strike challenges by kind (empty_chunk, signed_count, token_count, context_limit, validation).",
+	}, []string{"kind"})
 
 	registry.MustRegister(
 		inflight,
@@ -383,6 +388,7 @@ func initRegistry() {
 		refusalChallengeBytes,
 		challengeDiffsTotal,
 		challengeClaimRetries,
+		structuralStrikeTotal,
 	)
 	pageOK = refusalChallengePages.WithLabelValues("ok")
 	pageAnswered = refusalChallengePages.WithLabelValues("answered_error")
@@ -909,6 +915,26 @@ func ChallengeDiffCounter(outcome string) prometheus.Counter {
 		outcome = "claimed"
 	}
 	return challengeDiffsTotal.WithLabelValues(outcome)
+}
+
+// IncStructuralStrike counts one applied structural strike (log-only chain
+// effect until Step 16). kind is empty_chunk, signed_count, token_count,
+// context_limit, or validation.
+func IncStructuralStrike(kind string) {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	structuralStrikeTotal.WithLabelValues(kind).Inc()
+}
+
+// StructuralStrikeCounter is the structural-strike counter for tests.
+func StructuralStrikeCounter(kind string) prometheus.Counter {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	return structuralStrikeTotal.WithLabelValues(kind)
 }
 
 // ChallengeClaimRetryCounter is the claim-retry counter for tests.

@@ -244,6 +244,51 @@ func VerifyTimeoutResponseFromProto(r *rpcpb.VerifyTimeoutResponse) *VerifyTimeo
 	}
 }
 
+func VerifyChallengeRequestToProto(r VerifyChallengeRequest) *rpcpb.VerifyChallengeRequest {
+	return &rpcpb.VerifyChallengeRequest{
+		InferenceId: r.InferenceID,
+		Kind:        r.Kind,
+		Evidence:    r.Evidence,
+		Diffs:       diffsJSONToProto(r.Diffs),
+		FinishTx:    r.FinishTx,
+	}
+}
+
+func VerifyChallengeRequestFromProto(r *rpcpb.VerifyChallengeRequest) VerifyChallengeRequest {
+	if r == nil {
+		return VerifyChallengeRequest{}
+	}
+	return VerifyChallengeRequest{
+		InferenceID: r.GetInferenceId(),
+		Kind:        r.GetKind(),
+		Evidence:    r.GetEvidence(),
+		Diffs:       diffsJSONFromProto(r.GetDiffs()),
+		FinishTx:    r.GetFinishTx(),
+	}
+}
+
+func VerifyChallengeResponseToProto(r *VerifyChallengeResponse) *rpcpb.VerifyChallengeResponse {
+	if r == nil {
+		return nil
+	}
+	return &rpcpb.VerifyChallengeResponse{
+		Status:      r.Status,
+		RejectCause: r.RejectCause,
+		Vote:        r.Vote,
+	}
+}
+
+func VerifyChallengeResponseFromProto(r *rpcpb.VerifyChallengeResponse) *VerifyChallengeResponse {
+	if r == nil {
+		return nil
+	}
+	return &VerifyChallengeResponse{
+		Status:      r.GetStatus(),
+		RejectCause: r.GetRejectCause(),
+		Vote:        r.GetVote(),
+	}
+}
+
 // VerifyErrorMissRequestToProto is the Connect inner payload for VerifyErrorMiss.
 func VerifyErrorMissRequestToProto(r VerifyErrorMissRequest) *rpcpb.VerifyErrorMissRequest {
 	return &rpcpb.VerifyErrorMissRequest{

@@ -387,6 +387,17 @@ func buildServer(ctx context.Context, cfg hostConfig) (*transport.Server, *gossi
 	if receiptDelay > 0 {
 		serverOptions = append(serverOptions, transport.WithReceiptDelay(receiptDelay))
 	}
+	votes, err := host.OpenChallengeVoteStore(ctx, cfg.dataDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open challenge vote store: %w", err)
+	}
+	keepVotes := false
+	defer func() {
+		if !keepVotes {
+			_ = host.CloseChallengeStore(votes)
+		}
+	}()
+	serverOptions = append(serverOptions, transport.WithChallengeVoteStore(votes))
 	srv, err := transport.NewServer(h, store, verifier, cfg.userAddress, serverOptions...)
 	if err != nil {
 		return nil, nil, err
@@ -419,6 +430,8 @@ func buildServer(ctx context.Context, cfg hostConfig) (*transport.Server, *gossi
 	gsp := gossip.NewGossip(cfg.escrowID, uint32(cfg.hostIndex), gossipPeers, h.HostMempool(), gossip.WithSigAccumulator(h))
 	srv.SetGossip(gsp)
 
+	keepVotes = true
+	host.StartRetentionPruner(votes.PruneBefore, h.EvidenceRetention, host.ChallengePruneInterval)
 	return srv, gsp, nil
 }
 

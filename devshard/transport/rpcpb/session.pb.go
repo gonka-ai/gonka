@@ -948,6 +948,148 @@ func (x *VerifyErrorMissResponse) GetRejectCause() string {
 	return ""
 }
 
+// VerifyChallengeRequest asks a host to grade one structural kind.
+// Request bytes inside evidence are accepted only for CONTEXT_LIMIT branch A.
+// diffs are committed catch-up only. finish_tx is the withheld Finish: the host
+// authenticates it and signs that response hash, and does not apply it.
+type VerifyChallengeRequest struct {
+	state         protoimpl.MessageState         `protogen:"open.v1"`
+	InferenceId   uint64                         `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Kind          types.ChallengeKind            `protobuf:"varint,2,opt,name=kind,proto3,enum=devshard.v1.ChallengeKind" json:"kind,omitempty"`
+	Evidence      *types.VerifyChallengeEvidence `protobuf:"bytes,3,opt,name=evidence,proto3" json:"evidence,omitempty"`
+	Diffs         []*Diff                        `protobuf:"bytes,4,rep,name=diffs,proto3" json:"diffs,omitempty"`
+	FinishTx      []byte                         `protobuf:"bytes,5,opt,name=finish_tx,json=finishTx,proto3" json:"finish_tx,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyChallengeRequest) Reset() {
+	*x = VerifyChallengeRequest{}
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyChallengeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyChallengeRequest) ProtoMessage() {}
+
+func (x *VerifyChallengeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyChallengeRequest.ProtoReflect.Descriptor instead.
+func (*VerifyChallengeRequest) Descriptor() ([]byte, []int) {
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *VerifyChallengeRequest) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *VerifyChallengeRequest) GetKind() types.ChallengeKind {
+	if x != nil {
+		return x.Kind
+	}
+	return types.ChallengeKind(0)
+}
+
+func (x *VerifyChallengeRequest) GetEvidence() *types.VerifyChallengeEvidence {
+	if x != nil {
+		return x.Evidence
+	}
+	return nil
+}
+
+func (x *VerifyChallengeRequest) GetDiffs() []*Diff {
+	if x != nil {
+		return x.Diffs
+	}
+	return nil
+}
+
+func (x *VerifyChallengeRequest) GetFinishTx() []byte {
+	if x != nil {
+		return x.FinishTx
+	}
+	return nil
+}
+
+// VerifyChallengeResponse is pending, reject(cause), or a signed vote.
+// status is "pending", "reject", or "vote". NONE and STRIKE votes are signed.
+type VerifyChallengeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	RejectCause   string                 `protobuf:"bytes,2,opt,name=reject_cause,json=rejectCause,proto3" json:"reject_cause,omitempty"`
+	Vote          *types.ChallengeVote   `protobuf:"bytes,3,opt,name=vote,proto3" json:"vote,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyChallengeResponse) Reset() {
+	*x = VerifyChallengeResponse{}
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyChallengeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyChallengeResponse) ProtoMessage() {}
+
+func (x *VerifyChallengeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyChallengeResponse.ProtoReflect.Descriptor instead.
+func (*VerifyChallengeResponse) Descriptor() ([]byte, []int) {
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *VerifyChallengeResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *VerifyChallengeResponse) GetRejectCause() string {
+	if x != nil {
+		return x.RejectCause
+	}
+	return ""
+}
+
+func (x *VerifyChallengeResponse) GetVote() *types.ChallengeVote {
+	if x != nil {
+		return x.Vote
+	}
+	return nil
+}
+
 type ChallengeReceiptRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
@@ -959,7 +1101,7 @@ type ChallengeReceiptRequest struct {
 
 func (x *ChallengeReceiptRequest) Reset() {
 	*x = ChallengeReceiptRequest{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -971,7 +1113,7 @@ func (x *ChallengeReceiptRequest) String() string {
 func (*ChallengeReceiptRequest) ProtoMessage() {}
 
 func (x *ChallengeReceiptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[12]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -984,7 +1126,7 @@ func (x *ChallengeReceiptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChallengeReceiptRequest.ProtoReflect.Descriptor instead.
 func (*ChallengeReceiptRequest) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{12}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ChallengeReceiptRequest) GetInferenceId() uint64 {
@@ -1018,7 +1160,7 @@ type ChallengeReceiptResponse struct {
 
 func (x *ChallengeReceiptResponse) Reset() {
 	*x = ChallengeReceiptResponse{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1030,7 +1172,7 @@ func (x *ChallengeReceiptResponse) String() string {
 func (*ChallengeReceiptResponse) ProtoMessage() {}
 
 func (x *ChallengeReceiptResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[13]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1043,7 +1185,7 @@ func (x *ChallengeReceiptResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChallengeReceiptResponse.ProtoReflect.Descriptor instead.
 func (*ChallengeReceiptResponse) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{13}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ChallengeReceiptResponse) GetReceipt() []byte {
@@ -1070,7 +1212,7 @@ type GetDiffsRequest struct {
 
 func (x *GetDiffsRequest) Reset() {
 	*x = GetDiffsRequest{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[14]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1082,7 +1224,7 @@ func (x *GetDiffsRequest) String() string {
 func (*GetDiffsRequest) ProtoMessage() {}
 
 func (x *GetDiffsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[14]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1095,7 +1237,7 @@ func (x *GetDiffsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiffsRequest.ProtoReflect.Descriptor instead.
 func (*GetDiffsRequest) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{14}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GetDiffsRequest) GetFrom() uint64 {
@@ -1122,7 +1264,7 @@ type DiffRecord struct {
 
 func (x *DiffRecord) Reset() {
 	*x = DiffRecord{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[15]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1134,7 +1276,7 @@ func (x *DiffRecord) String() string {
 func (*DiffRecord) ProtoMessage() {}
 
 func (x *DiffRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[15]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1147,7 +1289,7 @@ func (x *DiffRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiffRecord.ProtoReflect.Descriptor instead.
 func (*DiffRecord) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{15}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *DiffRecord) GetDiff() *Diff {
@@ -1173,7 +1315,7 @@ type GetDiffsResponse struct {
 
 func (x *GetDiffsResponse) Reset() {
 	*x = GetDiffsResponse{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[16]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1185,7 +1327,7 @@ func (x *GetDiffsResponse) String() string {
 func (*GetDiffsResponse) ProtoMessage() {}
 
 func (x *GetDiffsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[16]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1198,7 +1340,7 @@ func (x *GetDiffsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDiffsResponse.ProtoReflect.Descriptor instead.
 func (*GetDiffsResponse) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{16}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GetDiffsResponse) GetRecords() []*DiffRecord {
@@ -1216,7 +1358,7 @@ type GetMempoolRequest struct {
 
 func (x *GetMempoolRequest) Reset() {
 	*x = GetMempoolRequest{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[17]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1228,7 +1370,7 @@ func (x *GetMempoolRequest) String() string {
 func (*GetMempoolRequest) ProtoMessage() {}
 
 func (x *GetMempoolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[17]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1241,7 +1383,7 @@ func (x *GetMempoolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMempoolRequest.ProtoReflect.Descriptor instead.
 func (*GetMempoolRequest) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{17}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{19}
 }
 
 type GetMempoolResponse struct {
@@ -1253,7 +1395,7 @@ type GetMempoolResponse struct {
 
 func (x *GetMempoolResponse) Reset() {
 	*x = GetMempoolResponse{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[18]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1265,7 +1407,7 @@ func (x *GetMempoolResponse) String() string {
 func (*GetMempoolResponse) ProtoMessage() {}
 
 func (x *GetMempoolResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[18]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1278,7 +1420,7 @@ func (x *GetMempoolResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMempoolResponse.ProtoReflect.Descriptor instead.
 func (*GetMempoolResponse) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{18}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GetMempoolResponse) GetTxs() [][]byte {
@@ -1296,7 +1438,7 @@ type GetStateRequest struct {
 
 func (x *GetStateRequest) Reset() {
 	*x = GetStateRequest{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[19]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1308,7 +1450,7 @@ func (x *GetStateRequest) String() string {
 func (*GetStateRequest) ProtoMessage() {}
 
 func (x *GetStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[19]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1321,7 +1463,7 @@ func (x *GetStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStateRequest.ProtoReflect.Descriptor instead.
 func (*GetStateRequest) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{19}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{21}
 }
 
 type GetStateResponse struct {
@@ -1334,7 +1476,7 @@ type GetStateResponse struct {
 
 func (x *GetStateResponse) Reset() {
 	*x = GetStateResponse{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[20]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1346,7 +1488,7 @@ func (x *GetStateResponse) String() string {
 func (*GetStateResponse) ProtoMessage() {}
 
 func (x *GetStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[20]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1359,7 +1501,7 @@ func (x *GetStateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStateResponse.ProtoReflect.Descriptor instead.
 func (*GetStateResponse) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{20}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetStateResponse) GetNonce() uint64 {
@@ -1385,7 +1527,7 @@ type GetSignaturesRequest struct {
 
 func (x *GetSignaturesRequest) Reset() {
 	*x = GetSignaturesRequest{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[21]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1397,7 +1539,7 @@ func (x *GetSignaturesRequest) String() string {
 func (*GetSignaturesRequest) ProtoMessage() {}
 
 func (x *GetSignaturesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[21]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1410,7 +1552,7 @@ func (x *GetSignaturesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSignaturesRequest.ProtoReflect.Descriptor instead.
 func (*GetSignaturesRequest) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{21}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetSignaturesRequest) GetNonce() uint64 {
@@ -1429,7 +1571,7 @@ type GetSignaturesResponse struct {
 
 func (x *GetSignaturesResponse) Reset() {
 	*x = GetSignaturesResponse{}
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[22]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1441,7 +1583,7 @@ func (x *GetSignaturesResponse) String() string {
 func (*GetSignaturesResponse) ProtoMessage() {}
 
 func (x *GetSignaturesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_transport_v1_session_proto_msgTypes[22]
+	mi := &file_devshard_transport_v1_session_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1454,7 +1596,7 @@ func (x *GetSignaturesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSignaturesResponse.ProtoReflect.Descriptor instead.
 func (*GetSignaturesResponse) Descriptor() ([]byte, []int) {
-	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{22}
+	return file_devshard_transport_v1_session_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetSignaturesResponse) GetSignatures() map[uint32][]byte {
@@ -1468,7 +1610,7 @@ var File_devshard_transport_v1_session_proto protoreflect.FileDescriptor
 
 const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\n" +
-	"#devshard/transport/v1/session.proto\x12\x15devshard.transport.v1\x1a\x16devshard/v1/diff.proto\x1a devshard/transport/v1/auth.proto\"q\n" +
+	"#devshard/transport/v1/session.proto\x12\x15devshard.transport.v1\x1a\x16devshard/v1/diff.proto\x1a\x14devshard/v1/tx.proto\x1a devshard/transport/v1/auth.proto\"q\n" +
 	"\x04Diff\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\x04R\x05nonce\x12\x10\n" +
 	"\x03txs\x18\x02 \x01(\fR\x03txs\x12\x19\n" +
@@ -1550,7 +1692,17 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\n" +
 	"voter_slot\x18\x03 \x01(\rR\tvoterSlot\x12\x18\n" +
 	"\amempool\x18\x04 \x03(\fR\amempool\x12!\n" +
-	"\freject_cause\x18\x05 \x01(\tR\vrejectCause\"\xc1\x01\n" +
+	"\freject_cause\x18\x05 \x01(\tR\vrejectCause\"\xfd\x01\n" +
+	"\x16VerifyChallengeRequest\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12.\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1a.devshard.v1.ChallengeKindR\x04kind\x12@\n" +
+	"\bevidence\x18\x03 \x01(\v2$.devshard.v1.VerifyChallengeEvidenceR\bevidence\x121\n" +
+	"\x05diffs\x18\x04 \x03(\v2\x1b.devshard.transport.v1.DiffR\x05diffs\x12\x1b\n" +
+	"\tfinish_tx\x18\x05 \x01(\fR\bfinishTx\"\x84\x01\n" +
+	"\x17VerifyChallengeResponse\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12!\n" +
+	"\freject_cause\x18\x02 \x01(\tR\vrejectCause\x12.\n" +
+	"\x04vote\x18\x03 \x01(\v2\x1a.devshard.v1.ChallengeVoteR\x04vote\"\xc1\x01\n" +
 	"\x17ChallengeReceiptRequest\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x128\n" +
 	"\apayload\x18\x02 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x121\n" +
@@ -1584,13 +1736,14 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"signatures\x1a=\n" +
 	"\x0fSignaturesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x012\xf2\a\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x012\xdc\b\n" +
 	"\x0eSessionService\x12Q\n" +
 	"\x04Chat\x12%.devshard.transport.v1.SignedEnvelope\x1a .devshard.transport.v1.ChatFrame0\x01\x12f\n" +
 	"\x0eSeedHeightSync\x12%.devshard.transport.v1.SignedEnvelope\x1a-.devshard.transport.v1.SeedHeightSyncResponse\x12`\n" +
 	"\x10RepairHeightSync\x12%.devshard.transport.v1.SignedEnvelope\x1a%.devshard.transport.v1.RepairResponse\x12d\n" +
 	"\rVerifyTimeout\x12%.devshard.transport.v1.SignedEnvelope\x1a,.devshard.transport.v1.VerifyTimeoutResponse\x12h\n" +
-	"\x0fVerifyErrorMiss\x12%.devshard.transport.v1.SignedEnvelope\x1a..devshard.transport.v1.VerifyErrorMissResponse\x12j\n" +
+	"\x0fVerifyErrorMiss\x12%.devshard.transport.v1.SignedEnvelope\x1a..devshard.transport.v1.VerifyErrorMissResponse\x12h\n" +
+	"\x0fVerifyChallenge\x12%.devshard.transport.v1.SignedEnvelope\x1a..devshard.transport.v1.VerifyChallengeResponse\x12j\n" +
 	"\x10ChallengeReceipt\x12%.devshard.transport.v1.SignedEnvelope\x1a/.devshard.transport.v1.ChallengeReceiptResponse\x12[\n" +
 	"\bGetDiffs\x12&.devshard.transport.v1.GetDiffsRequest\x1a'.devshard.transport.v1.GetDiffsResponse\x12a\n" +
 	"\n" +
@@ -1610,75 +1763,86 @@ func file_devshard_transport_v1_session_proto_rawDescGZIP() []byte {
 	return file_devshard_transport_v1_session_proto_rawDescData
 }
 
-var file_devshard_transport_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_devshard_transport_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_devshard_transport_v1_session_proto_goTypes = []any{
-	(*Diff)(nil),                     // 0: devshard.transport.v1.Diff
-	(*Payload)(nil),                  // 1: devshard.transport.v1.Payload
-	(*InferenceRequest)(nil),         // 2: devshard.transport.v1.InferenceRequest
-	(*ChatFrame)(nil),                // 3: devshard.transport.v1.ChatFrame
-	(*HeightSyncSection)(nil),        // 4: devshard.transport.v1.HeightSyncSection
-	(*SeedHeightSyncResponse)(nil),   // 5: devshard.transport.v1.SeedHeightSyncResponse
-	(*RepairRequest)(nil),            // 6: devshard.transport.v1.RepairRequest
-	(*RepairResponse)(nil),           // 7: devshard.transport.v1.RepairResponse
-	(*VerifyTimeoutRequest)(nil),     // 8: devshard.transport.v1.VerifyTimeoutRequest
-	(*VerifyTimeoutResponse)(nil),    // 9: devshard.transport.v1.VerifyTimeoutResponse
-	(*VerifyErrorMissRequest)(nil),   // 10: devshard.transport.v1.VerifyErrorMissRequest
-	(*VerifyErrorMissResponse)(nil),  // 11: devshard.transport.v1.VerifyErrorMissResponse
-	(*ChallengeReceiptRequest)(nil),  // 12: devshard.transport.v1.ChallengeReceiptRequest
-	(*ChallengeReceiptResponse)(nil), // 13: devshard.transport.v1.ChallengeReceiptResponse
-	(*GetDiffsRequest)(nil),          // 14: devshard.transport.v1.GetDiffsRequest
-	(*DiffRecord)(nil),               // 15: devshard.transport.v1.DiffRecord
-	(*GetDiffsResponse)(nil),         // 16: devshard.transport.v1.GetDiffsResponse
-	(*GetMempoolRequest)(nil),        // 17: devshard.transport.v1.GetMempoolRequest
-	(*GetMempoolResponse)(nil),       // 18: devshard.transport.v1.GetMempoolResponse
-	(*GetStateRequest)(nil),          // 19: devshard.transport.v1.GetStateRequest
-	(*GetStateResponse)(nil),         // 20: devshard.transport.v1.GetStateResponse
-	(*GetSignaturesRequest)(nil),     // 21: devshard.transport.v1.GetSignaturesRequest
-	(*GetSignaturesResponse)(nil),    // 22: devshard.transport.v1.GetSignaturesResponse
-	nil,                              // 23: devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
-	(types.SyncState)(0),             // 24: devshard.v1.SyncState
-	(*types.MsgHeightAck)(nil),       // 25: devshard.v1.MsgHeightAck
-	(*SignedEnvelope)(nil),           // 26: devshard.transport.v1.SignedEnvelope
+	(*Diff)(nil),                          // 0: devshard.transport.v1.Diff
+	(*Payload)(nil),                       // 1: devshard.transport.v1.Payload
+	(*InferenceRequest)(nil),              // 2: devshard.transport.v1.InferenceRequest
+	(*ChatFrame)(nil),                     // 3: devshard.transport.v1.ChatFrame
+	(*HeightSyncSection)(nil),             // 4: devshard.transport.v1.HeightSyncSection
+	(*SeedHeightSyncResponse)(nil),        // 5: devshard.transport.v1.SeedHeightSyncResponse
+	(*RepairRequest)(nil),                 // 6: devshard.transport.v1.RepairRequest
+	(*RepairResponse)(nil),                // 7: devshard.transport.v1.RepairResponse
+	(*VerifyTimeoutRequest)(nil),          // 8: devshard.transport.v1.VerifyTimeoutRequest
+	(*VerifyTimeoutResponse)(nil),         // 9: devshard.transport.v1.VerifyTimeoutResponse
+	(*VerifyErrorMissRequest)(nil),        // 10: devshard.transport.v1.VerifyErrorMissRequest
+	(*VerifyErrorMissResponse)(nil),       // 11: devshard.transport.v1.VerifyErrorMissResponse
+	(*VerifyChallengeRequest)(nil),        // 12: devshard.transport.v1.VerifyChallengeRequest
+	(*VerifyChallengeResponse)(nil),       // 13: devshard.transport.v1.VerifyChallengeResponse
+	(*ChallengeReceiptRequest)(nil),       // 14: devshard.transport.v1.ChallengeReceiptRequest
+	(*ChallengeReceiptResponse)(nil),      // 15: devshard.transport.v1.ChallengeReceiptResponse
+	(*GetDiffsRequest)(nil),               // 16: devshard.transport.v1.GetDiffsRequest
+	(*DiffRecord)(nil),                    // 17: devshard.transport.v1.DiffRecord
+	(*GetDiffsResponse)(nil),              // 18: devshard.transport.v1.GetDiffsResponse
+	(*GetMempoolRequest)(nil),             // 19: devshard.transport.v1.GetMempoolRequest
+	(*GetMempoolResponse)(nil),            // 20: devshard.transport.v1.GetMempoolResponse
+	(*GetStateRequest)(nil),               // 21: devshard.transport.v1.GetStateRequest
+	(*GetStateResponse)(nil),              // 22: devshard.transport.v1.GetStateResponse
+	(*GetSignaturesRequest)(nil),          // 23: devshard.transport.v1.GetSignaturesRequest
+	(*GetSignaturesResponse)(nil),         // 24: devshard.transport.v1.GetSignaturesResponse
+	nil,                                   // 25: devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
+	(types.SyncState)(0),                  // 26: devshard.v1.SyncState
+	(*types.MsgHeightAck)(nil),            // 27: devshard.v1.MsgHeightAck
+	(types.ChallengeKind)(0),              // 28: devshard.v1.ChallengeKind
+	(*types.VerifyChallengeEvidence)(nil), // 29: devshard.v1.VerifyChallengeEvidence
+	(*types.ChallengeVote)(nil),           // 30: devshard.v1.ChallengeVote
+	(*SignedEnvelope)(nil),                // 31: devshard.transport.v1.SignedEnvelope
 }
 var file_devshard_transport_v1_session_proto_depIdxs = []int32{
 	0,  // 0: devshard.transport.v1.InferenceRequest.diffs:type_name -> devshard.transport.v1.Diff
 	1,  // 1: devshard.transport.v1.InferenceRequest.payload:type_name -> devshard.transport.v1.Payload
 	4,  // 2: devshard.transport.v1.SeedHeightSyncResponse.height_sync:type_name -> devshard.transport.v1.HeightSyncSection
-	24, // 3: devshard.transport.v1.RepairResponse.sync_state:type_name -> devshard.v1.SyncState
-	25, // 4: devshard.transport.v1.RepairResponse.ack:type_name -> devshard.v1.MsgHeightAck
+	26, // 3: devshard.transport.v1.RepairResponse.sync_state:type_name -> devshard.v1.SyncState
+	27, // 4: devshard.transport.v1.RepairResponse.ack:type_name -> devshard.v1.MsgHeightAck
 	1,  // 5: devshard.transport.v1.VerifyTimeoutRequest.payload:type_name -> devshard.transport.v1.Payload
 	0,  // 6: devshard.transport.v1.VerifyTimeoutRequest.diffs:type_name -> devshard.transport.v1.Diff
 	0,  // 7: devshard.transport.v1.VerifyErrorMissRequest.diffs:type_name -> devshard.transport.v1.Diff
-	1,  // 8: devshard.transport.v1.ChallengeReceiptRequest.payload:type_name -> devshard.transport.v1.Payload
-	0,  // 9: devshard.transport.v1.ChallengeReceiptRequest.diffs:type_name -> devshard.transport.v1.Diff
-	0,  // 10: devshard.transport.v1.DiffRecord.diff:type_name -> devshard.transport.v1.Diff
-	15, // 11: devshard.transport.v1.GetDiffsResponse.records:type_name -> devshard.transport.v1.DiffRecord
-	23, // 12: devshard.transport.v1.GetSignaturesResponse.signatures:type_name -> devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
-	26, // 13: devshard.transport.v1.SessionService.Chat:input_type -> devshard.transport.v1.SignedEnvelope
-	26, // 14: devshard.transport.v1.SessionService.SeedHeightSync:input_type -> devshard.transport.v1.SignedEnvelope
-	26, // 15: devshard.transport.v1.SessionService.RepairHeightSync:input_type -> devshard.transport.v1.SignedEnvelope
-	26, // 16: devshard.transport.v1.SessionService.VerifyTimeout:input_type -> devshard.transport.v1.SignedEnvelope
-	26, // 17: devshard.transport.v1.SessionService.VerifyErrorMiss:input_type -> devshard.transport.v1.SignedEnvelope
-	26, // 18: devshard.transport.v1.SessionService.ChallengeReceipt:input_type -> devshard.transport.v1.SignedEnvelope
-	14, // 19: devshard.transport.v1.SessionService.GetDiffs:input_type -> devshard.transport.v1.GetDiffsRequest
-	17, // 20: devshard.transport.v1.SessionService.GetMempool:input_type -> devshard.transport.v1.GetMempoolRequest
-	19, // 21: devshard.transport.v1.SessionService.GetState:input_type -> devshard.transport.v1.GetStateRequest
-	21, // 22: devshard.transport.v1.SessionService.GetSignatures:input_type -> devshard.transport.v1.GetSignaturesRequest
-	3,  // 23: devshard.transport.v1.SessionService.Chat:output_type -> devshard.transport.v1.ChatFrame
-	5,  // 24: devshard.transport.v1.SessionService.SeedHeightSync:output_type -> devshard.transport.v1.SeedHeightSyncResponse
-	7,  // 25: devshard.transport.v1.SessionService.RepairHeightSync:output_type -> devshard.transport.v1.RepairResponse
-	9,  // 26: devshard.transport.v1.SessionService.VerifyTimeout:output_type -> devshard.transport.v1.VerifyTimeoutResponse
-	11, // 27: devshard.transport.v1.SessionService.VerifyErrorMiss:output_type -> devshard.transport.v1.VerifyErrorMissResponse
-	13, // 28: devshard.transport.v1.SessionService.ChallengeReceipt:output_type -> devshard.transport.v1.ChallengeReceiptResponse
-	16, // 29: devshard.transport.v1.SessionService.GetDiffs:output_type -> devshard.transport.v1.GetDiffsResponse
-	18, // 30: devshard.transport.v1.SessionService.GetMempool:output_type -> devshard.transport.v1.GetMempoolResponse
-	20, // 31: devshard.transport.v1.SessionService.GetState:output_type -> devshard.transport.v1.GetStateResponse
-	22, // 32: devshard.transport.v1.SessionService.GetSignatures:output_type -> devshard.transport.v1.GetSignaturesResponse
-	23, // [23:33] is the sub-list for method output_type
-	13, // [13:23] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	28, // 8: devshard.transport.v1.VerifyChallengeRequest.kind:type_name -> devshard.v1.ChallengeKind
+	29, // 9: devshard.transport.v1.VerifyChallengeRequest.evidence:type_name -> devshard.v1.VerifyChallengeEvidence
+	0,  // 10: devshard.transport.v1.VerifyChallengeRequest.diffs:type_name -> devshard.transport.v1.Diff
+	30, // 11: devshard.transport.v1.VerifyChallengeResponse.vote:type_name -> devshard.v1.ChallengeVote
+	1,  // 12: devshard.transport.v1.ChallengeReceiptRequest.payload:type_name -> devshard.transport.v1.Payload
+	0,  // 13: devshard.transport.v1.ChallengeReceiptRequest.diffs:type_name -> devshard.transport.v1.Diff
+	0,  // 14: devshard.transport.v1.DiffRecord.diff:type_name -> devshard.transport.v1.Diff
+	17, // 15: devshard.transport.v1.GetDiffsResponse.records:type_name -> devshard.transport.v1.DiffRecord
+	25, // 16: devshard.transport.v1.GetSignaturesResponse.signatures:type_name -> devshard.transport.v1.GetSignaturesResponse.SignaturesEntry
+	31, // 17: devshard.transport.v1.SessionService.Chat:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 18: devshard.transport.v1.SessionService.SeedHeightSync:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 19: devshard.transport.v1.SessionService.RepairHeightSync:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 20: devshard.transport.v1.SessionService.VerifyTimeout:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 21: devshard.transport.v1.SessionService.VerifyErrorMiss:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 22: devshard.transport.v1.SessionService.VerifyChallenge:input_type -> devshard.transport.v1.SignedEnvelope
+	31, // 23: devshard.transport.v1.SessionService.ChallengeReceipt:input_type -> devshard.transport.v1.SignedEnvelope
+	16, // 24: devshard.transport.v1.SessionService.GetDiffs:input_type -> devshard.transport.v1.GetDiffsRequest
+	19, // 25: devshard.transport.v1.SessionService.GetMempool:input_type -> devshard.transport.v1.GetMempoolRequest
+	21, // 26: devshard.transport.v1.SessionService.GetState:input_type -> devshard.transport.v1.GetStateRequest
+	23, // 27: devshard.transport.v1.SessionService.GetSignatures:input_type -> devshard.transport.v1.GetSignaturesRequest
+	3,  // 28: devshard.transport.v1.SessionService.Chat:output_type -> devshard.transport.v1.ChatFrame
+	5,  // 29: devshard.transport.v1.SessionService.SeedHeightSync:output_type -> devshard.transport.v1.SeedHeightSyncResponse
+	7,  // 30: devshard.transport.v1.SessionService.RepairHeightSync:output_type -> devshard.transport.v1.RepairResponse
+	9,  // 31: devshard.transport.v1.SessionService.VerifyTimeout:output_type -> devshard.transport.v1.VerifyTimeoutResponse
+	11, // 32: devshard.transport.v1.SessionService.VerifyErrorMiss:output_type -> devshard.transport.v1.VerifyErrorMissResponse
+	13, // 33: devshard.transport.v1.SessionService.VerifyChallenge:output_type -> devshard.transport.v1.VerifyChallengeResponse
+	15, // 34: devshard.transport.v1.SessionService.ChallengeReceipt:output_type -> devshard.transport.v1.ChallengeReceiptResponse
+	18, // 35: devshard.transport.v1.SessionService.GetDiffs:output_type -> devshard.transport.v1.GetDiffsResponse
+	20, // 36: devshard.transport.v1.SessionService.GetMempool:output_type -> devshard.transport.v1.GetMempoolResponse
+	22, // 37: devshard.transport.v1.SessionService.GetState:output_type -> devshard.transport.v1.GetStateResponse
+	24, // 38: devshard.transport.v1.SessionService.GetSignatures:output_type -> devshard.transport.v1.GetSignaturesResponse
+	28, // [28:39] is the sub-list for method output_type
+	17, // [17:28] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_devshard_transport_v1_session_proto_init() }
@@ -1693,7 +1857,7 @@ func file_devshard_transport_v1_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_transport_v1_session_proto_rawDesc), len(file_devshard_transport_v1_session_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

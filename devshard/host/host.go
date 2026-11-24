@@ -68,6 +68,9 @@ type HostRequest struct {
 	// Chat frame signatures. Neither is serialized.
 	PromptHash         []byte
 	FrameSignerAllowed func(address string) bool
+	// OnChatEvidence is called when the gateway's verifier moves the tail,
+	// snapshots a violation, or closes the stream. It is not serialized.
+	OnChatEvidence func(ChatEvidenceSnapshot)
 }
 
 // ChatFrameSchedule is the gateway's request for how Chat frames are cut and
@@ -112,6 +115,8 @@ type HostResponse struct {
 	ReceivedResponseHashes [][32]byte
 	// ChatFrames is what the gateway saw of the executor's frame signatures.
 	ChatFrames ChatFrameCheck
+	// ChatEvidence is the tail and any violation spans kept for a challenge.
+	ChatEvidence *ChatEvidenceSnapshot
 }
 
 // ChatFrameCheck is the gateway's view of one Chat stream's frame signatures.

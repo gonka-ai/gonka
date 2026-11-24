@@ -214,32 +214,79 @@ func (s *ChatFrameSigner) sign(tokenCount uint64, timestampUnixMs int64) ([]byte
 // hash has reached exactly that many. Failures do not stop the stream; Check
 // reports the first.
 type ChatFrameVerifier struct {
-	escrowID        string
-	inferenceID     uint64
-	authorized      func(address string) bool
-	chunk           hash.Hash
-	chunkOpen       uint64
-	chunkEnds       []chunkMark
-	group           [][]byte
-	prev            []byte
-	streamBytes     uint64
-	candidates      [][]byte
-	verified        uint64
-	pending         []pendingFrameSig
-	lastAt          uint64
-	check           host.ChatFrameCheck
-	closed          bool
-	contentTokens   uint64
+	escrowID         string
+	inferenceID      uint64
+	authorized       func(address string) bool
+	chunk            hash.Hash
+	chunkOpen        uint64
+	chunkEnds        []chunkMark
+	group            [][]byte
+	window           [][]byte
+	chunkBuf         []byte
+	prev             []byte
+	streamBytes      uint64
+	candidates       [][]byte
+	verified         uint64
+	pending          []pendingFrameSig
+	lastAt           uint64
+	check            host.ChatFrameCheck
+	closed           bool
+	contentTokens    uint64
+	completionTokens uint64
+	completionKnown  bool
+	// doneAt is the stream offset of [DONE]. errorAt is the stream offset
+	// of the first error. A signature that covers either is the tail, as
+	// is the signature Close finds at the end of the hashed stream. Its
+	// count is completion_tokens rather than the event count.
+	doneAt          uint64
+	errorAt         uint64
 	sawFinishReason bool
 	sawError        bool
 	// notedBytes is how much of the stream NoteEvent has classified. A
 	// signature's token count waits until the events in its prefix are noted.
 	notedBytes    uint64
 	pendingCounts []pendingTokenCount
+
+	// spanBudget caps the bytes kept since the previous verified signature.
+	spanBudget   int
+	windowBytes  int
+	prevEvidence *types.ChatFrameEvidence
+	prevMid      []byte
+	spanFault    string
+	faultChunk   int
+	spanContent  uint64
+	closedSpans  []closedChatSpan
+	violations   []*types.ChatFrameSpanEvidence
+	tail         *types.ChatFrameEvidence
+	sawDone      bool
+	cut          bool
+	overflow     string
+	evidenceSink func(host.ChatEvidenceSnapshot)
+	// tailPending is a tail update waiting for the next frame or Close.
+	tailPending bool
+	// evidenceSent is the last snapshot handed to the sink.
+	evidenceSent bool
+	sentComplete bool
+	sentTailHash []byte
+	// prefix is the hashed SSE from the start, kept while it fits in
+	// MaxSignedErrorProofBytes. prefixDropped means a later byte would
+	// pass that cap, so the prefix is not a signed-error proof.
+	prefix        []byte
+	prefixDropped bool
+}
+
+type closedChatSpan struct {
+	at     uint64
+	start  uint64
+	span   *types.ChatFrameSpanEvidence
+	chunks [][]byte
 }
 
 type pendingTokenCount struct {
 	at, claimed uint64
+	// events is the content-event count once the prefix at is fully noted.
+	events uint64
+	ready  bool
 }
 
 // chunkMark is one chunk the frame cursor closed, and the timestamp that
@@ -273,11 +320,38 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 	}
 }
 
+// SetSpanBudget caps the retained span. Zero keeps the default schedule budget.
+func (v *ChatFrameVerifier) SetSpanBudget(n int) {
+	if v == nil || n <= 0 {
+		return
+	}
+	v.spanBudget = n
+}
+
+// NoteCut marks the stream as cut by the gateway, the client, or the transport.
+// A cut stream is not complete.
+func (v *ChatFrameVerifier) NoteCut() {
+	if v == nil {
+		return
+	}
+	v.cut = true
+}
+
+// SetEvidenceSink is called when a violation is snapshotted, when a coalesced
+// tail is flushed at the next frame or at Close, and when the stream closes.
+func (v *ChatFrameVerifier) SetEvidenceSink(fn func(host.ChatEvidenceSnapshot)) {
+	if v == nil {
+		return
+	}
+	v.evidenceSink = fn
+}
+
 // Frame records one received frame. tokenCount is the content-token count
 // the signature claims for the prefix streamBytes names. An empty signature
 // carries neither. timestampUnixMs closes the chunk streamBytes names and
 // is part of that chunk's hash.
 func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) {
+	v.flushTail()
 	v.check.Frames++
 	if len(sig) != 0 && v.check.Invalid == "" {
 		// Checked before queueing, so a signature waiting for its bytes holds at
@@ -312,7 +386,7 @@ func (v *ChatFrameVerifier) noteChunkEnd(at uint64, timestampUnixMs int64) {
 	if v == nil || at == 0 || v.check.Invalid != "" {
 		return
 	}
-	last := v.streamBytes
+	var last uint64
 	if n := len(v.chunkEnds); n > 0 {
 		last = v.chunkEnds[n-1].at
 	}
@@ -337,7 +411,9 @@ func (v *ChatFrameVerifier) finishChunk(timestampUnixMs int64) {
 	}
 	v.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
 	v.group = append(v.group, append([]byte(nil), v.chunk.Sum(nil)...))
+	v.window = append(v.window, append([]byte(nil), v.chunkBuf...))
 	v.chunk = sha256.New()
+	v.chunkBuf = nil
 	v.chunkOpen = 0
 }
 
@@ -363,7 +439,10 @@ func (v *ChatFrameVerifier) absorb(p []byte) {
 		}
 		v.chunk.Write(p[:take])
 		v.chunkOpen += uint64(take)
+		v.chunkBuf = append(v.chunkBuf, p[:take]...)
 		v.streamBytes += uint64(take)
+		v.retainSpan(p[:take])
+		v.retainPrefix(p[:take])
 		p = p[take:]
 		if len(v.chunkEnds) > 0 && v.streamBytes == v.chunkEnds[0].at {
 			v.finishChunk(v.chunkEnds[0].timestamp)
@@ -371,6 +450,18 @@ func (v *ChatFrameVerifier) absorb(p []byte) {
 			v.checkReached()
 		}
 	}
+}
+
+func (v *ChatFrameVerifier) retainPrefix(p []byte) {
+	if v.prefixDropped || len(p) == 0 {
+		return
+	}
+	if len(v.prefix)+len(p) > types.MaxSignedErrorProofBytes {
+		v.prefix = nil
+		v.prefixDropped = true
+		return
+	}
+	v.prefix = append(v.prefix, p...)
 }
 
 // maxChatFrameEventScan is the unfinished-event size where the executor stops
@@ -395,16 +486,49 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 	}
 	if sc.failed {
 		v.sawError = true
+		if v.errorAt == 0 {
+			v.errorAt = v.notedBytes
+		}
 	}
 	if sc.kind == sseContent {
 		v.contentTokens++
+		v.spanContent++
 	}
 	// [DONE] with no finish_reason is a bad close. An error object is its
 	// own close, so that stream is not this fault.
+	if sc.completionKnown {
+		v.completionTokens = sc.completionTokens
+		v.completionKnown = true
+	}
+	if sc.done {
+		v.sawDone = true
+		v.doneAt = v.notedBytes
+	}
 	if sc.done && !v.sawFinishReason && !v.sawError {
 		v.check.DoneWithoutFinish = true
+		if v.spanContent == 0 {
+			v.markEmptyChunk()
+		}
+	}
+	if sc.kind == sseIgnore && bytes.Contains(ev, []byte("data:")) && len(ev) <= chatGzipCoalesceMax {
+		v.markEmptyChunk()
+	}
+	if v.spanFault != "" {
+		v.noteSpanFault(uint64(len(ev)))
 	}
 	v.settleCounts()
+}
+
+func (v *ChatFrameVerifier) markEmptyChunk() {
+	if v.spanFault != "" {
+		return
+	}
+	v.spanFault = "empty_chunk"
+	if v.chunkOpen > 0 || len(v.window) == 0 {
+		v.faultChunk = len(v.window)
+		return
+	}
+	v.faultChunk = len(v.window) - 1
 }
 
 func (v *ChatFrameVerifier) noteVerifiedCount(claimed, at uint64) {
@@ -419,15 +543,43 @@ func (v *ChatFrameVerifier) noteVerifiedCount(claimed, at uint64) {
 func (v *ChatFrameVerifier) settleCounts() {
 	for len(v.pendingCounts) > 0 && v.notedBytes >= v.pendingCounts[0].at {
 		c := v.pendingCounts[0]
+		if !c.ready {
+			c.events = v.contentTokens
+			c.ready = true
+			v.pendingCounts[0] = c
+		}
+		// The newest signature may be the one Close signs. Hold it until
+		// another signature arrives, or until the stream ends.
+		tail := v.countIsTail(c)
+		if !tail && !v.closed && len(v.pendingCounts) == 1 {
+			break
+		}
 		v.pendingCounts = v.pendingCounts[1:]
 		v.check.TokenCount = c.claimed
 		v.check.ContentTokens = v.contentTokens
-		v.check.TokenCountMismatch = c.claimed != v.contentTokens
+		expected := SignedFrameTokenCount(c.events, v.completionTokens, v.completionKnown, tail)
+		v.check.TokenCountMismatch = c.claimed != expected
 		if v.check.TokenCountMismatch {
+			v.noteCountViolation(c.at)
 			v.pendingCounts = nil
+			v.dropSettledSpanBytes()
 			return
 		}
 	}
+	v.dropSettledSpanBytes()
+}
+
+// countIsTail reports the signature that ends the hashed stream. That is
+// the frame covering [DONE] or the first error, or the frame that reaches
+// the end when the stream closes. The receipt flush is not one of these.
+func (v *ChatFrameVerifier) countIsTail(c pendingTokenCount) bool {
+	if v.doneAt > 0 && c.at >= v.doneAt {
+		return true
+	}
+	if v.errorAt > 0 && c.at >= v.errorAt {
+		return true
+	}
+	return v.closed && c.at >= v.streamBytes
 }
 
 // Close reports a signature whose bytes never arrived, and whether the key
@@ -441,6 +593,8 @@ func (v *ChatFrameVerifier) Close() {
 	// already classified are the whole count.
 	v.notedBytes = v.streamBytes
 	v.settleCounts()
+	v.tailPending = true
+	v.flushTail()
 	if len(v.pending) > 0 {
 		v.fail("the stream ended at %d bytes, before the %d a signature covers", v.streamBytes, v.pending[0].at)
 	}
@@ -485,6 +639,7 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 			return
 		}
 		v.verified++
+		v.rollSpan(p, contentHash)
 		v.prev = append([]byte(nil), contentHash...)
 		v.group = nil
 		v.noteVerifiedCount(p.tokens, p.at)
@@ -502,6 +657,7 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	}
 	v.candidates = kept
 	v.verified++
+	v.rollSpan(p, contentHash)
 	v.prev = append([]byte(nil), contentHash...)
 	v.group = nil
 	v.noteVerifiedCount(p.tokens, p.at)
@@ -533,12 +689,17 @@ const (
 )
 
 // sseClass is one finished SSE event. finish is a non-empty finish_reason.
-// done is [DONE]. failed is an error object.
+// done is [DONE]. failed is an error object. completionTokens is
+// usage.completion_tokens from the same parse that classified the event.
+// A present zero counts as reported. The first data line that carries the
+// field wins.
 type sseClass struct {
-	kind   sseKind
-	finish bool
-	done   bool
-	failed bool
+	kind             sseKind
+	finish           bool
+	done             bool
+	failed           bool
+	completionTokens uint64
+	completionKnown  bool
 }
 
 // sseFold is the class of an event built one complete line at a time.
@@ -546,25 +707,30 @@ type sseClass struct {
 // means the dropped bytes ended on '\n', so the next '\n' ends the event.
 // stop means a terminal line ended the classification.
 type sseFold struct {
-	class        sseClass
-	sawFinish    bool
-	active       bool
-	carryNewline bool
-	stop         bool
+	class            sseClass
+	sawFinish        bool
+	active           bool
+	carryNewline     bool
+	stop             bool
+	completionTokens uint64
+	completionKnown  bool
 }
 
 // resolved applies the finish-without-content rule once the event has ended.
 func (f sseFold) resolved() sseClass {
 	if f.stop {
-		return f.class
+		return f.withCompletion(f.class)
 	}
 	out := f.class
-	if out.kind == sseContent {
-		return out
-	}
-	if f.sawFinish {
+	if out.kind != sseContent && f.sawFinish {
 		out.kind = sseFinish
 	}
+	return f.withCompletion(out)
+}
+
+func (f sseFold) withCompletion(out sseClass) sseClass {
+	out.completionTokens = f.completionTokens
+	out.completionKnown = f.completionKnown
 	return out
 }
 
@@ -583,17 +749,16 @@ func scanSSE(event []byte) sseClass {
 	var f sseFold
 	for _, line := range strings.Split(string(event), "\n") {
 		f = foldSSELine(f, line)
-		if f.stop {
-			return f.class
-		}
 	}
 	return f.resolved()
 }
 
 // foldSSELine updates the class with one SSE line. A later line can still
 // change it: content wins over finish. The line itself is not retained.
+// usage.completion_tokens is read in this same decode. After a terminal line
+// the class stays put, and a later line can still supply the first count.
 func foldSSELine(f sseFold, line string) sseFold {
-	if f.stop {
+	if f.stop && f.completionKnown {
 		return f
 	}
 	data, ok := strings.CutPrefix(line, "data:")
@@ -605,6 +770,9 @@ func foldSSELine(f sseFold, line string) sseFold {
 		return f
 	}
 	if data == "[DONE]" {
+		if f.stop {
+			return f
+		}
 		f.class.kind = sseTerminal
 		f.class.done = true
 		f.stop = true
@@ -612,7 +780,7 @@ func foldSSELine(f sseFold, line string) sseFold {
 	}
 	var chunk struct {
 		Error   json.RawMessage `json:"error"`
-		Usage   json.RawMessage `json:"usage"`
+		Usage   sseUsage        `json:"usage"`
 		Choices []struct {
 			FinishReason json.RawMessage `json:"finish_reason"`
 			Delta        sseDelta        `json:"delta"`
@@ -620,7 +788,14 @@ func foldSSELine(f sseFold, line string) sseFold {
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		if f.stop {
+			return f
+		}
 		f.class.kind = sseContent
+		return f
+	}
+	f.noteUsage(chunk.Usage)
+	if f.stop {
 		return f
 	}
 	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
@@ -628,9 +803,6 @@ func foldSSELine(f sseFold, line string) sseFold {
 		f.class.failed = true
 		f.stop = true
 		return f
-	}
-	if jsonPresent(chunk.Usage) {
-		f.sawFinish = true
 	}
 	if len(chunk.Choices) == 0 {
 		if f.class.kind != sseContent && !f.sawFinish {
@@ -649,6 +821,45 @@ func foldSSELine(f sseFold, line string) sseFold {
 		}
 	}
 	return f
+}
+
+// sseUsage is the usage object from the classify decode. present is a
+// non-null usage value. known is a present completion_tokens, including zero.
+// A non-object usage stays present and does not fail the chunk decode.
+type sseUsage struct {
+	present bool
+	tokens  *uint64
+	known   bool
+}
+
+func (u *sseUsage) UnmarshalJSON(data []byte) error {
+	raw := bytes.TrimSpace(data)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	u.present = true
+	if raw[0] != '{' {
+		return nil
+	}
+	var body struct {
+		CompletionTokens *uint64 `json:"completion_tokens"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.CompletionTokens == nil {
+		return nil
+	}
+	u.tokens = body.CompletionTokens
+	u.known = true
+	return nil
+}
+
+func (f *sseFold) noteUsage(u sseUsage) {
+	if u.present {
+		f.sawFinish = true
+	}
+	if u.known && !f.completionKnown {
+		f.completionTokens = *u.tokens
+		f.completionKnown = true
+	}
 }
 
 // jsonPresent reports a JSON value that is there and is not null or "".

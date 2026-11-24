@@ -80,10 +80,7 @@ func TestChatFrameScheduleForInference(t *testing.T) {
 		SignEvery: types.DefaultChatFrameSignEvery,
 	}, chatFrameScheduleForInference(true, types.SessionConfig{}, 0))
 
-	require.Equal(t, &host.ChatFrameSchedule{
-		Join:      transport.MaxChatFrameJoin,
-		SignEvery: transport.MaxChatFrameSignEvery,
-	}, chatFrameScheduleForInference(true, types.SessionConfig{
+	require.Nil(t, chatFrameScheduleForInference(true, types.SessionConfig{
 		ChatFrameJoin:      10_000,
 		ChatFrameSignEvery: 10_000,
 	}, 0))

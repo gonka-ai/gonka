@@ -23,6 +23,7 @@ var (
 	ErrActualCostExceedsMax            = errors.New("actual cost exceeds reserved cost")
 	ErrInsufficientVotes               = errors.New("insufficient votes for timeout")
 	ErrInvalidTimeoutReason            = errors.New("timeout reason does not match inference status")
+	ErrUnsupportedChallengeKind        = errors.New("challenge kind is not a structural strike")
 	ErrStampNotFloor                   = errors.New("stamp is not the height-sync floor")
 	ErrTimeoutNotArmed                 = errors.New("inference has no height anchor for this timeout")
 	ErrTimeoutNotDue                   = errors.New("timeout is not due at the height-sync floor")

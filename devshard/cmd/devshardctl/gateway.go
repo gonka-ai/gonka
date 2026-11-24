@@ -33,6 +33,7 @@ import (
 	"devshard/accounting"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/internal/e2econfig"
 	"devshard/memwatch"
 	"devshard/runtimeparams"
@@ -73,6 +74,8 @@ type Gateway struct {
 	store                        GatewayStore
 	perf                         *PerfTracker
 	perfStore                    PerfStore
+	challengeEvidence            host.ChallengeEvidenceStore
+	challengePruneStop           func()
 	perfPruner                   *perfPruner
 	accounting                   *accounting.Recorder
 	chatCache                    *chatResponseCache
@@ -457,6 +460,10 @@ func buildRuntime(cfg RuntimeConfig, deps runtimeBuildDeps) (*devshardRuntime, e
 		model,
 		throttledOrOutOfChatBudget(session.Clients(), session.HostParticipantKeyList(), sharedParticipantRequestLimiter.IsBlocked),
 	)
+	redundancy.UseChallengeEvidence(deps.challengeEvidence)
+	if err := redundancy.RestoreEmptyChunks(context.Background()); err != nil {
+		log.Printf("runtime %s: restore empty chunks: %v", cfg.ID, err)
+	}
 	redundancy.participantLimiter = sharedParticipantRequestLimiter
 	proxy := &Proxy{
 		session:    session,
@@ -502,13 +509,14 @@ func (g *Gateway) runtimeBuildDepsFromSettings(perf *PerfTracker, settings Gatew
 		params = g.runtimeParams.BindProvider()
 	}
 	return runtimeBuildDeps{
-		completionStore: g.store,
-		bridge:          g.chainBridge(),
-		chainClient:     g.chainClient,
-		defaultModel:    firstNonEmpty(settings.DefaultModel, g.settings.DefaultModel),
-		perf:            perf,
-		params:          params,
-		metrics:         g.metrics,
+		completionStore:   g.store,
+		bridge:            g.chainBridge(),
+		chainClient:       g.chainClient,
+		defaultModel:      firstNonEmpty(settings.DefaultModel, g.settings.DefaultModel),
+		perf:              perf,
+		params:            params,
+		metrics:           g.metrics,
+		challengeEvidence: g.challengeEvidence,
 	}
 }
 
@@ -1469,6 +1477,30 @@ func (g *Gateway) capacityStatus(models []string, runtimeStatuses map[string]gat
 	return status
 }
 
+// challengeRetention is the longest seal horizon among resident escrows.
+// One store serves every escrow, so a short session is kept until the
+// longest one can no longer be challenged.
+func (g *Gateway) challengeRetention() time.Duration {
+	if g == nil {
+		return host.EvidenceRetention(types.SessionConfig{})
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var longest time.Duration
+	for _, rt := range g.runtimes {
+		if rt == nil || rt.proxy == nil || rt.proxy.sm == nil {
+			continue
+		}
+		if d := host.EvidenceRetention(rt.proxy.sm.Config()); d > longest {
+			longest = d
+		}
+	}
+	if longest <= 0 {
+		return host.EvidenceRetention(types.SessionConfig{})
+	}
+	return longest
+}
+
 func (g *Gateway) Close() error {
 	var firstErr error
 	if g.runtimeParamsClose != nil {
@@ -1489,6 +1521,9 @@ func (g *Gateway) Close() error {
 			firstErr = err
 		}
 	}
+	if g.challengePruneStop != nil {
+		g.challengePruneStop()
+	}
 	if g.perfPruner != nil {
 		g.perfPruner.stopAndWait()
 	}
@@ -1497,6 +1532,9 @@ func (g *Gateway) Close() error {
 		if err := g.perfStore.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if err := host.CloseChallengeStore(g.challengeEvidence); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	if g.accounting != nil {
 		if err := g.accounting.Close(); err != nil && firstErr == nil {

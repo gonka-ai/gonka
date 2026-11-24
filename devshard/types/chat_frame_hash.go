@@ -43,6 +43,17 @@ func ChatFrameCombine(prev []byte, chunkHashes [][]byte) []byte {
 	return h.Sum(nil)
 }
 
+// RevealedChunkCap is the most bytes an empty-chunk proof may open.
+// One chunk is Join events, and one event spills at ChatGzipCoalesceMax.
+// join 0 uses the default schedule. A larger join is capped at 64.
+func RevealedChunkCap(join uint32) int {
+	const maxJoin = 64
+	if join == 0 || join > maxJoin {
+		join = DefaultChatFrameJoin
+	}
+	return int(join) * ChatGzipCoalesceMax
+}
+
 func writeChatFramePrefixed(h hash.Hash, b []byte) {
 	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(b))))
 	h.Write(b)

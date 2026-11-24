@@ -108,3 +108,38 @@ message MsgRevealSeed {
 
 message MsgFinalizeRound {
 }
+
+// ChallengeKind identifies the structural or validation dispute on the
+// unified gateway challenge bus. See unified-gateway-challenge-plan.md.
+enum ChallengeKind {
+  CHALLENGE_KIND_UNSPECIFIED = 0;
+  CHALLENGE_KIND_EMPTY_CHUNK = 1;
+  CHALLENGE_KIND_SIGNED_COUNT_MISMATCH = 2;
+  CHALLENGE_KIND_TOKEN_COUNT = 3;
+  CHALLENGE_KIND_CONTEXT_LIMIT = 4;
+  CHALLENGE_KIND_VALIDATION = 5;
+}
+
+// ChallengeFault is the grade a host computed for a challenge vote.
+// OBSERVED is reserved for a future observe-mode challenge; apply refuses
+// anything other than STRIKE on MsgChallenge.
+enum ChallengeFault {
+  CHALLENGE_FAULT_UNSPECIFIED = 0;
+  CHALLENGE_FAULT_NONE = 1;
+  CHALLENGE_FAULT_STRIKE = 2;
+  CHALLENGE_FAULT_OBSERVED = 3; // reserved; not collected in this plan
+}
+
+// MsgChallenge applies a strike-only structural (or validation-bus) challenge.
+// Votes must all carry fault=STRIKE; soft / NONE suspicions stay gateway-local.
+message MsgChallenge {
+  uint64 inference_id = 1;
+  ChallengeKind kind = 2;
+  repeated ChallengeVote votes = 3;
+}
+
+message ChallengeVote {
+  uint32 voter_slot = 1;
+  ChallengeFault fault = 2;
+  bytes signature = 3;
+}

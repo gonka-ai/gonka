@@ -115,6 +115,19 @@ func (c *lazyHostClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64
 	return tv.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
+func (c *lazyHostClient) VerifyChallenge(ctx context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (string, *types.ChallengeVote, string, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return "", nil, "", err
+	}
+	defer done()
+	v, ok := hc.(ChallengeVerifier)
+	if !ok {
+		return "", nil, "", fmt.Errorf("%T does not verify challenges", hc)
+	}
+	return v.VerifyChallenge(ctx, inferenceID, kind, evidence, diffs, finishTx)
+}
+
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {

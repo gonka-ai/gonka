@@ -1097,6 +1097,44 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 	require.False(t, IsUpstreamEscrowSettled(open))
 }
 
+func TestHTTPClient_VerifyChallengeRoundTrip(t *testing.T) {
+	user := testutil.MustGenerateKey(t)
+	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
+	finish := []byte{0x0a, 0x02}
+	var body []byte
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		body, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, r.URL.Path, "/verify-challenge")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"vote","vote":{"fault":1,"voter_slot":2}}`))
+	}))
+	t.Cleanup(ts.Close)
+	client := NewHTTPClient(ts.URL, "escrow-1", user, allowRetiredHTTP(DefaultClientConfig()))
+	status, vote, cause, err := client.VerifyChallenge(context.Background(), 7, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, []types.Diff{diff}, finish)
+	require.NoError(t, err)
+	require.Equal(t, "vote", status)
+	require.Empty(t, cause)
+	require.NotNil(t, vote)
+	require.Equal(t, uint32(2), vote.VoterSlot)
+	var sent VerifyChallengeRequest
+	require.NoError(t, json.Unmarshal(body, &sent))
+	require.Equal(t, uint64(7), sent.InferenceID)
+	require.Equal(t, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, sent.Kind)
+	require.Len(t, sent.Diffs, 1)
+	require.Equal(t, finish, sent.FinishTx)
+}
+
+func TestRPCClient_VerifyChallengeUsesConnect(t *testing.T) {
+	user := testutil.MustGenerateKey(t)
+	httpClient := NewHTTPClient("http://127.0.0.1:1", "escrow-1", user, allowRetiredHTTP(DefaultClientConfig()))
+	rpc := NewRPCClient(httpClient, nil, ParseRPCEndpoints(""))
+	_, _, _, err := rpc.VerifyChallenge(context.Background(), 1, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, nil, []byte{1})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "verify-challenge endpoint is not enabled")
+}
+
 // newInfiniteDataLineReader opens an SSE data line that never terminates.
 func newInfiniteDataLineReader(filler io.Reader) io.Reader {
 	return io.MultiReader(strings.NewReader("data: "), filler)

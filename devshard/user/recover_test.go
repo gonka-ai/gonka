@@ -1951,6 +1951,18 @@ func TestRecoverSession_SnapshotOnly_ReseedsHostTxKeys(t *testing.T) {
 				RevealSeed: &types.MsgRevealSeed{SlotId: 2, EscrowId: "escrow-1"},
 			}},
 		},
+		{
+			name: "empty_chunk",
+			tx: &types.DevshardTx{Tx: &types.DevshardTx_EmptyChunk{
+				EmptyChunk: &types.MsgEmptyChunk{InferenceId: 7},
+			}},
+		},
+		{
+			name: "signed_error",
+			tx: &types.DevshardTx{Tx: &types.DevshardTx_SignedError{
+				SignedError: &types.MsgSignedError{InferenceId: 7},
+			}},
+		},
 	}
 
 	for _, tc := range tests {

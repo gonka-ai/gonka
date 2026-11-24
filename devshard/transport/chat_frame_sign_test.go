@@ -622,6 +622,30 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		require.Contains(t, text, contentMarker("after"))
 	})
 
+	t.Run("folded finish keeps completion_tokens", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []scheduleFrame
+		sink := newScheduleSink(schedule, key, &frames)
+		finish := `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":7,"extra":"` + pad + `"}}` + "\n"
+		require.Greater(t, len(finish), maxChatFrameEventScan)
+		require.NoError(t, relaySSELines(contentEvent("Hi"), sink))
+		_, err := sink.Write([]byte(finish))
+		require.NoError(t, err)
+		_, err = sink.Write([]byte("\n"))
+		require.NoError(t, err)
+		require.True(t, sink.completionKnown)
+		require.Equal(t, uint64(7), sink.completionTokens)
+		require.NoError(t, relaySSELines(contentEvent("after"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+
+		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.ContentTokens)
+		require.Equal(t, []uint64{1, 7}, check.TokenCounts)
+	})
+
 	t.Run("lied count still mismatches", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
 		body := contentEvent("Hi") + line + "\n" + contentEvent("after") + "data: [DONE]\n\n"
@@ -742,7 +766,7 @@ func TestChatFrameSink_FinishReasonJoinsDone(t *testing.T) {
 		require.Contains(t, chunks[0].text, `"finish_reason":"stop"`)
 		require.Contains(t, chunks[0].text, "data: [DONE]")
 		require.NotEmpty(t, chunks[0].frame.sig)
-		require.Equal(t, uint64(0), chunks[0].frame.tokens)
+		require.Equal(t, uint64(2), chunks[0].frame.tokens)
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
@@ -1213,6 +1237,85 @@ func TestSSEEventCarriesOutput(t *testing.T) {
 	require.False(t, sseEventTerminal(finish))
 }
 
+func TestScanSSE_CompletionFromTheClassifyParse(t *testing.T) {
+	cases := []struct {
+		name   string
+		event  string
+		kind   sseKind
+		known  bool
+		tokens uint64
+		done   bool
+		failed bool
+	}{
+		{
+			name:  "content with null usage",
+			event: `data: {"choices":[{"delta":{"content":"Hi"}}],"usage":null}` + "\n\n",
+			kind:  sseContent,
+		},
+		{
+			name:  "content without usage",
+			event: `data: {"choices":[{"delta":{"content":"Hi"}}]}` + "\n\n",
+			kind:  sseContent,
+		},
+		{
+			name:  "zero is reported",
+			event: `data: {"usage":{"completion_tokens":0}}` + "\n\n",
+			kind:  sseFinish,
+			known: true,
+		},
+		{
+			name:   "finish count",
+			event:  `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":5}}` + "\n\n",
+			kind:   sseFinish,
+			known:  true,
+			tokens: 5,
+		},
+		{
+			name:   "first line wins",
+			event:  "data: {\"usage\":{\"completion_tokens\":4}}\ndata: {\"usage\":{\"completion_tokens\":9}}\n\n",
+			kind:   sseFinish,
+			known:  true,
+			tokens: 4,
+		},
+		{
+			name:   "error carries the count",
+			event:  `data: {"error":{"message":"boom"},"usage":{"completion_tokens":3}}` + "\n\n",
+			kind:   sseTerminal,
+			known:  true,
+			tokens: 3,
+			failed: true,
+		},
+		{
+			name:   "count after done",
+			event:  "data: [DONE]\ndata: {\"usage\":{\"completion_tokens\":7}}\n\n",
+			kind:   sseTerminal,
+			known:  true,
+			tokens: 7,
+			done:   true,
+		},
+		{
+			name:  "non-object usage is not a count",
+			event: `data: {"usage":1}` + "\n\n",
+			kind:  sseFinish,
+		},
+		{
+			name:  "bad completion type stays a finish",
+			event: `data: {"choices":[{"finish_reason":"stop"}],"usage":{"completion_tokens":"5"}}` + "\n\n",
+			kind:  sseFinish,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := scanSSE([]byte(tc.event))
+			require.Equal(t, tc.kind, sc.kind)
+			require.Equal(t, tc.known, sc.completionKnown)
+			require.Equal(t, tc.tokens, sc.completionTokens)
+			require.Equal(t, tc.done, sc.done)
+			require.Equal(t, tc.failed, sc.failed)
+		})
+	}
+}
+
 // A compact signature recovers to two keys. Asking about the wrong one would
 // send the gateway to the chain about an address nobody holds, and the
 // gateway caches every answer.
@@ -1295,6 +1398,140 @@ func newScheduleSink(schedule *host.ChatFrameSchedule, key signing.Signer, frame
 	return sink
 }
 
+func finishWithCompletion(n uint64) string {
+	return fmt.Sprintf("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":%d}}\n\n", n)
+}
+
+func signStream(t *testing.T, schedule *host.ChatFrameSchedule, events ...string) (*signing.Secp256k1Signer, []scheduleFrame, string) {
+	t.Helper()
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(schedule, key, &frames)
+	var plain strings.Builder
+	for _, ev := range events {
+		plain.WriteString(ev)
+		require.NoError(t, relaySSELines(ev, sink))
+	}
+	require.NoError(t, sink.Close())
+	return key, frames, plain.String()
+}
+
+func signedOnly(frames []scheduleFrame) []scheduleFrame {
+	var out []scheduleFrame
+	for _, frame := range frames {
+		if len(frame.sig) > 0 {
+			out = append(out, frame)
+		}
+	}
+	return out
+}
+
+func errorWithCompletion(n uint64) string {
+	return fmt.Sprintf("data: {\"error\":{\"message\":\"boom\",\"type\":\"InternalServerError\"},\"usage\":{\"completion_tokens\":%d}}\n\n", n)
+}
+
+func TestSignedCount_ErrorTailEqualsCompletionTokens(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	key, frames, _ := signStream(t, schedule,
+		contentEvent("one"), contentEvent("two"), errorWithCompletion(5), "data: [DONE]\n\n")
+	require.NotContains(t, inflateSent(t, sentOnly(frames)), "data: [DONE]")
+	signed := signedOnly(frames)
+	require.Equal(t, []uint64{1, 5}, []uint64{signed[0].tokens, signed[1].tokens})
+
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, []uint64{1, 5}, check.TokenCounts)
+	require.Equal(t, uint64(2), check.ContentTokens)
+}
+
+func TestSignedCount_CloseWithoutDoneIsTail(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	key, frames, _ := signStream(t, schedule, contentEvent("one"), contentEvent("two"), finishWithCompletion(5))
+	signed := signedOnly(frames)
+	require.Equal(t, []uint64{1, 5}, []uint64{signed[0].tokens, signed[1].tokens})
+
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, []uint64{1, 5}, check.TokenCounts)
+	require.Equal(t, uint64(2), check.ContentTokens)
+}
+
+func TestSignedCount_FinalEqualsCompletionTokens(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	cases := []struct {
+		name       string
+		event      string
+		completion uint64
+	}{
+		{name: "stop token", event: contentEvent("Hi"), completion: 2},
+		{name: "multi-token event", event: contentEvent("Hello world"), completion: 2},
+		{name: "tool-call delta", event: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n", completion: 3},
+		{name: "reasoning delta", event: "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n", completion: 2},
+		{name: "non-json data line", event: "data: not json\n\n", completion: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, frames, _ := signStream(t, schedule, tc.event, finishWithCompletion(tc.completion), "data: [DONE]\n\n")
+			signed := signedOnly(frames)
+			require.NotEmpty(t, signed)
+			require.Equal(t, tc.completion, signed[len(signed)-1].tokens)
+		})
+	}
+}
+
+func TestSignedCount_FinalFrameBumpsToCompletionTokens(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	key, frames, plain := signStream(t, schedule,
+		contentEvent("one"), contentEvent("two"), contentEvent("three"),
+		finishWithCompletion(5), "data: [DONE]\n\n")
+	signed := signedOnly(frames)
+	require.Len(t, signed, 3)
+	require.Equal(t, uint64(5), signed[2].tokens)
+	end := len(frames) - 1
+	for end >= 0 && len(frames[end].sig) == 0 {
+		end--
+	}
+	requireContentHash(t, key, 5, frames, end, signed[2].sig)
+
+	h := newChatStreamHash("escrow-1", 1, testPromptHash)
+	_, err := h.Write([]byte(plain))
+	require.NoError(t, err)
+	eventCount := NewChatFrameEvidence("escrow-1", 1, h.Sum(nil), 3, signed[2].sig)
+	require.False(t, eventCount.Verify(key.PublicKeyBytes()))
+}
+
+func TestSignedCount_SignerGatewayVoterAgree(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	key, frames, plain := signStream(t, schedule,
+		contentEvent("one"), contentEvent("two"), contentEvent("three"),
+		finishWithCompletion(5), "data: [DONE]\n\n")
+	require.Equal(t, 3, ContentTokens([]byte(plain)))
+	require.Equal(t, uint64(3), SignedFrameTokenCount(3, 5, true, false))
+	require.Equal(t, uint64(5), SignedFrameTokenCount(3, 5, true, true))
+
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, []uint64{1, 2, 5}, check.TokenCounts)
+	require.Equal(t, uint64(3), check.ContentTokens)
+	require.Equal(t, uint64(5), check.TokenCount)
+}
+
+func TestSignedCount_IntermediateFramesStayEventBased(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	key, frames, _ := signStream(t, schedule,
+		contentEvent("one"), contentEvent("two"), contentEvent("three"),
+		finishWithCompletion(5), "data: [DONE]\n\n")
+	signed := signedOnly(frames)
+	require.Equal(t, []uint64{1, 2}, []uint64{signed[0].tokens, signed[1].tokens})
+
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, []uint64{1, 2, 5}, check.TokenCounts)
+}
+
 func TestContentTokens_CountsEventsInOneFrame(t *testing.T) {
 	body := contentEvent("a") + contentEvent("b") + contentEvent("c") + contentEvent("d") + contentEvent("e")
 	require.Equal(t, 5, ContentTokens([]byte(body)))
@@ -1367,6 +1604,28 @@ func contentChunks(t *testing.T, frames []scheduleFrame) []textChunk {
 		prev = cur
 	}
 	return out
+}
+
+func TestChatFrameSink_DropsIgnoredEventsFromHash(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	_, frames, _ := signStream(t, schedule,
+		"data: {\"choices\":[{\"delta\":{}}]}\n\n",
+		"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+		": keep-alive\n\n",
+		"data: [DONE]\n\n",
+	)
+	require.Empty(t, frames)
+}
+
+func TestChatFrameSink_SpilledIgnorableEventEntersHash(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 1, SignEvery: 1}
+	pad := strings.Repeat("q", chatGzipCoalesceMax)
+	body := `data: {"choices":[{"delta":{},"extra":"` + pad + `"}]}` + "\n\n"
+	require.Greater(t, len(body), chatGzipCoalesceMax)
+	_, frames, _ := signStream(t, schedule, body, "data: [DONE]\n\n")
+	text := inflateSent(t, sentOnly(frames))
+	require.Contains(t, text, `"delta":{}`)
+	require.Contains(t, text, pad[:32])
 }
 
 func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount uint64, frames []scheduleFrame, end int, sig []byte) {

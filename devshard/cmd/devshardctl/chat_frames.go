@@ -118,15 +118,12 @@ func chatFrameScheduleForInference(enabled bool, cfg types.SessionConfig, joinOv
 	if join == 0 {
 		join = types.DefaultChatFrameJoin
 	}
-	if join > transport.MaxChatFrameJoin {
-		join = transport.MaxChatFrameJoin
-	}
 	signEvery := cfg.ChatFrameSignEvery
 	if signEvery == 0 {
 		signEvery = types.DefaultChatFrameSignEvery
 	}
-	if signEvery > transport.MaxChatFrameSignEvery {
-		signEvery = transport.MaxChatFrameSignEvery
+	if err := types.AdmitChatFrameSchedule(join, signEvery); err != nil {
+		return nil
 	}
 	return &host.ChatFrameSchedule{Join: join, SignEvery: signEvery}
 }

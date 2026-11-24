@@ -3,6 +3,7 @@ package devshard.transport.v1;
 option go_package = "devshard/transport/rpcpb";
 
 import "devshard/v1/diff.proto";
+import "devshard/v1/tx.proto";
 import "devshard/transport/v1/auth.proto";
 
 // Wire counterparts of transport.DiffJSON / PayloadJSON / InferenceRequest.
@@ -117,6 +118,26 @@ message VerifyErrorMissResponse {
   string         reject_cause = 5;
 }
 
+// VerifyChallengeRequest asks a host to grade one structural kind.
+// Request bytes inside evidence are accepted only for CONTEXT_LIMIT branch A.
+// diffs are committed catch-up only. finish_tx is the withheld Finish: the host
+// authenticates it and signs that response hash, and does not apply it.
+message VerifyChallengeRequest {
+  uint64 inference_id = 1;
+  devshard.v1.ChallengeKind kind = 2;
+  devshard.v1.VerifyChallengeEvidence evidence = 3;
+  repeated Diff diffs = 4;
+  bytes finish_tx = 5;
+}
+
+// VerifyChallengeResponse is pending, reject(cause), or a signed vote.
+// status is "pending", "reject", or "vote". NONE and STRIKE votes are signed.
+message VerifyChallengeResponse {
+  string status = 1;
+  string reject_cause = 2;
+  devshard.v1.ChallengeVote vote = 3;
+}
+
 message ChallengeReceiptRequest {
   uint64        inference_id = 1;
   Payload       payload      = 2;
@@ -173,6 +194,7 @@ service SessionService {
   rpc RepairHeightSync(SignedEnvelope) returns (RepairResponse);
   rpc VerifyTimeout(SignedEnvelope) returns (VerifyTimeoutResponse);
   rpc VerifyErrorMiss(SignedEnvelope) returns (VerifyErrorMissResponse);
+  rpc VerifyChallenge(SignedEnvelope) returns (VerifyChallengeResponse);
   rpc ChallengeReceipt(SignedEnvelope) returns (ChallengeReceiptResponse);
   rpc GetDiffs(GetDiffsRequest) returns (GetDiffsResponse);
   rpc GetMempool(GetMempoolRequest) returns (GetMempoolResponse);

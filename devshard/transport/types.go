@@ -69,6 +69,22 @@ type VerifyErrorMissRequest struct {
 	ResponsePayload []byte     `json:"response_payload"`
 }
 
+// VerifyChallengeRequest is the body for SessionService.VerifyChallenge.
+type VerifyChallengeRequest struct {
+	InferenceID uint64                         `json:"inference_id"`
+	Kind        types.ChallengeKind            `json:"kind"`
+	Evidence    *types.VerifyChallengeEvidence `json:"evidence,omitempty"`
+	Diffs       []DiffJSON                     `json:"diffs,omitempty"`
+	FinishTx    []byte                         `json:"finish_tx,omitempty"`
+}
+
+// VerifyChallengeResponse is pending, reject(cause), or a signed vote.
+type VerifyChallengeResponse struct {
+	Status      string               `json:"status"`
+	RejectCause string               `json:"reject_cause,omitempty"`
+	Vote        *types.ChallengeVote `json:"vote,omitempty"`
+}
+
 // VerifyErrorMissResponse is returned by the error-miss verification endpoint.
 type VerifyErrorMissResponse struct {
 	Accept      bool     `json:"accept"`

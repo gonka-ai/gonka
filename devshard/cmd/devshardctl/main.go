@@ -19,6 +19,7 @@ import (
 	"common/httpguard"
 	"devshard/accounting"
 	"devshard/bridge"
+	"devshard/host"
 	"devshard/internal/boolvalue"
 	"devshard/observability"
 	"devshard/profiling"
@@ -484,12 +485,20 @@ func mustBuildGateway(ctx context.Context, gatewayStore GatewayStore, gatewaySta
 		ctx,
 		chainClient,
 	)
-
-	runtimes, startupSkipped, err := buildGatewayRuntimes(ctx, gatewayStore, &gatewayState, baseStorageDir, perf, chainClient)
+	evidenceStore, err := host.OpenChallengeEvidenceStore(ctx, baseStorageDir)
 	if err != nil {
 		runtimeParamsClose()
 		perf.Close()
 		perfStore.Close()
+		log.Fatalf("open challenge evidence store: %v", err)
+	}
+
+	runtimes, startupSkipped, err := buildGatewayRuntimes(ctx, gatewayStore, &gatewayState, baseStorageDir, perf, chainClient, evidenceStore)
+	if err != nil {
+		runtimeParamsClose()
+		perf.Close()
+		perfStore.Close()
+		_ = host.CloseChallengeStore(evidenceStore)
 		log.Fatalf("create runtimes: %v", err)
 	}
 	retentionEpochs := accountingRetentionEpochs()
@@ -516,6 +525,8 @@ func mustBuildGateway(ctx context.Context, gatewayStore GatewayStore, gatewaySta
 	recordStartupSkippedEscrows(gateway.metrics, startupSkipped)
 	wireStopTokenVocabulary(chainClient.InferenceQueryClient(), func() uint64 { return gateway.phaseGate.Snapshot().EpochIndex })
 	gateway.perfStore = perfStore
+	gateway.challengeEvidence = evidenceStore
+	gateway.challengePruneStop = host.StartRetentionPruner(evidenceStore.PruneBefore, gateway.challengeRetention, host.ChallengePruneInterval)
 	gateway.startPerfPruner(accountingTracker, retentionEpochs)
 	gateway.runtimeParams = runtimeParams
 	gateway.runtimeParamsClose = runtimeParamsClose
@@ -528,7 +539,7 @@ func recordStartupSkippedEscrows(metrics *DevshardMetrics, skipped []startupSkip
 	}
 }
 
-func buildGatewayRuntimes(ctx context.Context, gatewayStore GatewayStore, gatewayState *GatewayState, baseStorageDir string, perf *PerfTracker, chainClient *chain.Client) ([]*devshardRuntime, []startupSkippedEscrow, error) {
+func buildGatewayRuntimes(ctx context.Context, gatewayStore GatewayStore, gatewayState *GatewayState, baseStorageDir string, perf *PerfTracker, chainClient *chain.Client, evidence host.ChallengeEvidenceStore) ([]*devshardRuntime, []startupSkippedEscrow, error) {
 	// Load only ACTIVE devshards at boot. Inactive devshards (deactivated,
 	// finalized, or settled) stay in the registry but are not built into
 	// memory-resident runtimes: keeping hundreds of dormant escrows resident
@@ -570,10 +581,11 @@ func buildGatewayRuntimes(ctx context.Context, gatewayStore GatewayStore, gatewa
 		return nil, nil, fmt.Errorf("chain gRPC client is required")
 	}
 	deps := runtimeBuildDeps{
-		bridge:       bridge.NewGRPCBridge(chainClient),
-		chainClient:  chainClient,
-		defaultModel: gatewayState.Settings.DefaultModel,
-		perf:         perf,
+		bridge:            bridge.NewGRPCBridge(chainClient),
+		chainClient:       chainClient,
+		defaultModel:      gatewayState.Settings.DefaultModel,
+		perf:              perf,
+		challengeEvidence: evidence,
 	}
 	if err := deps.validate(); err != nil {
 		return nil, nil, err

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -581,6 +583,8 @@ type Redundancy struct {
 	onHostObserved func(hostIdx int, participantKey string)
 
 	suspiciousParticipant func(participantKey string) bool
+
+	evidence *challengeEvidenceBook
 }
 
 // ErrAllHostsExcluded is returned by prepareInflight when the request
@@ -622,6 +626,7 @@ func NewRedundancyWithThrottle(session *user.Session, perf *PerfTracker, groupSi
 		perf:      perf,
 		groupSize: groupSize,
 		model:     model,
+		evidence:  newChallengeEvidenceBook(nil),
 	}
 	e.picker = newSessionPicker(session, model, e.runGhostProbe, throttleBlocked, e.escrowStateBlockReason)
 	if session != nil {
@@ -634,6 +639,32 @@ func NewRedundancyWithThrottle(session *user.Session, perf *PerfTracker, groupSi
 		session.SetServedBindingHandler(e.handleServedBinding)
 	}
 	return e
+}
+
+// UseChallengeEvidence replaces the in-memory evidence book with one that
+// writes to store. The gateway calls this with the process evidence store
+// before the runtime accepts requests.
+func (e *Redundancy) UseChallengeEvidence(store host.ChallengeEvidenceStore) {
+	if e == nil || store == nil {
+		return
+	}
+	e.evidence = newChallengeEvidenceBook(store)
+}
+
+// RestoreEmptyChunks queues one empty-chunk proof from the durable evidence
+// store for each live inference that still has a strike span. A gateway
+// restart loses the in-memory queue. A proof already in the journal is not
+// queued again.
+func (e *Redundancy) RestoreEmptyChunks(ctx context.Context) error {
+	if e == nil || e.evidence == nil || e.evidence.store == nil || e.session == nil {
+		return nil
+	}
+	rows, err := e.evidence.store.Live(ctx, e.session.EscrowID())
+	if err != nil {
+		return err
+	}
+	e.session.RestoreEmptyChunks(rows)
+	return nil
 }
 
 // Stop terminates the dispatcher goroutine and joins any detached race cleanups still settling.
@@ -853,13 +884,13 @@ func (e *Redundancy) participantKeyForHost(hostIdx int) string {
 
 // inflight tracks one in-flight inference and its timing.
 type inflight struct {
-	prepared                   *user.PreparedInference
-	hostIdx                    int
-	hostID                     string
-	nonce                      uint64
-	escrowID                   string
-	model                      string
-	sendTime                   time.Time
+	prepared *user.PreparedInference
+	hostIdx  int
+	hostID   string
+	nonce    uint64
+	escrowID string
+	model    string
+	sendTime time.Time
 	// frameJoin is the content-token group this inference asked for. Used for
 	// inter-chunk stall budgeting. Zero means the executor default.
 	frameJoin                  int
@@ -1309,6 +1340,8 @@ type raceGroup struct {
 	decided        atomic.Bool
 	clientDetached atomic.Bool
 	clientFlag     *cancelFlag
+	evidenceID     uint64
+	onWinner       func(nonce uint64)
 	logCtx         context.Context
 	writeCtx       context.Context
 	escrow         string
@@ -1318,12 +1351,29 @@ type raceGroup struct {
 
 func newRaceGroup(logCtx, writeCtx context.Context, escrow string, w io.Writer) *raceGroup {
 	return &raceGroup{
-		winnerCh: make(chan struct{}),
-		logCtx:   logCtx,
-		writeCtx: writeCtx,
-		escrow:   escrow,
-		w:        w,
+		evidenceID: nextEvidenceRace(),
+		winnerCh:   make(chan struct{}),
+		logCtx:     logCtx,
+		writeCtx:   writeCtx,
+		escrow:     escrow,
+		w:          w,
 	}
+}
+
+var evidenceRaceSeq atomic.Uint64
+
+// nextEvidenceRace is random so two gateway processes do not reuse the small
+// counters that would collide in a shared evidence database.
+func nextEvidenceRace() uint64 {
+	var buf [8]byte
+	if _, err := crand.Read(buf[:]); err != nil {
+		return evidenceRaceSeq.Add(1)
+	}
+	id := binary.BigEndian.Uint64(buf[:])
+	if id == 0 {
+		return evidenceRaceSeq.Add(1)
+	}
+	return id
 }
 
 func (rg *raceGroup) setWinner(nonce uint64) {
@@ -1334,6 +1384,13 @@ func (rg *raceGroup) setWinner(nonce uint64) {
 		rg.decided.Store(true)
 		close(rg.winnerCh)
 		logInferenceStage(rg.logCtx, rg.escrow, nonce, "winner_selected")
+		if rg.onWinner != nil {
+			winner := nonce
+			fn := rg.onWinner
+			rg.mu.Unlock()
+			fn(winner)
+			rg.mu.Lock()
+		}
 	}
 }
 
@@ -2215,6 +2272,9 @@ func (e *Redundancy) runHandleTimeout(ctx context.Context, inf *inflight, params
 	if errorMiss {
 		finishTx, responsePayload := errorMissArtifacts(inf, e.session)
 		if len(finishTx) > 0 {
+			if msg := e.signedErrorMessage(inf, responsePayload); msg != nil {
+				return e.session.SubmitSignedError(ctx, inf.nonce, msg)
+			}
 			return e.session.HandleErrorMiss(ctx, inf.nonce, finishTx, responsePayload)
 		}
 	}
@@ -2322,6 +2382,9 @@ func (e *Redundancy) RunInference(ctx context.Context, params user.InferencePara
 	logInferenceStage(ctx, primary.escrowID, primary.nonce, "decision_made", decisionFields...)
 	race := newRaceGroup(settleCtx, ctx, e.devshardID, w)
 	race.clientFlag = clientFlag
+	race.onWinner = func(nonce uint64) {
+		e.evidence.NoteWinner(race.evidenceID, e.devshardID, nonce)
+	}
 	attempts := []*inflight{primary}
 
 	// Always start the primary.
@@ -2505,6 +2568,12 @@ func (e *Redundancy) startInflight(ctx context.Context, inf *inflight, race *rac
 			}
 		}()
 		logInferenceStage(ctx, inf.escrowID, inf.nonce, "started", "host", inf.hostID)
+		if inf.prepared != nil && e.evidence != nil {
+			raceID := race.evidenceID
+			inf.prepared.OnChatEvidence(func(snap host.ChatEvidenceSnapshot) {
+				e.recordChatEvidence(raceID, inf, snap)
+			})
+		}
 		inf.resp, inf.err = e.session.SendOnly(attemptCtx, inf.prepared, rw, receiptHandler)
 		inf.markEnded(time.Now())
 		if inf.preludeOverflow.Load() {
@@ -2608,7 +2677,53 @@ func (e *Redundancy) startInflight(ctx context.Context, inf *inflight, race *rac
 			e.session.BindReceivedStream(inf.nonce, inf.resp.ReceivedResponseHashes)
 		}
 		logChatFrameCheck(ctx, inf)
+		e.persistAttemptEvidence(race, inf)
 	}()
+}
+
+func (e *Redundancy) persistAttemptEvidence(race *raceGroup, inf *inflight) {
+	if e == nil || e.evidence == nil || race == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
+		return
+	}
+	snap := *inf.resp.ChatEvidence
+	if inf.endedByGateway.Load() {
+		snap.Complete = false
+	}
+	e.recordChatEvidence(race.evidenceID, inf, snap)
+}
+
+// evidenceExecutor is the full validator address Finish and slot signatures use.
+func (e *Redundancy) evidenceExecutor(inf *inflight) string {
+	if e == nil || e.session == nil || inf == nil {
+		return ""
+	}
+	return e.session.HostValidatorAddress(inf.hostIdx)
+}
+
+func (e *Redundancy) recordChatEvidence(raceID uint64, inf *inflight, snap host.ChatEvidenceSnapshot) {
+	if e == nil || e.evidence == nil || inf == nil {
+		return
+	}
+	e.evidence.Apply(raceID, inf.escrowID, inf.nonce, e.evidenceExecutor(inf), snap)
+	e.queueEmptyChunk(inf, snap)
+}
+
+func (e *Redundancy) signedErrorMessage(inf *inflight, envelope []byte) *types.MsgSignedError {
+	if e == nil || e.session == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
+		return nil
+	}
+	return e.session.SignedErrorMessage(inf.hostIdx, inf.nonce, inf.resp.ChatEvidence.Prefix, envelope, inf.resp.ChatEvidence.Tail)
+}
+
+func (e *Redundancy) queueEmptyChunk(inf *inflight, snap host.ChatEvidenceSnapshot) {
+	if e == nil || e.session == nil || inf == nil {
+		return
+	}
+	for _, span := range snap.Violations {
+		if e.session.QueueEmptyChunk(inf.hostIdx, inf.nonce, span) {
+			return
+		}
+	}
 }
 
 // startDelayed waits for receipt or timeout, then starts a secondary if needed.

@@ -1015,6 +1015,17 @@ func (c *HTTPClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMis
 	return &resp, nil
 }
 
+func (c *HTTPClient) SendVerifyChallenge(ctx context.Context, req VerifyChallengeRequest) (*VerifyChallengeResponse, error) {
+	if err := c.errIfRetiredHTTP(); err != nil {
+		return nil, err
+	}
+	var resp VerifyChallengeResponse
+	if err := c.post(ctx, "/sessions/"+c.escrowID+"/verify-challenge", c.config.VerifyTimeout, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // ChallengeReceipt forwards diffs + payload to the executor and returns the
 // receipt plus a snapshot of the executor mempool (recovery txs).
 func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
@@ -1214,6 +1225,40 @@ func (c *HTTPClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64, di
 		return false, nil, 0, nil, "", fmt.Errorf("decode mempool: %w", err)
 	}
 	return resp.Accept, resp.Signature, resp.VoterSlot, mempool, resp.RejectCause, nil
+}
+
+// VerifyChallenge implements user.ChallengeVerifier over HTTP.
+func (c *HTTPClient) VerifyChallenge(ctx context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (string, *types.ChallengeVote, string, error) {
+	djList, err := diffJSONList(diffs)
+	if err != nil {
+		return "", nil, "", err
+	}
+	resp, err := c.SendVerifyChallenge(ctx, VerifyChallengeRequest{
+		InferenceID: inferenceID,
+		Kind:        kind,
+		Evidence:    evidence,
+		Diffs:       djList,
+		FinishTx:    finishTx,
+	})
+	if err != nil {
+		return "", nil, "", err
+	}
+	return resp.Status, resp.Vote, resp.RejectCause, nil
+}
+
+func diffJSONList(diffs []types.Diff) ([]DiffJSON, error) {
+	if len(diffs) == 0 {
+		return nil, nil
+	}
+	out := make([]DiffJSON, len(diffs))
+	for i, d := range diffs {
+		dj, err := DiffToJSON(d)
+		if err != nil {
+			return nil, fmt.Errorf("encode diff %d: %w", i, err)
+		}
+		out[i] = dj
+	}
+	return out, nil
 }
 
 // RefusalQueryBudget is the tip-read budget a refused-timeout verifier uses.

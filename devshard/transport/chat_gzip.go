@@ -8,11 +8,12 @@ import (
 	"strings"
 
 	"devshard/host"
+	"devshard/types"
 )
 
 // chatGzipCoalesceMax bounds pending bytes, so a stream that never sends a
 // blank line still leaves.
-const chatGzipCoalesceMax = 16 << 10
+const chatGzipCoalesceMax = types.ChatGzipCoalesceMax
 
 // chatGzipLevel is the lowest level that keeps the 32 KiB window across a sync
 // flush. BestSpeed starts each flushed block with an empty window, so a token
@@ -152,6 +153,11 @@ type ChatFrameSink struct {
 	chunksSent  int
 	totalTokens uint64
 	signTokens  uint64
+	// completionTokens is usage.completion_tokens when the engine sent it.
+	// The tail signature attests that number. Earlier signatures stay on
+	// totalTokens, the sseContent event count.
+	completionTokens uint64
+	completionKnown  bool
 	// finishHeld is a finish_reason or usage event. It is not a content
 	// token. It stays out of the open chunk until [DONE], an error, or Close,
 	// and then it is written into that same tail.
@@ -277,7 +283,7 @@ func (s *ChatFrameSink) spillUnfinished() error {
 // tail is not appended to it.
 func (s *ChatFrameSink) flushOpenChunk() error {
 	if s.pending > 0 && s.openTokens > 0 {
-		return s.flushChunk(false)
+		return s.flushChunk(false, false)
 	}
 	return nil
 }
@@ -468,12 +474,17 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	// suffix still in ev, so the body counts as sent even when rest is the
 	// blank line alone.
 	folded := s.folded.active
-	kind := s.takeEventKind(ev)
+	sc := s.takeEventClass(ev)
+	if sc.completionKnown {
+		s.completionTokens = sc.completionTokens
+		s.completionKnown = true
+	}
+	kind := sc.kind
 	sent := already > 0 || folded
 	switch kind {
 	case sseContent:
 		if s.openTokens >= s.chunkTarget() && s.pending > 0 {
-			if err := s.flushChunk(false); err != nil {
+			if err := s.flushChunk(false, false); err != nil {
 				return err
 			}
 		}
@@ -499,7 +510,7 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		if err := s.commit(rest); err != nil {
 			return err
 		}
-		return s.flushChunk(true)
+		return s.flushChunk(true, true)
 	case sseProtocol:
 		return s.commit(rest)
 	default:
@@ -510,22 +521,19 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	}
 }
 
-// takeEventKind classifies a finished event. Lines released past the scan cap
-// are already in s.folded; ev is the suffix that was still buffered, including
-// the blank line.
-func (s *ChatFrameSink) takeEventKind(ev []byte) sseKind {
+// takeEventClass classifies a finished event. Lines released past the scan cap
+// are already in s.folded, including any completion_tokens they carried; ev
+// is the suffix that was still buffered, including the blank line.
+func (s *ChatFrameSink) takeEventClass(ev []byte) sseClass {
 	f := s.folded
 	s.folded = sseFold{}
 	if !f.active {
-		return classifySSE(ev)
+		return scanSSE(ev)
 	}
 	for _, line := range strings.Split(string(ev), "\n") {
 		f = foldSSELine(f, line)
-		if f.stop {
-			return f.class.kind
-		}
 	}
-	return f.resolved().kind
+	return f.resolved()
 }
 
 // commitFinish writes the held finish_reason event into the open tail.
@@ -551,8 +559,9 @@ func (s *ChatFrameSink) chunkTarget() int {
 
 // flushChunk sends the open content chunk. The chunk counter advances for
 // every send. The chunk is signed when that counter is a multiple of
-// SignEvery, or when force is set because the chunk is the tail.
-func (s *ChatFrameSink) flushChunk(force bool) error {
+// SignEvery, or when force is set. tail marks the inference tail: [DONE],
+// an error, or Close. The receipt flush signs without being that tail.
+func (s *ChatFrameSink) flushChunk(force, tail bool) error {
 	if s.pending == 0 {
 		s.openTokens = 0
 		return nil
@@ -560,7 +569,7 @@ func (s *ChatFrameSink) flushChunk(force bool) error {
 	s.chunksSent++
 	sign := force || s.chunksSent%chatFrameSignEvery(s.schedule) == 0
 	s.openTokens = 0
-	s.signTokens = s.totalTokens
+	s.signTokens = s.attest(tail)
 	return s.flushGzip(sign)
 }
 
@@ -585,12 +594,13 @@ func (s *ChatFrameSink) FlushNow() error {
 		s.bufPending = 0
 		s.bufTail = [2]byte{}
 	}
-	// A content chunk released here is the tail of what is held. The receipt
-	// has no content token, so it is signed without taking a chunk number.
+	// The receipt is signed so the frame is on the wire before execution.
+	// It is not the inference tail: usage has not been reported, and the
+	// count stays the event count.
 	if s.signer != nil && s.openTokens > 0 {
-		return s.flushChunk(true)
+		return s.flushChunk(true, false)
 	}
-	s.signTokens = s.totalTokens
+	s.signTokens = s.attest(false)
 	return s.flushGzip(true)
 }
 
@@ -611,6 +621,26 @@ func (s *ChatFrameSink) flushGzip(sign bool) error {
 		s.events = 0
 	}
 	return nil
+}
+
+// SignedFrameTokenCount is the token_count a frame signature attests.
+//
+// An intermediate frame attests ContentTokens: one per sseContent event.
+// The tail is the signature that ends the hashed stream: it covers [DONE],
+// it covers an error, or Close signs the bytes that remain. That frame
+// attests usage.completion_tokens when the engine reported it, the same
+// number Finish.OutputTokens carries. A short event count is raised on
+// that frame only. The receipt flush is not the tail. The hashed bytes
+// do not change.
+func SignedFrameTokenCount(contentEvents, completionTokens uint64, completionKnown, tail bool) uint64 {
+	if tail && completionKnown {
+		return completionTokens
+	}
+	return contentEvents
+}
+
+func (s *ChatFrameSink) attest(tail bool) uint64 {
+	return SignedFrameTokenCount(s.totalTokens, s.completionTokens, s.completionKnown, tail)
 }
 
 func (s *ChatFrameSink) signedAny() bool {
@@ -665,7 +695,7 @@ func (s *ChatFrameSink) Close() error {
 	}
 	s.pending = 0
 	s.event = nil
-	s.signTokens = s.totalTokens
+	s.signTokens = s.attest(true)
 	s.signNext = true
 	err := s.gzip.Close()
 	if s.sendErr != nil {

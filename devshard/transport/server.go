@@ -132,6 +132,8 @@ type Server struct {
 	holdInferenceMu    sync.Mutex
 	holdInferenceGate  chan struct{} // closed to release; non-nil while armed
 	holdInferenceArmed bool
+
+	challengeVotes host.ChallengeVoteStore
 }
 
 // ServerOption configures the Server.
@@ -175,6 +177,11 @@ func WithBridge(b bridge.MainnetBridge) ServerOption {
 // integration tests that need to observe pre-receipt gateway timeout paths.
 func WithReceiptDelay(delay time.Duration) ServerOption {
 	return func(s *Server) { s.receiptDelay = delay }
+}
+
+// WithChallengeVoteStore keeps the first signed vote per escrow, inference, and kind.
+func WithChallengeVoteStore(store host.ChallengeVoteStore) ServerOption {
+	return func(s *Server) { s.challengeVotes = store }
 }
 
 // NewServer creates an HTTP server wrapping the given host.
@@ -800,6 +807,60 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		resp.Mempool = mempoolBytes
 	}
 	return resp, nil
+}
+
+// ServeVerifyChallenge applies catch-up diffs, then dispatches the kind.
+// The caller must already have restricted the request to the escrow owner.
+func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRequest) (*VerifyChallengeResponse, error) {
+	if len(req.Diffs) > 0 {
+		diffs, err := decodeDiffsJSON(req.Diffs)
+		if err != nil {
+			return nil, err
+		}
+		s.host.ApplyCatchUpDiffs(diffs)
+	}
+	if cause := host.SpanBudgetCause(s.host.SpanEvidenceBudget(), req.Evidence); cause != "" {
+		return &VerifyChallengeResponse{Status: host.ChallengeStatusReject, RejectCause: cause}, nil
+	}
+	if s.challengeVotes != nil {
+		kept, ok, err := s.challengeVotes.Get(ctx, s.host.EscrowID(), req.InferenceID, req.Kind)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if s.host.InferenceSealed(req.InferenceID) {
+				return &VerifyChallengeResponse{Status: host.ChallengeStatusReject, RejectCause: host.ChallengeCauseSealed}, nil
+			}
+			return &VerifyChallengeResponse{Status: host.ChallengeStatusVote, Vote: kept}, nil
+		}
+	}
+	st := s.host.SnapshotState()
+	var rec *types.InferenceRecord
+	if live := st.Inferences[req.InferenceID]; live != nil {
+		cp := *live
+		rec = &cp
+	}
+	decision, err := host.DecideChallenge(
+		s.host.EscrowID(), req.InferenceID, rec, s.host.InferenceSealed(req.InferenceID),
+		req.Kind, req.Evidence, finishFromTx(req.FinishTx), s.host, s.host.Signer(), s.host.PrimarySlot(), s.challengeVotes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifyChallengeResponse{Status: decision.Status, RejectCause: decision.Cause, Vote: decision.Vote}, nil
+}
+
+// finishFromTx reads a withheld MsgFinishInference. The bytes are not a diff
+// and are not applied.
+func finishFromTx(raw []byte) *types.MsgFinishInference {
+	if len(raw) == 0 {
+		return nil
+	}
+	tx := &types.DevshardTx{}
+	if err := proto.Unmarshal(raw, tx); err != nil {
+		return nil
+	}
+	return tx.GetFinishInference()
 }
 
 func (s *Server) HandleChallengeReceipt(c echo.Context) (err error) {

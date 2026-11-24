@@ -387,6 +387,36 @@ func (h *SessionHandler) VerifyErrorMiss(ctx context.Context, req *connect.Reque
 	return connect.NewResponse(transport.VerifyErrorMissResponseToProto(resp)), nil
 }
 
+func (h *SessionHandler) VerifyChallenge(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyChallengeResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
+	}
+	peer, srv, payload, err := h.openSignedOwner(ctx, req.Msg, "rpc_verify_challenge")
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOwner(srv, peer); err != nil {
+		return nil, err
+	}
+	var inner rpcpb.VerifyChallengeRequest
+	if err := unmarshalPayload(payload, &inner); err != nil {
+		return nil, err
+	}
+	jsonReq := transport.VerifyChallengeRequestFromProto(&inner)
+	type challengeVerifyCore interface {
+		ServeVerifyChallenge(context.Context, transport.VerifyChallengeRequest) (*transport.VerifyChallengeResponse, error)
+	}
+	core, ok := srv.(challengeVerifyCore)
+	if !ok {
+		return nil, unimplementedCore()
+	}
+	resp, err := core.ServeVerifyChallenge(ctx, jsonReq)
+	if err != nil {
+		return nil, mapCoreError(err)
+	}
+	return connect.NewResponse(transport.VerifyChallengeResponseToProto(resp)), nil
+}
+
 func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))

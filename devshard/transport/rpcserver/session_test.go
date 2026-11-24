@@ -73,6 +73,10 @@ func (s stubCore) ServeVerifyErrorMiss(context.Context, transport.VerifyErrorMis
 	return &transport.VerifyErrorMissResponse{}, s.err
 }
 
+func (s stubCore) ServeVerifyChallenge(context.Context, transport.VerifyChallengeRequest) (*transport.VerifyChallengeResponse, error) {
+	return &transport.VerifyChallengeResponse{Status: "reject", RejectCause: "kind_not_ready"}, s.err
+}
+
 // inferenceStub is stubCore plus ServeInference, so a Chat can finish
 // without a terminal. stubCore itself stays unimplemented.
 type inferenceStub struct {

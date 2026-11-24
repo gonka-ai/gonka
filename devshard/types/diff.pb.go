@@ -295,6 +295,9 @@ type DevshardTx struct {
 	//	*DevshardTx_Heartbeat
 	//	*DevshardTx_HeightAck
 	//	*DevshardTx_ErrorMiss
+	//	*DevshardTx_Challenge
+	//	*DevshardTx_SignedError
+	//	*DevshardTx_EmptyChunk
 	Tx            isDevshardTx_Tx `protobuf_oneof:"tx"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -445,6 +448,33 @@ func (x *DevshardTx) GetErrorMiss() *MsgErrorMiss {
 	return nil
 }
 
+func (x *DevshardTx) GetChallenge() *MsgChallenge {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_Challenge); ok {
+			return x.Challenge
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetSignedError() *MsgSignedError {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_SignedError); ok {
+			return x.SignedError
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetEmptyChunk() *MsgEmptyChunk {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_EmptyChunk); ok {
+			return x.EmptyChunk
+		}
+	}
+	return nil
+}
+
 type isDevshardTx_Tx interface {
 	isDevshardTx_Tx()
 }
@@ -498,6 +528,21 @@ type DevshardTx_ErrorMiss struct {
 	ErrorMiss *MsgErrorMiss `protobuf:"bytes,14,opt,name=error_miss,json=errorMiss,proto3,oneof"`
 }
 
+type DevshardTx_Challenge struct {
+	Challenge *MsgChallenge `protobuf:"bytes,15,opt,name=challenge,proto3,oneof"`
+}
+
+type DevshardTx_SignedError struct {
+	// MsgSignedError is a miss proved by the executor's chat-frame signature.
+	// No votes. The event is at most 16 KiB.
+	SignedError *MsgSignedError `protobuf:"bytes,16,opt,name=signed_error,json=signedError,proto3,oneof"`
+}
+
+type DevshardTx_EmptyChunk struct {
+	// MsgEmptyChunk invalidates from a signed empty span. No votes.
+	EmptyChunk *MsgEmptyChunk `protobuf:"bytes,17,opt,name=empty_chunk,json=emptyChunk,proto3,oneof"`
+}
+
 func (*DevshardTx_StartInference) isDevshardTx_Tx() {}
 
 func (*DevshardTx_ConfirmStart) isDevshardTx_Tx() {}
@@ -521,6 +566,12 @@ func (*DevshardTx_Heartbeat) isDevshardTx_Tx() {}
 func (*DevshardTx_HeightAck) isDevshardTx_Tx() {}
 
 func (*DevshardTx_ErrorMiss) isDevshardTx_Tx() {}
+
+func (*DevshardTx_Challenge) isDevshardTx_Tx() {}
+
+func (*DevshardTx_SignedError) isDevshardTx_Tx() {}
+
+func (*DevshardTx_EmptyChunk) isDevshardTx_Tx() {}
 
 // MsgHeartbeat stamps a user-signed height into Diff and publishes roster sync status.
 //
@@ -1086,6 +1137,688 @@ func (x *ChatFrameSignatureContent) GetTokenCount() uint64 {
 	return 0
 }
 
+// ChallengeVoteContent is what a host signs for a ChallengeVote.
+// CanonicalSignedBytes prefixes "devshard.challengevote.v1".
+type ChallengeVoteContent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	InferenceId   uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Kind          ChallengeKind          `protobuf:"varint,3,opt,name=kind,proto3,enum=devshard.v1.ChallengeKind" json:"kind,omitempty"`
+	Fault         ChallengeFault         `protobuf:"varint,4,opt,name=fault,proto3,enum=devshard.v1.ChallengeFault" json:"fault,omitempty"`
+	ResponseHash  []byte                 `protobuf:"bytes,5,opt,name=response_hash,json=responseHash,proto3" json:"response_hash,omitempty"` // Finish.ResponseHash, including a Finish not yet committed
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChallengeVoteContent) Reset() {
+	*x = ChallengeVoteContent{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChallengeVoteContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChallengeVoteContent) ProtoMessage() {}
+
+func (x *ChallengeVoteContent) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChallengeVoteContent.ProtoReflect.Descriptor instead.
+func (*ChallengeVoteContent) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ChallengeVoteContent) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+func (x *ChallengeVoteContent) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *ChallengeVoteContent) GetKind() ChallengeKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ChallengeKind_CHALLENGE_KIND_UNSPECIFIED
+}
+
+func (x *ChallengeVoteContent) GetFault() ChallengeFault {
+	if x != nil {
+		return x.Fault
+	}
+	return ChallengeFault_CHALLENGE_FAULT_UNSPECIFIED
+}
+
+func (x *ChallengeVoteContent) GetResponseHash() []byte {
+	if x != nil {
+		return x.ResponseHash
+	}
+	return nil
+}
+
+// ChatFrameEvidence is the wire form of a signed frame used as challenge
+// evidence (tail). Domain for the sig remains "devshard.chatframe.v1".
+type ChatFrameEvidence struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	InferenceId   uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	ContentHash   []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	TokenCount    uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
+	Sig           []byte                 `protobuf:"bytes,5,opt,name=sig,proto3" json:"sig,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChatFrameEvidence) Reset() {
+	*x = ChatFrameEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChatFrameEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChatFrameEvidence) ProtoMessage() {}
+
+func (x *ChatFrameEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChatFrameEvidence.ProtoReflect.Descriptor instead.
+func (*ChatFrameEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ChatFrameEvidence) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+func (x *ChatFrameEvidence) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *ChatFrameEvidence) GetContentHash() []byte {
+	if x != nil {
+		return x.ContentHash
+	}
+	return nil
+}
+
+func (x *ChatFrameEvidence) GetTokenCount() uint64 {
+	if x != nil {
+		return x.TokenCount
+	}
+	return 0
+}
+
+func (x *ChatFrameEvidence) GetSig() []byte {
+	if x != nil {
+		return x.Sig
+	}
+	return nil
+}
+
+// ChatFrameSpanEvidence proves a fault in one chunk of a signature.
+// chunk_hashes are every chunk since the previous signature, in order.
+// span_bytes is the opened chunk. Its SHA-256 is chunk_hashes[revealed_index].
+// cur.content_hash is ChatFrameCombine of the previous content hash and chunk_hashes.
+type ChatFrameSpanEvidence struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Prev          *ChatFrameEvidence     `protobuf:"bytes,1,opt,name=prev,proto3" json:"prev,omitempty"` // absent / empty = stream start
+	PrevMidstate  []byte                 `protobuf:"bytes,2,opt,name=prev_midstate,json=prevMidstate,proto3" json:"prev_midstate,omitempty"`
+	SpanBytes     []byte                 `protobuf:"bytes,3,opt,name=span_bytes,json=spanBytes,proto3" json:"span_bytes,omitempty"`
+	Cur           *ChatFrameEvidence     `protobuf:"bytes,4,opt,name=cur,proto3" json:"cur,omitempty"`
+	ChunkHashes   [][]byte               `protobuf:"bytes,5,rep,name=chunk_hashes,json=chunkHashes,proto3" json:"chunk_hashes,omitempty"`
+	RevealedIndex uint32                 `protobuf:"varint,6,opt,name=revealed_index,json=revealedIndex,proto3" json:"revealed_index,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChatFrameSpanEvidence) Reset() {
+	*x = ChatFrameSpanEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChatFrameSpanEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChatFrameSpanEvidence) ProtoMessage() {}
+
+func (x *ChatFrameSpanEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChatFrameSpanEvidence.ProtoReflect.Descriptor instead.
+func (*ChatFrameSpanEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ChatFrameSpanEvidence) GetPrev() *ChatFrameEvidence {
+	if x != nil {
+		return x.Prev
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetPrevMidstate() []byte {
+	if x != nil {
+		return x.PrevMidstate
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetSpanBytes() []byte {
+	if x != nil {
+		return x.SpanBytes
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetCur() *ChatFrameEvidence {
+	if x != nil {
+		return x.Cur
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetChunkHashes() [][]byte {
+	if x != nil {
+		return x.ChunkHashes
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetRevealedIndex() uint32 {
+	if x != nil {
+		return x.RevealedIndex
+	}
+	return 0
+}
+
+// MsgSignedError accounts a finished inference whose executor signed a
+// terminal error. event is the raw SSE prefix the frame covers. response is
+// the stored envelope whose sha256 is Finish.ResponseHash or ServedHash.
+// Apply checks the signature, both hashes, that the envelope's events are
+// the payload lines of that prefix, and IsTerminalErrorResponse.
+type MsgSignedError struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Event         []byte                 `protobuf:"bytes,2,opt,name=event,proto3" json:"event,omitempty"`
+	Frame         *ChatFrameEvidence     `protobuf:"bytes,3,opt,name=frame,proto3" json:"frame,omitempty"`
+	Response      []byte                 `protobuf:"bytes,4,opt,name=response,proto3" json:"response,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSignedError) Reset() {
+	*x = MsgSignedError{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSignedError) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSignedError) ProtoMessage() {}
+
+func (x *MsgSignedError) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSignedError.ProtoReflect.Descriptor instead.
+func (*MsgSignedError) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *MsgSignedError) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgSignedError) GetEvent() []byte {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *MsgSignedError) GetFrame() *ChatFrameEvidence {
+	if x != nil {
+		return x.Frame
+	}
+	return nil
+}
+
+func (x *MsgSignedError) GetResponse() []byte {
+	if x != nil {
+		return x.Response
+	}
+	return nil
+}
+
+// MsgEmptyChunk invalidates an inference from a Rule 1 or Rule 2 span.
+// Apply runs the empty-chunk verifier. A strike does not read a vote.
+type MsgEmptyChunk struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Span          *ChatFrameSpanEvidence `protobuf:"bytes,2,opt,name=span,proto3" json:"span,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgEmptyChunk) Reset() {
+	*x = MsgEmptyChunk{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgEmptyChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgEmptyChunk) ProtoMessage() {}
+
+func (x *MsgEmptyChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgEmptyChunk.ProtoReflect.Descriptor instead.
+func (*MsgEmptyChunk) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *MsgEmptyChunk) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgEmptyChunk) GetSpan() *ChatFrameSpanEvidence {
+	if x != nil {
+		return x.Span
+	}
+	return nil
+}
+
+type ValidationEvidence struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Paid          bool                   `protobuf:"varint,2,opt,name=paid,proto3" json:"paid,omitempty"` // gateway-paid vs protocol-owed
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ValidationEvidence) Reset() {
+	*x = ValidationEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ValidationEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ValidationEvidence) ProtoMessage() {}
+
+func (x *ValidationEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ValidationEvidence.ProtoReflect.Descriptor instead.
+func (*ValidationEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ValidationEvidence) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *ValidationEvidence) GetPaid() bool {
+	if x != nil {
+		return x.Paid
+	}
+	return false
+}
+
+type RequestEvidence struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Request       []byte                 `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
+	Model         string                 `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
+	Epoch         uint64                 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequestEvidence) Reset() {
+	*x = RequestEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestEvidence) ProtoMessage() {}
+
+func (x *RequestEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestEvidence.ProtoReflect.Descriptor instead.
+func (*RequestEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *RequestEvidence) GetRequest() []byte {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *RequestEvidence) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *RequestEvidence) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+type ContextErrorEvidence struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Span          *ChatFrameSpanEvidence `protobuf:"bytes,1,opt,name=span,proto3" json:"span,omitempty"`
+	InputTokens   uint64                 `protobuf:"varint,2,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	MaxTokens     uint64                 `protobuf:"varint,3,opt,name=max_tokens,json=maxTokens,proto3" json:"max_tokens,omitempty"`
+	Model         string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContextErrorEvidence) Reset() {
+	*x = ContextErrorEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContextErrorEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContextErrorEvidence) ProtoMessage() {}
+
+func (x *ContextErrorEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContextErrorEvidence.ProtoReflect.Descriptor instead.
+func (*ContextErrorEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ContextErrorEvidence) GetSpan() *ChatFrameSpanEvidence {
+	if x != nil {
+		return x.Span
+	}
+	return nil
+}
+
+func (x *ContextErrorEvidence) GetInputTokens() uint64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *ContextErrorEvidence) GetMaxTokens() uint64 {
+	if x != nil {
+		return x.MaxTokens
+	}
+	return 0
+}
+
+func (x *ContextErrorEvidence) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+// VerifyChallengeEvidence is the evidence oneof on VerifyChallenge (Step 3).
+type VerifyChallengeEvidence struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Evidence:
+	//
+	//	*VerifyChallengeEvidence_ChatFrame
+	//	*VerifyChallengeEvidence_Span
+	//	*VerifyChallengeEvidence_Validation
+	//	*VerifyChallengeEvidence_Request
+	//	*VerifyChallengeEvidence_ContextError
+	Evidence      isVerifyChallengeEvidence_Evidence `protobuf_oneof:"evidence"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VerifyChallengeEvidence) Reset() {
+	*x = VerifyChallengeEvidence{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifyChallengeEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifyChallengeEvidence) ProtoMessage() {}
+
+func (x *VerifyChallengeEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifyChallengeEvidence.ProtoReflect.Descriptor instead.
+func (*VerifyChallengeEvidence) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *VerifyChallengeEvidence) GetEvidence() isVerifyChallengeEvidence_Evidence {
+	if x != nil {
+		return x.Evidence
+	}
+	return nil
+}
+
+func (x *VerifyChallengeEvidence) GetChatFrame() *ChatFrameEvidence {
+	if x != nil {
+		if x, ok := x.Evidence.(*VerifyChallengeEvidence_ChatFrame); ok {
+			return x.ChatFrame
+		}
+	}
+	return nil
+}
+
+func (x *VerifyChallengeEvidence) GetSpan() *ChatFrameSpanEvidence {
+	if x != nil {
+		if x, ok := x.Evidence.(*VerifyChallengeEvidence_Span); ok {
+			return x.Span
+		}
+	}
+	return nil
+}
+
+func (x *VerifyChallengeEvidence) GetValidation() *ValidationEvidence {
+	if x != nil {
+		if x, ok := x.Evidence.(*VerifyChallengeEvidence_Validation); ok {
+			return x.Validation
+		}
+	}
+	return nil
+}
+
+func (x *VerifyChallengeEvidence) GetRequest() *RequestEvidence {
+	if x != nil {
+		if x, ok := x.Evidence.(*VerifyChallengeEvidence_Request); ok {
+			return x.Request
+		}
+	}
+	return nil
+}
+
+func (x *VerifyChallengeEvidence) GetContextError() *ContextErrorEvidence {
+	if x != nil {
+		if x, ok := x.Evidence.(*VerifyChallengeEvidence_ContextError); ok {
+			return x.ContextError
+		}
+	}
+	return nil
+}
+
+type isVerifyChallengeEvidence_Evidence interface {
+	isVerifyChallengeEvidence_Evidence()
+}
+
+type VerifyChallengeEvidence_ChatFrame struct {
+	ChatFrame *ChatFrameEvidence `protobuf:"bytes,1,opt,name=chat_frame,json=chatFrame,proto3,oneof"`
+}
+
+type VerifyChallengeEvidence_Span struct {
+	Span *ChatFrameSpanEvidence `protobuf:"bytes,2,opt,name=span,proto3,oneof"`
+}
+
+type VerifyChallengeEvidence_Validation struct {
+	Validation *ValidationEvidence `protobuf:"bytes,3,opt,name=validation,proto3,oneof"`
+}
+
+type VerifyChallengeEvidence_Request struct {
+	Request *RequestEvidence `protobuf:"bytes,4,opt,name=request,proto3,oneof"`
+}
+
+type VerifyChallengeEvidence_ContextError struct {
+	ContextError *ContextErrorEvidence `protobuf:"bytes,5,opt,name=context_error,json=contextError,proto3,oneof"`
+}
+
+func (*VerifyChallengeEvidence_ChatFrame) isVerifyChallengeEvidence_Evidence() {}
+
+func (*VerifyChallengeEvidence_Span) isVerifyChallengeEvidence_Evidence() {}
+
+func (*VerifyChallengeEvidence_Validation) isVerifyChallengeEvidence_Evidence() {}
+
+func (*VerifyChallengeEvidence_Request) isVerifyChallengeEvidence_Evidence() {}
+
+func (*VerifyChallengeEvidence_ContextError) isVerifyChallengeEvidence_Evidence() {}
+
 // StateSignatureContent is what a host signs for state attestation.
 type StateSignatureContent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1098,7 +1831,7 @@ type StateSignatureContent struct {
 
 func (x *StateSignatureContent) Reset() {
 	*x = StateSignatureContent{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[10]
+	mi := &file_devshard_v1_diff_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1110,7 +1843,7 @@ func (x *StateSignatureContent) String() string {
 func (*StateSignatureContent) ProtoMessage() {}
 
 func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[10]
+	mi := &file_devshard_v1_diff_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1123,7 +1856,7 @@ func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSignatureContent.ProtoReflect.Descriptor instead.
 func (*StateSignatureContent) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{10}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *StateSignatureContent) GetStateRoot() []byte {
@@ -1162,7 +1895,7 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\tend_nonce\x18\x02 \x01(\x04R\bendNonce\x12\x19\n" +
 	"\banchor_k\x18\x03 \x01(\x04R\aanchorK\x12\x1b\n" +
 	"\tslots_num\x18\x04 \x01(\x04R\bslotsNum\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xec\x06\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xa8\b\n" +
 	"\n" +
 	"DevshardTx\x12I\n" +
 	"\x0fstart_inference\x18\x01 \x01(\v2\x1e.devshard.v1.MsgStartInferenceH\x00R\x0estartInference\x12C\n" +
@@ -1182,7 +1915,11 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\n" +
 	"height_ack\x18\v \x01(\v2\x19.devshard.v1.MsgHeightAckH\x00R\theightAck\x12:\n" +
 	"\n" +
-	"error_miss\x18\x0e \x01(\v2\x19.devshard.v1.MsgErrorMissH\x00R\terrorMissB\x04\n" +
+	"error_miss\x18\x0e \x01(\v2\x19.devshard.v1.MsgErrorMissH\x00R\terrorMiss\x129\n" +
+	"\tchallenge\x18\x0f \x01(\v2\x19.devshard.v1.MsgChallengeH\x00R\tchallenge\x12@\n" +
+	"\fsigned_error\x18\x10 \x01(\v2\x1b.devshard.v1.MsgSignedErrorH\x00R\vsignedError\x12=\n" +
+	"\vempty_chunk\x18\x11 \x01(\v2\x1a.devshard.v1.MsgEmptyChunkH\x00R\n" +
+	"emptyChunkB\x04\n" +
 	"\x02txJ\x04\b\f\x10\rJ\x04\b\r\x10\x0e\"\xe1\x01\n" +
 	"\fMsgHeartbeat\x12'\n" +
 	"\x0fobserved_height\x18\x02 \x01(\x04R\x0eobservedHeight\x12.\n" +
@@ -1233,7 +1970,60 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12!\n" +
 	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
-	"tokenCount\"i\n" +
+	"tokenCount\"\xde\x01\n" +
+	"\x14ChallengeVoteContent\x12\x1b\n" +
+	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
+	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12.\n" +
+	"\x04kind\x18\x03 \x01(\x0e2\x1a.devshard.v1.ChallengeKindR\x04kind\x121\n" +
+	"\x05fault\x18\x04 \x01(\x0e2\x1b.devshard.v1.ChallengeFaultR\x05fault\x12#\n" +
+	"\rresponse_hash\x18\x05 \x01(\fR\fresponseHash\"\xa9\x01\n" +
+	"\x11ChatFrameEvidence\x12\x1b\n" +
+	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
+	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12!\n" +
+	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
+	"\vtoken_count\x18\x04 \x01(\x04R\n" +
+	"tokenCount\x12\x10\n" +
+	"\x03sig\x18\x05 \x01(\fR\x03sig\"\x8b\x02\n" +
+	"\x15ChatFrameSpanEvidence\x122\n" +
+	"\x04prev\x18\x01 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x04prev\x12#\n" +
+	"\rprev_midstate\x18\x02 \x01(\fR\fprevMidstate\x12\x1d\n" +
+	"\n" +
+	"span_bytes\x18\x03 \x01(\fR\tspanBytes\x120\n" +
+	"\x03cur\x18\x04 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x03cur\x12!\n" +
+	"\fchunk_hashes\x18\x05 \x03(\fR\vchunkHashes\x12%\n" +
+	"\x0erevealed_index\x18\x06 \x01(\rR\rrevealedIndex\"\x9b\x01\n" +
+	"\x0eMsgSignedError\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x14\n" +
+	"\x05event\x18\x02 \x01(\fR\x05event\x124\n" +
+	"\x05frame\x18\x03 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x05frame\x12\x1a\n" +
+	"\bresponse\x18\x04 \x01(\fR\bresponse\"j\n" +
+	"\rMsgEmptyChunk\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x126\n" +
+	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\"K\n" +
+	"\x12ValidationEvidence\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x12\n" +
+	"\x04paid\x18\x02 \x01(\bR\x04paid\"W\n" +
+	"\x0fRequestEvidence\x12\x18\n" +
+	"\arequest\x18\x01 \x01(\fR\arequest\x12\x14\n" +
+	"\x05model\x18\x02 \x01(\tR\x05model\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x04R\x05epoch\"\xa6\x01\n" +
+	"\x14ContextErrorEvidence\x126\n" +
+	"\x04span\x18\x01 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12!\n" +
+	"\finput_tokens\x18\x02 \x01(\x04R\vinputTokens\x12\x1d\n" +
+	"\n" +
+	"max_tokens\x18\x03 \x01(\x04R\tmaxTokens\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\"\xe7\x02\n" +
+	"\x17VerifyChallengeEvidence\x12?\n" +
+	"\n" +
+	"chat_frame\x18\x01 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceH\x00R\tchatFrame\x128\n" +
+	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceH\x00R\x04span\x12A\n" +
+	"\n" +
+	"validation\x18\x03 \x01(\v2\x1f.devshard.v1.ValidationEvidenceH\x00R\n" +
+	"validation\x128\n" +
+	"\arequest\x18\x04 \x01(\v2\x1c.devshard.v1.RequestEvidenceH\x00R\arequest\x12H\n" +
+	"\rcontext_error\x18\x05 \x01(\v2!.devshard.v1.ContextErrorEvidenceH\x00R\fcontextErrorB\n" +
+	"\n" +
+	"\bevidence\"i\n" +
 	"\x15StateSignatureContent\x12\x1d\n" +
 	"\n" +
 	"state_root\x18\x01 \x01(\fR\tstateRoot\x12\x1b\n" +
@@ -1266,7 +2056,7 @@ func file_devshard_v1_diff_proto_rawDescGZIP() []byte {
 }
 
 var file_devshard_v1_diff_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_devshard_v1_diff_proto_goTypes = []any{
 	(AckStatus)(0),                    // 0: devshard.v1.AckStatus
 	(SyncState)(0),                    // 1: devshard.v1.SyncState
@@ -1280,41 +2070,68 @@ var file_devshard_v1_diff_proto_goTypes = []any{
 	(*TimeoutVoteContent)(nil),        // 9: devshard.v1.TimeoutVoteContent
 	(*ErrorMissVoteContent)(nil),      // 10: devshard.v1.ErrorMissVoteContent
 	(*ChatFrameSignatureContent)(nil), // 11: devshard.v1.ChatFrameSignatureContent
-	(*StateSignatureContent)(nil),     // 12: devshard.v1.StateSignatureContent
-	(*MsgStartInference)(nil),         // 13: devshard.v1.MsgStartInference
-	(*MsgConfirmStart)(nil),           // 14: devshard.v1.MsgConfirmStart
-	(*MsgFinishInference)(nil),        // 15: devshard.v1.MsgFinishInference
-	(*MsgTimeoutInference)(nil),       // 16: devshard.v1.MsgTimeoutInference
-	(*MsgValidation)(nil),             // 17: devshard.v1.MsgValidation
-	(*MsgValidationVote)(nil),         // 18: devshard.v1.MsgValidationVote
-	(*MsgRevealSeed)(nil),             // 19: devshard.v1.MsgRevealSeed
-	(*MsgFinalizeRound)(nil),          // 20: devshard.v1.MsgFinalizeRound
-	(*MsgErrorMiss)(nil),              // 21: devshard.v1.MsgErrorMiss
-	(TimeoutReason)(0),                // 22: devshard.v1.TimeoutReason
+	(*ChallengeVoteContent)(nil),      // 12: devshard.v1.ChallengeVoteContent
+	(*ChatFrameEvidence)(nil),         // 13: devshard.v1.ChatFrameEvidence
+	(*ChatFrameSpanEvidence)(nil),     // 14: devshard.v1.ChatFrameSpanEvidence
+	(*MsgSignedError)(nil),            // 15: devshard.v1.MsgSignedError
+	(*MsgEmptyChunk)(nil),             // 16: devshard.v1.MsgEmptyChunk
+	(*ValidationEvidence)(nil),        // 17: devshard.v1.ValidationEvidence
+	(*RequestEvidence)(nil),           // 18: devshard.v1.RequestEvidence
+	(*ContextErrorEvidence)(nil),      // 19: devshard.v1.ContextErrorEvidence
+	(*VerifyChallengeEvidence)(nil),   // 20: devshard.v1.VerifyChallengeEvidence
+	(*StateSignatureContent)(nil),     // 21: devshard.v1.StateSignatureContent
+	(*MsgStartInference)(nil),         // 22: devshard.v1.MsgStartInference
+	(*MsgConfirmStart)(nil),           // 23: devshard.v1.MsgConfirmStart
+	(*MsgFinishInference)(nil),        // 24: devshard.v1.MsgFinishInference
+	(*MsgTimeoutInference)(nil),       // 25: devshard.v1.MsgTimeoutInference
+	(*MsgValidation)(nil),             // 26: devshard.v1.MsgValidation
+	(*MsgValidationVote)(nil),         // 27: devshard.v1.MsgValidationVote
+	(*MsgRevealSeed)(nil),             // 28: devshard.v1.MsgRevealSeed
+	(*MsgFinalizeRound)(nil),          // 29: devshard.v1.MsgFinalizeRound
+	(*MsgErrorMiss)(nil),              // 30: devshard.v1.MsgErrorMiss
+	(*MsgChallenge)(nil),              // 31: devshard.v1.MsgChallenge
+	(TimeoutReason)(0),                // 32: devshard.v1.TimeoutReason
+	(ChallengeKind)(0),                // 33: devshard.v1.ChallengeKind
+	(ChallengeFault)(0),               // 34: devshard.v1.ChallengeFault
 }
 var file_devshard_v1_diff_proto_depIdxs = []int32{
 	4,  // 0: devshard.v1.DiffContent.txs:type_name -> devshard.v1.DevshardTx
-	13, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
-	14, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
-	15, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
-	16, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
-	17, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
-	18, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
-	19, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
-	20, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
+	22, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
+	23, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
+	24, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
+	25, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
+	26, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
+	27, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
+	28, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
+	29, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
 	3,  // 9: devshard.v1.DevshardTx.force_height_sync_turn:type_name -> devshard.v1.MsgForceHeightSyncTurn
 	5,  // 10: devshard.v1.DevshardTx.heartbeat:type_name -> devshard.v1.MsgHeartbeat
 	6,  // 11: devshard.v1.DevshardTx.height_ack:type_name -> devshard.v1.MsgHeightAck
-	21, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
-	7,  // 13: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
-	1,  // 14: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
-	0,  // 15: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
-	22, // 16: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	30, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
+	31, // 13: devshard.v1.DevshardTx.challenge:type_name -> devshard.v1.MsgChallenge
+	15, // 14: devshard.v1.DevshardTx.signed_error:type_name -> devshard.v1.MsgSignedError
+	16, // 15: devshard.v1.DevshardTx.empty_chunk:type_name -> devshard.v1.MsgEmptyChunk
+	7,  // 16: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
+	1,  // 17: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
+	0,  // 18: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
+	32, // 19: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
+	33, // 20: devshard.v1.ChallengeVoteContent.kind:type_name -> devshard.v1.ChallengeKind
+	34, // 21: devshard.v1.ChallengeVoteContent.fault:type_name -> devshard.v1.ChallengeFault
+	13, // 22: devshard.v1.ChatFrameSpanEvidence.prev:type_name -> devshard.v1.ChatFrameEvidence
+	13, // 23: devshard.v1.ChatFrameSpanEvidence.cur:type_name -> devshard.v1.ChatFrameEvidence
+	13, // 24: devshard.v1.MsgSignedError.frame:type_name -> devshard.v1.ChatFrameEvidence
+	14, // 25: devshard.v1.MsgEmptyChunk.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	14, // 26: devshard.v1.ContextErrorEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	13, // 27: devshard.v1.VerifyChallengeEvidence.chat_frame:type_name -> devshard.v1.ChatFrameEvidence
+	14, // 28: devshard.v1.VerifyChallengeEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	17, // 29: devshard.v1.VerifyChallengeEvidence.validation:type_name -> devshard.v1.ValidationEvidence
+	18, // 30: devshard.v1.VerifyChallengeEvidence.request:type_name -> devshard.v1.RequestEvidence
+	19, // 31: devshard.v1.VerifyChallengeEvidence.context_error:type_name -> devshard.v1.ContextErrorEvidence
+	32, // [32:32] is the sub-list for method output_type
+	32, // [32:32] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_diff_proto_init() }
@@ -1336,6 +2153,16 @@ func file_devshard_v1_diff_proto_init() {
 		(*DevshardTx_Heartbeat)(nil),
 		(*DevshardTx_HeightAck)(nil),
 		(*DevshardTx_ErrorMiss)(nil),
+		(*DevshardTx_Challenge)(nil),
+		(*DevshardTx_SignedError)(nil),
+		(*DevshardTx_EmptyChunk)(nil),
+	}
+	file_devshard_v1_diff_proto_msgTypes[18].OneofWrappers = []any{
+		(*VerifyChallengeEvidence_ChatFrame)(nil),
+		(*VerifyChallengeEvidence_Span)(nil),
+		(*VerifyChallengeEvidence_Validation)(nil),
+		(*VerifyChallengeEvidence_Request)(nil),
+		(*VerifyChallengeEvidence_ContextError)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1343,7 +2170,7 @@ func file_devshard_v1_diff_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_diff_proto_rawDesc), len(file_devshard_v1_diff_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   11,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

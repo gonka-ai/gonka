@@ -736,6 +736,39 @@ func (c *RPCClient) SendVerifyTimeout(ctx context.Context, req VerifyTimeoutRequ
 	return out, nil
 }
 
+func (c *RPCClient) SendVerifyChallenge(ctx context.Context, req VerifyChallengeRequest) (*VerifyChallengeResponse, error) {
+	if !c.Uses(EndpointVerifyChallenge) {
+		return nil, fmt.Errorf("verify-challenge endpoint is not enabled")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
+	defer cancel()
+	payload, err := proto.Marshal(VerifyChallengeRequestToProto(req))
+	if err != nil {
+		return nil, err
+	}
+	var out *VerifyChallengeResponse
+	err = c.rpcAttempt(ctx, rpcpbconnect.SessionServiceVerifyChallengeProcedure, func() error {
+		env, err := c.signEnvelope(payload)
+		if err != nil {
+			return err
+		}
+		creq, err := tokenRequest(ctx, c, env)
+		if err != nil {
+			return err
+		}
+		resp, err := c.sessionLargeClient().VerifyChallenge(ctx, creq)
+		if err != nil {
+			return err
+		}
+		out = VerifyChallengeResponseFromProto(resp.Msg)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("verify-challenge: %w", err)
+	}
+	return out, nil
+}
+
 func (c *RPCClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRequest) (*VerifyErrorMissResponse, error) {
 	if !c.Uses(EndpointVerifyErrorMiss) {
 		return c.HTTPClient.SendVerifyErrorMiss(ctx, req)
@@ -964,6 +997,26 @@ func (c *RPCClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64, dif
 		return false, nil, 0, nil, "", fmt.Errorf("decode mempool: %w", err)
 	}
 	return resp.Accept, resp.Signature, resp.VoterSlot, mempool, resp.RejectCause, nil
+}
+
+// VerifyChallenge must be on *RPCClient. The HTTP method calls
+// HTTPClient.SendVerifyChallenge, which would skip Connect.
+func (c *RPCClient) VerifyChallenge(ctx context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (string, *types.ChallengeVote, string, error) {
+	djList, err := diffJSONList(diffs)
+	if err != nil {
+		return "", nil, "", err
+	}
+	resp, err := c.SendVerifyChallenge(ctx, VerifyChallengeRequest{
+		InferenceID: inferenceID,
+		Kind:        kind,
+		Evidence:    evidence,
+		Diffs:       djList,
+		FinishTx:    finishTx,
+	})
+	if err != nil {
+		return "", nil, "", err
+	}
+	return resp.Status, resp.Vote, resp.RejectCause, nil
 }
 
 const (

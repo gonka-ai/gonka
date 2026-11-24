@@ -38,6 +38,12 @@ message DevshardTx {
     MsgHeartbeat heartbeat = 10;
     MsgHeightAck height_ack = 11;
     MsgErrorMiss error_miss = 14;
+    MsgChallenge challenge = 15;
+    // MsgSignedError is a miss proved by the executor's chat-frame signature.
+    // No votes. The event is at most 16 KiB.
+    MsgSignedError signed_error = 16;
+    // MsgEmptyChunk invalidates from a signed empty span. No votes.
+    MsgEmptyChunk empty_chunk = 17;
   }
   // cPoC MsgSkipProbe / CarrySkip claim 12 / 13; reserved so they cannot be reused.
   reserved 12, 13;
@@ -143,6 +149,87 @@ message ChatFrameSignatureContent {
   uint64 inference_id = 2;
   bytes  content_hash = 3; // chain of per-chunk hashes since the previous signature
   uint64 token_count  = 4; // content tokens in that prefix
+}
+
+// ChallengeVoteContent is what a host signs for a ChallengeVote.
+// CanonicalSignedBytes prefixes "devshard.challengevote.v1".
+message ChallengeVoteContent {
+  string escrow_id = 1;
+  uint64 inference_id = 2;
+  ChallengeKind kind = 3;
+  ChallengeFault fault = 4;
+  bytes response_hash = 5; // Finish.ResponseHash, including a Finish not yet committed
+}
+
+// ChatFrameEvidence is the wire form of a signed frame used as challenge
+// evidence (tail). Domain for the sig remains "devshard.chatframe.v1".
+message ChatFrameEvidence {
+  string escrow_id = 1;
+  uint64 inference_id = 2;
+  bytes content_hash = 3;
+  uint64 token_count = 4;
+  bytes sig = 5;
+}
+
+// ChatFrameSpanEvidence proves a fault in one chunk of a signature.
+// chunk_hashes are every chunk since the previous signature, in order.
+// span_bytes is the opened chunk. Its SHA-256 is chunk_hashes[revealed_index].
+// cur.content_hash is ChatFrameCombine of the previous content hash and chunk_hashes.
+message ChatFrameSpanEvidence {
+  ChatFrameEvidence prev = 1; // absent / empty = stream start
+  bytes prev_midstate = 2;
+  bytes span_bytes = 3;
+  ChatFrameEvidence cur = 4;
+  repeated bytes chunk_hashes = 5;
+  uint32 revealed_index = 6;
+}
+
+// MsgSignedError accounts a finished inference whose executor signed a
+// terminal error. event is the raw SSE prefix the frame covers. response is
+// the stored envelope whose sha256 is Finish.ResponseHash or ServedHash.
+// Apply checks the signature, both hashes, that the envelope's events are
+// the payload lines of that prefix, and IsTerminalErrorResponse.
+message MsgSignedError {
+  uint64 inference_id = 1;
+  bytes event = 2;
+  ChatFrameEvidence frame = 3;
+  bytes response = 4;
+}
+
+// MsgEmptyChunk invalidates an inference from a Rule 1 or Rule 2 span.
+// Apply runs the empty-chunk verifier. A strike does not read a vote.
+message MsgEmptyChunk {
+  uint64 inference_id = 1;
+  ChatFrameSpanEvidence span = 2;
+}
+
+message ValidationEvidence {
+  uint64 inference_id = 1;
+  bool paid = 2; // gateway-paid vs protocol-owed
+}
+
+message RequestEvidence {
+  bytes request = 1;
+  string model = 2;
+  uint64 epoch = 3;
+}
+
+message ContextErrorEvidence {
+  ChatFrameSpanEvidence span = 1;
+  uint64 input_tokens = 2;
+  uint64 max_tokens = 3;
+  string model = 4;
+}
+
+// VerifyChallengeEvidence is the evidence oneof on VerifyChallenge (Step 3).
+message VerifyChallengeEvidence {
+  oneof evidence {
+    ChatFrameEvidence chat_frame = 1;
+    ChatFrameSpanEvidence span = 2;
+    ValidationEvidence validation = 3;
+    RequestEvidence request = 4;
+    ContextErrorEvidence context_error = 5;
+  }
 }
 
 // StateSignatureContent is what a host signs for state attestation.
