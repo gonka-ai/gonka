@@ -145,6 +145,47 @@ func TestGateway_EmptyEventMarksOnlyTheSpanThatContainsIt(t *testing.T) {
 	require.Empty(t, v.spanFault)
 }
 
+func TestGateway_DoneOnlyChunkAfterFinishIsStrike(t *testing.T) {
+	finish := finishEvent()
+	done := "data: [DONE]\n\n"
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	signer.add([]byte(finish))
+	sig1, n1, err := signer.sign(0)
+	require.NoError(t, err)
+	signer.add([]byte(done))
+	sig2, n2, err := signer.sign(1)
+	require.NoError(t, err)
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Frame(sig1, n1, 0)
+	v.Write([]byte(finish))
+	v.Frame(sig2, n2, 1)
+	v.Write([]byte(done))
+	noteFinishedEvents(v, []byte(finish+done))
+	v.Close()
+
+	snap := v.EvidenceSnapshot()
+	require.Len(t, snap.Violations, 1)
+	require.Equal(t, []byte(done), snap.Violations[0].SpanBytes)
+}
+
+func TestGateway_FinishAndDoneInOneChunkIsNotEmpty(t *testing.T) {
+	body := finishEvent() + "data: [DONE]\n\n"
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	signer.add([]byte(body))
+	sig, n, err := signer.sign(1)
+	require.NoError(t, err)
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Frame(sig, n, 1)
+	v.Write([]byte(body))
+	noteFinishedEvents(v, []byte(body))
+	v.Close()
+	require.Empty(t, v.EvidenceSnapshot().Violations)
+}
+
 func TestGateway_EmptyEventInOpenSpanMarksThatSpan(t *testing.T) {
 	empty := emptyDeltaEvent()
 	next := contentEvent("next")

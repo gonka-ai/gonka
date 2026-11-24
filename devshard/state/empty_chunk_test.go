@@ -115,6 +115,24 @@ func TestVerifyEmptyChunk_ContentThenDoneWithoutFinishIsNone(t *testing.T) {
 	require.Equal(t, types.ChallengeFault_CHALLENGE_FAULT_NONE, fault)
 }
 
+func TestVerifyEmptyChunk_ErrorBesideEmptyDataIsStrike(t *testing.T) {
+	signer := testSigner(t)
+	body := "data: {\"choices\":[{\"delta\":{}}]}\n\n" + "data: {\"error\":{\"message\":\"boom\"}}\n\n"
+	span := signedSpan(t, signer, body)
+	fault, err := EmptyChunkFault(span, []byte("prompt"), allowSigner(signer))
+	require.NoError(t, err)
+	require.Equal(t, types.ChallengeFault_CHALLENGE_FAULT_STRIKE, fault)
+}
+
+func TestVerifyEmptyChunk_ErrorThenDoneIsNone(t *testing.T) {
+	signer := testSigner(t)
+	body := "data: {\"error\":{\"message\":\"boom\"}}\n\n" + "data: [DONE]\n\n"
+	span := signedSpan(t, signer, body)
+	fault, err := EmptyChunkFault(span, []byte("prompt"), allowSigner(signer))
+	require.NoError(t, err)
+	require.Equal(t, types.ChallengeFault_CHALLENGE_FAULT_NONE, fault)
+}
+
 func TestVerifyEmptyChunk_CommentLineIsNotStrike(t *testing.T) {
 	signer := testSigner(t)
 	span := signedSpan(t, signer, ": keep-alive\n\n")

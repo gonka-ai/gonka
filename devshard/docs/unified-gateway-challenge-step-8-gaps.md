@@ -10,12 +10,12 @@ Review of the signed-error miss ([Step 8a](./unified-gateway-challenge-plan.md#s
 | [2](#2-the-live-signed-error-path-cannot-build-a-proof) | High | Fixed | A real error stream stays on the `MsgErrorMiss` vote. The no-vote miss never starts. |
 | [3](#3-duplicate-empty-chunk-txs-roll-the-diff-back) | High | Fixed | Two copies of `MsgEmptyChunk` in one diff fail the second apply, so the invalidation never commits. |
 | [4](#4-an-empty-chunk-span-is-unbounded-in-the-log) | High | Fixed | The span between two signatures can be up to 2 MiB and is written into the diff and parsed under the state lock. |
-| [5](#5-apply-uses-a-second-classifier) | Medium | Open | Rule 2 on the gateway is stream-wide. Apply is span-local. A later `[DONE]`-only span is a strike apply would accept and the gateway never queues. |
-| [6](#6-an-error-anywhere-in-the-span-cancels-rule-1) | Medium | Open | One error object next to an empty `data:` event makes the span `NONE`. |
-| [7](#7-the-empty-chunk-tx-is-parked-not-sent) | Medium | Open | The proof waits for some later compose, and only if the evidence store is open. |
-| [8](#8-the-gateway-tests-do-not-run-the-gateway) | Medium | Open | `TestGateway_*` call helpers in the state package. The live bugs above stay green. |
-| [9](#9-only-one-context-window-phrase-is-refused) | Low | Open | `context length exceeded` is still a signed-error miss. |
-| [10](#10-a-stream-with-no-frame-does-not-warn) | Low | Open | The no-frame path returns no tx and logs nothing. |
+| [5](#5-apply-uses-a-second-classifier) | Medium | Fixed | Rule 2 on the gateway is stream-wide. Apply is span-local. A later `[DONE]`-only span is a strike apply would accept and the gateway never queues. |
+| [6](#6-an-error-anywhere-in-the-span-cancels-rule-1) | Medium | Fixed | An error object in the same revealed chunk as an empty `data:` event makes that chunk `NONE`. |
+| [7](#7-the-empty-chunk-tx-is-parked-not-sent) | Medium | Fixed | The proof waits for some later compose, and only if the evidence store is open. |
+| [8](#8-the-gateway-tests-do-not-run-the-gateway) | Medium | Fixed | `TestGateway_*` call helpers in the state package. The live bugs above stay green. |
+| [9](#9-only-one-context-window-phrase-is-refused) | Low | Fixed | `context length exceeded` is still a signed-error miss. |
+| [10](#10-a-stream-with-no-frame-does-not-warn) | Low | Fixed | The no-frame path returns no tx and logs nothing. |
 
 ## 1. An omitted prev signature lets the gateway slice an honest tail
 
@@ -69,37 +69,37 @@ Rule 1's event cap is 16 KiB. The signature used to be a running hash of the raw
 
 [↑ Summary](#summary)
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed. `sseclass` is the one SSE fold. Apply and the gateway both call `ClassifyChunk` on the one chunk. A `[DONE]`-only chunk is a strike even when an earlier signature carried `finish_reason`. A chunk that contains both `finish_reason` and `[DONE]` is not. Content events still decode once.
 
-The plan says to reuse `scanSSE` / `NoteEvent`. Apply classifies with `classifyProofEvent` in `state/chat_proof.go`, a second copy of the SSE rules. The two already disagree on Rule 2.
+The plan says to reuse `scanSSE` / `NoteEvent`. Apply used to classify with `classifyProofEvent` in `state/chat_proof.go`, a second copy of the SSE rules. The two disagreed on Rule 2.
 
-`NoteEvent` sets `empty_chunk` for `[DONE]` only when `spanContent == 0` and the stream has not yet seen `sawFinishReason` or `sawError`. Those two flags last for the whole stream. Apply's Rule 2 looks only at the span: zero content, `[DONE]`, no finish and no error inside those bytes.
+`NoteEvent` set `empty_chunk` for `[DONE]` only when `spanContent == 0` and the stream had not yet seen `sawFinishReason` or `sawError`. Those two flags last for the whole stream. Apply's Rule 2 looked only at the span: zero content, `[DONE]`, no finish and no error inside those bytes.
 
-**Data flow.** `finish_reason` is signed in one span. `[DONE]` is signed in the next, with no content. The gateway does not flag the second span, so it never queues `MsgEmptyChunk`. Apply would strike that span. A later edit to `foldSSELine` does not move the apply copy.
+**Data flow.** `finish_reason` is signed in one chunk. `[DONE]` is signed in the next, with no content. The gateway did not flag the second chunk, so it never queued `MsgEmptyChunk`. Apply would strike that chunk.
 
-**Fix.** Call the transport classifier from the proof, or move one classifier into a package both sides import. Rule 2 on the gateway must use the same span-local finish check apply uses.
+**Fix.** The fold lives in `sseclass`. `NoteEvent` still scans each event once for the token count. On `[DONE]` or an ignorable `data:` event it classifies the bytes of that chunk, the same function apply runs on `span_bytes`. Stream-wide finish and error flags stay for `DoneWithoutFinish` and the tail. Rule 1 in that chunk is a strike even when the chunk also has an error. A signed-error miss is chosen before that strike is sent.
 
 ## 6. An error anywhere in the span cancels Rule 1
 
 [↑ Summary](#summary)
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed. Rule 1 in the revealed chunk is a strike even when that chunk also has an error. Rule 2 still requires no error. A signed-error miss is submitted and does not also invalidate. An error that is not that miss still invalidates on the empty event.
 
-`classifyEmptySpan` returns `NONE` as soon as any event in the span is an error, before it counts Rule 1. A sub-cap empty `data:` event that shares a signature with an error object is not an empty-chunk strike.
+`ClassifyChunk` sets `Failed` when any event in the opened chunk is an error, and sets `Rule1` on its own. `classifyEmptySpan` and `NoteEvent` strike when `Rule1` or `Rule2` is set. An error in another chunk of the same signature does not hide Rule 1.
 
-Step 8a is supposed to miss that stream. [Gap 2](#2-the-live-signed-error-path-cannot-build-a-proof) means the miss does not start either, so the empty event is not punished and the error is not missed by the no-vote path.
+A chunk that contains an error is not sent as `MsgEmptyChunk` while the attempt can still be a Step 8a miss. `runHandleTimeout` submits `MsgSignedError` when `signedErrorMessage` accepts the prefix, the envelope, and the tail. When that message is nil, the same chunk is sent as `MsgEmptyChunk`. An inference already invalidated is not also submitted as a miss.
 
-**Fix.** Keep Rule 1 independent of a later error. An error stream that is not a Step 8a miss can still invalidate on the empty event. A stream that is a signed-error miss should take that path and not also invalidate.
+**Fix.** Keep Rule 1 independent of a later error in the same chunk. An error stream that is not a Step 8a miss can still invalidate on the empty event. A stream that is a signed-error miss takes that path and does not also invalidate.
 
 ## 7. The empty-chunk tx is parked, not sent
 
 [↑ Summary](#summary)
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed. A strike snapshot queues `MsgEmptyChunk` and `SendPendingDiff` runs immediately, including when the evidence book is closed. A restart that restores a live strike sends that diff too.
 
-`QueueEmptyChunk` withholds Finish and appends the tx to pending. Nothing calls `SendPendingDiff`. The proof waits for a later heartbeat or another compose. A quiet gateway can seal the inference first, and a sealed record refuses the apply.
+`QueueEmptyChunk` withholds Finish and appends the tx to pending. Nothing called `SendPendingDiff`. The proof waited for a later heartbeat or another compose. A quiet gateway could seal the inference first, and a sealed record refuses the apply.
 
-`recordChatEvidence` also returns before `queueEmptyChunk` when `e.evidence` is nil. A gateway with no evidence store never queues the proof, even though the snapshot already holds the span.
+`recordChatEvidence` also returned before `queueEmptyChunk` when `e.evidence` was nil. A gateway with no evidence store never queued the proof, even though the snapshot already held the span.
 
 **Fix.** After a strike span is accepted, send the diff that contains `MsgEmptyChunk`, the same way `HandleErrorMiss` sends. Queue from the snapshot even when the durable store is closed.
 
@@ -107,11 +107,9 @@ Step 8a is supposed to miss that stream. [Gap 2](#2-the-live-signed-error-path-c
 
 [↑ Summary](#summary)
 
-**Severity:** Medium. **Status:** Open.
+**Severity:** Medium. **Status:** Fixed. `TestGateway_SignedErrorMissDoesNotInvalidate`, `TestGateway_ErrorBesideEmptyDataInvalidatesWhenNotSigned`, `TestGateway_OversizeSignedErrorStaysOutOfTheDiff`, and `TestGateway_NonStrikeSnapshotsDoNotQueue` call `signedErrorMessage`, `queueEmptyChunk`, and `runHandleTimeout`.
 
-`TestGateway_SignedErrorDiffHasNoChallenge`, `TestGateway_EmptyChunkProofInDiff`, `TestGateway_SpilledIgnorable_NoEmptyChunk`, `TestGateway_DoneWithoutFinish_NoEmptyChunk`, and `TestGateway_NoFrameEmptyStream_NoStrike` live in `state/gateway_proof_test.go`. They call `terminalErrorPlan` and `emptyChunkPlan`, which are test helpers next to apply. They do not call `signedErrorMessage`, `queueEmptyChunk`, or `runHandleTimeout`.
-
-`TestApplySignedError_FinishSortsFirst` applies two diffs in order. It does not compose through `txPriority`. `TestApplySignedError_OversizeKeepsTheVote` refuses an over-cap message that was already built; it does not show the gateway leaving that event out of the diff. `TestGateway_NoFrameEmptyStream_NoStrike` does not look for a WARN.
+The older `TestGateway_*` helpers in `state/gateway_proof_test.go` still classify a span next to apply. The redundancy tests are the ones that drive the gateway. A real signed error composes Finish before `MsgSignedError` and leaves no `MsgChallenge`, `MsgErrorMiss`, or `MsgEmptyChunk`. A second snapshot does not append another empty-chunk tx. An oversized prefix makes `signedErrorMessage` return nil, so the event is not put in the diff. A spilled ignorable line, a content `[DONE]` chunk, and a snapshot with no frame queue nothing.
 
 **Fix.** Drive the redundancy helpers with a tail frame, an error envelope, and a violation snapshot. Assert the pending diff, that `RunChallenge` and `HandleErrorMiss` are not called for a real signed error, and that a second snapshot does not append a second `MsgEmptyChunk`.
 
@@ -119,9 +117,9 @@ Step 8a is supposed to miss that stream. [Gap 2](#2-the-live-signed-error-path-c
 
 [↑ Summary](#summary)
 
-**Severity:** Low. **Status:** Open.
+**Severity:** Low. **Status:** Fixed. A context-window error is its own class. Both `maximum context length is ` and `context length exceeded` set it, and `CheckSignedError` refuses that class. Another error stays a signed-error miss. Step 12 still owns the context-window case.
 
-Apply rejects a terminal error whose message contains `maximum context length is `. That is the vLLM sentence. A body whose message is `context length exceeded` passes `IsTerminalErrorResponse` and is a miss. Step 12 is supposed to own context-window errors.
+Apply used to look only for `maximum context length is `. That is the vLLM sentence the gateway parses a limit from. A body whose message is `context length exceeded` passed `IsTerminalErrorResponse` and was a miss.
 
 **Fix.** Share the gateway's context-length predicate, including the short `context length exceeded` form, and refuse those messages in `CheckSignedError`.
 
@@ -129,8 +127,8 @@ Apply rejects a terminal error whose message contains `maximum context length is
 
 [↑ Summary](#summary)
 
-**Severity:** Low. **Status:** Open.
+**Severity:** Low. **Status:** Fixed. When this inference asked for signatures and none verified, the gateway logs WARN and increments `devshard_gateway_unsigned_chat_frames_total`. `no_frame` is an empty stream. `unsigned` is frames whose signatures are empty. Neither queues a proof. A verified signature, a bad signature, and signing that was off stay on their own paths.
 
-The plan logs a no-frame empty stream at WARN when signing was expected, and leaves it off the structural path. `emptyChunkPlan(nil)` returns no tx. The gateway has no new log or metric on that path. The named test only checks that the helper returns nil.
+`ChatFrame` carries `chunk`, `sig`, `stream_bytes`, and `token_count`. The signature binds the chunk-hash chain and `token_count`. `stream_bytes` is an unsigned cursor. There is no timestamp on a chunk. A later version treats a stream with no verified frame as executor silence and starts a content timeout challenge, and binds a timestamp into the signature.
 
 **Fix.** When the attempt ends with no verified frame and signing was on, log WARN and increment a counter. Do not queue a proof.

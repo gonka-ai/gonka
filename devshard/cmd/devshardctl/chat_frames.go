@@ -151,13 +151,17 @@ func logBadArtifact(ctx context.Context, escrowID string, nonce uint64, stage st
 
 // logChatFrameCheck records a bad frame signature, a signed token count that
 // does not match the content tokens in its prefix, and a [DONE] that arrived
-// with no finish_reason. An attempt with no signed frame is an executor that
-// predates them or a gateway that disabled signing, and the signature checks
-// are not logged. The missing finish reason is about the SSE body, so it is
-// logged either way.
-func logChatFrameCheck(ctx context.Context, inf *inflight) {
+// with no finish_reason. When this inference asked for signatures and none
+// verified, it warns and returns "no_frame" or "unsigned". That is not a
+// proof: an empty chunk and a signed error both need a verified frame.
+//
+// A later version treats that silence like a body that never arrived and
+// starts a content timeout challenge. Chat frame signatures do not carry a
+// timestamp yet. The signed fields are the chunk-hash chain and the token
+// count. stream_bytes is an unsigned cursor.
+func logChatFrameCheck(ctx context.Context, inf *inflight) string {
 	if inf == nil || inf.resp == nil || inf.probe {
-		return
+		return ""
 	}
 	check := inf.resp.ChatFrames
 	if check.Invalid != "" {
@@ -183,4 +187,19 @@ func logChatFrameCheck(ctx context.Context, inf *inflight) {
 			"signed", check.Signed,
 		)
 	}
+	if !inf.chatFramesRequested || check.Signed > 0 || check.Invalid != "" {
+		return ""
+	}
+	stage := "chat_frame_unsigned"
+	reason := "unsigned"
+	if check.Frames == 0 {
+		stage = "chat_frame_no_frame"
+		reason = "no_frame"
+	}
+	logBadArtifact(ctx, inf.escrowID, inf.nonce, stage,
+		"host", inf.hostID,
+		"frames", check.Frames,
+		"signed", check.Signed,
+	)
+	return reason
 }

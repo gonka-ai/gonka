@@ -32,6 +32,7 @@ type DevshardMetrics struct {
 	speculativeDecisions       *prometheus.CounterVec
 	speculativeAttempts        *prometheus.CounterVec
 	inferenceTimeouts          *prometheus.CounterVec
+	unsignedChatFrames         *prometheus.CounterVec
 	pickerChoices              *prometheus.CounterVec
 	participantReceiptSeconds  *prometheus.HistogramVec
 	participantFirstContent    *prometheus.HistogramVec
@@ -186,6 +187,13 @@ func NewDevshardMetrics() *DevshardMetrics {
 			prometheus.CounterOpts{
 				Name: "devshard_inference_timeouts_total",
 				Help: "Total inference timeout handling attempts by reason.",
+			},
+			[]string{"reason"},
+		),
+		unsignedChatFrames: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "devshard_gateway_unsigned_chat_frames_total",
+				Help: "Streams the gateway asked to sign that verified no frame. no_frame is an empty stream. unsigned is frames with no signature. Neither queues a proof.",
 			},
 			[]string{"reason"},
 		),
@@ -442,6 +450,7 @@ func NewDevshardMetrics() *DevshardMetrics {
 		m.speculativeDecisions,
 		m.speculativeAttempts,
 		m.inferenceTimeouts,
+		m.unsignedChatFrames,
 		m.pickerChoices,
 		m.participantReceiptSeconds,
 		m.participantFirstContent,
@@ -596,6 +605,13 @@ func (m *DevshardMetrics) RecordInferenceTimeout(reason string) {
 		return
 	}
 	m.inferenceTimeouts.WithLabelValues(reason).Inc()
+}
+
+func (m *DevshardMetrics) RecordUnsignedChatFrame(reason string) {
+	if m == nil {
+		return
+	}
+	m.unsignedChatFrames.WithLabelValues(metricLabel(reason, "unknown")).Inc()
 }
 
 func (m *DevshardMetrics) RecordPickerChoice(devshardID, model string) {

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -11,10 +13,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"common/completionapi"
+
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/stub"
 	"devshard/types"
 	"devshard/user"
 )
@@ -197,6 +202,358 @@ func TestGateway_SecondWinnerLeavesTheFirst(t *testing.T) {
 	require.Equal(t, []byte("win"), got.Tail.ContentHash)
 	_, ok = book.ForWinner("escrow-1", 11)
 	require.False(t, ok)
+}
+
+func TestRecordChatEvidence_SendsStrikeWhenStoreIsClosed(t *testing.T) {
+	session, hosts := redundancySession(t, 3)
+	redundancy := NewRedundancy(session, NewPerfTracker(nil), 3, "llama")
+	t.Cleanup(redundancy.Stop)
+	redundancy.evidence = nil
+
+	params := user.InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt,
+		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	}
+	_, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	nonce := session.Nonce()
+	execIdx := int(nonce % uint64(len(hosts)))
+	receipt := testutil.SignExecutorReceipt(t, hosts[execIdx], "escrow-1", nonce, testutil.TestPromptHash[:], "llama", 100, testutil.TestMaxTokens)
+	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{Receipt: receipt}, nonce))
+	require.NoError(t, session.SendPendingDiff(context.Background()))
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+
+	rec, ok := session.StateMachine().GetInference(nonce)
+	require.True(t, ok)
+	span := emptyStrikeSpan(t, hosts[execIdx], "escrow-1", nonce, rec.PromptHash)
+	snap := host.ChatEvidenceSnapshot{Violations: []*types.ChatFrameSpanEvidence{span}}
+	inf := &inflight{hostIdx: execIdx, escrowID: "escrow-1", nonce: nonce}
+	redundancy.recordChatEvidence(1, inf, snap)
+
+	state := session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusInvalidated, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(1), state.HostStats[uint32(execIdx)].Invalid)
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+
+	redundancy.recordChatEvidence(1, inf, snap)
+	state = session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusInvalidated, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(1), state.HostStats[uint32(execIdx)].Invalid)
+}
+
+func redundancySession(t *testing.T, n int) (*user.Session, []*signing.Secp256k1Signer) {
+	t.Helper()
+	hosts := make([]*signing.Secp256k1Signer, n)
+	for i := range hosts {
+		hosts[i] = testutil.MustGenerateKey(t)
+	}
+	gateway := testutil.MustGenerateKey(t)
+	group := testutil.MakeGroup(hosts)
+	config := testutil.DefaultConfig(n)
+	verifier := signing.NewSecp256k1Verifier()
+	clients := make([]user.HostClient, n)
+	for i := range hosts {
+		sm := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, gateway.Address(), verifier)
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10))
+		require.NoError(t, err)
+		clients[i] = &user.InProcessClient{Host: h}
+	}
+	userSM := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, gateway.Address(), verifier)
+	session, err := user.NewSession(userSM, gateway, "escrow-1", group, clients, verifier)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session, hosts
+}
+
+func emptyStrikeSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt []byte) *types.ChatFrameSpanEvidence {
+	t.Helper()
+	raw := []byte("data: {\"choices\":[{\"delta\":{}}]}\n\n")
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw)})
+	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
+		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
+	})
+	require.NoError(t, err)
+	full, err := signer.Sign(preimage)
+	require.NoError(t, err)
+	sig, err := signing.CompactSignature(full)
+	require.NoError(t, err)
+	return &types.ChatFrameSpanEvidence{
+		SpanBytes:   raw,
+		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)},
+		Cur: &types.ChatFrameEvidence{
+			EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum, Sig: sig,
+		},
+	}
+}
+
+func pendingEmptyChunks(session *user.Session, id uint64) int {
+	n := 0
+	for _, tx := range session.PendingTxs() {
+		if tx.GetEmptyChunk().GetInferenceId() == id {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGateway_SignedErrorMissDoesNotInvalidate(t *testing.T) {
+	session, redundancy, hosts, nonce, execIdx, prompt := startStruckInference(t)
+	line := `data: {"error":{"message":"boom","type":"server_error"}}`
+	prefix, envelope, frame := signedErrorProof(t, hosts[execIdx], "escrow-1", nonce, prompt, line)
+	sum := sha256.Sum256(envelope)
+	finish := queueExecutorFinish(t, session, hosts[execIdx], execIdx, nonce, sum[:])
+	inf := signedErrorInflight(execIdx, nonce, line, prefix, frame, finish, errorBesideEmptySpan(t, hosts[execIdx], "escrow-1", nonce, prompt, line))
+
+	require.NotNil(t, redundancy.signedErrorMessage(inf, envelope))
+	redundancy.recordChatEvidence(1, inf, *inf.resp.ChatEvidence)
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+
+	result, err := redundancy.runHandleTimeout(context.Background(), inf, user.InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens,
+	}, true)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	require.Zero(t, result.Votes)
+
+	state := session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusTimedOut, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(1), state.HostStats[uint32(execIdx)].Missed)
+	require.Equal(t, uint32(0), state.HostStats[uint32(execIdx)].Invalid)
+	assertDiffHasFinishThenSignedError(t, session, nonce)
+	assertNoVoteTx(t, session, nonce)
+	require.Zero(t, emptyChunksInDiffs(session, nonce))
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+
+	redundancy.recordChatEvidence(1, inf, *inf.resp.ChatEvidence)
+	state = session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusTimedOut, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(0), state.HostStats[uint32(execIdx)].Invalid)
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+	assertNoVoteTx(t, session, nonce)
+}
+
+func TestGateway_ErrorBesideEmptyDataInvalidatesWhenNotSigned(t *testing.T) {
+	session, redundancy, hosts, nonce, execIdx, prompt := startStruckInference(t)
+	line := `data: {"error":{"message":"boom","type":"server_error"}}`
+	prefix, envelope, frame := signedErrorProof(t, hosts[execIdx], "escrow-1", nonce, prompt, line)
+	other := sha256.Sum256([]byte("not-the-envelope"))
+	finish := queueExecutorFinish(t, session, hosts[execIdx], execIdx, nonce, other[:])
+	inf := signedErrorInflight(execIdx, nonce, line, prefix, frame, finish, errorBesideEmptySpan(t, hosts[execIdx], "escrow-1", nonce, prompt, line))
+
+	require.Nil(t, redundancy.signedErrorMessage(inf, envelope))
+	redundancy.recordChatEvidence(1, inf, *inf.resp.ChatEvidence)
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+
+	result, err := redundancy.runHandleTimeout(context.Background(), inf, user.InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens,
+	}, true)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	require.Equal(t, "empty_chunk", result.Reason)
+
+	state := session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusInvalidated, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(1), state.HostStats[uint32(execIdx)].Invalid)
+	require.Equal(t, uint32(0), state.HostStats[uint32(execIdx)].Missed)
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+	require.Equal(t, 1, emptyChunksInDiffs(session, nonce))
+	assertNoVoteTx(t, session, nonce)
+
+	redundancy.recordChatEvidence(1, inf, *inf.resp.ChatEvidence)
+	state = session.StateMachine().SnapshotState()
+	require.Equal(t, types.StatusInvalidated, state.Inferences[nonce].Status)
+	require.Equal(t, uint32(1), state.HostStats[uint32(execIdx)].Invalid)
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+	require.Equal(t, 1, emptyChunksInDiffs(session, nonce))
+}
+
+func TestGateway_OversizeSignedErrorStaysOutOfTheDiff(t *testing.T) {
+	session, redundancy, hosts, nonce, execIdx, prompt := startStruckInference(t)
+	line := "data: " + string(bytes.Repeat([]byte("x"), types.MaxSignedErrorProofBytes))
+	prefix, envelope, frame := signedErrorProof(t, hosts[execIdx], "escrow-1", nonce, prompt, line)
+	require.Greater(t, len(prefix), types.MaxSignedErrorProofBytes)
+	sum := sha256.Sum256(envelope)
+	finish := queueExecutorFinish(t, session, hosts[execIdx], execIdx, nonce, sum[:])
+	inf := signedErrorInflight(execIdx, nonce, line, prefix, frame, finish, nil)
+
+	require.Nil(t, redundancy.signedErrorMessage(inf, envelope))
+	for _, tx := range session.PendingTxs() {
+		require.Nil(t, tx.GetSignedError())
+	}
+	for _, diff := range session.Diffs() {
+		for _, tx := range diff.Txs {
+			require.Nil(t, tx.GetSignedError())
+		}
+	}
+}
+
+func TestGateway_NonStrikeSnapshotsDoNotQueue(t *testing.T) {
+	session, redundancy, hosts, nonce, execIdx, prompt := startStruckInference(t)
+	signer := hosts[execIdx]
+	spilled := "data: " + string(bytes.Repeat([]byte("x"), types.ChatGzipCoalesceMax)) + "\n\n"
+	contentDone := "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n" + "data: [DONE]\n\n"
+	for _, body := range []string{spilled, contentDone} {
+		span := signedChunkSpan(t, signer, "escrow-1", nonce, prompt, []byte(body))
+		sent := redundancy.queueEmptyChunk(&inflight{hostIdx: execIdx, escrowID: "escrow-1", nonce: nonce}, host.ChatEvidenceSnapshot{
+			Violations: []*types.ChatFrameSpanEvidence{span},
+		})
+		require.False(t, sent)
+	}
+	sent := redundancy.queueEmptyChunk(&inflight{hostIdx: execIdx, escrowID: "escrow-1", nonce: nonce}, host.ChatEvidenceSnapshot{})
+	require.False(t, sent)
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+	require.Zero(t, pendingEmptyChunks(session, nonce))
+	assertNoVoteTx(t, session, nonce)
+}
+
+func startStruckInference(t *testing.T) (*user.Session, *Redundancy, []*signing.Secp256k1Signer, uint64, int, []byte) {
+	t.Helper()
+	session, hosts := redundancySession(t, 3)
+	redundancy := NewRedundancy(session, NewPerfTracker(nil), 3, "llama")
+	t.Cleanup(redundancy.Stop)
+	redundancy.evidence = nil
+	_, err := session.PrepareInference(context.Background(), user.InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt,
+		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	})
+	require.NoError(t, err)
+	nonce := session.Nonce()
+	execIdx := int(nonce % uint64(len(hosts)))
+	receipt := testutil.SignExecutorReceipt(t, hosts[execIdx], "escrow-1", nonce, testutil.TestPromptHash[:], "llama", 100, testutil.TestMaxTokens)
+	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{Receipt: receipt}, nonce))
+	require.NoError(t, session.SendPendingDiff(context.Background()))
+	rec, ok := session.StateMachine().GetInference(nonce)
+	require.True(t, ok)
+	require.Equal(t, types.StatusStarted, rec.Status)
+	return session, redundancy, hosts, nonce, execIdx, rec.PromptHash
+}
+
+func queueExecutorFinish(t *testing.T, session *user.Session, signer *signing.Secp256k1Signer, execIdx int, nonce uint64, responseHash []byte) *types.MsgFinishInference {
+	t.Helper()
+	slot, ok := session.StateMachine().InferenceExecutorSlot(nonce)
+	require.True(t, ok)
+	msg := &types.MsgFinishInference{
+		InferenceId: nonce, EscrowId: "escrow-1", ExecutorSlot: slot,
+		ResponseHash: responseHash, ServedHash: testutil.TestServedHash,
+		InputTokens: 100, OutputTokens: 1,
+	}
+	msg.ProposerSig = testutil.SignProposerTx(t, signer, msg)
+	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
+		Mempool: []*types.DevshardTx{{Tx: &types.DevshardTx_FinishInference{FinishInference: msg}}},
+	}, nonce))
+	var queued bool
+	for _, tx := range session.PendingTxs() {
+		if tx.GetFinishInference().GetInferenceId() == nonce {
+			queued = true
+		}
+	}
+	require.True(t, queued)
+	return msg
+}
+
+func signedErrorProof(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt []byte, line string) (prefix, envelope []byte, frame *types.ChatFrameEvidence) {
+	t.Helper()
+	var err error
+	envelope, err = json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{line}})
+	require.NoError(t, err)
+	prefix = []byte(line + "\n\n")
+	frame = signedChatFrame(t, signer, escrow, inferenceID, prompt, prefix)
+	return prefix, envelope, frame
+}
+
+func signedErrorInflight(execIdx int, nonce uint64, line string, prefix []byte, frame *types.ChatFrameEvidence, finish *types.MsgFinishInference, span *types.ChatFrameSpanEvidence) *inflight {
+	var violations []*types.ChatFrameSpanEvidence
+	if span != nil {
+		violations = []*types.ChatFrameSpanEvidence{span}
+	}
+	return &inflight{
+		hostIdx: execIdx, escrowID: "escrow-1", nonce: nonce,
+		errorStreamLines: []string{line},
+		resp: &host.HostResponse{
+			Mempool: []*types.DevshardTx{{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}}},
+			ChatEvidence: &host.ChatEvidenceSnapshot{
+				Prefix: prefix, Tail: frame, Violations: violations,
+			},
+		},
+	}
+}
+
+func errorBesideEmptySpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt []byte, line string) *types.ChatFrameSpanEvidence {
+	t.Helper()
+	raw := []byte("data: {\"choices\":[{\"delta\":{}}]}\n\n" + line + "\n\n")
+	return signedChunkSpan(t, signer, escrow, inferenceID, prompt, raw)
+}
+
+func signedChunkSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, raw []byte) *types.ChatFrameSpanEvidence {
+	t.Helper()
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw)})
+	frame := signedChatFrame(t, signer, escrow, inferenceID, prompt, raw)
+	frame.ContentHash = sum
+	return &types.ChatFrameSpanEvidence{
+		SpanBytes: raw, ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)}, Cur: frame,
+	}
+}
+
+func signedChatFrame(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, chunk []byte) *types.ChatFrameEvidence {
+	t.Helper()
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(chunk)})
+	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
+		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
+	})
+	require.NoError(t, err)
+	full, err := signer.Sign(preimage)
+	require.NoError(t, err)
+	sig, err := signing.CompactSignature(full)
+	require.NoError(t, err)
+	return &types.ChatFrameEvidence{
+		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum, Sig: sig,
+	}
+}
+
+func assertDiffHasFinishThenSignedError(t *testing.T, session *user.Session, id uint64) {
+	t.Helper()
+	found := false
+	for _, diff := range session.Diffs() {
+		finishAt, signedAt := -1, -1
+		for i, tx := range diff.Txs {
+			if tx.GetFinishInference().GetInferenceId() == id {
+				finishAt = i
+			}
+			if tx.GetSignedError().GetInferenceId() == id {
+				signedAt = i
+			}
+		}
+		if finishAt >= 0 && signedAt > finishAt {
+			found = true
+		}
+	}
+	require.True(t, found)
+}
+
+func assertNoVoteTx(t *testing.T, session *user.Session, id uint64) {
+	t.Helper()
+	for _, diff := range session.Diffs() {
+		for _, tx := range diff.Txs {
+			require.NotEqual(t, id, tx.GetChallenge().GetInferenceId())
+			require.NotEqual(t, id, tx.GetErrorMiss().GetInferenceId())
+		}
+	}
+	for _, tx := range session.PendingTxs() {
+		require.Nil(t, tx.GetChallenge())
+		require.Nil(t, tx.GetErrorMiss())
+	}
+}
+
+func emptyChunksInDiffs(session *user.Session, id uint64) int {
+	n := 0
+	for _, diff := range session.Diffs() {
+		for _, tx := range diff.Txs {
+			if tx.GetEmptyChunk().GetInferenceId() == id {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func tailSnap(hash string) host.ChatEvidenceSnapshot {

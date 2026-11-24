@@ -1307,11 +1307,11 @@ func TestScanSSE_CompletionFromTheClassifyParse(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := scanSSE([]byte(tc.event))
-			require.Equal(t, tc.kind, sc.kind)
-			require.Equal(t, tc.known, sc.completionKnown)
-			require.Equal(t, tc.tokens, sc.completionTokens)
-			require.Equal(t, tc.done, sc.done)
-			require.Equal(t, tc.failed, sc.failed)
+			require.Equal(t, tc.kind, sc.Kind)
+			require.Equal(t, tc.known, sc.CompletionKnown)
+			require.Equal(t, tc.tokens, sc.CompletionTokens)
+			require.Equal(t, tc.done, sc.Done)
+			require.Equal(t, tc.failed, sc.Failed)
 		})
 	}
 }

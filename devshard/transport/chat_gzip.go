@@ -310,8 +310,8 @@ func (s *ChatFrameSink) releaseFoldedLines() error {
 	for _, line := range strings.Split(string(complete), "\n") {
 		s.folded = foldSSELine(s.folded, line)
 	}
-	s.folded.active = true
-	s.folded.carryNewline = true
+	s.folded.Active = true
+	s.folded.CarryNewline = true
 	if len(rest) == 0 {
 		s.event = nil
 	} else {
@@ -408,7 +408,7 @@ func (s *ChatFrameSink) flushSigned() error {
 	for {
 		// A line past the scan cap was classified and dropped, so the blank
 		// line that ends it is a single '\n' with the class kept beside it.
-		if s.folded.carryNewline && len(s.event) > 0 && s.event[0] == '\n' {
+		if s.folded.CarryNewline && len(s.event) > 0 && s.event[0] == '\n' {
 			ev := []byte{'\n'}
 			already := 0
 			if s.spilled > 0 {
@@ -419,7 +419,7 @@ func (s *ChatFrameSink) flushSigned() error {
 			if len(s.event) == 0 {
 				s.event = nil
 			}
-			s.folded.carryNewline = false
+			s.folded.CarryNewline = false
 			if err := s.scheduleSignedEvent(ev, already); err != nil {
 				s.syncSignedEventTail()
 				return err
@@ -473,13 +473,13 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	// A folded line was hashed when it was released. already covers only the
 	// suffix still in ev, so the body counts as sent even when rest is the
 	// blank line alone.
-	folded := s.folded.active
+	folded := s.folded.Active
 	sc := s.takeEventClass(ev)
-	if sc.completionKnown {
-		s.completionTokens = sc.completionTokens
+	if sc.CompletionKnown {
+		s.completionTokens = sc.CompletionTokens
 		s.completionKnown = true
 	}
-	kind := sc.kind
+	kind := sc.Kind
 	sent := already > 0 || folded
 	switch kind {
 	case sseContent:
@@ -527,13 +527,13 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 func (s *ChatFrameSink) takeEventClass(ev []byte) sseClass {
 	f := s.folded
 	s.folded = sseFold{}
-	if !f.active {
+	if !f.Active {
 		return scanSSE(ev)
 	}
 	for _, line := range strings.Split(string(ev), "\n") {
 		f = foldSSELine(f, line)
 	}
-	return f.resolved()
+	return f.Resolved()
 }
 
 // commitFinish writes the held finish_reason event into the open tail.

@@ -13,14 +13,13 @@ import (
 	"common/completionapi"
 
 	"devshard/signing"
+	"devshard/sseclass"
 	"devshard/types"
 )
 
 // ErrSignedErrorOversize is a terminal error larger than the diff cap.
 // The gateway keeps MsgErrorMiss for it.
 var ErrSignedErrorOversize = fmt.Errorf("signed error exceeds %d bytes", types.MaxSignedErrorProofBytes)
-
-const contextLengthMarker = "maximum context length is "
 
 // CheckSignedError reports whether prefix is a chat-frame-signed terminal
 // error for this inference. prefix is the raw SSE the frame covers.
@@ -60,7 +59,7 @@ func CheckSignedError(escrow string, promptHash, responseHash, servedHash, prefi
 	if !ok {
 		return fmt.Errorf("signed error event is not a terminal error")
 	}
-	if strings.Contains(details.Message, contextLengthMarker) {
+	if sseclass.ContextLengthMessage(details.Message) {
 		return fmt.Errorf("context-window error is not a signed-error miss")
 	}
 	return nil
@@ -146,161 +145,14 @@ func requirePrevSignature(span *types.ChatFrameSpanEvidence, _ []byte, allowed f
 }
 
 func classifyEmptySpan(body []byte) types.ChallengeFault {
-	var content, rule1 int
-	var done, finish, failed bool
-	for _, ev := range splitSSEEvents(body) {
-		c := classifyProofEvent(ev)
-		if c.content {
-			content++
-		}
-		if c.done {
-			done = true
-		}
-		if c.finish {
-			finish = true
-		}
-		if c.failed {
-			failed = true
-		}
-		if c.ignoreData {
-			if len(ev) <= types.ChatGzipCoalesceMax {
-				rule1++
-			}
-		}
-	}
-	if failed {
-		return types.ChallengeFault_CHALLENGE_FAULT_NONE
-	}
-	if rule1 > 0 {
-		return types.ChallengeFault_CHALLENGE_FAULT_STRIKE
-	}
-	if content == 0 && done && !finish {
+	c := sseclass.ClassifyChunk(body)
+	// Rule 1 stands when the same chunk also has an error. Rule 2 does not:
+	// an error is its own close. A signed-error miss is chosen by the gateway
+	// before this strike is queued.
+	if c.Rule1 || c.Rule2 {
 		return types.ChallengeFault_CHALLENGE_FAULT_STRIKE
 	}
 	return types.ChallengeFault_CHALLENGE_FAULT_NONE
-}
-
-type proofEvent struct {
-	content    bool
-	done       bool
-	finish     bool
-	failed     bool
-	ignoreData bool
-}
-
-func classifyProofEvent(event []byte) proofEvent {
-	var out proofEvent
-	var sawFinish bool
-	kind := proofIgnore
-	for _, line := range strings.Split(string(event), "\n") {
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
-		}
-		data = strings.TrimSpace(data)
-		if data == "" {
-			out.ignoreData = true
-			continue
-		}
-		if data == "[DONE]" {
-			out.done = true
-			kind = proofTerminal
-			break
-		}
-		var chunk struct {
-			Error   json.RawMessage `json:"error"`
-			Usage   json.RawMessage `json:"usage"`
-			Choices []struct {
-				FinishReason json.RawMessage `json:"finish_reason"`
-				Delta        proofDelta      `json:"delta"`
-				Message      proofDelta      `json:"message"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			kind = proofContent
-			continue
-		}
-		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
-			out.failed = true
-			kind = proofTerminal
-			break
-		}
-		if proofJSONPresent(chunk.Usage) {
-			sawFinish = true
-		}
-		if len(chunk.Choices) == 0 {
-			if kind != proofContent && !sawFinish {
-				kind = proofProtocol
-			}
-			continue
-		}
-		for _, choice := range chunk.Choices {
-			if proofJSONPresent(choice.FinishReason) {
-				sawFinish = true
-			}
-			if choice.Delta.output() || choice.Message.output() {
-				kind = proofContent
-				break
-			}
-		}
-	}
-	switch kind {
-	case proofContent:
-		out.content = true
-		out.ignoreData = false
-	case proofTerminal:
-		out.ignoreData = false
-	default:
-		if sawFinish {
-			out.finish = true
-			out.ignoreData = false
-		} else if kind == proofIgnore && bytes.Contains(event, []byte("data:")) {
-			out.ignoreData = true
-		}
-	}
-	return out
-}
-
-type proofKind int
-
-const (
-	proofIgnore proofKind = iota
-	proofContent
-	proofTerminal
-	proofProtocol
-)
-
-type proofDelta struct {
-	Content          string          `json:"content"`
-	Reasoning        string          `json:"reasoning"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ToolCalls        json.RawMessage `json:"tool_calls"`
-}
-
-func (d proofDelta) output() bool {
-	if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
-		return true
-	}
-	calls := strings.TrimSpace(string(d.ToolCalls))
-	return calls != "" && calls != "null" && calls != "[]"
-}
-
-func proofJSONPresent(raw json.RawMessage) bool {
-	s := strings.TrimSpace(string(raw))
-	return s != "" && s != "null" && s != `""`
-}
-
-func splitSSEEvents(p []byte) [][]byte {
-	var out [][]byte
-	for len(p) > 0 {
-		i := bytes.Index(p, []byte("\n\n"))
-		if i < 0 {
-			return out
-		}
-		out = append(out, p[:i+2])
-		p = p[i+2:]
-	}
-	return out
 }
 
 func frameSignerAllowed(frame *types.ChatFrameEvidence, allowed func(string) bool) error {

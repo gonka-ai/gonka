@@ -60,6 +60,8 @@ func TestGatewayCoreV1MetricsRecordBoundedLabels(t *testing.T) {
 	m.RecordErrorMissReject("drift")
 	m.RecordErrorMissVerifyReject("hash_mismatch", "drift")
 	m.RecordInferenceTimeout("error")
+	m.RecordUnsignedChatFrame("no_frame")
+	m.RecordUnsignedChatFrame("unsigned")
 
 	families, err := m.registry.Gather()
 	require.NoError(t, err)
@@ -78,6 +80,8 @@ func TestGatewayCoreV1MetricsRecordBoundedLabels(t *testing.T) {
 	requireMetricCounterValue(t, families, "devshard_gateway_error_miss_rejects_total", map[string]string{"cause": "drift"}, 1)
 	requireMetricCounterValue(t, families, "devshard_gateway_error_miss_verify_rejects_total", map[string]string{"cause": "hash_mismatch", "completeness": "drift"}, 1)
 	requireMetricCounterValue(t, families, "devshard_inference_timeouts_total", map[string]string{"reason": "error"}, 1)
+	requireMetricCounterValue(t, families, "devshard_gateway_unsigned_chat_frames_total", map[string]string{"reason": "no_frame"}, 1)
+	requireMetricCounterValue(t, families, "devshard_gateway_unsigned_chat_frames_total", map[string]string{"reason": "unsigned"}, 1)
 }
 
 func TestStartupSkippedEscrowMetric(t *testing.T) {

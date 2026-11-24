@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"hash"
-	"strings"
 	"time"
 
 	"devshard/host"
 	"devshard/signing"
+	"devshard/sseclass"
 	"devshard/types"
 )
 
@@ -481,37 +480,38 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 	}
 	v.notedBytes += uint64(len(ev))
 	sc := scanSSE(ev)
-	if sc.finish {
+	if sc.Finish {
 		v.sawFinishReason = true
 	}
-	if sc.failed {
+	if sc.Failed {
 		v.sawError = true
 		if v.errorAt == 0 {
 			v.errorAt = v.notedBytes
 		}
 	}
-	if sc.kind == sseContent {
+	if sc.Kind == sseContent {
 		v.contentTokens++
 		v.spanContent++
 	}
 	// [DONE] with no finish_reason is a bad close. An error object is its
-	// own close, so that stream is not this fault.
-	if sc.completionKnown {
-		v.completionTokens = sc.completionTokens
+	// own close, so that stream is not this fault. The strike itself is the
+	// chunk that contains this event, not the flags for the whole stream.
+	if sc.CompletionKnown {
+		v.completionTokens = sc.CompletionTokens
 		v.completionKnown = true
 	}
-	if sc.done {
+	if sc.Done {
 		v.sawDone = true
 		v.doneAt = v.notedBytes
 	}
-	if sc.done && !v.sawFinishReason && !v.sawError {
+	if sc.Done && !v.sawFinishReason && !v.sawError {
 		v.check.DoneWithoutFinish = true
-		if v.spanContent == 0 {
+	}
+	if chunkLooksEmpty(sc, ev) {
+		fault := sseclass.ClassifyChunk(v.chunkBytes(v.notedBytes - uint64(len(ev))))
+		if fault.Rule1 || fault.Rule2 {
 			v.markEmptyChunk()
 		}
-	}
-	if sc.kind == sseIgnore && bytes.Contains(ev, []byte("data:")) && len(ev) <= chatGzipCoalesceMax {
-		v.markEmptyChunk()
 	}
 	if v.spanFault != "" {
 		v.noteSpanFault(uint64(len(ev)))
@@ -676,196 +676,30 @@ func (v *ChatFrameVerifier) Check() host.ChatFrameCheck {
 	return v.check
 }
 
-type sseKind int
+type sseKind = sseclass.Kind
 
 const (
-	sseIgnore sseKind = iota
-	sseContent
-	sseTerminal
-	sseProtocol
+	sseIgnore   = sseclass.Ignore
+	sseContent  = sseclass.Content
+	sseTerminal = sseclass.Terminal
+	sseProtocol = sseclass.Protocol
 	// sseFinish is a finish_reason or usage event with no content token.
-	// It is held until [DONE] and written into that same tail.
-	sseFinish
+	sseFinish = sseclass.Finish
 )
 
-// sseClass is one finished SSE event. finish is a non-empty finish_reason.
-// done is [DONE]. failed is an error object. completionTokens is
-// usage.completion_tokens from the same parse that classified the event.
-// A present zero counts as reported. The first data line that carries the
-// field wins.
-type sseClass struct {
-	kind             sseKind
-	finish           bool
-	done             bool
-	failed           bool
-	completionTokens uint64
-	completionKnown  bool
-}
+type sseClass = sseclass.Class
+type sseFold = sseclass.Fold
 
-// sseFold is the class of an event built one complete line at a time.
-// active means some of those lines were already sent and dropped. carryNewline
-// means the dropped bytes ended on '\n', so the next '\n' ends the event.
-// stop means a terminal line ended the classification.
-type sseFold struct {
-	class            sseClass
-	sawFinish        bool
-	active           bool
-	carryNewline     bool
-	stop             bool
-	completionTokens uint64
-	completionKnown  bool
-}
-
-// resolved applies the finish-without-content rule once the event has ended.
-func (f sseFold) resolved() sseClass {
-	if f.stop {
-		return f.withCompletion(f.class)
-	}
-	out := f.class
-	if out.kind != sseContent && f.sawFinish {
-		out.kind = sseFinish
-	}
-	return f.withCompletion(out)
-}
-
-func (f sseFold) withCompletion(out sseClass) sseClass {
-	out.completionTokens = f.completionTokens
-	out.completionKnown = f.completionKnown
-	return out
-}
-
-// classifySSE reads one finished SSE event. A content token is a non-empty
-// content, reasoning, or tool-call delta, or a data line that is not JSON.
-// [DONE] and an error object are terminal. A finish_reason or usage object
-// with no content token is sseFinish: it joins [DONE] and is not a token.
-// JSON with no choices and no usage (the receipt, devshard_meta) is protocol
-// and stays in the stream. A role-only delta, an empty delta, and a comment
-// are ignored: they do not join, sign, or count.
 func classifySSE(event []byte) sseKind {
-	return scanSSE(event).kind
+	return scanSSE(event).Kind
 }
 
 func scanSSE(event []byte) sseClass {
-	var f sseFold
-	for _, line := range strings.Split(string(event), "\n") {
-		f = foldSSELine(f, line)
-	}
-	return f.resolved()
+	return sseclass.Scan(event)
 }
 
-// foldSSELine updates the class with one SSE line. A later line can still
-// change it: content wins over finish. The line itself is not retained.
-// usage.completion_tokens is read in this same decode. After a terminal line
-// the class stays put, and a later line can still supply the first count.
 func foldSSELine(f sseFold, line string) sseFold {
-	if f.stop && f.completionKnown {
-		return f
-	}
-	data, ok := strings.CutPrefix(line, "data:")
-	if !ok {
-		return f
-	}
-	data = strings.TrimSpace(data)
-	if data == "" {
-		return f
-	}
-	if data == "[DONE]" {
-		if f.stop {
-			return f
-		}
-		f.class.kind = sseTerminal
-		f.class.done = true
-		f.stop = true
-		return f
-	}
-	var chunk struct {
-		Error   json.RawMessage `json:"error"`
-		Usage   sseUsage        `json:"usage"`
-		Choices []struct {
-			FinishReason json.RawMessage `json:"finish_reason"`
-			Delta        sseDelta        `json:"delta"`
-			Message      sseDelta        `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-		if f.stop {
-			return f
-		}
-		f.class.kind = sseContent
-		return f
-	}
-	f.noteUsage(chunk.Usage)
-	if f.stop {
-		return f
-	}
-	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
-		f.class.kind = sseTerminal
-		f.class.failed = true
-		f.stop = true
-		return f
-	}
-	if len(chunk.Choices) == 0 {
-		if f.class.kind != sseContent && !f.sawFinish {
-			f.class.kind = sseProtocol
-		}
-		return f
-	}
-	for _, choice := range chunk.Choices {
-		if jsonPresent(choice.FinishReason) {
-			f.sawFinish = true
-			f.class.finish = true
-		}
-		if choice.Delta.carriesOutput() || choice.Message.carriesOutput() {
-			f.class.kind = sseContent
-			break
-		}
-	}
-	return f
-}
-
-// sseUsage is the usage object from the classify decode. present is a
-// non-null usage value. known is a present completion_tokens, including zero.
-// A non-object usage stays present and does not fail the chunk decode.
-type sseUsage struct {
-	present bool
-	tokens  *uint64
-	known   bool
-}
-
-func (u *sseUsage) UnmarshalJSON(data []byte) error {
-	raw := bytes.TrimSpace(data)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil
-	}
-	u.present = true
-	if raw[0] != '{' {
-		return nil
-	}
-	var body struct {
-		CompletionTokens *uint64 `json:"completion_tokens"`
-	}
-	if json.Unmarshal(raw, &body) != nil || body.CompletionTokens == nil {
-		return nil
-	}
-	u.tokens = body.CompletionTokens
-	u.known = true
-	return nil
-}
-
-func (f *sseFold) noteUsage(u sseUsage) {
-	if u.present {
-		f.sawFinish = true
-	}
-	if u.known && !f.completionKnown {
-		f.completionTokens = *u.tokens
-		f.completionKnown = true
-	}
-}
-
-// jsonPresent reports a JSON value that is there and is not null or "".
-func jsonPresent(raw json.RawMessage) bool {
-	s := strings.TrimSpace(string(raw))
-	return s != "" && s != "null" && s != `""`
+	return sseclass.FoldLine(f, line)
 }
 
 func sseEventContentToken(event []byte) bool {
@@ -900,17 +734,11 @@ func sseEventCarriesOutput(event []byte) bool {
 	return sseEventContentToken(event) || sseEventTerminal(event)
 }
 
-type sseDelta struct {
-	Content          string          `json:"content"`
-	Reasoning        string          `json:"reasoning"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ToolCalls        json.RawMessage `json:"tool_calls"`
-}
-
-func (d sseDelta) carriesOutput() bool {
-	if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+// chunkLooksEmpty reports an event that can make its chunk an empty-chunk
+// strike. Content events skip the second read of the chunk.
+func chunkLooksEmpty(sc sseClass, ev []byte) bool {
+	if sc.Done {
 		return true
 	}
-	calls := strings.TrimSpace(string(d.ToolCalls))
-	return calls != "" && calls != "null" && calls != "[]"
+	return sc.Kind == sseIgnore && bytes.Contains(ev, []byte("data:")) && len(ev) <= chatGzipCoalesceMax
 }

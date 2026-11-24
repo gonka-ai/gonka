@@ -154,20 +154,27 @@ func TestApplySignedError_NotAnErrorRejected(t *testing.T) {
 }
 
 func TestApplySignedError_ContextLengthIsNotThisMiss(t *testing.T) {
-	hosts := errorTimeoutHosts(t)
-	sm, user := newTestSM(t, hosts, 10000)
-	slot := applyStartConfirm(t, sm, user, hosts, 1)
-	prefix, envelope := signedErrorEvent(t, "This model's maximum context length is 131072 tokens. However, you requested 150000 tokens.")
-	sum := sha256.Sum256(envelope)
-	frame := signedErrorFrame(t, hosts[slot], "escrow-1", 1, []byte("prompt"), prefix)
-	finish := signedFinish(t, hosts, 1, slot, 80, 40, sum[:])
-	require.NoError(t, applySignedErrorDiff(t, sm, user, txFinish(finish)))
+	for _, message := range []string{
+		"This model's maximum context length is 131072 tokens. However, you requested 150000 tokens.",
+		"context length exceeded",
+	} {
+		t.Run(message, func(t *testing.T) {
+			hosts := errorTimeoutHosts(t)
+			sm, user := newTestSM(t, hosts, 10000)
+			slot := applyStartConfirm(t, sm, user, hosts, 1)
+			prefix, envelope := signedErrorEvent(t, message)
+			sum := sha256.Sum256(envelope)
+			frame := signedErrorFrame(t, hosts[slot], "escrow-1", 1, []byte("prompt"), prefix)
+			finish := signedFinish(t, hosts, 1, slot, 80, 40, sum[:])
+			require.NoError(t, applySignedErrorDiff(t, sm, user, txFinish(finish)))
 
-	err := applySignedErrorDiff(t, sm, user, txSignedError(&types.MsgSignedError{
-		InferenceId: 1, Event: prefix, Response: envelope, Frame: frame,
-	}))
-	require.Error(t, err)
-	require.Equal(t, types.StatusFinished, sm.SnapshotState().Inferences[1].Status)
+			err := applySignedErrorDiff(t, sm, user, txSignedError(&types.MsgSignedError{
+				InferenceId: 1, Event: prefix, Response: envelope, Frame: frame,
+			}))
+			require.Error(t, err)
+			require.Equal(t, types.StatusFinished, sm.SnapshotState().Inferences[1].Status)
+		})
+	}
 }
 
 func TestCheckSignedError_EnvelopeIsNotTheFramePrefix(t *testing.T) {

@@ -168,6 +168,49 @@ func TestLogChatFrameCheck_DoneWithoutFinish(t *testing.T) {
 	require.NotContains(t, logs.String(), "done_without_finish")
 }
 
+func TestLogChatFrameCheck_UnsignedStreamWarnsWhenSigningWasRequested(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	reason := logChatFrameCheck(context.Background(), &inflight{
+		escrowID: "escrow-1", nonce: 1, hostID: "host-a",
+		chatFramesRequested: true,
+		resp:                &host.HostResponse{},
+	})
+	require.Equal(t, "no_frame", reason)
+	require.Contains(t, logs.String(), "chat_frame_no_frame")
+
+	logs.Reset()
+	reason = logChatFrameCheck(context.Background(), &inflight{
+		escrowID: "escrow-1", nonce: 2, hostID: "host-a",
+		chatFramesRequested: true,
+		resp:                &host.HostResponse{ChatFrames: host.ChatFrameCheck{Frames: 4}},
+	})
+	require.Equal(t, "unsigned", reason)
+	require.Contains(t, logs.String(), "chat_frame_unsigned")
+	require.NotContains(t, logs.String(), "chat_frame_no_frame")
+
+	logs.Reset()
+	reason = logChatFrameCheck(context.Background(), &inflight{
+		escrowID: "escrow-1", nonce: 3, hostID: "host-a",
+		resp: &host.HostResponse{ChatFrames: host.ChatFrameCheck{Frames: 4}},
+	})
+	require.Empty(t, reason)
+	require.NotContains(t, logs.String(), "chat_frame_unsigned")
+	require.NotContains(t, logs.String(), "chat_frame_no_frame")
+
+	logs.Reset()
+	reason = logChatFrameCheck(context.Background(), &inflight{
+		escrowID: "escrow-1", nonce: 4, hostID: "host-a",
+		chatFramesRequested: true,
+		resp:                &host.HostResponse{ChatFrames: host.ChatFrameCheck{Frames: 4, Signed: 1}},
+	})
+	require.Empty(t, reason)
+	require.NotContains(t, logs.String(), "chat_frame_unsigned")
+}
+
 func TestLogChatFrameCheck_NonJSONCountsInTheWarning(t *testing.T) {
 	body := "data: not json\n\n"
 	require.False(t, sseChunkHasContent([]byte(body)))

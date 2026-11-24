@@ -82,6 +82,53 @@ func copyHashes(hashes [][]byte) [][]byte {
 	return out
 }
 
+// chunkBytes returns the chunk that contains eventStart. Write has already
+// stored those bytes, either in the open chunk, the unsigned window, or the
+// span that just rolled.
+func (v *ChatFrameVerifier) chunkBytes(eventStart uint64) []byte {
+	if v == nil {
+		return nil
+	}
+	if v.chunkOpen > 0 {
+		chunkStart := v.streamBytes - v.chunkOpen
+		if eventStart >= chunkStart {
+			return v.chunkBuf
+		}
+	}
+	end := v.streamBytes - v.chunkOpen
+	for i := len(v.window) - 1; i >= 0; i-- {
+		n := uint64(len(v.window[i]))
+		if end < n {
+			return nil
+		}
+		start := end - n
+		if eventStart >= start && eventStart < end {
+			return v.window[i]
+		}
+		end = start
+	}
+	for i := len(v.closedSpans) - 1; i >= 0; i-- {
+		closed := &v.closedSpans[i]
+		if eventStart >= closed.at || eventStart < closed.start {
+			continue
+		}
+		if len(closed.chunks) > 0 {
+			off := closed.start
+			for _, chunk := range closed.chunks {
+				next := off + uint64(len(chunk))
+				if eventStart >= off && eventStart < next {
+					return chunk
+				}
+				off = next
+			}
+		}
+		if closed.span != nil {
+			return closed.span.GetSpanBytes()
+		}
+	}
+	return nil
+}
+
 // revealChunk keeps the opened chunk and drops the other chunks' bytes.
 // The signature still covers those chunks through chunk_hashes.
 func (v *ChatFrameVerifier) revealChunk(closed *closedChatSpan, eventStart uint64) {

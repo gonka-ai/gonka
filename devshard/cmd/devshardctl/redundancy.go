@@ -24,6 +24,7 @@ import (
 	"devshard/host"
 	"devshard/logging"
 	"devshard/observability"
+	"devshard/sseclass"
 	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
@@ -664,7 +665,25 @@ func (e *Redundancy) RestoreEmptyChunks(ctx context.Context) error {
 		return err
 	}
 	e.session.RestoreEmptyChunks(rows)
+	if !pendingEmptyChunk(e.session) {
+		return nil
+	}
+	if err := e.session.SendPendingDiff(ctx); err != nil {
+		return fmt.Errorf("send restored empty-chunk diff: %w", err)
+	}
 	return nil
+}
+
+func pendingEmptyChunk(session *user.Session) bool {
+	if session == nil {
+		return false
+	}
+	for _, tx := range session.PendingTxs() {
+		if tx.GetEmptyChunk() != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Stop terminates the dispatcher goroutine and joins any detached race cleanups still settling.
@@ -893,7 +912,10 @@ type inflight struct {
 	sendTime time.Time
 	// frameJoin is the content-token group this inference asked for. Used for
 	// inter-chunk stall budgeting. Zero means the executor default.
-	frameJoin                  int
+	frameJoin int
+	// chatFramesRequested is set when this inference asked the executor to
+	// sign Chat frames. A stream that then verifies no frame is silence.
+	chatFramesRequested        bool
 	escalated                  bool
 	endedByGateway             atomic.Bool
 	probe                      bool
@@ -2270,11 +2292,20 @@ func (e *Redundancy) inferenceTimeoutPayload(params user.InferenceParams) *host.
 
 func (e *Redundancy) runHandleTimeout(ctx context.Context, inf *inflight, params user.InferenceParams, errorMiss bool) (user.TimeoutResult, error) {
 	if errorMiss {
+		if e.inferenceInvalidated(inf) {
+			return user.TimeoutResult{Accepted: true, Reason: "empty_chunk"}, nil
+		}
 		finishTx, responsePayload := errorMissArtifacts(inf, e.session)
 		if len(finishTx) > 0 {
 			if msg := e.signedErrorMessage(inf, responsePayload); msg != nil {
 				return e.session.SubmitSignedError(ctx, inf.nonce, msg)
 			}
+		}
+		if inf != nil && inf.resp != nil && inf.resp.ChatEvidence != nil &&
+			e.queueEmptyChunkAllow(inf, *inf.resp.ChatEvidence, true) {
+			return user.TimeoutResult{Accepted: true, Reason: "empty_chunk"}, nil
+		}
+		if len(finishTx) > 0 {
 			return e.session.HandleErrorMiss(ctx, inf.nonce, finishTx, responsePayload)
 		}
 	}
@@ -2481,6 +2512,7 @@ func (e *Redundancy) prepareInflight(ctx context.Context, params user.InferenceP
 			escrowID:                 e.devshardID,
 			model:                    normalizeModelID(params.Model),
 			frameJoin:                chatFrameJoinFromSchedule(params.ChatFrames),
+			chatFramesRequested:      params.ChatFrames != nil,
 			probe:                    res.isProbe,
 			suspicious:               noWinnerOK,
 			noWinnerReason:           noWinner.reason,
@@ -2568,7 +2600,7 @@ func (e *Redundancy) startInflight(ctx context.Context, inf *inflight, race *rac
 			}
 		}()
 		logInferenceStage(ctx, inf.escrowID, inf.nonce, "started", "host", inf.hostID)
-		if inf.prepared != nil && e.evidence != nil {
+		if inf.prepared != nil {
 			raceID := race.evidenceID
 			inf.prepared.OnChatEvidence(func(snap host.ChatEvidenceSnapshot) {
 				e.recordChatEvidence(raceID, inf, snap)
@@ -2676,13 +2708,15 @@ func (e *Redundancy) startInflight(ctx context.Context, inf *inflight, race *rac
 		if e.session != nil && bindsReceivedStream(inf) {
 			e.session.BindReceivedStream(inf.nonce, inf.resp.ReceivedResponseHashes)
 		}
-		logChatFrameCheck(ctx, inf)
+		if reason := logChatFrameCheck(ctx, inf); reason != "" && e.metrics != nil {
+			e.metrics.RecordUnsignedChatFrame(reason)
+		}
 		e.persistAttemptEvidence(race, inf)
 	}()
 }
 
 func (e *Redundancy) persistAttemptEvidence(race *raceGroup, inf *inflight) {
-	if e == nil || e.evidence == nil || race == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
+	if e == nil || race == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
 		return
 	}
 	snap := *inf.resp.ChatEvidence
@@ -2701,11 +2735,21 @@ func (e *Redundancy) evidenceExecutor(inf *inflight) string {
 }
 
 func (e *Redundancy) recordChatEvidence(raceID uint64, inf *inflight, snap host.ChatEvidenceSnapshot) {
-	if e == nil || e.evidence == nil || inf == nil {
+	if e == nil || inf == nil {
 		return
 	}
-	e.evidence.Apply(raceID, inf.escrowID, inf.nonce, e.evidenceExecutor(inf), snap)
+	if e.evidence != nil {
+		e.evidence.Apply(raceID, inf.escrowID, inf.nonce, e.evidenceExecutor(inf), snap)
+	}
 	e.queueEmptyChunk(inf, snap)
+}
+
+func (e *Redundancy) inferenceInvalidated(inf *inflight) bool {
+	if e == nil || e.session == nil || inf == nil || e.session.StateMachine() == nil {
+		return false
+	}
+	rec, ok := e.session.StateMachine().GetInference(inf.nonce)
+	return ok && rec.Status == types.StatusInvalidated
 }
 
 func (e *Redundancy) signedErrorMessage(inf *inflight, envelope []byte) *types.MsgSignedError {
@@ -2715,15 +2759,43 @@ func (e *Redundancy) signedErrorMessage(inf *inflight, envelope []byte) *types.M
 	return e.session.SignedErrorMessage(inf.hostIdx, inf.nonce, inf.resp.ChatEvidence.Prefix, envelope, inf.resp.ChatEvidence.Tail)
 }
 
-func (e *Redundancy) queueEmptyChunk(inf *inflight, snap host.ChatEvidenceSnapshot) {
+func (e *Redundancy) queueEmptyChunk(inf *inflight, snap host.ChatEvidenceSnapshot) bool {
+	return e.queueEmptyChunkAllow(inf, snap, false)
+}
+
+// queueEmptyChunkAllow sends one MsgEmptyChunk. Spans that contain an error
+// stay queued until the timeout path knows whether Step 8a takes the miss.
+// allowError is that later decision: the signed-error miss was not available,
+// so Rule 1 in the error chunk can invalidate.
+func (e *Redundancy) queueEmptyChunkAllow(inf *inflight, snap host.ChatEvidenceSnapshot, allowError bool) bool {
 	if e == nil || e.session == nil || inf == nil {
-		return
+		return false
+	}
+	if !allowError && e.signedErrorReady(inf) {
+		return false
 	}
 	for _, span := range snap.Violations {
-		if e.session.QueueEmptyChunk(inf.hostIdx, inf.nonce, span) {
-			return
+		if !allowError && sseclass.ClassifyChunk(span.GetSpanBytes()).Failed {
+			continue
 		}
+		if !e.session.QueueEmptyChunk(inf.hostIdx, inf.nonce, span) {
+			continue
+		}
+		if err := e.session.SendPendingDiff(context.Background()); err != nil {
+			logging.Warn("empty_chunk_diff_send_failed", "subsystem", "gateway",
+				"escrow", inf.escrowID, "nonce", inf.nonce, "error", err)
+		}
+		return true
 	}
+	return false
+}
+
+func (e *Redundancy) signedErrorReady(inf *inflight) bool {
+	if e == nil || inf == nil {
+		return false
+	}
+	_, payload := errorMissArtifacts(inf, e.session)
+	return e.signedErrorMessage(inf, payload) != nil
 }
 
 // startDelayed waits for receipt or timeout, then starts a secondary if needed.
@@ -4922,7 +4994,7 @@ func requestRequiresTools(params user.InferenceParams) bool {
 // message like "maximum context length is 131072 tokens" or
 // "This model's maximum context length is 120000 tokens".
 func parseContextLengthLimit(msg string) uint64 {
-	return parseUintAfterMarker(msg, "maximum context length is ")
+	return parseUintAfterMarker(msg, sseclass.ContextLengthLimitMarker)
 }
 
 func parseContextTotalRequested(msg string) uint64 {
