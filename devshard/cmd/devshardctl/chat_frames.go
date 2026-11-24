@@ -156,9 +156,9 @@ func logBadArtifact(ctx context.Context, escrowID string, nonce uint64, stage st
 // proof: an empty chunk and a signed error both need a verified frame.
 //
 // A later version treats that silence like a body that never arrived and
-// starts a content timeout challenge. Chat frame signatures do not carry a
-// timestamp yet. The signed fields are the chunk-hash chain and the token
-// count. stream_bytes is an unsigned cursor.
+// starts a content timeout challenge. Each chunk hash includes the unix
+// millisecond time that chunk closed, and the signature covers the chain of
+// those hashes plus the token count. stream_bytes is an unsigned cursor.
 func logChatFrameCheck(ctx context.Context, inf *inflight) string {
 	if inf == nil || inf.resp == nil || inf.probe {
 		return ""

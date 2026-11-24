@@ -1218,14 +1218,19 @@ func (x *ChallengeVoteContent) GetResponseHash() []byte {
 // ChatFrameEvidence is the wire form of a signed frame used as challenge
 // evidence (tail). Domain for the sig remains "devshard.chatframe.v1".
 type ChatFrameEvidence struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
-	InferenceId   uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
-	ContentHash   []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
-	TokenCount    uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
-	Sig           []byte                 `protobuf:"bytes,5,opt,name=sig,proto3" json:"sig,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	EscrowId    string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	InferenceId uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	ContentHash []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	TokenCount  uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
+	Sig         []byte                 `protobuf:"bytes,5,opt,name=sig,proto3" json:"sig,omitempty"`
+	// timestamp_unix_ms closed the one chunk this frame covers. It is not a
+	// field of the signature preimage. The chunk hash includes it, so the
+	// signature still covers it. A frame over several chunks leaves this unset;
+	// the opened chunk's time is on ChatFrameSpanEvidence.
+	TimestampUnixMs int64 `protobuf:"varint,6,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ChatFrameEvidence) Reset() {
@@ -1293,9 +1298,17 @@ func (x *ChatFrameEvidence) GetSig() []byte {
 	return nil
 }
 
+func (x *ChatFrameEvidence) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
 // ChatFrameSpanEvidence proves a fault in one chunk of a signature.
 // chunk_hashes are every chunk since the previous signature, in order.
-// span_bytes is the opened chunk. Its SHA-256 is chunk_hashes[revealed_index].
+// span_bytes is the opened chunk. chunk_hashes[revealed_index] is
+// SHA-256(span_bytes || revealed_timestamp_unix_ms as 8 big-endian bytes).
 // cur.content_hash is ChatFrameCombine of the previous content hash and chunk_hashes.
 type ChatFrameSpanEvidence struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1305,8 +1318,10 @@ type ChatFrameSpanEvidence struct {
 	Cur           *ChatFrameEvidence     `protobuf:"bytes,4,opt,name=cur,proto3" json:"cur,omitempty"`
 	ChunkHashes   [][]byte               `protobuf:"bytes,5,rep,name=chunk_hashes,json=chunkHashes,proto3" json:"chunk_hashes,omitempty"`
 	RevealedIndex uint32                 `protobuf:"varint,6,opt,name=revealed_index,json=revealedIndex,proto3" json:"revealed_index,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// revealed_timestamp_unix_ms is the time that entered the opened chunk's hash.
+	RevealedTimestampUnixMs int64 `protobuf:"varint,7,opt,name=revealed_timestamp_unix_ms,json=revealedTimestampUnixMs,proto3" json:"revealed_timestamp_unix_ms,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ChatFrameSpanEvidence) Reset() {
@@ -1377,6 +1392,13 @@ func (x *ChatFrameSpanEvidence) GetChunkHashes() [][]byte {
 func (x *ChatFrameSpanEvidence) GetRevealedIndex() uint32 {
 	if x != nil {
 		return x.RevealedIndex
+	}
+	return 0
+}
+
+func (x *ChatFrameSpanEvidence) GetRevealedTimestampUnixMs() int64 {
+	if x != nil {
+		return x.RevealedTimestampUnixMs
 	}
 	return 0
 }
@@ -1976,14 +1998,15 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12.\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x1a.devshard.v1.ChallengeKindR\x04kind\x121\n" +
 	"\x05fault\x18\x04 \x01(\x0e2\x1b.devshard.v1.ChallengeFaultR\x05fault\x12#\n" +
-	"\rresponse_hash\x18\x05 \x01(\fR\fresponseHash\"\xa9\x01\n" +
+	"\rresponse_hash\x18\x05 \x01(\fR\fresponseHash\"\xd5\x01\n" +
 	"\x11ChatFrameEvidence\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12!\n" +
 	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12\x10\n" +
-	"\x03sig\x18\x05 \x01(\fR\x03sig\"\x8b\x02\n" +
+	"\x03sig\x18\x05 \x01(\fR\x03sig\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\"\xc8\x02\n" +
 	"\x15ChatFrameSpanEvidence\x122\n" +
 	"\x04prev\x18\x01 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x04prev\x12#\n" +
 	"\rprev_midstate\x18\x02 \x01(\fR\fprevMidstate\x12\x1d\n" +
@@ -1991,7 +2014,8 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"span_bytes\x18\x03 \x01(\fR\tspanBytes\x120\n" +
 	"\x03cur\x18\x04 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x03cur\x12!\n" +
 	"\fchunk_hashes\x18\x05 \x03(\fR\vchunkHashes\x12%\n" +
-	"\x0erevealed_index\x18\x06 \x01(\rR\rrevealedIndex\"\x9b\x01\n" +
+	"\x0erevealed_index\x18\x06 \x01(\rR\rrevealedIndex\x12;\n" +
+	"\x1arevealed_timestamp_unix_ms\x18\a \x01(\x03R\x17revealedTimestampUnixMs\"\x9b\x01\n" +
 	"\x0eMsgSignedError\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x14\n" +
 	"\x05event\x18\x02 \x01(\fR\x05event\x124\n" +

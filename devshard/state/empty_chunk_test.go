@@ -22,7 +22,7 @@ func signedSpanAt(t *testing.T, signer signing.Signer, escrow string, inferenceI
 	frame := signedErrorFrame(t, signer, escrow, inferenceID, prompt, raw)
 	return &types.ChatFrameSpanEvidence{
 		SpanBytes:   raw,
-		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)},
+		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw, 0)},
 		Cur:         frame,
 	}
 }
@@ -256,9 +256,9 @@ func TestVerifyEmptyChunk_OpensOneChunkOfTheSignature(t *testing.T) {
 	empty := []byte("data: {\"choices\":[{\"delta\":{}}]}\n\n")
 	right := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"z\"}}]}\n\n")
 	hashes := [][]byte{
-		types.ChatFrameChunkHash(left),
-		types.ChatFrameChunkHash(empty),
-		types.ChatFrameChunkHash(right),
+		types.ChatFrameChunkHash(left, 0),
+		types.ChatFrameChunkHash(empty, 0),
+		types.ChatFrameChunkHash(right, 0),
 	}
 	content := types.ChatFrameCombine(types.ChatFrameSeed(escrow, 1, prompt), hashes)
 	span := &types.ChatFrameSpanEvidence{
@@ -309,8 +309,8 @@ func slicedDoneSpan(t *testing.T, signer signing.Signer, signPrev bool) *types.C
 	prompt := []byte("prompt")
 	finish := []byte("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
 	done := []byte("data: [DONE]\n\n")
-	finishHash := types.ChatFrameChunkHash(finish)
-	doneHash := types.ChatFrameChunkHash(done)
+	finishHash := types.ChatFrameChunkHash(finish, 0)
+	doneHash := types.ChatFrameChunkHash(done, 0)
 	prevContent := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{finishHash})
 	curContent := types.ChatFrameCombine(prevContent, [][]byte{doneHash})
 	prev := &types.ChatFrameEvidence{EscrowId: escrow, InferenceId: inferenceID, ContentHash: prevContent}

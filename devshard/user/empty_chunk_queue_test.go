@@ -126,7 +126,7 @@ func emptyStrikeSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow strin
 	raw := []byte(body)
 	return &types.ChatFrameSpanEvidence{
 		SpanBytes:   raw,
-		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)},
+		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw, 0)},
 		Cur:         signChatPrefix(t, signer, escrow, inferenceID, prompt, raw),
 	}
 }

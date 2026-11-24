@@ -169,11 +169,17 @@ message ChatFrameEvidence {
   bytes content_hash = 3;
   uint64 token_count = 4;
   bytes sig = 5;
+  // timestamp_unix_ms closed the one chunk this frame covers. It is not a
+  // field of the signature preimage. The chunk hash includes it, so the
+  // signature still covers it. A frame over several chunks leaves this unset;
+  // the opened chunk's time is on ChatFrameSpanEvidence.
+  int64 timestamp_unix_ms = 6;
 }
 
 // ChatFrameSpanEvidence proves a fault in one chunk of a signature.
 // chunk_hashes are every chunk since the previous signature, in order.
-// span_bytes is the opened chunk. Its SHA-256 is chunk_hashes[revealed_index].
+// span_bytes is the opened chunk. chunk_hashes[revealed_index] is
+// SHA-256(span_bytes || revealed_timestamp_unix_ms as 8 big-endian bytes).
 // cur.content_hash is ChatFrameCombine of the previous content hash and chunk_hashes.
 message ChatFrameSpanEvidence {
   ChatFrameEvidence prev = 1; // absent / empty = stream start
@@ -182,6 +188,8 @@ message ChatFrameSpanEvidence {
   ChatFrameEvidence cur = 4;
   repeated bytes chunk_hashes = 5;
   uint32 revealed_index = 6;
+  // revealed_timestamp_unix_ms is the time that entered the opened chunk's hash.
+  int64 revealed_timestamp_unix_ms = 7;
 }
 
 // MsgSignedError accounts a finished inference whose executor signed a

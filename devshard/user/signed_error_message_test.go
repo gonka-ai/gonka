@@ -47,7 +47,7 @@ func TestSignedErrorMessage_UsesPendingFinishWhileStarted(t *testing.T) {
 
 func signChatPrefix(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, prefix []byte) *types.ChatFrameEvidence {
 	t.Helper()
-	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(prefix)})
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(prefix, 0)})
 	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
 		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
 	})

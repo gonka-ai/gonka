@@ -29,6 +29,7 @@ func (v *ChatFrameVerifier) retainSpan(p []byte) {
 func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 	if v.overflow != "" {
 		v.window = nil
+		v.windowTimes = nil
 		v.chunkBuf = nil
 		v.windowBytes = 0
 		v.spanFault = ""
@@ -41,6 +42,9 @@ func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 		ContentHash: append([]byte(nil), contentHash...),
 		TokenCount:  p.tokens,
 		Sig:         append([]byte(nil), p.sig...),
+	}
+	if len(v.window) == 1 && len(v.windowTimes) == 1 {
+		cur.TimestampUnixMs = v.windowTimes[0]
 	}
 	var body []byte
 	start := p.at
@@ -56,9 +60,13 @@ func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 	}
 	if len(v.window) == 1 {
 		span.RevealedIndex = 0
+		if len(v.windowTimes) == 1 {
+			span.RevealedTimestampUnixMs = v.windowTimes[0]
+		}
 	}
-	closed := closedChatSpan{at: p.at, start: start, span: span, chunks: v.window}
+	closed := closedChatSpan{at: p.at, start: start, span: span, chunks: v.window, times: append([]int64(nil), v.windowTimes...)}
 	v.window = nil
+	v.windowTimes = nil
 	v.closedSpans = append(v.closedSpans, closed)
 	v.tail = cur
 	if v.spanFault != "" {
@@ -152,11 +160,16 @@ func (v *ChatFrameVerifier) revealChunk(closed *closedChatSpan, eventStart uint6
 	if len(chunk) > types.RevealedChunkCap(0) {
 		closed.span.SpanBytes = nil
 		closed.chunks = nil
+		closed.times = nil
 		return
 	}
 	closed.span.SpanBytes = append([]byte(nil), chunk...)
 	closed.span.RevealedIndex = uint32(idx)
+	if idx < len(closed.times) {
+		closed.span.RevealedTimestampUnixMs = closed.times[idx]
+	}
 	closed.chunks = nil
+	closed.times = nil
 }
 
 // noteSpanFault records an empty-chunk fault on the closed span that contains
@@ -345,7 +358,7 @@ func SpanChainHolds(span *types.ChatFrameSpanEvidence, promptHash []byte) error 
 	if len(span.GetSpanBytes()) > types.RevealedChunkCap(0) {
 		return fmt.Errorf("span revealed chunk exceeds the chunk cap")
 	}
-	if !bytes.Equal(types.ChatFrameChunkHash(span.GetSpanBytes()), hashes[idx]) {
+	if !bytes.Equal(types.ChatFrameChunkHash(span.GetSpanBytes(), span.GetRevealedTimestampUnixMs()), hashes[idx]) {
 		return fmt.Errorf("span bytes do not match the revealed chunk hash")
 	}
 	var prev []byte

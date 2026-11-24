@@ -43,7 +43,7 @@ func CheckSignedError(escrow string, promptHash, responseHash, servedHash, prefi
 	if err := frameSignerAllowed(frame, allowed); err != nil {
 		return err
 	}
-	chunkHash := types.ChatFrameChunkHash(prefix)
+	chunkHash := types.ChatFrameChunkHash(prefix, frame.GetTimestampUnixMs())
 	contentHash := types.ChatFrameCombine(types.ChatFrameSeed(escrow, frame.GetInferenceId(), promptHash), [][]byte{chunkHash})
 	if !bytes.Equal(contentHash, frame.GetContentHash()) {
 		return fmt.Errorf("signed error event does not match the frame hash")
@@ -212,7 +212,7 @@ func spanChainHolds(span *types.ChatFrameSpanEvidence, promptHash []byte) error 
 	if len(span.GetSpanBytes()) > types.RevealedChunkCap(64) {
 		return fmt.Errorf("span revealed chunk exceeds the chunk cap")
 	}
-	if !bytes.Equal(types.ChatFrameChunkHash(span.GetSpanBytes()), hashes[idx]) {
+	if !bytes.Equal(types.ChatFrameChunkHash(span.GetSpanBytes(), span.GetRevealedTimestampUnixMs()), hashes[idx]) {
 		return fmt.Errorf("span bytes do not match the revealed chunk hash")
 	}
 	var prev []byte

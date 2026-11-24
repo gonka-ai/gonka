@@ -28,7 +28,7 @@ func signedErrorBodies(t *testing.T, line string) (prefix, envelope []byte) {
 
 func signedErrorFrame(t *testing.T, signer signing.Signer, escrow string, inferenceID uint64, prompt, event []byte) *types.ChatFrameEvidence {
 	t.Helper()
-	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(event)})
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(event, 0)})
 	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
 		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
 	})

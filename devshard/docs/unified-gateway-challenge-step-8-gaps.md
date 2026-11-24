@@ -129,6 +129,6 @@ Apply used to look only for `maximum context length is `. That is the vLLM sente
 
 **Severity:** Low. **Status:** Fixed. When this inference asked for signatures and none verified, the gateway logs WARN and increments `devshard_gateway_unsigned_chat_frames_total`. `no_frame` is an empty stream. `unsigned` is frames whose signatures are empty. Neither queues a proof. A verified signature, a bad signature, and signing that was off stay on their own paths.
 
-`ChatFrame` carries `chunk`, `sig`, `stream_bytes`, and `token_count`. The signature binds the chunk-hash chain and `token_count`. `stream_bytes` is an unsigned cursor. There is no timestamp on a chunk. A later version treats a stream with no verified frame as executor silence and starts a content timeout challenge, and binds a timestamp into the signature.
+`ChatFrame` carries `chunk`, `sig`, `stream_bytes`, `token_count`, and `timestamp_unix_ms`. Each chunk hash is the chunk bytes plus that timestamp. The signature binds the chain of those hashes and `token_count`. `stream_bytes` is an unsigned cursor. A later version treats a stream with no verified frame as executor silence and starts a content timeout challenge.
 
 **Fix.** When the attempt ends with no verified frame and signing was on, log WARN and increment a counter. Do not queue a proof.

@@ -221,6 +221,7 @@ type ChatFrameVerifier struct {
 	chunkEnds        []chunkMark
 	group            [][]byte
 	window           [][]byte
+	windowTimes      []int64
 	chunkBuf         []byte
 	prev             []byte
 	streamBytes      uint64
@@ -279,6 +280,7 @@ type closedChatSpan struct {
 	start  uint64
 	span   *types.ChatFrameSpanEvidence
 	chunks [][]byte
+	times  []int64
 }
 
 type pendingTokenCount struct {
@@ -411,6 +413,7 @@ func (v *ChatFrameVerifier) finishChunk(timestampUnixMs int64) {
 	v.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
 	v.group = append(v.group, append([]byte(nil), v.chunk.Sum(nil)...))
 	v.window = append(v.window, append([]byte(nil), v.chunkBuf...))
+	v.windowTimes = append(v.windowTimes, timestampUnixMs)
 	v.chunk = sha256.New()
 	v.chunkBuf = nil
 	v.chunkOpen = 0

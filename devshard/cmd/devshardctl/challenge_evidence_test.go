@@ -268,7 +268,7 @@ func redundancySession(t *testing.T, n int) (*user.Session, []*signing.Secp256k1
 func emptyStrikeSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt []byte) *types.ChatFrameSpanEvidence {
 	t.Helper()
 	raw := []byte("data: {\"choices\":[{\"delta\":{}}]}\n\n")
-	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw)})
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw, 0)})
 	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
 		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
 	})
@@ -279,7 +279,7 @@ func emptyStrikeSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow strin
 	require.NoError(t, err)
 	return &types.ChatFrameSpanEvidence{
 		SpanBytes:   raw,
-		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)},
+		ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw, 0)},
 		Cur: &types.ChatFrameEvidence{
 			EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum, Sig: sig,
 		},
@@ -486,17 +486,17 @@ func errorBesideEmptySpan(t *testing.T, signer *signing.Secp256k1Signer, escrow 
 
 func signedChunkSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, raw []byte) *types.ChatFrameSpanEvidence {
 	t.Helper()
-	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw)})
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(raw, 0)})
 	frame := signedChatFrame(t, signer, escrow, inferenceID, prompt, raw)
 	frame.ContentHash = sum
 	return &types.ChatFrameSpanEvidence{
-		SpanBytes: raw, ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw)}, Cur: frame,
+		SpanBytes: raw, ChunkHashes: [][]byte{types.ChatFrameChunkHash(raw, 0)}, Cur: frame,
 	}
 }
 
 func signedChatFrame(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, chunk []byte) *types.ChatFrameEvidence {
 	t.Helper()
-	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(chunk)})
+	sum := types.ChatFrameCombine(types.ChatFrameSeed(escrow, inferenceID, prompt), [][]byte{types.ChatFrameChunkHash(chunk, 0)})
 	preimage, err := types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
 		EscrowId: escrow, InferenceId: inferenceID, ContentHash: sum,
 	})
