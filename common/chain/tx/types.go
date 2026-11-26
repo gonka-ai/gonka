@@ -82,6 +82,8 @@ type HostStats struct {
 	CompletedValidations int32
 	Validated            int32
 	Finished             int32
+	Cancelled            int32
+	Failed               int32
 }
 
 // SlotSignature is one slot signature on a settlement tx.

@@ -20,9 +20,10 @@ CREATE TABLE IF NOT EXISTS challenge_votes (
 	escrow_id TEXT NOT NULL,
 	inference_id INTEGER NOT NULL,
 	kind INTEGER NOT NULL,
+	response_hash BLOB NOT NULL,
 	vote BLOB NOT NULL,
 	updated_at INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (escrow_id, inference_id, kind)
+	PRIMARY KEY (escrow_id, inference_id, kind, response_hash)
 )`
 
 const postgresChallengeVoteSchema = `
@@ -30,9 +31,10 @@ CREATE TABLE IF NOT EXISTS challenge_votes (
 	escrow_id TEXT NOT NULL,
 	inference_id BIGINT NOT NULL,
 	kind INTEGER NOT NULL,
+	response_hash BYTEA NOT NULL,
 	vote BYTEA NOT NULL,
 	updated_at BIGINT NOT NULL DEFAULT 0,
-	PRIMARY KEY (escrow_id, inference_id, kind)
+	PRIMARY KEY (escrow_id, inference_id, kind, response_hash)
 )`
 
 type memoryVote struct {
@@ -51,6 +53,18 @@ type challengeVoteKey struct {
 	escrow string
 	id     uint64
 	kind   types.ChallengeKind
+	hash   string
+}
+
+func responseHashKey(hash []byte) string {
+	return string(hash)
+}
+
+func responseHashArg(hash []byte) []byte {
+	if hash == nil {
+		return []byte{}
+	}
+	return hash
 }
 
 // NewMemoryChallengeVoteStore returns an empty in-memory store.
@@ -58,20 +72,20 @@ func NewMemoryChallengeVoteStore() *MemoryChallengeVoteStore {
 	return &MemoryChallengeVoteStore{votes: make(map[challengeVoteKey]memoryVote), now: time.Now}
 }
 
-func (s *MemoryChallengeVoteStore) Get(_ context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind) (*types.ChallengeVote, bool, error) {
+func (s *MemoryChallengeVoteStore) Get(_ context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte) (*types.ChallengeVote, bool, error) {
 	if s == nil {
 		return nil, false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	kept, ok := s.votes[challengeVoteKey{escrowID, inferenceID, kind}]
+	kept, ok := s.votes[challengeVoteKey{escrowID, inferenceID, kind, responseHashKey(responseHash)}]
 	if !ok {
 		return nil, false, nil
 	}
 	return proto.Clone(kept.vote).(*types.ChallengeVote), true, nil
 }
 
-func (s *MemoryChallengeVoteStore) PutIfAbsent(_ context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, vote *types.ChallengeVote) (*types.ChallengeVote, error) {
+func (s *MemoryChallengeVoteStore) PutIfAbsent(_ context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte, vote *types.ChallengeVote) (*types.ChallengeVote, error) {
 	if s == nil {
 		return nil, fmt.Errorf("nil challenge vote store")
 	}
@@ -83,7 +97,7 @@ func (s *MemoryChallengeVoteStore) PutIfAbsent(_ context.Context, escrowID strin
 	if s.votes == nil {
 		s.votes = make(map[challengeVoteKey]memoryVote)
 	}
-	key := challengeVoteKey{escrowID, inferenceID, kind}
+	key := challengeVoteKey{escrowID, inferenceID, kind, responseHashKey(responseHash)}
 	if kept, ok := s.votes[key]; ok {
 		return proto.Clone(kept.vote).(*types.ChallengeVote), nil
 	}
@@ -173,30 +187,88 @@ func (s *SQLChallengeVoteStore) ensureSchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if hasUpdated {
+	if !hasUpdated {
+		alter := `ALTER TABLE challenge_votes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`
+		if s.dollar {
+			alter = `ALTER TABLE challenge_votes ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0`
+		}
+		if _, err := s.db.ExecContext(ctx, alter); err != nil {
+			return fmt.Errorf("add challenge_votes.updated_at: %w", err)
+		}
+		stamp := fmt.Sprintf(`UPDATE challenge_votes SET updated_at = %s WHERE updated_at = 0`, s.ph(1))
+		if _, err := s.db.ExecContext(ctx, stamp, time.Now().UnixNano()); err != nil {
+			return fmt.Errorf("stamp challenge_votes.updated_at: %w", err)
+		}
+	}
+	hasHash, err := s.hasColumn(ctx, "response_hash")
+	if err != nil {
+		return err
+	}
+	if hasHash {
 		return nil
 	}
-	alter := `ALTER TABLE challenge_votes ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`
-	if s.dollar {
-		alter = `ALTER TABLE challenge_votes ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0`
-	}
-	if _, err := s.db.ExecContext(ctx, alter); err != nil {
-		return fmt.Errorf("add challenge_votes.updated_at: %w", err)
-	}
-	stamp := fmt.Sprintf(`UPDATE challenge_votes SET updated_at = %s WHERE updated_at = 0`, s.ph(1))
-	if _, err := s.db.ExecContext(ctx, stamp, time.Now().UnixNano()); err != nil {
-		return fmt.Errorf("stamp challenge_votes.updated_at: %w", err)
+	if err := s.migrateResponseHash(ctx); err != nil {
+		return err
 	}
 	return nil
 }
 
-func (s *SQLChallengeVoteStore) hasUpdatedAt(ctx context.Context) (bool, error) {
-	q := `SELECT 1 FROM pragma_table_info('challenge_votes') WHERE name = 'updated_at'`
+func (s *SQLChallengeVoteStore) migrateResponseHash(ctx context.Context) error {
 	if s.dollar {
-		q = `SELECT 1 FROM information_schema.columns WHERE table_name = 'challenge_votes' AND column_name = 'updated_at'`
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE challenge_votes ADD COLUMN response_hash BYTEA NOT NULL DEFAULT ''::bytea`); err != nil {
+			return fmt.Errorf("add challenge_votes.response_hash: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE challenge_votes DROP CONSTRAINT challenge_votes_pkey`); err != nil {
+			return fmt.Errorf("drop challenge_votes primary key: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE challenge_votes ADD PRIMARY KEY (escrow_id, inference_id, kind, response_hash)`); err != nil {
+			return fmt.Errorf("add challenge_votes primary key: %w", err)
+		}
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+CREATE TABLE challenge_votes_hash (
+	escrow_id TEXT NOT NULL,
+	inference_id INTEGER NOT NULL,
+	kind INTEGER NOT NULL,
+	response_hash BLOB NOT NULL,
+	vote BLOB NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (escrow_id, inference_id, kind, response_hash)
+)`); err != nil {
+		return fmt.Errorf("create challenge_votes_hash: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO challenge_votes_hash (escrow_id, inference_id, kind, response_hash, vote, updated_at)
+SELECT escrow_id, inference_id, kind, X'', vote, updated_at FROM challenge_votes`); err != nil {
+		return fmt.Errorf("copy challenge_votes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE challenge_votes`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE challenge_votes_hash RENAME TO challenge_votes`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLChallengeVoteStore) hasUpdatedAt(ctx context.Context) (bool, error) {
+	return s.hasColumn(ctx, "updated_at")
+}
+
+func (s *SQLChallengeVoteStore) hasColumn(ctx context.Context, name string) (bool, error) {
+	q := `SELECT 1 FROM pragma_table_info('challenge_votes') WHERE name = ?`
+	args := []any{name}
+	if s.dollar {
+		q = `SELECT 1 FROM information_schema.columns WHERE table_name = 'challenge_votes' AND column_name = $1`
+		args = []any{name}
 	}
 	var one int
-	err := s.db.QueryRowContext(ctx, q).Scan(&one)
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&one)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -206,13 +278,13 @@ func (s *SQLChallengeVoteStore) hasUpdatedAt(ctx context.Context) (bool, error) 
 	return true, nil
 }
 
-func (s *SQLChallengeVoteStore) Get(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind) (*types.ChallengeVote, bool, error) {
+func (s *SQLChallengeVoteStore) Get(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte) (*types.ChallengeVote, bool, error) {
 	if s == nil || s.db == nil {
 		return nil, false, nil
 	}
-	q := fmt.Sprintf(`SELECT vote FROM challenge_votes WHERE escrow_id = %s AND inference_id = %s AND kind = %s`, s.ph(1), s.ph(2), s.ph(3))
+	q := fmt.Sprintf(`SELECT vote FROM challenge_votes WHERE escrow_id = %s AND inference_id = %s AND kind = %s AND response_hash = %s`, s.ph(1), s.ph(2), s.ph(3), s.ph(4))
 	var raw []byte
-	err := s.db.QueryRowContext(ctx, q, escrowID, inferenceID, int32(kind)).Scan(&raw)
+	err := s.db.QueryRowContext(ctx, q, escrowID, inferenceID, int32(kind), responseHashArg(responseHash)).Scan(&raw)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -226,7 +298,7 @@ func (s *SQLChallengeVoteStore) Get(ctx context.Context, escrowID string, infere
 	return vote, true, nil
 }
 
-func (s *SQLChallengeVoteStore) PutIfAbsent(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, vote *types.ChallengeVote) (*types.ChallengeVote, error) {
+func (s *SQLChallengeVoteStore) PutIfAbsent(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte, vote *types.ChallengeVote) (*types.ChallengeVote, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("nil challenge vote store")
 	}
@@ -237,11 +309,11 @@ func (s *SQLChallengeVoteStore) PutIfAbsent(ctx context.Context, escrowID string
 	if err != nil {
 		return nil, fmt.Errorf("marshal challenge vote: %w", err)
 	}
-	q := fmt.Sprintf(`INSERT INTO challenge_votes (escrow_id, inference_id, kind, vote, updated_at) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (escrow_id, inference_id, kind) DO NOTHING`, s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5))
-	if _, err := s.db.ExecContext(ctx, q, escrowID, inferenceID, int32(kind), raw, time.Now().UnixNano()); err != nil {
+	q := fmt.Sprintf(`INSERT INTO challenge_votes (escrow_id, inference_id, kind, response_hash, vote, updated_at) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (escrow_id, inference_id, kind, response_hash) DO NOTHING`, s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6))
+	if _, err := s.db.ExecContext(ctx, q, escrowID, inferenceID, int32(kind), responseHashArg(responseHash), raw, time.Now().UnixNano()); err != nil {
 		return nil, err
 	}
-	kept, ok, err := s.Get(ctx, escrowID, inferenceID, kind)
+	kept, ok, err := s.Get(ctx, escrowID, inferenceID, kind, responseHash)
 	if err != nil {
 		return nil, err
 	}

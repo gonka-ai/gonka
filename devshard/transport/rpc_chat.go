@@ -116,7 +116,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 		c.markHeightSyncPropagated(outboundHS)
 	}
 	result, err := c.parseChatStream(ctx, cs, stream, receiptHandler, c.chatFrameVerifier(req))
-	if err != nil && !errors.Is(err, ErrSSEStreamTruncated) && !errors.Is(err, ErrSSEEventTooLarge) && !errors.Is(err, ErrSSEStreamTooLarge) {
+	if err != nil && !errors.Is(err, ErrSSEStreamTruncated) && !errors.Is(err, ErrSSEEventTooLarge) && !errors.Is(err, ErrSSEStreamTooLarge) && !errors.Is(err, ErrProofCut) {
 		c.finishChatError(path, err)
 		return result, err
 	}
@@ -135,6 +135,7 @@ func (c *RPCClient) chatFrameVerifier(req host.HostRequest) *ChatFrameVerifier {
 	v := NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
 	if req.ChatFrames != nil {
 		v.SetSpanBudget(types.SpanEvidenceBudget(req.ChatFrames.Join, req.ChatFrames.SignEvery))
+		v.SetChatFrameJoin(req.ChatFrames.Join)
 	}
 	if req.OnChatEvidence != nil {
 		v.SetEvidenceSink(req.OnChatEvidence)
@@ -159,7 +160,7 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	if err == nil || c == nil || c.HTTPClient == nil {
 		return
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || connect.CodeOf(err) == connect.CodeDeadlineExceeded {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrProofCut) || connect.CodeOf(err) == connect.CodeDeadlineExceeded {
 		return
 	}
 	status, devshardCode, ok := connectResultStatus(err)
@@ -193,7 +194,10 @@ func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerS
 	if err != nil {
 		return nil, fmt.Errorf("%w: gzip header: %v", ErrSSEStreamTruncated, err)
 	}
-	defer gz.Close()
+	defer func() {
+		_ = gz.Close()
+		r.buf = nil
+	}()
 	cr := &countingReader{r: gz, frames: frames}
 	result, err := c.parseSSEResponse(ctx, cr, streamWriter, receiptHandler)
 	if result != nil {
@@ -219,6 +223,10 @@ type chatFrameReader struct {
 }
 
 func (r *chatFrameReader) Read(p []byte) (int, error) {
+	if r.frames != nil && r.frames.Stopped() {
+		r.buf = nil
+		return 0, ErrProofCut
+	}
 	if len(r.buf) == 0 {
 		if r.err != nil {
 			return 0, r.err
@@ -236,7 +244,7 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 		msg := r.stream.Msg()
 		r.buf = append([]byte(nil), msg.GetChunk()...)
 		if r.frames != nil {
-			r.frames.Frame(msg.GetSig(), msg.GetStreamBytes(), msg.GetTokenCount(), msg.GetTimestampUnixMs())
+			r.frames.Frame(msg.GetSig(), msg.GetStreamBytes(), msg.GetTokenCount(), msg.GetTimestampUnixMs(), msg.GetEndOfStream())
 		}
 	}
 	n := copy(p, r.buf)

@@ -8,6 +8,7 @@ import (
 	"hash"
 
 	"devshard/host"
+	"devshard/sseclass"
 	"devshard/types"
 )
 
@@ -41,6 +42,7 @@ func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 		InferenceId: v.inferenceID,
 		ContentHash: append([]byte(nil), contentHash...),
 		TokenCount:  p.tokens,
+		EndOfStream: p.end,
 		Sig:         append([]byte(nil), p.sig...),
 	}
 	if len(v.window) == 1 && len(v.windowTimes) == 1 {
@@ -71,7 +73,7 @@ func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 	v.tail = cur
 	if v.spanFault != "" {
 		v.revealChunk(&v.closedSpans[len(v.closedSpans)-1], 0)
-		if len(span.GetSpanBytes()) > 0 && len(span.GetSpanBytes()) <= types.RevealedChunkCap(0) {
+		if len(span.GetSpanBytes()) > 0 && len(span.GetSpanBytes()) <= types.RevealedChunkCap(v.chatFrameJoin) {
 			v.addViolation(span)
 		}
 	}
@@ -79,6 +81,10 @@ func (v *ChatFrameVerifier) rollSpan(p pendingFrameSig, contentHash []byte) {
 	v.windowBytes = 0
 	v.spanFault = ""
 	v.spanContent = 0
+	if p.end {
+		v.noteFalseEnd(&v.closedSpans[len(v.closedSpans)-1])
+	}
+	v.captureErrorChunk()
 	v.noteTail()
 }
 
@@ -157,7 +163,7 @@ func (v *ChatFrameVerifier) revealChunk(closed *closedChatSpan, eventStart uint6
 		idx = v.faultChunk
 	}
 	chunk := closed.chunks[idx]
-	if len(chunk) > types.RevealedChunkCap(0) {
+	if len(chunk) > types.RevealedChunkCap(v.chatFrameJoin) {
 		closed.span.SpanBytes = nil
 		closed.chunks = nil
 		closed.times = nil
@@ -168,8 +174,21 @@ func (v *ChatFrameVerifier) revealChunk(closed *closedChatSpan, eventStart uint6
 	if idx < len(closed.times) {
 		closed.span.RevealedTimestampUnixMs = closed.times[idx]
 	}
-	closed.chunks = nil
-	closed.times = nil
+	// A later count check still needs every chunk. Once that signature is
+	// settled, the opened chunk above is the only body this span keeps.
+	if !v.countPending(closed.at) {
+		closed.chunks = nil
+		closed.times = nil
+	}
+}
+
+func (v *ChatFrameVerifier) countPending(at uint64) bool {
+	for _, c := range v.pendingCounts {
+		if c.at == at {
+			return true
+		}
+	}
+	return false
 }
 
 // noteSpanFault records an empty-chunk fault on the closed span that contains
@@ -229,18 +248,114 @@ func (v *ChatFrameVerifier) dropSettledSpanBytes() {
 	}
 }
 
+// releaseSettledChunks drops chunk bodies once their signed count is settled.
+// Empty-chunk reveal can run after that count, so the bodies stay until the
+// reveal has copied its chunk or the stream closes.
+func (v *ChatFrameVerifier) releaseSettledChunks() {
+	if v == nil {
+		return
+	}
+	for i := range v.closedSpans {
+		if v.countPending(v.closedSpans[i].at) {
+			continue
+		}
+		v.closedSpans[i].chunks = nil
+		v.closedSpans[i].times = nil
+	}
+}
+
 func (v *ChatFrameVerifier) noteCountViolation(at uint64) {
 	for i := range v.closedSpans {
 		if v.closedSpans[i].at != at {
 			continue
 		}
-		v.addViolation(v.closedSpans[i].span)
+		span := countSpanProof(&v.closedSpans[i], v.spanBudget)
+		if span == nil {
+			return
+		}
+		v.addCountSpan(span)
 		return
 	}
 }
 
+// countSpanProof copies the whole span. The empty-chunk path later replaces
+// the live span with one chunk; this copy keeps every chunk for the vote.
+// A copy longer than the schedule budget is not a proof.
+func countSpanProof(closed *closedChatSpan, budget int) *types.ChatFrameSpanEvidence {
+	if closed == nil || closed.span == nil || closed.span.GetCur() == nil || len(closed.chunks) == 0 {
+		return nil
+	}
+	if len(closed.times) != len(closed.chunks) {
+		return nil
+	}
+	if budget <= 0 {
+		budget = types.SpanEvidenceBudget(0, 0)
+	}
+	n := 0
+	for _, chunk := range closed.chunks {
+		if len(chunk) == 0 || len(chunk) > budget || n > budget-len(chunk) {
+			return nil
+		}
+		n += len(chunk)
+	}
+	body := make([]byte, 0, n)
+	lengths := make([]uint32, len(closed.chunks))
+	for i, chunk := range closed.chunks {
+		body = append(body, chunk...)
+		lengths[i] = uint32(len(chunk))
+	}
+	return &types.ChatFrameSpanEvidence{
+		Prev:                 closed.span.Prev,
+		SpanBytes:            body,
+		ChunkHashes:          copyHashes(closed.span.ChunkHashes),
+		Cur:                  closed.span.Cur,
+		ChunkLengths:         lengths,
+		ChunkTimestampUnixMs: append([]int64(nil), closed.times...),
+	}
+}
+
+// noteFalseEnd keeps the first end_of_stream signature whose chunks contain
+// neither [DONE] nor a terminal error. A real end is not this proof.
+func (v *ChatFrameVerifier) noteFalseEnd(closed *closedChatSpan) {
+	if v == nil || v.stopped || v.falseEnd != nil {
+		return
+	}
+	span := countSpanProof(closed, v.spanBudget)
+	if span == nil {
+		return
+	}
+	counted := sseclass.CountTokens(span.GetSpanBytes())
+	if counted.Done || counted.Failed {
+		return
+	}
+	v.falseEnd = span
+	v.cutForProof()
+}
+
+func (v *ChatFrameVerifier) addCountSpan(span *types.ChatFrameSpanEvidence) {
+	if v == nil || v.stopped || span == nil || span.GetCur() == nil {
+		return
+	}
+	if len(v.countSpans) > 0 {
+		return
+	}
+	hash := span.GetCur().GetContentHash()
+	for _, have := range v.countSpans {
+		if have.GetCur() != nil && string(have.GetCur().GetContentHash()) == string(hash) {
+			return
+		}
+	}
+	v.countSpans = append(v.countSpans, span)
+	v.cutForProof()
+}
+
 func (v *ChatFrameVerifier) addViolation(span *types.ChatFrameSpanEvidence) {
-	if span == nil || span.GetCur() == nil {
+	if v == nil || v.stopped || span == nil || span.GetCur() == nil {
+		return
+	}
+	// A chunk that also carries an error stays on the signed-error proof.
+	// That proof is one span, and this list does not grow with it.
+	if sseclass.ClassifyChunk(span.GetSpanBytes()).Failed {
 		return
 	}
 	hash := span.GetCur().GetContentHash()
@@ -249,7 +364,128 @@ func (v *ChatFrameVerifier) addViolation(span *types.ChatFrameSpanEvidence) {
 			return
 		}
 	}
+	if len(v.violations) > 0 {
+		return
+	}
 	v.violations = append(v.violations, span)
+	v.cutForProof()
+}
+
+// Stopped reports that a cancel proof cut this stream.
+func (v *ChatFrameVerifier) Stopped() bool {
+	return v != nil && v.stopped
+}
+
+// cutForProof keeps the proof just recorded and drops the rest of the parse.
+// The snapshot is sent once, before any later event is classified.
+func (v *ChatFrameVerifier) cutForProof() {
+	if v == nil || v.stopped {
+		return
+	}
+	v.stopped = true
+	v.releaseProofBuffers()
+	v.emitEvidence(true)
+}
+
+// releaseProofBuffers drops the bytes a later event would have parsed.
+// The cancel proof's own span stays.
+func (v *ChatFrameVerifier) releaseProofBuffers() {
+	if v == nil {
+		return
+	}
+	v.chunkBuf = nil
+	v.window = nil
+	v.windowTimes = nil
+	keep := make(map[*types.ChatFrameSpanEvidence]struct{}, len(v.violations)+len(v.countSpans)+2)
+	for _, span := range v.violations {
+		keep[span] = struct{}{}
+	}
+	for _, span := range v.countSpans {
+		keep[span] = struct{}{}
+	}
+	if v.falseEnd != nil {
+		keep[v.falseEnd] = struct{}{}
+	}
+	if v.errorSpan != nil {
+		keep[v.errorSpan] = struct{}{}
+	}
+	for i := range v.closedSpans {
+		closed := &v.closedSpans[i]
+		closed.chunks = nil
+		closed.times = nil
+		if closed.span == nil {
+			continue
+		}
+		if _, ok := keep[closed.span]; ok {
+			continue
+		}
+		closed.span.SpanBytes = nil
+		closed.span.PrevMidstate = nil
+	}
+}
+
+// noteErrorSpan remembers the first terminal error until its chunk has a
+// signature. The opened chunk is what MsgSignedError proves.
+func (v *ChatFrameVerifier) noteErrorSpan(n uint64) {
+	if v == nil || v.stopped || v.errorSpan != nil || v.errorOversized || n == 0 || v.notedBytes < n {
+		return
+	}
+	v.errorEventStart = v.notedBytes - n
+	v.errorPending = true
+	v.captureErrorChunk()
+}
+
+// captureErrorChunk opens the chunk that contains the pending error. Other
+// chunks in that signature stay as hashes. A chunk over the signed-error
+// cap is dropped so the gateway keeps MsgErrorMiss.
+func (v *ChatFrameVerifier) captureErrorChunk() {
+	if v == nil || v.stopped || !v.errorPending || v.errorSpan != nil || v.errorOversized {
+		return
+	}
+	eventStart := v.errorEventStart
+	for i := range v.closedSpans {
+		closed := &v.closedSpans[i]
+		if eventStart < closed.start || eventStart >= closed.at || closed.span == nil {
+			continue
+		}
+		if len(closed.chunks) == 0 {
+			if len(closed.span.GetChunkHashes()) == 1 && len(closed.span.GetSpanBytes()) > 0 {
+				v.takeErrorSpan(closed.span, 0, closed.span.GetSpanBytes(), closed.span.GetRevealedTimestampUnixMs())
+			}
+			return
+		}
+		off := closed.start
+		for idx, chunk := range closed.chunks {
+			next := off + uint64(len(chunk))
+			if eventStart >= off && eventStart < next {
+				var ts int64
+				if idx < len(closed.times) {
+					ts = closed.times[idx]
+				}
+				v.takeErrorSpan(closed.span, idx, chunk, ts)
+				return
+			}
+			off = next
+		}
+		return
+	}
+}
+
+func (v *ChatFrameVerifier) takeErrorSpan(src *types.ChatFrameSpanEvidence, idx int, chunk []byte, ts int64) {
+	if len(chunk) > types.MaxSignedErrorProofBytes {
+		v.errorOversized = true
+		v.errorPending = false
+		return
+	}
+	v.errorSpan = &types.ChatFrameSpanEvidence{
+		Prev:                    src.GetPrev(),
+		SpanBytes:               append([]byte(nil), chunk...),
+		Cur:                     src.GetCur(),
+		ChunkHashes:             copyHashes(src.GetChunkHashes()),
+		RevealedIndex:           uint32(idx),
+		RevealedTimestampUnixMs: ts,
+	}
+	v.errorPending = false
 	v.emitEvidence(true)
 }
 
@@ -263,7 +499,10 @@ func (v *ChatFrameVerifier) EvidenceSnapshot() host.ChatEvidenceSnapshot {
 		Complete:   v.streamComplete(),
 		Overflow:   v.overflow,
 		Violations: append([]*types.ChatFrameSpanEvidence(nil), v.violations...),
+		CountSpans: append([]*types.ChatFrameSpanEvidence(nil), v.countSpans...),
+		FalseEnd:   v.falseEnd,
 		Prefix:     append([]byte(nil), v.prefix...),
+		ErrorSpan:  v.errorSpan,
 	}
 	if n := len(v.closedSpans); n > 0 {
 		snap.LastSpan = v.closedSpans[n-1].span
@@ -286,7 +525,7 @@ func (v *ChatFrameVerifier) noteTail() {
 // flushTail writes the coalesced tail. A repeat with the same tail hash and
 // complete flag does not write.
 func (v *ChatFrameVerifier) flushTail() {
-	if v == nil || !v.tailPending {
+	if v == nil || v.stopped || !v.tailPending {
 		return
 	}
 	v.emitEvidence(false)
@@ -355,7 +594,7 @@ func SpanChainHolds(span *types.ChatFrameSpanEvidence, promptHash []byte) error 
 	if idx < 0 || idx >= len(hashes) {
 		return fmt.Errorf("span revealed chunk is outside the signature")
 	}
-	if len(span.GetSpanBytes()) > types.RevealedChunkCap(0) {
+	if len(span.GetSpanBytes()) > types.RevealedChunkCap(types.MaxChatFrameJoin) {
 		return fmt.Errorf("span revealed chunk exceeds the chunk cap")
 	}
 	if !bytes.Equal(types.ChatFrameChunkHash(span.GetSpanBytes(), span.GetRevealedTimestampUnixMs()), hashes[idx]) {

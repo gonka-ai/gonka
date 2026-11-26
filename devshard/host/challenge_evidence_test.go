@@ -2,6 +2,8 @@ package host
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -123,6 +125,150 @@ func TestChallengeEvidenceStore_PrunedAfterSealHorizon(t *testing.T) {
 	require.NoError(t, store.Apply(context.Background(), "escrow-1", 1, "exec-a", sampleEvidence()))
 	require.NoError(t, store.PruneBefore(context.Background(), time.Unix(0, 1)))
 	_, ok, err := store.Get(context.Background(), "escrow-1", 1, "exec-a")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestSQLChallengeEvidenceStore_PruneUsesUpdatedAt(t *testing.T) {
+	store := openSQLiteEvidence(t, filepath.Join(t.TempDir(), "evidence.db"))
+	oldSnap := sampleEvidence()
+	oldSnap.RaceID = 11
+	freshSnap := sampleEvidence()
+	freshSnap.RaceID = 12
+	require.NoError(t, store.Apply(context.Background(), "escrow-1", 1, "exec-a", oldSnap))
+	require.NoError(t, store.Apply(context.Background(), "escrow-1", 2, "exec-a", freshSnap))
+	require.NoError(t, store.SetWinner(context.Background(), "escrow-1", 11, 1, "exec-a"))
+	require.NoError(t, store.SetWinner(context.Background(), "escrow-1", 12, 2, "exec-a"))
+	old := time.Now().Add(-2 * time.Hour).UnixNano()
+	_, err := store.db.Exec(`UPDATE challenge_evidence SET updated_at = ? WHERE inference_id = 1`, old)
+	require.NoError(t, err)
+
+	require.NoError(t, store.PruneBefore(context.Background(), time.Now().Add(-time.Hour)))
+	_, ok, err := store.Get(context.Background(), "escrow-1", 1, "exec-a")
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = store.Get(context.Background(), "escrow-1", 2, "exec-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, ok, err = store.RaceWinner(context.Background(), "escrow-1", 11)
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, executor, ok, err := store.RaceWinner(context.Background(), "escrow-1", 12)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "exec-a", executor)
+}
+
+func TestChallengeEvidenceStore_PruneKeepsFreshRace(t *testing.T) {
+	oldSnap := sampleEvidence()
+	oldSnap.RaceID = 11
+	freshSnap := sampleEvidence()
+	freshSnap.RaceID = 12
+
+	mem := NewMemoryChallengeEvidenceStore()
+	mem.now = func() time.Time { return time.Unix(0, 0) }
+	require.NoError(t, mem.Apply(context.Background(), "escrow-1", 7, "exec-old", oldSnap))
+	mem.now = func() time.Time { return time.Now() }
+	require.NoError(t, mem.Apply(context.Background(), "escrow-1", 7, "exec-new", freshSnap))
+	require.NoError(t, mem.SetWinner(context.Background(), "escrow-1", 11, 7, "exec-old"))
+	require.NoError(t, mem.SetWinner(context.Background(), "escrow-1", 12, 7, "exec-new"))
+	require.NoError(t, mem.PruneBefore(context.Background(), time.Unix(0, 1)))
+	_, ok, err := mem.Get(context.Background(), "escrow-1", 7, "exec-old")
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = mem.Get(context.Background(), "escrow-1", 7, "exec-new")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, ok, err = mem.RaceWinner(context.Background(), "escrow-1", 11)
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, executor, ok, err := mem.RaceWinner(context.Background(), "escrow-1", 12)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "exec-new", executor)
+
+	store := openSQLiteEvidence(t, filepath.Join(t.TempDir(), "evidence.db"))
+	require.NoError(t, store.Apply(context.Background(), "escrow-1", 7, "exec-old", oldSnap))
+	require.NoError(t, store.Apply(context.Background(), "escrow-1", 7, "exec-new", freshSnap))
+	require.NoError(t, store.SetWinner(context.Background(), "escrow-1", 11, 7, "exec-old"))
+	require.NoError(t, store.SetWinner(context.Background(), "escrow-1", 12, 7, "exec-new"))
+	var race int64
+	require.NoError(t, store.db.QueryRow(`SELECT race_id FROM challenge_evidence WHERE executor = ?`, "exec-new").Scan(&race))
+	require.Equal(t, int64(12), race)
+	old := time.Now().Add(-2 * time.Hour).UnixNano()
+	_, err = store.db.Exec(`UPDATE challenge_evidence SET updated_at = ? WHERE executor = ?`, old, "exec-old")
+	require.NoError(t, err)
+
+	require.NoError(t, store.PruneBefore(context.Background(), time.Now().Add(-time.Hour)))
+	_, ok, err = store.Get(context.Background(), "escrow-1", 7, "exec-old")
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = store.Get(context.Background(), "escrow-1", 7, "exec-new")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, ok, err = store.RaceWinner(context.Background(), "escrow-1", 11)
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, executor, ok, err = store.RaceWinner(context.Background(), "escrow-1", 12)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "exec-new", executor)
+}
+
+func TestSQLChallengeEvidenceStore_OldSchemaFillsUpdatedAt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE challenge_evidence (
+		escrow_id TEXT NOT NULL,
+		inference_id INTEGER NOT NULL,
+		executor TEXT NOT NULL,
+		row_json BLOB NOT NULL,
+		PRIMARY KEY (escrow_id, inference_id, executor)
+	)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE challenge_evidence_winners (
+		escrow_id TEXT NOT NULL,
+		race_id INTEGER NOT NULL,
+		inference_id INTEGER NOT NULL,
+		executor TEXT NOT NULL,
+		PRIMARY KEY (escrow_id, race_id)
+	)`)
+	require.NoError(t, err)
+	past := time.Now().Add(-2 * time.Hour).UnixNano()
+	dated, err := json.Marshal(evidenceRow{UpdatedAt: past, Complete: true, RaceID: 9})
+	require.NoError(t, err)
+	undated, err := json.Marshal(evidenceRow{Complete: true})
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO challenge_evidence (escrow_id, inference_id, executor, row_json) VALUES (?, ?, ?, ?)`, "escrow-1", 1, "exec-a", dated)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO challenge_evidence (escrow_id, inference_id, executor, row_json) VALUES (?, ?, ?, ?)`, "escrow-1", 2, "exec-a", undated)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO challenge_evidence_winners (escrow_id, race_id, inference_id, executor) VALUES (?, ?, ?, ?)`, "escrow-1", 9, 1, "exec-a")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	store, err := NewSQLiteChallengeEvidenceStore(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	var at int64
+	require.NoError(t, store.db.QueryRow(`SELECT updated_at FROM challenge_evidence WHERE inference_id = 1`).Scan(&at))
+	require.Equal(t, past, at)
+	var race int64
+	require.NoError(t, store.db.QueryRow(`SELECT race_id FROM challenge_evidence WHERE inference_id = 1`).Scan(&race))
+	require.Equal(t, int64(9), race)
+	var stamped int64
+	require.NoError(t, store.db.QueryRow(`SELECT updated_at FROM challenge_evidence WHERE inference_id = 2`).Scan(&stamped))
+	require.NotZero(t, stamped)
+
+	require.NoError(t, store.PruneBefore(context.Background(), time.Now().Add(-time.Hour)))
+	_, ok, err := store.Get(context.Background(), "escrow-1", 1, "exec-a")
+	require.NoError(t, err)
+	require.False(t, ok)
+	_, ok, err = store.Get(context.Background(), "escrow-1", 2, "exec-a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, ok, err = store.RaceWinner(context.Background(), "escrow-1", 9)
 	require.NoError(t, err)
 	require.False(t, ok)
 }

@@ -33,3 +33,15 @@ func StructuralStrikeKindLabel(kind ChallengeKind) string {
 		return "unspecified"
 	}
 }
+
+// ChallengeFaultLabel is the metric label for one Case 1 vote.
+func ChallengeFaultLabel(fault ChallengeFault) string {
+	switch fault {
+	case ChallengeFault_CHALLENGE_FAULT_NONE:
+		return "none"
+	case ChallengeFault_CHALLENGE_FAULT_STRIKE:
+		return "strike"
+	default:
+		return "unspecified"
+	}
+}

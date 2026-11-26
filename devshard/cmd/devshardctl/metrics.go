@@ -33,6 +33,7 @@ type DevshardMetrics struct {
 	speculativeAttempts        *prometheus.CounterVec
 	inferenceTimeouts          *prometheus.CounterVec
 	unsignedChatFrames         *prometheus.CounterVec
+	tokenCountMismatch         *prometheus.CounterVec
 	pickerChoices              *prometheus.CounterVec
 	participantReceiptSeconds  *prometheus.HistogramVec
 	participantFirstContent    *prometheus.HistogramVec
@@ -194,6 +195,13 @@ func NewDevshardMetrics() *DevshardMetrics {
 			prometheus.CounterOpts{
 				Name: "devshard_gateway_unsigned_chat_frames_total",
 				Help: "Streams the gateway asked to sign that verified no frame. no_frame is an empty stream. unsigned is frames with no signature. Neither queues a proof.",
+			},
+			[]string{"reason"},
+		),
+		tokenCountMismatch: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "devshard_gateway_token_count_mismatch_total",
+				Help: "Finish output tokens differ from the tail signed count. warn is below ×1.2 or the strike path. cut is an incomplete stream, which is not challenged.",
 			},
 			[]string{"reason"},
 		),
@@ -451,6 +459,7 @@ func NewDevshardMetrics() *DevshardMetrics {
 		m.speculativeAttempts,
 		m.inferenceTimeouts,
 		m.unsignedChatFrames,
+		m.tokenCountMismatch,
 		m.pickerChoices,
 		m.participantReceiptSeconds,
 		m.participantFirstContent,
@@ -612,6 +621,13 @@ func (m *DevshardMetrics) RecordUnsignedChatFrame(reason string) {
 		return
 	}
 	m.unsignedChatFrames.WithLabelValues(metricLabel(reason, "unknown")).Inc()
+}
+
+func (m *DevshardMetrics) RecordTokenCountMismatch(reason string) {
+	if m == nil {
+		return
+	}
+	m.tokenCountMismatch.WithLabelValues(metricLabel(reason, "unknown")).Inc()
 }
 
 func (m *DevshardMetrics) RecordPickerChoice(devshardID, model string) {

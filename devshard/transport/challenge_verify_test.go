@@ -58,7 +58,7 @@ func TestVerifyChallenge_FinishTxLeavesStarted(t *testing.T) {
 	})
 
 	t.Run("checker signs the finish hash", func(t *testing.T) {
-		restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence) (types.ChallengeFault, error) {
+		restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence, func(string) bool, int) (types.ChallengeFault, error) {
 			return types.ChallengeFault_CHALLENGE_FAULT_STRIKE, nil
 		})
 		defer restore()
@@ -114,7 +114,7 @@ func TestVerifyChallenge_ReturnsKeptVote(t *testing.T) {
 		FinishTx:    finishTx,
 	}
 	var checks atomic.Int32
-	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence) (types.ChallengeFault, error) {
+	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence, func(string) bool, int) (types.ChallengeFault, error) {
 		checks.Add(1)
 		return types.ChallengeFault_CHALLENGE_FAULT_STRIKE, nil
 	})
@@ -128,6 +128,25 @@ func TestVerifyChallenge_ReturnsKeptVote(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(1), checks.Load())
 	require.True(t, proto.Equal(first.Vote, second.Vote))
+
+	otherHash := append([]byte(nil), testutil.TestResponseHash...)
+	otherHash[0] ^= 0xff
+	otherFinish := &types.MsgFinishInference{
+		InferenceId:  inferenceID,
+		ResponseHash: otherHash, ServedHash: testutil.TestServedHash,
+		InputTokens: 80, OutputTokens: 40,
+		ExecutorSlot: 0,
+		EscrowId:     "escrow-1",
+	}
+	otherFinish.ProposerSig = testutil.SignProposerTx(t, env.hostSigner, otherFinish)
+	otherTx, err := proto.Marshal(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: otherFinish}})
+	require.NoError(t, err)
+	req.FinishTx = otherTx
+	third, err := env.server.ServeVerifyChallenge(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, host.ChallengeStatusVote, third.Status)
+	require.Equal(t, int32(2), checks.Load())
+	require.False(t, proto.Equal(first.Vote, third.Vote))
 }
 
 func TestVerifyChallenge_StoredVoteRejectsWhenSealed(t *testing.T) {
@@ -164,7 +183,7 @@ func TestVerifyChallenge_StoredVoteRejectsWhenSealed(t *testing.T) {
 		FinishTx:    finishTx,
 	}
 	var checks atomic.Int32
-	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence) (types.ChallengeFault, error) {
+	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence, func(string) bool, int) (types.ChallengeFault, error) {
 		checks.Add(1)
 		return types.ChallengeFault_CHALLENGE_FAULT_STRIKE, nil
 	})
@@ -182,7 +201,7 @@ func TestVerifyChallenge_StoredVoteRejectsWhenSealed(t *testing.T) {
 	require.Equal(t, host.ChallengeCauseSealed, second.RejectCause)
 	require.Nil(t, second.Vote)
 	require.Equal(t, int32(1), checks.Load())
-	kept, ok, err := store.Get(context.Background(), "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK)
+	kept, ok, err := store.Get(context.Background(), "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, testutil.TestResponseHash)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.True(t, proto.Equal(first.Vote, kept))

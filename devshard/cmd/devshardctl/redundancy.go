@@ -586,6 +586,11 @@ type Redundancy struct {
 	suspiciousParticipant func(participantKey string) bool
 
 	evidence *challengeEvidenceBook
+
+	countChallengeMu     sync.Mutex
+	countChallenged      map[uint64]struct{}
+	tokenChallenged      map[uint64]struct{}
+	countChallengeInline bool
 }
 
 // ErrAllHostsExcluded is returned by prepareInflight when the request
@@ -983,6 +988,11 @@ type inflight struct {
 	limiterStrikeOnce  sync.Once
 	processOnce        sync.Once
 	processErr         error
+	// finishOutput is the Finish OutputTokens captured while ProcessResponse
+	// still held the session lock. finishSeen distinguishes a real zero from
+	// a response that carried no Finish.
+	finishOutput uint64
+	finishSeen   bool
 
 	// pendingBuf holds bytes received before any content event was observed.
 	// Each attempt has at most one writer goroutine driving Write/Flush, so no
@@ -1009,6 +1019,7 @@ type inflight struct {
 	participantClassifyBytes *atomic.Int64
 
 	usageComplTokens atomic.Int64
+	usageSeen        atomic.Bool
 
 	// A host emits one token format for the whole answer, so the first chunk carrying logprobs settles
 	// it and the rest are not parsed.
@@ -1713,7 +1724,7 @@ func (rw *raceWriter) flushClassify() {
 	// Extract usage from the final newline-less event too, mirroring Write, so a
 	// truncated usage chunk still feeds isModelBurnEmpty.
 	if tokens, ok := sseChunkUsageCompletionTokens(rw.inf.classifyPartial); ok {
-		rw.inf.usageComplTokens.Store(tokens)
+		rw.inf.noteUsageTokens(tokens)
 	}
 	hasContent, hasError := rw.classifyParseable(rw.inf.classifyPartial)
 	rw.retainErrorStreamLines(rw.inf.classifyPartial)
@@ -1910,10 +1921,10 @@ func (rw *raceWriter) Write(p []byte) (int, error) {
 		// Track completion_tokens so isModelBurnEmpty can tell stripped-
 		// content empties from no-tokens-generated empties.
 		if tokens, ok := sseChunkUsageCompletionTokens(parseable); ok {
-			rw.inf.usageComplTokens.Store(tokens)
+			rw.inf.noteUsageTokens(tokens)
 		} else if tokens, ok := sseChunkUsageCompletionTokens(rw.inf.classifyPartial); ok {
 			// Handle a newline-less final event buffered into classifyPartial.
-			rw.inf.usageComplTokens.Store(tokens)
+			rw.inf.noteUsageTokens(tokens)
 		}
 		rw.inf.noteOutputTokens(rw.group.logCtx, now, transport.ContentTokens(parseable))
 	}
@@ -2291,12 +2302,18 @@ func (e *Redundancy) inferenceTimeoutPayload(params user.InferenceParams) *host.
 }
 
 func (e *Redundancy) runHandleTimeout(ctx context.Context, inf *inflight, params user.InferenceParams, errorMiss bool) (user.TimeoutResult, error) {
+	if e.inferenceCancelled(inf) {
+		return user.TimeoutResult{Accepted: true, Reason: "signed_count"}, nil
+	}
 	if errorMiss {
 		if e.inferenceInvalidated(inf) {
 			return user.TimeoutResult{Accepted: true, Reason: "empty_chunk"}, nil
 		}
 		finishTx, responsePayload := errorMissArtifacts(inf, e.session)
 		if len(finishTx) > 0 {
+			if e.signedContextLength(inf) {
+				return e.session.FinishContextLength(ctx, inf.nonce)
+			}
 			if msg := e.signedErrorMessage(inf, responsePayload); msg != nil {
 				return e.session.SubmitSignedError(ctx, inf.nonce, msg)
 			}
@@ -2741,7 +2758,287 @@ func (e *Redundancy) recordChatEvidence(raceID uint64, inf *inflight, snap host.
 	if e.evidence != nil {
 		e.evidence.Apply(raceID, inf.escrowID, inf.nonce, e.evidenceExecutor(inf), snap)
 	}
-	e.queueEmptyChunk(inf, snap)
+	if e.queueEmptyChunk(inf, snap) {
+		return
+	}
+	if e.queueFalseEnd(inf, snap) {
+		return
+	}
+	e.queueSignedCount(inf, snap)
+}
+
+// queueFalseEnd puts one MsgFalseEnd in the diff and drops the stream.
+func (e *Redundancy) queueFalseEnd(inf *inflight, snap host.ChatEvidenceSnapshot) bool {
+	if e == nil || e.session == nil || inf == nil || e.stopped.Load() || snap.FalseEnd == nil {
+		return false
+	}
+	span := snap.FalseEnd
+	if span.GetCur() == nil || len(span.GetSpanBytes()) > e.spanEvidenceBudget() {
+		return false
+	}
+	if !e.session.QueueFalseEnd(inf.hostIdx, inf.nonce, span) {
+		return false
+	}
+	e.commitCancelAndClose(inf, "false_end_diff_send_failed")
+	return true
+}
+
+// queueSignedCount puts one MsgSignedCount in the diff and drops the stream.
+// The span is the evidence. There is no vote.
+func (e *Redundancy) queueSignedCount(inf *inflight, snap host.ChatEvidenceSnapshot) {
+	if e == nil || e.session == nil || inf == nil || e.stopped.Load() || len(snap.CountSpans) == 0 {
+		return
+	}
+	span := snap.CountSpans[0]
+	if span == nil || span.GetCur() == nil || len(span.GetSpanBytes()) > e.spanEvidenceBudget() {
+		return
+	}
+	e.countChallengeMu.Lock()
+	if e.countChallenged == nil {
+		e.countChallenged = make(map[uint64]struct{})
+	}
+	if _, ok := e.countChallenged[inf.nonce]; ok {
+		e.countChallengeMu.Unlock()
+		return
+	}
+	e.countChallenged[inf.nonce] = struct{}{}
+	e.countChallengeMu.Unlock()
+
+	if !e.session.QueueSignedCount(inf.hostIdx, inf.nonce, span) {
+		e.countChallengeMu.Lock()
+		delete(e.countChallenged, inf.nonce)
+		e.countChallengeMu.Unlock()
+		return
+	}
+	logSignedCountMismatch(inf, span)
+	e.commitCancelAndClose(inf, "signed_count_diff_send_failed")
+}
+
+// commitCancelAndClose sends the queued cancel proof and drops the stream.
+// MsgEmptyChunk and MsgSignedCount both use it.
+func (e *Redundancy) commitCancelAndClose(inf *inflight, stage string) {
+	if e == nil || e.session == nil || inf == nil {
+		return
+	}
+	if err := e.session.SendPendingDiff(context.Background()); err != nil {
+		logging.Warn(stage, "subsystem", "gateway",
+			"escrow", inf.escrowID, "nonce", inf.nonce, "error", err)
+	}
+	if inf.cancel != nil {
+		inf.cancel()
+	}
+}
+
+func (e *Redundancy) spanEvidenceBudget() int {
+	if e == nil || e.session == nil || e.session.StateMachine() == nil {
+		return types.SpanEvidenceBudget(0, 0)
+	}
+	cfg := e.session.StateMachine().Config()
+	return types.SpanEvidenceBudget(cfg.ChatFrameJoin, cfg.ChatFrameSignEvery)
+}
+
+// signedCountLogSample is the prefix of the mismatched span written on the
+// warn. MsgSignedCount carries the span; the log does not.
+const signedCountLogSample = 1024
+
+func logSignedCountMismatch(inf *inflight, span *types.ChatFrameSpanEvidence) {
+	cur := span.GetCur().GetTokenCount()
+	var prev uint64
+	if earlier := span.GetPrev(); earlier != nil && len(earlier.GetContentHash()) > 0 {
+		prev = earlier.GetTokenCount()
+	}
+	counted := sseclass.CountTokens(span.GetSpanBytes())
+	sample, truncated := bodySampleForLog(span.GetSpanBytes(), signedCountLogSample)
+	logging.Warn("signed_count_mismatch",
+		"subsystem", "gateway",
+		"escrow", inf.escrowID,
+		"nonce", inf.nonce,
+		"host", inf.hostID,
+		"model", inf.model,
+		"signed_count", cur,
+		"prev_count", prev,
+		"delta", tokenCountDelta(cur, prev),
+		"content_tokens", counted.Content,
+		"span_bytes", len(span.GetSpanBytes()),
+		"content_sample", sample,
+		"content_sample_truncated", truncated,
+	)
+}
+
+// noteFinishTokenCount compares a queued Finish with the tail signed count.
+// The stream reader does not call it: Finish is in the session only after
+// ProcessResponse.
+func (e *Redundancy) noteFinishTokenCount(inf *inflight) {
+	if e == nil || inf == nil || inf.processErr != nil || inf.resp == nil || inf.resp.ChatEvidence == nil || e.session == nil {
+		return
+	}
+	snap := *inf.resp.ChatEvidence
+	if inf.endedByGateway.Load() {
+		snap.Complete = false
+	}
+	output, ok := e.notedFinishOutput(inf)
+	if !ok {
+		return
+	}
+	e.noteTokenCount(inf, snap, output)
+}
+
+// notedFinishOutput is the Finish claim for this attempt. The value captured
+// under ProcessResponse's lock wins, so a compose that takes the Finish out
+// of pending cannot hide it. A direct check uses a Finish still pending, then
+// the live record when its status is Finished.
+func (e *Redundancy) notedFinishOutput(inf *inflight) (uint64, bool) {
+	if inf != nil && inf.finishSeen {
+		return inf.finishOutput, true
+	}
+	if e == nil || e.session == nil || inf == nil {
+		return 0, false
+	}
+	return e.session.FinishClaim(inf.nonce)
+}
+
+func pendingFinishOutput(session *user.Session, nonce uint64) (uint64, bool) {
+	if session == nil {
+		return 0, false
+	}
+	for _, tx := range session.PendingTxs() {
+		if fi := tx.GetFinishInference(); fi != nil && fi.GetInferenceId() == nonce {
+			return fi.GetOutputTokens(), true
+		}
+	}
+	return 0, false
+}
+
+// noteTokenCount warns when Finish or the reported usage count disagrees
+// with the tail signature. A complete signed stream whose Finish is at ×1.2
+// or more queues MsgTokenCount. A cut stream, a gap below ×1.2, and a
+// usage-only gap do not. Usage never sets the action to strike.
+// An unsigned tail is not this kind.
+func (e *Redundancy) noteTokenCount(inf *inflight, snap host.ChatEvidenceSnapshot, output uint64) {
+	if e == nil || inf == nil || e.session == nil || e.stopped.Load() {
+		return
+	}
+	tail := snap.Tail
+	if tail == nil || len(tail.GetSig()) == 0 {
+		return
+	}
+	signed := tail.GetTokenCount()
+	usage, usageOK := notedUsageTokens(inf)
+	finishDiffers := output != signed
+	usageDiffers := usageOK && usage != signed
+	if !finishDiffers && !usageDiffers {
+		return
+	}
+	action := "warn"
+	if !snap.Complete {
+		action = "cut"
+	} else if types.TokenCountStrikes(output, signed) {
+		action = "strike"
+	}
+	fields := tokenCountLogFields(inf, snap, output, signed, action)
+	if action == "cut" {
+		logging.Debug("token_count_mismatch", append(fields, "reason", "cut_stream")...)
+		if e.metrics != nil {
+			e.metrics.RecordTokenCountMismatch("cut")
+		}
+		return
+	}
+	logging.Warn("token_count_mismatch", fields...)
+	if e.metrics != nil {
+		e.metrics.RecordTokenCountMismatch("warn")
+	}
+	if action != "strike" || !tail.GetEndOfStream() || !types.TokenCountStrikes(output, signed) {
+		return
+	}
+	e.countChallengeMu.Lock()
+	if e.tokenChallenged == nil {
+		e.tokenChallenged = make(map[uint64]struct{})
+	}
+	if _, ok := e.tokenChallenged[inf.nonce]; ok {
+		e.countChallengeMu.Unlock()
+		return
+	}
+	e.tokenChallenged[inf.nonce] = struct{}{}
+	e.countChallengeMu.Unlock()
+
+	if !e.session.QueueTokenCount(inf.hostIdx, inf.nonce, tail, output) {
+		e.countChallengeMu.Lock()
+		delete(e.tokenChallenged, inf.nonce)
+		e.countChallengeMu.Unlock()
+		return
+	}
+	e.commitCancelAndClose(inf, "token_count_diff_send_failed")
+}
+
+func tokenCountLogFields(inf *inflight, snap host.ChatEvidenceSnapshot, output, signed uint64, action string) []any {
+	var frames, signedFrames, verifierContent uint64
+	var series []uint64
+	spanMismatch := len(snap.CountSpans) > 0
+	if inf != nil && inf.resp != nil {
+		check := inf.resp.ChatFrames
+		frames = check.Frames
+		signedFrames = check.Signed
+		verifierContent = check.ContentTokens
+		series = check.TokenCounts
+		if check.TokenCountMismatch {
+			spanMismatch = true
+		}
+	}
+	fields := []any{
+		"subsystem", "gateway",
+		"escrow", inf.escrowID,
+		"nonce", inf.nonce,
+		"host", inf.hostID,
+		"model", inf.model,
+		"output_tokens", output,
+		"signed_count", signed,
+		"delta", tokenCountDelta(output, signed),
+		"ratio", types.TokenCountRatio(output, signed),
+		"action", action,
+		"content_tokens", inf.outputTokens.Load(),
+		"usage_seen", inf.usageSeen.Load(),
+		"frames", frames,
+		"signed", signedFrames,
+		"signed_counts", series,
+		"verifier_content_tokens", verifierContent,
+		"span_mismatch", spanMismatch,
+	}
+	if usage, ok := notedUsageTokens(inf); ok {
+		fields = append(fields,
+			"usage_tokens", usage,
+			"usage_delta", tokenCountDelta(usage, signed),
+			"usage_ratio", types.TokenCountRatio(usage, signed),
+		)
+	}
+	return fields
+}
+
+// notedUsageTokens is the completion_tokens value the stream reported.
+// Absent means the stream never carried a usage object.
+func notedUsageTokens(inf *inflight) (uint64, bool) {
+	if inf == nil || !inf.usageSeen.Load() {
+		return 0, false
+	}
+	n := inf.usageComplTokens.Load()
+	if n < 0 {
+		return 0, false
+	}
+	return uint64(n), true
+}
+
+func tokenCountDelta(output, signed uint64) string {
+	if output >= signed {
+		return strconv.FormatUint(output-signed, 10)
+	}
+	return "-" + strconv.FormatUint(signed-output, 10)
+}
+
+func (inf *inflight) noteUsageTokens(tokens int64) {
+	if inf == nil {
+		return
+	}
+	inf.usageComplTokens.Store(tokens)
+	inf.usageSeen.Store(true)
 }
 
 func (e *Redundancy) inferenceInvalidated(inf *inflight) bool {
@@ -2752,11 +3049,28 @@ func (e *Redundancy) inferenceInvalidated(inf *inflight) bool {
 	return ok && rec.Status == types.StatusInvalidated
 }
 
+func (e *Redundancy) inferenceCancelled(inf *inflight) bool {
+	if e == nil || e.session == nil || inf == nil || e.session.StateMachine() == nil {
+		return false
+	}
+	rec, ok := e.session.StateMachine().GetInference(inf.nonce)
+	return ok && rec.Status == types.StatusCancelled
+}
+
 func (e *Redundancy) signedErrorMessage(inf *inflight, envelope []byte) *types.MsgSignedError {
 	if e == nil || e.session == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
 		return nil
 	}
-	return e.session.SignedErrorMessage(inf.hostIdx, inf.nonce, inf.resp.ChatEvidence.Prefix, envelope, inf.resp.ChatEvidence.Tail)
+	return e.session.SignedErrorMessage(inf.hostIdx, inf.nonce, envelope, inf.resp.ChatEvidence.ErrorSpan)
+}
+
+// signedContextLength is an in-stream context-window error inside a signature.
+// A pre-stream HTTP 400 has no span and stays on the speculative-proxy path.
+func (e *Redundancy) signedContextLength(inf *inflight) bool {
+	if e == nil || inf == nil || inf.resp == nil || inf.resp.ChatEvidence == nil {
+		return false
+	}
+	return sseclass.SpanContextLength(inf.resp.ChatEvidence.ErrorSpan.GetSpanBytes())
 }
 
 func (e *Redundancy) queueEmptyChunk(inf *inflight, snap host.ChatEvidenceSnapshot) bool {
@@ -2781,10 +3095,7 @@ func (e *Redundancy) queueEmptyChunkAllow(inf *inflight, snap host.ChatEvidenceS
 		if !e.session.QueueEmptyChunk(inf.hostIdx, inf.nonce, span) {
 			continue
 		}
-		if err := e.session.SendPendingDiff(context.Background()); err != nil {
-			logging.Warn("empty_chunk_diff_send_failed", "subsystem", "gateway",
-				"escrow", inf.escrowID, "nonce", inf.nonce, "error", err)
-		}
+		e.commitCancelAndClose(inf, "empty_chunk_diff_send_failed")
 		return true
 	}
 	return false
@@ -5123,7 +5434,11 @@ func (e *Redundancy) processInflightOnce(inf *inflight) error {
 		if inf.resp == nil {
 			return
 		}
-		inf.processErr = e.session.ProcessResponse(inf.hostIdx, inf.resp, inf.nonce)
+		output, seen, err := e.session.ProcessResponseFinish(inf.hostIdx, inf.resp, inf.nonce)
+		inf.processErr = err
+		inf.finishOutput = output
+		inf.finishSeen = seen
+		e.noteFinishTokenCount(inf)
 	})
 	return inf.processErr
 }

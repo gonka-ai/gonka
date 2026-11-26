@@ -25,12 +25,23 @@ type ChatEvidenceSnapshot struct {
 	Tail       *types.ChatFrameEvidence
 	Complete   bool
 	Violations []*types.ChatFrameSpanEvidence
-	LastSpan   *types.ChatFrameSpanEvidence
-	Overflow   string
-	RaceID     uint64
+	// CountSpans are intermediate signed-count proofs. They stay off the
+	// evidence row and off the log: a voter receives one over RPC.
+	CountSpans []*types.ChatFrameSpanEvidence
+	// FalseEnd is the end_of_stream signature whose chunks contain neither
+	// [DONE] nor a terminal error. It stays off the evidence row. The gateway
+	// queues it from the live snapshot.
+	FalseEnd *types.ChatFrameSpanEvidence
+	LastSpan *types.ChatFrameSpanEvidence
+	Overflow string
+	RaceID   uint64
 	// Prefix is the hashed SSE from the start of the stream when it fits in
 	// MaxSignedErrorProofBytes. A longer prefix is omitted.
 	Prefix []byte
+	// ErrorSpan opens the chunk that contains the terminal error. prev is
+	// the previous signed frame, so the chain starts at the receipt when
+	// that frame was signed first. Nil when the stream has no signed error.
+	ErrorSpan *types.ChatFrameSpanEvidence
 }
 
 // ChallengeEvidence is one attempt row.
@@ -390,6 +401,8 @@ CREATE TABLE IF NOT EXISTS challenge_evidence (
 	executor TEXT NOT NULL,
 	row_json BLOB NOT NULL,
 	row_version INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	race_id INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (escrow_id, inference_id, executor)
 )`
 
@@ -400,6 +413,8 @@ CREATE TABLE IF NOT EXISTS challenge_evidence (
 	executor TEXT NOT NULL,
 	row_json BYTEA NOT NULL,
 	row_version BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0,
+	race_id BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY (escrow_id, inference_id, executor)
 )`
 
@@ -490,27 +505,66 @@ func (s *SQLChallengeEvidenceStore) ensure(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, s.winnerSchema); err != nil {
 		return fmt.Errorf("create challenge_evidence_winners: %w", err)
 	}
-	hasVersion, err := s.hasVersionColumn(ctx)
+	hasVersion, err := s.hasColumn(ctx, "row_version")
 	if err != nil {
 		return err
 	}
-	if hasVersion {
-		return nil
+	if !hasVersion {
+		alter := `ALTER TABLE challenge_evidence ADD COLUMN row_version INTEGER NOT NULL DEFAULT 0`
+		if s.dollar {
+			alter = `ALTER TABLE challenge_evidence ADD COLUMN row_version BIGINT NOT NULL DEFAULT 0`
+		}
+		if _, err := s.db.ExecContext(ctx, alter); err != nil {
+			return fmt.Errorf("add challenge_evidence.row_version: %w", err)
+		}
 	}
-	alter := `ALTER TABLE challenge_evidence ADD COLUMN row_version INTEGER NOT NULL DEFAULT 0`
-	if s.dollar {
-		alter = `ALTER TABLE challenge_evidence ADD COLUMN row_version BIGINT NOT NULL DEFAULT 0`
+	hasUpdated, err := s.hasColumn(ctx, "updated_at")
+	if err != nil {
+		return err
 	}
-	if _, err := s.db.ExecContext(ctx, alter); err != nil {
-		return fmt.Errorf("add challenge_evidence.row_version: %w", err)
+	if !hasUpdated {
+		alter := `ALTER TABLE challenge_evidence ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`
+		if s.dollar {
+			alter = `ALTER TABLE challenge_evidence ADD COLUMN updated_at BIGINT NOT NULL DEFAULT 0`
+		}
+		if _, err := s.db.ExecContext(ctx, alter); err != nil {
+			return fmt.Errorf("add challenge_evidence.updated_at: %w", err)
+		}
+	}
+	if err := s.backfillUpdatedAt(ctx); err != nil {
+		return err
+	}
+	hasRace, err := s.hasColumn(ctx, "race_id")
+	if err != nil {
+		return err
+	}
+	if !hasRace {
+		alter := `ALTER TABLE challenge_evidence ADD COLUMN race_id INTEGER NOT NULL DEFAULT 0`
+		if s.dollar {
+			alter = `ALTER TABLE challenge_evidence ADD COLUMN race_id BIGINT NOT NULL DEFAULT 0`
+		}
+		if _, err := s.db.ExecContext(ctx, alter); err != nil {
+			return fmt.Errorf("add challenge_evidence.race_id: %w", err)
+		}
+		if err := s.backfillRaceID(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS challenge_evidence_updated_at ON challenge_evidence (updated_at)`); err != nil {
+		return fmt.Errorf("create challenge_evidence_updated_at: %w", err)
 	}
 	return nil
 }
 
-func (s *SQLChallengeEvidenceStore) hasVersionColumn(ctx context.Context) (bool, error) {
-	q := `SELECT 1 FROM pragma_table_info('challenge_evidence') WHERE name = 'row_version'`
+func (s *SQLChallengeEvidenceStore) hasColumn(ctx context.Context, name string) (bool, error) {
+	switch name {
+	case "row_version", "updated_at", "race_id":
+	default:
+		return false, fmt.Errorf("unknown challenge_evidence column %q", name)
+	}
+	q := fmt.Sprintf(`SELECT 1 FROM pragma_table_info('challenge_evidence') WHERE name = '%s'`, name)
 	if s.dollar {
-		q = `SELECT 1 FROM information_schema.columns WHERE table_name = 'challenge_evidence' AND column_name = 'row_version'`
+		q = fmt.Sprintf(`SELECT 1 FROM information_schema.columns WHERE table_name = 'challenge_evidence' AND column_name = '%s'`, name)
 	}
 	var one int
 	err := s.db.QueryRowContext(ctx, q).Scan(&one)
@@ -521,6 +575,96 @@ func (s *SQLChallengeEvidenceStore) hasVersionColumn(ctx context.Context) (bool,
 		return false, err
 	}
 	return true, nil
+}
+
+// backfillUpdatedAt copies updated_at out of row_json for rows the migration
+// left at zero. A row whose JSON has no timestamp is stamped now, so the
+// upgrade prune does not delete it.
+func (s *SQLChallengeEvidenceStore) backfillUpdatedAt(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT escrow_id, inference_id, executor, row_json FROM challenge_evidence WHERE updated_at = 0`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type item struct {
+		escrow, executor string
+		id               uint64
+		at               int64
+	}
+	var pending []item
+	for rows.Next() {
+		var it item
+		var raw []byte
+		if err := rows.Scan(&it.escrow, &it.id, &it.executor, &raw); err != nil {
+			return err
+		}
+		var row evidenceRow
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return err
+		}
+		it.at = row.UpdatedAt
+		if it.at == 0 {
+			it.at = time.Now().UnixNano()
+		}
+		pending = append(pending, it)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, it := range pending {
+		q := fmt.Sprintf(`UPDATE challenge_evidence SET updated_at = %s WHERE escrow_id = %s AND inference_id = %s AND executor = %s AND updated_at = 0`, s.ph(1), s.ph(2), s.ph(3), s.ph(4))
+		if _, err := s.db.ExecContext(ctx, q, it.at, it.escrow, it.id, it.executor); err != nil {
+			return fmt.Errorf("backfill challenge_evidence.updated_at: %w", err)
+		}
+	}
+	return nil
+}
+
+// backfillRaceID copies race_id out of row_json for rows the migration left
+// at zero. It runs only when the column was just added.
+func (s *SQLChallengeEvidenceStore) backfillRaceID(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT escrow_id, inference_id, executor, row_json FROM challenge_evidence`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type item struct {
+		escrow, executor string
+		id, race         uint64
+	}
+	var pending []item
+	for rows.Next() {
+		var it item
+		var raw []byte
+		if err := rows.Scan(&it.escrow, &it.id, &it.executor, &raw); err != nil {
+			return err
+		}
+		var row evidenceRow
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return err
+		}
+		it.race = row.RaceID
+		pending = append(pending, it)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, it := range pending {
+		if it.race == 0 {
+			continue
+		}
+		q := fmt.Sprintf(`UPDATE challenge_evidence SET race_id = %s WHERE escrow_id = %s AND inference_id = %s AND executor = %s AND race_id = 0`, s.ph(1), s.ph(2), s.ph(3), s.ph(4))
+		if _, err := s.db.ExecContext(ctx, q, it.race, it.escrow, it.id, it.executor); err != nil {
+			return fmt.Errorf("backfill challenge_evidence.race_id: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *SQLChallengeEvidenceStore) Get(ctx context.Context, escrowID string, inferenceID uint64, executor string) (ChallengeEvidence, bool, error) {
@@ -567,6 +711,9 @@ func (s *SQLChallengeEvidenceStore) rewrite(ctx context.Context, escrowID string
 		if err != nil && !evidenceWriteRetryable(err) {
 			return err
 		}
+		if evidenceBusy(err) {
+			time.Sleep(time.Duration(try+1) * time.Millisecond)
+		}
 		last = err
 	}
 	if last == nil {
@@ -610,16 +757,16 @@ func (s *SQLChallengeEvidenceStore) rewriteOnce(ctx context.Context, escrowID st
 		return false, err
 	}
 	if !ok {
-		q := fmt.Sprintf(`INSERT INTO challenge_evidence (escrow_id, inference_id, executor, row_json, row_version) VALUES (%s, %s, %s, %s, 1)`, s.ph(1), s.ph(2), s.ph(3), s.ph(4))
-		if _, err := tx.ExecContext(ctx, q, escrowID, inferenceID, executor, encoded); err != nil {
+		q := fmt.Sprintf(`INSERT INTO challenge_evidence (escrow_id, inference_id, executor, row_json, row_version, updated_at, race_id) VALUES (%s, %s, %s, %s, 1, %s, %s)`, s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6))
+		if _, err := tx.ExecContext(ctx, q, escrowID, inferenceID, executor, encoded, next.UpdatedAt, next.RaceID); err != nil {
 			if evidenceUniqueViolation(err) {
 				return false, nil
 			}
 			return false, err
 		}
 	} else {
-		q := fmt.Sprintf(`UPDATE challenge_evidence SET row_json = %s, row_version = row_version + 1 WHERE escrow_id = %s AND inference_id = %s AND executor = %s AND row_version = %s`, s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5))
-		res, err := tx.ExecContext(ctx, q, encoded, escrowID, inferenceID, executor, version)
+		q := fmt.Sprintf(`UPDATE challenge_evidence SET row_json = %s, row_version = row_version + 1, updated_at = %s, race_id = %s WHERE escrow_id = %s AND inference_id = %s AND executor = %s AND row_version = %s`, s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7))
+		res, err := tx.ExecContext(ctx, q, encoded, next.UpdatedAt, next.RaceID, escrowID, inferenceID, executor, version)
 		if err != nil {
 			return false, err
 		}
@@ -663,54 +810,41 @@ func evidenceUniqueViolation(err error) bool {
 }
 
 func evidenceWriteRetryable(err error) bool {
+	return evidenceBusy(err) || evidenceUniqueViolation(err)
+}
+
+func evidenceBusy(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "could not serialize") || evidenceUniqueViolation(err)
+	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "could not serialize")
 }
 
 func (s *SQLChallengeEvidenceStore) PruneBefore(ctx context.Context, cutoff time.Time) error {
-	q := `SELECT escrow_id, inference_id, executor, row_json FROM challenge_evidence`
-	rows, err := s.db.QueryContext(ctx, q)
+	if s == nil || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	type item struct {
-		escrow, executor string
-		id               uint64
-		updated          int64
-	}
-	var drop []item
-	for rows.Next() {
-		var it item
-		var raw []byte
-		if err := rows.Scan(&it.escrow, &it.id, &it.executor, &raw); err != nil {
-			return err
-		}
-		var row evidenceRow
-		if err := json.Unmarshal(raw, &row); err != nil {
-			return err
-		}
-		if time.Unix(0, row.UpdatedAt).Before(cutoff) {
-			drop = append(drop, it)
-		}
-	}
-	if err := rows.Err(); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	at := cutoff.UnixNano()
+	w := fmt.Sprintf(`DELETE FROM challenge_evidence_winners WHERE EXISTS (
+		SELECT 1 FROM challenge_evidence AS e
+		WHERE e.escrow_id = challenge_evidence_winners.escrow_id
+		  AND e.inference_id = challenge_evidence_winners.inference_id
+		  AND e.race_id = challenge_evidence_winners.race_id
+		  AND e.updated_at < %s)`, s.ph(1))
+	if _, err := tx.ExecContext(ctx, w, at); err != nil {
 		return err
 	}
-	for _, it := range drop {
-		d := fmt.Sprintf(`DELETE FROM challenge_evidence WHERE escrow_id = %s AND inference_id = %s AND executor = %s`, s.ph(1), s.ph(2), s.ph(3))
-		if _, err := s.db.ExecContext(ctx, d, it.escrow, it.id, it.executor); err != nil {
-			return err
-		}
-		w := fmt.Sprintf(`DELETE FROM challenge_evidence_winners WHERE escrow_id = %s AND inference_id = %s`, s.ph(1), s.ph(2))
-		if _, err := s.db.ExecContext(ctx, w, it.escrow, it.id); err != nil {
-			return err
-		}
+	d := fmt.Sprintf(`DELETE FROM challenge_evidence WHERE updated_at < %s`, s.ph(1))
+	if _, err := tx.ExecContext(ctx, d, at); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *SQLChallengeEvidenceStore) LiveExecutor(ctx context.Context, escrowID string, inferenceID uint64, race uint64) (string, bool, error) {

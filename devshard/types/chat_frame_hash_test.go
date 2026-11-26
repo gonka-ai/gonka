@@ -35,3 +35,28 @@ func TestChatFrameCombine_OpensOneChunk(t *testing.T) {
 		t.Fatal("a different timestamp must change the chunk hash")
 	}
 }
+
+func TestRevealedChunkCap_ClampsLikeTheSigner(t *testing.T) {
+	cases := []struct {
+		join uint32
+		want int
+	}{
+		{join: 0, want: int(DefaultChatFrameJoin) * ChatGzipCoalesceMax},
+		{join: 2, want: 2 * ChatGzipCoalesceMax},
+		{join: DefaultChatFrameJoin, want: int(DefaultChatFrameJoin) * ChatGzipCoalesceMax},
+		{join: 10, want: 10 * ChatGzipCoalesceMax},
+		{join: MaxChatFrameJoin, want: int(MaxChatFrameJoin) * ChatGzipCoalesceMax},
+		{join: 80, want: int(MaxChatFrameJoin) * ChatGzipCoalesceMax},
+	}
+	for _, tc := range cases {
+		if got := ClampedChatFrameJoin(tc.join); int(got)*ChatGzipCoalesceMax != tc.want {
+			t.Fatalf("join %d clamps to %d, cap want %d", tc.join, got, tc.want)
+		}
+		if got := RevealedChunkCap(tc.join); got != tc.want {
+			t.Fatalf("RevealedChunkCap(%d) = %d, want %d", tc.join, got, tc.want)
+		}
+	}
+	if RevealedChunkCap(80) != RevealedChunkCap(MaxChatFrameJoin) {
+		t.Fatal("a join above 64 must use the signer maximum, not the default")
+	}
+}

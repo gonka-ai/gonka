@@ -342,6 +342,8 @@ Net ledger: the `ReservedCost` taken at start is returned in full, the
 executor's host `Cost` is unwound to zero, and the executor takes one
 `Missed`. `StatusTimedOut` is not in the owed-validation set
 (`StatusFinished` and `StatusChallenged` only) and is seal-eligible.
+Paid validation uses this same ledger. The freeze, the split, and the
+invalidation refund are [Paid validation](./proposals/error-finish-miss.md#paid-validation).
 
 The caller still receives `hostApplicationError`. The miss changes
 accounting, not that response.

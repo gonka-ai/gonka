@@ -9,14 +9,17 @@ import (
 	"sync"
 	"time"
 
+	"devshard/observability"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
 )
 
 const (
-	ChallengeStatusPending = "pending"
-	ChallengeStatusReject  = "reject"
-	ChallengeStatusVote    = "vote"
+	ChallengeStatusPending  = "pending"
+	ChallengeStatusReject   = "reject"
+	ChallengeStatusVote     = "vote"
+	ChallengeStatusAccepted = "accepted"
 
 	ChallengeCauseKindNotReady      = "kind_not_ready"
 	ChallengeCauseUnsupportedKind   = "unsupported_kind"
@@ -34,28 +37,47 @@ const (
 	MaxRequestEvidenceBytes = 1 << 20
 )
 
-// ChallengeVoteStore keeps one signed vote per (escrow, inference, kind).
-// The first put wins. Rejects do not call PutIfAbsent. PruneBefore drops
+// ChallengeVoteStore keeps one signed vote per (escrow, inference, kind,
+// response hash). The first put for that hash wins. A different Finish hash
+// is a different row. Rejects do not call PutIfAbsent. PruneBefore drops
 // votes whose stored time is before cutoff.
 type ChallengeVoteStore interface {
-	Get(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind) (*types.ChallengeVote, bool, error)
-	PutIfAbsent(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, vote *types.ChallengeVote) (*types.ChallengeVote, error)
+	Get(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte) (*types.ChallengeVote, bool, error)
+	PutIfAbsent(ctx context.Context, escrowID string, inferenceID uint64, kind types.ChallengeKind, responseHash []byte, vote *types.ChallengeVote) (*types.ChallengeVote, error)
 	PruneBefore(ctx context.Context, cutoff time.Time) error
 }
 
-// ChallengeChecker grades one kind. A nil error with fault NONE or STRIKE
+// ChallengeChecker grades one kind. allowed reports whether a recovered
+// address may sign for the executor. A nil error with fault NONE or STRIKE
 // produces a signed vote. The skeleton registers every known kind as not ready.
-type ChallengeChecker func(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence) (types.ChallengeFault, error)
+type ChallengeChecker func(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, allowed func(string) bool, budget int) (types.ChallengeFault, error)
 
 var errKindNotReady = errors.New(ChallengeCauseKindNotReady)
+var errRejectEvidence = errors.New("reject evidence")
 
 type challengeRegistry struct {
 	mu sync.Mutex
 	fn map[types.ChallengeKind]ChallengeChecker
 }
 
-func notReadyChecker(*types.InferenceRecord, *types.VerifyChallengeEvidence) (types.ChallengeFault, error) {
+func notReadyChecker(*types.InferenceRecord, *types.VerifyChallengeEvidence, func(string) bool, int) (types.ChallengeFault, error) {
 	return 0, errKindNotReady
+}
+
+func signedCountChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, allowed func(string) bool, budget int) (types.ChallengeFault, error) {
+	var prompt []byte
+	if rec != nil {
+		prompt = rec.PromptHash
+	}
+	var span *types.ChatFrameSpanEvidence
+	if ev != nil {
+		span = ev.GetSpan()
+	}
+	fault, err := state.SignedCountFault(span, prompt, budget, allowed)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s", errRejectEvidence, err.Error())
+	}
+	return fault, nil
 }
 
 func newChallengeRegistry() *challengeRegistry {
@@ -70,7 +92,33 @@ func newChallengeRegistry() *challengeRegistry {
 	for _, kind := range kinds {
 		fn[kind] = notReadyChecker
 	}
+	fn[types.ChallengeKind_CHALLENGE_KIND_SIGNED_COUNT_MISMATCH] = signedCountChecker
+	fn[types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT] = tokenCountChecker
+	fn[types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT] = contextLimitChecker
+	fn[types.ChallengeKind_CHALLENGE_KIND_VALIDATION] = validationChecker
 	return &challengeRegistry{fn: fn}
+}
+
+func tokenCountChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, allowed func(string) bool, _ int) (types.ChallengeFault, error) {
+	var output uint64
+	if rec != nil {
+		output = rec.OutputTokens
+	}
+	var tail *types.ChatFrameEvidence
+	if ev != nil {
+		tail = ev.GetChatFrame()
+	}
+	var escrow string
+	var id uint64
+	if tail != nil {
+		escrow = tail.GetEscrowId()
+		id = tail.GetInferenceId()
+	}
+	fault, err := state.TokenCountFault(output, tail, escrow, id, allowed, nil)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s", errRejectEvidence, err.Error())
+	}
+	return fault, nil
 }
 
 var challengeCheckers = newChallengeRegistry()
@@ -116,7 +164,7 @@ type ChallengeDecision struct {
 // record binds the hash already on the record. Unknown kinds are
 // unsupported_kind. Registered kinds that are not implemented yet are
 // kind_not_ready. Neither rejection stores a vote.
-func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRecord, sealed bool, kind types.ChallengeKind, ev *types.VerifyChallengeEvidence, finish *types.MsgFinishInference, finishVerifier FinishProposerVerifier, signer signing.Signer, voterSlot uint32, store ChallengeVoteStore) (ChallengeDecision, error) {
+func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRecord, sealed bool, kind types.ChallengeKind, ev *types.VerifyChallengeEvidence, finish *types.MsgFinishInference, finishVerifier FinishProposerVerifier, signer signing.Signer, voterSlot uint32, store ChallengeVoteStore, allowed func(string) bool, budget int) (ChallengeDecision, error) {
 	if sealed {
 		return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseSealed}, nil
 	}
@@ -124,17 +172,54 @@ func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRe
 	if early != nil {
 		return *early, nil
 	}
+	if store != nil {
+		kept, ok, err := store.Get(context.Background(), escrowID, inferenceID, kind, hash)
+		if err != nil {
+			return ChallengeDecision{}, err
+		}
+		if ok {
+			return ChallengeDecision{Status: ChallengeStatusVote, Vote: kept}, nil
+		}
+	}
 	if cause := evidenceAdmission(kind, ev); cause != "" {
+		return ChallengeDecision{Status: ChallengeStatusReject, Cause: cause}, nil
+	}
+	if cause := evidenceBindsInference(escrowID, inferenceID, ev); cause != "" {
 		return ChallengeDecision{Status: ChallengeStatusReject, Cause: cause}, nil
 	}
 	fn, ok := checkerFor(kind)
 	if !ok {
 		return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseUnsupportedKind}, nil
 	}
-	fault, err := fn(rec, ev)
+	if kind == types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT {
+		graded, cause := finishOutputForTokenCount(escrowID, inferenceID, rec, ev, finish)
+		if cause != "" {
+			return ChallengeDecision{Status: ChallengeStatusReject, Cause: cause}, nil
+		}
+		rec = graded
+	}
+	fault, err := fn(rec, ev, allowed, budget)
 	if err != nil {
 		if errors.Is(err, errKindNotReady) {
 			return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseKindNotReady}, nil
+		}
+		if errors.Is(err, errRender) {
+			return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseRenderError}, nil
+		}
+		if errors.Is(err, errContextLimitAbstain) || errors.Is(err, state.ErrContextLimitAbstain) {
+			return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseContextLimitAbstain}, nil
+		}
+		if errors.Is(err, errLegalRefusal) {
+			return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseLegalRefusal}, nil
+		}
+		if errors.Is(err, errEmptyCancel) {
+			return ChallengeDecision{Status: ChallengeStatusAccepted, Cause: ChallengeCauseEmptyResponse}, nil
+		}
+		if errors.Is(err, errValidationAck) {
+			return ChallengeDecision{Status: ChallengeStatusAccepted}, nil
+		}
+		if errors.Is(err, errRejectEvidence) {
+			return ChallengeDecision{Status: ChallengeStatusReject, Cause: ChallengeCauseHashMismatch}, nil
 		}
 		return ChallengeDecision{}, err
 	}
@@ -161,13 +246,34 @@ func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRe
 	}
 	vote := &types.ChallengeVote{VoterSlot: voterSlot, Fault: fault, Signature: sig}
 	if store != nil {
-		kept, err := store.PutIfAbsent(context.Background(), escrowID, inferenceID, kind, vote)
+		kept, err := store.PutIfAbsent(context.Background(), escrowID, inferenceID, kind, hash, vote)
 		if err != nil {
 			return ChallengeDecision{}, err
 		}
 		vote = kept
 	}
+	observability.IncChallengeVote(types.StructuralStrikeKindLabel(kind), types.ChallengeFaultLabel(fault))
 	return ChallengeDecision{Status: ChallengeStatusVote, Vote: vote}, nil
+}
+
+// evidenceBindsInference rejects a frame or span signed for another inference
+// in this escrow. A nil body is left to the kind checker.
+func evidenceBindsInference(escrowID string, inferenceID uint64, ev *types.VerifyChallengeEvidence) string {
+	if ev == nil {
+		return ""
+	}
+	if frame := ev.GetChatFrame(); frame != nil {
+		if frame.GetEscrowId() != escrowID || frame.GetInferenceId() != inferenceID {
+			return ChallengeCauseHashMismatch
+		}
+	}
+	if span := ev.GetSpan(); span.GetCur() != nil {
+		cur := span.GetCur()
+		if cur.GetEscrowId() != escrowID || cur.GetInferenceId() != inferenceID {
+			return ChallengeCauseHashMismatch
+		}
+	}
+	return ""
 }
 
 // InferenceSealed reports whether id has left the live map.
@@ -176,6 +282,33 @@ func (h *Host) InferenceSealed(id uint64) bool {
 		return false
 	}
 	return h.sm.InferenceSealed(id)
+}
+
+// finishOutputForTokenCount checks the tail against this inference and
+// returns a record whose OutputTokens is the Finish the vote is about.
+func finishOutputForTokenCount(escrowID string, inferenceID uint64, rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, finish *types.MsgFinishInference) (*types.InferenceRecord, string) {
+	var tail *types.ChatFrameEvidence
+	if ev != nil {
+		tail = ev.GetChatFrame()
+	}
+	if rec == nil || tail == nil || tail.GetEscrowId() != escrowID || tail.GetInferenceId() != inferenceID {
+		return nil, ChallengeCauseHashMismatch
+	}
+	output := rec.OutputTokens
+	if finish != nil {
+		if rec.Status == types.StatusFinished && finish.OutputTokens != rec.OutputTokens {
+			return nil, ChallengeCauseHashMismatch
+		}
+		output = finish.OutputTokens
+	} else if rec.Status != types.StatusFinished {
+		return nil, ChallengeCauseNoFinish
+	}
+	if output == rec.OutputTokens {
+		return rec, ""
+	}
+	cp := *rec
+	cp.OutputTokens = output
+	return &cp, ""
 }
 
 // challengeVoteHash is the response hash a vote binds. A Started record uses
@@ -260,6 +393,12 @@ func evidenceAdmission(kind types.ChallengeKind, ev *types.VerifyChallengeEviden
 		return ChallengeCauseOversizeEvidence
 	}
 	if req := ev.GetRequest(); req != nil && len(req.GetRequest()) > MaxRequestEvidenceBytes {
+		return ChallengeCauseOversizeEvidence
+	}
+	if got := ev.GetContextError(); got != nil && len(got.GetRequest()) > MaxRequestEvidenceBytes {
+		return ChallengeCauseOversizeEvidence
+	}
+	if got := ev.GetValidation(); got != nil && (len(got.GetResponse()) > MaxRequestEvidenceBytes || len(got.GetRequest()) > MaxRequestEvidenceBytes) {
 		return ChallengeCauseOversizeEvidence
 	}
 	return ""

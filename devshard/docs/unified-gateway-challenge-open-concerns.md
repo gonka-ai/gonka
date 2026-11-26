@@ -16,8 +16,8 @@ Entries marked *(code-checked)* were confirmed in the tree. The rest are inferre
 | --- | --- | --- | --- |
 | [C1](#c1) | Honest spill can hash an ignorable event | High → **resolved in plan** | Step 8 (spill exemption) |
 | [C2](#c2) | Bare `[DONE]` rule too broad | High → **resolved in plan** | Step 8 (align with sink) |
-| [C3](#c3) | MLNode tokenize endpoint not in tree | High → **resolved in plan** | Step 12 A (port [#2093](https://github.com/gonka-ai/gonka/pull/2093)) |
-| [C4](#c4) | Branch A may never reach a strike | High → **resolved in plan** | [Step 15](./unified-gateway-challenge-plan.md#step-15-rollout-guide-branch-a-tokenize) |
+| [C3](#c3) | MLNode prompt render route not in tree | High → **resolved in plan** | Step 12 A (port [#2093](https://github.com/gonka-ai/gonka/pull/2093) `/v1/chat/completions/render`) |
+| [C4](#c4) | Branch A may never reach a strike | High → **resolved in plan** | [Step 15](./unified-gateway-challenge-plan.md#step-15-no-render-probe) |
 | [C5](#c5) | Reconnect semantics after pre-stream 400 | High → **resolved (existing docs)** | Step 12 B → [speculative-proxy.md](./speculative-proxy.md) |
 | [C6](#c6) | Chain-side penalty undefined | Medium → **log now; strike later** | [Step 2b](./unified-gateway-challenge-plan.md#step-2b-protocol-gate-and-structural-strike-logging) → [Step 16](./unified-gateway-challenge-plan.md#step-16-chain-side-structural-strike-penalty) |
 | [C7](#c7) | Observed results have no consumer | Medium → **deferred** | Steps 4, 10 (no observe challenge for now) |
@@ -57,13 +57,13 @@ An early plan draft treated Rule 2 like `DoneWithoutFinish` (`[DONE]` with no `f
 
 ### C3
 
-**The MLNode tokenize endpoint is not in this tree** *(resolved in plan)* · [↑ Summary](#summary)
+**The MLNode prompt render route is not in this tree** *(resolved in plan)* · [↑ Summary](#summary)
 
 **Was blocking:** [Step 12](./unified-gateway-challenge-plan.md#step-12-case-2-context-limit) branch A
 
-A search on this branch found no tokenizer client outside an unrelated admission-control approximation in `gateway.go`. Branch A needs an endpoint that returns the same `prompt_tokens` the engine charged.
+A search on this branch found no render client outside an unrelated admission-control approximation in `gateway.go`. Branch A needs `/v1/chat/completions/render`, whose `token_ids` length is the same `prompt_tokens` the engine charged.
 
-**Resolution (in plan):** Step 12 ports the existing MLNode tokenize client from [#2093](https://github.com/gonka-ai/gonka/pull/2093) — `common/validation.ContextLimitCheck` calling vLLM `/tokenize` (no prefill, no generation) — and wires it into Branch A recount. Do not invent a second client. Keep a conformance test that the count matches the engine’s `prompt_tokens` (tolerance 0 only after that holds). Multimodal / system-prompt injection behaviour follows whatever #2093’s client already documents; call out gaps in the Step 12 PR if any.
+**Resolution (in plan):** Step 12 ports the #2093 client — `CountPrompt` posting the chat request to `/v1/chat/completions/render` and taking `len(token_ids)`. The call applies the chat template and stops. It does not call `/tokenize` or `/inference/v1/generate`. The MLNode proxy already forwards `/v1`. The runner always launches vLLM 0.30 or later with `--enable-scale-out`, so the route is always on. Hosts do not probe it. Do not invent a second client. Keep a conformance test that `rendered` is `len(token_ids)`. Honest builds of one model may still differ by `InputSpread`. Multimodal / system-prompt injection behaviour follows whatever #2093’s client already documents; call out gaps in the Step 12 PR if any.
 
 ### C4
 
@@ -71,9 +71,9 @@ A search on this branch found no tokenizer client outside an unrelated admission
 
 **Was blocking:** [Step 12](./unified-gateway-challenge-plan.md#step-12-case-2-context-limit) branch A
 
-Hosts with old MLNodes vote `NONE` by design. If most validators have not upgraded, strike weight can never exceed `VoteThreshold`, so the kind is permanently inert.
+The old plan had hosts without `/tokenize` vote `NONE`. If most validators had not upgraded, strike weight could never exceed `VoteThreshold`.
 
-**Resolution (in plan):** [Step 15](./unified-gateway-challenge-plan.md#step-15-rollout-guide-branch-a-tokenize) — Branch A strike mode defaults off; gateway enables it only when `capable_weight / total_weight >= ContextLimitRecountMinCapable` (default 2/3), reading `tokenizer_available` from host status. Optional enable-after deadline never force-enables an incapable fleet. Operator checklist + metrics in that step.
+**Resolution (in plan):** [Step 15](./unified-gateway-challenge-plan.md#step-15-no-render-probe) — the MLNode always launches vLLM with `--enable-scale-out`, so `/v1/chat/completions/render` is always on. Hosts do not probe it, and the gateway does not gate Branch A on a capable-host fraction.
 
 ### C5
 
@@ -158,7 +158,7 @@ If Finish is applied first, sampled validation can move the record to `Validated
 
 An early draft used a fixed `MaxSpanEvidenceBytes` (256 KiB) while `SignEvery` could be up to 4096. Oversized spans were dropped and could never be challenged.
 
-**Resolution (in plan):** derive `SpanEvidenceBudget(Join, SignEvery) = SignEvery × Join × chatGzipCoalesceMax (+ slack)`. That budget is the retention/wire cap. **Never overflow** for an admitted schedule — no silent drop. Reject schedules whose budget exceeds `MaxSpanEvidenceAbsolute`. Defaults must fit. See [Span evidence](./unified-gateway-challenge-plan.md#span-evidence).
+**Resolution (in plan):** derive `SpanEvidenceBudget(Join, SignEvery) = SignEvery × chatGzipCoalesceMax + slack`. Join is not in the product. That budget is the retention/wire cap for capture, queue, apply, and the fault. Reject schedules whose budget exceeds `MaxSpanEvidenceAbsolute`. Defaults must fit. See [Span evidence](./unified-gateway-challenge-plan.md#span-evidence).
 
 **Tests (required in Step 6):** `TestSpanEvidenceBudget_DerivedFromJoinSignEvery`, `TestSpanEvidenceBudget_DefaultsFitAbsolute`, `TestSpanEvidenceBudget_RejectsScheduleOverAbsolute`, `TestSpanEvidenceBudget_RejectsAtSessionParamSet`, `TestGateway_AdmittedScheduleNeverDropsSpan`, `TestGateway_NearBudgetSpanRetainedAndStrikeable`, `TestGateway_BudgetOverflowIsErrorNotSilentDrop`, `TestVerifySpan_OverBudgetEvidenceRejected`.
 
@@ -192,9 +192,9 @@ The final signed count must equal `completion_tokens`. The plan left open whethe
 
 **Was blocking:** [Step 14](./unified-gateway-challenge-plan.md#step-14-case-3-gateway-paid-trigger)
 
-No `ValidationFee` exists in the tree. A fee plus an "owed" marker needs either a record field (state-hash change, version bump) or a separate store. Decide before coding. The fee debit must not race escrow settlement.
+No validation price exists in the tree. A freeze has to be in state, because a later diff pays it, and the debit must not race escrow settlement.
 
-**Resolution (in plan):** `ValidationFee` on session / escrow config. **Owed marker** in a durable store (same backends as vote / evidence stores) — **not** an `InferenceRecord` field. Diff debit under the settle barrier; protocol-owed / assigned Challenged path stays free. Tests include `TestGateway_PaidValidation_OwedNotOnInferenceRecord` and settle-barrier coverage.
+**Resolution (in plan):** The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), beside the Start and Finish accounting. [Step 14](./unified-gateway-challenge-plan.md#step-14-case-3-gateway-paid-trigger) adds `MsgPayValidation`. A check with no pay tx moves no balance.
 
 ### C15
 

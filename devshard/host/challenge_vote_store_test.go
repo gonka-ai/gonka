@@ -28,21 +28,21 @@ func TestChallengeVoteStore_RoundTrip(t *testing.T) {
 				Signature: []byte("round-trip"),
 			}
 			store := backend.open(t)
-			kept, err := store.PutIfAbsent(ctx, "escrow-1", 7, kind, vote)
+			kept, err := store.PutIfAbsent(ctx, "escrow-1", 7, kind, nil, vote)
 			require.NoError(t, err)
 			require.True(t, proto.Equal(vote, kept))
-			got, ok, err := store.Get(ctx, "escrow-1", 7, kind)
+			got, ok, err := store.Get(ctx, "escrow-1", 7, kind, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.True(t, proto.Equal(vote, got))
 			vote.Signature = []byte("mutated")
-			got, ok, err = store.Get(ctx, "escrow-1", 7, kind)
+			got, ok, err = store.Get(ctx, "escrow-1", 7, kind, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.Equal(t, []byte("round-trip"), got.Signature)
 			if backend.reopen != nil {
 				reopened := backend.reopen(t, store)
-				got, ok, err = reopened.Get(ctx, "escrow-1", 7, kind)
+				got, ok, err = reopened.Get(ctx, "escrow-1", 7, kind, nil)
 				require.NoError(t, err)
 				require.True(t, ok)
 				require.True(t, proto.Equal(&types.ChallengeVote{
@@ -76,7 +76,7 @@ func TestChallengeVoteStore_FirstSettleWins(t *testing.T) {
 						Fault:     types.ChallengeFault_CHALLENGE_FAULT_STRIKE,
 						Signature: []byte{byte(i)},
 					}
-					kept, err := store.PutIfAbsent(ctx, "escrow-1", 9, kind, vote)
+					kept, err := store.PutIfAbsent(ctx, "escrow-1", 9, kind, nil, vote)
 					if err != nil {
 						errMu.Lock()
 						if putErr == nil {
@@ -93,7 +93,7 @@ func TestChallengeVoteStore_FirstSettleWins(t *testing.T) {
 			for i := 1; i < n; i++ {
 				require.True(t, proto.Equal(winners[0], winners[i]))
 			}
-			got, ok, err := store.Get(ctx, "escrow-1", 9, kind)
+			got, ok, err := store.Get(ctx, "escrow-1", 9, kind, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.True(t, proto.Equal(winners[0], got))
@@ -108,14 +108,14 @@ func TestChallengeVoteStore_PruneBeforeDropsOldVote(t *testing.T) {
 	for _, backend := range challengeVoteBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
 			store := backend.open(t)
-			_, err := store.PutIfAbsent(ctx, "escrow-1", 4, kind, vote)
+			_, err := store.PutIfAbsent(ctx, "escrow-1", 4, kind, nil, vote)
 			require.NoError(t, err)
 			require.NoError(t, store.PruneBefore(ctx, time.Now().Add(-time.Hour)))
-			_, ok, err := store.Get(ctx, "escrow-1", 4, kind)
+			_, ok, err := store.Get(ctx, "escrow-1", 4, kind, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.NoError(t, store.PruneBefore(ctx, time.Now().Add(time.Hour)))
-			_, ok, err = store.Get(ctx, "escrow-1", 4, kind)
+			_, ok, err = store.Get(ctx, "escrow-1", 4, kind, nil)
 			require.NoError(t, err)
 			require.False(t, ok)
 		})
@@ -127,13 +127,13 @@ func TestChallengeVoteStore_FirstWriteKeepsUpdatedAt(t *testing.T) {
 	old := time.Unix(1_000, 0)
 	store.now = func() time.Time { return old }
 	kind := types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT
-	_, err := store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, &types.ChallengeVote{Signature: []byte("first")})
+	_, err := store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, nil, &types.ChallengeVote{Signature: []byte("first")})
 	require.NoError(t, err)
 	store.now = func() time.Time { return old.Add(time.Hour) }
-	_, err = store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, &types.ChallengeVote{Signature: []byte("second")})
+	_, err = store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, nil, &types.ChallengeVote{Signature: []byte("second")})
 	require.NoError(t, err)
 	require.NoError(t, store.PruneBefore(context.Background(), old.Add(time.Minute)))
-	_, ok, err := store.Get(context.Background(), "escrow-1", 4, kind)
+	_, ok, err := store.Get(context.Background(), "escrow-1", 4, kind, nil)
 	require.NoError(t, err)
 	require.False(t, ok)
 }
@@ -160,7 +160,7 @@ func TestChallengeVoteStore_OldSchemaStampsUpdatedAt(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.PruneBefore(context.Background(), time.Now().Add(-time.Hour)))
-	got, ok, err := store.Get(context.Background(), "escrow-1", 4, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK)
+	got, ok, err := store.Get(context.Background(), "escrow-1", 4, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []byte("legacy"), got.Signature)
@@ -173,14 +173,41 @@ func TestRetentionPrunerDeletesOldVotes(t *testing.T) {
 	store := NewMemoryChallengeVoteStore()
 	store.now = func() time.Time { return time.Unix(0, 0) }
 	kind := types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK
-	_, err := store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, &types.ChallengeVote{Signature: []byte("old")})
+	_, err := store.PutIfAbsent(context.Background(), "escrow-1", 4, kind, nil, &types.ChallengeVote{Signature: []byte("old")})
 	require.NoError(t, err)
 	stop := StartRetentionPruner(store.PruneBefore, func() time.Duration { return time.Second }, 20*time.Millisecond)
 	t.Cleanup(stop)
 	require.Eventually(t, func() bool {
-		_, ok, err := store.Get(context.Background(), "escrow-1", 4, kind)
+		_, ok, err := store.Get(context.Background(), "escrow-1", 4, kind, nil)
 		return err == nil && !ok
 	}, time.Second, 10*time.Millisecond)
+}
+
+func TestChallengeVoteStore_KeyedByResponseHash(t *testing.T) {
+	ctx := context.Background()
+	kind := types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT
+	firstHash := []byte("finish-a")
+	secondHash := []byte("finish-b")
+	first := &types.ChallengeVote{VoterSlot: 1, Fault: types.ChallengeFault_CHALLENGE_FAULT_STRIKE, Signature: []byte("a")}
+	second := &types.ChallengeVote{VoterSlot: 2, Fault: types.ChallengeFault_CHALLENGE_FAULT_NONE, Signature: []byte("b")}
+	for _, backend := range challengeVoteBackends(t) {
+		t.Run(backend.name, func(t *testing.T) {
+			store := backend.open(t)
+			_, err := store.PutIfAbsent(ctx, "escrow-1", 3, kind, firstHash, first)
+			require.NoError(t, err)
+			kept, err := store.PutIfAbsent(ctx, "escrow-1", 3, kind, secondHash, second)
+			require.NoError(t, err)
+			require.True(t, proto.Equal(second, kept))
+			gotFirst, ok, err := store.Get(ctx, "escrow-1", 3, kind, firstHash)
+			require.NoError(t, err)
+			require.True(t, ok)
+			gotSecond, ok, err := store.Get(ctx, "escrow-1", 3, kind, secondHash)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.True(t, proto.Equal(first, gotFirst))
+			require.True(t, proto.Equal(second, gotSecond))
+		})
+	}
 }
 
 func TestChallengeVoteStore_KeyedByKind(t *testing.T) {
@@ -190,14 +217,14 @@ func TestChallengeVoteStore_KeyedByKind(t *testing.T) {
 	for _, backend := range challengeVoteBackends(t) {
 		t.Run(backend.name, func(t *testing.T) {
 			store := backend.open(t)
-			_, err := store.PutIfAbsent(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, empty)
+			_, err := store.PutIfAbsent(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, empty)
 			require.NoError(t, err)
-			_, err = store.PutIfAbsent(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT, token)
+			_, err = store.PutIfAbsent(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT, nil, token)
 			require.NoError(t, err)
-			gotEmpty, ok, err := store.Get(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK)
+			gotEmpty, ok, err := store.Get(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
-			gotToken, ok, err := store.Get(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT)
+			gotToken, ok, err := store.Get(ctx, "escrow-1", 3, types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT, nil)
 			require.NoError(t, err)
 			require.True(t, ok)
 			require.True(t, proto.Equal(empty, gotEmpty))

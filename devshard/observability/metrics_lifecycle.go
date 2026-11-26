@@ -69,11 +69,13 @@ var (
 	peerRPCBannedTotal       *prometheus.CounterVec
 	peerRPCAttachBannedTotal *prometheus.CounterVec
 
-	refusalChallengePages *prometheus.CounterVec
-	refusalChallengeBytes prometheus.Histogram
-	challengeDiffsTotal      *prometheus.CounterVec
-	challengeClaimRetries    *prometheus.CounterVec
-	structuralStrikeTotal    *prometheus.CounterVec
+	refusalChallengePages  *prometheus.CounterVec
+	refusalChallengeBytes  prometheus.Histogram
+	challengeDiffsTotal    *prometheus.CounterVec
+	challengeClaimRetries  *prometheus.CounterVec
+	structuralStrikeTotal  *prometheus.CounterVec
+	gatewayChallengesTotal *prometheus.CounterVec
+	challengeVotesTotal    *prometheus.CounterVec
 
 	// Concrete counters resolved once so a request increments with one atomic.
 	pageOK           prometheus.Counter
@@ -333,6 +335,14 @@ func initRegistry() {
 		Name: "devshard_structural_strike_total",
 		Help: "Applied structural strike challenges by kind (empty_chunk, signed_count, token_count, context_limit, validation).",
 	}, []string{"kind"})
+	gatewayChallengesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_gateway_challenges_total",
+		Help: "Gateway Case 1 challenges by kind and outcome. A soft mismatch does not increment this.",
+	}, []string{"kind", "outcome"})
+	challengeVotesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_challenge_votes_total",
+		Help: "Host Case 1 votes by kind and fault (none, strike).",
+	}, []string{"kind", "fault"})
 
 	registry.MustRegister(
 		inflight,
@@ -389,6 +399,8 @@ func initRegistry() {
 		challengeDiffsTotal,
 		challengeClaimRetries,
 		structuralStrikeTotal,
+		gatewayChallengesTotal,
+		challengeVotesTotal,
 	)
 	pageOK = refusalChallengePages.WithLabelValues("ok")
 	pageAnswered = refusalChallengePages.WithLabelValues("answered_error")
@@ -926,6 +938,55 @@ func IncStructuralStrike(kind string) {
 		kind = "unspecified"
 	}
 	structuralStrikeTotal.WithLabelValues(kind).Inc()
+}
+
+// IncGatewayChallenge counts one RunChallenge outcome. kind is the structural
+// label. A below-threshold mismatch does not call this.
+func IncGatewayChallenge(kind, outcome string) {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	if outcome == "" {
+		outcome = "failed"
+	}
+	gatewayChallengesTotal.WithLabelValues(kind, outcome).Inc()
+}
+
+// GatewayChallengeCounter is the gateway challenge counter for tests.
+func GatewayChallengeCounter(kind, outcome string) prometheus.Counter {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	if outcome == "" {
+		outcome = "failed"
+	}
+	return gatewayChallengesTotal.WithLabelValues(kind, outcome)
+}
+
+// IncChallengeVote counts one host vote. fault is none or strike.
+func IncChallengeVote(kind, fault string) {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	if fault == "" {
+		fault = "unspecified"
+	}
+	challengeVotesTotal.WithLabelValues(kind, fault).Inc()
+}
+
+// ChallengeVoteCounter is the host vote counter for tests.
+func ChallengeVoteCounter(kind, fault string) prometheus.Counter {
+	ensureMetrics()
+	if kind == "" {
+		kind = "unspecified"
+	}
+	if fault == "" {
+		fault = "unspecified"
+	}
+	return challengeVotesTotal.WithLabelValues(kind, fault)
 }
 
 // StructuralStrikeCounter is the structural-strike counter for tests.

@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"devshard/observability"
 	"devshard/types"
 )
 
@@ -15,7 +16,7 @@ import (
 type ChallengeOutcome string
 
 const (
-	ChallengeInvalidated         ChallengeOutcome = "invalidated"
+	ChallengeCancelled           ChallengeOutcome = "cancelled"
 	ChallengeNone                ChallengeOutcome = "none"
 	ChallengeIncomplete          ChallengeOutcome = "incomplete"
 	ChallengeSealed              ChallengeOutcome = "sealed"
@@ -92,13 +93,18 @@ func (s *Session) beginFinalize() error {
 // RunChallenge collects strike votes and, above threshold, sends MsgChallenge.
 // strikeEligible false is the soft path: no RPC and no diff. Detectors do not
 // call this yet.
-func (s *Session) RunChallenge(ctx context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, strikeEligible bool) (ChallengeOutcome, error) {
+func (s *Session) RunChallenge(ctx context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, strikeEligible bool) (outcome ChallengeOutcome, err error) {
 	if s == nil || s.sm == nil {
 		return ChallengeFailed, fmt.Errorf("no session")
 	}
 	if !strikeEligible {
 		return ChallengeNone, nil
 	}
+	defer func() {
+		if outcome != "" {
+			observability.IncGatewayChallenge(types.StructuralStrikeKindLabel(kind), string(outcome))
+		}
+	}()
 	if !types.StructuralChallengeKind(kind) {
 		return ChallengeUnsupportedProtocol, nil
 	}
@@ -110,21 +116,13 @@ func (s *Session) RunChallenge(ctx context.Context, inferenceID uint64, kind typ
 	}
 	defer s.endChallenge(inferenceID)
 
-	// Withhold only after this call owns the flag. A lost swap must not insert
-	// a hold. Every return whose record is not Invalidated releases it,
-	// including all-NONE, no votes, and a compose error. A send error after
-	// the local commit keeps the hold when the record is already Invalidated.
-	s.WithholdFinishForStrike(inferenceID)
-	invalidated := false
-	defer func() {
-		if !invalidated {
-			s.ReleaseStrikeFinishWithhold(inferenceID)
-		}
-	}()
-
-	finishPending := s.pendingFinish(inferenceID)
-	finishBytes := MarshalFinishTx([]*types.DevshardTx{finishPending}, inferenceID)
-	votes, asked, err := s.CollectChallengeVotes(ctx, inferenceID, kind, evidence, s.ChallengeVerifiers(), nil, finishBytes)
+	// Apply a pending Finish before anyone is asked. The vote binds the hash
+	// on the Finished record, and MsgChallenge is a later diff. A Finish that
+	// is not pending leaves the record as it is.
+	if err := s.applyPendingFinish(ctx, inferenceID); err != nil {
+		return ChallengeFailed, err
+	}
+	votes, asked, err := s.CollectChallengeVotes(ctx, inferenceID, kind, evidence, s.ChallengeVerifiers(), nil, nil)
 	if err != nil {
 		return ChallengeFailed, err
 	}
@@ -140,16 +138,10 @@ func (s *Session) RunChallenge(ctx context.Context, inferenceID uint64, kind typ
 	weight := s.challengeStrikeWeight(votes)
 	switch {
 	case weight > s.sm.VoteThreshold():
-		txs := make([]*types.DevshardTx, 0, 2)
-		if finishPending != nil {
-			txs = append(txs, finishPending)
-		}
-		txs = append(txs, challengeTx(inferenceID, kind, strikeVotes(votes)))
-		_, sendErr := s.sendPendingDiff(ctx, txs, nil)
+		_, sendErr := s.sendPendingDiff(ctx, []*types.DevshardTx{challengeTx(inferenceID, kind, strikeVotes(votes))}, nil)
 		rec, ok := s.sm.GetInference(inferenceID)
-		if ok && rec.Status == types.StatusInvalidated {
-			invalidated = true
-			return ChallengeInvalidated, sendErr
+		if ok && rec.Status == types.StatusCancelled {
+			return ChallengeCancelled, sendErr
 		}
 		if s.sm.InferenceSealed(inferenceID) {
 			return ChallengeSealed, nil
@@ -167,6 +159,25 @@ func (s *Session) RunChallenge(ctx context.Context, inferenceID uint64, kind typ
 	default:
 		return ChallengeIncomplete, nil
 	}
+}
+
+// applyPendingFinish sends a queued Finish and waits until that inference is
+// Finished. Two collections serialize on the settle lock so they do not
+// compose the same nonce. A record that is already Finished is left alone.
+func (s *Session) applyPendingFinish(ctx context.Context, inferenceID uint64) error {
+	s.challengeSettle.Lock()
+	defer s.challengeSettle.Unlock()
+	if s.pendingFinish(inferenceID) == nil {
+		return nil
+	}
+	if _, err := s.sendPendingDiff(ctx, nil, nil); err != nil {
+		return err
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok || rec.Status != types.StatusFinished {
+		return fmt.Errorf("finish for inference %d did not apply", inferenceID)
+	}
+	return nil
 }
 
 func (s *Session) ChallengeVerifiers() map[int]ChallengeVerifier {

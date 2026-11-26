@@ -1340,6 +1340,8 @@ func phaseRank(p EscrowPhase) int {
 func maxHostStats(a, b types.HostStats) types.HostStats {
 	a.Missed = max(a.Missed, b.Missed)
 	a.Invalid = max(a.Invalid, b.Invalid)
+	a.Cancelled = max(a.Cancelled, b.Cancelled)
+	a.Failed = max(a.Failed, b.Failed)
 	a.Cost = max(a.Cost, b.Cost)
 	a.RequiredValidations = max(a.RequiredValidations, b.RequiredValidations)
 	a.CompletedValidations = max(a.CompletedValidations, b.CompletedValidations)

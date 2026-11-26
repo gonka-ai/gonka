@@ -29,6 +29,7 @@ var signedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgValidationVote":          {},
 	"devshard.v1.MsgHeightAck":               {},
 	"devshard.v1.InferenceHeightSyncSection": {},
+	"devshard.v1.ContextLimitGradeContent":   {},
 }
 
 // unsignedProtoFullNames is every other message in proto/devshard/v1. Map
@@ -41,6 +42,12 @@ var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgErrorMiss":              {},
 	"devshard.v1.MsgSignedError":            {},
 	"devshard.v1.MsgEmptyChunk":             {},
+	"devshard.v1.MsgSignedCount":            {},
+	"devshard.v1.MsgFalseEnd":               {},
+	"devshard.v1.MsgTokenCount":             {},
+	"devshard.v1.MsgContextLimit":           {},
+	"devshard.v1.MsgEmptyResponse":          {},
+	"devshard.v1.ContextLimitSig":           {},
 	"devshard.v1.ErrorMissVote":             {},
 	"devshard.v1.MsgChallenge":              {},
 	"devshard.v1.ChallengeVote":             {},

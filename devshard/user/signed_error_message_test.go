@@ -29,20 +29,30 @@ func TestSignedErrorMessage_UsesPendingFinishWhileStarted(t *testing.T) {
 	envelope, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{line}})
 	require.NoError(t, err)
 	prefix := []byte(line + "\n\n")
-	frame := signChatPrefix(t, hosts[execIdx], "escrow-1", nonce, rec.PromptHash, prefix)
+	span := signChatErrorSpan(t, hosts[execIdx], "escrow-1", nonce, rec.PromptHash, prefix)
 
-	require.Nil(t, session.SignedErrorMessage(execIdx, nonce, prefix, envelope, frame))
+	require.Nil(t, session.SignedErrorMessage(execIdx, nonce, envelope, span))
 
 	finishTx, _ := signedErrorFinishTx(t, hosts, nonce, execIdx, envelope)
 	session.mu.Lock()
 	session.addPendingTx(finishTx)
 	session.mu.Unlock()
 
-	msg := session.SignedErrorMessage(execIdx, nonce, prefix, envelope, frame)
+	msg := session.SignedErrorMessage(execIdx, nonce, envelope, span)
 	require.NotNil(t, msg)
 	require.Equal(t, prefix, msg.Event)
 	require.Equal(t, envelope, msg.Response)
 	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+}
+
+func signChatErrorSpan(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, event []byte) *types.ChatFrameSpanEvidence {
+	t.Helper()
+	frame := signChatPrefix(t, signer, escrow, inferenceID, prompt, event)
+	return &types.ChatFrameSpanEvidence{
+		SpanBytes:   append([]byte(nil), event...),
+		ChunkHashes: [][]byte{types.ChatFrameChunkHash(event, 0)},
+		Cur:         frame,
+	}
 }
 
 func signChatPrefix(t *testing.T, signer *signing.Secp256k1Signer, escrow string, inferenceID uint64, prompt, prefix []byte) *types.ChatFrameEvidence {

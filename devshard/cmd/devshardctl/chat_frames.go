@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"devshard/host"
-	"devshard/transport"
 	"devshard/types"
 )
 
@@ -129,16 +128,14 @@ func chatFrameScheduleForInference(enabled bool, cfg types.SessionConfig, joinOv
 }
 
 // chatFrameJoinFromSchedule is the content-token group for stall budgeting.
-// An unset schedule is the executor default.
+// It is the same clamp the signer uses: unset is the default, and a join
+// above 64 is 64.
 func chatFrameJoinFromSchedule(schedule *host.ChatFrameSchedule) int {
-	if schedule == nil || schedule.Join == 0 {
-		return transport.DefaultChatFrameJoin
+	var join uint32
+	if schedule != nil {
+		join = schedule.Join
 	}
-	join := int(schedule.Join)
-	if join > transport.MaxChatFrameJoin {
-		return transport.MaxChatFrameJoin
-	}
-	return join
+	return int(types.ClampedChatFrameJoin(join))
 }
 
 // logBadArtifact warns about a stream the gateway can already show is bad:

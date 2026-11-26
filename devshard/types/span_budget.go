@@ -7,34 +7,30 @@ import (
 )
 
 const (
-	// ChatGzipCoalesceMax is the unfinished-event size where the sink spills.
-	// An honest span is at most SignEvery chunks of Join events of this size.
+	// ChatGzipCoalesceMax is the largest plaintext chunk the sink signs.
+	// An honest signature covers at most SignEvery of these chunks.
 	ChatGzipCoalesceMax = 16 << 10
 	// MaxSignedErrorProofBytes is the largest terminal-error event that may
 	// sit in a diff. A larger signed error keeps the MsgErrorMiss vote.
 	MaxSignedErrorProofBytes = ChatGzipCoalesceMax
 	// SpanEvidenceSlack covers the finish, usage, and [DONE] tail on the last chunk.
 	SpanEvidenceSlack = 64 << 10
-	// MaxSpanEvidenceAbsolute is the hard retention and RPC ceiling. A schedule
-	// whose derived budget exceeds it is rejected.
+	// MaxSpanEvidenceAbsolute is the admission ceiling. A schedule whose
+	// derived budget exceeds it is rejected. Capture, queue, apply, and the
+	// fault compare against SpanEvidenceBudget.
 	MaxSpanEvidenceAbsolute = 2 << 20
 )
 
-// spanEvidenceBudget is signEvery * join * ChatGzipCoalesceMax + slack.
-// A zero join or signEvery uses the compiled default. ok is false when the
-// product does not fit in uint64.
+// spanEvidenceBudget is signEvery * ChatGzipCoalesceMax + slack.
+// Join is not part of the product: the sink cuts every chunk at
+// ChatGzipCoalesceMax. A zero signEvery uses the compiled default. ok is
+// false when the product does not fit in uint64.
 func spanEvidenceBudget(join, signEvery uint32) (uint64, bool) {
-	if join == 0 {
-		join = DefaultChatFrameJoin
-	}
+	_ = join
 	if signEvery == 0 {
 		signEvery = DefaultChatFrameSignEvery
 	}
-	hi, lo := bits.Mul64(uint64(signEvery), uint64(join))
-	if hi != 0 {
-		return 0, false
-	}
-	hi, lo = bits.Mul64(lo, uint64(ChatGzipCoalesceMax))
+	hi, lo := bits.Mul64(uint64(signEvery), uint64(ChatGzipCoalesceMax))
 	if hi != 0 {
 		return 0, false
 	}

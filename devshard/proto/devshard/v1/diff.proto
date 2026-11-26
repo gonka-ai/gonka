@@ -39,11 +39,27 @@ message DevshardTx {
     MsgHeightAck height_ack = 11;
     MsgErrorMiss error_miss = 14;
     MsgChallenge challenge = 15;
-    // MsgSignedError is a miss proved by the executor's chat-frame signature.
-    // No votes. The event is at most 16 KiB.
+    // MsgSignedError accounts a terminal error the executor already signed
+    // as a chat-frame chunk. No votes. The opened chunk is at most 16 KiB.
     MsgSignedError signed_error = 16;
     // MsgEmptyChunk invalidates from a signed empty span. No votes.
     MsgEmptyChunk empty_chunk = 17;
+    // MsgSignedCount cancels from an intermediate signature whose token
+    // count disagrees with the content events in the span. No votes.
+    MsgSignedCount signed_count = 18;
+    // MsgFalseEnd cancels when a signature sets end_of_stream and the
+    // chunks it covers contain neither [DONE] nor a terminal error. No votes.
+    MsgFalseEnd false_end = 19;
+    // MsgTokenCount cancels when Finish.OutputTokens disagrees with the
+    // flagged tail by ×1.2 or more. The frame is the proof. No votes.
+    MsgTokenCount token_count = 20;
+    // MsgContextLimit cancels from host signatures over a rendered prompt
+    // length. Apply rechecks the tuple and does not call an MLNode.
+    MsgContextLimit context_limit = 21;
+    // MsgEmptyResponse cancels when the response body has no content tokens.
+    // Apply checks the body against the record's response hash and does not
+    // run ML validation.
+    MsgEmptyResponse empty_response = 22;
   }
   // cPoC MsgSkipProbe / CarrySkip claim 12 / 13; reserved so they cannot be reused.
   reserved 12, 13;
@@ -143,12 +159,15 @@ message ErrorMissVoteContent {
 // proof opens one chunk and carries the others as 32-byte hashes.
 // token_count is the content tokens in that prefix. Each chunk hash in
 // content_hash is the chunk bytes with the chunk's timestamp appended.
+// end_of_stream is set only on the signature that ends the hashed stream.
+// Protobuf omits false, so an intermediate frame's preimage is unchanged.
 // CanonicalSignedBytes prefixes "devshard.chatframe.v1".
 message ChatFrameSignatureContent {
   string escrow_id    = 1;
   uint64 inference_id = 2;
   bytes  content_hash = 3; // chain of per-chunk hashes since the previous signature
   uint64 token_count  = 4; // content tokens in that prefix
+  bool   end_of_stream = 5; // this signature ends the hashed stream
 }
 
 // ChallengeVoteContent is what a host signs for a ChallengeVote.
@@ -174,6 +193,9 @@ message ChatFrameEvidence {
   // signature still covers it. A frame over several chunks leaves this unset;
   // the opened chunk's time is on ChatFrameSpanEvidence.
   int64 timestamp_unix_ms = 6;
+  // end_of_stream is inside the signature preimage. A token-count vote
+  // requires it. An intermediate frame leaves it false.
+  bool end_of_stream = 7;
 }
 
 // ChatFrameSpanEvidence proves a fault in one chunk of a signature.
@@ -190,30 +212,135 @@ message ChatFrameSpanEvidence {
   uint32 revealed_index = 6;
   // revealed_timestamp_unix_ms is the time that entered the opened chunk's hash.
   int64 revealed_timestamp_unix_ms = 7;
+  // chunk_lengths and chunk_timestamp_unix_ms describe every chunk in
+  // span_bytes, in order. A signed-count proof sets both so a voter can
+  // rehash each chunk. An empty-chunk proof leaves them empty and opens
+  // one chunk through revealed_index.
+  repeated uint32 chunk_lengths = 8;
+  repeated int64 chunk_timestamp_unix_ms = 9;
 }
 
 // MsgSignedError accounts a finished inference whose executor signed a
-// terminal error. event is the raw SSE prefix the frame covers. response is
-// the stored envelope whose sha256 is Finish.ResponseHash or ServedHash.
-// Apply checks the signature, both hashes, that the envelope's events are
-// the payload lines of that prefix, and IsTerminalErrorResponse.
+// terminal error. The error is one chunk of the existing chat-frame chain.
+// The signature preimage is unchanged: cur covers escrow, inference,
+// content_hash, and token_count. span.prev is the previous signed frame
+// (empty only when this chunk starts the stream, so a receipt signed first
+// is prev). span.span_bytes is the opened chunk that contains the error.
+// event is those same bytes. response is the stored envelope whose sha256
+// is Finish.ResponseHash or ServedHash. Apply checks the chunk-hash chain
+// from prev, both hashes, that the envelope covers the chunk's payload
+// lines, and IsTerminalErrorResponse.
 message MsgSignedError {
   uint64 inference_id = 1;
   bytes event = 2;
-  ChatFrameEvidence frame = 3;
+  ChatFrameSpanEvidence span = 3;
   bytes response = 4;
 }
 
 // MsgEmptyChunk invalidates an inference from a Rule 1 or Rule 2 span.
 // Apply runs the empty-chunk verifier. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
 message MsgEmptyChunk {
   uint64 inference_id = 1;
   ChatFrameSpanEvidence span = 2;
+  string escrow_id = 3;
+}
+
+// MsgSignedCount cancels an inference when an intermediate signature's
+// token count disagrees with the content events in span. Apply runs the
+// signed-count verifier. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
+message MsgSignedCount {
+  uint64 inference_id = 1;
+  ChatFrameSpanEvidence span = 2;
+  string escrow_id = 3;
+}
+
+// MsgFalseEnd cancels an inference whose executor signed end_of_stream on
+// chunks that contain neither [DONE] nor a terminal error. span is those
+// chunks. cur.end_of_stream is set. Apply checks the chunk-hash chain and
+// classifies span_bytes. A [DONE] or an error in the span is not this proof.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
+message MsgFalseEnd {
+  uint64 inference_id = 1;
+  ChatFrameSpanEvidence span = 2;
+  string escrow_id = 3;
+}
+
+// MsgTokenCount cancels an inference when the flagged tail's signed count
+// and Finish.OutputTokens disagree by ×1.2 or more. frame is that tail.
+// Apply runs the token-count checker. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and frame, to name the
+// session escrow. The inference must already be Finished, so OutputTokens
+// is the claim this proof grades.
+message MsgTokenCount {
+  uint64 inference_id = 1;
+  ChatFrameEvidence frame = 2;
+  string escrow_id = 3;
+}
+
+// ContextLimitBranch is which Case 2 check the hosts graded.
+enum ContextLimitBranch {
+  CONTEXT_LIMIT_BRANCH_UNSPECIFIED = 0;
+  // Recount compares Finish.InputTokens with the rendered prompt length.
+  CONTEXT_LIMIT_BRANCH_RECOUNT = 1;
+  // Context error is a signed context-length refusal. A request that fits
+  // the limit is a strike. A request over the limit is not.
+  CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR = 2;
+}
+
+// ContextLimitGradeContent is what a host signs for MsgContextLimit.
+// CanonicalSignedBytes prefixes "devshard.contextlimit.v1".
+message ContextLimitGradeContent {
+  string escrow_id = 1;
+  uint64 inference_id = 2;
+  ContextLimitBranch branch = 3;
+  uint64 rendered = 4;
+  uint64 max_model_len = 5;
+  uint64 max_tokens = 6;
+  bytes prompt_hash = 7;
+}
+
+message ContextLimitSig {
+  uint32 voter_slot = 1;
+  bytes signature = 2;
+}
+
+// MsgContextLimit cancels an inference from the graded tuple. Apply checks
+// the signatures, the prompt hash, and that the numbers are a strike. It
+// does not render. A bare MsgChallenge of kind CONTEXT_LIMIT is refused.
+message MsgContextLimit {
+  uint64 inference_id = 1;
+  string escrow_id = 2;
+  ContextLimitBranch branch = 3;
+  uint64 rendered = 4;
+  uint64 max_model_len = 5;
+  uint64 max_tokens = 6;
+  bytes prompt_hash = 7;
+  repeated ContextLimitSig sigs = 8;
+}
+
+// MsgEmptyResponse cancels an unsigned response that contains no content
+// tokens. payload is the body whose sha256 is the record's response hash.
+message MsgEmptyResponse {
+  uint64 inference_id = 1;
+  string escrow_id = 2;
+  bytes payload = 3;
 }
 
 message ValidationEvidence {
   uint64 inference_id = 1;
   bool paid = 2; // gateway-paid vs protocol-owed
+  // response is the fetched body. No content tokens cancels. A body with
+  // tokens is full validation.
+  bytes response = 3;
+  // request and epoch let the voter render a zero-token body. A rendered
+  // prompt that is over the limit is a legal refusal and is not a cancel.
+  bytes request = 4;
+  uint64 epoch = 5;
 }
 
 message RequestEvidence {
@@ -227,6 +354,10 @@ message ContextErrorEvidence {
   uint64 input_tokens = 2;
   uint64 max_tokens = 3;
   string model = 4;
+  // request is the chat body the voter renders. epoch selects the governance
+  // model args for that body.
+  bytes request = 5;
+  uint64 epoch = 6;
 }
 
 // VerifyChallengeEvidence is the evidence oneof on VerifyChallenge (Step 3).

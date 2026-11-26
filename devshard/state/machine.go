@@ -1334,6 +1334,16 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 		return sm.applySignedError(inner.SignedError)
 	case *types.DevshardTx_EmptyChunk:
 		return sm.applyEmptyChunk(inner.EmptyChunk)
+	case *types.DevshardTx_SignedCount:
+		return sm.applySignedCount(inner.SignedCount)
+	case *types.DevshardTx_FalseEnd:
+		return sm.applyFalseEnd(inner.FalseEnd)
+	case *types.DevshardTx_TokenCount:
+		return sm.applyTokenCount(inner.TokenCount)
+	case *types.DevshardTx_ContextLimit:
+		return sm.applyContextLimit(inner.ContextLimit)
+	case *types.DevshardTx_EmptyResponse:
+		return sm.applyEmptyResponse(inner.EmptyResponse)
 	case *types.DevshardTx_Challenge:
 		return sm.applyChallenge(inner.Challenge)
 	case *types.DevshardTx_RevealSeed:
@@ -1565,6 +1575,9 @@ func (sm *StateMachine) applyFinishInference(msg *types.MsgFinishInference) erro
 		}
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
 	}
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
 	if rec.Status != types.StatusStarted {
 		return fmt.Errorf("%w: expected started, got %d", types.ErrInvalidTransition, rec.Status)
 	}
@@ -1691,6 +1704,9 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 		return nil
 	}
 
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
 	// Status gate.
 	switch rec.Status {
 	case types.StatusFinished, types.StatusChallenged, types.StatusValidated, types.StatusInvalidated:
@@ -1824,6 +1840,9 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 		return types.ErrSelfValidation
 	}
 
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
 	// Skip already-resolved challenge votes (allows safe vote batching).
 	if rec.Status == types.StatusValidated || rec.Status == types.StatusInvalidated {
 		return nil
@@ -1875,6 +1894,9 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference, diffNonce u
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
 	}
 
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
 	if err := sm.checkTimeoutDueLocked(rec, msg.Reason, diffNonce); err != nil {
 		return err
 	}
@@ -1940,14 +1962,22 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference, diffNonce u
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
-// applyChallenge invalidates an inference from strike votes on a structural
-// kind: EMPTY_CHUNK, SIGNED_COUNT_MISMATCH, TOKEN_COUNT, CONTEXT_LIMIT.
-// UNSPECIFIED and VALIDATION are refused; validation stays on MsgValidation.
+// applyChallenge cancels an inference from strike votes. EMPTY_CHUNK,
+// SIGNED_COUNT_MISMATCH, TOKEN_COUNT, and CONTEXT_LIMIT are proved in the
+// diff and refused. UNSPECIFIED and VALIDATION are refused; validation stays
+// on MsgValidation.
 // Accepts Started (Finish withheld — C10) or Finished. Soft / NONE votes are
 // refused; nothing is recorded below threshold so the gateway may retry.
 // There is no in-process protocol-name gate: the binary that contains
 // MsgChallenge only applies sessions bound to that protocol name.
 func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
+	switch msg.GetKind() {
+	case types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK,
+		types.ChallengeKind_CHALLENGE_KIND_SIGNED_COUNT_MISMATCH,
+		types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT,
+		types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT:
+		return fmt.Errorf("%w: %s is proved in the diff", types.ErrUnsupportedChallengeKind, msg.GetKind())
+	}
 	if !types.StructuralChallengeKind(msg.GetKind()) {
 		return fmt.Errorf("%w: %s", types.ErrUnsupportedChallengeKind, msg.GetKind())
 	}
@@ -1957,6 +1987,9 @@ func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
 			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.InferenceId)
 		}
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
+	}
+	if err := refuseCancelled(rec); err != nil {
+		return err
 	}
 	switch rec.Status {
 	case types.StatusStarted, types.StatusFinished:
@@ -2012,7 +2045,7 @@ func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
 		return fmt.Errorf("%w: need >%d strike votes, got %d", types.ErrInsufficientVotes, threshold, strikeWeight)
 	}
 
-	if err := sm.invalidateLocked(rec); err != nil {
+	if err := sm.cancelFromProofLocked(rec, msg.InferenceId, types.StructuralStrikeKindLabel(msg.Kind)); err != nil {
 		return err
 	}
 
@@ -2028,6 +2061,92 @@ func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+func (sm *StateMachine) applyContextLimit(msg *types.MsgContextLimit) error {
+	return sm.applyCancelProof(msg.GetInferenceId(), "context_limit", func(rec *types.InferenceRecord) error {
+		if msg.GetEscrowId() != sm.state.EscrowID {
+			return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.GetEscrowId())
+		}
+		if rec.Status != types.StatusFinished {
+			return fmt.Errorf("%w: context limit requires finished, got %d", types.ErrInvalidTransition, rec.Status)
+		}
+		if !bytes.Equal(msg.GetPromptHash(), rec.PromptHash) {
+			return fmt.Errorf("context limit prompt hash does not match")
+		}
+		if msg.GetMaxTokens() != rec.MaxTokens {
+			return fmt.Errorf("context limit max_tokens does not match")
+		}
+		fault, err := ContextLimitFault(msg.GetBranch(), msg.GetRendered(), rec.InputTokens, rec.MaxTokens, msg.GetMaxModelLen(), rec.Model)
+		if err != nil {
+			return err
+		}
+		if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("context limit tuple is not a strike")
+		}
+		return sm.verifyContextLimitSigs(msg, rec)
+	})
+}
+
+func (sm *StateMachine) applyEmptyResponse(msg *types.MsgEmptyResponse) error {
+	return sm.applyCancelProof(msg.GetInferenceId(), "empty_response", func(rec *types.InferenceRecord) error {
+		if msg.GetEscrowId() != sm.state.EscrowID {
+			return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.GetEscrowId())
+		}
+		sum := sha256.Sum256(msg.GetPayload())
+		if !bytes.Equal(sum[:], rec.ResponseHash) {
+			return fmt.Errorf("empty response hash does not match")
+		}
+		if !ResponseHasNoTokens(msg.GetPayload()) {
+			return fmt.Errorf("empty response has content tokens")
+		}
+		return nil
+	})
+}
+
+func (sm *StateMachine) verifyContextLimitSigs(msg *types.MsgContextLimit, rec *types.InferenceRecord) error {
+	content := &types.ContextLimitGradeContent{
+		EscrowId:    msg.GetEscrowId(),
+		InferenceId: msg.GetInferenceId(),
+		Branch:      msg.GetBranch(),
+		Rendered:    msg.GetRendered(),
+		MaxModelLen: msg.GetMaxModelLen(),
+		MaxTokens:   msg.GetMaxTokens(),
+		PromptHash:  append([]byte(nil), msg.GetPromptHash()...),
+	}
+	data, err := types.CanonicalSignedBytes(content)
+	if err != nil {
+		return fmt.Errorf("marshal context limit grade: %w", err)
+	}
+	weight := uint32(0)
+	seen := make(map[string]bool, len(msg.GetSigs()))
+	for _, sig := range msg.GetSigs() {
+		voterAddr, ok := sm.slotToAddress[sig.GetVoterSlot()]
+		if !ok {
+			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, sig.GetVoterSlot())
+		}
+		if seen[voterAddr] {
+			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, sig.GetVoterSlot())
+		}
+		seen[voterAddr] = true
+		if voterAddr == sm.slotToAddress[rec.ExecutorSlot] {
+			return types.ErrSelfValidation
+		}
+		recovered, err := sm.verifier.RecoverAddress(data, sig.GetSignature())
+		if err != nil {
+			return fmt.Errorf("%w: grade from slot %d: %v", types.ErrInvalidVoteSig, sig.GetVoterSlot(), err)
+		}
+		if !sm.hostSignerAllowedLocked(sig.GetVoterSlot(), recovered) {
+			return fmt.Errorf("%w: grade from slot %d: expected %s, got %s",
+				types.ErrInvalidVoteSig, sig.GetVoterSlot(), voterAddr, recovered)
+		}
+		weight += sm.addressToSlotCount[voterAddr]
+	}
+	threshold := sm.state.Config.VoteThreshold
+	if weight <= threshold {
+		return fmt.Errorf("%w: need >%d grade signatures, got %d", types.ErrInsufficientVotes, threshold, weight)
+	}
+	return nil
+}
+
 func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -2035,6 +2154,9 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.InferenceId)
 		}
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
+	}
+	if err := refuseCancelled(rec); err != nil {
+		return err
 	}
 	if rec.Status != types.StatusFinished {
 		return fmt.Errorf("%w: error-miss requires finished, got %d", types.ErrInvalidTransition, rec.Status)
@@ -2094,68 +2216,295 @@ func (sm *StateMachine) applySignedError(msg *types.MsgSignedError) error {
 		}
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.GetInferenceId())
 	}
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
 	if rec.Status != types.StatusFinished {
 		return fmt.Errorf("%w: signed error requires finished, got %d", types.ErrInvalidTransition, rec.Status)
 	}
-	frame := msg.GetFrame()
-	if frame.GetInferenceId() != msg.GetInferenceId() {
+	span := msg.GetSpan()
+	if len(msg.GetEvent()) > types.MaxSignedErrorProofBytes || len(msg.GetResponse()) > types.MaxSignedErrorProofBytes {
+		return ErrSignedErrorOversize
+	}
+	if span.GetCur().GetInferenceId() != msg.GetInferenceId() {
 		return fmt.Errorf("signed error frame inference does not match")
+	}
+	if !bytes.Equal(msg.GetEvent(), span.GetSpanBytes()) {
+		return fmt.Errorf("signed error event does not match the span")
 	}
 	allowed := func(addr string) bool {
 		return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
 	}
-	if err := CheckSignedError(sm.state.EscrowID, rec.PromptHash, rec.ResponseHash, rec.ServedHash, msg.GetEvent(), msg.GetResponse(), frame, allowed); err != nil {
+	if err := CheckSignedError(sm.state.EscrowID, rec.PromptHash, rec.ResponseHash, rec.ServedHash, span, msg.GetResponse(), allowed); err != nil {
 		return err
 	}
-	if err := sm.missFinishedLocked(rec, msg.GetInferenceId(), "signed_error"); err != nil {
+	if SpanIsContextLength(span.GetSpanBytes()) {
+		return fmt.Errorf("context length is proved by the render check")
+	}
+	if err := sm.failFinishedLocked(rec, msg.GetInferenceId(), "signed_error"); err != nil {
 		return err
 	}
 	return sm.updateCommittedEntryLocked(msg.GetInferenceId(), rec)
 }
 
 func (sm *StateMachine) applyEmptyChunk(msg *types.MsgEmptyChunk) error {
-	rec, ok := sm.inferenceForWriteLocked(msg.GetInferenceId())
-	if !ok {
-		if sm.isInferenceEvictedFromLive(msg.GetInferenceId()) {
-			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, msg.GetInferenceId())
+	return sm.applyCancelProof(msg.GetInferenceId(), types.StructuralStrikeKindLabel(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK), func(rec *types.InferenceRecord) error {
+		span := msg.GetSpan()
+		if err := sm.requireProofEscrow(msg.GetEscrowId(), span); err != nil {
+			return err
 		}
-		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.GetInferenceId())
+		if len(span.GetSpanBytes()) > types.RevealedChunkCap(sm.state.Config.ChatFrameJoin) {
+			return fmt.Errorf("empty chunk exceeds the chunk cap")
+		}
+		if cur := span.GetCur(); cur.GetInferenceId() != msg.GetInferenceId() {
+			return fmt.Errorf("empty chunk span inference does not match")
+		}
+		allowed := func(addr string) bool {
+			return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+		}
+		fault, err := EmptyChunkFault(span, rec.PromptHash, sm.state.Config.ChatFrameJoin, allowed)
+		if err != nil {
+			return err
+		}
+		if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("empty chunk span is not a strike")
+		}
+		return nil
+	})
+}
+
+func (sm *StateMachine) applySignedCount(msg *types.MsgSignedCount) error {
+	return sm.applyCancelProof(msg.GetInferenceId(), "signed_count", func(rec *types.InferenceRecord) error {
+		span := msg.GetSpan()
+		if err := sm.requireProofEscrow(msg.GetEscrowId(), span); err != nil {
+			return err
+		}
+		budget := types.SpanEvidenceBudget(sm.state.Config.ChatFrameJoin, sm.state.Config.ChatFrameSignEvery)
+		if len(span.GetSpanBytes()) > budget {
+			return fmt.Errorf("signed count exceeds the evidence budget")
+		}
+		if cur := span.GetCur(); cur.GetInferenceId() != msg.GetInferenceId() {
+			return fmt.Errorf("signed count span inference does not match")
+		}
+		allowed := func(addr string) bool {
+			return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+		}
+		fault, err := SignedCountFault(span, rec.PromptHash, budget, allowed)
+		if err != nil {
+			return err
+		}
+		if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("signed count span is not a strike")
+		}
+		return nil
+	})
+}
+
+func (sm *StateMachine) applyTokenCount(msg *types.MsgTokenCount) error {
+	return sm.applyCancelProof(msg.GetInferenceId(), "token_count", func(rec *types.InferenceRecord) error {
+		frame := msg.GetFrame()
+		if msg.GetEscrowId() != sm.state.EscrowID {
+			return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.GetEscrowId())
+		}
+		if frame.GetEscrowId() != sm.state.EscrowID {
+			return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, frame.GetEscrowId())
+		}
+		if rec.Status != types.StatusFinished {
+			return fmt.Errorf("%w: token count requires finished, got %d", types.ErrInvalidTransition, rec.Status)
+		}
+		if frame.GetInferenceId() != msg.GetInferenceId() {
+			return fmt.Errorf("token count frame inference does not match")
+		}
+		allowed := func(addr string) bool {
+			return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+		}
+		fault, err := TokenCountFault(rec.OutputTokens, frame, sm.state.EscrowID, msg.GetInferenceId(), allowed, nil)
+		if err != nil {
+			return err
+		}
+		if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("token count frame is not a strike")
+		}
+		return nil
+	})
+}
+
+func (sm *StateMachine) applyFalseEnd(msg *types.MsgFalseEnd) error {
+	return sm.applyCancelProof(msg.GetInferenceId(), "false_end", func(rec *types.InferenceRecord) error {
+		span := msg.GetSpan()
+		if err := sm.requireProofEscrow(msg.GetEscrowId(), span); err != nil {
+			return err
+		}
+		budget := types.SpanEvidenceBudget(sm.state.Config.ChatFrameJoin, sm.state.Config.ChatFrameSignEvery)
+		if len(span.GetSpanBytes()) > budget {
+			return fmt.Errorf("false end exceeds the evidence budget")
+		}
+		if cur := span.GetCur(); cur.GetInferenceId() != msg.GetInferenceId() {
+			return fmt.Errorf("false end span inference does not match")
+		}
+		allowed := func(addr string) bool {
+			return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+		}
+		fault, err := FalseEndFault(span, rec.PromptHash, budget, allowed)
+		if err != nil {
+			return err
+		}
+		if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			return fmt.Errorf("false end span is not a strike")
+		}
+		return nil
+	})
+}
+
+// requireProofEscrow binds a cancel proof to this session. The message escrow
+// and the signed frame's escrow both have to be the session escrow. A span
+// signed for another escrow still verifies on its own, because the chunk
+// hash chain is seeded from the frame.
+func (sm *StateMachine) requireProofEscrow(msgEscrow string, span *types.ChatFrameSpanEvidence) error {
+	if msgEscrow != sm.state.EscrowID {
+		return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msgEscrow)
 	}
-	switch rec.Status {
-	case types.StatusStarted, types.StatusFinished:
-	case types.StatusValidated, types.StatusChallenged, types.StatusInvalidated:
-		return fmt.Errorf("%w: empty chunk refuses status %d", types.ErrInvalidTransition, rec.Status)
-	default:
-		return fmt.Errorf("%w: empty chunk requires started or finished, got %d", types.ErrInvalidTransition, rec.Status)
+	if cur := span.GetCur(); cur.GetEscrowId() != sm.state.EscrowID {
+		return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, cur.GetEscrowId())
 	}
-	span := msg.GetSpan()
-	if len(span.GetSpanBytes()) > types.RevealedChunkCap(sm.state.Config.ChatFrameJoin) {
-		return fmt.Errorf("empty chunk exceeds the chunk cap")
+	if prev := span.GetPrev(); prev != nil && len(prev.GetContentHash()) > 0 && prev.GetEscrowId() != sm.state.EscrowID {
+		return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, prev.GetEscrowId())
 	}
-	if cur := span.GetCur(); cur.GetInferenceId() != msg.GetInferenceId() {
-		return fmt.Errorf("empty chunk span inference does not match")
+	return nil
+}
+
+// applyCancelProof is the shared close for MsgEmptyChunk, MsgSignedCount,
+// MsgFalseEnd, and MsgTokenCount. The first proof in a diff cancels. A later
+// proof in that same diff is a no-op: it does not refund again, and it does
+// not fail the diff. A proof in a later diff still finds Cancelled final.
+func (sm *StateMachine) applyCancelProof(inferenceID uint64, kind string, prove func(*types.InferenceRecord) error) error {
+	rec, ok := sm.inferenceForWriteLocked(inferenceID)
+	if !ok {
+		if sm.isInferenceEvictedFromLive(inferenceID) {
+			return fmt.Errorf("%w: inference %d is sealed", types.ErrInvalidTransition, inferenceID)
+		}
+		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, inferenceID)
 	}
-	allowed := func(addr string) bool {
-		return sm.hostSignerAllowedLocked(rec.ExecutorSlot, addr)
+	if rec.Status == types.StatusCancelled && sm.cancelledEarlierInApplyLocked(inferenceID) {
+		return nil
 	}
-	fault, err := EmptyChunkFault(span, rec.PromptHash, allowed)
-	if err != nil {
+	if err := admitCancelLocked(rec); err != nil {
 		return err
 	}
-	if fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
-		return fmt.Errorf("empty chunk span is not a strike")
+	if err := prove(rec); err != nil {
+		return err
 	}
-	if err := sm.invalidateLocked(rec); err != nil {
+	if err := sm.cancelFromProofLocked(rec, inferenceID, kind); err != nil {
 		return err
 	}
 	sm.noteStructuralStrikeLocked(structuralStrikeNote{
-		kind:            types.StructuralStrikeKindLabel(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK),
+		kind:            kind,
 		escrowID:        sm.state.EscrowID,
-		inferenceID:     msg.GetInferenceId(),
+		inferenceID:     inferenceID,
 		executorSlot:    rec.ExecutorSlot,
 		executorAddress: sm.slotToAddress[rec.ExecutorSlot],
 	})
-	return sm.updateCommittedEntryLocked(msg.GetInferenceId(), rec)
+	return sm.updateCommittedEntryLocked(inferenceID, rec)
+}
+
+// cancelledEarlierInApplyLocked reports that this diff already set Cancelled.
+// The journal keeps the record from before the first write. A later diff
+// journals a record that is already Cancelled, so that proof is still refused.
+func (sm *StateMachine) cancelledEarlierInApplyLocked(id uint64) bool {
+	j := sm.journal
+	if j == nil {
+		return false
+	}
+	slot, ok := j.inferences.pre[id]
+	if !ok || !slot.ok || slot.v == nil {
+		return false
+	}
+	return slot.v.Status != types.StatusCancelled
+}
+
+func admitCancelLocked(rec *types.InferenceRecord) error {
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+		return nil
+	default:
+		return fmt.Errorf("%w: cancel requires a live inference, got %d", types.ErrInvalidTransition, rec.Status)
+	}
+}
+
+func (sm *StateMachine) cancelFromProofLocked(rec *types.InferenceRecord, inferenceID uint64, reason string) error {
+	if rec.Status == types.StatusCancelled {
+		return fmt.Errorf("%w: cancelled is final", types.ErrInvalidTransition)
+	}
+	fromStarted := rec.Status == types.StatusStarted
+	rec.Status = types.StatusCancelled
+	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
+	hs.Cancelled++
+	if fromStarted {
+		sm.state.Balance += rec.ReservedCost
+		logging.Debug("inference -> cancelled", "subsystem", "state",
+			"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
+		return nil
+	}
+	sm.state.Balance += rec.ActualCost
+	if hs.Cost < rec.ActualCost {
+		hs.Cost = 0
+	} else {
+		hs.Cost -= rec.ActualCost
+	}
+	if hs.Finished > 0 {
+		hs.Finished--
+	}
+	if passes := rec.ValidatedBy.Count(); hs.Validated < passes {
+		hs.Validated = 0
+	} else {
+		hs.Validated -= passes
+	}
+	logging.Debug("inference -> cancelled", "subsystem", "state",
+		"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
+	return nil
+}
+
+func refuseCancelled(rec *types.InferenceRecord) error {
+	if rec == nil {
+		return nil
+	}
+	switch rec.Status {
+	case types.StatusCancelled:
+		return fmt.Errorf("%w: cancelled is final", types.ErrInvalidTransition)
+	case types.StatusFailed:
+		return fmt.Errorf("%w: failed is final", types.ErrInvalidTransition)
+	default:
+		return nil
+	}
+}
+
+func (sm *StateMachine) failFinishedLocked(rec *types.InferenceRecord, inferenceID uint64, reason string) error {
+	if err := refuseCancelled(rec); err != nil {
+		return err
+	}
+	rec.Status = types.StatusFailed
+	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
+	hs.Failed++
+	sm.state.Balance += rec.ActualCost
+	if hs.Cost < rec.ActualCost {
+		hs.Cost = 0
+	} else {
+		hs.Cost -= rec.ActualCost
+	}
+	if hs.Finished > 0 {
+		hs.Finished--
+	}
+	if passes := rec.ValidatedBy.Count(); hs.Validated < passes {
+		hs.Validated = 0
+	} else {
+		hs.Validated -= passes
+	}
+	logging.Debug("inference -> failed", "subsystem", "state",
+		"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
+	return nil
 }
 
 func (sm *StateMachine) missFinishedLocked(rec *types.InferenceRecord, inferenceID uint64, reason string) error {

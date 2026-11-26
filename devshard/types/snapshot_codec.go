@@ -36,6 +36,8 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 			CompletedValidations: stats.CompletedValidations,
 			Validated:            stats.Validated,
 			Finished:             stats.Finished,
+			Cancelled:            stats.Cancelled,
+			Failed:               stats.Failed,
 		}
 	}
 
@@ -117,6 +119,8 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 			CompletedValidations: stats.CompletedValidations,
 			Validated:            stats.Validated,
 			Finished:             stats.Finished,
+			Cancelled:            stats.Cancelled,
+			Failed:               stats.Failed,
 		}
 	}
 

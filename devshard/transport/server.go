@@ -179,7 +179,7 @@ func WithReceiptDelay(delay time.Duration) ServerOption {
 	return func(s *Server) { s.receiptDelay = delay }
 }
 
-// WithChallengeVoteStore keeps the first signed vote per escrow, inference, and kind.
+// WithChallengeVoteStore keeps the first signed vote per escrow, inference, kind, and Finish hash.
 func WithChallengeVoteStore(store host.ChallengeVoteStore) ServerOption {
 	return func(s *Server) { s.challengeVotes = store }
 }
@@ -812,6 +812,9 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 // ServeVerifyChallenge applies catch-up diffs, then dispatches the kind.
 // The caller must already have restricted the request to the escrow owner.
 func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRequest) (*VerifyChallengeResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(req.Diffs) > 0 {
 		diffs, err := decodeDiffsJSON(req.Diffs)
 		if err != nil {
@@ -822,18 +825,6 @@ func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRe
 	if cause := host.SpanBudgetCause(s.host.SpanEvidenceBudget(), req.Evidence); cause != "" {
 		return &VerifyChallengeResponse{Status: host.ChallengeStatusReject, RejectCause: cause}, nil
 	}
-	if s.challengeVotes != nil {
-		kept, ok, err := s.challengeVotes.Get(ctx, s.host.EscrowID(), req.InferenceID, req.Kind)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			if s.host.InferenceSealed(req.InferenceID) {
-				return &VerifyChallengeResponse{Status: host.ChallengeStatusReject, RejectCause: host.ChallengeCauseSealed}, nil
-			}
-			return &VerifyChallengeResponse{Status: host.ChallengeStatusVote, Vote: kept}, nil
-		}
-	}
 	st := s.host.SnapshotState()
 	var rec *types.InferenceRecord
 	if live := st.Inferences[req.InferenceID]; live != nil {
@@ -843,6 +834,7 @@ func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRe
 	decision, err := host.DecideChallenge(
 		s.host.EscrowID(), req.InferenceID, rec, s.host.InferenceSealed(req.InferenceID),
 		req.Kind, req.Evidence, finishFromTx(req.FinishTx), s.host, s.host.Signer(), s.host.PrimarySlot(), s.challengeVotes,
+		s.host.ExecutorSignerAllowed(rec), s.host.SpanEvidenceBudget(),
 	)
 	if err != nil {
 		return nil, err

@@ -184,6 +184,8 @@ var inferenceStatusName = map[types.InferenceStatus]string{
 	types.StatusValidated:   "validated",
 	types.StatusInvalidated: "invalidated",
 	types.StatusTimedOut:    "timed_out",
+	types.StatusCancelled:   "cancelled",
+	types.StatusFailed:      "failed",
 }
 
 // Proxy is the OpenAI-compatible HTTP proxy backed by a devshard session.

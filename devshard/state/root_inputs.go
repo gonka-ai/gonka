@@ -59,6 +59,10 @@ type RootHostStat struct {
 	Cost                 uint64 `json:"cost"`
 	RequiredValidations  uint32 `json:"required_validations"`
 	CompletedValidations uint32 `json:"completed_validations"`
+	Validated            uint32 `json:"validated"`
+	Finished             uint32 `json:"finished"`
+	Cancelled            uint32 `json:"cancelled"`
+	Failed               uint32 `json:"failed"`
 }
 
 // RootDivergenceError is the post_state_root mismatch plus the host inputs
@@ -174,6 +178,10 @@ func rootHostStats(src map[uint32]*types.HostStats) []RootHostStat {
 			Cost:                 s.Cost,
 			RequiredValidations:  s.RequiredValidations,
 			CompletedValidations: s.CompletedValidations,
+			Validated:            s.Validated,
+			Finished:             s.Finished,
+			Cancelled:            s.Cancelled,
+			Failed:               s.Failed,
 		})
 	}
 	return out
@@ -249,7 +257,7 @@ func formatWarmKeys(keys map[uint32]string) string {
 func formatHostStats(stats []RootHostStat) string {
 	parts := make([]string, 0, len(stats))
 	for _, s := range stats {
-		parts = append(parts, fmt.Sprintf("%d:%d:%d:%d:%d:%d", s.Slot, s.Missed, s.Invalid, s.Cost, s.RequiredValidations, s.CompletedValidations))
+		parts = append(parts, fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%d:%d:%d", s.Slot, s.Missed, s.Invalid, s.Cost, s.RequiredValidations, s.CompletedValidations, s.Validated, s.Finished, s.Cancelled, s.Failed))
 	}
 	return strings.Join(parts, ",")
 }

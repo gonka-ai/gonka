@@ -65,6 +65,7 @@ func TestMarshalSettlement_RoundTrip(t *testing.T) {
 		parsedHostStats[hs.SlotID] = &types.HostStats{
 			Missed: hs.Missed, Invalid: hs.Invalid, Cost: hs.Cost,
 			RequiredValidations: hs.RequiredValidations, CompletedValidations: hs.CompletedValidations,
+			Validated: hs.Validated, Finished: hs.Finished, Cancelled: hs.Cancelled, Failed: hs.Failed,
 		}
 	}
 	hsHash, err := state.ComputeHostStatsHash(parsedHostStats)
@@ -126,6 +127,7 @@ func TestMarshalSettlement_KotlinReserialize(t *testing.T) {
 		parsedHostStats[hs.SlotID] = &types.HostStats{
 			Missed: hs.Missed, Invalid: hs.Invalid, Cost: hs.Cost,
 			RequiredValidations: hs.RequiredValidations, CompletedValidations: hs.CompletedValidations,
+			Validated: hs.Validated, Finished: hs.Finished, Cancelled: hs.Cancelled, Failed: hs.Failed,
 		}
 	}
 	hsHash, err := state.ComputeHostStatsHash(parsedHostStats)

@@ -51,6 +51,9 @@ message ChatFrame {
   // that hash through the content-hash chain. A trailer with no new bytes
   // does not enter a chunk hash.
   int64 timestamp_unix_ms = 5;
+  // end_of_stream is set with sig on the frame that ends the hashed stream.
+  // The signature binds it. An intermediate frame leaves it false.
+  bool end_of_stream = 6;
 }
 
 message HeightSyncSection {
@@ -130,8 +133,9 @@ message VerifyChallengeRequest {
   bytes finish_tx = 5;
 }
 
-// VerifyChallengeResponse is pending, reject(cause), or a signed vote.
-// status is "pending", "reject", or "vote". NONE and STRIKE votes are signed.
+// VerifyChallengeResponse is pending, accepted, reject(cause), or a signed vote.
+// status is "pending", "accepted", "reject", or "vote". "accepted" is the
+// VALIDATION acknowledgement and carries no vote. NONE and STRIKE votes are signed.
 message VerifyChallengeResponse {
   string status = 1;
   string reject_cause = 2;

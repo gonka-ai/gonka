@@ -60,13 +60,17 @@ func setupSessionWithOptions(t *testing.T, numHosts int, balance uint64, grace u
 
 func setupSessionWithEngine(t *testing.T, numHosts int, balance uint64, grace uint64, engines []devshard.InferenceEngine) (*Session, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 	t.Helper()
+	return setupSessionWithEngineConfig(t, numHosts, balance, grace, engines, testutil.DefaultConfig(numHosts))
+}
+
+func setupSessionWithEngineConfig(t *testing.T, numHosts int, balance uint64, grace uint64, engines []devshard.InferenceEngine, config types.SessionConfig) (*Session, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
+	t.Helper()
 	hosts := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range hosts {
 		hosts[i] = testutil.MustGenerateKey(t)
 	}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
-	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
 	// Create hosts.

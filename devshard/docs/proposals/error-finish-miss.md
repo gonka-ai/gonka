@@ -321,6 +321,121 @@ restored by the **full `ReservedCost`** (`surplus` at finish + `ActualCost`
 here), identical to the refused/execution paths, and `HostStats.Cost` is back to
 its pre-finish value.
 
+### Paid validation
+
+Same ledger as Start and Finish. A check with no `MsgPayValidation` does not
+move `Balance` or `Cost`. Finish, the owed-validation worker, and the
+empty-stream path do not submit that tx. [Step 14](../unified-gateway-challenge-plan.md#step-14-case-3-gateway-paid-trigger)
+adds the tx. The branches below are the accounting.
+
+Validation runs prefill only. The count is the finished record's input plus
+its output. Both are input. `TokenPrice` is the inference token price. Prefill
+of that sequence is one eighth of it.
+
+```
+ValidationPrefillDivisor = 8
+tokens = InputTokens + OutputTokens
+V = floor(tokens × TokenPrice / ValidationPrefillDivisor)
+```
+
+`floor` is integer division. `tokens × TokenPrice` is the inference bill for
+those same counts (`ActualCost` before the `ReservedCost` cap). The `/ 8`
+remainder is never frozen. If `tokens` or `V` does not fit in `uint64`, the
+pay tx is refused and nothing is frozen.
+
+`ValidationReserved` holds `V` while the check is open. `0` means nothing is
+held. `ValidationAccounted` becomes true when the pay tx is accepted and stays
+true. Both are proto3 zeros. A record that never pays hashes as before. A
+non-zero `ValidationReserved` is part of the hash.
+
+**Apply `MsgPayValidation`.** The amount is not a field of the tx. Apply
+computes `V`. The first matching branch wins.
+
+```
+if Phase != Active:
+  refuse
+else if the inference is missing or sealed:
+  refuse
+else if Status != Finished:
+  refuse
+else if ValidationAccounted:
+  refuse
+else if ValidationReserved != 0:
+  refuse
+else if tokens or V overflows uint64:
+  refuse
+else if V == 0:
+  refuse
+else if Balance < V:
+  refuse
+else:
+  Balance = Balance - V
+  ValidationReserved = V
+  ValidationAccounted = true
+```
+
+`V == 0` is a record with no tokens, or `TokenPrice == 0`. An empty-stream
+cancel, a legal over-limit refusal, an abstain, and a render error do not run
+prefill, so they do not submit this tx.
+
+**Who is paid.** `S` is the set of addresses that own at least one slot bit
+set in `ValidatedBy`. The executor is not in `S`. Slot weight still decides
+`VotesValid` and `VotesInvalid`. It does not decide the share.
+
+```
+n = |S|
+slot(A) = the lowest slot id owned by A that is set in ValidatedBy
+share = floor(ValidationReserved / n)
+remainder = ValidationReserved mod n
+```
+
+Credit `share` once, to `HostStats[slot(A)].Cost`, walking `S` by ascending
+`slot(A)`. Then `Balance = Balance + remainder` and `ValidationReserved = 0`.
+`ValidationAccounted` stays true. Settlement pays `Cost` and returns the rest
+of `Balance`, including `remainder`, to the caller.
+
+**Payout.** Run after the inference accounting of the same tx. The first
+matching branch wins.
+
+```
+if ValidationReserved == 0:
+  pay no validator
+else if this tx is MsgValidation, Status is Finished, and Valid == true:
+  n = 1
+  HostStats[ValidatorSlot].Cost += ValidationReserved
+  ValidationReserved = 0
+else if this tx sets Status to Invalidated or Status to Validated:
+  if n == 0:
+    Balance += ValidationReserved
+    ValidationReserved = 0
+  else:
+    pay share to each address in S
+    Balance += remainder
+    ValidationReserved = 0
+else if settle or seal runs while ValidationReserved != 0
+        and Status is Finished or Challenged:
+  Balance += ValidationReserved
+  ValidationReserved = 0
+```
+
+The clean pass is the `n = 1` branch. That one host receives `V`. A later
+`MsgValidation` finds `ValidationReserved == 0` and adds nothing.
+
+A challenge that closes pays every address that voted, including a host that
+voted the other way. Invalidation and a challenge that ends `Validated` use
+the same split.
+
+Invalidation keeps the existing inference refund, independent of `V`:
+
+```
+Balance += ActualCost
+executor HostStats.Cost -= ActualCost, floored at 0
+```
+
+The caller gets the inference payment back. The caller does not get `V` back,
+except `remainder`. A challenge that ends `Validated` leaves `ActualCost` on
+the executor. The caller paid the inference and the validation.
+
 ### Everything downstream is already correct
 
 | Behaviour | Why no change is needed |

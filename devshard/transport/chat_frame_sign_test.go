@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +16,12 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"common/completionapi"
+
 	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
 )
 
@@ -26,18 +31,20 @@ type sentFrame struct {
 	streamBytes uint64
 	tokenCount  uint64
 	timestamp   int64
+	endOfStream bool
 }
 
 const testChunkTime int64 = 1_700_000_000_000
 
 func newRecordingSink(frames *[]sentFrame) *ChatFrameSink {
-	return NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error {
+	return NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, endOfStream bool) error {
 		*frames = append(*frames, sentFrame{
 			chunk:       append([]byte(nil), chunk...),
 			sig:         append([]byte(nil), sig...),
 			streamBytes: streamBytes,
 			tokenCount:  tokenCount,
 			timestamp:   timestampUnixMs,
+			endOfStream: endOfStream,
 		})
 		return nil
 	})
@@ -121,12 +128,120 @@ func (f *frameFeed) Read(p []byte) (int, error) {
 		}
 		frame := f.frames[0]
 		f.frames = f.frames[1:]
-		f.verifier.Frame(frame.sig, frame.streamBytes, frame.tokenCount, frame.timestamp)
+		f.verifier.Frame(frame.sig, frame.streamBytes, frame.tokenCount, frame.timestamp, frame.endOfStream)
 		f.buf = frame.chunk
 	}
 	n := copy(p, f.buf)
 	f.buf = f.buf[n:]
 	return n, nil
+}
+
+func TestChatFrameVerifier_ErrorBeforeFirstTokenIsSigned(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	var frames []sentFrame
+	sink := newRecordingSink(&frames)
+	sink.SignFrames(nil, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+	errLine := `data: {"error":{"message":"boom","type":"server_error"}}`
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
+	require.NoError(t, relaySSELines(errLine+"\n\n", sink))
+	require.NoError(t, sink.Close())
+
+	var sawError bool
+	var signed int
+	prev := ""
+	for i := range frames {
+		cur := inflateSent(t, frames[:i+1])
+		if strings.Contains(cur[len(prev):], errLine) {
+			sawError = true
+			require.NotEmpty(t, frames[i].sig)
+		}
+		if len(frames[i].sig) > 0 {
+			signed++
+		}
+		prev = cur
+	}
+	require.True(t, sawError)
+	require.GreaterOrEqual(t, signed, 2)
+
+	allowed := func(addr string) bool { return addr == key.Address() }
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allowed)
+	_, check := readFrames(t, v, frames)
+	require.Empty(t, check.Invalid)
+	snap := v.EvidenceSnapshot()
+	require.NotNil(t, snap.ErrorSpan)
+	require.NotEmpty(t, snap.ErrorSpan.GetPrev().GetSig())
+	envelope, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{errLine}})
+	require.NoError(t, err)
+	sum := sha256.Sum256(envelope)
+	require.NoError(t, state.CheckSignedError("escrow-1", testPromptHash, sum[:], nil, snap.ErrorSpan, envelope, allowed))
+}
+
+func TestChatFrameSink_DoneAfterReceiptSendsNoDoneChunk(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	var frames []sentFrame
+	sink := newRecordingSink(&frames)
+	sink.SignFrames(nil, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	require.NotContains(t, inflateSent(t, frames), "data: [DONE]")
+	require.Equal(t, 1, signedCount(frames))
+}
+
+func TestChatFrameVerifier_ErrorAfterReceiptChainsFromTheReceipt(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	var frames []sentFrame
+	sink := newRecordingSink(&frames)
+	sink.SignFrames(nil, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+	contentLine := `data: {"choices":[{"delta":{"content":"Hi"}}]}`
+	errLine := `data: {"error":{"message":"boom","type":"server_error"}}`
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
+	require.NoError(t, relaySSELines(contentLine+"\n\n", sink))
+	require.NoError(t, relaySSELines(errLine+"\n\n", sink))
+	require.NoError(t, sink.Close())
+
+	allowed := func(addr string) bool { return addr == key.Address() }
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allowed)
+	plain, check := readFrames(t, v, frames)
+	require.Empty(t, check.Invalid)
+	snap := v.EvidenceSnapshot()
+	require.NotNil(t, snap.ErrorSpan)
+	require.NotEmpty(t, snap.ErrorSpan.GetPrev().GetSig())
+	require.NotEmpty(t, snap.ErrorSpan.GetPrev().GetContentHash())
+
+	envelope, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{contentLine, errLine}})
+	require.NoError(t, err)
+	sum := sha256.Sum256(envelope)
+	require.NoError(t, state.CheckSignedError("escrow-1", testPromptHash, sum[:], nil, snap.ErrorSpan, envelope, allowed))
+
+	seeded := types.ChatFrameCombine(types.ChatFrameSeed("escrow-1", 1, testPromptHash), [][]byte{types.ChatFrameChunkHash([]byte(plain), 0)})
+	require.NotEqual(t, seeded, snap.ErrorSpan.GetCur().GetContentHash())
+}
+
+func readFrames(t *testing.T, v *ChatFrameVerifier, frames []sentFrame) (string, host.ChatFrameCheck) {
+	t.Helper()
+	r := &frameFeed{frames: frames, verifier: v}
+	gz, err := gzip.NewReader(r)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	buf := make([]byte, 7)
+	for {
+		n, err := gz.Read(buf)
+		if n > 0 {
+			v.Write(buf[:n])
+			out.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+	}
+	noteFinishedEvents(v, out.Bytes())
+	v.Close()
+	return out.String(), v.Check()
 }
 
 func signedCount(frames []sentFrame) int {
@@ -141,7 +256,7 @@ func signedCount(frames []sentFrame) int {
 
 func TestChatFramePreimage_OmitsSeqAndStreamBytes(t *testing.T) {
 	contentHash := bytes.Repeat([]byte{9}, 32)
-	preimage, err := chatFramePreimage("escrow-1", 7, contentHash, 11)
+	preimage, err := chatFramePreimage("escrow-1", 7, contentHash, 11, false)
 	require.NoError(t, err)
 	require.True(t, bytes.HasPrefix(preimage, []byte(types.DomainChatFrame)))
 	body := preimage[len(types.DomainChatFrame):]
@@ -158,7 +273,7 @@ func TestChatFramePreimage_OmitsSeqAndStreamBytes(t *testing.T) {
 	for i := 0; i < fields.Len(); i++ {
 		names = append(names, string(fields.Get(i).Name()))
 	}
-	require.Equal(t, []string{"escrow_id", "inference_id", "content_hash", "token_count"}, names)
+	require.Equal(t, []string{"escrow_id", "inference_id", "content_hash", "token_count", "end_of_stream"}, names)
 
 	var nums []protowire.Number
 	rest := body
@@ -173,16 +288,24 @@ func TestChatFramePreimage_OmitsSeqAndStreamBytes(t *testing.T) {
 	}
 	require.Equal(t, []protowire.Number{1, 2, 3, 4}, nums)
 
-	other, err := chatFramePreimage("escrow-1", 7, contentHash, 12)
+	other, err := chatFramePreimage("escrow-1", 7, contentHash, 12, false)
 	require.NoError(t, err)
 	require.NotEqual(t, preimage, other, "token_count is inside the preimage")
+	ended, err := chatFramePreimage("escrow-1", 7, contentHash, 11, true)
+	require.NoError(t, err)
+	require.NotEqual(t, preimage, ended, "end_of_stream is inside the preimage")
 }
 
 func TestChatFrameSink_DefaultJoinAndSignConstants(t *testing.T) {
 	require.Equal(t, 5, DefaultChatFrameJoin)
 	require.Equal(t, 13, DefaultChatFrameSignEvery)
+	require.Equal(t, 64, MaxChatFrameJoin)
+	require.Equal(t, int(types.MaxChatFrameJoin), MaxChatFrameJoin)
 	require.Equal(t, DefaultChatFrameJoin, chatFrameJoin(nil))
 	require.Equal(t, DefaultChatFrameSignEvery, chatFrameSignEvery(nil))
+	require.Equal(t, 2, chatFrameJoin(&host.ChatFrameSchedule{Join: 2}))
+	require.Equal(t, MaxChatFrameJoin, chatFrameJoin(&host.ChatFrameSchedule{Join: 80}))
+	require.Equal(t, types.RevealedChunkCap(80), types.RevealedChunkCap(uint32(chatFrameJoin(&host.ChatFrameSchedule{Join: 80}))))
 }
 
 type chunkWant struct {
@@ -443,7 +566,7 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 	const padN = 20 << 10
 	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 1}
 
-	t.Run("finished event waits for the next token", func(t *testing.T) {
+	t.Run("finished event is cut before it is signed", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
 		var frames []scheduleFrame
 		sink := newScheduleSink(schedule, key, &frames)
@@ -451,24 +574,24 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 		_, err := sink.Write([]byte(contentEvent(pad)))
 		require.NoError(t, err)
 		require.NoError(t, sink.FlushErr())
-		require.Empty(t, frames, "a finished event larger than 16 KiB waits for the next token")
+		require.NotEmpty(t, frames, "the part of a finished event past 16 KiB leaves immediately")
+		requirePlaintextChunks(t, frames)
+		require.NotEmpty(t, frames[0].sig)
+		require.Zero(t, frames[0].tokens, "the token is counted on the chunk that closes the event")
+		require.Less(t, frames[len(frames)-1].streamBytes, uint64(len(contentEvent(pad))), "the closing bytes stay open until the chunk is sent")
 
 		require.NoError(t, relaySSELines(contentEvent("next"), sink))
-		chunks := contentChunks(t, frames)
-		require.Len(t, chunks, 1)
-		require.Contains(t, chunks[0].text, pad)
-		require.NotContains(t, chunks[0].text, contentMarker("next"))
-		require.NotEmpty(t, chunks[0].frame.sig)
-		require.Equal(t, uint64(1), chunks[0].frame.tokens)
-
+		require.NoError(t, relaySSELines(finishWithCompletion(2), sink))
 		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 		require.NoError(t, sink.Close())
-		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		requirePlaintextChunks(t, frames)
+		text, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
-		require.Equal(t, []uint64{1, 2}, check.TokenCounts)
 		require.Equal(t, uint64(2), check.ContentTokens)
-		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
+		require.Equal(t, uint64(2), check.TokenCounts[len(check.TokenCounts)-1])
+		require.Equal(t, 1, strings.Count(text, pad))
+		require.Contains(t, text, contentMarker("next"))
 	})
 
 	t.Run("non-streaming body", func(t *testing.T) {
@@ -483,18 +606,17 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 		require.NoError(t, sink.FlushErr())
 		require.NoError(t, sink.Close())
 
-		chunks := contentChunks(t, frames)
-		require.Len(t, chunks, 1)
-		require.Contains(t, chunks[0].text, pad)
-		require.Contains(t, chunks[0].text, "data: [DONE]")
-		require.NotEmpty(t, chunks[0].frame.sig)
-		require.Equal(t, uint64(1), chunks[0].frame.tokens)
-		require.Equal(t, 1, signedCount(sentOnly(frames)))
+		require.Greater(t, len(frames), 1)
+		requirePlaintextChunks(t, frames)
+		text := inflateSent(t, sentOnly(frames))
+		require.Contains(t, text, pad)
+		require.Contains(t, text, "data: [DONE]")
+		require.Equal(t, uint64(1), lastSignedTokens(frames))
 
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
-		require.Equal(t, []uint64{1}, check.TokenCounts)
+		require.Equal(t, uint64(1), check.TokenCounts[len(check.TokenCounts)-1])
 		require.Equal(t, uint64(1), check.ContentTokens)
 	})
 
@@ -508,32 +630,101 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 		require.GreaterOrEqual(t, len(head), chatGzipCoalesceMax)
 		_, err := sink.Write([]byte(head))
 		require.NoError(t, err)
-		require.Len(t, frames, 1, "a line with no blank line still leaves at 16 KiB")
-		require.Empty(t, frames[0].sig)
+		require.NotEmpty(t, frames, "a line with no blank line still leaves at 16 KiB")
+		requirePlaintextChunks(t, frames)
+		require.NotEmpty(t, frames[0].sig)
 		require.Zero(t, frames[0].tokens)
 
+		held := len(frames)
 		_, err = sink.Write([]byte("\"}}]}\n\n"))
 		require.NoError(t, err)
-		require.Len(t, frames, 1, "the token is held until the chunk closes")
+		require.Len(t, frames, held, "the token is held until the chunk closes")
 
 		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 		require.NoError(t, sink.Close())
-		require.Equal(t, 1, signedCount(sentOnly(frames)))
-		var signed scheduleFrame
-		for _, f := range frames {
-			if len(f.sig) > 0 {
-				signed = f
-			}
-		}
-		require.Equal(t, uint64(1), signed.tokens)
+		require.Greater(t, len(frames), held, "closing the event sends another chunk")
+		requirePlaintextChunks(t, frames)
+		require.Equal(t, uint64(1), lastSignedTokens(frames))
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
-		require.Equal(t, []uint64{1}, check.TokenCounts)
+		require.Equal(t, uint64(1), check.TokenCounts[len(check.TokenCounts)-1])
 		require.Equal(t, uint64(1), check.ContentTokens)
 	})
+}
+
+func TestChatFrameSink_OversizedEventDoesNotBlindEvidence(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: types.DefaultChatFrameJoin, SignEvery: types.DefaultChatFrameSignEvery}
+	budget := types.SpanEvidenceBudget(schedule.Join, schedule.SignEvery)
+	pad := strings.Repeat("q", budget)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(schedule, key, &frames)
+	_, err := sink.Write([]byte(contentEvent(pad)))
+	require.NoError(t, err)
+	require.NoError(t, relaySSELines(finishWithCompletion(1), sink))
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+
+	require.Greater(t, len(contentEvent(pad)), budget)
+	requirePlaintextChunks(t, frames)
+	requireSignatureWindows(t, frames, int(schedule.SignEvery))
+	require.Greater(t, signedCount(sentOnly(frames)), 1, "the event is signed in more than one window")
+
+	allowed := func(addr string) bool { return addr == key.Address() }
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allowed)
+	text, check := readFrames(t, v, sentOnly(frames))
+	require.Empty(t, check.Invalid)
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, uint64(1), check.ContentTokens)
+	require.Equal(t, uint64(1), check.TokenCounts[len(check.TokenCounts)-1])
+	require.Equal(t, 1, strings.Count(text, pad))
+
+	snap := v.EvidenceSnapshot()
+	require.Empty(t, snap.Overflow)
+	require.NotNil(t, snap.Tail)
+	require.True(t, snap.Tail.GetEndOfStream())
+	require.True(t, snap.Complete)
+	require.Empty(t, snap.Violations)
+}
+
+func lastSignedTokens(frames []scheduleFrame) uint64 {
+	var tokens uint64
+	for _, frame := range frames {
+		if len(frame.sig) > 0 {
+			tokens = frame.tokens
+		}
+	}
+	return tokens
+}
+
+func requirePlaintextChunks(t *testing.T, frames []scheduleFrame) {
+	t.Helper()
+	var prev uint64
+	for i, frame := range frames {
+		require.GreaterOrEqual(t, frame.streamBytes, prev, "chunk %d", i)
+		require.LessOrEqual(t, frame.streamBytes-prev, uint64(chatGzipCoalesceMax), "chunk %d plaintext", i)
+		prev = frame.streamBytes
+	}
+}
+
+func requireSignatureWindows(t *testing.T, frames []scheduleFrame, every int) {
+	t.Helper()
+	var prev uint64
+	chunks := 0
+	limit := uint64(every) * uint64(chatGzipCoalesceMax)
+	for _, frame := range frames {
+		chunks++
+		if len(frame.sig) == 0 {
+			continue
+		}
+		require.LessOrEqual(t, chunks, every)
+		require.LessOrEqual(t, frame.streamBytes-prev, limit)
+		prev = frame.streamBytes
+		chunks = 0
+	}
 }
 
 func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
@@ -567,7 +758,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, uint64(3), check.ContentTokens)
-		require.Equal(t, []uint64{1, 3}, check.TokenCounts)
+		require.Equal(t, uint64(3), check.TokenCounts[len(check.TokenCounts)-1])
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 	})
 
@@ -643,7 +834,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, uint64(2), check.ContentTokens)
-		require.Equal(t, []uint64{1, 7}, check.TokenCounts)
+		require.Equal(t, uint64(7), check.TokenCounts[len(check.TokenCounts)-1])
 	})
 
 	t.Run("lied count still mismatches", func(t *testing.T) {
@@ -651,11 +842,11 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		body := contentEvent("Hi") + line + "\n" + contentEvent("after") + "data: [DONE]\n\n"
 		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 		signer.add([]byte(body))
-		sig, n, err := signer.sign(0, testChunkTime)
+		sig, n, err := signer.sign(0, testChunkTime, false)
 		require.NoError(t, err)
 
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-		v.Frame(sig, n, 0, testChunkTime)
+		v.Frame(sig, n, 0, testChunkTime, false)
 		v.Write([]byte(body))
 		noteFinishedEvents(v, []byte(body))
 		v.Close()
@@ -969,7 +1160,7 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	var frames []scheduleFrame
-	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64) error {
+	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64, endOfStream bool) error {
 		frames = append(frames, scheduleFrame{
 			sentFrame: sentFrame{
 				chunk:       append([]byte(nil), chunk...),
@@ -977,6 +1168,7 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 				streamBytes: n,
 				tokenCount:  tokenCount,
 				timestamp:   timestampUnixMs,
+				endOfStream: endOfStream,
 			},
 			tokens: tokenCount,
 		})
@@ -1020,6 +1212,7 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	signed.chunk = []byte("not the gzip chunk")
 
 	evidence := NewChatFrameEvidence("escrow-1", 1, contentHash, signed.tokenCount, signed.sig)
+	evidence.EndOfStream = signed.endOfStream
 	got, err := evidence.Preimage()
 	require.NoError(t, err)
 	require.Equal(t, signer.signedPreimage, got)
@@ -1060,11 +1253,11 @@ func TestChatFrameVerifier_DetectsAWrongTokenCount(t *testing.T) {
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	body := contentEvent("t1") + contentEvent("t2")
 	signer.add([]byte(body))
-	sig, n, err := signer.sign(9, testChunkTime)
+	sig, n, err := signer.sign(9, testChunkTime, false)
 	require.NoError(t, err)
 
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-	v.Frame(sig, n, 9, testChunkTime)
+	v.Frame(sig, n, 9, testChunkTime, false)
 	v.Write([]byte(body))
 	require.Zero(t, v.Check().ContentTokens, "Write hashes the bytes and leaves them uncounted")
 	require.False(t, v.Check().TokenCountMismatch)
@@ -1083,11 +1276,11 @@ func TestChatFrameVerifier_NonJSONCountsAsAContentToken(t *testing.T) {
 	body := "data: not json\n\ndata: [DONE]\n\n"
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	signer.add([]byte(body))
-	sig, n, err := signer.sign(0, testChunkTime)
+	sig, n, err := signer.sign(0, testChunkTime, false)
 	require.NoError(t, err)
 
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
-	v.Frame(sig, n, 0, testChunkTime)
+	v.Frame(sig, n, 0, testChunkTime, false)
 	cr := &countingReader{r: strings.NewReader(body), frames: v}
 	_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), cr, io.Discard, nil)
 	require.NoError(t, err)
@@ -1139,7 +1332,7 @@ func TestChatFrameVerifier_RejectsAWrongSizeSignatureBeforeQueueingIt(t *testing
 	for _, size := range []int{signing.CompactSignatureSize - 1, signing.CompactSignatureSize + 1, 1 << 20} {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 		// Far ahead of the stream, so a queued signature would wait.
-		v.Frame(make([]byte, size), 1<<30, 1, testChunkTime)
+		v.Frame(make([]byte, size), 1<<30, 1, testChunkTime, false)
 		require.Contains(t, v.Check().Invalid, "signature is", "size %d", size)
 		require.Empty(t, v.pending, "size %d", size)
 	}
@@ -1176,7 +1369,7 @@ func TestChatFrameVerifier_DetectsChangedBytes(t *testing.T) {
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == signer.Address() })
 	for _, f := range frames {
 		if len(f.sig) > 0 {
-			v.Frame(f.sig, f.streamBytes, f.tokenCount, f.timestamp)
+			v.Frame(f.sig, f.streamBytes, f.tokenCount, f.timestamp, f.endOfStream)
 		}
 	}
 	v.Write([]byte(tampered))
@@ -1381,7 +1574,7 @@ type textChunk struct {
 
 func newScheduleSink(schedule *host.ChatFrameSchedule, key signing.Signer, frames *[]scheduleFrame) *ChatFrameSink {
 	cs := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
-	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64) error {
+	sink := NewSignedChatFrameSink(func(chunk, sig []byte, n, tokenCount uint64, timestampUnixMs int64, endOfStream bool) error {
 		*frames = append(*frames, scheduleFrame{
 			sentFrame: sentFrame{
 				chunk:       append([]byte(nil), chunk...),
@@ -1389,6 +1582,7 @@ func newScheduleSink(schedule *host.ChatFrameSchedule, key signing.Signer, frame
 				streamBytes: n,
 				tokenCount:  tokenCount,
 				timestamp:   timestampUnixMs,
+				endOfStream: endOfStream,
 			},
 			tokens: tokenCount,
 		})
@@ -1450,6 +1644,7 @@ func TestSignedCount_CloseWithoutDoneIsTail(t *testing.T) {
 	key, frames, _ := signStream(t, schedule, contentEvent("one"), contentEvent("two"), finishWithCompletion(5))
 	signed := signedOnly(frames)
 	require.Equal(t, []uint64{1, 5}, []uint64{signed[0].tokens, signed[1].tokens})
+	require.False(t, signed[len(signed)-1].endOfStream)
 
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 	require.Empty(t, check.Invalid)
@@ -1489,6 +1684,9 @@ func TestSignedCount_FinalFrameBumpsToCompletionTokens(t *testing.T) {
 	signed := signedOnly(frames)
 	require.Len(t, signed, 3)
 	require.Equal(t, uint64(5), signed[2].tokens)
+	require.False(t, signed[0].endOfStream)
+	require.False(t, signed[1].endOfStream)
+	require.True(t, signed[2].endOfStream)
 	end := len(frames) - 1
 	for end >= 0 && len(frames[end].sig) == 0 {
 		end--
@@ -1647,7 +1845,7 @@ func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount u
 	}
 	require.Equal(t, uint64(len(full)), cursor)
 	require.Empty(t, group, "the signature closes the chunk group")
-	preimage, err := chatFramePreimage("escrow-1", 1, prev, tokenCount)
+	preimage, err := chatFramePreimage("escrow-1", 1, prev, tokenCount, frames[end].endOfStream)
 	require.NoError(t, err)
 	require.True(t, signing.VerifyCompact(key.PublicKeyBytes(), preimage, sig), "the signature is over the chunk-hash chain and token count of this prefix")
 }

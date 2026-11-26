@@ -131,6 +131,59 @@ func (SyncState) EnumDescriptor() ([]byte, []int) {
 	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{1}
 }
 
+// ContextLimitBranch is which Case 2 check the hosts graded.
+type ContextLimitBranch int32
+
+const (
+	ContextLimitBranch_CONTEXT_LIMIT_BRANCH_UNSPECIFIED ContextLimitBranch = 0
+	// Recount compares Finish.InputTokens with the rendered prompt length.
+	ContextLimitBranch_CONTEXT_LIMIT_BRANCH_RECOUNT ContextLimitBranch = 1
+	// Context error is a signed context-length refusal. A request that fits
+	// the limit is a strike. A request over the limit is not.
+	ContextLimitBranch_CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR ContextLimitBranch = 2
+)
+
+// Enum value maps for ContextLimitBranch.
+var (
+	ContextLimitBranch_name = map[int32]string{
+		0: "CONTEXT_LIMIT_BRANCH_UNSPECIFIED",
+		1: "CONTEXT_LIMIT_BRANCH_RECOUNT",
+		2: "CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR",
+	}
+	ContextLimitBranch_value = map[string]int32{
+		"CONTEXT_LIMIT_BRANCH_UNSPECIFIED":   0,
+		"CONTEXT_LIMIT_BRANCH_RECOUNT":       1,
+		"CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR": 2,
+	}
+)
+
+func (x ContextLimitBranch) Enum() *ContextLimitBranch {
+	p := new(ContextLimitBranch)
+	*p = x
+	return p
+}
+
+func (x ContextLimitBranch) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ContextLimitBranch) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_diff_proto_enumTypes[2].Descriptor()
+}
+
+func (ContextLimitBranch) Type() protoreflect.EnumType {
+	return &file_devshard_v1_diff_proto_enumTypes[2]
+}
+
+func (x ContextLimitBranch) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ContextLimitBranch.Descriptor instead.
+func (ContextLimitBranch) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{2}
+}
+
 // DiffContent is what the user signs: hash(serialize(DiffContent)).
 type DiffContent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -298,6 +351,11 @@ type DevshardTx struct {
 	//	*DevshardTx_Challenge
 	//	*DevshardTx_SignedError
 	//	*DevshardTx_EmptyChunk
+	//	*DevshardTx_SignedCount
+	//	*DevshardTx_FalseEnd
+	//	*DevshardTx_TokenCount
+	//	*DevshardTx_ContextLimit
+	//	*DevshardTx_EmptyResponse
 	Tx            isDevshardTx_Tx `protobuf_oneof:"tx"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -475,6 +533,51 @@ func (x *DevshardTx) GetEmptyChunk() *MsgEmptyChunk {
 	return nil
 }
 
+func (x *DevshardTx) GetSignedCount() *MsgSignedCount {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_SignedCount); ok {
+			return x.SignedCount
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetFalseEnd() *MsgFalseEnd {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_FalseEnd); ok {
+			return x.FalseEnd
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetTokenCount() *MsgTokenCount {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_TokenCount); ok {
+			return x.TokenCount
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetContextLimit() *MsgContextLimit {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_ContextLimit); ok {
+			return x.ContextLimit
+		}
+	}
+	return nil
+}
+
+func (x *DevshardTx) GetEmptyResponse() *MsgEmptyResponse {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_EmptyResponse); ok {
+			return x.EmptyResponse
+		}
+	}
+	return nil
+}
+
 type isDevshardTx_Tx interface {
 	isDevshardTx_Tx()
 }
@@ -533,14 +636,45 @@ type DevshardTx_Challenge struct {
 }
 
 type DevshardTx_SignedError struct {
-	// MsgSignedError is a miss proved by the executor's chat-frame signature.
-	// No votes. The event is at most 16 KiB.
+	// MsgSignedError accounts a terminal error the executor already signed
+	// as a chat-frame chunk. No votes. The opened chunk is at most 16 KiB.
 	SignedError *MsgSignedError `protobuf:"bytes,16,opt,name=signed_error,json=signedError,proto3,oneof"`
 }
 
 type DevshardTx_EmptyChunk struct {
 	// MsgEmptyChunk invalidates from a signed empty span. No votes.
 	EmptyChunk *MsgEmptyChunk `protobuf:"bytes,17,opt,name=empty_chunk,json=emptyChunk,proto3,oneof"`
+}
+
+type DevshardTx_SignedCount struct {
+	// MsgSignedCount cancels from an intermediate signature whose token
+	// count disagrees with the content events in the span. No votes.
+	SignedCount *MsgSignedCount `protobuf:"bytes,18,opt,name=signed_count,json=signedCount,proto3,oneof"`
+}
+
+type DevshardTx_FalseEnd struct {
+	// MsgFalseEnd cancels when a signature sets end_of_stream and the
+	// chunks it covers contain neither [DONE] nor a terminal error. No votes.
+	FalseEnd *MsgFalseEnd `protobuf:"bytes,19,opt,name=false_end,json=falseEnd,proto3,oneof"`
+}
+
+type DevshardTx_TokenCount struct {
+	// MsgTokenCount cancels when Finish.OutputTokens disagrees with the
+	// flagged tail by ×1.2 or more. The frame is the proof. No votes.
+	TokenCount *MsgTokenCount `protobuf:"bytes,20,opt,name=token_count,json=tokenCount,proto3,oneof"`
+}
+
+type DevshardTx_ContextLimit struct {
+	// MsgContextLimit cancels from host signatures over a rendered prompt
+	// length. Apply rechecks the tuple and does not call an MLNode.
+	ContextLimit *MsgContextLimit `protobuf:"bytes,21,opt,name=context_limit,json=contextLimit,proto3,oneof"`
+}
+
+type DevshardTx_EmptyResponse struct {
+	// MsgEmptyResponse cancels when the response body has no content tokens.
+	// Apply checks the body against the record's response hash and does not
+	// run ML validation.
+	EmptyResponse *MsgEmptyResponse `protobuf:"bytes,22,opt,name=empty_response,json=emptyResponse,proto3,oneof"`
 }
 
 func (*DevshardTx_StartInference) isDevshardTx_Tx() {}
@@ -572,6 +706,16 @@ func (*DevshardTx_Challenge) isDevshardTx_Tx() {}
 func (*DevshardTx_SignedError) isDevshardTx_Tx() {}
 
 func (*DevshardTx_EmptyChunk) isDevshardTx_Tx() {}
+
+func (*DevshardTx_SignedCount) isDevshardTx_Tx() {}
+
+func (*DevshardTx_FalseEnd) isDevshardTx_Tx() {}
+
+func (*DevshardTx_TokenCount) isDevshardTx_Tx() {}
+
+func (*DevshardTx_ContextLimit) isDevshardTx_Tx() {}
+
+func (*DevshardTx_EmptyResponse) isDevshardTx_Tx() {}
 
 // MsgHeartbeat stamps a user-signed height into Diff and publishes roster sync status.
 //
@@ -1068,13 +1212,16 @@ func (x *ErrorMissVoteContent) GetResponseHash() []byte {
 // proof opens one chunk and carries the others as 32-byte hashes.
 // token_count is the content tokens in that prefix. Each chunk hash in
 // content_hash is the chunk bytes with the chunk's timestamp appended.
+// end_of_stream is set only on the signature that ends the hashed stream.
+// Protobuf omits false, so an intermediate frame's preimage is unchanged.
 // CanonicalSignedBytes prefixes "devshard.chatframe.v1".
 type ChatFrameSignatureContent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
 	InferenceId   uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
-	ContentHash   []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"` // chain of per-chunk hashes since the previous signature
-	TokenCount    uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`   // content tokens in that prefix
+	ContentHash   []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`    // chain of per-chunk hashes since the previous signature
+	TokenCount    uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`      // content tokens in that prefix
+	EndOfStream   bool                   `protobuf:"varint,5,opt,name=end_of_stream,json=endOfStream,proto3" json:"end_of_stream,omitempty"` // this signature ends the hashed stream
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1135,6 +1282,13 @@ func (x *ChatFrameSignatureContent) GetTokenCount() uint64 {
 		return x.TokenCount
 	}
 	return 0
+}
+
+func (x *ChatFrameSignatureContent) GetEndOfStream() bool {
+	if x != nil {
+		return x.EndOfStream
+	}
+	return false
 }
 
 // ChallengeVoteContent is what a host signs for a ChallengeVote.
@@ -1229,8 +1383,11 @@ type ChatFrameEvidence struct {
 	// signature still covers it. A frame over several chunks leaves this unset;
 	// the opened chunk's time is on ChatFrameSpanEvidence.
 	TimestampUnixMs int64 `protobuf:"varint,6,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// end_of_stream is inside the signature preimage. A token-count vote
+	// requires it. An intermediate frame leaves it false.
+	EndOfStream   bool `protobuf:"varint,7,opt,name=end_of_stream,json=endOfStream,proto3" json:"end_of_stream,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ChatFrameEvidence) Reset() {
@@ -1305,6 +1462,13 @@ func (x *ChatFrameEvidence) GetTimestampUnixMs() int64 {
 	return 0
 }
 
+func (x *ChatFrameEvidence) GetEndOfStream() bool {
+	if x != nil {
+		return x.EndOfStream
+	}
+	return false
+}
+
 // ChatFrameSpanEvidence proves a fault in one chunk of a signature.
 // chunk_hashes are every chunk since the previous signature, in order.
 // span_bytes is the opened chunk. chunk_hashes[revealed_index] is
@@ -1320,8 +1484,14 @@ type ChatFrameSpanEvidence struct {
 	RevealedIndex uint32                 `protobuf:"varint,6,opt,name=revealed_index,json=revealedIndex,proto3" json:"revealed_index,omitempty"`
 	// revealed_timestamp_unix_ms is the time that entered the opened chunk's hash.
 	RevealedTimestampUnixMs int64 `protobuf:"varint,7,opt,name=revealed_timestamp_unix_ms,json=revealedTimestampUnixMs,proto3" json:"revealed_timestamp_unix_ms,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// chunk_lengths and chunk_timestamp_unix_ms describe every chunk in
+	// span_bytes, in order. A signed-count proof sets both so a voter can
+	// rehash each chunk. An empty-chunk proof leaves them empty and opens
+	// one chunk through revealed_index.
+	ChunkLengths         []uint32 `protobuf:"varint,8,rep,packed,name=chunk_lengths,json=chunkLengths,proto3" json:"chunk_lengths,omitempty"`
+	ChunkTimestampUnixMs []int64  `protobuf:"varint,9,rep,packed,name=chunk_timestamp_unix_ms,json=chunkTimestampUnixMs,proto3" json:"chunk_timestamp_unix_ms,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ChatFrameSpanEvidence) Reset() {
@@ -1403,16 +1573,35 @@ func (x *ChatFrameSpanEvidence) GetRevealedTimestampUnixMs() int64 {
 	return 0
 }
 
+func (x *ChatFrameSpanEvidence) GetChunkLengths() []uint32 {
+	if x != nil {
+		return x.ChunkLengths
+	}
+	return nil
+}
+
+func (x *ChatFrameSpanEvidence) GetChunkTimestampUnixMs() []int64 {
+	if x != nil {
+		return x.ChunkTimestampUnixMs
+	}
+	return nil
+}
+
 // MsgSignedError accounts a finished inference whose executor signed a
-// terminal error. event is the raw SSE prefix the frame covers. response is
-// the stored envelope whose sha256 is Finish.ResponseHash or ServedHash.
-// Apply checks the signature, both hashes, that the envelope's events are
-// the payload lines of that prefix, and IsTerminalErrorResponse.
+// terminal error. The error is one chunk of the existing chat-frame chain.
+// The signature preimage is unchanged: cur covers escrow, inference,
+// content_hash, and token_count. span.prev is the previous signed frame
+// (empty only when this chunk starts the stream, so a receipt signed first
+// is prev). span.span_bytes is the opened chunk that contains the error.
+// event is those same bytes. response is the stored envelope whose sha256
+// is Finish.ResponseHash or ServedHash. Apply checks the chunk-hash chain
+// from prev, both hashes, that the envelope covers the chunk's payload
+// lines, and IsTerminalErrorResponse.
 type MsgSignedError struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
 	Event         []byte                 `protobuf:"bytes,2,opt,name=event,proto3" json:"event,omitempty"`
-	Frame         *ChatFrameEvidence     `protobuf:"bytes,3,opt,name=frame,proto3" json:"frame,omitempty"`
+	Span          *ChatFrameSpanEvidence `protobuf:"bytes,3,opt,name=span,proto3" json:"span,omitempty"`
 	Response      []byte                 `protobuf:"bytes,4,opt,name=response,proto3" json:"response,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1462,9 +1651,9 @@ func (x *MsgSignedError) GetEvent() []byte {
 	return nil
 }
 
-func (x *MsgSignedError) GetFrame() *ChatFrameEvidence {
+func (x *MsgSignedError) GetSpan() *ChatFrameSpanEvidence {
 	if x != nil {
-		return x.Frame
+		return x.Span
 	}
 	return nil
 }
@@ -1478,10 +1667,13 @@ func (x *MsgSignedError) GetResponse() []byte {
 
 // MsgEmptyChunk invalidates an inference from a Rule 1 or Rule 2 span.
 // Apply runs the empty-chunk verifier. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
 type MsgEmptyChunk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
 	Span          *ChatFrameSpanEvidence `protobuf:"bytes,2,opt,name=span,proto3" json:"span,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1530,17 +1722,539 @@ func (x *MsgEmptyChunk) GetSpan() *ChatFrameSpanEvidence {
 	return nil
 }
 
-type ValidationEvidence struct {
+func (x *MsgEmptyChunk) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+// MsgSignedCount cancels an inference when an intermediate signature's
+// token count disagrees with the content events in span. Apply runs the
+// signed-count verifier. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
+type MsgSignedCount struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
-	Paid          bool                   `protobuf:"varint,2,opt,name=paid,proto3" json:"paid,omitempty"` // gateway-paid vs protocol-owed
+	Span          *ChatFrameSpanEvidence `protobuf:"bytes,2,opt,name=span,proto3" json:"span,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSignedCount) Reset() {
+	*x = MsgSignedCount{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSignedCount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSignedCount) ProtoMessage() {}
+
+func (x *MsgSignedCount) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSignedCount.ProtoReflect.Descriptor instead.
+func (*MsgSignedCount) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *MsgSignedCount) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgSignedCount) GetSpan() *ChatFrameSpanEvidence {
+	if x != nil {
+		return x.Span
+	}
+	return nil
+}
+
+func (x *MsgSignedCount) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+// MsgFalseEnd cancels an inference whose executor signed end_of_stream on
+// chunks that contain neither [DONE] nor a terminal error. span is those
+// chunks. cur.end_of_stream is set. Apply checks the chunk-hash chain and
+// classifies span_bytes. A [DONE] or an error in the span is not this proof.
+// escrow_id is this session. Apply requires it, and span.cur, to name the
+// session escrow.
+type MsgFalseEnd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Span          *ChatFrameSpanEvidence `protobuf:"bytes,2,opt,name=span,proto3" json:"span,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgFalseEnd) Reset() {
+	*x = MsgFalseEnd{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgFalseEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgFalseEnd) ProtoMessage() {}
+
+func (x *MsgFalseEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgFalseEnd.ProtoReflect.Descriptor instead.
+func (*MsgFalseEnd) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *MsgFalseEnd) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgFalseEnd) GetSpan() *ChatFrameSpanEvidence {
+	if x != nil {
+		return x.Span
+	}
+	return nil
+}
+
+func (x *MsgFalseEnd) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+// MsgTokenCount cancels an inference when the flagged tail's signed count
+// and Finish.OutputTokens disagree by ×1.2 or more. frame is that tail.
+// Apply runs the token-count checker. A strike does not read a vote.
+// escrow_id is this session. Apply requires it, and frame, to name the
+// session escrow. The inference must already be Finished, so OutputTokens
+// is the claim this proof grades.
+type MsgTokenCount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Frame         *ChatFrameEvidence     `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgTokenCount) Reset() {
+	*x = MsgTokenCount{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgTokenCount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgTokenCount) ProtoMessage() {}
+
+func (x *MsgTokenCount) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgTokenCount.ProtoReflect.Descriptor instead.
+func (*MsgTokenCount) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *MsgTokenCount) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgTokenCount) GetFrame() *ChatFrameEvidence {
+	if x != nil {
+		return x.Frame
+	}
+	return nil
+}
+
+func (x *MsgTokenCount) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+// ContextLimitGradeContent is what a host signs for MsgContextLimit.
+// CanonicalSignedBytes prefixes "devshard.contextlimit.v1".
+type ContextLimitGradeContent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EscrowId      string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	InferenceId   uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Branch        ContextLimitBranch     `protobuf:"varint,3,opt,name=branch,proto3,enum=devshard.v1.ContextLimitBranch" json:"branch,omitempty"`
+	Rendered      uint64                 `protobuf:"varint,4,opt,name=rendered,proto3" json:"rendered,omitempty"`
+	MaxModelLen   uint64                 `protobuf:"varint,5,opt,name=max_model_len,json=maxModelLen,proto3" json:"max_model_len,omitempty"`
+	MaxTokens     uint64                 `protobuf:"varint,6,opt,name=max_tokens,json=maxTokens,proto3" json:"max_tokens,omitempty"`
+	PromptHash    []byte                 `protobuf:"bytes,7,opt,name=prompt_hash,json=promptHash,proto3" json:"prompt_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContextLimitGradeContent) Reset() {
+	*x = ContextLimitGradeContent{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContextLimitGradeContent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContextLimitGradeContent) ProtoMessage() {}
+
+func (x *ContextLimitGradeContent) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContextLimitGradeContent.ProtoReflect.Descriptor instead.
+func (*ContextLimitGradeContent) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ContextLimitGradeContent) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+func (x *ContextLimitGradeContent) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *ContextLimitGradeContent) GetBranch() ContextLimitBranch {
+	if x != nil {
+		return x.Branch
+	}
+	return ContextLimitBranch_CONTEXT_LIMIT_BRANCH_UNSPECIFIED
+}
+
+func (x *ContextLimitGradeContent) GetRendered() uint64 {
+	if x != nil {
+		return x.Rendered
+	}
+	return 0
+}
+
+func (x *ContextLimitGradeContent) GetMaxModelLen() uint64 {
+	if x != nil {
+		return x.MaxModelLen
+	}
+	return 0
+}
+
+func (x *ContextLimitGradeContent) GetMaxTokens() uint64 {
+	if x != nil {
+		return x.MaxTokens
+	}
+	return 0
+}
+
+func (x *ContextLimitGradeContent) GetPromptHash() []byte {
+	if x != nil {
+		return x.PromptHash
+	}
+	return nil
+}
+
+type ContextLimitSig struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VoterSlot     uint32                 `protobuf:"varint,1,opt,name=voter_slot,json=voterSlot,proto3" json:"voter_slot,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContextLimitSig) Reset() {
+	*x = ContextLimitSig{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContextLimitSig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContextLimitSig) ProtoMessage() {}
+
+func (x *ContextLimitSig) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContextLimitSig.ProtoReflect.Descriptor instead.
+func (*ContextLimitSig) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ContextLimitSig) GetVoterSlot() uint32 {
+	if x != nil {
+		return x.VoterSlot
+	}
+	return 0
+}
+
+func (x *ContextLimitSig) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+// MsgContextLimit cancels an inference from the graded tuple. Apply checks
+// the signatures, the prompt hash, and that the numbers are a strike. It
+// does not render. A bare MsgChallenge of kind CONTEXT_LIMIT is refused.
+type MsgContextLimit struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,2,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	Branch        ContextLimitBranch     `protobuf:"varint,3,opt,name=branch,proto3,enum=devshard.v1.ContextLimitBranch" json:"branch,omitempty"`
+	Rendered      uint64                 `protobuf:"varint,4,opt,name=rendered,proto3" json:"rendered,omitempty"`
+	MaxModelLen   uint64                 `protobuf:"varint,5,opt,name=max_model_len,json=maxModelLen,proto3" json:"max_model_len,omitempty"`
+	MaxTokens     uint64                 `protobuf:"varint,6,opt,name=max_tokens,json=maxTokens,proto3" json:"max_tokens,omitempty"`
+	PromptHash    []byte                 `protobuf:"bytes,7,opt,name=prompt_hash,json=promptHash,proto3" json:"prompt_hash,omitempty"`
+	Sigs          []*ContextLimitSig     `protobuf:"bytes,8,rep,name=sigs,proto3" json:"sigs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgContextLimit) Reset() {
+	*x = MsgContextLimit{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgContextLimit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgContextLimit) ProtoMessage() {}
+
+func (x *MsgContextLimit) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgContextLimit.ProtoReflect.Descriptor instead.
+func (*MsgContextLimit) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *MsgContextLimit) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgContextLimit) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+func (x *MsgContextLimit) GetBranch() ContextLimitBranch {
+	if x != nil {
+		return x.Branch
+	}
+	return ContextLimitBranch_CONTEXT_LIMIT_BRANCH_UNSPECIFIED
+}
+
+func (x *MsgContextLimit) GetRendered() uint64 {
+	if x != nil {
+		return x.Rendered
+	}
+	return 0
+}
+
+func (x *MsgContextLimit) GetMaxModelLen() uint64 {
+	if x != nil {
+		return x.MaxModelLen
+	}
+	return 0
+}
+
+func (x *MsgContextLimit) GetMaxTokens() uint64 {
+	if x != nil {
+		return x.MaxTokens
+	}
+	return 0
+}
+
+func (x *MsgContextLimit) GetPromptHash() []byte {
+	if x != nil {
+		return x.PromptHash
+	}
+	return nil
+}
+
+func (x *MsgContextLimit) GetSigs() []*ContextLimitSig {
+	if x != nil {
+		return x.Sigs
+	}
+	return nil
+}
+
+// MsgEmptyResponse cancels an unsigned response that contains no content
+// tokens. payload is the body whose sha256 is the record's response hash.
+type MsgEmptyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,2,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	Payload       []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgEmptyResponse) Reset() {
+	*x = MsgEmptyResponse{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgEmptyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgEmptyResponse) ProtoMessage() {}
+
+func (x *MsgEmptyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgEmptyResponse.ProtoReflect.Descriptor instead.
+func (*MsgEmptyResponse) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *MsgEmptyResponse) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgEmptyResponse) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
+func (x *MsgEmptyResponse) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+type ValidationEvidence struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Paid        bool                   `protobuf:"varint,2,opt,name=paid,proto3" json:"paid,omitempty"` // gateway-paid vs protocol-owed
+	// response is the fetched body. No content tokens cancels. A body with
+	// tokens is full validation.
+	Response []byte `protobuf:"bytes,3,opt,name=response,proto3" json:"response,omitempty"`
+	// request and epoch let the voter render a zero-token body. A rendered
+	// prompt that is over the limit is a legal refusal and is not a cancel.
+	Request       []byte `protobuf:"bytes,4,opt,name=request,proto3" json:"request,omitempty"`
+	Epoch         uint64 `protobuf:"varint,5,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ValidationEvidence) Reset() {
 	*x = ValidationEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	mi := &file_devshard_v1_diff_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1552,7 +2266,7 @@ func (x *ValidationEvidence) String() string {
 func (*ValidationEvidence) ProtoMessage() {}
 
 func (x *ValidationEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[15]
+	mi := &file_devshard_v1_diff_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1565,7 +2279,7 @@ func (x *ValidationEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidationEvidence.ProtoReflect.Descriptor instead.
 func (*ValidationEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{15}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ValidationEvidence) GetInferenceId() uint64 {
@@ -1582,6 +2296,27 @@ func (x *ValidationEvidence) GetPaid() bool {
 	return false
 }
 
+func (x *ValidationEvidence) GetResponse() []byte {
+	if x != nil {
+		return x.Response
+	}
+	return nil
+}
+
+func (x *ValidationEvidence) GetRequest() []byte {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *ValidationEvidence) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
 type RequestEvidence struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Request       []byte                 `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
@@ -1593,7 +2328,7 @@ type RequestEvidence struct {
 
 func (x *RequestEvidence) Reset() {
 	*x = RequestEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	mi := &file_devshard_v1_diff_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1605,7 +2340,7 @@ func (x *RequestEvidence) String() string {
 func (*RequestEvidence) ProtoMessage() {}
 
 func (x *RequestEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[16]
+	mi := &file_devshard_v1_diff_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1618,7 +2353,7 @@ func (x *RequestEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestEvidence.ProtoReflect.Descriptor instead.
 func (*RequestEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{16}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RequestEvidence) GetRequest() []byte {
@@ -1643,18 +2378,22 @@ func (x *RequestEvidence) GetEpoch() uint64 {
 }
 
 type ContextErrorEvidence struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Span          *ChatFrameSpanEvidence `protobuf:"bytes,1,opt,name=span,proto3" json:"span,omitempty"`
-	InputTokens   uint64                 `protobuf:"varint,2,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
-	MaxTokens     uint64                 `protobuf:"varint,3,opt,name=max_tokens,json=maxTokens,proto3" json:"max_tokens,omitempty"`
-	Model         string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Span        *ChatFrameSpanEvidence `protobuf:"bytes,1,opt,name=span,proto3" json:"span,omitempty"`
+	InputTokens uint64                 `protobuf:"varint,2,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	MaxTokens   uint64                 `protobuf:"varint,3,opt,name=max_tokens,json=maxTokens,proto3" json:"max_tokens,omitempty"`
+	Model       string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	// request is the chat body the voter renders. epoch selects the governance
+	// model args for that body.
+	Request       []byte `protobuf:"bytes,5,opt,name=request,proto3" json:"request,omitempty"`
+	Epoch         uint64 `protobuf:"varint,6,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ContextErrorEvidence) Reset() {
 	*x = ContextErrorEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	mi := &file_devshard_v1_diff_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1666,7 +2405,7 @@ func (x *ContextErrorEvidence) String() string {
 func (*ContextErrorEvidence) ProtoMessage() {}
 
 func (x *ContextErrorEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[17]
+	mi := &file_devshard_v1_diff_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1679,7 +2418,7 @@ func (x *ContextErrorEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContextErrorEvidence.ProtoReflect.Descriptor instead.
 func (*ContextErrorEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{17}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ContextErrorEvidence) GetSpan() *ChatFrameSpanEvidence {
@@ -1710,6 +2449,20 @@ func (x *ContextErrorEvidence) GetModel() string {
 	return ""
 }
 
+func (x *ContextErrorEvidence) GetRequest() []byte {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *ContextErrorEvidence) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
 // VerifyChallengeEvidence is the evidence oneof on VerifyChallenge (Step 3).
 type VerifyChallengeEvidence struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1727,7 +2480,7 @@ type VerifyChallengeEvidence struct {
 
 func (x *VerifyChallengeEvidence) Reset() {
 	*x = VerifyChallengeEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	mi := &file_devshard_v1_diff_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1739,7 +2492,7 @@ func (x *VerifyChallengeEvidence) String() string {
 func (*VerifyChallengeEvidence) ProtoMessage() {}
 
 func (x *VerifyChallengeEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[18]
+	mi := &file_devshard_v1_diff_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1752,7 +2505,7 @@ func (x *VerifyChallengeEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyChallengeEvidence.ProtoReflect.Descriptor instead.
 func (*VerifyChallengeEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{18}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *VerifyChallengeEvidence) GetEvidence() isVerifyChallengeEvidence_Evidence {
@@ -1853,7 +2606,7 @@ type StateSignatureContent struct {
 
 func (x *StateSignatureContent) Reset() {
 	*x = StateSignatureContent{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[19]
+	mi := &file_devshard_v1_diff_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1865,7 +2618,7 @@ func (x *StateSignatureContent) String() string {
 func (*StateSignatureContent) ProtoMessage() {}
 
 func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[19]
+	mi := &file_devshard_v1_diff_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1878,7 +2631,7 @@ func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSignatureContent.ProtoReflect.Descriptor instead.
 func (*StateSignatureContent) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{19}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *StateSignatureContent) GetStateRoot() []byte {
@@ -1917,7 +2670,8 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\tend_nonce\x18\x02 \x01(\x04R\bendNonce\x12\x19\n" +
 	"\banchor_k\x18\x03 \x01(\x04R\aanchorK\x12\x1b\n" +
 	"\tslots_num\x18\x04 \x01(\x04R\bslotsNum\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xa8\b\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xef\n" +
+	"\n" +
 	"\n" +
 	"DevshardTx\x12I\n" +
 	"\x0fstart_inference\x18\x01 \x01(\v2\x1e.devshard.v1.MsgStartInferenceH\x00R\x0estartInference\x12C\n" +
@@ -1941,7 +2695,13 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\tchallenge\x18\x0f \x01(\v2\x19.devshard.v1.MsgChallengeH\x00R\tchallenge\x12@\n" +
 	"\fsigned_error\x18\x10 \x01(\v2\x1b.devshard.v1.MsgSignedErrorH\x00R\vsignedError\x12=\n" +
 	"\vempty_chunk\x18\x11 \x01(\v2\x1a.devshard.v1.MsgEmptyChunkH\x00R\n" +
-	"emptyChunkB\x04\n" +
+	"emptyChunk\x12@\n" +
+	"\fsigned_count\x18\x12 \x01(\v2\x1b.devshard.v1.MsgSignedCountH\x00R\vsignedCount\x127\n" +
+	"\tfalse_end\x18\x13 \x01(\v2\x18.devshard.v1.MsgFalseEndH\x00R\bfalseEnd\x12=\n" +
+	"\vtoken_count\x18\x14 \x01(\v2\x1a.devshard.v1.MsgTokenCountH\x00R\n" +
+	"tokenCount\x12C\n" +
+	"\rcontext_limit\x18\x15 \x01(\v2\x1c.devshard.v1.MsgContextLimitH\x00R\fcontextLimit\x12F\n" +
+	"\x0eempty_response\x18\x16 \x01(\v2\x1d.devshard.v1.MsgEmptyResponseH\x00R\remptyResponseB\x04\n" +
 	"\x02txJ\x04\b\f\x10\rJ\x04\b\r\x10\x0e\"\xe1\x01\n" +
 	"\fMsgHeartbeat\x12'\n" +
 	"\x0fobserved_height\x18\x02 \x01(\x04R\x0eobservedHeight\x12.\n" +
@@ -1986,19 +2746,20 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12\x16\n" +
 	"\x06accept\x18\x03 \x01(\bR\x06accept\x12#\n" +
-	"\rresponse_hash\x18\x04 \x01(\fR\fresponseHash\"\x9f\x01\n" +
+	"\rresponse_hash\x18\x04 \x01(\fR\fresponseHash\"\xc3\x01\n" +
 	"\x19ChatFrameSignatureContent\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12!\n" +
 	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
-	"tokenCount\"\xde\x01\n" +
+	"tokenCount\x12\"\n" +
+	"\rend_of_stream\x18\x05 \x01(\bR\vendOfStream\"\xde\x01\n" +
 	"\x14ChallengeVoteContent\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12.\n" +
 	"\x04kind\x18\x03 \x01(\x0e2\x1a.devshard.v1.ChallengeKindR\x04kind\x121\n" +
 	"\x05fault\x18\x04 \x01(\x0e2\x1b.devshard.v1.ChallengeFaultR\x05fault\x12#\n" +
-	"\rresponse_hash\x18\x05 \x01(\fR\fresponseHash\"\xd5\x01\n" +
+	"\rresponse_hash\x18\x05 \x01(\fR\fresponseHash\"\xf9\x01\n" +
 	"\x11ChatFrameEvidence\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12!\n" +
@@ -2006,7 +2767,8 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12\x10\n" +
 	"\x03sig\x18\x05 \x01(\fR\x03sig\x12*\n" +
-	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\"\xc8\x02\n" +
+	"\x11timestamp_unix_ms\x18\x06 \x01(\x03R\x0ftimestampUnixMs\x12\"\n" +
+	"\rend_of_stream\x18\a \x01(\bR\vendOfStream\"\xa4\x03\n" +
 	"\x15ChatFrameSpanEvidence\x122\n" +
 	"\x04prev\x18\x01 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x04prev\x12#\n" +
 	"\rprev_midstate\x18\x02 \x01(\fR\fprevMidstate\x12\x1d\n" +
@@ -2015,28 +2777,77 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\x03cur\x18\x04 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x03cur\x12!\n" +
 	"\fchunk_hashes\x18\x05 \x03(\fR\vchunkHashes\x12%\n" +
 	"\x0erevealed_index\x18\x06 \x01(\rR\rrevealedIndex\x12;\n" +
-	"\x1arevealed_timestamp_unix_ms\x18\a \x01(\x03R\x17revealedTimestampUnixMs\"\x9b\x01\n" +
+	"\x1arevealed_timestamp_unix_ms\x18\a \x01(\x03R\x17revealedTimestampUnixMs\x12#\n" +
+	"\rchunk_lengths\x18\b \x03(\rR\fchunkLengths\x125\n" +
+	"\x17chunk_timestamp_unix_ms\x18\t \x03(\x03R\x14chunkTimestampUnixMs\"\x9d\x01\n" +
 	"\x0eMsgSignedError\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x14\n" +
-	"\x05event\x18\x02 \x01(\fR\x05event\x124\n" +
-	"\x05frame\x18\x03 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x05frame\x12\x1a\n" +
-	"\bresponse\x18\x04 \x01(\fR\bresponse\"j\n" +
+	"\x05event\x18\x02 \x01(\fR\x05event\x126\n" +
+	"\x04span\x18\x03 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12\x1a\n" +
+	"\bresponse\x18\x04 \x01(\fR\bresponse\"\x87\x01\n" +
 	"\rMsgEmptyChunk\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x126\n" +
-	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\"K\n" +
+	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12\x1b\n" +
+	"\tescrow_id\x18\x03 \x01(\tR\bescrowId\"\x88\x01\n" +
+	"\x0eMsgSignedCount\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x126\n" +
+	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12\x1b\n" +
+	"\tescrow_id\x18\x03 \x01(\tR\bescrowId\"\x85\x01\n" +
+	"\vMsgFalseEnd\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x126\n" +
+	"\x04span\x18\x02 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12\x1b\n" +
+	"\tescrow_id\x18\x03 \x01(\tR\bescrowId\"\x85\x01\n" +
+	"\rMsgTokenCount\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x124\n" +
+	"\x05frame\x18\x02 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceR\x05frame\x12\x1b\n" +
+	"\tescrow_id\x18\x03 \x01(\tR\bescrowId\"\x93\x02\n" +
+	"\x18ContextLimitGradeContent\x12\x1b\n" +
+	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
+	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x127\n" +
+	"\x06branch\x18\x03 \x01(\x0e2\x1f.devshard.v1.ContextLimitBranchR\x06branch\x12\x1a\n" +
+	"\brendered\x18\x04 \x01(\x04R\brendered\x12\"\n" +
+	"\rmax_model_len\x18\x05 \x01(\x04R\vmaxModelLen\x12\x1d\n" +
+	"\n" +
+	"max_tokens\x18\x06 \x01(\x04R\tmaxTokens\x12\x1f\n" +
+	"\vprompt_hash\x18\a \x01(\fR\n" +
+	"promptHash\"N\n" +
+	"\x0fContextLimitSig\x12\x1d\n" +
+	"\n" +
+	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\"\xbc\x02\n" +
+	"\x0fMsgContextLimit\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x1b\n" +
+	"\tescrow_id\x18\x02 \x01(\tR\bescrowId\x127\n" +
+	"\x06branch\x18\x03 \x01(\x0e2\x1f.devshard.v1.ContextLimitBranchR\x06branch\x12\x1a\n" +
+	"\brendered\x18\x04 \x01(\x04R\brendered\x12\"\n" +
+	"\rmax_model_len\x18\x05 \x01(\x04R\vmaxModelLen\x12\x1d\n" +
+	"\n" +
+	"max_tokens\x18\x06 \x01(\x04R\tmaxTokens\x12\x1f\n" +
+	"\vprompt_hash\x18\a \x01(\fR\n" +
+	"promptHash\x120\n" +
+	"\x04sigs\x18\b \x03(\v2\x1c.devshard.v1.ContextLimitSigR\x04sigs\"l\n" +
+	"\x10MsgEmptyResponse\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x1b\n" +
+	"\tescrow_id\x18\x02 \x01(\tR\bescrowId\x12\x18\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\"\x97\x01\n" +
 	"\x12ValidationEvidence\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x12\n" +
-	"\x04paid\x18\x02 \x01(\bR\x04paid\"W\n" +
+	"\x04paid\x18\x02 \x01(\bR\x04paid\x12\x1a\n" +
+	"\bresponse\x18\x03 \x01(\fR\bresponse\x12\x18\n" +
+	"\arequest\x18\x04 \x01(\fR\arequest\x12\x14\n" +
+	"\x05epoch\x18\x05 \x01(\x04R\x05epoch\"W\n" +
 	"\x0fRequestEvidence\x12\x18\n" +
 	"\arequest\x18\x01 \x01(\fR\arequest\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x04R\x05epoch\"\xa6\x01\n" +
+	"\x05epoch\x18\x03 \x01(\x04R\x05epoch\"\xd6\x01\n" +
 	"\x14ContextErrorEvidence\x126\n" +
 	"\x04span\x18\x01 \x01(\v2\".devshard.v1.ChatFrameSpanEvidenceR\x04span\x12!\n" +
 	"\finput_tokens\x18\x02 \x01(\x04R\vinputTokens\x12\x1d\n" +
 	"\n" +
 	"max_tokens\x18\x03 \x01(\x04R\tmaxTokens\x12\x14\n" +
-	"\x05model\x18\x04 \x01(\tR\x05model\"\xe7\x02\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12\x18\n" +
+	"\arequest\x18\x05 \x01(\fR\arequest\x12\x14\n" +
+	"\x05epoch\x18\x06 \x01(\x04R\x05epoch\"\xe7\x02\n" +
 	"\x17VerifyChallengeEvidence\x12?\n" +
 	"\n" +
 	"chat_frame\x18\x01 \x01(\v2\x1e.devshard.v1.ChatFrameEvidenceH\x00R\tchatFrame\x128\n" +
@@ -2065,7 +2876,11 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\x06SYNCED\x10\x01\x12\x0f\n" +
 	"\vCATCHING_UP\x10\x02\x12\x10\n" +
 	"\fORACLE_STALE\x10\x03\x12\x16\n" +
-	"\x12ORACLE_UNAVAILABLE\x10\x04B\x10Z\x0edevshard/typesb\x06proto3"
+	"\x12ORACLE_UNAVAILABLE\x10\x04*\x84\x01\n" +
+	"\x12ContextLimitBranch\x12$\n" +
+	" CONTEXT_LIMIT_BRANCH_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cCONTEXT_LIMIT_BRANCH_RECOUNT\x10\x01\x12&\n" +
+	"\"CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR\x10\x02B\x10Z\x0edevshard/typesb\x06proto3"
 
 var (
 	file_devshard_v1_diff_proto_rawDescOnce sync.Once
@@ -2079,83 +2894,102 @@ func file_devshard_v1_diff_proto_rawDescGZIP() []byte {
 	return file_devshard_v1_diff_proto_rawDescData
 }
 
-var file_devshard_v1_diff_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_devshard_v1_diff_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_devshard_v1_diff_proto_goTypes = []any{
 	(AckStatus)(0),                    // 0: devshard.v1.AckStatus
 	(SyncState)(0),                    // 1: devshard.v1.SyncState
-	(*DiffContent)(nil),               // 2: devshard.v1.DiffContent
-	(*MsgForceHeightSyncTurn)(nil),    // 3: devshard.v1.MsgForceHeightSyncTurn
-	(*DevshardTx)(nil),                // 4: devshard.v1.DevshardTx
-	(*MsgHeartbeat)(nil),              // 5: devshard.v1.MsgHeartbeat
-	(*MsgHeightAck)(nil),              // 6: devshard.v1.MsgHeightAck
-	(*SyncVectorEntry)(nil),           // 7: devshard.v1.SyncVectorEntry
-	(*ExecutorReceiptContent)(nil),    // 8: devshard.v1.ExecutorReceiptContent
-	(*TimeoutVoteContent)(nil),        // 9: devshard.v1.TimeoutVoteContent
-	(*ErrorMissVoteContent)(nil),      // 10: devshard.v1.ErrorMissVoteContent
-	(*ChatFrameSignatureContent)(nil), // 11: devshard.v1.ChatFrameSignatureContent
-	(*ChallengeVoteContent)(nil),      // 12: devshard.v1.ChallengeVoteContent
-	(*ChatFrameEvidence)(nil),         // 13: devshard.v1.ChatFrameEvidence
-	(*ChatFrameSpanEvidence)(nil),     // 14: devshard.v1.ChatFrameSpanEvidence
-	(*MsgSignedError)(nil),            // 15: devshard.v1.MsgSignedError
-	(*MsgEmptyChunk)(nil),             // 16: devshard.v1.MsgEmptyChunk
-	(*ValidationEvidence)(nil),        // 17: devshard.v1.ValidationEvidence
-	(*RequestEvidence)(nil),           // 18: devshard.v1.RequestEvidence
-	(*ContextErrorEvidence)(nil),      // 19: devshard.v1.ContextErrorEvidence
-	(*VerifyChallengeEvidence)(nil),   // 20: devshard.v1.VerifyChallengeEvidence
-	(*StateSignatureContent)(nil),     // 21: devshard.v1.StateSignatureContent
-	(*MsgStartInference)(nil),         // 22: devshard.v1.MsgStartInference
-	(*MsgConfirmStart)(nil),           // 23: devshard.v1.MsgConfirmStart
-	(*MsgFinishInference)(nil),        // 24: devshard.v1.MsgFinishInference
-	(*MsgTimeoutInference)(nil),       // 25: devshard.v1.MsgTimeoutInference
-	(*MsgValidation)(nil),             // 26: devshard.v1.MsgValidation
-	(*MsgValidationVote)(nil),         // 27: devshard.v1.MsgValidationVote
-	(*MsgRevealSeed)(nil),             // 28: devshard.v1.MsgRevealSeed
-	(*MsgFinalizeRound)(nil),          // 29: devshard.v1.MsgFinalizeRound
-	(*MsgErrorMiss)(nil),              // 30: devshard.v1.MsgErrorMiss
-	(*MsgChallenge)(nil),              // 31: devshard.v1.MsgChallenge
-	(TimeoutReason)(0),                // 32: devshard.v1.TimeoutReason
-	(ChallengeKind)(0),                // 33: devshard.v1.ChallengeKind
-	(ChallengeFault)(0),               // 34: devshard.v1.ChallengeFault
+	(ContextLimitBranch)(0),           // 2: devshard.v1.ContextLimitBranch
+	(*DiffContent)(nil),               // 3: devshard.v1.DiffContent
+	(*MsgForceHeightSyncTurn)(nil),    // 4: devshard.v1.MsgForceHeightSyncTurn
+	(*DevshardTx)(nil),                // 5: devshard.v1.DevshardTx
+	(*MsgHeartbeat)(nil),              // 6: devshard.v1.MsgHeartbeat
+	(*MsgHeightAck)(nil),              // 7: devshard.v1.MsgHeightAck
+	(*SyncVectorEntry)(nil),           // 8: devshard.v1.SyncVectorEntry
+	(*ExecutorReceiptContent)(nil),    // 9: devshard.v1.ExecutorReceiptContent
+	(*TimeoutVoteContent)(nil),        // 10: devshard.v1.TimeoutVoteContent
+	(*ErrorMissVoteContent)(nil),      // 11: devshard.v1.ErrorMissVoteContent
+	(*ChatFrameSignatureContent)(nil), // 12: devshard.v1.ChatFrameSignatureContent
+	(*ChallengeVoteContent)(nil),      // 13: devshard.v1.ChallengeVoteContent
+	(*ChatFrameEvidence)(nil),         // 14: devshard.v1.ChatFrameEvidence
+	(*ChatFrameSpanEvidence)(nil),     // 15: devshard.v1.ChatFrameSpanEvidence
+	(*MsgSignedError)(nil),            // 16: devshard.v1.MsgSignedError
+	(*MsgEmptyChunk)(nil),             // 17: devshard.v1.MsgEmptyChunk
+	(*MsgSignedCount)(nil),            // 18: devshard.v1.MsgSignedCount
+	(*MsgFalseEnd)(nil),               // 19: devshard.v1.MsgFalseEnd
+	(*MsgTokenCount)(nil),             // 20: devshard.v1.MsgTokenCount
+	(*ContextLimitGradeContent)(nil),  // 21: devshard.v1.ContextLimitGradeContent
+	(*ContextLimitSig)(nil),           // 22: devshard.v1.ContextLimitSig
+	(*MsgContextLimit)(nil),           // 23: devshard.v1.MsgContextLimit
+	(*MsgEmptyResponse)(nil),          // 24: devshard.v1.MsgEmptyResponse
+	(*ValidationEvidence)(nil),        // 25: devshard.v1.ValidationEvidence
+	(*RequestEvidence)(nil),           // 26: devshard.v1.RequestEvidence
+	(*ContextErrorEvidence)(nil),      // 27: devshard.v1.ContextErrorEvidence
+	(*VerifyChallengeEvidence)(nil),   // 28: devshard.v1.VerifyChallengeEvidence
+	(*StateSignatureContent)(nil),     // 29: devshard.v1.StateSignatureContent
+	(*MsgStartInference)(nil),         // 30: devshard.v1.MsgStartInference
+	(*MsgConfirmStart)(nil),           // 31: devshard.v1.MsgConfirmStart
+	(*MsgFinishInference)(nil),        // 32: devshard.v1.MsgFinishInference
+	(*MsgTimeoutInference)(nil),       // 33: devshard.v1.MsgTimeoutInference
+	(*MsgValidation)(nil),             // 34: devshard.v1.MsgValidation
+	(*MsgValidationVote)(nil),         // 35: devshard.v1.MsgValidationVote
+	(*MsgRevealSeed)(nil),             // 36: devshard.v1.MsgRevealSeed
+	(*MsgFinalizeRound)(nil),          // 37: devshard.v1.MsgFinalizeRound
+	(*MsgErrorMiss)(nil),              // 38: devshard.v1.MsgErrorMiss
+	(*MsgChallenge)(nil),              // 39: devshard.v1.MsgChallenge
+	(TimeoutReason)(0),                // 40: devshard.v1.TimeoutReason
+	(ChallengeKind)(0),                // 41: devshard.v1.ChallengeKind
+	(ChallengeFault)(0),               // 42: devshard.v1.ChallengeFault
 }
 var file_devshard_v1_diff_proto_depIdxs = []int32{
-	4,  // 0: devshard.v1.DiffContent.txs:type_name -> devshard.v1.DevshardTx
-	22, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
-	23, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
-	24, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
-	25, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
-	26, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
-	27, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
-	28, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
-	29, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
-	3,  // 9: devshard.v1.DevshardTx.force_height_sync_turn:type_name -> devshard.v1.MsgForceHeightSyncTurn
-	5,  // 10: devshard.v1.DevshardTx.heartbeat:type_name -> devshard.v1.MsgHeartbeat
-	6,  // 11: devshard.v1.DevshardTx.height_ack:type_name -> devshard.v1.MsgHeightAck
-	30, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
-	31, // 13: devshard.v1.DevshardTx.challenge:type_name -> devshard.v1.MsgChallenge
-	15, // 14: devshard.v1.DevshardTx.signed_error:type_name -> devshard.v1.MsgSignedError
-	16, // 15: devshard.v1.DevshardTx.empty_chunk:type_name -> devshard.v1.MsgEmptyChunk
-	7,  // 16: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
-	1,  // 17: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
-	0,  // 18: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
-	32, // 19: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
-	33, // 20: devshard.v1.ChallengeVoteContent.kind:type_name -> devshard.v1.ChallengeKind
-	34, // 21: devshard.v1.ChallengeVoteContent.fault:type_name -> devshard.v1.ChallengeFault
-	13, // 22: devshard.v1.ChatFrameSpanEvidence.prev:type_name -> devshard.v1.ChatFrameEvidence
-	13, // 23: devshard.v1.ChatFrameSpanEvidence.cur:type_name -> devshard.v1.ChatFrameEvidence
-	13, // 24: devshard.v1.MsgSignedError.frame:type_name -> devshard.v1.ChatFrameEvidence
-	14, // 25: devshard.v1.MsgEmptyChunk.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	14, // 26: devshard.v1.ContextErrorEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	13, // 27: devshard.v1.VerifyChallengeEvidence.chat_frame:type_name -> devshard.v1.ChatFrameEvidence
-	14, // 28: devshard.v1.VerifyChallengeEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	17, // 29: devshard.v1.VerifyChallengeEvidence.validation:type_name -> devshard.v1.ValidationEvidence
-	18, // 30: devshard.v1.VerifyChallengeEvidence.request:type_name -> devshard.v1.RequestEvidence
-	19, // 31: devshard.v1.VerifyChallengeEvidence.context_error:type_name -> devshard.v1.ContextErrorEvidence
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	5,  // 0: devshard.v1.DiffContent.txs:type_name -> devshard.v1.DevshardTx
+	30, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
+	31, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
+	32, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
+	33, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
+	34, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
+	35, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
+	36, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
+	37, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
+	4,  // 9: devshard.v1.DevshardTx.force_height_sync_turn:type_name -> devshard.v1.MsgForceHeightSyncTurn
+	6,  // 10: devshard.v1.DevshardTx.heartbeat:type_name -> devshard.v1.MsgHeartbeat
+	7,  // 11: devshard.v1.DevshardTx.height_ack:type_name -> devshard.v1.MsgHeightAck
+	38, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
+	39, // 13: devshard.v1.DevshardTx.challenge:type_name -> devshard.v1.MsgChallenge
+	16, // 14: devshard.v1.DevshardTx.signed_error:type_name -> devshard.v1.MsgSignedError
+	17, // 15: devshard.v1.DevshardTx.empty_chunk:type_name -> devshard.v1.MsgEmptyChunk
+	18, // 16: devshard.v1.DevshardTx.signed_count:type_name -> devshard.v1.MsgSignedCount
+	19, // 17: devshard.v1.DevshardTx.false_end:type_name -> devshard.v1.MsgFalseEnd
+	20, // 18: devshard.v1.DevshardTx.token_count:type_name -> devshard.v1.MsgTokenCount
+	23, // 19: devshard.v1.DevshardTx.context_limit:type_name -> devshard.v1.MsgContextLimit
+	24, // 20: devshard.v1.DevshardTx.empty_response:type_name -> devshard.v1.MsgEmptyResponse
+	8,  // 21: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
+	1,  // 22: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
+	0,  // 23: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
+	40, // 24: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
+	41, // 25: devshard.v1.ChallengeVoteContent.kind:type_name -> devshard.v1.ChallengeKind
+	42, // 26: devshard.v1.ChallengeVoteContent.fault:type_name -> devshard.v1.ChallengeFault
+	14, // 27: devshard.v1.ChatFrameSpanEvidence.prev:type_name -> devshard.v1.ChatFrameEvidence
+	14, // 28: devshard.v1.ChatFrameSpanEvidence.cur:type_name -> devshard.v1.ChatFrameEvidence
+	15, // 29: devshard.v1.MsgSignedError.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 30: devshard.v1.MsgEmptyChunk.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 31: devshard.v1.MsgSignedCount.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 32: devshard.v1.MsgFalseEnd.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	14, // 33: devshard.v1.MsgTokenCount.frame:type_name -> devshard.v1.ChatFrameEvidence
+	2,  // 34: devshard.v1.ContextLimitGradeContent.branch:type_name -> devshard.v1.ContextLimitBranch
+	2,  // 35: devshard.v1.MsgContextLimit.branch:type_name -> devshard.v1.ContextLimitBranch
+	22, // 36: devshard.v1.MsgContextLimit.sigs:type_name -> devshard.v1.ContextLimitSig
+	15, // 37: devshard.v1.ContextErrorEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	14, // 38: devshard.v1.VerifyChallengeEvidence.chat_frame:type_name -> devshard.v1.ChatFrameEvidence
+	15, // 39: devshard.v1.VerifyChallengeEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	25, // 40: devshard.v1.VerifyChallengeEvidence.validation:type_name -> devshard.v1.ValidationEvidence
+	26, // 41: devshard.v1.VerifyChallengeEvidence.request:type_name -> devshard.v1.RequestEvidence
+	27, // 42: devshard.v1.VerifyChallengeEvidence.context_error:type_name -> devshard.v1.ContextErrorEvidence
+	43, // [43:43] is the sub-list for method output_type
+	43, // [43:43] is the sub-list for method input_type
+	43, // [43:43] is the sub-list for extension type_name
+	43, // [43:43] is the sub-list for extension extendee
+	0,  // [0:43] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_diff_proto_init() }
@@ -2180,8 +3014,13 @@ func file_devshard_v1_diff_proto_init() {
 		(*DevshardTx_Challenge)(nil),
 		(*DevshardTx_SignedError)(nil),
 		(*DevshardTx_EmptyChunk)(nil),
+		(*DevshardTx_SignedCount)(nil),
+		(*DevshardTx_FalseEnd)(nil),
+		(*DevshardTx_TokenCount)(nil),
+		(*DevshardTx_ContextLimit)(nil),
+		(*DevshardTx_EmptyResponse)(nil),
 	}
-	file_devshard_v1_diff_proto_msgTypes[18].OneofWrappers = []any{
+	file_devshard_v1_diff_proto_msgTypes[25].OneofWrappers = []any{
 		(*VerifyChallengeEvidence_ChatFrame)(nil),
 		(*VerifyChallengeEvidence_Span)(nil),
 		(*VerifyChallengeEvidence_Validation)(nil),
@@ -2193,8 +3032,8 @@ func file_devshard_v1_diff_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_diff_proto_rawDesc), len(file_devshard_v1_diff_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   20,
+			NumEnums:      3,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

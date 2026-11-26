@@ -248,6 +248,8 @@ type SlotRecord struct {
 	TimeoutOutcomes       map[TimeoutOutcome]uint64 `json:"timeout_outcomes"`
 	DeliveryReasons       map[string]uint64         `json:"delivery_reasons,omitempty"`
 	ProtocolMisses        uint64                    `json:"protocol_misses"`
+	ProtocolCancelled     uint64                    `json:"protocol_cancelled"`
+	ProtocolFailed        uint64                    `json:"protocol_failed"`
 	ProtocolInvalid       uint64                    `json:"protocol_invalid"`
 	RequiredValidations   uint64                    `json:"required_validations"`
 	CompletedValidations  uint64                    `json:"completed_validations"`
@@ -286,6 +288,8 @@ type ParticipantRecord struct {
 	Dispositions          map[Disposition]uint64    `json:"dispositions"`
 	TimeoutOutcomes       map[TimeoutOutcome]uint64 `json:"timeout_outcomes"`
 	ProtocolMisses        uint64                    `json:"protocol_misses"`
+	ProtocolCancelled     uint64                    `json:"protocol_cancelled"`
+	ProtocolFailed        uint64                    `json:"protocol_failed"`
 	ProtocolInvalid       uint64                    `json:"protocol_invalid"`
 	RequiredValidations   uint64                    `json:"required_validations"`
 	CompletedValidations  uint64                    `json:"completed_validations"`
@@ -316,6 +320,8 @@ type EpochSummary struct {
 	Dispositions          map[Disposition]uint64    `json:"dispositions"`
 	TimeoutOutcomes       map[TimeoutOutcome]uint64 `json:"timeout_outcomes"`
 	ProtocolMisses        uint64                    `json:"protocol_misses"`
+	ProtocolCancelled     uint64                    `json:"protocol_cancelled"`
+	ProtocolFailed        uint64                    `json:"protocol_failed"`
 	ProtocolInvalid       uint64                    `json:"protocol_invalid"`
 	RequiredValidations   uint64                    `json:"required_validations"`
 	CompletedValidations  uint64                    `json:"completed_validations"`

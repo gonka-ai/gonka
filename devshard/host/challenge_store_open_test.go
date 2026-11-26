@@ -18,14 +18,14 @@ func TestOpenChallengeVoteStore_SQLiteSurvivesReopen(t *testing.T) {
 	require.NoError(t, err)
 	kind := types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK
 	vote := &types.ChallengeVote{VoterSlot: 1, Signature: []byte("kept")}
-	_, err = store.PutIfAbsent(ctx, "escrow", 3, kind, vote)
+	_, err = store.PutIfAbsent(ctx, "escrow", 3, kind, nil, vote)
 	require.NoError(t, err)
 	require.NoError(t, CloseChallengeStore(store))
 
 	reopened, err := OpenChallengeVoteStore(ctx, dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = CloseChallengeStore(reopened) })
-	got, ok, err := reopened.Get(ctx, "escrow", 3, kind)
+	got, ok, err := reopened.Get(ctx, "escrow", 3, kind, nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, []byte("kept"), got.Signature)

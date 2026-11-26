@@ -68,6 +68,8 @@ type HostStatsJSON struct {
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
 	Validated            uint32 `json:"validated,omitempty"`
 	Finished             uint32 `json:"finished,omitempty"`
+	Cancelled            uint32 `json:"cancelled,omitempty"`
+	Failed               uint32 `json:"failed,omitempty"`
 }
 
 func hostStatsJSONFromDomain(slot uint32, hs *types.HostStats) HostStatsJSON {
@@ -88,6 +90,12 @@ func hostStatsJSONFromDomain(slot uint32, hs *types.HostStats) HostStatsJSON {
 	}
 	if hs.Finished != 0 {
 		entry.Finished = hs.Finished
+	}
+	if hs.Cancelled != 0 {
+		entry.Cancelled = hs.Cancelled
+	}
+	if hs.Failed != 0 {
+		entry.Failed = hs.Failed
 	}
 	return entry
 }

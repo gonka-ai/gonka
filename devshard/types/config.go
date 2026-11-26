@@ -23,7 +23,23 @@ const (
 	// Must match transport.DefaultChatFrameSignEvery and
 	// inference-chain DefaultDevshardChatFrameSignEvery.
 	DefaultChatFrameSignEvery uint32 = 13
+	// MaxChatFrameJoin is the largest content-token group a gateway may
+	// request. The signer clamps a larger join to this. Must match
+	// transport.MaxChatFrameJoin.
+	MaxChatFrameJoin uint32 = 64
 )
+
+// ClampedChatFrameJoin is the join the signer uses. Zero selects the default.
+// A join above MaxChatFrameJoin is MaxChatFrameJoin.
+func ClampedChatFrameJoin(join uint32) uint32 {
+	if join == 0 {
+		return DefaultChatFrameJoin
+	}
+	if join > MaxChatFrameJoin {
+		return MaxChatFrameJoin
+	}
+	return join
+}
 
 // DefaultInferenceSealGraceNonces returns the canonical seal grace for a session group.
 // Phase 1 uses a nonce gate of 10 * groupSize with a floor of 20 so small
@@ -80,18 +96,18 @@ func DefaultSessionConfig(groupSize int) SessionConfig {
 // at create. Every field is "zero means use the compiled default" so callers can
 // populate only what the chain returned.
 type EscrowSessionFields struct {
-	TokenPrice                  uint64
-	CreateDevshardFee           uint64
-	FeePerNonce                 uint64
-	InferenceSealGraceNonces    uint32
-	InferenceSealGraceSeconds   uint32
-	AutoSealEveryNNonces        uint32
-	ValidationRate              uint32
-	VoteThresholdFactor         uint32 // percent; 0 == legacy groupSize/2
-	RefusalTimeout              int64
-	ExecutionTimeout            int64
-	ChatFrameJoin               uint32
-	ChatFrameSignEvery          uint32
+	TokenPrice                uint64
+	CreateDevshardFee         uint64
+	FeePerNonce               uint64
+	InferenceSealGraceNonces  uint32
+	InferenceSealGraceSeconds uint32
+	AutoSealEveryNNonces      uint32
+	ValidationRate            uint32
+	VoteThresholdFactor       uint32 // percent; 0 == legacy groupSize/2
+	RefusalTimeout            int64
+	ExecutionTimeout          int64
+	ChatFrameJoin             uint32
+	ChatFrameSignEvery        uint32
 }
 
 // ComputeVoteThreshold derives the slot-majority vote threshold from group

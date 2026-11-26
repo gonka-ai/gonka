@@ -619,6 +619,17 @@ func (h *Host) SlotIDs() map[uint32]bool      { return h.slotIDs }
 // Deterministic: derived from sortedSlots which is sorted at construction time.
 func (h *Host) PrimarySlot() uint32 { return h.sortedSlots[0] }
 
+// ExecutorSignerAllowed reports whether addr may sign Chat frames for the
+// inference executor. A nil record allows nobody.
+func (h *Host) ExecutorSignerAllowed(rec *types.InferenceRecord) func(string) bool {
+	return func(addr string) bool {
+		if h == nil || h.sm == nil || rec == nil {
+			return false
+		}
+		return h.sm.HostSignerAllowed(rec.ExecutorSlot, addr)
+	}
+}
+
 // IsGroupMemberAddr returns true if addr is a group member (owns at least one slot).
 // Safe to call without locking -- addrToSlots is immutable after construction.
 func (h *Host) IsGroupMemberAddr(addr string) bool {

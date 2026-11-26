@@ -7,9 +7,34 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+
+	"devshard/observability"
 )
+
+func TestChallenge_MetricsLabels(t *testing.T) {
+	m := NewDevshardMetrics()
+	warnBefore := testutil.ToFloat64(m.tokenCountMismatch.WithLabelValues("warn"))
+	invalidatedBefore := testutil.ToFloat64(observability.GatewayChallengeCounter("token_count", "invalidated"))
+	noneBefore := testutil.ToFloat64(observability.GatewayChallengeCounter("token_count", "none"))
+	strikeBefore := testutil.ToFloat64(observability.ChallengeVoteCounter("token_count", "strike"))
+	voteNoneBefore := testutil.ToFloat64(observability.ChallengeVoteCounter("signed_count", "none"))
+
+	m.RecordTokenCountMismatch("warn")
+	require.Equal(t, warnBefore+1, testutil.ToFloat64(m.tokenCountMismatch.WithLabelValues("warn")))
+	require.Equal(t, invalidatedBefore, testutil.ToFloat64(observability.GatewayChallengeCounter("token_count", "invalidated")))
+
+	observability.IncGatewayChallenge("token_count", "invalidated")
+	observability.IncGatewayChallenge("token_count", "none")
+	observability.IncChallengeVote("token_count", "strike")
+	observability.IncChallengeVote("signed_count", "none")
+	require.Equal(t, invalidatedBefore+1, testutil.ToFloat64(observability.GatewayChallengeCounter("token_count", "invalidated")))
+	require.Equal(t, noneBefore+1, testutil.ToFloat64(observability.GatewayChallengeCounter("token_count", "none")))
+	require.Equal(t, strikeBefore+1, testutil.ToFloat64(observability.ChallengeVoteCounter("token_count", "strike")))
+	require.Equal(t, voteNoneBefore+1, testutil.ToFloat64(observability.ChallengeVoteCounter("signed_count", "none")))
+}
 
 func TestGatewayCoreV1MetricsRecordBoundedLabels(t *testing.T) {
 	m := NewDevshardMetrics()

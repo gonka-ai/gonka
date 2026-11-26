@@ -1,13 +1,14 @@
 # Implementation plan: unified gateway challenge path
 
-**Status:** Steps 1–8a done. Steps 8 and 8a have open gaps ([step-8-gaps](./unified-gateway-challenge-step-8-gaps.md)). Step 9 not started.  
+**Status:** Steps 1–11 done. Steps 8 and 8a gaps are closed ([step-8-gaps](./unified-gateway-challenge-step-8-gaps.md)).  
+**Issues:** [unified-gateway-challenge-issues.md](./unified-gateway-challenge-issues.md) lists open findings from the Steps 1–11 revalidation.  
 **Branch:** `feat/devshard-unified-gateway-challenge`  
 **Design:** [proposals/unified-gateway-challenge.md](./proposals/unified-gateway-challenge.md)  
 **Depends on:** [signature-verification.md](./signature-verification.md), [chat-frame-sparse-signature-plan.md](./chat-frame-sparse-signature-plan.md) (esp. `ChatFrameEvidence`), [public-validation-assignment-plan.md](./public-validation-assignment-plan.md) (§ Chat-frame mismatch votes)
 
-**Open concerns:** [unified-gateway-challenge-open-concerns.md](./unified-gateway-challenge-open-concerns.md) lists C1–C16; **C1 and C2 are resolved in this plan** (Step 8); **C3 is resolved in Step 12** by landing the MLNode tokenize client from [#2093](https://github.com/gonka-ai/gonka/pull/2093); **C4 is resolved in Step 15** (Branch A rollout gate); **C5 is resolved by referring to [speculative-proxy.md](./speculative-proxy.md)** (no new reconnect path); **C6 is log-only for now** ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)), chain penalty in [Step 16](#step-16-chain-side-structural-strike-penalty); **C7: observe-mode challenges are deferred** (WARN/metric only; no vote collection); **C8–C9: durable evidence bound to the winning attempt** ([Step 6](#step-6-gateway-evidence-capture)); **C10: withhold Finish when strike-eligible** ([Step 2](#step-2-applychallenge-skeleton) / gateway compose); **C11: span evidence cap derived from Join/SignEvery** (never overflow); **C12: challenge/collection immediate; sealed → votes refused** ([Step 4](#step-4-gateway-collection-skeleton)); **C13: final signed count = `completion_tokens` via tail-frame bump** ([Step 7](#step-7-align-the-signed-token-count-with-completion-tokens)); **C14: `ValidationFee` + owed store (not InferenceRecord)** ([Step 14](#step-14-case-3-gateway-paid-trigger)); **C15: Case 2 uses record / signed `max_tokens`** ([Step 12](#step-12-case-2-context-limit)); **C16: public-validation chat-frame section aligned** ([public-validation-assignment-plan.md](./public-validation-assignment-plan.md)). Read the rest before starting Steps 2b, 6, 7, 8, 12 and 14.
+**Open concerns:** [unified-gateway-challenge-open-concerns.md](./unified-gateway-challenge-open-concerns.md) lists C1–C16; **C1 and C2 are resolved in this plan** (Step 8); **C3 is resolved in Step 12** by landing the MLNode prompt-render client from [#2093](https://github.com/gonka-ai/gonka/pull/2093) (`POST /v1/chat/completions/render`); **C4 is resolved in Step 15** (the render route is always on; no probe and no capable-weight gate); **C5 is resolved by referring to [speculative-proxy.md](./speculative-proxy.md)** (no new reconnect path); **C6 is log-only for now** ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)), chain penalty in [Step 16](#step-16-chain-side-structural-strike-penalty); **C7: observe-mode challenges are deferred** (WARN/metric only; no vote collection); **C8–C9: durable evidence bound to the winning attempt** ([Step 6](#step-6-gateway-evidence-capture)); **C10: withhold Finish when strike-eligible** ([Step 2](#step-2-applychallenge-skeleton) / gateway compose); **C11: span evidence cap derived from Join/SignEvery** (never overflow); **C12: challenge/collection immediate; sealed → votes refused** ([Step 4](#step-4-gateway-collection-skeleton)); **C13: final signed count = `completion_tokens` via tail-frame bump** ([Step 7](#step-7-align-the-signed-token-count-with-completion-tokens)); **C14: paid validation freezes `floor((input_tokens + output_tokens) × TokenPrice / 8)`** ([Step 14](#step-14-case-3-gateway-paid-trigger)); **C15: Case 2 uses record / signed `max_tokens`** ([Step 12](#step-12-case-2-context-limit)); **C16: public-validation chat-frame section aligned** ([public-validation-assignment-plan.md](./public-validation-assignment-plan.md)). Read the rest before starting Steps 2b, 6, 7, 8, 12 and 14.
 
-**Not in this tree (checked):** #2088 (`MsgChallenge`, `VerifyChallenge`, `emptyBodyVerdict`) and #2093 (`ContextLimitCheck`, MLNode `/tokenize`, `MaxModelLen`) are absent from the branch. Nothing here may assume they landed as whole PRs. Step 11 re-implements `MaxModelLen` parsing itself. **Step 12 does port the MLNode tokenize piece from #2093** (`common/validation.ContextLimitCheck` → vLLM `/tokenize`, no prefill / no generation) into Branch A — do not invent a second tokenizer client.
+**Not in this tree (checked):** #2088 (`MsgChallenge`, `VerifyChallenge`, `emptyBodyVerdict`) did not land as a whole PR. **Step 12 is in this tree:** the voter POSTs the chat request to the MLNode at `/v1/chat/completions/render` and sets `rendered` to `len(token_ids)`. That call applies the chat template and stops. It does not call `/inference/v1/generate`, and it does not call `/tokenize`. The MLNode proxy already forwards `/v1`. The runner always launches vLLM 0.30 or later with `--enable-scale-out`, so the route is always on. Hosts do not probe it. Do not add a second client.
 
 Each step lands alone. **Do not start the next step until that step’s tests are green.** The summary table is the source of truth for progress.
 
@@ -18,23 +19,23 @@ Each step lands alone. **Do not start the next step until that step’s tests ar
 | Empty chunk | In a **signed** stream: Rule 1 empty-content `data:` (spill-exempt when oversized), or Rule 2 zero-content only-`[DONE]` span. Not `DoneWithoutFinish` with content. The span goes in the diff and apply checks it. No vote. See [Step 8](#step-8-case-1-empty-chunk). |
 | Evidence is a *span*, not a whole body | Proof of a bad chunk or a wrong signed count is the bytes between two signatures plus the SHA-256 midstate at the earlier one (see [Span evidence](#span-evidence)). No full body, no prompt. |
 | Fault grades | **Strike** for a voted kind: votes collected, applied when weight clears the threshold. A signed error and a signed empty chunk are self-checked proofs in the diff: no vote. Soft / below-threshold suspicions are **WARN + metric only** — **no observe-mode challenge** ([C7](./unified-gateway-challenge-open-concerns.md#c7); deferred). |
-| Finish vs signed count | Signed count must equal `Finish.OutputTokens`. Any difference on a complete stream → WARN + metric. A **strike challenge** only when `Finish.OutputTokens * 10 >= signed_count * 12` (×1.2) **and** the stream was complete. Below ×1.2: no `RunChallenge`. |
-| Span proofs are strikes | Empty chunk, and "signed count N but span holds a different content-token count", are exact proofs under the shared classifier. They are strikes with no ratio. Empty chunk is applied from the span in the diff. Signed-count mismatch keeps the vote, because the span is too large for the log. The tail is exempt: its count is `completion_tokens`. |
-| Below-strike result | **Not applied on chain.** `applyChallenge` refuses the tx unless fault weight > `VoteThreshold` (same as `applyErrorMiss`). So there is no mark flag, no lock-out, and a gateway can retry. `InferenceRecord` gets no new field. Applied strikes bump `Invalid` and are **logged** now ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)); settlement structural counters + chain penalty come in [Step 16](#step-16-chain-side-structural-strike-penalty). |
+| Finish vs signed count | Signed count must equal `Finish.OutputTokens`. Any difference on a complete stream → WARN + metric. Finish at ×1.2 or more on a complete stream, with `end_of_stream` set, queues `MsgTokenCount`. Apply sets `Cancelled`. No vote. A usage-only gap stays a warning. Below ×1.2: no proof. |
+| Span proofs are strikes | Empty chunk, and "signed count N but span holds a different content-token count", are exact proofs under the shared classifier. They are strikes with no ratio and no vote. Both spans go in the diff (`MsgEmptyChunk`, `MsgSignedCount`). Apply sets `Cancelled` and increments `HostStats.Cancelled`. `Invalid` and `Missed` stay unchanged. `MsgFalseEnd` uses the same accounting. The tail is exempt from the signed-count proof: its count is `completion_tokens`. |
+| Below-strike result | **Not applied on chain.** `applyChallenge` refuses the tx unless fault weight > `VoteThreshold` (same as `applyErrorMiss`). So there is no mark flag, no lock-out, and a gateway can retry. `InferenceRecord` gets no new field. A confirmed cancel proof (`MsgEmptyChunk`, `MsgSignedCount`, `MsgFalseEnd`, `MsgTokenCount`) bumps `Cancelled`. `applyChallenge` refuses the three kinds that already have a diff proof. Until Step 12, a bare `CONTEXT_LIMIT` vote also bumps `Cancelled`. Step 12 replaces that vote with the graded tuple and refuses the bare vote. |
 | Rollout boundary | No in-process stamp check. A session is bound to one `approved_versions.name`, and that name runs as its own process. Ship `MsgChallenge` only under a new protocol name. Do not same-name-roll it: the old binary cannot apply the transaction, so the state roots fork. |
 | Empty | Rule 1: empty-content `data:` (spill-exempt when oversized). Rule 2: signed span with **zero content tokens** that is only `[DONE]` — same as the sparse sink (`DoneWithoutContentSendsNothing`). Content then `[DONE]` without `finish_reason` stays the existing `DoneWithoutFinish` **WARN**, not an empty-chunk strike. See [Step 8](#step-8-case-1-empty-chunk). |
-| Tokenizer | Case 2 branch A uses the **MLNode tokenize endpoint**, landed from [#2093](https://github.com/gonka-ai/gonka/pull/2093) (`ContextLimitCheck` / vLLM `/tokenize`). A host whose MLNode lacks it votes `NONE` (against punishing), never a strike. |
+| Prompt render | Case 2 counts the prompt with `POST /v1/chat/completions/render` on the voter's MLNode, the client from [#2093](https://github.com/gonka-ai/gonka/pull/2093). `rendered` is `len(token_ids)`. The route is always on. Hosts do not probe it. |
 | Cut stream | Never evidence for a Finish-vs-count challenge. Only a complete signed stream qualifies. |
-| Case 2 payload | Branch A (claimed sum > limit) re-verifies `InputTokens`: the request goes to voters for tokenizing only. Branch B (sum fits, signed context error) carries no prompt. Case 1 never carries a prompt. |
-| Signed vs unsigned path | See [Signed vs unsigned streams](#signed-vs-unsigned-streams). A chunk-signed inference uses Case 1 evidence. With chat-frame signing disabled, empty streams are not detected structurally, and token-count mismatch goes through Case 3 (full validation). |
-| Gateway evidence durability | Tail / complete flag / span violations live in a **`ChallengeEvidenceStore`** (memory / SQLite / Postgres, same as the vote store) so HA failover does not drop the challenge ([Step 6](#step-6-gateway-evidence-capture), [C8](./unified-gateway-challenge-open-concerns.md#c8)). |
+| Case 2 payload | A context-length error, signed or not, is judged by rendering the chat request. The request goes to voters for that check only. A claimed sum over the limit uses the same render. Case 1 never carries a prompt. |
+| Signed vs unsigned path | See [Signed vs unsigned streams](#signed-vs-unsigned-streams). A chunk-signed inference uses Case 1 evidence. A signed empty chunk sets `Cancelled`. Any unsigned response with no content tokens sets `Cancelled` the same way, after the response hash matches. A legal over-limit refusal stops. |
+| Gateway evidence durability | Tail / complete flag / span violations live in a **`ChallengeEvidenceStore`** (memory / SQLite / Postgres, same as the vote store) so HA failover does not drop the challenge ([Step 6](#step-6-gateway-evidence-capture), [C8](./unified-gateway-challenge-open-concerns.md#c8)). [I17](./unified-gateway-challenge-issues.md#i17) is deferred: a restart reconnects to the open stream, and an empty-stream proof that dies with the process is accepted. |
 | Hedge / winner binding | Evidence is keyed by `(escrow, inference, executor)`; challenges use only the **winning** attempt’s row. Loser rows are never attached to the applied Finish ([C9](./unified-gateway-challenge-open-concerns.md#c9)). |
 | Finish vs structural strike ([C10](./unified-gateway-challenge-open-concerns.md#c10)) | If the gateway has **strike-eligible** evidence, it **does not put `MsgFinishInference` in the diff**. Structural challenge runs first. Finish is composed only after the strike path clears (no invalidate). Validation never sees a `Finished` record that should have been struck. Structural and validation stay separate kinds. |
-| Span evidence cap ([C11](./unified-gateway-challenge-open-concerns.md#c11)) | **Derive** the per-span retention / wire budget from `Join` and `SignEvery`. An allowed schedule must never produce a span that overflows evidence. Reject schedules whose derived need exceeds the absolute RPC/message ceiling. Do **not** silently drop oversized spans for a legal schedule. Covered by the Step 6 C11 test block (formula, admission, near-budget retain+strike, no silent drop, voter over-budget reject). |
+| Span evidence cap ([C11](./unified-gateway-challenge-open-concerns.md#c11)) | **Derive** the per-span retention / wire budget from `SignEvery`: `SignEvery × 16 KiB + slack`. Join is not in the product. Reject schedules whose budget exceeds 2 MiB. Capture, queue, apply, and the fault use that one cap. Covered by the Step 6 C11 test block (formula, admission, near-budget retain+strike, no silent drop, voter over-budget reject). |
 | Challenge timing ([C12](./unified-gateway-challenge-open-concerns.md#c12)) | Start strike challenge and vote collection **immediately** on detection (withhold Finish). Do not wait on seal. If the inference **seals** before apply, further votes / `MsgChallenge` are **refused** — no long retry loop past seal. |
 | Final signed count ([C13](./unified-gateway-challenge-open-concerns.md#c13)) | Intermediate frames: event-based. **Final / tail frame:** executor sets signed `token_count` = `completion_tokens` (bump if event count lags). Shared helpers for signer / gateway / voter. |
-| Signed error | A chat-frame signature over a terminal error is enough. The capped event goes in the diff with Finish. Apply checks the signature, the hash, and `IsTerminalErrorResponse`, then the same miss as `applyErrorMiss`. No vote. A context-window error is not this miss. An oversized event keeps today's `MsgErrorMiss` vote. See [Step 8a](#step-8a-signed-error-miss). |
-| Paid validation fee ([C14](./unified-gateway-challenge-open-concerns.md#c14)) | `ValidationFee` on config; owed marker in durable store (not `InferenceRecord`); Diff debit under settle barrier. |
+| Signed error | A chat-frame signature over a terminal error is enough, including a context-window error. The capped event goes in the diff with Finish. Apply checks the signature, the hash, and `IsTerminalErrorResponse`, then sets `Failed` and increments `HostStats.Failed`. `Missed` stays unchanged. No vote. An oversized event keeps today's `MsgErrorMiss` vote. See [Step 8a](#step-8a-signed-error-miss). |
+| Paid validation ([C14](./unified-gateway-challenge-open-concerns.md#c14)) | Same ledger as Start and Finish. Formula and branches: [Paid validation](./proposals/error-finish-miss.md#paid-validation). [Step 14](#step-14-case-3-gateway-paid-trigger) adds the tx. |
 | Effective `max_tokens` ([C15](./unified-gateway-challenge-open-concerns.md#c15)) | Case 2 uses record / signed start value (post-gateway default and cap), never the client’s omitted raw field. |
 | Public-validation wording ([C16](./unified-gateway-challenge-open-concerns.md#c16)) | [Chat-frame mismatch votes](./public-validation-assignment-plan.md#chat-frame-mismatch-votes) names the same kinds as this plan (`EMPTY_CHUNK`, `SIGNED_COUNT_MISMATCH`, `TOKEN_COUNT`). |
 
@@ -46,8 +47,10 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 
 | Inference | What the gateway has | Empty stream | Token-count / output mismatch | What revalidation needs |
 | --- | --- | --- | --- | --- |
-| **Chunk-signed** (`ChatFrames` non-nil and at least one verified frame) | One retained evidence set: tail `ChatFrameEvidence` and any span-violation snapshots from that stream | Signed empty span in the diff. Apply checks it. No vote. No frames at all is not proof | `SIGNED_COUNT_MISMATCH` / `TOKEN_COUNT` still collect votes. The span stays off the log | Empty chunk: the span in the diff. Count kinds: votes only. No executor payload. |
-| **Unsigned** (signing disabled for the inference, or no signed frame) | No Chat-frame evidence (`ok == false`) | **Not detected** structurally. No empty-chunk challenge. Left to ordinary sampling / nothing. | Goes through **Case 3 full validation** on the same bus (`VALIDATION`), not Case 1 | The record’s **response hash** (full response hash already on the inference) is enough for validators to re-check the body once they have the payload. |
+| **Chunk-signed** (`ChatFrames` non-nil and at least one verified frame) | One retained evidence set: tail `ChatFrameEvidence` and any span-violation snapshots from that stream | Signed empty span in the diff. Apply checks it, sets `Cancelled`, increments `HostStats.Cancelled`. No vote. No frames at all is not proof | Signed-count mismatch is `MsgSignedCount`. Finish vs the flagged tail is `MsgTokenCount`. Both set `Cancelled`. Apply grades the proof. No vote | The span, or the tail frame, in the diff. No executor payload. |
+| **Unsigned** (signing disabled for the inference, or no signed frame) | No Chat-frame evidence (`ok == false`) | **Case 3 empty stream.** Any body with no content tokens is `Cancelled` once `sha256(payload)` matches the response hash. No ML. A legal over-limit refusal stops before that cancel | Goes through **Case 3 full validation** (`VALIDATION`). The validators fetch the executor payload and run ML | The record’s **response hash** binds a fetched body. A no-token body needs that payload and no ML pass. A legal refusal needs the prompt, rendered on the voter’s own MLNode |
+
+**Zero-token body.** Voters POST the chat request to their own MLNode at `/v1/chat/completions/render` and set `rendered` to `len(token_ids)`. Effective `max_tokens` is the record value. A model in the `InputSpread` table (DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8) is a legal refusal when `rendered + InputSpread + effective_max_tokens > limit` and Finish claims no output. That refusal stops. Every other body with no content tokens is [Step 13](#step-13-case-3-validation-kind-on-the-bus): `MsgEmptyResponse` sets `Cancelled`. A model outside the table uses spread 0, and a refusal that fits at 0 but not at 96 abstains. An unknown limit and a render error abstain. A signed context-length phrase stays [Step 12](#step-12-case-2-context-limit) (`MsgContextLimit`, `Cancelled`). The route is always on, so this check is not gated on a capability probe ([Step 15](#step-15-no-render-probe)).
 
 **Known gap (unsigned Case 3):** if the executor does not return the payload when validation / a paid challenge asks for it, that silence is **not** counted as cheating under this plan. Validators cannot re-hash what they never receive, and withholding is not a structural strike. Treat as a known gap (same class as today’s payload-unavailable validation outcomes); do not invent a new “silent executor = invalid” rule here.
 
@@ -58,10 +61,10 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 | Phase | What lands | Cases covered |
 | --- | --- | --- |
 | **A. Structure** | Proto, strike-only apply, RPC, gateway collection (**strike only**), identity, vote store | Scaffold for all |
-| **B. Case 1** | Signed error miss and empty chunk apply from the diff. Signed-count-vs-span and Finish-vs-signed-count still vote | No ML node, no executor fetch |
-| **C. Case 2** | Context length: recount input tokens (A) / signed-error contradiction (B) | Tokenize only, no generation |
-| **D. Case 3** | Full validation reached from the same RPC; gateway-paid trigger | Same as full validation |
-| **E. Rollout** | Operator / gateway enablement for Branch A tokenize strikes ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Docs + gateway gate |
+| **B. Case 1** | Signed error, empty chunk, signed-count, and Finish-vs-tail apply from the diff. The three count and empty proofs set `Cancelled` | No ML node, no executor fetch |
+| **C. Case 2** | Context length: MLNode `/v1/chat/completions/render`. A signed context-length error uses the same legal-refusal check as Case 3 | Prompt token ids, no generation |
+| **D. Case 3** | Any no-token body sets `Cancelled` after the response hash matches. A legal over-limit refusal stops. A body with tokens is full validation. A paid ML check freezes `floor((input + output) × TokenPrice / 8)` | Payload hash match, no ML, for a no-token body |
+| **E. Rollout** | No render probe and no capable-weight gate. The route is always on ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Decision only |
 | **F. Chain strike** | Inference-chain penalty for structural strikes ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Later; log-only until then |
 
 ---
@@ -76,17 +79,17 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 | [3](#step-3-verifychallenge-rpc-skeleton) | `VerifyChallenge` RPC + host dispatch by kind | Done |
 | [4](#step-4-gateway-collection-skeleton) | Gateway collect / filter / send; **immediate** strike collection; sealed refuses votes ([C12](./unified-gateway-challenge-open-concerns.md#c12)) | Done |
 | [5](#step-5-durable-vote-store) | One kept vote per inference (memory / SQLite / Postgres) | Done |
-| [6](#step-6-gateway-evidence-capture) | Durable evidence; winner bind; **span budget from Join/SignEvery** ([C8](./unified-gateway-challenge-open-concerns.md#c8)–[C11](./unified-gateway-challenge-open-concerns.md#c11)) | Done |
+| [6](#step-6-gateway-evidence-capture) | Durable evidence; winner bind; **span budget from SignEvery** ([C8](./unified-gateway-challenge-open-concerns.md#c8)–[C11](./unified-gateway-challenge-open-concerns.md#c11)) | Done |
 | [7](#step-7-align-the-signed-token-count-with-completion-tokens) | Executor signs a count equal to `completion_tokens` | Done |
-| [8a](#step-8a-signed-error-miss) | Signed terminal error → miss in the diff, no vote | Done; gaps in [step-8-gaps](./unified-gateway-challenge-step-8-gaps.md) |
+| [8a](#step-8a-signed-error-miss) | Signed terminal error → `Failed` in the diff, no vote | Done; gaps in [step-8-gaps](./unified-gateway-challenge-step-8-gaps.md) |
 | [8](#step-8-case-1-empty-chunk) | Case 1: empty chunk applied from the span, no vote | Done; gaps in [step-8-gaps](./unified-gateway-challenge-step-8-gaps.md) |
-| [9](#step-9-case-1-signed-count-vs-span-content) | Case 1: signed count N, span holds fewer tokens | Not started |
-| [10](#step-10-case-1-finish-vs-signed-count) | Case 1: Finish vs signed count (WARN below ×1.2; strike at ×1.2) | Not started |
-| [11](#step-11-case-1-integration-and-abuse) | Case 1: offline executor, forged / replayed evidence, metrics | Not started |
-| [12](#step-12-case-2-context-limit) | Case 2: governance `--max-model-len`, input recount, signed-error contradiction | Not started |
-| [13](#step-13-case-3-validation-kind-on-the-bus) | Case 3: validation kind reuses full-validation pipeline | Not started |
-| [14](#step-14-case-3-gateway-paid-trigger) | Case 3: gateway-initiated paid validation | Not started |
-| [15](#step-15-rollout-guide-branch-a-tokenize) | Rollout guide: Branch A tokenize capability gate ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Not started |
+| [9](#step-9-case-1-signed-count-vs-span-content) | Case 1: signed count N, span holds fewer tokens | Done |
+| [10](#step-10-case-1-finish-vs-signed-count) | Case 1: Finish vs signed count (WARN below ×1.2; strike at ×1.2) | Done |
+| [11](#step-11-case-1-integration-and-abuse) | Case 1: offline executor, forged / replayed evidence, metrics | Done |
+| [12](#step-12-case-2-context-limit) | Case 2: MLNode `/v1/chat/completions/render`. Legal context-length refusal, signed or unsigned, uses that count | Done |
+| [13](#step-13-case-3-validation-kind-on-the-bus) | Case 3: `VALIDATION` is an ack. Any no-token body sets `Cancelled`. A legal over-limit refusal stops. A body with tokens runs `MsgValidation` | Done |
+| [14](#step-14-case-3-gateway-paid-trigger) | Case 3: `MsgPayValidation` freezes `floor((input + output) × TokenPrice / 8)` and pays it to the voters | Not started |
+| [15](#step-15-no-render-probe) | No render probe and no capable-weight gate. The route is always on ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Not started |
 | [16](#step-16-chain-side-structural-strike-penalty) | Chain-side structural strike penalty ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Not started (after Steps 1–15) |
 
 ---
@@ -99,24 +102,23 @@ The sparse signature covers a **running hash of the whole uncompressed prefix** 
 | --- | --- |
 | `prev`: previous verified `ChatFrameEvidence` (or "stream start": count 0, hash = `newChatStreamHash(escrow, inference, promptHash)` digest) | Anchors the span start. Verified like any frame. |
 | `prev_midstate`: `encoding.BinaryMarshaler` state of the SHA-256 at `prev` | Lets the voter continue hashing without the earlier bytes. Voter checks `midstate.Sum() == prev.content_hash`; it cannot be forged without breaking SHA-256. |
-| `span_bytes`: uncompressed bytes from `prev` to `cur` | The only content sent. Budget is **derived from `Join` / `SignEvery`** ([C11](./unified-gateway-challenge-open-concerns.md#c11)); a legal schedule never overflows. |
+| `span_bytes`: uncompressed bytes from `prev` to `cur` | The only content sent. Budget is **`SignEvery × 16 KiB + slack`** ([C11](./unified-gateway-challenge-open-concerns.md#c11)); a legal schedule never overflows. |
 | `cur`: the signed `ChatFrameEvidence` that ends the span | The executor’s signed claim about the span. |
 
 **Span budget (C11 — never overflow)**
 
-Worst case between two signatures is `SignEvery` chunks. Each chunk’s uncompressed wire size is bounded by the sink: content tokens are joined (`Join`), and a single unfinished SSE event spills at `chatGzipCoalesceMax` (16 KiB). Use one shared helper, e.g.:
+Worst case between two signatures is `SignEvery` chunks. The sink cuts each chunk at `chatGzipCoalesceMax` (16 KiB). Join groups content tokens inside a chunk and does not multiply the byte cap. Use one shared helper, e.g.:
 
 ```text
-MaxBytesPerChunk(Join) = Join * chatGzipCoalesceMax   // conservative upper bound
-SpanEvidenceBudget(Join, SignEvery) = SignEvery * MaxBytesPerChunk(Join) + SpanEvidenceSlack
+SpanEvidenceBudget(Join, SignEvery) = SignEvery * chatGzipCoalesceMax + SpanEvidenceSlack
 ```
 
-(`SpanEvidenceSlack` covers finish/usage/`[DONE]` tails on the last chunk — small fixed constant.)
+(`SpanEvidenceSlack` covers finish/usage/`[DONE]` tails on the last chunk — small fixed constant. `Join` stays in the signature so callers compile; it is not multiplied.)
 
 Rules:
 
-1. **`SpanEvidenceBudget(Join, SignEvery)` is the retention and challenge wire cap** for that inference’s schedule — not a fixed global 256 KiB that silently drops.
-2. **Schedule admission:** when setting session / per-inference `ChatFrameJoin` / `ChatFrameSignEvery`, compute the budget. If it exceeds `MaxSpanEvidenceAbsolute` (hard RPC / store ceiling; name and set in Step 6), **reject the schedule** (config / create / enable path). Do not run chat-frame signing with a schedule that cannot fit evidence.
+1. **`SpanEvidenceBudget(Join, SignEvery)` is the retention and challenge wire cap** for that inference’s schedule — not a fixed global 256 KiB that silently drops. Capture, queue, apply, and the fault compare against this one number.
+2. **Schedule admission:** when setting session / per-inference `ChatFrameJoin` / `ChatFrameSignEvery`, compute the budget. If it exceeds `MaxSpanEvidenceAbsolute` (2 MiB), **reject the schedule** (config / create / enable path). That ceiling is admission only. Do not run chat-frame signing with a schedule that cannot fit evidence.
 3. **Capture path:** for an admitted schedule, retain the full span. **Never** mark “oversized / drop / no challenge” because the buffer grew — that would be a bug (budget miscalc or executor violating coalesce). Log ERROR and treat as infra failure, not as “skip strike”.
 4. Defaults (`Join=5`, `SignEvery=13`) must satisfy the absolute ceiling; assert in a unit test.
 5. **Required tests (C11)** — Step 6 is not done until these are green (see Step 6 test table). Cover: formula, default fit, admission reject, admitted schedule retains a near-budget span and can still strike, no silent drop path, voter rejects over-budget evidence.
@@ -146,7 +148,7 @@ Land the bus with stub kind handlers. No production trigger opens a challenge ye
   - `RequestEvidence` (Case 2 branch A only): request bytes, `model`, epoch; size-capped.
   - `ContextErrorEvidence` (Case 2 branch B): `ChatFrameSpanEvidence` containing the error event, plus `input_tokens`, `max_tokens`, `model` (all re-checked against the log).
 - `ChallengeVote` / `ChallengeVoteContent` / `MsgChallenge`. `MsgChallenge` carries only strike votes.
-- **No** `InferenceRecord` field. A successful strike invalidates without relying on a prior `Finished` apply when the gateway withheld Finish ([C10](./unified-gateway-challenge-open-concerns.md#c10)).
+- **No** `InferenceRecord` field. A successful strike sets `Cancelled`. A vote applies Finish first. A cancel proof still applies from `Started` when Finish was withheld ([C10](./unified-gateway-challenge-open-concerns.md#c10)).
 
 **Signing** ([signature-verification.md](./signature-verification.md))
 
@@ -175,32 +177,28 @@ State machine applies `MsgChallenge`, **strike-only**. Structural strikes and ML
 
 **Gateway rule (C10 — required):** if the gateway has **strike-eligible** evidence for an inference (empty chunk, signed-count-vs-span, token ×1.2, context Branch B, …), it **must not put `MsgFinishInference` in the session diff**. Hold the executor-signed Finish locally if needed for comparisons (e.g. Step 10), but do not apply it on chain until the structural path clears.
 
-1. Detect strike-eligible evidence → persist evidence (Step 6) → **withhold Finish** → `RunChallenge` (strike).
-2. Strike weight `> VoteThreshold` → `MsgChallenge` invalidates; **Finish is never composed** for that inference.
-3. Challenge clears (below threshold after retries, or voters all `NONE`, or collection ends with no invalidate) → gateway **then** may compose Finish as today (honest / not struck).
+1. Detect strike-eligible evidence → persist evidence (Step 6). A vote (`RunChallenge`) applies a pending Finish before it asks anyone, then sends `MsgChallenge` in a later diff. A cancel proof still withholds Finish so the proof and Finish share one diff.
+2. Strike weight `> VoteThreshold` → `MsgChallenge` sets `Cancelled`.
+3. Challenge clears (below threshold after retries, or voters all `NONE`, or collection ends without a strike) → Finish is already applied.
 4. Soft WARN-only cases (below ×1.2, etc.) do **not** withhold Finish.
 
-This way a record never becomes `Finished` / `Validated` / `Challenged` while a structural strike is still owed, so sampled validation cannot race ahead of a signed-count lie.
+A cancel proof still keeps the record off `Finished` until that proof applies. A vote applies Finish first, so the record is `Finished` while the votes are collected, and the later `MsgChallenge` unwinds that credit when it strikes.
 
 **`applyChallenge` (state machine)**
 
 - Verify each vote: slot in group, one per address, signature recovered then `hostSignerAllowedLocked`, binds the record identity / hashes the kind requires, voter is not the executor, `fault == STRIKE`. Any bad vote → refuse the whole tx (like `applyErrorMiss`).
 - Sum strike weight (`addressToSlotCount`). `<= VoteThreshold` → refuse (`ErrInsufficientVotes`). **Nothing is recorded**, so the gateway may retry with more votes.
-- `> VoteThreshold` → **Invalidated**, with accounting aligned to today’s invalidate path (`resolveChallengeTalliesLocked` / `applyErrorMiss` unwind):
-  - Refund / restore escrow cost for that inference (`Balance += ActualCost` or the Started equivalent when Finish was withheld — pick the same clamp rules the unfinished-timeout path uses when there is no `Finished` yet; document the chosen branch in the commit);
-  - `hs.Invalid++`;
-  - On the Finished branch, `Finished--` when `Finished > 0` (same clamp as `applyErrorMiss`). The Started branch does not change `Finished`.
-  - `hs.Validated -= …` only if passes were credited (normally 0 when Finish was withheld);
-  - Do not require status `Finished`. Accept **Started** (receipt present, Finish withheld) **or** `Finished` (legacy / Finish already applied before this binary). Refuse `Validated` / `Challenged` / `Invalidated` / **sealed** (sealed → votes / apply no longer accepted — [C12](./unified-gateway-challenge-open-concerns.md#c12)). With C10, the gateway should not reach Validated/Challenged while a strike is pending.
-- Kind must be `EMPTY_CHUNK`, `SIGNED_COUNT_MISMATCH`, `TOKEN_COUNT`, or `CONTEXT_LIMIT`. `UNSPECIFIED` and `VALIDATION` are refused (`ErrUnsupportedChallengeKind`); validation stays on `MsgValidation` until Step 13. An applied kind is recorded in the log line only.
+- `> VoteThreshold` → **Cancelled**. From `Finished`, refund `ActualCost`, subtract it from `Cost`, decrement `Finished` when it is above 0, and subtract the credited passes from `Validated`. From `Started`, refund `ReservedCost` and leave `Cost`, `Finished`, and `Validated` unchanged. `hs.Cancelled++`. `Invalid` and `Missed` stay unchanged.
+  - Accept **Started** or **Finished**. Refuse `Validated`, `Challenged`, `Invalidated`, `Cancelled`, `Failed`, and a sealed inference ([C12](./unified-gateway-challenge-open-concerns.md#c12)).
+- `EMPTY_CHUNK`, `SIGNED_COUNT_MISMATCH`, and `TOKEN_COUNT` are proved in the diff and refused here. Until Step 12 the remaining vote is `CONTEXT_LIMIT`. `UNSPECIFIED` and `VALIDATION` are refused (`ErrUnsupportedChallengeKind`); validation stays on `MsgValidation` until Step 13. An applied kind is recorded in the log line only.
 
 **Tests**
 
 | Test | Asserts |
 | --- | --- |
-| `TestApplyChallenge_AboveThresholdInvalidates` | Strike weight > threshold → Invalidated, balance restored |
-| `TestApplyChallenge_FromStartedWhenFinishWithheld` | Started + withheld Finish → Invalidated; no Finish in log |
-| `TestApplyChallenge_AccountingMatchesRule` | Cost / Finished / Invalid / Validated for Started and Finished, including the Finished clamp |
+| `TestApplyChallenge_AboveThresholdInvalidates` | Strike weight > threshold → `Cancelled`, `Cancelled + 1`, `Invalid` unchanged, balance restored |
+| `TestApplyChallenge_FromStartedWhenFinishWithheld` | Started → `Cancelled`, refund `ReservedCost`, `Invalid` unchanged; no Finish in the diff |
+| `TestApplyChallenge_AccountingMatchesRule` | Cost / Finished / Cancelled / Validated for Started and Finished, including the Finished clamp. `Invalid` unchanged |
 | `TestApplyChallenge_BelowThresholdRefusedAndRetriable` | Refused, record unchanged, a later tx with more votes applies |
 | `TestApplyChallenge_NoneVoteRejected` | `NONE` (and any reserved `OBSERVED`) votes in a tx → refused |
 | `TestApplyChallenge_RejectsExecutorVote` | Executor address vote fails the tx |
@@ -228,7 +226,8 @@ Apply, pin, kind, Finished-counter, and the test holes from that pass are fixed.
 
 **Logging only (this step — no new chain penalty)**
 
-- On an applied structural strike: bump the existing host `Invalid` (same as today’s ML-validation invalid, so an old chain is not worse off) **and** emit a structured **WARN** / metric with `kind` (`empty_chunk`, `signed_count`, `token_count`, `context_limit`), escrow, inference id, executor address / slot.
+- On an applied `MsgChallenge` (`CONTEXT_LIMIT`, until Step 12 carries the proof): bump `HostStats.Cancelled` and emit the WARN / metric with `kind` `context_limit`. `Invalid` stays the ML-validation counter.
+- On an applied cancel proof (`MsgEmptyChunk`, `MsgSignedCount`, `MsgFalseEnd`): bump `HostStats.Cancelled` and emit the same WARN / metric with `kind` `empty_chunk`, `signed_count`, or `false_end`. `Invalid` and `Missed` stay unchanged. From `Started`, refund `ReservedCost`. From `Finished`, refund `ActualCost` and unwind `Cost`, `Finished`, and `Validated`.
 - Do **not** yet add `invalid_structural` / per-kind fields to settlement or require the inference-chain module to interpret them. Settlement bytes stay as today for this step.
 - `InferenceRecord` still gets no new field.
 - Operators / alerts can act on the log and metric; there is no separate structural slash / reputation effect until Step 16.
@@ -237,7 +236,7 @@ Apply, pin, kind, Finished-counter, and the test holes from that pass are fixed.
 
 | Test | Asserts |
 | --- | --- |
-| `TestApplyChallenge_StructuralStrikeLogsAndBumpsInvalid` | Applied strike → `Invalid++`, WARN + metric with kind; no new settlement fields |
+| `TestApplyChallenge_StructuralStrikeLogsAndBumpsInvalid` | Applied strike → `Cancelled++`, `Invalid` unchanged, WARN + metric with kind |
 
 **Done when:** log/metric path green. Resolves the “what does the chain do now?” part of [C6](./unified-gateway-challenge-open-concerns.md#c6) as **log only**; chain penalty deferred to Step 16.
 
@@ -279,13 +278,13 @@ Mirror timeout / error-miss collection. **Strike mode only** for this plan ([C7]
 
 **Immediate challenge ([C12](./unified-gateway-challenge-open-concerns.md#c12) — required)**
 
-- On strike-eligible detection: withhold Finish (C10) and **start `RunChallenge` at once** — do not defer until Finish bind, seal proximity, or a later sweep.
-- Collection is a short, prompt round: ask every host except the executor, through `HTTPClient`, `RPCClient`, or `lazyHostClient`. Each ask gets that host's catch-up only. The withheld Finish travels as `finish_tx`, not as a diff. Brief retry for pending / 429 / 503. Early-exit when the outcome is settled **on slot weight** (stop when strike weight > `VoteThreshold`, or when remaining unasked weight cannot reach it). A vote counts only when its slot owner is the address that was asked. Weight is that address's slot count. Send `MsgChallenge` under the settle barrier; `FeePerNonce`.
-- The deciding diff, when strike weight is over the threshold, carries the pending Finish and then `MsgChallenge`. Finish sorts first, so apply sees `Finished` and the hash the vote was signed over. The strike hold stays set after `Invalidated`, including when the host send fails after the local commit. Every other ending releases the hold, so Finish can compose.
+- On strike-eligible detection: **start `RunChallenge` at once** — do not defer until Finish bind, seal proximity, or a later sweep. A pending Finish is applied before anyone is asked.
+- Collection is a short, prompt round: ask every host except the executor, through `HTTPClient`, `RPCClient`, or `lazyHostClient`. Each ask gets that host's catch-up, which includes the Finish diff, so the vote binds the hash on the `Finished` record. Brief retry for pending / 429 / 503. Early-exit when the outcome is settled **on slot weight** (stop when strike weight > `VoteThreshold`, or when remaining unasked weight cannot reach it). A vote counts only when its slot owner is the address that was asked. Weight is that address's slot count. Send `MsgChallenge` under the settle barrier; `FeePerNonce`.
+- The deciding diff carries only `MsgChallenge`. Apply sees `Finished` and unwinds that credit when the strike weight passes.
 - `challengeInFlight` is the set of inference ids inside `RunChallenge`. Two ids can collect at once. A second call for an id already in the set returns `failed` and does not withhold again. `challengeSettle` covers that set and `finalizeInFlight`: Finalize returns while any id is in the set, and a challenge that acquires the lock after Finalize has claimed the flag returns `failed` without withholding. The phase and the sealed bit are re-read under that lock.
 - **Sealed = hard stop.** If the inference seals while collection is in flight (or before apply): stop asking; do not count late votes; `MsgChallenge` / apply **refused** (same as Step 2 sealed refuse). Outcome `incomplete` or `sealed` — **not** an accusation, and **not** a cue to keep retrying past seal. Votes are simply not accepted anymore.
 - Soft suspicions (below ×1.2 token gap, underbill, unsigned error, …) **do not** call `RunChallenge` — gateway WARN + metric only.
-- Outcomes: `invalidated`, `none`, `incomplete`, `sealed`, `no_votes`, `nonce_cap`, `failed`, `unsupported_protocol`.
+- Outcomes: `cancelled`, `none`, `incomplete`, `sealed`, `no_votes`, `nonce_cap`, `failed`, `unsupported_protocol`.
 - **No production detector calls this yet.**
 
 **Tests**
@@ -396,7 +395,7 @@ In-memory-only retention loses the challenge when an HA gateway replica dies bet
 | `TestGateway_SpanCapturedAtViolation` | Mid-stream bad span retained, not lost by later frames |
 | `TestGateway_SpanMidstateVerifies` | `midstate.Sum() == prev.content_hash`; hashing span reaches `cur.content_hash` |
 | **C11 — span budget (required)** | |
-| `TestSpanEvidenceBudget_DerivedFromJoinSignEvery` | `SpanEvidenceBudget(J,S) == S*J*chatGzipCoalesceMax + slack` for several `(J,S)` pairs |
+| `TestSpanEvidenceBudget_DerivedFromJoinSignEvery` | `SpanEvidenceBudget(J,S) == S*chatGzipCoalesceMax + slack` for several `(J,S)` pairs; Join does not change it |
 | `TestSpanEvidenceBudget_DefaultsFitAbsolute` | Default Join=5, SignEvery=13 budget ≤ `MaxSpanEvidenceAbsolute` |
 | `TestSpanEvidenceBudget_RejectsScheduleOverAbsolute` | Session / gateway admission refuses `(Join, SignEvery)` when budget > absolute |
 | `TestSpanEvidenceBudget_RejectsAtSessionParamSet` | Escrow / session `ChatFrameJoin` / `ChatFrameSignEvery` update that overflows is rejected |
@@ -419,6 +418,8 @@ In-memory-only retention loses the challenge when an HA gateway replica dies bet
 **Done when:** capture + durable store + winner-binding tests green (including HA / reopen and hedge); **all C11 span-budget tests above green**; existing log lines unchanged. Resolves [C8](./unified-gateway-challenge-open-concerns.md#c8), [C9](./unified-gateway-challenge-open-concerns.md#c9), and [C11](./unified-gateway-challenge-open-concerns.md#c11).
 
 The gateway keeps the winning attempt's tail, stream-complete flag, and violation spans in `ChallengeEvidenceStore` on the same backend as its other HA data. `ForWinner(escrow, inference)` returns that row only after the winner is recorded. A schedule whose `SpanEvidenceBudget` exceeds `MaxSpanEvidenceAbsolute` is rejected. A span longer than that budget is rejected before a vote is signed. Evidence rows are pruned on the seal horizon. The stream-start span checks its midstate. Settled span bytes are dropped, and tail writes wait for the next frame or `Close`.
+
+[I17](./unified-gateway-challenge-issues.md#i17) stays deferred. A gateway restart reconnects to the stream that is still open. A pending signed-count span, false end, or empty-chunk span that was not yet in a sent diff may be lost with the process, and that loss is accepted.
 
 ---
 
@@ -454,9 +455,9 @@ The tail bump is in place for a stop stream with one usage object and `[DONE]`. 
 
 [Status](#implementation-status).
 
-A terminal engine error that the executor signed is a miss. The signature is the proof, so the diff carries the error and apply checks it. There is no `VerifyErrorMiss` round and no `RunChallenge`.
+A terminal engine error that the executor signed sets `Failed`. The signature is the proof, so the diff carries the error and apply checks it. There is no `VerifyErrorMiss` round and no `RunChallenge`. A context-window error is a terminal error and takes this path.
 
-This does not replace `MsgErrorMiss`. An unsigned error, and a signed error larger than the cap, still use that vote. A context-window error is not this miss: [Step 12](#step-12-case-2-context-limit) decides it.
+This does not replace `MsgErrorMiss`. An unsigned error, and a signed error larger than the cap, still use that vote. [Step 12](#step-12-case-2-context-limit) later distinguishes a legal context-length refusal by tokenizing the input. Until that step replaces this apply for that phrase, the phrase stays `Failed`, and `Failed` is final.
 
 **Proof.** `MsgSignedError` carries the error event and the chat-frame signature that covers it. The event is at most `MaxSignedErrorProofBytes` (16 KiB, the same bound as `ChatGzipCoalesceMax`). The diff is Finish, then `MsgSignedError`. Finish sorts first, so apply sees `Finished`.
 
@@ -465,20 +466,20 @@ This does not replace `MsgErrorMiss`. An unsigned error, and a signed error larg
 1. The signature recovers to the executor and covers this escrow, inference, and prompt hash.
 2. `event` is the raw SSE prefix. Writing it onto the chat-stream hash equals the frame's `content_hash`.
 3. `response` is the stored envelope. `sha256(response)` equals Finish `ResponseHash` or `ServedHash`, and the envelope's events are the payload lines of `event`. The gateway reads those hashes from the pending Finish while the record is still `Started`.
-4. `IsTerminalErrorResponse` accepts `response`. A context-window error is rejected here.
-5. Accounting matches `applyErrorMiss`: `StatusTimedOut`, cost returned, `Missed` incremented.
+4. `IsTerminalErrorResponse` accepts `response`, including `maximum context length is ` and `context length exceeded`.
+5. Accounting is `failFinishedLocked`: `StatusFailed`, `ActualCost` returned, `HostStats.Failed` incremented. `Missed` stays unchanged. `Failed` is final.
 
-A bad signature, a non-error body, or a context-window error is refused. Nothing is recorded. The gateway does not withhold Finish for this path, and it does not start a Case 1 challenge for the same stream.
+A bad signature or a non-error body is refused. Nothing is recorded. The gateway does not withhold Finish for this path, and it does not start a Case 1 challenge for the same stream.
 
 **Tests**
 
 | Test | Asserts |
 | --- | --- |
-| `TestApplySignedError_VerifiedErrorIsMiss` | No votes. `StatusTimedOut`, cost returned, `Missed` incremented |
+| `TestApplySignedError_VerifiedErrorIsMiss` | No votes. `StatusFailed`, cost returned, `HostStats.Failed` incremented, `Missed` unchanged |
 | `TestApplySignedError_FinishSortsFirst` | Diff is Finish, then `MsgSignedError`. Apply sees `Finished` |
 | `TestApplySignedError_BadSigRejected` | Refused. Record unchanged |
 | `TestApplySignedError_NotAnErrorRejected` | Content event refused |
-| `TestApplySignedError_ContextLengthIsNotThisMiss` | Context-window error refused. Step 12 owns it |
+| `TestApplySignedError_ContextLengthFails` | Context-window error → `Failed`, same as any other terminal error |
 | `TestApplySignedError_OversizeKeepsTheVote` | Event over 16 KiB does not enter the diff. `MsgErrorMiss` still collects votes |
 | `TestGateway_SignedErrorDiffHasNoChallenge` | No `RunChallenge`, no `VerifyErrorMiss` |
 
@@ -523,11 +524,11 @@ One Rule 1 (non-exempt) or Rule 2 span is enough. Evidence is a [span](#span-evi
    - Otherwise `NONE`.
 3. Never opens a payload client or reads a prompt.
 
-**Apply, no vote.** A Rule 1 or Rule 2 span is small and the executor signed it. `MsgEmptyChunk` carries that span. Apply runs the verifier above. A strike invalidates, with the same accounting as `applyChallenge`, and does not read a vote. `NONE` is refused and records nothing. Finish stays withheld ([C10](./unified-gateway-challenge-open-concerns.md#c10)): the proof applies from `Started`. There is no `RunChallenge` and no `VerifyChallenge` for this kind.
+**Apply, no vote.** A Rule 1 or Rule 2 span is small and the executor signed it. `MsgEmptyChunk` carries that span. Apply runs the verifier above. A strike sets `Cancelled` and increments `HostStats.Cancelled`. It does not increment `Invalid` or `Missed`, and it does not read a vote. `NONE` is refused and records nothing. Finish stays withheld ([C10](./unified-gateway-challenge-open-concerns.md#c10)): the proof applies from `Started` (refund `ReservedCost`) or from `Finished` (refund `ActualCost` and unwind the finish credit). There is no `RunChallenge` and no `VerifyChallenge` for this kind.
 
 **Gateway trigger:** when the gateway sees a **strike-eligible** Rule 1 or Rule 2 span that a signature covers, it snapshots the span (Step 6) and puts `MsgEmptyChunk` in the diff. Independent of stream completeness. Oversized Rule 1 alone, and `DoneWithoutFinish` with content, do not start this kind. A signed error is [Step 8a](#step-8a-signed-error-miss), not an empty chunk.
 
-**No-frame empty stream** (receipt applied, nothing signed, nothing forwarded) is exactly what an honest-looking executor produces for an empty output, and is also what the gateway sees when chat-frame signing is **disabled** for the inference. It has no evidence and is not a strike: with signing off, empty streams are **not detected at all** on the structural path. WARN / metric only when a signed path was expected; otherwise left to Case 3 sampling or nothing ([Signed vs unsigned streams](#signed-vs-unsigned-streams)).
+**No-frame empty stream** (receipt applied, nothing signed, no content tokens) is not an `MsgEmptyChunk`: there is no span to check. It goes to [Case 3](#step-13-case-3-validation-kind-on-the-bus). Validators match the body to the response hash and do not run ML. Any such body is the same empty-stream strike (`Cancelled`). A legal over-limit refusal stops before that cancel.
 
 **Tests**
 
@@ -547,7 +548,7 @@ One Rule 1 (non-exempt) or Rule 2 span is enough. Evidence is a [span](#span-evi
 | `TestVerifyEmptyChunk_BadSigOrBrokenHashChain` | Reject, no fault vote |
 | `TestVerifyEmptyChunk_ForgedMidstate` | Digest ≠ `prev.content_hash` → reject |
 | `TestVerifyEmptyChunk_NoExecutorDial` | Fake dialer unused |
-| `TestApplyEmptyChunk_NoVotes` | Verified Rule 1 or Rule 2 span → Invalidated. Vote weight is not read |
+| `TestApplyEmptyChunk_NoVotes` | Verified Rule 1 or Rule 2 span → `Cancelled`, `HostStats.Cancelled` incremented, `Invalid` and `Missed` unchanged. Vote weight is not read |
 | `TestGateway_EmptyChunkProofInDiff` | Strike-eligible span → `MsgEmptyChunk`. `RunChallenge` is not called |
 | `TestGateway_SpilledIgnorable_NoEmptyChunk` | C1-shaped stream → no `MsgEmptyChunk` |
 | `TestGateway_DoneWithoutFinish_NoEmptyChunk` | Content then DONE without finish → WARN only; no `MsgEmptyChunk` |
@@ -559,7 +560,7 @@ One Rule 1 (non-exempt) or Rule 2 span is enough. Evidence is a [span](#span-evi
 
 **Done when:** tests green (including C1 spill and C2 Rule 2 narrowing); Steps 6–8a still green. Resolves [C1](./unified-gateway-challenge-open-concerns.md#c1) and [C2](./unified-gateway-challenge-open-concerns.md#c2).
 
-The verifier tests pass. A span that does not start at the stream hash now requires the executor's signature on `prev`. One inference has one empty-chunk tx and one signed-error tx. A gateway restart reseeds a committed proof from the journal and queues an uncommitted empty-chunk span once from the evidence store. A host that already applied the proof refuses a second copy. `MsgEmptyChunk` opens one chunk and carries the other chunks as hashes. Apply rejects a revealed chunk larger than `Join` × 16 KiB. Open gaps: [Step 8 and 8a gaps](./unified-gateway-challenge-step-8-gaps.md).
+The verifier tests pass. A span that does not start at the stream hash now requires the executor's signature on `prev`. One inference has one empty-chunk tx and one signed-error tx. A gateway restart reseeds a committed proof from the journal and queues an uncommitted empty-chunk span once from the evidence store. A host that already applied the proof refuses a second copy. `MsgEmptyChunk` opens one chunk and carries the other chunks as hashes. Apply rejects a revealed chunk larger than `Join` × 16 KiB. Gaps are closed: [Step 8 and 8a gaps](./unified-gateway-challenge-step-8-gaps.md).
 
 ---
 
@@ -567,13 +568,13 @@ The verifier tests pass. A span that does not start at the stream hash now requi
 
 [Status](#implementation-status).
 
-**Fault:** an intermediate signature says token count `N` at `cur`, `prev` says `p`, but the span holds fewer than `N − p` content tokens by the shared classifier (and the reverse: more). The executor signed a false statement about bytes it also hashed — an exact proof, so `STRIKE`, no ratio. The vote stays. The span can be as large as the evidence budget, so it does not go in the log.
+**Fault:** an intermediate signature says token count `N` at `cur`, `prev` says `p`, but the span holds fewer than `N − p` content tokens by the shared classifier (and the reverse: more). The executor signed a false statement about bytes it also hashed — an exact proof, so `STRIKE`, no ratio and no vote. `MsgSignedCount` carries the span. Apply uses the same close as `MsgEmptyChunk`: `Cancelled`, `HostStats.Cancelled` incremented, `Invalid` and `Missed` unchanged.
 
 The tail is not this fault. Its signed count is `completion_tokens`, and a difference from the event count is the Step 7 bump. A span that ends on `[DONE]`, an error, or the `Close` signature is `NONE` when that signed count equals `completion_tokens`. An error stream is [Step 8a](#step-8a-signed-error-miss), not this kind.
 
 **Verifier:** same checks as Step 8 (signatures, midstate, hash chain), then compare `cur.token_count − prev.token_count` to the classifier’s count over the span. Any difference on an intermediate span → `STRIKE`; equal → `NONE`. The tail exemption above → `NONE`.
 
-**Gateway trigger:** `ChatFrameVerifier` already detects `TokenCountMismatch` on an intermediate span; it snapshots the span (Step 6), **withholds Finish from the diff** ([C10](./unified-gateway-challenge-open-concerns.md#c10)), and runs `RunChallenge(SIGNED_COUNT_MISMATCH, spanEvidence)` in strike mode.
+**Gateway trigger:** `ChatFrameVerifier` already detects `TokenCountMismatch` on an intermediate span; it snapshots the span (Step 6), **withholds Finish from the diff** ([C10](./unified-gateway-challenge-open-concerns.md#c10)), and puts `MsgSignedCount` in the diff. There is no `RunChallenge` for this mismatch. The gateway drops the stream.
 
 **Tests**
 
@@ -584,9 +585,8 @@ The tail is not this fault. Its signed count is `completion_tokens`, and a diffe
 | `TestVerifySignedCount_Exact` | NONE |
 | `TestVerifySignedCount_FirstFrameAnchorsAtStreamStart` | prev = start (count 0) works |
 | `TestVerifySignedCount_BadSigOrChain` | Reject |
-| `TestHostVerifyChallenge_SignedCountMismatch` | Host vote |
-| `TestGateway_TriggersSignedCountChallenge` | Mismatch → MsgChallenge |
-| `TestApplyChallenge_SignedCountInvalidates` | Threshold → Invalidated |
+| `TestApplySignedCount_Cancels` | Mismatch → `Cancelled`, `HostStats.Cancelled` incremented, `Invalid` and `Missed` unchanged |
+| `TestGateway_TriggersSignedCountChallenge` | Mismatch → `MsgSignedCount`, stream dropped, status `Cancelled`. No `MsgChallenge` |
 
 **Done when:** tests green; Steps 6–8a still green. An error stream is not this kind.
 
@@ -607,7 +607,7 @@ The tail is not this fault. Its signed count is `completion_tokens`, and a diffe
 **Gateway trigger — only on a complete signed stream** ([Step 6](#step-6-gateway-evidence-capture), [Signed vs unsigned streams](#signed-vs-unsigned-streams)): when the gateway holds the executor’s Finish (locally), `complete == true`, a tail frame exists, and `Finish.OutputTokens != signed_count`:
 
 - always log at **WARN** (`token_count_mismatch`, with both numbers and the ratio);
-- if ratio ≥ 1.2: **withhold Finish from the diff** ([C10](./unified-gateway-challenge-open-concerns.md#c10)) and run `RunChallenge(TOKEN_COUNT, tailEvidence)` in strike mode;
+- if Finish itself is at ×1.2 or more and the tail sets `end_of_stream`: put `MsgTokenCount` in the diff with the pending Finish. Finish sorts first. Apply runs `TokenCountFault` and sets `Cancelled`. There is no vote. A usage-only gap logs a warning and does not queue the proof;
 - below ×1.2: **no challenge**, Finish may be composed (WARN + metric only; observe-mode deferred, [C7](./unified-gateway-challenge-open-concerns.md#c7)).
 - A cut stream (`complete == false`) never triggers this kind, even at ratio ≥ 1.2; log at DEBUG with the reason.
 - An **unsigned** inference never uses this kind: a token-count concern there goes to Case 3 full validation.
@@ -622,10 +622,10 @@ The tail is not this fault. Its signed count is `completion_tokens`, and a diffe
 | `TestVerifyTokenCount_BadSig` / `_WrongInferenceId` | Reject |
 | `TestVerifyTokenCount_NoExecutorDial` | Dialer unused |
 | `TestHostVerifyChallenge_TokenCount` | End-to-end host vote (strike path) |
-| `TestGateway_TokenCountMismatchWarnsNoChallenge` | Below ×1.2 → WARN; **no** `RunChallenge` / no MsgChallenge |
-| `TestGateway_TokenCountStrikeAtRatio12` | Complete stream, ×1.2 → MsgChallenge |
+| `TestGateway_TokenCountMismatchWarnsNoChallenge` | Below ×1.2 → WARN; no `MsgTokenCount` |
+| `TestGateway_TokenCountStrikeAtRatio12` | Complete stream, ×1.2 → `MsgTokenCount`, status `Cancelled`. No `MsgChallenge` |
 | `TestGateway_CutStreamNeverChallenges` | Honest executor, cut at 80% (ratio ≥ 1.25) → no challenge of any kind |
-| `TestApplyChallenge_TokenCountInvalidates` | Threshold → Invalidated |
+| `TestApplyTokenCount_Cancels` | Flagged tail at ×1.2 → `Cancelled`, `HostStats.Cancelled` incremented. A `TOKEN_COUNT` vote is refused |
 
 **Done when:** tests green; Steps 6–9 still green.
 
@@ -666,8 +666,8 @@ Chain-visible values (voters read them from their own copy of the log, never fro
 
 | Branch | Condition | What the gateway proves | Prompt to voters? |
 | --- | --- | --- | --- |
-| **A. Recount** | `Finish.InputTokens + effective_max_tokens > limit` | The input count the executor charged is wrong | **Yes**, tokenize only, no generation |
-| **B. Contradiction** | `Finish.InputTokens + effective_max_tokens <= limit` and the executor returned a context-window-exceeded error | The executor’s own signed error contradicts its own signed count | No |
+| **A. Recount** | `Finish.InputTokens + effective_max_tokens > limit` | The input count the executor charged is wrong | **Yes**, render the chat request, no generation |
+| **B. Signed context-length error** | The stream carried a context-window error inside a signature | The refusal is legal only when the rendered prompt plus effective `max_tokens` exceeds the limit. The same check Case 3 uses | **Yes**, render the chat request, no generation |
 
 ### Step 12. Case 2: context limit
 
@@ -675,30 +675,32 @@ Chain-visible values (voters read them from their own copy of the log, never fro
 
 **Common**
 
-- Resolve `--max-model-len` from epoch model args (implement `MaxModelLen` parsing and a per-`(epoch, model)` cache in this tree; do not wait for whole #2093 to merge). Limit unknown → abstain.
+- Resolve `--max-model-len` from epoch model args (implement `MaxModelLen` parsing and a per-`(epoch, model)` cache in this tree; do not wait for whole #2093 to merge). The last flag wins, matching vLLM. A missing flag, a zero, or a value that is not a positive integer is unknown. Limit unknown → abstain.
 - Kind `CONTEXT_LIMIT` with two evidence variants. The gateway chooses the variant from the chain values; a voter recomputes the branch itself and rejects evidence of the wrong variant.
 - **Effective `max_tokens` (C15):** both branches and attached evidence use the **record / signed start** value (post-gateway default and cap). If the user omitted `max_tokens`, use the filled default the engine saw. Voters re-read that same on-chain / log field — never re-parse the raw client body for a missing field.
-- **State effect:** a `STRIKE` invalidates like any other. `NONE` has no state effect. A refund for provably-refused requests is a separate decision.
+- **Diff proof, same shape as `MsgTokenCount`.** Voters render the chat request. The diff message carries the numbers they graded: `rendered` (`len(token_ids)`), the governance `--max-model-len`, effective `max_tokens`, and the prompt hash those numbers were counted from, with host signatures over that tuple. Apply checks the signatures, checks that the prompt hash is this inference's prompt, and checks that the numbers are a strike. It then sets `Cancelled` and increments `HostStats.Cancelled`. It does not call an MLNode. A bare `MsgChallenge` of kind `CONTEXT_LIMIT` is refused. Hosts who sign the same false `rendered` still pass, because apply does not render again.
+- **State effect:** a strike sets `Cancelled`. `NONE` has no state effect. `Invalid` is not this counter. A refund for a provably legal refusal is a separate decision.
+- **Not also `MsgSignedError`.** A context-length phrase takes this proof. `MsgSignedError` would set `Failed`, and `Failed` is final, so the render check would never run. Until this step lands, that phrase stays on `MsgSignedError` ([Step 8a](#step-8a-signed-error-miss)).
 
 **Branch A — recount input tokens (`RequestEvidence`)**
 
-- **MLNode tokenize (C3):** bring the existing client from [#2093](https://github.com/gonka-ai/gonka/pull/2093) into this tree — `common/validation.ContextLimitCheck` (and the host / `LeaseValidator` wiring that calls it). That path tokenizes on the voter’s MLNode via **vLLM `/tokenize`** (no prefill, no generation). Adapt it to this plan’s Branch A recount (compare `Finish.InputTokens` to the rendered count); do **not** invent a parallel HTTP client or a different endpoint contract. Keep a conformance test that the count matches the engine’s `prompt_tokens` for the same request (tolerance 0 is only sound once that holds).
+- **MLNode render (C3):** bring the #2093 client into this tree — `CountPrompt` posting the chat request to the voter's MLNode at **`/v1/chat/completions/render`**. `rendered` is `len(token_ids)`. Drop `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`, and `min_tokens` from the body before the POST: the prompt length does not depend on the output budget, and the route can refuse a `max_tokens` that does not fit beside the prompt. The call applies the chat template and returns the prompt token ids. It does not call `/inference/v1/generate` and it does not call `/tokenize`. Adapt it to this plan's Branch A recount (compare `Finish.InputTokens` to `rendered`). Do not invent a parallel HTTP client, and do not add a fallback render-server pool. A 404 means the route is missing. A 400 or 422 means the body was refused. Either one signs no tuple. Keep a conformance test that `rendered` is `len(token_ids)`. Honest builds of one model can still disagree by `InputSpread` (DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8). A model in that table uses its spread. A model outside it uses 0, and a refusal that fits at 0 but not at the largest tabulated spread abstains. The MLNode proxy already forwards `/v1`. The runner always launches vLLM 0.30 or later with `--enable-scale-out`, so the route is always registered. Hosts do not probe it.
 - Gateway trigger: gateway holds Finish (compose withheld if Branch A will strike) and `Finish.InputTokens + effective_max_tokens > limit` (whether or not the executor produced output). Strike-eligible → withhold Finish from the diff ([C10](./unified-gateway-challenge-open-concerns.md#c10)).
 - Evidence: the request bytes the gateway sent, capped (`MaxRequestEvidenceBytes`), plus model and epoch. Attached / compared `max_tokens` is **effective** ([C15](./unified-gateway-challenge-open-concerns.md#c15)).
-- Voter: request hashes to the record’s `PromptHash`; count prompt tokens with the **ported #2093 MLNode tokenize path** (tokenize only, no generation, no executor dial); discard the request after voting. We expect the MLNode to work and be the same stack as the engine, so there is no separate local renderer pin.
-  - **Endpoint missing or failing** (older MLNode): the host votes `NONE` with reason `tokenizer_unavailable`. It never strikes and never counts toward a strike; this is voting against punishing, not abstaining. Counted in a metric.
-  - **Capability probe:** the host checks the endpoint at startup and periodically, exposes the result in its status (gateway-readable; see [Step 15](#step-15-rollout-guide-branch-a-tokenize)), and logs a WARN when it is missing. Validators are expected to upgrade their MLNodes; until they do, their votes can only protect the executor. Branch A **strikes** stay gated by Step 15 until capable weight is high enough.
-  - `rendered == Finish.InputTokens` → `NONE` (claimed count is right; the refusal is honest if `rendered + effective_max_tokens > limit`).
-  - `Finish.InputTokens > rendered` beyond tolerance (default 0, same MLNode stack) → `STRIKE` (input overbilled; this also covers a refusal justified by an inflated count).
+- Voter: request hashes to the record’s `PromptHash`; count prompt tokens with the **ported #2093 render client** (the chat request to `/v1/chat/completions/render`, no generation, no executor dial); discard the request after signing the graded tuple. We expect the MLNode to work and be the same stack as the engine, so there is no separate local renderer pin. The signed tuple is what the diff carries. Apply rechecks the inequality and does not render. The route is always on ([Step 15](#step-15-no-render-probe)): no startup probe, no periodic probe, and no `render_available` status. A render call that errors does not sign a strike, because there is no graded tuple.
+  - `Finish.InputTokens <= rendered + InputSpread` → `NONE` (the claim is within the measured build spread). A model outside the table has spread 0, so an equal count is `NONE`.
+  - `Finish.InputTokens > rendered + InputSpread` → `STRIKE` (input overbilled; this also covers a refusal justified by an inflated count).
   - `Finish.InputTokens < rendered` → `NONE` for the challenge (underbilled; no harm). Gateway **WARN + metric only**; no observe challenge ([C7](./unified-gateway-challenge-open-concerns.md#c7)).
 - Privacy: this branch **does** fan the prompt out to hosts. It is started only by the escrow owner who owns the prompt, size-capped, never persisted or logged by voters (the vote store keeps the vote, not the request), and disabled for private / TEE sessions where plaintext fan-out is not allowed.
 
-**Branch B — context-window error contradicts the signed count (`ContextErrorEvidence`)**
+**Branch B — signed context-length error (`ContextErrorEvidence`)**
 
-- Gateway trigger: sum fits the limit but the stream carried a context-window-exceeded error object.
-- Evidence: span evidence ([Span evidence](#span-evidence)) whose span contains the error event and ends at a signed frame, plus attached `input_tokens`, **effective** `max_tokens`, `model` (each must equal the voter’s own on-chain / log value, otherwise reject).
-- Voter: verify the span; classify the error with the shared classifier (extend it with a pinned `context_length_exceeded` match: error code, with message text as fallback). Then `Finish.InputTokens + effective_max_tokens <= limit` → `STRIKE` (executor signed both the error and a count that makes it impossible); otherwise `NONE`.
-- An error outside any signed span is not provable: WARN + metric only, no challenge / no strike.
+The verdict is the legal-refusal check, the same numbers [Case 3](#step-13-case-3-validation-kind-on-the-bus) uses when an unsigned challenge fetches a context-length error. Do not strike from `Finish.InputTokens` alone. A signed context-length phrase is this proof. `MsgSignedError` would set `Failed`, and `Failed` is final, so that phrase does not apply as `Failed`.
+
+- Gateway trigger: the stream carried a context-window error inside a signature (`maximum context length is ` or `context length exceeded`).
+- Evidence: span evidence ([Span evidence](#span-evidence)) whose span contains the error event and ends at a signed frame, plus the request bytes, **effective** `max_tokens`, and `model`.
+- Voter: verify the span and classify the error with the shared classifier. Render the request on the MLNode with the Step 12 client. `rendered + InputSpread + effective_max_tokens > limit` → `NONE` (legal refusal). The request still fits with that spread → sign the graded tuple. A model with no tabulated spread abstains when the request fits at spread 0 and does not fit at the largest tabulated spread. A render call that errors does not sign a strike. The gateway does not also queue `MsgSignedError` for this phrase. Apply of the diff message rechecks the tuple, including the model's spread, and sets `Cancelled`.
+- An unsigned zero-token body has no span. `SelectContextLimitBranch` does not select Case 2 for it. [Step 13](#step-13-case-3-validation-kind-on-the-bus) cancels it with `MsgEmptyResponse`. A legal over-limit refusal stops. It does not send `MsgContextLimit`.
 - **Scope:** only an error that arrives in-stream, with a held Finish whose counts fit the limit (compose withheld while striking — [C10](./unified-gateway-challenge-open-concerns.md#c10)). An executor that hides the error behind a pre-stream HTTP 400 leaves no signed evidence. A challenge on that path is **out of scope** here. Do **not** invent a new reconnect: follow the existing speculative race in [speculative-proxy.md](./speculative-proxy.md) (§ Immediate attempt failure — `isTrustedDeterministicRejection` / `contextRefusalIsFinal`). A trusted request-caused context-length 400 **stops escalation** for the request (return the error; other hosts would reject the same body). A host-caused 400 still escalates within `MaxSpeculativeAttempts`. Started nonces clean up via today’s timeout path. Never send a pre-stream 400 to challenge or error-miss as a strike. Resolves [C5](./unified-gateway-challenge-open-concerns.md#c5).
 
 **Tests**
@@ -706,43 +708,48 @@ Chain-visible values (voters read them from their own copy of the log, never fro
 | Test | Asserts |
 | --- | --- |
 | `TestMaxModelLen_ParsesArgs` | Parses governance args |
+| `TestMaxModelLen_LastFlagWins` | The last `--max-model-len` wins. A bad last value is unknown |
+| `TestInputSpreadFor_KnownModels` | DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8 |
 | `TestChainContextLimits_CachesPerEpochModel` | Cache keyed by epoch and model |
 | `TestContextLimit_BranchSelectedByChainValues` | Wrong-variant evidence rejected |
 | `TestContextLimitRecount_MatchesFinishIsNone` | Rendered equals Finish → NONE |
 | `TestContextLimitRecount_FinishInflatedIsStrike` | Finish above rendered → STRIKE |
+| `TestContextLimit_InputSpread` | A claim inside the model's spread is NONE. Past it is STRIKE |
+| `TestContextLimitError_UnknownModelNearLimitAbstains` | No tabulated spread, and the refusal is inside the largest tabulated band → no signature |
 | `TestContextLimitRecount_FinishLowWarnsNoChallenge` | Finish below rendered → WARN; no challenge |
 | `TestContextLimitRecount_RequestMustMatchPromptHash` | Hash mismatch → reject |
-| `TestContextLimitRecount_Uses2093TokenizeClient` | Branch A calls the ported `#2093` `ContextLimitCheck` / `/tokenize` path (no second client) |
-| `TestContextLimitRecount_TokenizerMatchesEnginePromptTokens` | Conformance: rendered count equals engine `prompt_tokens` for the same request (C3) |
-| `TestContextLimitRecount_TokenizerUnavailableVotesNone` | Endpoint missing / failing → NONE `tokenizer_unavailable`, never STRIKE |
-| `TestHost_TokenizerCapabilityProbe` | Probe at startup and on interval; status and WARN reflect it |
-| `TestContextLimitRecount_OldMLNodesCannotReachStrike` | If all hosts lack the endpoint, no strike weight reaches the threshold |
+| `TestContextLimitRecount_Uses2093RenderClient` | Branch A calls the ported `#2093` `/v1/chat/completions/render` client (no second client, no `/tokenize`) |
+| `TestContextLimitRecount_RenderMatchesEnginePromptTokens` | Conformance: `len(token_ids)` equals engine `prompt_tokens` for the same request (C3) |
+| `TestContextLimitRecount_RenderErrorDoesNotStrike` | A render call that errors signs no tuple |
+| `TestContextLimitRecount_NoRenderProbe` | No startup or periodic probe, and no `render_available` status |
 | `TestContextLimitRecount_NoExecutorDial_NoRetention` | Dialer unused; request not stored after vote |
 | `TestContextLimitRecount_DisabledForPrivateSession` | Gateway refuses to send the request |
 | `TestContextLimitRecount_RequestSizeCap` | Oversize → reject |
-| `TestContextLimitError_SignedErrorContradictsFit` | Sum fits + signed error → STRIKE |
-| `TestContextLimitError_SumExceedsLimitIsNone` | Sum over limit → NONE |
+| `TestContextLimitError_RenderedFitsIsStrike` | Rendered request fits the limit → STRIKE |
+| `TestContextLimitError_RenderedOverLimitIsNone` | Rendered request plus `max_tokens` exceeds the limit → NONE |
 | `TestContextLimitError_AttachedValuesMustMatchChain` | Edited `input_tokens` / `max_tokens` / `model` → reject |
 | `TestContextLimit_UsesRecordMaxTokensNotClientOmit` | User omitted `max_tokens` → both branches use filled record / signed start value ([C15](./unified-gateway-challenge-open-concerns.md#c15)) |
-| `TestContextLimitError_UnsignedErrorWarnsNoChallenge` | Error outside signed span → WARN; no challenge |
-| `TestContextLimitError_NoPromptInRequest` | Branch B carries no request bytes |
+| `TestContextLimitError_UnsignedGoesToCase3` | Context-length error with no signature → Case 2 does not select a branch. The verdict is Step 13 |
+| `TestContextLimitError_RenderMatchesCase3` | Signed context-length error renders the request. Over the limit → NONE. Fits → STRIKE |
 | `TestGateway_PreStream400ContextError_FollowsSpeculativeProxy` | Trusted context-length 400 → stop escalation per [speculative-proxy.md](./speculative-proxy.md); no challenge / error-miss strike |
 | `TestGateway_PreStream400HostFault_StillEscalates` | Host-caused 400 still escalates within attempt cap; no challenge |
 | `TestGateway_TriggersContextLimitRecount` | Sum > limit → Branch A |
-| `TestGateway_TriggersContextErrorChallenge` | Fits + error → Branch B |
-| `TestApplyChallenge_ContextLimitStrikeInvalidates` | Threshold → Invalidated |
+| `TestGateway_TriggersContextErrorChallenge` | Signed context-length error → Branch B render, same verdict as Case 3 |
+| `TestApplyContextLimit_CancelsFromGradedTuple` | Signed `rendered`, limit, `max_tokens`, and prompt hash that strike → `Cancelled`. A bare `CONTEXT_LIMIT` vote is refused |
 
-**Done when:** tests green (including #2093 tokenize port + engine conformance); Case 1 steps still green. Resolves [C3](./unified-gateway-challenge-open-concerns.md#c3), [C5](./unified-gateway-challenge-open-concerns.md#c5) (pre-stream 400 → [speculative-proxy.md](./speculative-proxy.md)), and [C15](./unified-gateway-challenge-open-concerns.md#c15). **Phase C complete.**
+**Done when:** tests green (including the #2093 render client and engine conformance); Case 1 steps still green. A bare `CONTEXT_LIMIT` vote no longer applies. Resolves [C3](./unified-gateway-challenge-open-concerns.md#c3), [C5](./unified-gateway-challenge-open-concerns.md#c5) (pre-stream 400 → [speculative-proxy.md](./speculative-proxy.md)), [C15](./unified-gateway-challenge-open-concerns.md#c15), and the bare-vote half of [I3](./unified-gateway-challenge-issues.md#i3). **Phase C complete.**
 
 ---
 
 ## Phase D — Case 3 (full validation on the same bus)
 
-Reuse the existing full-validation pipeline. The challenge bus is how the gateway starts the same check and pays for it; protocol-owed validation stays free.
+Reuse the existing full-validation pipeline. The challenge bus is how the gateway starts the same check. Payment is [Step 14](#step-14-case-3-gateway-paid-trigger): a check with no `MsgPayValidation` moves no balance.
 
 **When Case 3 is the path for gateway-detected problems** ([Signed vs unsigned streams](#signed-vs-unsigned-streams)):
 
+- **No signature, no content, and no error.** Receipt applied, a 200, nothing signed, and no error object. Validators fetch the payload and match it to the response hash. They do not run ML. A body with no tokens is an empty stream: `Cancelled`, `HostStats.Cancelled` incremented, same accounting as `MsgEmptyChunk`. It is not `MsgEmptyChunk`, because there is no signed span.
 - Chat-frame signing **disabled** (or no signed frame): there is no Case 1 evidence. A **token-count / output mismatch** the gateway still cares about is started as `VALIDATION` (full validation), not as `TOKEN_COUNT` / `SIGNED_COUNT_MISMATCH`.
+- **Unsigned body with no content tokens.** Render when the prompt is attached, so a legal over-limit refusal can stop. Every other no-token body is `MsgEmptyResponse`: `Cancelled`, same accounting as `MsgEmptyChunk`. A signed context-length phrase is already `MsgContextLimit`.
 - Revalidation needs the **hash of the full response** already bound on the inference record. Once a validator has the payload, matching that hash is enough to know it is checking the same bytes the gateway / executor claimed.
 - **Known gap:** an executor that refuses to return the payload on the challenge / validation fetch is **not** treated as cheating here. Silence stays a non-strike (payload-unavailable / incomplete), same as today’s validation fetch gap.
 
@@ -750,11 +757,37 @@ Reuse the existing full-validation pipeline. The challenge bus is how the gatewa
 
 [Status](#implementation-status).
 
-- `VALIDATION` on `VerifyChallenge` is a **request for the host to run the normal validation path** (lease, fetch, ML) and submit the usual proposer-signed `MsgValidation` / `MsgValidationVote`. The RPC response is an **ack** (`accepted` \| `reject(cause)`), **not** a `ChallengeVote`: the vote formats differ and a gateway cannot build a `MsgValidation` from a `ChallengeVote`.
-- All results apply through existing `MsgValidation` / `StatusChallenged` tallies, so SPRT and Phase B stay one code path. `MsgChallenge` is not used for this kind.
-- Protocol-owed / already `Challenged`: free, no gateway fee.
-- Structural `NONE` never credit validation passes.
-- Gateway trigger when unsigned: token-count mismatch (and any other non-structural suspicion that still needs a body) → `RequestValidation` / `VerifyChallenge(VALIDATION)`, not Case 1 kinds.
+This step turns `VALIDATION` on. It does not add a render client, a probe, or a second prompt-token count.
+
+- `VALIDATION` on `VerifyChallenge` is a **request for the host to run the normal validation path** (lease, fetch, ML) and submit the usual proposer-signed `MsgValidation` / `MsgValidationVote`. The RPC response is an **ack** (`accepted` \| `reject(cause)`). A gateway cannot build a `MsgValidation` from a `ChallengeVote`.
+- All results apply through existing `MsgValidation` / `StatusChallenged` tallies, so SPRT and Phase B stay one code path. `MsgChallenge` is not used for this kind. `applyChallenge` already refuses `VALIDATION`.
+- A `MsgValidation` with no applied `MsgPayValidation` moves no balance. The freeze and the voter payout are [Step 14](#step-14-case-3-gateway-paid-trigger).
+- A structural `NONE`, and a Step 12 `MsgContextLimit` that sets `Cancelled`, do not credit a validation pass and do not increment `Invalid`.
+- Gateway trigger when unsigned and the body has tokens: a token-count mismatch, and any other non-structural suspicion that still needs a body → `RequestValidation` / `VerifyChallenge(VALIDATION)`, not Case 1 kinds. A body with no content tokens is `MsgEmptyResponse`, not this ML path.
+
+**Unsigned zero-token error**
+
+`SelectContextLimitBranch(signed=false, …)` does not select Case 2. The landed proof needs a signed span (`SpanIsContextLength`) and host signatures over `ContextLimitGradeContent`. This step does not send `MsgContextLimit` for an unsigned body, and it does not require the two context-length sentences. On an unsigned stream the executor chooses the sentence, and an honest engine often uses another one. The trigger is the body #2093 uses: an error that returned no generated positions.
+
+This path does not fetch the executor payload and does not take a validation lease. The voter renders the prompt on its own MLNode. `RenderClient.CountPrompt` posts the chat request to `/v1/chat/completions/render` and sets `rendered` to `len(token_ids)`. `ContextLimitErrorStrike` and `InputSpreadFor` decide the fit. `MaxModelLen` is the last governance flag, cached per `(epoch, model)`.
+
+- Effective `max_tokens` is `InferenceRecord.MaxTokens`. The body is not parsed again for a missing field.
+- `sha256(request)` must equal `record.PromptHash`. A mismatch rejects, and nothing is stored.
+- A render error stops the check. That includes a transport failure, a 404 (`ErrRenderRouteMissing`), and a 400 or 422 (`ErrRenderRefused`). No `Failed`, no `MsgValidation`.
+- An unknown or zero `--max-model-len` abstains.
+- A model in the table uses its `InputSpread`: DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8. `rendered + InputSpread + max_tokens > limit`, with `Finish.OutputTokens == 0`, is a legal refusal.
+- A model outside the table uses spread 0. A refusal that fits at 0 and does not fit at 96 (`MaxTabulatedInputSpread`) abstains (`ErrContextLimitAbstain`). A refusal already over the limit at spread 0 is legal.
+- A claim of output tokens is not a legal refusal. A context refusal generated nothing.
+- The claimed `Finish.InputTokens` does not decide the fit. A claimed sum already over the limit is Step 12 Branch A.
+- A private or TEE session does not fan the prompt out (`ContextLimitFanoutAllowed`). No render, and no cancel.
+
+A legal refusal, an abstain, or a render error stops here.
+
+Every other response with no content tokens is an empty stream. The sentence may be a crash, a timeout, a context-length phrase, or a 200 with an empty body. Apply is `MsgEmptyResponse`, not `MsgSignedError` and not `MsgContextLimit`. `sha256(payload)` must equal the record response hash, and `CountTokens` must report no content tokens. A hash mismatch stops this proof. A body that contains tokens goes to `VALIDATION` above. Silence on a payload fetch stays a non-strike.
+
+Apply uses the same accounting as `MsgEmptyChunk`: `StatusCancelled`, `HostStats.Cancelled` incremented, `ActualCost` refunded from `Finished`. `Invalid` and `Failed` stay unchanged. The host does not sign a `ChallengeVote` and does not take an ML lease.
+
+An unsigned body that did return tokens stays on `VALIDATION` and does run ML.
 
 **Tests**
 
@@ -764,91 +797,83 @@ Reuse the existing full-validation pipeline. The challenge bus is how the gatewa
 | `TestVerifyChallenge_ValidationKind_AckNotVote` | Response is an ack |
 | `TestVerifyChallenge_ValidationKind_InvalidOpensChallenged` | Valid=false → Challenged tallies |
 | `TestVerifyChallenge_ValidationKind_ValidCreditsPass` | Only ML valid credits a pass |
-| `TestChallenge_StructuralNone_NoValidationPass` | Regression from Case 1 |
+| `TestChallenge_StructuralNone_NoValidationPass` | A Case 1 `NONE` does not credit a validation pass |
 | `TestVerifyChallenge_Validation_ReusesLeaseRules` | Same lease / eligibility as `validateAsync` |
+| `TestVerifyChallenge_ZeroTokenError_ReusesStep12Render` | Any zero-token error calls `CountPrompt` on `/v1/chat/completions/render`. The sentence is not required. `rendered` is `len(token_ids)`. No executor payload fetch |
+| `TestVerifyChallenge_ZeroTokenError_LegalStops` | `rendered + InputSpread + record max_tokens > limit` and no output claim → no cancel, no lease |
+| `TestVerifyChallenge_ZeroTokenError_FitsCancels` | The sum still fits → ack `empty_response`. Apply is `MsgEmptyResponse`: `StatusCancelled`. `Failed` and `Invalid` unchanged |
+| `TestVerifyChallenge_ZeroTokenError_OutputClaimIsNotLegal` | Finish claims output tokens and the body has none → `Cancelled`, not a legal refusal |
+| `TestVerifyChallenge_ZeroTokenError_UnknownModelNearLimitAbstains` | No tabulated spread, and the refusal is inside the 96-token band → no cancel |
+| `TestVerifyChallenge_ZeroTokenError_RenderErrorStops` | 404, 400/422, or a transport error → no cancel |
+| `TestVerifyChallenge_ZeroTokenError_UsesRecordMaxTokens` | Omitted client `max_tokens` uses `InferenceRecord.MaxTokens` |
+| `TestVerifyChallenge_Empty200_FetchesPayloadNoML` | 200 and no tokens does not run ML |
+| `TestVerifyChallenge_Empty200_Cancels` | Matching empty payload → `StatusCancelled`, `HostStats.Cancelled` incremented. `Invalid` and `Failed` unchanged |
+| `TestVerifyChallenge_Empty200_HashMismatchStops` | Payload hash differs from the record → no empty-stream cancel |
 
-**Done when:** validation kind works for owed / challenged flows without a fee.
+**Done when:** validation kind works for owed / challenged flows without a fee. `VerifyChallenge(VALIDATION)` returns `accepted` and no `ChallengeVote`. A body with tokens runs `MsgValidation`. Any other no-token body is `MsgEmptyResponse` and sets `Cancelled`. A legal over-limit refusal, an unknown limit, a near-limit abstain, and a render error stop.
 
 ---
 
-### Step 14. Case 3: gateway-paid trigger
+### Step 14. Case 3: paid validation
 
 [Status](#implementation-status).
 
-**Fee primitive (C14 — fixed here):**
-
-1. **`ValidationFee`** on session / escrow config (governance or create-time freeze, same pattern as other fees).
-2. **Owed marker:** durable store keyed by `(escrow, inference)` on the **same backends as the vote / evidence stores** — **not** a new `InferenceRecord` field (no state-hash / protocol bump for the marker alone).
-3. **Debit:** a Diff tx (e.g. `MsgRequestPaidValidation` or reuse an existing fee-shaped tx) that charges `ValidationFee` under the **settle barrier**. Refuse if already settled / settling, balance &lt; fee, or already owed / Challenged / validated.
-4. Gateway API: `RequestValidation(inference_id)` for a `Finished` record not already owed → debit + mark owed → notify assigned / eligible validators with `VerifyChallenge(VALIDATION)`. Executor’s address is ineligible; follow public-assignment rules when that plan is live.
-5. Idempotent: already Challenged / validated / owed → no second fee.
-6. Protocol-owed / assigned Challenged path stays **free** (no debit).
+The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), next to the Start and Finish accounting. This step adds `MsgPayValidation` and `RequestValidation(inference_id)`, which submits that tx. Finish, the owed-validation worker, and the empty-stream path do not call it. Tests call it.
 
 **Tests**
 
 | Test | Asserts |
 | --- | --- |
-| `TestGateway_PaidValidation_ChargesFee` | Balance drops by fee; owed marker set |
-| `TestGateway_PaidValidation_InsufficientFunds` | No challenge started; no marker |
-| `TestGateway_PaidValidation_RunsFullValidate` | Outcomes match normal validation |
-| `TestGateway_PaidValidation_NoDoubleCharge` | Second request no fee |
-| `TestGateway_PaidValidation_VsSettleBarrier` | Debit never lands after settle |
-| `TestGateway_PaidValidation_OwedNotOnInferenceRecord` | Marker in store only; record hash unchanged by owed alone |
-| `TestGateway_ProtocolOwedValidation_NoFee` | Challenged / assigned path free |
+| `TestPayValidation_FreezesEighth` | `Finished` with tokens `in`, `out` and price `P` sets `ValidationReserved = floor((in + out) × P / 8)` and subtracts that from `Balance` |
+| `TestPayValidation_InsufficientBalance` | `Balance < V` refuses. `ValidationReserved` stays `0`. `ValidationAccounted` stays false |
+| `TestPayValidation_SecondTxRefused` | A second `MsgPayValidation` on the same inference is refused. `Balance` is unchanged by it |
+| `TestPayValidation_ZeroTokensRefused` | `V == 0` refuses. No freeze |
+| `TestPayValidation_SettleBarrier` | `Phase != Active` refuses |
+| `TestPayValidation_CleanPassPaysOneHost` | `MsgValidation` with `Valid == true` on `Finished` adds `V` to that validator slot's `Cost`. Executor `Cost` is unchanged. `ValidationReserved` becomes `0` |
+| `TestPayValidation_InvalidationRefundsInferenceAndSplitsFee` | `ActualCost` returns to `Balance` and leaves the executor's `Cost`. `V` is split by `floor(V / n)` across the voting addresses. `Balance` increases by `V mod n` only |
+| `TestPayValidation_ChallengeValidatedSplitsFee` | Executor keeps `ActualCost`. The same `floor(V / n)` split is credited to every voting address |
+| `TestPayValidation_ShareIsPerAddress` | A two-slot voter is one member of `S`. `Cost` increases on `slot(A)` only. Tally weight is still that address's slot count |
+| `TestPayValidation_UnresolvedReturnsFreeze` | Seal or settle while `ValidationReserved != 0` and the check is still `Finished` or `Challenged` adds `V` back to `Balance` |
+| `TestPayValidation_ZeroFieldHashUnchanged` | A record that never pays hashes as before. A non-zero `ValidationReserved` changes the hash |
+| `TestPayValidation_NoPayTxMovesNoBalance` | `MsgValidation` with no `MsgPayValidation` leaves `Balance` and every `Cost` unchanged by the check |
 
 **Done when:** tests green. Resolves [C14](./unified-gateway-challenge-open-concerns.md#c14). **Phase D / Case 3 complete.**
 
 ---
 
-## Phase E — Rollout (Branch A tokenize)
+## Phase E — Render route is always on
 
-Addresses [C4](./unified-gateway-challenge-open-concerns.md#c4): without a capability gate, Branch A strikes stay inert while most hosts still lack `/tokenize`.
+Addresses [C4](./unified-gateway-challenge-open-concerns.md#c4). The old worry was that hosts without the route would vote against a strike and the kind would stay inert. The route is part of the MLNode launch, so that split does not exist.
 
-### Step 15. Rollout guide: Branch A tokenize
+### Step 15. No render probe
 
 [Status](#implementation-status).
 
-**Goal:** ship the code from Steps 1–14 first; enable Branch A **strikes** only when enough escrow hosts can tokenize. Until then, Branch A does **not** start (no observe-mode substitute — [C7](./unified-gateway-challenge-open-concerns.md#c7)).
+**Goal:** Branch A and the legal context-length check call `/v1/chat/completions/render` when they vote. They do not discover the route first, and they do not wait for a capable-host fraction.
 
-**Capability signal (required for the gate):**
+**What does not land**
 
-- Hosts already probe `/tokenize` (Step 12). Expose the result on host status the **gateway can read** (not only a local WARN): e.g. status / peer field `tokenizer_available: bool` (and optionally last-error age).
-- Gateway aggregates over the escrow’s non-executor hosts: `capable_weight` / `total_weight` (slot weight, same as challenge tallies).
+- No startup probe and no periodic probe of `/v1/chat/completions/render`.
+- No host status field `render_available`, and no gateway aggregate `capable_weight` / `total_weight`.
+- No `ContextLimitRecountMinCapable`, no `ContextLimitRecountEnableAfter`, and no metric that withholds Branch A because a host has not reported the route.
+- No `render_unavailable` vote. A render call that errors signs no graded tuple, which is the Step 12 rule, not a capability report.
 
-**Enable rule (fixed here):**
-
-1. **Default off.** After this binary ships, Branch A strike mode stays disabled until the gate passes.
-2. **Minimum capable fraction.** Gateway starts Branch A in **strike** mode only when `capable_weight / total_weight >= ContextLimitRecountMinCapable` (session / escrow config; default **2/3**, same spirit as `VoteThreshold` so a strike is reachable in principle). Below that: do **not** start Branch A (metric `context_limit_recount_gated`); never burn fees on a round that cannot invalidate.
-3. **Optional deadline.** Operators may set `ContextLimitRecountEnableAfter` (unix / block height). Before it, the gate may still enable early if the fraction is met. After it, if the fraction is still unmet, keep Branch A off (do not force-enable into an inert network) and keep alerting on the capable-fraction metric.
-4. **Branch B and Cases 1 / 3** are unaffected (no tokenize dependency).
-5. **Re-check per challenge.** Recompute the fraction at trigger time from fresh host status; a host that lost `/tokenize` mid-escrow drops out of `capable_weight`.
-
-**Operator checklist (doc shipped with the step):**
-
-1. Upgrade MLNodes to a build that serves vLLM `/tokenize` (the contract Step 12 ports from [#2093](https://github.com/gonka-ai/gonka/pull/2093)).
-2. Upgrade hosts to the binary that probes and reports `tokenizer_available`.
-3. Confirm gateway metrics: `tokenizer_capable_hosts`, `context_limit_recount_gated`, `tokenizer_unavailable` vote reasons.
-4. When `capable_weight / total_weight` holds above the min for a soak window (suggest one epoch), leave the default min in place — no manual “force on” needed.
-5. If the fleet never crosses the min, leave Branch A off; use Branch B / Case 3 / sampling instead. Do not lower the min below what can pass `VoteThreshold` with capable hosts alone.
+The runner always launches vLLM 0.30 or later with `--enable-scale-out`, which registers the route. That flag ships with the MLNode. It is not something each host probes for.
 
 **Tests**
 
 | Test | Asserts |
 | --- | --- |
-| `TestGateway_BranchA_DisabledWhenCapableBelowMin` | Fraction &lt; min → no Branch A challenge |
-| `TestGateway_BranchA_EnabledWhenCapableAtMin` | Fraction ≥ min → Branch A strike may start |
-| `TestGateway_BranchA_CapabilityFromHostStatus` | Gate reads host-reported `tokenizer_available`, not only local logs |
-| `TestGateway_BranchA_RecomputePerTrigger` | Host that flips unavailable mid-escrow drops capable weight |
-| `TestGateway_BranchB_UnaffectedByTokenizerGate` | Signed-error Branch B still runs |
-| `TestRolloutGuide_DocListsOperatorSteps` | Checklist present in the shipped rollout doc / this step |
+| `TestGateway_BranchA_NoCapabilityGate` | Branch A starts from the Step 12 trigger. Capable fraction is not consulted |
+| `TestHost_NoRenderProbe` | Startup and the vote path never GET or otherwise probe the render route before a real count |
 
-**Done when:** gate + status field + checklist land; Steps 12–14 still green. Resolves [C4](./unified-gateway-challenge-open-concerns.md#c4). **Phase E complete.**
+**Done when:** the probe and the capable-weight gate are absent; Steps 12–14 still green. Resolves [C4](./unified-gateway-challenge-open-concerns.md#c4). **Phase E complete.**
 
 ---
 
 ## Phase F — Chain-side structural strike (later)
 
-Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md#c6). Until this lands, structural strikes remain **log + existing `Invalid` only** ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)).
+Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md#c6). Until this lands, a cancel proof and a voted `CONTEXT_LIMIT` challenge increment `HostStats.Cancelled` in devshard state. `Invalid` stays the ML-validation counter.
 
 ### Step 16. Chain-side structural strike penalty
 
@@ -898,15 +923,14 @@ Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md
 - Refund for provably-refused context-overflow requests (separate decision).
 - TEE / private-inference packaging ([VALIDATION_PROTOCOL_PROPOSAL.md](./proposals/VALIDATION_PROTOCOL_PROPOSAL.md)).
 - Missing-witness `ChallengeDue` messages ([public-validation-assignment-plan.md](./public-validation-assignment-plan.md) residuals).
-- **Unsigned empty-stream detection** when chat-frame signing is off (explicitly not Case 1; see [Signed vs unsigned streams](#signed-vs-unsigned-streams)).
 - **Executor payload withholding = cheating** on Case 3 / validation fetch (known gap: silence is not a strike).
 - **Observe-mode challenges** (collect votes, no apply): deferred ([C7](./unified-gateway-challenge-open-concerns.md#c7)). Soft mismatches stay WARN/metric until a future step.
 
 ## Done when (whole plan)
 
 1. Steps 1–5: bus exists; stub kinds only.
-2. Steps 6–11: a signed terminal error is a miss from the diff, with no vote (Step 8a). A signed empty chunk invalidates from the span in the diff, with no vote. Signed-count-vs-span and Finish-vs-count still vote; Finish-vs-count WARNs below ×1.2 and strikes at ×1.2 on complete **signed** streams only. None needs ML, an executor fetch or a prompt. Unsigned inferences skip Case 1. Step 12 recounts input tokens (prompt to voters, tokenize only) or proves a signed-error contradiction (no prompt).
-3. Step 12: context limit settled by recounting input tokens or by a signed-error contradiction.
-4. Steps 13–14: full validation reachable on the same path (including unsigned token-count mismatch); response hash is enough to bind the body; gateway can pay to start it; payload silence remains a known non-strike gap.
-5. Step 15: Branch A tokenize strikes gated on capable-host weight; rollout checklist shipped; [C4](./unified-gateway-challenge-open-concerns.md#c4) closed.
-6. Step 16 (later): settlement structural counters + inference-chain penalty; until then structural strikes are log + existing `Invalid` only ([C6](./unified-gateway-challenge-open-concerns.md#c6)).
+2. Steps 6–11: a signed terminal error, including a context-window error, sets `Failed` from the diff, with no vote (Step 8a). `HostStats.Failed` increments and `Missed` stays unchanged. A signed empty chunk, a signed-count mismatch, and a Finish-vs-tail gap at ×1.2 cancel from the proof in the diff, with no vote: status `Cancelled`, `HostStats.Cancelled` incremented. Finish-vs-tail WARNs below ×1.2. None needs ML, an executor fetch or a prompt. No signature, no content, and no error waits for Case 3. Step 12's render check replaces the `Failed` apply for a context-length phrase; it does not reopen an inference already `Failed`.
+3. Step 12: the MLNode `/v1/chat/completions/render` client lands here. It recounts a claimed input, and it decides whether a context-length error is a legal refusal. Signed and unsigned errors use that one check.
+4. Steps 13–14: full validation reachable on the same path (including an unsigned token-count mismatch). Any unsigned body with no content tokens is `Cancelled` once the response hash matches. A legal over-limit refusal stops. A paid ML check freezes `floor((InputTokens + OutputTokens) × TokenPrice / 8)` and pays that freeze to the voters; invalidation still refunds `ActualCost`. Payload silence on that fetch remains a known non-strike gap.
+5. Step 15: no render probe and no capable-weight gate; the route is always on; [C4](./unified-gateway-challenge-open-concerns.md#c4) closed.
+6. Step 16 (later): settlement structural counters + inference-chain penalty. Until then a voted `MsgChallenge` is log + existing `Invalid`, and a cancel proof is log + `HostStats.Cancelled` ([C6](./unified-gateway-challenge-open-concerns.md#c6)).

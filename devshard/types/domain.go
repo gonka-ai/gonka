@@ -42,6 +42,8 @@ const (
 	StatusValidated
 	StatusInvalidated
 	StatusTimedOut
+	StatusCancelled
+	StatusFailed
 )
 
 // InferenceRecord tracks the state of a single inference within a session.
@@ -77,6 +79,8 @@ type HostStats struct {
 	CompletedValidations uint32
 	Validated            uint32
 	Finished             uint32
+	Cancelled            uint32
+	Failed               uint32
 }
 
 // ProtocolVersion identifies the gateway/runtime protocol version for

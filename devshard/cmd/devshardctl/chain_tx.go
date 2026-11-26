@@ -92,6 +92,8 @@ func settleParamsFromJSON(settlement SettlementJSON) (chaintx.SettleParams, erro
 			CompletedValidations: int32(hs.CompletedValidations),
 			Validated:            int32(hs.Validated),
 			Finished:             int32(hs.Finished),
+			Cancelled:            int32(hs.Cancelled),
+			Failed:               int32(hs.Failed),
 		})
 	}
 	sigs := make([]chaintx.SlotSignature, 0, len(settlement.Signatures))

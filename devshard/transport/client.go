@@ -179,6 +179,10 @@ var ErrSSEEventTooLarge = errors.New("sse event exceeds size limit")
 // ErrSSEStreamTooLarge is returned when a stream decodes past MaxSSEStreamBytes.
 var ErrSSEStreamTooLarge = errors.New("sse stream exceeds size limit")
 
+// ErrProofCut is returned when a cancel proof has been captured. The rest of
+// the stream is not parsed. This is the gateway stopping its own read.
+var ErrProofCut = errors.New("chat frame proof cut the stream")
+
 // MaxJSONResponseBytes bounds the legacy non-stream JSON inference body. It
 // matches the gateway's own per-request wire-body ceiling, so a body above it
 // could not be served downstream anyway.
@@ -672,6 +676,9 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 			if notifier != nil && line == "" && len(event) > len(raw) {
 				notifier.NoteEvent(event)
 				event = nil
+				if stopper, ok := r.(interface{ ProofStopped() bool }); ok && stopper.ProofStopped() {
+					return &result, ErrProofCut
+				}
 			}
 			if streamBytes > maxStream {
 				logging.Warn("sse_stream_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxStream)
@@ -679,6 +686,9 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 			}
 		}
 		if readErr != nil {
+			if errors.Is(readErr, ErrProofCut) {
+				return &result, ErrProofCut
+			}
 			if errors.Is(readErr, ErrSSEEventTooLarge) {
 				// Returning aborts Send, whose deferred Close cancels the body so
 				// the host cannot keep streaming into a discarded buffer.
@@ -956,6 +966,11 @@ func (cr *countingReader) NoteEvent(ev []byte) {
 	if cr.frames != nil {
 		cr.frames.NoteEvent(ev)
 	}
+}
+
+// ProofStopped reports that a cancel proof has cut this stream.
+func (cr *countingReader) ProofStopped() bool {
+	return cr != nil && cr.frames != nil && cr.frames.Stopped()
 }
 
 func truncate(s string, n int) string {

@@ -250,6 +250,10 @@ ALTER TABLE accounting_escrow_host_stats
 	ADD COLUMN IF NOT EXISTS finished BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE accounting_escrow_host_stats
 	ADD COLUMN IF NOT EXISTS stats_nonce BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE accounting_escrow_host_stats
+	ADD COLUMN IF NOT EXISTS cancelled BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE accounting_escrow_host_stats
+	ADD COLUMN IF NOT EXISTS failed BIGINT NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS accounting_escrow_invalid_nonces (
 	escrow_id TEXT NOT NULL,
 	nonce BIGINT NOT NULL,
@@ -440,18 +444,18 @@ func readLedger(ctx context.Context, q pgxQuerier, writerID string) (*loadedLedg
 
 	hostRows, err := q.Query(ctx, `
 		SELECT escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations,
-			validated, finished, stats_nonce
+			validated, finished, cancelled, failed, stats_nonce
 		FROM accounting_escrow_host_stats`)
 	if err != nil {
 		return nil, fmt.Errorf("load accounting host stats: %w", err)
 	}
 	for hostRows.Next() {
 		var (
-			escrowID                                                                            string
-			slotID, missed, invalid, cost, required, completed, validated, finished, statsNonce int64
+			escrowID                                                                                               string
+			slotID, missed, invalid, cost, required, completed, validated, finished, cancelled, failed, statsNonce int64
 		)
 		if err := hostRows.Scan(&escrowID, &slotID, &missed, &invalid, &cost, &required, &completed,
-			&validated, &finished, &statsNonce); err != nil {
+			&validated, &finished, &cancelled, &failed, &statsNonce); err != nil {
 			hostRows.Close()
 			return nil, err
 		}
@@ -464,6 +468,8 @@ func readLedger(ctx context.Context, q pgxQuerier, writerID string) (*loadedLedg
 			CompletedValidations: uint32(completed),
 			Validated:            uint32(validated),
 			Finished:             uint32(finished),
+			Cancelled:            uint32(cancelled),
+			Failed:               uint32(failed),
 		}
 		blob.HostStatsNonce[uint32(slotID)] = uint64(statsNonce)
 	}
@@ -648,8 +654,8 @@ func writeEscrowRows(ctx context.Context, tx pgx.Tx, writerID string, blob escro
 		batch.Queue(`
 			INSERT INTO accounting_escrow_host_stats (
 				escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations,
-				validated, finished, stats_nonce
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				validated, finished, cancelled, failed, stats_nonce
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			ON CONFLICT (escrow_id, slot_id) DO UPDATE SET
 				missed = GREATEST(accounting_escrow_host_stats.missed, EXCLUDED.missed),
 				invalid = GREATEST(accounting_escrow_host_stats.invalid, EXCLUDED.invalid),
@@ -664,10 +670,12 @@ func writeEscrowRows(ctx context.Context, tx pgx.Tx, writerID string, blob escro
 					WHEN EXCLUDED.stats_nonce >= accounting_escrow_host_stats.stats_nonce THEN EXCLUDED.finished
 					ELSE accounting_escrow_host_stats.finished
 				END,
+				cancelled = GREATEST(accounting_escrow_host_stats.cancelled, EXCLUDED.cancelled),
+				failed = GREATEST(accounting_escrow_host_stats.failed, EXCLUDED.failed),
 				stats_nonce = GREATEST(accounting_escrow_host_stats.stats_nonce, EXCLUDED.stats_nonce)`,
 			escrowID, int64(slot), int64(stats.Missed), int64(stats.Invalid), int64(stats.Cost),
 			int64(stats.RequiredValidations), int64(stats.CompletedValidations),
-			int64(stats.Validated), int64(stats.Finished), int64(blob.HostStatsNonce[slot]),
+			int64(stats.Validated), int64(stats.Finished), int64(stats.Cancelled), int64(stats.Failed), int64(blob.HostStatsNonce[slot]),
 		)
 	}
 

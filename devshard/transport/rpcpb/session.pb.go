@@ -263,8 +263,11 @@ type ChatFrame struct {
 	// that hash through the content-hash chain. A trailer with no new bytes
 	// does not enter a chunk hash.
 	TimestampUnixMs int64 `protobuf:"varint,5,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// end_of_stream is set with sig on the frame that ends the hashed stream.
+	// The signature binds it. An intermediate frame leaves it false.
+	EndOfStream   bool `protobuf:"varint,6,opt,name=end_of_stream,json=endOfStream,proto3" json:"end_of_stream,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ChatFrame) Reset() {
@@ -330,6 +333,13 @@ func (x *ChatFrame) GetTimestampUnixMs() int64 {
 		return x.TimestampUnixMs
 	}
 	return 0
+}
+
+func (x *ChatFrame) GetEndOfStream() bool {
+	if x != nil {
+		return x.EndOfStream
+	}
+	return false
 }
 
 type HeightSyncSection struct {
@@ -1028,8 +1038,9 @@ func (x *VerifyChallengeRequest) GetFinishTx() []byte {
 	return nil
 }
 
-// VerifyChallengeResponse is pending, reject(cause), or a signed vote.
-// status is "pending", "reject", or "vote". NONE and STRIKE votes are signed.
+// VerifyChallengeResponse is pending, accepted, reject(cause), or a signed vote.
+// status is "pending", "accepted", "reject", or "vote". "accepted" is the
+// VALIDATION acknowledgement and carries no vote. NONE and STRIKE votes are signed.
 type VerifyChallengeResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
@@ -1629,14 +1640,15 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\x05nonce\x18\x02 \x01(\x04R\x05nonce\x128\n" +
 	"\apayload\x18\x03 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x12\x16\n" +
 	"\x06stream\x18\x04 \x01(\bR\x06stream\x127\n" +
-	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"\xa3\x01\n" +
+	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"\xc7\x01\n" +
 	"\tChatFrame\x12\x14\n" +
 	"\x05chunk\x18\x01 \x01(\fR\x05chunk\x12\x10\n" +
 	"\x03sig\x18\x02 \x01(\fR\x03sig\x12!\n" +
 	"\fstream_bytes\x18\x03 \x01(\x04R\vstreamBytes\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12*\n" +
-	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\"\xbe\x03\n" +
+	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\x12\"\n" +
+	"\rend_of_stream\x18\x06 \x01(\bR\vendOfStream\"\xbe\x03\n" +
 	"\x11HeightSyncSection\x12\x19\n" +
 	"\bchain_id\x18\x01 \x01(\tR\achainId\x12\x1d\n" +
 	"\n" +

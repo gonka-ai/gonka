@@ -49,7 +49,7 @@ func installChallenge(session *Session, fn func(idx int, calls int32) (string, *
 
 func strikeVote(t *testing.T, signer *signing.Secp256k1Signer, inferenceID uint64, slot uint32, hash []byte) *types.ChallengeVote {
 	t.Helper()
-	vote := testutil.SignChallengeVote(t, signer, "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK,
+	vote := testutil.SignChallengeVote(t, signer, "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT,
 		types.ChallengeFault_CHALLENGE_FAULT_STRIKE, hash)
 	vote.VoterSlot = slot
 	return vote
@@ -91,7 +91,7 @@ func TestCollectChallengeVotes_EarlyExitByWeight(t *testing.T) {
 		}
 		return "vote", strikeVote(t, signers[idx], nonce, uint32(idx), nil), "", nil
 	})
-	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, session.ChallengeVerifiers(), nil, nil)
+	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, session.ChallengeVerifiers(), nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, asked)
 	require.Equal(t, int32(1), scripts[0].calls.Load())
@@ -113,7 +113,7 @@ func TestCollectChallengeVotes_DropsBadSig(t *testing.T) {
 		vote.Signature = []byte("forged")
 		return "vote", vote, "", nil
 	})
-	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, session.ChallengeVerifiers(), nil, nil)
+	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, session.ChallengeVerifiers(), nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, asked, "a dropped signature adds no weight, so the last host cannot clear the threshold")
 	require.Empty(t, votes)
@@ -129,23 +129,12 @@ func TestRunChallenge_StrikeSendsMsgChallenge(t *testing.T) {
 		}
 		return "vote", strikeVote(t, hosts[idx], nonce, uint32(idx), nil), "", nil
 	})
-	before := len(session.Diffs())
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
-	require.Equal(t, ChallengeInvalidated, outcome)
-	require.Greater(t, len(session.Diffs()), before)
-	var saw bool
-	for _, tx := range session.Diffs()[len(session.Diffs())-1].Txs {
-		if ch := tx.GetChallenge(); ch != nil && ch.InferenceId == nonce {
-			saw = true
-			require.NotEmpty(t, ch.Votes)
-		}
-		require.Nil(t, tx.GetFinishInference())
-	}
-	require.True(t, saw)
+	require.Equal(t, ChallengeIncomplete, outcome)
 	rec, ok := session.sm.GetInference(nonce)
 	require.True(t, ok)
-	require.Equal(t, types.StatusInvalidated, rec.Status)
+	require.NotEqual(t, types.StatusCancelled, rec.Status)
 }
 
 func TestRunChallenge_NoObserveMode(t *testing.T) {
@@ -157,7 +146,7 @@ func TestRunChallenge_NoObserveMode(t *testing.T) {
 		return "", nil, "", nil
 	})
 	before := len(session.Diffs())
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, false)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, false)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeNone, outcome)
 	require.Equal(t, before, len(session.Diffs()))
@@ -173,14 +162,20 @@ func TestRunChallenge_StartsImmediatelyOnDetection(t *testing.T) {
 	session.mu.Unlock()
 
 	installChallenge(session, func(idx int, _ int32) (string, *types.ChallengeVote, string, error) {
-		require.NotNil(t, findRecoveryFinish(session.PendingTxs(), nonce))
+		rec, ok := session.sm.GetInference(nonce)
+		require.True(t, ok)
+		require.Equal(t, types.StatusFinished, rec.Status)
+		require.Nil(t, findRecoveryFinish(session.PendingTxs(), nonce))
 		require.True(t, session.ChallengeCollectionActive())
 		return "vote", strikeVote(t, hosts[idx], nonce, uint32(idx), finishTx.GetFinishInference().ResponseHash), "", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
-	require.Equal(t, ChallengeInvalidated, outcome)
-	require.NotNil(t, findRecoveryFinish(session.PendingTxs(), nonce))
+	require.Equal(t, ChallengeIncomplete, outcome)
+	rec, ok := session.sm.GetInference(nonce)
+	require.True(t, ok)
+	require.Equal(t, types.StatusFinished, rec.Status)
+	require.Nil(t, findRecoveryFinish(session.PendingTxs(), nonce))
 }
 
 func TestRunChallenge_SealedStopsCollection(t *testing.T) {
@@ -192,7 +187,7 @@ func TestRunChallenge_SealedStopsCollection(t *testing.T) {
 		return "vote", strikeVote(t, hosts[idx], nonce, uint32(idx), nil), "", nil
 	})
 	before := len(session.Diffs())
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeSealed, outcome)
 	require.Equal(t, before, len(session.Diffs()))
@@ -218,7 +213,7 @@ func TestRunChallenge_SettleBarrier(t *testing.T) {
 	done := make(chan ChallengeOutcome, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+		outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 		errCh <- err
 		done <- outcome
 	}()
@@ -244,14 +239,14 @@ func TestRunChallenge_NonceCap(t *testing.T) {
 		return "", nil, "", nil
 	})
 	before := len(session.Diffs())
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeNonceCap, outcome)
 	require.Equal(t, before, len(session.Diffs()))
 }
 
-// decidingHost grades through DecideChallenge. The Finish arrives as finish_tx,
-// so the host record stays Started while the vote is signed.
+// decidingHost grades through DecideChallenge. Catch-up has already applied
+// Finish, so the host record is Finished and the vote binds that hash.
 type decidingHost struct {
 	HostClient
 	host    *host.Host
@@ -263,12 +258,12 @@ func (d *decidingHost) VerifyChallenge(_ context.Context, id uint64, kind types.
 		d.host.ApplyCatchUpDiffs(diffs)
 	}
 	live := d.host.SnapshotState().Inferences[id]
-	if live == nil || live.Status != types.StatusStarted || len(live.ResponseHash) != 0 {
+	if live == nil || live.Status != types.StatusFinished || len(live.ResponseHash) == 0 {
 		return "reject", nil, host.ChallengeCauseNoFinish, nil
 	}
 	d.started.Store(true)
 	cp := *live
-	got, err := host.DecideChallenge(d.host.EscrowID(), id, &cp, d.host.InferenceSealed(id), kind, ev, finishFromTx(finishTx), d.host, d.host.Signer(), d.host.PrimarySlot(), nil)
+	got, err := host.DecideChallenge(d.host.EscrowID(), id, &cp, d.host.InferenceSealed(id), kind, ev, nil, d.host, d.host.Signer(), d.host.PrimarySlot(), nil, nil, d.host.SpanEvidenceBudget())
 	if err != nil {
 		return "", nil, "", err
 	}
@@ -289,14 +284,14 @@ func TestRunChallenge_DecideChallengeSignsFinishHash(t *testing.T) {
 		voters[i] = &decidingHost{HostClient: client, host: client.(*InProcessClient).Host}
 		session.clients[i] = voters[i]
 	}
-	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, func(*types.InferenceRecord, *types.VerifyChallengeEvidence) (types.ChallengeFault, error) {
+	restore := host.SetChallengeChecker(types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, func(*types.InferenceRecord, *types.VerifyChallengeEvidence, func(string) bool, int) (types.ChallengeFault, error) {
 		return types.ChallengeFault_CHALLENGE_FAULT_STRIKE, nil
 	})
 	defer restore()
 
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
-	require.Equal(t, ChallengeInvalidated, outcome)
+	require.Equal(t, ChallengeIncomplete, outcome)
 	for i, voter := range voters {
 		if i == execIdx {
 			require.False(t, voter.started.Load())
@@ -304,24 +299,27 @@ func TestRunChallenge_DecideChallengeSignsFinishHash(t *testing.T) {
 		}
 		require.True(t, voter.started.Load())
 	}
-	diff := session.Diffs()[len(session.Diffs())-1]
+	diffs := session.Diffs()
 	var sawFinish, sawChallenge bool
-	for _, tx := range diff.Txs {
-		if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == nonce {
-			sawFinish = true
-			require.NotEmpty(t, fi.ResponseHash)
-		}
-		if ch := tx.GetChallenge(); ch != nil && ch.InferenceId == nonce {
-			sawChallenge = true
-			require.NotEmpty(t, ch.Votes)
+	for _, diff := range diffs {
+		for _, tx := range diff.Txs {
+			if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == nonce {
+				sawFinish = true
+				require.NotEmpty(t, fi.ResponseHash)
+			}
+			if ch := tx.GetChallenge(); ch != nil && ch.InferenceId == nonce {
+				sawChallenge = true
+				require.NotEmpty(t, ch.Votes)
+				require.Nil(t, tx.GetFinishInference())
+			}
 		}
 	}
 	require.True(t, sawFinish)
-	require.True(t, sawChallenge)
+	require.False(t, sawChallenge)
 	rec, ok := session.sm.GetInference(nonce)
 	require.True(t, ok)
-	require.Equal(t, types.StatusInvalidated, rec.Status)
-	assertFinishHeld(t, session, nonce)
+	require.Equal(t, types.StatusFinished, rec.Status)
+	require.Nil(t, findRecoveryFinish(session.PendingTxs(), nonce))
 }
 
 func queueChallengeFinish(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, nonce uint64, execIdx int) *types.DevshardTx {
@@ -335,7 +333,7 @@ func queueChallengeFinish(t *testing.T, session *Session, hosts []*signing.Secp2
 
 func challengeVote(t *testing.T, signer *signing.Secp256k1Signer, inferenceID uint64, slot uint32, fault types.ChallengeFault, hash []byte) *types.ChallengeVote {
 	t.Helper()
-	vote := testutil.SignChallengeVote(t, signer, "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, fault, hash)
+	vote := testutil.SignChallengeVote(t, signer, "escrow-1", inferenceID, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, fault, hash)
 	vote.VoterSlot = slot
 	return vote
 }
@@ -347,49 +345,14 @@ func strikeHeld(session *Session, id uint64) bool {
 	return ok
 }
 
-func assertFinishAdmitted(t *testing.T, session *Session, nonce uint64) {
+func assertFinishApplied(t *testing.T, session *Session, nonce uint64) {
 	t.Helper()
 	require.False(t, strikeHeld(session, nonce))
-	session.mu.Lock()
-	candidates, held := session.splitPendingForComposeLocked(nil)
-	session.mu.Unlock()
-	require.NotNil(t, findRecoveryFinish(candidates, nonce))
-	require.Nil(t, findRecoveryFinish(held, nonce))
-}
-
-func assertFinishComposes(t *testing.T, session *Session, nonce uint64) {
-	t.Helper()
-	assertFinishAdmitted(t, session, nonce)
-	before := len(session.Diffs())
-	require.NoError(t, session.SendPendingDiff(context.Background()))
-	require.Greater(t, len(session.Diffs()), before)
 	require.Nil(t, findRecoveryFinish(session.PendingTxs(), nonce))
-	var saw bool
-	for _, tx := range session.Diffs()[len(session.Diffs())-1].Txs {
-		if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == nonce {
-			saw = true
-		}
-	}
-	require.True(t, saw)
-}
-
-func assertFinishHeld(t *testing.T, session *Session, nonce uint64) {
-	t.Helper()
-	require.True(t, strikeHeld(session, nonce))
-	require.NotNil(t, findRecoveryFinish(session.PendingTxs(), nonce))
-	session.mu.Lock()
-	candidates, held := session.splitPendingForComposeLocked(nil)
-	session.mu.Unlock()
-	require.Nil(t, findRecoveryFinish(candidates, nonce))
-	require.NotNil(t, findRecoveryFinish(held, nonce))
-	before := session.Diffs()[len(session.Diffs())-1].Nonce
-	require.NoError(t, session.SendPendingDiff(context.Background()))
-	diffs := session.Diffs()
-	require.Greater(t, diffs[len(diffs)-1].Nonce, before)
-	require.NotNil(t, findRecoveryFinish(session.PendingTxs(), nonce))
-	for _, tx := range diffs[len(diffs)-1].Txs {
-		require.Nil(t, tx.GetFinishInference())
-	}
+	rec, ok := session.sm.GetInference(nonce)
+	require.True(t, ok)
+	require.Equal(t, types.StatusFinished, rec.Status)
+	require.NotEmpty(t, rec.ResponseHash)
 }
 
 func TestRunChallenge_BelowThresholdComposesFinish(t *testing.T) {
@@ -408,10 +371,10 @@ func TestRunChallenge_BelowThresholdComposesFinish(t *testing.T) {
 		}
 		return "vote", challengeVote(t, hosts[idx], nonce, uint32(idx), types.ChallengeFault_CHALLENGE_FAULT_NONE, hash), "", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeIncomplete, outcome)
-	assertFinishComposes(t, session, nonce)
+	assertFinishApplied(t, session, nonce)
 }
 
 func TestRunChallenge_NoVotesComposesFinish(t *testing.T) {
@@ -425,10 +388,10 @@ func TestRunChallenge_NoVotesComposesFinish(t *testing.T) {
 		}
 		return "reject", nil, "none", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeNoVotes, outcome)
-	assertFinishComposes(t, session, nonce)
+	assertFinishApplied(t, session, nonce)
 }
 
 func TestRunChallenge_AllNoneComposesFinish(t *testing.T) {
@@ -443,10 +406,10 @@ func TestRunChallenge_AllNoneComposesFinish(t *testing.T) {
 		}
 		return "vote", challengeVote(t, hosts[idx], nonce, uint32(idx), types.ChallengeFault_CHALLENGE_FAULT_NONE, hash), "", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeNone, outcome)
-	assertFinishComposes(t, session, nonce)
+	assertFinishApplied(t, session, nonce)
 }
 
 type failingCompletionStore struct{}
@@ -472,14 +435,11 @@ func TestRunChallenge_ComposeFailureComposesFinish(t *testing.T) {
 		session.SetInferenceCompletionStore(failingCompletionStore{})
 		return "vote", challengeVote(t, hosts[idx], nonce, uint32(idx), types.ChallengeFault_CHALLENGE_FAULT_STRIKE, hash), "", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.ErrorIs(t, err, ErrInferenceCompletionPending)
 	require.Equal(t, ChallengeFailed, outcome)
-	rec, ok := session.sm.GetInference(nonce)
-	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, rec.Status)
 	session.SetInferenceCompletionStore(nil)
-	assertFinishComposes(t, session, nonce)
+	assertFinishApplied(t, session, nonce)
 }
 
 func TestRunChallenge_SealAfterHoldAdmitsFinish(t *testing.T) {
@@ -494,10 +454,13 @@ func TestRunChallenge_SealAfterHoldAdmitsFinish(t *testing.T) {
 		require.NoError(t, session.sm.SealInference(nonce))
 		return "reject", nil, "sealed", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeSealed, outcome)
-	assertFinishAdmitted(t, session, nonce)
+	require.True(t, session.sm.InferenceSealed(nonce))
+	require.Nil(t, findRecoveryFinish(session.PendingTxs(), nonce))
+	_, live := session.sm.GetInference(nonce)
+	require.False(t, live)
 }
 
 func TestRunChallenge_NonceCapAfterHoldComposesFinish(t *testing.T) {
@@ -512,11 +475,11 @@ func TestRunChallenge_NonceCapAfterHoldComposesFinish(t *testing.T) {
 		session.SetChainMaxNonce(uint32(session.sm.SnapshotState().LatestNonce))
 		return "reject", nil, "nonce_cap", nil
 	})
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, ChallengeNonceCap, outcome)
 	session.SetChainMaxNonce(0)
-	assertFinishComposes(t, session, nonce)
+	assertFinishApplied(t, session, nonce)
 }
 
 type idRecordingChallenge struct {
@@ -548,7 +511,7 @@ func TestRunChallenge_OverlappingIDsAskAndBlockFinalize(t *testing.T) {
 		done := make(chan ChallengeOutcome, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			outcome, err := session.RunChallenge(context.Background(), id, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+			outcome, err := session.RunChallenge(context.Background(), id, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 			errCh <- err
 			done <- outcome
 		}()
@@ -565,11 +528,11 @@ func TestRunChallenge_OverlappingIDsAskAndBlockFinalize(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "challenge collection")
 
-	dup, dupErr := session.RunChallenge(context.Background(), nonceA, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	dup, dupErr := session.RunChallenge(context.Background(), nonceA, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.Equal(t, ChallengeFailed, dup)
 	require.ErrorContains(t, dupErr, "already in progress")
-	require.True(t, strikeHeld(session, nonceA))
-	require.True(t, strikeHeld(session, nonceB))
+	require.False(t, strikeHeld(session, nonceA))
+	require.False(t, strikeHeld(session, nonceB))
 
 	close(release)
 	require.NoError(t, <-errA)
@@ -591,7 +554,7 @@ func TestRunChallenge_FinalizeFlagRefusesWithoutHold(t *testing.T) {
 		return "", nil, "", nil
 	})
 	session.finalizeInFlight.Store(true)
-	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, true)
+	outcome, err := session.RunChallenge(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, true)
 	require.Equal(t, ChallengeFailed, outcome)
 	require.ErrorContains(t, err, "finalize already in progress")
 	require.False(t, strikeHeld(session, nonce))
@@ -655,7 +618,7 @@ func TestCollectChallengeVotes_ProductionClientsBindAskedHost(t *testing.T) {
 	session.mu.Unlock()
 
 	require.Len(t, session.ChallengeVerifiers(), len(hosts))
-	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK, nil, session.ChallengeVerifiers(), nil, MarshalFinishTx([]*types.DevshardTx{finishTx}, nonce))
+	votes, asked, err := session.CollectChallengeVotes(context.Background(), nonce, types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, nil, session.ChallengeVerifiers(), nil, MarshalFinishTx([]*types.DevshardTx{finishTx}, nonce))
 	require.NoError(t, err)
 	require.Equal(t, 3, asked)
 	require.Len(t, votes, 1)

@@ -191,6 +191,8 @@ func (t *Tracker) Query(filter QueryFilter) []ParticipantRecord {
 			record.Slots = append(record.Slots, slotRecord)
 			record.AssignedNonces += slotRecord.AssignedNonces
 			record.ProtocolMisses += slotRecord.ProtocolMisses
+			record.ProtocolCancelled += slotRecord.ProtocolCancelled
+			record.ProtocolFailed += slotRecord.ProtocolFailed
 			record.ProtocolInvalid += slotRecord.ProtocolInvalid
 			record.RequiredValidations += slotRecord.RequiredValidations
 			record.CompletedValidations += slotRecord.CompletedValidations
@@ -339,6 +341,8 @@ func buildSlotRecord(escrow *escrowView, slot uint32, now time.Time) SlotRecord 
 	record.RecordedInvalid = escrow.invalidBySlot[slot]
 	if stats, ok := escrow.hostStats[slot]; ok {
 		record.ProtocolMisses = uint64(stats.Missed)
+		record.ProtocolCancelled = uint64(stats.Cancelled)
+		record.ProtocolFailed = uint64(stats.Failed)
 		record.ProtocolInvalid = uint64(stats.Invalid)
 		record.RequiredValidations = uint64(stats.RequiredValidations)
 		record.CompletedValidations = uint64(stats.CompletedValidations)
@@ -406,6 +410,8 @@ func (t *Tracker) Epochs(filter QueryFilter) []EpochSummary {
 			}
 			summary.AssignedNonces += record.AssignedNonces
 			summary.ProtocolMisses += record.ProtocolMisses
+			summary.ProtocolCancelled += record.ProtocolCancelled
+			summary.ProtocolFailed += record.ProtocolFailed
 			summary.RequiredValidations += record.RequiredValidations
 			summary.CompletedValidations += record.CompletedValidations
 			summary.ProtocolValidated += record.ProtocolValidated

@@ -241,6 +241,33 @@ func (c *InProcessClient) Send(ctx context.Context, req host.HostRequest, stream
 
 // GetSignatures implements SignatureFetcher for in-process hosts so Finalize
 // can pull already-stored signatures without re-sending diffs.
+func (c *InProcessClient) VerifyChallenge(_ context.Context, inferenceID uint64, kind types.ChallengeKind, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (string, *types.ChallengeVote, string, error) {
+	if c == nil || c.Host == nil {
+		return "", nil, "", fmt.Errorf("in-process client has no host")
+	}
+	if len(diffs) > 0 {
+		c.Host.ApplyCatchUpDiffs(diffs)
+	}
+	if cause := host.SpanBudgetCause(c.Host.SpanEvidenceBudget(), evidence); cause != "" {
+		return host.ChallengeStatusReject, nil, cause, nil
+	}
+	st := c.Host.SnapshotState()
+	var rec *types.InferenceRecord
+	if live := st.Inferences[inferenceID]; live != nil {
+		cp := *live
+		rec = &cp
+	}
+	decision, err := host.DecideChallenge(
+		c.Host.EscrowID(), inferenceID, rec, c.Host.InferenceSealed(inferenceID),
+		kind, evidence, finishFromTx(finishTx), c.Host, c.Host.Signer(), c.Host.PrimarySlot(), nil,
+		c.Host.ExecutorSignerAllowed(rec), c.Host.SpanEvidenceBudget(),
+	)
+	if err != nil {
+		return "", nil, "", err
+	}
+	return decision.Status, decision.Vote, decision.Cause, nil
+}
+
 func (c *InProcessClient) GetSignatures(_ context.Context, nonce uint64) (map[uint32][]byte, error) {
 	if c == nil || c.Host == nil {
 		return nil, fmt.Errorf("in-process client has no host")
@@ -690,6 +717,16 @@ func txPriority(tx *types.DevshardTx) int {
 	case *types.DevshardTx_SignedError:
 		return 2
 	case *types.DevshardTx_EmptyChunk:
+		return 2
+	case *types.DevshardTx_SignedCount:
+		return 2
+	case *types.DevshardTx_FalseEnd:
+		return 2
+	case *types.DevshardTx_TokenCount:
+		return 2
+	case *types.DevshardTx_ContextLimit:
+		return 2
+	case *types.DevshardTx_EmptyResponse:
 		return 2
 	case *types.DevshardTx_Challenge:
 		return 2
@@ -1262,11 +1299,65 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 
 // ProcessResponse updates session state from a host response. Thread-safe.
 func (s *Session) ProcessResponse(hostIdx int, resp *host.HostResponse, inferenceNonce uint64) error {
+	_, _, err := s.ProcessResponseFinish(hostIdx, resp, inferenceNonce)
+	return err
+}
+
+// ProcessResponseFinish is ProcessResponse. output is the Finish OutputTokens
+// read before the lock is released: the Finish this response's mempool just
+// admitted, otherwise one still pending, otherwise the live record when its
+// status is Finished. ok is false when none of those is present.
+func (s *Session) ProcessResponseFinish(hostIdx int, resp *host.HostResponse, inferenceNonce uint64) (output uint64, ok bool, err error) {
 	s.mu.Lock()
-	err := s.processResponse(hostIdx, resp, inferenceNonce)
+	err = s.processResponse(hostIdx, resp, inferenceNonce)
+	output, ok = s.finishOutputLocked(inferenceNonce, resp)
 	s.mu.Unlock()
 	s.publishHeightSyncView()
-	return err
+	return output, ok, err
+}
+
+// FinishClaim is the Finish OutputTokens for nonce: one still pending, otherwise
+// the live record when its status is Finished.
+func (s *Session) FinishClaim(nonce uint64) (uint64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.finishOutputLocked(nonce, nil)
+}
+
+// finishOutputLocked is the Finish OutputTokens for nonce. A Finish in this
+// response's mempool is used when it is the one just admitted into pending.
+// Otherwise a Finish still pending, then the live record when its status is
+// Finished. Caller holds s.mu.
+func (s *Session) finishOutputLocked(nonce uint64, resp *host.HostResponse) (uint64, bool) {
+	var pending *types.MsgFinishInference
+	for _, tx := range s.pendingTxs {
+		if fi := tx.GetFinishInference(); fi != nil && fi.GetInferenceId() == nonce {
+			pending = fi
+			break
+		}
+	}
+	if resp != nil && pending != nil {
+		for _, tx := range resp.Mempool {
+			fi := tx.GetFinishInference()
+			if fi != nil && fi.GetInferenceId() == nonce && proto.Equal(pending, fi) {
+				return fi.GetOutputTokens(), true
+			}
+		}
+	}
+	if pending != nil {
+		return pending.GetOutputTokens(), true
+	}
+	if s.sm == nil {
+		return 0, false
+	}
+	rec, found := s.sm.Inference(nonce)
+	if !found || rec == nil || rec.Status != types.StatusFinished {
+		return 0, false
+	}
+	return rec.OutputTokens, true
 }
 
 // PreparedInference holds the data prepared under lock for an inference send.
@@ -2683,6 +2774,31 @@ func devshardTxKey(tx *types.DevshardTx) string {
 			return ""
 		}
 		return fmt.Sprintf("empty_chunk:%d", inner.EmptyChunk.InferenceId)
+	case *types.DevshardTx_SignedCount:
+		if inner.SignedCount == nil {
+			return ""
+		}
+		return fmt.Sprintf("signed_count:%d", inner.SignedCount.InferenceId)
+	case *types.DevshardTx_FalseEnd:
+		if inner.FalseEnd == nil {
+			return ""
+		}
+		return fmt.Sprintf("false_end:%d", inner.FalseEnd.InferenceId)
+	case *types.DevshardTx_TokenCount:
+		if inner.TokenCount == nil {
+			return ""
+		}
+		return fmt.Sprintf("token_count:%d", inner.TokenCount.InferenceId)
+	case *types.DevshardTx_ContextLimit:
+		if inner.ContextLimit == nil {
+			return ""
+		}
+		return fmt.Sprintf("context_limit:%d", inner.ContextLimit.InferenceId)
+	case *types.DevshardTx_EmptyResponse:
+		if inner.EmptyResponse == nil {
+			return ""
+		}
+		return fmt.Sprintf("empty_response:%d", inner.EmptyResponse.InferenceId)
 	case *types.DevshardTx_SignedError:
 		if inner.SignedError == nil {
 			return ""
@@ -2746,7 +2862,9 @@ func (s *Session) addPendingTx(tx *types.DevshardTx) {
 
 // admitExtraLocked appends tx unless its dedup key is already in candidates,
 // already pending, or already in the journal. A tx with no key is always
-// appended. Caller holds s.mu.
+// appended. A Finish that strike collection is holding back is the exception:
+// RunChallenge passes that same pending Finish beside MsgChallenge so the
+// vote, which binds the Finish hash, can apply. Caller holds s.mu.
 func (s *Session) admitExtraLocked(candidates []*types.DevshardTx, tx *types.DevshardTx) []*types.DevshardTx {
 	if tx == nil {
 		return candidates
@@ -2755,8 +2873,15 @@ func (s *Session) admitExtraLocked(candidates []*types.DevshardTx, tx *types.Dev
 	if key == "" {
 		return append(candidates, tx)
 	}
-	if s.txKeyQueuedOrApplied(key) {
+	if _, applied := s.appliedTxKeys[key]; applied {
 		return candidates
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		id, isFinish := finishInferenceID(tx)
+		_, withheld := s.strikeWithholdIDs[id]
+		if !isFinish || !withheld {
+			return candidates
+		}
 	}
 	for _, have := range candidates {
 		if devshardTxKey(have) == key {
@@ -2772,6 +2897,26 @@ func (s *Session) txKeyQueuedOrApplied(key string) bool {
 	}
 	_, applied := s.appliedTxKeys[key]
 	return applied
+}
+
+// otherCancelProofHeldLocked reports whether another cancel proof for this
+// inference is already queued or applied. The cancel proofs share that
+// slot. Caller holds s.mu.
+func (s *Session) otherCancelProofHeldLocked(own string, inferenceID uint64) bool {
+	keys := []string{
+		fmt.Sprintf("empty_chunk:%d", inferenceID),
+		fmt.Sprintf("signed_count:%d", inferenceID),
+		fmt.Sprintf("false_end:%d", inferenceID),
+		fmt.Sprintf("token_count:%d", inferenceID),
+		fmt.Sprintf("context_limit:%d", inferenceID),
+		fmt.Sprintf("empty_response:%d", inferenceID),
+	}
+	for _, key := range keys {
+		if key != own && s.txKeyQueuedOrApplied(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // hostTxInferenceID returns the inference a host-proposed tx acts on. HeightAck
@@ -3676,14 +3821,14 @@ func (s *Session) SubmitSignedError(ctx context.Context, nonce uint64, msg *type
 			return result, fmt.Errorf("publish receipt before signed error: %w", err)
 		}
 	}
-	if rec, ok := s.sm.GetInference(nonce); ok && rec.Status == types.StatusTimedOut {
+	if rec, ok := s.sm.GetInference(nonce); ok && rec.Status == types.StatusFailed {
 		result.Accepted = true
 		return result, nil
 	}
 	tx := &types.DevshardTx{Tx: &types.DevshardTx_SignedError{SignedError: msg}}
 	_, sendErr := s.sendPendingDiff(ctx, []*types.DevshardTx{tx}, []uint64{nonce})
 	rec, ok := s.sm.GetInference(nonce)
-	if !ok || rec.Status != types.StatusTimedOut {
+	if !ok || rec.Status != types.StatusFailed {
 		if sendErr != nil {
 			return result, fmt.Errorf("send signed-error diff: %w", sendErr)
 		}
@@ -3694,10 +3839,9 @@ func (s *Session) SubmitSignedError(ctx context.Context, nonce uint64, msg *type
 }
 
 // QueueEmptyChunk withholds Finish and queues one MsgEmptyChunk when the span
-// is a strike. A second span for the same inference does not append another
-// tx. A proof already in the journal, or an inference that is no longer
-// Started or Finished, queues nothing. Returns whether a proof is pending.
-// RunChallenge is not called.
+// is a strike. One cancel proof is enough: a queued or applied MsgEmptyChunk
+// or MsgSignedCount blocks the other, and a Cancelled inference queues
+// nothing. Returns whether this proof is pending. RunChallenge is not called.
 func (s *Session) QueueEmptyChunk(hostIdx int, inferenceID uint64, span *types.ChatFrameSpanEvidence) bool {
 	if s == nil || s.sm == nil || span == nil {
 		return false
@@ -3713,7 +3857,7 @@ func (s *Session) QueueEmptyChunk(hostIdx int, inferenceID uint64, span *types.C
 	}
 	key := fmt.Sprintf("empty_chunk:%d", inferenceID)
 	s.mu.Lock()
-	if _, applied := s.appliedTxKeys[key]; applied {
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
 		s.mu.Unlock()
 		return false
 	}
@@ -3725,16 +3869,271 @@ func (s *Session) QueueEmptyChunk(hostIdx int, inferenceID uint64, span *types.C
 	allowed := func(addr string) bool {
 		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
 	}
-	fault, err := state.EmptyChunkFault(span, rec.PromptHash, allowed)
+	fault, err := state.EmptyChunkFault(span, rec.PromptHash, s.sm.Config().ChatFrameJoin, allowed)
 	if err != nil || fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
 		return false
 	}
 	s.WithholdFinishForStrike(inferenceID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
 	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_EmptyChunk{EmptyChunk: &types.MsgEmptyChunk{
 		InferenceId: inferenceID,
+		EscrowId:    s.escrowID,
 		Span:        span,
+	}}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// QueueSignedCount withholds Finish and queues one MsgSignedCount when the
+// span's signed count disagrees with its content events. A queued or applied
+// MsgEmptyChunk blocks it, and a Cancelled inference queues nothing.
+// RunChallenge is not called.
+func (s *Session) QueueSignedCount(hostIdx int, inferenceID uint64, span *types.ChatFrameSpanEvidence) bool {
+	if s == nil || s.sm == nil || span == nil {
+		return false
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	key := fmt.Sprintf("signed_count:%d", inferenceID)
+	s.mu.Lock()
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
+		s.mu.Unlock()
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	cfg := s.sm.Config()
+	budget := types.SpanEvidenceBudget(cfg.ChatFrameJoin, cfg.ChatFrameSignEvery)
+	if len(span.GetSpanBytes()) > budget {
+		return false
+	}
+	allowed := func(addr string) bool {
+		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
+	}
+	fault, err := state.SignedCountFault(span, rec.PromptHash, budget, allowed)
+	if err != nil || fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		return false
+	}
+	s.WithholdFinishForStrike(inferenceID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_SignedCount{SignedCount: &types.MsgSignedCount{
+		InferenceId: inferenceID,
+		EscrowId:    s.escrowID,
+		Span:        span,
+	}}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// QueueFalseEnd withholds Finish and queues one MsgFalseEnd when the span's
+// end_of_stream flag covers chunks with neither [DONE] nor a terminal error.
+// Another cancel proof blocks it. RunChallenge is not called.
+func (s *Session) QueueFalseEnd(hostIdx int, inferenceID uint64, span *types.ChatFrameSpanEvidence) bool {
+	if s == nil || s.sm == nil || span == nil {
+		return false
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	key := fmt.Sprintf("false_end:%d", inferenceID)
+	s.mu.Lock()
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
+		s.mu.Unlock()
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	cfg := s.sm.Config()
+	budget := types.SpanEvidenceBudget(cfg.ChatFrameJoin, cfg.ChatFrameSignEvery)
+	if len(span.GetSpanBytes()) > budget {
+		return false
+	}
+	allowed := func(addr string) bool {
+		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
+	}
+	fault, err := state.FalseEndFault(span, rec.PromptHash, budget, allowed)
+	if err != nil || fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		return false
+	}
+	s.WithholdFinishForStrike(inferenceID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_FalseEnd{FalseEnd: &types.MsgFalseEnd{
+		InferenceId: inferenceID,
+		EscrowId:    s.escrowID,
+		Span:        span,
+	}}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// QueueContextLimit queues one MsgContextLimit. Finish stays pending so the
+// same diff applies it first. Another cancel proof blocks it. The message
+// already carries the host signatures. RunChallenge is not called.
+func (s *Session) QueueContextLimit(msg *types.MsgContextLimit) bool {
+	if s == nil || s.sm == nil || msg == nil || msg.GetInferenceId() == 0 {
+		return false
+	}
+	inferenceID := msg.GetInferenceId()
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	key := fmt.Sprintf("context_limit:%d", inferenceID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		return true
+	}
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_ContextLimit{ContextLimit: msg}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// QueueEmptyResponse queues one cancel for a response body with no content
+// tokens. The body must hash to the record's response hash.
+func (s *Session) QueueEmptyResponse(inferenceID uint64, payload []byte) bool {
+	if s == nil || s.sm == nil || inferenceID == 0 {
+		return false
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	sum := sha256.Sum256(payload)
+	if !bytes.Equal(sum[:], rec.ResponseHash) || !state.ResponseHasNoTokens(payload) {
+		return false
+	}
+	key := fmt.Sprintf("empty_response:%d", inferenceID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		return true
+	}
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_EmptyResponse{EmptyResponse: &types.MsgEmptyResponse{
+		InferenceId: inferenceID,
+		EscrowId:    s.escrowID,
+		Payload:     payload,
+	}}})
+	_, queued := s.pendingTxKeys[key]
+	return queued
+}
+
+// FinishContextLength applies a pending Finish and does not queue
+// MsgSignedError. A context-length phrase uses MsgContextLimit when the
+// rendered prompt is a strike. A legal refusal and a missing count leave
+// the Finish in place.
+func (s *Session) FinishContextLength(ctx context.Context, inferenceID uint64) (TimeoutResult, error) {
+	result := TimeoutResult{Reason: "context_limit"}
+	if s == nil || s.sm == nil {
+		return result, fmt.Errorf("no session")
+	}
+	s.pinPendingFinish(inferenceID)
+	defer s.unpinPendingFinish(inferenceID)
+	if _, err := s.sendPendingDiff(ctx, nil, []uint64{inferenceID}); err != nil {
+		return result, err
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return result, fmt.Errorf("inference %d missing after context limit", inferenceID)
+	}
+	if rec.Status == types.StatusCancelled || rec.Status == types.StatusFinished {
+		result.Accepted = true
+		return result, nil
+	}
+	return result, fmt.Errorf("inference %d context limit left status %d", inferenceID, rec.Status)
+}
+
+// QueueTokenCount queues one MsgTokenCount when Finish.OutputTokens and the
+// flagged tail disagree by ×1.2 or more. Finish stays pending so the same
+// diff can apply it first. Another cancel proof blocks it. RunChallenge is
+// not called.
+func (s *Session) QueueTokenCount(hostIdx int, inferenceID uint64, frame *types.ChatFrameEvidence, output uint64) bool {
+	if s == nil || s.sm == nil || frame == nil {
+		return false
+	}
+	rec, ok := s.sm.GetInference(inferenceID)
+	if !ok {
+		return false
+	}
+	switch rec.Status {
+	case types.StatusStarted, types.StatusFinished:
+	default:
+		return false
+	}
+	key := fmt.Sprintf("token_count:%d", inferenceID)
+	s.mu.Lock()
+	if _, applied := s.appliedTxKeys[key]; applied || s.otherCancelProofHeldLocked(key, inferenceID) {
+		s.mu.Unlock()
+		return false
+	}
+	if _, queued := s.pendingTxKeys[key]; queued {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	allowed := func(addr string) bool {
+		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
+	}
+	fault, err := state.TokenCountFault(output, frame, s.escrowID, inferenceID, allowed, nil)
+	if err != nil || fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.otherCancelProofHeldLocked(key, inferenceID) {
+		return false
+	}
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_TokenCount{TokenCount: &types.MsgTokenCount{
+		InferenceId: inferenceID,
+		EscrowId:    s.escrowID,
+		Frame:       frame,
 	}}})
 	_, queued := s.pendingTxKeys[key]
 	return queued
@@ -3764,13 +4163,19 @@ func (s *Session) RestoreEmptyChunks(rows []host.ChallengeEvidence) {
 	}
 }
 
-// SignedErrorMessage returns the diff message when prefix is a capped signed
-// terminal error and envelope is the stored response the pending Finish
-// hashes. A Started record has empty response hashes, so those come from the
-// queued Finish. An oversized proof, a context-window error, and a frame that
-// does not cover prefix return nil so the caller keeps MsgErrorMiss.
-func (s *Session) SignedErrorMessage(hostIdx int, inferenceID uint64, prefix, envelope []byte, frame *types.ChatFrameEvidence) *types.MsgSignedError {
-	if s == nil || s.sm == nil || frame == nil {
+// SignedErrorMessage returns the diff message when span opens a capped
+// signed terminal-error chunk and envelope is the stored response the
+// pending Finish hashes. The chunk chains from span.prev, which is the
+// receipt when that was signed first. A Started record has empty response
+// hashes, so those come from the queued Finish. An oversized proof and a
+// span that does not cover the chunk return nil so the caller keeps
+// MsgErrorMiss. A context-length phrase returns nil: that proof is
+// MsgContextLimit. Any other valid error is returned and apply sets Failed.
+func (s *Session) SignedErrorMessage(hostIdx int, inferenceID uint64, envelope []byte, span *types.ChatFrameSpanEvidence) *types.MsgSignedError {
+	if s == nil || s.sm == nil || span.GetCur() == nil {
+		return nil
+	}
+	if state.SpanIsContextLength(span.GetSpanBytes()) {
 		return nil
 	}
 	rec, ok := s.sm.GetInference(inferenceID)
@@ -3785,14 +4190,14 @@ func (s *Session) SignedErrorMessage(hostIdx int, inferenceID uint64, prefix, en
 	allowed := func(addr string) bool {
 		return s.sm.HostSignerAllowed(uint32(hostIdx), addr)
 	}
-	if err := state.CheckSignedError(s.escrowID, rec.PromptHash, responseHash, servedHash, prefix, envelope, frame, allowed); err != nil {
+	if err := state.CheckSignedError(s.escrowID, rec.PromptHash, responseHash, servedHash, span, envelope, allowed); err != nil {
 		return nil
 	}
 	return &types.MsgSignedError{
 		InferenceId: inferenceID,
-		Event:       append([]byte(nil), prefix...),
+		Event:       append([]byte(nil), span.GetSpanBytes()...),
 		Response:    append([]byte(nil), envelope...),
-		Frame:       frame,
+		Span:        proto.Clone(span).(*types.ChatFrameSpanEvidence),
 	}
 }
 
@@ -4173,7 +4578,7 @@ func (s *Session) IsNonceFinished(nonce uint64) bool {
 			if finishAppliedStatus(rec.Status) {
 				return true
 			}
-			if rec.Status == types.StatusTimedOut {
+			if rec.Status == types.StatusTimedOut || rec.Status == types.StatusFailed || rec.Status == types.StatusCancelled {
 				return false
 			}
 		}

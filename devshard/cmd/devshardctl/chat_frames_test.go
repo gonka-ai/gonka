@@ -68,6 +68,14 @@ func TestChatFramesEnabledForRequest_PerInference(t *testing.T) {
 	require.False(t, chatFramesEnabledForRequest(bad))
 }
 
+func TestChatFrameJoinFromSchedule_ClampsLikeTheSigner(t *testing.T) {
+	require.Equal(t, transport.DefaultChatFrameJoin, chatFrameJoinFromSchedule(nil))
+	require.Equal(t, transport.DefaultChatFrameJoin, chatFrameJoinFromSchedule(&host.ChatFrameSchedule{}))
+	require.Equal(t, 2, chatFrameJoinFromSchedule(&host.ChatFrameSchedule{Join: 2}))
+	require.Equal(t, transport.MaxChatFrameJoin, chatFrameJoinFromSchedule(&host.ChatFrameSchedule{Join: 80}))
+	require.Equal(t, types.RevealedChunkCap(80), types.RevealedChunkCap(uint32(chatFrameJoinFromSchedule(&host.ChatFrameSchedule{Join: 80}))))
+}
+
 func TestChatFrameScheduleForInference(t *testing.T) {
 	cfg := types.SessionConfig{ChatFrameJoin: 7, ChatFrameSignEvery: 11}
 
@@ -249,15 +257,17 @@ func gatewayChatCheck(t *testing.T, body string) (string, host.ChatFrameCheck) {
 		at        uint64
 		tokens    uint64
 		timestamp int64
+		end       bool
 	}
 	var frames []frame
-	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, at, tokens uint64, timestamp int64) error {
+	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, at, tokens uint64, timestamp int64, end bool) error {
 		frames = append(frames, frame{
 			chunk:     append([]byte(nil), chunk...),
 			sig:       append([]byte(nil), sig...),
 			at:        at,
 			tokens:    tokens,
 			timestamp: timestamp,
+			end:       end,
 		})
 		return nil
 	})
@@ -276,7 +286,7 @@ func gatewayChatCheck(t *testing.T, body string) (string, host.ChatFrameCheck) {
 		}
 		f := rest[0]
 		rest = rest[1:]
-		v.Frame(f.sig, f.at, f.tokens, f.timestamp)
+		v.Frame(f.sig, f.at, f.tokens, f.timestamp, f.end)
 		return f.chunk, true
 	}})
 	gz, err := gzip.NewReader(r)

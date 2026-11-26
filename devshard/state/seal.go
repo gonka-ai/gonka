@@ -475,7 +475,7 @@ func (sm *StateMachine) drainLiveIntoSealedAccLocked(sealNonce uint64) error {
 // Started and Challenged are still in-flight or mid-vote and are not sealable.
 func sealEligibleStatus(s types.InferenceStatus) bool {
 	switch s {
-	case types.StatusFinished, types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut:
+	case types.StatusFinished, types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut, types.StatusCancelled, types.StatusFailed:
 		return true
 	default:
 		return false
@@ -487,7 +487,7 @@ func sealEligibleStatus(s types.InferenceStatus) bool {
 // (stale-finished) still requires both the nonce and clock gates.
 func terminalAutoSealStatus(s types.InferenceStatus) bool {
 	switch s {
-	case types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut:
+	case types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut, types.StatusCancelled, types.StatusFailed:
 		return true
 	default:
 		return false
