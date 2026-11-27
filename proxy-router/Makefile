@@ -2,7 +2,7 @@
 
 include ../scripts/blst-portable.mk
 
-HAPROXY_IMAGE ?= haproxy:3.2-alpine
+HAPROXY_IMAGE ?= haproxy:3.2.27-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
 
 test-route-status:
 	@./route-status_test.sh
