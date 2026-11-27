@@ -24,9 +24,9 @@ jobs:
         with:
           go-version: '1.24.2'
 
-      # Only do aggressive cleanup on trusted pushes
+        # Only do aggressive cleanup on trusted runs: pushes and same-repo pull requests
       - name: Free up disk space on runner
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           echo "=== Disk Space Before Cleanup ==="
           df -h
