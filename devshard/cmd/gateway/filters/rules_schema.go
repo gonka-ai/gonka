@@ -52,6 +52,9 @@ func validTools(bounds SchemaBounds, defaultToolChoice string) RuleFunc {
 			ctx.Document.Delete("tool_choice")
 			return nil
 		}
+		if limit := ctx.Profile.toolsMaxCount(); len(tools) > limit {
+			return Reject("tools: array length %d exceeds limit %d", len(tools), limit)
+		}
 		if choice, _ := ctx.Document.Get("tool_choice"); choice == "required" {
 			ctx.Document.Set("tool_choice", defaultToolChoice)
 			ctx.Document.Delete("min_tokens")
@@ -59,6 +62,7 @@ func validTools(bounds SchemaBounds, defaultToolChoice string) RuleFunc {
 		if !ctx.Document.Has("tool_choice") && defaultToolChoice != "" {
 			ctx.Document.Set("tool_choice", defaultToolChoice)
 		}
+		budget := ctx.patternBudget()
 		for index, item := range tools {
 			tool, ok := item.(map[string]any)
 			if !ok {
@@ -81,7 +85,7 @@ func validTools(bounds SchemaBounds, defaultToolChoice string) RuleFunc {
 			if !ok {
 				continue
 			}
-			if err := bounds.Check(parameters); err != nil {
+			if err := bounds.checkWithin(parameters, budget); err != nil {
 				return Reject("tools[%d].function.parameters: %v", index, err)
 			}
 		}
@@ -159,14 +163,14 @@ func validResponseFormat(bounds SchemaBounds, maxNameLen int) RuleFunc {
 			if ctx.Profile.rejectsJSONSchema() {
 				return Reject("response_format.type: json_schema is not supported by this model")
 			}
-			return validResponseFormatJSONSchema(responseFormat, bounds, maxNameLen)
+			return validResponseFormatJSONSchema(responseFormat, bounds, maxNameLen, ctx.patternBudget())
 		default:
 			return Reject("response_format.type: missing or unsupported: %q is not supported (allowed: text, json_object, json_schema)", responseType)
 		}
 	}
 }
 
-func validResponseFormatJSONSchema(responseFormat map[string]any, bounds SchemaBounds, maxNameLen int) error {
+func validResponseFormatJSONSchema(responseFormat map[string]any, bounds SchemaBounds, maxNameLen int, budget *patternBudget) error {
 	wrapper, ok := responseFormat["json_schema"].(map[string]any)
 	if !ok {
 		return Reject("response_format.json_schema: invalid wrapper shape: must be an object")
@@ -185,7 +189,7 @@ func validResponseFormatJSONSchema(responseFormat map[string]any, bounds SchemaB
 	if !ok {
 		return Reject("response_format.json_schema.schema: invalid shape: must be an object")
 	}
-	if err := bounds.Check(schema); err != nil {
+	if err := bounds.checkWithin(schema, budget); err != nil {
 		return Reject("response_format.json_schema.schema: %v", err)
 	}
 	return nil

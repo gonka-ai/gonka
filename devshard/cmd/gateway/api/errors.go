@@ -195,6 +195,9 @@ func statusForError(err error) int {
 	if _, ours := rateLimited(err); ours {
 		return http.StatusTooManyRequests
 	}
+	if callerOverShare(err) {
+		return http.StatusTooManyRequests
+	}
 	if shardHasNoRoom(err) || requestCapped(err) {
 		return http.StatusServiceUnavailable
 	}
@@ -258,6 +261,9 @@ func limiterRefusal(err error) (label string, refused bool) {
 	if errors.Is(err, context.Canceled) {
 		return limits.RejectionClientGone, true
 	}
+	if queuedBytesFull(err) {
+		return limits.RejectionQueueBytes, true
+	}
 	if throttled, ours := rateLimited(err); ours {
 		return throttled.Label(), true
 	}
@@ -293,6 +299,10 @@ func noLiveWeight(err error) bool {
 	return errors.Is(err, limits.ErrNoLiveWeight)
 }
 
+func queuedBytesFull(err error) bool {
+	return errors.Is(err, limits.ErrQueuedBytesFull)
+}
+
 func hostsUnavailable(err error) bool {
 	return errors.Is(err, engine.ErrHostsUnavailable)
 }
@@ -301,12 +311,17 @@ func requestCapped(err error) bool {
 	return errors.Is(err, scheduler.ErrRequestCapped)
 }
 
+func callerOverShare(err error) bool {
+	return errors.Is(err, ErrCallerBodyShareFull)
+}
+
 func shardHasNoRoom(err error) bool {
 	return errors.Is(err, scheduler.ErrHostsBusy) ||
 		errors.Is(err, scheduler.ErrNoEscrowCapacity) ||
 		errors.Is(err, scheduler.ErrEscrowBusy) ||
 		errors.Is(err, ErrResponseBufferFull) ||
-		errors.Is(err, ErrRequestBodiesFull)
+		errors.Is(err, ErrRequestBodiesFull) ||
+		queuedBytesFull(err)
 }
 
 func (s *Server) writeErrorFor(w http.ResponseWriter, err error) {
@@ -334,7 +349,7 @@ func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	case requestCapped(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(requestCapRetryAfter.Seconds()), 10))
-	case ours, shardHasNoRoom(err):
+	case ours, callerOverShare(err), shardHasNoRoom(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(noHostRetryAfter.Seconds()), 10))
 	}
 	writeJSON(w, statusForError(err), errorEnvelope{Error: detailForError(err)})
