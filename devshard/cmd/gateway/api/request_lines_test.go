@@ -125,7 +125,7 @@ func TestALimiterRefusalIsLoggedWithTheCapItHit(t *testing.T) {
 	live.events.Flush()
 
 	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "gateway limiter turned a request away", Fields: []any{
-		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "reason", "concurrent_requests",
+		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "status", http.StatusTooManyRequests, "reason", "concurrent_requests",
 	}})
 }
 
