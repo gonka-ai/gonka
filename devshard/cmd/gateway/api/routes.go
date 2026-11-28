@@ -207,12 +207,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		return
 	}
 
-	body, err := readBody(w, r, chatIngestLimit, s.requestBodies)
+	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity))
+	body, err := readBody(w, r, chatIngestLimit, share)
 	if err != nil {
 		s.refuseBody(w, r, requestID, err)
 		return
 	}
-	releaseBody := sync.OnceFunc(func() { s.requestBodies.release(int64(len(body))) })
+	bodyBytes := int64(len(body))
+	releaseBody := sync.OnceFunc(func() { share.release(bodyBytes) })
 	defer releaseBody()
 	normalized, err := filters.NormalizeRequest(body, filterOptions(configuration, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
 	releaseBody()
@@ -267,7 +269,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	}
 
 	counted := s.countPrompt(normalized.Model, prompt)
-	if err := s.limiter.AcquireForModel(r.Context(), normalized.Model, int64(counted.tokens), s.capacity.ForModel(normalized.Model)); err != nil {
+	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, int64(counted.tokens), int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
+	if err != nil {
 		if errors.Is(err, context.Canceled) && errors.Is(context.Cause(r.Context()), errGatewayStopping) {
 			s.writeErrorForModel(w, err, normalized.Model)
 			return
@@ -378,6 +381,13 @@ func (s *Server) routableModel(configured *config.Config, model string) error {
 		return &ModelUnavailableError{Model: model}
 	}
 	return &UnsupportedModelError{Model: model, Supported: served}
+}
+
+func bodyShareLimit(configured *config.Config, identity credentials) int64 {
+	if identity.admin {
+		return configured.Limits.MaxBufferedRequestBytes
+	}
+	return min(configured.Limits.MaxBufferedRequestBytesPerCaller, configured.Limits.MaxBufferedRequestBytes)
 }
 
 func reachesAnyModel(configured *config.Config, identity credentials) bool {
