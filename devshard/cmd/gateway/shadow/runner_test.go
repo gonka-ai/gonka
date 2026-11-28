@@ -137,6 +137,7 @@ func newFixtureWithin(t *testing.T, lifetime context.Context, send sendFunc) *pr
 		Voter: warmup.Voter{
 			Posters:  func(string, any) (engine.TimeoutPoster, bool) { return fixture.poster, true },
 			Timeouts: fixture.timeouts,
+			Queue:    engine.NewVoteQueue(time.Now),
 		},
 		Probes:      fixture.probes,
 		Outcomes:    fixture.outcomes,
@@ -146,7 +147,11 @@ func newFixtureWithin(t *testing.T, lifetime context.Context, send sendFunc) *pr
 }
 
 func (f *probeFixture) request() scheduler.ProbeRequest {
-	params, skip := f.runner.Params(queuedProfile(clientRequest(clientBody)), 1_700_000_000)
+	return f.requestFor(clientBody)
+}
+
+func (f *probeFixture) requestFor(body string) scheduler.ProbeRequest {
+	params, skip := f.runner.Params(queuedProfile(clientRequest(body)), 1_700_000_000)
 	if skip != scheduler.ProbeSkipNone {
 		panic("the client body must give a probe")
 	}

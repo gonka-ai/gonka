@@ -287,6 +287,54 @@ func TestThePerRequestBurnCapIsReachableWithoutARedeploy(t *testing.T) {
 }
 
 // Test flow:
+//  1. Table-driven: each case configures the cap on owed shadow votes from nothing, from the environment, from a runtime override, from a runtime override winning over the environment, or turned off entirely.
+//  2. For each case, build a config.
+//  3. Assert the network cap matches the case's expectation.
+//  4. Set a per-model value in `models.<id>` and assert that model reads it while another model reads the network value.
+//  5. Assert a negative cap is refused.
+func TestTheOwedShadowVoteCapIsReachableWithoutARedeployAndPerModel(t *testing.T) {
+	tests := []struct {
+		name      string
+		values    env.Values
+		overrides Overrides
+		want      int64
+	}{
+		{name: "nothing configured", want: 50_000},
+		{name: "set by env", values: env.Values{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(5)}}, want: 5},
+		{name: "set at runtime", overrides: Overrides{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(5)}}, want: 5},
+		{
+			name:      "runtime wins over env",
+			values:    env.Values{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(5)}},
+			overrides: Overrides{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(12)}},
+			want:      12,
+		},
+		{name: "turned off at runtime", overrides: Overrides{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(0)}}, want: 0},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration, err := Build(testCase.values, testCase.overrides)
+			if err != nil {
+				t.Fatalf("Build(): %v", err)
+			}
+			if got := configuration.Scheduler.MaxOwedShadowVotes; got != testCase.want {
+				t.Errorf("max_owed_shadow_votes = %d, want %d", got, testCase.want)
+			}
+		})
+	}
+	settings := Defaults()
+	perModel := int64(7)
+	if err := settings.ResolveModels(map[string]ModelSettings{"model-a": {MaxOwedShadowVotes: &perModel}}); err != nil {
+		t.Fatalf("ResolveModels() = %v", err)
+	}
+	if got, other := settings.For("model-a").Scheduler.MaxOwedShadowVotes, settings.For("model-b").Scheduler.MaxOwedShadowVotes; got != 7 || other != 50_000 {
+		t.Errorf("per-model caps = %d and %d, want 7 for its own and 50000 for the other", got, other)
+	}
+	if _, err := Build(env.Values{Tunables: env.Tunables{MaxOwedShadowVotes: int64Pointer(-1)}}, Overrides{}); err == nil {
+		t.Error("Build() = nil, want a negative max_owed_shadow_votes refused")
+	}
+}
+
+// Test flow:
 //  1. Table-driven: each case configures the per-request cap on started attempts from nothing, from the environment, from a runtime override, from a runtime override winning over the environment, or turned off entirely.
 //  2. For each case, build a config.
 //  3. Assert the engine's cap on started attempts matches the case's expectation.

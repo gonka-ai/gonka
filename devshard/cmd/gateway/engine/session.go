@@ -61,7 +61,8 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	}
 	result, deferred, err := s.settle(ctx, step)
 	if deferred {
-		return TimeoutVote{Deferred: true}, nil
+		waitingFor, _ := s.handler.TimeoutDeadline(step.Nonce, step.StartedAt)
+		return TimeoutVote{Deferred: true, Kind: TimeoutKind(waitingFor)}, nil
 	}
 	vote := TimeoutVote{
 		Kind:          TimeoutKind(result.Reason),

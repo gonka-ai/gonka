@@ -198,11 +198,12 @@ type Engine struct {
 	HedgeFirstTokenFloorMS       int64
 }
 
-// Scheduler groups nonce-holding tuning; MatchWaitMS of 0 burns an unmatched nonce immediately, MaxConsecutiveBurns of 0 never forces a send and MaxBurnsPerRequest of 0 never caps a request. See routing.md, "The forced send" and "The burn cap of a request".
+// Scheduler groups nonce-holding tuning; MatchWaitMS of 0 burns an unmatched nonce immediately, MaxConsecutiveBurns of 0 never forces a send and MaxBurnsPerRequest of 0 never caps a request; MaxOwedShadowVotes of 0 never caps the votes a model's failed shadow probes owe. See routing.md, "The forced send" and "The burn cap of a request", and ../shadow/README.md, "The cap on owed votes".
 type Scheduler struct {
 	MatchWaitMS         int64
 	MaxConsecutiveBurns int64
 	MaxBurnsPerRequest  int64
+	MaxOwedShadowVotes  int64
 	DispatchQueueDepth  int64
 	WarmNewEscrows      bool
 	Participants        Participants

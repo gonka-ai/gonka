@@ -325,15 +325,15 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	prober.Settle(sessions.Poster, probeTimeouts, events)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
+	shadowResults := shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events}
 	shadowProbes.Bind(shadow.Binding{
 		Escrows:  escrows,
 		Lifetime: ctx,
-		Voter:    warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)},
+		Voter:    warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor), Queue: engine.NewVoteQueue(clock)},
 		Probes:   events,
-		Outcomes: shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events},
-		HardTimeout: func() time.Duration {
-			return engine.PolicyFor(configHolder.Load().Engine, engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout}).HardTimeoutOrDefault()
-		},
+		Outcomes: shadowResults, Backlog: shadowResults,
+		MaxOwedVotes: shadowVoteCap(configHolder),
+		HardTimeout:  probeHardTimeout(configHolder, e2e),
 	})
 	races, err := engine.NewEngine(engine.Deps{
 		Picker:     router,
