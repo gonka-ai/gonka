@@ -20,7 +20,7 @@ const (
 	queueHeadPatienceDivisor = 2
 )
 
-// ErrNoLiveWeight is the refusal for a model whose weight-derived concurrency limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. See capacity.md, "The gateway limiter".
+// ErrNoLiveWeight is the refusal for a model whose weight-derived concurrency limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. ErrQueuedBytesFull is the refusal once the bodies waiting in the queue would pass MaxQueuedBytes. See capacity.md, "The gateway limiter".
 var (
 	ErrNoLiveWeight    = errors.New("the model's weight-derived concurrency limit is zero")
 	ErrQueuedBytesFull = errors.New("the gateway is holding as many queued request bodies as it can")

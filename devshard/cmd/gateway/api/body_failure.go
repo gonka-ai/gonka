@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"os"
 	"time"
-
-	"devshard/cmd/gateway/journal"
 )
 
 // BodyReadError is a request body that did not arrive whole: the client stalled, left or sent a broken stream.
@@ -33,12 +31,4 @@ func bodyReadFailure(w http.ResponseWriter, err error) error {
 	}
 	w.Header().Set("Connection", "close")
 	return &BodyReadError{Cause: err}
-}
-
-func (s *Server) refuseBody(w http.ResponseWriter, requestID string, err error) {
-	var unread *BodyReadError
-	if errors.As(err, &unread) {
-		s.events.RequestBodyUnread(journal.RequestLine{RequestID: requestID, BodyErr: unread.Cause})
-	}
-	s.writeErrorFor(w, err)
 }

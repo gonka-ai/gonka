@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/cmd/gateway/internal/logkey"
 )
 
@@ -254,4 +255,26 @@ func TestLoggedErrorCutsOnARuneBoundary(t *testing.T) {
 	if !utf8.ValidString(logged) {
 		t.Fatalf("logged error is not valid UTF-8: %q", logged)
 	}
+}
+
+// Test flow:
+//  1. Render a refused request with a model, then one refused before its body was normalised.
+//  2. Assert both lines carry the request, the caller's key id, the status and the reason, and that `model` is written only for the first.
+func TestARefusedRequestLineNamesTheCallerAndOmitsAModelItNeverRead(t *testing.T) {
+	recorded := &logcapture.Recorder{}
+
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-1", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-2", Model: NoModel, APIKeyID: "0a1b2c3d", Status: 401, RefusalReason: "access_denied"})
+
+	lines := recorded.All()
+
+	require.Len(t, lines, 2)
+	require.Equal(t, "qwen", logcapture.Field(lines[0], logkey.Model))
+	require.Nil(t, logcapture.Field(lines[1], logkey.Model))
+	for index, wantStatus := range []int{400, 401} {
+		require.Equal(t, "0a1b2c3d", logcapture.Field(lines[index], logkey.APIKeyID))
+		require.Equal(t, wantStatus, logcapture.Field(lines[index], logkey.Status))
+	}
+	require.Equal(t, "filter_rejected", logcapture.Field(lines[0], logkey.Reason))
+	require.Equal(t, "access_denied", logcapture.Field(lines[1], logkey.Reason))
 }

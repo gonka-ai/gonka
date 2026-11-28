@@ -10,10 +10,12 @@ import (
 	"devshard/cmd/gateway/internal/logkey"
 )
 
-// See ../docs/operations.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload.
+// See ../docs/operations.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoModel is the RequestLine.Model of a request refused before its body was normalised.
 const (
 	loggedFieldSlots    = 36
+	refusedFieldSlots   = 10
 	MaxLoggedErrorBytes = 256
+	NoModel             = ""
 
 	cacheHitOutcome = "cache_hit"
 )
@@ -36,11 +38,22 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 
 func renderRequestThrottled(lines logSink, line *RequestLine) {
 	lines.Warn("gateway limiter turned a request away", logkey.Request, line.RequestID,
-		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Reason, line.LimiterReason)
+		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason)
+}
+
+func renderRequestRefused(lines logSink, line *RequestLine) {
+	fields := make([]any, 0, refusedFieldSlots)
+	fields = append(fields, logkey.Request, line.RequestID)
+	if line.Model != NoModel {
+		fields = append(fields, logkey.Model, line.Model)
+	}
+	fields = append(fields, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.RefusalReason)
+	lines.Warn("request refused", fields...)
 }
 
 func renderRequestBodyUnread(lines logSink, line *RequestLine) {
-	lines.Warn("request body not received: connection closed", logkey.Request, line.RequestID, logkey.Error, loggedError(line.BodyErr))
+	lines.Warn("request body not received: connection closed", logkey.Request, line.RequestID, logkey.APIKeyID, line.APIKeyID,
+		logkey.Status, line.Status, logkey.Error, loggedError(line.BodyErr))
 }
 
 // renderReplyNotCached names a truncated answer, which nothing else does. See docs/operations.md, "Lines that mean something happened".

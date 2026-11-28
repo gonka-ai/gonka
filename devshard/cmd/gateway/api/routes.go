@@ -199,15 +199,16 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	configuration := s.config.Load()
 	identity := s.resolveCredentials(r)
 	requestID := s.requestIDs()
+	refuse := s.refusalWriterFor(requestID, identity)
 	if !reachesAnyModel(configuration, identity) {
-		s.writeErrorFor(w, &AccessDeniedError{Message: "no model is open to this request's credentials"})
+		refuse.write(w, &AccessDeniedError{Message: "no model is open to this request's credentials"})
 		return
 	}
 
 	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity))
 	body, err := readBody(w, r, chatIngestLimit, share)
 	if err != nil {
-		s.refuseBody(w, requestID, err)
+		refuse.write(w, err)
 		return
 	}
 	bodyBytes := int64(len(body))
@@ -217,29 +218,30 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	releaseBody()
 	if err != nil {
 		s.capture.filterRejected(r, requestID, body, err)
-		s.writeErrorFor(w, err)
+		refuse.write(w, err)
 		return
 	}
+	refuse = refuse.forModel(normalized.Model)
 	if transport.PromptWireBytes(len(normalized.Body))+hostCatchUpReserveBytes > transport.MaxHostRequestBytes {
-		s.writeErrorFor(w, tooLargeForHosts(len(normalized.Body)))
+		refuse.write(w, tooLargeForHosts(len(normalized.Body)))
 		return
 	}
 	if err := authorizeModel(configuration, normalized.Model, identity); err != nil {
-		s.writeErrorFor(w, err)
+		refuse.write(w, err)
 		return
 	}
 	if err := s.routableModel(configuration, normalized.Model); err != nil {
-		s.writeErrorFor(w, err)
+		refuse.write(w, err)
 		return
 	}
 	prompt, err := s.checkContext(r.Context(), configuration, normalized)
 	if err != nil {
-		s.writeErrorFor(w, err)
+		refuse.write(w, err)
 		return
 	}
 	refusal := admission(s.snapshots.Snapshot(), configuration.Modes, s.now(), configuration.Chain.SnapshotMaxAgeSeconds)
 	if refusal != nil && (s.cache == nil || !blockedOnlyByPoC(refusal)) {
-		s.writeErrorFor(w, refusal)
+		refuse.write(w, refusal)
 		return
 	}
 
@@ -261,20 +263,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		}
 	}
 	if refusal != nil {
-		s.writeErrorFor(w, refusal)
+		refuse.write(w, refusal)
 		return
 	}
 
 	counted := s.countPrompt(normalized.Model, prompt)
 	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, int64(counted.tokens), int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
 	if err != nil {
-		if label, refused := limiterRefusal(err); refused && s.rejections != nil {
-			s.rejections.Rejected(normalized.Model, label)
-			s.events.RequestThrottled(journal.RequestLine{
-				RequestID: requestID, Model: normalized.Model, APIKeyID: identity.caller(), LimiterReason: label,
-			})
-		}
-		s.writeErrorForModel(w, err, normalized.Model)
+		refuse.atLimiter(w, err)
 		return
 	}
 	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, int64(counted.tokens)) })
@@ -282,7 +278,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	// The limiter can hold a request for minutes: a block that began meanwhile refuses it before any nonce is spent.
 	afterWait := s.config.Load()
 	if refusal := admission(s.snapshots.Snapshot(), afterWait.Modes, s.now(), afterWait.Chain.SnapshotMaxAgeSeconds); refusal != nil {
-		s.writeErrorFor(w, refusal)
+		refuse.write(w, refusal)
 		return
 	}
 

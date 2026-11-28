@@ -222,6 +222,9 @@ func TestAStalledBodyIsRefusedAsTheClientsAndTheConnectionCloses(t *testing.T) {
 	if entry.Level != "warn" || logcapture.Field(entry, "request") != "request-1" {
 		t.Fatalf("the line about the unread body: got %+v, want a warning for request-1", entry)
 	}
+	if logcapture.Field(entry, "api_key_id") != idOfAPIKey(clientKey) || logcapture.Field(entry, "status") != http.StatusBadRequest {
+		t.Fatalf("the line about the unread body names caller %v and status %v, want %s and 400", logcapture.Field(entry, "api_key_id"), logcapture.Field(entry, "status"), idOfAPIKey(clientKey))
+	}
 	if cause, _ := logcapture.Field(entry, "error").(string); !strings.Contains(cause, "timeout") {
 		t.Fatalf("the line about the unread body names the cause %q, want the timeout", cause)
 	}
