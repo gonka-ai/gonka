@@ -6,7 +6,7 @@ import (
 	"devshard/cmd/gateway/engine"
 )
 
-// RequestLine is what a finished, throttled, unread or uncached request can no longer be asked, read on the handler goroutine.
+// RequestLine is what a finished, throttled, unread, refused or uncached request can no longer be asked, read on the handler goroutine.
 type RequestLine struct {
 	RequestID     string
 	TraceID       string
@@ -24,4 +24,6 @@ type RequestLine struct {
 	CacheHit      bool
 	LimiterReason string
 	BodyErr       error
+	Status        int
+	RefusalReason string
 }

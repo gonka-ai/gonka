@@ -203,6 +203,7 @@ type RequestJournal interface {
 	RequestFinished(line journal.RequestLine)
 	RequestThrottled(line journal.RequestLine)
 	RequestBodyUnread(line journal.RequestLine)
+	RequestRefused(line journal.RequestLine)
 	ReplyNotCached(line journal.RequestLine)
 }
 

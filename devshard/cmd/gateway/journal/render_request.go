@@ -10,11 +10,13 @@ import (
 	"devshard/cmd/gateway/internal/logkey"
 )
 
-// See ../docs/observability.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoTraceID is the RequestLine.TraceID of a request that ran with tracing off.
+// See ../docs/observability.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoTraceID is the RequestLine.TraceID of a request that ran with tracing off, NoModel the RequestLine.Model of one refused before its body named a model.
 const (
 	loggedFieldSlots    = 40
+	refusedFieldSlots   = 12
 	MaxLoggedErrorBytes = 256
 	NoTraceID           = ""
+	NoModel             = ""
 
 	cacheHitOutcome = "cache_hit"
 )
@@ -37,11 +39,22 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 
 func renderRequestThrottled(lines logSink, line *RequestLine) {
 	lines.Warn("gateway limiter turned a request away", withTrace([]any{logkey.Request, line.RequestID,
-		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Reason, line.LimiterReason}, line)...)
+		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason}, line)...)
+}
+
+func renderRequestRefused(lines logSink, line *RequestLine) {
+	fields := make([]any, 0, refusedFieldSlots)
+	fields = append(fields, logkey.Request, line.RequestID)
+	if line.Model != NoModel {
+		fields = append(fields, logkey.Model, line.Model)
+	}
+	fields = append(fields, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.RefusalReason)
+	lines.Warn("request refused", withTrace(fields, line)...)
 }
 
 func renderRequestBodyUnread(lines logSink, line *RequestLine) {
-	lines.Warn("request body not received: connection closed", withTrace([]any{logkey.Request, line.RequestID, logkey.Error, loggedError(line.BodyErr)}, line)...)
+	lines.Warn("request body not received: connection closed", withTrace([]any{logkey.Request, line.RequestID, logkey.APIKeyID, line.APIKeyID,
+		logkey.Status, line.Status, logkey.Error, loggedError(line.BodyErr)}, line)...)
 }
 
 // renderReplyNotCached names a truncated answer, which nothing else does. See docs/observability.md, "Lines that mean something happened".

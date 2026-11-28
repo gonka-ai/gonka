@@ -118,6 +118,9 @@ func everyProducer() map[string]func(events *Journal) {
 		"RequestThrottled": func(events *Journal) {
 			events.RequestThrottled(RequestLine{RequestID: "request-4", Model: "qwen", LimiterReason: "queue_depth"})
 		},
+		"RequestRefused": func(events *Journal) {
+			events.RequestRefused(RequestLine{RequestID: "request-7", TraceID: "trace-7", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+		},
 		"RequestBodyUnread": func(events *Journal) {
 			events.RequestBodyUnread(RequestLine{RequestID: "request-6", BodyErr: errors.New("read tcp: i/o timeout")})
 		},
