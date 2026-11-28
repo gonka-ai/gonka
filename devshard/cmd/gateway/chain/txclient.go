@@ -24,8 +24,8 @@ const (
 	DefaultFeeDenom          = EscrowDenom
 	DefaultFeeAmount         = uint64(1_000_000)
 	DefaultGasLimit          = uint64(700_000)
-	DefaultRegistryFeeAmount = uint64(250_000)
-	DefaultRegistryGasLimit  = uint64(250_000)
+	DefaultRegistryFeeAmount = uint64(300_000)
+	DefaultRegistryGasLimit  = uint64(300_000)
 	DefaultPollInterval      = 2 * time.Second
 	DefaultPollTimeout       = 45 * time.Second
 	DefaultCallTimeout       = 10 * time.Second

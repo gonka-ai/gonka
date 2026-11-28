@@ -89,14 +89,14 @@ func TestRegistryTxSettingsReachTheConfigFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 	built, err := Build(env.Values{
 		RegistryTxFeeAmount: int64Pointer(600_000),
-		RegistryTxGasLimit:  int64Pointer(300_000),
+		RegistryTxGasLimit:  int64Pointer(350_000),
 	}, Overrides{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 
-	if built.Tx.RegistryFeeAmount != 600_000 || built.Tx.RegistryGasLimit != 300_000 {
-		t.Fatalf("registry fee and gas limit = %d, %d, want 600000, 300000", built.Tx.RegistryFeeAmount, built.Tx.RegistryGasLimit)
+	if built.Tx.RegistryFeeAmount != 600_000 || built.Tx.RegistryGasLimit != 350_000 {
+		t.Fatalf("registry fee and gas limit = %d, %d, want 600000, 350000", built.Tx.RegistryFeeAmount, built.Tx.RegistryGasLimit)
 	}
 	if defaults := Defaults(); built.Tx.FeeAmount != defaults.Tx.FeeAmount || built.Tx.GasLimit != defaults.Tx.GasLimit {
 		t.Fatalf("shared fee and gas limit = %d, %d, want the defaults", built.Tx.FeeAmount, built.Tx.GasLimit)
