@@ -14,7 +14,7 @@ import (
 	"devshard/cmd/gateway/env"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
-	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/store/sqlite"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -135,7 +135,7 @@ func TestTheRegistrySettingsReachTheSignedRegistryWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolving storage dir: %v", err)
 	}
-	gatewayStore, err := store.Open(storageDir)
+	gatewayStore, err := sqlite.Open(storageDir)
 	if err != nil {
 		t.Fatalf("opening store: %v", err)
 	}

@@ -15,7 +15,7 @@ import (
 	"devshard/cmd/gateway/peerload"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
-	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/store/sqlite"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -99,7 +99,7 @@ func composeSharingGateway(t *testing.T, hostOf map[string]string) *sharingGatew
 	if err != nil {
 		t.Fatalf("resolving storage dir: %v", err)
 	}
-	gatewayStore, err := store.Open(storageDir)
+	gatewayStore, err := sqlite.Open(storageDir)
 	if err != nil {
 		t.Fatalf("opening store: %v", err)
 	}
@@ -109,7 +109,7 @@ func composeSharingGateway(t *testing.T, hostOf map[string]string) *sharingGatew
 			Serving: func(_ context.Context, escrowID string) (registry.EscrowSession, error) {
 				return refusingSession{weightlessSession: weightlessSession{participants: []string{hostOf[escrowID]}}, escrowID: escrowID, log: log}, nil
 			},
-			ReadOnly:  readOnlySessions(gatewayStore, storageDir),
+			ReadOnly:  readOnlySessions(gatewayStore, storageDir, nil),
 			Reader:    chainWithoutADial{},
 			Transport: chainWithoutADial{},
 			Registry:  countingRegistry{reads: new(int)},

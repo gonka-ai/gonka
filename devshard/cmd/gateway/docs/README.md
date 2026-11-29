@@ -31,4 +31,4 @@ This directory holds the documents that describe behaviour no single package own
 | [accounting.md](./accounting.md) | the nonce ledger: its vocabulary, its surface, every finding and its storage |
 | [peerload.md](./peerload.md) | the channel between gateways: membership, the mTLS check, the wire contract, the discount and sharing the load |
 | [rules.md](./rules.md) | the invariants that must stay true, the non-goals and what the tests do not verify |
-| [`devshard/gatewayprotocol`](../../../gatewayprotocol/README.md) | the protocol rules this gateway shares with `devshardctl`: the settle message and its root, the claim-or-vote choice, the probe budget, the evidence of an error stream; [`gateway-protocol-library.md`](../../../docs/gateway-protocol-library.md) explains the boundary |
+| [`devshard/gatewayprotocol`](../../../gatewayprotocol/README.md) | the protocol rules a host, a verifier or the chain would judge: the settle message and its root, the claim-or-vote choice, the probe budget, the evidence of an error stream; [`gateway-protocol-library.md`](../../../docs/gateway-protocol-library.md) explains the boundary |
