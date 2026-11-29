@@ -28,7 +28,7 @@ func Defaults() Config {
 			VersionsPollIntervalSeconds: int64(chain.DefaultVersionsPollInterval.Seconds()),
 		},
 		Peer: Peer{
-			Listen: ":8443",
+			ListenAddress: ":8443",
 		},
 		Tx: Tx{
 			FeeDenom:          chain.DefaultFeeDenom,

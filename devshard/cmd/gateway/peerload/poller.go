@@ -11,16 +11,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 // DialFunc opens the TCP connection under one peer's mTLS.
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 type peerLink struct {
-	instance  peerInstance
-	client    *http.Client
-	transport *http.Transport
-	lastSeq   map[string]uint64
+	instance            peerInstance
+	client              *http.Client
+	transport           *http.Transport
+	lastSeq             map[string]uint64
+	failureLogAllowance *rate.Limiter
 
 	handshakeUncounted atomic.Bool
 }
@@ -43,7 +46,7 @@ func newPoller(members *membership, verifier *verifier, identity transportIdenti
 	return &poller{members: members, verifier: verifier, identity: identity, view: view, dial: dial, now: now, report: report, links: map[PeerID]*peerLink{}}
 }
 
-// Round polls every peer declaring the topic and returns once each has answered or failed; a failed peer's last snapshot ages out.
+// Round polls every peer declaring the topic and returns once each has answered or failed; a failed peer's last snapshot ages out, and its failures are reported within a per-peer allowance.
 func (p *poller) Round(ctx context.Context, topic peerTopic) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -54,7 +57,7 @@ func (p *poller) Round(ctx context.Context, topic peerTopic) {
 			continue
 		}
 		polls.Go(func() {
-			if err := p.poll(ctx, link, topic); err != nil {
+			if err := p.poll(ctx, link, topic); err != nil && link.failureLogAllowance.AllowN(p.now(), 1) {
 				p.report("peer poll failed", err)
 			}
 		})
@@ -121,9 +124,10 @@ func (p *poller) newLink(instance peerInstance) *peerLink {
 		MaxResponseHeaderBytes: maxHeaderBytes,
 	}
 	return &peerLink{
-		instance:  instance,
-		transport: transport,
-		lastSeq:   map[string]uint64{},
+		instance:            instance,
+		transport:           transport,
+		lastSeq:             map[string]uint64{},
+		failureLogAllowance: rate.NewLimiter(rate.Every(pollFailureLogInterval), pollFailureLogBurst),
 		client: &http.Client{
 			Transport:     transport,
 			Timeout:       pollRequestTimeout,

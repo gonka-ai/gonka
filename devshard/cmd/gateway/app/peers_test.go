@@ -76,7 +76,7 @@ func TestPeerChannelIsOffUnlessSwitchedOnWithAContract(t *testing.T) {
 //  3. Build it complete from the signing key alone and assert it builds without reading the chain.
 func TestPeerChannelRefusesAnIncompleteConfiguration(t *testing.T) {
 	asked, reads := 0, 0
-	active := config.Peer{Enabled: true, RegistryContract: "gonka1contract", InstanceID: "instance-a", Listen: ":0", AdvertiseURL: "https://a.example:8443", IdentityKeyEnv: "TEST_PEER_KEY"}
+	active := config.Peer{Enabled: true, RegistryContract: "gonka1contract", InstanceID: "instance-a", ListenAddress: ":0", AdvertiseURL: "https://a.example:8443", IdentityKeyEnv: "TEST_PEER_KEY"}
 
 	if _, err := newPeerChannel(active, peerChannelSources{signers: fixedSigners{}}); !errors.Is(err, peerload.ErrBadSettings) {
 		t.Fatalf("no chain: %v, want ErrBadSettings", err)

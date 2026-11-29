@@ -536,7 +536,7 @@ func TestPeerLoadSharingIsOffByDefaultAndFollowsTheOverrideThenTheEnvironment(t 
 			if err != nil {
 				t.Fatalf("Build(): %v", err)
 			}
-			if got := configuration.Peer.LoadSharing; got != testCase.want {
+			if got := configuration.Peer.LoadSharingEnabled; got != testCase.want {
 				t.Errorf("peer_load_sharing_enabled = %v, want %v", got, testCase.want)
 			}
 		})
@@ -556,7 +556,7 @@ func TestPeerLoadSharingIsAnAdminSettingsKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build(): %v", err)
 	}
-	if !configuration.Peer.LoadSharing {
+	if !configuration.Peer.LoadSharingEnabled {
 		t.Fatal("peer_load_sharing_enabled set through the admin settings did not switch the mode on")
 	}
 
@@ -568,7 +568,7 @@ func TestPeerLoadSharingIsAnAdminSettingsKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build(): %v", err)
 	}
-	if configuration.Peer.LoadSharing {
+	if configuration.Peer.LoadSharingEnabled {
 		t.Fatal("peer_load_sharing_enabled stayed on after the admin settings dropped the key")
 	}
 }

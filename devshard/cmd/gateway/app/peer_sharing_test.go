@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -21,10 +24,56 @@ import (
 )
 
 const (
-	sharingModel        = "model-a"
-	sharingPickDeadline = 5 * time.Second
-	sharingHostWeight   = 20_000
+	sharingModel          = "model-a"
+	sharingPickDeadline   = 5 * time.Second
+	sharingHostWeight     = 20_000
+	sharingBlockHeight    = 1000
+	sharingPoCStartHeight = 900
+	sharingEpochIndex     = 1
+
+	sharingEpochPath        = "/v1/epochs/latest"
+	sharingParticipantsPath = "/v1/epochs/current/participants"
 )
+
+var sharingTimeslots = []bool{true, true}
+
+type publicAPIStandIn map[string]any
+
+func (answers publicAPIStandIn) RoundTrip(request *http.Request) (*http.Response, error) {
+	answer, known := answers[request.URL.Path]
+	if !known {
+		answer = struct{}{}
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: request}, nil
+}
+
+func sharingPublicAPI(hostOf map[string]string) *http.Client {
+	type mlNode struct {
+		NodeID             string `json:"node_id"`
+		TimeslotAllocation []bool `json:"timeslot_allocation"`
+		PoCWeight          uint64 `json:"poc_weight"`
+	}
+	type modelNodes struct {
+		MLNodes []mlNode `json:"ml_nodes"`
+	}
+	type participant struct {
+		Index   string       `json:"index"`
+		Models  []string     `json:"models"`
+		MLNodes []modelNodes `json:"ml_nodes"`
+	}
+	participants := make([]participant, 0, len(hostOf))
+	for _, host := range hostOf {
+		participants = append(participants, participant{Index: host, Models: []string{sharingModel}, MLNodes: []modelNodes{{MLNodes: []mlNode{{NodeID: host + "-node", TimeslotAllocation: sharingTimeslots, PoCWeight: sharingHostWeight}}}}})
+	}
+	return &http.Client{Transport: publicAPIStandIn{
+		sharingEpochPath:        map[string]any{"block_height": sharingBlockHeight, "phase": string(chain.EpochPhaseInference), "latest_epoch": map[string]any{"index": sharingEpochIndex, "poc_start_block_height": sharingPoCStartHeight}},
+		sharingParticipantsPath: map[string]any{"active_participants": map[string]any{"participants": participants}},
+	}}
+}
 
 type advanceLog struct {
 	mu      sync.Mutex
@@ -80,6 +129,7 @@ func composeSharingGateway(t *testing.T, hostOf map[string]string) *sharingGatew
 		t.Fatalf("building signer: %v", err)
 	}
 	for name, value := range map[string]string{
+		"DEVSHARD_PUBLIC_API":            "http://public-api.example",
 		"DEVSHARD_ADMIN_API_KEY":         routeTestAdminKey,
 		"GATEWAY_PEER_ENABLED":           "true",
 		"GATEWAY_PEER_REGISTRY_CONTRACT": "gonka1contract",
@@ -110,7 +160,8 @@ func composeSharingGateway(t *testing.T, hostOf map[string]string) *sharingGatew
 				return refusingSession{weightlessSession: weightlessSession{participants: []string{hostOf[escrowID]}}, escrowID: escrowID, log: log}, nil
 			},
 			ReadOnly:  readOnlySessions(gatewayStore, storageDir, nil),
-			Reader:    chainWithoutADial{},
+			PublicAPI: sharingPublicAPI(hostOf),
+			Reader:    chainServingModels{models: map[string]chain.ModelParams{sharingModel: {}}},
 			Transport: chainWithoutADial{},
 			Registry:  countingRegistry{reads: new(int)},
 		}, nil
@@ -130,15 +181,7 @@ func composeSharingGateway(t *testing.T, hostOf map[string]string) *sharingGatew
 
 func (g *sharingGateway) publish(hostOf map[string]string, load map[string]int) {
 	g.t.Helper()
-	weights := map[string]float64{}
-	for _, host := range hostOf {
-		weights[host] = sharingHostWeight
-	}
-	g.composed.capacity.Update(chain.PhaseSnapshot{
-		Models:                map[string]chain.ModelParams{sharingModel: {}},
-		CurrentWeightsByModel: map[string]map[string]float64{sharingModel: weights},
-		FullWeightsByModel:    map[string]map[string]float64{sharingModel: weights},
-	})
+	g.awaitObservedWeights(len(hostOf))
 	for escrowID := range hostOf {
 		if err := g.composed.escrows.Add(g.t.Context(), escrowID, sharingModel); err != nil {
 			g.t.Fatalf("Add(%s): %v", escrowID, err)
@@ -152,6 +195,26 @@ func (g *sharingGateway) publish(hostOf map[string]string, load map[string]int) 
 			}
 			g.t.Cleanup(release)
 		}
+	}
+}
+
+func (g *sharingGateway) awaitObservedWeights(hosts int) {
+	g.t.Helper()
+	weighed := make(chan struct{}, 1)
+	defer g.composed.observer.Subscribe(func(snapshot chain.PhaseSnapshot) {
+		if len(snapshot.CurrentWeightsByModel[sharingModel]) == hosts {
+			select {
+			case weighed <- struct{}{}:
+			default:
+			}
+		}
+	})()
+	g.composed.observer.Start(g.t.Context())
+	select {
+	case <-weighed:
+		g.composed.observer.Stop()
+	case <-time.After(sharingPickDeadline):
+		g.t.Fatalf("the chain observer did not publish weights for %d hosts within %v", hosts, sharingPickDeadline)
 	}
 }
 
@@ -190,7 +253,7 @@ func (g *sharingGateway) setSharing(on bool) {
 }
 
 // Test flow:
-//  1. Compose one gateway with the peer channel on and two escrows, the first carrying 3 requests in flight over a host a peer reports 4 requests on, the second 4 over a host nobody loads, both hosts earning ten concurrent requests.
+//  1. Compose one gateway with the peer channel on and two escrows, the first carrying 3 requests in flight over a host a peer reports 4 requests on, the second 4 over a host nobody loads, both hosts earning ten concurrent requests, with the weights reaching the gateway through its chain observer reading a stand-in public API.
 //  2. Pick with the switch at its default and assert the lighter first escrow is asked for the nonce.
 //  3. Set `peer_load_sharing_enabled` true through the admin settings and assert the next pick goes to the second escrow, with no restart.
 //  4. Set the key false through the admin settings and assert the next pick is the first escrow again.

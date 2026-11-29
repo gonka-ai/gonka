@@ -5,7 +5,7 @@ import "math"
 const discountNeutral = 1.0
 
 func (s *Scheduler) sharedDiscount(model string) func(participant string) float64 {
-	if s.peerDiscount == nil || s.settings == nil || !s.settings.Load().Peer.LoadSharing {
+	if s.peerDiscount == nil || s.settings == nil || !s.settings.Load().Peer.LoadSharingEnabled {
 		return nil
 	}
 	memo := map[string]float64{}

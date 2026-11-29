@@ -29,7 +29,7 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Peer.Enabled, values.PeerEnabled)
 	overrideIfSet(&configuration.Peer.RegistryContract, values.PeerRegistryContract)
 	overrideIfSet(&configuration.Peer.InstanceID, values.PeerInstanceID)
-	overrideIfSet(&configuration.Peer.Listen, values.PeerListen)
+	overrideIfSet(&configuration.Peer.ListenAddress, values.PeerListen)
 	overrideIfSet(&configuration.Peer.AdvertiseURL, values.PeerAdvertiseURL)
 	overrideIfSet(&configuration.Peer.IdentityKeyEnv, values.PeerIdentityKeyEnv)
 
@@ -153,7 +153,7 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Limits.MaxBufferedRequestBytes, tunables.MaxBufferedRequestBytes)
 	overrideIfSet(&configuration.Limits.MinClientReadBytesPerSecond, tunables.MinClientReadBytesPerSecond)
 	overrideIfSet(&configuration.Scheduler.WarmNewEscrows, tunables.WarmNewEscrows)
-	overrideIfSet(&configuration.Peer.LoadSharing, tunables.PeerLoadSharingEnabled)
+	overrideIfSet(&configuration.Peer.LoadSharingEnabled, tunables.PeerLoadSharingEnabled)
 	overrideIfSet(&configuration.Chain.SnapshotMaxAgeSeconds, tunables.ChainSnapshotMaxAgeSeconds)
 	overrideIfSet(&configuration.Engine.ReceiptTimeoutMS, tunables.EngineReceiptTimeoutMS)
 	overrideIfSet(&configuration.Engine.FirstTokenFloorMS, tunables.EngineFirstTokenFloorMS)

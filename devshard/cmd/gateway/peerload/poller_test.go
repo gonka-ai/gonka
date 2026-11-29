@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
+	"golang.org/x/time/rate"
 
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/internal/leakcheck"
@@ -228,7 +229,7 @@ func TestClosedPollerLinksNoPeerAgain(t *testing.T) {
 //  3. Assert the listener sees every poller-side connection closed and the poller's goroutines are gone.
 func TestPollRoundsAgainstASilentPeerLeaveNoConnectionOrGoroutine(t *testing.T) {
 	const (
-		rounds = 3
+		rounds = pollFailureLogBurst
 		bound  = 10 * time.Second
 	)
 	defer leakcheck.VerifyNoneStarted(t)()
@@ -407,7 +408,7 @@ func linkToPeer(t *testing.T, dial DialFunc, peer transportIdentity, id PeerID, 
 
 // Test flow:
 //  1. Link to a peer that completes the TLS handshake and then never answers, and assert the link pings an idle connection and gives up on an unanswered ping at pollRequestTimeout.
-//  2. Shorten the request timeout and the ping timeouts, then poll enough rounds for the unfixed transport to dial past its stream limit.
+//  2. Shorten the request timeout and the ping timeouts, lift the failure log's allowance so every round reports, then poll enough rounds for the unfixed transport to dial past its stream limit.
 //  3. Wait out the ping timeouts and assert every connection the poller opened is closed by the peer's side, so none stays open.
 func TestPollRoundsAgainstAPeerThatStallsAfterTheHandshakeLeaveNoOpenConnection(t *testing.T) {
 	const (
@@ -428,6 +429,7 @@ func TestPollRoundsAgainstAPeerThatStallsAfterTheHandshakeLeaveNoOpenConnection(
 		link.transport.HTTP2.SendPingTimeout = pingTimeout
 		link.transport.HTTP2.PingTimeout = pingTimeout
 		link.client.Timeout = requestLimit
+		link.failureLogAllowance = rate.NewLimiter(rate.Inf, 1)
 
 		for range rounds {
 			plugin.pollPeers(t.Context())
@@ -480,4 +482,71 @@ func TestPollRoundsAgainstAHealthyPeerReuseOneConnection(t *testing.T) {
 			t.Fatalf("connections open = %d, want 1", got)
 		}
 	})
+}
+
+// Test flow:
+//  1. Link to two peers that fail every poll, under a clock the test moves.
+//  2. Poll more rounds than the allowance's burst and assert each peer reported exactly the burst, each its own.
+//  3. Move the clock one interval and assert each peer reported one more.
+//  4. Let one peer answer once and assert its snapshot is stored, then fail it again past a full refill and assert it reported a burst's worth again.
+func TestPollFailuresAreReportedWithinAnAllowancePerPeer(t *testing.T) {
+	const rounds = pollFailureLogBurst + 4
+	registry := newFakeRegistry()
+	clock := newFakeClock()
+	plugin := newTestPlugin(t, registry, registry.registrar(firstAddress), clock.now)
+	first := PeerID{Address: secondAddress, Instance: "first"}
+	second := PeerID{Address: thirdAddress, Instance: "second"}
+	registry.put(secondAddress, registryEntry(first.Instance, newIdentity(t, first), "https://first.example:8443"))
+	registry.put(thirdAddress, registryEntry(second.Instance, newIdentity(t, second), "https://second.example:8443"))
+	failures := &failureLog{}
+	plugin.poller.report = failures.report
+	plugin.ObserveChain([]string{secondAddress, thirdAddress}, testHeight)
+	plugin.refreshRegistry(t.Context())
+	reportedFor := func(id PeerID) int {
+		failures.mu.Lock()
+		defer failures.mu.Unlock()
+		reported := 0
+		for _, err := range failures.messages {
+			if strings.Contains(err.Error(), "peer "+id.String()) {
+				reported++
+			}
+		}
+		return reported
+	}
+
+	for range rounds {
+		plugin.pollPeers(t.Context())
+	}
+	for _, id := range []PeerID{first, second} {
+		if got := reportedFor(id); got != pollFailureLogBurst {
+			t.Fatalf("reported failures of %s = %d over %d rounds, want the burst of %d", id, got, rounds, pollFailureLogBurst)
+		}
+	}
+
+	clock.advance(pollFailureLogInterval)
+	plugin.pollPeers(t.Context())
+	plugin.pollPeers(t.Context())
+	for _, id := range []PeerID{first, second} {
+		if got := reportedFor(id); got != pollFailureLogBurst+1 {
+			t.Fatalf("reported failures of %s = %d after one interval, want %d", id, got, pollFailureLogBurst+1)
+		}
+	}
+
+	link := plugin.poller.links[first]
+	link.client.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		envelope := peerEnvelope{Topic: loadTopicName, TopicVersion: loadTopicVersion, Origin: first.Address, Instance: first.Instance, Seq: 1, IssuedAtMS: clock.now().UnixMilli()}
+		return cannedResponse(request, http.StatusOK, http.Header{}, envelope.marshal()), nil
+	})
+	plugin.pollPeers(t.Context())
+	if _, seen := plugin.view.LastSeenSeconds()[first]; !seen {
+		t.Fatal("the answering peer left no snapshot")
+	}
+	link.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("no route") })
+	clock.advance(pollFailureLogBurst * pollFailureLogInterval)
+	for range rounds {
+		plugin.pollPeers(t.Context())
+	}
+	if got := reportedFor(first); got != pollFailureLogBurst+1+pollFailureLogBurst {
+		t.Fatalf("reported failures of %s after a full refill = %d, want %d", first, got, pollFailureLogBurst+1+pollFailureLogBurst)
+	}
 }

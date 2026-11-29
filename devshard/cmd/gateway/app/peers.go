@@ -73,7 +73,7 @@ func attachPeerChannel(peers *peerload.Plugin, observer *chain.PhaseObserver, te
 		return nil
 	}
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { peers.ObserveChain(snapshot.AllowedCreators, snapshot.BlockHeight) })
-	telemetry.Register(metrics.NewPeerLoadCollector(peers, func() bool { return configHolder.Load().Peer.LoadSharing }))
+	telemetry.Register(metrics.NewPeerLoadCollector(peers, func() bool { return configHolder.Load().Peer.LoadSharingEnabled }))
 	return peers.SharedDiscount
 }
 
@@ -95,7 +95,7 @@ func newPeerChannel(settings config.Peer, sources peerChannelSources) (*peerload
 	return peerload.New(peerload.Settings{
 		Self:          peerload.PeerID{Address: signer.Address(), Instance: settings.InstanceID},
 		AdvertiseURL:  settings.AdvertiseURL,
-		ListenAddress: settings.Listen,
+		ListenAddress: settings.ListenAddress,
 		ChainKey:      chainKey,
 		Rounding:      peerload.DefaultRounding(),
 		CommitPoll:    sources.commitPoll,

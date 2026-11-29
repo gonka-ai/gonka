@@ -45,7 +45,7 @@ func newSharingRig(t *testing.T, sharing bool, discounts map[string]float64, can
 	}
 	scheduler.capacity = hosts
 	configuration := config.Defaults()
-	configuration.Peer.LoadSharing = sharing
+	configuration.Peer.LoadSharingEnabled = sharing
 	holder := config.NewHolder(&configuration)
 	scheduler.settings = holder
 	lookups := new(atomic.Int64)
@@ -61,7 +61,7 @@ func newSharingRig(t *testing.T, sharing bool, discounts map[string]float64, can
 
 func (r sharingRig) setSharing(sharing bool) {
 	next := *r.holder.Load()
-	next.Peer.LoadSharing = sharing
+	next.Peer.LoadSharingEnabled = sharing
 	r.holder.Swap(&next)
 }
 

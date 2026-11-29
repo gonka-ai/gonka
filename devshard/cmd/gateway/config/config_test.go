@@ -72,7 +72,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Server.StatsTokenizerEnabled", configuration.Server.StatsTokenizerEnabled, false},
 		{"Server.SessionRetentionEpochs", configuration.Server.SessionRetentionEpochs, int64(2)},
 		{"Peer.Enabled", configuration.Peer.Enabled, false},
-		{"Peer.Listen", configuration.Peer.Listen, ":8443"},
+		{"Peer.ListenAddress", configuration.Peer.ListenAddress, ":8443"},
 		{"Peer.Active", configuration.Peer.Active(), false},
 		{"Stream.DrainTimeoutSeconds", configuration.Stream.DrainTimeoutSeconds, int64(2_400)},
 		{"Stream.ClassifyMaxAttemptBytes", configuration.Stream.ClassifyMaxAttemptBytes, int64(1_048_576)},
@@ -463,7 +463,7 @@ func TestPeerChannelNeedsTheSwitchAndTheContract(t *testing.T) {
 		if configuration.Peer.Active() != testCase.want {
 			t.Fatalf("%s: Active() = %v, want %v", testCase.name, configuration.Peer.Active(), testCase.want)
 		}
-		if testCase.want && configuration.Peer != (Peer{Enabled: enabled, RegistryContract: contract, InstanceID: instance, Listen: listen, AdvertiseURL: advertise, IdentityKeyEnv: identityKey}) {
+		if testCase.want && configuration.Peer != (Peer{Enabled: enabled, RegistryContract: contract, InstanceID: instance, ListenAddress: listen, AdvertiseURL: advertise, IdentityKeyEnv: identityKey}) {
 			t.Fatalf("Peer = %+v", configuration.Peer)
 		}
 	}
