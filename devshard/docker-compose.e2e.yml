@@ -21,7 +21,9 @@ services:
       DEVSHARD_E2E_POSTGRES_IMAGE: ${DEVSHARD_E2E_POSTGRES_IMAGE:-postgres:18.1-bookworm}
       DEVSHARD_E2E_GOTESTSUM: ${DEVSHARD_E2E_GOTESTSUM:-gotest.tools/gotestsum@v1.13.0}
       DEVSHARD_E2E_DEBUG: ${DEVSHARD_E2E_DEBUG:-}
-      GOTMPDIR: /tmp
+      # A cold compile of the chain dependencies exceeds the 1 GiB /tmp tmpfs.
+      # Keep Go compiler scratch on the disk-backed repository mount instead.
+      GOTMPDIR: /repo/devshard/build/go-tmp
       GOMODCACHE: /go/pkg/mod
       GOCACHE: /root/.cache/go-build
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
@@ -29,7 +31,7 @@ services:
       - sh
       - -c
       - |
-        mkdir -p build/test-results/e2e
+        mkdir -p build/test-results/e2e "$$GOTMPDIR"
         format=testname
         case "$$DEVSHARD_E2E_DEBUG" in
           1|true|TRUE|yes|YES) format=standard-verbose ;;

@@ -4,6 +4,8 @@ This package contains Docker-backed end-to-end tests for `devshard`. The tests r
 
 The Go tests own the service topology through `testcontainers-go`. The
 `docker-compose.e2e.yml` file only starts the Go test runner container.
+Go compiler scratch uses the disk-backed `devshard/build/go-tmp` directory;
+the runner's bounded `/tmp` tmpfs is reserved for test/runtime temporary files.
 
 ## Topology
 

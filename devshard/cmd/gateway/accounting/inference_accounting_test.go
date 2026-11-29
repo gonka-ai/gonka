@@ -3,8 +3,9 @@ package accounting
 import (
 	"testing"
 
-	"devshard/types"
 	"github.com/stretchr/testify/require"
+
+	"devshard/types"
 )
 
 func TestInferenceAccounting_SignedCountsAndFreeServiceSurviveRestart(t *testing.T) {
