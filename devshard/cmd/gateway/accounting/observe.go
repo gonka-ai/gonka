@@ -71,7 +71,8 @@ func (b *Book) ObserveInferences(escrowID string, inferences map[uint64]*types.I
 	})
 }
 
-// ObserveCharging takes the session's frozen fee per nonce and the chain's finalize nonce, from which no nonce pays it.
+// ObserveCharging takes the frozen fee per Start and the finalize nonce used
+// to classify service diffs. Service diffs never pay this fee.
 func (b *Book) ObserveCharging(escrowID string, feePerNonce, finalizeNonce uint64) error {
 	return b.observeEscrow(escrowID, func(escrow *escrowLedger) bool {
 		changed := escrow.feePerNonce != feePerNonce

@@ -113,14 +113,14 @@ func (s *Store) readSlots(ctx context.Context, escrows map[string]*EscrowSnapsho
 
 func (s *Store) readHostStats(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return s.eachRow(ctx,
-		`SELECT escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations
+		`SELECT escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations, assigned_inferences
 		 FROM accounting_host_stats`, "host stats",
 		func(rows *sql.Rows) error {
 			var escrowID string
 			var slotID uint32
 			var stats types.HostStats
 			if err := rows.Scan(&escrowID, &slotID, &stats.Missed, &stats.Invalid, &stats.Cost,
-				&stats.RequiredValidations, &stats.CompletedValidations); err != nil {
+				&stats.RequiredValidations, &stats.CompletedValidations, &stats.AssignedInferences); err != nil {
 				return err
 			}
 			if escrow, known := escrows[escrowID]; known {

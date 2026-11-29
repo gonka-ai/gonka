@@ -16,8 +16,8 @@ const (
 		 VALUES (?, ?, ?, ?, ?, ?)`
 	insertSlot      = `INSERT INTO accounting_slots (escrow_id, slot_id, validator_address) VALUES (?, ?, ?)`
 	insertHostStats = `INSERT INTO accounting_host_stats
-		 (escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`
+		 (escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations, assigned_inferences)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	insertSlotActivity = `INSERT INTO accounting_slot_activity
 		 (escrow_id, slot_id, challenged, validations, timeouts_applied, rejected)
 		 VALUES (?, ?, ?, ?, ?, ?)`
@@ -157,7 +157,7 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 		stats := escrow.HostStats[slotID]
 		if _, err := writers.hostStats.ExecContext(ctx,
 			identity, slotID, stats.Missed, stats.Invalid, stats.Cost,
-			stats.RequiredValidations, stats.CompletedValidations,
+			stats.RequiredValidations, stats.CompletedValidations, stats.AssignedInferences,
 		); err != nil {
 			return fmt.Errorf("writing host stats for slot %d of %s: %w", slotID, identity, err)
 		}

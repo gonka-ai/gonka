@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS accounting_input_counts (
 
 var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
+		{"accounting_host_stats", "assigned_inferences", "INTEGER NOT NULL DEFAULT 0", "0"},
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
 	}

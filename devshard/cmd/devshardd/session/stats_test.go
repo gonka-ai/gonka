@@ -120,7 +120,7 @@ func TestStatsShardsListsNonPrunedActiveWithoutDetails(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), "host_stats")
 	require.NotContains(t, rec.Body.String(), "proof")
 	require.NotContains(t, rec.Body.String(), "signatures")
-	require.NotContains(t, rec.Body.String(), "inferences")
+	require.NotContains(t, rec.Body.String(), `"inferences":`)
 
 	var resp struct {
 		ProtocolVersion string   `json:"protocol_version"`
@@ -209,7 +209,7 @@ func TestStatsShardDetailReturnsStatsOnly(t *testing.T) {
 
 	rec := requestStats(t, mgr, statsTestRoutePrefix, "/stats/shards/9401")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-	require.NotContains(t, rec.Body.String(), "inferences")
+	require.NotContains(t, rec.Body.String(), `"inferences":`)
 	require.NotContains(t, rec.Body.String(), "proof")
 	require.NotContains(t, rec.Body.String(), "signatures")
 	require.NotContains(t, rec.Body.String(), "warm_keys")

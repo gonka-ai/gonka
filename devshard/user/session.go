@@ -491,7 +491,7 @@ type Session struct {
 	// quietSettle publishes a leftover receipt and Finish once the session
 	// has had no PrepareInference for quietSettleDelay. A following chat
 	// carries those txs in its Start diff, so this timer must not be the
-	// per-inference composer: that would be a second FeePerNonce.
+	// per-inference composer: that would create an extra diff for every chat.
 	quietSettleDelay  time.Duration
 	quietSettle       *time.Timer
 	quietSettleClosed bool
@@ -3225,7 +3225,7 @@ func (s *Session) TokenPrice() uint64 {
 	return s.sm.Config().TokenPrice
 }
 
-// FeePerNonce reads the fee the escrow pays for every nonce it advances while active.
+// FeePerNonce reads the frozen fee paid once per applied Start.
 func (s *Session) FeePerNonce() uint64 {
 	return s.sm.Config().FeePerNonce
 }
@@ -3901,7 +3901,7 @@ func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.Devshar
 
 // DefaultQuietSettleDelay is how long a leftover receipt waits for the next
 // Start diff in production. Sparse traffic should absorb leftovers into a
-// later Start rather than burn FeePerNonce every few seconds.
+// later Start rather than compose an extra diff every few seconds.
 //
 // Testenv sets DEVSHARD_QUIET_SETTLE_DELAY=5s (TestQuietSettleDelay) so
 // WaitGatewaySessionSettled (90s) still sees the hold release.
@@ -3912,8 +3912,8 @@ const TestQuietSettleDelay = 5 * time.Second
 
 // ArmQuietSettle schedules one compose of unpinned pending txs when no
 // PrepareInference follows. The next Start diff is the per-inference
-// composer and cancels this timer, so a chat does not pay a second
-// FeePerNonce for its receipt and Finish. Heartbeat on and off share this
+// composer and cancels this timer, avoiding a separate diff for its receipt
+// and Finish. These service diffs are free. Heartbeat on and off share this
 // path: the cadence drains only when a span is actually due.
 func (s *Session) ArmQuietSettle() {
 	if s == nil {
@@ -3987,7 +3987,7 @@ func (s *Session) hasUnpinnedPendingLocked() bool {
 // error-miss, then sends each diff to a reachable host. The height-sync
 // heartbeat calls it before a span, and the quiet settle calls it when no
 // later Start diff arrived to carry the receipt. A completed request does
-// not: that nonce would be a second FeePerNonce for the same inference.
+// not: its receipt and Finish can ride the next Start or the quiet flush.
 //
 // The commit happens before the send. A host that does not answer leaves the
 // gateway ledger updated; the next catch-up carries the diff. Pinned finishes

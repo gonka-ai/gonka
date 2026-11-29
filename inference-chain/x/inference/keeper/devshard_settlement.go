@@ -106,7 +106,7 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 	}
 
 	// Recompute host_stats_hash
-	hostStatsHash, err := ComputeDevshardHostStatsHash(msg.HostStats)
+	hostStatsHash, err := ComputeDevshardHostStatsHash(msg.HostStats, msg.StateRootAndProtocolVersion)
 	if err != nil {
 		return fmt.Errorf("failed to compute host stats hash: %w", err)
 	}
@@ -179,15 +179,29 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		return fmt.Errorf("no slots in escrow")
 	}
 	seenStatSlots := make(map[uint32]bool, len(msg.HostStats))
-	var totalCost uint64
+	var totalCost, totalAssigned uint64
+	inferenceAccounting := types.DevshardUsesInferenceAccounting(msg.StateRootAndProtocolVersion)
+	if inferenceAccounting && len(msg.HostStats) != len(escrow.Slots) {
+		return fmt.Errorf("inference settlement requires stats for every slot")
+	}
 	for _, hs := range msg.HostStats {
+		if hs == nil {
+			return fmt.Errorf("nil host stats")
+		}
 		if seenStatSlots[hs.SlotId] {
 			return fmt.Errorf("duplicate host_stats slot_id %d", hs.SlotId)
 		}
 		seenStatSlots[hs.SlotId] = true
-		assignedToSlot, err := devshardAssignedUpperBoundForSlot(msg.Nonce, slotCount, hs.SlotId)
+		assignedToSlot, err := devshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
 		if err != nil {
 			return err
+		}
+		if inferenceAccounting {
+			next, carry := bits.Add64(totalAssigned, assignedToSlot, 0)
+			if carry != 0 {
+				return fmt.Errorf("total assignments overflow")
+			}
+			totalAssigned = next
 		}
 		if uint64(hs.Missed) > assignedToSlot {
 			return fmt.Errorf("slot %d missed count %d exceeds assigned per slot %d", hs.SlotId, hs.Missed, assignedToSlot)
@@ -201,6 +215,13 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 			return fmt.Errorf("total cost overflow")
 		}
 		totalCost = nextTotalCost
+	}
+	if inferenceAccounting {
+		hi, fees := bits.Mul64(totalAssigned, escrow.FeePerNonce)
+		expected, carry := bits.Add64(fees, escrow.CreateDevshardFee, 0)
+		if hi != 0 || carry != 0 || msg.Fees != expected {
+			return fmt.Errorf("fees do not match assigned inferences")
+		}
 	}
 	totalDebit, carry := bits.Add64(totalCost, msg.Fees, 0)
 	if carry != 0 {
@@ -224,9 +245,16 @@ func deterministicMarshal(msg interface {
 
 // ComputeDevshardHostStatsHash recomputes the host stats hash from settlement host stats.
 // Uses the same proto deterministic marshal as the devshard module.
-func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats) ([]byte, error) {
+func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats, version ...string) ([]byte, error) {
 	entries := make([]*types.DevshardHostStatsProto, len(hostStats))
 	for i, hs := range hostStats {
+		if hs == nil {
+			return nil, fmt.Errorf("nil host stats")
+		}
+		modern := len(version) != 0 && types.DevshardUsesInferenceAccounting(version[0])
+		if !modern && hs.AssignedInferences != 0 {
+			return nil, fmt.Errorf("assigned_inferences requires %s", types.DevshardInferenceAccountingVersion)
+		}
 		entries[i] = &types.DevshardHostStatsProto{
 			SlotId:               hs.SlotId,
 			Missed:               hs.Missed,
@@ -234,6 +262,11 @@ func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats
 			Cost:                 hs.Cost,
 			RequiredValidations:  hs.RequiredValidations,
 			CompletedValidations: hs.CompletedValidations,
+		}
+		if modern {
+			entries[i].Validated = hs.Validated
+			entries[i].Finished = hs.Finished
+			entries[i].AssignedInferences = hs.AssignedInferences
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -278,4 +311,20 @@ func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) bo
 		MsgTypeUrl: types.WarmKeyGrantMarkerTypeURL,
 	})
 	return err == nil && resp != nil && len(resp.Grants) > 0
+}
+
+// devshardAssignedForSettlement retains the nonce upper bound as a sanity check,
+// but uses the signed Start count for the new protocol's statistical denominator.
+func devshardAssignedForSettlement(version string, nonce, slotCount uint64, hs *types.DevshardSettlementHostStats) (uint64, error) {
+	upper, err := devshardAssignedUpperBoundForSlot(nonce, slotCount, hs.SlotId)
+	if err != nil {
+		return 0, err
+	}
+	if !types.DevshardUsesInferenceAccounting(version) {
+		return upper, nil
+	}
+	if hs.AssignedInferences > upper {
+		return 0, fmt.Errorf("slot %d assignments %d exceed nonce upper bound %d", hs.SlotId, hs.AssignedInferences, upper)
+	}
+	return hs.AssignedInferences, nil
 }

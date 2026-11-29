@@ -293,7 +293,6 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 				InputTokens:        money[slotID].Input,
 				OutputTokens:       e.produced[slotID],
 				ServiceNonces:      serviceBySlot[slotID],
-				ServiceFee:         serviceBySlot[slotID].fee(e.feePerNonce),
 				FirstContentTiming: e.firstContent[slotID],
 			},
 			hostActivity: hostActivity{
@@ -315,6 +314,9 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 			slot.ChainCost = stats.Cost
 			slot.RequiredValidations, slot.CompletedValidations = stats.RequiredValidations, stats.CompletedValidations
 		}
+		slot.AssignedInferences = e.hostStats[slotID].AssignedInferences
+		slot.InferenceFee = slot.AssignedInferences * e.feePerNonce
+
 		accounted := aggregate.counted + slot.Pending + slot.InFlight + serviceBySlot[slotID].total()
 		if accounted > slot.Assigned {
 			slot.Overcounted = accounted - slot.Assigned

@@ -20,9 +20,9 @@ func observeCharging(t *testing.T, book *Book, feePerNonce, finalizeNonce uint64
 }
 
 // Test flow:
-//  1. Build a `schemaTestBook` fixture (two slots), observe the latest nonce as 6 and a fee of 10 per nonce.
+//  1. Build a `schemaTestBook` fixture (two slots), observe the latest nonce as 6 and a fee of 10 per Start.
 //  2. Record a heartbeat and a timeout round on slot 1's nonces 1 and 3.
-//  3. Assert slot 1 reports both by purpose, pays 20 for them, and only its nonce 5 stays unclassified.
+//  3. Assert slot 1 reports both by purpose, pays no fee for them, and only its nonce 5 stays unclassified.
 func TestServiceNoncesAreCountedByPurposeApartFromUnclassified(t *testing.T) {
 	book := schemaTestBook(t)
 	if err := book.ObserveLatestNonce("e1", 6); err != nil {
@@ -35,8 +35,8 @@ func TestServiceNoncesAreCountedByPurposeApartFromUnclassified(t *testing.T) {
 	record := recordFor(t, book, "p1")
 
 	want := map[ServicePurpose]uint64{ServiceHeartbeat: 1, ServiceTimeout: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 20 {
-		t.Errorf("service_nonces/service_fee = %v/%d, want %v/20", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
+		t.Errorf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
 	}
 	if record.Assigned != 3 || record.Unobserved != 1 {
 		t.Errorf("assigned/unclassified = %d/%d, want 3/1", record.Assigned, record.Unobserved)
@@ -44,7 +44,7 @@ func TestServiceNoncesAreCountedByPurposeApartFromUnclassified(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a `schemaTestBook` fixture with a fee of 10 per nonce.
+//  1. Build a `schemaTestBook` fixture with a fee of 10 per Start.
 //  2. Record a flush on nonce 1, the finalize round on nonce 3, and a plain round after it on nonce 5.
 //  3. Assert the round after the finalize is filed under finalize too, and neither finalize nonce pays the fee.
 func TestEveryServiceNonceFromTheFinalizeRoundOnIsFinalizeAndFree(t *testing.T) {
@@ -57,8 +57,8 @@ func TestEveryServiceNonceFromTheFinalizeRoundOnIsFinalizeAndFree(t *testing.T) 
 	record := recordFor(t, book, "p1")
 
 	want := map[ServicePurpose]uint64{ServiceFlush: 1, ServiceFinalize: 2}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 10 {
-		t.Errorf("service_nonces/service_fee = %v/%d, want %v/10", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
+		t.Errorf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
 	}
 }
 
@@ -78,9 +78,9 @@ func TestAServiceNonceRaisesTheAssignedWatermark(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a `schemaTestBook` fixture with a fee of 10 per nonce and record a heartbeat on nonce 1.
+//  1. Build a `schemaTestBook` fixture with a fee of 10 per Start and record a heartbeat on nonce 1.
 //  2. Save and reload the book.
-//  3. Assert the restored slot 1 still reports the heartbeat and its fee.
+//  3. Assert the restored slot 1 still reports the heartbeat and zero service fee.
 func TestServiceNoncesAndTheirFeeSurviveARestart(t *testing.T) {
 	book := schemaTestBook(t)
 	observeCharging(t, book, 10, 0)
@@ -89,8 +89,8 @@ func TestServiceNoncesAndTheirFeeSurviveARestart(t *testing.T) {
 	record := recordFor(t, saveAndReload(t, book, openTestStore(t)), "p1")
 
 	want := map[ServicePurpose]uint64{ServiceHeartbeat: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 10 {
-		t.Errorf("restored service_nonces/service_fee = %v/%d, want %v/10", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
+		t.Errorf("restored service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 // link-time stamp is set (plain `go test` / local builds). Release binaries set
 // the protocol name via `make devshardd-build DEVSHARD_VERSION=<name>` — same
 // as approved_versions.name. See devshard/docs/upgrade.md.
-const DevshardStateRootAndProtocolVersion = "v6"
+const DevshardStateRootAndProtocolVersion = "v7"
 
 // DefaultStateRootVersion is the tag used when no explicit bind version is provided.
 const DefaultStateRootVersion = DevshardStateRootAndProtocolVersion
@@ -70,6 +70,7 @@ type InferenceRecord struct {
 
 // HostStats tracks per-host performance metrics within a session.
 type HostStats struct {
+	AssignedInferences   uint64
 	Missed               uint32
 	Invalid              uint32
 	Cost                 uint64
@@ -100,7 +101,7 @@ type SessionConfig struct {
 	ExecutionTimeout  int64  // seconds before reason=execution timeout
 	TokenPrice        uint64 // price per input / output token (flat per session)
 	CreateDevshardFee uint64 // one-time fee charged when creating a devshard session
-	FeePerNonce       uint64 // fee charged per applied nonce (diff)
+	FeePerNonce       uint64 // fee charged once per successfully applied StartInference
 	// VoteThreshold is frozen in state.Config at session creation (from escrow lane A).
 	// Consensus logic must read it only via state.StateMachine (applyValidationVote,
 	// applyTimeout); external packages use StateMachine.VoteThreshold() for display.
@@ -123,7 +124,7 @@ type EscrowState struct {
 	Config                      SessionConfig
 	Group                       []SlotAssignment
 	Balance                     uint64
-	Fees                        uint64 // total fees collected (devshard create + per-nonce)
+	Fees                        uint64 // total fees collected (create + per-Start)
 	Phase                       SessionPhase
 	FinalizeNonce               uint64
 	Inferences                  map[uint64]*InferenceRecord
