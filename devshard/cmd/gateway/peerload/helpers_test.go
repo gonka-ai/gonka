@@ -25,6 +25,7 @@ const (
 	testHost      = "gonka1host"
 	testModel     = "model-a"
 	selfEndpoint  = "https://self.example:8443"
+	peerEndpoint  = "https://peer.example:8443"
 )
 
 func TestMain(m *testing.M) {
