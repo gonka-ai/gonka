@@ -14,6 +14,7 @@ type refusalWriter struct {
 	requestID string
 	caller    string
 	model     string
+	shape     filters.Shape
 }
 
 func (s *Server) refusalWriterFor(requestID string, identity credentials) refusalWriter {
@@ -22,6 +23,11 @@ func (s *Server) refusalWriterFor(requestID string, identity credentials) refusa
 
 func (refuser refusalWriter) forModel(model string) refusalWriter {
 	refuser.model = model
+	return refuser
+}
+
+func (refuser refusalWriter) withShape(shape filters.Shape) refusalWriter {
+	refuser.shape = shape
 	return refuser
 }
 
@@ -44,7 +50,7 @@ func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
 }
 
 func (refuser refusalWriter) line(status int) journal.RequestLine {
-	return journal.RequestLine{RequestID: refuser.requestID, Model: refuser.model, APIKeyID: refuser.caller, Status: status}
+	return journal.RequestLine{RequestID: refuser.requestID, Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, Status: status}
 }
 
 func (refuser refusalWriter) logThrottled(label string, status int) {

@@ -74,6 +74,8 @@ Four bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw b
 
 `ensureStructuralBounds` scans the body byte by byte in a single pass, tracking string literals and escapes so that braces and commas inside a string are not counted. Each container counts its own members, so a nested container adds nothing to its parent. A closing bracket never drives the depth below zero, so an unbalanced body is bounded rather than rejected here — the decoder that follows is what rejects it.
 
+The same pass is where the request record's `nodes` and `max_members` come from (`docs/operations.md`, "The request record"): `nodes` is the count `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest container, so an empty container has none and a bracket-less stray outside any container is not counted. `messages` and `tools` are the lengths of those two arrays as the client sent them, read after `extra_body` is unwrapped and before any message is normalised or any tool validated, so a request a later rule rejects still reports them. `NormalizeRequest` returns the four as `Result.Shape` when it rejects too: a structural bound reports the counts at the moment it fired, and a count not reached is zero.
+
 `MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
 ## Which JSON decoder, and why

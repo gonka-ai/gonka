@@ -15,6 +15,7 @@ func (s *Server) finishRequest(requestID, apiKeyID string, normalized filters.Re
 		RequestID:    requestID,
 		Model:        normalized.Model,
 		APIKeyID:     apiKeyID,
+		Shape:        normalized.Shape,
 		EscrowID:     outcome.EscrowID,
 		ClientStream: normalized.ClientStream,
 		Outcome:      outcome,

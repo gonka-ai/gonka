@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/filters"
 )
 
 // RequestLine is what a finished, throttled, unread, refused or uncached request can no longer be asked, read on the handler goroutine.
@@ -11,6 +12,7 @@ type RequestLine struct {
 	RequestID     string
 	Model         string
 	APIKeyID      string
+	Shape         filters.Shape
 	EscrowID      string
 	ClientStream  bool
 	Outcome       engine.RaceOutcome
