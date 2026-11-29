@@ -148,7 +148,7 @@ Both halves of `usage` latch together over an attempt, so a row can never pair o
 
 ## What a finished request records
 
-`finishRequest` hands the [`journal`](../journal/) the one question a finished request can no longer be asked: how much reached the client, and whether the terminator went with it. A delivery error is the difference between a reply the client read and one it is still waiting out its own timeout for. Input tokens ride along because every escalation deadline is computed from them.
+`finishRequest` hands the [`journal`](../journal/) the one question a finished request can no longer be asked: how much reached the client, and whether the terminator went with it. A delivery error is the difference between a reply the client read and one it is still waiting out its own timeout for. Input tokens ride along because every escalation deadline is computed from them. So does the request's `filters.Shape`, which `NormalizeRequest` returns even when it rejects, so the refused and limiter lines carry the counts reached before the refusal ([`docs/observability.md`](../docs/observability.md), "The request record").
 
 The journal's `winnerOutputTokens` is what the client actually received, which with `duration_ms` — measured on the handler goroutine, not the line's own timestamp, which trails the request's end by however long the journal's queue held it — is what a measured output rate is computed from.
 

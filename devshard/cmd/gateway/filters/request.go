@@ -25,12 +25,16 @@ type Result struct {
 	MaxCompletionTokens     uint64
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
+	Shape                   Shape
 }
 
+// NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.
 func NormalizeRequest(body []byte, options Options) (Result, error) {
-	document, err := ParseDocument(body)
+	document, shape, err := parseDocument(body)
 	if err != nil {
-		return Result{}, err
+		return Result{Shape: shape}, err
 	}
-	return runPipeline(document, options)
+	result, err := runPipeline(document, options)
+	result.Shape = document.shape
+	return result, err
 }

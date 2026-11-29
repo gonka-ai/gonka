@@ -106,6 +106,29 @@ func TestARequestTheFiltersRejectLogsTheCallerAndTheAnswersStatus(t *testing.T) 
 }
 
 // Test flow:
+//  1. Capture the journal's lines and POST a chat completion of two messages whose body carries an unknown parameter, so a filter rejects it after the structural pass.
+//  2. Assert the answer is a 4xx and one `request refused` line carries 2 messages, 9 nodes, 3 members in the widest container and no tools, the counts reached before the refusal.
+//  3. Assert no line carries the key, the prompt or the unknown parameter's name.
+func TestARefusedRequestLogsTheCountsReachedBeforeTheRefusalAndNeverTheBody(t *testing.T) {
+	lines := logcapture.Install(t)
+	live := newHarness(t)
+	body := fmt.Sprintf(`{"model":"qwen","messages":[{"role":"user","content":%q},{"role":"user","content":"x"}],"unknown_parameter_name":1}`, secretPrompt)
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions", body, map[string]string{"Authorization": "Bearer " + clientKey})
+
+	require.GreaterOrEqual(t, recorder.Code, http.StatusBadRequest)
+	require.Less(t, recorder.Code, http.StatusInternalServerError)
+	refused := refusalLines(t, live, lines, refusedLineMessage)
+	require.Len(t, refused, 1)
+	require.Equal(t, refusalFilterRejected, logcapture.Field(refused[0], logkey.Reason))
+	require.Equal(t, 2, logcapture.Field(refused[0], logkey.Messages))
+	require.Equal(t, 9, logcapture.Field(refused[0], logkey.Nodes))
+	require.Equal(t, 3, logcapture.Field(refused[0], logkey.MaxMembers))
+	require.Equal(t, 0, logcapture.Field(refused[0], logkey.Tools))
+	requireNoSecretsLogged(t, lines, clientKey, secretPrompt, "unknown_parameter_name")
+}
+
+// Test flow:
 //  1. Make the limiter refuse with `limits.ErrQueuedBytesFull`.
 //  2. POST a chat completion as a client API key.
 //  3. Assert the answer is 503, and the refusal is written once, as the limiter's own line, with the key's id, the model, the status and the reason `queue_bytes`, and no `request refused` line.
