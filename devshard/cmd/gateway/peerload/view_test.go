@@ -186,3 +186,38 @@ func TestDiscountWithNoPeersIsNeutral(t *testing.T) {
 		t.Fatalf("Discount() with no peers = %v, want 1", got)
 	}
 }
+
+// Test flow:
+//  1. Let a sender carrying one request in flight on a host build its load payload with the default rounding, and decode it the way a receiver does.
+//  2. Store the decoded rows in a view whose concurrency for the host is 2, 3 or 5, and do the same for a sender that rounds to a multiple of 1.
+//  3. Assert the rounded report counts one foreign request as 2, so the discount is 0.25, 1/3 and 0.6 against 0.5, 2/3 and 0.8 unrounded.
+func TestRoundingCountsOneForeignRequestAsTwoAtLowConcurrency(t *testing.T) {
+	cases := []struct {
+		concurrency int64
+		rounded     float64
+		unrounded   float64
+	}{{2, 0.25, 0.5}, {3, 1.0 / 3, 2.0 / 3}, {5, 0.6, 0.8}}
+	sample := LoadSample{Participant: testHost, Model: testModel, InflightRequests: 1}
+	discountAfter := func(rounding Rounding, concurrency int64) float64 {
+		payload, err := newLoadTopic(func() []LoadSample { return []LoadSample{sample} }, rounding, nil).Build(time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := decodeLoadPayload(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock := newFakeClock()
+		view := NewView(loadMaxAge, fixedConcurrency(concurrency), clock.now)
+		view.Store(PeerID{Address: secondAddress, Instance: "other"}, rows, clock.now().UnixMilli())
+		return view.discount(testHost, testModel)
+	}
+	for _, testCase := range cases {
+		if got := discountAfter(DefaultRounding(), testCase.concurrency); math.Abs(got-testCase.rounded) > 1e-9 {
+			t.Errorf("discount at concurrency %d with the default rounding = %v, want %v", testCase.concurrency, got, testCase.rounded)
+		}
+		if got := discountAfter(Rounding{Requests: 1, Tokens: 1}, testCase.concurrency); math.Abs(got-testCase.unrounded) > 1e-9 {
+			t.Errorf("discount at concurrency %d with no rounding = %v, want %v", testCase.concurrency, got, testCase.unrounded)
+		}
+	}
+}

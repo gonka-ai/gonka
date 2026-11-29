@@ -8,6 +8,7 @@ The binary is [`../main.go`](../main.go): it copies the version the build stamps
 
 | File | What it is for |
 | --- | --- |
+| `entry.go` | the process entry: `Main`, the signal context, the environment load and the boot-time warnings and switches |
 | `compose.go` | wires every package into one process |
 | `peers.go` | builds the peer channel and hands it this gateway's own load |
 | `routing.go` | builds the registry, the scheduler and the warmup together, because each needs the others |

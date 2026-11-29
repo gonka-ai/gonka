@@ -13,4 +13,4 @@ Gateways on the chain find each other through a registry contract, exchange per-
 
 ## What it does not own
 
-**It decides nothing.** Only the metrics collector reads the view. The scheduler gets `Plugin.SharedDiscount` as a plain function from `app`, and applies it only while `peer_load_sharing_enabled` is on; a test parses the gateway's imports to keep both so. Its own load samples, the concurrency it divides by and the dialler come from `app/peers.go`, so `peerload` imports neither `limits` nor `perf`. The chain calls live in `chain/registry.go`.
+**It routes nothing itself.** The metrics collector and `Plugin.SharedDiscount` read the view. The scheduler gets `SharedDiscount` as a plain function from `app`, and applies it only while the runtime switch `peer_load_sharing_enabled` (`GATEWAY_PEER_LOAD_SHARING_ENABLED`) is on; with it off the discount reaches `/metrics` and routing is the plain weight. A test parses the gateway's imports to keep both so. Its own load samples, the concurrency it divides by and the dialler come from `app/peers.go`, so `peerload` imports neither `limits` nor `perf`. The chain calls live in `chain/registry.go`.

@@ -19,7 +19,7 @@ type Registrar interface {
 	RegisterInstance(ctx context.Context, registration chain.RegistryRegistration) error
 }
 
-// Settings configures the channel. Shadow is the only mode: the discount reaches /metrics and nothing else.
+// Settings configures the channel; the discount it computes reaches routing only through SharedDiscount.
 type Settings struct {
 	Self          PeerID
 	AdvertiseURL  string

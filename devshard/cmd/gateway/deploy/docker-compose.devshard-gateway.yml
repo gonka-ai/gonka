@@ -11,9 +11,11 @@ services:
     expose:
       - "8080"
       - "9091"
+      - "8443"
     ports:
       - "127.0.0.1:${GATEWAY_HOST_PORT:-18080}:8080"
       - "127.0.0.1:${DEVSHARD_STATS_HOST_PORT:-19091}:9091"
+      - "${GATEWAY_PEER_HOST_PORT:-18443}:8443"
     networks:
       join_default:
         aliases:

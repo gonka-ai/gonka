@@ -31,6 +31,8 @@ This directory holds the self-hosted Docker Compose stack for the gateway in `de
    curl -s localhost:18080/v1/status
    ```
 
+   The peer channel's listener (container port 8443, `GATEWAY_PEER_LISTEN`) is published on all interfaces at `GATEWAY_PEER_HOST_PORT` (18443), not on loopback, because other gateways dial it; `GATEWAY_PEER_ADVERTISE_URL` carries this published port, or a proxy's, not 8443. Compose reads `GATEWAY_PEER_HOST_PORT` from its own environment, so a value other than 18443 needs `docker compose --env-file config.devshard-gateway.env -f docker-compose.devshard-gateway.yml up -d` or an exported variable. Nothing listens there until `GATEWAY_PEER_ENABLED` is true and `GATEWAY_PEER_REGISTRY_CONTRACT` is set ([`docs/peerload.md`](../docs/peerload.md)).
+
 ## What you must fill in
 
 These variables have no working default:
