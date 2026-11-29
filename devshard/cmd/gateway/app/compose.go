@@ -143,6 +143,7 @@ type gateway struct {
 	finishes     *finishNotice
 	limiter      *limits.GatewayLimiter
 	participants *limits.ParticipantLimiter
+	capacity     *limits.Capacity
 	telemetry    *metrics.Metrics
 	server       *http.Server
 	endRequests  context.CancelFunc
@@ -257,10 +258,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	if err != nil {
 		return nil, err
 	}
-	if peers != nil {
-		observer.Subscribe(func(snapshot chain.PhaseSnapshot) { peers.ObserveChain(snapshot.AllowedCreators, snapshot.BlockHeight) })
-		telemetry.Register(metrics.NewPeerLoadCollector(peers))
-	}
+	peerDiscount := attachPeerChannel(peers, observer, telemetry, configHolder)
 
 	raceRecorder := metrics.NewRaceRecorder(telemetry, clock, func() time.Duration {
 		return time.Duration(configHolder.Load().Perf.HostStalenessSeconds) * time.Second
@@ -288,6 +286,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Journal:      events,
 		Shadow:       shadowProbes,
 		Timeouts:     raceObserver,
+		PeerDiscount: peerDiscount,
 		Now:          clock,
 	})
 	if err != nil {
@@ -464,6 +463,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		finishes:     finishes,
 		limiter:      gatewayLimiter,
 		participants: participants,
+		capacity:     capacity,
 		telemetry:    telemetry,
 		server:       httpServer,
 		endRequests:  endRequests,

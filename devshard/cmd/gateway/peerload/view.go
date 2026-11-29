@@ -27,7 +27,7 @@ type peerSnapshot struct {
 	receivedAt time.Time
 }
 
-// View holds the latest snapshot of each peer instance and computes the shadow discount; only /metrics reads it.
+// View holds the latest snapshot of each peer instance and computes the discount of each host.
 type View struct {
 	maxAge      time.Duration
 	concurrency func(participant, model string) int64
@@ -70,6 +70,14 @@ func (v *View) LastSeenSeconds() map[PeerID]float64 {
 	return seen
 }
 
+// Discount is the discount of one host, the neutral one when no fresh peer loads it or the receiver does not know its concurrency.
+func (v *View) Discount(participant, model string) float64 {
+	concurrency := v.concurrency(participant, model)
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return discountFor(v.foreignLocked(hostKey{participant: participant, model: model}, concurrency), concurrency)
+}
+
 // Rows reports each pair a fresh peer names and the receiver knows the concurrency of, so a peer cannot grow the label set past the receiver's own hosts.
 func (v *View) Rows() []DiscountRow {
 	v.mu.RLock()
@@ -89,7 +97,7 @@ func (v *View) Rows() []DiscountRow {
 		if concurrency <= concurrencyUnknown {
 			continue
 		}
-		foreign := v.foreignLocked(key)
+		foreign := v.foreignLocked(key, concurrency)
 		rows = append(rows, DiscountRow{Participant: key.participant, Model: key.model, Foreign: foreign, Discount: discountFor(foreign, concurrency)})
 	}
 	slices.SortFunc(rows, func(a, b DiscountRow) int {
@@ -98,17 +106,16 @@ func (v *View) Rows() []DiscountRow {
 	return rows
 }
 
-func (v *View) foreignLocked(key hostKey) float64 {
+func (v *View) foreignLocked(key hostKey, concurrency int64) float64 {
 	byAddress := make(map[string]float64)
 	for id, snapshot := range v.peers {
 		if v.freshLocked(snapshot) {
 			byAddress[id.Address] += float64(snapshot.rows[key].InflightRequests)
 		}
 	}
-	concurrency := float64(v.concurrency(key.participant, key.model))
 	var foreign float64
 	for _, load := range byAddress {
-		foreign += min(load, concurrency)
+		foreign += min(load, float64(concurrency))
 	}
 	return foreign
 }

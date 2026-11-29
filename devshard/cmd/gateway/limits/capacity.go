@@ -73,6 +73,15 @@ func (c *Capacity) ModelWeights(model string, blocked bool) ModelWeights {
 
 // EscrowWeight falls back to the membership share. See capacity.md, "Two fail-safes with opposite directions".
 func (c *Capacity) EscrowWeight(escrowID, model string) float64 {
+	return c.escrowWeight(escrowID, model, nil)
+}
+
+// DiscountedEscrowWeight is EscrowWeight with each host's share scaled by discount(host), for the routing score only. See peerload.md, "Sharing the load".
+func (c *Capacity) DiscountedEscrowWeight(escrowID, model string, discount func(participant string) float64) float64 {
+	return c.escrowWeight(escrowID, model, discount)
+}
+
+func (c *Capacity) escrowWeight(escrowID, model string, discount func(participant string) float64) float64 {
 	c.mu.RLock()
 	served := c.modelServedLocked(model)
 	current, full := c.currentWeightsLocked(model), c.fullWeightsLocked(model)
@@ -86,9 +95,9 @@ func (c *Capacity) EscrowWeight(escrowID, model string) float64 {
 		availableForModel = func(host string) bool { return c.available(host, model) }
 	}
 	if weightsUnobserved(current, full) {
-		return availableShare(shares, availableForModel)
+		return availableShare(shares, availableForModel, discount)
 	}
-	return escrowWeight(current, shares, availableForModel)
+	return escrowWeight(current, shares, availableForModel, discount)
 }
 
 // ParticipantWeight is what one host earned for one model, the lower of the chain's two views.

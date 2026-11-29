@@ -90,3 +90,32 @@ func TestOnlyTheMetricsCollectorReadsThePeerView(t *testing.T) {
 		t.Fatalf("View is read by %v, want only the metrics collector", readers)
 	}
 }
+
+// Test flow:
+//  1. Parse every production file of the gateway.
+//  2. Assert no package that routes (scheduler, limits, perf, engine, registry, api) imports peerload, however indirectly.
+//  3. Assert the only reference to SharedDiscount outside peerload is the composition in app, which hands it to the scheduler as a function.
+func TestOnlyTheCompositionBindsTheSharedDiscount(t *testing.T) {
+	files := gatewayFiles(t)
+
+	reaching := packagesReaching(gatewayImportPath+"/peerload", files)
+	for _, routing := range []string{"scheduler", "limits", "perf", "engine", "registry", "api"} {
+		if slices.Contains(reaching, gatewayImportPath+"/"+routing) {
+			t.Fatalf("%s reaches peerload through its imports, want it to take the discount as a function", routing)
+		}
+	}
+
+	var binders []string
+	for path, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			if selector, isSelector := node.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "SharedDiscount" {
+				binders = append(binders, path)
+			}
+			return true
+		})
+	}
+	binders = slices.DeleteFunc(binders, func(path string) bool { return strings.HasPrefix(path, "../peerload/") })
+	if !slices.Equal(binders, []string{"../app/peers.go"}) {
+		t.Fatalf("SharedDiscount is referenced by %v, want only the composition in app", binders)
+	}
+}

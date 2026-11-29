@@ -19,6 +19,7 @@ type Tunables struct {
 	MaxBufferedRequestBytes                *int64   `json:"max_buffered_request_bytes,omitempty"`
 	MinClientReadBytesPerSecond            *int64   `json:"min_client_read_bytes_per_second,omitempty"`
 	WarmNewEscrows                         *bool    `json:"warm_new_escrows,omitempty"`
+	PeerLoadSharingEnabled                 *bool    `json:"peer_load_sharing_enabled,omitempty"`
 	Disabled                               *bool    `json:"disabled,omitempty"`
 	DisabledMessage                        *string  `json:"disabled_message,omitempty"`
 	DisabledRedirectURL                    *string  `json:"disabled_redirect_url,omitempty"`

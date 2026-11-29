@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -369,5 +370,54 @@ func TestAcceptedCountsOnlyCompletedHandshakes(t *testing.T) {
 		if got := instance.plugin.HandshakeCounts()[HandshakeAccepted]; got != 4 {
 			t.Errorf("%s accepted = %d after a second poll, want 4: a connection counts once", instance.id, got)
 		}
+	}
+}
+
+// Test flow:
+//  1. Start two instances of different addresses over real mTLS, the first reporting four requests in flight on one host and the second reporting none, both earning ten concurrent requests there.
+//  2. Poll once in each direction.
+//  3. Assert the second's shared discount for that host falls to 0.6 while the first's stays 1, and the second's discount for a host nobody loads stays 1.
+//  4. Move the clock past the data's age and assert the second's discount returns to 1 without another poll.
+func TestTheSecondGatewayDiscountsTheHostTheFirstLoads(t *testing.T) {
+	registry := newFakeRegistry()
+	clock := newFakeClock()
+	loaded := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "first"}, registry, clock, oneHostLoad(4), fixedConcurrency(10))
+	quiet := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "second"}, registry, clock, func() []LoadSample { return nil }, fixedConcurrency(10))
+	ctx, cancel := context.WithCancel(context.Background())
+	instances := []*loopbackInstance{loaded, quiet}
+	for _, instance := range instances {
+		instance.plugin.ObserveChain([]string{firstAddress, secondAddress}, testHeight)
+		if err := instance.plugin.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		cancel()
+		for _, instance := range instances {
+			instance.plugin.Wait()
+		}
+	})
+	for range 2 {
+		for _, instance := range instances {
+			instance.plugin.refreshRegistry(ctx)
+		}
+	}
+
+	for _, instance := range instances {
+		instance.plugin.pollPeers(ctx)
+	}
+
+	if got := quiet.plugin.SharedDiscount(testHost, testModel); math.Abs(got-0.6) > 1e-9 {
+		t.Fatalf("second gateway's discount for the host the first loads = %v, want 0.6", got)
+	}
+	if got := loaded.plugin.SharedDiscount(testHost, testModel); got != discountNeutral {
+		t.Fatalf("first gateway's discount = %v, want 1: the second loads nothing", got)
+	}
+	if got := quiet.plugin.SharedDiscount("gonka1quiet", testModel); got != discountNeutral {
+		t.Fatalf("second gateway's discount for a host nobody loads = %v, want 1", got)
+	}
+	clock.advance(loadMaxAge + time.Millisecond)
+	if got := quiet.plugin.SharedDiscount(testHost, testModel); got != discountNeutral {
+		t.Fatalf("second gateway's discount after the data aged out = %v, want 1", got)
 	}
 }

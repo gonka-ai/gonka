@@ -685,3 +685,33 @@ func TestEveryPeerVariableIsReachableFromTheEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Test flow:
+//  1. Load with the shared-load variable unset and assert the value is nil, so the config default stands.
+//  2. Load with it set to true and to false and assert each reaches `PeerLoadSharingEnabled`.
+//  3. Load with a malformed value and assert the error names the variable.
+func TestPeerLoadSharingVariableIsReadStrictly(t *testing.T) {
+	values, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if values.PeerLoadSharingEnabled != nil {
+		t.Fatalf("PeerLoadSharingEnabled = %v when unset, want nil", *values.PeerLoadSharingEnabled)
+	}
+
+	for text, want := range map[string]bool{"true": true, "false": false} {
+		t.Setenv("GATEWAY_PEER_LOAD_SHARING_ENABLED", text)
+		values, err = Load()
+		if err != nil {
+			t.Fatalf("Load() with %q: %v", text, err)
+		}
+		if values.PeerLoadSharingEnabled == nil || *values.PeerLoadSharingEnabled != want {
+			t.Fatalf("PeerLoadSharingEnabled = %v for %q, want %v", values.PeerLoadSharingEnabled, text, want)
+		}
+	}
+
+	t.Setenv("GATEWAY_PEER_LOAD_SHARING_ENABLED", "yes")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "GATEWAY_PEER_LOAD_SHARING_ENABLED") {
+		t.Fatalf("Load() with a malformed value = %v, want an error naming GATEWAY_PEER_LOAD_SHARING_ENABLED", err)
+	}
+}

@@ -1,6 +1,6 @@
 # `peerload` — what the other gateways have in flight
 
-Gateways on the chain find each other through a registry contract, exchange per-host load over mutual TLS, and turn it into one shadow value, the discount. The design, the wire contract and the order of the checks are in [`docs/peerload.md`](../docs/peerload.md).
+Gateways on the chain find each other through a registry contract, exchange per-host load over mutual TLS, and turn it into one value, the discount, which routing applies only while load sharing is switched on. The design, the wire contract and the order of the checks are in [`docs/peerload.md`](../docs/peerload.md).
 
 ## What it owns
 
@@ -13,4 +13,4 @@ Gateways on the chain find each other through a registry contract, exchange per-
 
 ## What it does not own
 
-**It decides nothing.** Only the metrics collector reads the view; no limit, score or route does, and a test parses the gateway's imports to keep it so. Its own load samples, the concurrency it divides by and the dialler come from `app/peers.go`, so `peerload` imports neither `limits` nor `perf`. The chain calls live in `chain/registry.go`.
+**It decides nothing.** Only the metrics collector reads the view. The scheduler gets `Plugin.SharedDiscount` as a plain function from `app`, and applies it only while `peer_load_sharing_enabled` is on; a test parses the gateway's imports to keep both so. Its own load samples, the concurrency it divides by and the dialler come from `app/peers.go`, so `peerload` imports neither `limits` nor `perf`. The chain calls live in `chain/registry.go`.

@@ -167,8 +167,13 @@ func (p *Plugin) dropRemoved() {
 
 func (p *Plugin) pollPeers(ctx context.Context) { p.poller.Round(ctx, p.topic) }
 
-// View is the shadow view of peer load.
+// View is the view of peer load that /metrics reads.
 func (p *Plugin) View() *View { return p.view }
+
+// SharedDiscount is the discount routing applies to one host while load sharing is on. See docs/peerload.md, "Sharing the load".
+func (p *Plugin) SharedDiscount(participant, model string) float64 {
+	return p.view.Discount(participant, model)
+}
 
 // HandshakeCounts copies the handshake results so far, by result.
 func (p *Plugin) HandshakeCounts() map[HandshakeResult]uint64 { return p.verifier.HandshakeCounts() }

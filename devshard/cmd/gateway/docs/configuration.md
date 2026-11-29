@@ -94,6 +94,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_PEER_LISTEN` | `:8443` | the mTLS listener's bind address, separate from the client API |
 | `GATEWAY_PEER_ADVERTISE_URL` | empty, required when on | the `https://host:port` other instances dial, written to the registry; at most 256 bytes, no path, no userinfo, and a host of letters, digits, `.` and `-` or a bracketed IPv6, else the boot is refused |
 | `GATEWAY_PEER_IDENTITY_KEY_ENV` | empty, required when on | the name of the variable holding the allowlisted chain key that signs `RegisterInstance` and from which the instance's transport key is derived |
+| `GATEWAY_PEER_LOAD_SHARING_ENABLED` | false | whether routing applies the load other gateways put on each host to its escrow score; off, the channel only reports it. The admin setting `peer_load_sharing_enabled` wins, takes effect at the next pick without a restart, and its removal falls back to this value; it does nothing while the channel is off ([`peerload.md`](peerload.md), "Sharing the load") |
 
 ## The rest of the variables
 

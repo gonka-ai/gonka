@@ -35,6 +35,7 @@ type Chain struct {
 // Peer configures the gateway-to-gateway channel; the channel does nothing unless Active. See docs/peerload.md.
 type Peer struct {
 	Enabled          bool
+	LoadSharing      bool
 	RegistryContract string
 	InstanceID       string
 	Listen           string

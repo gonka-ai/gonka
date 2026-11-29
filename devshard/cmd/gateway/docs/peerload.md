@@ -1,12 +1,12 @@
 # The peer channel
 
-Gateways on the chain find each other through a registry contract and exchange per-host load over mutual TLS. The load feeds one shadow value, the discount, which reaches `/metrics` and nothing else. The package is `peerload`.
+Gateways on the chain find each other through a registry contract and exchange per-host load over mutual TLS. The load feeds one value, the discount, which `/metrics` reports and which routing applies to the escrow score only while load sharing is switched on. The package is `peerload`.
 
 ## Dark mode
 
 The channel is off unless `GATEWAY_PEER_ENABLED` is true **and** `GATEWAY_PEER_REGISTRY_CONTRACT` is set. Off, `app/peers.go` returns a nil plugin before it reads any key or the chain: there is no listener, no dial, no goroutine, no subscriber and no metric family.
 
-On, the channel runs in shadow. It serves and polls, and computes the discount, and `limits.Capacity.EscrowWeight`, the scheduler and the limiters read none of it. `app/peers.go` reads this gateway's own state for it, so `peerload` imports neither `limits` nor `perf`, and only the metrics collector reads the view; `peerload/boundary_test.go` parses the gateway's imports to keep it that way.
+On, the channel serves and polls and computes the discount whether or not load sharing is on; with sharing off, which is the default, only `/metrics` reads the discount, and `limits.Capacity.EscrowWeight`, the scheduler and the limiters read none of it. `app/peers.go` reads this gateway's own state for it, so `peerload` imports neither `limits` nor `perf`. Only the metrics collector reads the view, and only `app` hands `Plugin.SharedDiscount` to the scheduler as a function; `peerload/boundary_test.go` parses the gateway's imports to keep both so.
 
 When switched on, `GATEWAY_PEER_INSTANCE_ID`, `GATEWAY_PEER_ADVERTISE_URL` and `GATEWAY_PEER_IDENTITY_KEY_ENV` are required; a missing or invalid one refuses the boot. So does a listener that cannot bind. The advertised URL is held to the contract's own grammar: `https://host:port`, at most 256 bytes, a host of letters, digits, `.` and `-` or a bracketed IPv6, a port from 1 to 65535. The gateway takes 256 as the contract's `max_endpoint_len`; a contract set lower still refuses the write. The [contract's README](https://github.com/qdanik/gateway-registry) covers deploying it with an admin, upgrading it and changing its limits.
 
@@ -114,3 +114,22 @@ d(p,m)       = clamp(1 - foreign(p,m) / conc(p,m), 0.25, 1)
 `conc(p,m)` is what this gateway itself computes the host earns, the figure that prices the host's own windows: `limits.EarnedConcurrency` of `Limits.Concurrency.RequestsPer10000Weight`, read from the settings of model `m` when it carries its own and from the network's otherwise, and `Capacity.ParticipantWeight`. `PoCRequestsPer10000Weight` prices the gateway-wide cap only: the host's windows do not read it, and neither does `conc`. An address is summed before it is clamped, so replicas give it no extra weight. A pair with no known concurrency, or no fresh peer, is 1 and has no metric series. A snapshot stops counting 30 s after the earlier of its `issued_at_ms` and its arrival. The view holds one snapshot per peer, and a peer's rows only produce a metric series for a pair this gateway has a concurrency for, which needs a model its chain view names, so a peer cannot grow the label set.
 
 `inflight_requests` comes from `perf.Tracker.InflightPairs`, the requests in flight to that host on that model, so a host with requests in flight has a row before `perf` holds a sample of it.
+
+## Sharing the load
+
+`GATEWAY_PEER_LOAD_SHARING_ENABLED` (default false), or the admin setting `peer_load_sharing_enabled`, makes routing apply the discount. The admin value wins over the environment, and removing it falls back to the environment. A change reaches the next pick of a running gateway: there is no restart, the plugin is not rebuilt, and the channel keeps running in either state. With the channel off the setting changes nothing, since there is no discount to read, and `devshard_gateway_peer_load_sharing_enabled` is not exported.
+
+The discount multiplies each host's share of an escrow's weight, and only in the load ratio of the pick:
+
+```
+escrowWeight'(e,m) = sum over hosts h of e  currentWeight[h,m] * hostShare[e,h] * available(h) * d(h,m)
+rank(e)            = ( expectedBurns(e), (activeUsers(e) + queued(e)) / escrowWeight'(e,m) )
+```
+
+`limits.Capacity.DiscountedEscrowWeight` computes it and `scheduler/shared_load.go` chooses it, once per pick. `EscrowWeight`, which the `devshard_gateway_escrow_weight` gauge reads, is unchanged. The gateway-wide concurrency limit reads `ModelWeights` and the discount's own `conc(p,m)` reads `ParticipantWeight`, so neither sees the discount and the discount cannot feed itself. A pinned request ranks nothing and never reads it, and neither do `expectedBurns`, the burn cap, the balance tiers or the limiters.
+
+The discount re-weights preference and removes nothing. It is at least 0.25, so a usable weight stays usable; the scheduler counts a value outside (0, 1], NaN included, as 1, and falls back to the plain weight if the discounted one were unusable. It reorders only escrows that tie on burns and already carry load, so an idle escrow ranks the same either way. The two weight reads of a pick can straddle a chain update, and the pick uses what each saw. The only escrow for a model is still picked, and no nonce is skipped, burned or ghosted for it.
+
+Who pays: an escrow whose hosts other gateways keep busy takes up to four times fewer of this gateway's new requests than its load alone would give it, until the in-flight count falls, and the escrows on hosts nobody else loads take more of them, so they draw their balance and reach the nonce ceiling sooner. A peer cannot hold a host at the floor for long: a snapshot stops counting 30 s after it was issued, and a peer that leaves the allowlist or the registry is forgotten at the next refresh. A peer's report is clamped to this gateway's own concurrency for the host, and only allowlisted addresses are heard.
+
+Every gateway sees the same reports, so all of them can move off a host together and back together once it is quiet. The floor and the burns-first rank bound that swing, and nothing damps it.

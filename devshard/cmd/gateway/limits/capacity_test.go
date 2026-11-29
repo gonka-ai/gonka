@@ -490,3 +490,58 @@ func newCapacityWatchingItsLock() (*Capacity, *bool) {
 	capacity.SetEscrowMembership("escrow1", map[string]float64{"hostA": 1})
 	return capacity, &askedUnderLock
 }
+
+// Test flow:
+//  1. Update a capacity with current weights and set one escrow's membership over two hosts, then once more over the same hosts with no chain weights at all.
+//  2. Call `DiscountedEscrowWeight` with one host discounted and `EscrowWeight` on the same escrow.
+//  3. Assert the discounted weight scales only that host's contribution, on the chain weights and on the membership-share fallback, and `EscrowWeight` and the stored shares are unchanged by it.
+func TestCapacityDiscountedEscrowWeight(t *testing.T) {
+	t.Parallel()
+	discount := func(participant string) float64 {
+		if participant == "hostB" {
+			return 0.5
+		}
+		return 1
+	}
+
+	t.Run("scales one host's contribution of the chain weight", func(t *testing.T) {
+		t.Parallel()
+		capacity := NewCapacity(nil)
+		capacity.Update(chain.PhaseSnapshot{CurrentWeightsByModel: map[string]map[string]float64{"modelX": {"hostA": 100, "hostB": 200}}})
+		capacity.SetEscrowMembership("escrow1", map[string]float64{"hostA": 0.5, "hostB": 0.25})
+
+		if got := capacity.DiscountedEscrowWeight("escrow1", "modelX", discount); got != 75 {
+			t.Errorf("DiscountedEscrowWeight() = %v, want 75", got)
+		}
+		if got := capacity.EscrowWeight("escrow1", "modelX"); got != 100 {
+			t.Errorf("EscrowWeight() after a discounted read = %v, want the undiscounted 100", got)
+		}
+	})
+
+	t.Run("scales the membership share when no weights are observed", func(t *testing.T) {
+		t.Parallel()
+		capacity := NewCapacity(nil)
+		capacity.SetEscrowMembership("escrow1", map[string]float64{"hostA": 0.5, "hostB": 0.5})
+
+		if got := capacity.DiscountedEscrowWeight("escrow1", "modelX", discount); got != 0.75 {
+			t.Errorf("DiscountedEscrowWeight() = %v, want 0.75", got)
+		}
+		if got := capacity.EscrowWeight("escrow1", "modelX"); got != 1 {
+			t.Errorf("EscrowWeight() = %v, want 1", got)
+		}
+	})
+
+	t.Run("an ejected host stays out and a model nobody serves weighs nothing", func(t *testing.T) {
+		t.Parallel()
+		capacity := NewCapacity(func(participant, _ string) bool { return participant != "hostA" })
+		capacity.Update(chain.PhaseSnapshot{CurrentWeightsByModel: map[string]map[string]float64{"modelX": {"hostA": 100, "hostB": 200}}})
+		capacity.SetEscrowMembership("escrow1", map[string]float64{"hostA": 0.5, "hostB": 0.25})
+
+		if got := capacity.DiscountedEscrowWeight("escrow1", "modelX", discount); got != 25 {
+			t.Errorf("DiscountedEscrowWeight() = %v, want 25 with hostA ejected", got)
+		}
+		if got := capacity.DiscountedEscrowWeight("escrow1", "modelNeverSeen", discount); got != 0 {
+			t.Errorf("DiscountedEscrowWeight(modelNeverSeen) = %v, want 0", got)
+		}
+	})
+}

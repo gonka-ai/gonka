@@ -179,7 +179,8 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
-| `devshard_gateway_peer_discount` | The escrow-score discount computed from peer load. Shadow value: no limit or score reads it. |
+| `devshard_gateway_peer_discount` | The discount computed from peer load. The escrow score applies it while `devshard_gateway_peer_load_sharing_enabled` is 1; no limit reads it. |
+| `devshard_gateway_peer_load_sharing_enabled` | 1 while routing applies the peer discount to the escrow score, 0 while the channel only reports it. Exported only while the channel is on. |
 | `devshard_gateway_peer_foreign_inflight` | Requests other gateways report in flight on this host, each address clamped to this gateway's own concurrency for it. |
 | `devshard_gateway_peer_handshakes_total` | Peer channel handshakes, by the verifier's result. |
 | `devshard_gateway_peer_last_seen_seconds` | Seconds since this peer instance's last accepted snapshot. |

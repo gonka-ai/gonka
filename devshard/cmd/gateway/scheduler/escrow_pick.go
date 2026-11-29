@@ -91,6 +91,7 @@ func (s *Scheduler) pickEscrow(profile RequestProfile, snapshot chain.PhaseSnaps
 		reachable: reachableByTrust(s.participants(profile.Model)),
 		fleet:     s.fleetGates(profile.Model, snapshot),
 		ahead:     s.queuedAhead(candidates),
+		discount:  s.sharedDiscount(profile.Model),
 	}
 	regular := s.rankCandidates(candidates, ranking, false)
 	picked, admitted, declined := regular.picked, regular.admitted, regular.declined
@@ -133,6 +134,7 @@ type escrowRanking struct {
 	reachable  func(Escrow) bool
 	fleet      availability
 	ahead      []uint64
+	discount   func(participant string) float64
 }
 
 type rankedPick struct {
@@ -214,7 +216,7 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 			result.pastBurnCap = true
 			continue
 		}
-		rank := pickRank{burns: forecast.burns, load: (float64(candidate.ActiveUsers) + float64(ranking.ahead[index])) / weight}
+		rank := pickRank{burns: forecast.burns, load: (float64(candidate.ActiveUsers) + float64(ranking.ahead[index])) / s.loadDivisor(candidate.ID, ranking, weight)}
 		if !forecast.usable {
 			rank.burns = unusableBurns
 		}

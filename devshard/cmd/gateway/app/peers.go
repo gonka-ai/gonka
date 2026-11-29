@@ -13,6 +13,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/metrics"
 	"devshard/cmd/gateway/peerload"
 	"devshard/cmd/gateway/perf"
 	"devshard/logging"
@@ -65,6 +66,15 @@ type boundRegistrar struct {
 
 func (b boundRegistrar) RegisterInstance(ctx context.Context, registration chain.RegistryRegistration) error {
 	return b.registrar.RegisterInstance(ctx, b.signer, b.contract, registration)
+}
+
+func attachPeerChannel(peers *peerload.Plugin, observer *chain.PhaseObserver, telemetry *metrics.Metrics, configHolder *config.Holder) func(participant, model string) float64 {
+	if peers == nil {
+		return nil
+	}
+	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { peers.ObserveChain(snapshot.AllowedCreators, snapshot.BlockHeight) })
+	telemetry.Register(metrics.NewPeerLoadCollector(peers, func() bool { return configHolder.Load().Peer.LoadSharing }))
+	return peers.SharedDiscount
 }
 
 func newPeerChannel(settings config.Peer, sources peerChannelSources) (*peerload.Plugin, error) {

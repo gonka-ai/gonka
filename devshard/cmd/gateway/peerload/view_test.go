@@ -142,3 +142,47 @@ func (v *View) discount(participant, model string) float64 {
 	}
 	return discountNeutral
 }
+
+// Test flow:
+//  1. Store one fresh peer's load on one host, and ask the discount of that host, of a host nobody loads, and of a host whose concurrency the receiver does not know.
+//  2. Assert the loaded host's discount equals its metric row, and the other two are neutral.
+//  3. Move the clock past the data's age and assert the loaded host is neutral again.
+func TestDiscountOfOneHostMatchesItsMetricRowAndIsNeutralElsewhere(t *testing.T) {
+	clock := newFakeClock()
+	known := func(participant, _ string) int64 {
+		if participant == "gonka1unknown" {
+			return concurrencyUnknown
+		}
+		return 10
+	}
+	view := NewView(loadMaxAge, known, clock.now)
+	view.Store(PeerID{Address: secondAddress, Instance: "other"}, []HostLoad{
+		{Participant: testHost, Model: testModel, InflightRequests: 4},
+		{Participant: "gonka1unknown", Model: testModel, InflightRequests: 9},
+	}, clock.now().UnixMilli())
+
+	if got, row := view.Discount(testHost, testModel), view.discount(testHost, testModel); got != row || math.Abs(got-0.6) > 1e-9 {
+		t.Fatalf("Discount(loaded host) = %v, its metric row says %v, want 0.6 from both", got, row)
+	}
+	for _, host := range []string{"gonka1quiet", "gonka1unknown"} {
+		if got := view.Discount(host, testModel); got != discountNeutral {
+			t.Fatalf("Discount(%s) = %v, want 1", host, got)
+		}
+	}
+	clock.advance(loadMaxAge + time.Millisecond)
+	if got := view.Discount(testHost, testModel); got != discountNeutral {
+		t.Fatalf("Discount(loaded host) past the data's age = %v, want 1", got)
+	}
+}
+
+// Test flow:
+//  1. Build a view with no peer at all.
+//  2. Ask for the discount of any host.
+//  3. Assert it is neutral, so a gateway with no peers routes as it does without the channel.
+func TestDiscountWithNoPeersIsNeutral(t *testing.T) {
+	view := NewView(loadMaxAge, fixedConcurrency(10), newFakeClock().now)
+
+	if got := view.Discount(testHost, testModel); got != discountNeutral {
+		t.Fatalf("Discount() with no peers = %v, want 1", got)
+	}
+}
