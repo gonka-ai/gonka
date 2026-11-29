@@ -250,7 +250,7 @@ func TestMemberLimitLeavesHeadroomOverTheLargestLegitimateContainers(t *testing.
 	if MaxContainerMembers < 2*messagesMaxEntries {
 		t.Errorf("MaxContainerMembers = %d, want at least twice the %d-message limit", MaxContainerMembers, messagesMaxEntries)
 	}
-	if err := ensureStructuralBounds([]byte(body), MaxNestingDepth, MaxStructuralNodes, MaxContainerMembers); err != nil {
+	if _, err := ensureStructuralBounds([]byte(body), MaxNestingDepth, MaxStructuralNodes, MaxContainerMembers); err != nil {
 		t.Errorf("structural bounds on the largest legitimate containers: want nil error, got %v", err)
 	}
 }

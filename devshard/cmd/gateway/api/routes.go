@@ -218,6 +218,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	defer releaseBody()
 	normalized, err := filters.NormalizeRequest(body, filterOptions(configuration, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
 	releaseBody()
+	refuse = refuse.withShape(normalized.Shape)
 	if err != nil {
 		s.capture.filterRejected(r, requestID, body, err)
 		refuse.write(w, err)
@@ -254,12 +255,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		if directive.looksUp() {
 			if reader, adopted := s.streams.adopt(key, s.cache.currentGeneration()); adopted {
 				escrowID, written := serveLog(w, r, requestID, reader)
-				s.finishReplay(r.Context(), requestID, normalized.Model, identity.caller(), escrowID, true, written, prompt)
+				s.finishReplay(r.Context(), requestID, normalized, identity.caller(), escrowID, true, written, prompt)
 				return
 			}
 			if entry, hit := s.cache.get(key, s.now()); hit {
 				written := serveCached(w, requestID, entry)
-				s.finishReplay(r.Context(), requestID, normalized.Model, identity.caller(), entry.escrowID, entry.stream, written, prompt)
+				s.finishReplay(r.Context(), requestID, normalized, identity.caller(), entry.escrowID, entry.stream, written, prompt)
 				return
 			}
 		}
@@ -332,10 +333,10 @@ func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedRes
 	}
 }
 
-func (s *Server) finishReplay(ctx context.Context, requestID, model, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
+func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
 	hitCount := prompt.countSoFar()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID: requestID, TraceID: traceIDOf(ctx), Model: model, APIKeyID: apiKeyID, EscrowID: escrowID,
+		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape,
 		ClientStream: stream, Bytes: written, CacheHit: true,
 		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
 	})

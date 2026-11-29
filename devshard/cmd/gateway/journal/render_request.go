@@ -12,8 +12,8 @@ import (
 
 // See ../docs/observability.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoTraceID is the RequestLine.TraceID of a request that ran with tracing off, NoModel the RequestLine.Model of one refused before its body named a model.
 const (
-	loggedFieldSlots    = 40
-	refusedFieldSlots   = 12
+	loggedFieldSlots    = 48
+	refusedFieldSlots   = 22
 	MaxLoggedErrorBytes = 256
 	NoTraceID           = ""
 	NoModel             = ""
@@ -26,7 +26,8 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 	if line.CacheHit {
 		lines.Info("request finished", withTrace([]any{logkey.Request, line.RequestID, logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID,
 			logkey.Escrow, line.EscrowID, logkey.Stream, line.ClientStream, logkey.InputTokens, line.Outcome.InputTokens,
-			logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)), logkey.Outcome, cacheHitOutcome, logkey.Bytes, line.Bytes}, line)...)
+			logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)), logkey.Outcome, cacheHitOutcome, logkey.Bytes, line.Bytes,
+			logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools}, line)...)
 		return
 	}
 	fields := requestFinishedFields(line)
@@ -39,7 +40,8 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 
 func renderRequestThrottled(lines logSink, line *RequestLine) {
 	lines.Warn("gateway limiter turned a request away", withTrace([]any{logkey.Request, line.RequestID,
-		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason}, line)...)
+		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason,
+		logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools}, line)...)
 }
 
 func renderRequestRefused(lines logSink, line *RequestLine) {
@@ -49,6 +51,7 @@ func renderRequestRefused(lines logSink, line *RequestLine) {
 		fields = append(fields, logkey.Model, line.Model)
 	}
 	fields = append(fields, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.RefusalReason)
+	fields = appendShape(fields, line.Shape)
 	lines.Warn("request refused", withTrace(fields, line)...)
 }
 
@@ -76,6 +79,7 @@ func requestFinishedFields(line *RequestLine) []any {
 		logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)),
 		logkey.OutputTokens, winnerOutputTokens(line.Outcome),
 	)
+	fields = appendShape(fields, line.Shape)
 	fields = appendHosts(fields, line.Outcome)
 	fields = append(fields,
 		logkey.Outcome, line.Verdict,
@@ -96,6 +100,10 @@ func requestFinishedFields(line *RequestLine) []any {
 		fields = append(fields, logkey.DeliverError, loggedError(line.DeliverErr))
 	}
 	return withTrace(fields, line)
+}
+
+func appendShape(fields []any, shape filters.Shape) []any {
+	return append(fields, logkey.Messages, shape.Messages, logkey.Nodes, shape.Nodes, logkey.MaxMembers, shape.MaxMembers, logkey.Tools, shape.Tools)
 }
 
 func withTrace(fields []any, line *RequestLine) []any {
