@@ -16,15 +16,19 @@ type participantsCache struct {
 	epoch     uint64
 	fetchedAt time.Time
 	maxAge    time.Duration
-	held      bool
 }
 
 func (c *participantsCache) holds(epoch uint64, now time.Time) bool {
-	return c.held && c.epoch == epoch && now.Sub(c.fetchedAt) < c.maxAge
+	return c.epoch == epoch && now.Sub(c.fetchedAt) < c.maxAge
+}
+
+func (c *participantsCache) provesEpoch(epoch uint64) bool {
+	reported := c.payload.ActiveParticipants.EpochID
+	return c.epoch == epoch && reported != nil && uint64(*reported) == epoch
 }
 
 func (c *participantsCache) store(payload chainCurrentParticipantsResponse, epoch uint64, now time.Time) {
-	c.payload, c.epoch, c.fetchedAt, c.held = payload, epoch, now, true
+	c.payload, c.epoch, c.fetchedAt = payload, epoch, now
 	switch reported := payload.ActiveParticipants.EpochID; {
 	case reported == nil:
 		c.maxAge = participantsUnverifiedMaxAge
@@ -47,6 +51,9 @@ func (o *PhaseObserver) participantsFor(ctx context.Context, epoch uint64) (chai
 		return o.participants.payload, nil
 	}
 	payload, err := o.fetchParticipants(ctx)
+	if err != nil && o.participants.provesEpoch(epoch) {
+		return o.participants.payload, nil
+	}
 	if err != nil {
 		return chainCurrentParticipantsResponse{}, err
 	}

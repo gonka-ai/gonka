@@ -95,13 +95,14 @@ func readWithFallback[T any](ctx context.Context, o *PhaseObserver, fromAPI, fro
 	if isPublicAPIThrottle(apiErr) {
 		o.publicAPIBackoffUntil = o.now().Add(publicAPIThrottleBackoff)
 	}
-	if !chainAsked {
-		payload, chainErr = readChain(ctx, o, fromChain)
-		if chainErr == nil {
-			return payload, nil
-		}
-	}
 	var none T
+	if chainAsked {
+		return none, fmt.Errorf("chain client: %w; public API fallback: %w", chainErr, apiErr)
+	}
+	payload, chainErr = readChain(ctx, o, fromChain)
+	if chainErr == nil {
+		return payload, nil
+	}
 	return none, fmt.Errorf("public API: %w; chain fallback: %w", apiErr, chainErr)
 }
 

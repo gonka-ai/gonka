@@ -88,3 +88,18 @@ func TestActiveParticipantsConvertToThePublicAPIShape(t *testing.T) {
 		t.Errorf("WeightsByModel = %v, want %v", state.WeightsByModel, want)
 	}
 }
+
+// Test flow:
+//  1. Convert active participants the node stored for epoch 7, and ones carrying no epoch id.
+//  2. Assert the first payload reports epoch 7 and the second reports none.
+func TestActiveParticipantsPayloadCarriesTheirEpoch(t *testing.T) {
+	stored := participantsPayloadFromActive(&inferencetypes.ActiveParticipants{EpochId: 7})
+	unnumbered := participantsPayloadFromActive(&inferencetypes.ActiveParticipants{})
+
+	if got := stored.ActiveParticipants.EpochID; got == nil || *got != 7 {
+		t.Errorf("EpochID = %v, want 7", got)
+	}
+	if got := unnumbered.ActiveParticipants.EpochID; got != nil {
+		t.Errorf("EpochID = %v, want none", *got)
+	}
+}

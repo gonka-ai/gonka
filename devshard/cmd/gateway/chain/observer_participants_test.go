@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -235,6 +236,7 @@ func TestPhaseObserver_FailedChainReadEndsTheThrottleBackoff(t *testing.T) {
 //  1. Start the backoff with a 429, then make the chain client's epoch read fail while the public API still answers 429.
 //  2. Refresh inside the backoff.
 //  3. Assert the chain client is asked for epoch info once in that refresh, not again after the public API's second 429.
+//  4. Assert LastError names the chain client first and the public API as its fallback, in the order they were asked.
 func TestPhaseObserver_ThrottledRefreshAsksTheChainOnce(t *testing.T) {
 	stub := newPhaseObserverStub()
 	server := httptest.NewServer(stub.handler())
@@ -256,6 +258,9 @@ func TestPhaseObserver_ThrottledRefreshAsksTheChainOnce(t *testing.T) {
 	if got := chainClient.epochReads - before; got != 1 {
 		t.Errorf("chain client asked for epoch info %d times in one throttled refresh, want 1", got)
 	}
+	if got, want := observer.Snapshot().LastError, "chain client: node unavailable; public API fallback:"; !strings.Contains(got, want) {
+		t.Errorf("LastError = %q, want substring %q", got, want)
+	}
 }
 
 type countingFallbackChain struct {
@@ -266,4 +271,86 @@ type countingFallbackChain struct {
 func (c *countingFallbackChain) epochInfoPayload(ctx context.Context) (chainEpochInfoResponse, error) {
 	c.epochReads++
 	return c.fallbackChain.epochInfoPayload(ctx)
+}
+
+// Test flow:
+//  1. Make the public API answer 429, 503 or 500 for epoch info while the chain client serves it, and refresh.
+//  2. Make the public API healthy and refresh again inside the throttle backoff.
+//  3. Assert 429 and 503 keep the second refresh on the chain client, while after a 500 the second refresh asks the public API again.
+func TestPhaseObserver_OnlyThrottleStatusesOpenTheBackoff(t *testing.T) {
+	tests := []struct {
+		status         int
+		wantEpochAsked int
+	}{
+		{status: http.StatusTooManyRequests, wantEpochAsked: 1},
+		{status: http.StatusServiceUnavailable, wantEpochAsked: 1},
+		{status: http.StatusInternalServerError, wantEpochAsked: 2},
+	}
+	for _, testCase := range tests {
+		t.Run(http.StatusText(testCase.status), func(t *testing.T) {
+			stub := newPhaseObserverStub()
+			server := httptest.NewServer(stub.handler())
+			defer server.Close()
+			clock := newFakeClock(time.Unix(100, 0))
+			stub.setEpoch(testCase.status, "")
+			stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"7"`))
+			chainClient := fallbackChain{
+				phaseObserverStub: stub,
+				epochBody:         observerEpochJSON(1000, 7, EpochPhaseInference),
+				participantsBody:  participantsJSONForEpoch(server.URL, `"7"`),
+			}
+			observer := newClockedObserver(t, server, chainClient, clock)
+
+			observer.refresh(context.Background())
+			stub.setEpoch(http.StatusOK, observerEpochJSON(1001, 7, EpochPhaseInference))
+			clock.Advance(publicAPIThrottleBackoff / 2)
+			observer.refresh(context.Background())
+
+			if got := stub.epochHitCount(); got != testCase.wantEpochAsked {
+				t.Errorf("epoch info asked of the API %d times, want %d", got, testCase.wantEpochAsked)
+			}
+			if snapshot := observer.Snapshot(); snapshot.LastError != "" {
+				t.Errorf("LastError = %q, want none: the chain client answered", snapshot.LastError)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Serve epoch 4 with participants that report epoch 4, refresh, and let the ten-minute hold run out.
+//  2. Make both the public API and the chain client fail the participants read, and refresh twice.
+//  3. Move the chain to epoch 5 with the participants read still failing, and refresh.
+//  4. Assert the held epoch-4 participants keep the snapshot healthy and each refresh asks again, while epoch 5 cannot use them.
+func TestPhaseObserver_KeepsParticipantsOfTheSameEpochWhenTheirRefetchFails(t *testing.T) {
+	stub := newPhaseObserverStub()
+	server := httptest.NewServer(stub.handler())
+	defer server.Close()
+	clock := newFakeClock(time.Unix(100, 0))
+	stub.setEpoch(http.StatusOK, observerEpochJSON(42, 4, EpochPhaseInference))
+	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"4"`))
+	chainClient := fallbackChain{phaseObserverStub: stub, participantsError: errors.New("node down")}
+	observer := newClockedObserver(t, server, chainClient, clock)
+
+	observer.refresh(context.Background())
+	clock.Advance(participantsCacheMaxAge)
+	stub.setParticipants(http.StatusInternalServerError, "")
+	observer.refresh(context.Background())
+	observer.refresh(context.Background())
+	sameEpoch := observer.Snapshot()
+	sameEpochAsked := stub.participantsHitCount()
+	stub.setEpoch(http.StatusOK, observerEpochJSON(50, 5, EpochPhaseInference))
+	observer.refresh(context.Background())
+
+	if sameEpoch.LastError != "" || !sameEpoch.LastHealthyAt.Equal(clock.Now()) {
+		t.Errorf("same-epoch refetch failure: LastError %q, LastHealthyAt %v, want healthy at %v", sameEpoch.LastError, sameEpoch.LastHealthyAt, clock.Now())
+	}
+	if got := sameEpoch.InferenceURLs["gonka1abc"]; got != server.URL {
+		t.Errorf("InferenceURLs[gonka1abc] = %q, want %q from the held participants", got, server.URL)
+	}
+	if sameEpochAsked != 3 {
+		t.Errorf("participants asked of the API %d times, want 3: every refresh after the hold asks again", sameEpochAsked)
+	}
+	if got := observer.Snapshot().LastError; !strings.Contains(got, "node down") {
+		t.Errorf("LastError after epoch 5 began = %q, want the failed participants read", got)
+	}
 }
