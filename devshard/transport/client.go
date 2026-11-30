@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 
 	json "github.com/goccy/go-json"
 
+	"devshard/bridge"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/logging"
@@ -38,6 +40,21 @@ import (
 )
 
 var sharedTransports sync.Map // baseURL -> *http.Transport
+
+// upstreamRequestFaults are the errors a host reports for a diff it could not apply. See race.md, "The outcome".
+var upstreamRequestFaults = []error{
+	bridge.ErrEscrowNotFound,
+	types.ErrInvalidNonce,
+	types.ErrNonceLimitExceeded,
+	types.ErrInsufficientBalance,
+	types.ErrSessionFinalizing,
+	types.ErrPromptHashMismatch,
+	types.ErrPayloadMismatch,
+	types.ErrPostStateRootMismatch,
+	types.ErrStateHashMismatch,
+	types.ErrEscrowIDMismatch,
+	types.ErrInvalidInferenceID,
+}
 
 func getTransport(baseURL string) *http.Transport {
 	if t, ok := sharedTransports.Load(baseURL); ok {
@@ -71,8 +88,7 @@ func transportAddress(baseURL string) string {
 	return strings.TrimSpace(baseURL)
 }
 
-// DefaultMaxSSEEventBytes is the hard default cap for a single SSE line/event read by the gateway transport client.
-// A host that does not stream writes its whole response, forced logprobs included, as one line, so an event may be as large as the largest body served.
+// DefaultMaxSSEEventBytes is the hard default cap for a single SSE line/event read by the transport client.
 const DefaultMaxSSEEventBytes = MaxJSONResponseBytes
 
 // DefaultMaxSSEStreamBytes caps what one inference stream may decode to.
@@ -109,12 +125,10 @@ type ClientConfig struct {
 	// the admission controller for both AllowRequest and ObserveResult.
 	// Callers MUST use the participant's gonka validator address
 	// (bech32, e.g. "gonka1abc..."); this is the same key used by
-	// chain-side state (CapacityState weights, PoC preservation,
-	// escrow membership) and by the higher-level
-	// ParticipantRequestLimiter. Using anything else (URL host:port,
-	// IP, hostname, etc.) silently breaks throttle/recovery because
-	// the admission controller's bucket map will not align with the
-	// keys those other subsystems use.
+	// chain-side state (weights, PoC preservation, escrow membership).
+	// Using anything else (URL host:port, IP, hostname, etc.) silently
+	// breaks throttle/recovery because the admission controller's bucket
+	// map will not align with the keys those other subsystems use.
 	ParticipantKey string
 	Admission      RequestAdmissionController
 
@@ -142,7 +156,8 @@ type ClientConfig struct {
 	// DEVSHARD_RPC_MAX_CONNS_PER_PEER or DefaultRPCMaxConnsPerPeer.
 	RPCMaxConnsPerPeer int
 	// RPCAdoption is the gateway adoption tracker. Nil on hosts.
-	RPCAdoption *PeerRPCAdoption
+	RPCAdoption          *PeerRPCAdoption
+	ChatCompressMinBytes int
 }
 
 // RequestAdmissionController can reject participant-bound transport
@@ -254,6 +269,20 @@ func IsUpstreamEscrowNotFound(err error) bool {
 		strings.Contains(ue.Body, "escrow not found")
 }
 
+// IsUpstreamRequestFault reports a 5xx that blames what the gateway sent rather than the host, which must not be penalised for it.
+func IsUpstreamRequestFault(err error) bool {
+	var ue *UpstreamStatusError
+	if !errors.As(err, &ue) || ue.StatusCode < http.StatusInternalServerError {
+		return false
+	}
+	for _, fault := range upstreamRequestFaults {
+		if strings.Contains(ue.Body, fault.Error()) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsSessionNotFound reports a host that does not hold the escrow at all, as
 // opposed to holding it and disagreeing about a nonce. HTTP and Connect both
 // use 404 and the phrase "session not found".
@@ -281,27 +310,6 @@ func IsTransientWriteError(err error) bool {
 		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED)
-}
-
-// IsUpstreamEscrowSettled reports a host that refused an escrow already
-// settled on chain. The header is escrow_settled. HTTP also uses 409 and
-// the phrase "escrow already settled".
-func IsUpstreamEscrowSettled(err error) bool {
-	if status, code, message, ok := ConnectApplicationStatus(err); ok {
-		if strings.EqualFold(strings.TrimSpace(code), DevshardErrorEscrowSettled) {
-			return true
-		}
-		return status == http.StatusConflict && strings.Contains(message, "escrow already settled")
-	}
-	var ue *UpstreamStatusError
-	if !errors.As(err, &ue) {
-		return false
-	}
-	if ue.DevshardError == DevshardErrorEscrowSettled {
-		return true
-	}
-	return ue.StatusCode == http.StatusConflict &&
-		strings.Contains(ue.Body, "escrow already settled")
 }
 
 func DefaultClientConfig() ClientConfig {
@@ -614,10 +622,24 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 		return nil, err
 	}
 	var respJSON InferenceResponse
+	if !stdjson.Valid(respBody) {
+		return nil, errors.New("unmarshal response: invalid JSON")
+	}
 	if err := json.Unmarshal(respBody, &respJSON); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
-	return HostResponseFromJSON(respJSON)
+	response, err := HostResponseFromJSON(respJSON)
+	if err != nil {
+		return nil, err
+	}
+	// An unacknowledged attempt is a refused one to everything downstream, so a host that answers JSON
+	// is read as never having started: its timeout is voted as a refusal against a record the chain
+	// already advanced, and every verifier rejects that. The SSE path fires on devshard_receipt; here
+	// the whole response is the acknowledgement.
+	if receiptHandler != nil {
+		receiptHandler(response)
+	}
+	return response, nil
 }
 
 // parseSSEResponse reads an SSE stream and extracts protocol receipt/meta events.
@@ -825,7 +847,7 @@ func (c *HTTPClient) handleSSELine(
 		return
 	}
 	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &envelope); err != nil {
+	if !stdjson.Valid([]byte(data)) || json.Unmarshal([]byte(data), &envelope) != nil {
 		// Not JSON -- forward as-is.
 		forward("data")
 		return
@@ -1003,28 +1025,33 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 	defer cancel()
 
-	djList := make([]DiffJSON, len(diffs))
-	for i, d := range diffs {
-		dj, err := DiffToJSON(d)
-		if err != nil {
-			return nil, nil, fmt.Errorf("encode diff %d: %w", i, err)
+	body, err := recordRefusalBody(false, ctx, func() ([]byte, error) {
+		djList := make([]DiffJSON, len(diffs))
+		for i, d := range diffs {
+			dj, err := DiffToJSON(d)
+			if err != nil {
+				return nil, fmt.Errorf("encode diff %d: %w", i, err)
+			}
+			djList[i] = dj
 		}
-		djList[i] = dj
-	}
-
-	req := ChallengeReceiptRequest{
-		InferenceID:     inferenceID,
-		Payload:         PayloadToJSON(payload),
-		Diffs:           djList,
-		ProtocolVersion: types.StartProtocolVersion(diffs),
-	}
-	body, err := json.Marshal(req)
+		req := ChallengeReceiptRequest{
+			InferenceID:     inferenceID,
+			Payload:         PayloadToJSON(payload),
+			Diffs:           djList,
+			ProtocolVersion: types.StartProtocolVersion(diffs),
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+		return body, nil
+	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("marshal: %w", err)
+		return nil, nil, err
 	}
 	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, TagHeaderPending(err)
 	}
 	var resp ChallengeReceiptResponse
 	if err := json.Unmarshal(respBody, &resp); err != nil {
@@ -1035,6 +1062,102 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 		return nil, nil, fmt.Errorf("decode mempool: %w", err)
 	}
 	return resp.Receipt, mempool, nil
+}
+
+// ChallengeReceiptWires posts the payload and one page of stored wires. The
+// page is not decoded. The JSON session route is retired, so this returns
+// ErrHTTPSessionRetired unless the test client allows that route.
+func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.DiffWire, _ host.WireReload) ([]byte, []*types.DevshardTx, error) {
+	if err := c.errIfRetiredHTTP(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
+	defer cancel()
+
+	body, err := recordRefusalBody(false, ctx, func() ([]byte, error) {
+		djList := make([]DiffJSON, len(diffs))
+		for i, d := range diffs {
+			djList[i] = DiffJSON{
+				Nonce:         d.Nonce,
+				Txs:           DiffWireTxs(d.Nonce, d.Txs),
+				UserSig:       d.UserSig,
+				PostStateRoot: d.PostStateRoot,
+			}
+		}
+		encoded, err := json.Marshal(ChallengeReceiptRequest{
+			InferenceID: inferenceID,
+			Payload:     PayloadToJSON(payload),
+			Diffs:       djList,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+		return encoded, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
+	if err != nil {
+		return nil, nil, TagHeaderPending(err)
+	}
+	var resp ChallengeReceiptResponse
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return nil, nil, fmt.Errorf("unmarshal: %w", err)
+	}
+	mempool, err := DevshardTxsFromBytes(resp.Mempool)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode mempool: %w", err)
+	}
+	return resp.Receipt, mempool, nil
+}
+
+// ChallengeCatchUp sends one encoded page with a nil payload. The body is one
+// JSON marshal of the stored bytes with the nonce field prepended.
+func (c *HTTPClient) ChallengeCatchUp(ctx context.Context, inferenceID uint64, diffs []types.DiffWire, protocolVersion string) error {
+	send, err := c.PrepareChallengeCatchUp(inferenceID, diffs, nil, protocolVersion)
+	if err != nil {
+		return err
+	}
+	return send(ctx)
+}
+
+// PrepareChallengeCatchUp marshals the page. The returned function posts that
+// body and does not reference diffs. The body is kept for retries, so reload
+// is not used.
+func (c *HTTPClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.DiffWire, _ host.WireReload, protocolVersion string) (func(context.Context) error, error) {
+	if err := c.errIfRetiredHTTP(); err != nil {
+		return nil, err
+	}
+	body, err := recordRefusalBody(true, nil, func() ([]byte, error) {
+		djList := make([]DiffJSON, len(diffs))
+		for i, d := range diffs {
+			djList[i] = DiffJSON{
+				Nonce:         d.Nonce,
+				Txs:           DiffWireTxs(d.Nonce, d.Txs),
+				UserSig:       d.UserSig,
+				PostStateRoot: d.PostStateRoot,
+			}
+		}
+		body, err := json.Marshal(ChallengeReceiptRequest{
+			InferenceID:     inferenceID,
+			Diffs:           djList,
+			ProtocolVersion: protocolVersion,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal: %w", err)
+		}
+		return body, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
+		defer cancel()
+		_, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
+		return err
+	}, nil
 }
 
 // VerifyTimeout implements user.TimeoutVerifier over HTTP.

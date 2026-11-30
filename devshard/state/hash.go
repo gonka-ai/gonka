@@ -67,12 +67,6 @@ func ComputeHostStatsHash(hostStats map[uint32]*types.HostStats) ([]byte, error)
 	return computeHostStatsHash(hostStats)
 }
 
-// ComputeRestHash computes sha256(balance_be || inferences_hash || warm_keys_hash).
-// Exported for settlement verification on mainnet.
-func ComputeRestHash(balance uint64, inferences map[uint64]*types.InferenceRecord, warmKeys map[uint32]string) ([]byte, error) {
-	return computeRestHash(balance, inferences, warmKeys)
-}
-
 // ComputeInferencesHashV2 returns sha256(sealed_acc || live_inferences_hash).
 // live_inferences_hash is the 32-byte encoding of the sum of one Ristretto255
 // point per live record. The frame is the protowire tag, varint length, and
@@ -233,6 +227,8 @@ func computeHostStatsHash(hostStats map[uint32]*types.HostStats) ([]byte, error)
 			Cost:                 s.Cost,
 			RequiredValidations:  s.RequiredValidations,
 			CompletedValidations: s.CompletedValidations,
+			Validated:            s.Validated,
+			Finished:             s.Finished,
 		})
 	}
 
@@ -243,23 +239,6 @@ func computeHostStatsHash(hostStats map[uint32]*types.HostStats) ([]byte, error)
 	}
 	hash := sha256.Sum256(data)
 	return hash[:], nil
-}
-
-func computeRestHash(balance uint64, inferences map[uint64]*types.InferenceRecord, warmKeys map[uint32]string) ([]byte, error) {
-	infHash, err := computeInferencesHash(inferences)
-	if err != nil {
-		return nil, err
-	}
-	warmKeysHash := computeWarmKeysHash(warmKeys)
-
-	balBytes := make([]byte, 8)
-	binary.BigEndian.PutUint64(balBytes, balance)
-
-	h := sha256.New()
-	h.Write(balBytes)
-	h.Write(infHash)
-	h.Write(warmKeysHash)
-	return h.Sum(nil), nil
 }
 
 func computeInferencesHash(inferences map[uint64]*types.InferenceRecord) ([]byte, error) {
@@ -278,26 +257,27 @@ func computeInferencesHash(inferences map[uint64]*types.InferenceRecord) ([]byte
 
 func marshalInferenceEntry(id uint64, r *types.InferenceRecord) ([]byte, error) {
 	data, err := deterministicMarshal.Marshal(&types.InferenceRecordProto{
-		InferenceId:       id,
-		Status:            uint32(r.Status),
-		ExecutorSlot:      r.ExecutorSlot,
-		Model:             r.Model,
-		PromptHash:        r.PromptHash,
-		ResponseHash:      r.ResponseHash,
-		ServedHash:        r.ServedHash,
-		InputLength:       r.InputLength,
-		MaxTokens:         r.MaxTokens,
-		InputTokens:       r.InputTokens,
-		OutputTokens:      r.OutputTokens,
-		ReservedCost:      r.ReservedCost,
-		ActualCost:        r.ActualCost,
-		StartedAt:         r.StartedAt,
-		ConfirmedAt:       r.ConfirmedAt,
-		StartedAtHeight:   r.StartedAtHeight,
-		ConfirmedAtHeight: r.ConfirmedAtHeight,
-		VotesValid:        r.VotesValid,
-		VotesInvalid:      r.VotesInvalid,
-		ValidatedBy:       r.ValidatedBy.Bytes(),
+		InferenceId:        id,
+		Status:             uint32(r.Status),
+		ExecutorSlot:       r.ExecutorSlot,
+		Model:              r.Model,
+		PromptHash:         r.PromptHash,
+		ResponseHash:       r.ResponseHash,
+		ServedHash:         r.ServedHash,
+		InputLength:        r.InputLength,
+		MaxTokens:          r.MaxTokens,
+		InputTokens:        r.InputTokens,
+		OutputTokens:       r.OutputTokens,
+		ReservedCost:       r.ReservedCost,
+		ActualCost:         r.ActualCost,
+		StartedAtHeight:    r.StartedAtHeight,
+		StartedAtBlockHash: r.StartedAtBlockHash,
+		ConfirmedAtHeight:  r.ConfirmedAtHeight,
+		StartedAtTimeMs:    r.StartedAtTimeMs,
+		ConfirmedAtTimeMs:  r.ConfirmedAtTimeMs,
+		VotesValid:         r.VotesValid,
+		VotesInvalid:       r.VotesInvalid,
+		ValidatedBy:        r.ValidatedBy.Bytes(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal inference %d: %w", id, err)
@@ -311,25 +291,26 @@ func unmarshalInferenceEntry(data []byte) (uint64, *types.InferenceRecord, error
 		return 0, nil, fmt.Errorf("unmarshal inference entry: %w", err)
 	}
 	rec := &types.InferenceRecord{
-		Status:            types.InferenceStatus(msg.Status),
-		ExecutorSlot:      msg.ExecutorSlot,
-		Model:             msg.Model,
-		PromptHash:        append([]byte(nil), msg.PromptHash...),
-		ResponseHash:      append([]byte(nil), msg.ResponseHash...),
-		ServedHash:        append([]byte(nil), msg.ServedHash...),
-		InputLength:       msg.InputLength,
-		MaxTokens:         msg.MaxTokens,
-		InputTokens:       msg.InputTokens,
-		OutputTokens:      msg.OutputTokens,
-		ReservedCost:      msg.ReservedCost,
-		ActualCost:        msg.ActualCost,
-		StartedAt:         msg.StartedAt,
-		ConfirmedAt:       msg.ConfirmedAt,
-		StartedAtHeight:   msg.StartedAtHeight,
-		ConfirmedAtHeight: msg.ConfirmedAtHeight,
-		VotesValid:        msg.VotesValid,
-		VotesInvalid:      msg.VotesInvalid,
-		ValidatedBy:       types.Bitmap128FromBytes(msg.ValidatedBy),
+		Status:             types.InferenceStatus(msg.Status),
+		ExecutorSlot:       msg.ExecutorSlot,
+		Model:              msg.Model,
+		PromptHash:         append([]byte(nil), msg.PromptHash...),
+		ResponseHash:       append([]byte(nil), msg.ResponseHash...),
+		ServedHash:         append([]byte(nil), msg.ServedHash...),
+		InputLength:        msg.InputLength,
+		MaxTokens:          msg.MaxTokens,
+		InputTokens:        msg.InputTokens,
+		OutputTokens:       msg.OutputTokens,
+		ReservedCost:       msg.ReservedCost,
+		ActualCost:         msg.ActualCost,
+		StartedAtHeight:    msg.StartedAtHeight,
+		StartedAtBlockHash: append([]byte(nil), msg.StartedAtBlockHash...),
+		ConfirmedAtHeight:  msg.ConfirmedAtHeight,
+		StartedAtTimeMs:    msg.StartedAtTimeMs,
+		ConfirmedAtTimeMs:  msg.ConfirmedAtTimeMs,
+		VotesValid:         msg.VotesValid,
+		VotesInvalid:       msg.VotesInvalid,
+		ValidatedBy:        types.Bitmap128FromBytes(msg.ValidatedBy),
 	}
 	return msg.InferenceId, rec, nil
 }

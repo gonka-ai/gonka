@@ -33,8 +33,11 @@ type MetricsSample struct {
 	Errors    []string            `json:"errors,omitempty"`
 	EscrowID  string              `json:"escrow_id,omitempty"`
 	Nonce     *uint64             `json:"nonce,omitempty"`
-	State     *GatewayStateSizes  `json:"state,omitempty"`
 	BuildInfo []map[string]string `json:"build_info,omitempty"`
+	// Domain keeps the domainMetricPrefixes series, keyed name{label="v",...}.
+	Domain map[string]float64 `json:"domain,omitempty"`
+	// ChainPhase is the escrow's /v1/status chain_phase as the gateway sees it.
+	ChainPhase string `json:"chain_phase,omitempty"`
 }
 
 type ProcessMetricsSummary struct {
@@ -51,15 +54,9 @@ type ProcessMetricsSummary struct {
 }
 
 type EscrowMetricsSummary struct {
-	EscrowID           string             `json:"escrow_id"`
-	Samples            int                `json:"samples"`
-	FirstNonce         *uint64            `json:"first_nonce,omitempty"`
-	LastNonce          *uint64            `json:"last_nonce,omitempty"`
-	First              *GatewayStateSizes `json:"first,omitempty"`
-	Last               *GatewayStateSizes `json:"last,omitempty"`
-	MaxDiffs           int                `json:"max_diffs"`
-	MaxDiffBytes       int64              `json:"max_diff_bytes"`
-	MaxSignatureNonces int                `json:"max_signature_nonces"`
+	EscrowID   string  `json:"escrow_id"`
+	FirstNonce *uint64 `json:"first_nonce,omitempty"`
+	LastNonce  *uint64 `json:"last_nonce,omitempty"`
 }
 
 type MetricsSummary struct {
@@ -146,6 +143,62 @@ func parseRuntimeMetrics(body string) (map[string]float64, []map[string]string, 
 	return values, builds, nil
 }
 
+// domainMetricPrefixes are the series the invariants read; other series stay
+// out of metrics.jsonl. The gateway /metrics registry does not serve the
+// peer_rpc_budget series, so those come from devshardd (host-to-host GetDiffs).
+var domainMetricPrefixes = []string{"devshard_gateway_", "devshard_diff_fork_detected_total", "devshard_request_terminal_total", "devshard_peer_rpc_budget_"}
+
+// parseDomainMetrics flattens counters, gauges and the _count/_sum of
+// histograms and summaries. A body that does not parse yields nil.
+func parseDomainMetrics(body string) map[string]float64 {
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	values := map[string]float64{}
+	for name, family := range families {
+		keep := false
+		for _, prefix := range domainMetricPrefixes {
+			keep = keep || strings.HasPrefix(name, prefix)
+		}
+		if !keep {
+			continue
+		}
+		for _, metric := range family.Metric {
+			labels := make([]string, 0, len(metric.Label))
+			for _, label := range metric.Label {
+				labels = append(labels, fmt.Sprintf("%s=%q", label.GetName(), label.GetValue()))
+			}
+			sort.Strings(labels)
+			key := name + "{" + strings.Join(labels, ",") + "}"
+			switch {
+			case metric.Counter != nil:
+				values[key] = metric.Counter.GetValue()
+			case metric.Gauge != nil:
+				values[key] = metric.Gauge.GetValue()
+			case metric.Untyped != nil:
+				values[key] = metric.Untyped.GetValue()
+			case metric.Histogram != nil:
+				values[name+"_count{"+strings.Join(labels, ",")+"}"] = float64(metric.Histogram.GetSampleCount())
+				values[name+"_sum{"+strings.Join(labels, ",")+"}"] = metric.Histogram.GetSampleSum()
+			case metric.Summary != nil:
+				values[name+"_count{"+strings.Join(labels, ",")+"}"] = float64(metric.Summary.GetSampleCount())
+				values[name+"_sum{"+strings.Join(labels, ",")+"}"] = metric.Summary.GetSampleSum()
+			}
+		}
+	}
+	for key, value := range values {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			delete(values, key)
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return values
+}
+
 // Read only the executable name and memory counters. Do not expose cmdline/env.
 const processProbe = `found=0
 for p in /proc/[0-9]*; do
@@ -160,7 +213,7 @@ done
 
 func dockerProbe(ctx context.Context, dir, project, compose, service, executable, metricsURL string) (string, error) {
 	script := processProbe
-	if metricsURL != "" {
+	if metricsURL != probeProcessOnly {
 		script = `wget -q -T 3 -O - "$2" || exit 1
 ` + script
 	}
@@ -228,7 +281,7 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			if err != nil {
 				sample.Errors = append(sample.Errors, err.Error())
 			}
-			if service == "devshardctl" {
+			if service == gatewayService {
 				httpBody, httpErr := getMetricsHTTP(ctx, gatewayURL+"/metrics", apiKey)
 				if httpErr != nil {
 					sample.Errors = append(sample.Errors, httpErr.Error())
@@ -241,6 +294,7 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 				if err != nil {
 					sample.Errors = append(sample.Errors, err.Error())
 				}
+				sample.Domain = parseDomainMetrics(body)
 				for _, name := range append(append([]string{}, runtimeMetricNames...), "go_gc_duration_seconds_count", "go_gc_duration_seconds_sum", "loadtest_process_pid", "loadtest_process_start_ticks", "loadtest_process_rss_hwm_bytes") {
 					if _, ok := sample.Values[name]; !ok {
 						sample.Errors = append(sample.Errors, "missing "+name)
@@ -250,7 +304,7 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			add(sample)
 		}
 		wg.Add(1)
-		go scrape("gateway", "devshardctl", "devshardctl", "")
+		go scrape(gatewayService, gatewayService, gatewayExecutable, probeProcessOnly)
 		for _, host := range cfg.Hosts {
 			wg.Add(1)
 			go scrape(host.ID+"/devshardd", host.ID, "devshardd", fmt.Sprintf("http://127.0.0.1:%d/%s/metrics", config.DefaultHostPort, cfg.Versiond.VersionName))
@@ -266,23 +320,15 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			for _, id := range ids {
 				base := scopedGatewayURL(gatewayURL, id)
 				sample := MetricsSample{At: time.Now().UTC(), Target: "escrow", EscrowID: id}
-				sizes, err := fetchGatewayStateSizes(ctx, base, apiKey)
-				if err != nil {
-					sample.Errors = append(sample.Errors, err.Error())
-				} else {
-					sample.State = &sizes
-				}
 				statusBody, err := getMetricsHTTP(ctx, base+"/v1/status", apiKey)
 				if err != nil {
 					sample.Errors = append(sample.Errors, err.Error())
 				} else {
-					var status struct {
-						Nonce *uint64 `json:"nonce"`
-					}
-					if err := json.Unmarshal([]byte(statusBody), &status); err != nil {
+					nonce, chainPhase, err := parseStatus(statusBody)
+					if err != nil {
 						sample.Errors = append(sample.Errors, err.Error())
 					} else {
-						sample.Nonce = status.Nonce
+						sample.Nonce, sample.ChainPhase = nonce, chainPhase
 					}
 				}
 				add(sample)
@@ -310,6 +356,24 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 		}
 	}()
 	return c, nil
+}
+
+// parseStatus reads the chain phase and the nonce of the single escrow the gateway lists under devshards.
+func parseStatus(body string) (*uint64, string, error) {
+	var status struct {
+		ChainPhase string `json:"chain_phase"`
+		Devshards  []struct {
+			Nonce uint64 `json:"nonce"`
+		} `json:"devshards"`
+	}
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
+		return nil, "", err
+	}
+	if len(status.Devshards) == 1 {
+		nonce := status.Devshards[0].Nonce
+		return &nonce, status.ChainPhase, nil
+	}
+	return nil, status.ChainPhase, nil
 }
 
 func newMetricsCollector(ctx context.Context, file *os.File, outputDir string, interval time.Duration) *metricsCollector {
@@ -341,16 +405,6 @@ func (c *metricsCollector) observe(sample MetricsSample) {
 		if s == nil {
 			s = &EscrowMetricsSummary{EscrowID: sample.EscrowID}
 			c.escrows[sample.EscrowID] = s
-		}
-		if sample.State != nil {
-			s.Samples++
-			if s.First == nil {
-				s.First = sample.State
-			}
-			s.Last = sample.State
-			s.MaxDiffs = max(s.MaxDiffs, sample.State.Diffs)
-			s.MaxDiffBytes = max(s.MaxDiffBytes, sample.State.DiffsBytes)
-			s.MaxSignatureNonces = max(s.MaxSignatureNonces, sample.State.SignatureNonces)
 		}
 		if sample.Nonce != nil {
 			if s.FirstNonce == nil {

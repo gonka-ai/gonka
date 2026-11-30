@@ -46,25 +46,26 @@ const (
 
 // InferenceRecord tracks the state of a single inference within a session.
 type InferenceRecord struct {
-	Status            InferenceStatus `json:"status"`
-	ExecutorSlot      uint32          `json:"executor_slot"`
-	Model             string          `json:"model"`
-	PromptHash        []byte          `json:"prompt_hash"`
-	ResponseHash      []byte          `json:"response_hash,omitempty"`
-	ServedHash        []byte          `json:"served_hash,omitempty"`
-	InputLength       uint64          `json:"input_length"`
-	MaxTokens         uint64          `json:"max_tokens"`
-	InputTokens       uint64          `json:"input_tokens,omitempty"`
-	OutputTokens      uint64          `json:"output_tokens,omitempty"`
-	ReservedCost      uint64          `json:"reserved_cost"`
-	ActualCost        uint64          `json:"actual_cost,omitempty"`
-	StartedAt         int64           `json:"started_at"`
-	ConfirmedAt       int64           `json:"confirmed_at,omitempty"`
-	StartedAtHeight   uint64          `json:"started_at_height,omitempty"`
-	ConfirmedAtHeight uint64          `json:"confirmed_at_height,omitempty"`
-	VotesValid        uint32          `json:"votes_valid,omitempty"`
-	VotesInvalid      uint32          `json:"votes_invalid,omitempty"`
-	ValidatedBy       Bitmap128       `json:"validated_by,omitempty"`
+	Status             InferenceStatus `json:"status"`
+	ExecutorSlot       uint32          `json:"executor_slot"`
+	Model              string          `json:"model"`
+	PromptHash         []byte          `json:"prompt_hash"`
+	ResponseHash       []byte          `json:"response_hash,omitempty"`
+	ServedHash         []byte          `json:"served_hash,omitempty"`
+	InputLength        uint64          `json:"input_length"`
+	MaxTokens          uint64          `json:"max_tokens"`
+	InputTokens        uint64          `json:"input_tokens,omitempty"`
+	OutputTokens       uint64          `json:"output_tokens,omitempty"`
+	ReservedCost       uint64          `json:"reserved_cost"`
+	ActualCost         uint64          `json:"actual_cost,omitempty"`
+	StartedAtHeight    uint64          `json:"started_at_height,omitempty"`
+	StartedAtBlockHash []byte          `json:"started_at_block_hash,omitempty"`
+	ConfirmedAtHeight  uint64          `json:"confirmed_at_height,omitempty"`
+	StartedAtTimeMs    int64           `json:"started_at_time_ms,omitempty"`
+	ConfirmedAtTimeMs  int64           `json:"confirmed_at_time_ms,omitempty"`
+	VotesValid         uint32          `json:"votes_valid,omitempty"`
+	VotesInvalid       uint32          `json:"votes_invalid,omitempty"`
+	ValidatedBy        Bitmap128       `json:"validated_by,omitempty"`
 }
 
 // HostStats tracks per-host performance metrics within a session.
@@ -74,6 +75,8 @@ type HostStats struct {
 	Cost                 uint64
 	RequiredValidations  uint32
 	CompletedValidations uint32
+	Validated            uint32
+	Finished             uint32
 }
 
 // ProtocolVersion identifies the gateway/runtime protocol version for
@@ -91,50 +94,6 @@ const (
 	DefaultProtocolVersion                 = ProtocolV6
 )
 
-// ParseProtocolVersion parses a string into a ProtocolVersion.
-// Empty string defaults to ProtocolV1. A leading "v"/"V" is stripped so
-// route segments like "v5" stamp as "5". Numeric tokens stamp as N or N.x
-// (v4.1 and v4.1r5 -> 4.1, v4.2 -> 4.2, v2.1.0 -> 2.1). Named runtimes such as
-// mainnet-canary are stamped as-is. This is a local registry stamp, not the
-// session/settlement protocol tag.
-func ParseProtocolVersion(s string) (ProtocolVersion, error) {
-	raw := strings.TrimSpace(s)
-	if raw == "" {
-		return ProtocolV1, nil
-	}
-	out := raw
-	if out[0] == 'v' || out[0] == 'V' {
-		out = out[1:]
-	}
-	if out == "" {
-		return "", fmt.Errorf("unknown protocol version %q", raw)
-	}
-	if slot := numericProtocolSlot(out); slot != "" {
-		return ProtocolVersion(slot), nil
-	}
-	return ProtocolVersion(out), nil
-}
-
-// numericProtocolSlot is N or N.x from a v-stripped token. Patch (.0) and
-// suffixes (r5) are dropped so /devshard/v4.1r5 and /devshard/v2.1.0 keep
-// distinct minor slots instead of collapsing to major 4 / 2.
-func numericProtocolSlot(s string) string {
-	if s == "" || s[0] < '0' || s[0] > '9' {
-		return ""
-	}
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i < len(s) && s[i] == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
-		i++
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	}
-	return s[:i]
-}
-
 // SessionConfig holds session-level parameters.
 type SessionConfig struct {
 	RefusalTimeout    int64  // seconds before reason=refused timeout
@@ -145,9 +104,9 @@ type SessionConfig struct {
 	// VoteThreshold is frozen in state.Config at session creation (from escrow lane A).
 	// Consensus logic must read it only via state.StateMachine (applyValidationVote,
 	// applyTimeout); external packages use StateMachine.VoteThreshold() for display.
-	VoteThreshold             uint32
-	ValidationRate            uint32 // basis points (10000 = 100%, 1000 = 10%)
-	InferenceSealGraceNonces  uint32
+	VoteThreshold            uint32
+	ValidationRate           uint32 // basis points (10000 = 100%, 1000 = 10%)
+	InferenceSealGraceNonces uint32
 	// InferenceSealGraceSeconds is extra state-clock time after ExecutionTimeout
 	// before a still-Finished inference may auto-seal.
 	InferenceSealGraceSeconds uint32

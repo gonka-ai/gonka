@@ -165,6 +165,12 @@ func TestPostgres_AppendDiff_GetDiffs(t *testing.T) {
 func TestPostgres_DiffSizes(t *testing.T) {
 	runDiffSizes(t, newTestPostgres(t))
 }
+func TestPostgres_DiffStateHash(t *testing.T) {
+	runDiffStateHash(t, newTestPostgres(t))
+}
+func TestPostgres_GetDiffWires(t *testing.T) {
+	runGetDiffWires(t, newTestPostgres(t))
+}
 func TestPostgres_GetSignatures(t *testing.T) {
 	runGetSignatures(t, newTestPostgres(t))
 }
@@ -1014,39 +1020,6 @@ func TestPostgres_HAPeerCreateWhileSiblingIndexRebuild_StillVisibleAfterReady(t 
 	require.NoError(t, err)
 	require.Equal(t, afterEpoch, meta.EpochID)
 	require.True(t, starter.HasEscrow(afterEscrow))
-}
-
-func TestMigrateLegacy_IntoPostgresStorage(t *testing.T) {
-	cleanup := setupPostgresContainer(t)
-	defer cleanup()
-
-	legacyPath := writeLegacyDB(t, []legacyTestSession{
-		{escrowID: "legacy-a", version: "", status: "active", balance: 1000, latestNonce: 2, lastFinalized: 1},
-		{escrowID: "legacy-b", version: "", status: "active", balance: 2000, latestNonce: 1},
-	})
-	store, err := NewStorage(context.Background(), t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	pg, ok := store.(*HybridStorage).pg.(*Postgres)
-	require.True(t, ok)
-
-	n, err := MigrateLegacySQLite(legacyPath, store, func(escrowID string) (uint64, error) {
-		switch escrowID {
-		case "legacy-a":
-			return 20, nil
-		case "legacy-b":
-			return 21, nil
-		default:
-			return 0, ErrSkipLegacySession
-		}
-	})
-	require.NoError(t, err)
-	require.Equal(t, 2, n)
-
-	for _, escrowID := range []string{"legacy-a", "legacy-b"} {
-		_, err = pg.GetSessionMeta(escrowID)
-		require.NoError(t, err)
-	}
 }
 
 // listDevshardPartitions returns every devshard_*_epoch_<N> partition that

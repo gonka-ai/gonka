@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,7 +52,9 @@ func TestSession_RetainedDiffsAreCappedWithAStore(t *testing.T) {
 	require.Len(t, session.diffs, maxRetainedDiffs, "a host at cursor 0 no longer keeps the whole journal in memory")
 	require.Equal(t, uint64(n-maxRetainedDiffs+1), session.diffs[0].Nonce)
 
-	requireContiguous(t, session.diffsForHost(0), 1, n)
+	hostDiffs, err := session.diffsForHost(0)
+	require.NoError(t, err)
+	requireContiguous(t, hostDiffs, 1, n)
 
 	root, ok, err := session.postStateRootForNonce(1)
 	require.NoError(t, err)
@@ -188,7 +191,9 @@ func TestSession_RewindWithAStoreReachesTheStartOfTheJournal(t *testing.T) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	require.Zero(t, session.hostSyncNonce[2], "the store holds the journal from nonce 1")
-	requireContiguous(t, session.diffsForHost(2), 1, n)
+	hostDiffs, err := session.diffsForHost(2)
+	require.NoError(t, err)
+	requireContiguous(t, hostDiffs, 1, n)
 }
 
 type recordingCatchUpClient struct {
@@ -239,8 +244,11 @@ func (c *aheadCatchUpClient) Send(ctx context.Context, req host.HostRequest, str
 	c.mu.Unlock()
 	if c.jump && first {
 		c.session.mu.Lock()
-		all := append([]types.Diff(nil), c.session.diffRangeLocked(1, c.session.nonce)...)
+		all, readErr := c.session.diffRangeLocked(1, c.session.nonce)
 		c.session.mu.Unlock()
+		if readErr != nil {
+			return nil, readErr
+		}
 		c.Host.ApplyCatchUpDiffs(all)
 	}
 	resp, err := c.InProcessClient.Send(ctx, req, stream, onReceipt)
@@ -331,15 +339,18 @@ func TestSession_InlineCatchUpIsAtMostOneChunk(t *testing.T) {
 
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	_, ok := session.inlineCatchUpLocked(0, n)
+	_, ok, err := session.inlineCatchUpLocked(0, n)
+	require.NoError(t, err)
 	require.False(t, ok, "a host at 0 is more than one chunk behind the tip")
 
-	diffs, ok := session.inlineCatchUpLocked(0, catchUpChunkSize)
+	diffs, ok, err := session.inlineCatchUpLocked(0, catchUpChunkSize)
+	require.NoError(t, err)
 	require.True(t, ok)
 	requireContiguous(t, diffs, 1, catchUpChunkSize)
 
 	session.hostSyncNonce[0] = 60
-	diffs, ok = session.inlineCatchUpLocked(0, n)
+	diffs, ok, err = session.inlineCatchUpLocked(0, n)
+	require.NoError(t, err)
 	require.True(t, ok)
 	requireContiguous(t, diffs, 61, n)
 }
@@ -370,6 +381,73 @@ func TestSession_InferenceToAFarBehindHostCatchesUpInChunksFirst(t *testing.T) {
 		{from: catchUpChunkSize + 1, to: n, nonce: n},
 		{from: n + 1, to: n + 1, nonce: n + 1, payload: true},
 	}, sends, "the earlier nonces go in chunks, and the inference carries only its own diff")
+}
+
+// Test flow:
+//  1. Compose more than one chunk of diffs and prepare an inference, so its host is far behind.
+//  2. Catch the host up before the send, then send.
+//  3. Assert the catch-up carried the earlier nonces in chunks with no payload, and the send carried only its own diff: a caller timing the host from its send starts the clock after the session's own wait.
+func TestSession_CatchUpBeforeSendTeachesAFarBehindHostAheadOfTheRequest(t *testing.T) {
+	session := setupStoredSession(t, storage.NewMemory())
+	const n = catchUpChunkSize + 100
+	composeEmptyDiffs(t, session, n)
+	recorders := make([]*recordingSendClient, len(session.clients))
+	for index, client := range session.clients {
+		recorders[index] = &recordingSendClient{InProcessClient: client.(*InProcessClient)}
+		session.clients[index] = recorders[index]
+	}
+	prepared, err := session.PrepareInferenceFn(func(HostBinding) (InferenceParams, bool, context.Context, error) {
+		return InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}, false, nil, nil
+	})
+	require.NoError(t, err)
+	recorder := recorders[prepared.HostIdx()]
+
+	require.NoError(t, session.CatchUpBeforeSend(context.Background(), prepared))
+	caughtUp := slices.Clone(recorder.sends)
+	_, err = session.SendOnly(context.Background(), prepared, nil, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, []recordedSend{
+		{from: 1, to: catchUpChunkSize, nonce: catchUpChunkSize},
+		{from: catchUpChunkSize + 1, to: n, nonce: n},
+	}, caughtUp, "the earlier nonces go before the send, in chunks")
+	require.Equal(t, recordedSend{from: n + 1, to: n + 1, nonce: n + 1, payload: true}, recorder.sends[len(recorder.sends)-1],
+		"the send carries only its own diff")
+}
+
+// Test flow:
+//  1. Prepare two inferences for the same far-behind host, the earlier one first.
+//  2. Catch the host up for the later one, which teaches it the earlier nonce too, then send the earlier one.
+//  3. Assert the earlier send carries exactly its own diff: a host only signs a receipt for a nonce its request carries, and re-sending what it already applied would read past the retained diffs under the session lock.
+func TestSession_ASendCarriesItsOwnDiffAfterAnotherCatchUpPassedIt(t *testing.T) {
+	session := setupStoredSession(t, storage.NewMemory())
+	const n = catchUpChunkSize + 100
+	composeEmptyDiffs(t, session, n)
+	recorders := make([]*recordingSendClient, len(session.clients))
+	for index, client := range session.clients {
+		recorders[index] = &recordingSendClient{InProcessClient: client.(*InProcessClient)}
+		session.clients[index] = recorders[index]
+	}
+	prepare := func() *PreparedInference {
+		prepared, err := session.PrepareInferenceFn(func(HostBinding) (InferenceParams, bool, context.Context, error) {
+			return InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}, false, nil, nil
+		})
+		require.NoError(t, err)
+		return prepared
+	}
+	earlier := prepare()
+	composeEmptyDiffs(t, session, len(session.group)-1)
+	later := prepare()
+	require.Equal(t, earlier.HostIdx(), later.HostIdx(), "precondition: both nonces bind to the same host")
+
+	require.NoError(t, session.CatchUpBeforeSend(context.Background(), later))
+	_, err := session.SendOnly(context.Background(), earlier, nil, nil)
+	require.NoError(t, err)
+
+	sends := recorders[earlier.HostIdx()].sends
+	last := sends[len(sends)-1]
+	require.Equal(t, recordedSend{from: earlier.Nonce(), to: earlier.Nonce(), nonce: earlier.Nonce(), payload: true}, last,
+		"the send carries its own diff and nothing the host already applied")
 }
 
 // hostSlot returns the first slot owned by host i.
@@ -444,6 +522,32 @@ func TestSession_TrimKeepsTheCurrentNonceAndTheQuorumStatus(t *testing.T) {
 	require.Equal(t, uint64(5), session.sigsTrimmedThrough, "the current nonce is never trimmed")
 }
 
+// Test flow:
+//  1. Record signatures at nonces 1, 2, 3 and 6 the way a host response does, then let every host acknowledge nonce 6 and trim.
+//  2. Assert the signed-slots view drops what the signature trim drops and keeps the slots of every nonce it keeps.
+func TestSession_TrimBoundsTheSignedSlotsView(t *testing.T) {
+	session := setupStoredSession(t, storage.NewMemory())
+	roots := composeEmptyDiffs(t, session, 6)
+	firstSlot, secondSlot, thirdSlot := hostSlot(session, 0), hostSlot(session, 1), hostSlot(session, 2)
+
+	session.mu.Lock()
+	session.recordSignatureLocked(1, firstSlot, signSessionHostRootForTest(t, session, 0, 1, roots[1]))
+	session.recordSignatureLocked(1, secondSlot, signSessionHostRootForTest(t, session, 1, 1, roots[1]))
+	session.recordSignatureLocked(2, secondSlot, signSessionHostRootForTest(t, session, 1, 2, roots[2]))
+	session.recordSignatureLocked(3, firstSlot, signSessionHostRootForTest(t, session, 0, 3, roots[3]))
+	session.recordSignatureLocked(6, thirdSlot, signSessionHostRootForTest(t, session, 2, 6, roots[6]))
+	for index := range session.group {
+		session.hostSyncNonce[index] = 6
+	}
+	session.dropDiffPrefixLocked()
+	session.mu.Unlock()
+
+	signed := session.SignedSlots()
+	require.ElementsMatch(t, []uint64{2, 3, 6}, slices.Collect(maps.Keys(signed)))
+	require.Equal(t, []uint32{secondSlot}, signed[2].SetBits())
+	require.Equal(t, []uint32{thirdSlot}, signed[6].SetBits())
+}
+
 func TestSession_QuorumAtATrimmedNonceIsReadFromTheStore(t *testing.T) {
 	session := setupStoredSession(t, storage.NewMemory())
 	roots := composeEmptyDiffs(t, session, 6)
@@ -464,4 +568,74 @@ func TestSession_QuorumAtATrimmedNonceIsReadFromTheStore(t *testing.T) {
 	require.True(t, session.hasQuorum(2, session.sm.QuorumThreshold()),
 		"a quorum check below the trim floor reads the stored signatures")
 	require.False(t, session.hasQuorum(3, session.sm.QuorumThreshold()))
+}
+
+var errDiffRead = errors.New("diff store unavailable")
+
+// failDiffReadStore fails DiffSizes and GetDiffs while fail is set. ReadDiffPages
+// uses both, so a catch-up cannot assemble a trimmed range.
+type failDiffReadStore struct {
+	storage.Storage
+	fail atomic.Bool
+}
+
+func (s *failDiffReadStore) DiffSizes(escrowID string, from, to uint64, limit int) ([]storage.DiffSize, error) {
+	if s.fail.Load() {
+		return nil, errDiffRead
+	}
+	return s.Storage.DiffSizes(escrowID, from, to, limit)
+}
+
+func (s *failDiffReadStore) GetDiffs(escrowID string, from, to uint64) ([]types.DiffRecord, error) {
+	if s.fail.Load() {
+		return nil, errDiffRead
+	}
+	return s.Storage.GetDiffs(escrowID, from, to)
+}
+
+type countingCatchUpClient struct {
+	*InProcessClient
+	sends atomic.Int32
+}
+
+func (c *countingCatchUpClient) Send(ctx context.Context, req host.HostRequest, stream io.Writer, onReceipt func(*host.HostResponse)) (*host.HostResponse, error) {
+	c.sends.Add(1)
+	return c.InProcessClient.Send(ctx, req, stream, onReceipt)
+}
+
+// A trimmed journal whose store read fails must not be sent as the in-memory
+// tail. The host would reject that gap and the chunk would be retried. The
+// same catch-up succeeds once the store answers again.
+func TestSession_CatchUpStoreFailureDoesNotSendTheMemoryTail(t *testing.T) {
+	inner := storage.NewMemory()
+	store := &failDiffReadStore{Storage: inner}
+	session := setupStoredSession(t, store)
+	const n = maxRetainedDiffs + 40
+	composeEmptyDiffs(t, session, n)
+
+	session.mu.Lock()
+	require.Equal(t, uint64(n-maxRetainedDiffs+1), session.firstRetainedNonceLocked())
+	diffs, err := session.diffRangeLocked(1, catchUpChunkSize)
+	session.mu.Unlock()
+	require.NoError(t, err)
+	requireContiguous(t, diffs, 1, catchUpChunkSize)
+
+	store.fail.Store(true)
+	session.mu.Lock()
+	diffs, err = session.diffRangeLocked(1, catchUpChunkSize)
+	session.mu.Unlock()
+	require.ErrorIs(t, err, errDiffRead)
+	require.Empty(t, diffs, "the in-memory tail is not a substitute for the missing prefix")
+
+	client := &countingCatchUpClient{InProcessClient: session.clients[0].(*InProcessClient)}
+	err = session.sendCatchUpWith(context.Background(), 0, client)
+	require.ErrorIs(t, err, errDiffRead)
+	require.Zero(t, client.sends.Load(), "a store failure is not sent, so the host does not reject and retry the gap")
+
+	store.fail.Store(false)
+	require.NoError(t, session.sendCatchUpWith(context.Background(), 0, client))
+	require.NotZero(t, client.sends.Load())
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	require.Equal(t, uint64(n), session.hostSyncNonce[0])
 }

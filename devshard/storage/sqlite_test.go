@@ -116,6 +116,14 @@ func TestSQLite_DiffSizes(t *testing.T) {
 	runDiffSizes(t, newTestSQLite(t))
 }
 
+func TestSQLite_DiffStateHash(t *testing.T) {
+	runDiffStateHash(t, newTestSQLite(t))
+}
+
+func TestSQLite_GetDiffWires(t *testing.T) {
+	runGetDiffWires(t, newTestSQLite(t))
+}
+
 func TestSQLite_GetSignatures(t *testing.T) {
 	runGetSignatures(t, newTestSQLite(t))
 }
@@ -375,7 +383,7 @@ func TestSQLite_LargeSession(t *testing.T) {
 			}})
 		case 1:
 			txs = append(txs, &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{
-				ConfirmStart: &types.MsgConfirmStart{InferenceId: i, ExecutorSig: []byte("exec-sig"), ConfirmedAt: int64(i)},
+				ConfirmStart: &types.MsgConfirmStart{InferenceId: i, ExecutorSig: []byte("exec-sig")},
 			}})
 		case 2:
 			txs = append(txs, &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{

@@ -1,17 +1,23 @@
 package user
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	devshardpkg "devshard"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
+	"devshard/logging"
 	"devshard/signing"
 	"devshard/state"
 	"devshard/storage"
@@ -36,14 +42,20 @@ type HTTPSessionConfig struct {
 	// false in this library so tests can call MaybeHeartbeat. The gateway
 	// sets it unless DEVSHARD_HEIGHTSYNC_HEARTBEAT is true/1/on.
 	DisableHeightSyncHeartbeat bool
+	// OpenAbsentHostsAsDeadSlots opens the session when a group member is absent from the chain, its slot failing every
+	// call with ErrHostAbsentFromChain, instead of a lazy slot that looks the host up again on every use.
+	OpenAbsentHostsAsDeadSlots bool
+	StepTimer                  StepTimer
 	// QuietSettleDelay overrides DefaultQuietSettleDelay for leftover
 	// receipt/Finish compose. Zero keeps the session default (5m). The
 	// gateway sets this from DEVSHARD_QUIET_SETTLE_DELAY (testenv: 5s).
 	QuietSettleDelay time.Duration
-	// ExtraClientConfig: only its HeightSync fields reach each host client.
+	// ExtraClientConfig: its HeightSync fields reach each host client; the whole config reaches SelectTransport.
 	ExtraClientConfig *transport.ClientConfig
 	// Heartbeat overlays compiled height-sync scheduling knobs. Nil keeps defaults.
 	Heartbeat *heightsync.HeartbeatConfig
+
+	HeaderTimes state.HeaderTimeSource
 	// Escrow is an optional pre-fetched chain escrow. When set, NewHTTPSession
 	// skips Bridge.GetEscrow and builds the group from this value.
 	Escrow *bridge.EscrowInfo
@@ -84,6 +96,18 @@ func hostClientConfig(
 	return clientConfig
 }
 
+// ErrHostAbsentFromChain is every call to a group member the chain no longer lists.
+var ErrHostAbsentFromChain = errors.New("host is absent from the chain")
+
+// absentHostClient stands in for a group member the chain no longer lists, so the escrow keeps serving on the rest of its group.
+type absentHostClient struct {
+	address string
+}
+
+func (c absentHostClient) Send(context.Context, host.HostRequest, io.Writer, func(*host.HostResponse)) (*host.HostResponse, error) {
+	return nil, fmt.Errorf("host %s: %w", c.address, ErrHostAbsentFromChain)
+}
+
 func asHostClient(v any) HostClient {
 	if v == nil {
 		return nil
@@ -122,6 +146,7 @@ type LocalSessionConfig struct {
 	PrivateKeyHex string
 	EscrowID      string
 	StoragePath   string
+	HeaderTimes   state.HeaderTimeSource
 }
 
 // NewLocalSession rehydrates a Session from local SQLite storage without
@@ -156,7 +181,11 @@ func NewLocalSession(cfg LocalSessionConfig) (*Session, *state.StateMachine, err
 	// No host clients: read-only sessions never dispatch inferences. The
 	// slice length must match the group so NewSession's invariant holds.
 	clients := make([]HostClient, len(meta.Group))
-	session, sm, err := RecoverSession(store, signer, verifier, cfg.EscrowID, "", meta.Group, clients)
+	var smOpts []state.SMOption
+	if cfg.HeaderTimes != nil {
+		smOpts = append(smOpts, state.WithHeaderTimes(cfg.HeaderTimes))
+	}
+	session, sm, err := RecoverSession(store, signer, verifier, cfg.EscrowID, "", meta.Group, clients, smOpts...)
 	if err != nil {
 		store.Close()
 		return nil, nil, fmt.Errorf("recover session: %w", err)
@@ -221,7 +250,6 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 
 	clients := make([]HostClient, len(group))
 	participantKeys := make([]string, len(group))
-	clientCache := make(map[string]HostClient)
 	var sharedPeerTips *transport.HeightSyncPeerTips
 	if cfg.ExtraClientConfig != nil && cfg.ExtraClientConfig.HeightSync != nil {
 		if cfg.ExtraClientConfig.HeightSyncPeerTips != nil {
@@ -238,23 +266,35 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 			endpoints = transport.ResolveRPCEndpoints(cfg.ExtraClientConfig.RPCEndpoints)
 		}
 	}
+	build := func(addr string) (HostClient, error) {
+		info, err := cfg.Bridge.GetHostInfo(addr)
+		if err != nil {
+			err = fmt.Errorf("get host info for %s: %w", addr, err)
+		} else if info == nil || strings.TrimSpace(info.URL) == "" {
+			err = fmt.Errorf("host %s: %w", addr, transport.ErrPeerURLMissing)
+		}
+		if err != nil && cfg.OpenAbsentHostsAsDeadSlots && errors.Is(err, bridge.ErrParticipantNotFound) {
+			logging.Warn("group member is absent from the chain; its slot fails every call", "subsystem", "session",
+				"escrow", cfg.EscrowID, "host", addr)
+			return absentHostClient{address: addr}, nil
+		}
+		if err != nil {
+			logging.Warn("host client unresolved; retried on next use", "subsystem", "session",
+				"escrow", cfg.EscrowID, "participant", addr, "error", err)
+			return nil, err
+		}
+		httpClient := transport.NewHTTPClient(strings.TrimSpace(info.URL), cfg.EscrowID, signer,
+			hostClientConfig(cfg, routePrefix, addr, sharedPeerTips))
+		return asHostClient(transport.SelectTransport(httpClient, addr, endpoints, cfg.ExtraClientConfig)), nil
+	}
+	clientCache, err := openHostClients(cfg.EscrowID, group, build)
+	if err != nil {
+		sqlStore.Close()
+		return nil, nil, err
+	}
 	for i, slot := range group {
 		participantKeys[i] = slot.ValidatorAddress
-		if c, ok := clientCache[slot.ValidatorAddress]; ok {
-			clients[i] = c
-			continue
-		}
-		info, err := cfg.Bridge.GetHostInfo(slot.ValidatorAddress)
-		if err != nil {
-			closeHostClients(hostClientsFromCache(clientCache))
-			sqlStore.Close()
-			return nil, nil, fmt.Errorf("get host info for %s: %w", slot.ValidatorAddress, err)
-		}
-		httpClient := transport.NewHTTPClient(info.URL, cfg.EscrowID, signer,
-			hostClientConfig(cfg, routePrefix, slot.ValidatorAddress, sharedPeerTips))
-		c := asHostClient(transport.SelectTransport(httpClient, slot.ValidatorAddress, endpoints, cfg.ExtraClientConfig))
-		clientCache[slot.ValidatorAddress] = c
-		clients[i] = c
+		clients[i] = clientCache[slot.ValidatorAddress]
 	}
 
 	// Check if there is an existing session to recover from.
@@ -273,6 +313,7 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 		session.SetParticipantKeys(participantKeys)
 		session.SetRequireHeightSeed(cfg.RequireHeightSeed)
 		session.SetDisableHeightSyncHeartbeat(cfg.DisableHeightSyncHeartbeat)
+		session.SetStepTimer(cfg.StepTimer)
 		if cfg.QuietSettleDelay > 0 {
 			session.SetQuietSettleDelay(cfg.QuietSettleDelay)
 		}
@@ -328,6 +369,58 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 	return session, sm, nil
 }
 
+// hostLookupOpenWait bounds how long opening a session waits for its hosts'
+// URL lookups, which all run at once. A host still unresolved after it opens
+// lazily and keeps its lookup running.
+var hostLookupOpenWait = transport.DefaultLazyWait
+
+// openHostClients builds one client per distinct participant in group. A
+// participant whose lookup fails transiently, publishes no URL, or outlasts
+// hostLookupOpenWait does not fail the session: it gets a lazyHostClient that
+// resolves on use, which the gateway's chat picker skips until then. A
+// participant absent from the chain (bridge.ErrParticipantNotFound) opens the
+// same way, so the escrow serves on the rest of its group and takes the host
+// back once the chain lists it again.
+func openHostClients(escrowID string, group []types.SlotAssignment, build func(addr string) (HostClient, error)) (map[string]HostClient, error) {
+	lazies := make(map[string]*transport.Lazy[HostClient], len(group))
+	for _, slot := range group {
+		addr := slot.ValidatorAddress
+		if _, ok := lazies[addr]; ok {
+			continue
+		}
+		lazies[addr] = transport.NewLazy(func() (HostClient, error) { return build(addr) }, releaseHostClient, 0, 0)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), hostLookupOpenWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, l := range lazies {
+		wg.Add(1)
+		go func(l *transport.Lazy[HostClient]) {
+			defer wg.Done()
+			_, _ = l.Get(ctx)
+		}(l)
+	}
+	wg.Wait()
+
+	out := make(map[string]HostClient, len(lazies))
+	var unresolved []string
+	for addr, l := range lazies {
+		if hc, ok := l.Peek(); ok {
+			out[addr] = hc
+			continue
+		}
+		out[addr] = newLazyHostClient(l)
+		unresolved = append(unresolved, addr)
+	}
+	if len(unresolved) > 0 {
+		sort.Strings(unresolved)
+		logging.Warn("session opened with unresolved hosts", "subsystem", "session",
+			"escrow", escrowID, "unresolved", strings.Join(unresolved, ","), "participants", len(lazies))
+	}
+	return out, nil
+}
+
 func hostClientsFromCache(cache map[string]HostClient) []HostClient {
 	out := make([]HostClient, 0, len(cache))
 	for _, c := range cache {
@@ -339,6 +432,9 @@ func hostClientsFromCache(cache map[string]HostClient) []HostClient {
 func httpSessionSMOpts(cfg HTTPSessionConfig, extra ...state.SMOption) []state.SMOption {
 	if cfg.Heartbeat != nil {
 		extra = append(extra, state.WithHeartbeatConfig(*cfg.Heartbeat))
+	}
+	if cfg.HeaderTimes != nil {
+		extra = append(extra, state.WithHeaderTimes(cfg.HeaderTimes))
 	}
 	return extra
 }
@@ -355,6 +451,9 @@ func httpSessionOpts(cfg HTTPSessionConfig, extra ...SessionOption) []SessionOpt
 	}
 	if cfg.QuietSettleDelay > 0 {
 		extra = append(extra, WithQuietSettleDelay(cfg.QuietSettleDelay))
+	}
+	if cfg.StepTimer != nil {
+		extra = append(extra, WithStepTimer(cfg.StepTimer))
 	}
 	return extra
 }

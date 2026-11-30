@@ -6,13 +6,7 @@ today**. For the planned high-availability evolution see
 [proposals/high-availability.md](./proposals/high-availability.md); for binary
 rollout mechanics see [rolling-update.md](./rolling-update.md).
 
-Related: [merge-plan.md](./merge-plan.md) (runtime topology),
-[pixelplex-changes.md](./pixelplex-changes.md) (edge-api extraction),
-[storage-design.md](./storage-design.md) (storage-mode selection),
-[gateway.md](./gateway.md) (gateway + epoch-accounting HA merge framework).
-Authenticated peer RPC hops (Connect over HTTP/1.1 today, HTTP/2 in phase 6):
-[grpc-transport-connection.md](./grpc-transport-connection.md). The shared
-peer-RPC token is [below](#peer-rpc-sessions-under-ha).
+Related: [merge-plan.md](./merge-plan.md) (runtime topology), [pixelplex-changes.md](./pixelplex-changes.md) (edge-api extraction), [storage-design.md](./storage-design.md) (storage-mode selection). Authenticated peer RPC hops (HTTP/2 on the public port from v6, Connect over HTTP/1.1 as the fallback): [grpc-transport-connection.md](./grpc-transport-connection.md). The shared peer-RPC token is [below](#peer-rpc-sessions-under-ha).
 
 ---
 
@@ -22,9 +16,10 @@ The public listener is `proxy-router/`, a host-local HAProxy. Today it
 distributes TCP connections on `:80/:443` across private nginx policy workers,
 which retain TLS, HTTP/2, CORS, rate limits, rewrites, and the existing on-chain
 route policy. The policy workers send only the two horizontally scaled API paths
-back to private HAProxy frontends. Phase 6 adds a second public bind on the same
-process (`{DEVSHARD_RPC_H2_PORT}`) for authenticated `/rpc/`; that listen skips
-nginx. It is not shipped yet.
+back to private HAProxy frontends. Phase 6 keeps authenticated `/rpc/` on the
+same `:80/:443`: the public frontends recognise a peer by its first bytes (the
+HTTP/2 preface, or ALPN `gonka-rpc/1` on TLS) and hand it to the `rpc_h2`
+frontend in the same process, which skips nginx.
 
 ```text
  clients
@@ -48,9 +43,9 @@ nginx. It is not shipped yet.
     |                                               |
     |                                        shared PostgreSQL for HA versions
     |
-    +-- {DEVSHARD_RPC_H2_PORT} proto h2  (Phase 6; skips nginx)
+    +-- :80 HTTP/2 preface / :443 ALPN gonka-rpc/1 --> rpc_h2 (same process; skips nginx)
             |
-            +--> same versiond-router fleet (proto h2) --> versiond (h2c) --> child (h2c)
+            +--> same versiond-router fleet :8081 (proto h2) --> versiond (h2c) --> child (h2c)
 ```
 
 `proxy-router` selects a ready router replica with the same escrow-derived
@@ -73,8 +68,8 @@ domain**. This deployment protects against failure or replacement of an inner
 router or policy worker, not against loss of the host, Docker daemon, public
 listener, or its network. A future multi-host ingress (provider LB, VIP, or
 Kubernetes Service) belongs above this layer and is outside this change. Phase 6
-adds `{DEVSHARD_RPC_H2_PORT}` on this same process (below); it does not add a
-second public failure domain.
+carries peer RPC on this same process and the same ports (below); it does not
+add a second public failure domain or a second public port.
 
 The stock Compose `devshard-postgres` is likewise one process and one
 host-local storage failure domain. It makes several `versiond` processes share
@@ -89,7 +84,7 @@ failover.
 | 22 Tier A `/v1/*` query routes | `proxy-router :18082` → ready `edge-api` | Read-only chain queries |
 | Other `/v1/*`, `/api/v1/*` | `dapi` (`api:9000`) | Chat/inference, PoC, payloads, bridge, identity |
 | `/devshard/<version>/sessions/...` (JSON protocol) | `proxy-router :18081` → `versiond-router` fleet → `versiond` → `devshardd` | Chat, gossip, payloads — version binds on owner chat. HTTP/1.1. nginx is on this hop. |
-| `/devshard/<version>/sessions/.../rpc/...` (Connect) | **Today:** same as JSON (InferenceUrl, nginx). **Phase 6:** `{DEVSHARD_RPC_H2_PORT}` on `proxy-router` → versiond-router (`proto h2`) → versiond (h2c) → child (h2c). nginx is **not** on this hop. Same version + escrow hash. | Authenticated peer RPC (Attach / Watch / Chat / …) |
+| `/devshard/<version>/sessions/.../rpc/...` (Connect) | **HTTP/2:** `:80`/`:443` on `proxy-router` (preface / ALPN hand-off) → versiond-router `:8081` (`proto h2`) → versiond (h2c) → child (h2c). nginx is **not** on this hop. **HTTP/1.1 fallback:** same as JSON (nginx), reaching the same `_rpc` twin by path. Same version + escrow hash. | Authenticated peer RPC (Attach / Watch / Chat / …) |
 | `/devshard/sessions/...`, `/devshard/stats/...`, `/devshard/metrics` | `versiond` → bound/`primary` child | Versionless public observability (no bind) |
 | `/devshard/<version>/sessions/.../diffs\|mempool\|signatures` (legacy) | join proxy **internal rewrite** → versionless | Backward-compat for scrapers |
 | `/v1/devshard/*` (legacy) | rewritten → `/devshard/v1/*` → versiond | Backward-compat |
@@ -100,9 +95,9 @@ HTTP policy is rendered by `proxy/entrypoint.sh` into
 generic `/v1/ → dapi` location. `proxy-router/entrypoint.sh` separately renders
 the public and private HAProxy pools. The two processes have different owners:
 nginx decides *which service* a path belongs to on InferenceUrl; HAProxy decides
-*which healthy replica* of that service receives it. Authenticated `/rpc/` after
-phase 6 never enters nginx — `proxy-router` is both the public bind and the
-replica picker for that listen.
+*which healthy replica* of that service receives it. Authenticated `/rpc/` over
+HTTP/2 never enters nginx — `proxy-router` recognises it on the public bind and
+is the replica picker for it.
 
 ### HAProxy service pools
 
@@ -288,21 +283,24 @@ client
   → devshardd :500x
 ```
 
-Phase 6 publishes a second public listen on the **same** `proxy-router` process
-(`{DEVSHARD_RPC_H2_PORT}`). Authenticated `/rpc/` skips nginx. HTTP/2 on every hop
-through the child. Version + escrow hash is unchanged, so sticky placement and
-host evacuation stay the same operation:
+Phase 6 carries authenticated `/rpc/` over HTTP/2 on the **same** `proxy-router`
+process and the same public ports; the TCP frontends hand a peer connection to
+the `rpc_h2` frontend and nginx is skipped. HTTP/2 on every hop through the
+child. Version + escrow hash is unchanged, so sticky placement and host
+evacuation stay the same operation:
 
 ```text
 client
-  → public proxy-router {DEVSHARD_RPC_H2_PORT}  (TLS+h2 if InferenceUrl is HTTPS, else h2c)
-  → one ready versiond-router replica (proto h2)
+  → public proxy-router :80 (HTTP/2 preface) or :443 (TLS, ALPN gonka-rpc/1, nginx's cert)
+  → one ready versiond-router replica :8081 (proto h2)
   → versiond-N:8080 (h2c)
   → devshardd :500x (h2c)
 ```
 
-Do not put HAProxy in the versiond image. `:80/:443` stay TCP-to-nginx for JSON
-and `/v1`. See [grpc-transport-connection.md](./grpc-transport-connection.md).
+A peer whose probe finds no HTTP/2 on that port (an older wrapping) uses the
+JSON path above with Connect over HTTP/1.1; the router selects the `_rpc` twin
+by path, so it reaches the same child. Do not put HAProxy in the versiond
+image. See [grpc-transport-connection.md](./grpc-transport-connection.md).
 
 The fleet defaults to three fixed slots and requires two ready peers before one
 slot may stop. Each slot is a separate Compose project built from the same
@@ -320,24 +318,20 @@ if the required live routes do not return.
 Known limitations of this hop, recorded in
 [grpc-transport-connection.md](./grpc-transport-connection.md#known-limitations):
 
-- The placement contract does not include `VERSIOND_ROUTER_H2_PORT` or
-  `VERSIOND_ROUTER_BACKEND_H2`. A direct `fleet apply` may mix a pre-h2
-  router image with a current one. While a current slot remains, redispatch
-  covers the refused connect. When the last current slot leaves and the
-  proxy still publishes `{DEVSHARD_RPC_H2_PORT}`, every slot refuses peer
-  RPC and clients fail closed. `update-devshard.sh` avoids that order: a
-  rollback off images labeled `ai.gonka.peer-rpc-h2=1` replaces the proxy
-  before the fleet. A direct fleet apply does not.
+- Transport discovery is scoped to scheme/host/port. Explicit protocol mismatch
+  is cached for 30 minutes ± 10%; connection closure uses exponential backoff
+  starting at 30 seconds. Empty RPC twins use bounded Connect/H1 fallback via
+  the original version and legacy placement maps. JSON capacity stays separate.
+  Native gRPC cannot use this H1 path. Public proxy restarts still interrupt
+  connections.
 - `update-devshard.sh --check`, proxy `/readyz`, and `verify-admission` do
-  not prove the HTTP/2 data ports agree. The `_rpc` health check is
-  HTTP/1.1 `GET /readyz` on router admin `:8404`. The slot compose does not
-  pass `VERSIOND_ROUTER_H2_PORT`, so it stays `8081` unless the image
-  default changes, while `DEVSHARD_RPC_H2_ROUTER_PORT` can move the proxy
-  dial alone. Stock defaults match (`9443` once in `config.env`, `8081` on
-  both sides of the router hop). A remote endpoint `{id, host, port}` is
-  the versiond listen (`8080`); that process has to speak h2c, and a remote
-  `config.env` with a different `DEVSHARD_RPC_H2_PORT` is not visible to
-  the updater on the network node.
+  not send a peer RPC. The `_rpc` health check is HTTP/1.1 `GET /readyz` on
+  router admin `:8404` followed by `GET /healthz` on the router's `:8081` over
+  HTTP/2 (the data dial); a router without that listen leaves the twin and
+  the proxy sends that version's peer RPC to the JSON backend over HTTP/1.1.
+  A remote endpoint `{id, host, port}` is
+  the versiond listen (`8080`); that process has to speak h2c, and the
+  updater on the network node cannot see which image a remote host runs.
 - Each `_rpc` twin repeats its sibling's health check at `inter 1s`. Only
   enabled servers that DNS has resolved are probed. On a stock join that is
   on the order of 20 extra `/readyz` plus `/healthz` requests per second
@@ -383,7 +377,7 @@ session. Without extra care, re-applying an already-durable nonce as a bare
 `INSERT` produced SQLSTATE `23505` and HTTP 500 even though durable state was
 correct.
 
-Shipped behaviour on the host (`devshardd`) and gateway (`devshardctl`):
+Shipped behaviour on the host (`devshardd`):
 
 | Mechanism | Behaviour |
 |-----------|-----------|
@@ -453,8 +447,8 @@ across versions or across participants. The escrow hash is unchanged.
 | **Token** | `version ‖ keyID ‖ host ‖ version ‖ peer ‖ attached_unix ‖ expires_unix ‖ sha256(attach_nonce) ‖ HMAC-SHA256`. The three strings are length-prefixed. `attached_unix` is the earlier of the signed Attach timestamp and the host clock, and `expires_unix` adds `SessionTTL` (2 minutes). |
 | **Key** | HKDF-SHA256 over the host's secp256k1 key, with info `devshard/peer-rpc-session/v1|<host>|<version>|<keyID>`. Each child of one host and version derives the same key; another version or host derives a different one. The key never leaves the process. Bumping `SessionKeyID` logs out every peer of that host at once. |
 | **Admission** | `handshakeGate` in the devshardd child opens `X-Devshard-Session`: constant-time MAC check, then key id, host, version, and expiry with a 5s replica skew. Neither the router nor versiond inspects the token. Data RPCs still run `AllowsSender` for their escrow. |
-| **Renewal** | A renewal adds a token; earlier tokens stay valid until their own expiry. The same signed request returns the same bytes. An `Attach` that presents a live token skips the door and the anonymous floor, and spends a per-peer renewal bucket (burst 4, 4/min) before ECDSA. |
-| **Watch** | Any child can serve `Watch` on `/sessions/_/rpc`. It is liveness only and ends on client cancel, `host shutting down`, or `session expired`. A peer holds at most two concurrent Watches per child. The client reopens `Watch` on shutdown or EOF with the same token. Expiry and other `Unauthenticated` clear the token and `Attach` again. TTL refresh runs on its own timer, including while `Watch` is down. `/rpc/release` ends this generation's streams and stops its outbound dials. |
+| **Renewal** | A renewal adds a token; earlier tokens stay valid until their own expiry. The same signed request returns the same bytes. An `Attach` that presents a live token skips the door and the anonymous floor, and spends a per-peer renewal bucket (burst 4, 4/min) before ECDSA. `_` cannot open a session: an `Attach` there with an expired, forged, or missing token is `unauthenticated` before ECDSA, and the client clears the token and Attaches on a live door. |
+| **Watch** | Any child can serve `Watch` on `/sessions/_/rpc`. It is liveness only and ends on client cancel, `host shutting down`, or `session expired`. A peer holds at most eight concurrent Watches per child: two replicas, two generations during a rolling deploy, and two streams per process while a reopen is still unwinding. Replicas of one participant share a signer, so they count as one peer, and a second token from that signer shares the cap. The client reopens `Watch` on shutdown or EOF with the same token. Expiry and other `Unauthenticated` clear the token and `Attach` again. TTL refresh runs on its own timer, including while `Watch` is down. `/rpc/release` ends this generation's streams and stops its outbound dials. |
 
 Worst-case lifetime of a captured token is `SessionTTL` plus the replica skew,
 about two minutes. There is no per-token logout short of the key id.
@@ -571,64 +565,6 @@ volume used by v4. If that source was detached while versiond artifacts remain,
 startup fails instead of initializing an empty shared database (see
 [release-0.2.15-v5.md](./release-0.2.15-v5.md)).
 
-### Gateway + epoch accounting under HA
-
-`devshardctl` (gateway) is a separate process from `devshardd`. When several
-gateway replicas share Postgres, two persistence planes matter:
-
-| Plane | Merge | HA requirement |
-|-------|-------|----------------|
-| Gateway store (settings, devshards, throttles, …) | Last-writer-wins per primary key | Shared Postgres; configuration, not additive traffic |
-| Epoch accounting | Per-field merge (below) | Shared Postgres **and** a unique `DEVSHARD_ACCOUNTING_WRITER_ID` per replica |
-
-**`DEVSHARD_ACCOUNTING_WRITER_ID` is required for HA gateways.** It partitions
-request-local accounting rows. Resolution is env → hostname → `"default"`.
-Defaulting is only safe when hostnames are unique and stable. Two replicas that
-share an id overwrite each other's request-local shares. SQLite mode has a
-single writer and ignores the variable.
-
-Full operator env table: [gateway.md](./gateway.md#configuration). Field table
-and factory markers: [storage-design.md](./storage-design.md#epoch-accounting).
-
-#### How accounting fields are stored (merge framework)
-
-There is no single merge rule. Each field is classified by: *if two instances
-are live on the same escrow, do both produce this value?*
-
-| Class | Test | Merge | Storage |
-| --- | --- | --- | --- |
-| Request-local | Needs a local dispatch signal (`RecordGhost` / `RecordRealSend` / `RecordUsage`) | `SUM` across `writer_id` | `(escrow_id, writer_id, key)` absolute share |
-| Replicated | Read off the committed diff / verdict — every instance derives it | Set union; flags with monotonic `OR` | One row per nonce, **no** `writer_id` |
-| Absolute mirror | Chain already publishes the total | `GREATEST` | Shared row |
-| Ordered / identity | Fixed rank or registration identity | Highest rank / identity write | Shared row |
-
-Worked examples:
-
-- `finished_used` → request-local (passive replica never learns usage).
-- Protocol-only nonce, challenge, invalidation → replicated sets (never store a
-  *count* of these; sum double-counts overlap, max drops disjoint observations).
-  Challenges keep resolved nonces (`Resolved` flag) rather than deleting them;
-  `ChallengeBySlot` is only a legacy carry — see
-  [gateway.md](./gateway.md#challenges-and-the-legacy-challengebyslot-carry).
-- Host stats / `latest` → absolute mirrors.
-- Escrow phase → ordered; slots / timeouts → identity.
-
-Invariants on every class: flush is replay-safe (absolute values or
-insert-if-absent, never `count = count + delta`); a writer never updates a
-peer’s rows; values are monotonic (resolved challenges are flagged, not deleted).
-
-**Migration of older data.** Pre-row Postgres blobs (`accounting_escrows`) convert
-once under frozen writer `_legacy_blob` (marker `blob_to_rows`). Local SQLite
-imports once when Postgres is empty (marker `sqlite_import`). Old blobs had no
-producer tag — that is why conversion invents `_legacy_blob`. Live writers treat
-those rows as a peer baseline and only publish their own share on top.
-
-**SQLite-only evolution** (no HA): new fields are new JSON keys inside the blob
-payload; missing keys decode as zero and the next flush rewrites the file. No
-`writer_id`, no SQL column migration. Checklist:
-[gateway.md](./gateway.md#ha-merge-framework) and
-[gateway.md](./gateway.md#staying-on-sqlite-how-new-fields-appear).
-
 ---
 
 ## 5. decentralized-api (dapi) — current responsibilities
@@ -678,7 +614,7 @@ highly-available edge-api.
 | `edge-api` | yes | **yes**, balanced directly by `proxy-router` | none |
 | `versiond-router` | yes | **yes**, independent fixed slots | none |
 | `versiond` + `devshardd` | per-escrow state | **yes**, sticky hash behind router fleet | **shared Postgres** |
-| `devshardctl` (gateway) | per-escrow state | operator-scaled | **shared Postgres** plus a unique `DEVSHARD_ACCOUNTING_WRITER_ID` per replica |
+| `gateway` | per-escrow state | **no**, one process per set of escrows | its own SQLite store, shared with no other process |
 | `decentralized-api` | no (event loop, NATS, keyring) | **no** (single-instance) | NATS, Redis, Postgres + leader election (proposed) |
 
 ---
@@ -688,7 +624,7 @@ highly-available edge-api.
 - **Binary rollout (same version, new sha; multi-instance drain):**
   [rolling-update.md](./rolling-update.md). Host leave the pool:
   [versiond-host-evacuation.md](./versiond-host-evacuation.md).
-- **Peer RPC hops (Connect HTTP/1.1 now, HTTP/2 skip-nginx later):**
+- **Peer RPC hops (HTTP/2 on the public port, Connect HTTP/1.1 fallback):**
   [grpc-transport-connection.md](./grpc-transport-connection.md).
 - **Full HA target architecture (HA edge-api event hub, dapi service split,
   signer/NATS, Redis):** [proposals/high-availability.md](./proposals/high-availability.md).

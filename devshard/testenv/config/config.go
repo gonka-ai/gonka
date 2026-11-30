@@ -36,7 +36,7 @@ type File struct {
 	MLNodes        int               `yaml:"ml_nodes"`
 	Versiond       VersiondCfg       `yaml:"versiond"`
 	VersiondRouter VersiondRouterCfg `yaml:"versiond_router"`
-	Devshardctl    DevshardctlCfg    `yaml:"devshardctl"`
+	Gateway        GatewayCfg        `yaml:"gateway"`
 	Postgres       PostgresCfg       `yaml:"postgres"`
 	Escrow         EscrowMeta        `yaml:"escrow"`
 	Hosts          []HostCfg         `yaml:"hosts"`
@@ -100,6 +100,8 @@ type EpochGroupBinding struct {
 	ModelID             string `yaml:"model_id"`
 	ValidationThreshold int64  `yaml:"validation_threshold_value"`
 	ValidationExponent  int32  `yaml:"validation_threshold_exponent"`
+	HfRepo              string `yaml:"hf_repo"`
+	HfCommit            string `yaml:"hf_commit"`
 }
 
 // MockChainCfg is the listen addresses of cmd/mockchain.
@@ -135,6 +137,13 @@ type MockOpenAINodeCfg struct {
 	Hang          bool    `yaml:"hang,omitempty"`
 	FailureRate   float64 `yaml:"failure_rate,omitempty"`
 	HTTPStatus    int     `yaml:"http_status,omitempty"`
+	// TTFTP99 and TokenIntervalP99 switch the delays to seeded lognormal draws.
+	TTFTP99          string `yaml:"ttft_p99,omitempty"`
+	TokenIntervalP99 string `yaml:"token_interval_p99,omitempty"`
+	JitterSeed       uint64 `yaml:"jitter_seed,omitempty"`
+	// Host binds this node to one host ID (HostCfg.ID) in mock-dapi, so only
+	// that host acquires it. Empty keeps the node in the shared pool.
+	Host string `yaml:"host,omitempty"`
 }
 
 // VersiondCfg holds versiond supervisor defaults for compose.
@@ -158,8 +167,8 @@ type VersiondRouterCfg struct {
 	IP   string `yaml:"ip"`
 }
 
-// DevshardctlCfg is the gateway service (Phase 7 wires REST paths).
-type DevshardctlCfg struct {
+// GatewayCfg is the gateway service.
+type GatewayCfg struct {
 	Host      string `yaml:"host"`
 	Port      int    `yaml:"port"`
 	StatsPort int    `yaml:"stats_port"`
@@ -198,9 +207,11 @@ type HostCfg struct {
 	// so identity count and router-pool membership follow this field rather
 	// than roster position. Empty keeps the 2-of-N default below.
 	KeyName string `yaml:"key_name"`
+	// Env adds or replaces environment variables of this host's container.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
-// UserCfg is the devshardctl operator identity.
+// UserCfg is the gateway operator identity.
 type UserCfg struct {
 	PrivateKeyHex string `yaml:"private_key_hex"`
 	Address       string `yaml:"address"`
@@ -246,15 +257,16 @@ const (
 	DefaultKeyringPassword    = "testenv1"
 	DefaultVersiondRouterHost = "versiond-router"
 	DefaultVersiondRouterPort = 8080
-	// DefaultVersiondRouterH2Port is versiond-router's inner h2c listen.
-	// Overlay proxy:{DefaultRPCH2Port} speaks proto h2 here. JSON stays
-	// on DefaultVersiondRouterPort.
-	DefaultVersiondRouterH2Port = 8081
-	// DefaultProxyService / DefaultRPCH2Port are the opt-in overlay hop
-	// (docker-compose.proxy.yml). JSON/catalog stay on DefaultEscrowSlotURL.
+	// DefaultProxyService / DefaultProxyPort are the opt-in overlay public
+	// hop (docker-compose.proxy.yml): a one-port stand-in for join's
+	// proxy-router. Peer RPC (HTTP/2 preface) and JSON (HTTP/1.1) share it,
+	// as they share join's :80/:443. With the overlay on, pooled hosts'
+	// InferenceUrl is ProxyOverlayURL; without it, DefaultEscrowSlotURL.
 	DefaultProxyService     = "proxy"
-	DefaultRPCH2Port        = 8443
-	DefaultDevshardctlHost  = "devshardctl"
+	DefaultProxyPort        = 8080
+	ProxyOverlayURL         = "http://proxy:8080"
+	ProxyOverlayEnv         = "TESTENV_PROXY_OVERLAY"
+	DefaultGatewayHost      = "gateway"
 	DefaultPostgresHost     = "devshard-postgres"
 	DefaultPostgresPort     = 5432
 	DefaultPostgresDB       = "devshardd"
@@ -262,7 +274,7 @@ const (
 	DefaultPostgresPassword = "devshardd"
 	DefaultEscrowSlots      = 4
 	// DefaultEscrowSlotURL is the versiond-router origin (no /devshard/<v> suffix).
-	// devshardctl transport clients append RoutePrefix separately.
+	// gateway transport clients append RoutePrefix separately.
 	DefaultEscrowSlotURL = "http://versiond-router:8080"
 	DefaultEscrowAmount  = uint64(1_000_000)
 	DefaultTokenPrice    = uint64(100)
@@ -403,14 +415,14 @@ func (c *File) ApplyDefaults() {
 		c.VersiondRouter.Port = DefaultVersiondRouterPort
 	}
 
-	if c.Devshardctl.Host == "" {
-		c.Devshardctl.Host = DefaultDevshardctlHost
+	if c.Gateway.Host == "" {
+		c.Gateway.Host = DefaultGatewayHost
 	}
-	if c.Devshardctl.Port == 0 {
-		c.Devshardctl.Port = DefaultUserPort
+	if c.Gateway.Port == 0 {
+		c.Gateway.Port = DefaultUserPort
 	}
-	if c.Devshardctl.StatsPort == 0 {
-		c.Devshardctl.StatsPort = DefaultStatsPort
+	if c.Gateway.StatsPort == 0 {
+		c.Gateway.StatsPort = DefaultStatsPort
 	}
 
 	if c.Postgres.Host == "" {
@@ -454,6 +466,18 @@ func (c *File) ApplyDefaults() {
 		if c.Hosts[i].Port == 0 {
 			c.Hosts[i].Port = DefaultHostPort
 		}
+	}
+}
+
+// ProxyOverlayFromEnv is whether TESTENV_PROXY_OVERLAY asks for the proxy
+// overlay. Default citest leaves it unset: peers dial versiond-router:8080
+// directly. The overlay rerun puts the proxy in front of that port.
+func ProxyOverlayFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(ProxyOverlayEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -598,6 +622,42 @@ func OnChainIdentityHosts(c *File) []HostCfg {
 	return identities
 }
 
+// PostgresServiceFor is the Postgres service (and PGHOST) h stores in. With
+// PerParticipant every on-chain identity has its own service, shared by its
+// replicas; otherwise all hosts use Postgres.Host.
+func PostgresServiceFor(c *File, h HostCfg) string {
+	if c == nil {
+		return ""
+	}
+	if !c.Postgres.PerParticipant {
+		return c.Postgres.Host
+	}
+	name := VersiondKeyName(c, h)
+	for _, p := range OnChainIdentityHosts(c) {
+		if VersiondKeyName(c, p) == name {
+			return DefaultPostgresHost + "-" + p.ID
+		}
+	}
+	return DefaultPostgresHost + "-" + h.ID
+}
+
+// PostgresServices lists every Postgres service of the stack, in roster order.
+// It is empty when Postgres is disabled.
+func PostgresServices(c *File) []string {
+	if c == nil || !c.Postgres.Enabled {
+		return nil
+	}
+	if !c.Postgres.PerParticipant {
+		return []string{c.Postgres.Host}
+	}
+	identities := OnChainIdentityHosts(c)
+	out := make([]string, 0, len(identities))
+	for _, h := range identities {
+		out = append(out, PostgresServiceFor(c, h))
+	}
+	return out
+}
+
 // KeyNameReplicaCount is how many containers load h's KEY_NAME. More than one
 // means h is part of a replicated (HA) identity.
 func KeyNameReplicaCount(c *File, h HostCfg) int {
@@ -690,6 +750,10 @@ func (c *File) Validate() error {
 	if c.Versiond.Mode == VersiondModeSingle && c.Postgres.Enabled {
 		return errors.New("versiond.mode single must use postgres.enabled: false (file payload fallback); use mode multi for shared Postgres")
 	}
+	hostIDs := make(map[string]bool, len(c.Hosts))
+	for _, h := range c.Hosts {
+		hostIDs[h.ID] = true
+	}
 	seenMLNodes := make(map[string]struct{}, len(c.MockOpenAI.Nodes))
 	for i, node := range c.MockOpenAI.Nodes {
 		if strings.TrimSpace(node.Name) == "" {
@@ -706,6 +770,9 @@ func (c *File) Validate() error {
 		}
 		if node.HTTPStatus != 0 && (node.HTTPStatus < 400 || node.HTTPStatus > 599) {
 			return fmt.Errorf("mock_openai.nodes[%d] http_status must be between 400 and 599", i)
+		}
+		if node.Host != "" && !hostIDs[node.Host] {
+			return fmt.Errorf("mock_openai.nodes[%d].host %q is not a configured host", i, node.Host)
 		}
 		seenMLNodes[node.Name] = struct{}{}
 	}
