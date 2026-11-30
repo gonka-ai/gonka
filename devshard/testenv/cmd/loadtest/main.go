@@ -25,7 +25,37 @@ func main() {
 	loadDataset := flag.String("load-dataset", "", "JSONL dataset with captured client requests and ML responses")
 	metricsInterval := flag.Duration("metrics-interval", time.Second, "process and escrow metrics sampling interval (minimum 100ms)")
 	runTimeout := flag.Duration("timeout", 0, "overall run timeout; default: workload + drain + 10m, at least 20m")
+	strictXFail := flag.Bool("strict-xfail", false, "fail the run when a known_bug case passes (XPASS)")
+	checkHistory := flag.String("check-history", "", "file of outcomes judged across runs: known_bug XPASS runs in a row, max_pending_age repeats; default: check-history.json beside the run directory")
+	reportDir := flag.String("report", "", "rebuild report.md of an existing run directory and print it, without running")
+	recheckDir := flag.String("recheck", "", "judge every check of an existing run directory again from its saved inputs, rewrite assertions.json, invariants.json and report.md, and print the report, without a stack")
 	flag.Parse()
+	if *recheckDir != "" {
+		passed, notes, err := loadtest.EvaluateSavedRun(*recheckDir, *strictXFail, *checkHistory)
+		if err != nil {
+			log.Fatal(err)
+		}
+		for _, note := range notes {
+			log.Printf("loadtest: recheck: %s", note)
+		}
+		report, err := loadtest.WriteReport(*recheckDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Print(report)
+		if !passed {
+			os.Exit(1)
+		}
+		return
+	}
+	if *reportDir != "" {
+		report, err := loadtest.WriteReport(*reportDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Print(report)
+		return
+	}
 	if *scenarioPath == "" {
 		log.Fatal("provide -scenario")
 	}
@@ -64,7 +94,14 @@ func main() {
 		KeepStack:       *keepStack,
 		LoadDataset:     *loadDataset,
 		MetricsInterval: *metricsInterval,
+		StrictXFail:     *strictXFail,
+		CheckHistory:    *checkHistory,
 	})
+	if report, reportErr := loadtest.WriteReport(*outputDir); reportErr != nil {
+		log.Printf("loadtest: no report: %v", reportErr)
+	} else {
+		fmt.Println(report)
+	}
 	if err != nil {
 		if result.Summary.Requests > 0 {
 			printSummary(result, false)
@@ -98,6 +135,7 @@ func printSummary(result loadtest.RunResult, passed bool) {
 	fmt.Fprintf(os.Stdout, "  failed:          %d\n", summary.Failed)
 	fmt.Fprintf(os.Stdout, "  dropped:         %d\n", summary.Dropped)
 	fmt.Fprintf(os.Stdout, "  error rate:      %.2f%%\n", summary.ErrorRate*100)
+	fmt.Fprintf(os.Stdout, "  dropped rate:    %.2f%%\n", summary.DroppedRate*100)
 	fmt.Fprintln(os.Stdout)
 
 	fmt.Fprintln(os.Stdout, "Latency")
@@ -121,6 +159,7 @@ func printSummary(result loadtest.RunResult, passed bool) {
 		fmt.Fprintf(os.Stdout, "  finished:         %d\n", terminal.Finished)
 		fmt.Fprintf(os.Stdout, "  orphaned:         %d\n", terminal.Orphaned)
 		fmt.Fprintf(os.Stdout, "  ghost:            %d\n", terminal.Ghost)
+		fmt.Fprintf(os.Stdout, "  ghost excluded:   %d\n", terminal.GhostExcluded)
 		fmt.Fprintf(os.Stdout, "  total:             %d\n", terminal.Total)
 		fmt.Fprintf(os.Stdout, "  ghost rate:       %.2f%%\n", terminal.GhostRate*100)
 		statuses := formatIntCounts(terminal.Statuses)
@@ -134,8 +173,6 @@ func printSummary(result loadtest.RunResult, passed bool) {
 	fmt.Fprintln(os.Stdout)
 
 	printMLNodeStats(result.MLStats)
-	fmt.Fprintln(os.Stdout)
-	printGatewayStateSizes(result.GatewayState)
 	fmt.Fprintln(os.Stdout)
 	printAccounting(result.Accounting)
 	printMetricsSummary(result.Metrics, summary.Completed)
@@ -249,17 +286,6 @@ func printMLNodeStats(stats map[string]loadtest.MLNodeStats) {
 	}
 }
 
-func printGatewayStateSizes(sizes loadtest.GatewayStateSizes) {
-	fmt.Fprintln(os.Stdout, "Gateway state")
-	fmt.Fprintln(os.Stdout, "-------------")
-	fmt.Fprintf(os.Stdout, "  diff history:        %d\n", sizes.Diffs)
-	fmt.Fprintf(os.Stdout, "  diff payload:        %.3f MiB (%d bytes)\n", sizes.DiffsMB, sizes.DiffsBytes)
-	fmt.Fprintf(os.Stdout, "  signature nonces:    %d\n", sizes.SignatureNonces)
-	fmt.Fprintf(os.Stdout, "  nonce states:        %d\n", sizes.NonceStates)
-	fmt.Fprintf(os.Stdout, "  pending transactions: %d\n", sizes.PendingTxs)
-	fmt.Fprintf(os.Stdout, "  applied tx keys:     %d\n", sizes.AppliedTxKeys)
-}
-
 func formatIntCounts(counts map[string]int) string {
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
@@ -311,10 +337,7 @@ func printMetricsSummary(summary loadtest.MetricsSummary, completed int) {
 		if escrow.LastNonce != nil {
 			last = fmt.Sprint(*escrow.LastNonce)
 		}
-		fmt.Fprintf(os.Stdout, "  escrow=%s nonce=%s -> %s samples=%d max retained diffs=%d payload=%.3f MiB max signature nonces=%d\n", escrow.EscrowID, first, last, escrow.Samples, escrow.MaxDiffs, float64(escrow.MaxDiffBytes)/(1<<20), escrow.MaxSignatureNonces)
-		if escrow.First != nil && escrow.Last != nil {
-			fmt.Fprintf(os.Stdout, "    diffs=%d -> %d signatures=%d -> %d nonce states=%d -> %d applied tx keys=%d -> %d pending txs=%d -> %d\n", escrow.First.Diffs, escrow.Last.Diffs, escrow.First.SignatureNonces, escrow.Last.SignatureNonces, escrow.First.NonceStates, escrow.Last.NonceStates, escrow.First.AppliedTxKeys, escrow.Last.AppliedTxKeys, escrow.First.PendingTxs, escrow.Last.PendingTxs)
-		}
+		_, _ = fmt.Fprintf(os.Stdout, "  escrow=%s nonce=%s -> %s\n", escrow.EscrowID, first, last)
 	}
 	if len(summary.CollectionErrors) > 0 {
 		fmt.Fprintf(os.Stdout, "  collection/artifact errors: %d (see metrics-summary.json)\n", len(summary.CollectionErrors))
