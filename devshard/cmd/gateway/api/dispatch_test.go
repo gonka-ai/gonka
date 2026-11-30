@@ -161,11 +161,12 @@ type appliedReply struct {
 
 // recordingSession records the order of the calls a dispatch makes and what each was handed.
 type recordingSession struct {
-	calls    []string
-	sent     *user.PreparedInference
-	stream   io.Writer
-	receipts int
-	applied  appliedReply
+	calls         []string
+	appliedNonces map[uint64]bool
+	sent          *user.PreparedInference
+	stream        io.Writer
+	receipts      int
+	applied       appliedReply
 
 	caughtUp *user.PreparedInference
 
@@ -207,7 +208,10 @@ func (s *recordingSession) UnpinPendingFinish(uint64) {
 	s.calls = append(s.calls, "UnpinPendingFinish")
 }
 
-func (s *recordingSession) IsNonceFinished(uint64) bool        { return true }
+func (s *recordingSession) IsNonceFinished(uint64) bool { return true }
+func (s *recordingSession) IsNonceCanonicalFinished(nonce uint64) bool {
+	return s.appliedNonces[nonce]
+}
 func (s *recordingSession) HostParticipantKeyList() []string   { return []string{"hostA", "hostB"} }
 func (s *recordingSession) RewindHostCatchUp(int, string) bool { return true }
 
@@ -599,6 +603,21 @@ func (h *flushingHost) executorProof(nonce uint64) ([]byte, int64, *types.MsgFin
 }
 
 // Test flow:
+//  1. Build an `escrowTarget` over a session that reports every nonce as finished and only nonce 4 as canonically finished.
+//  2. Ask the target whether nonces 3 and 4 are canonically finished.
+//  3. Assert nonce 3 answers false, so the timeout gate does not read the queued Finish, and nonce 4 answers true.
+func TestTheTargetsTimeoutGateReadsTheCanonicalFinish(t *testing.T) {
+	target := escrowTarget{session: &recordingSession{appliedNonces: map[uint64]bool{4: true}}}
+
+	if target.NonceCanonicalFinished(3) {
+		t.Error("NonceCanonicalFinished(3) = true for a nonce with only a queued Finish, want false")
+	}
+	if !target.NonceCanonicalFinished(4) {
+		t.Error("NonceCanonicalFinished(4) = false for a nonce with an applied Finish, want true")
+	}
+}
+
+// Test flow:
 //  1. Send a prepared nonce through a real session backed by two `flushingHost`s that finish the inference.
 //  2. Assert `target.Send` succeeds.
 //  3. Assert `target.NonceFinished` reports true afterward.
@@ -807,4 +826,37 @@ func TestSendReportsAnUnavailableLocalRootAsTheGatewaysOwnFault(t *testing.T) {
 	if !errors.Is(err, engine.ErrLocalRootUnavailable) || errors.Is(err, engine.ErrStateRootDivergence) {
 		t.Fatalf("Send = %v, want ErrLocalRootUnavailable and not ErrStateRootDivergence", err)
 	}
+}
+
+// Test flow:
+//  1. Send a prepared nonce through a `recordingSession` whose reply carries a Finish for another nonce and one for the sent nonce.
+//  2. Read the response's `FinishTx`, then send again with a reply carrying only the other nonce's Finish.
+//  3. Assert the first is the sent nonce's Finish marshalled from the reply's mempool, and the second is nil.
+func TestAResponseCarriesTheFinishItsReplyCarriedForItsNonce(t *testing.T) {
+	t.Parallel()
+	session, _ := newLiveSession(t)
+	prepared := prepareNonce(t, session)
+	finishFor := func(nonce uint64) *types.DevshardTx {
+		return &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: &types.MsgFinishInference{InferenceId: nonce, EscrowId: liveEscrowID}}}
+	}
+	other := finishFor(prepared.Nonce() + 1)
+	reply := &host.HostResponse{Mempool: []*types.DevshardTx{other, finishFor(prepared.Nonce())}}
+
+	response, err := escrowTarget{session: &recordingSession{reply: reply}}.Send(context.Background(), prepared, io.Discard, nil)
+	if err != nil {
+		t.Fatalf("Send = %v, want nil", err)
+	}
+	withoutOwn, err := escrowTarget{session: &recordingSession{reply: &host.HostResponse{Mempool: []*types.DevshardTx{other}}}}.Send(context.Background(), prepared, io.Discard, nil)
+	if err != nil {
+		t.Fatalf("Send = %v, want nil", err)
+	}
+
+	if got, want := response.FinishTx(), user.MarshalFinishTx(reply.Mempool, prepared.Nonce()); len(want) == 0 || !bytes.Equal(got, want) {
+		t.Errorf("FinishTx = %x, want the sent nonce's Finish %x", got, want)
+	}
+	if got := withoutOwn.FinishTx(); got != nil {
+		t.Errorf("FinishTx = %x, want nil for a reply without the sent nonce's Finish", got)
+	}
+	response.ReleaseFinish()
+	withoutOwn.ReleaseFinish()
 }

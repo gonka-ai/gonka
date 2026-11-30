@@ -7,21 +7,103 @@ import (
 	"fmt"
 	"strconv"
 
+	"devshard/cmd/gateway/accounting"
 	"devshard/cmd/gateway/chain"
+	"devshard/gatewayprotocol/settlement"
 	"devshard/signing"
 	"devshard/state"
 	"devshard/types"
+	"devshard/user"
 )
 
 // Finalize collects host signatures, so a non-resident escrow is rehydrated with a serving session.
 func (r *Registry) Finalize(ctx context.Context, escrowID string) error {
 	return r.withServingSession(ctx, escrowID, func(session EscrowSession) error {
 		if err := session.Finalize(ctx); err != nil {
+			if errors.Is(err, user.ErrInferenceCompletionPending) {
+				return fmt.Errorf("%w: %w", chain.ErrDevshardBusy, err)
+			}
+			return err
+		}
+		r.clearCompletions(escrowID)
+		r.observeFinalized(escrowID, session)
+		return nil
+	})
+}
+
+// FinalizeForced finalizes without waiting on the completion journal and returns the nonces it finalized past while unresolved.
+func (r *Registry) FinalizeForced(ctx context.Context, escrowID string) ([]uint64, error) {
+	var unresolved []uint64
+	err := r.withServingSession(ctx, escrowID, func(session EscrowSession) error {
+		var err error
+		if unresolved, err = r.finalizeDetached(ctx, escrowID, session); err != nil {
 			return err
 		}
 		r.observeFinalized(escrowID, session)
 		return nil
 	})
+	return unresolved, err
+}
+
+func (r *Registry) finalizeDetached(ctx context.Context, escrowID string, session EscrowSession) ([]uint64, error) {
+	served := session.UserSession()
+	if served == nil || r.completions == nil {
+		return nil, session.Finalize(ctx)
+	}
+	var unresolved []uint64
+	if session.Phase() != types.PhaseSettlement {
+		unresolved = r.unresolvedCompletions(escrowID, session)
+	}
+	served.SetInferenceCompletionStore(nil)
+	defer served.SetInferenceCompletionStore(r.completions)
+	if err := session.Finalize(ctx); err != nil {
+		return nil, err
+	}
+	r.clearCompletions(escrowID)
+	return unresolved, nil
+}
+
+func (r *Registry) unresolvedCompletions(escrowID string, session EscrowSession) []uint64 {
+	entries, err := r.completions.ListInferenceCompletions(escrowID)
+	if err != nil {
+		r.narrateCompletionsFailed(escrowID, err)
+		return nil
+	}
+	var unresolved []uint64
+	for _, entry := range entries {
+		if record, tracked := session.Inference(entry.Nonce); tracked && !completionResolved(record.Status) {
+			unresolved = append(unresolved, entry.Nonce)
+		}
+	}
+	return unresolved
+}
+
+func completionResolved(status types.InferenceStatus) bool {
+	return accounting.FinishApplied(status) || status == types.StatusTimedOut
+}
+
+func (r *Registry) clearCompletions(escrowID string) {
+	if r.completions == nil {
+		return
+	}
+	entries, err := r.completions.ListInferenceCompletions(escrowID)
+	if err != nil {
+		r.narrateCompletionsFailed(escrowID, err)
+		return
+	}
+	var failures []error
+	for _, entry := range entries {
+		failures = append(failures, r.completions.DeleteInferenceCompletion(escrowID, entry.Nonce))
+	}
+	if err := errors.Join(failures...); err != nil {
+		r.narrateCompletionsFailed(escrowID, err)
+	}
+}
+
+func (r *Registry) narrateCompletionsFailed(escrowID string, err error) {
+	if r.narrator != nil {
+		r.narrator.CompletionJournalFailed(escrowID, err)
+	}
 }
 
 func (r *Registry) withServingSession(ctx context.Context, escrowID string, work func(EscrowSession) error) error {
@@ -72,17 +154,17 @@ func (r *Registry) observeFinalized(escrowID string, session EscrowSession) {
 }
 
 // BuildSettlement rehydrates a non-resident escrow read-only: the payload comes entirely from local storage.
-func (r *Registry) BuildSettlement(ctx context.Context, escrowID string) (chain.SettlementInput, error) {
+func (r *Registry) BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error) {
 	if session, release, held := r.HoldSettlement(escrowID); held {
 		defer release()
 		return r.buildSettlement(escrowID, session)
 	}
 	if r.readOnlySessions == nil {
-		return chain.SettlementInput{}, fmt.Errorf("escrow %s: no read-only session factory", escrowID)
+		return settlement.Message{}, fmt.Errorf("escrow %s: no read-only session factory", escrowID)
 	}
 	session, err := r.readOnlySessions(ctx, escrowID)
 	if err != nil {
-		return chain.SettlementInput{}, fmt.Errorf("rehydrating read-only session for escrow %s: %w", escrowID, err)
+		return settlement.Message{}, fmt.Errorf("rehydrating read-only session for escrow %s: %w", escrowID, err)
 	}
 	input, buildErr := r.buildSettlement(escrowID, session)
 	return input, errors.Join(buildErr, session.Close())
@@ -103,80 +185,41 @@ func (r *Registry) Inspect(ctx context.Context, escrowID string) (EscrowSession,
 	return session, func() { _ = session.Close() }, nil
 }
 
-func (r *Registry) buildSettlement(escrowID string, session EscrowSession) (chain.SettlementInput, error) {
+func (r *Registry) buildSettlement(escrowID string, session EscrowSession) (settlement.Message, error) {
 	numericID, err := strconv.ParseUint(escrowID, 10, 64)
 	if err != nil {
-		return chain.SettlementInput{}, fmt.Errorf("escrow id %q is not numeric: %w", escrowID, err)
+		return settlement.Message{}, fmt.Errorf("escrow id %q is not numeric: %w", escrowID, err)
 	}
 	nonce := session.Nonce()
 	snapshot := session.SnapshotState()
-	signatures, shortfall := session.SettlementSignatures(nonce)
-	if shortfall != nil {
-		signatures = session.SignaturesAt(nonce)
-	}
-	payload, err := state.BuildSettlement(escrowID, snapshot, signatures, nonce)
+	signatures, err := settlement.ChooseSignatures(session, nonce, len(snapshot.Group))
 	if err != nil {
-		return chain.SettlementInput{}, fmt.Errorf("building settlement for escrow %s: %w", escrowID, err)
+		return settlement.Message{}, fmt.Errorf("choosing settlement signatures for escrow %s: %w", escrowID, err)
 	}
-	hostStats := statsPerPresentSlot(payload.HostStats)
+	payload, err := state.BuildSettlement(escrowID, snapshot, signatures.BySlot, nonce)
+	if err != nil {
+		return settlement.Message{}, fmt.Errorf("building settlement for escrow %s: %w", escrowID, err)
+	}
+	hostStats := settlement.PresentStats(payload.HostStats)
 	verified := *payload
 	verified.HostStats = hostStats
-	if unverifiable := cmp.Or(settlementUnverifiable(verified, snapshot), shortfall); unverifiable != nil && r.narrator != nil {
+	if unverifiable := cmp.Or(settlementUnverifiable(verified, snapshot), signatures.Shortfall); unverifiable != nil && r.narrator != nil {
 		r.narrator.SettlementUnverifiable(escrowID, nonce, unverifiable)
 	}
-	hostStatsHash, err := state.ComputeHostStatsHash(hostStats)
+	root, err := settlement.Root(verified)
 	if err != nil {
-		return chain.SettlementInput{}, fmt.Errorf("hashing host stats for escrow %s: %w", escrowID, err)
+		return settlement.Message{}, fmt.Errorf("hashing host stats for escrow %s: %w", escrowID, err)
 	}
-	return chain.SettlementInput{
-		EscrowID: numericID,
-		StateRoot: state.ComputeStateRootFromRestHash(
-			hostStatsHash, payload.RestHash, payload.Fees, types.PhaseSettlement, payload.StateRootAndProtocolVersion),
-		Nonce:     payload.Nonce,
-		RestHash:  payload.RestHash,
-		HostStats: settlementHostStats(hostStats),
-		SlotSigs:  settlementSlotSigs(payload.Signatures),
-		Fees:      payload.Fees,
-		Version:   payload.StateRootAndProtocolVersion,
+	return settlement.Message{
+		EscrowID:       numericID,
+		StateRoot:      root,
+		Nonce:          payload.Nonce,
+		RestHash:       payload.RestHash,
+		HostStats:      settlement.HostStatsBySlot(hostStats),
+		SlotSignatures: settlement.SignaturesBySlot(payload.Signatures),
+		Fees:           payload.Fees,
+		Version:        payload.StateRootAndProtocolVersion,
 	}, nil
-}
-
-func statsPerPresentSlot(perSlot map[uint32]*types.HostStats) map[uint32]*types.HostStats {
-	present := make(map[uint32]*types.HostStats, len(perSlot))
-	for slotID, hostStats := range perSlot {
-		if hostStats == nil {
-			continue
-		}
-		present[slotID] = hostStats
-	}
-	return present
-}
-
-func settlementHostStats(perSlot map[uint32]*types.HostStats) []chain.SettlementHostStat {
-	stats := make([]chain.SettlementHostStat, 0, len(perSlot))
-	for _, slotID := range sortedKeys(perSlot) {
-		hostStats := perSlot[slotID]
-		stats = append(stats, chain.SettlementHostStat{
-			SlotID:               slotID,
-			Missed:               hostStats.Missed,
-			Invalid:              hostStats.Invalid,
-			Cost:                 hostStats.Cost,
-			RequiredValidations:  hostStats.RequiredValidations,
-			CompletedValidations: hostStats.CompletedValidations,
-			Validated:            hostStats.Validated,
-			Finished:             hostStats.Finished,
-			Assigned:             hostStats.Assigned,
-		})
-	}
-	return stats
-}
-
-func settlementSlotSigs(perSlot map[uint32][]byte) []chain.SettlementSlotSig {
-	sigs := make([]chain.SettlementSlotSig, 0, len(perSlot))
-	for _, slotID := range sortedKeys(perSlot) {
-		sigs = append(sigs, chain.SettlementSlotSig{SlotID: uint64(slotID), Signature: perSlot[slotID]})
-	}
-	return sigs
 }
 
 // settlementUnverifiable reports what the chain would refuse. See README.md, "Settlement and inspection".

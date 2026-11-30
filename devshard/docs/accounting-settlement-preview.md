@@ -2,7 +2,7 @@
 
 A settlement submits `MsgSettleDevshardEscrow`, and the part of it that concerns a host is one `host_stats` entry per slot: `slot_id`, `missed`, `invalid`, `cost`, `required_validations`, `completed_validations`, `validated`, `finished`, and (v7+) `assigned`.
 
-Both gateway binaries expose participant accounting at these endpoints.
+The gateway exposes participant accounting at these endpoints.
 
 ```
 GET /api/v1/epochs/{epoch}/participants
@@ -11,18 +11,15 @@ GET /api/v1/epochs/{epoch}/participants/{participant}
 
 ## Where each number comes from
 
-| Settlement field | `devshardctl` participant record | `cmd/gateway` participant record |
-|---|---|---|
-| `missed` | `protocol_misses` | `protocol_misses` |
-| `invalid` | `protocol_invalid` | `protocol_invalid` |
-| `required_validations` | `required_validations` | `required_validations` |
-| `completed_validations` | `completed_validations` | `completed_validations` |
-| `validated` | `protocol_validated` | — |
-| `finished` | `protocol_finished` | — |
-| `cost` | — | `chain_cost` |
-| `assigned` (v7+) | — | — |
+| Settlement field | Gateway participant record |
+|---|---|
+| `missed` | `protocol_misses` |
+| `invalid` | `protocol_invalid` |
+| `required_validations` | `required_validations` |
+| `completed_validations` | `completed_validations` |
+| `cost` | `chain_cost` |
 
-The new gateway exposes the raw per-slot host statistics through its admin endpoint `GET /devshard/{id}/v1/debug/state`. Its participant field `assigned_nonces` measures the slot's share of all nonces. The settlement field `assigned` counts accepted inference starts.
+The admin endpoint `GET /devshard/{id}/v1/debug/state` exposes the raw per-slot host statistics, including `Validated`, `Finished` and `Assigned`. The settlement field `assigned` counts accepted inference starts. The participant field `assigned_nonces` measures the slot's share of all nonces.
 
 The state machine records a miss when a timeout applies to the executor slot and an invalid inference when a validator's verdict applies. A successful sampled replay increases `validated`, a challenge can decrease it, and a rejected challenge restores it. The host's reward for serving inferences accumulates in `cost`.
 

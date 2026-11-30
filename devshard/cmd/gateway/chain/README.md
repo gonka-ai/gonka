@@ -8,7 +8,7 @@ Every read from the network and every transaction the gateway signs passes throu
 
 - **The transaction client** (`txclient.go`, `tx_build.go`, `protoencode.go`, `grpc.go`) — build, sign, broadcast, confirm. A transaction is not assumed to have landed because it was accepted.
 - **The phase observer** (`observer.go`, `observer_fetch.go`, `observer_preservation.go`, `observer_publish.go`, `observer_health.go`, `snapshot.go`) — polls the network's public API and publishes an immutable `PhaseSnapshot`: the epoch, its phase, which participants are preserved through proof-of-compute, the host weights the capacity model scales by, and the context window governance gives each model.
-- **Escrow queries and settlement encoding** (`escrow_query.go`, `settlement.go`).
+- **Escrow queries and the busy sentinel** (`escrow_query.go`, `settlement.go`). The settle message and its encoding live in [`devshard/gatewayprotocol`](../../../gatewayprotocol/README.md).
 - **Protocol versions** (`versions.go`) — the gateway serves exactly one, fixed at build time.
 
 ## Boundaries
@@ -69,11 +69,11 @@ Every read the observer makes through the chain client — the two fallback read
 | --- | --- | --- |
 | all | outside a blocking phase (the completed window of a confirmation PoC included), during the confirmation-PoC grace period, and during the lead window before a PoC while the chain holds no snapshot for it | every node |
 | snapshot | the chain holds a preserved-nodes snapshot whose episode anchor matches | the nodes that snapshot lists |
-| legacy | anything else, a failed read included | nodes whose second timeslot allocation is set |
+| legacy | anything else, a failed read included (except in the lead window, below) | nodes whose second timeslot allocation is set |
 
 The anchor a snapshot must match is the confirmation-PoC trigger height or the epoch's PoC start height, depending on which reason blocked requests; zero skips the anchor check. During the confirmation-PoC grace period the matching snapshot intentionally does not exist yet, which is why that case falls to *all* rather than to *legacy*. The lead window (see below) is the same case: the chain samples a PoC's snapshot in the block that starts it, so before that block the chain answers "no snapshot for this episode" and the rule that held before the window, *all*, carries on.
 
-A chain that answers "no snapshot for this episode" is a different thing from one that could not be reached, and only the second is an error — a non-fatal one: the preserved-set view falls back to the legacy rule for that poll, and the failure is recorded in `LastError`.
+A chain that answers "no snapshot for this episode" is a different thing from one that could not be reached, and only the second is an error — a non-fatal one: the preserved-set view falls back to the legacy rule for that poll (to *all* inside the lead window), and the failure is recorded in `LastError`.
 
 ### The serving set narrows two blocks before a PoC
 
@@ -81,7 +81,7 @@ The chain announces the next PoC's start height (`epoch_stages.next_poc_start`, 
 
 A confirmation PoC is triggered by an event, not a known height, so it is not anticipated; its grace period is the chain's own lead. The lookahead narrows the set only once the chain holds the snapshot for the coming start height; until then a read that succeeds without a matching snapshot keeps *all*, because no host is taken into PoC before the start block and on a chain whose nodes carry the reset second timeslot flag the legacy rule keeps no host at all.
 
-A snapshot read that fails, or a gateway with no chain access, keeps the legacy rule, as everywhere else. From the start block on, a missing snapshot is a chain fault and falls to *legacy*, which is what that rule is for: a chain that never samples, or whose sampling failed.
+A snapshot read that fails inside the lead window keeps *all* for that poll, and `LastError` records the failure, because the legacy rule would weigh every escrow zero on a chain whose nodes carry the reset second timeslot flag. Outside the lead window a failed read, like a gateway with no chain access, keeps the legacy rule, as everywhere else. From the start block on, a missing snapshot is a chain fault and falls to *legacy*, which is what that rule is for: a chain that never samples, or whose sampling failed.
 
 ### PoC validation rejoins capable miners
 
@@ -131,7 +131,11 @@ A non-zero `CheckTx` code from `Broadcast` is `ErrTxRejected`: the node refused 
 
 ### How a message is encoded
 
-The two escrow messages are marshalled by the types generated from the chain's own `.proto`, so their wire layout tracks the chain by construction. Hand-laying those fields puts a money transaction's layout in a third place, edited in lockstep with the proto, or the settlement mis-encodes silently. `Marshal` cannot fail for these two messages — neither carries an `Any` nor a custom type — and the error is returned rather than dropped so a future field cannot make it silent.
+The two escrow messages are marshalled by the types generated from the chain's own `.proto`, so their wire layout tracks the chain by construction. The create message is marshalled here. The settle message is a `settlement.Message` that [`devshard/gatewayprotocol/settlementwire`](../../../gatewayprotocol/settlementwire/README.md) maps onto `MsgSettleDevshardEscrow` and marshals, and `tx_build.go` wraps its bytes. Hand-laying those fields puts a money transaction's layout in a third place, edited in lockstep with the proto, or the settlement mis-encodes silently.
+
+`Marshal` cannot fail for these two messages — neither carries an `Any` nor a custom type — and the error is returned rather than dropped so a future field cannot make it silent.
+
+The goldens under `testdata/txgold` hold the bytes of the create message and of each hand-encoded piece below for the fixed inputs the tests repeat; the settle message's goldens are in `settlementwire`. No generator writes them, so a golden changes only by hand and with a reason.
 
 Everything around the message is hand-encoded in `protoencode.go`: the `Any` wrapper, the secp256k1 pubkey, the `Fee`, a `SignerInfo` with a single `SIGN_MODE_DIRECT` mode, the `AuthInfo`, the `SignDoc` that gets hashed and signed, and the broadcastable `TxRaw`. The body is an unordered `TxBody` — field 1 the message, field 4 `unordered=true`, field 5 the `timeout_timestamp`. The tx hash is the upper-hex SHA-256 of the tx bytes, which is what lets it be recorded before the broadcast and compared against the hash the node returns.
 
