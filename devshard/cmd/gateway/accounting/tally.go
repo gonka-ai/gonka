@@ -2,7 +2,6 @@ package accounting
 
 // The three levels are the same shape, so each is the sum of the rows below it. See README.md.
 type nonceTotals struct {
-	// Exact signed Start counts and the fees they incurred.
 	AssignedInferences    uint64                    `json:"assigned_inferences,omitempty"`
 	InferenceFee          uint64                    `json:"inference_fee,omitempty"`
 	Assigned              uint64                    `json:"assigned_nonces"`

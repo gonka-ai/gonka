@@ -88,8 +88,7 @@ func TestA5_ErrorFinishMiss(t *testing.T) {
 	})
 	require.True(t, ok, "ERROR miss did not land (missed %d→? timed_out missing)", beforeMissed)
 
-	// Error-miss refunds ActualCost. Only Starts pay a fee; receipt/Finish,
-	// ErrorMiss and height-sync service diffs do not consume inference fees.
+	// Error-miss refunds ActualCost. Only Starts pay a fee; receipt/Finish, ErrorMiss and height-sync service diffs do not consume inference fees.
 	require.Greater(t, after.LatestNonce, before.LatestNonce)
 	var beforeAssigned, afterAssigned uint64
 	for _, hs := range before.HostStats {

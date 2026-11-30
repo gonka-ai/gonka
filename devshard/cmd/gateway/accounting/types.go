@@ -1,5 +1,4 @@
-// Package accounting tracks committed diffs and inference attempts separately.
-// Only applied Starts incur inference fees. See docs/accounting.md.
+// Package accounting tracks committed diffs and inference attempts separately. Only applied Starts incur inference fees. See docs/accounting.md.
 package accounting
 
 import (

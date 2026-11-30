@@ -94,8 +94,7 @@ func TestInferenceAccounting_AtomicRollbackAndPreview(t *testing.T) {
 	require.False(t, sm.CommitValidated(preview))
 }
 
-// The runtime's accounting does not depend on the build/routing label. Old
-// sessions must be served by their old binaries, not switched inside this one.
+// Old sessions keep their original binaries; the build label does not switch accounting rules.
 func TestInferenceAccounting_IsIndependentOfBuildLabel(t *testing.T) {
 	for _, version := range []string{"v7", "dev", "test-build"} {
 		t.Run(version, func(t *testing.T) {
@@ -167,8 +166,7 @@ func TestInferenceAccounting_ErrorAfterStart(t *testing.T) {
 			beforeRoot, err := sm.ComputeStateRoot()
 			require.NoError(t, err)
 			start := inferenceStart(1)
-			// The valid Start has already reserved funds, charged its fee and assigned
-			// its slot before this receipt for a nonexistent inference is rejected.
+			// Reject the receipt after Start has already reserved funds, charged the fee and counted the assignment.
 			badReceipt := txConfirm(&types.MsgConfirmStart{InferenceId: 999})
 			txs := []*types.DevshardTx{start, badReceipt}
 			if bestEffort {
@@ -254,8 +252,7 @@ func TestInferenceAccounting_ArithmeticLimits(t *testing.T) {
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					sm, user := newInferenceAccountingSM(t, 10000, types.DevshardStateRootAndProtocolVersion)
-					// Inject boundary values: legitimate escrow nonce caps cannot grow the
-					// counter this far, but the defensive arithmetic must still be atomic.
+					// Inject values unreachable under normal nonce caps to check overflow rollback.
 					sm.state.HostStats[1].AssignedInferences = tc.assigned
 					sm.state.Fees = tc.fees
 					before := sm.SnapshotState()

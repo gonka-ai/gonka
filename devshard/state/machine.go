@@ -1294,8 +1294,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	return nil
 }
 
-// The caller's mutation journal rolls the reservation, fee and assignment back
-// together, including failed previews and post-state-root mismatches.
+// The caller's mutation journal rolls the reservation, fee and assignment back together, including failed previews and post-state-root mismatches.
 func (sm *StateMachine) chargeInferenceLocked(slot uint32) error {
 	hs := sm.hostStatsForWriteLocked(slot)
 	if hs.AssignedInferences == ^uint64(0) || sm.state.Fees > ^uint64(0)-sm.state.Config.FeePerNonce {

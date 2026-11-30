@@ -22,8 +22,7 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 	config := testutil.DefaultConfig(3)
 	config.FeePerNonce = 7
 	live := setupStoredSessionWithConfig(t, store, initialBalance, config)
-	// This state machine never restarts or loads a snapshot. It is the reference
-	// for the recovered session, using exactly the same signed transaction log.
+	// Keep an uninterrupted reference state machine on the same signed transaction log.
 	uninterrupted := newTestStateMachine(t, escrowID, config, live.group, initialBalance, live.signer.Address(), live.verifier)
 	ctx := context.Background()
 	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt,
@@ -61,8 +60,7 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 	service()   // 6
 	require.NoError(t, live.Close())
 
-	// Reopen the database so the test exercises durable snapshot + journal
-	// recovery, rather than serializing a state and keeping the session alive.
+	// Reopen the database to recover the persisted snapshot and journal tail.
 	reopened, err := storage.NewSQLite(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })

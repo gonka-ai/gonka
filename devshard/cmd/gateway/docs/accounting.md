@@ -52,10 +52,7 @@ The kind is read from the receipt — `engine/settle.go`, `timeoutKind` — and 
 
 ### Service nonces
 
-Service nonces are free. `assigned_inferences`
-and `inference_fee` report signed Start counts and their fees; `assigned_nonces`
-continues to describe the diff log. Protocol miss and invalid-rate findings use
-the Start count. See [inference accounting](../../../docs/inference-accounting.md).
+Service nonces are free. `assigned_inferences` and `inference_fee` report signed Start counts and their fees; `assigned_nonces` continues to describe the diff log. Protocol miss and invalid-rate findings use the Start count. See [inference accounting](../../../docs/inference-accounting.md).
 
 Not every nonce carries an inference. The session composes a diff with no `StartInference` to keep the height-sync cadence, to submit a timeout or an error miss, to drain pending transactions, and to finalize the escrow. Each such diff spends a nonce without paying an inference fee. None of them has a disposition, so without a count of their own they would read as `unclassified`.
 
@@ -69,10 +66,7 @@ Not every nonce carries an inference. The session composes a diff with no `Start
 | `timeout` | `TimeoutInference` | `HandleTimeout` |
 | `flush` | anything else | `SyncHosts`, the pre-finalize and retirement flushes, the drain before a heartbeat span, an ack round with no ack left to carry |
 
-`service_fee` remains in the response for compatibility and is zero. Only
-applied Starts pay `FeePerNonce`; `inference_fee` reports that cost per slot.
-Finalize rounds and rounds after finalization remain classified separately,
-using the observed `FinalizeNonce` if the original finalize event was lost.
+`service_fee` remains in the response for compatibility and is zero. Only applied Starts pay `FeePerNonce`; `inference_fee` reports that cost per slot. Finalize rounds and rounds after finalization remain classified separately, using the observed `FinalizeNonce` if the original finalize event was lost.
 
 ## The surface
 

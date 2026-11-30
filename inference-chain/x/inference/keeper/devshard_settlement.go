@@ -313,8 +313,7 @@ func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) bo
 	return err == nil && resp != nil && len(resp.Grants) > 0
 }
 
-// devshardAssignedForSettlement retains the nonce upper bound as a sanity check,
-// but uses the signed Start count for the new protocol's statistical denominator.
+// devshardAssignedForSettlement retains the nonce upper bound as a sanity check, but uses the signed Start count for the new protocol's statistical denominator.
 func devshardAssignedForSettlement(version string, nonce, slotCount uint64, hs *types.DevshardSettlementHostStats) (uint64, error) {
 	upper, err := devshardAssignedUpperBoundForSlot(nonce, slotCount, hs.SlotId)
 	if err != nil {

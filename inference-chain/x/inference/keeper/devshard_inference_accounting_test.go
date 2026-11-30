@@ -64,8 +64,7 @@ func TestVerifyDevshardSettlement_InferenceFeeArithmeticLimits(t *testing.T) {
 		assigned, feePerInference, createFee, submittedFees uint64
 		overflow                                            bool
 	}{
-		// The submitted fee equals the wrapped uint64 result. Without checking the
-		// multiply high word / addition carry these signed settlements would pass.
+		// The fee matches the wrapped uint64 result, so only explicit overflow checks reject these settlements.
 		{name: "multiplication overflow", assigned: 2, feePerInference: 1 << 63, submittedFees: 0, overflow: true},
 		{name: "creation fee addition overflow", assigned: 1, feePerInference: math.MaxUint64, createFee: 1, submittedFees: 0, overflow: true},
 		{name: "largest valid product plus creation fee", assigned: 2, feePerInference: math.MaxUint64 / 2, createFee: 1, submittedFees: math.MaxUint64},

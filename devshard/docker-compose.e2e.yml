@@ -21,8 +21,7 @@ services:
       DEVSHARD_E2E_POSTGRES_IMAGE: ${DEVSHARD_E2E_POSTGRES_IMAGE:-postgres:18.1-bookworm}
       DEVSHARD_E2E_GOTESTSUM: ${DEVSHARD_E2E_GOTESTSUM:-gotest.tools/gotestsum@v1.13.0}
       DEVSHARD_E2E_DEBUG: ${DEVSHARD_E2E_DEBUG:-}
-      # A cold compile of the chain dependencies exceeds the 1 GiB /tmp tmpfs.
-      # Keep Go compiler scratch on the disk-backed repository mount instead.
+      # Cold chain builds exceed the 1 GiB /tmp tmpfs; keep compiler scratch on disk.
       GOTMPDIR: /repo/devshard/build/go-tmp
       GOMODCACHE: /go/pkg/mod
       GOCACHE: /root/.cache/go-build
