@@ -19,6 +19,7 @@ const (
 	DomainTimeoutVote       = "devshard.timeoutvote.v1"
 	DomainErrorMissVote     = "devshard.errormissvote.v1"
 	DomainChatFrame         = "devshard.chatframe.v1"
+	DomainChatFrameBatch    = "devshard.chatframe.batch.v1"
 )
 
 // signedPreimageDomain is the prefix CanonicalSignedBytes adds. Empty means the
@@ -30,6 +31,7 @@ var signedPreimageDomain = map[protoreflect.FullName]string{
 	"devshard.v1.TimeoutVoteContent":        DomainTimeoutVote,
 	"devshard.v1.ErrorMissVoteContent":      DomainErrorMissVote,
 	"devshard.v1.ChatFrameSignatureContent": DomainChatFrame,
+	"devshard.v1.ChatFrameBatchSignature":   DomainChatFrameBatch,
 }
 
 // SignedPreimageDomain is the domain tag CanonicalSignedBytes prefixes, or "".

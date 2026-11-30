@@ -145,6 +145,25 @@ message ChatFrameSignatureContent {
   uint64 token_count  = 4; // content tokens in that prefix
 }
 
+// ChatFrameBatchLeaf is one stream in a multiplexed signature. The leaf is
+// hashed into the Merkle tree. It is not itself a secp256k1 preimage.
+message ChatFrameBatchLeaf {
+  uint64 inference_id = 1;
+  bytes  content_hash = 2;
+  uint64 token_count  = 3;
+  bool   end          = 4; // this prefix is the tail
+}
+
+// ChatFrameBatchSignature is one signature over every stream a gateway
+// connection is batching. root is the Merkle root of ChatFrameBatchLeaf
+// values sorted by inference_id. CanonicalSignedBytes prefixes
+// "devshard.chatframe.batch.v1".
+message ChatFrameBatchSignature {
+  string escrow_id = 1;
+  uint64 tick      = 2;
+  bytes  root      = 3;
+}
+
 // StateSignatureContent is what a host signs for state attestation.
 message StateSignatureContent {
   bytes  state_root = 1;

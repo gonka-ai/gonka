@@ -129,6 +129,7 @@ type ChatFrameSigner struct {
 	chunk          hash.Hash
 	chunkOpen      uint64
 	group          [][]byte
+	chunkEnds      []uint64
 	prev           []byte
 	streamBytes    uint64
 	signedBytes    uint64
@@ -164,8 +165,37 @@ func (s *ChatFrameSigner) endChunk(timestampUnixMs int64) {
 	}
 	s.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
 	s.group = append(s.group, append([]byte(nil), s.chunk.Sum(nil)...))
+	s.chunkEnds = append(s.chunkEnds, s.streamBytes)
 	s.chunk = sha256.New()
 	s.chunkOpen = 0
+}
+
+// contentAt is the chunk-hash chain of the uncompressed prefix that ends at
+// cursor. cursor must be the end of a chunk absorbed since the previous
+// signature. Later chunks stay out of the hash.
+func (s *ChatFrameSigner) contentAt(cursor uint64) ([]byte, int, bool) {
+	if s == nil {
+		return nil, 0, false
+	}
+	n := 0
+	for n < len(s.chunkEnds) && s.chunkEnds[n] <= cursor {
+		n++
+	}
+	if n == 0 || s.chunkEnds[n-1] != cursor {
+		return nil, 0, false
+	}
+	return types.ChatFrameCombine(s.prev, s.group[:n]), n, true
+}
+
+// commitPrefix advances the chain to the prefix contentAt(cursor) names.
+// Chunks past that cursor stay unsigned.
+func (s *ChatFrameSigner) commitPrefix(n int, cursor uint64) []byte {
+	hash := append([]byte(nil), types.ChatFrameCombine(s.prev, s.group[:n])...)
+	s.prev = hash
+	s.group = append([][]byte(nil), s.group[n:]...)
+	s.chunkEnds = append([]uint64(nil), s.chunkEnds[n:]...)
+	s.signedBytes = cursor
+	return hash
 }
 
 // hasUnsigned reports bytes the last signature does not cover.
@@ -197,6 +227,7 @@ func (s *ChatFrameSigner) sign(tokenCount uint64, timestampUnixMs int64) ([]byte
 	}
 	s.prev = append([]byte(nil), contentHash...)
 	s.group = nil
+	s.chunkEnds = nil
 	s.signedBytes = s.streamBytes
 	s.signedPreimage = preimage
 	return sig, s.streamBytes, nil
