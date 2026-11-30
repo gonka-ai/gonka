@@ -2,23 +2,13 @@
 package timeoutclaim
 
 import (
-	"context"
-	"time"
-
 	"common/completionapi"
 
 	"devshard/host"
-	"devshard/user"
 )
 
 // NoSibling is host.NoSibling, the sibling a claim that needs none names.
 const NoSibling = host.NoSibling
-
-// Handler posts a timeout vote or an error-miss claim for an unfinished nonce; *user.Session satisfies it.
-type Handler interface {
-	HandleTimeout(ctx context.Context, nonce uint64, sendTime time.Time, payload *host.InferencePayload) (user.TimeoutResult, error)
-	HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, responsePayload []byte) (user.TimeoutResult, error)
-}
 
 // SiblingSource reports whether another nonce served the prompt a nonce's host refused; *user.Session satisfies it.
 type SiblingSource interface {
@@ -55,12 +45,4 @@ func ClaimSibling(nonce uint64, finishTx, responsePayload []byte, siblings []uin
 		}
 	}
 	return NoSibling, false
-}
-
-// Resolve claims an error miss when ClaimsMiss holds for finishTx and votes a timeout with payload otherwise.
-func Resolve(ctx context.Context, handler Handler, nonce uint64, sendTime time.Time, payload *host.InferencePayload, finishTx, responsePayload []byte) (user.TimeoutResult, error) {
-	if ClaimsMiss(finishTx) {
-		return handler.HandleErrorMiss(ctx, nonce, finishTx, responsePayload)
-	}
-	return handler.HandleTimeout(ctx, nonce, sendTime, payload)
 }
