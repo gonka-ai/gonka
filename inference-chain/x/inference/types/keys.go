@@ -134,30 +134,29 @@ var (
 	PoCChallengePrefix             = collections.NewPrefix(111)
 	PoCChallengeCommitPrefix       = collections.NewPrefix(112)
 	PoCChallengeValidationPrefix   = collections.NewPrefix(113)
-	// Append-only pass_count records keyed by version name. Survives delete of
-	// the matching approved-version row so a later re-approval cannot flip SPRT
-	// scoring. v0.2.17 left 114 unused; moving it hides rows an older binary
-	// already wrote.
-	DevshardVersionPoliciesPrefix = collections.NewPrefix(114)
-	// ConfirmationPoCCleanupCursorPrefix is the durable position of the
-	// bounded confirmation-prefix cleanup. It is not one of the regular
-	// pruner epoch fields. 115 is ASCII 's', the first byte of the "stats/"
-	// keys, so a collection that walks this prefix decodes those records.
-	// The cursor is one key. A counter must not live here.
+	// 114 stays unused. v0.2.17 reserved it and this branch does not fill it.
+	// ConfirmationPoCCleanupCursorPrefix is one key: the position of the
+	// bounded confirmation-prefix cleanup. 115 is ASCII 's', the first byte of
+	// the "stats/" keys, so a collection that walks this prefix decodes those
+	// records. The cursor does not walk. A map or a counter must not live here.
 	ConfirmationPoCCleanupCursorPrefix = collections.NewPrefix(115)
-	// Warm-key log (devshard key rotation): entries by (granter, id). The
-	// next-id counter is a string key, not prefix 115, for the stats reason
-	// above. The live entry id was 117 until v0.2.17 took 117-119.
-	WarmKeyLogPrefix       = collections.NewPrefix(116)
-	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
+	// 116 stays unused. The warm-key log used it before v0.2.17's prefixes
+	// were merged, and nothing on this upgrade has written it.
 	// Pending inbound bridge records by (epoch, id), and the epochs to re-check
-	// after a member is removed.
+	// after a member is removed. 117-119 belong to v0.2.17.
 	BridgePendingByEpochPrefix = collections.NewPrefix(117)
 	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
-	// Live warm-key entry id per (granter, grantee). 117 is the bridge index.
-	WarmKeyLivePrefix = collections.NewPrefix(120)
-	// 114-119 are taken. Key links stay at 144, where v0.2.17 put them.
+	// This branch continues after that block. Version policies are append-only
+	// pass_count records keyed by version name. Moving the prefix hides rows
+	// an older binary already wrote.
+	DevshardVersionPoliciesPrefix = collections.NewPrefix(120)
+	// Warm-key log: entries by (granter, id), and the live entry id per
+	// (granter, grantee). The next-id counter is a string key, not prefix 115.
+	WarmKeyLogPrefix       = collections.NewPrefix(121)
+	WarmKeyLivePrefix      = collections.NewPrefix(122)
+	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
+	// Key links stay at 144, where v0.2.17 put them.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	ParamsKey            = []byte("p_inference")
 )
