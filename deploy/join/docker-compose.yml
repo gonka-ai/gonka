@@ -362,5 +362,9 @@ networks:
     name: ${PROXY_POLICY_FRONT_NETWORK:-gonka-proxy-policy-front}
     internal: true
 
+configs:
+  versiond-router-scrape:
+    content: "scrape_configs: []"
+
 volumes:
   proxy-router-state:

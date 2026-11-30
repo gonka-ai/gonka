@@ -85,13 +85,21 @@ jq -e '
   (.services.router.volumes | length == 1)
 ' "$tmpdir/slot-endpoints.json" >/dev/null
 
-router_scrape=$(awk '
-  /job_name: versiond-router/ { capture = 1 }
-  capture { print }
-  capture && /refresh_interval:/ { exit }
-' "$script_dir/observability/prometheus.yml")
-grep -q -- '- versiond-router-metrics' <<<"$router_scrape"
-grep -q 'port: 8405' <<<"$router_scrape"
+docker compose --project-directory "$script_dir" \
+    -f "$script_dir/docker-compose.yml" -f "$script_dir/docker-compose.observability.yml" \
+    config --format json >"$tmpdir/observability.json"
+jq -e '
+  .configs["versiond-router-scrape"].content == "scrape_configs: []" and
+  any(.services.prometheus.configs[]; .source == "versiond-router-scrape" and
+    .target == "/etc/prometheus/versiond-router.yml")
+' "$tmpdir/observability.json" >/dev/null
+
+docker compose --project-directory "$script_dir" \
+    -f "$script_dir/docker-compose.yml" -f "$script_dir/docker-compose.versiond.yml" \
+    -f "$script_dir/docker-compose.observability.yml" config --format json |
+    jq -er '.configs["versiond-router-scrape"].content' >"$tmpdir/router-scrape.yml"
+grep -q -- '- versiond-router-metrics' "$tmpdir/router-scrape.yml"
+grep -q 'port: 8405' "$tmpdir/router-scrape.yml"
 
 # Children inherit versiond's environment. Base (non-HA) and a remote HA host
 # Peer RPC shares the public ports: no separate port is published or passed.

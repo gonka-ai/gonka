@@ -193,6 +193,19 @@ services:
         aliases:
           - versiond-routing-oracle
 
+configs:
+  versiond-router-scrape:
+    content: |
+      scrape_configs:
+        - job_name: versiond-router
+          metrics_path: /metrics
+          dns_sd_configs:
+            - names:
+                - versiond-router-metrics
+              type: A
+              port: 8405
+              refresh_interval: 15s
+
 networks:
   versiond-router-front:
     name: ${VERSIOND_ROUTER_FRONT_NETWORK:-gonka-versiond-router-front}

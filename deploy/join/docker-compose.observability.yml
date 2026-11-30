@@ -42,6 +42,9 @@ services:
   prometheus:
     container_name: prometheus
     image: prom/prometheus:v3.11.3
+    configs:
+      - source: versiond-router-scrape
+        target: /etc/prometheus/versiond-router.yml
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
