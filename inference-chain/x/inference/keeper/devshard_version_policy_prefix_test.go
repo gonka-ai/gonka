@@ -14,7 +14,7 @@ import (
 // devshardVersionPoliciesNamespace is the on-chain prefix byte for version
 // policies. It is a literal, not DevshardVersionPoliciesPrefix, so moving that
 // constant hides rows written by an older binary. A miss scores as DERIVED.
-const devshardVersionPoliciesNamespace = 114
+const devshardVersionPoliciesNamespace = 120
 
 func TestVersionPolicyPrefix_ReadsLiteralNamespace(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
@@ -45,7 +45,7 @@ func TestVersionPolicyPrefix_ReadsLiteralNamespace(t *testing.T) {
 
 	got, found, err := k.GetVersionPolicy(ctx, name)
 	require.NoError(t, err)
-	require.True(t, found, "policy bytes under prefix 114 must stay visible")
+	require.True(t, found, "policy bytes under prefix 120 must stay visible")
 	require.Equal(t, policy, got)
 
 	pass, err := k.PassCountFor(ctx, name)
