@@ -128,6 +128,21 @@ func (c *lazyHostClient) VerifyChallenge(ctx context.Context, inferenceID uint64
 	return v.VerifyChallenge(ctx, inferenceID, kind, evidence, diffs, finishTx)
 }
 
+func (c *lazyHostClient) GradeContextLimit(ctx context.Context, inferenceID uint64, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (*types.ContextLimitSig, uint64, uint64, types.ContextLimitBranch, string, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return nil, 0, 0, 0, "", err
+	}
+	defer done()
+	g, ok := hc.(interface {
+		GradeContextLimit(context.Context, uint64, *types.VerifyChallengeEvidence, []types.Diff, []byte) (*types.ContextLimitSig, uint64, uint64, types.ContextLimitBranch, string, error)
+	})
+	if !ok {
+		return nil, 0, 0, 0, "", fmt.Errorf("%T does not grade context limit", hc)
+	}
+	return g.GradeContextLimit(ctx, inferenceID, evidence, diffs, finishTx)
+}
+
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {

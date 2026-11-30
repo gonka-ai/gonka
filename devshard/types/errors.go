@@ -30,6 +30,7 @@ var (
 	ErrHeaderPending                   = errors.New("block header for the height-sync floor is not available yet")
 	ErrHeaderMismatch                  = errors.New("height-sync floor hash does not match the chain block")
 	ErrDuplicateVote                   = errors.New("duplicate vote from slot")
+	ErrTooManySignatures               = errors.New("too many signatures")
 	ErrAlreadyFinalizing               = errors.New("session is already finalizing")
 	ErrEmptyTx                         = errors.New("devshard tx has no message set")
 	ErrDuplicateInferenceID            = errors.New("duplicate inference ID")

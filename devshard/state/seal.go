@@ -714,6 +714,7 @@ func (sm *StateMachine) autoSealLocked(side string, sealNonce uint64) ([]uint64,
 	cur := sealedAccBytes32(sm.state.SealedAcc)
 	for _, id := range eligible {
 		rec := sm.state.Inferences[id]
+		sm.releaseUnresolvedValidationLocked(rec)
 		if err := sm.updateCommittedEntryLocked(id, rec); err != nil {
 			return nil, clockWin, fmt.Errorf("auto-seal inference %d: %w", id, err)
 		}
@@ -745,6 +746,7 @@ func (sm *StateMachine) SealInference(id uint64) error {
 	if !ok {
 		return nil
 	}
+	sm.releaseUnresolvedValidationLocked(rec)
 	if err := sm.updateCommittedEntryLocked(id, rec); err != nil {
 		return err
 	}
@@ -1098,6 +1100,21 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					continue
 				}
 				inf.Status = types.StatusTimedOut
+			case *types.DevshardTx_PayValidation:
+				msg := inner.PayValidation
+				if msg == nil {
+					continue
+				}
+				inf := out[msg.InferenceId]
+				if inf == nil || inf.Status != types.StatusFinished || inf.ValidationAccounted || inf.ValidationReserved != 0 {
+					continue
+				}
+				v, err := ValidationFee(inf.InputTokens, inf.OutputTokens, price)
+				if err != nil || v == 0 {
+					continue
+				}
+				inf.ValidationReserved = v
+				inf.ValidationAccounted = true
 			case *types.DevshardTx_Validation:
 				msg := inner.Validation
 				if msg == nil {
@@ -1119,6 +1136,7 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					inf.ValidatedBy.Set(msg.ValidatorSlot)
 					if msg.Valid {
 						inf.VotesValid += weight
+						inf.ValidationReserved = 0
 					} else {
 						inf.VotesInvalid += weight
 						inf.Status = types.StatusChallenged
@@ -1183,8 +1201,10 @@ func resolveFoldedChallenge(inf *types.InferenceRecord, threshold uint32) {
 	}
 	if inf.VotesInvalid > threshold {
 		inf.Status = types.StatusInvalidated
+		inf.ValidationReserved = 0
 	} else if inf.VotesValid > threshold {
 		inf.Status = types.StatusValidated
+		inf.ValidationReserved = 0
 	}
 }
 

@@ -101,6 +101,42 @@ func TestQueueCancelProof_OverScheduleBudgetDoesNotQueue(t *testing.T) {
 	require.Equal(t, types.StatusStarted, got.Status)
 }
 
+func TestQueueEmptyResponse_OverCapDoesNotQueue(t *testing.T) {
+	session, hosts, _ := setupSession(t, 3, 100000, 10)
+	params := InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt,
+		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	}
+	nonce, execIdx := startConfirmForErrorMiss(t, session, hosts, params)
+	payload := bytes.Repeat([]byte("a"), types.MaxRequestEvidenceBytes+1)
+	finishTx, _ := signedErrorFinishTx(t, hosts, nonce, execIdx, payload)
+	session.mu.Lock()
+	session.addPendingTx(finishTx)
+	session.mu.Unlock()
+
+	require.False(t, session.QueueEmptyResponse(nonce, payload))
+	for _, tx := range session.PendingTxs() {
+		require.Nil(t, tx.GetEmptyResponse())
+	}
+
+	atCap := bytes.Repeat([]byte("b"), types.MaxRequestEvidenceBytes)
+	finishAtCap, _ := signedErrorFinishTx(t, hosts, nonce, execIdx, atCap)
+	session.mu.Lock()
+	session.pendingTxs = nil
+	clear(session.pendingTxKeys)
+	session.addPendingTx(finishAtCap)
+	session.mu.Unlock()
+	require.True(t, session.QueueEmptyResponse(nonce, atCap))
+	var queued int
+	for _, tx := range session.PendingTxs() {
+		if got := tx.GetEmptyResponse(); got != nil {
+			queued++
+			require.Len(t, got.GetPayload(), types.MaxRequestEvidenceBytes)
+		}
+	}
+	require.Equal(t, 1, queued)
+}
+
 func TestQueueEmptyChunk_AppliedKeyIsNotQueuedAgain(t *testing.T) {
 	session, hosts, _ := setupSession(t, 3, 100000, 10)
 	params := InferenceParams{

@@ -47,6 +47,7 @@ var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgTokenCount":             {},
 	"devshard.v1.MsgContextLimit":           {},
 	"devshard.v1.MsgEmptyResponse":          {},
+	"devshard.v1.MsgPayValidation":          {},
 	"devshard.v1.ContextLimitSig":           {},
 	"devshard.v1.ErrorMissVote":             {},
 	"devshard.v1.MsgChallenge":              {},

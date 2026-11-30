@@ -49,6 +49,12 @@ message InferenceRecordProto {
   bytes  started_at_block_hash = 21;
   int64  started_at_time_ms = 22;
   int64  confirmed_at_time_ms = 23;
+  // validation_reserved is the frozen validation fee. Zero is omitted, so a
+  // record that never pays hashes as before. A non-zero value is part of the
+  // hash. validation_accounted stays set after the fee is paid out; false is
+  // omitted.
+  uint64 validation_reserved = 24;
+  bool   validation_accounted = 25;
 }
 
 message InferencesMapProto {

@@ -1587,6 +1587,53 @@ func resetValidationEnqueueForTest() {
 // EnqueueDueValidations offers collectValidationJobs work to the validation
 // queue. GET /mempool catch-up uses this so an HA survivor can re-acquire
 // after the owner Released on graceful stop, without waiting for a new chat.
+// NoteValidationAck enqueues the owed worker's job when a VALIDATION ack
+// has an empty cause. An empty-response cause does not enqueue.
+func (h *Host) NoteValidationAck(kind types.ChallengeKind, status, cause string, inferenceID uint64) {
+	if h == nil || kind != types.ChallengeKind_CHALLENGE_KIND_VALIDATION || status != ChallengeStatusAccepted || cause != "" {
+		return
+	}
+	h.EnqueueValidationAck(inferenceID)
+}
+
+// EnqueueValidationAck queues one validateAsync job for this host. The
+// executor does not validate its own inference.
+func (h *Host) EnqueueValidationAck(inferenceID uint64) {
+	if h == nil || h.sm == nil || inferenceID == 0 {
+		return
+	}
+	h.mu.Lock()
+	rec, ok := h.sm.GetInference(inferenceID)
+	if !ok || h.slotIDs[rec.ExecutorSlot] {
+		h.mu.Unlock()
+		return
+	}
+	if _, inFlight := h.validating[inferenceID]; inFlight {
+		h.mu.Unlock()
+		return
+	}
+	h.validating[inferenceID] = struct{}{}
+	job := validateJob{
+		inferenceID:     inferenceID,
+		validatorSlot:   h.sortedSlots[0],
+		flow:            validationFlowShouldValidate,
+		model:           rec.Model,
+		promptHash:      append([]byte(nil), rec.PromptHash...),
+		responseHash:    append([]byte(nil), rec.ResponseHash...),
+		servedHash:      append([]byte(nil), rec.ServedHash...),
+		inputTokens:     rec.InputTokens,
+		outputTokens:    rec.OutputTokens,
+		escrowID:        h.escrowID,
+		executorAddress: h.slotToAddr[rec.ExecutorSlot],
+		epochID:         h.epochID,
+	}
+	if rec.Status == types.StatusChallenged {
+		job.flow = validationFlowChallenged
+	}
+	h.mu.Unlock()
+	h.enqueueValidation(job)
+}
+
 func (h *Host) EnqueueDueValidations() {
 	h.mu.Lock()
 	jobs := h.collectValidationJobs()

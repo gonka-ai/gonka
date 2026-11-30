@@ -6,7 +6,7 @@
 **Design:** [proposals/unified-gateway-challenge.md](./proposals/unified-gateway-challenge.md)  
 **Depends on:** [signature-verification.md](./signature-verification.md), [chat-frame-sparse-signature-plan.md](./chat-frame-sparse-signature-plan.md) (esp. `ChatFrameEvidence`), [public-validation-assignment-plan.md](./public-validation-assignment-plan.md) (§ Chat-frame mismatch votes)
 
-**Open concerns:** [unified-gateway-challenge-open-concerns.md](./unified-gateway-challenge-open-concerns.md) lists C1–C16; **C1 and C2 are resolved in this plan** (Step 8); **C3 is resolved in Step 12** by landing the MLNode prompt-render client from [#2093](https://github.com/gonka-ai/gonka/pull/2093) (`POST /v1/chat/completions/render`); **C4 is resolved in Step 15** (the render route is always on; no probe and no capable-weight gate); **C5 is resolved by referring to [speculative-proxy.md](./speculative-proxy.md)** (no new reconnect path); **C6 is log-only for now** ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)), chain penalty in [Step 16](#step-16-chain-side-structural-strike-penalty); **C7: observe-mode challenges are deferred** (WARN/metric only; no vote collection); **C8–C9: durable evidence bound to the winning attempt** ([Step 6](#step-6-gateway-evidence-capture)); **C10: withhold Finish when strike-eligible** ([Step 2](#step-2-applychallenge-skeleton) / gateway compose); **C11: span evidence cap derived from Join/SignEvery** (never overflow); **C12: challenge/collection immediate; sealed → votes refused** ([Step 4](#step-4-gateway-collection-skeleton)); **C13: final signed count = `completion_tokens` via tail-frame bump** ([Step 7](#step-7-align-the-signed-token-count-with-completion-tokens)); **C14: paid validation freezes `floor((input_tokens + output_tokens) × TokenPrice / 8)`** ([Step 14](#step-14-case-3-gateway-paid-trigger)); **C15: Case 2 uses record / signed `max_tokens`** ([Step 12](#step-12-case-2-context-limit)); **C16: public-validation chat-frame section aligned** ([public-validation-assignment-plan.md](./public-validation-assignment-plan.md)). Read the rest before starting Steps 2b, 6, 7, 8, 12 and 14.
+**Open concerns:** [unified-gateway-challenge-open-concerns.md](./unified-gateway-challenge-open-concerns.md) lists C1–C16; **C1 and C2 are resolved in this plan** (Step 8); **C3 is resolved in Step 12** by landing the MLNode prompt-render client from [#2093](https://github.com/gonka-ai/gonka/pull/2093) (`POST /v1/chat/completions/render`); **C4 is resolved in Step 12** (the render route is always on; hosts do not probe it, and Branch A has no capable-weight gate); **C5 is resolved by referring to [speculative-proxy.md](./speculative-proxy.md)** (no new reconnect path); **C6 is log-only for now** ([Step 2b](#step-2b-protocol-gate-and-structural-strike-logging)), chain penalty in [Step 16](#step-16-chain-side-structural-strike-penalty); **C7: observe-mode challenges are deferred** (WARN/metric only; no vote collection); **C8–C9: durable evidence bound to the winning attempt** ([Step 6](#step-6-gateway-evidence-capture)); **C10: withhold Finish when strike-eligible** ([Step 2](#step-2-applychallenge-skeleton) / gateway compose); **C11: span evidence cap derived from Join/SignEvery** (never overflow); **C12: challenge/collection immediate; sealed → votes refused** ([Step 4](#step-4-gateway-collection-skeleton)); **C13: final signed count = `completion_tokens` via tail-frame bump** ([Step 7](#step-7-align-the-signed-token-count-with-completion-tokens)); **C14: paid validation freezes `floor((input_tokens + output_tokens) × TokenPrice / 8)`** ([Step 14](#step-14-case-3-gateway-paid-trigger)); **C15: Case 2 uses record / signed `max_tokens`** ([Step 12](#step-12-case-2-context-limit)); **C16: public-validation chat-frame section aligned** ([public-validation-assignment-plan.md](./public-validation-assignment-plan.md)). Read the rest before starting Steps 2b, 6, 7, 8, 12 and 14.
 
 **Not in this tree (checked):** #2088 (`MsgChallenge`, `VerifyChallenge`, `emptyBodyVerdict`) did not land as a whole PR. **Step 12 is in this tree:** the voter POSTs the chat request to the MLNode at `/v1/chat/completions/render` and sets `rendered` to `len(token_ids)`. That call applies the chat template and stops. It does not call `/inference/v1/generate`, and it does not call `/tokenize`. The MLNode proxy already forwards `/v1`. The runner always launches vLLM 0.30 or later with `--enable-scale-out`, so the route is always on. Hosts do not probe it. Do not add a second client.
 
@@ -50,7 +50,7 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 | **Chunk-signed** (`ChatFrames` non-nil and at least one verified frame) | One retained evidence set: tail `ChatFrameEvidence` and any span-violation snapshots from that stream | Signed empty span in the diff. Apply checks it, sets `Cancelled`, increments `HostStats.Cancelled`. No vote. No frames at all is not proof | Signed-count mismatch is `MsgSignedCount`. Finish vs the flagged tail is `MsgTokenCount`. Both set `Cancelled`. Apply grades the proof. No vote | The span, or the tail frame, in the diff. No executor payload. |
 | **Unsigned** (signing disabled for the inference, or no signed frame) | No Chat-frame evidence (`ok == false`) | **Case 3 empty stream.** Any body with no content tokens is `Cancelled` once `sha256(payload)` matches the response hash. No ML. A legal over-limit refusal stops before that cancel | Goes through **Case 3 full validation** (`VALIDATION`). The validators fetch the executor payload and run ML | The record’s **response hash** binds a fetched body. A no-token body needs that payload and no ML pass. A legal refusal needs the prompt, rendered on the voter’s own MLNode |
 
-**Zero-token body.** Voters POST the chat request to their own MLNode at `/v1/chat/completions/render` and set `rendered` to `len(token_ids)`. Effective `max_tokens` is the record value. A model in the `InputSpread` table (DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8) is a legal refusal when `rendered + InputSpread + effective_max_tokens > limit` and Finish claims no output. That refusal stops. Every other body with no content tokens is [Step 13](#step-13-case-3-validation-kind-on-the-bus): `MsgEmptyResponse` sets `Cancelled`. A model outside the table uses spread 0, and a refusal that fits at 0 but not at 96 abstains. An unknown limit and a render error abstain. A signed context-length phrase stays [Step 12](#step-12-case-2-context-limit) (`MsgContextLimit`, `Cancelled`). The route is always on, so this check is not gated on a capability probe ([Step 15](#step-15-no-render-probe)).
+**Zero-token body.** Voters POST the chat request to their own MLNode at `/v1/chat/completions/render` and set `rendered` to `len(token_ids)`. Effective `max_tokens` is the record value. A model in the `InputSpread` table (DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8) is a legal refusal when `rendered + InputSpread + effective_max_tokens > limit` and Finish claims no output. That refusal stops. Every other body with no content tokens is [Step 13](#step-13-case-3-validation-kind-on-the-bus): `MsgEmptyResponse` sets `Cancelled`. A model outside the table uses spread 0, and a refusal that fits at 0 but not at 96 abstains. An unknown limit and a render error abstain. A signed context-length phrase stays [Step 12](#step-12-case-2-context-limit) (`MsgContextLimit`, `Cancelled`). The route is always on. Hosts do not probe it, and the check has no capable-weight gate.
 
 **Known gap (unsigned Case 3):** if the executor does not return the payload when validation / a paid challenge asks for it, that silence is **not** counted as cheating under this plan. Validators cannot re-hash what they never receive, and withholding is not a structural strike. Treat as a known gap (same class as today’s payload-unavailable validation outcomes); do not invent a new “silent executor = invalid” rule here.
 
@@ -64,8 +64,7 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 | **B. Case 1** | Signed error, empty chunk, signed-count, and Finish-vs-tail apply from the diff. The three count and empty proofs set `Cancelled` | No ML node, no executor fetch |
 | **C. Case 2** | Context length: MLNode `/v1/chat/completions/render`. A signed context-length error uses the same legal-refusal check as Case 3 | Prompt token ids, no generation |
 | **D. Case 3** | Any no-token body sets `Cancelled` after the response hash matches. A legal over-limit refusal stops. A body with tokens is full validation. A paid ML check freezes `floor((input + output) × TokenPrice / 8)` | Payload hash match, no ML, for a no-token body |
-| **E. Rollout** | No render probe and no capable-weight gate. The route is always on ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Decision only |
-| **F. Chain strike** | Inference-chain penalty for structural strikes ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Later; log-only until then |
+| **E. Chain strike** | Inference-chain penalty for structural strikes ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Later; log-only until then |
 
 ---
 
@@ -88,9 +87,9 @@ Chat-frame join/sign is optional per inference (gateway enable + session `ChatFr
 | [11](#step-11-case-1-integration-and-abuse) | Case 1: offline executor, forged / replayed evidence, metrics | Done |
 | [12](#step-12-case-2-context-limit) | Case 2: MLNode `/v1/chat/completions/render`. Legal context-length refusal, signed or unsigned, uses that count | Done |
 | [13](#step-13-case-3-validation-kind-on-the-bus) | Case 3: `VALIDATION` is an ack. Any no-token body sets `Cancelled`. A legal over-limit refusal stops. A body with tokens runs `MsgValidation` | Done |
-| [14](#step-14-case-3-gateway-paid-trigger) | Case 3: `MsgPayValidation` freezes `floor((input + output) × TokenPrice / 8)` and pays it to the voters | Not started |
-| [15](#step-15-no-render-probe) | No render probe and no capable-weight gate. The route is always on ([C4](./unified-gateway-challenge-open-concerns.md#c4)) | Not started |
-| [16](#step-16-chain-side-structural-strike-penalty) | Chain-side structural strike penalty ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Not started (after Steps 1–15) |
+| [14](#step-14-case-3-gateway-paid-trigger) | Case 3: `MsgPayValidation` freezes `floor((input + output) × TokenPrice / 8)` and pays it to the voters | Done |
+| [Follow-up](#follow-up-one-validation-pipeline) | One validation pipeline: the paid start and the owed validator share admission and `enqueueValidation` | Enqueue landed. Paid start closed until one validator is selected |
+| [16](#step-16-chain-side-structural-strike-penalty) | Chain-side structural strike penalty ([C6](./unified-gateway-challenge-open-concerns.md#c6)) | Not started (after Steps 1–14) |
 
 ---
 
@@ -687,7 +686,7 @@ Chain-visible values (voters read them from their own copy of the log, never fro
 - **MLNode render (C3):** bring the #2093 client into this tree — `CountPrompt` posting the chat request to the voter's MLNode at **`/v1/chat/completions/render`**. `rendered` is `len(token_ids)`. Drop `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`, and `min_tokens` from the body before the POST: the prompt length does not depend on the output budget, and the route can refuse a `max_tokens` that does not fit beside the prompt. The call applies the chat template and returns the prompt token ids. It does not call `/inference/v1/generate` and it does not call `/tokenize`. Adapt it to this plan's Branch A recount (compare `Finish.InputTokens` to `rendered`). Do not invent a parallel HTTP client, and do not add a fallback render-server pool. A 404 means the route is missing. A 400 or 422 means the body was refused. Either one signs no tuple. Keep a conformance test that `rendered` is `len(token_ids)`. Honest builds of one model can still disagree by `InputSpread` (DeepSeek-V4 96, MiniMax-M2.7 8, GLM-5.3-Flash 8). A model in that table uses its spread. A model outside it uses 0, and a refusal that fits at 0 but not at the largest tabulated spread abstains. The MLNode proxy already forwards `/v1`. The runner always launches vLLM 0.30 or later with `--enable-scale-out`, so the route is always registered. Hosts do not probe it.
 - Gateway trigger: gateway holds Finish (compose withheld if Branch A will strike) and `Finish.InputTokens + effective_max_tokens > limit` (whether or not the executor produced output). Strike-eligible → withhold Finish from the diff ([C10](./unified-gateway-challenge-open-concerns.md#c10)).
 - Evidence: the request bytes the gateway sent, capped (`MaxRequestEvidenceBytes`), plus model and epoch. Attached / compared `max_tokens` is **effective** ([C15](./unified-gateway-challenge-open-concerns.md#c15)).
-- Voter: request hashes to the record’s `PromptHash`; count prompt tokens with the **ported #2093 render client** (the chat request to `/v1/chat/completions/render`, no generation, no executor dial); discard the request after signing the graded tuple. We expect the MLNode to work and be the same stack as the engine, so there is no separate local renderer pin. The signed tuple is what the diff carries. Apply rechecks the inequality and does not render. The route is always on ([Step 15](#step-15-no-render-probe)): no startup probe, no periodic probe, and no `render_available` status. A render call that errors does not sign a strike, because there is no graded tuple.
+- Voter: request hashes to the record’s `PromptHash`; count prompt tokens with the **ported #2093 render client** (the chat request to `/v1/chat/completions/render`, no generation, no executor dial); discard the request after signing the graded tuple. We expect the MLNode to work and be the same stack as the engine, so there is no separate local renderer pin. The signed tuple is what the diff carries. Apply rechecks the inequality and does not render. The route is always on. There is no startup probe, no periodic probe, no `render_available` status, and no capable-weight gate ([C4](./unified-gateway-challenge-open-concerns.md#c4)). A render call that errors does not sign a strike, because there is no graded tuple.
   - `Finish.InputTokens <= rendered + InputSpread` → `NONE` (the claim is within the measured build spread). A model outside the table has spread 0, so an equal count is `NONE`.
   - `Finish.InputTokens > rendered + InputSpread` → `STRIKE` (input overbilled; this also covers a refusal justified by an inflated count).
   - `Finish.InputTokens < rendered` → `NONE` for the challenge (underbilled; no harm). Gateway **WARN + metric only**; no observe challenge ([C7](./unified-gateway-challenge-open-concerns.md#c7)).
@@ -737,7 +736,7 @@ The verdict is the legal-refusal check, the same numbers [Case 3](#step-13-case-
 | `TestGateway_TriggersContextErrorChallenge` | Signed context-length error → Branch B render, same verdict as Case 3 |
 | `TestApplyContextLimit_CancelsFromGradedTuple` | Signed `rendered`, limit, `max_tokens`, and prompt hash that strike → `Cancelled`. A bare `CONTEXT_LIMIT` vote is refused |
 
-**Done when:** tests green (including the #2093 render client and engine conformance); Case 1 steps still green. A bare `CONTEXT_LIMIT` vote no longer applies. Resolves [C3](./unified-gateway-challenge-open-concerns.md#c3), [C5](./unified-gateway-challenge-open-concerns.md#c5) (pre-stream 400 → [speculative-proxy.md](./speculative-proxy.md)), [C15](./unified-gateway-challenge-open-concerns.md#c15), and the bare-vote half of [I3](./unified-gateway-challenge-issues.md#i3). **Phase C complete.**
+**Done when:** tests green (including the #2093 render client and engine conformance); Case 1 steps still green. A bare `CONTEXT_LIMIT` vote no longer applies. Resolves [C3](./unified-gateway-challenge-open-concerns.md#c3), [C4](./unified-gateway-challenge-open-concerns.md#c4) (the route is always on; hosts do not probe it, and Branch A has no capable-weight gate), [C5](./unified-gateway-challenge-open-concerns.md#c5) (pre-stream 400 → [speculative-proxy.md](./speculative-proxy.md)), [C15](./unified-gateway-challenge-open-concerns.md#c15), and the bare-vote half of [I3](./unified-gateway-challenge-issues.md#i3). **Phase C complete.**
 
 ---
 
@@ -818,7 +817,7 @@ An unsigned body that did return tokens stays on `VALIDATION` and does run ML.
 
 [Status](#implementation-status).
 
-The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), next to the Start and Finish accounting. This step adds `MsgPayValidation` and `RequestValidation(inference_id)`, which submits that tx. Finish, the owed-validation worker, and the empty-stream path do not call it. Tests call it.
+The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), next to the Start and Finish accounting. This step adds `MsgPayValidation`. `RequestValidation` does not submit it. Paid validation stays closed until one validator is selected for the check. The owed worker does not submit the pay tx. The ledger stays as written here for a diff that already contains the tx.
 
 **Tests**
 
@@ -841,37 +840,60 @@ The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation
 
 ---
 
-## Phase E — Render route is always on
+### Follow-up. One validation pipeline
 
-Addresses [C4](./unified-gateway-challenge-open-concerns.md#c4). The old worry was that hosts without the route would vote against a strike and the kind would stay inert. The route is part of the MLNode launch, so that split does not exist.
+[Status](#implementation-status). The validation enqueue has landed. The paid gateway start is closed until one validator is selected. This does not change the [paid-validation ledger](./proposals/error-finish-miss.md#paid-validation).
 
-### Step 15. No render probe
+The ML result already has one apply path: `MsgValidation` and `MsgValidationVote`. `applyChallenge` refuses `VALIDATION`. `RunChallenge` does not collect it, because `StructuralChallengeKind` is false for that kind. Payout already runs inside `applyValidation` and `resolveChallengeTalliesLocked`. Seal and settle already return an open freeze. Pending order already places `MsgPayValidation` at priority 3, `MsgValidation` at 4, and `MsgValidationVote` at 5.
 
-[Status](#implementation-status).
+Three starts still exist.
 
-**Goal:** Branch A and the legal context-length check call `/v1/chat/completions/render` when they vote. They do not discover the route first, and they do not wait for a capable-host fraction.
+| Start | Who calls it | What it runs | What it submits |
+| --- | --- | --- | --- |
+| Owed worker | Each host receipt calls `collectValidationJobs` over `OwedValidationIDs` | `enqueueValidation` → `validateAsync`: lease, payload fetch, ML | Proposer-signed `MsgValidation` while `Finished`, `MsgValidationVote` while `Challenged` |
+| `VALIDATION` ack | `ServeVerifyChallenge` and the in-process client, after `DecideChallenge` | A body with no tokens classifies and returns. A body with tokens is an `accepted` ack with an empty cause | That ack enqueues `validateAsync`. Cause `empty_response` does not. `DecideChallenge` does not run ML |
+| Pay | Closed. `RequestValidation` and a token body in `ReviewUnsigned` do not start it | One validator is not selected yet | Nothing |
 
-**What does not land**
+A `MsgValidation` with no pay tx still moves no `Balance` and no `Cost`. Invalidation still refunds `ActualCost`. That split is the ledger.
 
-- No startup probe and no periodic probe of `/v1/chat/completions/render`.
-- No host status field `render_available`, and no gateway aggregate `capable_weight` / `total_weight`.
-- No `ContextLimitRecountMinCapable`, no `ContextLimitRecountEnableAfter`, and no metric that withholds Branch A because a host has not reported the route.
-- No `render_unavailable` vote. A render call that errors signs no graded tuple, which is the Step 12 rule, not a capability report.
+**Messages that stay separate**
 
-The runner always launches vLLM 0.30 or later with `--enable-scale-out`, which registers the route. That flag ships with the MLNode. It is not something each host probes for.
+`MsgPayValidation` stays unsigned, and the amount stays computed at apply. `MsgValidation` stays proposer-signed. Putting the fee on `MsgValidation` would freeze a balance for every owed sample. The owed worker still does not submit the pay tx.
+
+A body with no content tokens, a legal over-limit refusal, an abstain, and a render error still return from `validationChecker` before any queue, and they still do not pay.
+
+**Shared pieces**
+
+1. **Admission.** One predicate, used by `RequestValidation` and `applyPayValidation`: phase `Active`, record `Finished`, not accounted, reserved `0`, fee ≠ 0, balance enough. Apply remains the authority under the lock. The session call uses that same predicate, so the queue and apply agree on a tx the queue can already judge.
+
+2. **Host work.** A `VALIDATION` ack whose body has tokens calls `Host.enqueueValidation` with the same `validateJob` that `collectValidationJobs` builds. `validateAsync` is the only ML runner. `SetValidationRunner` goes away once that call exists. `DecideChallenge` stays a grade: it does not touch the queue. `ServeVerifyChallenge` and the in-process `VerifyChallenge` already hold the `Host`. On `accepted`, kind `VALIDATION`, and an empty cause, that server enqueues. Cause `empty_response` does not enqueue. `validating` and the mempool already drop a second job for the same inference, so a later owed scan is safe.
+
+3. **Paid gateway start.** One session method queues `MsgPayValidation` and then calls `VerifyChallenge(VALIDATION)` on the group. It does not call `RunChallenge`. Hosts that ack a token body enqueue the owed worker's job. An unpaid suspicion does not queue the pay tx. The receipt scan stays the unpaid trigger.
+
+**One diff.** Pay applies first. The validator's `MsgValidation` applies next. A clean pass credits that validator slot. A later close splits whatever is still reserved. A refused pay tx leaves the ML tx able to apply, and that tx moves no fee.
 
 **Tests**
 
 | Test | Asserts |
 | --- | --- |
-| `TestGateway_BranchA_NoCapabilityGate` | Branch A starts from the Step 12 trigger. Capable fraction is not consulted |
-| `TestHost_NoRenderProbe` | Startup and the vote path never GET or otherwise probe the render route before a real count |
+| `TestVerifyChallenge_Validation_EnqueuesValidateAsync` | A token body on a `Host` enqueues one `validateJob` and emits `MsgValidation` through `validateAsync`. `SetValidationRunner` is unused |
+| `TestVerifyChallenge_EmptyResponse_DoesNotEnqueue` | Cause `empty_response` leaves the validation queue empty |
+| `TestPayValidation_StartAsksValidators` | The paid start queues one `MsgPayValidation` and calls `VerifyChallenge(VALIDATION)`. It does not call `RunChallenge` |
+| `TestPayValidation_SameDiffPaysCleanPass` | Pay at priority 3 and `MsgValidation` in one diff. The clean pass credits the validator slot. An owed `MsgValidation` with no pay tx leaves `Balance` and every `Cost` unchanged |
 
-**Done when:** the probe and the capable-weight gate are absent; Steps 12–14 still green. Resolves [C4](./unified-gateway-challenge-open-concerns.md#c4). **Phase E complete.**
+Steps 13 and 14 stay green.
+
+**Left as they are**
+
+- Finish, the owed worker, and the empty-stream path do not submit `MsgPayValidation`.
+- One tally, one lease, and no `MsgChallenge` for `VALIDATION`.
+- `V`, the clean-pass recipient, and the per-address split stay the Step 14 ledger.
+
+**Done when:** one enqueue, one payable predicate, one paid gateway start. The fee moves only after `MsgPayValidation` has applied.
 
 ---
 
-## Phase F — Chain-side structural strike (later)
+## Phase E — Chain-side structural strike (later)
 
 Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md#c6). Until this lands, a cancel proof and a voted `CONTEXT_LIMIT` challenge increment `HostStats.Cancelled` in devshard state. `Invalid` stays the ML-validation counter.
 
@@ -879,7 +901,7 @@ Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md
 
 [Status](#implementation-status).
 
-**Prerequisite:** Steps 1–15 green; a short chain-side proposal exists (slash / reputation / reward reduction — pick one and document it).
+**Prerequisite:** Steps 1–14 green; a short chain-side proposal exists (slash / reputation / reward reduction — pick one and document it).
 
 **What lands**
 
@@ -901,7 +923,7 @@ Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md
 | `TestChain_StructuralStrikeAppliesPenalty` | Agreed chain effect fires on structural counters (mock / unit) |
 | `TestChain_OlderBinarySettlementUnchanged` | A binary without the counters encodes settlement as today |
 
-**Done when:** settlement fields + chain penalty green; Steps 2b–15 still green. Fully closes [C6](./unified-gateway-challenge-open-concerns.md#c6). **Phase F complete.**
+**Done when:** settlement fields + chain penalty green; Steps 2b–14 still green. Fully closes [C6](./unified-gateway-challenge-open-concerns.md#c6). **Phase E complete.**
 
 ---
 
@@ -930,7 +952,6 @@ Addresses the deferred half of [C6](./unified-gateway-challenge-open-concerns.md
 
 1. Steps 1–5: bus exists; stub kinds only.
 2. Steps 6–11: a signed terminal error, including a context-window error, sets `Failed` from the diff, with no vote (Step 8a). `HostStats.Failed` increments and `Missed` stays unchanged. A signed empty chunk, a signed-count mismatch, and a Finish-vs-tail gap at ×1.2 cancel from the proof in the diff, with no vote: status `Cancelled`, `HostStats.Cancelled` incremented. Finish-vs-tail WARNs below ×1.2. None needs ML, an executor fetch or a prompt. No signature, no content, and no error waits for Case 3. Step 12's render check replaces the `Failed` apply for a context-length phrase; it does not reopen an inference already `Failed`.
-3. Step 12: the MLNode `/v1/chat/completions/render` client lands here. It recounts a claimed input, and it decides whether a context-length error is a legal refusal. Signed and unsigned errors use that one check.
+3. Step 12: the MLNode `/v1/chat/completions/render` client lands here. It recounts a claimed input, and it decides whether a context-length error is a legal refusal. Signed and unsigned errors use that one check. The route is always on. Hosts do not probe it, and Branch A has no capable-weight gate ([C4](./unified-gateway-challenge-open-concerns.md#c4)).
 4. Steps 13–14: full validation reachable on the same path (including an unsigned token-count mismatch). Any unsigned body with no content tokens is `Cancelled` once the response hash matches. A legal over-limit refusal stops. A paid ML check freezes `floor((InputTokens + OutputTokens) × TokenPrice / 8)` and pays that freeze to the voters; invalidation still refunds `ActualCost`. Payload silence on that fetch remains a known non-strike gap.
-5. Step 15: no render probe and no capable-weight gate; the route is always on; [C4](./unified-gateway-challenge-open-concerns.md#c4) closed.
-6. Step 16 (later): settlement structural counters + inference-chain penalty. Until then a voted `MsgChallenge` is log + existing `Invalid`, and a cancel proof is log + `HostStats.Cancelled` ([C6](./unified-gateway-challenge-open-concerns.md#c6)).
+5. Step 16 (later): settlement structural counters + inference-chain penalty. Until then a voted `MsgChallenge` is log + existing `Invalid`, and a cancel proof is log + `HostStats.Cancelled` ([C6](./unified-gateway-challenge-open-concerns.md#c6)).

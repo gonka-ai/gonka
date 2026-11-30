@@ -79,10 +79,15 @@ type VerifyChallengeRequest struct {
 }
 
 // VerifyChallengeResponse is pending, reject(cause), or a signed vote.
+// A CONTEXT_LIMIT strike also carries the grade signature and the numbers it covers.
 type VerifyChallengeResponse struct {
-	Status      string               `json:"status"`
-	RejectCause string               `json:"reject_cause,omitempty"`
-	Vote        *types.ChallengeVote `json:"vote,omitempty"`
+	Status          string                    `json:"status"`
+	RejectCause     string                    `json:"reject_cause,omitempty"`
+	Vote            *types.ChallengeVote      `json:"vote,omitempty"`
+	Branch          types.ContextLimitBranch  `json:"branch,omitempty"`
+	Rendered        uint64                    `json:"rendered,omitempty"`
+	MaxModelLen     uint64                    `json:"max_model_len,omitempty"`
+	ContextLimitSig *types.ContextLimitSig    `json:"context_limit_sig,omitempty"`
 }
 
 // VerifyErrorMissResponse is returned by the error-miss verification endpoint.

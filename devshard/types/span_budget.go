@@ -19,6 +19,9 @@ const (
 	// derived budget exceeds it is rejected. Capture, queue, apply, and the
 	// fault compare against SpanEvidenceBudget.
 	MaxSpanEvidenceAbsolute = 2 << 20
+	// MaxRequestEvidenceBytes is the largest request or response body a
+	// challenge admits. An empty-response payload over this cap cannot cancel.
+	MaxRequestEvidenceBytes = 1 << 20
 )
 
 // spanEvidenceBudget is signEvery * ChatGzipCoalesceMax + slack.

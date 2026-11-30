@@ -232,6 +232,9 @@ func TestApplySignedError_FailedIsFinal(t *testing.T) {
 			InferenceId: 1, Reason: types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
 		}}},
 		txChallenge(&types.MsgChallenge{InferenceId: 1, Kind: types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT}),
+		{Tx: &types.DevshardTx_TokenCount{TokenCount: &types.MsgTokenCount{
+			InferenceId: 1, EscrowId: "escrow-1",
+		}}},
 		{Tx: &types.DevshardTx_Validation{Validation: &types.MsgValidation{
 			InferenceId: 1, ValidatorSlot: 0, EscrowId: "escrow-1",
 		}}},
@@ -243,7 +246,10 @@ func TestApplySignedError_FailedIsFinal(t *testing.T) {
 	}
 	for _, tx := range follow {
 		err := applySignedErrorDiff(t, sm, user, tx)
-		require.ErrorContains(t, err, "failed is final")
+		require.ErrorContains(t, err, terminalFollowUpError(tx, "failed is final"))
+		if tx.GetChallenge() != nil {
+			require.ErrorIs(t, err, types.ErrUnsupportedChallengeKind)
+		}
 		st := sm.SnapshotState()
 		require.Equal(t, types.StatusFailed, st.Inferences[1].Status)
 		require.Equal(t, before.HostStats[slot].Failed, st.HostStats[slot].Failed)

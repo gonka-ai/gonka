@@ -831,6 +831,7 @@ func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRe
 		cp := *live
 		rec = &cp
 	}
+	bindContextLimitEpoch(req.Evidence, s.host.EpochID())
 	decision, err := host.DecideChallenge(
 		s.host.EscrowID(), req.InferenceID, rec, s.host.InferenceSealed(req.InferenceID),
 		req.Kind, req.Evidence, finishFromTx(req.FinishTx), s.host, s.host.Signer(), s.host.PrimarySlot(), s.challengeVotes,
@@ -839,7 +840,29 @@ func (s *Server) ServeVerifyChallenge(ctx context.Context, req VerifyChallengeRe
 	if err != nil {
 		return nil, err
 	}
-	return &VerifyChallengeResponse{Status: decision.Status, RejectCause: decision.Cause, Vote: decision.Vote}, nil
+	s.host.NoteValidationAck(req.Kind, decision.Status, decision.Cause, req.InferenceID)
+	return &VerifyChallengeResponse{
+		Status: decision.Status, RejectCause: decision.Cause, Vote: decision.Vote,
+		Branch: decision.Branch, Rendered: decision.Rendered, MaxModelLen: decision.MaxModelLen,
+		ContextLimitSig: decision.ContextLimit,
+	}, nil
+}
+
+// bindContextLimitEpoch fills a zero evidence epoch from the host's escrow
+// epoch. The governance limit is cached per epoch and model.
+func bindContextLimitEpoch(ev *types.VerifyChallengeEvidence, epoch uint64) {
+	if ev == nil || epoch == 0 {
+		return
+	}
+	if ce := ev.GetContextError(); ce != nil && ce.Epoch == 0 {
+		ce.Epoch = epoch
+	}
+	if req := ev.GetRequest(); req != nil && req.Epoch == 0 {
+		req.Epoch = epoch
+	}
+	if v := ev.GetValidation(); v != nil && v.Epoch == 0 {
+		v.Epoch = epoch
+	}
 }
 
 // finishFromTx reads a withheld MsgFinishInference. The bytes are not a diff

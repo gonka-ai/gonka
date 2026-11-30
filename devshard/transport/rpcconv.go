@@ -272,9 +272,13 @@ func VerifyChallengeResponseToProto(r *VerifyChallengeResponse) *rpcpb.VerifyCha
 		return nil
 	}
 	return &rpcpb.VerifyChallengeResponse{
-		Status:      r.Status,
-		RejectCause: r.RejectCause,
-		Vote:        r.Vote,
+		Status:          r.Status,
+		RejectCause:     r.RejectCause,
+		Vote:            r.Vote,
+		Rendered:        r.Rendered,
+		MaxModelLen:     r.MaxModelLen,
+		Branch:          r.Branch,
+		ContextLimitSig: r.ContextLimitSig,
 	}
 }
 
@@ -283,9 +287,13 @@ func VerifyChallengeResponseFromProto(r *rpcpb.VerifyChallengeResponse) *VerifyC
 		return nil
 	}
 	return &VerifyChallengeResponse{
-		Status:      r.GetStatus(),
-		RejectCause: r.GetRejectCause(),
-		Vote:        r.GetVote(),
+		Status:          r.GetStatus(),
+		RejectCause:     r.GetRejectCause(),
+		Vote:            r.GetVote(),
+		Rendered:        r.GetRendered(),
+		MaxModelLen:     r.GetMaxModelLen(),
+		Branch:          r.GetBranch(),
+		ContextLimitSig: r.GetContextLimitSig(),
 	}
 }
 

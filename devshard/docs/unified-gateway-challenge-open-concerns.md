@@ -17,7 +17,7 @@ Entries marked *(code-checked)* were confirmed in the tree. The rest are inferre
 | [C1](#c1) | Honest spill can hash an ignorable event | High → **resolved in plan** | Step 8 (spill exemption) |
 | [C2](#c2) | Bare `[DONE]` rule too broad | High → **resolved in plan** | Step 8 (align with sink) |
 | [C3](#c3) | MLNode prompt render route not in tree | High → **resolved in plan** | Step 12 A (port [#2093](https://github.com/gonka-ai/gonka/pull/2093) `/v1/chat/completions/render`) |
-| [C4](#c4) | Branch A may never reach a strike | High → **resolved in plan** | [Step 15](./unified-gateway-challenge-plan.md#step-15-no-render-probe) |
+| [C4](#c4) | Branch A may never reach a strike | High → **resolved in plan** | [Step 12](./unified-gateway-challenge-plan.md#step-12-case-2-context-limit) |
 | [C5](#c5) | Reconnect semantics after pre-stream 400 | High → **resolved (existing docs)** | Step 12 B → [speculative-proxy.md](./speculative-proxy.md) |
 | [C6](#c6) | Chain-side penalty undefined | Medium → **log now; strike later** | [Step 2b](./unified-gateway-challenge-plan.md#step-2b-protocol-gate-and-structural-strike-logging) → [Step 16](./unified-gateway-challenge-plan.md#step-16-chain-side-structural-strike-penalty) |
 | [C7](#c7) | Observed results have no consumer | Medium → **deferred** | Steps 4, 10 (no observe challenge for now) |
@@ -73,7 +73,7 @@ A search on this branch found no render client outside an unrelated admission-co
 
 The old plan had hosts without `/tokenize` vote `NONE`. If most validators had not upgraded, strike weight could never exceed `VoteThreshold`.
 
-**Resolution (in plan):** [Step 15](./unified-gateway-challenge-plan.md#step-15-no-render-probe) — the MLNode always launches vLLM with `--enable-scale-out`, so `/v1/chat/completions/render` is always on. Hosts do not probe it, and the gateway does not gate Branch A on a capable-host fraction.
+**Resolution (in plan):** [Step 12](./unified-gateway-challenge-plan.md#step-12-case-2-context-limit) — the MLNode always launches vLLM with `--enable-scale-out`, so `/v1/chat/completions/render` is always on. Hosts do not probe it, and Branch A has no capable-host fraction. A separate rollout step is not required.
 
 ### C5
 
@@ -194,7 +194,7 @@ The final signed count must equal `completion_tokens`. The plan left open whethe
 
 No validation price exists in the tree. A freeze has to be in state, because a later diff pays it, and the debit must not race escrow settlement.
 
-**Resolution (in plan):** The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), beside the Start and Finish accounting. [Step 14](./unified-gateway-challenge-plan.md#step-14-case-3-gateway-paid-trigger) adds `MsgPayValidation`. A check with no pay tx moves no balance.
+**Resolution:** The ledger is [Paid validation](./proposals/error-finish-miss.md#paid-validation), beside the Start and Finish accounting. `MsgPayValidation` freezes `floor((InputTokens + OutputTokens) × TokenPrice / 8)`. A check with no pay tx moves no balance. Finish, the owed-validation worker, and the empty-stream path do not submit it.
 
 ### C15
 

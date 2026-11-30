@@ -1261,6 +1261,30 @@ func (c *HTTPClient) VerifyChallenge(ctx context.Context, inferenceID uint64, ki
 	return resp.Status, resp.Vote, resp.RejectCause, nil
 }
 
+// GradeContextLimit asks the host to render a context-limit case and returns
+// the strike signature. A NONE vote, a legal refusal, and a render error
+// return a nil signature.
+func (c *HTTPClient) GradeContextLimit(ctx context.Context, inferenceID uint64, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (*types.ContextLimitSig, uint64, uint64, types.ContextLimitBranch, string, error) {
+	djList, err := diffJSONList(diffs)
+	if err != nil {
+		return nil, 0, 0, 0, "", err
+	}
+	resp, err := c.SendVerifyChallenge(ctx, VerifyChallengeRequest{
+		InferenceID: inferenceID,
+		Kind:        types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT,
+		Evidence:    evidence,
+		Diffs:       djList,
+		FinishTx:    finishTx,
+	})
+	if err != nil {
+		return nil, 0, 0, 0, "", err
+	}
+	if resp.ContextLimitSig == nil {
+		return nil, 0, 0, 0, resp.RejectCause, nil
+	}
+	return resp.ContextLimitSig, resp.Rendered, resp.MaxModelLen, resp.Branch, resp.Status, nil
+}
+
 func diffJSONList(diffs []types.Diff) ([]DiffJSON, error) {
 	if len(diffs) == 0 {
 		return nil, nil

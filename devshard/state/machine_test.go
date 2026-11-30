@@ -3898,3 +3898,24 @@ func TestApplyDiff_ValidationVote_ExecutorAddressCannotVote(t *testing.T) {
 	require.Equal(t, types.StatusChallenged, st.Inferences[1].Status)
 	require.Equal(t, uint32(0), st.HostStats[1].Validated)
 }
+
+func TestWeightOfSigs_LongerThanGroupRefuses(t *testing.T) {
+	hosts := []*signing.Secp256k1Signer{
+		testutil.MustGenerateKey(t),
+		testutil.MustGenerateKey(t),
+		testutil.MustGenerateKey(t),
+	}
+	sm, _ := newTestSM(t, hosts, 10000)
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	_, err := sm.weightOfSigsLocked(sigTally{sigs: make([]talliedSig, len(hosts)+1), noun: "vote"})
+	require.ErrorIs(t, err, types.ErrTooManySignatures)
+
+	_, err = sm.weightOfSigsLocked(sigTally{
+		sigs:     make([]talliedSig, len(hosts)),
+		preimage: func(int) ([]byte, error) { return nil, fmt.Errorf("stop") },
+		noun:     "vote",
+	})
+	require.NotErrorIs(t, err, types.ErrTooManySignatures)
+}

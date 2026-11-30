@@ -146,6 +146,16 @@ func (b *ChainBridge) GetValidationThreshold(epochID uint64, modelID string) (*b
 }
 
 // GetModelSource returns the Hugging Face repo and commit the chain pins for the model in the epoch.
+// ModelArgs is the governance arg list for (epoch, model), including
+// --max-model-len. A missing snapshot returns an error so the caller abstains.
+func (b *ChainBridge) ModelArgs(ctx context.Context, epochID uint64, modelID string) ([]string, error) {
+	snapshot, err := b.modelSnapshot(ctx, epochID, modelID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), snapshot.GetModelArgs()...), nil
+}
+
 func (b *ChainBridge) GetModelSource(ctx context.Context, epochID uint64, modelID string) (hfRepo, hfCommit string, err error) {
 	snapshot, err := b.modelSnapshot(ctx, epochID, modelID)
 	if err != nil {

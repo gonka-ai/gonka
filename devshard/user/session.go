@@ -251,6 +251,11 @@ func (c *InProcessClient) VerifyChallenge(_ context.Context, inferenceID uint64,
 	if cause := host.SpanBudgetCause(c.Host.SpanEvidenceBudget(), evidence); cause != "" {
 		return host.ChallengeStatusReject, nil, cause, nil
 	}
+	if evidence != nil && c.Host.EpochID() != 0 {
+		if v := evidence.GetValidation(); v != nil && v.Epoch == 0 {
+			v.Epoch = c.Host.EpochID()
+		}
+	}
 	st := c.Host.SnapshotState()
 	var rec *types.InferenceRecord
 	if live := st.Inferences[inferenceID]; live != nil {
@@ -265,7 +270,48 @@ func (c *InProcessClient) VerifyChallenge(_ context.Context, inferenceID uint64,
 	if err != nil {
 		return "", nil, "", err
 	}
+	c.Host.NoteValidationAck(kind, decision.Status, decision.Cause, inferenceID)
 	return decision.Status, decision.Vote, decision.Cause, nil
+}
+
+// GradeContextLimit renders one context-limit case on this host and returns
+// the strike signature. A legal refusal and a render error return a nil signature.
+func (c *InProcessClient) GradeContextLimit(_ context.Context, inferenceID uint64, evidence *types.VerifyChallengeEvidence, diffs []types.Diff, finishTx []byte) (*types.ContextLimitSig, uint64, uint64, types.ContextLimitBranch, string, error) {
+	if c == nil || c.Host == nil {
+		return nil, 0, 0, 0, "", fmt.Errorf("in-process client has no host")
+	}
+	if len(diffs) > 0 {
+		c.Host.ApplyCatchUpDiffs(diffs)
+	}
+	if cause := host.SpanBudgetCause(c.Host.SpanEvidenceBudget(), evidence); cause != "" {
+		return nil, 0, 0, 0, cause, nil
+	}
+	if evidence != nil {
+		if ce := evidence.GetContextError(); ce != nil && ce.Epoch == 0 && c.Host.EpochID() != 0 {
+			ce.Epoch = c.Host.EpochID()
+		}
+		if req := evidence.GetRequest(); req != nil && req.Epoch == 0 && c.Host.EpochID() != 0 {
+			req.Epoch = c.Host.EpochID()
+		}
+	}
+	st := c.Host.SnapshotState()
+	var rec *types.InferenceRecord
+	if live := st.Inferences[inferenceID]; live != nil {
+		cp := *live
+		rec = &cp
+	}
+	decision, err := host.DecideChallenge(
+		c.Host.EscrowID(), inferenceID, rec, c.Host.InferenceSealed(inferenceID),
+		types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT, evidence, finishFromTx(finishTx), c.Host, c.Host.Signer(), c.Host.PrimarySlot(), nil,
+		c.Host.ExecutorSignerAllowed(rec), c.Host.SpanEvidenceBudget(),
+	)
+	if err != nil {
+		return nil, 0, 0, 0, "", err
+	}
+	if decision.ContextLimit == nil {
+		return nil, 0, 0, 0, decision.Cause, nil
+	}
+	return decision.ContextLimit, decision.Rendered, decision.MaxModelLen, decision.Branch, decision.Status, nil
 }
 
 func (c *InProcessClient) GetSignatures(_ context.Context, nonce uint64) (map[uint32][]byte, error) {
@@ -730,10 +776,12 @@ func txPriority(tx *types.DevshardTx) int {
 		return 2
 	case *types.DevshardTx_Challenge:
 		return 2
-	case *types.DevshardTx_Validation:
+	case *types.DevshardTx_PayValidation:
 		return 3
-	case *types.DevshardTx_ValidationVote:
+	case *types.DevshardTx_Validation:
 		return 4
+	case *types.DevshardTx_ValidationVote:
+		return 5
 	default:
 		return 5
 	}
@@ -2799,6 +2847,11 @@ func devshardTxKey(tx *types.DevshardTx) string {
 			return ""
 		}
 		return fmt.Sprintf("empty_response:%d", inner.EmptyResponse.InferenceId)
+	case *types.DevshardTx_PayValidation:
+		if inner.PayValidation == nil {
+			return ""
+		}
+		return fmt.Sprintf("pay_validation:%d", inner.PayValidation.InferenceId)
 	case *types.DevshardTx_SignedError:
 		if inner.SignedError == nil {
 			return ""
@@ -4028,8 +4081,18 @@ func (s *Session) QueueContextLimit(msg *types.MsgContextLimit) bool {
 	return queued
 }
 
+// RequestValidation does not queue MsgPayValidation. Paid validation stays
+// closed until one validator is selected for the check. A valid vote from
+// that host takes the whole fee. An invalid vote opens the challenge, and
+// the fee is split after the tally. No such selection exists yet, so this
+// call cannot freeze a fee or ask a host to validate.
+func (s *Session) RequestValidation(uint64) bool {
+	return false
+}
+
 // QueueEmptyResponse queues one cancel for a response body with no content
-// tokens. The body must hash to the record's response hash.
+// tokens. The body must hash to the record's response hash. A payload
+// longer than MaxRequestEvidenceBytes is refused before that hash.
 func (s *Session) QueueEmptyResponse(inferenceID uint64, payload []byte) bool {
 	if s == nil || s.sm == nil || inferenceID == 0 {
 		return false
@@ -4043,8 +4106,15 @@ func (s *Session) QueueEmptyResponse(inferenceID uint64, payload []byte) bool {
 	default:
 		return false
 	}
+	if len(payload) > types.MaxRequestEvidenceBytes {
+		return false
+	}
 	sum := sha256.Sum256(payload)
-	if !bytes.Equal(sum[:], rec.ResponseHash) || !state.ResponseHasNoTokens(payload) {
+	want := rec.ResponseHash
+	if fi := s.pendingFinishMsg(inferenceID); fi != nil && len(fi.ResponseHash) > 0 {
+		want = fi.ResponseHash
+	}
+	if !bytes.Equal(sum[:], want) || !state.ResponseHasNoTokens(payload) {
 		return false
 	}
 	key := fmt.Sprintf("empty_response:%d", inferenceID)
@@ -4066,14 +4136,27 @@ func (s *Session) QueueEmptyResponse(inferenceID uint64, payload []byte) bool {
 }
 
 // FinishContextLength applies a pending Finish and does not queue
-// MsgSignedError. A context-length phrase uses MsgContextLimit when the
-// rendered prompt is a strike. A legal refusal and a missing count leave
-// the Finish in place.
-func (s *Session) FinishContextLength(ctx context.Context, inferenceID uint64) (TimeoutResult, error) {
+// MsgSignedError. A context-length phrase queues MsgContextLimit when the
+// rendered prompt is a strike, in the same diff as that Finish. A legal
+// refusal, an unknown limit, and a render error leave the Finish in place.
+func (s *Session) FinishContextLength(ctx context.Context, inferenceID uint64, request []byte, span *types.ChatFrameSpanEvidence) (TimeoutResult, error) {
 	result := TimeoutResult{Reason: "context_limit"}
 	if s == nil || s.sm == nil {
 		return result, fmt.Errorf("no session")
 	}
+	// Voters grade a Started record. Publish the receipt first and keep the
+	// Finish out of that diff so they can check the pending Finish against it.
+	if rec, ok := s.sm.GetInference(inferenceID); ok && rec.Status == types.StatusPending {
+		s.WithholdFinishForStrike(inferenceID)
+		if _, err := s.sendPendingDiff(ctx, nil, nil); err != nil {
+			s.ReleaseStrikeFinishWithhold(inferenceID)
+			return result, err
+		}
+	}
+	if ev := s.contextErrorEvidence(inferenceID, request, span); ev != nil {
+		s.queueContextLimitStrike(ctx, inferenceID, ev)
+	}
+	s.ReleaseStrikeFinishWithhold(inferenceID)
 	s.pinPendingFinish(inferenceID)
 	defer s.unpinPendingFinish(inferenceID)
 	if _, err := s.sendPendingDiff(ctx, nil, []uint64{inferenceID}); err != nil {

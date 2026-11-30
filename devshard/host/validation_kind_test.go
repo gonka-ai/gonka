@@ -1,12 +1,15 @@
 package host
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/internal/testutil"
+	"devshard/signing"
 	"devshard/types"
 )
 
@@ -46,7 +49,7 @@ func TestVerifyChallenge_ValidationKind_AckNotVote(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ChallengeStatusAccepted, got.Status)
 	require.Nil(t, got.Vote)
-	require.Equal(t, 1, calls)
+	require.Equal(t, 0, calls)
 }
 
 func TestVerifyChallenge_ValidationKind_RunsValidate(t *testing.T) {
@@ -58,10 +61,12 @@ func TestVerifyChallenge_ValidationKind_RunsValidate(t *testing.T) {
 		return nil
 	})
 	defer restore()
-	_, err := DecideChallenge("escrow-1", 1, rec, false, types.ChallengeKind_CHALLENGE_KIND_VALIDATION,
+	got, err := DecideChallenge("escrow-1", 1, rec, false, types.ChallengeKind_CHALLENGE_KIND_VALIDATION,
 		validationEvidence(nil, body, 0), nil, nil, testutilSigner(t), 0, nil, nil, 0)
 	require.NoError(t, err)
-	require.Equal(t, rec, saw)
+	require.Equal(t, ChallengeStatusAccepted, got.Status)
+	require.Nil(t, got.Vote)
+	require.Nil(t, saw)
 }
 
 func TestVerifyChallenge_Validation_ReusesLeaseRules(t *testing.T) {
@@ -84,7 +89,7 @@ func TestVerifyChallenge_Validation_ReusesLeaseRules(t *testing.T) {
 	_, err = DecideChallenge("escrow-1", 1, rec, false, types.ChallengeKind_CHALLENGE_KIND_VALIDATION,
 		validationEvidence(nil, tokens, 0), nil, nil, testutilSigner(t), 0, nil, nil, 0)
 	require.NoError(t, err)
-	require.Equal(t, 1, calls)
+	require.Equal(t, 0, calls)
 }
 
 func TestVerifyChallenge_ZeroTokenError_ReusesStep12Render(t *testing.T) {
@@ -198,4 +203,21 @@ func TestVerifyChallenge_Empty200_FetchesPayloadNoML(t *testing.T) {
 	require.Equal(t, 0, calls)
 	require.Equal(t, ChallengeCauseEmptyResponse, got.Cause)
 	require.Nil(t, got.Vote)
+}
+
+func TestEnqueueValidationAck_QueuesOneJob(t *testing.T) {
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	user := testutil.MustGenerateKey(t)
+	h := newTestHost(t, 0, hosts, user, 10000, 10)
+	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
+	_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
+	require.NoError(t, err)
+	h.validationQueue = make(chan validateJob, 1)
+
+	h.NoteValidationAck(types.ChallengeKind_CHALLENGE_KIND_VALIDATION, ChallengeStatusAccepted, ChallengeCauseEmptyResponse, 1)
+	require.Len(t, h.validationQueue, 0)
+
+	h.NoteValidationAck(types.ChallengeKind_CHALLENGE_KIND_VALIDATION, ChallengeStatusAccepted, "", 1)
+	job := <-h.validationQueue
+	require.Equal(t, uint64(1), job.inferenceID)
 }

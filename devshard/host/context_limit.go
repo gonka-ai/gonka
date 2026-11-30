@@ -80,12 +80,43 @@ func ContextLimitFanoutAllowed(private bool) bool {
 	return !private
 }
 
+// contextLimitGrade is one host's rendered tuple. DecideChallenge signs it
+// when the fault is a strike.
+type contextLimitGrade struct {
+	fault    types.ChallengeFault
+	branch   types.ContextLimitBranch
+	rendered uint64
+	limit    uint64
+}
+
+// finishByEvidence and gradeByEvidence pass the withheld Finish into the
+// checker and the graded tuple back out. The evidence pointer is the call.
+var finishByEvidence sync.Map
+var gradeByEvidence sync.Map
+
 func contextLimitChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, _ func(string) bool, _ int) (types.ChallengeFault, error) {
+	var finish *types.MsgFinishInference
+	if ev != nil {
+		if v, ok := finishByEvidence.Load(ev); ok {
+			finish, _ = v.(*types.MsgFinishInference)
+		}
+	}
+	graded, err := evaluateContextLimit(rec, ev, finish)
+	if ev != nil && err == nil {
+		gradeByEvidence.Store(ev, graded)
+	}
+	return graded.fault, err
+}
+
+func evaluateContextLimit(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, finish *types.MsgFinishInference) (contextLimitGrade, error) {
 	branch, ok := state.EvidenceBranch(ev)
 	if !ok || rec == nil {
-		return 0, fmt.Errorf("%w: context limit evidence missing", errRejectEvidence)
+		return contextLimitGrade{}, fmt.Errorf("%w: context limit evidence missing", errRejectEvidence)
 	}
 	input, maxTokens, model := state.ContextLimitNumbers(rec)
+	if finish != nil && rec.Status == types.StatusStarted {
+		input = finish.InputTokens
+	}
 	var request []byte
 	var epoch uint64
 	signed := false
@@ -95,47 +126,50 @@ func contextLimitChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEv
 		request = req.GetRequest()
 		epoch = req.GetEpoch()
 		if req.GetModel() != model {
-			return 0, fmt.Errorf("%w: model", errRejectEvidence)
+			return contextLimitGrade{}, fmt.Errorf("%w: model", errRejectEvidence)
 		}
 	case types.ContextLimitBranch_CONTEXT_LIMIT_BRANCH_CONTEXT_ERROR:
 		got := ev.GetContextError()
 		if !state.AttachedContextErrorMatches(ev, model, input, maxTokens) {
-			return 0, fmt.Errorf("%w: attached values", errRejectEvidence)
+			return contextLimitGrade{}, fmt.Errorf("%w: attached values", errRejectEvidence)
 		}
 		if !state.SpanIsContextLength(got.GetSpan().GetSpanBytes()) {
-			return 0, fmt.Errorf("%w: span is not a context-length error", errRejectEvidence)
+			return contextLimitGrade{}, fmt.Errorf("%w: span is not a context-length error", errRejectEvidence)
 		}
 		request = got.GetRequest()
 		epoch = got.GetEpoch()
 		signed = true
 	default:
-		return 0, fmt.Errorf("%w: branch", errRejectEvidence)
+		return contextLimitGrade{}, fmt.Errorf("%w: branch", errRejectEvidence)
 	}
 	if len(request) > MaxRequestEvidenceBytes {
-		return 0, fmt.Errorf("%w: request", errRejectEvidence)
+		return contextLimitGrade{}, fmt.Errorf("%w: request", errRejectEvidence)
 	}
 	if !state.RequestMatchesPrompt(request, rec.PromptHash) {
-		return 0, fmt.Errorf("%w: prompt hash", errRejectEvidence)
+		return contextLimitGrade{}, fmt.Errorf("%w: prompt hash", errRejectEvidence)
 	}
 	limit, known := contextLimitOf(epoch, model)
 	want, selected := state.SelectContextLimitBranch(signed, input, maxTokens, limit, known)
 	if !selected {
-		return 0, errRender
+		return contextLimitGrade{}, errRender
 	}
 	if want != branch {
-		return 0, fmt.Errorf("%w: wrong variant", errRejectEvidence)
+		return contextLimitGrade{}, fmt.Errorf("%w: wrong variant", errRejectEvidence)
 	}
 	renderer := contextLimitRenderer()
 	if renderer == nil {
-		return 0, errRender
+		return contextLimitGrade{}, errRender
 	}
 	n, err := renderer.CountPrompt(context.Background(), request)
 	if err != nil || n < 0 {
-		return 0, errRender
+		return contextLimitGrade{}, errRender
 	}
 	fault, err := state.ContextLimitFault(branch, uint64(n), input, maxTokens, limit, model)
 	if errors.Is(err, state.ErrContextLimitAbstain) {
-		return 0, errContextLimitAbstain
+		return contextLimitGrade{}, errContextLimitAbstain
 	}
-	return fault, err
+	if err != nil {
+		return contextLimitGrade{}, err
+	}
+	return contextLimitGrade{fault: fault, branch: branch, rendered: uint64(n), limit: limit}, nil
 }

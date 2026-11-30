@@ -182,6 +182,9 @@ func assertCancelledStays(t *testing.T, sm *StateMachine, user *signing.Secp256k
 			InferenceId: 1, Reason: types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
 		}}}},
 		{name: "challenge", tx: txChallenge(&types.MsgChallenge{InferenceId: 1, Kind: types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT})},
+		{name: "token_count", tx: &types.DevshardTx{Tx: &types.DevshardTx_TokenCount{TokenCount: &types.MsgTokenCount{
+			InferenceId: 1, EscrowId: "escrow-1",
+		}}}},
 		{name: "validation", tx: &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: &types.MsgValidation{
 			InferenceId: 1, ValidatorSlot: 0, EscrowId: "escrow-1",
 		}}}},
@@ -207,7 +210,10 @@ func assertCancelledStays(t *testing.T, sm *StateMachine, user *signing.Secp256k
 	for _, refusal := range refusals {
 		t.Run(refusal.name, func(t *testing.T) {
 			err := applySignedErrorDiff(t, sm, user, refusal.tx)
-			require.ErrorContains(t, err, "cancelled is final")
+			require.ErrorContains(t, err, terminalFollowUpError(refusal.tx, "cancelled is final"))
+			if refusal.tx.GetChallenge() != nil {
+				require.ErrorIs(t, err, types.ErrUnsupportedChallengeKind)
+			}
 			st := sm.SnapshotState()
 			require.Equal(t, types.StatusCancelled, st.Inferences[1].Status)
 			require.Equal(t, before.HostStats[slot].Cancelled, st.HostStats[slot].Cancelled)
@@ -216,4 +222,21 @@ func assertCancelledStays(t *testing.T, sm *StateMachine, user *signing.Secp256k
 			require.Equal(t, before.Balance, st.Balance)
 		})
 	}
+}
+
+// terminalFollowUpError is the refusal a later tx must produce. A bare
+// MsgChallenge of a kind proved in the diff is refused before the record is
+// loaded, so it never reaches the cancelled or failed finality check. The
+// matching proof message still does.
+func terminalFollowUpError(tx *types.DevshardTx, final string) string {
+	if ch := tx.GetChallenge(); ch != nil {
+		switch ch.GetKind() {
+		case types.ChallengeKind_CHALLENGE_KIND_EMPTY_CHUNK,
+			types.ChallengeKind_CHALLENGE_KIND_SIGNED_COUNT_MISMATCH,
+			types.ChallengeKind_CHALLENGE_KIND_TOKEN_COUNT,
+			types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT:
+			return "proved in the diff"
+		}
+	}
+	return final
 }

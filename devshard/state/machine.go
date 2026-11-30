@@ -1344,6 +1344,8 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 		return sm.applyContextLimit(inner.ContextLimit)
 	case *types.DevshardTx_EmptyResponse:
 		return sm.applyEmptyResponse(inner.EmptyResponse)
+	case *types.DevshardTx_PayValidation:
+		return sm.applyPayValidation(inner.PayValidation)
 	case *types.DevshardTx_Challenge:
 		return sm.applyChallenge(inner.Challenge)
 	case *types.DevshardTx_RevealSeed:
@@ -1738,6 +1740,7 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 		if msg.Valid {
 			rec.VotesValid += weight
 			sm.hostStatsForWriteLocked(rec.ExecutorSlot).Validated++
+			sm.payValidationCleanPassLocked(rec, msg.ValidatorSlot)
 		} else {
 			rec.VotesInvalid += weight
 			rec.Status = types.StatusChallenged
@@ -1796,6 +1799,7 @@ func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *t
 			hs.Cost -= rec.ActualCost
 		}
 		sm.state.Balance += rec.ActualCost
+		sm.payValidationSplitLocked(rec)
 		sm.persistLiveInferenceObsBestEffortLocked(inferenceID, rec)
 		logging.Debug("inference challenged -> invalidated", "subsystem", "state",
 			"inference_id", inferenceID,
@@ -1805,6 +1809,7 @@ func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *t
 	} else if rec.VotesValid > threshold {
 		rec.Status = types.StatusValidated
 		sm.hostStatsForWriteLocked(rec.ExecutorSlot).Validated++
+		sm.payValidationSplitLocked(rec)
 		sm.persistLiveInferenceObsBestEffortLocked(inferenceID, rec)
 		logging.Debug("inference challenged -> validated", "subsystem", "state",
 			"inference_id", inferenceID,
@@ -1885,6 +1890,80 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// talliedSig is one signature in a weight tally. count is false when the
+// signature is checked and adds no weight, as with Accept == false.
+type talliedSig struct {
+	slot  uint32
+	sig   []byte
+	count bool
+}
+
+// sigTally is one pass of weightOfSigsLocked. prepare runs first for each
+// signature, so a challenge can require STRIKE before the group check.
+// preimage runs after the slot, duplicate, and executor checks. executor is
+// refused only when rejectExecutor is set. noun is "vote" or "grade".
+type sigTally struct {
+	sigs           []talliedSig
+	prepare        func(i int) error
+	preimage       func(i int) ([]byte, error)
+	rejectExecutor bool
+	executor       string
+	noun           string
+}
+
+// weightOfSigsLocked verifies one signature per address and returns the
+// slot-weighted sum of the entries with count set. Caller holds sm.mu.
+// The caller compares the weight with VoteThreshold and applies its own effect.
+func (sm *StateMachine) sigCountAllowedLocked(n int) error {
+	slots := len(sm.slotToAddress)
+	if n > slots {
+		return fmt.Errorf("%w: %d signatures, %d slots", types.ErrTooManySignatures, n, slots)
+	}
+	return nil
+}
+
+func (sm *StateMachine) weightOfSigsLocked(t sigTally) (uint32, error) {
+	if err := sm.sigCountAllowedLocked(len(t.sigs)); err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool, len(t.sigs))
+	var weight uint32
+	for i, sig := range t.sigs {
+		if t.prepare != nil {
+			if err := t.prepare(i); err != nil {
+				return 0, err
+			}
+		}
+		addr, ok := sm.slotToAddress[sig.slot]
+		if !ok {
+			return 0, fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, sig.slot)
+		}
+		if seen[addr] {
+			return 0, fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, sig.slot)
+		}
+		seen[addr] = true
+		if t.rejectExecutor && addr == t.executor {
+			return 0, types.ErrSelfValidation
+		}
+		data, err := t.preimage(i)
+		if err != nil {
+			return 0, err
+		}
+		recovered, err := sm.verifier.RecoverAddress(data, sig.sig)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %s from slot %d: %v", types.ErrInvalidVoteSig, t.noun, sig.slot, err)
+		}
+		if !sm.hostSignerAllowedLocked(sig.slot, recovered) {
+			return 0, fmt.Errorf("%w: %s from slot %d: expected %s, got %s",
+				types.ErrInvalidVoteSig, t.noun, sig.slot, addr, recovered)
+		}
+		if sig.count {
+			weight += sm.addressToSlotCount[addr]
+		}
+	}
+	return weight, nil
+}
+
 func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference, diffNonce uint64) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1901,47 +1980,34 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference, diffNonce u
 		return err
 	}
 
-	// Count accept votes, weighted by slots per address.
+	if err := sm.sigCountAllowedLocked(len(msg.Votes)); err != nil {
+		return err
+	}
+	sigs := make([]talliedSig, len(msg.Votes))
+	for i, vote := range msg.Votes {
+		sigs[i] = talliedSig{slot: vote.VoterSlot, sig: vote.Signature, count: vote.Accept}
+	}
 	// One signature from a multi-slot validator counts for all its slots.
-	acceptCount := uint32(0)
-	seenAddrs := make(map[string]bool, len(msg.Votes))
-	for _, vote := range msg.Votes {
-		// Group membership check.
-		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
-		if !ok {
-			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, vote.VoterSlot)
-		}
-
-		// Duplicate voter address detection (one vote per address).
-		if seenAddrs[voterAddr] {
-			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
-		}
-		seenAddrs[voterAddr] = true
-
-		voteContent := &types.TimeoutVoteContent{
-			EscrowId:    sm.state.EscrowID,
-			InferenceId: msg.InferenceId,
-			Reason:      msg.Reason,
-			Accept:      vote.Accept,
-		}
-		voteData, err := types.CanonicalSignedBytes(voteContent)
-		if err != nil {
-			return fmt.Errorf("marshal timeout vote: %w", err)
-		}
-
-		recovered, err := sm.verifier.RecoverAddress(voteData, vote.Signature)
-		if err != nil {
-			return fmt.Errorf("%w: vote from slot %d: %v", types.ErrInvalidVoteSig, vote.VoterSlot, err)
-		}
-
-		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
-			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
-		}
-
-		if vote.Accept {
-			acceptCount += sm.addressToSlotCount[voterAddr]
-		}
+	// A vote with Accept false is checked and adds no weight.
+	acceptCount, err := sm.weightOfSigsLocked(sigTally{
+		sigs: sigs,
+		preimage: func(i int) ([]byte, error) {
+			vote := msg.Votes[i]
+			data, err := types.CanonicalSignedBytes(&types.TimeoutVoteContent{
+				EscrowId:    sm.state.EscrowID,
+				InferenceId: msg.InferenceId,
+				Reason:      msg.Reason,
+				Accept:      vote.Accept,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("marshal timeout vote: %w", err)
+			}
+			return data, nil
+		},
+		noun: "vote",
+	})
+	if err != nil {
+		return err
 	}
 
 	// VoteThreshold is frozen in state.Config at session creation (see VoteThreshold()).
@@ -2000,44 +2066,40 @@ func (sm *StateMachine) applyChallenge(msg *types.MsgChallenge) error {
 		return fmt.Errorf("%w: challenge requires started or finished, got %d", types.ErrInvalidTransition, rec.Status)
 	}
 
-	strikeWeight := uint32(0)
-	seenAddrs := make(map[string]bool, len(msg.Votes))
-	for _, vote := range msg.Votes {
-		if vote.Fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
-			return fmt.Errorf("%w: challenge vote fault must be STRIKE, got %v", types.ErrInvalidVoteSig, vote.Fault)
-		}
-		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
-		if !ok {
-			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, vote.VoterSlot)
-		}
-		if seenAddrs[voterAddr] {
-			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
-		}
-		seenAddrs[voterAddr] = true
-		if voterAddr == sm.slotToAddress[rec.ExecutorSlot] {
-			return types.ErrSelfValidation
-		}
-
-		voteContent := &types.ChallengeVoteContent{
-			EscrowId:     sm.state.EscrowID,
-			InferenceId:  msg.InferenceId,
-			Kind:         msg.Kind,
-			Fault:        vote.Fault,
-			ResponseHash: rec.ResponseHash,
-		}
-		voteData, err := types.CanonicalSignedBytes(voteContent)
-		if err != nil {
-			return fmt.Errorf("marshal challenge vote: %w", err)
-		}
-		recovered, err := sm.verifier.RecoverAddress(voteData, vote.Signature)
-		if err != nil {
-			return fmt.Errorf("%w: vote from slot %d: %v", types.ErrInvalidVoteSig, vote.VoterSlot, err)
-		}
-		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
-			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
-		}
-		strikeWeight += sm.addressToSlotCount[voterAddr]
+	if err := sm.sigCountAllowedLocked(len(msg.Votes)); err != nil {
+		return err
+	}
+	sigs := make([]talliedSig, len(msg.Votes))
+	for i, vote := range msg.Votes {
+		sigs[i] = talliedSig{slot: vote.VoterSlot, sig: vote.Signature, count: true}
+	}
+	strikeWeight, err := sm.weightOfSigsLocked(sigTally{
+		sigs: sigs,
+		prepare: func(i int) error {
+			if msg.Votes[i].Fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+				return fmt.Errorf("%w: challenge vote fault must be STRIKE, got %v", types.ErrInvalidVoteSig, msg.Votes[i].Fault)
+			}
+			return nil
+		},
+		preimage: func(i int) ([]byte, error) {
+			data, err := types.CanonicalSignedBytes(&types.ChallengeVoteContent{
+				EscrowId:     sm.state.EscrowID,
+				InferenceId:  msg.InferenceId,
+				Kind:         msg.Kind,
+				Fault:        msg.Votes[i].Fault,
+				ResponseHash: rec.ResponseHash,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("marshal challenge vote: %w", err)
+			}
+			return data, nil
+		},
+		rejectExecutor: true,
+		executor:       sm.slotToAddress[rec.ExecutorSlot],
+		noun:           "vote",
+	})
+	if err != nil {
+		return err
 	}
 
 	threshold := sm.state.Config.VoteThreshold
@@ -2091,6 +2153,9 @@ func (sm *StateMachine) applyEmptyResponse(msg *types.MsgEmptyResponse) error {
 		if msg.GetEscrowId() != sm.state.EscrowID {
 			return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.GetEscrowId())
 		}
+		if len(msg.GetPayload()) > types.MaxRequestEvidenceBytes {
+			return fmt.Errorf("empty response exceeds %d bytes", types.MaxRequestEvidenceBytes)
+		}
 		sum := sha256.Sum256(msg.GetPayload())
 		if !bytes.Equal(sum[:], rec.ResponseHash) {
 			return fmt.Errorf("empty response hash does not match")
@@ -2116,29 +2181,24 @@ func (sm *StateMachine) verifyContextLimitSigs(msg *types.MsgContextLimit, rec *
 	if err != nil {
 		return fmt.Errorf("marshal context limit grade: %w", err)
 	}
-	weight := uint32(0)
-	seen := make(map[string]bool, len(msg.GetSigs()))
-	for _, sig := range msg.GetSigs() {
-		voterAddr, ok := sm.slotToAddress[sig.GetVoterSlot()]
-		if !ok {
-			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, sig.GetVoterSlot())
-		}
-		if seen[voterAddr] {
-			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, sig.GetVoterSlot())
-		}
-		seen[voterAddr] = true
-		if voterAddr == sm.slotToAddress[rec.ExecutorSlot] {
-			return types.ErrSelfValidation
-		}
-		recovered, err := sm.verifier.RecoverAddress(data, sig.GetSignature())
-		if err != nil {
-			return fmt.Errorf("%w: grade from slot %d: %v", types.ErrInvalidVoteSig, sig.GetVoterSlot(), err)
-		}
-		if !sm.hostSignerAllowedLocked(sig.GetVoterSlot(), recovered) {
-			return fmt.Errorf("%w: grade from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, sig.GetVoterSlot(), voterAddr, recovered)
-		}
-		weight += sm.addressToSlotCount[voterAddr]
+	if err := sm.sigCountAllowedLocked(len(msg.GetSigs())); err != nil {
+		return err
+	}
+	sigs := make([]talliedSig, len(msg.GetSigs()))
+	for i, sig := range msg.GetSigs() {
+		sigs[i] = talliedSig{slot: sig.GetVoterSlot(), sig: sig.GetSignature(), count: true}
+	}
+	weight, err := sm.weightOfSigsLocked(sigTally{
+		sigs: sigs,
+		preimage: func(int) ([]byte, error) {
+			return data, nil
+		},
+		rejectExecutor: true,
+		executor:       sm.slotToAddress[rec.ExecutorSlot],
+		noun:           "grade",
+	})
+	if err != nil {
+		return err
 	}
 	threshold := sm.state.Config.VoteThreshold
 	if weight <= threshold {
@@ -2162,39 +2222,32 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 		return fmt.Errorf("%w: error-miss requires finished, got %d", types.ErrInvalidTransition, rec.Status)
 	}
 
-	acceptCount := uint32(0)
-	seenAddrs := make(map[string]bool, len(msg.Votes))
-	for _, vote := range msg.Votes {
-		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
-		if !ok {
-			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, vote.VoterSlot)
-		}
-		if seenAddrs[voterAddr] {
-			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
-		}
-		seenAddrs[voterAddr] = true
-
-		voteContent := &types.ErrorMissVoteContent{
-			EscrowId:     sm.state.EscrowID,
-			InferenceId:  msg.InferenceId,
-			Accept:       vote.Accept,
-			ResponseHash: rec.ResponseHash,
-		}
-		voteData, err := types.CanonicalSignedBytes(voteContent)
-		if err != nil {
-			return fmt.Errorf("marshal error-miss vote: %w", err)
-		}
-		recovered, err := sm.verifier.RecoverAddress(voteData, vote.Signature)
-		if err != nil {
-			return fmt.Errorf("%w: vote from slot %d: %v", types.ErrInvalidVoteSig, vote.VoterSlot, err)
-		}
-		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
-			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
-		}
-		if vote.Accept {
-			acceptCount += sm.addressToSlotCount[voterAddr]
-		}
+	if err := sm.sigCountAllowedLocked(len(msg.Votes)); err != nil {
+		return err
+	}
+	sigs := make([]talliedSig, len(msg.Votes))
+	for i, vote := range msg.Votes {
+		sigs[i] = talliedSig{slot: vote.VoterSlot, sig: vote.Signature, count: vote.Accept}
+	}
+	acceptCount, err := sm.weightOfSigsLocked(sigTally{
+		sigs: sigs,
+		preimage: func(i int) ([]byte, error) {
+			vote := msg.Votes[i]
+			data, err := types.CanonicalSignedBytes(&types.ErrorMissVoteContent{
+				EscrowId:     sm.state.EscrowID,
+				InferenceId:  msg.InferenceId,
+				Accept:       vote.Accept,
+				ResponseHash: rec.ResponseHash,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("marshal error-miss vote: %w", err)
+			}
+			return data, nil
+		},
+		noun: "vote",
+	})
+	if err != nil {
+		return err
 	}
 
 	threshold := sm.state.Config.VoteThreshold
@@ -2440,14 +2493,27 @@ func (sm *StateMachine) cancelFromProofLocked(rec *types.InferenceRecord, infere
 	}
 	fromStarted := rec.Status == types.StatusStarted
 	rec.Status = types.StatusCancelled
-	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
-	hs.Cancelled++
+	sm.hostStatsForWriteLocked(rec.ExecutorSlot).Cancelled++
 	if fromStarted {
 		sm.state.Balance += rec.ReservedCost
 		logging.Debug("inference -> cancelled", "subsystem", "state",
 			"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
 		return nil
 	}
+	sm.unwindExecutorPayLocked(rec)
+	logging.Debug("inference -> cancelled", "subsystem", "state",
+		"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
+	return nil
+}
+
+// unwindExecutorPayLocked returns a finished inference's ActualCost to Balance
+// and takes that credit off the executor. Cost is floored at zero, Finished
+// decrements when it is non-zero, and Validated drops by the ValidatedBy
+// count, floored at zero. The caller sets the status and increments its own
+// counter. A cancel of a Started record refunds ReservedCost and does not
+// call this.
+func (sm *StateMachine) unwindExecutorPayLocked(rec *types.InferenceRecord) {
+	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
 	sm.state.Balance += rec.ActualCost
 	if hs.Cost < rec.ActualCost {
 		hs.Cost = 0
@@ -2462,9 +2528,6 @@ func (sm *StateMachine) cancelFromProofLocked(rec *types.InferenceRecord, infere
 	} else {
 		hs.Validated -= passes
 	}
-	logging.Debug("inference -> cancelled", "subsystem", "state",
-		"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
-	return nil
 }
 
 func refuseCancelled(rec *types.InferenceRecord) error {
@@ -2486,22 +2549,8 @@ func (sm *StateMachine) failFinishedLocked(rec *types.InferenceRecord, inference
 		return err
 	}
 	rec.Status = types.StatusFailed
-	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
-	hs.Failed++
-	sm.state.Balance += rec.ActualCost
-	if hs.Cost < rec.ActualCost {
-		hs.Cost = 0
-	} else {
-		hs.Cost -= rec.ActualCost
-	}
-	if hs.Finished > 0 {
-		hs.Finished--
-	}
-	if passes := rec.ValidatedBy.Count(); hs.Validated < passes {
-		hs.Validated = 0
-	} else {
-		hs.Validated -= passes
-	}
+	sm.hostStatsForWriteLocked(rec.ExecutorSlot).Failed++
+	sm.unwindExecutorPayLocked(rec)
 	logging.Debug("inference -> failed", "subsystem", "state",
 		"inference_id", inferenceID, "executor_slot", rec.ExecutorSlot, "reason", reason)
 	return nil
@@ -2509,24 +2558,10 @@ func (sm *StateMachine) failFinishedLocked(rec *types.InferenceRecord, inference
 
 func (sm *StateMachine) missFinishedLocked(rec *types.InferenceRecord, inferenceID uint64, reason string) error {
 	rec.Status = types.StatusTimedOut
-	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
-	hs.Missed++
+	sm.hostStatsForWriteLocked(rec.ExecutorSlot).Missed++
 	// Finish already returned surplus and credited ActualCost. Unwind that
 	// credit so the client is refunded in full and the host is not paid.
-	sm.state.Balance += rec.ActualCost
-	if hs.Cost < rec.ActualCost {
-		hs.Cost = 0
-	} else {
-		hs.Cost -= rec.ActualCost
-	}
-	if hs.Finished > 0 {
-		hs.Finished--
-	}
-	if passes := rec.ValidatedBy.Count(); hs.Validated < passes {
-		hs.Validated = 0
-	} else {
-		hs.Validated -= passes
-	}
+	sm.unwindExecutorPayLocked(rec)
 	logging.Debug("inference -> timed_out", "subsystem", "state",
 		"inference_id", inferenceID,
 		"executor_slot", rec.ExecutorSlot,
@@ -2600,6 +2635,7 @@ func (sm *StateMachine) liveTimeoutDueAtDrainLocked(rec *types.InferenceRecord, 
 }
 
 func (sm *StateMachine) settleLiveRecordLocked(rec *types.InferenceRecord, timeoutDue bool) {
+	sm.releaseUnresolvedValidationLocked(rec)
 	switch rec.Status {
 	case types.StatusStarted, types.StatusPending:
 		if !timeoutDue {

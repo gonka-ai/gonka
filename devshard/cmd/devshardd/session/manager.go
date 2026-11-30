@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -374,6 +375,7 @@ func NewHostManager(
 	// Everything downstream (hosts, state machines, transport) writes through
 	// the gate, which is a pass-through until a rebuild claims an escrow.
 	gate := storage.NewObsRepairGate(store)
+	installContextLimit(br)
 	return &HostManager{
 		sessions:           make(map[string]*transport.Server),
 		resolutionFailures: make(map[string]resolutionFailure),
@@ -397,6 +399,23 @@ func NewHostManager(
 		payloadFaultStatus: faultStatus,
 		payloadFaultAddr:   faultAddr,
 		maxBodySize:        transport.DefaultMaxBodySize,
+	}
+}
+
+func installContextLimit(br bridge.MainnetBridge) {
+	if src, ok := br.(interface {
+		ModelArgs(context.Context, uint64, string) ([]string, error)
+	}); ok {
+		host.SetContextLimitArgs(func(epoch uint64, model string) []string {
+			args, err := src.ModelArgs(context.Background(), epoch, model)
+			if err != nil {
+				return nil
+			}
+			return args
+		})
+	}
+	if raw := strings.TrimSpace(os.Getenv("DEVSHARD_PROMPT_RENDER_URL")); raw != "" {
+		host.SetContextLimitRenderer(&host.RenderClient{BaseURL: raw})
 	}
 }
 

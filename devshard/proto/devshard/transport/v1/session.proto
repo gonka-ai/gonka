@@ -136,10 +136,17 @@ message VerifyChallengeRequest {
 // VerifyChallengeResponse is pending, accepted, reject(cause), or a signed vote.
 // status is "pending", "accepted", "reject", or "vote". "accepted" is the
 // VALIDATION acknowledgement and carries no vote. NONE and STRIKE votes are signed.
+// A CONTEXT_LIMIT strike also returns the grade signature over
+// ContextLimitGradeContent. rendered and max_model_len are the numbers in that
+// signature. branch is the variant the host graded.
 message VerifyChallengeResponse {
   string status = 1;
   string reject_cause = 2;
   devshard.v1.ChallengeVote vote = 3;
+  uint64 rendered = 4;
+  uint64 max_model_len = 5;
+  devshard.v1.ContextLimitBranch branch = 6;
+  devshard.v1.ContextLimitSig context_limit_sig = 7;
 }
 
 message ChallengeReceiptRequest {

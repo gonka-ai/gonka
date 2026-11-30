@@ -33,8 +33,9 @@ const (
 	// MaxSpanEvidenceBytes is the hard span ceiling. A schedule's own cap is
 	// types.SpanEvidenceBudget.
 	MaxSpanEvidenceBytes = types.MaxSpanEvidenceAbsolute
-	// MaxRequestEvidenceBytes is the admission cap for CONTEXT_LIMIT branch A.
-	MaxRequestEvidenceBytes = 1 << 20
+	// MaxRequestEvidenceBytes is the admission cap for CONTEXT_LIMIT branch A
+	// and for an empty-response payload.
+	MaxRequestEvidenceBytes = types.MaxRequestEvidenceBytes
 )
 
 // ChallengeVoteStore keeps one signed vote per (escrow, inference, kind,
@@ -152,10 +153,15 @@ func checkerFor(kind types.ChallengeKind) (ChallengeChecker, bool) {
 }
 
 // ChallengeDecision is the host answer before it is copied onto the RPC.
+// A CONTEXT_LIMIT strike also carries the signature over ContextLimitGradeContent.
 type ChallengeDecision struct {
-	Status string
-	Cause  string
-	Vote   *types.ChallengeVote
+	Status       string
+	Cause        string
+	Vote         *types.ChallengeVote
+	Branch       types.ContextLimitBranch
+	Rendered     uint64
+	MaxModelLen  uint64
+	ContextLimit *types.ContextLimitSig
 }
 
 // DecideChallenge grades one request after catch-up. finish is the withheld
@@ -197,6 +203,18 @@ func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRe
 			return ChallengeDecision{Status: ChallengeStatusReject, Cause: cause}, nil
 		}
 		rec = graded
+	}
+	if kind == types.ChallengeKind_CHALLENGE_KIND_VALIDATION && finish != nil && rec != nil && rec.Status == types.StatusStarted {
+		cp := *rec
+		cp.OutputTokens = finish.OutputTokens
+		if len(finish.ResponseHash) > 0 {
+			cp.ResponseHash = append([]byte(nil), finish.ResponseHash...)
+		}
+		rec = &cp
+	}
+	if kind == types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT && ev != nil && finish != nil {
+		finishByEvidence.Store(ev, finish)
+		defer finishByEvidence.Delete(ev)
 	}
 	fault, err := fn(rec, ev, allowed, budget)
 	if err != nil {
@@ -253,7 +271,56 @@ func DecideChallenge(escrowID string, inferenceID uint64, rec *types.InferenceRe
 		vote = kept
 	}
 	observability.IncChallengeVote(types.StructuralStrikeKindLabel(kind), types.ChallengeFaultLabel(fault))
-	return ChallengeDecision{Status: ChallengeStatusVote, Vote: vote}, nil
+	decision := ChallengeDecision{Status: ChallengeStatusVote, Vote: vote}
+	if kind == types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT && ev != nil && fault != types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+		gradeByEvidence.Delete(ev)
+	}
+	if kind == types.ChallengeKind_CHALLENGE_KIND_CONTEXT_LIMIT && fault == types.ChallengeFault_CHALLENGE_FAULT_STRIKE && ev != nil {
+		if graded, ok := takeContextLimitGrade(ev); ok && graded.fault == types.ChallengeFault_CHALLENGE_FAULT_STRIKE {
+			sig, err := signContextLimitGrade(escrowID, inferenceID, rec, graded, signer, voterSlot)
+			if err != nil {
+				return ChallengeDecision{}, err
+			}
+			decision.Branch = graded.branch
+			decision.Rendered = graded.rendered
+			decision.MaxModelLen = graded.limit
+			decision.ContextLimit = sig
+		}
+	}
+	return decision, nil
+}
+
+func takeContextLimitGrade(ev *types.VerifyChallengeEvidence) (contextLimitGrade, bool) {
+	v, ok := gradeByEvidence.LoadAndDelete(ev)
+	if !ok {
+		return contextLimitGrade{}, false
+	}
+	graded, ok := v.(contextLimitGrade)
+	return graded, ok
+}
+
+func signContextLimitGrade(escrowID string, inferenceID uint64, rec *types.InferenceRecord, graded contextLimitGrade, signer signing.Signer, voterSlot uint32) (*types.ContextLimitSig, error) {
+	if signer == nil || rec == nil {
+		return nil, fmt.Errorf("context limit grade signer is nil")
+	}
+	content := &types.ContextLimitGradeContent{
+		EscrowId:    escrowID,
+		InferenceId: inferenceID,
+		Branch:      graded.branch,
+		Rendered:    graded.rendered,
+		MaxModelLen: graded.limit,
+		MaxTokens:   rec.MaxTokens,
+		PromptHash:  append([]byte(nil), rec.PromptHash...),
+	}
+	data, err := types.CanonicalSignedBytes(content)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := signer.Sign(data)
+	if err != nil {
+		return nil, err
+	}
+	return &types.ContextLimitSig{VoterSlot: voterSlot, Signature: sig}, nil
 }
 
 // evidenceBindsInference rejects a frame or span signed for another inference

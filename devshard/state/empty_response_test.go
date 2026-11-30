@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"testing"
 
@@ -80,6 +81,50 @@ func TestApplyEmptyResponse_ContentTokensRefused(t *testing.T) {
 	}}))
 	require.Error(t, err)
 	require.Equal(t, types.StatusFinished, sm.SnapshotState().Inferences[1].Status)
+}
+
+func TestApplyEmptyResponse_OverCapRefused(t *testing.T) {
+	hosts := errorTimeoutHosts(t)
+	sm, user := newTestSM(t, hosts, 10000)
+	slot := applyStartConfirm(t, sm, user, hosts, 1)
+	payload := bytes.Repeat([]byte("a"), types.MaxRequestEvidenceBytes+1)
+	sum := sha256.Sum256(payload)
+	finish := signedFinish(t, hosts, 1, slot, 80, 0, sum[:])
+	nonce := sm.SnapshotState().LatestNonce + 1
+	_, err := sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{txFinish(finish)}))
+	require.NoError(t, err)
+
+	nonce++
+	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{{
+		Tx: &types.DevshardTx_EmptyResponse{EmptyResponse: &types.MsgEmptyResponse{
+			InferenceId: 1, EscrowId: "escrow-1", Payload: payload,
+		}},
+	}}))
+	require.Error(t, err)
+	require.Equal(t, types.StatusFinished, sm.SnapshotState().Inferences[1].Status)
+	require.Equal(t, uint32(0), sm.SnapshotState().HostStats[slot].Cancelled)
+}
+
+func TestApplyEmptyResponse_AtCapCancels(t *testing.T) {
+	hosts := errorTimeoutHosts(t)
+	sm, user := newTestSM(t, hosts, 10000)
+	slot := applyStartConfirm(t, sm, user, hosts, 1)
+	payload := bytes.Repeat([]byte("a"), types.MaxRequestEvidenceBytes)
+	sum := sha256.Sum256(payload)
+	finish := signedFinish(t, hosts, 1, slot, 80, 0, sum[:])
+	nonce := sm.SnapshotState().LatestNonce + 1
+	_, err := sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{txFinish(finish)}))
+	require.NoError(t, err)
+
+	nonce++
+	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{{
+		Tx: &types.DevshardTx_EmptyResponse{EmptyResponse: &types.MsgEmptyResponse{
+			InferenceId: 1, EscrowId: "escrow-1", Payload: payload,
+		}},
+	}}))
+	require.NoError(t, err)
+	require.Equal(t, types.StatusCancelled, sm.SnapshotState().Inferences[1].Status)
+	require.Equal(t, uint32(1), sm.SnapshotState().HostStats[slot].Cancelled)
 }
 
 func TestVerifyChallenge_Empty200_Cancels(t *testing.T) {

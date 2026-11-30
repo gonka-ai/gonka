@@ -60,6 +60,9 @@ message DevshardTx {
     // Apply checks the body against the record's response hash and does not
     // run ML validation.
     MsgEmptyResponse empty_response = 22;
+    // MsgPayValidation freezes the validation fee. The amount is not a field.
+    // Apply computes floor((input_tokens + output_tokens) * token_price / 8).
+    MsgPayValidation pay_validation = 23;
   }
   // cPoC MsgSkipProbe / CarrySkip claim 12 / 13; reserved so they cannot be reused.
   reserved 12, 13;
@@ -329,6 +332,14 @@ message MsgEmptyResponse {
   uint64 inference_id = 1;
   string escrow_id = 2;
   bytes payload = 3;
+}
+
+// MsgPayValidation freezes the validation fee for one finished inference.
+// Apply computes the amount from the record and the session token price.
+// A check with no applied pay tx moves no balance.
+message MsgPayValidation {
+  uint64 inference_id = 1;
+  string escrow_id = 2;
 }
 
 message ValidationEvidence {

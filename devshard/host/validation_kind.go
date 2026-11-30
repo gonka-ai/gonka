@@ -46,12 +46,6 @@ func SetValidationRunner(fn func(*types.InferenceRecord) error) func() {
 	}
 }
 
-func currentValidationRunner() func(*types.InferenceRecord) error {
-	validationRunner.mu.Lock()
-	defer validationRunner.mu.Unlock()
-	return validationRunner.fn
-}
-
 func validationChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEvidence, _ func(string) bool, _ int) (types.ChallengeFault, error) {
 	if rec == nil {
 		return 0, fmt.Errorf("%w: no record", errRejectEvidence)
@@ -68,11 +62,6 @@ func validationChecker(rec *types.InferenceRecord, ev *types.VerifyChallengeEvid
 			return 0, err
 		}
 		return 0, errEmptyCancel
-	}
-	if fn := currentValidationRunner(); fn != nil {
-		if err := fn(rec); err != nil {
-			return 0, err
-		}
 	}
 	return 0, errValidationAck
 }

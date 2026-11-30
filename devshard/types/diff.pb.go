@@ -356,6 +356,7 @@ type DevshardTx struct {
 	//	*DevshardTx_TokenCount
 	//	*DevshardTx_ContextLimit
 	//	*DevshardTx_EmptyResponse
+	//	*DevshardTx_PayValidation
 	Tx            isDevshardTx_Tx `protobuf_oneof:"tx"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -578,6 +579,15 @@ func (x *DevshardTx) GetEmptyResponse() *MsgEmptyResponse {
 	return nil
 }
 
+func (x *DevshardTx) GetPayValidation() *MsgPayValidation {
+	if x != nil {
+		if x, ok := x.Tx.(*DevshardTx_PayValidation); ok {
+			return x.PayValidation
+		}
+	}
+	return nil
+}
+
 type isDevshardTx_Tx interface {
 	isDevshardTx_Tx()
 }
@@ -677,6 +687,12 @@ type DevshardTx_EmptyResponse struct {
 	EmptyResponse *MsgEmptyResponse `protobuf:"bytes,22,opt,name=empty_response,json=emptyResponse,proto3,oneof"`
 }
 
+type DevshardTx_PayValidation struct {
+	// MsgPayValidation freezes the validation fee. The amount is not a field.
+	// Apply computes floor((input_tokens + output_tokens) * token_price / 8).
+	PayValidation *MsgPayValidation `protobuf:"bytes,23,opt,name=pay_validation,json=payValidation,proto3,oneof"`
+}
+
 func (*DevshardTx_StartInference) isDevshardTx_Tx() {}
 
 func (*DevshardTx_ConfirmStart) isDevshardTx_Tx() {}
@@ -716,6 +732,8 @@ func (*DevshardTx_TokenCount) isDevshardTx_Tx() {}
 func (*DevshardTx_ContextLimit) isDevshardTx_Tx() {}
 
 func (*DevshardTx_EmptyResponse) isDevshardTx_Tx() {}
+
+func (*DevshardTx_PayValidation) isDevshardTx_Tx() {}
 
 // MsgHeartbeat stamps a user-signed height into Diff and publishes roster sync status.
 //
@@ -2237,6 +2255,61 @@ func (x *MsgEmptyResponse) GetPayload() []byte {
 	return nil
 }
 
+// MsgPayValidation freezes the validation fee for one finished inference.
+// Apply computes the amount from the record and the session token price.
+// A check with no applied pay tx moves no balance.
+type MsgPayValidation struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	EscrowId      string                 `protobuf:"bytes,2,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgPayValidation) Reset() {
+	*x = MsgPayValidation{}
+	mi := &file_devshard_v1_diff_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgPayValidation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgPayValidation) ProtoMessage() {}
+
+func (x *MsgPayValidation) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_diff_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgPayValidation.ProtoReflect.Descriptor instead.
+func (*MsgPayValidation) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *MsgPayValidation) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgPayValidation) GetEscrowId() string {
+	if x != nil {
+		return x.EscrowId
+	}
+	return ""
+}
+
 type ValidationEvidence struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
@@ -2254,7 +2327,7 @@ type ValidationEvidence struct {
 
 func (x *ValidationEvidence) Reset() {
 	*x = ValidationEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[22]
+	mi := &file_devshard_v1_diff_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2266,7 +2339,7 @@ func (x *ValidationEvidence) String() string {
 func (*ValidationEvidence) ProtoMessage() {}
 
 func (x *ValidationEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[22]
+	mi := &file_devshard_v1_diff_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2279,7 +2352,7 @@ func (x *ValidationEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ValidationEvidence.ProtoReflect.Descriptor instead.
 func (*ValidationEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{22}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ValidationEvidence) GetInferenceId() uint64 {
@@ -2328,7 +2401,7 @@ type RequestEvidence struct {
 
 func (x *RequestEvidence) Reset() {
 	*x = RequestEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[23]
+	mi := &file_devshard_v1_diff_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2340,7 +2413,7 @@ func (x *RequestEvidence) String() string {
 func (*RequestEvidence) ProtoMessage() {}
 
 func (x *RequestEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[23]
+	mi := &file_devshard_v1_diff_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2353,7 +2426,7 @@ func (x *RequestEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestEvidence.ProtoReflect.Descriptor instead.
 func (*RequestEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{23}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RequestEvidence) GetRequest() []byte {
@@ -2393,7 +2466,7 @@ type ContextErrorEvidence struct {
 
 func (x *ContextErrorEvidence) Reset() {
 	*x = ContextErrorEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[24]
+	mi := &file_devshard_v1_diff_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2405,7 +2478,7 @@ func (x *ContextErrorEvidence) String() string {
 func (*ContextErrorEvidence) ProtoMessage() {}
 
 func (x *ContextErrorEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[24]
+	mi := &file_devshard_v1_diff_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2418,7 +2491,7 @@ func (x *ContextErrorEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContextErrorEvidence.ProtoReflect.Descriptor instead.
 func (*ContextErrorEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{24}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ContextErrorEvidence) GetSpan() *ChatFrameSpanEvidence {
@@ -2480,7 +2553,7 @@ type VerifyChallengeEvidence struct {
 
 func (x *VerifyChallengeEvidence) Reset() {
 	*x = VerifyChallengeEvidence{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[25]
+	mi := &file_devshard_v1_diff_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2492,7 +2565,7 @@ func (x *VerifyChallengeEvidence) String() string {
 func (*VerifyChallengeEvidence) ProtoMessage() {}
 
 func (x *VerifyChallengeEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[25]
+	mi := &file_devshard_v1_diff_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2505,7 +2578,7 @@ func (x *VerifyChallengeEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyChallengeEvidence.ProtoReflect.Descriptor instead.
 func (*VerifyChallengeEvidence) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{25}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *VerifyChallengeEvidence) GetEvidence() isVerifyChallengeEvidence_Evidence {
@@ -2606,7 +2679,7 @@ type StateSignatureContent struct {
 
 func (x *StateSignatureContent) Reset() {
 	*x = StateSignatureContent{}
-	mi := &file_devshard_v1_diff_proto_msgTypes[26]
+	mi := &file_devshard_v1_diff_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2618,7 +2691,7 @@ func (x *StateSignatureContent) String() string {
 func (*StateSignatureContent) ProtoMessage() {}
 
 func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_diff_proto_msgTypes[26]
+	mi := &file_devshard_v1_diff_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2631,7 +2704,7 @@ func (x *StateSignatureContent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSignatureContent.ProtoReflect.Descriptor instead.
 func (*StateSignatureContent) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{26}
+	return file_devshard_v1_diff_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *StateSignatureContent) GetStateRoot() []byte {
@@ -2670,8 +2743,7 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\tend_nonce\x18\x02 \x01(\x04R\bendNonce\x12\x19\n" +
 	"\banchor_k\x18\x03 \x01(\x04R\aanchorK\x12\x1b\n" +
 	"\tslots_num\x18\x04 \x01(\x04R\bslotsNum\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xef\n" +
-	"\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xb7\v\n" +
 	"\n" +
 	"DevshardTx\x12I\n" +
 	"\x0fstart_inference\x18\x01 \x01(\v2\x1e.devshard.v1.MsgStartInferenceH\x00R\x0estartInference\x12C\n" +
@@ -2701,7 +2773,8 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\vtoken_count\x18\x14 \x01(\v2\x1a.devshard.v1.MsgTokenCountH\x00R\n" +
 	"tokenCount\x12C\n" +
 	"\rcontext_limit\x18\x15 \x01(\v2\x1c.devshard.v1.MsgContextLimitH\x00R\fcontextLimit\x12F\n" +
-	"\x0eempty_response\x18\x16 \x01(\v2\x1d.devshard.v1.MsgEmptyResponseH\x00R\remptyResponseB\x04\n" +
+	"\x0eempty_response\x18\x16 \x01(\v2\x1d.devshard.v1.MsgEmptyResponseH\x00R\remptyResponse\x12F\n" +
+	"\x0epay_validation\x18\x17 \x01(\v2\x1d.devshard.v1.MsgPayValidationH\x00R\rpayValidationB\x04\n" +
 	"\x02txJ\x04\b\f\x10\rJ\x04\b\r\x10\x0e\"\xe1\x01\n" +
 	"\fMsgHeartbeat\x12'\n" +
 	"\x0fobserved_height\x18\x02 \x01(\x04R\x0eobservedHeight\x12.\n" +
@@ -2829,7 +2902,10 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\x10MsgEmptyResponse\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x1b\n" +
 	"\tescrow_id\x18\x02 \x01(\tR\bescrowId\x12\x18\n" +
-	"\apayload\x18\x03 \x01(\fR\apayload\"\x97\x01\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\"R\n" +
+	"\x10MsgPayValidation\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x1b\n" +
+	"\tescrow_id\x18\x02 \x01(\tR\bescrowId\"\x97\x01\n" +
 	"\x12ValidationEvidence\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x12\n" +
 	"\x04paid\x18\x02 \x01(\bR\x04paid\x12\x1a\n" +
@@ -2895,7 +2971,7 @@ func file_devshard_v1_diff_proto_rawDescGZIP() []byte {
 }
 
 var file_devshard_v1_diff_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_devshard_v1_diff_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_devshard_v1_diff_proto_goTypes = []any{
 	(AckStatus)(0),                    // 0: devshard.v1.AckStatus
 	(SyncState)(0),                    // 1: devshard.v1.SyncState
@@ -2922,40 +2998,41 @@ var file_devshard_v1_diff_proto_goTypes = []any{
 	(*ContextLimitSig)(nil),           // 22: devshard.v1.ContextLimitSig
 	(*MsgContextLimit)(nil),           // 23: devshard.v1.MsgContextLimit
 	(*MsgEmptyResponse)(nil),          // 24: devshard.v1.MsgEmptyResponse
-	(*ValidationEvidence)(nil),        // 25: devshard.v1.ValidationEvidence
-	(*RequestEvidence)(nil),           // 26: devshard.v1.RequestEvidence
-	(*ContextErrorEvidence)(nil),      // 27: devshard.v1.ContextErrorEvidence
-	(*VerifyChallengeEvidence)(nil),   // 28: devshard.v1.VerifyChallengeEvidence
-	(*StateSignatureContent)(nil),     // 29: devshard.v1.StateSignatureContent
-	(*MsgStartInference)(nil),         // 30: devshard.v1.MsgStartInference
-	(*MsgConfirmStart)(nil),           // 31: devshard.v1.MsgConfirmStart
-	(*MsgFinishInference)(nil),        // 32: devshard.v1.MsgFinishInference
-	(*MsgTimeoutInference)(nil),       // 33: devshard.v1.MsgTimeoutInference
-	(*MsgValidation)(nil),             // 34: devshard.v1.MsgValidation
-	(*MsgValidationVote)(nil),         // 35: devshard.v1.MsgValidationVote
-	(*MsgRevealSeed)(nil),             // 36: devshard.v1.MsgRevealSeed
-	(*MsgFinalizeRound)(nil),          // 37: devshard.v1.MsgFinalizeRound
-	(*MsgErrorMiss)(nil),              // 38: devshard.v1.MsgErrorMiss
-	(*MsgChallenge)(nil),              // 39: devshard.v1.MsgChallenge
-	(TimeoutReason)(0),                // 40: devshard.v1.TimeoutReason
-	(ChallengeKind)(0),                // 41: devshard.v1.ChallengeKind
-	(ChallengeFault)(0),               // 42: devshard.v1.ChallengeFault
+	(*MsgPayValidation)(nil),          // 25: devshard.v1.MsgPayValidation
+	(*ValidationEvidence)(nil),        // 26: devshard.v1.ValidationEvidence
+	(*RequestEvidence)(nil),           // 27: devshard.v1.RequestEvidence
+	(*ContextErrorEvidence)(nil),      // 28: devshard.v1.ContextErrorEvidence
+	(*VerifyChallengeEvidence)(nil),   // 29: devshard.v1.VerifyChallengeEvidence
+	(*StateSignatureContent)(nil),     // 30: devshard.v1.StateSignatureContent
+	(*MsgStartInference)(nil),         // 31: devshard.v1.MsgStartInference
+	(*MsgConfirmStart)(nil),           // 32: devshard.v1.MsgConfirmStart
+	(*MsgFinishInference)(nil),        // 33: devshard.v1.MsgFinishInference
+	(*MsgTimeoutInference)(nil),       // 34: devshard.v1.MsgTimeoutInference
+	(*MsgValidation)(nil),             // 35: devshard.v1.MsgValidation
+	(*MsgValidationVote)(nil),         // 36: devshard.v1.MsgValidationVote
+	(*MsgRevealSeed)(nil),             // 37: devshard.v1.MsgRevealSeed
+	(*MsgFinalizeRound)(nil),          // 38: devshard.v1.MsgFinalizeRound
+	(*MsgErrorMiss)(nil),              // 39: devshard.v1.MsgErrorMiss
+	(*MsgChallenge)(nil),              // 40: devshard.v1.MsgChallenge
+	(TimeoutReason)(0),                // 41: devshard.v1.TimeoutReason
+	(ChallengeKind)(0),                // 42: devshard.v1.ChallengeKind
+	(ChallengeFault)(0),               // 43: devshard.v1.ChallengeFault
 }
 var file_devshard_v1_diff_proto_depIdxs = []int32{
 	5,  // 0: devshard.v1.DiffContent.txs:type_name -> devshard.v1.DevshardTx
-	30, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
-	31, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
-	32, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
-	33, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
-	34, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
-	35, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
-	36, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
-	37, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
+	31, // 1: devshard.v1.DevshardTx.start_inference:type_name -> devshard.v1.MsgStartInference
+	32, // 2: devshard.v1.DevshardTx.confirm_start:type_name -> devshard.v1.MsgConfirmStart
+	33, // 3: devshard.v1.DevshardTx.finish_inference:type_name -> devshard.v1.MsgFinishInference
+	34, // 4: devshard.v1.DevshardTx.timeout_inference:type_name -> devshard.v1.MsgTimeoutInference
+	35, // 5: devshard.v1.DevshardTx.validation:type_name -> devshard.v1.MsgValidation
+	36, // 6: devshard.v1.DevshardTx.validation_vote:type_name -> devshard.v1.MsgValidationVote
+	37, // 7: devshard.v1.DevshardTx.reveal_seed:type_name -> devshard.v1.MsgRevealSeed
+	38, // 8: devshard.v1.DevshardTx.finalize_round:type_name -> devshard.v1.MsgFinalizeRound
 	4,  // 9: devshard.v1.DevshardTx.force_height_sync_turn:type_name -> devshard.v1.MsgForceHeightSyncTurn
 	6,  // 10: devshard.v1.DevshardTx.heartbeat:type_name -> devshard.v1.MsgHeartbeat
 	7,  // 11: devshard.v1.DevshardTx.height_ack:type_name -> devshard.v1.MsgHeightAck
-	38, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
-	39, // 13: devshard.v1.DevshardTx.challenge:type_name -> devshard.v1.MsgChallenge
+	39, // 12: devshard.v1.DevshardTx.error_miss:type_name -> devshard.v1.MsgErrorMiss
+	40, // 13: devshard.v1.DevshardTx.challenge:type_name -> devshard.v1.MsgChallenge
 	16, // 14: devshard.v1.DevshardTx.signed_error:type_name -> devshard.v1.MsgSignedError
 	17, // 15: devshard.v1.DevshardTx.empty_chunk:type_name -> devshard.v1.MsgEmptyChunk
 	18, // 16: devshard.v1.DevshardTx.signed_count:type_name -> devshard.v1.MsgSignedCount
@@ -2963,33 +3040,34 @@ var file_devshard_v1_diff_proto_depIdxs = []int32{
 	20, // 18: devshard.v1.DevshardTx.token_count:type_name -> devshard.v1.MsgTokenCount
 	23, // 19: devshard.v1.DevshardTx.context_limit:type_name -> devshard.v1.MsgContextLimit
 	24, // 20: devshard.v1.DevshardTx.empty_response:type_name -> devshard.v1.MsgEmptyResponse
-	8,  // 21: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
-	1,  // 22: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
-	0,  // 23: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
-	40, // 24: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
-	41, // 25: devshard.v1.ChallengeVoteContent.kind:type_name -> devshard.v1.ChallengeKind
-	42, // 26: devshard.v1.ChallengeVoteContent.fault:type_name -> devshard.v1.ChallengeFault
-	14, // 27: devshard.v1.ChatFrameSpanEvidence.prev:type_name -> devshard.v1.ChatFrameEvidence
-	14, // 28: devshard.v1.ChatFrameSpanEvidence.cur:type_name -> devshard.v1.ChatFrameEvidence
-	15, // 29: devshard.v1.MsgSignedError.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	15, // 30: devshard.v1.MsgEmptyChunk.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	15, // 31: devshard.v1.MsgSignedCount.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	15, // 32: devshard.v1.MsgFalseEnd.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	14, // 33: devshard.v1.MsgTokenCount.frame:type_name -> devshard.v1.ChatFrameEvidence
-	2,  // 34: devshard.v1.ContextLimitGradeContent.branch:type_name -> devshard.v1.ContextLimitBranch
-	2,  // 35: devshard.v1.MsgContextLimit.branch:type_name -> devshard.v1.ContextLimitBranch
-	22, // 36: devshard.v1.MsgContextLimit.sigs:type_name -> devshard.v1.ContextLimitSig
-	15, // 37: devshard.v1.ContextErrorEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	14, // 38: devshard.v1.VerifyChallengeEvidence.chat_frame:type_name -> devshard.v1.ChatFrameEvidence
-	15, // 39: devshard.v1.VerifyChallengeEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
-	25, // 40: devshard.v1.VerifyChallengeEvidence.validation:type_name -> devshard.v1.ValidationEvidence
-	26, // 41: devshard.v1.VerifyChallengeEvidence.request:type_name -> devshard.v1.RequestEvidence
-	27, // 42: devshard.v1.VerifyChallengeEvidence.context_error:type_name -> devshard.v1.ContextErrorEvidence
-	43, // [43:43] is the sub-list for method output_type
-	43, // [43:43] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	25, // 21: devshard.v1.DevshardTx.pay_validation:type_name -> devshard.v1.MsgPayValidation
+	8,  // 22: devshard.v1.MsgHeartbeat.sync_vector:type_name -> devshard.v1.SyncVectorEntry
+	1,  // 23: devshard.v1.MsgHeightAck.sync_state:type_name -> devshard.v1.SyncState
+	0,  // 24: devshard.v1.SyncVectorEntry.status:type_name -> devshard.v1.AckStatus
+	41, // 25: devshard.v1.TimeoutVoteContent.reason:type_name -> devshard.v1.TimeoutReason
+	42, // 26: devshard.v1.ChallengeVoteContent.kind:type_name -> devshard.v1.ChallengeKind
+	43, // 27: devshard.v1.ChallengeVoteContent.fault:type_name -> devshard.v1.ChallengeFault
+	14, // 28: devshard.v1.ChatFrameSpanEvidence.prev:type_name -> devshard.v1.ChatFrameEvidence
+	14, // 29: devshard.v1.ChatFrameSpanEvidence.cur:type_name -> devshard.v1.ChatFrameEvidence
+	15, // 30: devshard.v1.MsgSignedError.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 31: devshard.v1.MsgEmptyChunk.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 32: devshard.v1.MsgSignedCount.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	15, // 33: devshard.v1.MsgFalseEnd.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	14, // 34: devshard.v1.MsgTokenCount.frame:type_name -> devshard.v1.ChatFrameEvidence
+	2,  // 35: devshard.v1.ContextLimitGradeContent.branch:type_name -> devshard.v1.ContextLimitBranch
+	2,  // 36: devshard.v1.MsgContextLimit.branch:type_name -> devshard.v1.ContextLimitBranch
+	22, // 37: devshard.v1.MsgContextLimit.sigs:type_name -> devshard.v1.ContextLimitSig
+	15, // 38: devshard.v1.ContextErrorEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	14, // 39: devshard.v1.VerifyChallengeEvidence.chat_frame:type_name -> devshard.v1.ChatFrameEvidence
+	15, // 40: devshard.v1.VerifyChallengeEvidence.span:type_name -> devshard.v1.ChatFrameSpanEvidence
+	26, // 41: devshard.v1.VerifyChallengeEvidence.validation:type_name -> devshard.v1.ValidationEvidence
+	27, // 42: devshard.v1.VerifyChallengeEvidence.request:type_name -> devshard.v1.RequestEvidence
+	28, // 43: devshard.v1.VerifyChallengeEvidence.context_error:type_name -> devshard.v1.ContextErrorEvidence
+	44, // [44:44] is the sub-list for method output_type
+	44, // [44:44] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_diff_proto_init() }
@@ -3019,8 +3097,9 @@ func file_devshard_v1_diff_proto_init() {
 		(*DevshardTx_TokenCount)(nil),
 		(*DevshardTx_ContextLimit)(nil),
 		(*DevshardTx_EmptyResponse)(nil),
+		(*DevshardTx_PayValidation)(nil),
 	}
-	file_devshard_v1_diff_proto_msgTypes[25].OneofWrappers = []any{
+	file_devshard_v1_diff_proto_msgTypes[26].OneofWrappers = []any{
 		(*VerifyChallengeEvidence_ChatFrame)(nil),
 		(*VerifyChallengeEvidence_Span)(nil),
 		(*VerifyChallengeEvidence_Validation)(nil),
@@ -3033,7 +3112,7 @@ func file_devshard_v1_diff_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_diff_proto_rawDesc), len(file_devshard_v1_diff_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   27,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

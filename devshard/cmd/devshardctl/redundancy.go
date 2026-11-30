@@ -1074,6 +1074,9 @@ type inflight struct {
 	// Distinguishable from cancelled (prefix) and drift (full read, hash miss).
 	errorStreamTruncated bool
 	errorStreamBytes     int
+	// unsignedLines is the empty stream kept after error retention is cleared.
+	// Case 3 hashes this envelope against the Finish.
+	unsignedLines []string
 
 	// emptyResponseBodySample preserves the pre-content bytes for file-based
 	// capture after pendingBuf is discarded to avoid accidental forwarding.
@@ -2144,6 +2147,11 @@ func (rw *raceWriter) clearErrorStreamRetention() {
 	if inf == nil {
 		return
 	}
+	// An empty stream's lines are the body Case 3 hashes. A stream that
+	// carried content drops them here, as before.
+	if inf.contentChunks.Load() == 0 && !inf.errorStreamTruncated && len(inf.errorStreamLines) > 0 {
+		inf.unsignedLines = append([]string(nil), inf.errorStreamLines...)
+	}
 	inf.releaseErrorStreamRetention()
 }
 
@@ -2312,7 +2320,7 @@ func (e *Redundancy) runHandleTimeout(ctx context.Context, inf *inflight, params
 		finishTx, responsePayload := errorMissArtifacts(inf, e.session)
 		if len(finishTx) > 0 {
 			if e.signedContextLength(inf) {
-				return e.session.FinishContextLength(ctx, inf.nonce)
+				return e.session.FinishContextLength(ctx, inf.nonce, params.Prompt, inf.resp.ChatEvidence.ErrorSpan)
 			}
 			if msg := e.signedErrorMessage(inf, responsePayload); msg != nil {
 				return e.session.SubmitSignedError(ctx, inf.nonce, msg)
@@ -2321,6 +2329,11 @@ func (e *Redundancy) runHandleTimeout(ctx context.Context, inf *inflight, params
 		if inf != nil && inf.resp != nil && inf.resp.ChatEvidence != nil &&
 			e.queueEmptyChunkAllow(inf, *inf.resp.ChatEvidence, true) {
 			return user.TimeoutResult{Accepted: true, Reason: "empty_chunk"}, nil
+		}
+		if (inf.resp == nil || inf.resp.ChatEvidence == nil) && e.session != nil {
+			if payload := unsignedEnvelope(inf); len(payload) > 0 && sseclass.CountTokens(payload).Content == 0 {
+				return e.session.ReviewUnsigned(ctx, inf.nonce, params.Prompt, payload)
+			}
 		}
 		if len(finishTx) > 0 {
 			return e.session.HandleErrorMiss(ctx, inf.nonce, finishTx, responsePayload)
@@ -3047,6 +3060,37 @@ func (e *Redundancy) inferenceInvalidated(inf *inflight) bool {
 	}
 	rec, ok := e.session.StateMachine().GetInference(inf.nonce)
 	return ok && rec.Status == types.StatusInvalidated
+}
+
+func (e *Redundancy) reviewUnsignedWinner(ctx context.Context, inf *inflight, prompt []byte) {
+	if e == nil || e.session == nil || inf == nil || inf.probe || inf.resp == nil || inf.resp.ChatEvidence != nil {
+		return
+	}
+	if inf.contentChunks.Load() == 0 {
+		payload := unsignedEnvelope(inf)
+		if len(payload) == 0 || sseclass.CountTokens(payload).Content != 0 {
+			return
+		}
+		_, _ = e.session.ReviewUnsigned(ctx, inf.nonce, prompt, payload)
+	}
+}
+
+func unsignedEnvelope(inf *inflight) []byte {
+	if inf == nil || inf.errorStreamTruncated {
+		return nil
+	}
+	lines := inf.errorStreamLines
+	if len(lines) == 0 {
+		lines = inf.unsignedLines
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: append([]string(nil), lines...)})
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
 func (e *Redundancy) inferenceCancelled(inf *inflight) bool {
@@ -5485,6 +5529,7 @@ func (e *Redundancy) finishRaceOutcome(ctx context.Context, attempts []*inflight
 	}
 	if winner := inflightByNonce(attempts, winnerNonce); winner != nil {
 		winnerIdx = winner.hostIdx
+		e.reviewUnsignedWinner(ctx, winner, params.Prompt)
 	}
 
 	var (
