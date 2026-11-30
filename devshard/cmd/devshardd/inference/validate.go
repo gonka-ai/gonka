@@ -103,8 +103,11 @@ func fetchPayloadsFromExecutor(
 	if err != nil {
 		return nil, nil, fmt.Errorf("get executor info: %w", err)
 	}
-	if executorInfo.URL == "" {
-		return nil, nil, fmt.Errorf("executor has no URL")
+	// A blank InferenceUrl is the executor's own on-chain record. Whitespace
+	// used to pass this check, then fail later as a local configuration miss
+	// and draw no vote.
+	if strings.TrimSpace(executorInfo.URL) == "" {
+		return nil, nil, tagExecutorPayloadFault(fmt.Errorf("executor has no URL"))
 	}
 
 	validatorAddress := recorder.GetAccountAddress()
