@@ -253,7 +253,7 @@ func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats
 		}
 		modern := len(version) != 0 && types.DevshardUsesInferenceAccounting(version[0])
 		if !modern && hs.AssignedInferences != 0 {
-			return nil, fmt.Errorf("assigned_inferences requires %s", types.DevshardInferenceAccountingVersion)
+			return nil, fmt.Errorf("assigned_inferences requires an explicit inference-accounting protocol version")
 		}
 		entries[i] = &types.DevshardHostStatsProto{
 			SlotId:               hs.SlotId,

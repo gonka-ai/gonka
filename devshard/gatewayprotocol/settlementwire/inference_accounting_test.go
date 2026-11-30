@@ -19,6 +19,15 @@ import (
 func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	for _, version := range []string{"v7", "v7.0.1", "v8", "dev", "testapp"} {
+		t.Run(version, func(t *testing.T) {
+			testInferenceAccountingSettlementVersion(t, version)
+		})
+	}
+}
+
+func testInferenceAccountingSettlementVersion(t *testing.T, version string) {
+	t.Helper()
 	user := testutil.MustGenerateKey(t)
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	group := testutil.MakeGroup(hosts)
@@ -26,7 +35,7 @@ func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	cfg.CreateDevshardFee = 10
 	cfg.FeePerNonce = 7
 	const amount = 10000
-	sm, err := state.NewStateMachine("1", cfg, group, amount, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "1", user.Address(), cfg, group, amount), state.WithStateRootAndProtocolVersion(types.DevshardStateRootAndProtocolVersion))
+	sm, err := state.NewStateMachine("1", cfg, group, amount, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "1", user.Address(), cfg, group, amount), state.WithStateRootAndProtocolVersion(version))
 	require.NoError(t, err)
 	start := func(n uint64) *types.DevshardTx {
 		return &types.DevshardTx{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{InferenceId: n, Model: "llama", PromptHash: []byte("prompt"), InputLength: 100, MaxTokens: testutil.TestMaxTokens}}}
@@ -60,7 +69,8 @@ func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	require.Equal(t, uint64(2), decoded.HostStats[1].AssignedInferences)
 	require.Equal(t, uint64(24), decoded.Fees)
 	escrow := chain.DevshardEscrow{Id: 1, Creator: user.Address(), Amount: amount, Slots: []string{hosts[0].Address(), hosts[1].Address()}, CreateDevshardFee: 10, FeePerNonce: 7}
-	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &decoded, &chain.DevshardEscrowParams{MaxNonce: 1000}, nil, nil))
+	approved := []*chain.DevshardApprovedVersion{{Name: version}}
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &decoded, &chain.DevshardEscrowParams{MaxNonce: 1000}, approved, nil))
 }
 
 func TestInferenceAccounting_HashMatchesChainIncludingAllCounters(t *testing.T) {

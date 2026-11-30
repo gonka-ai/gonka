@@ -14,6 +14,7 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 10000, Slots: slots, FeePerNonce: 7, CreateDevshardFee: 10}
 	cases := []struct {
 		name                            string
+		version                         string
 		assigned, missed, invalid, fees uint64
 		missing                         bool
 		want                            string
@@ -25,6 +26,8 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 		{name: "miss exceeds actual starts", assigned: 2, missed: 3, fees: 24, want: "missed count"},
 		{name: "invalid exceeds completed", assigned: 2, missed: 1, invalid: 2, fees: 24, want: "invalid count"},
 		{name: "service fee rejected", assigned: 2, fees: 150, want: "fees do not match"},
+		{name: "named build rejects service fee", version: "dev", assigned: 2, fees: 150, want: "fees do not match"},
+		{name: "test build requires every slot", version: "testapp", assigned: 2, fees: 24, missing: true, want: "every slot"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -32,7 +35,11 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 			if tc.missing {
 				stats = stats[:3]
 			}
-			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.fees, 20, types.DevshardInferenceAccountingVersion)
+			version := tc.version
+			if version == "" {
+				version = types.DevshardInferenceAccountingVersion
+			}
+			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.fees, 20, version)
 			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
 			if tc.want != "" {
 				require.ErrorContains(t, err, tc.want)
