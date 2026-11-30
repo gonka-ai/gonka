@@ -12,12 +12,9 @@ import (
 )
 
 var (
-	maxHostTxBytes      = 2 << 10
-	maxDiffTxBytes      = 3 << 20
-	maxCatchUpWireBytes = 6 << 20
+	maxHostTxBytes = 2 << 10
+	maxDiffTxBytes = 3 << 20
 )
-
-const diffWireOverheadBytes = 256
 
 func canonicalHostTx(tx *types.DevshardTx) *types.DevshardTx {
 	if tx == nil || !hasUnknownFields(tx.ProtoReflect()) {
@@ -79,26 +76,6 @@ func clearUnknownFields(m protoreflect.Message) {
 		}
 		return true
 	})
-}
-
-func base64Len(n int) int {
-	return 4 * ((n + 2) / 3)
-}
-
-func diffWireBytes(d types.Diff) int {
-	content := &types.DiffContent{Nonce: d.Nonce, Txs: d.Txs}
-	return base64Len(proto.Size(content)) + base64Len(len(d.UserSig)) + base64Len(len(d.PostStateRoot)) + diffWireOverheadBytes
-}
-
-func wireBudgetPrefix(diffs []types.Diff, budget int) int {
-	total := 0
-	for i, d := range diffs {
-		total += diffWireBytes(d)
-		if total > budget && i > 0 {
-			return i
-		}
-	}
-	return len(diffs)
 }
 
 func admissibleHostMempool(resp *host.HostResponse) *host.HostResponse {

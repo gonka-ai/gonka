@@ -18,6 +18,7 @@ import (
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/stub"
+	"devshard/transport"
 	"devshard/types"
 )
 
@@ -145,20 +146,21 @@ func unknownPad(n int) []byte {
 	return protowire.AppendBytes(pad, make([]byte, n))
 }
 
-func (f *boundsFixture) proposeAndWatch(t *testing.T, tx *types.DevshardTx, match func(*types.DevshardTx) bool) (sealed []*types.DevshardTx, largestDiff int) {
+func (f *boundsFixture) proposeAndWatch(t *testing.T, tx *types.DevshardTx, match func(*types.DevshardTx) bool) (sealed []*types.DevshardTx, everyDiffFits bool) {
 	t.Helper()
 	f.proposer.extra.Store(&[]*types.DevshardTx{tx})
 	f.send(t, 48)
 	require.Nil(t, f.proposer.extra.Load(), "the proposer returned its tx")
+	everyDiffFits = true
 	for _, diff := range f.sealedDiffs() {
-		largestDiff = max(largestDiff, diffWireBytes(diff))
+		everyDiffFits = everyDiffFits && !transport.DiffsExceedWireBytes([]types.Diff{diff}, catchUpChunkWireBytes)
 		for _, dtx := range diff.Txs {
 			if match(dtx) {
 				sealed = append(sealed, dtx)
 			}
 		}
 	}
-	return sealed, largestDiff
+	return sealed, everyDiffFits
 }
 
 func proposerValidation(target uint64) func(*types.DevshardTx) bool {
@@ -218,10 +220,10 @@ func TestHostProposedTx_SignedOversizedUnknownFieldIsNotSealed(t *testing.T) {
 	msg.ProtoReflect().SetUnknown(unknownPad(8 << 20))
 	msg.ProposerSig = testutil.SignProposerTx(t, f.hosts[boundsProposer], msg)
 
-	sealed, largest := f.proposeAndWatch(t, &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: msg}}, proposerValidation(target))
+	sealed, fits := f.proposeAndWatch(t, &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: msg}}, proposerValidation(target))
 
 	require.Empty(t, sealed)
-	require.Less(t, largest, maxCatchUpWireBytes)
+	require.True(t, fits, "every sealed diff fits one catch-up chunk")
 	f.finalize(t)
 }
 
@@ -263,10 +265,10 @@ func TestHostProposedTx_OversizedKnownFieldIsNotSealed(t *testing.T) {
 	rs := &types.MsgRevealSeed{SlotId: boundsProposer, EscrowId: "escrow-1", Signature: bytes.Repeat([]byte{1}, 8<<20)}
 	isRevealSeed := func(tx *types.DevshardTx) bool { return tx.GetRevealSeed() != nil }
 
-	sealed, largest := f.proposeAndWatch(t, &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: rs}}, isRevealSeed)
+	sealed, fits := f.proposeAndWatch(t, &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: rs}}, isRevealSeed)
 
 	require.Empty(t, sealed)
-	require.Less(t, largest, maxCatchUpWireBytes)
+	require.True(t, fits, "every sealed diff fits one catch-up chunk")
 	f.finalize(t)
 }
 
@@ -436,48 +438,6 @@ func TestComposeDiff_TxBytesStayWithinDiffBudget(t *testing.T) {
 	}
 	require.Len(t, sealed, len(targets), "txs over the budget wait for a later diff instead of being lost")
 	f.finalize(t)
-}
-
-func TestWireBudgetPrefix_KeepsAtLeastOneDiff(t *testing.T) {
-	d := types.Diff{Nonce: 1, Txs: []*types.DevshardTx{{Tx: &types.DevshardTx_Validation{Validation: &types.MsgValidation{ProposerSig: make([]byte, 1000)}}}}}
-	one := diffWireBytes(d)
-
-	require.Equal(t, 1, wireBudgetPrefix([]types.Diff{d, d, d}, one-1))
-	require.Equal(t, 2, wireBudgetPrefix([]types.Diff{d, d, d}, 2*one))
-	require.Equal(t, 3, wireBudgetPrefix([]types.Diff{d, d, d}, 3*one))
-	require.Equal(t, 0, wireBudgetPrefix(nil, one))
-}
-
-func TestCatchUp_RequestsStayWithinWireBudget(t *testing.T) {
-	old := maxCatchUpWireBytes
-	maxCatchUpWireBytes = 4 << 10
-	t.Cleanup(func() { maxCatchUpWireBytes = old })
-
-	f := newBoundsFixture(t)
-	f.send(t, 64)
-	f.finalize(t)
-
-	multi := 0
-	for _, rc := range f.recorded {
-		rc.mu.Lock()
-		for _, diffs := range rc.requests {
-			if len(diffs) < 2 {
-				continue
-			}
-			multi++
-			total := 0
-			for _, d := range diffs {
-				total += diffWireBytes(d)
-			}
-			require.LessOrEqual(t, total, maxCatchUpWireBytes)
-		}
-		rc.mu.Unlock()
-	}
-	require.Positive(t, multi, "catch-up still batches diffs that fit together")
-
-	final := f.session.Nonce()
-	weight, _, _ := f.session.CollectSignatures(context.Background(), final)
-	require.GreaterOrEqual(t, weight, f.session.StateMachine().QuorumThreshold())
 }
 
 func signedFinishWithObservedHash(t *testing.T, s *Session, key *signing.Secp256k1Signer, id uint64, executor int, hashLen int) *types.DevshardTx {
