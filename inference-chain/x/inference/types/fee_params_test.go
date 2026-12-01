@@ -206,7 +206,7 @@ func TestFeeGroupOf(t *testing.T) {
 func TestIsNetworkDuty(t *testing.T) {
 	require.True(t, types.IsNetworkDuty(&types.MsgSubmitPocBatch{}))
 	require.True(t, types.IsNetworkDuty(&types.MsgSubmitSeed{}))
-	require.True(t, types.IsNetworkDuty(&types.MsgSettleDevshardEscrow{}))
+	require.False(t, types.IsNetworkDuty(&types.MsgSettleDevshardEscrow{}))
 	require.False(t, types.IsNetworkDuty(&types.MsgPoCV2StoreCommit{}))
 	require.False(t, types.IsNetworkDuty(&types.MsgSubmitHardwareDiff{}))
 	require.False(t, types.IsNetworkDuty(&banktypes.MsgSend{}))

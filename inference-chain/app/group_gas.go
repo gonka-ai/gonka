@@ -11,8 +11,9 @@ import (
 
 // enforceDeclaredGroupGas rejects a transaction whose declared gas is above a
 // capped group's ceiling. During FinalizeBlock it also reserves that gas
-// against the group's block budget. CheckTx, ReCheckTx, simulation, and
-// ProcessProposal apply the per-transaction ceiling only.
+// against the group's block budget. CheckTx, ReCheckTx, and ProcessProposal
+// apply the per-transaction ceiling only. Simulation applies neither: the SDK
+// does not call the fee checker when it simulates.
 //
 // The reservation is written from ante. BaseApp commits the ante branch
 // before the message handler runs, so a later out-of-gas failure still

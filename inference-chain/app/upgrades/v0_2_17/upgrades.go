@@ -5,9 +5,11 @@
 // templates, and preserves poc_scheme. Pre-v0.2.16 static weight factors remain
 // on the model. Admission defaults are written when stored params do not have
 // them yet, then retained accounts and weights are repaired. After migrations,
-// the wasm fee group is enabled at 1000 ngonka/gas, the epoch fee group carries the new
-// store-commit key price, the onboarding fee group is enabled, and WASM and IBC
-// receive a 100,000,000 declared-gas ceiling. block.max_gas stays unchanged.
+// the wasm and ibc fee groups are enabled at 1000 ngonka/gas, the epoch fee group
+// carries the new store-commit key price, the onboarding fee group is enabled, and
+// WASM and IBC receive a 10,000,000 declared-gas ceiling. block.max_gas stays unchanged.
+// x/group proposals are disabled and the interchain account host gets an
+// explicit allow list, because both run messages that skip the ante checks.
 package v0_2_17
 
 import (
@@ -24,8 +26,14 @@ import (
 )
 
 // wasmMinGasPriceNgonka is the activation price for the wasm fee group.
-// 1000 ngonka/gas makes the 100 GNK maximum fee equal 100,000,000 gas.
+// At 1000 ngonka/gas a transaction at the 10,000,000 gas ceiling pays 10 GNK.
 const wasmMinGasPriceNgonka uint64 = 1000
+
+// ibcMinGasPriceNgonka is the activation price for the ibc fee group. It is
+// the wasm price: an IBC packet can run a contract, so a lower price here
+// would be a cheaper way to buy contract gas. A priced group also means the
+// 10,000,000 gas block budget cannot be taken by a zero-fee transaction.
+const ibcMinGasPriceNgonka = wasmMinGasPriceNgonka
 
 // onboardingMinGasPriceNgonka stays at the cosmos group rate.
 const onboardingMinGasPriceNgonka uint64 = 1
@@ -34,7 +42,13 @@ func CreateUpgradeHandler(
 	mm *module.Manager,
 	configurator module.Configurator,
 	k keeper.Keeper,
+	disabledMsgs MsgDisableList,
+	icaHost ICAHostKeeper,
 ) upgradetypes.UpgradeHandler {
+	// Checked when the app is built, not at the upgrade height.
+	if disabledMsgs == nil || icaHost == nil {
+		panic("v0.2.17 upgrade needs the circuit breaker disable list and the ICA host keeper")
+	}
 	return func(ctx context.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
 
@@ -95,12 +109,26 @@ func CreateUpgradeHandler(
 		if err := enableWasmFeeGroup(ctx, k); err != nil {
 			return toVM, err
 		}
+		if err := enableIbcFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
 		if err := updateEpochFeeGroup(ctx, k); err != nil {
 			return toVM, err
 		}
 		if err := enableOnboardingFeeGroup(ctx, k); err != nil {
 			return toVM, err
 		}
+
+		// Routes that run messages without ante: see ante_bypass_routes.go.
+		if err := DisableGroupProposals(ctx, disabledMsgs); err != nil {
+			return toVM, err
+		}
+		if err := RestrictICAHostMessages(ctx, icaHost); err != nil {
+			return toVM, err
+		}
+		k.LogInfo("closed ante bypass routes", types.Upgrades,
+			"disabled_msgs", GroupProposalMsgTypes,
+			"ica_host_allow_messages", ICAHostAllowMessages)
 
 		k.LogInfo("successfully upgraded", types.Upgrades, "version", UpgradeName)
 		return toVM, nil
@@ -113,6 +141,20 @@ func CreateUpgradeHandler(
 // Liquidity-pool execute bypass stays a separate ante decorator and is not
 // changed here.
 func enableWasmFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	return enableCappedFeeGroup(ctx, k, types.FeeGroupWasm, wasmMinGasPriceNgonka)
+}
+
+// enableIbcFeeGroup turns on the compiled ibc fee group at
+// ibcMinGasPriceNgonka. The group has a block budget, and a budget on a
+// free group lets one zero-fee transaction take it every block. Relayers
+// and IBC transfers pay this price from the upgrade height.
+func enableIbcFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	return enableCappedFeeGroup(ctx, k, types.FeeGroupIBC, ibcMinGasPriceNgonka)
+}
+
+// enableCappedFeeGroup adds a capped group to enabled_fee_groups at price.
+// A price already set above zero is kept, and so is a ceiling already set.
+func enableCappedFeeGroup(ctx context.Context, k keeper.Keeper, name string, price uint64) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
@@ -122,32 +164,34 @@ func enableWasmFeeGroup(ctx context.Context, k keeper.Keeper) error {
 	}
 	fp := params.FeeParams
 
-	group := fp.GroupByName(types.FeeGroupWasm)
+	group := fp.GroupByName(name)
 	if group == nil {
-		group = &types.FeeGroup{Name: types.FeeGroupWasm, MinGasPrice: wasmMinGasPriceNgonka}
+		group = &types.FeeGroup{Name: name, MinGasPrice: price}
 		fp.Groups = append(fp.Groups, group)
 	} else if group.MinGasPrice == 0 {
-		group.MinGasPrice = wasmMinGasPriceNgonka
+		group.MinGasPrice = price
 	}
 	if group.MaxGas == 0 {
 		group.MaxGas = types.MaxGroupGas
 	}
-	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupWasm) {
-		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupWasm)
+	if !slices.Contains(fp.EnabledFeeGroups, name) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, name)
 	}
 	if err := fp.Validate(); err != nil {
 		return err
 	}
 
-	k.LogInfo("enabled wasm fee group", types.Upgrades,
+	k.LogInfo("enabled capped fee group", types.Upgrades,
+		"group", name,
 		"min_gas_price", group.MinGasPrice,
 		"enabled_fee_groups", fp.EnabledFeeGroups)
 	return k.SetParams(ctx, params)
 }
 
 // ensureGroupGasCeilings writes the WASM and IBC declared-gas ceilings.
-// Either group is created when missing. IBC is not added to
-// enabled_fee_groups. Every other group keeps max_gas at 0.
+// Either group is created when missing. Prices are set separately by
+// enableWasmFeeGroup and enableIbcFeeGroup. Every other group keeps
+// max_gas at 0.
 func ensureGroupGasCeilings(ctx context.Context, k keeper.Keeper) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {

@@ -41,7 +41,7 @@ const (
 	// declared-gas ceiling and its per-block declared-gas budget.
 	// WASM and IBC must be from 1 through this value. Every other group
 	// must keep max_gas at 0, which adds no ceiling.
-	MaxGroupGas uint64 = 100_000_000
+	MaxGroupGas uint64 = 10_000_000
 
 	StoredBytesUnitB  = "b"
 	StoredBytesUnitKB = "kb"
