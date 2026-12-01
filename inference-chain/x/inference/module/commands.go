@@ -127,6 +127,8 @@ type settlementHostStatsJSON struct {
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
 	Validated            uint32 `json:"validated,omitempty"`
 	Finished             uint32 `json:"finished,omitempty"`
+	Cancelled            uint32 `json:"cancelled,omitempty"`
+	Failed               uint32 `json:"failed,omitempty"`
 }
 
 type slotSignatureJSON struct {
@@ -184,6 +186,8 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 					CompletedValidations: hs.CompletedValidations,
 					Validated:            hs.Validated,
 					Finished:             hs.Finished,
+					Cancelled:            hs.Cancelled,
+					Failed:               hs.Failed,
 				}
 			}
 

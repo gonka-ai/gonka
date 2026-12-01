@@ -81,6 +81,8 @@ func buildSettlementTestDataWithNonce(
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Cancelled:            hs.Cancelled,
+			Failed:               hs.Failed,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -160,6 +162,8 @@ func buildSettlementTestDataWithVersion(
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Cancelled:            hs.Cancelled,
+			Failed:               hs.Failed,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -527,6 +531,8 @@ func TestComputeDevshardHostStatsHash_Deterministic(t *testing.T) {
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Cancelled:            hs.Cancelled,
+			Failed:               hs.Failed,
 		}
 	}
 	mapProto := &types.DevshardHostStatsMapProto{Entries: entries}
@@ -864,6 +870,20 @@ func TestComputeDevshardHostStatsHash_ValidatedFinishedChangeHash(t *testing.T) 
 	countedHash, err := keeper.ComputeDevshardHostStatsHash(withCounts)
 	require.NoError(t, err)
 	require.NotEqual(t, hex.EncodeToString(zeroHash), hex.EncodeToString(countedHash))
+}
+
+func TestComputeDevshardHostStatsHash_CancelledFailedChangeHash(t *testing.T) {
+	base := []*types.DevshardSettlementHostStats{
+		{SlotId: 0, Missed: 1, Invalid: 0, Cost: 100, RequiredValidations: 10, CompletedValidations: 9, Validated: 7, Finished: 40},
+	}
+	withStrike := []*types.DevshardSettlementHostStats{
+		{SlotId: 0, Missed: 1, Invalid: 0, Cost: 100, RequiredValidations: 10, CompletedValidations: 9, Validated: 7, Finished: 40, Cancelled: 2, Failed: 1},
+	}
+	baseHash, err := keeper.ComputeDevshardHostStatsHash(base)
+	require.NoError(t, err)
+	strikeHash, err := keeper.ComputeDevshardHostStatsHash(withStrike)
+	require.NoError(t, err)
+	require.NotEqual(t, hex.EncodeToString(baseHash), hex.EncodeToString(strikeHash))
 }
 
 func TestVerifyDevshardSettlement_SampledAcceptsLegacyInvalidWithoutFinished(t *testing.T) {
