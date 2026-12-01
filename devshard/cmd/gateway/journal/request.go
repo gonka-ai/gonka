@@ -14,6 +14,7 @@ type RequestLine struct {
 	Model         string
 	APIKeyID      string
 	Shape         filters.Shape
+	NormalizeTime time.Duration
 	EscrowID      string
 	ClientStream  bool
 	Outcome       engine.RaceOutcome

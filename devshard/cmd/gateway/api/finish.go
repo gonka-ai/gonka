@@ -15,20 +15,21 @@ import (
 func (s *Server) finishRequest(ctx context.Context, requestID, apiKeyID string, normalized filters.Result, outcome engine.RaceOutcome, verdict string, stream *clientStream, elapsed time.Duration, raceErr, deliverErr error) {
 	written, terminated := stream.delivered()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID:    requestID,
-		TraceID:      traceIDOf(ctx),
-		Model:        normalized.Model,
-		APIKeyID:     apiKeyID,
-		Shape:        normalized.Shape,
-		EscrowID:     outcome.EscrowID,
-		ClientStream: normalized.ClientStream,
-		Outcome:      outcome,
-		Verdict:      verdict,
-		Bytes:        written,
-		Terminated:   terminated,
-		Elapsed:      elapsed,
-		RaceErr:      raceErr,
-		DeliverErr:   deliverErr,
+		RequestID:     requestID,
+		TraceID:       traceIDOf(ctx),
+		Model:         normalized.Model,
+		APIKeyID:      apiKeyID,
+		Shape:         normalized.Shape,
+		NormalizeTime: normalized.NormalizeTime,
+		EscrowID:      outcome.EscrowID,
+		ClientStream:  normalized.ClientStream,
+		Outcome:       outcome,
+		Verdict:       verdict,
+		Bytes:         written,
+		Terminated:    terminated,
+		Elapsed:       elapsed,
+		RaceErr:       raceErr,
+		DeliverErr:    deliverErr,
 	})
 }
 

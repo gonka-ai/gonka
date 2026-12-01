@@ -117,6 +117,7 @@ const (
 	Nodes             = "nodes"
 	MaxMembers        = "max_members"
 	Tools             = "tools"
+	NormalizeUS       = "normalize_us"
 	MaxTokens         = "max_tokens"
 	OutputTokens      = "output_tokens"
 	Bytes             = "bytes"
