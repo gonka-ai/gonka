@@ -30,6 +30,10 @@ const (
 		 VALUES (?, ?, ?, ?)`
 	insertFirstContentBucket = `INSERT INTO accounting_first_content_distribution (escrow_id, bucket, attempts)
 		 VALUES (?, ?, ?)`
+	insertResponse = `INSERT INTO accounting_response (escrow_id, slot_id, total_milliseconds, attempts, output_tokens)
+		 VALUES (?, ?, ?, ?, ?)`
+	insertResponseBucket = `INSERT INTO accounting_response_distribution (escrow_id, bucket, attempts)
+		 VALUES (?, ?, ?)`
 	insertCounter = `INSERT INTO accounting_counters
 		 (escrow_id, slot_id, disposition, ghost_reason, timeout_kind, timeout_action, timeout_reason,
 		  terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded, count)
@@ -45,7 +49,7 @@ const (
 )
 
 type rowWriters struct {
-	escrow, slot, hostStats, slotActivity, serviceNonces, money, firstContent, firstContentBucket, counter, nonce, cost, inputCount *sql.Stmt
+	escrow, slot, hostStats, slotActivity, serviceNonces, money, firstContent, firstContentBucket, response, responseBucket, counter, nonce, cost, inputCount *sql.Stmt
 }
 
 // Save writes only the escrows changed since the last save, and removes the ones the book dropped. See README.md, "Storage".
@@ -87,6 +91,8 @@ func (s *Store) Save(ctx context.Context, book *Book) (err error) {
 		{&writers.money, insertMoney},
 		{&writers.firstContent, insertFirstContent},
 		{&writers.firstContentBucket, insertFirstContentBucket},
+		{&writers.response, insertResponse},
+		{&writers.responseBucket, insertResponseBucket},
 		{&writers.counter, insertCounter},
 		{&writers.nonce, insertNonce},
 		{&writers.cost, insertCost},
@@ -101,10 +107,11 @@ func (s *Store) Save(ctx context.Context, book *Book) (err error) {
 	}
 	updatedAt := changes.snapshot.UpdatedAt.Format(time.RFC3339Nano)
 	if _, err = transaction.ExecContext(ctx,
-		`INSERT OR REPLACE INTO accounting_meta (key, value) VALUES (?, ?), (?, ?), (?, ?)`,
+		`INSERT OR REPLACE INTO accounting_meta (key, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?)`,
 		metaSchemaVersion, strconv.Itoa(SchemaVersion),
 		metaUpdatedAt, updatedAt,
 		metaFirstContentDistributionWrittenAt, updatedAt,
+		metaResponseDistributionWrittenAt, updatedAt,
 	); err != nil {
 		return fmt.Errorf("writing accounting meta: %w", err)
 	}
@@ -136,6 +143,15 @@ func clearStoredRows(ctx context.Context, transaction *sql.Tx, changes unsavedCh
 			if _, err := transaction.ExecContext(ctx, "DELETE FROM "+table+" WHERE escrow_id = ?", escrowID); err != nil {
 				return fmt.Errorf("clearing the stored rows of %s: %w", escrowID, err)
 			}
+		}
+	}
+	return nil
+}
+
+func writeBuckets[Bucket ~uint8](ctx context.Context, statement *sql.Stmt, identity string, scale bucketScale, buckets map[Bucket]uint64) error {
+	for _, bucket := range slices.Sorted(maps.Keys(buckets)) {
+		if _, err := statement.ExecContext(ctx, identity, bucket, buckets[bucket]); err != nil {
+			return fmt.Errorf("writing %s bucket %d of %s: %w", scale.name, bucket, identity, err)
 		}
 	}
 	return nil
@@ -195,10 +211,19 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 			return fmt.Errorf("writing first-content timing for slot %d of %s: %w", slotID, identity, err)
 		}
 	}
-	for _, bucket := range slices.Sorted(maps.Keys(escrow.FirstContentBuckets)) {
-		if _, err := writers.firstContentBucket.ExecContext(ctx, identity, bucket, escrow.FirstContentBuckets[bucket]); err != nil {
-			return fmt.Errorf("writing first-content bucket %d of %s: %w", bucket, identity, err)
+	if err := writeBuckets(ctx, writers.firstContentBucket, identity, firstContentScale, escrow.FirstContentBuckets); err != nil {
+		return err
+	}
+	for _, slotID := range slices.Sorted(maps.Keys(escrow.Response)) {
+		timing := escrow.Response[slotID]
+		if _, err := writers.response.ExecContext(ctx,
+			identity, slotID, timing.ResponseMillisecondsTotal, timing.ResponseAttempts, timing.ResponseOutputTokens,
+		); err != nil {
+			return fmt.Errorf("writing response timing for slot %d of %s: %w", slotID, identity, err)
 		}
+	}
+	if err := writeBuckets(ctx, writers.responseBucket, identity, responseScale, escrow.ResponseBuckets); err != nil {
+		return err
 	}
 	for _, counter := range escrow.Counters {
 		if _, err := writers.counter.ExecContext(ctx,
