@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"devshard/host"
@@ -16,10 +17,17 @@ import (
 // the process default from GATEWAY_CHAT_FRAMES applies.
 const chatFramesEnabledHeader = "X-Devshard-Chat-Frames"
 
+// chatFrameJoinHeader is the per-inference Join override. When unset or zero,
+// Join stays the session value (governance-frozen at escrow create, or the
+// compiled default). A positive value replaces that Join for this inference
+// only. SignEvery is unchanged.
+const chatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
+
 // chatFramesEnabledDefault is the process fallback for whether an inference
 // asks the executor to join/sign Chat frames when the request does not set
-// X-Devshard-Chat-Frames. Join and SignEvery come from session config
-// (governance-frozen at escrow create), not from env.
+// X-Devshard-Chat-Frames. SignEvery, and Join when the request does not set
+// X-Devshard-Chat-Frame-Join, come from session config (governance-frozen at
+// escrow create), not from env.
 //
 // GATEWAY_CHAT_FRAMES:
 //   - 1 / true / on / yes  → default enabled
@@ -28,7 +36,8 @@ const chatFramesEnabledHeader = "X-Devshard-Chat-Frames"
 var chatFramesEnabledDefault = true
 
 // configureChatFramesFromEnv reads only the per-process enable fallback.
-// Schedule knobs are session config (ChatFrameJoin / ChatFrameSignEvery).
+// SignEvery is session config. Join is session config unless the inference
+// sets X-Devshard-Chat-Frame-Join.
 func configureChatFramesFromEnv() {
 	enabled, ok := parseChatFramesEnabled(os.Getenv("GATEWAY_CHAT_FRAMES"), true)
 	if !ok {
@@ -74,14 +83,38 @@ func chatFramesEnabledForRequest(r *http.Request) bool {
 	return enabled
 }
 
+// chatFrameJoinOverrideForRequest is the Join this inference asked for.
+// Zero means the header is absent, zero, or not a positive integer, so the
+// session Join stands. A value above the cap is returned uncapped; the
+// schedule clamps it.
+func chatFrameJoinOverrideForRequest(r *http.Request) uint32 {
+	if r == nil {
+		return 0
+	}
+	raw := strings.TrimSpace(r.Header.Get(chatFrameJoinHeader))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil {
+		log.Printf("invalid %s=%q, keeping the session join for this request", chatFrameJoinHeader, raw)
+		return 0
+	}
+	return uint32(v)
+}
+
 // chatFrameScheduleForInference returns the frame schedule for one inference.
-// Nil means signing is off for that inference. When enabled, Join and
-// SignEvery come from the frozen session config.
-func chatFrameScheduleForInference(enabled bool, cfg types.SessionConfig) *host.ChatFrameSchedule {
+// Nil means signing is off for that inference. When enabled, SignEvery comes
+// from the frozen session config. Join does too, unless joinOverride is set,
+// in which case that value replaces the session Join for this inference.
+func chatFrameScheduleForInference(enabled bool, cfg types.SessionConfig, joinOverride uint32) *host.ChatFrameSchedule {
 	if !enabled {
 		return nil
 	}
 	join := cfg.ChatFrameJoin
+	if joinOverride > 0 {
+		join = joinOverride
+	}
 	if join == 0 {
 		join = types.DefaultChatFrameJoin
 	}

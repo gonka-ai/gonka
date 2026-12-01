@@ -53,15 +53,15 @@ func TestChatFramesEnabledForRequest_PerInference(t *testing.T) {
 	onReq := &http.Request{Header: http.Header{}}
 	offReq := &http.Request{Header: http.Header{chatFramesEnabledHeader: []string{"0"}}}
 	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
-		chatFrameScheduleForInference(chatFramesEnabledForRequest(onReq), cfg))
-	require.Nil(t, chatFrameScheduleForInference(chatFramesEnabledForRequest(offReq), cfg),
+		chatFrameScheduleForInference(chatFramesEnabledForRequest(onReq), cfg, chatFrameJoinOverrideForRequest(onReq)))
+	require.Nil(t, chatFrameScheduleForInference(chatFramesEnabledForRequest(offReq), cfg, chatFrameJoinOverrideForRequest(offReq)),
 		"one request can disable signing while the process default stays on")
 
 	chatFramesEnabledDefault = false
-	require.Nil(t, chatFrameScheduleForInference(chatFramesEnabledForRequest(onReq), cfg))
+	require.Nil(t, chatFrameScheduleForInference(chatFramesEnabledForRequest(onReq), cfg, 0))
 	forceOn := &http.Request{Header: http.Header{chatFramesEnabledHeader: []string{"1"}}}
 	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
-		chatFrameScheduleForInference(chatFramesEnabledForRequest(forceOn), cfg),
+		chatFrameScheduleForInference(chatFramesEnabledForRequest(forceOn), cfg, chatFrameJoinOverrideForRequest(forceOn)),
 		"one request can enable signing while the process default is off")
 
 	bad := &http.Request{Header: http.Header{chatFramesEnabledHeader: []string{"maybe"}}}
@@ -71,14 +71,14 @@ func TestChatFramesEnabledForRequest_PerInference(t *testing.T) {
 func TestChatFrameScheduleForInference(t *testing.T) {
 	cfg := types.SessionConfig{ChatFrameJoin: 7, ChatFrameSignEvery: 11}
 
-	require.Nil(t, chatFrameScheduleForInference(false, cfg))
+	require.Nil(t, chatFrameScheduleForInference(false, cfg, 0))
 	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
-		chatFrameScheduleForInference(true, cfg))
+		chatFrameScheduleForInference(true, cfg, 0))
 
 	require.Equal(t, &host.ChatFrameSchedule{
 		Join:      types.DefaultChatFrameJoin,
 		SignEvery: types.DefaultChatFrameSignEvery,
-	}, chatFrameScheduleForInference(true, types.SessionConfig{}))
+	}, chatFrameScheduleForInference(true, types.SessionConfig{}, 0))
 
 	require.Equal(t, &host.ChatFrameSchedule{
 		Join:      transport.MaxChatFrameJoin,
@@ -86,7 +86,47 @@ func TestChatFrameScheduleForInference(t *testing.T) {
 	}, chatFrameScheduleForInference(true, types.SessionConfig{
 		ChatFrameJoin:      10_000,
 		ChatFrameSignEvery: 10_000,
-	}))
+	}, 0))
+}
+
+func TestChatFrameJoinOverride_PerInference(t *testing.T) {
+	cfg := types.SessionConfig{ChatFrameJoin: 7, ChatFrameSignEvery: 11}
+
+	unset := &http.Request{Header: http.Header{}}
+	require.Equal(t, uint32(0), chatFrameJoinOverrideForRequest(unset))
+	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
+		chatFrameScheduleForInference(true, cfg, chatFrameJoinOverrideForRequest(unset)),
+		"an inference without the header keeps the session join")
+
+	overridden := &http.Request{Header: http.Header{chatFrameJoinHeader: []string{"3"}}}
+	require.Equal(t, &host.ChatFrameSchedule{Join: 3, SignEvery: 11},
+		chatFrameScheduleForInference(true, cfg, chatFrameJoinOverrideForRequest(overridden)),
+		"a set join replaces the session join for this inference only")
+
+	zero := &http.Request{Header: http.Header{chatFrameJoinHeader: []string{"0"}}}
+	require.Equal(t, uint32(0), chatFrameJoinOverrideForRequest(zero))
+	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
+		chatFrameScheduleForInference(true, cfg, chatFrameJoinOverrideForRequest(zero)),
+		"zero is unset and does not replace the session join")
+
+	capped := &http.Request{Header: http.Header{chatFrameJoinHeader: []string{"10000"}}}
+	require.Equal(t, &host.ChatFrameSchedule{Join: transport.MaxChatFrameJoin, SignEvery: 11},
+		chatFrameScheduleForInference(true, cfg, chatFrameJoinOverrideForRequest(capped)))
+
+	bad := &http.Request{Header: http.Header{chatFrameJoinHeader: []string{"nope"}}}
+	require.Equal(t, uint32(0), chatFrameJoinOverrideForRequest(bad))
+	require.Equal(t, &host.ChatFrameSchedule{Join: 7, SignEvery: 11},
+		chatFrameScheduleForInference(true, cfg, chatFrameJoinOverrideForRequest(bad)),
+		"an unrecognized join keeps the session join and leaves signing on")
+
+	require.Nil(t, chatFrameScheduleForInference(false, cfg, chatFrameJoinOverrideForRequest(overridden)),
+		"a join override does not turn signing on")
+
+	require.Equal(t, &host.ChatFrameSchedule{
+		Join:      4,
+		SignEvery: types.DefaultChatFrameSignEvery,
+	}, chatFrameScheduleForInference(true, types.SessionConfig{}, 4),
+		"a set join replaces the compiled default when the session join is unset")
 }
 
 func TestLogChatFrameCheck_DoneWithoutFinish(t *testing.T) {
