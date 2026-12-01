@@ -211,17 +211,6 @@ jobs:
           prerelease: false
           files: ${{ steps.chain_files.outputs.files }}
 
-      - name: Create tag artifact
-        if: steps.skip.outputs.skip != 'true' && (steps.meta.outputs.build_inference_chain == 'true' || steps.meta.outputs.build_dapi == 'true' || steps.meta.outputs.build_edge_api == 'true')
-        run: echo "${{ steps.meta.outputs.race_releases_tag }}" > release_tag.txt
-
-      - name: Upload tag artifact
-        if: steps.skip.outputs.skip != 'true' && (steps.meta.outputs.build_inference_chain == 'true' || steps.meta.outputs.build_dapi == 'true' || steps.meta.outputs.build_edge_api == 'true')
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-tag-artifact
-          path: release_tag.txt
-
       - name: Publish devshardd release
         if: steps.skip.outputs.skip != 'true' && steps.meta.outputs.build_devshardd == 'true'
         env:
