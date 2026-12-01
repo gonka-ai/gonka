@@ -485,6 +485,7 @@ func classifyRPCH2Miss(err error) h2MissKind {
 	if strings.Contains(msg, "http2: unexpected ALPN protocol") ||
 		strings.Contains(msg, "remote error: tls: no application protocol") ||
 		strings.Contains(msg, "frame header looked like an HTTP/1.1 header") ||
+		errors.Is(err, http2.ErrFrameTooLarge) ||
 		strings.Contains(msg, "malformed HTTP response") {
 		return h2ProtocolMiss
 	}
