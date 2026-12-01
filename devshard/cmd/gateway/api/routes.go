@@ -205,7 +205,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		return
 	}
 
-	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity))
+	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity)).withReserve(bodyReserve(configuration, identity))
 	body, err := readBody(w, r, chatIngestLimit, share)
 	if err != nil {
 		refuse.write(w, err)
@@ -361,6 +361,13 @@ func bodyShareLimit(configured *config.Config, identity credentials) int64 {
 		return configured.Limits.MaxBufferedRequestBytes
 	}
 	return min(configured.Limits.MaxBufferedRequestBytesPerCaller, configured.Limits.MaxBufferedRequestBytes)
+}
+
+func bodyReserve(configured *config.Config, identity credentials) int64 {
+	if identity.admin {
+		return 0
+	}
+	return configured.Limits.ReservedBufferedRequestBytes
 }
 
 func reachesAnyModel(configured *config.Config, identity credentials) bool {
