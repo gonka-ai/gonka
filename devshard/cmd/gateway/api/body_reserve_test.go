@@ -72,3 +72,28 @@ func TestTwoKeysStallingBodiesCannotStarveTheAdminOrAnIdleCaller(t *testing.T) {
 		t.Errorf("body with the admin key = %d, with no key = %d, want 200 for both", admin.Code, keyless.Code)
 	}
 }
+
+// Test flow:
+//  1. Open qwen to every caller, give the gateway a body budget of four bodies, a per-caller share of two and a reserved tail of two, then stall one body from each of four distinct keys so the budget is full.
+//  2. Send a body with the admin key and assert it is served 200 while the four bodies stall.
+func TestDistinctKeysFillingTheBodyBudgetCannotStarveTheAdmin(t *testing.T) {
+	body := chatBodyOfBytes("qwen", shareBodyBytes)
+	bodyBytes := int64(len(body))
+	keys := []string{clientKey, otherClientKey, "third-client-key", "fourth-client-key"}
+	live := liveWithRealTelemetry(t, func(c *config.Config) {
+		c.Server.APIKeys = keys
+		grantAccess(c, map[string]string{"qwen": config.ModelAccessOpen})
+		c.Limits.MaxBufferedRequestBytesPerCaller = bodyBytes * 2
+		c.Limits.ReservedBufferedRequestBytes = bodyBytes * 2
+	})
+	live.server.requestBodies = NewBufferBudget(bodyBytes * int64(len(keys)))
+	for _, key := range keys {
+		stallBodies(t, live, key, body, 1)
+	}
+
+	admin := live.request(t, http.MethodPost, "/v1/chat/completions", body, adminHeaders())
+
+	if admin.Code != http.StatusOK {
+		t.Errorf("body with the admin key while four keys fill the budget = %d (%s), want 200", admin.Code, admin.Body.String())
+	}
+}

@@ -208,7 +208,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		return
 	}
 
-	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity)).withReserve(bodyReserve(configuration, identity))
+	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity)).withReserve(configuration.Limits.ReservedBufferedRequestBytes).asAdmin(identity.admin)
 	body, err := readBody(w, r, chatIngestLimit, share)
 	if err != nil {
 		refuse.write(w, err)
@@ -394,13 +394,6 @@ func (s *Server) normalize(body []byte, configured *config.Config, identity cred
 	normalized, err := filters.NormalizeRequest(body, filterOptions(configured, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
 	normalized.NormalizeTime = s.now().Sub(started)
 	return normalized, err
-}
-
-func bodyReserve(configured *config.Config, identity credentials) int64 {
-	if identity.admin {
-		return 0
-	}
-	return configured.Limits.ReservedBufferedRequestBytes
 }
 
 func reachesAnyModel(configured *config.Config, identity credentials) bool {
