@@ -331,6 +331,48 @@ func VerifiedRecoveryTxsFor(ev EvidenceVerifier, st types.EscrowState, inference
 	return out
 }
 
+func (h *Host) RecoveryTxList(inferenceID uint64, receipt []byte) ([]*types.DevshardTx, error) {
+	pool, confirm, finish := h.mempool.recoveryTxs(inferenceID, receipt)
+	if len(pool) <= types.MaxTxListSize {
+		prioritized := make([]*types.DevshardTx, 0, len(pool))
+		if confirm != nil {
+			prioritized = append(prioritized, confirm)
+		}
+		if finish != nil {
+			prioritized = append(prioritized, finish)
+		}
+		for _, tx := range pool {
+			if tx != confirm && tx != finish {
+				prioritized = append(prioritized, tx)
+			}
+		}
+		return prioritized, nil
+	}
+	var confirmPending, finishPending bool
+	if confirm == nil || finish == nil {
+		st, rec, ok := h.SnapshotForTimeout(inferenceID)
+		if ok && rec != nil {
+			if confirm == nil && rec.Status == types.StatusPending {
+				confirm, confirmPending = verifiedConfirmOrPending(h, inferenceID, rec, receipt, pool, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+			}
+			if finish == nil && (rec.Status == types.StatusPending || rec.Status == types.StatusStarted) {
+				finish, finishPending = verifiedFinishOrPending(h, st.EscrowID, inferenceID, rec, confirm, pool, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+			}
+		}
+	}
+	if confirmPending || finishPending {
+		return nil, evidencePendingErr(inferenceID)
+	}
+	var selected []*types.DevshardTx
+	if confirm != nil {
+		selected = append(selected, confirm)
+	}
+	if finish != nil {
+		selected = append(selected, finish)
+	}
+	return selected, nil
+}
+
 // VerifyRefusedTimeout checks if a refused timeout is valid.
 //
 // Flow:
@@ -403,7 +445,7 @@ func verifyRefusedTimeout(
 	}
 
 	// Verifier validates payload against on-chain record (same checks executor does).
-	if err := VerifyPayload(payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens); err != nil {
+	if err := VerifyPayloadForSession(payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, st.StateRootAndProtocolVersion); err != nil {
 		return false, nil // bad payload -> reject timeout
 	}
 
@@ -415,6 +457,9 @@ func verifyRefusedTimeout(
 }
 
 func finishRefusedChallenge(outcome refusedChallenge, callErr error, deferPending func() bool) (bool, error) {
+	if errors.Is(callErr, types.ErrDecodeLimit) {
+		return false, callErr
+	}
 	if errors.Is(callErr, types.ErrHeaderPending) && deferPending() {
 		return false, callErr
 	}
@@ -523,6 +568,9 @@ func VerifyExecutionTimeout(
 	// to return, and the timeout stands.
 	if executorClient != nil {
 		_, executorMempool, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
+		if errors.Is(err, types.ErrDecodeLimit) {
+			return false, err
+		}
 		if errors.Is(err, types.ErrHeaderPending) && headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_EXECUTION) {
 			return false, err
 		}
@@ -634,6 +682,9 @@ func resolveFinishMessage(finishTx []byte, localMempool []*types.DevshardTx, inf
 }
 
 func decodeFinishTx(finishTx []byte) *types.MsgFinishInference {
+	if err := types.CheckDevshardTx(finishTx); err != nil {
+		return nil
+	}
 	tx := &types.DevshardTx{}
 	if err := proto.Unmarshal(finishTx, tx); err != nil {
 		return nil

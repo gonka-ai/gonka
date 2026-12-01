@@ -538,7 +538,7 @@ func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Dur
 		return err
 	}
 	if resp != nil {
-		return json.Unmarshal(respBody, resp)
+		return decodeTxListJSON(respBody, resp)
 	}
 	return nil
 }
@@ -558,7 +558,7 @@ func (c *HTTPClient) getBounded(ctx context.Context, path string, timeout time.D
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, resp)
+	return decodeTxListJSON(body, resp)
 }
 
 // Send implements user.HostClient.
@@ -622,10 +622,7 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 		return nil, err
 	}
 	var respJSON InferenceResponse
-	if !stdjson.Valid(respBody) {
-		return nil, errors.New("unmarshal response: invalid JSON")
-	}
-	if err := json.Unmarshal(respBody, &respJSON); err != nil {
+	if err := decodeTxListJSON(respBody, &respJSON); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
 	response, err := HostResponseFromJSON(respJSON)
@@ -676,6 +673,8 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 	var sawDone bool
 	var forwardedInference bool
 	var sawMeta bool // true once we observe a devshard_meta tail
+	var pendingMeta bool
+	var chunkedMeta bool
 	received := completionapi.NewReceivedResponseHasher()
 	defer func() { result.ReceivedResponseHashes = received.Sums() }()
 
@@ -685,7 +684,9 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 			streamBytes += int64(len(raw))
 			line := string(bytes.TrimRight(raw, "\r\n"))
 			// Handled before the bound: the line arrived whole.
-			c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta)
+			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta); err != nil {
+				return &result, err
+			}
 			if streamBytes > maxStream {
 				logging.Warn("sse_stream_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxStream)
 				return &result, fmt.Errorf("%w: %d byte limit", ErrSSEStreamTooLarge, maxStream)
@@ -718,7 +719,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 				if ctxErr := ctx.Err(); ctxErr != nil && !sawMeta {
 					return &result, fmt.Errorf("read SSE stream: %w", ctxErr)
 				}
-				if !sawTerminator {
+				if !sawTerminator || pendingMeta {
 					return &result, ErrSSEStreamTruncated
 				}
 				// Receipt (or [DONE]) still completes the read. A content-bearing
@@ -804,8 +805,8 @@ func (c *HTTPClient) handleSSELine(
 	received *completionapi.ReceivedResponseHasher,
 	receiptHandler func(*host.HostResponse),
 	result *host.HostResponse,
-	writeErrLogged, unexpectedLineLogged, sawTerminator, sawDone, forwardedInference, sawMeta *bool,
-) {
+	writeErrLogged, unexpectedLineLogged, sawTerminator, sawDone, forwardedInference, sawMeta, pendingMeta, chunkedMeta *bool,
+) error {
 	forward := func(event string) {
 		if event == "data" && forwardedInference != nil {
 			*forwardedInference = true
@@ -829,7 +830,7 @@ func (c *HTTPClient) handleSSELine(
 				logging.Warn("sse_unexpected_line", "subsystem", "transport", "escrow", c.escrowID, "line_prefix", truncate(line, 120), "line_len", lineLen, "line_hex", lineHex)
 			}
 		}
-		return
+		return nil
 	}
 	data := strings.TrimPrefix(line, "data: ")
 	if data == "[DONE]" {
@@ -838,19 +839,19 @@ func (c *HTTPClient) handleSSELine(
 			*sawDone = true
 		}
 		forward("[DONE]")
-		return
+		return nil
 	}
 
 	// Only a line that could spell a devshard_ key, literally or escaped, is decoded as an envelope.
 	if !strings.Contains(data, "devshard_") && !strings.Contains(data, `\u`) {
 		forward("data")
-		return
+		return nil
 	}
 	var envelope map[string]json.RawMessage
 	if !stdjson.Valid([]byte(data)) || json.Unmarshal([]byte(data), &envelope) != nil {
 		// Not JSON -- forward as-is.
 		forward("data")
-		return
+		return nil
 	}
 
 	if raw, key, ok := c.protocolEnvelope(envelope, "receipt"); ok {
@@ -859,6 +860,10 @@ func (c *HTTPClient) handleSSELine(
 		if err := json.Unmarshal(raw, &receipt); err != nil {
 			logging.Warn("sse_receipt_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
 		} else {
+			if receipt.MempoolChunks {
+				*chunkedMeta = true
+				*pendingMeta = true
+			}
 			hostLabel := c.config.ParticipantKey
 			if len(hostLabel) > 8 {
 				hostLabel = hostLabel[len(hostLabel)-8:]
@@ -899,30 +904,51 @@ func (c *HTTPClient) handleSSELine(
 		if receiptHandler != nil {
 			receiptHandler(result)
 		}
-		return
+		return nil
 	}
 
 	if raw, key, ok := c.protocolEnvelope(envelope, "meta"); ok {
-		if sawMeta != nil {
-			*sawMeta = true
+		if *chunkedMeta && *sawMeta {
+			return errors.New("SSE mempool metadata after final chunk")
 		}
-		received.MarkComplete()
 		var meta DevshardMetaEvent
-		if err := json.Unmarshal(raw, &meta); err != nil {
+		if *chunkedMeta {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				return errors.New("invalid SSE mempool metadata")
+			}
+		}
+		if err := decodeTxListJSON(raw, &meta); err != nil {
+			if *chunkedMeta || errors.Is(err, types.ErrDecodeLimit) {
+				return fmt.Errorf("decode SSE mempool: %w", err)
+			}
 			logging.Warn("sse_meta_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
 		} else {
 			txs, txErr := DevshardTxsFromBytes(meta.Mempool)
 			if txErr != nil {
+				if *chunkedMeta || errors.Is(txErr, types.ErrDecodeLimit) {
+					return fmt.Errorf("decode SSE mempool: %w", txErr)
+				}
 				logging.Warn("sse_meta_tx_decode_failed", "subsystem", "transport", "escrow", c.escrowID, "mempool_len", len(meta.Mempool), "error", txErr)
+			} else if *chunkedMeta {
+				result.Mempool = append(result.Mempool, txs...)
 			} else {
 				result.Mempool = txs
 			}
 		}
-		return
+		*pendingMeta = *chunkedMeta && meta.More
+		if !*pendingMeta {
+			if sawMeta != nil {
+				*sawMeta = true
+			}
+			received.MarkComplete()
+		}
+		return nil
 	}
 
 	// Inference data line -- forward to callback.
 	forward("data")
+	return nil
 }
 
 func (c *HTTPClient) protocolEnvelope(envelope map[string]json.RawMessage, suffix string) (json.RawMessage, string, bool) {
@@ -987,10 +1013,10 @@ func (c *HTTPClient) GossipTxs(ctx context.Context, txs []*types.DevshardTx) err
 	}
 	txBytes, err := DevshardTxsToBytes(txs)
 	if err != nil {
-		return fmt.Errorf("encode txs: %w", err)
+		return fmt.Errorf("%w: encode txs: %w", types.ErrGossipBatchRejected, err)
 	}
-	return c.post(ctx, "/sessions/"+c.escrowID+"/gossip/txs", c.config.GossipTimeout,
-		GossipTxsRequest{Txs: txBytes}, nil)
+	return gossipBatchError(c.post(ctx, "/sessions/"+c.escrowID+"/gossip/txs", c.config.GossipTimeout,
+		GossipTxsRequest{Txs: txBytes}, nil))
 }
 
 // SendVerifyTimeout asks a peer to verify a timeout (raw transport).
@@ -1054,7 +1080,7 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 		return nil, nil, TagHeaderPending(err)
 	}
 	var resp ChallengeReceiptResponse
-	if err := json.Unmarshal(respBody, &resp); err != nil {
+	if err := decodeTxListJSON(respBody, &resp); err != nil {
 		return nil, nil, fmt.Errorf("unmarshal: %w", err)
 	}
 	mempool, err := DevshardTxsFromBytes(resp.Mempool)
@@ -1102,7 +1128,7 @@ func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint
 		return nil, nil, TagHeaderPending(err)
 	}
 	var resp ChallengeReceiptResponse
-	if err := json.Unmarshal(respBody, &resp); err != nil {
+	if err := decodeTxListJSON(respBody, &resp); err != nil {
 		return nil, nil, fmt.Errorf("unmarshal: %w", err)
 	}
 	mempool, err := DevshardTxsFromBytes(resp.Mempool)
@@ -1353,14 +1379,27 @@ func (c *HTTPClient) GetSignatures(ctx context.Context, nonce uint64) (map[uint3
 
 // GetMempool fetches the host's current mempool.
 func (c *HTTPClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error) {
-	var result struct {
-		Txs [][]byte `json:"txs"`
+	ctx, cancel := context.WithTimeout(ctx, c.config.QueryTimeout)
+	defer cancel()
+	first := mempoolFirstPage
+	if c.signer == nil {
+		first = ""
 	}
-	path := fmt.Sprintf("/sessions/%s/mempool", c.escrowID)
-	if err := c.get(ctx, path, c.config.QueryTimeout, &result); err != nil {
-		return nil, fmt.Errorf("get mempool: %w", err)
-	}
-	return DevshardTxsFromBytes(result.Txs)
+	return readMempoolPages(first, func(after string) ([][]byte, string, error) {
+		var result mempoolJSONResponse
+		path := fmt.Sprintf("/sessions/%s/mempool", c.escrowID)
+		if after != "" {
+			path += "?after=" + after
+		}
+		if err := c.getBounded(ctx, path, c.config.QueryTimeout, MaxJSONResponseBytes, &result); err != nil {
+			var upstream *UpstreamStatusError
+			if errors.As(err, &upstream) && upstream.StatusCode == http.StatusGone {
+				err = fmt.Errorf("%w: %w", ErrMempoolSnapshot, err)
+			}
+			return nil, "", err
+		}
+		return result.Txs, result.NextAfter, nil
+	})
 }
 
 // doPostRaw sends a signed POST request and returns the raw http.Response.
@@ -1444,6 +1483,9 @@ func (c *HTTPClient) postRawAttempt(ctx context.Context, path string, body []byt
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
+	if strings.HasSuffix(path, "/chat/completions") {
+		req.Header.Set(HeaderMempoolChunks, "1")
+	}
 	req.Header.Set(c.signatureHeader(), hex.EncodeToString(sig))
 	req.Header.Set(c.timestampHeader(), strconv.FormatInt(ts, 10))
 	// Join the host span to the gateway (or caller) trace. versiond extracts
@@ -1572,6 +1614,17 @@ func (c *HTTPClient) getAttempt(ctx context.Context, url string, observe bool, m
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasSuffix(req.URL.Path, "/mempool") {
+		if after := req.URL.Query().Get("after"); after != "" && c.signer != nil {
+			ts := time.Now().Unix()
+			sig, err := SignRequest(c.signer, c.escrowID, mempoolPageSignature(after), ts)
+			if err != nil {
+				return nil, fmt.Errorf("sign mempool cursor: %w", err)
+			}
+			req.Header.Set(c.signatureHeader(), hex.EncodeToString(sig))
+			req.Header.Set(c.timestampHeader(), strconv.FormatInt(ts, 10))
+		}
 	}
 	observability.InjectOutboundHeaders(ctx, req.Header)
 

@@ -329,6 +329,9 @@ func challengeAndMaybeRetry(
 // classifyChallenge turns a challengeFrom result into an accept decision.
 // done is false when the caller may retry a matching root.
 func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool, deferPending func() bool) (accept bool, done bool, ret error) {
+	if errors.Is(err, types.ErrDecodeLimit) {
+		return false, true, err
+	}
 	if err != nil {
 		var call *executorCallError
 		if !errors.As(err, &call) {

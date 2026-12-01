@@ -62,6 +62,9 @@ func (h *GossipHandler) Txs(ctx context.Context, req *connect.Request[rpcpb.Sign
 		return nil, err
 	}
 	var inner rpcpb.GossipTxsRequest
+	if err := transport.CheckGossipTxList(payload); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	if err := unmarshalPayload(payload, &inner); err != nil {
 		return nil, err
 	}

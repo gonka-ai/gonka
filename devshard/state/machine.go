@@ -631,25 +631,29 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	// Once MsgFinalizeRound has flipped the phase, heartbeats and height acks
 	// are over: skip them before the log plane so a leftover mempool ack
 	// cannot abort the N+1 finalize rounds.
-	var applied []*types.DevshardTx
+	var applied, logPlaneTxs []*types.DevshardTx
 	var logPlaneReject error
 	for _, tx := range txs {
 		if sm.state.Phase == types.PhaseFinalizing && heightSyncTraffic(tx) {
 			logDroppedTx(nonce, tx, types.ErrSessionFinalizing)
 			continue
 		}
-		trial := make([]*types.DevshardTx, 0, len(applied)+1)
-		trial = append(trial, applied...)
-		trial = append(trial, tx)
-		if reason, err := sm.logPlaneErrLocked(nonce, trial); err != nil {
-			// Counted once here, where the tx is actually dropped: the same
-			// prefix is re-checked for every later tx in the set.
-			heightsync.ObserveLogPlaneReject(reason)
-			if tx.GetStartInference() != nil {
-				return nil, nil, nil, err
+		trial := logPlaneTxs
+		if tx.GetRevealSeed() == nil {
+			trial = append(trial, tx)
+		}
+		if len(trial) != len(logPlaneTxs) {
+			reason, err := sm.logPlaneErrLocked(nonce, trial)
+			if err != nil {
+				// Counted once here, where the tx is actually dropped: the same
+				// prefix is re-checked for every later tx in the set.
+				heightsync.ObserveLogPlaneReject(reason)
+				if tx.GetStartInference() != nil {
+					return nil, nil, nil, err
+				}
+				logPlaneReject = err
+				continue
 			}
-			logPlaneReject = err
-			continue
 		}
 		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
 			sm.dropOrDeferLocked(nonce, tx, err)
@@ -663,6 +667,7 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			continue
 		}
 		applied = append(applied, tx)
+		logPlaneTxs = trial
 	}
 	if len(applied) == 0 && logPlaneReject != nil {
 		return nil, nil, nil, logPlaneReject

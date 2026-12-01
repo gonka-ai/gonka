@@ -585,6 +585,24 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	require.NotEmpty(t, txs)
 }
 
+func TestHTTPClientGetMempoolPaginates(t *testing.T) {
+	client, _, _, _, h := setupClientTestEnv(t)
+	want := make([]uint64, types.MaxTxListSize+1)
+	for i := range want {
+		want[i] = uint64(i + 1)
+		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}})
+	}
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
+}
+
 func TestParseSSE_PartialResult(t *testing.T) {
 	// Simulate a server that sends devshard_receipt then closes the connection.
 	// parseSSEResponse should return the partial result with receipt alongside the error.

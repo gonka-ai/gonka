@@ -21,16 +21,28 @@ type DiffWire struct {
 // proto.Unmarshal copies the transaction bytes. The returned signature and
 // root are copies too, so the caller can drop w.
 func DecodeDiffWire(w DiffWire) (Diff, error) {
-	var content DiffContent
-	if len(w.Txs) > 0 {
-		if err := proto.Unmarshal(w.Txs, &content); err != nil {
-			return Diff{}, fmt.Errorf("unmarshal diff content: %w", err)
-		}
+	txs, err := DecodeDiffTransactions(w.Txs)
+	if err != nil {
+		return Diff{}, fmt.Errorf("decode diff nonce %d: %w", w.Nonce, err)
 	}
 	return Diff{
 		Nonce:         w.Nonce,
-		Txs:           content.Txs,
+		Txs:           txs,
 		UserSig:       bytes.Clone(w.UserSig),
 		PostStateRoot: bytes.Clone(w.PostStateRoot),
 	}, nil
+}
+
+func DecodeDiffTransactions(data []byte) ([]*DevshardTx, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	if err := CheckDiffContentFraming(data); err != nil {
+		return nil, fmt.Errorf("preflight diff content: %w", err)
+	}
+	var content DiffContent
+	if err := proto.Unmarshal(data, &content); err != nil {
+		return nil, fmt.Errorf("unmarshal diff content: %w", err)
+	}
+	return content.Txs, nil
 }

@@ -788,13 +788,32 @@ func TestRPCClient_GetMempoolReadMaxBytes(t *testing.T) {
 		require.Len(t, txs, 1)
 		require.Len(t, txs[0].GetHeartbeat().GetObservedBlockHash(), n)
 	})
-	t.Run("above 10MiB is ResourceExhausted", func(t *testing.T) {
+	t.Run("omits a transaction too large for a bounded page", func(t *testing.T) {
 		rpc := newQueryRPCClient(t, queryLookup{mempool: largeHeartbeat(transport.DefaultRPCQueryReadMaxBytes + 1)},
 			transport.EndpointMempool, 0)
-		_, err := rpc.GetMempool(context.Background())
-		require.Error(t, err)
-		require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+		txs, err := rpc.GetMempool(context.Background())
+		require.NoError(t, err)
+		require.Empty(t, txs)
 	})
+}
+
+func TestRPCClientGetMempoolPaginates(t *testing.T) {
+	txs := make([]*types.DevshardTx, types.MaxTxListSize+1)
+	want := make([]uint64, len(txs))
+	for i := range txs {
+		want[i] = uint64(i + 1)
+		txs[i] = &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}}
+	}
+	client := newQueryRPCClient(t, queryLookup{mempool: txs}, transport.EndpointMempool, 0)
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
 }
 
 func TestRPCClient_QueriesGzipRequestAndResponse(t *testing.T) {
