@@ -103,6 +103,8 @@ var (
 	// canonical bech32 address.
 	BridgeTransactionValidatorsPrefix = collections.NewPrefix(64)
 	PreservedNodesSnapshotPrefix      = collections.NewPrefix(65)
+	LatestPocStageRecipePrefix        = collections.NewPrefix(66)
+	RetainedPocStageRecipePrefix      = collections.NewPrefix(67)
 	// Maintenance window collections. Prefixes start at 100 to (a) leave room
 	// for upstream's BridgeTransactionValidators (64) and PreservedNodesSnapshot (65)
 	// which shipped first on gm/microrelease, and (b) avoid colliding with
@@ -132,22 +134,31 @@ var (
 	PoCChallengePrefix             = collections.NewPrefix(111)
 	PoCChallengeCommitPrefix       = collections.NewPrefix(112)
 	PoCChallengeValidationPrefix   = collections.NewPrefix(113)
-	// Append-only pass_count records keyed by version name. Survives delete of
-	// the matching approved-version row so a later re-approval cannot flip SPRT
-	// scoring. Prefix 114 is that namespace; moving it hides rows an older
-	// binary already wrote.
-	DevshardVersionPoliciesPrefix = collections.NewPrefix(114)
-	// 115 is ASCII 's'. Developer stats are raw keys "stats/...", so a
-	// numeric counter there makes SeedWarmKeyLog decode those protobufs as
-	// uint64 and fail the upgrade. The counter uses the ignite string prefix
-	// instead, and 115 stays unused.
-	// Warm-key log (devshard key rotation): entries by (granter, id) and the
-	// live entry id per (granter, grantee).
-	WarmKeyLogPrefix       = collections.NewPrefix(116)
-	WarmKeyLivePrefix      = collections.NewPrefix(117)
+	// 114 stays unused. v0.2.17 reserved it and this branch does not fill it.
+	// ConfirmationPoCCleanupCursorPrefix is one key: the position of the
+	// bounded confirmation-prefix cleanup. 115 is ASCII 's', the first byte of
+	// the "stats/" keys, so a collection that walks this prefix decodes those
+	// records. The cursor does not walk. A map or a counter must not live here.
+	ConfirmationPoCCleanupCursorPrefix = collections.NewPrefix(115)
+	// 116 stays unused. The warm-key log used it before v0.2.17's prefixes
+	// were merged, and nothing on this upgrade has written it.
+	// Pending inbound bridge records by (epoch, id), and the epochs to re-check
+	// after a member is removed. 117-119 belong to v0.2.17.
+	BridgePendingByEpochPrefix = collections.NewPrefix(117)
+	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
+	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
+	// This branch continues after that block. Version policies are append-only
+	// pass_count records keyed by version name. Moving the prefix hides rows
+	// an older binary already wrote.
+	DevshardVersionPoliciesPrefix = collections.NewPrefix(120)
+	// Warm-key log: entries by (granter, id), and the live entry id per
+	// (granter, grantee). The next-id counter is a string key, not prefix 115.
+	WarmKeyLogPrefix       = collections.NewPrefix(121)
+	WarmKeyLivePrefix      = collections.NewPrefix(122)
 	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
-
-	ParamsKey = []byte("p_inference")
+	// Key links stay at 144, where v0.2.17 put them.
+	BridgeKeyLinksPrefix = collections.NewPrefix(144)
+	ParamsKey            = []byte("p_inference")
 )
 
 func KeyPrefix(p string) []byte {

@@ -246,6 +246,8 @@ func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Cancelled:            hs.Cancelled,
+			Failed:               hs.Failed,
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b *types.DevshardHostStatsProto) int {

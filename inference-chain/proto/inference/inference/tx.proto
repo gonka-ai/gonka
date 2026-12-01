@@ -60,6 +60,8 @@ service Msg {
   rpc CreateDevshardEscrow             (MsgCreateDevshardEscrow) returns (MsgCreateDevshardEscrowResponse);
   rpc SettleDevshardEscrow             (MsgSettleDevshardEscrow) returns (MsgSettleDevshardEscrowResponse);
   rpc SetDevshardRequestsEnabled       (MsgSetDevshardRequestsEnabled) returns (MsgSetDevshardRequestsEnabledResponse);
+  rpc SetApplySampledPassCount         (MsgSetApplySampledPassCount) returns (MsgSetApplySampledPassCountResponse);
+  rpc SetHeightsyncTimeoutClock        (MsgSetHeightsyncTimeoutClock) returns (MsgSetHeightsyncTimeoutClockResponse);
   rpc ScheduleMaintenance              (MsgScheduleMaintenance) returns (MsgScheduleMaintenanceResponse);
   rpc CancelMaintenance                (MsgCancelMaintenance) returns (MsgCancelMaintenanceResponse);
   rpc SetPoCDelegation                 (MsgSetPoCDelegation) returns (MsgSetPoCDelegationResponse);
@@ -70,6 +72,10 @@ service Msg {
   rpc CreatePoCChallenge               (MsgCreatePoCChallenge) returns (MsgCreatePoCChallengeResponse);
   rpc PoCChallengeStoreCommit          (MsgPoCChallengeStoreCommit) returns (MsgPoCChallengeStoreCommitResponse);
   rpc SubmitPoCChallengeValidations    (MsgSubmitPoCChallengeValidations) returns (MsgSubmitPoCChallengeValidationsResponse);
+  // RegisterBridgeKeyLink binds an Ethereum secp256k1 key to the signer's Gonka account.
+  // Bridge settlement then credits that Gonka account when a receipt's owner address
+  // was derived from the Ethereum key.
+  rpc RegisterBridgeKeyLink            (MsgRegisterBridgeKeyLink) returns (MsgRegisterBridgeKeyLinkResponse);
 }
 // MsgUpdateParams is the Msg/UpdateParams request type.
 message MsgUpdateParams {
@@ -82,6 +88,11 @@ message MsgUpdateParams {
   // params defines the module parameters to update.
 
   // NOTE: All parameters must be supplied.
+  // DevshardEscrowParams.apply_sampled_pass_count and heightsync_timeout_clock
+  // are ignored here; the stored values are kept. Change them with
+  // MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
+  // devshard_requests_enabled is still replaced. An omitted value is stored
+  // as false; use MsgSetDevshardRequestsEnabled to change only that switch.
   Params params = 2 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
 }
 
@@ -453,6 +464,26 @@ message MsgSetDevshardRequestsEnabled {
 
 message MsgSetDevshardRequestsEnabledResponse {}
 
+// MsgSetApplySampledPassCount sets DevshardEscrowParams.apply_sampled_pass_count
+// without replacing the rest of Params.
+message MsgSetApplySampledPassCount {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetApplySampledPassCountResponse {}
+
+// MsgSetHeightsyncTimeoutClock sets DevshardEscrowParams.heightsync_timeout_clock
+// without replacing the rest of Params. New escrows freeze the value at create.
+message MsgSetHeightsyncTimeoutClock {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetHeightsyncTimeoutClockResponse {}
+
 // MsgScheduleMaintenance schedules a maintenance window for a participant.
 message MsgScheduleMaintenance {
   option (cosmos.msg.v1.signer) = "creator";
@@ -516,3 +547,25 @@ message MsgSubmitPoCChallengeValidations {
 }
 
 message MsgSubmitPoCChallengeValidationsResponse {}
+
+// MsgRegisterBridgeKeyLink links the Ethereum public key recovered from a bridge
+// transfer to the Gonka account that should receive the bridged tokens.
+// The transaction signer is the Gonka account. eth_signature is an Ethereum
+// personal_sign over BridgeKeyLinkSignText, which binds this chain id, the
+// Gonka address, the canonical Ethereum public key, and nonce.
+// nonce is per Ethereum key. A later registration must use a greater nonce.
+// An older signature cannot replace the current link.
+message MsgRegisterBridgeKeyLink {
+  option (cosmos.msg.v1.signer) = "creator";
+  string creator = 1;
+  string eth_pub_key = 2;
+  string gonka_pub_key = 3;
+  bytes eth_signature = 4;
+  uint64 nonce = 5;
+}
+
+message MsgRegisterBridgeKeyLinkResponse {
+  string owner_address = 1;
+  string recipient_address = 2;
+  uint64 nonce = 3;
+}

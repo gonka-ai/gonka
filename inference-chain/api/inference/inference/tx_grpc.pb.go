@@ -52,6 +52,8 @@ const (
 	Msg_CreateDevshardEscrow_FullMethodName             = "/inference.inference.Msg/CreateDevshardEscrow"
 	Msg_SettleDevshardEscrow_FullMethodName             = "/inference.inference.Msg/SettleDevshardEscrow"
 	Msg_SetDevshardRequestsEnabled_FullMethodName       = "/inference.inference.Msg/SetDevshardRequestsEnabled"
+	Msg_SetApplySampledPassCount_FullMethodName         = "/inference.inference.Msg/SetApplySampledPassCount"
+	Msg_SetHeightsyncTimeoutClock_FullMethodName        = "/inference.inference.Msg/SetHeightsyncTimeoutClock"
 	Msg_ScheduleMaintenance_FullMethodName              = "/inference.inference.Msg/ScheduleMaintenance"
 	Msg_CancelMaintenance_FullMethodName                = "/inference.inference.Msg/CancelMaintenance"
 	Msg_SetPoCDelegation_FullMethodName                 = "/inference.inference.Msg/SetPoCDelegation"
@@ -62,6 +64,7 @@ const (
 	Msg_CreatePoCChallenge_FullMethodName               = "/inference.inference.Msg/CreatePoCChallenge"
 	Msg_PoCChallengeStoreCommit_FullMethodName          = "/inference.inference.Msg/PoCChallengeStoreCommit"
 	Msg_SubmitPoCChallengeValidations_FullMethodName    = "/inference.inference.Msg/SubmitPoCChallengeValidations"
+	Msg_RegisterBridgeKeyLink_FullMethodName            = "/inference.inference.Msg/RegisterBridgeKeyLink"
 )
 
 // MsgClient is the client API for Msg service.
@@ -105,6 +108,8 @@ type MsgClient interface {
 	CreateDevshardEscrow(ctx context.Context, in *MsgCreateDevshardEscrow, opts ...grpc.CallOption) (*MsgCreateDevshardEscrowResponse, error)
 	SettleDevshardEscrow(ctx context.Context, in *MsgSettleDevshardEscrow, opts ...grpc.CallOption) (*MsgSettleDevshardEscrowResponse, error)
 	SetDevshardRequestsEnabled(ctx context.Context, in *MsgSetDevshardRequestsEnabled, opts ...grpc.CallOption) (*MsgSetDevshardRequestsEnabledResponse, error)
+	SetApplySampledPassCount(ctx context.Context, in *MsgSetApplySampledPassCount, opts ...grpc.CallOption) (*MsgSetApplySampledPassCountResponse, error)
+	SetHeightsyncTimeoutClock(ctx context.Context, in *MsgSetHeightsyncTimeoutClock, opts ...grpc.CallOption) (*MsgSetHeightsyncTimeoutClockResponse, error)
 	ScheduleMaintenance(ctx context.Context, in *MsgScheduleMaintenance, opts ...grpc.CallOption) (*MsgScheduleMaintenanceResponse, error)
 	CancelMaintenance(ctx context.Context, in *MsgCancelMaintenance, opts ...grpc.CallOption) (*MsgCancelMaintenanceResponse, error)
 	SetPoCDelegation(ctx context.Context, in *MsgSetPoCDelegation, opts ...grpc.CallOption) (*MsgSetPoCDelegationResponse, error)
@@ -115,6 +120,10 @@ type MsgClient interface {
 	CreatePoCChallenge(ctx context.Context, in *MsgCreatePoCChallenge, opts ...grpc.CallOption) (*MsgCreatePoCChallengeResponse, error)
 	PoCChallengeStoreCommit(ctx context.Context, in *MsgPoCChallengeStoreCommit, opts ...grpc.CallOption) (*MsgPoCChallengeStoreCommitResponse, error)
 	SubmitPoCChallengeValidations(ctx context.Context, in *MsgSubmitPoCChallengeValidations, opts ...grpc.CallOption) (*MsgSubmitPoCChallengeValidationsResponse, error)
+	// RegisterBridgeKeyLink binds an Ethereum secp256k1 key to the signer's Gonka account.
+	// Bridge settlement then credits that Gonka account when a receipt's owner address
+	// was derived from the Ethereum key.
+	RegisterBridgeKeyLink(ctx context.Context, in *MsgRegisterBridgeKeyLink, opts ...grpc.CallOption) (*MsgRegisterBridgeKeyLinkResponse, error)
 }
 
 type msgClient struct {
@@ -422,6 +431,24 @@ func (c *msgClient) SetDevshardRequestsEnabled(ctx context.Context, in *MsgSetDe
 	return out, nil
 }
 
+func (c *msgClient) SetApplySampledPassCount(ctx context.Context, in *MsgSetApplySampledPassCount, opts ...grpc.CallOption) (*MsgSetApplySampledPassCountResponse, error) {
+	out := new(MsgSetApplySampledPassCountResponse)
+	err := c.cc.Invoke(ctx, Msg_SetApplySampledPassCount_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *msgClient) SetHeightsyncTimeoutClock(ctx context.Context, in *MsgSetHeightsyncTimeoutClock, opts ...grpc.CallOption) (*MsgSetHeightsyncTimeoutClockResponse, error) {
+	out := new(MsgSetHeightsyncTimeoutClockResponse)
+	err := c.cc.Invoke(ctx, Msg_SetHeightsyncTimeoutClock_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *msgClient) ScheduleMaintenance(ctx context.Context, in *MsgScheduleMaintenance, opts ...grpc.CallOption) (*MsgScheduleMaintenanceResponse, error) {
 	out := new(MsgScheduleMaintenanceResponse)
 	err := c.cc.Invoke(ctx, Msg_ScheduleMaintenance_FullMethodName, in, out, opts...)
@@ -512,6 +539,15 @@ func (c *msgClient) SubmitPoCChallengeValidations(ctx context.Context, in *MsgSu
 	return out, nil
 }
 
+func (c *msgClient) RegisterBridgeKeyLink(ctx context.Context, in *MsgRegisterBridgeKeyLink, opts ...grpc.CallOption) (*MsgRegisterBridgeKeyLinkResponse, error) {
+	out := new(MsgRegisterBridgeKeyLinkResponse)
+	err := c.cc.Invoke(ctx, Msg_RegisterBridgeKeyLink_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MsgServer is the server API for Msg service.
 // All implementations must embed UnimplementedMsgServer
 // for forward compatibility
@@ -553,6 +589,8 @@ type MsgServer interface {
 	CreateDevshardEscrow(context.Context, *MsgCreateDevshardEscrow) (*MsgCreateDevshardEscrowResponse, error)
 	SettleDevshardEscrow(context.Context, *MsgSettleDevshardEscrow) (*MsgSettleDevshardEscrowResponse, error)
 	SetDevshardRequestsEnabled(context.Context, *MsgSetDevshardRequestsEnabled) (*MsgSetDevshardRequestsEnabledResponse, error)
+	SetApplySampledPassCount(context.Context, *MsgSetApplySampledPassCount) (*MsgSetApplySampledPassCountResponse, error)
+	SetHeightsyncTimeoutClock(context.Context, *MsgSetHeightsyncTimeoutClock) (*MsgSetHeightsyncTimeoutClockResponse, error)
 	ScheduleMaintenance(context.Context, *MsgScheduleMaintenance) (*MsgScheduleMaintenanceResponse, error)
 	CancelMaintenance(context.Context, *MsgCancelMaintenance) (*MsgCancelMaintenanceResponse, error)
 	SetPoCDelegation(context.Context, *MsgSetPoCDelegation) (*MsgSetPoCDelegationResponse, error)
@@ -563,6 +601,10 @@ type MsgServer interface {
 	CreatePoCChallenge(context.Context, *MsgCreatePoCChallenge) (*MsgCreatePoCChallengeResponse, error)
 	PoCChallengeStoreCommit(context.Context, *MsgPoCChallengeStoreCommit) (*MsgPoCChallengeStoreCommitResponse, error)
 	SubmitPoCChallengeValidations(context.Context, *MsgSubmitPoCChallengeValidations) (*MsgSubmitPoCChallengeValidationsResponse, error)
+	// RegisterBridgeKeyLink binds an Ethereum secp256k1 key to the signer's Gonka account.
+	// Bridge settlement then credits that Gonka account when a receipt's owner address
+	// was derived from the Ethereum key.
+	RegisterBridgeKeyLink(context.Context, *MsgRegisterBridgeKeyLink) (*MsgRegisterBridgeKeyLinkResponse, error)
 	mustEmbedUnimplementedMsgServer()
 }
 
@@ -669,6 +711,12 @@ func (UnimplementedMsgServer) SettleDevshardEscrow(context.Context, *MsgSettleDe
 func (UnimplementedMsgServer) SetDevshardRequestsEnabled(context.Context, *MsgSetDevshardRequestsEnabled) (*MsgSetDevshardRequestsEnabledResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetDevshardRequestsEnabled not implemented")
 }
+func (UnimplementedMsgServer) SetApplySampledPassCount(context.Context, *MsgSetApplySampledPassCount) (*MsgSetApplySampledPassCountResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetApplySampledPassCount not implemented")
+}
+func (UnimplementedMsgServer) SetHeightsyncTimeoutClock(context.Context, *MsgSetHeightsyncTimeoutClock) (*MsgSetHeightsyncTimeoutClockResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetHeightsyncTimeoutClock not implemented")
+}
 func (UnimplementedMsgServer) ScheduleMaintenance(context.Context, *MsgScheduleMaintenance) (*MsgScheduleMaintenanceResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ScheduleMaintenance not implemented")
 }
@@ -698,6 +746,9 @@ func (UnimplementedMsgServer) PoCChallengeStoreCommit(context.Context, *MsgPoCCh
 }
 func (UnimplementedMsgServer) SubmitPoCChallengeValidations(context.Context, *MsgSubmitPoCChallengeValidations) (*MsgSubmitPoCChallengeValidationsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SubmitPoCChallengeValidations not implemented")
+}
+func (UnimplementedMsgServer) RegisterBridgeKeyLink(context.Context, *MsgRegisterBridgeKeyLink) (*MsgRegisterBridgeKeyLinkResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RegisterBridgeKeyLink not implemented")
 }
 func (UnimplementedMsgServer) mustEmbedUnimplementedMsgServer() {}
 
@@ -1306,6 +1357,42 @@ func _Msg_SetDevshardRequestsEnabled_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_SetApplySampledPassCount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgSetApplySampledPassCount)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).SetApplySampledPassCount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Msg_SetApplySampledPassCount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).SetApplySampledPassCount(ctx, req.(*MsgSetApplySampledPassCount))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Msg_SetHeightsyncTimeoutClock_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgSetHeightsyncTimeoutClock)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).SetHeightsyncTimeoutClock(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Msg_SetHeightsyncTimeoutClock_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).SetHeightsyncTimeoutClock(ctx, req.(*MsgSetHeightsyncTimeoutClock))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Msg_ScheduleMaintenance_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(MsgScheduleMaintenance)
 	if err := dec(in); err != nil {
@@ -1486,6 +1573,24 @@ func _Msg_SubmitPoCChallengeValidations_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_RegisterBridgeKeyLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgRegisterBridgeKeyLink)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).RegisterBridgeKeyLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Msg_RegisterBridgeKeyLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).RegisterBridgeKeyLink(ctx, req.(*MsgRegisterBridgeKeyLink))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Msg_ServiceDesc is the grpc.ServiceDesc for Msg service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1626,6 +1731,14 @@ var Msg_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Msg_SetDevshardRequestsEnabled_Handler,
 		},
 		{
+			MethodName: "SetApplySampledPassCount",
+			Handler:    _Msg_SetApplySampledPassCount_Handler,
+		},
+		{
+			MethodName: "SetHeightsyncTimeoutClock",
+			Handler:    _Msg_SetHeightsyncTimeoutClock_Handler,
+		},
+		{
 			MethodName: "ScheduleMaintenance",
 			Handler:    _Msg_ScheduleMaintenance_Handler,
 		},
@@ -1664,6 +1777,10 @@ var Msg_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SubmitPoCChallengeValidations",
 			Handler:    _Msg_SubmitPoCChallengeValidations_Handler,
+		},
+		{
+			MethodName: "RegisterBridgeKeyLink",
+			Handler:    _Msg_RegisterBridgeKeyLink_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
