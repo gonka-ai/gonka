@@ -24,7 +24,7 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		return nil, fmt.Errorf("escrow %d not found", msg.EscrowId)
 	}
 
-	warmKeyChecker := func(granter, grantee string) bool {
+	warmKeyChecker := func(granter, grantee string) (bool, error) {
 		return k.HasWarmKeyGrant(goCtx, granter, grantee)
 	}
 	params, err := k.GetParams(goCtx)

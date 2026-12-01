@@ -2,12 +2,15 @@ package keeper_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"cosmossdk.io/log"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/authz"
 	dcrdsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -200,6 +203,85 @@ func TestSettleDevshardEscrow_HappyPath(t *testing.T) {
 		require.Equal(t, int64(costPerSlot)+int64(fees/uint64(keeper.DevshardGroupSize)), participant.CoinBalance)
 		require.Equal(t, costPerSlot+fees/uint64(keeper.DevshardGroupSize), participant.CurrentEpochStats.EarnedCoins)
 	}
+}
+
+func TestSettleDevshardEscrow_WarmKeyGrantLookup(t *testing.T) {
+	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
+	blockTime := time.Unix(1_000, 0).UTC()
+	ctx = ctx.WithBlockTime(blockTime)
+
+	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	for _, addr := range slots {
+		setParticipantForDevshardTest(t, k, ctx, addr)
+	}
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
+	setActiveParticipantsForDevshardTest(t, k, ctx, 5, slots...)
+
+	creator := sdk.AccAddress(make([]byte, 20))
+	creator[0] = 0xAA
+	escrow := types.DevshardEscrow{
+		Id: 1, Creator: creator.String(), Amount: 7_000_000_000, Slots: slots, EpochIndex: 5,
+	}
+	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
+	require.NoError(t, err)
+
+	quorum := keeper.DevshardQuorumFor(len(slots))
+	warmKeys, warmAddrs := generateDevshardKeys(t, 1)
+	keys[quorum-1] = warmKeys[0]
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(len(slots), 100_000_000), 0)
+	req := &authz.QueryGrantsRequest{
+		Granter: slots[quorum-1], Grantee: warmAddrs[0], MsgTypeUrl: types.WarmKeyGrantMarkerTypeURL,
+	}
+
+	allSignatures := msg.Signatures
+	msg.Signatures = allSignatures[:quorum]
+	mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(nil, authz.ErrNoAuthorizationFound.Wrap("marker grant missing"))
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.ErrorContains(t, err, "insufficient quorum")
+
+	mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(&authz.QueryGrantsResponse{}, nil)
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.ErrorContains(t, err, "insufficient quorum")
+
+	expired := blockTime.Add(-time.Second)
+	mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(&authz.QueryGrantsResponse{
+		Grants: []*authz.Grant{{Expiration: &expired}},
+	}, nil)
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.ErrorContains(t, err, "insufficient quorum")
+
+	boundaryGrant := &authz.QueryGrantsResponse{
+		Grants: []*authz.Grant{{Expiration: &blockTime}},
+	}
+	mocks.BankKeeper.EXPECT().
+		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), "devshard_escrow_refund").
+		Return(nil).Times(2)
+	mocks.BankKeeper.EXPECT().
+		LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	t.Run("grant expiring at block time supplies the quorum vote", func(t *testing.T) {
+		boundaryCtx, _ := ctx.CacheContext()
+		mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(boundaryGrant, nil)
+		_, err := ms.SettleDevshardEscrow(boundaryCtx, msg)
+		require.NoError(t, err)
+	})
+
+	msg.Signatures = allSignatures
+	last := len(msg.Signatures) - 1
+	msg.Signatures[quorum-1], msg.Signatures[last] = msg.Signatures[last], msg.Signatures[quorum-1]
+	lookupErr := errors.New("authz lookup failed")
+	mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(nil, lookupErr)
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.ErrorIs(t, err, lookupErr)
+	stored, found := k.GetDevshardEscrow(ctx, escrow.Id)
+	require.True(t, found)
+	require.False(t, stored.Settled)
+
+	mocks.AuthzKeeper.EXPECT().Grants(gomock.Any(), req).Return(boundaryGrant, nil)
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.NoError(t, err)
+	stored, found = k.GetDevshardEscrow(ctx, escrow.Id)
+	require.True(t, found)
+	require.True(t, stored.Settled)
 }
 
 func TestSettleDevshardEscrow_AlreadySettled(t *testing.T) {

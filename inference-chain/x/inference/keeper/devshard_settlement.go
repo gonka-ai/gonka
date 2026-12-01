@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
@@ -74,7 +75,7 @@ func devshardAssignedUpperBoundForSlot(latestNonce, slotCount uint64, slotID uin
 }
 
 // WarmKeyChecker returns true if grantee has an authz grant from granter.
-type WarmKeyChecker func(granter, grantee string) bool
+type WarmKeyChecker func(granter, grantee string) (bool, error)
 
 // VerifyDevshardSettlement verifies settlement proof: state root, signatures, quorum, cost.
 // If isWarmKey is non-nil, mismatched signatures are checked against authz grants.
@@ -97,6 +98,9 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 	}
 	if msg.Nonce > uint64(params.MaxNonce) {
 		return fmt.Errorf("nonce %d exceeds maximum %d", msg.Nonce, params.MaxNonce)
+	}
+	if maxSignatures := 2 * len(escrow.Slots); len(msg.Signatures) > maxSignatures {
+		return fmt.Errorf("too many signatures: got %d, maximum %d", len(msg.Signatures), maxSignatures)
 	}
 	const maxVersionLength = 128
 	if len(msg.StateRootAndProtocolVersion) > maxVersionLength {
@@ -144,14 +148,9 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 	sigHash := sha256.Sum256(sigData)
 
 	// Verify signatures and count slot votes
-	seenSlots := make(map[uint32]bool, len(msg.Signatures))
-	slotVotes := 0
+	seenSlots := make(map[uint32]bool, len(escrow.Slots))
 	for _, sig := range msg.Signatures {
-		if seenSlots[sig.SlotId] {
-			return fmt.Errorf("duplicate signature for slot %d", sig.SlotId)
-		}
-		seenSlots[sig.SlotId] = true
-		if int(sig.SlotId) >= len(escrow.Slots) {
+		if uint64(sig.SlotId) >= uint64(len(escrow.Slots)) {
 			return fmt.Errorf("slot_id %d out of range", sig.SlotId)
 		}
 		expectedAddr := escrow.Slots[sig.SlotId]
@@ -160,17 +159,29 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		if err != nil {
 			return fmt.Errorf("failed to recover address for slot %d: %w", sig.SlotId, err)
 		}
-		if recovered.String() != expectedAddr {
-			if isWarmKey == nil || !isWarmKey(expectedAddr, recovered.String()) {
+		signer := recovered.String()
+		if signer != expectedAddr {
+			if isWarmKey == nil {
+				continue
+			}
+			granted, err := isWarmKey(expectedAddr, signer)
+			if err != nil {
+				return fmt.Errorf("failed to check warm-key grant for slot %d: %w", sig.SlotId, err)
+			}
+			if !granted {
 				continue
 			}
 		}
 
-		slotVotes++
+		if seenSlots[sig.SlotId] {
+			return fmt.Errorf("duplicate signature for slot %d", sig.SlotId)
+		}
+		seenSlots[sig.SlotId] = true
 	}
 
 	// Check quorum: derived from actual slot count in escrow.
 	requiredQuorum := DevshardQuorumFor(len(escrow.Slots))
+	slotVotes := len(seenSlots)
 	if slotVotes < requiredQuorum {
 		return fmt.Errorf("insufficient quorum: %d slot votes, need %d", slotVotes, requiredQuorum)
 	}
@@ -294,11 +305,27 @@ func recoverCosmosAddress(hash []byte, sig []byte) (sdk.AccAddress, error) {
 	return sdk.AccAddress(cosmosPubKey.Address()), nil
 }
 
-func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) bool {
+func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) (bool, error) {
 	resp, err := k.AuthzKeeper.Grants(ctx, &authztypes.QueryGrantsRequest{
 		Granter:    granter,
 		Grantee:    grantee,
 		MsgTypeUrl: types.WarmKeyGrantMarkerTypeURL,
 	})
-	return err == nil && resp != nil && len(resp.Grants) > 0
+	if errors.Is(err, authztypes.ErrNoAuthorizationFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if resp == nil {
+		return false, fmt.Errorf("authz grant query returned no response")
+	}
+
+	blockTime := sdk.UnwrapSDKContext(ctx).BlockTime()
+	for _, grant := range resp.Grants {
+		if grant.Expiration == nil || !grant.Expiration.Before(blockTime) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

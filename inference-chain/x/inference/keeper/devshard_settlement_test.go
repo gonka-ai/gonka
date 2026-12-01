@@ -458,14 +458,14 @@ func TestVerifyDevshardSettlement_WarmKeyAccepted(t *testing.T) {
 	require.Contains(t, err.Error(), "insufficient quorum")
 
 	// With warm key checker that accepts all pairings, should pass
-	acceptAllWarmKeys := func(granter, grantee string) bool {
+	acceptAllWarmKeys := func(granter, grantee string) (bool, error) {
 		// Accept if grantee is one of the warm key addresses
 		for _, wk := range warmKeys {
 			if cosmosAddressFromDcrdKey(wk).String() == grantee {
-				return true
+				return true, nil
 			}
 		}
-		return false
+		return false, nil
 	}
 	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, acceptAllWarmKeys)
 	require.NoError(t, err)
@@ -484,8 +484,8 @@ func TestVerifyDevshardSettlement_WarmKeyRejected(t *testing.T) {
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
 
 	// Warm key checker that rejects all
-	rejectAll := func(granter, grantee string) bool {
-		return false
+	rejectAll := func(granter, grantee string) (bool, error) {
+		return false, nil
 	}
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, rejectAll)
 	require.Error(t, err)
@@ -493,13 +493,13 @@ func TestVerifyDevshardSettlement_WarmKeyRejected(t *testing.T) {
 }
 
 func revokedWarmKeyChecker(warmKeys []*dcrdsecp.PrivateKey, coldSlots []string, revokedSlot int) keeper.WarmKeyChecker {
-	return func(granter, grantee string) bool {
+	return func(granter, grantee string) (bool, error) {
 		for i, wk := range warmKeys {
 			if cosmosAddressFromDcrdKey(wk).String() == grantee && coldSlots[i] == granter {
-				return i != revokedSlot
+				return i != revokedSlot, nil
 			}
 		}
-		return false
+		return false, nil
 	}
 }
 
@@ -549,12 +549,66 @@ func TestVerifyDevshardSettlement_SkippedSignatureKeepsHardErrors(t *testing.T) 
 	dup := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
 	dup.Signatures = append(dup.Signatures, dup.Signatures[1])
 	err := keeper.VerifyDevshardSettlement(escrow, dup, testDevshardEscrowParams(), nil, checker)
-	require.ErrorContains(t, err, "duplicate signature for slot 1")
+	require.NoError(t, err)
+
+	dup.Signatures = append(dup.Signatures, dup.Signatures[0])
+	err = keeper.VerifyDevshardSettlement(escrow, dup, testDevshardEscrowParams(), nil, checker)
+	require.ErrorContains(t, err, "duplicate signature for slot 0")
 
 	bad := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
-	bad.Signatures[1].Signature = bad.Signatures[1].Signature[:64]
+	badSignature := bad.Signatures[1]
+	last := len(bad.Signatures) - 1
+	bad.Signatures[1], bad.Signatures[last] = bad.Signatures[last], badSignature
+	badSignature.Signature = badSignature.Signature[:64]
 	err = keeper.VerifyDevshardSettlement(escrow, bad, testDevshardEscrowParams(), nil, checker)
 	require.ErrorContains(t, err, "failed to recover address for slot 1")
+
+	badSignature.Signature = make([]byte, 65)
+	err = keeper.VerifyDevshardSettlement(escrow, bad, testDevshardEscrowParams(), nil, checker)
+	require.ErrorContains(t, err, "ecrecover failed")
+
+	badSignature.SlotId = uint32(len(escrow.Slots))
+	err = keeper.VerifyDevshardSettlement(escrow, bad, testDevshardEscrowParams(), nil, checker)
+	require.ErrorContains(t, err, "out of range")
+}
+
+func TestVerifyDevshardSettlement_RevokedWarmKeyReplacement(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	coldKeys, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots}
+	hostStats := makeHostStats(len(coldSlots), 100_000_000)
+	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
+	cold := buildSettlementTestData(t, escrow, coldKeys, hostStats, 0)
+	checker := revokedWarmKeyChecker(warmKeys, coldSlots, 1)
+
+	msg.Signatures = msg.Signatures[:keeper.DevshardQuorumFor(len(coldSlots))]
+	msg.Signatures = append(msg.Signatures, cold.Signatures[1])
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, checker))
+
+	last := len(msg.Signatures) - 1
+	msg.Signatures[1], msg.Signatures[last] = msg.Signatures[last], msg.Signatures[1]
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, checker))
+}
+
+func TestVerifyDevshardSettlement_SignatureLimit(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	coldKeys, coldSlots := generateDevshardKeys(t, 3)
+	warmKeys, _ := generateDevshardKeys(t, len(coldSlots))
+	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots}
+	hostStats := makeHostStats(len(coldSlots), 100_000_000)
+	msg := buildSettlementTestData(t, escrow, coldKeys, hostStats, 0)
+	stale := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
+
+	msg.Signatures = append(msg.Signatures, stale.Signatures...)
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil))
+
+	msg.Signatures = append(msg.Signatures, stale.Signatures[0])
+	msg.Signatures[0].Signature = nil
+	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil),
+		"too many signatures: got 7, maximum 6")
 }
 
 func TestVerifyDevshardSettlement_DuplicateSignerMultiSlot(t *testing.T) {

@@ -425,6 +425,26 @@ with `MsgUpdateParams`. See
 
 The proxy holds the session open until finalization. Once finalized, the session cannot accept new inferences.
 
+### Revoked warm keys at settlement
+
+The chain checks each warm signer's live authz grant when settlement is
+submitted. A host's warm key can remain bound in devshard after the grant is
+revoked or expires.
+
+The chain skips a recovered signer without a live grant. The slot remains
+available for an authorized replacement, including a signature from the slot
+owner. Two authorized signatures for one slot reject the settlement, as do
+out-of-range slots, malformed signatures, and recovery failures. The message
+may include up to twice the escrow's slot count in signatures. Other authz
+lookup errors reject settlement so a later submission can check the grant again.
+
+`CollectSignatures` cancels outstanding collection once it sees local quorum.
+For a 16-slot escrow, the gateway may therefore submit exactly 11 slot votes.
+If the chain skips one, 10 votes remain and settlement fails with
+`insufficient quorum`. The gateway still sees local quorum and can resubmit
+the same bundle on retry. Letting in-flight fetches finish to collect spare
+votes is a follow-up change.
+
 ## Non-streaming vs streaming
 
 Non-streaming (`"stream": false` or omitted): the proxy buffers all SSE chunks from the ML node and returns the final assembled JSON response.
