@@ -11,7 +11,7 @@ import (
 // Test flow:
 //  1. Give a budget of 400 bytes, a per-caller share of 200 and a reserved tail of 200, and read two 100 byte bodies for caller a and one for caller b.
 //  2. Read a second 100 byte body for b and assert it is refused with `ErrRequestBodiesFull`, since a caller already holding a body stops short of the tail.
-//  3. Read 100 bytes for the admin key and assert it fits, then give them back and read 100 bytes for a caller c holding nothing and assert it fits.
+//  3. Read 100 bytes for a caller c holding nothing and assert it fits, filling the budget, then read 100 bytes for the admin key with its share built as `chat` builds it and assert it fits the full budget, and give both back.
 //  4. Read 50 more bytes for b's only body and assert it fits, then 10 bytes for b's second body and assert it is still refused with `ErrRequestBodiesFull`.
 func TestCallersAlreadyHoldingABodyLeaveTheReservedTailToTheAdminAndToAnIdleCaller(t *testing.T) {
 	budget := NewBufferBudget(400)
@@ -26,15 +26,15 @@ func TestCallersAlreadyHoldingABodyLeaveTheReservedTailToTheAdminAndToAnIdleCall
 	if err := secondOfB.reserve(100); !errors.Is(err, ErrRequestBodiesFull) {
 		t.Errorf("b's second body with 300 of 400 bytes held = %v, want ErrRequestBodiesFull", err)
 	}
-	admin := budget.forCaller(callerAdmin, 400)
-	if err := admin.reserve(100); err != nil {
-		t.Errorf("admin body with 300 of 400 bytes held = %v, want it to fit", err)
-	}
-	admin.release(100)
 	idle := share("c")
 	if err := idle.reserve(100); err != nil {
 		t.Errorf("body of a caller holding nothing with 300 of 400 bytes held = %v, want it to fit", err)
 	}
+	admin := budget.forCaller(callerAdmin, 400).withReservedTail(200).asAdmin(true)
+	if err := admin.reserve(100); err != nil {
+		t.Errorf("admin body with 400 of 400 bytes held = %v, want it to fit", err)
+	}
+	admin.release(100)
 	idle.release(100)
 	if err := firstOfB.reserve(50); err != nil {
 		t.Errorf("more of b's only body = %v, want it to fit", err)
