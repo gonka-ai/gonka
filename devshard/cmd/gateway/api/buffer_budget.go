@@ -61,6 +61,7 @@ type callerShare struct {
 	caller   string
 	limit    int64
 	reserved int64
+	admin    bool
 	held     int64
 }
 
@@ -68,9 +69,15 @@ func (b *BufferBudget) forCaller(caller string, limit int64) *callerShare {
 	return &callerShare{budget: b, caller: caller, limit: limit}
 }
 
-// withReserve keeps the last reserved bytes of the budget for a request that is its caller's only body in flight, so callers already holding bodies cannot starve the admin key or an idle caller.
+// withReserve keeps the last reserved bytes of the budget for a request that is its caller's only body in flight, so callers already holding bodies cannot starve an idle caller.
 func (s *callerShare) withReserve(reserved int64) *callerShare {
 	s.reserved = reserved
+	return s
+}
+
+// asAdmin lets the admin key's bodies past a full budget, so no set of callers can lock the operator out; its bytes are still charged, so other callers see them.
+func (s *callerShare) asAdmin(admin bool) *callerShare {
+	s.admin = admin
 	return s
 }
 
@@ -84,7 +91,7 @@ func (s *callerShare) reserve(bytes int64) error {
 	if s.overShareLocked(bytes) {
 		return ErrCallerBodyShareFull
 	}
-	if !b.fitsLocked(bytes + s.withheldLocked()) {
+	if !s.admin && !b.fitsLocked(bytes+s.withheldLocked()) {
 		return ErrRequestBodiesFull
 	}
 	if b.callers == nil {
