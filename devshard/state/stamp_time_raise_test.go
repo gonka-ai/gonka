@@ -426,3 +426,135 @@ func TestCheckEvidenceFutureStamp(t *testing.T) {
 	d.sm.stampWallClock = func() time.Time { return wall }
 	require.ErrorIs(t, d.sm.CheckEvidence(&finishRec, futureFinish), types.ErrStampTimeInFuture)
 }
+
+// storedTip is a header map whose only fact is the polled tip. It implements
+// latestHeaderClock so compose can cap a floor raise. It stores no rows.
+type storedTip struct {
+	height uint64
+	timeMs int64
+}
+
+func (s storedTip) HeaderTimeMs(uint64, []byte) (int64, error) {
+	return 0, types.ErrHeaderPending
+}
+
+func (s storedTip) LatestStored() (uint64, int64, bool) {
+	if s.height == 0 {
+		return 0, 0, false
+	}
+	return s.height, s.timeMs, true
+}
+
+func floorHeight(t *testing.T, sm *StateMachine) uint64 {
+	t.Helper()
+	h, _, known := sm.HeightSyncFloorAsOf(sm.LatestNonce() + 1)
+	require.True(t, known)
+	return h
+}
+
+func composeBestEffort(t *testing.T, d *floorDriver, txs ...*types.DevshardTx) []*types.DevshardTx {
+	t.Helper()
+	_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), txs)
+	require.NoError(t, err)
+	return applied
+}
+
+func TestComposeDropsHostRaiseAboveTip(t *testing.T) {
+	const tip = raiseTestFloor
+	hash := []byte{0xaa}
+	now := raiseTestT0
+
+	t.Run("ack at tip plus D is signed", func(t *testing.T) {
+		d := v7Driver(t)
+		d.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
+		d.raiseWithTime(tip, hash, now)
+		d.turn++
+		ref := d.next()
+		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
+		atCap := tip + heightsync.DefaultSyncDeltaBlocks
+		ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, atCap, []byte{0xab}, types.SyncState_SYNCED, now)
+		applied := composeBestEffort(t, d, ack)
+		require.Len(t, applied, 1)
+		require.Equal(t, atCap, floorHeight(t, d.sm))
+	})
+
+	t.Run("ack above tip plus D is dropped and apply still stores it", func(t *testing.T) {
+		d := v7Driver(t)
+		d.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
+		d.raiseWithTime(tip, hash, now)
+		d.turn++
+		ref := d.next()
+		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
+		ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFarther, []byte{0xee}, types.SyncState_SYNCED, now)
+		require.Empty(t, composeBestEffort(t, d, ack))
+		require.Equal(t, tip, floorHeight(t, d.sm))
+
+		require.NoError(t, d.apply(ack))
+		require.Equal(t, raiseTestFarther, floorHeight(t, d.sm))
+	})
+
+	t.Run("a carry of a floor already above the tip stays", func(t *testing.T) {
+		d := v7Driver(t)
+		d.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
+		d.raiseWithTime(raiseTestFarther, []byte{0xee}, now)
+		d.turn++
+		ref := d.next()
+		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
+		ack := divAckTxWithTime(t, d.hosts[1], d.turn, ref, 1, raiseTestFarther, []byte{0xee}, types.SyncState_SYNCED, now)
+		applied := composeBestEffort(t, d, ack)
+		require.Len(t, applied, 1)
+		require.Equal(t, raiseTestFarther, floorHeight(t, d.sm))
+	})
+
+	t.Run("no polled tip skips the cap", func(t *testing.T) {
+		d := v7Driver(t)
+		d.raiseWithTime(tip, hash, now)
+		d.turn++
+		ref := d.next()
+		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
+		ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFarther, []byte{0xee}, types.SyncState_SYNCED, now)
+		applied := composeBestEffort(t, d, ack)
+		require.Len(t, applied, 1)
+		require.Equal(t, raiseTestFarther, floorHeight(t, d.sm))
+	})
+
+	t.Run("confirm and finish above the tip are omitted whole", func(t *testing.T) {
+		d := v7Driver(t)
+		d.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
+		d.raiseWithTime(tip, hash, now)
+		id := d.next()
+		require.NoError(t, d.apply(startTxWithTime(id, tip, hash, now)))
+
+		confirm := d.confirmWithTime(id, raiseTestFarther, []byte{0xee}, now)
+		require.Empty(t, composeBestEffort(t, d, confirm))
+		rec, ok := d.sm.GetInference(id)
+		require.True(t, ok)
+		require.Equal(t, types.StatusPending, rec.Status)
+		require.Equal(t, tip, floorHeight(t, d.sm))
+
+		require.NoError(t, d.apply(confirm))
+		rec, ok = d.sm.GetInference(id)
+		require.True(t, ok)
+		require.Equal(t, types.StatusStarted, rec.Status)
+		require.Equal(t, raiseTestFarther, floorHeight(t, d.sm))
+
+		// A second inference stays at the real tip, so its finish is the raise.
+		d2 := v7Driver(t)
+		d2.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
+		d2.raiseWithTime(tip, hash, now)
+		id2 := d2.next()
+		require.NoError(t, d2.apply(startTxWithTime(id2, tip, hash, now)))
+		require.NoError(t, d2.apply(d2.confirmWithTime(id2, tip, hash, now)))
+		rec2, ok := d2.sm.GetInference(id2)
+		require.True(t, ok)
+		fin := finishAt(t, d2.hosts[rec2.ExecutorSlot], id2, rec2.ExecutorSlot, raiseTestFarther, []byte{0xef}, now)
+		require.Empty(t, composeBestEffort(t, d2, fin))
+		rec2, ok = d2.sm.GetInference(id2)
+		require.True(t, ok)
+		require.Equal(t, types.StatusStarted, rec2.Status)
+		require.Equal(t, tip, floorHeight(t, d2.sm))
+
+		require.NoError(t, d2.apply(fin))
+		require.Equal(t, raiseTestFarther, floorHeight(t, d2.sm))
+	})
+}

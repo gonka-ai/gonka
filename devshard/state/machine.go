@@ -797,6 +797,10 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			logDroppedTx(nonce, tx, err)
 			continue
 		}
+		if err := sm.checkHostRaiseWithinTipLocked(tx); err != nil {
+			logDroppedTx(nonce, tx, err)
+			continue
+		}
 		if err := sm.applyTxAtomicLocked(tx, nonce); err != nil {
 			if tx.GetStartInference() != nil {
 				return nil, nil, nil, fmt.Errorf("mandatory start inference: %w", err)

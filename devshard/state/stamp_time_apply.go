@@ -107,6 +107,45 @@ func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height 
 		types.ErrStampTimeBeforeChain, leg, height, carried, latestH, latestMs)
 }
 
+// checkHostRaiseWithinTipLocked drops a host ack, confirm, or finish that
+// would raise F above the composing gateway's polled tip plus D. Strong
+// proof for that raise is deferred, so the gateway refuses to sign it. A
+// Finish is omitted whole because its stamp sits inside proposer_sig.
+// Apply does not call this: replicas with different tips would split. A
+// missing tip skips the cap, and a stamp at or below the current floor is
+// a carry and stays. Caller holds sm.mu.
+func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) error {
+	if sm == nil {
+		return nil
+	}
+	height, ok := heightsync.HostSignedStamp(tx)
+	if !ok || height == 0 {
+		return nil
+	}
+	if sm.heightSyncFloor != nil {
+		floorH, _, known := sm.heightSyncFloor.AsOf(sm.state.LatestNonce + 1)
+		if !known || height <= floorH {
+			return nil
+		}
+	}
+	tip, _, tipOK := sm.latestStoredClockLocked()
+	if !tipOK || tip == 0 {
+		return nil
+	}
+	d := sm.heartbeatCfg.DeltaBlocks
+	if d == 0 {
+		d = heightsync.DefaultSyncDeltaBlocks
+	}
+	maxH := tip + d
+	if maxH < tip {
+		maxH = ^uint64(0)
+	}
+	if height <= maxH {
+		return nil
+	}
+	return fmt.Errorf("%w: height %d tip %d D %d", types.ErrStampHeightAboveTip, height, tip, d)
+}
+
 // checkStampNotFutureLocked rejects a host stamp dated more than
 // StampFutureSkew ahead of the wall clock installed on this machine.
 // Apply skips it: replicas with different clocks would split. A nil clock
