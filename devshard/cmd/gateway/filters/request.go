@@ -28,8 +28,7 @@ type Result struct {
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
-	// NormalizeTime is set by the caller that timed NormalizeRequest, on the clock it journals with.
-	NormalizeTime time.Duration
+	NormalizeTime           time.Duration
 }
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.

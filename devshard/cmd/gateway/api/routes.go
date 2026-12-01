@@ -383,7 +383,6 @@ func bodyShareLimit(configured *config.Config, identity credentials) int64 {
 	return min(configured.Limits.MaxBufferedRequestBytesPerCaller, configured.Limits.MaxBufferedRequestBytes)
 }
 
-// normalize answers ErrNormalizationsFull at once, rather than queueing, when the configured number of normalizations already run; the admin key is never turned away.
 func (s *Server) normalize(body []byte, configured *config.Config, identity credentials) (filters.Result, error) {
 	running := s.normalizing.Add(1)
 	defer s.normalizing.Add(-1)
