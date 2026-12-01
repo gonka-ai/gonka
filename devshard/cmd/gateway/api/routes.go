@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/pprof"
@@ -216,9 +217,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	bodyBytes := int64(len(body))
 	releaseBody := sync.OnceFunc(func() { share.release(bodyBytes) })
 	defer releaseBody()
-	normalized, err := filters.NormalizeRequest(body, filterOptions(configuration, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
+	normalized, err := s.normalize(body, configuration, identity)
 	releaseBody()
-	refuse = refuse.withShape(normalized.Shape)
+	refuse = refuse.withShape(normalized.Shape).normalizedIn(normalized.NormalizeTime)
+	if errors.Is(err, ErrNormalizationsFull) {
+		refuse.write(w, err)
+		return
+	}
 	if err != nil {
 		s.capture.filterRejected(r, requestID, body, err)
 		refuse.write(w, err)
@@ -336,7 +341,7 @@ func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedRes
 func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
 	hitCount := prompt.countSoFar()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape,
+		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape, NormalizeTime: normalized.NormalizeTime,
 		ClientStream: stream, Bytes: written, CacheHit: true,
 		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
 	})
@@ -376,6 +381,19 @@ func bodyShareLimit(configured *config.Config, identity credentials) int64 {
 		return configured.Limits.MaxBufferedRequestBytes
 	}
 	return min(configured.Limits.MaxBufferedRequestBytesPerCaller, configured.Limits.MaxBufferedRequestBytes)
+}
+
+// normalize answers ErrNormalizationsFull at once, rather than queueing, when the configured number of normalizations already run; the admin key is never turned away.
+func (s *Server) normalize(body []byte, configured *config.Config, identity credentials) (filters.Result, error) {
+	running := s.normalizing.Add(1)
+	defer s.normalizing.Add(-1)
+	if limit := configured.Limits.MaxConcurrentNormalizations; limit > 0 && running > limit && !identity.admin {
+		return filters.Result{}, ErrNormalizationsFull
+	}
+	started := s.now()
+	normalized, err := filters.NormalizeRequest(body, filterOptions(configured, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
+	normalized.NormalizeTime = s.now().Sub(started)
+	return normalized, err
 }
 
 func bodyReserve(configured *config.Config, identity credentials) int64 {

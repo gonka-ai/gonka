@@ -23,7 +23,7 @@ func TestAServedRequestWritesItsRecord(t *testing.T) {
 
 	logged.RequireLine(t, logcapture.Entry{Level: "info", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "escrow", "7", "stream", false,
-		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0,
+		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
 		"outcome", "served", "bytes", int64(response.Body.Len()), "terminated", false, "duration_ms", int64(0),
 	}})
 }
@@ -44,7 +44,7 @@ func TestAServedRequestWithAWinnerWritesTheWinnersFacts(t *testing.T) {
 
 	logged.RequireLine(t, logcapture.Entry{Level: "info", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "escrow", "7", "stream", false,
-		"input_tokens", uint64(1024), "input_tokens_source", string(filters.InputTokensTokenizerExact), "output_tokens", int64(384), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "host", "qqqqqqqq",
+		"input_tokens", uint64(1024), "input_tokens_source", string(filters.InputTokensTokenizerExact), "output_tokens", int64(384), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0), "host", "qqqqqqqq",
 		"outcome", "served", "bytes", int64(response.Body.Len()), "terminated", false, "duration_ms", int64(0),
 		"nonce_finished", false, "host_clock_offset_ms", int64(400), "host_receipt_ms", int64(200),
 	}})
@@ -66,7 +66,7 @@ func TestARaceThatFailedBeforeItsFirstByteWritesItsRecordAtWarn(t *testing.T) {
 
 	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "escrow", "7", "stream", false,
-		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0,
+		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
 		"outcome", "failed_before_first_byte", "bytes", int64(0), "terminated", false, "duration_ms", int64(0),
 		"error", "every attempt failed",
 	}})
@@ -88,7 +88,7 @@ func TestAStreamThatFailedMidAnswerWritesItsRecordAtWarn(t *testing.T) {
 
 	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "escrow", "7", "stream", true,
-		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 6, "max_members", 3, "tools", 0,
+		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 1, "nodes", 6, "max_members", 3, "tools", 0, "normalize_us", int64(0),
 		"outcome", "failed_mid_stream", "bytes", int64(response.Body.Len()), "terminated", true, "duration_ms", int64(0),
 		"error", "every attempt failed",
 	}})
@@ -108,7 +108,7 @@ func TestACacheHitWritesTheShortRecord(t *testing.T) {
 	logged.RequireLine(t, logcapture.Entry{Level: "info", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "escrow", "7", "stream", false,
 		"input_tokens", filters.EstimatedPromptTokens(int(live.inference.raced.Load().InputBytes)), "input_tokens_source", "bytes_estimate",
-		"outcome", "cache_hit", "bytes", int64(replay.Body.Len()), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0,
+		"outcome", "cache_hit", "bytes", int64(replay.Body.Len()), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
 	}})
 }
 
@@ -125,7 +125,7 @@ func TestALimiterRefusalIsLoggedWithTheCapItHit(t *testing.T) {
 	live.events.Flush()
 
 	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "gateway limiter turned a request away", Fields: []any{
-		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "status", http.StatusTooManyRequests, "reason", "concurrent_requests", "messages", 1, "nodes", 5, "max_members", 2, "tools", 0,
+		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "status", http.StatusTooManyRequests, "reason", "concurrent_requests", "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
 	}})
 }
 

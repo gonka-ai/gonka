@@ -185,6 +185,9 @@ func (c *Config) validateLimits(complain func(format string, args ...any)) {
 	if c.Limits.ReservedBufferedRequestBytes < 0 {
 		complain("reserved_buffered_request_bytes: %d must be >= 0", c.Limits.ReservedBufferedRequestBytes)
 	}
+	if c.Limits.MaxConcurrentNormalizations < 0 {
+		complain("max_concurrent_normalizations: %d must be >= 0", c.Limits.MaxConcurrentNormalizations)
+	}
 	if c.Limits.MaxQueuedRequestBytes < filters.MaxBodyBytes || c.Limits.MaxQueuedRequestBytes > maxQueuedRequestBytes {
 		complain("max_queued_request_bytes: %d must be between %d (the largest body one request may send) and %d", c.Limits.MaxQueuedRequestBytes, filters.MaxBodyBytes, maxQueuedRequestBytes)
 	}

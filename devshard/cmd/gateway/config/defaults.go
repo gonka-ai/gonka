@@ -43,6 +43,7 @@ func Defaults() Config {
 			MaxBufferedRequestBytes:          128 << 20,
 			MaxBufferedRequestBytesPerCaller: 32 << 20,
 			ReservedBufferedRequestBytes:     32 << 20,
+			MaxConcurrentNormalizations:      64,
 			MaxQueuedRequestBytes:            4 << 30,
 			MinClientReadBytesPerSecond:      64 << 10,
 			MaxTokensCap:                     int64(filters.RequestMaxTokensCap),
