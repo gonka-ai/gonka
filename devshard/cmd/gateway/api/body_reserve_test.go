@@ -1,0 +1,74 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"devshard/cmd/gateway/config"
+)
+
+// Test flow:
+//  1. Give a budget of 400 bytes, a per-caller share of 200 and a reserved tail of 200, and read two 100 byte bodies for caller a and one for caller b.
+//  2. Read a second 100 byte body for b and assert it is refused with `ErrRequestBodiesFull`, since a caller already holding a body stops short of the tail.
+//  3. Read 100 bytes for the admin key and assert it fits, then give them back and read 100 bytes for a caller c holding nothing and assert it fits.
+//  4. Read 50 more bytes for b's only body and assert it fits, then 10 bytes for b's second body and assert it is still refused with `ErrRequestBodiesFull`.
+func TestCallersAlreadyHoldingABodyLeaveTheReservedTailToTheAdminAndToAnIdleCaller(t *testing.T) {
+	budget := NewBufferBudget(400)
+	share := func(caller string) *callerShare { return budget.forCaller(caller, 200).withReserve(200) }
+	firstOfA, secondOfA, firstOfB, secondOfB := share("a"), share("a"), share("b"), share("b")
+	for index, request := range []*callerShare{firstOfA, secondOfA, firstOfB} {
+		if err := request.reserve(100); err != nil {
+			t.Fatalf("body %d of the first three: %v", index, err)
+		}
+	}
+
+	if err := secondOfB.reserve(100); !errors.Is(err, ErrRequestBodiesFull) {
+		t.Errorf("b's second body with 300 of 400 bytes held = %v, want ErrRequestBodiesFull", err)
+	}
+	admin := budget.forCaller(callerAdmin, 400)
+	if err := admin.reserve(100); err != nil {
+		t.Errorf("admin body with 300 of 400 bytes held = %v, want it to fit", err)
+	}
+	admin.release(100)
+	idle := share("c")
+	if err := idle.reserve(100); err != nil {
+		t.Errorf("body of a caller holding nothing with 300 of 400 bytes held = %v, want it to fit", err)
+	}
+	idle.release(100)
+	if err := firstOfB.reserve(50); err != nil {
+		t.Errorf("more of b's only body = %v, want it to fit", err)
+	}
+	if err := secondOfB.reserve(10); !errors.Is(err, ErrRequestBodiesFull) {
+		t.Errorf("b's second body while b holds its first = %v, want ErrRequestBodiesFull", err)
+	}
+}
+
+// Test flow:
+//  1. Open qwen to every caller, give the gateway a body budget of four bodies, a per-caller share of two and a reserved tail of two, then stall two bodies from one key and one from another.
+//  2. Send another body with the second key and assert it is refused 503, since that key already holds a body.
+//  3. Send a body with the admin key and one with no key and assert both are served 200 while the three bodies stall.
+func TestTwoKeysStallingBodiesCannotStarveTheAdminOrAnIdleCaller(t *testing.T) {
+	body := chatBodyOfBytes("qwen", shareBodyBytes)
+	bodyBytes := int64(len(body))
+	live := liveWithRealTelemetry(t, func(c *config.Config) {
+		c.Server.APIKeys = []string{clientKey, otherClientKey}
+		grantAccess(c, map[string]string{"qwen": config.ModelAccessOpen})
+		c.Limits.MaxBufferedRequestBytesPerCaller = bodyBytes * 2
+		c.Limits.ReservedBufferedRequestBytes = bodyBytes * 2
+	})
+	live.server.requestBodies = NewBufferBudget(bodyBytes * 4)
+	stallBodies(t, live, clientKey, body, 2)
+	stallBodies(t, live, otherClientKey, body, 1)
+
+	holder := live.request(t, http.MethodPost, "/v1/chat/completions", body, callerHeaders(otherClientKey))
+	admin := live.request(t, http.MethodPost, "/v1/chat/completions", body, adminHeaders())
+	keyless := live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
+
+	if holder.Code != http.StatusServiceUnavailable {
+		t.Errorf("second body of a key already holding one = %d (%s), want 503", holder.Code, holder.Body.String())
+	}
+	if admin.Code != http.StatusOK || keyless.Code != http.StatusOK {
+		t.Errorf("body with the admin key = %d, with no key = %d, want 200 for both", admin.Code, keyless.Code)
+	}
+}
