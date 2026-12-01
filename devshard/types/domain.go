@@ -16,12 +16,12 @@ const DevshardStateRootAndProtocolVersion = "v6"
 const DefaultStateRootVersion = DevshardStateRootAndProtocolVersion
 
 func EnforcesPromptShape(version string) bool {
-	slot, err := ParseProtocolVersion(version)
-	if err != nil {
-		return false
+	version = strings.TrimSpace(version)
+	if len(version) != 0 && (version[0] == 'v' || version[0] == 'V') {
+		version = version[1:]
 	}
-	major, _, _ := strings.Cut(string(slot), ".")
-	number, err := strconv.Atoi(major)
+	suffix := strings.TrimLeft(version, "0123456789")
+	number, err := strconv.Atoi(version[:len(version)-len(suffix)])
 	return err == nil && number >= 7
 }
 
