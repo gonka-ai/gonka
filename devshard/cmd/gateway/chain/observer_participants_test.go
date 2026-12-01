@@ -126,11 +126,24 @@ func TestPhaseObserver_RefetchesParticipantsThatDoNotProveTheirEpoch(t *testing.
 	clock := newFakeClock(time.Unix(100, 0))
 	stub.setEpoch(http.StatusOK, observerEpochJSON(42, 5, EpochPhaseInference))
 	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"4"`))
-	observer := newClockedObserver(t, server, nil, clock)
+	chainClient := fallbackChain{phaseObserverStub: stub, participantsError: errors.New("node down")}
+	observer := newClockedObserver(t, server, chainClient, clock)
 
 	observer.refresh(context.Background())
 	observer.refresh(context.Background())
 	staleEpoch := stub.participantsHitCount()
+
+	lastHealthyAt := observer.Snapshot().LastHealthyAt
+	clock.Advance(time.Second)
+	stub.setParticipants(http.StatusInternalServerError, "")
+	observer.refresh(context.Background())
+	failed := observer.Snapshot()
+	if !failed.LastHealthyAt.Equal(lastHealthyAt) {
+		t.Errorf("LastHealthyAt after refetch failed with a mismatched cached epoch = %v, want %v", failed.LastHealthyAt, lastHealthyAt)
+	}
+	if !strings.Contains(failed.LastError, "status 500") || !strings.Contains(failed.LastError, "node down") {
+		t.Errorf("LastError = %q, want both participant source errors", failed.LastError)
+	}
 
 	stub.setParticipants(http.StatusOK, observerParticipantsJSON("gonka1abc", server.URL, 7))
 	observer.refresh(context.Background())
@@ -143,11 +156,11 @@ func TestPhaseObserver_RefetchesParticipantsThatDoNotProveTheirEpoch(t *testing.
 	if staleEpoch != 2 {
 		t.Errorf("participants fetched %d times while they reported an older epoch, want 2", staleEpoch)
 	}
-	if withinMinute != 3 {
-		t.Errorf("participants fetched %d times within a minute of an unverified answer, want 3", withinMinute)
+	if withinMinute != 4 {
+		t.Errorf("participants fetched %d times within a minute of an unverified answer, want 4", withinMinute)
 	}
-	if got := stub.participantsHitCount(); got != 4 {
-		t.Errorf("participants fetched %d times after the unverified answer aged out, want 4", got)
+	if got := stub.participantsHitCount(); got != 5 {
+		t.Errorf("participants fetched %d times after the unverified answer aged out, want 5", got)
 	}
 }
 
@@ -316,41 +329,111 @@ func TestPhaseObserver_OnlyThrottleStatusesOpenTheBackoff(t *testing.T) {
 	}
 }
 
-// Test flow:
-//  1. Serve epoch 4 with participants that report epoch 4, refresh, and let the ten-minute hold run out.
-//  2. Make both the public API and the chain client fail the participants read, and refresh twice.
-//  3. Move the chain to epoch 5 with the participants read still failing, and refresh.
-//  4. Assert the held epoch-4 participants keep the snapshot healthy and each refresh asks again, while epoch 5 cannot use them.
 func TestPhaseObserver_KeepsParticipantsOfTheSameEpochWhenTheirRefetchFails(t *testing.T) {
 	stub := newPhaseObserverStub()
 	server := httptest.NewServer(stub.handler())
 	defer server.Close()
 	clock := newFakeClock(time.Unix(100, 0))
-	stub.setEpoch(http.StatusOK, observerEpochJSON(42, 4, EpochPhaseInference))
-	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"4"`))
+	stub.setEpoch(http.StatusOK, observerEpochSwitchJSON(950, 1000, 2000))
+	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"6"`))
 	chainClient := fallbackChain{phaseObserverStub: stub, participantsError: errors.New("node down")}
 	observer := newClockedObserver(t, server, chainClient, clock)
+	narrator := &recordingHealthNarrator{}
+	observer.SetNarrator(narrator)
 
 	observer.refresh(context.Background())
 	clock.Advance(participantsCacheMaxAge)
 	stub.setParticipants(http.StatusInternalServerError, "")
 	observer.refresh(context.Background())
-	observer.refresh(context.Background())
-	sameEpoch := observer.Snapshot()
-	sameEpochAsked := stub.participantsHitCount()
-	stub.setEpoch(http.StatusOK, observerEpochJSON(50, 5, EpochPhaseInference))
+	clock.Advance(time.Second)
+	stub.setMaxNonceValue(0, false, errors.New("params unavailable"))
 	observer.refresh(context.Background())
 
-	if sameEpoch.LastError != "" || !sameEpoch.LastHealthyAt.Equal(clock.Now()) {
-		t.Errorf("same-epoch refetch failure: LastError %q, LastHealthyAt %v, want healthy at %v", sameEpoch.LastError, sameEpoch.LastHealthyAt, clock.Now())
+	sameEpoch := observer.Snapshot()
+	for _, want := range []string{"fetch devshard escrow params: params unavailable", "fetch participants: public API:", "status 500", "chain fallback: node down"} {
+		if !strings.Contains(sameEpoch.LastError, want) {
+			t.Errorf("same-epoch LastError = %q, want substring %q", sameEpoch.LastError, want)
+		}
+	}
+	if !sameEpoch.LastHealthyAt.Equal(clock.Now()) {
+		t.Errorf("same-epoch LastHealthyAt = %v, want %v", sameEpoch.LastHealthyAt, clock.Now())
 	}
 	if got := sameEpoch.InferenceURLs["gonka1abc"]; got != server.URL {
 		t.Errorf("InferenceURLs[gonka1abc] = %q, want %q from the held participants", got, server.URL)
 	}
-	if sameEpochAsked != 3 {
-		t.Errorf("participants asked of the API %d times, want 3: every refresh after the hold asks again", sameEpochAsked)
+	if got := stub.participantsHitCount(); got != 3 {
+		t.Errorf("participants API requests = %d, want 3", got)
 	}
-	if got := observer.Snapshot().LastError; !strings.Contains(got, "node down") {
-		t.Errorf("LastError after epoch 5 began = %q, want the failed participants read", got)
+	if len(narrator.turns) != 1 || !strings.HasPrefix(narrator.turns[0], "stale fetch participants:") {
+		t.Errorf("journal turns after repeated failure = %v, want one stale event", narrator.turns)
+	}
+
+	clock.Advance(time.Second)
+	stub.setMaxNonceValue(0, false, nil)
+	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `"6"`))
+	observer.refresh(context.Background())
+	recovered := observer.Snapshot()
+	if recovered.LastError != "" || !recovered.LastHealthyAt.Equal(clock.Now()) {
+		t.Errorf("after recovery: LastError = %q and LastHealthyAt = %v, want no error and time %v", recovered.LastError, recovered.LastHealthyAt, clock.Now())
+	}
+	if len(narrator.turns) != 2 || !strings.HasPrefix(narrator.turns[1], "recovered ") {
+		t.Errorf("journal turns after recovery = %v, want stale and recovered events", narrator.turns)
+	}
+
+	clock.Advance(time.Second)
+	stub.setEpoch(http.StatusOK, observerEpochSwitchJSON(1000, 1000, 2000))
+	stub.setParticipants(http.StatusInternalServerError, "")
+	observer.refresh(context.Background())
+	nextEpoch := observer.Snapshot()
+	if sameEpoch.EpochIndex != 7 || sameEpoch.EffectiveEpochIndex != 6 ||
+		nextEpoch.EpochIndex != 7 || nextEpoch.EffectiveEpochIndex != 7 {
+		t.Fatalf("latest/effective epoch = %d/%d before the switch and %d/%d after, want 7/6 and 7/7",
+			sameEpoch.EpochIndex, sameEpoch.EffectiveEpochIndex, nextEpoch.EpochIndex, nextEpoch.EffectiveEpochIndex)
+	}
+	if !strings.Contains(nextEpoch.LastError, "node down") {
+		t.Errorf("LastError after the effective epoch changed = %q, want the failed participants read", nextEpoch.LastError)
+	}
+	if !nextEpoch.LastHealthyAt.Equal(recovered.LastHealthyAt) {
+		t.Errorf("LastHealthyAt after the effective epoch changed = %v, want %v", nextEpoch.LastHealthyAt, recovered.LastHealthyAt)
+	}
+}
+
+func TestPhaseObserver_ZeroParticipantEpochCannotProveAnUnknownEpoch(t *testing.T) {
+	stub := newPhaseObserverStub()
+	server := httptest.NewServer(stub.handler())
+	defer server.Close()
+	clock := newFakeClock(time.Unix(100, 0))
+	stub.setEpoch(http.StatusOK, `{"block_height":42,"phase":"Inference","latest_epoch":{"poc_start_block_height":0}}`)
+	stub.setParticipants(http.StatusOK, participantsJSONForEpoch(server.URL, `0`))
+	chainClient := fallbackChain{phaseObserverStub: stub, participantsError: errors.New("node down")}
+	observer := newClockedObserver(t, server, chainClient, clock)
+
+	observer.refresh(context.Background())
+	initial := observer.Snapshot()
+	if initial.EpochIndex != EpochIndexUnknown || !initial.LastHealthyAt.Equal(clock.Now()) {
+		t.Fatalf("initial epoch = %d, LastHealthyAt = %v, want unknown epoch and successful poll at %v",
+			initial.EpochIndex, initial.LastHealthyAt, clock.Now())
+	}
+
+	stub.setParticipants(http.StatusInternalServerError, "")
+	clock.Advance(participantsUnverifiedMaxAge / 2)
+	observer.refresh(context.Background())
+	if got := stub.participantsHitCount(); got != 1 {
+		t.Errorf("participants API requests during the unverified hold = %d, want 1", got)
+	}
+	lastHealthyAt := observer.Snapshot().LastHealthyAt
+
+	clock.Advance(participantsUnverifiedMaxAge / 2)
+	for range 2 {
+		observer.refresh(context.Background())
+		snapshot := observer.Snapshot()
+		if !snapshot.LastHealthyAt.Equal(lastHealthyAt) || !strings.Contains(snapshot.LastError, "node down") {
+			t.Errorf("expired zero epoch: LastHealthyAt = %v, LastError = %q, want time %v and the refetch error",
+				snapshot.LastHealthyAt, snapshot.LastError, lastHealthyAt)
+		}
+		clock.Advance(time.Second)
+	}
+	if got := stub.participantsHitCount(); got != 3 {
+		t.Errorf("participants API requests after repeated failed refetches = %d, want 3", got)
 	}
 }

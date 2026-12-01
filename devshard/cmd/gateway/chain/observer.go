@@ -206,8 +206,12 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 
 	participantsPayload, err := o.participantsFor(ctx, participantsEpoch(epoch))
 	if err != nil {
-		o.publishWithPreviousParticipants(snapshot, previous, fmt.Sprintf("fetch participants: %v", err))
-		return
+		participantsError := fmt.Sprintf("fetch participants: %v", err)
+		if participantsPayload == nil {
+			o.publishWithPreviousParticipants(snapshot, previous, participantsError)
+			return
+		}
+		snapshot.LastError = joinSnapshotError(snapshot.LastError, participantsError)
 	}
 
 	preservedEpoch, preservedBlocked, preservedReason := preservationEpoch(epoch, blocked, reason)
@@ -217,7 +221,7 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 		snapshot.LastError = joinSnapshotError(snapshot.LastError, fmt.Sprintf("fetch preserved snapshot: %v", preservationErr))
 	}
 
-	participants := foldParticipants(participantsPayload, preservation, preservedNodes)
+	participants := foldParticipants(*participantsPayload, preservation, preservedNodes)
 
 	o.versions.SetCandidates(participants.InferenceURLs)
 
