@@ -9,6 +9,7 @@ var (
 	ErrResponseBufferFull  = errors.New("the gateway is holding as many buffered replies as it can")
 	ErrRequestBodiesFull   = errors.New("the gateway is reading as many request bodies as it can")
 	ErrCallerBodyShareFull = errors.New("this caller already has as many request bodies in flight as its share of the gateway's request-body budget holds")
+	ErrNormalizationsFull  = errors.New("the gateway is normalizing as many requests as it can")
 )
 
 type BufferBudget struct {

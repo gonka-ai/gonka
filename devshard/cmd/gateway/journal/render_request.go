@@ -12,8 +12,8 @@ import (
 
 // See ../docs/operations.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoModel is the RequestLine.Model of a request refused before its body was normalised.
 const (
-	loggedFieldSlots    = 44
-	refusedFieldSlots   = 18
+	loggedFieldSlots    = 46
+	refusedFieldSlots   = 20
 	MaxLoggedErrorBytes = 256
 	NoModel             = ""
 
@@ -26,7 +26,8 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 		lines.Info("request finished", logkey.Request, line.RequestID, logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID,
 			logkey.Escrow, line.EscrowID, logkey.Stream, line.ClientStream, logkey.InputTokens, line.Outcome.InputTokens,
 			logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)), logkey.Outcome, cacheHitOutcome, logkey.Bytes, line.Bytes,
-			logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools)
+			logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools,
+			logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 		return
 	}
 	fields := requestFinishedFields(line)
@@ -40,7 +41,8 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 func renderRequestThrottled(lines logSink, line *RequestLine) {
 	lines.Warn("gateway limiter turned a request away", logkey.Request, line.RequestID,
 		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason,
-		logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools)
+		logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools,
+		logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 }
 
 func renderRequestRefused(lines logSink, line *RequestLine) {
@@ -51,6 +53,7 @@ func renderRequestRefused(lines logSink, line *RequestLine) {
 	}
 	fields = append(fields, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.RefusalReason)
 	fields = appendShape(fields, line.Shape)
+	fields = append(fields, logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 	lines.Warn("request refused", fields...)
 }
 
@@ -79,6 +82,7 @@ func requestFinishedFields(line *RequestLine) []any {
 		logkey.OutputTokens, winnerOutputTokens(line.Outcome),
 	)
 	fields = appendShape(fields, line.Shape)
+	fields = append(fields, logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 	fields = appendHosts(fields, line.Outcome)
 	fields = append(fields,
 		logkey.Outcome, line.Verdict,

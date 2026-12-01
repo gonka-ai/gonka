@@ -1,5 +1,7 @@
 package filters
 
+import "time"
+
 // Options carries NormalizeRequest's per-call configuration. See README.md, "Output token limits".
 type Options struct {
 	Admin               bool
@@ -26,6 +28,8 @@ type Result struct {
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
+	// NormalizeTime is set by the caller that timed NormalizeRequest, on the clock it journals with.
+	NormalizeTime time.Duration
 }
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.

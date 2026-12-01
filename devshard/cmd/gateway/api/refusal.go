@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/journal"
@@ -15,6 +16,7 @@ type refusalWriter struct {
 	caller    string
 	model     string
 	shape     filters.Shape
+	normalize time.Duration
 }
 
 func (s *Server) refusalWriterFor(requestID string, identity credentials) refusalWriter {
@@ -28,6 +30,11 @@ func (refuser refusalWriter) forModel(model string) refusalWriter {
 
 func (refuser refusalWriter) withShape(shape filters.Shape) refusalWriter {
 	refuser.shape = shape
+	return refuser
+}
+
+func (refuser refusalWriter) normalizedIn(took time.Duration) refusalWriter {
+	refuser.normalize = took
 	return refuser
 }
 
@@ -50,7 +57,9 @@ func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
 }
 
 func (refuser refusalWriter) line(status int) journal.RequestLine {
-	return journal.RequestLine{RequestID: refuser.requestID, Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, Status: status}
+	return journal.RequestLine{
+		RequestID: refuser.requestID, Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, NormalizeTime: refuser.normalize, Status: status,
+	}
 }
 
 func (refuser refusalWriter) logThrottled(label string, status int) {
@@ -88,6 +97,8 @@ func refusalReason(err error) string {
 		return refusalBodyShareFull
 	case errors.Is(err, ErrRequestBodiesFull):
 		return refusalBodyBudgetFull
+	case errors.Is(err, ErrNormalizationsFull):
+		return refusalNormalizationsFull
 	case errors.As(err, &oversized):
 		return refusalBodyTooLarge
 	case errors.As(err, &rejected) && rejected.Status == http.StatusRequestEntityTooLarge:

@@ -309,6 +309,7 @@ func shardHasNoRoom(err error) bool {
 		errors.Is(err, scheduler.ErrEscrowBusy) ||
 		errors.Is(err, ErrResponseBufferFull) ||
 		errors.Is(err, ErrRequestBodiesFull) ||
+		errors.Is(err, ErrNormalizationsFull) ||
 		queuedBytesFull(err)
 }
 

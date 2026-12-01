@@ -204,18 +204,19 @@ func TestRefusalReasonNamesEveryRefusalThePathWrites(t *testing.T) {
 		err  error
 		want string
 	}{
-		"access denied":      {&AccessDeniedError{Message: "no"}, refusalAccessDenied},
-		"caller body share":  {ErrCallerBodyShareFull, refusalBodyShareFull},
-		"whole body budget":  {ErrRequestBodiesFull, refusalBodyBudgetFull},
-		"body past the cap":  {&http.MaxBytesError{Limit: 1}, refusalBodyTooLarge},
-		"filter rejection":   {&filters.RejectError{Status: http.StatusBadRequest, Message: "tools"}, refusalFilterRejected},
-		"context length":     {&ContextLengthError{}, refusalContextLength},
-		"unsupported model":  {&UnsupportedModelError{Model: "x"}, refusalUnsupportedModel},
-		"model unavailable":  {&ModelUnavailableError{Model: "x"}, refusalModelUnavailable},
-		"chain blocked":      {&BlockedError{}, refusalChainBlocked},
-		"chain snapshot old": {&ChainStaleError{}, refusalChainStale},
-		"too large for host": {tooLargeForHosts(1), refusalBodyTooLarge},
-		"an unknown failure": {errors.New("unknown"), refusalOther},
+		"access denied":       {&AccessDeniedError{Message: "no"}, refusalAccessDenied},
+		"caller body share":   {ErrCallerBodyShareFull, refusalBodyShareFull},
+		"whole body budget":   {ErrRequestBodiesFull, refusalBodyBudgetFull},
+		"normalizations full": {ErrNormalizationsFull, refusalNormalizationsFull},
+		"body past the cap":   {&http.MaxBytesError{Limit: 1}, refusalBodyTooLarge},
+		"filter rejection":    {&filters.RejectError{Status: http.StatusBadRequest, Message: "tools"}, refusalFilterRejected},
+		"context length":      {&ContextLengthError{}, refusalContextLength},
+		"unsupported model":   {&UnsupportedModelError{Model: "x"}, refusalUnsupportedModel},
+		"model unavailable":   {&ModelUnavailableError{Model: "x"}, refusalModelUnavailable},
+		"chain blocked":       {&BlockedError{}, refusalChainBlocked},
+		"chain snapshot old":  {&ChainStaleError{}, refusalChainStale},
+		"too large for host":  {tooLargeForHosts(1), refusalBodyTooLarge},
+		"an unknown failure":  {errors.New("unknown"), refusalOther},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

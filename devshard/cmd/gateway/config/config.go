@@ -84,6 +84,7 @@ type Limits struct {
 	MaxBufferedRequestBytes          int64
 	MaxBufferedRequestBytesPerCaller int64
 	ReservedBufferedRequestBytes     int64
+	MaxConcurrentNormalizations      int64
 	MaxQueuedRequestBytes            int64
 	MinClientReadBytesPerSecond      int64
 	MaxTokensCap                     int64
