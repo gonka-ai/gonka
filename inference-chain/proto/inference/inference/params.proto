@@ -543,7 +543,10 @@ message DevshardEscrowParams {
   // Must be empty on MsgUpdateParams.
   repeated DevshardApprovedVersion approved_versions = 7 [deprecated = true];
   uint32 max_nonce = 8;
-  bool devshard_requests_enabled = 9;
+  // Deprecated: MsgUpdateParams still replaces this field, and an omitted
+  // value is stored as false. Use MsgSetDevshardRequestsEnabled to change
+  // only this switch.
+  bool devshard_requests_enabled = 9 [deprecated = true];
   uint32 default_inference_seal_grace_nonces = 10;
   uint32 default_inference_seal_grace_seconds = 11;
   uint64 create_devshard_fee = 12;
@@ -558,8 +561,14 @@ message DevshardEscrowParams {
   // SAMPLED names keep derived for SPRT punishment and log sampled
   // (warn if derived exceeds the SPRT cap). When true, SAMPLED names apply
   // sampled for SPRT. Per-name pass_count still selects settlement
-  // verification.
+  // verification. MsgUpdateParams does not change this field; use
+  // MsgSetApplySampledPassCount.
   bool apply_sampled_pass_count = 19;
+  // When true, new escrows use stamp/header-time timeout clocks.
+  // When false (default), refusal and execution use wall started_at /
+  // confirmed_at. Frozen onto DevshardEscrow at create. MsgUpdateParams
+  // does not change this field; use MsgSetHeightsyncTimeoutClock.
+  bool heightsync_timeout_clock = 20;
 }
 
 // FeeParams defines governance-controlled parameters for consensus-level

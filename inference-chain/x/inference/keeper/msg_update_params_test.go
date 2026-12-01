@@ -95,3 +95,32 @@ func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 		require.NoError(t, err, "accepted params must support the next regular PoC")
 	}
 }
+
+func TestMsgUpdateParams_KeepsDevshardSwitchParams(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	stored.DevshardEscrowParams.DevshardRequestsEnabled = true
+	stored.DevshardEscrowParams.ApplySampledPassCount = true
+	stored.DevshardEscrowParams.HeightsyncTimeoutClock = true
+	require.NoError(t, k.SetParams(ctx, stored))
+
+	// A full replace that omits or clears the two dedicated switches must
+	// keep the stored values. devshard_requests_enabled is still replaced.
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.DevshardRequestsEnabled = false
+	next.DevshardEscrowParams.ApplySampledPassCount = false
+	next.DevshardEscrowParams.HeightsyncTimeoutClock = false
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.NoError(t, err)
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.DevshardRequestsEnabled)
+	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
+	require.True(t, got.DevshardEscrowParams.HeightsyncTimeoutClock)
+}

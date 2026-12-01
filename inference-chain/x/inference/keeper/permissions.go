@@ -123,6 +123,8 @@ var MessagePermissions = map[reflect.Type][]Permission{
 	reflect.TypeOf((*types.MsgCreateDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSettleDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSetDevshardRequestsEnabled)(nil)): {GuardianPermission},
+	reflect.TypeOf((*types.MsgSetApplySampledPassCount)(nil)):   {GuardianPermission},
+	reflect.TypeOf((*types.MsgSetHeightsyncTimeoutClock)(nil)):  {GuardianPermission},
 
 	reflect.TypeOf((*types.MsgScheduleMaintenance)(nil)): {AccountPermission},
 	reflect.TypeOf((*types.MsgCancelMaintenance)(nil)):   {AccountPermission},

@@ -60,6 +60,8 @@ service Msg {
   rpc CreateDevshardEscrow             (MsgCreateDevshardEscrow) returns (MsgCreateDevshardEscrowResponse);
   rpc SettleDevshardEscrow             (MsgSettleDevshardEscrow) returns (MsgSettleDevshardEscrowResponse);
   rpc SetDevshardRequestsEnabled       (MsgSetDevshardRequestsEnabled) returns (MsgSetDevshardRequestsEnabledResponse);
+  rpc SetApplySampledPassCount         (MsgSetApplySampledPassCount) returns (MsgSetApplySampledPassCountResponse);
+  rpc SetHeightsyncTimeoutClock        (MsgSetHeightsyncTimeoutClock) returns (MsgSetHeightsyncTimeoutClockResponse);
   rpc ScheduleMaintenance              (MsgScheduleMaintenance) returns (MsgScheduleMaintenanceResponse);
   rpc CancelMaintenance                (MsgCancelMaintenance) returns (MsgCancelMaintenanceResponse);
   rpc SetPoCDelegation                 (MsgSetPoCDelegation) returns (MsgSetPoCDelegationResponse);
@@ -86,6 +88,11 @@ message MsgUpdateParams {
   // params defines the module parameters to update.
 
   // NOTE: All parameters must be supplied.
+  // DevshardEscrowParams.apply_sampled_pass_count and heightsync_timeout_clock
+  // are ignored here; the stored values are kept. Change them with
+  // MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
+  // devshard_requests_enabled is still replaced. An omitted value is stored
+  // as false; use MsgSetDevshardRequestsEnabled to change only that switch.
   Params params = 2 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
 }
 
@@ -456,6 +463,26 @@ message MsgSetDevshardRequestsEnabled {
 }
 
 message MsgSetDevshardRequestsEnabledResponse {}
+
+// MsgSetApplySampledPassCount sets DevshardEscrowParams.apply_sampled_pass_count
+// without replacing the rest of Params.
+message MsgSetApplySampledPassCount {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetApplySampledPassCountResponse {}
+
+// MsgSetHeightsyncTimeoutClock sets DevshardEscrowParams.heightsync_timeout_clock
+// without replacing the rest of Params. New escrows freeze the value at create.
+message MsgSetHeightsyncTimeoutClock {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetHeightsyncTimeoutClockResponse {}
 
 // MsgScheduleMaintenance schedules a maintenance window for a participant.
 message MsgScheduleMaintenance {
