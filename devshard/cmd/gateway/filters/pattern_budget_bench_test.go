@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-func maxNodesSchema(b testing.TB) map[string]any {
-	b.Helper()
+func maxNodesSchema(tb testing.TB) map[string]any {
+	tb.Helper()
 	properties := make(map[string]any, toolsMaxNodes-1)
 	for index := range toolsMaxNodes - 1 {
 		properties["prop_"+strconv.Itoa(index)] = map[string]any{"type": "string", "description": strings.Repeat("x", 100)}
@@ -15,7 +15,7 @@ func maxNodesSchema(b testing.TB) map[string]any {
 	schema := map[string]any{"type": "object", "properties": properties}
 	size, err := jsonMarshaledSize(schema)
 	if err != nil || size > toolsMaxSizeBytes {
-		b.Fatalf("fixture size = %d, err = %v, want within %d", size, err, toolsMaxSizeBytes)
+		tb.Fatalf("fixture size = %d, err = %v, want within %d", size, err, toolsMaxSizeBytes)
 	}
 	return schema
 }
