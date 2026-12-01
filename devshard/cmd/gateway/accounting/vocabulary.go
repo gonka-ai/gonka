@@ -87,8 +87,8 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
-// FirstContentOverflowBound keys the first-content bucket past the largest bound. See docs/accounting.md, "Time to first content".
-const FirstContentOverflowBound = "+Inf"
+// OverflowBound keys the first-content and the response bucket past the largest bound of their scale. See docs/accounting.md, "Time to first content" and "Response time and output rate".
+const OverflowBound = "+Inf"
 
 // ghostReasonThrottledBeforeTheSplit is what the scheduler wrote before a full window and an open cut-off
 // were told apart. Ledger rows outlive a deploy, so the finding still has to count them.

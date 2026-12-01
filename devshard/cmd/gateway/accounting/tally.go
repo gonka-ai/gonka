@@ -25,6 +25,7 @@ type nonceTotals struct {
 	ServiceNonces         map[ServicePurpose]uint64 `json:"service_nonces"`
 	ServiceFee            uint64                    `json:"service_fee"`
 	FirstContentTiming
+	ResponseTiming
 }
 
 func (t *nonceTotals) add(other nonceTotals) {
@@ -44,6 +45,7 @@ func (t *nonceTotals) add(other nonceTotals) {
 	t.OutputTokens += other.OutputTokens
 	t.ServiceFee += other.ServiceFee
 	t.FirstContentTiming.add(other.FirstContentTiming)
+	t.ResponseTiming.add(other.ResponseTiming)
 	t.ChainMissed += other.ChainMissed
 	t.ChainInvalid += other.ChainInvalid
 	t.Pending += other.Pending
