@@ -17,7 +17,6 @@ import (
 
 	"common/chainoracle/blocks"
 	"devshard"
-	"devshard/gossip"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/observability"
@@ -56,7 +55,8 @@ type HostRequest struct {
 	Payload *InferencePayload // nil if no new inference (e.g., Finalize, empty diffs)
 	// ForceHeightSyncAnchor asks transport to emit Anchor even when cadence would Omit
 	// (legacy single-message override when escrow state does not carry a forced turn).
-	ForceHeightSyncAnchor bool
+	ForceHeightSyncAnchor        bool
+	LogprobsOptimizationOverride *bool
 	// HeightSyncEscrow carries MsgForceHeightSyncTurn-derived state (not serialized on HTTP JSON).
 	HeightSyncEscrow *heightsync.EscrowHeightSyncHints
 }
@@ -77,12 +77,14 @@ type HostResponse struct {
 	HasEnvelope        bool
 	Mempool            []*types.DevshardTx
 	ExecutionJob       *devshard.ExecuteRequest // non-nil if this host is the executor and execution is deferred
-	CachedResponseBody []byte                   // non-nil when reconnecting to a completed inference
+	CachedResponseBody []byte                   // non-nil when reconnecting to a response already stored
 	StreamBytesRead    int64                    // total bytes read from the host HTTP response body (SSE streams only)
 	InferenceID        uint64
 	ReceiptExpected    bool
 	ReceiptReason      observability.Reason
 	ExecutionExpected  bool
+
+	ReceivedResponseHashes [][32]byte
 }
 
 type receiptOutcome struct {
@@ -92,7 +94,14 @@ type receiptOutcome struct {
 	executionExpected bool
 	observedHeight    uint64
 	observedHash      []byte
+	// lookupStored means the inference already ran here and the caller loads
+	// its stored body outside the host lock. No execution claim is held.
+	lookupStored bool
 }
+
+// StoredResponse loads a response this host already persisted for an inference.
+// A nil body means it was not stored.
+type StoredResponse func(ctx context.Context, escrowID string, inferenceID, epochID uint64) ([]byte, error)
 
 // AcceptanceChecker is an optional hook that lets the host withhold its
 // signature when a diff contains content the host considers unacceptable
@@ -130,6 +139,7 @@ type disappearedFinishObs struct {
 // Host processes user requests: applies diffs, executes inference, signs state.
 type Host struct {
 	mu                 sync.Mutex
+	writer             diffWriter
 	sm                 *state.StateMachine
 	signer             signing.Signer
 	verifier           signing.Verifier
@@ -143,7 +153,7 @@ type Host struct {
 	mempool            *Mempool
 	checker            AcceptanceChecker
 	store              storage.Storage // optional, nil = no persistence
-	gsp                *gossip.Gossip  // optional, nil = no gossip pruning
+	gsp                gossipRelay     // optional, nil = no gossip pruning
 	availability       devshard.AvailabilityProvider
 
 	snapshotInFlight      atomic.Bool  // prevents overlapping async snapshot writes
@@ -153,15 +163,27 @@ type Host struct {
 	slotToAddr  map[uint32]string   // slotID -> validator address
 	addrToSlots map[string][]uint32 // address -> all slotIDs owned
 
-	sortedSlots []uint32            // deterministic slot order for this host
-	executing   map[uint64]struct{} // inference IDs with in-flight execution
-	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
+	sortedSlots        []uint32 // deterministic slot order for this host
+	signingCandidates  map[uint32]bool
+	sortedSigningSlots []uint32
+	executing          map[uint64]struct{} // inference IDs with in-flight execution
+	finishing          map[uint64]struct{} // payload complete, Finish publication pending
+	// Completed work awaiting live authority to publish its Finish. It is
+	// retried by ordinary mempool reads; persisted payloads cover process loss.
+	pendingFinishes       map[uint64]*types.MsgFinishInference
+	pendingFinishCursor   uint64
+	finishRecoveries      map[uint64]*finishRecovery
+	finishRecoveryClosed  bool
+	finishRecoveryWorkers sync.WaitGroup
+	validating            map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
 	validationCooldown map[uint64]time.Time
 	validationQueue    chan validateJob
-	completedResponses map[uint64][]byte // inference ID -> cached ML response body
-	ownSeed            int64             // deterministic seed derived from signer + escrowID
+	// storedResponse reads the response payload written at the end of execution.
+	// Nil means this host has no payload store (tests); reconnect cannot replay.
+	storedResponse StoredResponse
+	ownSeed        int64 // deterministic seed derived from signer + escrowID
 
 	validationLifecycleMu sync.RWMutex
 	validationStartOnce   sync.Once
@@ -174,7 +196,8 @@ type Host struct {
 	maxNonce devshard.MaxNonceProvider // nil = do not enforce
 
 	// oracle is optional mainnet height source. LatestHeight returns ErrNoChainOracle when nil.
-	oracle blocks.BlockOracle
+	oracle            blocks.BlockOracle
+	evidenceDeferrals evidenceDeferrals
 
 	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
 	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
@@ -222,14 +245,16 @@ func NewHost(
 		}
 	}
 
-	// Check state's WarmKeys for existing bindings, then try the warm key
-	// resolver directly (without caching in SM state, which would change
-	// the state root before any diffs are applied).
+	// A warm signer owns the slots the history binds it to, or, before the
+	// gateway has bound it, the slots whose cold key granted it according to
+	// the grant source. Neither read writes state.
 	if len(slotIDs) == 0 {
-		warmKeys := sm.WarmKeys()
-		for slotID, warmAddr := range warmKeys {
-			if warmAddr == addr {
-				slotIDs[slotID] = true
+		history := sm.WarmKeyHistory()
+		for slotID := range history {
+			for _, live := range history.Live(slotID) {
+				if live == addr {
+					slotIDs[slotID] = true
+				}
 			}
 		}
 	}
@@ -246,6 +271,16 @@ func NewHost(
 	}
 
 	sortedSlots := slices.Sorted(maps.Keys(slotIDs))
+
+	// Signing roles may move between slots of the same cold participant.
+	// Keep the participant domain fixed while checking each slot dynamically.
+	candidates := make(map[uint32]bool)
+	for slot := range slotIDs {
+		for _, owned := range addrToSlots[slotToAddr[slot]] {
+			candidates[owned] = true
+		}
+	}
+	sortedCandidates := slices.Sorted(maps.Keys(candidates))
 
 	// Derive deterministic seed from signer + escrowID.
 	seedSig, err := signer.Sign([]byte(escrowID))
@@ -269,10 +304,11 @@ func NewHost(
 		slotToAddr:         slotToAddr,
 		addrToSlots:        addrToSlots,
 		sortedSlots:        sortedSlots,
+		signingCandidates:  candidates,
+		sortedSigningSlots: sortedCandidates,
 		executing:          make(map[uint64]struct{}),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
-		completedResponses: make(map[uint64][]byte),
 		finishObs:          make(map[uint64]inferenceFinishObs),
 		ownSeed:            ownSeed,
 		peerSeen:           heightsync.NewPeerSeen(uint32(len(group)), 0),
@@ -285,7 +321,25 @@ func NewHost(
 	h.repairBudget = heightsync.NewRepairBudget(h.repairCfg, uint32(len(group)), h.PrimarySlot(), h.heartbeatCfg.Interval)
 	h.repairResponder = heightsync.NewRepairResponderBudget(h.repairCfg, uint32(len(group)), h.heartbeatCfg.Interval)
 	h.closeReady = heightsync.NewCloseReady(h.PrimarySlot(), h.heartbeatCfg)
+	h.installOwedValidations()
 	return h, nil
+}
+
+// installOwedValidations registers this host's obligation rule on its state
+// machine and fills the set from inferences already live (recovery). Later
+// diffs maintain the set at each record write.
+func (h *Host) installOwedValidations() {
+	mySlots := h.SlotIDs()
+	mySlotCount := uint32(len(mySlots))
+	totalSlots := h.sm.TotalSlots()
+	seed := h.ownSeed
+	h.sm.SetOwedValidationPredicate(func(id uint64, rec *types.InferenceRecord, rate uint32) bool {
+		if rec == nil {
+			return false
+		}
+		executorSlots := h.sm.AddressSlotCount(h.slotToAddr[rec.ExecutorSlot])
+		return state.OwedValidation(seed, id, rec, mySlots, mySlotCount, executorSlots, totalSlots, rate)
+	})
 }
 
 // Start launches background workers owned by this host. Callers should invoke
@@ -309,7 +363,8 @@ func (h *Host) Start() {
 	})
 }
 
-// Close cancels in-flight Validate and waits for workers to unwind. Cancel
+// Close cancels in-flight validation and stored-Finish recovery and waits for
+// workers to unwind. Cancel
 // aborts ML immediately; the wait is only so Release can DELETE the pending
 // lease while storage is still open. It is safe to call multiple times and
 // safe to call on hosts that were never started.
@@ -327,6 +382,13 @@ func (h *Host) Close() {
 		}
 		h.validationLifecycleMu.Unlock()
 		h.validationWorkers.Wait()
+		h.mu.Lock()
+		h.finishRecoveryClosed = true
+		for _, recovery := range h.finishRecoveries {
+			recovery.cancel()
+		}
+		h.mu.Unlock()
+		h.finishRecoveryWorkers.Wait()
 	})
 }
 
@@ -349,13 +411,25 @@ func WithEpochID(epochID uint64) HostOption {
 	return func(h *Host) { h.epochID = epochID }
 }
 
+// WithStoredResponse sets the loader used to replay a response that execution
+// already persisted. The host does not keep a second copy in memory.
+func WithStoredResponse(load StoredResponse) HostOption {
+	return func(h *Host) { h.storedResponse = load }
+}
+
 // WithVerifier sets the signature verifier for gossip sig accumulation.
 func WithVerifier(v signing.Verifier) HostOption {
 	return func(h *Host) { h.verifier = v }
 }
 
+// gossipRelay is the host-side gossip surface. *gossip.Gossip implements it.
+type gossipRelay interface {
+	BroadcastTxs(ctx context.Context, txs []*types.DevshardTx)
+	PruneBelow(nonce uint64)
+}
+
 // WithGossip sets the gossip instance for pruning on finalization.
-func WithGossip(g *gossip.Gossip) HostOption {
+func WithGossip(g gossipRelay) HostOption {
 	return func(h *Host) { h.gsp = g }
 }
 
@@ -434,35 +508,148 @@ func (h *Host) StateRoot() ([]byte, error) {
 	return h.sm.ComputeStateRoot()
 }
 
+// StateHead is the applied nonce and the state root a verifier checks before
+// sending the diffs the executor does not have yet.
+func (h *Host) StateHead() (uint64, []byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	root, err := h.sm.ComputeStateRoot()
+	return h.sm.LatestNonce(), root, err
+}
+
 func (h *Host) MempoolTxs() []*types.DevshardTx {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.mempool.Txs()
+	return h.authorizedMempoolTxs()
 }
 
 // AddTx inserts a tx into the local mempool (ProposedAt = 0). Used to copy
 // recovery txs from a challenge-receipt response into a verifier's pool.
+//
+// The challenge checked a state snapshot and ran without h.mu. A copy whose
+// record has moved on since is dropped: the diff that carried it was already
+// applied, so RemoveIncluded would never clear it and it would ride every
+// response. Checking under h.mu orders this against that apply.
 func (h *Host) AddTx(tx *types.DevshardTx) {
 	if tx == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if id, ok := h.settledRecoveryTxLocked(tx); ok {
+		logging.Debug("dropped recovery tx for a settled inference", "subsystem", "host",
+			"escrow", h.escrowID, "inference_id", id, "tx_hash", types.TxHash(tx))
 		return
 	}
 	h.mempool.AddTx(tx)
 }
 
-func (h *Host) EscrowID() string              { return h.escrowID }
+// settledRecoveryTxLocked reports a ConfirmStart or FinishInference that can no
+// longer apply to its record. Other txs are never settled here.
+func (h *Host) settledRecoveryTxLocked(tx *types.DevshardTx) (uint64, bool) {
+	if cs := tx.GetConfirmStart(); cs != nil {
+		rec, ok := h.sm.GetInference(cs.InferenceId)
+		return cs.InferenceId, !ok || rec.Status != types.StatusPending
+	}
+	if fi := tx.GetFinishInference(); fi != nil {
+		rec, ok := h.sm.GetInference(fi.InferenceId)
+		return fi.InferenceId, !ok || (rec.Status != types.StatusPending && rec.Status != types.StatusStarted)
+	}
+	return 0, false
+}
+
+func (h *Host) EscrowID() string { return h.escrowID }
+
+func (h *Host) ProtocolVersion() string { return h.sm.ProtocolVersion() }
+
+// MemoryCounts is the size of the maps that retain an escrow in this process.
+// Lengths only: nothing is copied and no record is visited.
+type MemoryCounts struct {
+	EscrowID   string
+	Live       int
+	Sealed     int
+	Mempool    int
+	Executing  int
+	Validating int
+}
+
+func (h *Host) MemoryCounts() MemoryCounts {
+	if h == nil {
+		return MemoryCounts{}
+	}
+	out := MemoryCounts{EscrowID: h.escrowID}
+	if h.sm != nil {
+		out.Live, out.Sealed = h.sm.LiveAndSealedCounts()
+	}
+	if h.mempool != nil {
+		out.Mempool = h.mempool.Len()
+	}
+	h.mu.Lock()
+	out.Executing = len(h.executing)
+	out.Validating = len(h.validating)
+	h.mu.Unlock()
+	return out
+}
 func (h *Host) EpochID() uint64               { return h.epochID }
 func (h *Host) Group() []types.SlotAssignment { return h.group }
-func (h *Host) SlotIDs() map[uint32]bool      { return h.slotIDs }
+
+// SlotIDs is participant membership, not current signing authority. V7 keeps
+// every slot of its cold participants available for an explicit later bind.
+func (h *Host) SlotIDs() map[uint32]bool {
+	if h.sm != nil && types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		return h.signingCandidates
+	}
+	return h.slotIDs
+}
 
 // PrimarySlot returns the lowest slot ID owned by this host.
 // Deterministic: derived from sortedSlots which is sorted at construction time.
 func (h *Host) PrimarySlot() uint32 { return h.sortedSlots[0] }
+
+// SigningSlot selects a currently authorized slot for a new locally proposed
+// message. PrimarySlot is stable identity for scheduling, not signing authority.
+func (h *Host) SigningSlot() (uint32, error) {
+	if !types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		return h.PrimarySlot(), nil
+	}
+	actors := h.SlotActors()
+	for _, slot := range h.sortedSigningSlots {
+		if actors.Allows(slot, h.signer.Address()) {
+			return slot, nil
+		}
+	}
+	return 0, types.ErrWarmKeyUnconfirmed
+}
+
+// CanSignSlot is live admission for a message whose role fixes its slot.
+func (h *Host) CanSignSlot(slot uint32) bool {
+	if !types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		return h.slotIDs[slot]
+	}
+	return h.signingCandidates[slot] && h.SlotActors().Allows(slot, h.signer.Address())
+}
+
+// StateSigningSlot labels an existing state signature at its exact nonce.
+func (h *Host) StateSigningSlot(nonce uint64) (uint32, error) {
+	slots := h.stateSigningSlots(nonce)
+	if len(slots) == 0 {
+		return 0, types.ErrWarmKeyUnconfirmed
+	}
+	return slots[0], nil
+}
 
 // IsGroupMemberAddr returns true if addr is a group member (owns at least one slot).
 // Safe to call without locking -- addrToSlots is immutable after construction.
 func (h *Host) IsGroupMemberAddr(addr string) bool {
 	_, ok := h.addrToSlots[addr]
 	return ok
+}
+
+// OwedValidationIDs returns the inferences this host still owes a validation
+// for: finished ones it sampled and challenged ones, excluding work it executed
+// or already validated. Cheaper than SnapshotState: no records are copied.
+func (h *Host) OwedValidationIDs() []uint64 {
+	return h.sm.OwedValidationIDs()
 }
 
 // SnapshotState returns a deep copy of the current state.
@@ -472,27 +659,48 @@ func (h *Host) SnapshotState() types.EscrowState {
 	return h.sm.SnapshotState()
 }
 
-// IsWarmKeyAddress returns true if addr is a known warm key in the current state.
+// WarmKeyBoundTo reports whether the history binds addr, at the next nonce,
+// to a slot of validator.
+func (h *Host) WarmKeyBoundTo(addr, validator string) bool {
+	return h.sm.HostSignerBoundAddr(validator, addr)
+}
+
+// SnapshotForTimeout copies the escrow summary and one inference record under
+// the same lock. The returned state has a nil inference map.
+func (h *Host) SnapshotForTimeout(inferenceID uint64) (types.EscrowState, *types.InferenceRecord, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sm.SnapshotWithInference(inferenceID)
+}
+
+// IsWarmKeyAddress returns true if addr has a live binding in the current state.
 func (h *Host) IsWarmKeyAddress(addr string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.sm.IsWarmKeyAddress(addr)
 }
 
-// IsWarmKeyForSlot returns true if addr is an authorized warm key for the
-// given slot, either via existing state bindings or via the bridge resolver.
-func (h *Host) IsWarmKeyForSlot(addr string, slotID uint32) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	warmKeys := h.sm.WarmKeys()
-	if warmKeys[slotID] == addr {
-		return true
-	}
-	expected, ok := h.slotToAddr[slotID]
-	return ok && h.sm.CheckWarmKey(addr, expected)
+func (h *Host) Signer() signing.Signer { return h.signer }
+
+// SlotActors is the host-signature identity set for admission at the next
+// nonce: cold keys, the binding history, the grant source for a key the
+// history does not cover (one the sequencer may bind in its next diff) and
+// the grant source against a bound key whose grant has ended. Same rule as
+// HeightAck L2 and confirm/finish, plus the local-admission fallback.
+//
+// The returned value memoises its grant-source lookups, so a caller that
+// checks two identities for one request -- the repair handler checks the
+// signer and the HTTP sender -- should reuse one value rather than call this
+// twice. The memo is not synchronised; treat the value as request-scoped.
+func (h *Host) SlotActors() signing.SlotActors {
+	return h.sm.HostSlotActors()
 }
 
-func (h *Host) Signer() signing.Signer { return h.signer }
+// SlotActorsAt checks a signature at its signed nonce. V7 uses that diff's
+// authenticated checkpoint, including for late signatures after a revoke.
+func (h *Host) SlotActorsAt(nonce uint64) signing.SlotActors {
+	return h.sm.HostSlotActorsAt(nonce)
+}
 
 // HeightSyncEscrowHints returns escrow-derived height-sync cadence hints after applied diffs.
 func (h *Host) HeightSyncEscrowHints(defaultK, defaultSlots uint64) *heightsync.EscrowHeightSyncHints {
@@ -519,6 +727,25 @@ func (h *Host) LatestHeight(ctx context.Context) (int64, error) {
 // ChainOracle returns the injected BlockOracle or nil if unwired.
 func (h *Host) ChainOracle() blocks.BlockOracle { return h.oracle }
 
+// RequiresMainnetHeightProof reports whether this escrow uses carried proofs.
+func (h *Host) RequiresMainnetHeightProof() bool {
+	return types.RequiresMainnetHeightProof(h.sm.ProtocolVersion())
+}
+
+// OutstandingLocalHeightAcks selects pending ACKs that still contribute to
+// their retained heartbeat turn. Relayed ACKs are independent of this host's response.
+func (h *Host) OutstandingLocalHeightAcks(txs []*types.DevshardTx) []*types.DevshardTx {
+	slots := h.SlotIDs()
+	var outstanding []*types.DevshardTx
+	for _, tx := range txs {
+		ack := tx.GetHeightAck()
+		if ack != nil && slots[ack.SlotId] && h.sm.HeightSyncAckOutstanding(ack.RefNonce, ack.SlotId) {
+			outstanding = append(outstanding, tx)
+		}
+	}
+	return outstanding
+}
+
 func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostResponse, error) {
 	h.mu.Lock()
 
@@ -536,28 +763,46 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 
 	// (a) Apply all new diffs.
 	var lastAppliedTxs []*types.DevshardTx
-	var newlyApplied []types.Diff
-	diffsApplied := false
-	for _, diff := range req.Diffs {
-		if err := h.checkDiffNonceLimitLocked(diff); err != nil {
-			h.mu.Unlock()
+	diffsApplied := len(req.Diffs) > 0
+	if diffsApplied {
+		lastAppliedTxs = req.Diffs[len(req.Diffs)-1].Txs
+	}
+	newlyApplied, err := h.applyDiffsAwaitingHeadersLocked(ctx, req.Diffs)
+	if err != nil {
+		h.mu.Unlock()
+		if errors.Is(err, types.ErrNonceLimitExceeded) {
 			return nil, err
 		}
-		before := h.sm.LatestNonce()
-		if err := h.applyAndPersistReconciling(ctx, diff); err != nil {
-			h.mu.Unlock()
-			return nil, observability.Classify(observability.ReasonApplyErr, observability.WhereHostApplyDiff, err)
-		}
-		if h.sm.LatestNonce() > before {
-			newlyApplied = append(newlyApplied, diff)
-		}
-		lastAppliedTxs = diff.Txs
-		diffsApplied = true
+		return nil, observability.Classify(observability.ReasonApplyErr, observability.WhereHostApplyDiff, err)
+	}
+	// The diffs stay applied, but a caller that is gone gets no receipt: an
+	// execution nobody will read would only orphan the inference.
+	if err := ctx.Err(); err != nil {
+		h.mu.Unlock()
+		return nil, err
 	}
 
 	needOracle := h.oracleNeededLocked(req, newlyApplied)
+	var tip mainnetTipObservation
+	proofOracle, hasProofClock := h.oracle.(interface {
+		LatestForProofObservation(context.Context) (*blocks.Header, time.Time, error)
+	})
+	reuseTip := needOracle && hasProofClock && types.RequiresMainnetHeightProof(h.sm.ProtocolVersion())
+	if reuseTip {
+		cp := h.sm.MainnetCheckpoint()
+		tip.checkpointHeight, tip.checkpointHash = cp.Height, cp.Hash
+	}
 	h.mu.Unlock()
-	hdr, hdrErr := h.latestHeaderIf(ctx, needOracle)
+	var hdr *blocks.Header
+	var hdrErr error
+	if reuseTip {
+		hdr, tip.validUntil, hdrErr = proofOracle.LatestForProofObservation(ctx)
+		if hdrErr == nil && hdr != nil && !blocks.IsDummyHeader(hdr) {
+			tip.header, tip.receivedAt = hdr, time.Now()
+		}
+	} else {
+		hdr, hdrErr = h.latestHeaderIf(ctx, needOracle)
+	}
 	h.mu.Lock()
 
 	// (a2) Answer heartbeats addressed to this host's slot (spec §10.4).
@@ -566,14 +811,14 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	h.noteCloseReadyLocked(newlyApplied, hdr, hdrErr)
 
 	// (b) Sign executor receipt (sync, under mutex).
-	receipt, confirmedAt, job, cachedBody, receiptOutcome, err := h.signReceipt(ctx, req, hdr, hdrErr)
+	receipt, confirmedAt, job, cachedBody, receiptOutcome, err := h.signReceipt(ctx, req, hdr, hdrErr, appliedNonce(newlyApplied, req.Nonce))
 	if err != nil {
 		h.mu.Unlock()
 		return nil, err
 	}
 
 	// (c) Sign state (with acceptance check + mempool staleness).
-	stateSig, root, nonce, err := h.signIfAccepted(lastAppliedTxs)
+	stateSig, root, nonce, err := h.signIfAccepted(ctx, lastAppliedTxs, tip)
 	if err != nil {
 		h.mu.Unlock()
 		return nil, observability.Classify(observability.ReasonStateSignErr, observability.WhereHostSignState, err)
@@ -595,6 +840,10 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	}
 
 	h.mu.Unlock()
+
+	if body := h.resolveStoredResponse(ctx, &receiptOutcome); body != nil {
+		cachedBody = body
+	}
 
 	// (f) Execution job for caller to run via RunExecution.
 	// Execution is always deferred so the caller can send the receipt
@@ -624,7 +873,7 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		ConfirmedAt:        confirmedAt,
 		ObservedHeight:     receiptOutcome.observedHeight,
 		ObservedBlockHash:  append([]byte(nil), receiptOutcome.observedHash...),
-		Mempool:            h.mempool.Txs(),
+		Mempool:            h.MempoolTxs(),
 		ExecutionJob:       job,
 		CachedResponseBody: cachedBody,
 		InferenceID:        receiptOutcome.inferenceID,
@@ -704,84 +953,6 @@ func (h *Host) chainMaxNonce() uint32 {
 	return h.maxNonce.MaxNonce()
 }
 
-// applyAndPersist persists then commits a contiguous next-nonce diff
-// (persist-first). Captures WarmKeyDelta from ValidateDiff for replay.
-//
-// Callers that may see HA catch-up gaps must use applyAndPersistReconciling.
-// AppendDiff is idempotent for identical already-durable rows (Phase 1), so a
-// stale standby that fast-forwarded then re-persists the tip does not fail.
-// Persist uses bounded retry; on exhaustion memory is unchanged (no eviction).
-//
-// Caller must hold h.mu. May unlock briefly during persist backoff.
-func (h *Host) applyAndPersist(ctx context.Context, diff types.Diff) error {
-	currentNonce := h.sm.LatestNonce()
-	if diff.Nonce <= currentNonce {
-		return nil
-	}
-	if err := h.checkDiffNonceLimitLocked(diff); err != nil {
-		return err
-	}
-
-	phaseBefore := h.sm.Phase()
-	if h.store != nil {
-		warmBefore := h.sm.WarmKeys()
-		vd, err := h.sm.ValidateDiff(diff)
-		if err != nil {
-			return fmt.Errorf("validate diff nonce %d: %w", diff.Nonce, err)
-		}
-		delta := types.ComputeWarmKeyDelta(warmBefore, vd.WarmAfter)
-		rec := types.DiffRecord{Diff: diff, StateHash: vd.Root, WarmKeyDelta: delta}
-		if err := h.persistDiffRetryLocked(ctx, rec); err != nil {
-			return observability.Classify(observability.ReasonPersistDiffErr, observability.WhereHostApplyDiff, fmt.Errorf("persist diff nonce %d: %w", diff.Nonce, err))
-		}
-		// CommitValidated installs the precomputed post-state (no second
-		// applyCore) and flushes the buffered obs writes. It returns false when
-		// another request committed this nonce while we unlocked for persist
-		// backoff, in which case the diff is already applied.
-		if !h.sm.CommitValidated(vd) {
-			return nil
-		}
-	} else if _, err := h.sm.ApplyDiff(diff); err != nil {
-		return fmt.Errorf("apply diff nonce %d: %w", diff.Nonce, err)
-	}
-	h.mempool.RemoveIncluded(diff.Txs)
-
-	// Evict cached responses for finalized or timed-out inferences.
-	for _, tx := range diff.Txs {
-		if fi := tx.GetFinishInference(); fi != nil {
-			delete(h.completedResponses, fi.InferenceId)
-			h.recordFinishObsLocked(fi.InferenceId, diff.Nonce, time.Now())
-		}
-		if ti := tx.GetTimeoutInference(); ti != nil {
-			delete(h.completedResponses, ti.InferenceId)
-		}
-		if em := tx.GetErrorMiss(); em != nil {
-			delete(h.completedResponses, em.InferenceId)
-		}
-	}
-
-	if h.store != nil {
-		// Validation obs recording runs only after the diff is committed.
-		// Correctness depends on the trial apply rejecting late/sealed
-		// validations before this runs; do not move recording before commit.
-		h.recordValidationObsFromAppliedDiff(diff.Txs)
-		phaseAfter := h.sm.Phase()
-		settledNow := phaseBefore != types.PhaseSettlement && phaseAfter == types.PhaseSettlement
-		shouldSnapshot := settledNow || diff.Nonce%SnapshotInterval == 0
-		h.maybeSaveSnapshotLocked(diff.Nonce, shouldSnapshot, settledNow)
-	}
-	return nil
-}
-
-// persistDiffRetryLocked retries AppendDiff with backoff, unlocking h.mu during
-// waits so other requests can proceed. On exhaustion returns ErrPersistExhausted
-// without mutating host memory (persist-first: ValidateDiff left the SM
-// unchanged, and the commit happens only after this returns nil). Caller must
-// hold h.mu; it is held again on return. See storage.AppendDiffWithRetry.
-func (h *Host) persistDiffRetryLocked(ctx context.Context, rec types.DiffRecord) error {
-	return storage.AppendDiffWithRetryUnlocked(ctx, h.store, h.escrowID, rec, h.mu.Lock, h.mu.Unlock)
-}
-
 // maybeSaveSnapshotLocked copies the current state when shouldSnapshot is true.
 // JSON marshaling and storage I/O happen asynchronously outside h.mu.
 // Caller must hold h.mu.
@@ -823,9 +994,7 @@ func writeSnapshot(store storage.Storage, escrowID string, nonce uint64, state *
 // Already-applied diffs (nonce <= current) are silently skipped.
 func (h *Host) ApplyCatchUpDiffs(diffs []types.Diff) {
 	h.mu.Lock()
-	for _, diff := range diffs {
-		_ = h.applyAndPersistReconciling(context.Background(), diff)
-	}
+	_, _ = h.applyDiffsLocked(context.Background(), diffs)
 	staleFinishes := h.collectStaleFinishesLocked()
 	h.mu.Unlock()
 
@@ -903,7 +1072,8 @@ func (h *Host) disappearedFinishObs(inferenceID uint64) disappearedFinishObs {
 
 // signIfAccepted computes state root, checks acceptance, signs if allowed,
 // stores sig and checks finalization. Caller must hold h.mu.
-func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byte, nonce uint64, err error) {
+func (h *Host) signIfAccepted(ctx context.Context, applied []*types.DevshardTx, observations ...mainnetTipObservation) (stateSig, root []byte, nonce uint64, err error) {
+	h.authorizedMempoolTxs() // stale revoked proposals must not withhold an otherwise valid state signature
 	nonce = h.sm.LatestNonce()
 	root, err = h.sm.ComputeStateRoot()
 	if err != nil {
@@ -916,14 +1086,23 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 		}
 	}
 
-	sig, err := h.signState(nonce, root)
+	sig, signingSlots, err := h.signState(ctx, nonce, root, observations...)
 	if err != nil {
+		if errors.Is(err, types.ErrHeaderPending) || errors.Is(err, types.ErrWarmKeyUnconfirmed) {
+			// Freshness and signer authority gate state signatures, not execution of an already
+			// authenticated diff. Aborting here would strand a receipt that
+			// signReceipt has already queued, without running its execution job.
+			// Recovery must also be able to pass old checkpoints on its way
+			// to a fresh diff; never sign those intermediate roots.
+			logging.Debug("state signature withheld: checkpoint or signer unavailable", "subsystem", "host", "nonce", nonce, "error", err)
+			return nil, root, nonce, nil
+		}
 		return nil, nil, 0, fmt.Errorf("sign state root: %w", err)
 	}
 	stateSig = sig
 
 	if h.store != nil {
-		for slotID := range h.slotIDs {
+		for _, slotID := range signingSlots {
 			if err := h.store.AddSignature(h.escrowID, nonce, slotID, sig); err != nil {
 				logging.Debug("store own sig failed", "subsystem", "host", "nonce", nonce, "error", err)
 			}
@@ -932,6 +1111,50 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 	}
 
 	return stateSig, root, nonce, nil
+}
+
+// confirmStartLocked returns the executor receipt for a pending inference as a
+// MsgConfirmStart queued in the mempool. A receipt this host already queued is
+// returned as is, so every retry hands out the same bytes: whichever copy lands
+// in a diff, RemoveIncluded clears the queued one. Otherwise it signs a new
+// receipt stamped with the height-sync floor as of inferenceID, and queues it.
+// Caller must hold h.mu.
+func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord, hdr *blocks.Header, hdrErr error) (*types.MsgConfirmStart, error) {
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) && !h.CanSignSlot(rec.ExecutorSlot) {
+		return nil, types.ErrWarmKeyUnconfirmed
+	}
+	if queued := h.mempool.QueuedConfirmStart(inferenceID); queued != nil {
+		return queued, nil
+	}
+	obsH, obsHash := state.StartStamp(&rec)
+	receiptData, err := proto.Marshal(&types.ExecutorReceiptContent{
+		InferenceId:       inferenceID,
+		PromptHash:        rec.PromptHash,
+		Model:             rec.Model,
+		InputLength:       rec.InputLength,
+		MaxTokens:         rec.MaxTokens,
+		EscrowId:          h.escrowID,
+		ObservedHeight:    obsH,
+		ObservedBlockHash: obsHash,
+	})
+	if err != nil {
+		return nil, observability.Classify(observability.ReasonReceiptMarshalErr, observability.WhereHostSignReceipt, fmt.Errorf("marshal executor receipt: %w", err))
+	}
+	sig, err := h.signer.Sign(receiptData)
+	if err != nil {
+		return nil, observability.Classify(observability.ReasonReceiptSignErr, observability.WhereHostSignReceipt, fmt.Errorf("sign executor receipt: %w", err))
+	}
+	confirm := &types.MsgConfirmStart{
+		InferenceId:       inferenceID,
+		ExecutorSig:       sig,
+		ObservedHeight:    obsH,
+		ObservedBlockHash: obsHash,
+	}
+	h.mempool.Add(MempoolEntry{
+		Tx:         &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: confirm}},
+		ProposedAt: h.sm.LatestNonce(),
+	})
+	return confirm, nil
 }
 
 func (h *Host) findDiff(diffs []types.Diff, nonce uint64) *types.Diff {
@@ -944,14 +1167,18 @@ func (h *Host) findDiff(diffs []types.Diff, nonce uint64) *types.Diff {
 }
 
 // signReceipt verifies the payload and signs the executor receipt (sync, under mutex).
-// Returns the receipt sig, confirmed_at timestamp, an ExecuteRequest if this host is the executor,
-// and cached response body if the inference already completed (reconnect case).
+// Returns the receipt sig, the local time it was handed out, and an ExecuteRequest if this host is the executor.
+// A reconnect does not get the body here: resolveStoredResponse loads it from payload storage.
 //
 // Authorization comes from applied escrow state for req.Nonce, not from MsgStartInference
 // bytes in the request. applyAndPersist may skip stale diffs without verifying them; those
 // skipped bytes must never authorize execution.
+// startedHere reports that this request applied the inference's start. Only an
+// inference that existed before the request can have a response stored by an
+// earlier execution, so only those pay for a payload-storage read.
+//
 // Caller must hold h.mu.
-func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Header, hdrErr error) ([]byte, int64, *devshard.ExecuteRequest, []byte, receiptOutcome, error) {
+func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Header, hdrErr error, startedHere bool) ([]byte, int64, *devshard.ExecuteRequest, []byte, receiptOutcome, error) {
 	outcome := receiptOutcome{reason: observability.ReasonNotExecutor}
 	if req.Payload == nil {
 		outcome.reason = observability.ReasonPayloadAbsent
@@ -966,7 +1193,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	inferenceID := req.Nonce
 	outcome.inferenceID = inferenceID
 	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
-	if !h.slotIDs[executorSlot] {
+	if !h.CanSignSlot(executorSlot) {
 		// Here reason is default observability.ReasonNotExecutor
 		return nil, 0, nil, nil, outcome, nil
 	}
@@ -982,56 +1209,46 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	}
 
 	// Verify payload against the applied record (not unverified request-diff fields).
-	if err := VerifyPayload(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, rec.StartedAt); err != nil {
+	if err := VerifyPayload(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
 
 	_, alreadyExecuting := h.executing[inferenceID]
-	cached, hasCached := h.completedResponses[inferenceID]
-	if rec.Status != types.StatusPending && !alreadyExecuting && !hasCached {
-		outcome.reason = observability.ReasonInferenceDisappeared
+	// ConfirmStart applies only while the inference is pending. Returning a
+	// receipt for any later status makes the gateway queue one anyway.
+	if rec.Status != types.StatusPending {
+		finishQueued := h.mempool.HasFinish(inferenceID)
+		switch {
+		case alreadyExecuting:
+			outcome.reason = observability.ReasonAlreadyExecuting
+		case h.storedResponse != nil && replayableStatus(rec.Status, finishQueued):
+			outcome.lookupStored = true
+		case h.storedResponse != nil && rec.Status == types.StatusStarted:
+			// Started with no finish anywhere here: an earlier process ran
+			// the model and lost its finish. Publish it from storage. The
+			// model never runs for a started inference.
+			job := h.newExecuteRequest(inferenceID, rec, req.Payload)
+			job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
+			job.Recovery = devshard.RecoveryStoredOnly
+			h.executing[inferenceID] = struct{}{}
+			outcome.executionExpected = true
+			outcome.reason = observability.ReasonOK
+			return nil, 0, job, nil, outcome, nil
+		default:
+			outcome.reason = observability.ReasonInferenceDisappeared
+		}
 		return nil, 0, nil, nil, outcome, nil
 	}
 
-	// Sign executor receipt with wall-clock confirmed_at and optional height stamp.
-	confirmedAt := time.Now().Unix()
-	obsH, obsHash := headerStamp(hdr, hdrErr)
-	obsH, obsHash = h.referenceStamp(inferenceID, obsH, obsHash)
-	receiptContent := &types.ExecutorReceiptContent{
-		InferenceId:       inferenceID,
-		PromptHash:        rec.PromptHash,
-		Model:             rec.Model,
-		InputLength:       rec.InputLength,
-		MaxTokens:         rec.MaxTokens,
-		StartedAt:         rec.StartedAt,
-		EscrowId:          h.escrowID,
-		ConfirmedAt:       confirmedAt,
-		ObservedHeight:    obsH,
-		ObservedBlockHash: obsHash,
-	}
-	receiptData, err := proto.Marshal(receiptContent)
+	// The ConfirmStart is queued in the mempool so it survives HTTP failures:
+	// if the response is lost (e.g. 503), the next request delivers it.
+	confirm, err := h.confirmStartLocked(inferenceID, rec, hdr, hdrErr)
 	if err != nil {
-		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonReceiptMarshalErr, observability.WhereHostSignReceipt, fmt.Errorf("marshal executor receipt: %w", err))
+		return nil, 0, nil, nil, outcome, err
 	}
-	sig, err := h.signer.Sign(receiptData)
-	if err != nil {
-		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonReceiptSignErr, observability.WhereHostSignReceipt, fmt.Errorf("sign executor receipt: %w", err))
-	}
-	outcome.observedHeight = obsH
-	outcome.observedHash = obsHash
-
-	// Add MsgConfirmStart to mempool so it survives HTTP failures.
-	// If the response is lost (e.g. 503), the next request delivers it via mempool.
-	h.mempool.Add(MempoolEntry{
-		Tx: &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
-			InferenceId:       inferenceID,
-			ExecutorSig:       sig,
-			ConfirmedAt:       confirmedAt,
-			ObservedHeight:    obsH,
-			ObservedBlockHash: obsHash,
-		}}},
-		ProposedAt: h.sm.LatestNonce(),
-	})
+	sig, confirmedAt := confirm.ExecutorSig, time.Now().Unix()
+	outcome.observedHeight = confirm.ObservedHeight
+	outcome.observedHash = confirm.ObservedBlockHash
 
 	// Dedup: return receipt (proves executor alive) but skip execution.
 	if alreadyExecuting {
@@ -1039,31 +1256,116 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		return sig, confirmedAt, nil, nil, outcome, nil
 	}
 
-	// Already completed: execution finished, response cached.
-	if hasCached {
-		outcome.reason = observability.ReasonCachedResponse
-		return sig, confirmedAt, nil, cached, outcome, nil
+	// A queued finish means this process already ran the model. Replay the
+	// stored body and never execute again: a second run would queue a second
+	// finish. No claim is taken because nothing will start.
+	if h.storedResponse != nil && h.mempool.HasFinish(inferenceID) {
+		outcome.lookupStored = true
+		return sig, confirmedAt, nil, nil, outcome, nil
 	}
 
+	job := h.newExecuteRequest(inferenceID, rec, req.Payload)
+	job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
+	if !startedHere && h.storedResponse != nil {
+		job.Recovery = devshard.RecoveryStoredFirst
+	}
 	h.executing[inferenceID] = struct{}{}
 	outcome.executionExpected = true
 	outcome.reason = observability.ReasonOK
+	return sig, confirmedAt, job, nil, outcome, nil
+}
 
-	job := &devshard.ExecuteRequest{
+func (h *Host) newExecuteRequest(inferenceID uint64, rec types.InferenceRecord, payload *InferencePayload) *devshard.ExecuteRequest {
+	return &devshard.ExecuteRequest{
 		InferenceID: inferenceID,
 		Model:       rec.Model,
-		Prompt:      req.Payload.Prompt,
+		Prompt:      payload.Prompt,
 		PromptHash:  rec.PromptHash,
 		InputLength: rec.InputLength,
 		MaxTokens:   rec.MaxTokens,
 		EscrowID:    h.escrowID,
 		EpochID:     h.epochID,
 	}
-	return sig, confirmedAt, job, nil, outcome, nil
+}
+
+// appliedNonce reports whether diffs includes the diff at nonce. The diff at
+// an inference's nonce carries its start, so this tells a fresh inference
+// from one an earlier request or process already held.
+func appliedNonce(diffs []types.Diff, nonce uint64) bool {
+	for _, diff := range diffs {
+		if diff.Nonce == nonce {
+			return true
+		}
+	}
+	return false
+}
+
+// replayableStatus reports whether a non-pending inference may replay its
+// stored body. Finished and later statuses carry an applied finish. Started
+// replays only while this host's finish is still queued. TimedOut never
+// replays: the work was not settled.
+func replayableStatus(status types.InferenceStatus, finishQueued bool) bool {
+	switch status {
+	case types.StatusFinished, types.StatusChallenged, types.StatusValidated, types.StatusInvalidated:
+		return true
+	case types.StatusStarted:
+		return finishQueued
+	default:
+		return false
+	}
+}
+
+// resolveStoredResponse loads the body for a reconnect that signReceipt marked
+// replayable. It runs outside h.mu and never starts execution. A read failure
+// or a miss sends the response without a body: the request also carries the
+// state signature and mempool, which must not be lost to a payload-store error.
+func (h *Host) resolveStoredResponse(ctx context.Context, outcome *receiptOutcome) []byte {
+	if outcome == nil || !outcome.lookupStored || h.storedResponse == nil {
+		return nil
+	}
+	outcome.executionExpected = false
+	body, err := h.loadStoredResponse(ctx, outcome.inferenceID)
+	if err != nil {
+		logging.Warn("stored response read failed",
+			"subsystem", "host",
+			"escrow_id", h.escrowID,
+			"inference_id", outcome.inferenceID,
+			"error", err)
+	}
+	if len(body) == 0 {
+		outcome.reason = observability.ReasonInferenceDisappeared
+		return nil
+	}
+	outcome.reason = observability.ReasonCachedResponse
+	return body
+}
+
+// loadStoredResponse reads the response payload at the escrow epoch, then the
+// neighboring epochs. Execution stores under the chain phase epoch, which is
+// usually the escrow epoch or the one after it.
+func (h *Host) loadStoredResponse(ctx context.Context, inferenceID uint64) ([]byte, error) {
+	for _, epoch := range storedResponseEpochs(h.epochID) {
+		body, err := h.storedResponse(ctx, h.escrowID, inferenceID, epoch)
+		if err != nil {
+			return nil, err
+		}
+		if len(body) > 0 {
+			return body, nil
+		}
+	}
+	return nil, nil
+}
+
+func storedResponseEpochs(epochID uint64) []uint64 {
+	epochs := []uint64{epochID, epochID + 1}
+	if epochID > 0 {
+		epochs = append(epochs, epochID-1)
+	}
+	return epochs
 }
 
 // executeAsync runs inference and adds MsgFinishInference to the mempool.
-// Delegates to RunExecution which also caches the response body for reconnection.
+// Delegates to RunExecution. A later request replays the body from payload storage.
 // The caller must not wait for the inference: it holds a request context whose
 // deadline is far shorter than a long generation, and the executor receipt is
 // already signed. Detaching from cancellation keeps MsgFinishInference on track
@@ -1074,11 +1376,24 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 // would hold h.executing[id] for the process lifetime and permanently block this
 // inference; engine node-acquire loops also treat ctx as their only exit.
 func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
-	execCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
+	execCtx, cancel := h.ExecutionContext(ctx)
 	go func() {
 		defer cancel()
 		_, _ = h.RunExecution(execCtx, job)
 	}()
+}
+
+// ExecutionContext detaches a signed execution from the request that started
+// it. Once the receipt is out the inference is owed: a client that leaves must
+// not stop the model run, the payload store, or the Finish.
+func (h *Host) ExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
+}
+
+// RunExecutionDetached runs job in the background with no client attached.
+func (h *Host) RunExecutionDetached(ctx context.Context, job *devshard.ExecuteRequest) {
+	job.ResponseWriter = nil
+	h.executeAsync(ctx, job)
 }
 
 // executionBudget is the wall clock a detached execution may use. Past
@@ -1109,17 +1424,37 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 	defer h.ReleaseExecution(inferenceID)
 
 	result, err := h.engine.Execute(ctx, *job)
+	if errors.Is(err, devshard.ErrNoStoredResponse) {
+		logging.Debug("no stored response to recover",
+			"subsystem", "host",
+			"escrow_id", h.escrowID,
+			"inference_id", inferenceID)
+		return nil, observability.Classify(observability.ReasonInferenceDisappeared, observability.WhereHostExecute, err)
+	}
 	if err != nil {
 		reason, where := observability.ErrorReason(err, observability.ReasonExecuteErr, observability.WhereHostExecute)
 		return nil, observability.FailReceiptOrphan(ctx, h.escrowID, reason, where,
 			observability.StageFinished, "execute failed", err, "inference_id", inferenceID)
 	}
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		h.mu.Lock()
+		if h.finishing == nil {
+			h.finishing = make(map[uint64]struct{})
+		}
+		h.finishing[inferenceID] = struct{}{}
+		h.mu.Unlock()
+		defer func() { h.mu.Lock(); delete(h.finishing, inferenceID); h.mu.Unlock() }()
+	}
 
 	obsH, obsHash := h.observedTip(ctx)
+	if job != nil {
+		obsH, obsHash = heightsync.FinishObserved(job.ResponseEnvelopeHeight, job.ResponseEnvelopeHash, obsH, obsHash)
+	}
 	obsH, obsHash = h.referenceStamp(inferenceID, obsH, obsHash)
 	finishMsg := &types.MsgFinishInference{
 		InferenceId:       inferenceID,
 		ResponseHash:      result.ResponseHash,
+		ServedHash:        result.ServedHash,
 		InputTokens:       result.InputTokens,
 		OutputTokens:      result.OutputTokens,
 		ExecutorSlot:      executorSlot,
@@ -1127,8 +1462,16 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 		ObservedHeight:    obsH,
 		ObservedBlockHash: obsHash,
 	}
-	proposerSig, err := h.signProposer(finishMsg)
+	proposerSig, err := h.signProposerContext(ctx, finishMsg)
 	if err != nil {
+		if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+			h.mu.Lock()
+			if h.pendingFinishes == nil {
+				h.pendingFinishes = make(map[uint64]*types.MsgFinishInference)
+			}
+			h.pendingFinishes[inferenceID] = finishMsg
+			h.mu.Unlock()
+		}
 		return result, observability.FailReceiptOrphan(ctx, h.escrowID,
 			observability.ReasonSignFinishErr, observability.WhereHostPublishFinish,
 			observability.StageFinished, "sign finish msg failed", err, "inference_id", inferenceID)
@@ -1151,11 +1494,6 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 			"inference_id", inferenceID,
 			"partial_where", partialWhere)
 	}
-	if len(result.ResponseBody) > 0 {
-		h.mu.Lock()
-		h.completedResponses[inferenceID] = result.ResponseBody
-		h.mu.Unlock()
-	}
 	observability.SetMempoolSize(h.escrowID, h.mempool.Len())
 
 	return result, nil
@@ -1169,6 +1507,7 @@ type validateJob struct {
 	model           string
 	promptHash      []byte
 	responseHash    []byte
+	servedHash      []byte
 	inputTokens     uint64
 	outputTokens    uint64
 	escrowID        string
@@ -1183,82 +1522,80 @@ const (
 	validationFlowChallenged     validationFlow = "challenged"
 )
 
-// collectValidationJobs finds finished inferences that this host should validate.
-// Caller must hold h.mu.
+// collectValidationJobs finds inferences this host still owes a validation for.
+// Membership (status, sampling, self-execution, prior participation) lives in
+// the state machine's owed set, maintained as records are written. This walk
+// only applies host-local filters: model support, in-flight work, cooldown,
+// and mempool. Caller must hold h.mu.
 func (h *Host) collectValidationJobs() []validateJob {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue
 	closed := h.validationClosed
 	h.validationLifecycleMu.RUnlock()
-	if h.validator == nil || q == nil || closed {
+	if h.validator == nil || q == nil || closed || validationEnqueueStopped.Load() {
 		return nil
 	}
 	if !h.completionRequestsEnabled() {
 		return nil
 	}
 
-	st := h.sm.SnapshotState()
 	available := cap(q) - len(q)
 	if available <= 0 {
 		return nil
 	}
-	for id := range h.validationCooldown {
-		rec, live := st.Inferences[id]
-		if !live || !h.inferenceValidatable(rec) {
-			delete(h.validationCooldown, id)
-		}
+	validatorSlot, slotErr := h.SigningSlot()
+	if slotErr != nil {
+		return nil
 	}
-	var jobs []validateJob
-
-	for infID, rec := range st.Inferences {
-		if rec.Status != types.StatusFinished && rec.Status != types.StatusChallenged {
-			continue
+	owed := h.sm.OwedValidationIDs()
+	if len(h.validationCooldown) > 0 {
+		owedSet := make(map[uint64]struct{}, len(owed))
+		for _, id := range owed {
+			owedSet[id] = struct{}{}
 		}
-		if h.slotIDs[rec.ExecutorSlot] {
-			continue
-		}
-
-		alreadyValidated := false
-		for slot := range h.slotIDs {
-			if rec.ValidatedBy.IsSet(slot) {
-				alreadyValidated = true
-				break
+		for id := range h.validationCooldown {
+			if _, ok := owedSet[id]; !ok {
+				delete(h.validationCooldown, id)
 			}
 		}
-		if alreadyValidated {
+	}
+	var (
+		jobs    []validateJob
+		queued  map[uint64]struct{}
+		scanned bool
+		now     = time.Now()
+	)
+
+	for _, infID := range owed {
+		if _, inFlight := h.validating[infID]; inFlight {
 			continue
 		}
-		if _, ok := h.validating[infID]; ok {
-			continue
-		}
-		if until, ok := h.validationCooldown[infID]; ok {
+		if until, cooling := h.validationCooldown[infID]; cooling {
 			// A zero time is a hold, not an expiry. A skipped lease is never
-			// reclaimed, so it stays out until the inference leaves this set.
-			if until.IsZero() || time.Now().Before(until) {
+			// reclaimed, so it stays out until the inference leaves the owed set.
+			if until.IsZero() || now.Before(until) {
 				continue
 			}
 			delete(h.validationCooldown, infID)
 		}
-		if h.hasMempoolValidationOrVote(infID) {
+		if !scanned {
+			queued, scanned = h.ownMempoolValidationIDs(), true
+		}
+		if _, ok := queued[infID]; ok {
+			continue
+		}
+		rec, ok := h.sm.GetInference(infID)
+		if !ok || !h.inferenceValidatable(&rec) {
+			continue
+		}
+		if !devshard.CanValidate(h.validator, rec.Model) {
 			continue
 		}
 
-		executorAddr := h.slotToAddr[rec.ExecutorSlot]
-
-		// Phase 1 samples by ValidationRate; Phase 2 is mandatory so VoteThreshold is reachable.
 		flow := validationFlowChallenged
 		if rec.Status == types.StatusFinished {
-			mySlotCount := uint32(len(h.slotIDs))
-			executorSlotCount := h.sm.AddressSlotCount(executorAddr)
-			totalSlots := h.sm.TotalSlots()
-			if !state.ShouldValidate(h.ownSeed, infID, mySlotCount, executorSlotCount, totalSlots, st.Config.ValidationRate) {
-				continue
-			}
 			flow = validationFlowShouldValidate
 		}
-
-		validatorSlot := h.sortedSlots[0]
-
 		h.validating[infID] = struct{}{}
 		jobs = append(jobs, validateJob{
 			inferenceID:     infID,
@@ -1267,10 +1604,11 @@ func (h *Host) collectValidationJobs() []validateJob {
 			model:           rec.Model,
 			promptHash:      rec.PromptHash,
 			responseHash:    rec.ResponseHash,
+			servedHash:      rec.ServedHash,
 			inputTokens:     rec.InputTokens,
 			outputTokens:    rec.OutputTokens,
 			escrowID:        h.escrowID,
-			executorAddress: executorAddr,
+			executorAddress: h.slotToAddr[rec.ExecutorSlot],
 			epochID:         h.epochID,
 		})
 		available--
@@ -1310,6 +1648,21 @@ func (h *Host) validationIsClosed() bool {
 	return h.validationClosed
 }
 
+// validationEnqueueStopped is process-wide. /rpc/release sets it before
+// outbound peers close so this generation does not Acquire a lease the
+// new generation should take.
+var validationEnqueueStopped atomic.Bool
+
+// StopValidationEnqueue stops this process from taking new validation leases.
+// A Validate call that has already started keeps running.
+func StopValidationEnqueue() {
+	validationEnqueueStopped.Store(true)
+}
+
+func resetValidationEnqueueForTest() {
+	validationEnqueueStopped.Store(false)
+}
+
 // EnqueueDueValidations offers collectValidationJobs work to the validation
 // queue. GET /mempool catch-up uses this so an HA survivor can re-acquire
 // after the owner Released on graceful stop, without waiting for a new chat.
@@ -1325,7 +1678,7 @@ func (h *Host) EnqueueDueValidations() {
 func (h *Host) enqueueValidation(job validateJob) {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue
-	closed := h.validationClosed
+	closed := h.validationClosed || validationEnqueueStopped.Load()
 	if q == nil || closed {
 		h.validationLifecycleMu.RUnlock()
 		h.mu.Lock()
@@ -1353,15 +1706,36 @@ func (h *Host) enqueueValidation(job validateJob) {
 // hasMempoolValidationOrVote returns true if a MsgValidation or
 // MsgValidationVote for infID from this host is already in the mempool.
 // Caller must hold h.mu.
+// ownMempoolValidationIDs is hasMempoolValidationOrVote for every inference at
+// once: the ids this host already has a validation or vote queued for.
+func (h *Host) ownMempoolValidationIDs() map[uint64]struct{} {
+	var ids map[uint64]struct{}
+	for _, tx := range h.authorizedMempoolTxs() {
+		var id uint64
+		if v := tx.GetValidation(); v != nil && h.SlotIDs()[v.ValidatorSlot] {
+			id = v.InferenceId
+		} else if v := tx.GetValidationVote(); v != nil && h.SlotIDs()[v.VoterSlot] {
+			id = v.InferenceId
+		} else {
+			continue
+		}
+		if ids == nil {
+			ids = make(map[uint64]struct{})
+		}
+		ids[id] = struct{}{}
+	}
+	return ids
+}
+
 func (h *Host) hasMempoolValidationOrVote(infID uint64) bool {
-	for _, tx := range h.mempool.Txs() {
+	for _, tx := range h.authorizedMempoolTxs() {
 		if v := tx.GetValidation(); v != nil && v.InferenceId == infID {
-			if h.slotIDs[v.ValidatorSlot] {
+			if h.SlotIDs()[v.ValidatorSlot] {
 				return true
 			}
 		}
 		if v := tx.GetValidationVote(); v != nil && v.InferenceId == infID {
-			if h.slotIDs[v.VoterSlot] {
+			if h.SlotIDs()[v.VoterSlot] {
 				return true
 			}
 		}
@@ -1374,13 +1748,6 @@ func (h *Host) hasMempoolValidationOrVote(infID uint64) bool {
 // another host challenged the inference while this validator was running.
 // Called outside the mutex.
 func (h *Host) validateAsync(ctx context.Context, job validateJob) {
-	ctx, _ = logging.WithRequestID(ctx, fmt.Sprintf("validate-%d", job.inferenceID))
-	observability.IncValidation(observability.StageValidationStarted, observability.MetricStatusOK)
-	observability.Log(ctx, observability.LevelInfo, "validation started", observability.StageValidationStarted, observability.WhereHostValidate, h.escrowID, "", nil,
-		"inference_id", job.inferenceID,
-		"executor_address", job.executorAddress,
-		"validator_slot", job.validatorSlot,
-		"validation_flow", string(job.flow))
 	defer func() {
 		h.mu.Lock()
 		delete(h.validating, job.inferenceID)
@@ -1392,12 +1759,49 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			observability.SetValidationQueueDepth(h.escrowID, len(queue))
 		}
 	}()
+	// Queued work that has not entered Validate must not take a lease after
+	// this generation was released. A call already inside Validate continues.
+	if validationEnqueueStopped.Load() {
+		return
+	}
+	currentSlot, slotErr := h.SigningSlot()
+	if slotErr != nil {
+		return
+	}
+	job.validatorSlot = currentSlot
+
+	ctx, _ = logging.WithRequestID(ctx, fmt.Sprintf("validate-%d", job.inferenceID))
+	observability.IncValidation(observability.StageValidationStarted, observability.MetricStatusOK)
+	observability.Log(ctx, observability.LevelInfo, "validation started", observability.StageValidationStarted, observability.WhereHostValidate, h.escrowID, "", nil,
+		"inference_id", job.inferenceID,
+		"executor_address", job.executorAddress,
+		"validator_slot", job.validatorSlot,
+		"validation_flow", string(job.flow))
+
+	// A job can become obsolete while waiting in the queue. Check before
+	// acquiring a lease, fetching payloads, or dispatching to MLNode.
+	h.mu.Lock()
+	rec, exists := h.sm.GetInference(job.inferenceID)
+	eligible := exists && h.inferenceValidatable(&rec) && !h.hasMempoolValidationOrVote(job.inferenceID)
+	h.mu.Unlock()
+	if !eligible || !devshard.CanValidate(h.validator, job.model) {
+		return
+	}
+
+	ctx, _ = logging.WithRequestID(ctx, fmt.Sprintf("validate-%d", job.inferenceID))
+	observability.IncValidation(observability.StageValidationStarted, observability.MetricStatusOK)
+	observability.Log(ctx, observability.LevelInfo, "validation started", observability.StageValidationStarted, observability.WhereHostValidate, h.escrowID, "", nil,
+		"inference_id", job.inferenceID,
+		"executor_address", job.executorAddress,
+		"validator_slot", job.validatorSlot,
+		"validation_flow", string(job.flow))
 
 	result, err := h.validator.Validate(ctx, devshard.ValidateRequest{
 		InferenceID:     job.inferenceID,
 		Model:           job.model,
 		PromptHash:      job.promptHash,
 		ResponseHash:    job.responseHash,
+		ServedHash:      job.servedHash,
 		InputTokens:     job.inputTokens,
 		OutputTokens:    job.outputTokens,
 		EscrowID:        job.escrowID,
@@ -1422,6 +1826,12 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			if !leased {
 				h.releaseValidationLease(ctx, job.inferenceID)
 			}
+		}
+		if errors.Is(err, devshard.ErrValidationDeferred) {
+			observability.IncValidation(observability.StageValidationFinished, observability.MetricStatusDeferred)
+			observability.Log(ctx, observability.LevelInfo, "validation deferred: no credit", observability.StageValidationFinished, observability.WhereHostValidate, h.escrowID, "", nil,
+				"inference_id", job.inferenceID, "model", job.model)
+			return // Keep the obligation eligible after cooldown.
 		}
 		// Payload already pruned on the executor: the validation window is
 		// effectively over for us. Drop silently -- no MsgValidation, no
@@ -1468,13 +1878,17 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	}
 	observability.IncValidation(observability.StageValidationFinished, observability.MetricStatusOK)
 
+	currentSlot, slotErr = h.SigningSlot()
+	if slotErr != nil {
+		h.stampValidationCooldown(job.inferenceID)
+		h.releaseValidationLease(ctx, job.inferenceID)
+		return
+	}
+	job.validatorSlot = currentSlot
 	var tx *types.DevshardTx
 	var validationTx string
 	switch rec.Status {
 	case types.StatusFinished:
-		// TODO: if this MsgValidation lands after another host has already
-		// challenged the inference, the state machine records participation
-		// without vote weight. Counting that requires a coordinated upgrade.
 		msg := &types.MsgValidation{
 			InferenceId:   job.inferenceID,
 			ValidatorSlot: job.validatorSlot,
@@ -1659,10 +2073,10 @@ func (h *Host) inferenceValidatable(rec *types.InferenceRecord) bool {
 	if rec.Status != types.StatusFinished && rec.Status != types.StatusChallenged {
 		return false
 	}
-	if h.slotIDs[rec.ExecutorSlot] {
+	if h.SlotIDs()[rec.ExecutorSlot] {
 		return false
 	}
-	for slot := range h.slotIDs {
+	for slot := range h.SlotIDs() {
 		if rec.ValidatedBy.IsSet(slot) {
 			return false
 		}
@@ -1701,6 +2115,12 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		return fmt.Errorf("host not configured for sig accumulation (verifier=%v, store=%v)", h.verifier != nil, h.store != nil)
 	}
 
+	// A shared HA store can be ahead of this replica's applied machine. A
+	// durable root alone does not authenticate the signer at that nonce.
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) && nonce > h.sm.LatestNonce() {
+		return fmt.Errorf("gossip nonce %d has not been applied locally", nonce)
+	}
+
 	expected, ok := h.slotToAddr[senderSlot]
 	if !ok {
 		return fmt.Errorf("sender slot %d not in group", senderSlot)
@@ -1720,11 +2140,9 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 	if err != nil {
 		return fmt.Errorf("recover address: %w", err)
 	}
-	if addr != expected {
-		warmKeys := h.sm.WarmKeys()
-		if warmKeys[senderSlot] != addr && !h.sm.CheckWarmKey(addr, expected) {
-			return fmt.Errorf("sig from slot %d: expected %s, got %s", senderSlot, expected, addr)
-		}
+	actors := h.SlotActorsAt(nonce)
+	if !actors.Allows(senderSlot, addr) {
+		return fmt.Errorf("sig from slot %d: expected %s, got %s", senderSlot, expected, addr)
 	}
 
 	// Verify stateHash matches stored record.
@@ -1742,6 +2160,9 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		storeAddr = expected
 	}
 	for _, slot := range h.addrToSlots[storeAddr] {
+		if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) && !actors.Allows(slot, addr) {
+			continue
+		}
 		if err := h.store.AddSignature(h.escrowID, nonce, slot, sig); err != nil {
 			return err
 		}
@@ -1752,11 +2173,11 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 
 // ApplyRecoveredDiffs applies diffs fetched during gossip recovery.
 // Returns GossipSig for each successfully applied nonce.
-func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]gossip.GossipSig, error) {
+func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]types.GossipSig, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	var sigs []gossip.GossipSig
+	var sigs []types.GossipSig
 
 	for _, diff := range diffs {
 		if err := h.applyAndPersistReconciling(ctx, diff); err != nil {
@@ -1764,14 +2185,14 @@ func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]g
 		}
 
 		// Sign state with acceptance check (same path as HandleRequest).
-		stateSig, root, nonce, err := h.signIfAccepted(nil)
+		stateSig, root, nonce, err := h.signIfAccepted(ctx, nil)
 		if err != nil {
 			return sigs, fmt.Errorf("sign recovered state: %w", err)
 		}
 
 		if stateSig != nil && h.store != nil {
-			for slotID := range h.slotIDs {
-				sigs = append(sigs, gossip.GossipSig{
+			for _, slotID := range h.stateSigningSlots(nonce) {
+				sigs = append(sigs, types.GossipSig{
 					Nonce:     nonce,
 					StateHash: root,
 					Sig:       stateSig,
@@ -1794,118 +2215,11 @@ func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]g
 // executor IS reachable. The verifier should already have caught bad payloads
 // before forwarding (defense-in-depth).
 func (h *Host) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, int64, error) {
-	receipt, confirmedAt, job, err := h.challengeReceiptLocked(ctx, inferenceID, payload, diffs)
-	if err != nil || job == nil {
-		return receipt, confirmedAt, err
-	}
-	h.executeAsync(ctx, job)
-	return receipt, confirmedAt, nil
-}
-
-// challengeReceiptLocked applies diffs, checks executor eligibility, and signs
-// the receipt under the mutex. Returns a non-nil ExecuteRequest when async execution is needed.
-func (h *Host) challengeReceiptLocked(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, int64, *devshard.ExecuteRequest, error) {
-	hdr, hdrErr := h.latestHeader(ctx)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	for _, diff := range diffs {
-		if err := h.applyAndPersistReconciling(ctx, diff); err != nil {
-			return nil, 0, nil, fmt.Errorf("apply challenge diff nonce %d: %w", diff.Nonce, err)
-		}
-	}
-
-	rec, ok := h.sm.GetInference(inferenceID)
-	if !ok || rec.Status != types.StatusPending {
-		return nil, 0, nil, nil
-	}
-	if !h.slotIDs[rec.ExecutorSlot] {
-		return nil, 0, nil, nil
-	}
-	if payload == nil {
-		return nil, 0, nil, nil
-	}
-	if err := VerifyPayload(payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, rec.StartedAt); err != nil {
-		return nil, 0, nil, nil
-	}
-
-	confirmedAt := time.Now().Unix()
-	obsH, obsHash := headerStamp(hdr, hdrErr)
-	obsH, obsHash = h.referenceStamp(inferenceID, obsH, obsHash)
-	receiptContent := &types.ExecutorReceiptContent{
-		InferenceId:       inferenceID,
-		PromptHash:        rec.PromptHash,
-		Model:             rec.Model,
-		InputLength:       rec.InputLength,
-		MaxTokens:         rec.MaxTokens,
-		StartedAt:         rec.StartedAt,
-		EscrowId:          h.escrowID,
-		ConfirmedAt:       confirmedAt,
-		ObservedHeight:    obsH,
-		ObservedBlockHash: obsHash,
-	}
-	receiptData, err := proto.Marshal(receiptContent)
+	wires, err := diffWiresFromDiffs(diffs)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("marshal executor receipt: %w", err)
+		return nil, 0, err
 	}
-	sig, err := h.signer.Sign(receiptData)
-	if err != nil {
-		return nil, 0, nil, fmt.Errorf("sign executor receipt: %w", err)
-	}
-
-	var hasConfirmStart, hasFinish bool
-	for _, tx := range h.mempool.Txs() {
-		if cs := tx.GetConfirmStart(); cs != nil && cs.InferenceId == inferenceID {
-			hasConfirmStart = true
-		}
-		if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == inferenceID {
-			hasFinish = true
-		}
-	}
-
-	// Publish MsgConfirmStart the way the SSE path does. To the verifier the
-	// receipt is only a liveness proof and is discarded after the timeout vote,
-	// so without ConfirmStart the inference stays pending and applyFinishInference
-	// rejects the MsgFinishInference this execution produces as an invalid
-	// transition -- the work could never be settled. Only reachable while the
-	// record is still pending, so this cannot confirm an already-started
-	// inference. Skipped when one is already queued to avoid stacking entries
-	// that differ only by confirmed_at.
-	if !hasConfirmStart {
-		h.mempool.Add(MempoolEntry{
-			Tx: &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
-				InferenceId:       inferenceID,
-				ExecutorSig:       sig,
-				ConfirmedAt:       confirmedAt,
-				ObservedHeight:    obsH,
-				ObservedBlockHash: obsHash,
-			}}},
-			ProposedAt: h.sm.LatestNonce(),
-		})
-	}
-
-	// Dedup: return receipt (proves executor alive) but skip execution
-	// if already in-flight or already finished in mempool.
-	if _, dup := h.executing[inferenceID]; dup {
-		return sig, confirmedAt, nil, nil
-	}
-	if hasFinish {
-		return sig, confirmedAt, nil, nil
-	}
-
-	h.executing[inferenceID] = struct{}{}
-
-	job := &devshard.ExecuteRequest{
-		InferenceID: inferenceID,
-		Model:       rec.Model,
-		Prompt:      payload.Prompt,
-		PromptHash:  rec.PromptHash,
-		InputLength: rec.InputLength,
-		MaxTokens:   rec.MaxTokens,
-		EscrowID:    h.escrowID,
-		EpochID:     h.epochID,
-	}
-	return sig, confirmedAt, job, nil
+	return h.ChallengeReceiptWire(ctx, inferenceID, payload, wires, diffs)
 }
 
 func (h *Host) LatestNonce() uint64 {
@@ -1931,8 +2245,42 @@ func (h *Host) checkFinalization(nonce uint64) {
 	if err != nil {
 		return
 	}
+	weight := len(sigs)
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		// Shared rows can have been written by another replica. Validate the
+		// actual signatures before counting participant weight, not row count.
+		if nonce > h.sm.LatestNonce() {
+			return
+		}
+		records, err := h.store.GetDiffs(h.escrowID, nonce, nonce)
+		if err != nil || len(records) != 1 {
+			return
+		}
+		content, err := proto.Marshal(&types.StateSignatureContent{StateRoot: records[0].StateHash, EscrowId: h.escrowID, Nonce: nonce})
+		if err != nil {
+			return
+		}
+		verifier := h.verifier
+		if verifier == nil {
+			verifier = signing.NewSecp256k1Verifier()
+		}
+		actors := h.SlotActorsAt(nonce)
+		counted := make(map[string]bool)
+		weight = 0
+		for slot, sig := range sigs {
+			recovered, err := verifier.RecoverAddress(content, sig)
+			if err != nil || !actors.Allows(slot, recovered) {
+				continue
+			}
+			cold := h.slotToAddr[slot]
+			if !counted[cold] {
+				counted[cold] = true
+				weight += len(h.addrToSlots[cold])
+			}
+		}
+	}
 	threshold := 2*len(h.group)/3 + 1
-	if len(sigs) >= threshold {
+	if weight >= threshold {
 		if err := h.store.MarkFinalized(h.escrowID, nonce); err != nil {
 			logging.Debug("mark finalized failed", "subsystem", "host", "nonce", nonce, "error", err)
 			return
@@ -1951,23 +2299,100 @@ func (h *Host) GetSignatures(nonce uint64) (map[uint32][]byte, error) {
 	return h.store.GetSignatures(h.escrowID, nonce)
 }
 
-// signState marshals StateSignatureContent{root, escrowID, nonce} and signs it.
-func (h *Host) signState(nonce uint64, root []byte) ([]byte, error) {
-	sigContent := &types.StateSignatureContent{
-		StateRoot: root,
-		EscrowId:  h.escrowID,
-		Nonce:     nonce,
+// stateSigningSlots rechecks startup slot ownership against the exact state
+// nonce. A replica can outlive its warm grant or a sequenced nonce revoke.
+// Host membership is immutable; the state machine synchronizes its own reads.
+func (h *Host) stateSigningSlots(nonce uint64) []uint32 {
+	if !types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		return h.sortedSlots
 	}
+	actors := h.SlotActorsAt(nonce)
+	var slots []uint32
+	for _, slot := range h.sortedSigningSlots {
+		if actors.Allows(slot, h.signer.Address()) {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+type mainnetTipObservation struct {
+	header           *blocks.Header
+	receivedAt       time.Time
+	validUntil       time.Time
+	checkpointHeight int64
+	checkpointHash   []byte
+}
+
+// signState marshals StateSignatureContent{root, escrowID, nonce} and signs it.
+// It returns the slots authorized for this signer, never just startup ownership.
+func (h *Host) signState(ctx context.Context, nonce uint64, root []byte, observations ...mainnetTipObservation) ([]byte, []uint32, error) {
+	slots := h.stateSigningSlots(nonce)
+	if len(slots) == 0 {
+		return nil, nil, types.ErrWarmKeyUnconfirmed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var requestTip func() *blocks.Header
+	if len(observations) > 0 {
+		requestTip = func() *blocks.Header { return h.reusableMainnetTip(observations[0], time.Now()) }
+	}
+	if err := h.sm.CheckMainnetHeightFreshnessWithTip(ctx, time.Now(), requestTip); err != nil {
+		return nil, nil, err
+	}
+	sigContent := &types.StateSignatureContent{StateRoot: root, EscrowId: h.escrowID, Nonce: nonce}
 	sigData, err := proto.Marshal(sigContent)
 	if err != nil {
-		return nil, fmt.Errorf("marshal state sig content: %w", err)
+		return nil, nil, fmt.Errorf("marshal state sig content: %w", err)
 	}
-	return h.signer.Sign(sigData)
+	sig, err := h.signer.Sign(sigData)
+	return sig, slots, err
+}
+
+func (h *Host) reusableMainnetTip(observation mainnetTipObservation, now time.Time) *blocks.Header {
+	until := observation.receivedAt.Add(time.Second)
+	if observation.validUntil.Before(until) {
+		until = observation.validUntil
+	}
+	if observation.header == nil || !now.Before(until) {
+		return nil
+	}
+	cp := h.sm.MainnetCheckpoint()
+	if cp.Height != observation.checkpointHeight || !bytes.Equal(cp.Hash, observation.checkpointHash) {
+		return nil
+	}
+	return observation.header
 }
 
 // signProposer marshals msg and signs it, returning the proposer signature.
 func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
-	data, err := proto.Marshal(msg)
+	return h.signProposerContext(context.Background(), msg)
+}
+
+func (h *Host) signProposerContext(ctx context.Context, msg proto.Message) ([]byte, error) {
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var slot uint32
+		switch m := msg.(type) {
+		case *types.MsgFinishInference:
+			slot = m.ExecutorSlot
+		case *types.MsgValidation:
+			slot = m.ValidatorSlot
+		case *types.MsgValidationVote:
+			slot = m.VoterSlot
+		default:
+			return nil, types.ErrWarmKeyUnconfirmed
+		}
+		if !h.signingCandidates[slot] || !h.sm.HostSlotActorsWithContext(ctx, 100*time.Millisecond).Allows(slot, h.signer.Address()) {
+			return nil, types.ErrWarmKeyUnconfirmed
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	data, err := types.CanonicalSignedBytes(msg)
 	if err != nil {
 		return nil, fmt.Errorf("marshal proposer msg: %w", err)
 	}
@@ -1977,7 +2402,7 @@ func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 // VerifyPayload checks that an InferencePayload matches the expected on-chain fields
 // and that those accounting fields cover the actual prompt workload.
 // Used by both executor (signReceipt) and verifier (VerifyRefusedTimeout) paths.
-func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64, startedAt int64) error {
+func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64) error {
 	hash, err := devshard.CanonicalPromptHash(p.Prompt)
 	if err != nil {
 		return fmt.Errorf("%w: %v", types.ErrPromptHashMismatch, err)
@@ -1990,9 +2415,6 @@ func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLe
 	}
 	if p.MaxTokens != maxTokens {
 		return fmt.Errorf("%w: max_tokens %d vs %d", types.ErrPayloadMismatch, p.MaxTokens, maxTokens)
-	}
-	if p.StartedAt != startedAt {
-		return fmt.Errorf("%w: started_at %d vs %d", types.ErrPayloadMismatch, p.StartedAt, startedAt)
 	}
 	if p.Model != model {
 		return fmt.Errorf("%w: model %s vs %s", types.ErrPayloadMismatch, p.Model, model)
@@ -2018,8 +2440,8 @@ func verifyPayloadWorkload(p *InferencePayload) error {
 	if bodyMaxTokens > p.MaxTokens {
 		return fmt.Errorf("%w: prompt max_tokens %d exceeds declared %d", types.ErrPayloadMismatch, bodyMaxTokens, p.MaxTokens)
 	}
-	if p.MaxTokens < completionapi.MinTokensFloor {
-		return fmt.Errorf("%w: declared max_tokens %d below floor %d", types.ErrPayloadMismatch, p.MaxTokens, completionapi.MinTokensFloor)
+	if p.MaxTokens < state.MinReservationTokens {
+		return fmt.Errorf("%w: declared max_tokens %d below floor %d", types.ErrPayloadMismatch, p.MaxTokens, state.MinReservationTokens)
 	}
 	return nil
 }

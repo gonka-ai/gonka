@@ -3,36 +3,58 @@ package bridge
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"common/chain"
 	devshardpkg "devshard"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-const warmKeyMsgTypeGRPC = "/inference.inference.MsgStartInference"
-
-// warmKeyQueryTimeout bounds a single grantee lookup. WarmKeyResolver has no
-// context parameter, so the deadline has to be applied here.
-const warmKeyQueryTimeout = 10 * time.Second
-
-type warmCacheKey struct {
-	host string
-	warm string
-}
+// hostInfoQueryTimeout bounds a single Participant lookup. GetHostInfo has no
+// context parameter, so a stalled chain endpoint would otherwise hold the
+// caller forever.
+const hostInfoQueryTimeout = 10 * time.Second
 
 // GRPCBridge implements MainnetBridge query methods via common/chain gRPC.
-// Notification and action methods return ErrNotImplemented.
+// Notification and action methods return ErrNotImplemented. Its warm-key
+// answers come from the chain's warm-key log through a copy shared by every
+// bridge on the same client (WarmKeys).
 type GRPCBridge struct {
-	client    *chain.Client
-	warmCache sync.Map // warmCacheKey -> bool
+	client   *chain.Client
+	warmKeys *WarmKeyLogCopy
 }
 
 // NewGRPCBridge creates a bridge backed by an existing chain gRPC client.
 func NewGRPCBridge(client *chain.Client) *GRPCBridge {
-	return &GRPCBridge{client: client}
+	return &GRPCBridge{client: client, warmKeys: sharedWarmKeyCopy(client)}
+}
+
+// WarmKeys is the bridge's grant source: the copy of the chain's warm-key
+// log.
+func (b *GRPCBridge) WarmKeys() *WarmKeyLogCopy {
+	if b == nil {
+		return nil
+	}
+	return b.warmKeys
+}
+
+// LiveWarmKeys implements WarmKeyGrantSource.
+func (b *GRPCBridge) LiveWarmKeys(granter string) ([]WarmKeyEntry, error) {
+	if b == nil || b.warmKeys == nil {
+		return nil, fmt.Errorf("grpc bridge: chain client is nil")
+	}
+	return b.warmKeys.LiveWarmKeys(granter)
+}
+
+// WarmKeyEntry implements WarmKeyGrantSource.
+func (b *GRPCBridge) WarmKeyEntry(granter string, id uint64) (WarmKeyEntry, bool, error) {
+	if b == nil || b.warmKeys == nil {
+		return WarmKeyEntry{}, false, fmt.Errorf("grpc bridge: chain client is nil")
+	}
+	return b.warmKeys.WarmKeyEntry(granter, id)
 }
 
 // NewGRPCBridgeFromURL dials grpcURL and returns a bridge on direct gRPC only.
@@ -66,7 +88,7 @@ func (b *GRPCBridge) GetEscrow(escrowID string) (*EscrowInfo, error) {
 	resp, err := b.client.InferenceQueryClient().DevshardEscrow(context.Background(),
 		&inferencetypes.QueryGetDevshardEscrowRequest{Id: id})
 	if err != nil {
-		return nil, fmt.Errorf("DevshardEscrow %s: %w", escrowID, err)
+		return nil, ClassifyQueryError(fmt.Errorf("DevshardEscrow %s: %w", escrowID, err))
 	}
 	if resp == nil || !resp.Found || resp.Escrow == nil {
 		return nil, ErrEscrowNotFound
@@ -79,10 +101,15 @@ func (b *GRPCBridge) GetHostInfo(address string) (*HostInfo, error) {
 	if b == nil || b.client == nil {
 		return nil, fmt.Errorf("grpc bridge: chain client is nil")
 	}
-	resp, err := b.client.InferenceQueryClient().Participant(context.Background(),
+	ctx, cancel := context.WithTimeout(context.Background(), hostInfoQueryTimeout)
+	defer cancel()
+	resp, err := b.client.InferenceQueryClient().Participant(ctx,
 		&inferencetypes.QueryGetParticipantRequest{Index: address})
+	if status.Code(err) == codes.NotFound {
+		return nil, fmt.Errorf("participant %s: %w", address, ErrParticipantNotFound)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("Participant %s: %w", address, err)
+		return nil, ClassifyQueryError(fmt.Errorf("Participant %s: %w", address, err))
 	}
 	if resp == nil || resp.Participant.Address == "" {
 		return nil, ErrParticipantNotFound
@@ -120,37 +147,15 @@ func (b *GRPCBridge) GetValidationThreshold(epochID uint64, modelID string) (*De
 	}, nil
 }
 
+// VerifyWarmKey reports whether warmAddress holds a live warm-key grant from
+// validatorAddress, from the log copy. It is the local-admission answer; a
+// key becomes a consensus actor only through a MsgWarmKeyBind the hosts
+// confirm against the same log.
 func (b *GRPCBridge) VerifyWarmKey(warmAddress, validatorAddress string) (bool, error) {
-	if b == nil || b.client == nil {
+	if b == nil || b.warmKeys == nil {
 		return false, fmt.Errorf("grpc bridge: chain client is nil")
 	}
-	key := warmCacheKey{host: validatorAddress, warm: warmAddress}
-	if cached, ok := b.warmCache.Load(key); ok {
-		return cached.(bool), nil
-	}
-
-	// Callers reach this from state-machine apply while holding session locks,
-	// so an unresponsive node must not stall the escrow indefinitely.
-	ctx, cancel := context.WithTimeout(context.Background(), warmKeyQueryTimeout)
-	defer cancel()
-	resp, err := b.client.InferenceQueryClient().GranteesByMessageType(ctx,
-		&inferencetypes.QueryGranteesByMessageTypeRequest{
-			GranterAddress: validatorAddress,
-			MessageTypeUrl: warmKeyMsgTypeGRPC,
-		})
-	if err != nil {
-		return false, fmt.Errorf("GranteesByMessageType: %w", err)
-	}
-
-	found := false
-	for _, g := range resp.GetGrantees() {
-		if g.GetAddress() == warmAddress {
-			found = true
-			break
-		}
-	}
-	b.warmCache.Store(key, found)
-	return found, nil
+	return IsWarmKeyLive(b.warmKeys, validatorAddress, warmAddress, time.Now())
 }
 
 func (b *GRPCBridge) OnEscrowCreated(_ EscrowInfo) error {
@@ -167,4 +172,22 @@ func (b *GRPCBridge) OnSettlementFinalized(_ string) error {
 
 func (b *GRPCBridge) SubmitDisputeState(_ string, _ []byte, _ uint64, _ map[uint32][]byte) error {
 	return ErrNotImplemented
+}
+
+// WarmKeyEntryAtHeight preserves the log copy's completeness guarantee through
+// the public bridge used by gateway sessions.
+func (b *GRPCBridge) WarmKeyEntryAtHeight(granter string, id uint64, height int64) (WarmKeyEntry, bool, error) {
+	if b == nil || b.warmKeys == nil {
+		return WarmKeyEntry{}, false, ErrChainUnavailable
+	}
+	return b.warmKeys.WarmKeyEntryAtHeight(granter, id, height)
+}
+
+var _ WarmKeyHeightSource = (*GRPCBridge)(nil)
+
+func (b *GRPCBridge) WarmKeyLogAtHeight(granter string, height int64) (map[uint64]WarmKeyEntry, error) {
+	if b == nil || b.warmKeys == nil {
+		return nil, ErrChainUnavailable
+	}
+	return b.warmKeys.WarmKeyLogAtHeight(granter, height)
 }

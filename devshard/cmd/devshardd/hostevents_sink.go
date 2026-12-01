@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,33 +36,117 @@ type escrowWarmSink struct {
 	store     devshardstorage.Storage
 	log       *slog.Logger
 	onSettled func(escrowID string) error
+	localAddr string
+	// warmKeys is the host's copy of the chain's warm-key log; nil when the
+	// bridge keeps none (tests).
+	warmKeys *bridge.WarmKeyLogCopy
 
 	mu            sync.Mutex
 	lastRehydrate time.Time
 }
 
-func newEscrowWarmSink(b bridge.MainnetBridge, store devshardstorage.Storage, log *slog.Logger, onSettled func(string) error) *escrowWarmSink {
+func newEscrowWarmSink(b bridge.MainnetBridge, store devshardstorage.Storage, log *slog.Logger, onSettled func(string) error, localAddr string) *escrowWarmSink {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &escrowWarmSink{bridge: b, store: store, log: log, onSettled: onSettled}
+	return &escrowWarmSink{bridge: b, store: store, log: log, onSettled: onSettled, localAddr: localAddr}
+}
+
+// withWarmKeys gives the sink the copy that warm-key events feed.
+func (s *escrowWarmSink) withWarmKeys(cp *bridge.WarmKeyLogCopy) *escrowWarmSink {
+	s.warmKeys = cp
+	return s
+}
+
+// OnWarmKeyEvent applies one warm-key log entry to the copy. The copy is
+// append-only, so an entry is only ever added or ended.
+func (s *escrowWarmSink) OnWarmKeyEvent(entry bridge.WarmKeyEntry) error {
+	if s.warmKeys == nil {
+		return nil
+	}
+	s.warmKeys.Apply(entry)
+	return nil
 }
 
 // WarmEscrow fetches escrow metadata from chain and caches it for lazy bind.
 func (s *escrowWarmSink) WarmEscrow(escrowID string) error {
 	info, err := s.bridge.GetEscrow(escrowID)
+	if errors.Is(err, bridge.ErrEscrowNotFound) {
+		// A retained creation can outlive its escrow: block PoC epochs and
+		// escrow effective epochs differ. Warming is only a cache hint. A node
+		// behind the event may also answer NotFound; lazy bind will fetch it
+		// later, so this must not finalize a potentially live session.
+		s.log.Debug("hostevents: skipping warm of absent escrow", "escrow_id", escrowID)
+		if err := s.store.DeleteEscrowCache(escrowID); err != nil {
+			return fmt.Errorf("drop absent escrow cache %s: %w", escrowID, err)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("warm escrow %s: %w", escrowID, err)
 	}
+	return s.WarmFromInfo(info)
+}
+
+// WarmFromInfo writes the already-fetched escrow into escrow_cache. Chain
+// websocket Subscribe calls this with the GetEscrow it already paid for so
+// the create event is not thrown away. Does not start a host or stamp a
+// runtime version.
+func (s *escrowWarmSink) WarmFromInfo(info *bridge.EscrowInfo) error {
+	if info == nil {
+		return fmt.Errorf("warm escrow: nil info")
+	}
 	if info.Settled {
-		s.log.Debug("hostevents: skipping warm of settled escrow", "escrow_id", escrowID)
-		return s.OnEscrowSettled(escrowID)
+		s.log.Debug("hostevents: skipping warm of settled escrow", "escrow_id", info.EscrowID)
+		return s.OnEscrowSettled(info.EscrowID)
 	}
-	if err := s.store.PutEscrowCache(devshardbridge.EscrowCacheFromInfo(info)); err != nil {
-		return fmt.Errorf("cache escrow %s: %w", escrowID, err)
+	row := devshardbridge.EscrowCacheFromInfo(info)
+	if slotContains(info.Slots, s.localAddr) {
+		row.SlotURLs = s.slotURLs(info.Slots)
 	}
-	s.log.Debug("hostevents: warmed escrow into cache", "escrow_id", escrowID, "epoch_id", info.EpochID)
+	if err := s.store.PutEscrowCache(row); err != nil {
+		return fmt.Errorf("cache escrow %s: %w", info.EscrowID, err)
+	}
+	s.log.Debug("hostevents: warmed escrow into cache", "escrow_id", info.EscrowID, "epoch_id", info.EpochID, "slot_urls", len(row.SlotURLs))
 	return nil
+}
+
+func (s *escrowWarmSink) slotURLs(slots []string) map[string]string {
+	if s.bridge == nil || len(slots) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(slots))
+	for _, addr := range slots {
+		info, err := s.bridge.GetHostInfo(addr)
+		if err != nil {
+			s.log.Debug("hostevents: GetHostInfo during warm", "address", addr, "error", err)
+			continue
+		}
+		if info == nil {
+			continue
+		}
+		url := strings.TrimSpace(info.URL)
+		if url == "" {
+			continue
+		}
+		out[addr] = url
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func slotContains(slots []string, addr string) bool {
+	if addr == "" {
+		return false
+	}
+	for _, slot := range slots {
+		if slot == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // OnEscrowSettled drops the warm cache row and finalizes any live session so a
@@ -92,6 +178,11 @@ func (s *escrowWarmSink) OnEscrowSettled(escrowID string) error {
 // Warm cache rows are deliberately not rebuilt here: lazy bind still falls back
 // to a live chain fetch, and subsequent escrow-created events refill them.
 func (s *escrowWarmSink) RehydrateOpenEscrows() {
+	// Events may have been lost in the gap: every granter's copy is reloaded
+	// from the chain on its next use.
+	if s.warmKeys != nil {
+		s.warmKeys.Reset()
+	}
 	if s.store == nil {
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -348,13 +349,10 @@ func (s *Server) logOutboundHeightSync(sec *heightsync.HeightSyncSection, nonce 
 	}
 	prefix := heightSyncHashPrefix(sec.MainnetBlockHashHex)
 	var localH int64
-	if s.heightSyncLogOracle != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		hdr, err := s.heightSyncLogOracle.Latest(ctx)
-		cancel()
-		if err == nil && hdr != nil {
-			localH = hdr.Height
-		}
+	if oracle, ok := s.heightSyncLogOracle.(interface {
+		StaleDetails() (bool, int64, int64, bool)
+	}); ok {
+		_, _, localH, _ = oracle.StaleDetails()
 	}
 	delta := sec.MainnetHeight - localH
 	logging.Debug("heightsync: emit",
@@ -456,9 +454,6 @@ type heightSyncSeedResponse struct {
 // HandleHeightSync emits one host Anchor (ForceAnchor) for courier cache seeding.
 // Requires WithHeightSync (seed RPC defaults on); escrow owner only.
 func (s *Server) HandleHeightSync(c echo.Context) error {
-	if s.heightSync == nil || !s.heightSyncSeedRPC {
-		return echo.NewHTTPError(http.StatusNotFound, "height-sync seed RPC disabled")
-	}
 	sender, err := getSender(c)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "missing sender")
@@ -471,12 +466,29 @@ func (s *Server) HandleHeightSync(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
 
+	sec, err := s.ServeSeedHeightSync(c.Request().Context())
+	if err != nil {
+		if errors.Is(err, ErrHeightSyncSeedDisabled) {
+			return echo.NewHTTPError(http.StatusNotFound, err.Error())
+		}
+		return err
+	}
+	return writeJSON(c, http.StatusOK, heightSyncSeedResponse{HeightSync: sec})
+}
+
+// ServeSeedHeightSync is the transport-neutral core behind POST .../height-sync
+// and SessionService.SeedHeightSync. Callers enforce owner-only.
+func (s *Server) ServeSeedHeightSync(ctx context.Context) (*heightsync.HeightSyncSection, error) {
+	if s.heightSync == nil || !s.heightSyncSeedRPC {
+		return nil, ErrHeightSyncSeedDisabled
+	}
+
 	h := heightsync.DecideHints{
-		Nonce:              0, // seed consumes no session nonce
+		Nonce:              0,
 		ForceAnchor:        true,
 		OriginatorSenderID: s.host.Signer().Address(),
 	}
-	sec, dErr, oracleMiss := s.heightSync.Decide(c.Request().Context(), h)
+	sec, dErr, oracleMiss := s.heightSync.Decide(ctx, h)
 	if oracleMiss {
 		heightsync.IncOracleFailure(s.host.Signer().Address())
 	}
@@ -491,14 +503,14 @@ func (s *Server) HandleHeightSync(c echo.Context) error {
 		if !s.attachResponseOriginSignature(sec, h.Nonce) {
 			logging.Info("heightsync: seed RPC unsigned omit",
 				heightsync.LogFieldSubsystem, "heightsync",
-				"escrow", sessionID,
+				"escrow", s.host.EscrowID(),
 				"oracle_miss", oracleMiss)
 			s.logOutboundHeightSync(nil, h.Nonce)
-			return writeJSON(c, http.StatusOK, heightSyncSeedResponse{})
+			return nil, nil
 		}
 		signed = true
 		s.logOutboundHeightSync(sec, h.Nonce)
-		s.recordOutboundAnchorIfAnchor(sec, c.Request().Method+" "+c.Path())
+		s.recordOutboundAnchorIfAnchor(sec, "POST /height-sync")
 	}
 	height := int64(0)
 	hashLen := 0
@@ -508,12 +520,12 @@ func (s *Server) HandleHeightSync(c echo.Context) error {
 	}
 	logging.Info("heightsync: seed RPC",
 		heightsync.LogFieldSubsystem, "heightsync",
-		"escrow", sessionID,
+		"escrow", s.host.EscrowID(),
 		"oracle_miss", oracleMiss,
 		"signed", signed,
 		"height", height,
 		"hash_hex_len", hashLen)
-	return writeJSON(c, http.StatusOK, heightSyncSeedResponse{HeightSync: sec})
+	return sec, nil
 }
 
 // SetHeightSyncOriginSigner overrides the signer used for outbound response
@@ -548,6 +560,10 @@ func (s *Server) attachResponseOriginSignature(sec *heightsync.HeightSyncSection
 }
 
 func (s *Server) recordEnvelopeBindingRequest(c echo.Context, req host.HostRequest, sec *heightsync.HeightSyncSection, oracleHdr *blocks.Header) {
+	s.recordEnvelopeBinding(req, sec, oracleHdr, requestLegEvidenceFromContext(c, s.host.EscrowID()))
+}
+
+func (s *Server) recordEnvelopeBinding(req host.HostRequest, sec *heightsync.HeightSyncSection, oracleHdr *blocks.Header, evidence *heightsync.RequestLegEvidence) {
 	if s == nil || s.heightSyncMarks == nil || sec == nil {
 		return
 	}
@@ -564,18 +580,66 @@ func (s *Server) recordEnvelopeBindingRequest(c echo.Context, req host.HostReque
 		Txs:          txs,
 		Sec:          sec,
 		LocalAligned: local,
-		RequestLeg:   requestLegEvidenceFromContext(c, s.host.EscrowID()),
+		RequestLeg:   evidence,
 	}, heightsync.DefaultHeartbeatConfig())
 	s.heightSyncMarks.AppendAll(marks)
 }
 
-func (s *Server) recordEnvelopeBindingResponse(nonce uint64, sec *heightsync.HeightSyncSection) {
+func responseHeightAcks(sec *heightsync.HeightSyncSection, signed, pending []*types.DevshardTx, slots map[uint32]bool) map[*types.DevshardTx]struct{} {
+	paired := make(map[*types.DevshardTx]struct{}, len(signed))
+	for _, tx := range signed {
+		paired[tx] = struct{}{}
+	}
+	height, hash, ok := heightsync.SectionObserved(sec)
+	if ok {
+		for _, tx := range pending {
+			ack := tx.GetHeightAck()
+			if ack != nil && slots[ack.SlotId] && ack.ObservedHeight == height && bytes.Equal(ack.ObservedBlockHash, hash) {
+				paired[tx] = struct{}{}
+			}
+		}
+	}
+	return paired
+}
+
+// Keep the host's acknowledgments paired with the anchor that was already
+// sent. A concurrent acknowledgment stays queued for a subsequent response.
+// Relayed acknowledgments belong to another slot and carry no binding here.
+func retainAnchoredResponseAcks(txs []*types.DevshardTx, anchored map[*types.DevshardTx]struct{}, slots map[uint32]bool) []*types.DevshardTx {
+	kept := txs[:0]
+	for _, tx := range txs {
+		if ack := tx.GetHeightAck(); ack != nil && slots[ack.SlotId] {
+			if _, paired := anchored[tx]; !paired {
+				continue
+			}
+		}
+		kept = append(kept, tx)
+	}
+	return kept
+}
+
+func (s *Server) responseAnchorCompatibleWithAcks(sec *heightsync.HeightSyncSection, txs []*types.DevshardTx) bool {
+	height, hash, ok := heightsync.SectionObserved(sec)
+	if !heightsync.IsAnchorSection(sec) || !ok {
+		return true
+	}
+	for _, tx := range txs {
+		ack := tx.GetHeightAck()
+		if ack != nil && heightsync.StampPresent(ack.ObservedBlockHash) &&
+			!s.host.HeightAckMatchesAnchor(ack, height, hash) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) recordEnvelopeBindingResponse(nonce uint64, sec *heightsync.HeightSyncSection, txs []*types.DevshardTx) {
 	if s == nil || s.heightSyncMarks == nil || sec == nil {
 		return
 	}
 	marks := heightsync.CheckEnvelopeBinding(heightsync.LogPlaneInput{
 		Nonce: nonce,
-		Txs:   s.host.MempoolTxs(),
+		Txs:   txs,
 		Sec:   sec,
 	}, heightsync.DefaultHeartbeatConfig())
 	s.heightSyncMarks.AppendAll(marks)

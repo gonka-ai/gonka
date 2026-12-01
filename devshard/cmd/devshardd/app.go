@@ -12,20 +12,27 @@ import (
 
 	"common/chain"
 	"common/chainoracle/blocks"
+	"common/chainoracle/blocks/observer"
 	"common/httpguard"
 	mlnodeclient "common/nodemanager"
 	commrc "common/runtimeconfig"
 	"common/storage/payloads"
+	"common/vocabulary"
 	devshardpkg "devshard"
+	shardbridge "devshard/bridge"
+	"devshard/chainoracle/blocks/headertime"
 	devshardbridge "devshard/cmd/devshardd/bridge"
 	"devshard/cmd/devshardd/events"
 	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 	chaintx "devshard/cmd/devshardd/tx"
+	"devshard/host"
 	"devshard/hostevents"
 	"devshard/runtimeparams"
+	devshardserver "devshard/server"
 	"devshard/signing"
 	devshardstorage "devshard/storage"
+	"devshard/transport"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -120,12 +127,25 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 	e := buildServer(lifecycle)
 	var admin *echo.Echo
 	if cfg.AdminAddr != "" {
-		admin = buildAdminServer(lifecycle, manager.StorageReady, manager.StorageProof, manager.RecoveryProgressSnapshot)
+		admin = buildAdminServer(lifecycle, manager.StorageReady, manager.StorageProof, manager.RecoveryProgressSnapshot, func() {
+			// Stop taking leases before the peers close, and cancel fetches
+			// still on those peers. A validation that already has the
+			// payload keeps its context and may vote.
+			host.StopValidationEnqueue()
+			transport.ReleaseOutboundPeerConns()
+			manager.ClosePeerRPC()
+		})
 	}
 	manager.Register(e.Group(""))
+	startMemoryLog(ctx, manager)
 	chainRuntime.chainEvents.OnReady(func(ready bool) {
 		lifecycle.SetReady(ready)
 		manager.SetCometConnected(ready)
+		if ready {
+			if p := manager.HostEventPoller(); p != nil {
+				p.OnCometConnected()
+			}
+		}
 	})
 	var adminServer appHTTPServer
 	if admin != nil {
@@ -133,7 +153,7 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 	}
 
 	return &devshardApp{
-		server:        e,
+		server:        h2cPublicServer{e},
 		adminServer:   adminServer,
 		adminAddr:     cfg.AdminAddr,
 		chainEvents:   chainRuntime.chainEvents,
@@ -171,7 +191,16 @@ func buildChainRuntime(ctx context.Context, nodeConfig ChainNodeConfig) (*chainR
 		return nil, fmt.Errorf("chain id: %w", err)
 	}
 
-	identity, err := newChainIdentity(chainClient, apiAccount, kr)
+	infoPath, err := signerInfoPath(nodeConfig, apiAccount.SignerRecord.Name)
+	if err != nil {
+		return nil, fmt.Errorf("keyring file: %w", err)
+	}
+	payloadSigner, err := signing.NewCachedCosmosSigner(kr, apiAccount.SignerRecord.Name, infoPath)
+	if err != nil {
+		return nil, fmt.Errorf("payload signer: %w", err)
+	}
+
+	identity, err := newChainIdentity(chainClient, apiAccount, payloadSigner)
 	if err != nil {
 		return nil, fmt.Errorf("chain identity: %w", err)
 	}
@@ -186,7 +215,10 @@ func buildChainRuntime(ctx context.Context, nodeConfig ChainNodeConfig) (*chainR
 		return nil, fmt.Errorf("tx manager: %w", err)
 	}
 
-	chainEvents := newChainEventBridge(ctx, nodeConfig.ChainRpcUrl, chainClient, chaintx.NewDisputeSubmitter(txMgr))
+	chainEvents, err := newChainEventBridge(ctx, nodeConfig.ChainRpcUrl, chainClient, chaintx.NewDisputeSubmitter(txMgr))
+	if err != nil {
+		return nil, fmt.Errorf("chain events: %w", err)
+	}
 	return &chainRuntime{
 		client:      chainClient,
 		identity:    identity,
@@ -265,7 +297,8 @@ func buildHostManager(
 	chainParams := paramsSetup.Provider
 	mlNodeMgr := buildMLNodeManager(ctx)
 	mlNodeCapacity := buildMLNodeCapacityCache(ctx, mlClient)
-	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase)
+	vocabularySizes := vocabulary.NewResolver(chainBridge)
+	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)
@@ -278,17 +311,21 @@ func buildHostManager(
 		"hostname", leaseOwner.Hostname,
 	)
 
+	hostInfoCached := shardbridge.NewCachingHostInfo(chainBridge)
 	thresholds := inference.NewValidationThresholdResolver(paramsSetup.Provider, chainBridge)
 	validator := inference.NewValidator(
-		chainBridge,
+		hostInfoCached,
 		chainRuntime.identity,
 		eng,
 		phase,
 		cfg.RuntimeVersion,
 		chainParams,
 		thresholds,
+		vocabularySizes,
 		cfg.VoteFalseOnFetchFailure,
 	)
+	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
+	closers.Add(validator.ClosePayloadClients)
 
 	innerStore, err := devshardstorage.NewStorage(ctx, cfg.DataDir)
 	if err != nil {
@@ -296,14 +333,19 @@ func buildHostManager(
 	}
 	store := devshardstorage.NewManagedStorage(innerStore, sessionEpochRetain, chainParams)
 	closers.Add(func() { _ = store.Close() })
+	if credits, ok := devshardstorage.AsValidationCreditStore(store); ok {
+		eng.UseSharedValidationCredits(credits, instanceAddr)
+		slog.Info("devshardd: validation credits are shared across replicas", "participant", instanceAddr)
+	}
 
 	leaseValidator := inference.NewLeaseValidator(validator, phase, store, leaseOwner, cfg.ValidationLeaseTTL)
 
 	// warmBridge lets lazy bind fall back to escrow_cache (populated by the
 	// host-events long-poll warm) when the live chain escrow query is
-	// unavailable. Only the session/bind read path is cache-aware; validation
-	// and settlement keep using the live chainBridge.
-	warmBridge := devshardbridge.NewCachingEscrowBridge(chainBridge, store, slog.Default())
+	// unavailable. Only the session/bind read path is cache-aware for GetEscrow;
+	// settlement keep using the live chainBridge. GetHostInfo is a 1-minute
+	// Participant URL cache shared with validation.
+	warmBridge := devshardbridge.NewCachingEscrowBridge(hostInfoCached, store, slog.Default())
 
 	manager := session.NewHostManager(
 		store,
@@ -316,13 +358,15 @@ func buildHostManager(
 		payloadStore,
 		chainRuntime.identity,
 	)
+	manager.SetWarmKeyGrantSource(chainBridge)
 	manager.SetAvailabilityProvider(availabilityTracker)
 	manager.SetMaxNonceProvider(runtimeparams.MaxNonceFromSnapshot(chainParams))
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))
 	manager.SetBinaryVersion(cfg.BinaryLogVersion)
-	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient()); err != nil {
+	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient(), cfg.Node.ChainRpcUrl); err != nil {
 		return nil, fmt.Errorf("height sync oracle: %w", err)
 	}
+	manager.AttachHeaderTimeCache(ctx, filepath.Join(cfg.DataDir, headertime.SQLiteFileName))
 	closers.Add(manager.CloseHeightSync)
 	chainBridge.OnSettlementFinalizedHandler(manager.HandleSettlementFinalized)
 
@@ -330,6 +374,7 @@ func buildHostManager(
 	// epoch callbacks first. Do not use manager.Close(): store close and
 	// height-sync close are already on this stack.
 	closers.Add(manager.CloseHosts)
+	closers.Add(manager.ClosePeerRPC)
 
 	// Single epoch clock: runtime-config OnEpochChange (dapi long-poll or
 	// chain-poll fallback) advances phase + managed-storage horizon, then
@@ -373,7 +418,8 @@ func buildHostManager(
 		store.Start()
 	}
 
-	startHostEventsWarm(ctx, cfg, chainBridge, mlClient, store, manager.HandleSettlementFinalized, closers)
+	poller, startPoller := startHostEventsWarm(ctx, cfg, chainBridge, hostInfoCached, mlClient, store, manager.HandleSettlementFinalized, instanceAddr, manager.HeaderTimes(), manager.SetHostEventPoller, closers)
+	chainRuntime.chainEvents.ListenWarmKeys(poller)
 
 	// Recovery used to run inline here, so a host with a large backlog kept the
 	// listener closed and answered 502 until every session was rebuilt. Run it
@@ -406,42 +452,78 @@ func buildHostManager(
 			"chain_id", e.ChainID)
 		manager.ObserveChainHeader(blocks.HashOnlyHeader(e.BlockHeight, e.Time, e.ChainID, e.BlockHash))
 	})
+	// Latest header first. chainEvents.Start subscribes after buildHostManager returns.
+	manager.SeedHeaderTimes(ctx)
+	startPoller()
 
 	return manager, nil
 }
 
-// startHostEventsWarm launches the DAPI GetHostEvents long-poll consumer that
-// prefetches escrow metadata into escrow_cache (PR #1443). It is a no-op when
-// disabled, and the loop also stops cleanly against an old dapi that returns
-// Unimplemented, leaving lazy escrow create as the fallback.
+// startHostEventsWarm registers directory warm on chain escrow-created
+// and starts the shared host-event poller. DEVSHARD_HOST_EVENTS_ENABLED
+// only removes the escrow kinds. The poller, block sink, and warm-key sink
+// run either way. Neither path starts a host or stamps a runtime version.
 func startHostEventsWarm(
 	ctx context.Context,
 	cfg runtimeConfig,
 	chainBridge *devshardbridge.ChainBridge,
+	queryBridge shardbridge.MainnetBridge,
 	mlClient *mlnodeclient.Client,
 	store devshardstorage.Storage,
 	onSettled func(escrowID string) error,
+	localAddr string,
+	headers *headertime.Source,
+	attachPoller func(*hostevents.Poller),
 	closers *closeStack,
-) {
-	if !cfg.HostEventsEnabled {
-		slog.Info("hostevents: escrow long-poll warm disabled (DEVSHARD_HOST_EVENTS_ENABLED=false)")
-		return
+) (*hostevents.Poller, func()) {
+	if queryBridge == nil {
+		queryBridge = chainBridge
 	}
-	sink := newEscrowWarmSink(chainBridge, store, slog.Default(), onSettled)
+	sink := newEscrowWarmSink(queryBridge, store, slog.Default(), onSettled, localAddr).withWarmKeys(chainBridge.WarmKeys())
+	chainBridge.OnEscrowCreatedHandler(func(info shardbridge.EscrowInfo) error {
+		return sink.WarmFromInfo(&info)
+	})
+	if !cfg.HostEventsEnabled {
+		slog.Info("hostevents: escrow kinds omitted (DEVSHARD_HOST_EVENTS_ENABLED=false); block and warm-key polls still run")
+	}
+	var holes hostevents.HoleReader
+	if rpc := cfg.Node.ChainRpcUrl; rpc != "" {
+		if o, err := observer.NewTendermint(observer.TendermintConfig{RPCURL: rpc}); err != nil {
+			slog.Warn("hostevents: header reader unavailable", "err", err, "rpc", rpc)
+		} else {
+			holes = o
+		}
+	}
 	hostCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	closers.Add(func() {
-		cancel()
-		<-done
-	})
-	go func() {
-		defer close(done)
-		slog.Info("hostevents: starting escrow long-poll warm", "node_manager_addr", cfg.NodeManagerAddr)
-		hostevents.Run(hostCtx, hostevents.Config{
-			Client: mlClient.NodeManagerClient(),
-			Log:    slog.Default(),
-		}, sink)
-	}()
+	slog.Info("hostevents: starting poller", "node_manager_addr", cfg.NodeManagerAddr, "escrow", cfg.HostEventsEnabled)
+	cfgPoll := hostevents.PollerConfig{
+		Config:         hostevents.Config{Log: slog.Default()},
+		Source:         headers,
+		IncludeEscrow:  cfg.HostEventsEnabled,
+		BlocksVerified: true,
+		Escrow:         sink,
+		Warm:           chainBridge.WarmKeys(),
+		TrustWarmFeed:  mlClient != nil,
+		Holes:          holes,
+	}
+	if mlClient != nil {
+		cfgPoll.Client = mlClient.NodeManagerClient()
+	}
+	p := hostevents.NewPoller(cfgPoll)
+	if attachPoller != nil {
+		attachPoller(p)
+	}
+	return p, func() {
+		closers.Add(func() {
+			cancel()
+			<-done
+		})
+		go func() {
+			defer close(done)
+			p.Run(hostCtx)
+		}()
+	}
 }
 
 const availabilitySeedTimeout = 3 * time.Second
@@ -475,6 +557,15 @@ type appHTTPServer interface {
 	Shutdown(context.Context) error
 }
 
+// h2cPublicServer is the session listen. versiond dials that port with
+// http2.Transport. StartH2C enables cleartext HTTP/2 on the Server so
+// Shutdown waits for in-flight streams.
+type h2cPublicServer struct{ *echo.Echo }
+
+func (s h2cPublicServer) Start(address string) error {
+	return devshardserver.StartH2C(s.Echo, address)
+}
+
 func (a *devshardApp) Run(ctx context.Context) error {
 	defer a.close()
 
@@ -486,7 +577,8 @@ func (a *devshardApp) Run(ctx context.Context) error {
 		chainEventsErrCh <- a.chainEvents.Start(appCtx)
 	}()
 
-	addr := fmt.Sprintf(":%d", a.port)
+	// Loopback only. versiond dials 127.0.0.1; the port is not a published hop.
+	addr := fmt.Sprintf("127.0.0.1:%d", a.port)
 	type serverError struct {
 		name string
 		err  error

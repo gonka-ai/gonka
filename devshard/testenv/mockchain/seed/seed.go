@@ -8,6 +8,7 @@ import (
 	"devshard/signing"
 	"devshard/testenv/config"
 	"devshard/testenv/mockchain/store"
+	devshardtypes "devshard/types"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"gopkg.in/yaml.v3"
@@ -68,14 +69,15 @@ func Defaults() *store.Store {
 		GranterAddress: host,
 		MessageTypeURL: "/inference.inference.MsgStartInference",
 	}] = []inferencetypes.Grantee{{Address: warm}}
+	s.SyncWarmKeyLog()
 	s.EpochGroupData[store.EpochGroupKey{EpochIndex: 1, ModelID: "test-model"}] = &inferencetypes.EpochGroupData{
 		EpochIndex: 1,
 		ModelId:    "test-model",
 		ModelSnapshot: &inferencetypes.Model{
 			Id: "test-model",
 			ValidationThreshold: &inferencetypes.Decimal{
-				Value:    50,
-				Exponent: 0,
+				Value:    config.DefaultValidationThresholdValue,
+				Exponent: config.DefaultValidationThresholdExponent,
 			},
 		},
 	}
@@ -224,6 +226,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 			MessageTypeURL: g.MessageTypeURL,
 		}] = grantees
 	}
+	s.SyncWarmKeyLog()
 
 	for _, eg := range f.EpochGroups {
 		if eg.ModelID == "" {
@@ -233,9 +236,9 @@ func FromFile(f *config.File) (*store.Store, error) {
 		if epoch == 0 {
 			epoch = s.Epoch.Index
 		}
-		val := eg.ValidationThreshold
+		val, exponent := eg.ValidationThreshold, eg.ValidationExponent
 		if val == 0 {
-			val = 50
+			val, exponent = config.DefaultValidationThresholdValue, config.DefaultValidationThresholdExponent
 		}
 		s.EpochGroupData[store.EpochGroupKey{EpochIndex: epoch, ModelID: eg.ModelID}] = &inferencetypes.EpochGroupData{
 			EpochIndex: epoch,
@@ -244,7 +247,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 				Id: eg.ModelID,
 				ValidationThreshold: &inferencetypes.Decimal{
 					Value:    val,
-					Exponent: eg.ValidationExponent,
+					Exponent: exponent,
 				},
 			},
 		}
@@ -258,6 +261,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 	} else {
 		s.InitNextPocStart()
 	}
+	s.MainnetProofs = devshardtypes.RequiresMainnetHeightProof(f.Versiond.VersionName)
 	s.InitAfterLoad()
 	return s, nil
 }
