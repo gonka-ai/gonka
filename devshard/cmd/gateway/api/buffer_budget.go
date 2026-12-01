@@ -56,13 +56,21 @@ func (b *BufferBudget) giveBackLocked(bytes int64) {
 }
 
 type callerShare struct {
-	budget *BufferBudget
-	caller string
-	limit  int64
+	budget   *BufferBudget
+	caller   string
+	limit    int64
+	reserved int64
+	held     int64
 }
 
 func (b *BufferBudget) forCaller(caller string, limit int64) *callerShare {
 	return &callerShare{budget: b, caller: caller, limit: limit}
+}
+
+// withReserve keeps the last reserved bytes of the budget for a request that is its caller's only body in flight, so callers already holding bodies cannot starve the admin key or an idle caller.
+func (s *callerShare) withReserve(reserved int64) *callerShare {
+	s.reserved = reserved
+	return s
 }
 
 func (s *callerShare) reserve(bytes int64) error {
@@ -75,7 +83,7 @@ func (s *callerShare) reserve(bytes int64) error {
 	if s.overShareLocked(bytes) {
 		return ErrCallerBodyShareFull
 	}
-	if !b.fitsLocked(bytes) {
+	if !b.fitsLocked(bytes + s.withheldLocked()) {
 		return ErrRequestBodiesFull
 	}
 	if b.callers == nil {
@@ -83,7 +91,17 @@ func (s *callerShare) reserve(bytes int64) error {
 	}
 	b.held += bytes
 	b.callers[s.caller] += bytes
+	s.held += bytes
 	return nil
+}
+
+// withheldLocked never leaves less than one share for callers already holding a body.
+func (s *callerShare) withheldLocked() int64 {
+	b := s.budget
+	if b.callers[s.caller] == s.held {
+		return 0
+	}
+	return min(s.reserved, max(b.limit-s.limit, 0))
 }
 
 func (s *callerShare) overShareLocked(bytes int64) bool {
@@ -102,6 +120,7 @@ func (s *callerShare) release(bytes int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.giveBackLocked(bytes)
+	s.held = max(s.held-bytes, 0)
 	if remaining := b.callers[s.caller] - bytes; remaining > 0 {
 		b.callers[s.caller] = remaining
 	} else {
