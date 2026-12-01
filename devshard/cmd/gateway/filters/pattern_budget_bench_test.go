@@ -6,11 +6,11 @@ import (
 	"testing"
 )
 
-func maxNodesSchema(b *testing.B) map[string]any {
+func maxNodesSchema(b testing.TB) map[string]any {
 	b.Helper()
 	properties := make(map[string]any, toolsMaxNodes-1)
 	for index := range toolsMaxNodes - 1 {
-		properties["prop_"+strconv.Itoa(index)] = map[string]any{"type": "string", "description": strings.Repeat("x", 200)}
+		properties["prop_"+strconv.Itoa(index)] = map[string]any{"type": "string", "description": strings.Repeat("x", 100)}
 	}
 	schema := map[string]any{"type": "object", "properties": properties}
 	size, err := jsonMarshaledSize(schema)
@@ -18,6 +18,25 @@ func maxNodesSchema(b *testing.B) map[string]any {
 		b.Fatalf("fixture size = %d, err = %v, want within %d", size, err, toolsMaxSizeBytes)
 	}
 	return schema
+}
+
+// Test flow:
+//  1. Build the wide benchmark's request: the default count cap of tools, each with the 256-node schema.
+//  2. Assert the body is within `MaxBodyBytes` and `NormalizeRequest` accepts it.
+func TestTheWideToolsBenchmarkBodyFitsTheBodyCap(t *testing.T) {
+	schema := maxNodesSchema(t)
+	parameters := make([]map[string]any, defaultToolsMaxCount)
+	for index := range parameters {
+		parameters[index] = schema
+	}
+	body := benchmarkBody(t, parameters)
+
+	if len(body) > MaxBodyBytes {
+		t.Fatalf("wide benchmark body = %d bytes, want at most %d", len(body), MaxBodyBytes)
+	}
+	if _, err := NormalizeRequest(body, Options{DefaultMaxTokens: 3072, MaxTokensCap: 4096}); err != nil {
+		t.Fatalf("NormalizeRequest(wide benchmark body) = %v, want nil", err)
+	}
 }
 
 func maxDepthSchema(b *testing.B) map[string]any {
