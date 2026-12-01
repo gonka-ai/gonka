@@ -11,13 +11,13 @@ import (
 )
 
 type refusalWriter struct {
-	server    *Server
-	request   *http.Request
-	requestID string
-	caller    string
-	model     string
-	shape     filters.Shape
-	normalize time.Duration
+	server        *Server
+	request       *http.Request
+	requestID     string
+	caller        string
+	model         string
+	shape         filters.Shape
+	normalizeTime time.Duration
 }
 
 func (s *Server) refusalWriterFor(r *http.Request, requestID string, identity credentials) refusalWriter {
@@ -35,7 +35,7 @@ func (refuser refusalWriter) withShape(shape filters.Shape) refusalWriter {
 }
 
 func (refuser refusalWriter) normalizedIn(took time.Duration) refusalWriter {
-	refuser.normalize = took
+	refuser.normalizeTime = took
 	return refuser
 }
 
@@ -71,7 +71,7 @@ func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
 
 func (refuser refusalWriter) line(status int) journal.RequestLine {
 	return journal.RequestLine{
-		RequestID: refuser.requestID, TraceID: traceIDOf(refuser.request.Context()), Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, NormalizeTime: refuser.normalize, Status: status,
+		RequestID: refuser.requestID, TraceID: traceIDOf(refuser.request.Context()), Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, NormalizeTime: refuser.normalizeTime, Status: status,
 	}
 }
 

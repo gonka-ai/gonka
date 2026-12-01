@@ -9,7 +9,6 @@ var (
 	ErrResponseBufferFull  = errors.New("the gateway is holding as many buffered replies as it can")
 	ErrRequestBodiesFull   = errors.New("the gateway is reading as many request bodies as it can")
 	ErrCallerBodyShareFull = errors.New("this caller already has as many request bodies in flight as its share of the gateway's request-body budget holds")
-	ErrNormalizationsFull  = errors.New("the gateway is normalizing as many requests as it can")
 )
 
 type BufferBudget struct {
@@ -57,20 +56,20 @@ func (b *BufferBudget) giveBackLocked(bytes int64) {
 }
 
 type callerShare struct {
-	budget   *BufferBudget
-	caller   string
-	limit    int64
-	reserved int64
-	admin    bool
-	held     int64
+	budget       *BufferBudget
+	caller       string
+	limit        int64
+	reservedTail int64
+	admin        bool
+	held         int64
 }
 
 func (b *BufferBudget) forCaller(caller string, limit int64) *callerShare {
 	return &callerShare{budget: b, caller: caller, limit: limit}
 }
 
-func (s *callerShare) withReserve(reserved int64) *callerShare {
-	s.reserved = reserved
+func (s *callerShare) withReservedTail(reservedTail int64) *callerShare {
+	s.reservedTail = reservedTail
 	return s
 }
 
@@ -106,7 +105,7 @@ func (s *callerShare) withheldLocked() int64 {
 	if b.callers[s.caller] == s.held {
 		return 0
 	}
-	return min(s.reserved, max(b.limit-s.limit, 0))
+	return min(s.reservedTail, max(b.limit-s.limit, 0))
 }
 
 func (s *callerShare) overShareLocked(bytes int64) bool {

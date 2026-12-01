@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"sync"
+	"time"
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
@@ -208,7 +209,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		return
 	}
 
-	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity)).withReserve(configuration.Limits.ReservedBufferedRequestBytes).asAdmin(identity.admin)
+	share := s.requestBodies.forCaller(identity.caller(), bodyShareLimit(configuration, identity)).withReservedTail(configuration.Limits.ReservedBufferedRequestBytes).asAdmin(identity.admin)
 	body, err := readBody(w, r, chatIngestLimit, share)
 	if err != nil {
 		refuse.write(w, err)
@@ -217,9 +218,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	bodyBytes := int64(len(body))
 	releaseBody := sync.OnceFunc(func() { share.release(bodyBytes) })
 	defer releaseBody()
-	normalized, err := s.normalize(body, configuration, identity)
+	normalized, normalizeTime, err := s.normalize(body, configuration, identity)
 	releaseBody()
-	refuse = refuse.withShape(normalized.Shape).normalizedIn(normalized.NormalizeTime)
+	refuse = refuse.withShape(normalized.Shape).normalizedIn(normalizeTime)
 	if errors.Is(err, ErrNormalizationsFull) {
 		refuse.write(w, err)
 		return
@@ -260,12 +261,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		if directive.looksUp() {
 			if reader, adopted := s.streams.adopt(key, s.cache.currentGeneration()); adopted {
 				escrowID, written := serveLog(w, r, requestID, reader)
-				s.finishReplay(r.Context(), requestID, normalized, identity.caller(), escrowID, true, written, prompt)
+				s.finishReplay(r.Context(), requestID, normalized, normalizeTime, identity.caller(), escrowID, true, written, prompt)
 				return
 			}
 			if entry, hit := s.cache.get(key, s.now()); hit {
 				written := serveCached(w, requestID, entry)
-				s.finishReplay(r.Context(), requestID, normalized, identity.caller(), entry.escrowID, entry.stream, written, prompt)
+				s.finishReplay(r.Context(), requestID, normalized, normalizeTime, identity.caller(), entry.escrowID, entry.stream, written, prompt)
 				return
 			}
 		}
@@ -292,18 +293,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 
 	if s.cache == nil || !directive.stores() {
 		// Nothing to store, so the outcome and the hidden failure the cache path reads are both moot.
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 		return
 	}
 	if normalized.ClientStream {
 		log := newStreamLog(key, s.cache.currentGeneration(), s.cache.entryLimit(), s.buffers, s.streams)
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
 		return
 	}
 	generation := s.cache.currentGeneration()
 	recorder := newCacheRecorder(w, s.cache.entryLimit(), normalized.ClientStream, s.buffers)
 	defer recorder.releaseBudget()
-	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 	unstorable := cmp.Or(r.Context().Err(), hiddenFailure)
 	entry, storable := recorder.entry(outcome.EscrowID, normalized.ClientStream, unstorable)
 	if !storable {
@@ -338,10 +339,10 @@ func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedRes
 	}
 }
 
-func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
+func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, normalizeTime time.Duration, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
 	hitCount := prompt.countSoFar()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape, NormalizeTime: normalized.NormalizeTime,
+		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape, NormalizeTime: normalizeTime,
 		ClientStream: stream, Bytes: written, CacheHit: true,
 		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
 	})
@@ -383,18 +384,6 @@ func bodyShareLimit(configured *config.Config, identity credentials) int64 {
 	return min(configured.Limits.MaxBufferedRequestBytesPerCaller, configured.Limits.MaxBufferedRequestBytes)
 }
 
-func (s *Server) normalize(body []byte, configured *config.Config, identity credentials) (filters.Result, error) {
-	running := s.normalizing.Add(1)
-	defer s.normalizing.Add(-1)
-	if limit := configured.Limits.MaxConcurrentNormalizations; limit > 0 && running > limit && !identity.admin {
-		return filters.Result{}, ErrNormalizationsFull
-	}
-	started := s.now()
-	normalized, err := filters.NormalizeRequest(body, filterOptions(configured, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
-	normalized.NormalizeTime = s.now().Sub(started)
-	return normalized, err
-}
-
 func reachesAnyModel(configured *config.Config, identity credentials) bool {
 	if identity.admin {
 		return true
@@ -428,7 +417,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 }
 
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
-func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, prompt promptCount, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
+func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
 	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
 	client.recordTo(log)
@@ -474,14 +463,14 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			handedOff = true
 			client.detachSocket()
 			relay.leave()
-			s.finishRequest(r.Context(), requestID, apiKeyID, normalized, outcome, client.departedVerdict(), client, s.now().Sub(startedAt), err, nil)
+			s.finishRequest(r.Context(), requestID, apiKeyID, normalized, normalizeTime, outcome, client.departedVerdict(), client, s.now().Sub(startedAt), err, nil)
 			return outcome, err
 		}
 		if !client.closeUnstarted() {
-			s.finishRequest(r.Context(), requestID, apiKeyID, normalized, outcome, deliveryFailedMidStream, client, s.now().Sub(startedAt), err, client.Fail(err))
+			s.finishRequest(r.Context(), requestID, apiKeyID, normalized, normalizeTime, outcome, deliveryFailedMidStream, client, s.now().Sub(startedAt), err, client.Fail(err))
 			return outcome, err
 		}
-		s.finishRequest(r.Context(), requestID, apiKeyID, normalized, outcome, deliveryFailedBeforeFirstByte, client, s.now().Sub(startedAt), err, nil)
+		s.finishRequest(r.Context(), requestID, apiKeyID, normalized, normalizeTime, outcome, deliveryFailedBeforeFirstByte, client, s.now().Sub(startedAt), err, nil)
 		w.Header().Set(RequestIDHeader, requestID)
 		s.writeErrorForModel(w, err, normalized.Model)
 		if log != nil {
@@ -499,7 +488,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 	if closeErr != nil || !log.socketAttached() {
 		delivery = deliveryFailedMidStream
 	}
-	s.finishRequest(r.Context(), requestID, apiKeyID, normalized, outcome, delivery, client, s.now().Sub(startedAt), client.answeredHostFailure(), closeErr)
+	s.finishRequest(r.Context(), requestID, apiKeyID, normalized, normalizeTime, outcome, delivery, client, s.now().Sub(startedAt), client.answeredHostFailure(), closeErr)
 	if log != nil {
 		return outcome, client.rewriteFailure()
 	}

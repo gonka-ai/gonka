@@ -15,7 +15,7 @@ import (
 //  4. Read 50 more bytes for b's only body and assert it fits, then 10 bytes for b's second body and assert it is still refused with `ErrRequestBodiesFull`.
 func TestCallersAlreadyHoldingABodyLeaveTheReservedTailToTheAdminAndToAnIdleCaller(t *testing.T) {
 	budget := NewBufferBudget(400)
-	share := func(caller string) *callerShare { return budget.forCaller(caller, 200).withReserve(200) }
+	share := func(caller string) *callerShare { return budget.forCaller(caller, 200).withReservedTail(200) }
 	firstOfA, secondOfA, firstOfB, secondOfB := share("a"), share("a"), share("b"), share("b")
 	for index, request := range []*callerShare{firstOfA, secondOfA, firstOfB} {
 		if err := request.reserve(100); err != nil {
