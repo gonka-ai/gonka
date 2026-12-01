@@ -319,8 +319,11 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	s.offerToCache(r.Context(), key, entry, cacheRefusal, requestID, normalized.Model)
 }
 
-// servedBy stamps the entry with what the cache's invalidation reads: the winning nonce, its participant and the generation the race began in.
+// servedBy stamps the entry with what the cache's invalidation reads (the winning nonce, its participant and the generation the race began in), and refuses a rejection fewer than two trusted hosts made.
 func servedBy(entry cachedResponse, outcome engine.RaceOutcome, generation uint64) (cachedResponse, string) {
+	if outcome.UnconfirmedRequestRejection() {
+		return cachedResponse{}, cacheRefusedUnconfirmedRejection
+	}
 	entry.nonce = outcome.WinnerNonce
 	entry.generation = generation
 	if winner := outcome.Winner(); winner != nil {
