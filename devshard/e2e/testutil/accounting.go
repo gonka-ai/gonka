@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -240,25 +241,25 @@ func AccountingUnfinishedTotal(resp AccountingParticipantsResponse) uint64 {
 		AccountingDispositionCount(resp, "unfinished_execution")
 }
 
-func RequireAccountingResponseCoherent(t *testing.T, resp AccountingParticipantsResponse, expectedModel string) {
+func AssertAccountingResponseCoherent(t *testing.T, resp AccountingParticipantsResponse, expectedModel string) {
 	t.Helper()
-	require.NotZero(t, resp.SchemaVersion, "accounting response should declare a schema version")
-	require.NotZero(t, resp.EpochIndex, "accounting response should resolve the current epoch")
-	require.Zero(t, resp.RecordingErrors, "accounting recorder should not report dropped event errors")
-	require.Zero(t, resp.WriterErrors, "accounting snapshot writer should not report errors")
-	require.NotEmpty(t, resp.Participants, "accounting response should include participant records")
+	assert.NotZero(t, resp.SchemaVersion, "accounting response should declare a schema version")
+	assert.NotZero(t, resp.EpochIndex, "accounting response should resolve the current epoch")
+	assert.Zero(t, resp.RecordingErrors, "accounting recorder should not report dropped event errors")
+	assert.Zero(t, resp.WriterErrors, "accounting snapshot writer should not report errors")
+	assert.NotEmpty(t, resp.Participants, "accounting response should include participant records")
 
 	for _, participant := range resp.Participants {
-		require.NotEmpty(t, participant.Participant, "participant address should be populated")
+		assert.NotEmpty(t, participant.Participant, "participant address should be populated")
 		if expectedModel != "" {
-			require.Equal(t, expectedModel, participant.Model)
+			assert.Equal(t, expectedModel, participant.Model)
 		}
-		require.Zero(t, participant.Overclassified, "participant %s should not overclassify assigned nonces", participant.Participant)
-		require.Zero(t, participant.CrossChecks.ErrorCount, "participant %s should not have accounting cross-check errors", participant.Participant)
+		assert.Zero(t, participant.Overclassified, "participant %s should not overclassify assigned nonces", participant.Participant)
+		assert.Zero(t, participant.CrossChecks.ErrorCount, "participant %s should not have accounting cross-check errors", participant.Participant)
 	}
 }
 
-func RequireNonceAccountingBalanced(t *testing.T, resp AccountingParticipantsResponse) {
+func AssertNonceAccountingBalanced(t *testing.T, resp AccountingParticipantsResponse) {
 	t.Helper()
 	for _, participant := range resp.Participants {
 		dispositionTotal := AccountingParticipantDispositionTotal(participant)
@@ -267,7 +268,7 @@ func RequireNonceAccountingBalanced(t *testing.T, resp AccountingParticipantsRes
 			participant.PendingClassification +
 			participant.Unclassified
 
-		require.Equal(t, participant.AssignedNonces, accounted,
+		assert.Equal(t, participant.AssignedNonces, accounted,
 			"participant %s model %s should account every assigned nonce exactly once: dispositions=%d in_flight=%d pending_classification=%d unclassified=%d assigned=%d",
 			participant.Participant,
 			participant.Model,
@@ -277,6 +278,6 @@ func RequireNonceAccountingBalanced(t *testing.T, resp AccountingParticipantsRes
 			participant.Unclassified,
 			participant.AssignedNonces,
 		)
-		require.Zero(t, participant.Overclassified, "participant %s should not overclassify assigned nonces", participant.Participant)
+		assert.Zero(t, participant.Overclassified, "participant %s should not overclassify assigned nonces", participant.Participant)
 	}
 }

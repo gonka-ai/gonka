@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"devshard/e2e/testutil"
@@ -35,12 +36,6 @@ func receiptDelayedStandOptions() e2eEnvOptions {
 	}
 }
 
-// Test flow:
-//  1. Start the default three-host environment.
-//  2. Query accounting before user traffic to capture the initial assigned nonce total.
-//  3. Send several successful non-streaming completions through the gateway.
-//  4. Wait until accounting shows new assigned nonces and at least one disposition.
-//  5. Assert the accounting API response is coherent and every nonce is counted once.
 func TestE2E_AccountingHappyPath(t *testing.T) {
 	env, client := startGatewayEnv(t, e2eEnvOptions{})
 
@@ -49,43 +44,17 @@ func TestE2E_AccountingHappyPath(t *testing.T) {
 	})
 	beforeAssigned := testutil.AccountingAssignedTotal(before)
 
-	testutil.SendCompletions(t, client, env.clientURL, "accounting happy path", 3)
+	testutil.SendCompletions(t, client, env.clientURL, "accounting happy path", 6)
 
 	after := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
 		return len(resp.Participants) > 0 &&
 			testutil.AccountingAssignedTotal(resp) > beforeAssigned &&
 			testutil.AccountingDispositionTotal(resp) > 0
 	})
-	testutil.RequireAccountingResponseCoherent(t, after, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, after)
-	require.Greater(t, testutil.AccountingAssignedTotal(after), beforeAssigned, "assigned nonce count should grow after gateway traffic")
-	require.Greater(t, testutil.AccountingDispositionTotal(after), uint64(0), "gateway traffic should produce at least one disposition")
-}
-
-// Test flow:
-//  1. Start the default three-host environment.
-//  2. Query accounting before user traffic to capture the initial assigned nonce total.
-//  3. Send several successful non-streaming completions through the gateway.
-//  4. Wait until accounting shows dispositions for the consumed nonces.
-//  5. Assert each participant-model record has no residual accounting gap:
-//     dispositions plus live/residual buckets equal assigned nonces.
-func TestE2E_AccountingNoResidualAfterFinishedTraffic(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
-
-	before := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
-		return len(resp.Participants) > 0
-	})
-	beforeAssigned := testutil.AccountingAssignedTotal(before)
-
-	testutil.SendCompletions(t, client, env.clientURL, "accounting no residual", 6)
-
-	accounting := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
-		return len(resp.Participants) > 0 &&
-			testutil.AccountingAssignedTotal(resp) > beforeAssigned &&
-			testutil.AccountingDispositionTotal(resp) > 0
-	})
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, after, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, after)
+	assert.Greater(t, testutil.AccountingAssignedTotal(after), beforeAssigned, "assigned nonce count should grow after gateway traffic")
+	assert.Greater(t, testutil.AccountingDispositionTotal(after), uint64(0), "gateway traffic should produce at least one disposition")
 }
 
 // Test flow:
@@ -132,8 +101,8 @@ func TestE2E_AccountingFinishedUsageUnknown(t *testing.T) {
 		beforeUnknown,
 		"protocol-finished attempt without a recoverable winner should be counted as finished_usage_unknown",
 	)
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
 // Test flow:
@@ -165,8 +134,8 @@ func TestE2E_AccountingLiveInFlightIsCountedOnce(t *testing.T) {
 		return len(resp.Participants) > 0 && testutil.AccountingInFlightTotal(resp) > 0
 	})
 	require.Greater(t, testutil.AccountingInFlightTotal(inFlight), uint64(0), "accounting should expose the live sent nonce as in_flight")
-	testutil.RequireAccountingResponseCoherent(t, inFlight, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, inFlight)
+	testutil.AssertAccountingResponseCoherent(t, inFlight, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, inFlight)
 
 	select {
 	case result := <-done:
@@ -218,8 +187,8 @@ func TestE2E_AccountingLiveSendTimeout(t *testing.T) {
 	})
 	inFlightRow, _ := testutil.AccountingParticipantRow(inFlight, stalledHost)
 	require.Positive(t, inFlightRow.InFlight, "accounting should expose the stalling host's live sent nonce as in_flight")
-	testutil.RequireAccountingResponseCoherent(t, inFlight, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, inFlight)
+	testutil.AssertAccountingResponseCoherent(t, inFlight, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, inFlight)
 
 	select {
 	case result := <-done:
@@ -237,8 +206,8 @@ func TestE2E_AccountingLiveSendTimeout(t *testing.T) {
 	row, _ := testutil.AccountingParticipantRow(accounting, stalledHost)
 	require.Zero(t, row.InFlight, "the timed-out live send should leave the stalling host's in_flight bucket")
 	require.Greater(t, unfinishedNonces(row), beforeUnfinished, "the timed-out live send should become an unfinished disposition")
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
 func unfinishedNonces(row testutil.AccountingParticipant) uint64 {
@@ -279,8 +248,8 @@ func TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused(t *testing.T) {
 	})
 	inFlightCount := testutil.AccountingInFlightTotal(inFlight)
 	require.Greater(t, inFlightCount, uint64(0), "accounting should expose the no-receipt sent nonce as in_flight")
-	testutil.RequireAccountingResponseCoherent(t, inFlight, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, inFlight)
+	testutil.AssertAccountingResponseCoherent(t, inFlight, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, inFlight)
 
 	ctx, cancel := context.WithTimeout(context.Background(), testutil.DefaultRequestTimeout)
 	t.Cleanup(cancel)
@@ -309,8 +278,8 @@ func TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused(t *testing.T) {
 	require.Positive(t, row.Dispositions["unfinished_refused"], "no-receipt timeout should become unfinished_refused")
 	require.Zero(t, row.Dispositions["unfinished_execution"], "no-receipt timeout must not become unfinished_execution")
 	require.Positive(t, row.TimeoutOutcomes["applied"], "no-receipt timeout should apply at protocol level")
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
 // Test flow:
@@ -368,8 +337,8 @@ func TestE2E_AccountingAppliedTimeoutCrossCheck(t *testing.T) {
 	require.Equal(t, applied, missed, "applied timeout count should match HostStats.Missed")
 	require.Equal(t, applied, testutil.AccountingCrossCheckTimeoutAppliedTotal(accounting), "cross-check applied side should match timeout outcome count")
 	require.Equal(t, missed, testutil.AccountingCrossCheckHostMissedTotal(accounting), "cross-check missed side should match protocol misses")
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
 // Test flow:
@@ -392,8 +361,8 @@ func TestE2E_AccountingOneHostUnavailable(t *testing.T) {
 	accounting := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
 		return len(resp.Participants) > 0 && testutil.AccountingAssignedTotal(resp) > 0
 	})
-	testutil.RequireAccountingResponseCoherent(t, accounting, "stub-model")
-	testutil.RequireNonceAccountingBalanced(t, accounting)
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
 // Test flow:

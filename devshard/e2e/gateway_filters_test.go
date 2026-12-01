@@ -433,7 +433,7 @@ func TestE2E_GatewayNormalisesANonFiniteNumberAHostWrote(t *testing.T) {
 	if !strings.Contains(served.Body, `"logprob":null`) {
 		t.Errorf("answer = %s, want the bareword rewritten to null rather than dropped", served.Body)
 	}
-	testutil.RequireNonceAccountingBalanced(t, gatewayLedger(t, client, env.statsURL))
+	testutil.AssertNonceAccountingBalanced(t, gatewayLedger(t, client, env.statsURL))
 }
 
 // Test flow:

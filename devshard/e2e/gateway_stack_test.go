@@ -2,12 +2,14 @@ package e2e
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
 	"devshard/e2e/testutil"
+	"devshard/user"
 )
 
 // startGatewayEnv starts the three-host stand with cmd/gateway as the binary under test and a client for it.
@@ -20,6 +22,15 @@ func startGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 
 	env := startE2EEnv(ctx, t, requiredImages(t), opts)
 	return env, &http.Client{Timeout: testutil.DefaultRequestTimeout}
+}
+
+// Finalization scenarios use the test quiet-settle delay so the last Finish does not wait five minutes for background delivery.
+func startFinalizingGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
+	t.Helper()
+	overrides := map[string]string{"DEVSHARD_QUIET_SETTLE_DELAY": user.TestQuietSettleDelay.String()}
+	maps.Copy(overrides, opts.gatewayEnvOverrides)
+	opts.gatewayEnvOverrides = overrides
+	return startGatewayEnv(t, opts)
 }
 
 // A scenario that has to wait out a protocol deadline runs in minutes, not seconds, so it stays out of
@@ -80,18 +91,6 @@ func gatewayFindings(t *testing.T, client *http.Client, statsURL string) []strin
 		}
 	}
 	return codes
-}
-
-// Test flow:
-//  1. Start the default three-host gateway environment.
-//  2. Send one non-streaming completion.
-//  3. Assert the whole stack answered it in OpenAI shape.
-func TestE2E_GatewayServesTheStack(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
-
-	resp := testutil.SendCompletionRaw(t, client, env.clientURL, "gateway smoke", testutil.AdminAPIKey)
-	testutil.LogRawResponse(t, "gateway smoke completion", resp)
-	testutil.RequireOpenAINonStreamingCompletion(t, resp)
 }
 
 func gatewayGhostBurns(t *testing.T, client *http.Client, statsURL, reason string) uint64 {

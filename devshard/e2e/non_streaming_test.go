@@ -17,7 +17,7 @@ import (
 //  4. Assert the escrow left the active phase at a finalize nonce its slots reached signature quorum on.
 //  5. Assert the escrow state carries host stats for every host.
 func TestE2E_NonStreamingHappyPath(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{})
 	testutil.SendCompletions(t, client, env.clientURL, "hello", 3)
 
 	testutil.DriveUntilValidationObserved(t, client, env.clientURL, env.escrowURL())

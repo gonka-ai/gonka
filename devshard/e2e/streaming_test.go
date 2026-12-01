@@ -14,7 +14,7 @@ import (
 //  5. Assert devshard protocol metadata does not leak into the client stream.
 //  6. Finalize the escrow and assert it left the active phase at a finalize nonce with signature quorum.
 func TestE2E_StreamingChatCompletion(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{})
 
 	stream := testutil.SendStreamingCompletion(t, client, env.clientURL, "stream smoke")
 	testutil.RequireOpenAIStream(t, stream)

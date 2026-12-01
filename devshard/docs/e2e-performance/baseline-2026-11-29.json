@@ -1,0 +1,853 @@
+{
+  "recorded_on": "2026-12-01",
+  "local_head": "45e7b1dc550c13e237b99d1af9dd420cd7cbbd2d",
+  "run": {
+    "conclusion": "failure",
+    "createdAt": "2026-11-29T19:41:05Z",
+    "event": "pull_request",
+    "headBranch": "devshard-v7-inferences-not-nonces",
+    "headSha": "26b99435d0f390bf9ec4818eb8e1a76fda60bcd8",
+    "status": "completed",
+    "updatedAt": "2026-11-29T20:48:11Z",
+    "url": "https://github.com/gonka-ai/gonka/actions/runs/46302264549"
+  },
+  "job": {
+    "completedAt": "2026-11-29T20:48:10Z",
+    "conclusion": "failure",
+    "databaseId": 141469615229,
+    "name": "Devshard E2E",
+    "startedAt": "2026-11-29T19:41:08Z",
+    "status": "completed",
+    "url": "https://github.com/gonka-ai/gonka/actions/runs/46302264549/job/141469615229"
+  },
+  "job_seconds": 4022.0,
+  "steps": [
+    {
+      "completedAt": "2026-11-29T19:41:10Z",
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "startedAt": "2026-11-29T19:41:08Z",
+      "status": "completed",
+      "seconds": 2.0
+    },
+    {
+      "completedAt": "2026-11-29T19:42:35Z",
+      "conclusion": "success",
+      "name": "Free up disk space on runner",
+      "number": 2,
+      "startedAt": "2026-11-29T19:41:10Z",
+      "status": "completed",
+      "seconds": 85.0
+    },
+    {
+      "completedAt": "2026-11-29T19:42:41Z",
+      "conclusion": "success",
+      "name": "Checkout code",
+      "number": 3,
+      "startedAt": "2026-11-29T19:42:35Z",
+      "status": "completed",
+      "seconds": 6.0
+    },
+    {
+      "completedAt": "2026-11-29T19:42:42Z",
+      "conclusion": "success",
+      "name": "Verify Docker Installation",
+      "number": 4,
+      "startedAt": "2026-11-29T19:42:41Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T19:42:42Z",
+      "conclusion": "success",
+      "name": "Resolve E2E version from Makefile",
+      "number": 5,
+      "startedAt": "2026-11-29T19:42:42Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T19:42:50Z",
+      "conclusion": "success",
+      "name": "Set up Docker Buildx",
+      "number": 6,
+      "startedAt": "2026-11-29T19:42:42Z",
+      "status": "completed",
+      "seconds": 8.0
+    },
+    {
+      "completedAt": "2026-11-29T19:44:51Z",
+      "conclusion": "success",
+      "name": "Build E2E Mock Chain Image",
+      "number": 7,
+      "startedAt": "2026-11-29T19:42:50Z",
+      "status": "completed",
+      "seconds": 121.0
+    },
+    {
+      "completedAt": "2026-11-29T19:47:20Z",
+      "conclusion": "success",
+      "name": "Build E2E Host Image",
+      "number": 8,
+      "startedAt": "2026-11-29T19:44:51Z",
+      "status": "completed",
+      "seconds": 149.0
+    },
+    {
+      "completedAt": "2026-11-29T19:49:46Z",
+      "conclusion": "success",
+      "name": "Build E2E Gateway Image",
+      "number": 9,
+      "startedAt": "2026-11-29T19:47:20Z",
+      "status": "completed",
+      "seconds": 146.0
+    },
+    {
+      "completedAt": "2026-11-29T19:49:46Z",
+      "conclusion": "success",
+      "name": "Cache E2E Go modules and build outputs",
+      "number": 10,
+      "startedAt": "2026-11-29T19:49:46Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T19:49:46Z",
+      "conclusion": "success",
+      "name": "Prepare E2E Go cache directories",
+      "number": 11,
+      "startedAt": "2026-11-29T19:49:46Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:21Z",
+      "conclusion": "failure",
+      "name": "Run E2E Tests",
+      "number": 12,
+      "startedAt": "2026-11-29T19:49:46Z",
+      "status": "completed",
+      "seconds": 3455.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:22Z",
+      "conclusion": "success",
+      "name": "Fix E2E Go cache ownership",
+      "number": 13,
+      "startedAt": "2026-11-29T20:47:21Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:23Z",
+      "conclusion": "success",
+      "name": "Publish E2E Test Results",
+      "number": 14,
+      "startedAt": "2026-11-29T20:47:22Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:23Z",
+      "conclusion": "failure",
+      "name": "Report E2E Test Results in GitHub",
+      "number": 15,
+      "startedAt": "2026-11-29T20:47:23Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:23Z",
+      "conclusion": "skipped",
+      "name": "Post Cache E2E Go modules and build outputs",
+      "number": 25,
+      "startedAt": "2026-11-29T20:47:23Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:24Z",
+      "conclusion": "success",
+      "name": "Post Build E2E Gateway Image",
+      "number": 26,
+      "startedAt": "2026-11-29T20:47:23Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:25Z",
+      "conclusion": "success",
+      "name": "Post Build E2E Host Image",
+      "number": 27,
+      "startedAt": "2026-11-29T20:47:24Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T20:47:26Z",
+      "conclusion": "success",
+      "name": "Post Build E2E Mock Chain Image",
+      "number": 28,
+      "startedAt": "2026-11-29T20:47:25Z",
+      "status": "completed",
+      "seconds": 1.0
+    },
+    {
+      "completedAt": "2026-11-29T20:48:05Z",
+      "conclusion": "success",
+      "name": "Post Set up Docker Buildx",
+      "number": 29,
+      "startedAt": "2026-11-29T20:47:26Z",
+      "status": "completed",
+      "seconds": 39.0
+    },
+    {
+      "completedAt": "2026-11-29T20:48:05Z",
+      "conclusion": "success",
+      "name": "Post Checkout code",
+      "number": 30,
+      "startedAt": "2026-11-29T20:48:05Z",
+      "status": "completed",
+      "seconds": 0.0
+    },
+    {
+      "completedAt": "2026-11-29T20:48:05Z",
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 31,
+      "startedAt": "2026-11-29T20:48:05Z",
+      "status": "completed",
+      "seconds": 0.0
+    }
+  ],
+  "suite_seconds": 3319.509988,
+  "junit_summary": {
+    "tests": "122",
+    "failures": "5",
+    "errors": "0",
+    "time": "3319.509988"
+  },
+  "junit_sha256": "c2ef089e3fef994f4f4d451a84cb33a5a029c61f01cc29c6ab39030331d58824",
+  "cache": "miss",
+  "cases": [
+    {
+      "name": "TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused",
+      "seconds": 124.12,
+      "status": "fail",
+      "failure_output": "=== RUN   TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused\n    accounting_test.go:292: accounting no-receipt unfinished refused completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    accounting_test.go:299: \n        \tError Trace:\t/repo/devshard/e2e/testutil/accounting.go:94\n        \t            \t\t\t\t/repo/devshard/e2e/accounting_test.go:299\n        \tError:      \tShould be true\n        \tTest:       \tTestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused\n        \tMessages:   \taccounting participants did not reach expected state: {SchemaVersion:10 RecordingErrors:0 WriterErrors:0 EpochIndex:1 Participants:[{Participant:gonka17r6p3xuvl8edkz4c6w3uqz0psga93ppwch7qng Model:stub-model AssignedNonces:1 Dispositions:map[unfinished_refused:1] TimeoutOutcomes:map[skipped:1] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:0 ReservedCost:420 ActualCost:0 RefundedCost:0 InputTokens:0 OutputTokens:0 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[{EscrowID:1 SlotID:1 Disposition:unfinished_refused GhostReason: TimeoutKind:refused TimeoutAction:skipped TimeoutReason:timeout_not_armed Count:1}]} {Participant:gonka1dva2alp2fsln0hw8x0gcdrwuduxjcr5cffksec Model:stub-model AssignedNonces:1 Dispositions:map[unfinished_execution:1] TimeoutOutcomes:map[skipped:1] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:0 ReservedCost:1442 ActualCost:0 RefundedCost:0 InputTokens:0 OutputTokens:40 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[{EscrowID:1 SlotID:2 Disposition:unfinished_execution GhostReason: TimeoutKind:execution TimeoutAction:skipped TimeoutReason:timeout_not_armed Count:1}]} {Participant:gonka1f7vmha6hqljyhs405efn0hkwj98gz74vp40vu9 Model:stub-model AssignedNonces:0 Dispositions:map[] TimeoutOutcomes:map[] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:0 ReservedCost:0 ActualCost:0 RefundedCost:0 InputTokens:0 OutputTokens:0 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[]}]}\n--- FAIL: TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused (124.12s)\n"
+    },
+    {
+      "name": "TestE2E_AccountingAppliedTimeoutCrossCheck",
+      "seconds": 125.27,
+      "status": "fail",
+      "failure_output": "=== RUN   TestE2E_AccountingAppliedTimeoutCrossCheck\n    accounting_test.go:349: accounting applied timeout cross-check completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    accounting_test.go:355: \n        \tError Trace:\t/repo/devshard/e2e/testutil/accounting.go:94\n        \t            \t\t\t\t/repo/devshard/e2e/gateway_stack_test.go:60\n        \t            \t\t\t\t/repo/devshard/e2e/accounting_test.go:355\n        \tError:      \tShould be true\n        \tTest:       \tTestE2E_AccountingAppliedTimeoutCrossCheck\n        \tMessages:   \taccounting participants did not reach expected state: {SchemaVersion:10 RecordingErrors:0 WriterErrors:0 EpochIndex:1 Participants:[{Participant:gonka17r6p3xuvl8edkz4c6w3uqz0psga93ppwch7qng Model:stub-model AssignedNonces:1 Dispositions:map[unfinished_refused:1] TimeoutOutcomes:map[skipped:1] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:0 ReservedCost:420 ActualCost:0 RefundedCost:0 InputTokens:0 OutputTokens:0 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[{EscrowID:1 SlotID:1 Disposition:unfinished_refused GhostReason: TimeoutKind:refused TimeoutAction:skipped TimeoutReason:timeout_not_armed Count:1}]} {Participant:gonka1dva2alp2fsln0hw8x0gcdrwuduxjcr5cffksec Model:stub-model AssignedNonces:1 Dispositions:map[finished_used:1] TimeoutOutcomes:map[] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:840 ReservedCost:1428 ActualCost:840 RefundedCost:588 InputTokens:80 OutputTokens:40 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[{EscrowID:1 SlotID:2 Disposition:finished_used GhostReason: TimeoutKind: TimeoutAction: TimeoutReason: Count:1}]} {Participant:gonka1f7vmha6hqljyhs405efn0hkwj98gz74vp40vu9 Model:stub-model AssignedNonces:1 Dispositions:map[unfinished_execution:1] TimeoutOutcomes:map[skipped:1] ProtocolMisses:0 InFlight:0 TimeoutPending:0 PendingClassification:0 Unclassified:0 Overclassified:0 ChainCost:0 ReservedCost:1323 ActualCost:0 RefundedCost:0 InputTokens:0 OutputTokens:40 ServiceNonces:map[] CrossChecks:{TimeoutApplied:0 HostMissed:0 RecordedInvalid:0 HostInvalid:0 ErrorCount:0} Counters:[{EscrowID:1 SlotID:0 Disposition:unfinished_execution GhostReason: TimeoutKind:execution TimeoutAction:skipped TimeoutReason:timeout_not_armed Count:1}]}]}\n--- FAIL: TestE2E_AccountingAppliedTimeoutCrossCheck (125.27s)\n"
+    },
+    {
+      "name": "TestE2E_GatewayDeactivatesAnEscrowAndBringsItBack",
+      "seconds": 14.13,
+      "status": "fail",
+      "failure_output": "=== RUN   TestE2E_GatewayDeactivatesAnEscrowAndBringsItBack\n    gateway_lifecycle_test.go:37: the escrow was still draining after 10s: activate = 409 {\"error\":{\"message\":\"escrow 1: escrow is still draining\"}}\n--- FAIL: TestE2E_GatewayDeactivatesAnEscrowAndBringsItBack (14.13s)\n"
+    },
+    {
+      "name": "TestE2E_TimeoutProtocolEndToEnd",
+      "seconds": 46.71,
+      "status": "fail",
+      "failure_output": "=== RUN   TestE2E_TimeoutProtocolEndToEnd\n    timeout_test.go:130: timeout protocol fallback completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:130: timeout protocol fallback completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:130: timeout protocol fallback completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:134: \n        \tError Trace:\t/repo/devshard/e2e/timeout_test.go:54\n        \t            \t\t\t\t/repo/devshard/e2e/timeout_test.go:134\n        \tError:      \tCondition never satisfied\n        \tTest:       \tTestE2E_TimeoutProtocolEndToEnd\n        \tMessages:   \tan inference executed by slot 1 should time out\n    timeout_test.go:134: \n        \tError Trace:\t/repo/devshard/e2e/timeout_test.go:64\n        \t            \t\t\t\t/repo/devshard/e2e/timeout_test.go:134\n        \tError:      \tShould be true\n        \tTest:       \tTestE2E_TimeoutProtocolEndToEnd\n        \tMessages:   \tan inference executed by slot 1 should time out: map[escrow_id:1 inferences:[map[nonce:1 record:map[actual_cost:420 executor_slot:1 input_length:59 input_tokens:80 max_tokens:1 model:stub-model output_tokens:40 prompt_hash:SICPpGFz5/vKQuqYll3G2L4YEHQlrxiLOPtsMdUa0KI= reserved_cost:420 response_hash:jfmKKa+kx7K2ByJm2D+0pxiGnq0gkms5peyK280shXw= served_hash:/ygAFIgGW8wzv4qIGV+dZUaLqaKGrw77hwalC6b9Ycg= status:2 validated_by:[0 0]] status:finished] map[nonce:2 record:map[actual_cost:840 executor_slot:2 input_length:152 input_tokens:80 max_tokens:32 model:stub-model output_tokens:40 prompt_hash:S5HIWBEyetU+dwHcaoTwi24cA0yOsEnep+T/v+i5utg= reserved_cost:1288 response_hash:jfmKKa+kx7K2ByJm2D+0pxiGnq0gkms5peyK280shXw= served_hash:/ygAFIgGW8wzv4qIGV+dZUaLqaKGrw77hwalC6b9Ycg= status:2 validated_by:[0 0]] status:finished] map[nonce:3 record:map[actual_cost:840 executor_slot:0 input_length:152 input_tokens:80 max_tokens:32 model:stub-model output_tokens:40 prompt_hash:QgQPFHVtsdNFBJ52JhX+KIlT4aq9dDQ6KMf1aaftc6E= reserved_cost:1288 response_hash:jfmKKa+kx7K2ByJm2D+0pxiGnq0gkms5peyK280shXw= served_hash:/ygAFIgGW8wzv4qIGV+dZUaLqaKGrw77hwalC6b9Ycg= status:2 validated_by:[0 0]] status:finished] map[nonce:4 record:map[executor_slot:1 input_length:152 max_tokens:32 model:stub-model prompt_hash:xiwCh/1U9oPvbGXBaQRnJkY8rn6PwX4sbOvrPY9T/x4= reserved_cost:1288 status:0 validated_by:[0 0]] status:pending] map[nonce:5 record:map[executor_slot:2 input_length:152 max_tokens:32 model:stub-model prompt_hash:xiwCh/1U9oPvbGXBaQRnJkY8rn6PwX4sbOvrPY9T/x4= reserved_cost:1288 status:0 validated_by:[0 0]] status:pending]]]\n--- FAIL: TestE2E_TimeoutProtocolEndToEnd (46.71s)\n"
+    },
+    {
+      "name": "TestE2E_ExecutionTimeoutProtocolEndToEnd",
+      "seconds": 66.74,
+      "status": "fail",
+      "failure_output": "=== RUN   TestE2E_ExecutionTimeoutProtocolEndToEnd\n    timeout_test.go:174: execution timeout failover completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:174: execution timeout failover completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:174: execution timeout failover completion response: status=200 content_type=\"application/json\" body={\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"stub\"}}],\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":40,\"prompt_tokens\":80}}\n    timeout_test.go:178: \n        \tError Trace:\t/repo/devshard/e2e/timeout_test.go:54\n        \t            \t\t\t\t/repo/devshard/e2e/timeout_test.go:178\n        \tError:      \tCondition never satisfied\n        \tTest:       \tTestE2E_ExecutionTimeoutProtocolEndToEnd\n        \tMessages:   \tan inference executed by slot 1 should time out\n    timeout_test.go:178: \n        \tError Trace:\t/repo/devshard/e2e/timeout_test.go:64\n        \t            \t\t\t\t/repo/devshard/e2e/timeout_test.go:178\n        \tError:      \tShould be true\n        \tTest:       \tTestE2E_ExecutionTimeoutProtocolEndToEnd\n        \tMessages:   \tan inference executed by slot 1 should time out: map[escrow_id:1 inferences:[map[nonce:1 record:map[executor_slot:1 input_length:59 max_tokens:1 model:stub-model prompt_hash:SICPpGFz5/vKQuqYll3G2L4YEHQlrxiLOPtsMdUa0KI= reserved_cost:420 status:1 validated_by:[0 0]] status:started] map[nonce:2 record:map[actual_cost:840 executor_slot:2 input_length:162 input_tokens:80 max_tokens:32 model:stub-model output_tokens:40 prompt_hash:YTK4askPP2o6GHBJ/u+RudGFbLr3wb8OCo6ANYC4+rs= reserved_cost:1358 response_hash:jfmKKa+kx7K2ByJm2D+0pxiGnq0gkms5peyK280shXw= served_hash:/ygAFIgGW8wzv4qIGV+dZUaLqaKGrw77hwalC6b9Ycg= status:2 validated_by:[0 0]] status:finished] map[nonce:3 record:map[actual_cost:840 executor_slot:0 input_length:162 input_tokens:80 max_tokens:32 model:stub-model output_tokens:40 prompt_hash:H6D1tFPDBXpQAUUoqNW8BWAqw8NRTmMrzDIgpVVov4M= reserved_cost:1358 response_hash:jfmKKa+kx7K2ByJm2D+0pxiGnq0gkms5peyK280shXw= served_hash:/ygAFIgGW8wzv4qIGV+dZUaLqaKGrw77hwalC6b9Ycg= status:2 validated_by:[0 0]] status:finished] map[nonce:4 record:map[executor_slot:1 input_length:162 max_tokens:32 model:stub-model prompt_hash:NIQWQrL72wvtUFRu/tiPI2xfaKqv8whL7kxIoy6mn2Y= reserved_cost:1358 status:1 validated_by:[0 0]] status:started] map[nonce:5 record:map[executor_slot:2 input_length:162 max_tokens:32 model:stub-model prompt_hash:NIQWQrL72wvtUFRu/tiPI2xfaKqv8whL7kxIoy6mn2Y= reserved_cost:1358 status:0 validated_by:[0 0]] status:pending]]]\n--- FAIL: TestE2E_ExecutionTimeoutProtocolEndToEnd (66.74s)\n"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsAStalledNonceEvenWhenTheGroupCallsItARefusal",
+      "seconds": 0.0,
+      "status": "skip",
+      "skip_reason": "=== RUN   TestE2E_GatewayAccountsAStalledNonceEvenWhenTheGroupCallsItARefusal\n    gateway_failures_test.go:241: set DEVSHARD_E2E_SLOW=1 to run the gateway scenarios that wait out a protocol deadline\n--- SKIP: TestE2E_GatewayAccountsAStalledNonceEvenWhenTheGroupCallsItARefusal (0.00s)\n"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsATimeoutItsVerifiersCouldNotDecide",
+      "seconds": 0.0,
+      "status": "skip",
+      "skip_reason": "=== RUN   TestE2E_GatewayAccountsATimeoutItsVerifiersCouldNotDecide\n    gateway_votes_test.go:49: set DEVSHARD_E2E_SLOW=1 to run the gateway scenarios that wait out a protocol deadline\n--- SKIP: TestE2E_GatewayAccountsATimeoutItsVerifiersCouldNotDecide (0.00s)\n"
+    },
+    {
+      "name": "TestE2E_GatewayAppliesTheTimeoutOfAHostThatReceiptsAndStalls",
+      "seconds": 0.0,
+      "status": "skip",
+      "skip_reason": "=== RUN   TestE2E_GatewayAppliesTheTimeoutOfAHostThatReceiptsAndStalls\n    gateway_votes_test.go:156: set DEVSHARD_E2E_SLOW=1 to run the gateway scenarios that wait out a protocol deadline\n--- SKIP: TestE2E_GatewayAppliesTheTimeoutOfAHostThatReceiptsAndStalls (0.00s)\n"
+    },
+    {
+      "name": "TestE2E_AccountingHappyPath",
+      "seconds": 24.54,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingNoResidualAfterFinishedTraffic",
+      "seconds": 14.66,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingFinishedUsageUnknown",
+      "seconds": 14.93,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingLiveInFlightIsCountedOnce",
+      "seconds": 4.6,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingLiveSendTimeout",
+      "seconds": 18.68,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingOneHostUnavailable",
+      "seconds": 4.86,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingReportsCostPerParticipantAndModel",
+      "seconds": 14.59,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AccountingReportsTokensPerParticipantAndModel",
+      "seconds": 14.45,
+      "status": "pass"
+    },
+    {
+      "name": "TestTheCIE2EJobBuildsEveryLocalImageTheStackStarts",
+      "seconds": 0.0,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2ERunnerKeepsCompilerScratchOffTmpfs",
+      "seconds": 0.0,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ErrorMissLandsWhenTheExecutorForwardsTheServedView",
+      "seconds": 19.27,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ErrorMissLandsOnTheShippedDefaults",
+      "seconds": 19.43,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayChoiceMakesTheMissProvableWithoutRestartingHosts",
+      "seconds": 19.87,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayTurnsAwayAnOverloadBeforeItTakesANonce",
+      "seconds": 3.52,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRejectsAnUnservedModelWithoutSpendingANonce",
+      "seconds": 3.85,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayBurnsTheNoncesOfAHostOutsideTheTrustList",
+      "seconds": 4.56,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayKeepsServingWhenTheTrustListIsPutBack",
+      "seconds": 3.57,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayBurnsTheNoncesOfACutOffHost",
+      "seconds": 23.55,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayCutsOffAHostRefusingWhileIdle",
+      "seconds": 4.23,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayBurnsTheNoncesOfAnEjectedHostOnceItsCutoffLapses",
+      "seconds": 6.97,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewaySettlesALiveEscrowThroughALaggingLookup",
+      "seconds": 3.87,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewaySendsACommittedNonceAfterTheClientLeaves",
+      "seconds": 8.109,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesAPromptOverTheContextBeforeANonce",
+      "seconds": 4.86,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayFollowsTheChainAcrossAnEpochBoundary",
+      "seconds": 9.64,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayServesThroughAHostOutage",
+      "seconds": 15.84,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayServesAroundAHostAnswering502",
+      "seconds": 3.71,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsEveryNonceWhenEveryHostFails",
+      "seconds": 69.22,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayBlocksAHostThatDivergesAndBurnsItsNonces",
+      "seconds": 3.53,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRestartInventsNoDisagreementWithTheChain",
+      "seconds": 7.04,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayIsNotStalledByAHostThatReceiptsThenGoesSilent",
+      "seconds": 17.37,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRejectsAnUnsupportedParameterWithoutSpendingANonce",
+      "seconds": 3.58,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayCapsOutputTokensUntilTheAdminKeyLiftsIt",
+      "seconds": 3.6,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayForcesTheUpstreamShapeEveryHostSees",
+      "seconds": 3.34,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayFloorsTheOutputBudgetBeforeAHostSeesIt",
+      "seconds": 3.37,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayUnwrapsExtraBodyBeforeAHostSeesIt",
+      "seconds": 3.97,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAppliesTheRoutedModelsFilterProfile",
+      "seconds": 4.019,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayStripsAProfileFieldOnARouteThatCannotServeIt",
+      "seconds": 3.86,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayForwardsReasoningEffortToEveryRoute",
+      "seconds": 3.64,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesAZeroOutputBudget",
+      "seconds": 3.55,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayLiftsAZeroOutputBudgetOnTheRouteThatAsksForIt",
+      "seconds": 3.49,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayHidesEveryInternalFieldFromAClientThatAskedForNothing",
+      "seconds": 3.52,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayReturnsTheLogprobsAClientAskedForAndNothingElse",
+      "seconds": 3.41,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayFlattensMessagePartsBeforeAHostSeesIt",
+      "seconds": 3.55,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayDropsAnOrphanToolTurnBeforeAHostSeesIt",
+      "seconds": 3.52,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayMirrorsThinkingIntoTemplateKwargsOnTheKimiRoute",
+      "seconds": 3.58,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayInventsAThinkingBudgetOnTheRouteThatDeclaresOne",
+      "seconds": 3.5,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesANonNumericThinkingBudget",
+      "seconds": 3.43,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesStructuredOutputsOnTheRouteThatCannotServeThem",
+      "seconds": 3.38,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayNormalisesANonFiniteNumberAHostWrote",
+      "seconds": 4.2,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayChargesForWhatWasGeneratedNotForWhatWasReserved",
+      "seconds": 4.3,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsServedNonces",
+      "seconds": 14.2,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsAStreamedNonceLikeABufferedOne",
+      "seconds": 14.51,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayCacheHitSpendsNoNonce",
+      "seconds": 3.6,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsAnAnswerThatLostItsRace",
+      "seconds": 13.71,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayTakesAKeyByEnvNameOrNotAtAll",
+      "seconds": 3.76,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesToUnquarantineAParticipantItDoesNotKnow",
+      "seconds": 4.18,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesToResetTheUnconstrainedEpoch",
+      "seconds": 4.17,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesAnImportWithNothingToImport",
+      "seconds": 3.31,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAnswersOnFinalize",
+      "seconds": 3.95,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayCannotActivateAnEscrowItHasSettled",
+      "seconds": 6.83,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesLifecycleOnAnUnknownEscrow",
+      "seconds": 6.09,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayListsItsEscrowsAndTheirParticipants",
+      "seconds": 5.22,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAnswersOnItsDebugRoutes",
+      "seconds": 4.17,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayPublishesEveryMetricOrdinaryTrafficProduces",
+      "seconds": 4.7,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayPublishesTheMetricsOnlyFailuresProduce",
+      "seconds": 4.77,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayPublishesTheMetricsTheLimiterProduces",
+      "seconds": 5.05,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayStopsServingWhileTheChainIsInPoC",
+      "seconds": 15.73,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayBurnsTheNoncesOfAHostPoCDidNotPreserve",
+      "seconds": 10.42,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewaySurfacesAHostErrorMidStream",
+      "seconds": 24.57,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAccountsANonceAfterTheClientHangsUp",
+      "seconds": 4.65,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayTracesAServedRequestByItsID",
+      "seconds": 3.39,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesToTraceARequestItNeverSaw",
+      "seconds": 4.19,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayPublishesWhatItServes",
+      "seconds": 3.58,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesUnknownRoutesAndWrongMethods",
+      "seconds": 3.82,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAnswersOnEveryRecoveryRoute",
+      "seconds": 3.63,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayAppliesANewLimitWithoutARestart",
+      "seconds": 4.019,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayLocksAModelBehindAKeyAtRuntime",
+      "seconds": 3.75,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesASettingThatWouldStrandAModel",
+      "seconds": 3.61,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayClosesModelsWithNoAccessTier",
+      "seconds": 3.42,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewaySettingsReadBackWhatWasApplied",
+      "seconds": 3.49,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayEngineTimingsReadBackAndAreValidated",
+      "seconds": 4.16,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayServesTheStack",
+      "seconds": 3.6,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayRefusesToServeUnderAStaleChainSnapshot",
+      "seconds": 44.73,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayKillSwitchLeavesTheOperatorSurfaceUp",
+      "seconds": 3.76,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayWithoutAnAdminKeyHidesTheOperatorRoutes",
+      "seconds": 3.49,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayServesAPinnedEscrowAndRefusesAnUnknownPin",
+      "seconds": 3.72,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayScrapeCarriesTemplatedRouteLabels",
+      "seconds": 3.71,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_GatewayServesAfterAHostForgetsTheSession",
+      "seconds": 4.35,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_LogprobsReachOnlyAskingClientsWithTheOptimizationOn",
+      "seconds": 3.89,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_LogprobsStayWithheldFromSilentClientsWithTheOptimizationOff",
+      "seconds": 4.29,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingHostUnavailableThenRecovers",
+      "seconds": 4.79,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsMalformedJSON",
+      "seconds": 3.77,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsAfterFinalize",
+      "seconds": 304.07,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingHappyPath",
+      "seconds": 305.03,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingDifferentPromptsDoNotCollide",
+      "seconds": 4.49,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRequiresAuth",
+      "seconds": 5.24,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsInvalidRequest/missing_messages",
+      "seconds": 0.0,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsInvalidRequest/unknown_model",
+      "seconds": 0.0,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsInvalidRequest/invalid_messages_shape",
+      "seconds": 0.0,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingRejectsInvalidRequest",
+      "seconds": 4.31,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ProtocolSignatureQuorumConvergence",
+      "seconds": 4.52,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ProtocolGossipConvergence",
+      "seconds": 5.4,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_SQLiteHostRestartRecovery",
+      "seconds": 305.67,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_SQLiteAllHostsRestartRecovery",
+      "seconds": 306.54,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_PostgresHostRestartRecovery",
+      "seconds": 305.03,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_PostgresAllHostsRestartRecovery",
+      "seconds": 308.05,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ChainBackedRuntimeConfigStatus",
+      "seconds": 3.43,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ChainBackedRuntimeConfigUsesDefaultTimeouts",
+      "seconds": 3.29,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_ServedBindingCatchesAStreamTheExecutorDidNotSign",
+      "seconds": 3.76,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_StreamingChatCompletion",
+      "seconds": 303.96,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_StreamingCacheHitKeepsSSEShape",
+      "seconds": 3.58,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_StreamingThenNonStreamingCacheIsolation",
+      "seconds": 4.24,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_NonStreamingThenStreamingCacheIsolation",
+      "seconds": 3.42,
+      "status": "pass"
+    },
+    {
+      "name": "TestE2E_AllHostsExecutionHangSurfaces5xx",
+      "seconds": 39.58,
+      "status": "pass"
+    }
+  ]
+}
