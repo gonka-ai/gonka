@@ -11,10 +11,9 @@ import (
 	"devshard/types"
 )
 
-var (
-	maxHostTxBytes = 2 << 10
-	maxDiffTxBytes = 3 << 20
-)
+const maxHostTxBytes = types.MaxHostTxBytes
+
+var maxDiffTxBytes = 3 << 20
 
 func canonicalHostTx(tx *types.DevshardTx) *types.DevshardTx {
 	if tx == nil || !hasUnknownFields(tx.ProtoReflect()) {
@@ -100,52 +99,35 @@ func admissibleHostMempool(resp *host.HostResponse) *host.HostResponse {
 	return &out
 }
 
-func (s *Session) boundPendingToDiffBudgetLocked(nonce uint64, pending, extraTxs []*types.DevshardTx, includePinned []uint64) (kept, held []*types.DevshardTx, err error) {
+func (s *Session) boundPendingToDiffBudgetLocked(pending, extraTxs []*types.DevshardTx, includePinned []uint64) (kept, held []*types.DevshardTx, err error) {
 	budget := maxDiffTxBytes
 	for _, tx := range extraTxs {
 		budget -= proto.Size(tx)
 	}
-	include := make(map[uint64]struct{}, len(includePinned))
-	for _, id := range includePinned {
-		include[id] = struct{}{}
-	}
-	mandatory := make(map[*types.DevshardTx]struct{})
+	mandatory := requiredDiffTxs(pending, nil, includePinned)
 	total := 0
 	for _, tx := range pending {
-		total += proto.Size(tx)
-		if id, ok := errorMissPendingID(tx); ok {
-			if _, pinned := include[id]; pinned {
-				mandatory[tx] = struct{}{}
-			}
+		size := proto.Size(tx)
+		if _, required := mandatory[tx]; required {
+			budget -= size
+		} else {
+			total += size
 		}
 	}
-	if total <= budget || s.sm == nil {
+	if budget < 0 {
+		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", maxDiffTxBytes)
+	}
+	if total <= budget {
 		return pending, nil, nil
 	}
-	vd, err := s.sm.PreviewLocalBestEffort(nonce, slices.Concat(pending, extraTxs))
-	if err != nil {
-		return nil, nil, fmt.Errorf("preview diff tx budget: %w", err)
-	}
-	applied := make(map[*types.DevshardTx]struct{}, len(vd.Applied))
-	for _, tx := range vd.Applied {
-		applied[tx] = struct{}{}
-	}
-	kept, held = boundAppliedToBudget(pending, applied, mandatory, budget)
-	return kept, held, nil
-}
 
-func boundAppliedToBudget(pending []*types.DevshardTx, applied, mandatory map[*types.DevshardTx]struct{}, budget int) (kept, held []*types.DevshardTx) {
-	for tx := range mandatory {
-		budget -= proto.Size(tx)
-	}
 	cut := false
 	for _, tx := range pending {
 		if _, ok := mandatory[tx]; ok {
 			kept = append(kept, tx)
 			continue
 		}
-		if _, ok := applied[tx]; !ok {
-			kept = append(kept, tx)
+		if s.invalidPendingValidation(tx) {
 			continue
 		}
 		size := proto.Size(tx)
@@ -157,5 +139,110 @@ func boundAppliedToBudget(pending []*types.DevshardTx, applied, mandatory map[*t
 		budget -= size
 		kept = append(kept, tx)
 	}
-	return kept, held
+	return kept, held, nil
+}
+
+func deferTimeoutsForHeldEvidence(pending, extraTxs, held []*types.DevshardTx) ([]*types.DevshardTx, []*types.DevshardTx, []*types.DevshardTx) {
+	if len(held) == 0 {
+		return pending, extraTxs, held
+	}
+	heldEvidence := held
+	deferTimeout := func(tx *types.DevshardTx) bool {
+		timeout := tx.GetTimeoutInference()
+		if timeout == nil || !slices.ContainsFunc(heldEvidence, func(tx *types.DevshardTx) bool {
+			return isCompletionEvidenceFor(tx, timeout.InferenceId)
+		}) {
+			return false
+		}
+		held = append(held, tx)
+		return true
+	}
+	pending = slices.DeleteFunc(pending, deferTimeout)
+	extraTxs = slices.DeleteFunc(slices.Clone(extraTxs), deferTimeout)
+	return pending, extraTxs, held
+}
+
+func requiredDiffTxs(pending, extraTxs []*types.DevshardTx, includePinned []uint64) map[*types.DevshardTx]struct{} {
+	if len(extraTxs) == 0 && len(includePinned) == 0 {
+		return nil
+	}
+	required := make(map[*types.DevshardTx]struct{}, len(extraTxs)+len(includePinned))
+	for _, tx := range extraTxs {
+		if tx.GetTimeoutInference() == nil {
+			required[tx] = struct{}{}
+		}
+	}
+	if len(includePinned) != 0 {
+		include := make(map[uint64]struct{}, len(includePinned))
+		for _, id := range includePinned {
+			include[id] = struct{}{}
+		}
+		for _, tx := range pending {
+			if id, ok := errorMissPendingID(tx); ok {
+				if _, pinned := include[id]; pinned {
+					required[tx] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(extraTxs) == 0 {
+		return required
+	}
+	remaining := maxDiffTxBytes
+	for tx := range required {
+		remaining -= proto.Size(tx)
+	}
+	for _, tx := range extraTxs {
+		timeout := tx.GetTimeoutInference()
+		if timeout == nil {
+			continue
+		}
+		size := proto.Size(tx)
+		var evidence []*types.DevshardTx
+		for _, candidate := range pending {
+			if isCompletionEvidenceFor(candidate, timeout.InferenceId) {
+				evidence = append(evidence, candidate)
+				if _, alreadyRequired := required[candidate]; !alreadyRequired {
+					size += proto.Size(candidate)
+				}
+			}
+		}
+		if len(evidence) != 0 && size > remaining {
+			continue
+		}
+		remaining -= size
+		required[tx] = struct{}{}
+		for _, candidate := range evidence {
+			required[candidate] = struct{}{}
+		}
+	}
+	return required
+}
+
+func isCompletionEvidenceFor(tx *types.DevshardTx, inferenceID uint64) bool {
+	if confirm := tx.GetConfirmStart(); confirm != nil {
+		return confirm.InferenceId == inferenceID
+	}
+	finish := tx.GetFinishInference()
+	return finish != nil && finish.InferenceId == inferenceID
+}
+
+func (s *Session) invalidPendingValidation(tx *types.DevshardTx) bool {
+	var slot uint32
+	var escrow string
+	var sig []byte
+	if msg := tx.GetValidation(); msg != nil {
+		slot, escrow, sig = msg.ValidatorSlot, msg.EscrowId, msg.ProposerSig
+	} else if msg := tx.GetValidationVote(); msg != nil {
+		slot, escrow, sig = msg.VoterSlot, msg.EscrowId, msg.ProposerSig
+	} else {
+		return false
+	}
+	address := s.sm.SlotAddress(slot)
+	if address == "" || escrow != s.escrowID || len(sig) != 65 {
+		return true
+	}
+	id, _ := hostTxInferenceID(tx)
+	executor, ok := s.sm.InferenceExecutorSlot(id)
+	return ok && address == s.sm.SlotAddress(executor)
 }

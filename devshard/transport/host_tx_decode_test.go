@@ -1,12 +1,22 @@
 package transport
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"devshard/host"
+	"devshard/internal/testutil"
+	"devshard/transport/rpcpb"
 	"devshard/types"
 )
 
@@ -24,8 +34,180 @@ func TestHostTxDecodersDiscardUnknownFields(t *testing.T) {
 	require.Empty(t, txs[0].ProtoReflect().GetUnknown())
 	require.True(t, proto.Equal(clean, txs[0].GetFinishInference()))
 
-	resp, err := HostResponseFromJSON(InferenceResponse{Mempool: [][]byte{raw}})
+	singleField := protowire.AppendBytes(protowire.AppendTag(nil, 3, protowire.BytesType), mustMarshalHostMempoolTx(t, msg))
+	resp, err := HostResponseFromJSON(InferenceResponse{Mempool: [][]byte{raw, singleField}})
 	require.NoError(t, err)
+	require.Len(t, resp.Mempool, 1)
 	require.Empty(t, resp.Mempool[0].ProtoReflect().GetUnknown())
 	require.True(t, proto.Equal(clean, resp.Mempool[0].GetFinishInference()))
+}
+
+func mustMarshalHostMempoolTx(t *testing.T, msg proto.Message) []byte {
+	t.Helper()
+	raw, err := proto.Marshal(msg)
+	require.NoError(t, err)
+	return raw
+}
+
+func TestDecodeHostMempoolChecksEntireWireEntry(t *testing.T) {
+	rawField := func(field protowire.Number, payload []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, field, protowire.BytesType), payload)
+	}
+	finish := rawField(3, nil)
+	boundary := rawField(3, mustMarshalHostMempoolTx(t, &types.MsgFinishInference{
+		ProposerSig: make([]byte, types.MaxHostTxBytes-6),
+	}))
+	require.Len(t, boundary, types.MaxHostTxBytes)
+	over := rawField(3, mustMarshalHostMempoolTx(t, &types.MsgFinishInference{
+		ProposerSig: make([]byte, types.MaxHostTxBytes-5),
+	}))
+	require.Len(t, over, types.MaxHostTxBytes+1)
+
+	got := decodeHostMempool([][]byte{
+		nil,
+		rawField(4, nil),
+		append(bytes.Clone(finish), rawField(4, nil)...),
+		append(bytes.Clone(finish), finish...),
+		rawField(3, []byte{0xff}),
+		over,
+		finish,
+		rawField(2, nil),
+		rawField(5, nil),
+		rawField(6, nil),
+		rawField(11, nil),
+		boundary,
+	})
+
+	require.Len(t, got, 6)
+	require.NotNil(t, got[0].GetFinishInference())
+	require.NotNil(t, got[1].GetConfirmStart())
+	require.NotNil(t, got[2].GetValidation())
+	require.NotNil(t, got[3].GetValidationVote())
+	require.NotNil(t, got[4].GetHeightAck())
+	require.Equal(t, types.MaxHostTxBytes, proto.Size(got[5]))
+}
+
+func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
+	array := "[" + strings.Repeat(`"GgA=",`, maxHostMempoolTxs-1) + `"GgA="`
+	atLimit, err := decodeHostMempoolJSON([]byte(array + "]"))
+	require.NoError(t, err)
+	require.Len(t, atLimit, maxHostMempoolTxs)
+	overLimit := array + `,"GgA="]`
+	body := `{"nonce":7,"receipt":"cmVjZWlwdA==","mempool":` + overLimit + "}"
+
+	var wire InferenceResponse
+	require.NoError(t, json.Unmarshal([]byte(body), &wire))
+	response, err := HostResponseFromJSON(wire)
+	require.NoError(t, err)
+	require.Equal(t, uint64(7), response.Nonce)
+	require.Equal(t, []byte("receipt"), response.Receipt)
+	require.Empty(t, response.Mempool)
+
+	duplicate := `{"mempool":["!"],"mempool":["GgA="]}`
+	require.NoError(t, json.Unmarshal([]byte(duplicate), &wire))
+	require.Len(t, wire.Mempool, 1)
+
+	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
+	sse := receiptOnlySSE + "data: [DONE]\n\ndata: " + `{"devshard_meta":{"mempool":` + overLimit + "}}\n\n"
+	response, err = client.parseSSEResponse(context.Background(), strings.NewReader(sse), nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []byte("receipt"), response.Receipt)
+	require.Empty(t, response.Mempool)
+}
+
+func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
+	items := make([][]byte, maxHostMempoolTxs+1)
+	signature := []byte("vote")
+	in := &rpcpb.VerifyTimeoutResponse{Signature: signature, VoterSlot: 2, Mempool: items}
+	var out rpcpb.VerifyTimeoutResponse
+	require.NoError(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, in), &out))
+	require.Equal(t, signature, out.GetSignature())
+	require.Equal(t, uint32(2), out.GetVoterSlot())
+	require.Empty(t, out.GetMempool())
+
+	in.Mempool = items[1:]
+	require.NoError(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, in), &out))
+	require.Len(t, out.GetMempool(), maxHostMempoolTxs)
+}
+
+func TestHTTPClient_MalformedOptionalMempoolPreservesMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/verify-timeout") || strings.HasSuffix(r.URL.Path, "/verify-error-miss") {
+			_, _ = io.WriteString(w, `{"accept":true,"signature":"dm90ZQ==","voter_slot":2,"mempool":["!"]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"nonce":7,"receipt":"cmVjZWlwdA==","state_sig":"c2ln","mempool":["!"]}`)
+	}))
+	defer server.Close()
+	client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
+	ctx := context.Background()
+
+	var acknowledged *host.HostResponse
+	resp, err := client.Send(ctx, host.HostRequest{Nonce: 7}, nil, func(r *host.HostResponse) { acknowledged = r })
+	require.NoError(t, err)
+	require.Same(t, resp, acknowledged)
+	require.Equal(t, uint64(7), resp.Nonce)
+	require.Equal(t, []byte("receipt"), resp.Receipt)
+	require.Equal(t, []byte("sig"), resp.StateSig)
+	require.Empty(t, resp.Mempool)
+
+	receipt, mempool, err := client.ChallengeReceipt(ctx, 7, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []byte("receipt"), receipt)
+	require.Empty(t, mempool)
+
+	accept, sig, slot, mempool, _, err := client.VerifyTimeout(ctx, 7, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, nil, nil, host.TimeoutArtifacts{})
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Equal(t, []byte("vote"), sig)
+	require.Equal(t, uint32(2), slot)
+	require.Empty(t, mempool)
+
+	accept, sig, slot, mempool, _, err = client.VerifyErrorMiss(ctx, 7, nil, host.TimeoutArtifacts{})
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Equal(t, []byte("vote"), sig)
+	require.Equal(t, uint32(2), slot)
+	require.Empty(t, mempool)
+}
+
+func TestHTTPClient_GetMempoolBoundsNestedMessages(t *testing.T) {
+	votes := make([]*types.TimeoutVote, 2*maxHostMempoolTxs)
+	vote := &types.TimeoutVote{}
+	for i := range votes {
+		votes[i] = vote
+	}
+	large := &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+		ObservedBlockHash: make([]byte, 1<<20),
+	}}}
+	timeout := &types.DevshardTx{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{Votes: votes}}}
+	body, err := json.Marshal(map[string][][]byte{
+		"txs": {mustMarshalHostMempoolTx(t, large), mustMarshalHostMempoolTx(t, timeout)},
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
+	_, err = client.GetMempool(context.Background())
+	require.ErrorContains(t, err, "mempool exceeds protobuf message limit")
+
+	got, err := decodeQueriedMempool([][]byte{mustMarshalHostMempoolTx(t, large)})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.True(t, proto.Equal(large, got[0]))
+}
+
+func TestHTTPClient_GetMempoolReportsCountLimit(t *testing.T) {
+	body := `{"txs":[` + strings.Repeat(`"",`, maxHostMempoolTxs) + `""]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+	client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
+	txs, err := client.GetMempool(context.Background())
+	require.ErrorIs(t, err, ErrMempoolCountLimit)
+	require.Nil(t, txs)
 }

@@ -1379,10 +1379,13 @@ type ParamsForHost func(b HostBinding) (params InferenceParams, probe bool, pers
 // PreviewLocalBestEffort leaves the SM unchanged until AppendDiff succeeds,
 // so persist failure cannot leave sequencer nonce/diffs ahead of durable state.
 func (s *Session) composeDiffLocked(ctx context.Context, extraTxs []*types.DevshardTx) (types.Diff, int, error) {
-	return s.composeDiffLockedInclude(ctx, extraTxs, nil)
+	return s.composeDiffLockedInclude(ctx, extraTxs, nil, false)
 }
 
-func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, int, error) {
+func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64, pendingOnly bool) (types.Diff, int, error) {
+	if s.sm == nil {
+		return types.Diff{}, 0, fmt.Errorf("compose diff: missing state machine")
+	}
 	nonce := s.nonce + 1
 	hostIdx := int(nonce % uint64(len(s.group)))
 
@@ -1397,9 +1400,21 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		s.retainPendingLocked(append(held, pending...), nil)
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
+	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
 	sort.SliceStable(pending, func(i, j int) bool {
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
+
+	if pendingOnly {
+		pending = slices.DeleteFunc(pending, s.invalidPendingValidation)
+	} else {
+		selected, overflow, err := s.boundPendingToDiffBudgetLocked(pending, extraTxs, includePinned)
+		if err != nil {
+			return types.Diff{}, 0, err
+		}
+		pending = selected
+		held = append(held, overflow...)
+	}
 
 	hasStart := false
 	for _, tx := range slices.Concat(pending, extraTxs) {
@@ -1408,40 +1423,57 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 			break
 		}
 	}
-	if !hasStart {
+	if !hasStart && !pendingOnly {
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}
 	}
-
-	pending, overflow, err := s.boundPendingToDiffBudgetLocked(nonce, pending, extraTxs, includePinned)
-	if err != nil {
-		return types.Diff{}, 0, err
-	}
-	held = append(held, overflow...)
 
 	candidates := make([]*types.DevshardTx, 0, len(pending)+len(extraTxs))
 	candidates = append(candidates, pending...)
 	candidates = append(candidates, extraTxs...)
 
 	var diff types.Diff
-	if s.store != nil {
-		warmBefore := s.sm.WarmKeys()
-		vd, err := s.sm.PreviewLocalBestEffort(nonce, candidates)
+	if s.store != nil || pendingOnly {
+		var warmBefore map[uint32]string
+		if s.store != nil {
+			warmBefore = s.sm.WarmKeys()
+		}
+		var vd *state.ValidatedDiff
+		var err error
+		if pendingOnly {
+			var overflow []*types.DevshardTx
+			required := requiredDiffTxs(pending, extraTxs, includePinned)
+			vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, maxDiffTxBytes, required)
+			held = append(held, overflow...)
+		} else {
+			vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates)
+		}
 		if err != nil {
 			return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
+		}
+		if pendingOnly {
+			if len(vd.Applied) == 0 {
+				s.retainPendingLocked(append(held, vd.Deferred...), nil)
+				return types.Diff{}, 0, nil
+			}
+			if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
+				return types.Diff{}, 0, err
+			}
 		}
 		diff, err = s.signDiff(nonce, vd.Applied, vd.Root)
 		if err != nil {
 			return types.Diff{}, 0, err
 		}
-		delta := types.ComputeWarmKeyDelta(warmBefore, vd.WarmAfter)
-		if err := s.persistDiffRetryLocked(ctx, types.DiffRecord{
-			Diff:         diff,
-			StateHash:    vd.Root,
-			WarmKeyDelta: delta,
-		}); err != nil {
-			return types.Diff{}, 0, fmt.Errorf("persist diff: %w", err)
+		if s.store != nil {
+			delta := types.ComputeWarmKeyDelta(warmBefore, vd.WarmAfter)
+			if err := s.persistDiffRetryLocked(ctx, types.DiffRecord{
+				Diff:         diff,
+				StateHash:    vd.Root,
+				WarmKeyDelta: delta,
+			}); err != nil {
+				return types.Diff{}, 0, fmt.Errorf("persist diff: %w", err)
+			}
 		}
 		// Install the previewed post-state without a second apply (no re-sign,
 		// so a retried compose cannot fork on a new UserSig after a durable
@@ -1454,7 +1486,9 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		s.setNonceLocked(nonce)
 		s.dropDiffPrefixLocked()
 		s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
-		s.maybeSaveSnapshotLocked()
+		if s.store != nil {
+			s.maybeSaveSnapshotLocked()
+		}
 		s.observeTurnLocked(diff)
 		s.diffObserver(diff)
 		s.syncLaggingHostsLocked()
@@ -3862,12 +3896,18 @@ func (s *Session) SendPendingDiff(ctx context.Context) error {
 
 func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, error) {
 	s.mu.Lock()
-	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned)
-	if err != nil {
-		s.mu.Unlock()
-		return types.Diff{}, err
+	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned, true)
+	if err != nil && !errors.Is(err, types.ErrNonceLimitExceeded) {
+		for _, tx := range extraTxs {
+			if tx.GetTimeoutInference() != nil {
+				s.addPendingTx(tx)
+			}
+		}
 	}
 	s.mu.Unlock()
+	if err != nil || diff.Nonce == 0 {
+		return diff, err
+	}
 
 	finalizeClients, release := s.getFinalizeClients()
 	defer release()
@@ -4447,8 +4487,8 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 	result.Votes = len(votes)
 	result.Accepted = s.HasSufficientTimeoutVotes(votes)
 	if result.Accepted {
-		s.AddPendingTimeoutTx(nonce, reason, votes)
-		diff, err := s.sendPendingDiff(ctx, nil, nil)
+		timeout := timeoutInferenceTx(nonce, reason, votes)
+		diff, err := s.sendPendingDiff(ctx, []*types.DevshardTx{timeout}, nil)
 		result.Applied = HasMsgTimeout(diff.Txs, nonce)
 		if !result.Applied {
 			if record, found := s.sm.GetInference(nonce); found && record.Status == types.StatusTimedOut {
@@ -4458,6 +4498,12 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 		if !result.Applied && reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && ctx.Err() == nil && s.nonceStarted(nonce) {
 			logging.Stage(ctx, "timeout_skipped", logFields("reason", "confirmed_before_refusal_applied")...)
 			return TimeoutResult{Outcome: "skipped", DetailReason: "deadline_not_due", Reason: "execution"}, true, nil
+		}
+		if err == nil && !result.Applied && s.recoveryLanded(nonce, reason) {
+			logging.Stage(ctx, "timeout_recovery_published", logFields("reason", result.Reason)...)
+			result.Outcome = "skipped"
+			result.DetailReason = "nonce_closed"
+			return result, false, nil
 		}
 		if err != nil {
 			result.DetailReason = "timeout_diff_delivery_failed"

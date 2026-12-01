@@ -64,8 +64,8 @@ func TestTheFirstWatchHandsOverTheDiffsTheLastRunNeverJournaled(t *testing.T) {
 	const escrowID = "escrow-1"
 	session, group := severedSession(t, escrowID)
 	for range 3 {
-		if err := session.SendPendingDiff(context.Background()); err == nil {
-			t.Fatal("SendPendingDiff() = nil, want the severed hosts to refuse it")
+		if err := session.SendFinalizeRound(context.Background()); err != nil {
+			t.Fatalf("SendFinalizeRound() = %v, want the local diff to compose", err)
 		}
 	}
 	retained := session.Diffs()
