@@ -1,10 +1,7 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/logging"
@@ -58,53 +55,6 @@ func (o Overrides) WarnLegacyKeys() {
 	if len(o.ModelAccess) > 0 {
 		warnLegacyKey(legacyModelAccessKey, "models.<id>.access")
 	}
-	for _, group := range o.removedKeysHeld {
-		logging.Warn(fmt.Sprintf("settings keys %s are no longer read: set %s instead; what they were set for runs on the token defaults",
-			strings.Join(group.keys, " and "), group.replacement), logkey.Subsystem, "config")
-	}
-}
-
-type removedKeys struct {
-	keys        []string
-	replacement string
-}
-
-var removedKeyGroups = []removedKeys{
-	{
-		keys:        []string{"max_concurrent_requests_per_10000_weight", "poc_max_concurrent_requests_per_10000_weight"},
-		replacement: "input_tokens_per_10000_weight and output_tokens_per_10000_weight (poc_input_tokens_per_10000_weight and poc_output_tokens_per_10000_weight for the PoC budget), in tokens",
-	},
-	{
-		keys:        []string{"host_input_window_min_requests", "host_input_window_initial_requests", "host_output_window_min_requests", "host_output_window_initial_requests"},
-		replacement: "input_tokens_per_10000_weight and output_tokens_per_10000_weight, in tokens, with every host holding at least one full request of its model: its context length and output cap",
-	},
-}
-
-func heldRemovedKeys(raw []byte) []removedKeys {
-	var document map[string]json.RawMessage
-	if json.Unmarshal(raw, &document) != nil {
-		return nil
-	}
-	var models map[string]map[string]json.RawMessage
-	_ = json.Unmarshal(document["models"], &models)
-	scopes := []map[string]json.RawMessage{document}
-	for _, model := range models {
-		scopes = append(scopes, model)
-	}
-	var held []removedKeys
-	for _, group := range removedKeyGroups {
-		if slices.ContainsFunc(scopes, func(scope map[string]json.RawMessage) bool { return holdsAny(scope, group.keys) }) {
-			held = append(held, group)
-		}
-	}
-	return held
-}
-
-func holdsAny(scope map[string]json.RawMessage, keys []string) bool {
-	return slices.ContainsFunc(keys, func(key string) bool {
-		_, held := scope[key]
-		return held
-	})
 }
 
 func warnLegacyKey(key, replacement string) {

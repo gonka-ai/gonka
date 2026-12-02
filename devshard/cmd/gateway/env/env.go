@@ -151,7 +151,6 @@ func ignoreUnusableValue(name, raw string) {
 
 // Load reads every gateway environment variable, accumulating parse failures so none is reported alone.
 func Load() (Values, error) {
-	warnRemovedVariables()
 	var values Values
 	var problems []error
 
