@@ -48,18 +48,14 @@ func Defaults() Config {
 			MinClientReadBytesPerSecond:      64 << 10,
 			MaxTokensCap:                     int64(filters.RequestMaxTokensCap),
 			Concurrency: Concurrency{
-				MaxRequests:               2048,
-				RequestsPer10000Weight:    5,
-				PoCRequestsPer10000Weight: 10,
+				MaxRequests: 2048,
+				Budget:      TokenBudget{InputTokensPer10000Weight: 500_000, OutputTokensPer10000Weight: 131_072},
+				PoCBudget:   TokenBudget{InputTokensPer10000Weight: 1_000_000, OutputTokensPer10000Weight: 262_144},
 			},
 			MaxInputTokensInFlight: 0,
 			AdmissionQueueWaitMS:   300_000,
 			AdmissionQueuePerSlot:  4,
 			FallbackMaxModelLen:    fallbackMaxModelLen,
-			HostWindows: HostWindows{
-				Input:  RequestWindow{MinRequests: 16, InitialRequests: 32},
-				Output: RequestWindow{MinRequests: 16, InitialRequests: 32},
-			},
 			Congestion: Congestion{
 				BetaSoft:   0.85,
 				BetaHard:   0.70,

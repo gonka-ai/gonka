@@ -16,7 +16,7 @@ func stringPointer(value string) *string    { return &value }
 func boolPointer(value bool) *bool          { return &value }
 
 // Test flow:
-//  1. Build a config from environment values (port, capture sample rate, capture max bytes) and admin overrides (max tokens, disabled flag, per-weight concurrency) that mix env-only, override-only, and both-set fields.
+//  1. Build a config from environment values (port, capture sample rate, capture max bytes) and admin overrides (max tokens, disabled flag, output token budget) that mix env-only, override-only, and both-set fields.
 //  2. Assert each built field takes the right source: an override beats the same env value, an env value beats an untouched default, and an override-only field takes the override.
 func TestBuildAppliesPrecedenceDefaultsEnvOverrides(t *testing.T) {
 	values := env.Values{
@@ -26,7 +26,7 @@ func TestBuildAppliesPrecedenceDefaultsEnvOverrides(t *testing.T) {
 		CaptureMaxBytes:   int64Pointer(4096),
 	}
 	overrides := Overrides{
-		Tunables: env.Tunables{DefaultMaxTokens: int64Pointer(1500), Disabled: boolPointer(true), MaxConcurrentRequestsPer10000Weight: float64Pointer(2.5)},
+		Tunables: env.Tunables{DefaultMaxTokens: int64Pointer(1500), Disabled: boolPointer(true), OutputTokensPer10000Weight: float64Pointer(65_536)},
 	}
 
 	configuration, err := Build(values, overrides)
@@ -45,8 +45,8 @@ func TestBuildAppliesPrecedenceDefaultsEnvOverrides(t *testing.T) {
 	if configuration.Limits.MaxTokensCap != 4096 {
 		t.Errorf("Limits.MaxTokensCap = %d, want untouched default 4096", configuration.Limits.MaxTokensCap)
 	}
-	if configuration.Limits.Concurrency.RequestsPer10000Weight != 2.5 {
-		t.Errorf("Limits.Concurrency.RequestsPer10000Weight = %v, want override value 2.5", configuration.Limits.Concurrency.RequestsPer10000Weight)
+	if configuration.Limits.Concurrency.Budget.OutputTokensPer10000Weight != 65_536 {
+		t.Errorf("Limits.Concurrency.Budget.OutputTokensPer10000Weight = %v, want override value 65536", configuration.Limits.Concurrency.Budget.OutputTokensPer10000Weight)
 	}
 	if configuration.Capture.SampleRate != 0.1 {
 		t.Errorf("Capture.SampleRate = %v, want env value 0.1", configuration.Capture.SampleRate)
@@ -411,34 +411,45 @@ func unquoteShellValue(value string) string {
 }
 
 // Test flow:
-//  1. Table-driven: each case sets the weight-model limit, the PoC one, both, or neither, as a deployed env file would.
+//  1. Table-driven: each case sets the plain per-weight token budget, the PoC one, both, or neither, for the input and the output side, as a deployed env file would.
 //  2. Build a config from those values.
-//  3. Assert the PoC limit follows the plain one when only a non-default plain one is set, as a derived default, and is otherwise its own value or default.
-func TestThePoCWeightLimitFollowsThePlainOneWhenOnlyThePlainOneIsSet(t *testing.T) {
-	plainDefault := Defaults().Limits.Concurrency.RequestsPer10000Weight
-	pocDefault := Defaults().Limits.Concurrency.PoCRequestsPer10000Weight
+//  3. Assert each PoC budget follows its plain one when only a non-default plain one is set, as a derived default, and is otherwise its own value or default.
+func TestThePoCBudgetFollowsThePlainOneWhenOnlyThePlainOneIsSet(t *testing.T) {
+	defaults := Defaults().Limits.Concurrency
 	testCases := []struct {
-		name    string
-		plain   *float64
-		poc     *float64
-		wantPoC float64
+		name          string
+		plainInput    *float64
+		plainOutput   *float64
+		pocInput      *float64
+		pocOutput     *float64
+		wantPoCInput  float64
+		wantPoCOutput float64
 	}{
-		{name: "neither set keeps the default", wantPoC: pocDefault},
-		{name: "a plain limit alone carries over to PoC", plain: float64Pointer(7.5), wantPoC: 7.5},
-		{name: "a plain limit at its default leaves the PoC default", plain: float64Pointer(plainDefault), wantPoC: pocDefault},
-		{name: "an explicit PoC limit wins", plain: float64Pointer(7.5), poc: float64Pointer(12), wantPoC: 12},
+		{name: "neither set keeps the defaults", wantPoCInput: defaults.PoCBudget.InputTokensPer10000Weight, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "a plain budget alone carries over to PoC", plainInput: float64Pointer(750_000), plainOutput: float64Pointer(98_304), wantPoCInput: 750_000, wantPoCOutput: 98_304},
+		{name: "a plain budget at its default leaves the PoC default", plainInput: float64Pointer(defaults.Budget.InputTokensPer10000Weight), plainOutput: float64Pointer(defaults.Budget.OutputTokensPer10000Weight), wantPoCInput: defaults.PoCBudget.InputTokensPer10000Weight, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "an explicit PoC budget wins", plainInput: float64Pointer(750_000), plainOutput: float64Pointer(98_304), pocInput: float64Pointer(1_500_000), pocOutput: float64Pointer(196_608), wantPoCInput: 1_500_000, wantPoCOutput: 196_608},
+		{name: "the two sides follow independently", plainOutput: float64Pointer(98_304), pocInput: float64Pointer(1_500_000), wantPoCInput: 1_500_000, wantPoCOutput: 98_304},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			values := env.Values{Tunables: env.Tunables{MaxConcurrentRequestsPer10000Weight: testCase.plain, PoCMaxConcurrentRequestsPer10000Weight: testCase.poc}}
+			values := env.Values{Tunables: env.Tunables{
+				InputTokensPer10000Weight:     testCase.plainInput,
+				OutputTokensPer10000Weight:    testCase.plainOutput,
+				PoCInputTokensPer10000Weight:  testCase.pocInput,
+				PoCOutputTokensPer10000Weight: testCase.pocOutput,
+			}}
 
 			built, err := Build(values, Overrides{})
 
 			if err != nil {
 				t.Fatalf("Build() = %v", err)
 			}
-			if got := built.Limits.Concurrency.PoCRequestsPer10000Weight; got != testCase.wantPoC {
-				t.Fatalf("PoC limit = %v, want %v", got, testCase.wantPoC)
+			if got := built.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight; got != testCase.wantPoCInput {
+				t.Fatalf("PoC input budget = %v, want %v", got, testCase.wantPoCInput)
+			}
+			if got := built.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight; got != testCase.wantPoCOutput {
+				t.Fatalf("PoC output budget = %v, want %v", got, testCase.wantPoCOutput)
 			}
 		})
 	}

@@ -25,8 +25,8 @@ func TestRoutesAnswerUnderTheFixedKeyNames(t *testing.T) {
 	}{
 		{
 			name: "status names each escrow by id and counts its active requests", method: http.MethodGet, target: "/v1/status",
-			presentKeys: [][]string{{"devshards", "0", "id"}, {"devshards", "0", "active_requests"}, {"capacity", "0", "max_concurrent_requests_per_10000_weight"}},
-			absentKeys:  [][]string{{"devshards", "0", "escrow_id"}, {"devshards", "0", "active_users"}, {"capacity", "0", "max_concurrent_per_10000_weight"}},
+			presentKeys: [][]string{{"devshards", "0", "id"}, {"devshards", "0", "active_requests"}, {"capacity", "0", "input_tokens_per_10000_weight"}, {"capacity", "0", "output_tokens_per_10000_weight"}},
+			absentKeys:  [][]string{{"devshards", "0", "escrow_id"}, {"devshards", "0", "active_users"}},
 		},
 		{
 			name: "the admin listing names each escrow by id", method: http.MethodGet, target: "/v1/admin/devshards",

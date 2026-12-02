@@ -31,8 +31,6 @@ var probeAttempt = limits.TokenCost{Input: probeStartingWindow, Output: probeSta
 func limiterConfig(tripThreshold int64) limits.ParticipantConfig {
 	return limits.ParticipantConfig{
 		Pricing: limits.WindowPricing{
-			Input:                 limits.RequestBounds{Min: 1, Initial: probeStartingRequests},
-			Output:                limits.RequestBounds{Min: 1, Initial: probeStartingRequests},
 			FallbackContextTokens: probeRequestTokens,
 			FallbackOutputTokens:  probeRequestTokens,
 		},
@@ -47,7 +45,7 @@ func limiterConfig(tripThreshold int64) limits.ParticipantConfig {
 func observedWindows(t *testing.T, verdict limits.Verdict, recorded bool) (input, output float64) {
 	t.Helper()
 
-	limiter := limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1000)
 	release, _ := limiter.Acquire(testParticipant, testModel, probeAttempt)
 	if recorded {
 		limiter.OnResult(probeResult(verdict))
@@ -55,6 +53,20 @@ func observedWindows(t *testing.T, verdict limits.Verdict, recorded bool) (input
 	release()
 
 	return trackedWindows(t, limiter)
+}
+
+func earnedLimiter(tripThreshold int64) *limits.ParticipantLimiter {
+	limiter := limits.NewParticipantLimiter(limiterConfig(tripThreshold), func() time.Time { return testEpoch })
+	growToStartingWindow(limiter)
+	return limiter
+}
+
+func growToStartingWindow(limiter *limits.ParticipantLimiter) {
+	for window := int64(probeRequestTokens); window < probeStartingWindow; window += probeRequestTokens {
+		release, _ := limiter.Overdraft(testParticipant, testModel, limits.TokenCost{Input: window, Output: window})
+		limiter.OnResult(limits.Result{Participant: testParticipant, Model: testModel, Verdict: limits.Success, Carried: limits.TokenCost{Input: 1, Output: 1}})
+		release()
+	}
 }
 
 func trackedWindows(t *testing.T, limiter *limits.ParticipantLimiter) (input, output float64) {
@@ -68,7 +80,7 @@ func trackedWindows(t *testing.T, limiter *limits.ParticipantLimiter) (input, ou
 }
 
 func observedCutoffOpen(verdict limits.Verdict, recorded bool) bool {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	if recorded {
 		limiter.OnResult(probeResult(verdict))
 	}

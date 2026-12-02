@@ -25,7 +25,7 @@ func limiterHoldingItsOnlySlot(t *testing.T, cfg GatewayConfig) *GatewayLimiter 
 		cfg.AcquireWait = queuedBytesWait
 	}
 	limiter := NewGatewayLimiter(cfg)
-	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, 1, 0, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 1}, 0, fullScale()); err != nil {
 		t.Fatalf("the acquire that holds the only slot = %v, want admitted", err)
 	}
 	return limiter
@@ -33,7 +33,9 @@ func limiterHoldingItsOnlySlot(t *testing.T, cfg GatewayConfig) *GatewayLimiter 
 
 func queueBody(ctx context.Context, limiter *GatewayLimiter, bytes int64) <-chan error {
 	verdict := make(chan error, 1)
-	go func() { verdict <- limiter.AcquireForModel(ctx, queuedBytesModel, 1, bytes, fullScale()) }()
+	go func() {
+		verdict <- limiter.AcquireForModel(ctx, queuedBytesModel, TokenCost{Input: 1}, bytes, fullScale())
+	}()
 	return verdict
 }
 
@@ -129,17 +131,48 @@ func TestQueuedBytesAreGivenBackWhenAWaiterIsAdmitted(t *testing.T) {
 	limiter := limiterHoldingItsOnlySlot(t, GatewayConfig{MaxQueuedBytes: queuedBodyLimit * queuedBodyBytes})
 	waiting := fillQueueToItsByteBudget(t, limiter, context.Background())
 
-	limiter.ReleaseForModel(queuedBytesModel, 1)
+	limiter.ReleaseForModel(queuedBytesModel, TokenCost{Input: 1})
 	if err := verdictOf(t, waiting[0], "the first waiter"); err != nil {
 		t.Fatalf("the first waiter = %v, want admitted", err)
 	}
 	waitForQueuedBytes(t, limiter, (queuedBodyLimit-1)*queuedBodyBytes)
 
 	for i := 1; i < queuedBodyLimit; i++ {
-		limiter.ReleaseForModel(queuedBytesModel, 1)
+		limiter.ReleaseForModel(queuedBytesModel, TokenCost{Input: 1})
 		if err := verdictOf(t, waiting[i], "a later waiter"); err != nil {
 			t.Fatalf("waiter %d = %v, want admitted", i, err)
 		}
+	}
+	waitForQueuedBytes(t, limiter, 0)
+}
+
+// Test flow:
+//  1. Create a limiter with MaxConcurrent 1 and a byte budget of one body, and hold its only slot.
+//  2. Queue one body and wait for its bytes to be held; assert a second body of the same size is refused with `ErrQueuedBytesFull`.
+//  3. Cancel the waiter; assert it ends with the context error and the held bytes return to zero.
+//  4. Queue a body of the same size and wait for its bytes to be held, which shows it was queued and not refused; free the slot and assert it is admitted and the held bytes return to zero.
+func TestACancelledWaiterGivesItsQueuedBytesBack(t *testing.T) {
+	t.Parallel()
+	limiter := limiterHoldingItsOnlySlot(t, GatewayConfig{MaxQueuedBytes: queuedBodyBytes})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := queueBody(ctx, limiter, queuedBodyBytes)
+	waitForQueuedBytes(t, limiter, queuedBodyBytes)
+	if err := verdictOf(t, queueBody(context.Background(), limiter, queuedBodyBytes), "the body past the byte budget"); !errors.Is(err, ErrQueuedBytesFull) {
+		t.Fatalf("the body past the byte budget = %v, want ErrQueuedBytesFull", err)
+	}
+
+	cancel()
+	if err := verdictOf(t, cancelled, "the cancelled waiter"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter = %v, want context.Canceled", err)
+	}
+	waitForQueuedBytes(t, limiter, 0)
+
+	following := queueBody(context.Background(), limiter, queuedBodyBytes)
+	waitForQueuedBytes(t, limiter, queuedBodyBytes)
+	limiter.ReleaseForModel(queuedBytesModel, TokenCost{Input: 1})
+	if err := verdictOf(t, following, "the body after the cancel"); err != nil {
+		t.Fatalf("the body after the cancel = %v, want admitted", err)
 	}
 	waitForQueuedBytes(t, limiter, 0)
 }
@@ -260,7 +293,7 @@ func TestARequestThatDoesNotWaitIsNotCharged(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2, AcquireWait: queuedBytesWait, MaxQueuedBytes: queuedLargestBody})
 	for i := range 2 {
-		if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, 1, queuedLargestBody, fullScale()); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 1}, queuedLargestBody, fullScale()); err != nil {
 			t.Fatalf("acquire %d under a free cap = %v, want admitted", i, err)
 		}
 	}

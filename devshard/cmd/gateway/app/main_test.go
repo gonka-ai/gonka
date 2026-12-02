@@ -1564,14 +1564,14 @@ func TestReconfiguringTheGatewayChangesTheCapTheNextRequestIsJudgedAgainst(t *te
 	widened.Limits.AdmissionQueueWaitMS = 0
 	composed.config.Swap(&widened)
 
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, 0, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, 0, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
 		t.Fatalf("first AcquireForModel() under a cap of 1 = %v, want admitted", err)
 	}
 	var rateLimited *limits.RateLimitError
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, 0, limits.ModelCapacity{ScaleFactor: 1}); !errors.As(err, &rateLimited) {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, 0, limits.ModelCapacity{ScaleFactor: 1}); !errors.As(err, &rateLimited) {
 		t.Fatalf("second AcquireForModel() under a cap of 1 = %v, want a rate-limit error; the limiter never saw the new configuration", err)
 	}
-	composed.limiter.ReleaseForModel("model-a", 1)
+	composed.limiter.ReleaseForModel("model-a", limits.TokenCost{Input: 1})
 }
 
 // Test flow:
@@ -1590,16 +1590,18 @@ func TestReconfiguringTheGatewayChangesTheQueuedBytesBudgetTheNextRequestIsJudge
 	narrow.Limits.MaxQueuedRequestBytes = body
 	composed.config.Swap(&narrow)
 	capacity := limits.ModelCapacity{ScaleFactor: 1}
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, 0, capacity); err != nil {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, 0, capacity); err != nil {
 		t.Fatalf("the acquire that takes the only slot = %v, want admitted", err)
 	}
 	waitersCtx, cancelWaiters := context.WithCancel(context.Background())
 	defer cancelWaiters()
 	waiters := make(chan error, 2)
-	queue := func() { waiters <- composed.limiter.AcquireForModel(waitersCtx, "model-a", 1, body, capacity) }
+	queue := func() {
+		waiters <- composed.limiter.AcquireForModel(waitersCtx, "model-a", limits.TokenCost{Input: 1}, body, capacity)
+	}
 	go queue()
 	waitForQueueDepth(t, composed, 1)
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, body, capacity); !errors.Is(err, limits.ErrQueuedBytesFull) {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, body, capacity); !errors.Is(err, limits.ErrQueuedBytesFull) {
 		t.Fatalf("a second body past a budget of one body = %v, want ErrQueuedBytesFull", err)
 	}
 
@@ -1698,8 +1700,8 @@ func TestSuspiciousHostsAreWrittenThroughToTheStoreTheEngineReadsFrom(t *testing
 
 // Test flow:
 //  1. Compose a gateway reading a chain that serves a fixed context window for one model, and start its observer.
-//  2. Poll the participant limiter's prefill window for that model.
-//  3. Assert it converges to the initial-requests count times the governed context window.
+//  2. Poll the participant limiter's prefill window for that model after one answered request of a fresh host.
+//  3. Assert it converges to one prefill step, the governed context window.
 func TestTheComposedParticipantLimiterPricesAModelByTheContextGovernanceReports(t *testing.T) {
 	gatewayEnvironment(t)
 	const governedContext = 4_096
@@ -1708,8 +1710,7 @@ func TestTheComposedParticipantLimiterPricesAModelByTheContextGovernanceReports(
 	})
 	composed.observer.Start(context.Background())
 
-	prefill := float64(composed.config.Load().Limits.HostWindows.Input.InitialRequests * governedContext)
-	waitForPrefillWindow(t, composed, "model-a", prefill)
+	waitForPrefillWindow(t, composed, "model-a", governedContext)
 }
 
 const queueDepthBound = 5 * time.Second
@@ -1732,6 +1733,7 @@ func waitForPrefillWindow(t *testing.T, composed *gateway, model string, want fl
 		participant := fmt.Sprintf("gonka1host%d", attempt)
 		if release, admitted := composed.participants.Acquire(participant, model, limits.TokenCost{Input: 1, Output: 1}); admitted == limits.AdmissionOpen {
 			release()
+			composed.participants.OnResult(limits.Result{Participant: participant, Model: model, Verdict: limits.Success, Carried: limits.TokenCost{Input: 1, Output: 1}})
 		}
 		observed := prefillWindowFor(composed, participant)
 		if observed == want {

@@ -227,14 +227,15 @@ type limiterStatus struct {
 
 // capacityStatus carries each weight under both spellings. See operations.md, "Reading the gateway's state".
 type capacityStatus struct {
-	Model                       string  `json:"model"`
-	CurrentWeight               float64 `json:"current_weight"`
-	TotalWeight                 float64 `json:"total_weight"`
-	BaselineWeight              float64 `json:"baseline_weight"`
-	FullWeight                  float64 `json:"full_weight"`
-	ScaleFactor                 float64 `json:"scale_factor"`
-	LimitShare                  float64 `json:"limit_share"`
-	MaxConcurrentPer10000Weight float64 `json:"max_concurrent_requests_per_10000_weight"`
+	Model                      string  `json:"model"`
+	CurrentWeight              float64 `json:"current_weight"`
+	TotalWeight                float64 `json:"total_weight"`
+	BaselineWeight             float64 `json:"baseline_weight"`
+	FullWeight                 float64 `json:"full_weight"`
+	ScaleFactor                float64 `json:"scale_factor"`
+	LimitShare                 float64 `json:"limit_share"`
+	InputTokensPer10000Weight  float64 `json:"input_tokens_per_10000_weight"`
+	OutputTokensPer10000Weight float64 `json:"output_tokens_per_10000_weight"`
 }
 
 func (s *Server) status(escrows []scheduler.Escrow) statusResponse {
@@ -252,14 +253,15 @@ func (s *Server) status(escrows []scheduler.Escrow) statusResponse {
 	for _, model := range models {
 		modelCapacity := s.capacity.ForModel(model)
 		capacity = append(capacity, capacityStatus{
-			Model:                       model,
-			CurrentWeight:               modelCapacity.CurrentWeight,
-			TotalWeight:                 modelCapacity.CurrentWeight,
-			BaselineWeight:              modelCapacity.BaselineWeight,
-			FullWeight:                  modelCapacity.BaselineWeight,
-			ScaleFactor:                 modelCapacity.ScaleFactor,
-			LimitShare:                  modelCapacity.ScaleFactor,
-			MaxConcurrentPer10000Weight: modelCapacity.MaxConcurrentPer10000Weight,
+			Model:                      model,
+			CurrentWeight:              modelCapacity.CurrentWeight,
+			TotalWeight:                modelCapacity.CurrentWeight,
+			BaselineWeight:             modelCapacity.BaselineWeight,
+			FullWeight:                 modelCapacity.BaselineWeight,
+			ScaleFactor:                modelCapacity.ScaleFactor,
+			LimitShare:                 modelCapacity.ScaleFactor,
+			InputTokensPer10000Weight:  modelCapacity.InputTokensPer10000Weight,
+			OutputTokensPer10000Weight: modelCapacity.OutputTokensPer10000Weight,
 		})
 	}
 	refusal := admission(snapshot, configuration.Modes, s.now(), configuration.Chain.SnapshotMaxAgeSeconds)

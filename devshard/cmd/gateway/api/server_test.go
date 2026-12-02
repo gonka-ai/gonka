@@ -150,16 +150,17 @@ func (e *fakeEngine) Run(ctx context.Context, request engine.Request, client io.
 }
 
 type countingLimiter struct {
-	acquires  atomic.Int64
-	releases  atomic.Int64
-	tokens    atomic.Int64
-	acquired  atomic.Int64
-	bodies    atomic.Int64
-	err       error
-	onAcquire func()
+	acquires         atomic.Int64
+	releases         atomic.Int64
+	tokens           atomic.Int64
+	acquired         atomic.Int64
+	lastOutputTokens atomic.Int64
+	bodies           atomic.Int64
+	err              error
+	onAcquire        func()
 }
 
-func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, inputTokens, bodyBytes int64, _ limits.ModelCapacity) error {
+func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, cost limits.TokenCost, bodyBytes int64, _ limits.ModelCapacity) error {
 	l.bodies.Store(bodyBytes)
 	if l.err != nil {
 		return l.err
@@ -168,14 +169,15 @@ func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, inputToke
 		l.onAcquire()
 	}
 	l.acquires.Add(1)
-	l.tokens.Add(inputTokens)
-	l.acquired.Add(inputTokens)
+	l.tokens.Add(cost.Input)
+	l.acquired.Add(cost.Input)
+	l.lastOutputTokens.Store(cost.Output)
 	return nil
 }
 
-func (l *countingLimiter) ReleaseForModel(_ string, inputTokens int64) {
+func (l *countingLimiter) ReleaseForModel(_ string, cost limits.TokenCost) {
 	l.releases.Add(1)
-	l.tokens.Add(-inputTokens)
+	l.tokens.Add(-cost.Input)
 }
 
 type fakeCapacity struct{ capacity limits.ModelCapacity }

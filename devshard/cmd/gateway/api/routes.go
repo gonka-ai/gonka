@@ -13,6 +13,7 @@ import (
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/journal"
+	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/observability"
 	"devshard/transport"
@@ -275,12 +276,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	}
 
 	counted := s.countPrompt(normalized.Model, prompt)
-	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, int64(counted.tokens), int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
+	outputTokens := outputTokenBudget(normalized)
+	cost := limits.TokenCost{Input: int64(counted.tokens), Output: int64(outputTokens)}
+	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, cost, int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
 	if err != nil {
 		refuse.atLimiter(w, err)
 		return
 	}
-	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, int64(counted.tokens)) })
+	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, cost) })
 	defer slot.done()
 	// The limiter can hold a request for minutes: a block that began meanwhile refuses it before any nonce is spent.
 	afterWait := s.config.Load()
@@ -291,18 +294,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 
 	if s.cache == nil || !directive.stores() {
 		// Nothing to store, so the outcome and the hidden failure the cache path reads are both moot.
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 		return
 	}
 	generation := s.cache.currentGeneration()
 	if normalized.ClientStream {
 		log := newStreamLog(key, s.cache.entryLimit(), s.buffers, s.streams, generation)
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
 		return
 	}
 	recorder := newCacheRecorder(w, s.cache.entryLimit(), normalized.ClientStream, s.buffers)
 	defer recorder.releaseBudget()
-	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, normalizeTime, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 	unstorable := cmp.Or(r.Context().Err(), hiddenFailure)
 	entry, storable := recorder.entry(outcome.EscrowID, normalized.ClientStream, unstorable)
 	if !storable {
@@ -402,7 +405,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 }
 
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
-func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
+func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, outputTokens uint64, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
 	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
 	client.recordTo(log)
@@ -417,7 +420,6 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			s.concludeStream(log, requestID, normalized.Model, outcome, hidden)
 		}
 	}()
-	outputTokens := outputTokenBudget(normalized)
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
 		Model:                   normalized.Model,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 const (
 	reasonTooManyConcurrentRequests = "too many concurrent requests"
 	reasonTooManyInputTokens        = "too many input tokens in flight"
+	reasonTooManyOutputTokens       = "too many output tokens in flight"
 	reasonQueueTooDeep              = "queue is deeper than the wait budget can clear"
 	admissionOpen                   = ""
 
@@ -20,9 +20,9 @@ const (
 	queueHeadPatienceDivisor = 2
 )
 
-// ErrNoLiveWeight is the refusal for a model whose weight-derived concurrency limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. ErrQueuedBytesFull is the refusal once the bodies waiting in the queue would pass MaxQueuedBytes. See capacity.md, "The gateway limiter".
+// ErrNoLiveWeight is the refusal for a model whose weight-derived token limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. ErrQueuedBytesFull is the refusal once the bodies waiting in the queue would pass MaxQueuedBytes. See capacity.md, "The gateway limiter".
 var (
-	ErrNoLiveWeight    = errors.New("the model's weight-derived concurrency limit is zero")
+	ErrNoLiveWeight    = errors.New("the model's weight-derived token limit is zero")
 	ErrQueuedBytesFull = errors.New("the gateway is holding as many queued request bodies as it can")
 )
 
@@ -40,6 +40,8 @@ func (e *RateLimitError) Label() string {
 		return RejectionConcurrentRequests
 	case e.Reason == reasonTooManyInputTokens:
 		return RejectionInputTokens
+	case e.Reason == reasonTooManyOutputTokens:
+		return RejectionOutputTokens
 	case e.Reason == reasonQueueTooDeep:
 		return RejectionQueueDepth
 	}
@@ -55,15 +57,16 @@ func (e *RateLimitError) Error() string {
 
 // ModelCapacity must arrive already availability- and block-filtered: Acquire never re-reads the snapshot.
 type ModelCapacity struct {
-	ScaleFactor                 float64
-	CurrentWeight               float64
-	BaselineWeight              float64
-	MaxConcurrentPer10000Weight float64
-	HostWindowRequests          int64
+	ScaleFactor                float64
+	CurrentWeight              float64
+	BaselineWeight             float64
+	InputTokensPer10000Weight  float64
+	OutputTokensPer10000Weight float64
+	HostRoom                   TokenCost
 }
 
 func (c ModelCapacity) weightLimited() bool {
-	return c.MaxConcurrentPer10000Weight > 0 && c.BaselineWeight > 0
+	return (c.InputTokensPer10000Weight > 0 || c.OutputTokensPer10000Weight > 0) && c.BaselineWeight > 0
 }
 
 // GatewayConfig's ByModel holds each named model's own caps, which replace the network ones for it.
@@ -84,25 +87,27 @@ func (c GatewayConfig) forModel(model string) GatewayConfig {
 }
 
 type modelCounter struct {
-	inFlight    int64
-	inputTokens int64
-	enforced    admission
+	inFlight int64
+	tokens   TokenCost
+	enforced admission
 }
 
-func (c *modelCounter) take(inputTokens int64) {
+func (c *modelCounter) take(cost TokenCost) {
 	c.inFlight++
-	c.inputTokens += inputTokens
+	c.tokens.Input += cost.Input
+	c.tokens.Output += cost.Output
 }
 
-func (c *modelCounter) give(inputTokens int64) {
+func (c *modelCounter) give(cost TokenCost) {
 	c.inFlight = max(c.inFlight-1, 0)
-	c.inputTokens = max(c.inputTokens-inputTokens, 0)
+	c.tokens.Input = max(c.tokens.Input-cost.Input, 0)
+	c.tokens.Output = max(c.tokens.Output-cost.Output, 0)
 }
 
 // waiter is one blocked Acquire; its reason is what a timed-out wait reports. See capacity.md, "The queue".
 type waiter struct {
 	model     string
-	tokens    int64
+	cost      TokenCost
 	bodyBytes int64
 	capacity  ModelCapacity
 	reason    string
@@ -124,15 +129,17 @@ type GatewayLimiter struct {
 
 // InFlight is what one scope of the limiter currently holds.
 type InFlight struct {
-	Requests    int64
-	InputTokens int64
-	QueueDepth  int
+	Requests     int64
+	InputTokens  int64
+	OutputTokens int64
+	QueueDepth   int
 }
 
 // Enforced is per model because there is no gateway-wide answer: two models rarely share one cap.
 type Enforced struct {
-	MaxConcurrentRequests  int64
-	MaxInputTokensInFlight int64
+	MaxConcurrentRequests   int64
+	MaxInputTokensInFlight  int64
+	MaxOutputTokensInFlight int64
 }
 
 type LimiterSnapshot struct {
@@ -159,18 +166,15 @@ func (l *GatewayLimiter) Snapshot() LimiterSnapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	snapshot := LimiterSnapshot{
-		Total:                            InFlight{Requests: l.total.inFlight, InputTokens: l.total.inputTokens},
+		Total:                            InFlight{Requests: l.total.inFlight, InputTokens: l.total.tokens.Input, OutputTokens: l.total.tokens.Output},
 		ByModel:                          make(map[string]InFlight, len(l.models)),
 		EnforcedByModel:                  make(map[string]Enforced, len(l.models)),
 		ConfiguredMaxConcurrentRequests:  l.cfg.MaxConcurrent,
 		ConfiguredMaxInputTokensInFlight: l.cfg.MaxInputTokens,
 	}
 	for model, counter := range l.models {
-		snapshot.ByModel[model] = InFlight{Requests: counter.inFlight, InputTokens: counter.inputTokens}
-		snapshot.EnforcedByModel[model] = Enforced{
-			MaxConcurrentRequests:  counter.enforced.concurrencyLimit,
-			MaxInputTokensInFlight: counter.enforced.inputTokenLimit,
-		}
+		snapshot.ByModel[model] = InFlight{Requests: counter.inFlight, InputTokens: counter.tokens.Input, OutputTokens: counter.tokens.Output}
+		snapshot.EnforcedByModel[model] = counter.enforced.enforced()
 	}
 	for _, blocked := range l.queue {
 		queued := snapshot.ByModel[blocked.model]
@@ -181,18 +185,17 @@ func (l *GatewayLimiter) Snapshot() LimiterSnapshot {
 	return snapshot
 }
 
-func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, inputTokens, bodyBytes int64, capacity ModelCapacity) error {
+// AcquireForModel takes one request's input tokens and its reserved output tokens, the same cost a host is later charged.
+func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, cost TokenCost, bodyBytes int64, capacity ModelCapacity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if inputTokens <= 0 {
-		inputTokens = 1
-	}
+	cost = normalizedCost(cost)
 	model = strings.TrimSpace(model)
 
 	l.mu.Lock()
 	acquireWait := l.cfg.forModel(model).AcquireWait
-	admitted := l.admissionFor(model, inputTokens, capacity)
+	admitted := l.admissionFor(model, cost, capacity)
 	counter := l.counterLocked(model)
 	counter.enforced = admitted
 	if admitted.noLiveWeight {
@@ -204,12 +207,12 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, inpu
 		return &RateLimitError{Reason: reason, RetryAfter: acquireWait}
 	}
 	// A freed slot goes to the queue under this same lock; a request that fits passes only waiters whose own tokens do not, and a starving head not at all.
-	reason := admitted.blockedReason(counter.inFlight, counter.inputTokens)
+	reason := admitted.blockedReason(counter.inFlight, counter.tokens)
 	if reason == admissionOpen {
 		reason = l.passQueueHeadLocked(model)
 	}
 	if reason == admissionOpen {
-		l.takeLocked(counter, inputTokens)
+		l.takeLocked(counter, cost)
 		l.mu.Unlock()
 		return nil
 	}
@@ -228,7 +231,7 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, inpu
 		return ErrQueuedBytesFull
 	}
 
-	blocked := &waiter{model: model, tokens: inputTokens, bodyBytes: bodyBytes, capacity: capacity, reason: reason, ready: make(chan struct{}), queuedAt: l.now()}
+	blocked := &waiter{model: model, cost: cost, bodyBytes: bodyBytes, capacity: capacity, reason: reason, ready: make(chan struct{}), queuedAt: l.now()}
 	l.queue = append(l.queue, blocked)
 	l.queuedBytes += bodyBytes
 	l.promoteLocked() // capacity may already be free; the queue only enforces order, it is not a delay
@@ -246,7 +249,7 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, inpu
 		return &RateLimitError{Reason: blocked.reason, RetryAfter: acquireWait}
 	case <-ctx.Done():
 		if !l.dequeue(blocked) {
-			l.ReleaseForModel(model, inputTokens) // promoted for a caller that is already gone
+			l.ReleaseForModel(model, cost) // promoted for a caller that is already gone
 		}
 		return ctx.Err()
 	}
@@ -276,10 +279,10 @@ func (l *GatewayLimiter) promoteLocked() {
 			i++
 			continue
 		}
-		admitted := l.admissionFor(waiting.model, waiting.tokens, waiting.capacity)
+		admitted := l.admissionFor(waiting.model, waiting.cost, waiting.capacity)
 		counter := l.counterLocked(waiting.model)
 		counter.enforced = admitted
-		if admitted.blockedReason(counter.inFlight, counter.inputTokens) != admissionOpen {
+		if admitted.blockedReason(counter.inFlight, counter.tokens) != admissionOpen {
 			if !behindHead {
 				heads[waiting.model] = waiting
 			}
@@ -291,7 +294,7 @@ func (l *GatewayLimiter) promoteLocked() {
 		}
 		l.queue = append(l.queue[:i], l.queue[i+1:]...)
 		l.queuedBytes -= waiting.bodyBytes
-		l.takeLocked(counter, waiting.tokens)
+		l.takeLocked(counter, waiting.cost)
 		close(waiting.ready)
 	}
 }
@@ -320,58 +323,54 @@ func (l *GatewayLimiter) starvingLocked(head *waiter) bool {
 // queueTooDeepLocked reports a queue this request cannot reach the front of in time. See capacity.md, "The wait budget".
 func (l *GatewayLimiter) queueTooDeepLocked(model string, admitted admission) bool {
 	perSlot := l.cfg.forModel(model).AdmissionQueuePerSlot
-	if perSlot <= 0 || admitted.concurrencyLimit <= 0 {
+	if perSlot <= 0 {
 		return false
 	}
-	queued := int64(0)
-	for _, waiting := range l.queue {
-		if waiting.model == model {
+	var queued int64
+	var waiting TokenCost
+	for _, blocked := range l.queue {
+		if blocked.model == model {
 			queued++
+			waiting.Input += blocked.cost.Input
+			waiting.Output += blocked.cost.Output
 		}
 	}
-	return queued >= admitted.concurrencyLimit*perSlot
+	return admitted.queueTooDeep(queued, waiting, perSlot)
 }
 
 func (l *GatewayLimiter) queuedBytesFullLocked(bodyBytes int64) bool {
 	return l.cfg.MaxQueuedBytes > 0 && l.queuedBytes+bodyBytes > l.cfg.MaxQueuedBytes
 }
 
-func (l *GatewayLimiter) takeLocked(counter *modelCounter, inputTokens int64) {
-	counter.take(inputTokens)
-	l.total.take(inputTokens)
+func (l *GatewayLimiter) takeLocked(counter *modelCounter, cost TokenCost) {
+	counter.take(cost)
+	l.total.take(cost)
 }
 
 // admissionFor treats each model's configured maximum as its own budget. See capacity.md, "The gateway limiter".
-func (l *GatewayLimiter) admissionFor(model string, inputTokens int64, capacity ModelCapacity) admission {
+func (l *GatewayLimiter) admissionFor(model string, cost TokenCost, capacity ModelCapacity) admission {
 	own := l.cfg.forModel(model)
-	maxConcurrent, maxInputTokens := own.MaxConcurrent, own.MaxInputTokens
-	admitted := admission{requestedTokens: inputTokens}
-	admitted.concurrencyLimit, admitted.concurrencyLimited = effectiveConcurrencyLimit(maxConcurrent, capacity)
-	admitted.noLiveWeight = capacity.weightLimited() && admitted.concurrencyLimit == 0
-	admitted.inputTokenLimit, admitted.inputTokenLimited = effectiveInputTokenLimit(maxInputTokens, capacity)
-	return admitted
+	return newAdmission(own.MaxConcurrent, own.MaxInputTokens, cost, capacity)
 }
 
-func (l *GatewayLimiter) ReleaseForModel(model string, inputTokens int64) {
-	if inputTokens <= 0 {
-		inputTokens = 1
-	}
+func (l *GatewayLimiter) ReleaseForModel(model string, cost TokenCost) {
+	cost = normalizedCost(cost)
 	model = strings.TrimSpace(model)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.releaseLocked(model, inputTokens)
+	l.releaseLocked(model, cost)
 	l.promoteLocked()
 }
 
 // releaseLocked leaves an idle counter in place so a quiet model reads zero instead of disappearing.
-func (l *GatewayLimiter) releaseLocked(model string, inputTokens int64) {
+func (l *GatewayLimiter) releaseLocked(model string, cost TokenCost) {
 	counter, ok := l.models[model]
 	if !ok {
 		return
 	}
-	counter.give(inputTokens)
-	l.total.give(inputTokens)
+	counter.give(cost)
+	l.total.give(cost)
 }
 
 func (l *GatewayLimiter) counterLocked(model string) *modelCounter {
@@ -383,75 +382,6 @@ func (l *GatewayLimiter) counterLocked(model string) *modelCounter {
 	return counter
 }
 
-type admission struct {
-	concurrencyLimit   int64
-	concurrencyLimited bool
-	noLiveWeight       bool
-	inputTokenLimit    int64
-	inputTokenLimited  bool
-	requestedTokens    int64
-}
-
-func (a admission) blockedReason(inFlight, inFlightTokens int64) string {
-	if a.concurrencyLimited && inFlight+1 > a.concurrencyLimit {
-		return reasonTooManyConcurrentRequests
-	}
-	if a.inputTokenLimited && inFlightTokens+a.requestedTokens > a.inputTokenLimit {
-		return reasonTooManyInputTokens
-	}
-	return admissionOpen
-}
-
-func (a admission) impossible() string {
-	return a.blockedReason(0, 0)
-}
-
-func effectiveConcurrencyLimit(baseMaxConcurrent int64, capacity ModelCapacity) (limit int64, limited bool) {
-	if capacity.weightLimited() {
-		current := weightConcurrencyLimit(capacity.CurrentWeight, capacity.MaxConcurrentPer10000Weight)
-		baseline := weightConcurrencyLimit(capacity.BaselineWeight, capacity.MaxConcurrentPer10000Weight)
-		return backstopped(max(min(current, baseline), capacity.HostWindowRequests), baseMaxConcurrent), true
-	}
-	if capacity.HostWindowRequests > 0 {
-		return backstopped(capacity.HostWindowRequests, baseMaxConcurrent), true
-	}
-	if baseMaxConcurrent <= 0 {
-		return 0, false
-	}
-	return scaleClamp(baseMaxConcurrent, capacity.ScaleFactor), true
-}
-
-func backstopped(limit, baseMaxConcurrent int64) int64 {
-	if baseMaxConcurrent <= 0 {
-		return limit
-	}
-	return min(limit, baseMaxConcurrent)
-}
-
-func effectiveInputTokenLimit(baseMaxInputTokens int64, capacity ModelCapacity) (limit int64, limited bool) {
-	if baseMaxInputTokens <= 0 {
-		return 0, false
-	}
-	return scaleClamp(baseMaxInputTokens, capacity.ScaleFactor), true
-}
-
-// scaleClamp rounds to nearest rather than flooring. See capacity.md, "The gateway limiter".
-func scaleClamp(base int64, scale float64) int64 {
-	if base <= 0 {
-		return 0
-	}
-	return min(int64(math.Round(float64(base)*clampUnit(scale))), base)
-}
-
-func clampUnit(scale float64) float64 {
-	switch {
-	case math.IsNaN(scale): // fail closed: a corrupted scale must not grant unlimited capacity
-		return 0
-	case scale < 0:
-		return 0
-	case scale > 1:
-		return 1
-	default:
-		return scale
-	}
+func normalizedCost(cost TokenCost) TokenCost {
+	return TokenCost{Input: max(cost.Input, 1), Output: max(cost.Output, 0)}
 }

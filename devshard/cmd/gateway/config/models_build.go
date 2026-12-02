@@ -43,9 +43,7 @@ func resolveModels(network *Config, modelsJSON *string, legacy, admin map[string
 			continue
 		}
 		model := *network
-		applyModelSettings(&model, fromEnvironment[identifier])
-		applyModelSettings(&model, legacy[identifier])
-		applyModelSettings(&model, admin[identifier])
+		applyModelLayers(&model, fromEnvironment[identifier], legacy[identifier], admin[identifier])
 		for _, problem := range model.problems() {
 			if !inherited[problem.Error()] {
 				problems = append(problems, fmt.Errorf("models[%s].%w", identifier, problem))
