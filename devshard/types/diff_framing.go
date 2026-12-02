@@ -29,7 +29,6 @@ var (
 
 	errDiffContentUTF8  = errors.New("diff content string field")
 	errDiffContentDepth = errors.New("diff content nesting")
-	ErrDecodeLimit      = errors.New("devshard decode limit exceeded")
 )
 
 func init() {
