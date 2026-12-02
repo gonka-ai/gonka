@@ -624,6 +624,54 @@ func TestALimiterRejectionNamesTheCapItHit(t *testing.T) {
 }
 
 // Test flow:
+//  1. Give the snapshot an effective epoch of 12 and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of exactly one rejection in epoch 12, for the model and with the reason that turned the request away.
+func TestALimiterRejectionIsBookedAgainstTheEpochItHappenedIn(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EffectiveEpochIndex = 12
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "12/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 12", booked)
+	}
+}
+
+// Test flow:
+//  1. Give the snapshot an effective epoch of 12 and make the limiter refuse with `limits.ErrQueuedBytesFull`.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of exactly one rejection in epoch 12, for the model and with the reason queue_bytes.
+func TestAQueuedBytesRefusalIsBookedAgainstTheEpochItHappenedIn(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EffectiveEpochIndex = 12
+	live.limiter.err = limits.ErrQueuedBytesFull
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "12/qwen/queue_bytes" {
+		t.Fatalf("booked %v, want one rejection of qwen for queue_bytes in epoch 12", booked)
+	}
+}
+
+// Test flow:
+//  1. Give the snapshot a chain epoch of 7 and no effective epoch, and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of the rejection in epoch 7.
+func TestALimiterRejectionWithoutAnEffectiveEpochIsBookedAgainstTheChainEpoch(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EpochIndex = 7
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "7/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 7", booked)
+	}
+}
+
+// Test flow:
 //  1. Make the limiter refuse with `limits.ErrNoLiveWeight`.
 //  2. POST a chat completion.
 //  3. Assert the response is 503 with a Retry-After header, and exactly one rejection was recorded with reason `no_live_weight` and the model that was turned away.

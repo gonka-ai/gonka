@@ -16,7 +16,6 @@ import (
 	"common/observability"
 
 	devshardpkg "devshard"
-	"devshard/cmd/gateway/accounting"
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
@@ -411,6 +410,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Telemetry:    telemetry,
 		Buffers:      buffers,
 		Rejections:   metrics.NewLimitRecorder(telemetry),
+		LimiterBook:  recorder.Book(),
 		CacheResults: metrics.NewCacheResultRecorder(telemetry),
 		Journal:      events,
 		StorageDir:   storageDir,
@@ -461,30 +461,6 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
-}
-
-func hostCapabilities(hosts *perf.Tracker, participants *limits.ParticipantLimiter, capacity *limits.Capacity) accounting.CapabilityFunc {
-	return func(participant, model string) accounting.HostCapability {
-		contextLimit, versionRefusals, toolRefusals, contextRefusals := hosts.Capability(participant, model)
-		capability := accounting.HostCapability{
-			ProtocolVersionUnsupported: versionRefusals > 0,
-			ToolChoiceUnsupported:      toolRefusals > 0,
-			ContextLimit:               contextLimit,
-			VersionRefusals:            versionRefusals,
-			ToolRefusals:               toolRefusals,
-			ContextRefusals:            contextRefusals,
-			OutputOverruns:             hosts.OutputOverruns(participant, model),
-		}
-		if window, tracked := participants.WindowFor(participant, model); tracked {
-			capability.InputWindowTokens = uint64(max(window.InputWindowTokens, 0))
-			capability.OutputWindowTokens = uint64(max(window.OutputWindowTokens, 0))
-			capability.InflightInputTokens = uint64(max(window.InflightInputTokens, 0))
-			capability.InflightOutputTokens = uint64(max(window.InflightOutputTokens, 0))
-			capability.WindowCutoff = string(window.Cutoff)
-			capability.WindowWeight = uint64(max(capacity.ParticipantWeight(participant, model), 0))
-		}
-		return capability
-	}
 }
 
 type environmentSigner struct{}

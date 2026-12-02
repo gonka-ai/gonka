@@ -172,6 +172,11 @@ type LimitRejections interface {
 	Rejected(model, reason string)
 }
 
+// LimiterRejectionLedger books a limiter refusal against the epoch it happened in; *accounting.Book satisfies it.
+type LimiterRejectionLedger interface {
+	RecordLimiterRejection(epoch uint64, model, reason string)
+}
+
 // StatsTokenizerFallbacks counts the requests that found the prompt count gate full and carried the byte estimate; *metrics.StatsTokenizerRecorder satisfies it.
 type StatsTokenizerFallbacks interface {
 	GateFull(model string)
@@ -224,6 +229,7 @@ type Deps struct {
 	Buffers                 *BufferBudget
 	RequestBodies           *BufferBudget
 	Rejections              LimitRejections
+	LimiterBook             LimiterRejectionLedger
 	CacheResults            CacheResults
 	StatsTokenizerFallbacks StatsTokenizerFallbacks
 	Journal                 RequestJournal
@@ -251,6 +257,7 @@ type Server struct {
 	hostWindows  HostWindows
 	telemetry    Telemetry
 	rejections   LimitRejections
+	limiterBook  LimiterRejectionLedger
 	cacheResults CacheResults
 	events       RequestJournal
 	storageDir   string
@@ -326,6 +333,7 @@ func New(deps Deps) (*Server, error) {
 		hostWindows:  deps.HostWindows,
 		telemetry:    deps.Telemetry,
 		rejections:   deps.Rejections,
+		limiterBook:  deps.LimiterBook,
 		cacheResults: deps.CacheResults,
 		events:       deps.Journal,
 		storageDir:   deps.StorageDir,

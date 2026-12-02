@@ -46,8 +46,12 @@ type HostWindow struct {
 	Model                string
 	InputWindowTokens    float64
 	OutputWindowTokens   float64
+	InputFloorTokens     int64
+	OutputFloorTokens    int64
 	InflightInputTokens  int64
 	InflightOutputTokens int64
+	PeakInputTokens      int64
+	PeakOutputTokens     int64
 	Cutoff               CutoffState
 	BackoffCount         int
 	Available            bool
@@ -59,8 +63,12 @@ func (l *ParticipantLimiter) windowOf(tracked key, state *hostState, now time.Ti
 		Model:                tracked.model,
 		InputWindowTokens:    state.input.tokens,
 		OutputWindowTokens:   state.output.tokens,
+		InputFloorTokens:     state.bounds.Input.Min,
+		OutputFloorTokens:    state.bounds.Output.Min,
 		InflightInputTokens:  state.input.inflight,
 		InflightOutputTokens: state.output.inflight,
+		PeakInputTokens:      state.input.epochPeak,
+		PeakOutputTokens:     state.output.epochPeak,
 		Cutoff:               cutoffState(state, now),
 		BackoffCount:         state.backoffCount,
 		Available:            admissionLocked(state, smallestRequest, now) == AdmissionOpen,

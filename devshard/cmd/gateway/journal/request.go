@@ -25,6 +25,8 @@ type RequestLine struct {
 	DeliverErr    error
 	CacheHit      bool
 	LimiterReason string
+	InputTokens   int64
+	OutputTokens  int64
 	BodyErr       error
 	Status        int
 	RefusalReason string

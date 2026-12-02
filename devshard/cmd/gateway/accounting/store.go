@@ -15,6 +15,8 @@ type Snapshot struct {
 	SchemaVersion int              `json:"schema_version"`
 	UpdatedAt     time.Time        `json:"updated_at"`
 	Escrows       []EscrowSnapshot `json:"escrows"`
+
+	LimiterRejections []PersistedLimiterRejection `json:"limiter_rejections,omitempty"`
 }
 
 type EscrowSnapshot struct {
@@ -93,6 +95,8 @@ func (b *Book) Snapshot() Snapshot {
 		SchemaVersion: SchemaVersion,
 		UpdatedAt:     b.updatedAt,
 		Escrows:       make([]EscrowSnapshot, 0, len(b.escrows)),
+
+		LimiterRejections: b.persistedLimiterRejectionsLocked(),
 	}
 	for _, escrowID := range slices.Sorted(maps.Keys(b.escrows)) {
 		snapshot.Escrows = append(snapshot.Escrows, snapshotEscrow(b.escrows[escrowID]))
@@ -105,10 +109,12 @@ type unsavedChanges struct {
 	escrowIDs        []string
 	replaceStored    bool
 	updatedAtUnsaved bool
+
+	rejectionsUnsaved bool
 }
 
 func (changes unsavedChanges) empty() bool {
-	return len(changes.escrowIDs) == 0 && !changes.replaceStored && !changes.updatedAtUnsaved
+	return len(changes.escrowIDs) == 0 && !changes.replaceStored && !changes.updatedAtUnsaved && !changes.rejectionsUnsaved
 }
 
 func (b *Book) takeUnsaved() unsavedChanges {
@@ -132,9 +138,14 @@ func (b *Book) takeUnsavedEscrowIDs() unsavedChanges {
 		escrowIDs:        slices.Sorted(maps.Keys(b.unsaved)),
 		replaceStored:    b.replaceStored,
 		updatedAtUnsaved: b.updatedAtUnsaved,
+
+		rejectionsUnsaved: b.rejectionsUnsaved || b.replaceStored,
+	}
+	if changes.rejectionsUnsaved {
+		changes.snapshot.LimiterRejections = b.persistedLimiterRejectionsLocked()
 	}
 	clear(b.unsaved)
-	b.replaceStored, b.updatedAtUnsaved = false, false
+	b.replaceStored, b.updatedAtUnsaved, b.rejectionsUnsaved = false, false, false
 	return changes
 }
 
@@ -155,6 +166,7 @@ func (b *Book) requeueUnsaved(changes unsavedChanges) {
 	}
 	b.replaceStored = b.replaceStored || changes.replaceStored
 	b.updatedAtUnsaved = b.updatedAtUnsaved || changes.updatedAtUnsaved
+	b.rejectionsUnsaved = b.rejectionsUnsaved || changes.rejectionsUnsaved
 }
 
 func (b *Book) replaceStoredOnNextSave() {
@@ -301,6 +313,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.escrows = restored
+	b.restoreLimiterRejectionsLocked(snapshot.LimiterRejections)
 	b.unsaved = make(map[string]struct{}, len(restored))
 	for escrowID := range restored {
 		b.unsaved[escrowID] = struct{}{}

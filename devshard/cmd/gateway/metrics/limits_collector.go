@@ -47,6 +47,8 @@ type LimitsCollector struct {
 	inflightInputTokensByModel     *prometheus.Desc
 	inflightOutputTokensByModel    *prometheus.Desc
 	queueDepth                     *prometheus.Desc
+	queuedInputTokensByModel       *prometheus.Desc
+	queuedOutputTokensByModel      *prometheus.Desc
 	capacityScale                  *prometheus.Desc
 	capacityTotalWeight            *prometheus.Desc
 	capacityBaselineWeight         *prometheus.Desc
@@ -75,6 +77,8 @@ func NewLimitsCollector(sources LimitsSources) *LimitsCollector {
 		inflightInputTokensByModel:  gaugeDesc("devshard_gateway_inflight_input_tokens_by_model", "Current in-flight input tokens per model.", "model"),
 		inflightOutputTokensByModel: gaugeDesc("devshard_gateway_inflight_output_tokens_by_model", "Current in-flight reserved output tokens per model.", "model"),
 		queueDepth:                  gaugeDesc("devshard_gateway_limiter_queue_depth", "Requests waiting for a free slot, per model.", "model"),
+		queuedInputTokensByModel:    gaugeDesc("devshard_gateway_limiter_queued_input_tokens_by_model", "Input tokens of the requests waiting for a free slot, per model.", "model"),
+		queuedOutputTokensByModel:   gaugeDesc("devshard_gateway_limiter_queued_output_tokens_by_model", "Reserved output tokens of the requests waiting for a free slot, per model.", "model"),
 		capacityScale:               gaugeDesc("devshard_gateway_capacity_scale_by_model", "Ratio of current to baseline host weight per model (1.0 = full capacity).", "model"),
 		capacityTotalWeight:         gaugeDesc("devshard_gateway_capacity_total_weight_by_model", "Current availability-filtered host weight per model.", "model"),
 		capacityBaselineWeight:      gaugeDesc("devshard_gateway_capacity_baseline_weight_by_model", "Baseline steady-state host weight per model.", "model"),
@@ -89,7 +93,7 @@ func NewLimitsCollector(sources LimitsSources) *LimitsCollector {
 func (c *LimitsCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, desc := range []*prometheus.Desc{
 		c.inflightRequests, c.bufferedResponseBytes, c.owedTimeoutVotes, c.inflightInputTokens, c.inflightOutputTokens, c.effectiveMaxConcurrent, c.effectiveMaxTokens,
-		c.inflightRequestsByModel, c.inflightInputTokensByModel, c.inflightOutputTokensByModel, c.queueDepth,
+		c.inflightRequestsByModel, c.inflightInputTokensByModel, c.inflightOutputTokensByModel, c.queueDepth, c.queuedInputTokensByModel, c.queuedOutputTokensByModel,
 		c.enforcedMaxConcurrentByModel, c.enforcedMaxTokensByModel, c.enforcedMaxOutputTokensByModel,
 		c.capacityScale, c.capacityTotalWeight, c.capacityBaselineWeight, c.capacityWeightsUnobserved,
 		c.participantsTracked, c.participantsExhausted, c.cutoffState,
@@ -118,6 +122,8 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 		gauge(ch, c.inflightInputTokensByModel, float64(inFlight.InputTokens), model)
 		gauge(ch, c.inflightOutputTokensByModel, float64(inFlight.OutputTokens), model)
 		gauge(ch, c.queueDepth, float64(inFlight.QueueDepth), model)
+		gauge(ch, c.queuedInputTokensByModel, float64(inFlight.QueuedInputTokens), model)
+		gauge(ch, c.queuedOutputTokensByModel, float64(inFlight.QueuedOutputTokens), model)
 		enforced := snapshot.EnforcedByModel[model]
 		gauge(ch, c.enforcedMaxConcurrentByModel, float64(enforced.MaxConcurrentRequests), model)
 		gauge(ch, c.enforcedMaxTokensByModel, float64(enforced.MaxInputTokensInFlight), model)

@@ -45,7 +45,8 @@ const (
 	insertCost = `INSERT INTO accounting_costs
 		 (escrow_id, nonce, reserved, actual, input_length, max_tokens, input, output, status)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	insertInputCount = `INSERT INTO accounting_input_counts (escrow_id, nonce, tokens, source) VALUES (?, ?, ?, ?)`
+	insertInputCount       = `INSERT INTO accounting_input_counts (escrow_id, nonce, tokens, source) VALUES (?, ?, ?, ?)`
+	insertLimiterRejection = `INSERT INTO accounting_limiter_rejections (epoch, model, reason, count) VALUES (?, ?, ?, ?)`
 )
 
 type rowWriters struct {
@@ -123,6 +124,9 @@ func (s *Store) Save(ctx context.Context, book *Book) (err error) {
 			return err
 		}
 	}
+	if err = writeLimiterRejections(ctx, transaction, changes); err != nil {
+		return err
+	}
 	if err = transaction.Commit(); err != nil {
 		return fmt.Errorf("committing accounting write: %w", err)
 	}
@@ -152,6 +156,21 @@ func writeBuckets[Bucket ~uint8](ctx context.Context, statement *sql.Stmt, ident
 	for _, bucket := range slices.Sorted(maps.Keys(buckets)) {
 		if _, err := statement.ExecContext(ctx, identity, bucket, buckets[bucket]); err != nil {
 			return fmt.Errorf("writing %s bucket %d of %s: %w", scale.name, bucket, identity, err)
+		}
+	}
+	return nil
+}
+
+func writeLimiterRejections(ctx context.Context, transaction *sql.Tx, changes unsavedChanges) error {
+	if !changes.rejectionsUnsaved {
+		return nil
+	}
+	if _, err := transaction.ExecContext(ctx, "DELETE FROM "+limiterRejectionsTable); err != nil {
+		return fmt.Errorf("clearing %s: %w", limiterRejectionsTable, err)
+	}
+	for _, rejection := range changes.snapshot.LimiterRejections {
+		if _, err := transaction.ExecContext(ctx, insertLimiterRejection, rejection.EpochIndex, rejection.Model, rejection.Reason, rejection.Count); err != nil {
+			return fmt.Errorf("writing the limiter rejections of %s in epoch %d: %w", rejection.Model, rejection.EpochIndex, err)
 		}
 	}
 	return nil

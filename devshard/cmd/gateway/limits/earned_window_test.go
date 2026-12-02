@@ -585,3 +585,38 @@ func TestTheInputStepIsTheOutputCapScaledByTheBudgetRatioAndHeldWithinOneContext
 		})
 	}
 }
+
+// Test flow:
+//  1. Build a limiter from `weightedConfig`, observe a weight of 10000 for "host" and take two leases of 100 input and 10 output tokens each.
+//  2. Release one lease, post a Success verdict that restarts the growth peak, and read `WindowFor`.
+//  3. Assert the floors are the 320000 input and 32768 output tokens the weight buys, and the peaks stay at the 200 and 20 tokens held at once.
+//  4. Call `ResetAll` and assert the peaks fall to the 100 and 10 tokens still in flight while the floors stay.
+func TestAHostReportsItsFloorsAndTheMostItHeldSinceTheEpochBegan(t *testing.T) {
+	t.Parallel()
+	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	held := TokenCost{Input: 100, Output: 10}
+	releaseFirst, _ := limiter.Acquire("host", earnedModel, held)
+	_, _ = limiter.Acquire("host", earnedModel, held)
+	releaseFirst()
+	limiter.OnResult(Result{Participant: "host", Model: earnedModel, Verdict: Success, Carried: held})
+
+	window, _ := limiter.WindowFor("host", earnedModel)
+
+	if window.InputFloorTokens != 8*40_000 || window.OutputFloorTokens != 8*4_096 {
+		t.Fatalf("floors = (%d, %d), want the (%d, %d) 10000 weight buys", window.InputFloorTokens, window.OutputFloorTokens, 8*40_000, 8*4_096)
+	}
+	if window.PeakInputTokens != 200 || window.PeakOutputTokens != 20 {
+		t.Fatalf("peaks = (%d, %d), want the (200, 20) tokens held at once, whatever a window adjustment restarted", window.PeakInputTokens, window.PeakOutputTokens)
+	}
+
+	limiter.ResetAll()
+
+	window, _ = limiter.WindowFor("host", earnedModel)
+	if window.PeakInputTokens != 100 || window.PeakOutputTokens != 10 {
+		t.Fatalf("peaks after the epoch boundary = (%d, %d), want the (100, 10) tokens still in flight", window.PeakInputTokens, window.PeakOutputTokens)
+	}
+	if window.InputFloorTokens != 8*40_000 {
+		t.Fatalf("input floor after the epoch boundary = %d, want it kept at %d", window.InputFloorTokens, 8*40_000)
+	}
+}

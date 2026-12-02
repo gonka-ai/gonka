@@ -8,6 +8,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/journal"
+	"devshard/cmd/gateway/limits"
 )
 
 type refusalWriter struct {
@@ -17,6 +18,7 @@ type refusalWriter struct {
 	model         string
 	shape         filters.Shape
 	normalizeTime time.Duration
+	cost          limits.TokenCost
 }
 
 func (s *Server) refusalWriterFor(requestID string, identity credentials) refusalWriter {
@@ -38,6 +40,11 @@ func (refuser refusalWriter) normalizedIn(took time.Duration) refusalWriter {
 	return refuser
 }
 
+func (refuser refusalWriter) withCost(cost limits.TokenCost) refusalWriter {
+	refuser.cost = cost
+	return refuser
+}
+
 func (refuser refusalWriter) write(w http.ResponseWriter, err error) {
 	refuser.logRefused(err, statusForError(err))
 	refuser.server.writeErrorFor(w, err)
@@ -46,9 +53,7 @@ func (refuser refusalWriter) write(w http.ResponseWriter, err error) {
 func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
 	status := statusForError(err)
 	if label, limited := limiterRefusal(err); limited {
-		if refuser.server.rejections != nil {
-			refuser.server.rejections.Rejected(refuser.model, label)
-		}
+		refuser.server.recordLimiterRefusal(refuser.model, label)
 		refuser.logThrottled(label, status)
 	} else {
 		refuser.logRefused(err, status)
@@ -65,6 +70,7 @@ func (refuser refusalWriter) line(status int) journal.RequestLine {
 func (refuser refusalWriter) logThrottled(label string, status int) {
 	line := refuser.line(status)
 	line.LimiterReason = label
+	line.InputTokens, line.OutputTokens = refuser.cost.Input, refuser.cost.Output
 	refuser.server.events.RequestThrottled(line)
 }
 

@@ -41,6 +41,7 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 func renderRequestThrottled(lines logSink, line *RequestLine) {
 	lines.Warn("gateway limiter turned a request away", logkey.Request, line.RequestID,
 		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason,
+		logkey.InputTokens, line.InputTokens, logkey.OutputTokens, line.OutputTokens,
 		logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools,
 		logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 }

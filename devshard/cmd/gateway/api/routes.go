@@ -280,7 +280,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	cost := limits.TokenCost{Input: int64(counted.tokens), Output: int64(outputTokens)}
 	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, cost, int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
 	if err != nil {
-		refuse.atLimiter(w, err)
+		refuse.withCost(cost).atLimiter(w, err)
 		return
 	}
 	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, cost) })
