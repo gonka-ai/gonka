@@ -246,7 +246,7 @@ func (challengeCodec) Unmarshal(data []byte, msg any) error {
 			return err
 		}
 	}
-	return proto.Unmarshal(data, m)
+	return boundedCodec{}.Unmarshal(data, m)
 }
 
 type challengeClient = *connect.Client[challengeEnvelope, rpcpb.ChallengeReceiptResponse]
