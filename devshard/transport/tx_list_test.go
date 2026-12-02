@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -33,7 +34,7 @@ func TestTxListPreflightBoundaries(t *testing.T) {
 			protoBody, err := proto.Marshal(&rpcpb.GetMempoolResponse{Txs: raw})
 			require.NoError(t, err)
 			var protoResp rpcpb.GetMempoolResponse
-			jsonErr := decodeTxListJSON(body, &jsonResp)
+			jsonErr := json.Unmarshal(body, &jsonResp)
 			protoErr := txListCodec{}.Unmarshal(protoBody, &protoResp)
 			txs, txErr := DevshardTxsFromBytes(raw)
 			if count > types.MaxTxListSize {
@@ -135,6 +136,73 @@ func TestSSEMempoolChunks(t *testing.T) {
 	result, err = client.parseSSEResponse(context.Background(), strings.NewReader("data: [DONE]\n\n"+oversized), nil, nil)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 	require.Empty(t, result.Mempool)
+}
+
+func TestHTTPClient_SSEMempoolFinish(t *testing.T) {
+	signer := testutil.MustGenerateKey(t)
+	finish := &types.MsgFinishInference{EscrowId: "escrow-1", InferenceId: 7, ServedHash: testutil.TestServedHash}
+	finish.ProposerSig = testutil.SignProposerTx(t, signer, finish)
+	finishTx := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}}
+
+	for _, tc := range []struct {
+		name      string
+		count     int
+		chunks    bool
+		cutStream bool
+		want      int
+	}{
+		{"legacy at count limit", types.MaxTxListSize, false, false, types.MaxTxListSize},
+		{"legacy drops over-limit mempool", types.MaxTxListSize + 1, false, false, 0},
+		{"chunked keeps finish in final chunk", types.MaxTxListSize + 1, true, false, types.MaxTxListSize + 1},
+		{"chunked respects total stream budget", types.MaxTxListSize + 1, true, true, types.MaxTxListSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			txs := make([]*types.DevshardTx, tc.count)
+			for i := range txs[:len(txs)-1] {
+				txs[i] = &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{
+					ConfirmStart: &types.MsgConfirmStart{InferenceId: uint64(i + 8)},
+				}}
+			}
+			txs[len(txs)-1] = finishTx
+
+			envelope := httptest.NewRecorder()
+			require.NoError(t, writeSSEEvent(envelope, map[string]DevshardReceiptEvent{
+				"devshard_receipt": {Receipt: []byte("receipt"), Nonce: 7, MempoolChunks: tc.chunks},
+			}))
+			_, err := envelope.WriteString(sseTerminator)
+			require.NoError(t, err)
+			tail := httptest.NewRecorder()
+			require.NoError(t, writeMempoolTail(tail, txs, tc.chunks))
+			body := envelope.Body.String() + tail.Body.String()
+
+			cfg := allowRetiredHTTP(DefaultClientConfig())
+			cfg.MaxSSEStreamBytes = int64(len(body))
+			if tc.cutStream {
+				firstEventEnd := strings.Index(tail.Body.String(), "\n\n")
+				require.GreaterOrEqual(t, firstEventEnd, 0)
+				// Stop after the first chunk, whose complete event fits the budget.
+				cfg.MaxSSEStreamBytes = int64(envelope.Body.Len() + firstEventEnd + 1)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+
+			client := NewHTTPClient(server.URL, "escrow-1", signer, cfg)
+			response, err := client.Send(t.Context(), host.HostRequest{Nonce: 7}, nil, nil)
+			if tc.cutStream {
+				require.ErrorIs(t, err, ErrSSEStreamTooLarge)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, []byte("receipt"), response.Receipt)
+			require.Len(t, response.Mempool, tc.want)
+			if tc.want == tc.count {
+				require.True(t, proto.Equal(finishTx, response.Mempool[tc.want-1]))
+			}
+		})
+	}
 }
 
 func TestSSEMempoolWriterPreservesLegacyTail(t *testing.T) {

@@ -171,46 +171,79 @@ func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
 	require.Len(t, logs.warns, 2, "standalone query returns the error")
 }
 
-func TestHTTPClient_MalformedOptionalMempoolPreservesMetadata(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.HasSuffix(r.URL.Path, "/verify-timeout") || strings.HasSuffix(r.URL.Path, "/verify-error-miss") {
-			_, _ = io.WriteString(w, `{"accept":true,"signature":"dm90ZQ==","voter_slot":2,"mempool":["!"]}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"nonce":7,"receipt":"cmVjZWlwdA==","state_sig":"c2ln","mempool":["!"]}`)
-	}))
-	defer server.Close()
-	client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
-	ctx := context.Background()
+func TestHTTPClient_OptionalMempoolPreservesMetadata(t *testing.T) {
+	entries := strings.Repeat(`"GgA=",`, types.MaxTxListSize-1) + `"GgA="`
+	for _, tc := range []struct {
+		name    string
+		mempool string
+		want    int
+	}{
+		{"at limit", `"mempool":[` + entries + `]`, types.MaxTxListSize},
+		{"over limit", `"mempool":[` + entries + `,"GgA="]`, 0},
+		{"duplicate keys over limit", `"MEMPOOL":[` + entries + `],"m\u0065mpool":["GgA="]`, 0},
+		{"null", `"mempool":null`, 0},
+		{"malformed entry", `"mempool":["!"]`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"nonce":7,"receipt":"cmVjZWlwdA==","state_sig":"c2ln","accept":true,"signature":"dm90ZQ==","voter_slot":2,` + tc.mempool + "}"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+			client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
+			ctx := t.Context()
 
-	var acknowledged *host.HostResponse
-	resp, err := client.Send(ctx, host.HostRequest{Nonce: 7}, nil, func(r *host.HostResponse) { acknowledged = r })
-	require.NoError(t, err)
-	require.Same(t, resp, acknowledged)
-	require.Equal(t, uint64(7), resp.Nonce)
-	require.Equal(t, []byte("receipt"), resp.Receipt)
-	require.Equal(t, []byte("sig"), resp.StateSig)
-	require.Empty(t, resp.Mempool)
+			var acknowledged *host.HostResponse
+			resp, err := client.Send(ctx, host.HostRequest{Nonce: 7}, nil, func(r *host.HostResponse) { acknowledged = r })
+			require.NoError(t, err)
+			require.Same(t, resp, acknowledged)
+			require.Equal(t, uint64(7), resp.Nonce)
+			require.Equal(t, []byte("receipt"), resp.Receipt)
+			require.Equal(t, []byte("sig"), resp.StateSig)
+			require.Len(t, resp.Mempool, tc.want)
 
-	receipt, mempool, err := client.ChallengeReceipt(ctx, 7, nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, []byte("receipt"), receipt)
-	require.Empty(t, mempool)
+			receipt, mempool, err := client.ChallengeReceipt(ctx, 7, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, []byte("receipt"), receipt)
+			require.Len(t, mempool, tc.want)
 
-	accept, sig, slot, mempool, _, err := client.VerifyTimeout(ctx, 7, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, nil, nil, host.TimeoutArtifacts{})
-	require.NoError(t, err)
-	require.True(t, accept)
-	require.Equal(t, []byte("vote"), sig)
-	require.Equal(t, uint32(2), slot)
-	require.Empty(t, mempool)
+			receipt, mempool, err = client.ChallengeReceiptWires(ctx, 7, nil, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, []byte("receipt"), receipt)
+			require.Len(t, mempool, tc.want)
 
-	accept, sig, slot, mempool, _, err = client.VerifyErrorMiss(ctx, 7, nil, host.TimeoutArtifacts{})
-	require.NoError(t, err)
-	require.True(t, accept)
-	require.Equal(t, []byte("vote"), sig)
-	require.Equal(t, uint32(2), slot)
-	require.Empty(t, mempool)
+			accept, sig, slot, mempool, _, err := client.VerifyTimeout(ctx, 7, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, nil, nil, host.TimeoutArtifacts{})
+			require.NoError(t, err)
+			require.True(t, accept)
+			require.Equal(t, []byte("vote"), sig)
+			require.Equal(t, uint32(2), slot)
+			require.Len(t, mempool, tc.want)
+
+			accept, sig, slot, mempool, _, err = client.VerifyErrorMiss(ctx, 7, nil, host.TimeoutArtifacts{})
+			require.NoError(t, err)
+			require.True(t, accept)
+			require.Equal(t, []byte("vote"), sig)
+			require.Equal(t, uint32(2), slot)
+			require.Len(t, mempool, tc.want)
+		})
+	}
+}
+
+func TestOptionalMempoolClearsOnReuse(t *testing.T) {
+	entries := strings.Repeat(`"GgA=",`, types.MaxTxListSize) + `"GgA="`
+	for _, body := range []string{
+		`{"voter_slot":3}`,
+		`{"voter_slot":3,"mempool":null}`,
+		`{"voter_slot":3,"mempool":[` + entries + `]}`,
+	} {
+		var reply VerifyTimeoutResponse
+		require.NoError(t, decodeTxListJSON([]byte(`{"voter_slot":2,"mempool":["GgA="]}`), &reply))
+		require.Len(t, reply.Mempool, 1)
+		require.NoError(t, decodeTxListJSON([]byte(body), &reply))
+		require.Equal(t, uint32(3), reply.VoterSlot)
+		require.Nil(t, reply.Mempool)
+	}
 }
 
 func TestHTTPClient_GetMempoolBoundsNestedMessages(t *testing.T) {

@@ -201,17 +201,16 @@ var ErrSSEEventTooLarge = errors.New("sse event exceeds size limit")
 // ErrSSEStreamTooLarge is returned when a stream decodes past MaxSSEStreamBytes.
 var ErrSSEStreamTooLarge = errors.New("sse stream exceeds size limit")
 
-// MaxJSONResponseBytes bounds the legacy non-stream JSON inference body. It
-// matches the gateway's own per-request wire-body ceiling, so a body above it
-// could not be served downstream anyway.
+// MaxJSONResponseBytes bounds non-streaming POST responses and mempool pages.
+// It matches the gateway's per-request wire-body ceiling.
 const MaxJSONResponseBytes = 16 << 20
 
 // ErrResponseBodyTooLarge is returned when a non-stream response body exceeds
 // MaxJSONResponseBytes.
 var ErrResponseBodyTooLarge = errors.New("response body exceeds size limit")
 
-// readBoundedResponseBody reads at most max bytes, failing rather than
-// truncating when the peer keeps writing past the limit.
+// readBoundedResponseBody returns at most max bytes. It reads one extra byte
+// to detect an oversized response and returns an error instead of truncating.
 func readBoundedResponseBody(body io.Reader, max int64) ([]byte, error) {
 	if body == nil {
 		return nil, nil
@@ -519,16 +518,16 @@ func (c *HTTPClient) cloneWithSigner(signer signing.Signer, timeout time.Duratio
 // post sends a signed POST request, marshaling req to JSON and unmarshaling into resp.
 // If resp is nil, the response body is discarded.
 func (c *HTTPClient) post(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
-	return c.postJSON(ctx, path, timeout, req, resp, false, 0)
+	return c.postJSON(ctx, path, timeout, req, resp, false)
 }
 
 // postOnce is post without the non-inference 429/503 retry. SeedHeightSync
 // owns its own retry loop and must not nest inside doPostRaw's 5s budget.
 func (c *HTTPClient) postOnce(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
-	return c.postJSON(ctx, path, timeout, req, resp, true, 0)
+	return c.postJSON(ctx, path, timeout, req, resp, true)
 }
 
-func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Duration, req, resp any, once bool, maxResponseBytes int64) error {
+func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Duration, req, resp any, once bool) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(req)
@@ -539,7 +538,7 @@ func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Dur
 	if once {
 		respBody, err = c.doPostOnce(ctx, path, body)
 	} else {
-		respBody, err = c.doPostBounded(ctx, path, body, maxResponseBytes)
+		respBody, err = c.doPost(ctx, path, body)
 	}
 	if err != nil {
 		return err
@@ -943,7 +942,9 @@ func (c *HTTPClient) handleSSELine(
 				return errors.New("invalid SSE mempool metadata")
 			}
 		}
-		if err := decodeTxListJSON(metaRaw, &meta); err != nil {
+		// metaRaw is already an isolated JSON value. Calling the hook directly
+		// avoids copying the body before the count check.
+		if err := meta.UnmarshalJSON(metaRaw); err != nil {
 			if *chunkedMeta || (errors.Is(err, types.ErrDecodeLimit) && len(result.Receipt) == 0) {
 				return fmt.Errorf("decode SSE mempool: %w", err)
 			}
@@ -1037,7 +1038,7 @@ func (c *HTTPClient) SendVerifyTimeout(ctx context.Context, req VerifyTimeoutReq
 		return nil, err
 	}
 	var resp VerifyTimeoutResponse
-	if err := c.postJSON(ctx, "/sessions/"+c.escrowID+"/verify-timeout", c.config.VerifyTimeout, req, &resp, false, MaxJSONResponseBytes); err != nil {
+	if err := c.post(ctx, "/sessions/"+c.escrowID+"/verify-timeout", c.config.VerifyTimeout, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -1048,7 +1049,7 @@ func (c *HTTPClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMis
 		return nil, err
 	}
 	var resp VerifyErrorMissResponse
-	if err := c.postJSON(ctx, "/sessions/"+c.escrowID+"/verify-error-miss", c.config.VerifyTimeout, req, &resp, false, MaxJSONResponseBytes); err != nil {
+	if err := c.post(ctx, "/sessions/"+c.escrowID+"/verify-error-miss", c.config.VerifyTimeout, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -1087,7 +1088,7 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 	if err != nil {
 		return nil, nil, err
 	}
-	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
 	if err != nil {
 		return nil, nil, TagHeaderPending(err)
 	}
@@ -1132,7 +1133,7 @@ func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint
 	if err != nil {
 		return nil, nil, err
 	}
-	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
 	if err != nil {
 		return nil, nil, TagHeaderPending(err)
 	}
@@ -1187,7 +1188,7 @@ func (c *HTTPClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.D
 	return func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 		defer cancel()
-		_, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+		_, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
 		return err
 	}, nil
 }
@@ -1556,21 +1557,14 @@ func (c *HTTPClient) observeNonInferenceFinal(path string, err error) {
 	c.observeTransportFailure(path, err)
 }
 
-// doPost sends a signed POST request and returns the response body.
+// doPost sends a signed POST request and returns its bounded response body.
 func (c *HTTPClient) doPost(ctx context.Context, path string, body []byte) ([]byte, error) {
-	return c.doPostBounded(ctx, path, body, 0)
-}
-
-func (c *HTTPClient) doPostBounded(ctx context.Context, path string, body []byte, maxResponseBytes int64) ([]byte, error) {
 	resp, err := c.doPostRaw(ctx, path, body)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if maxResponseBytes > 0 {
-		return readBoundedResponseBody(resp.Body, maxResponseBytes)
-	}
-	return io.ReadAll(resp.Body)
+	return readBoundedResponseBody(resp.Body, MaxJSONResponseBytes)
 }
 
 func (c *HTTPClient) doPostOnce(ctx context.Context, path string, body []byte) ([]byte, error) {
@@ -1579,7 +1573,7 @@ func (c *HTTPClient) doPostOnce(ctx context.Context, path string, body []byte) (
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	return readBoundedResponseBody(resp.Body, MaxJSONResponseBytes)
 }
 
 // doGet sends a GET request and returns the response body.
