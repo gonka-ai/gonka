@@ -49,9 +49,7 @@ func unopenedReasonLabel(reason string) string {
 }
 
 // What a verifier's error-miss reject cause is folded to. See README.md, "Cardinality in practice".
-const (
-	missRejectOther = "other"
-)
+const missRejectOther = "other"
 
 func missRejectCauseLabel(cause string) string {
 	label := metricLabel(cause, labelUnknown)
