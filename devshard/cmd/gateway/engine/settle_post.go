@@ -35,6 +35,12 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 		})
 		releaseRace := afterAll(len(scheduled), registration.release)
 		for _, step := range scheduled {
+			if !poster.Voteable(step.Nonce) {
+				e.reportUnvoteable(step)
+				tried()
+				releaseRace()
+				continue
+			}
 			kind := scheduler.VoteKind(step)
 			pay := e.payRefusal(outcome.EscrowID, step.Nonce)
 			if scheduler.ScheduleVote(step, outcome.Lifecycle.EscrowMissing, tried, releaseRace, pay) {
@@ -86,6 +92,13 @@ func (e *Engine) reportUnscheduled(step TimeoutStep, poster TimeoutPoster) {
 			skipped.Reason = TimeoutReasonNonceFinished
 		}
 	}
+	e.reportTimeout(skipped)
+}
+
+func (e *Engine) reportUnvoteable(step TimeoutStep) {
+	skipped := step.Event
+	skipped.Action = TimeoutActionSkipped
+	skipped.Reason = TimeoutReasonUnvoteable
 	e.reportTimeout(skipped)
 }
 

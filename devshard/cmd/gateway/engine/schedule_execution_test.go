@@ -28,6 +28,14 @@ func (p *schedulingPoster) VoteDeadline(uint64, time.Time) time.Time { return ti
 
 func (p *schedulingPoster) Voteable(uint64) bool { return true }
 
+// unvoteableSchedulingPoster registers nothing for the nonces it calls unvoteable.
+type unvoteableSchedulingPoster struct {
+	schedulingPoster
+	blocked map[uint64]bool
+}
+
+func (p *unvoteableSchedulingPoster) Voteable(nonce uint64) bool { return !p.blocked[nonce] }
+
 func (p *schedulingPoster) SettleTimeout(context.Context, TimeoutStep) (TimeoutVote, error) {
 	return TimeoutVote{}, nil
 }
@@ -107,6 +115,30 @@ func TestTwoUnfinishedLosersRegisterExecutionVotesAndNoQueueTask(t *testing.T) {
 		_, held := races.heldWinners.take(heldWinnerKey{escrowID: outcome.EscrowID, nonce: nonce})
 		require.False(t, held, "nonce %d's held winner is decided when its vote is tried", nonce)
 	}
+}
+
+// Test flow:
+//  1. Settle an unfinished loser through a poster that calls its nonce unvoteable, with the schedule open.
+//  2. Assert the nonce was not registered, the settle queue took no task, and the race was released.
+//  3. Assert the one reported event is a skip with the reason `TimeoutReasonUnvoteable`.
+func TestAnUnvoteableVoteIsNotRegistered(t *testing.T) {
+	poster := &unvoteableSchedulingPoster{blocked: map[uint64]bool{11: true}}
+	races, schedule, harness := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
+	sink := &timeoutEvents{}
+	races.deps.Metrics = sink
+	registration := races.admit()
+
+	races.settle(race(executionLoser(11)), nil, registration)
+
+	require.Empty(t, poster.nonces, "an unvoteable nonce is not registered")
+	require.Empty(t, harness.scheduledDelays())
+	awaitReleased(t, registration)
+	require.Len(t, sink.events, 1)
+	require.Equal(t, uint64(11), sink.events[0].Nonce)
+	require.Equal(t, TimeoutActionSkipped, sink.events[0].Action)
+	require.Equal(t, TimeoutReasonUnvoteable, sink.events[0].Reason)
 }
 
 // closedPoster refuses every step the way the registry's poster refuses a vote whose

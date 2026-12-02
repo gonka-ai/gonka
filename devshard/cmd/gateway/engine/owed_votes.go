@@ -97,6 +97,12 @@ func (e *Engine) replayOwedVote(vote OwedVote) {
 	}
 	if scheduler, ok := poster.(voteScheduler); ok && e.deps.Schedule != nil && scheduler.VoteKind(step) == ScheduleRefusal {
 		pay := e.payRefusal(vote.EscrowID, vote.Nonce)
+		if !poster.Voteable(vote.Nonce) {
+			e.reportUnvoteable(step)
+			pay()
+			registration.release()
+			return
+		}
 		if scheduler.ScheduleVote(step, false, func() {}, registration.release, pay) {
 			registration.releaseBarrier()
 			return

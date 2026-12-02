@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/timeouts"
 	"devshard/host"
 	"devshard/internal/testutil"
@@ -237,6 +238,34 @@ func TestAnUntriedVoteHoldsTheEscrowUntilItIsTried(t *testing.T) {
 
 	schedule.FloorMoved("1", 1_000_000)
 	require.Eventually(t, func() bool { return session.closeCalls.Load() == 1 }, 2*time.Second, time.Millisecond, "the session closes once the vote is tried")
+}
+
+// Test flow:
+//  1. Confirm an unvoteable nonce, then publish the escrow on a registry whose schedule is open.
+//  2. Assert the escrow stays idle and the record stays started, so the nonce was not queued for its mark.
+func TestAnUnvoteableStartedRecordIsNotScheduled(t *testing.T) {
+	escrow := newUnvoteableEscrow(t)
+	next := escrow.machine.LatestNonce() + 1
+	require.False(t, quorum.Voteable(escrow.machine.SnapshotStateNoInferences().Group, escrow.machine.VoteThreshold(), next))
+	nonce := startedConfirmedAt(t, escrow, time.Now().Unix(), false)
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		schedule.Stop(ctx)
+	})
+	escrow.registry = New(Deps{
+		ServingSessions: func(context.Context, string) (EscrowSession, error) { return escrow.handle, nil },
+		Now:             fixedClock(),
+		Timeouts:        schedule,
+		DriveEvery:      time.Second,
+	})
+	escrow.registry.ShareChainMaxNonce(1_700)
+
+	require.NoError(t, escrow.registry.Add(context.Background(), longResponseEscrowID, "llama"))
+
+	require.Never(t, func() bool { return escrow.registry.IsBusy(longResponseEscrowID) }, 300*time.Millisecond, 5*time.Millisecond, "an unvoteable nonce does not hold the escrow")
+	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
 }
 
 // Test flow:

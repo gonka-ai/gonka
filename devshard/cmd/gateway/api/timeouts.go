@@ -90,6 +90,9 @@ func (v escrowVotes) VoteKind(step engine.TimeoutStep) engine.ScheduledVote {
 // refusal keeps the prompt, holds across retries, and pays the book when it
 // is posted or given up.
 func (v escrowVotes) ScheduleVote(step engine.TimeoutStep, escrowMissing bool, tried, release, pay func()) bool {
+	if v.session.UserSession() != nil && !v.Voteable(step.Nonce) {
+		return false
+	}
 	switch v.VoteKind(step) {
 	case engine.ScheduleExecution:
 		return v.registerExecution(step, func() {

@@ -102,6 +102,10 @@ func (s *Session) handoffExecutionLocked(nonce uint64, rec *types.InferenceRecor
 	if _, done := s.timeoutHanded[nonce]; done {
 		return
 	}
+	group := s.sm.SnapshotStateNoInferences().Group
+	if !state.TimeoutVoteable(group, s.sm.VoteThreshold(), nonce) {
+		return
+	}
 	mark, err := state.TimeoutMarkMs(rec, s.sm.Config(), types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 	if err != nil {
 		return

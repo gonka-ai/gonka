@@ -39,6 +39,13 @@ func (p *refusalPoster) VoteDeadline(uint64, time.Time) time.Time { return time.
 
 func (p *refusalPoster) Voteable(uint64) bool { return true }
 
+type unvoteableRefusalPoster struct {
+	refusalPoster
+	blocked map[uint64]bool
+}
+
+func (p *unvoteableRefusalPoster) Voteable(nonce uint64) bool { return !p.blocked[nonce] }
+
 func (p *refusalPoster) SettleTimeout(context.Context, TimeoutStep) (TimeoutVote, error) {
 	return TimeoutVote{}, nil
 }
@@ -184,6 +191,32 @@ func TestAReplayedRefusalHoldsItsEscrowUntilTheActionSettles(t *testing.T) {
 		_, paid = book.snapshot()
 		return released == 1 && len(paid) == 2
 	}, 2*time.Second, time.Millisecond)
+}
+
+// Test flow:
+//  1. Replay an owed refusal whose poster calls the nonce unvoteable, for an escrow the gateway holds.
+//  2. Assert nothing was registered, the book was paid, and the escrow hold was released.
+func TestAnUnvoteableReplayedRefusalIsPaidAndNotRegistered(t *testing.T) {
+	poster := &unvoteableRefusalPoster{refusalPoster: refusalPoster{pending: map[uint64]bool{4: true}}, blocked: map[uint64]bool{4: true}}
+	targets := &heldEscrows{open: map[string]bool{"open-escrow": true}}
+	races, schedule, _ := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("open-escrow", timeouts.Lane{})
+	book := &recordingVoteBook{}
+	races.deps.OwedVotes = book
+	races.deps.Targets = targets
+	sink := &timeoutEvents{}
+	races.deps.Metrics = sink
+
+	races.ReplayOwedVotes([]OwedVote{{EscrowID: "open-escrow", Nonce: 4, StartedAt: testEpoch}})
+
+	_, paid := book.snapshot()
+	require.Equal(t, []uint64{4}, paid)
+	require.Empty(t, poster.kinds, "an unvoteable refusal is not registered")
+	_, releases := targets.counts()
+	require.Equal(t, 1, releases)
+	require.Len(t, sink.events, 1)
+	require.Equal(t, TimeoutReasonUnvoteable, sink.events[0].Reason)
 }
 
 // Test flow:

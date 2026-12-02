@@ -186,7 +186,7 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Applied | `Done`, `Applied` |
 | `needsWait` from `VoteTimeout` (a receipt started the record) | `Done` for the refusal. The confirm's `Handoff` already registered the execution |
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
-| Unvoteable | `Done`. Never retried, as the sweep's skip |
+| Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
 | Execution vote failed | `Retry` at 1, 2, 4, … 15s ticks, capped at 128 |
 | Refusal judged and not applied | `Done`. The book is paid |
 | Refusal failed otherwise, escrow present | `Retry` at 30s, 60s, 120s, 240s; the fifth failure is `Done` and pays the book as given up |
@@ -275,7 +275,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | `Retry` at the same delays, four times |
 | Refusal judged and not applied | Book paid, no retry | `Done`, book paid |
 | Refusal, escrow gone | No retry | `Done` |
-| Refusal unvoteable | Skipped once | `Done` |
+| Refusal unvoteable | Skipped once | Not registered. Reported `skipped`. A replay pays the book |
 | `Stop` before a refusal mark | Task drops, book stays owed | Action drops, book stays owed, next boot registers it |
 | `Stop` with a refusal retry waiting | Posted at once, no further retry | `Stop` posts it once, ignoring the delay |
 | Book replay, escrow registered | Race task holding the target | `Register(refused)`, the replay registration holds the target |
@@ -292,9 +292,9 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Finish applies | `TimeoutPlan` omits it, or the wait wakes and skips | The close cancels both kinds |
 | Queued finish at vote time | Published, vote skipped | `TimeoutReady` publishes it, `Done` |
 | Execution vote failed | Sweep retries with backoff, no hold | `Retry` with the same backoff, no hold |
-| Execution vote unvoteable | Sweep skips it forever | `Done` |
+| Execution vote unvoteable | Sweep skips it forever | Not registered. Reported `skipped` |
 | Miss claim | `settleQueue` calls `HandleErrorMiss` | Unchanged. The execution action stays; the close cancels it |
-| Restart, record `Started` | `adoptRecoveredNonces`, then the sweep at mark + 5s | Session open registers it at its mark. No race, no claim |
+| Restart, record `Started` | `adoptRecoveredNonces`, then the sweep at mark + 5s | Session open registers a voteable record at its mark. No race, no claim |
 | Restart after a failed execution vote | Backoff forgotten, tried again | Backoff forgotten, registered again at open |
 | `Stop` before an execution mark | Left for the next boot's sweep | Dropped, the next boot's session open registers it |
 | Record `Finished` or `TimedOut` | Not selected | Not registered |
