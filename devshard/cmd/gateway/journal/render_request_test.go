@@ -300,3 +300,18 @@ func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *test
 		})
 	}
 }
+
+// Test flow:
+//  1. Render the throttled line for a request whose limiter reason is `output_tokens`, with 33 input tokens and 4096 reserved output tokens.
+//  2. Assert the line carries the reason and both token counts, so a refusal on the output side shows the `max_tokens` that caused it.
+func TestTheThrottledLineCarriesTheTokensOfTheRequestTurnedAway(t *testing.T) {
+	recorded := &recordedLines{}
+	line := RequestLine{RequestID: "request-1", Model: "qwen", LimiterReason: "output_tokens", InputTokens: 33, OutputTokens: 4096}
+
+	renderRequestThrottled(recorded, &line)
+
+	require.Len(t, recorded.fields, 1)
+	require.Equal(t, "output_tokens", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, int64(33), fieldValue(recorded.fields[0], logkey.InputTokens))
+	require.Equal(t, int64(4096), fieldValue(recorded.fields[0], logkey.OutputTokens))
+}

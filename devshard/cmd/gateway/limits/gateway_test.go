@@ -97,9 +97,9 @@ func TestAcquireForModel_BlocksThenAdmitsWhenSlotFreesWithinWait(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1 and MaxInputTokens 100, and acquire modelA's only slot.
-//  2. Queue a second modelA acquire in a goroutine and wait for the queue depth to reach 1.
-//  3. Assert `Snapshot`'s ByModel and EnforcedByModel entries for modelA report the queued waiter and the configured limits.
-//  4. Release the slot, assert the queued acquire completes, and assert the queue depth returns to 0.
+//  2. Queue a second modelA acquire of 10 input and 7 output tokens in a goroutine and wait for the queue depth to reach 1.
+//  3. Assert `Snapshot`'s ByModel, Total and EnforcedByModel entries report the queued waiter, its queued input and output tokens, and the configured limits.
+//  4. Release the slot, assert the queued acquire completes, and assert the queue depth and the queued tokens return to 0.
 func TestSnapshot_CountsAWaiterAgainstItsModelsQueue(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, MaxInputTokens: 100, AcquireWait: time.Second})
@@ -109,13 +109,16 @@ func TestSnapshot_CountsAWaiterAgainstItsModelsQueue(t *testing.T) {
 	}
 	queued := make(chan error, 1)
 	go func() {
-		queued <- limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, fullScale())
+		queued <- limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10, Output: 7}, fullScale())
 	}()
 
 	waitFor(t, func() bool { return limiter.Snapshot().Total.QueueDepth == 1 })
 	snapshot := limiter.Snapshot()
-	if got := snapshot.ByModel["modelA"]; got.Requests != 1 || got.InputTokens != 10 || got.QueueDepth != 1 {
-		t.Fatalf("ByModel[modelA] = %+v, want 1 request, 10 tokens, 1 queued", got)
+	if got := snapshot.ByModel["modelA"]; got.Requests != 1 || got.InputTokens != 10 || got.QueueDepth != 1 || got.QueuedInputTokens != 10 || got.QueuedOutputTokens != 7 {
+		t.Fatalf("ByModel[modelA] = %+v, want 1 request, 10 tokens, 1 queued holding 10 input and 7 output tokens", got)
+	}
+	if total := snapshot.Total; total.QueuedInputTokens != 10 || total.QueuedOutputTokens != 7 {
+		t.Fatalf("Total = %+v, want the 10 input and 7 output tokens queued", total)
 	}
 	if enforced := snapshot.EnforcedByModel["modelA"]; enforced.MaxConcurrentRequests != 1 || enforced.MaxInputTokensInFlight != 100 {
 		t.Fatalf("EnforcedByModel[modelA] = %+v, want 1/100", enforced)
@@ -125,10 +128,10 @@ func TestSnapshot_CountsAWaiterAgainstItsModelsQueue(t *testing.T) {
 	if err := <-queued; err != nil {
 		t.Fatalf("queued AcquireForModel = %v, want nil", err)
 	}
-	if got := limiter.Snapshot().Total.QueueDepth; got != 0 {
-		t.Fatalf("queue depth after promotion = %d, want 0", got)
+	if got := limiter.Snapshot().Total; got.QueueDepth != 0 || got.QueuedInputTokens != 0 || got.QueuedOutputTokens != 0 {
+		t.Fatalf("queue after promotion = %+v, want nothing queued", got)
 	}
-	limiter.ReleaseForModel("modelA", TokenCost{Input: 10})
+	limiter.ReleaseForModel("modelA", TokenCost{Input: 10, Output: 7})
 }
 
 func waitFor(t *testing.T, holds func() bool) {

@@ -465,6 +465,7 @@ type harness struct {
 	filters     *fakeModelFilters
 	telemetry   *fakeTelemetry
 	rejections  *spyRejections
+	limiterBook *spyLimiterBook
 	hosts       *fakeHosts
 	events      *journal.Journal
 	comparisons atomic.Int64
@@ -484,14 +485,15 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 	}
 
 	live := &harness{
-		config:     config.NewHolder(&configuration),
-		escrows:    &fakeRegistry{models: []string{"qwen"}, sessions: map[string]registry.EscrowSession{}, busy: map[string]bool{}},
-		inference:  &fakeEngine{reply: `{"id":"resp","choices":[]}`, outcome: engine.RaceOutcome{EscrowID: "7", Succeeded: true}},
-		limiter:    &countingLimiter{},
-		rejections: &spyRejections{},
-		cached:     &spyCacheResults{},
-		capacity:   &fakeCapacity{capacity: limits.ModelCapacity{ScaleFactor: 1}},
-		snapshots:  &fixedSnapshots{},
+		config:      config.NewHolder(&configuration),
+		escrows:     &fakeRegistry{models: []string{"qwen"}, sessions: map[string]registry.EscrowSession{}, busy: map[string]bool{}},
+		inference:   &fakeEngine{reply: `{"id":"resp","choices":[]}`, outcome: engine.RaceOutcome{EscrowID: "7", Succeeded: true}},
+		limiter:     &countingLimiter{},
+		rejections:  &spyRejections{},
+		limiterBook: &spyLimiterBook{},
+		cached:      &spyCacheResults{},
+		capacity:    &fakeCapacity{capacity: limits.ModelCapacity{ScaleFactor: 1}},
+		snapshots:   &fixedSnapshots{},
 		control: &fakeControl{devshards: []store.DevshardRecord{
 			{EscrowID: "7", Model: "qwen", Active: false},
 			{EscrowID: "9", Model: "qwen", Active: true},
@@ -524,6 +526,7 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 		HostWindows:  fakeHostWindows{hosts: live.hosts},
 		Telemetry:    live.telemetry,
 		Rejections:   live.rejections,
+		LimiterBook:  live.limiterBook,
 		CacheResults: live.cached,
 		Journal:      live.events,
 		StorageDir:   storageDir,
@@ -834,6 +837,23 @@ func (s *spyRejections) reasons() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.seen...)
+}
+
+type spyLimiterBook struct {
+	mu     sync.Mutex
+	booked []string
+}
+
+func (s *spyLimiterBook) RecordLimiterRejection(epoch uint64, model, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.booked = append(s.booked, fmt.Sprintf("%d/%s/%s", epoch, model, reason))
+}
+
+func (s *spyLimiterBook) entries() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.booked...)
 }
 
 // fakeHosts stands in for the performance tracker and the participant limiter at once.

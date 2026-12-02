@@ -1268,8 +1268,9 @@ func idleEvictionConfig() ParticipantConfig {
 func openWindow(participant string, inflight int64) HostWindow {
 	return HostWindow{
 		Participant: participant, Model: "model-a",
-		InputWindowTokens: 4, OutputWindowTokens: 4,
+		InputWindowTokens: 4, OutputWindowTokens: 4, InputFloorTokens: 4, OutputFloorTokens: 4,
 		InflightInputTokens: inflight, InflightOutputTokens: inflight,
+		PeakInputTokens: inflight, PeakOutputTokens: inflight,
 		Cutoff: CutoffClosed, Available: true,
 	}
 }
@@ -1324,6 +1325,7 @@ func TestAcquireForgetsAnIdleHalfOpenPairButKeepsARunningCutoff(t *testing.T) {
 		{
 			Participant: "host-cut-off", Model: "model-a",
 			InputWindowTokens: 4, OutputWindowTokens: 4,
+			InputFloorTokens: 4, OutputFloorTokens: 4,
 			Cutoff: CutoffOpen, BackoffCount: 1,
 		},
 		openWindow("host-trigger", 1),
