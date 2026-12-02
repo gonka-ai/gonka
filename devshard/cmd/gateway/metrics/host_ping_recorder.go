@@ -67,6 +67,7 @@ func (r *HostPingRecorder) Observe(result probe.Result) {
 	if !result.At.IsZero() {
 		r.lastProbe.WithLabelValues(participant).Set(float64(result.At.Unix()))
 	}
+	r.observeDivergence(participant, result)
 	if !result.Up {
 		return
 	}
@@ -74,9 +75,6 @@ func (r *HostPingRecorder) Observe(result probe.Result) {
 	r.rtt.WithLabelValues(participant).Set(seconds)
 	if result.ConnReused {
 		r.warmRTT.Observe(seconds)
-	}
-	if result.HasDivergence {
-		r.divergence.WithLabelValues(participant, result.DivergenceSource.String()).Set(result.Divergence.Seconds())
 	}
 }
 
@@ -88,7 +86,7 @@ func (r *HostPingRecorder) Forget(key string) {
 	r.up.DeleteLabelValues(participant)
 	r.rtt.DeleteLabelValues(participant)
 	r.lastProbe.DeleteLabelValues(participant)
-	r.divergence.DeletePartialMatch(prometheus.Labels{"participant_key": participant})
+	r.forgetDivergence(participant)
 }
 
 func (r *HostPingRecorder) TickStarted() { r.countTick(HostPingTickStarted) }
@@ -105,4 +103,22 @@ func (r *HostPingRecorder) countTick(outcome string) {
 	if r != nil {
 		r.ticks.WithLabelValues(outcome).Inc()
 	}
+}
+
+func (r *HostPingRecorder) observeDivergence(participant string, result probe.Result) {
+	if !result.Up || !result.HasDivergence {
+		r.forgetDivergence(participant)
+		return
+	}
+	current := result.DivergenceSource
+	r.divergence.WithLabelValues(participant, current.String()).Set(result.Divergence.Seconds())
+	for _, source := range []probe.Kind{probe.KindClock, probe.KindDate} {
+		if source != current {
+			r.divergence.DeleteLabelValues(participant, source.String())
+		}
+	}
+}
+
+func (r *HostPingRecorder) forgetDivergence(participant string) {
+	r.divergence.DeletePartialMatch(prometheus.Labels{"participant_key": participant})
 }
