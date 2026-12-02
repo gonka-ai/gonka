@@ -275,12 +275,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 			s.writeErrorForModel(w, err, normalized.Model)
 			return
 		}
-		if label, refused := limiterRefusal(err); refused && s.rejections != nil {
-			s.rejections.Rejected(normalized.Model, label)
-			s.events.RequestThrottled(journal.RequestLine{
-				RequestID: requestID, TraceID: traceIDOf(r.Context()), Model: normalized.Model, APIKeyID: identity.caller(), LimiterReason: label,
-			})
-		}
+		s.bookLimiterRefusal(err, journal.RequestLine{
+			RequestID: requestID, TraceID: traceIDOf(r.Context()), Model: normalized.Model, APIKeyID: identity.caller(),
+			InputTokens: cost.Input, OutputTokens: cost.Output,
+		})
 		if errors.Is(err, context.Canceled) {
 			writeError(w, statusClientClosedRequest, "client closed the request")
 			return

@@ -127,6 +127,9 @@ type InFlight struct {
 	InputTokens  int64
 	OutputTokens int64
 	QueueDepth   int
+
+	QueuedInputTokens  int64
+	QueuedOutputTokens int64
 }
 
 // Enforced is per model because there is no gateway-wide answer: two models rarely share one cap.
@@ -173,8 +176,12 @@ func (l *GatewayLimiter) Snapshot() LimiterSnapshot {
 	for _, blocked := range l.queue {
 		queued := snapshot.ByModel[blocked.model]
 		queued.QueueDepth++
+		queued.QueuedInputTokens += blocked.cost.Input
+		queued.QueuedOutputTokens += blocked.cost.Output
 		snapshot.ByModel[blocked.model] = queued
 		snapshot.Total.QueueDepth++
+		snapshot.Total.QueuedInputTokens += blocked.cost.Input
+		snapshot.Total.QueuedOutputTokens += blocked.cost.Output
 	}
 	return snapshot
 }
