@@ -22,6 +22,7 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
 	"devshard/gatewayprotocol/settlement"
+	"devshard/hostevents"
 )
 
 const (
@@ -234,6 +235,8 @@ type Deps struct {
 	RequestIDs              func() string
 	StopTokenVocabulary     func(model string) int
 	PromptTokens            PromptTokens
+	// HeaderTime is GET /v1/debug/heightsync header_time. Nil reports an empty view.
+	HeaderTime func() hostevents.HeaderTimeView
 }
 
 type Server struct {
@@ -269,6 +272,7 @@ type Server struct {
 	requestBodies           *BufferBudget
 	statsTokenizerFallbacks StatsTokenizerFallbacks
 	statsTokenizerEnabled   bool
+	headerTime              func() hostevents.HeaderTimeView
 	settingsWrites          sync.Mutex
 
 	gates   atomic.Pointer[keyGates]
@@ -336,6 +340,7 @@ func New(deps Deps) (*Server, error) {
 		stopTokenVocabulary:     deps.StopTokenVocabulary,
 		promptTokens:            deps.PromptTokens,
 		statsTokenizerFallbacks: deps.StatsTokenizerFallbacks,
+		headerTime:              deps.HeaderTime,
 	}
 	if server.requestIDs == nil {
 		server.requestIDs = randomRequestID

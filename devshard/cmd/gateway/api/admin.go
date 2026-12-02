@@ -11,6 +11,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/heightsync"
+	"devshard/hostevents"
 	"devshard/logging"
 )
 
@@ -241,7 +242,11 @@ func (s *Server) handleDebugHeightSync(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, view)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"escrows": views})
+	headerTime := hostevents.HeaderTimeView{}
+	if s.headerTime != nil {
+		headerTime = s.headerTime()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"escrows": views, "header_time": headerTime})
 }
 
 func (s *Server) handleDebugMemstats(w http.ResponseWriter, r *http.Request) {

@@ -109,7 +109,7 @@ func TestStateRefusalProofClosesOnFloorTime(t *testing.T) {
 	chain.add(300, []byte{0xcc}, anchorAt.Add(window))
 	sm, err := state.NewStateMachine("escrow-1", config, group, 1_000_000, user.Address(), signing.NewSecp256k1Verifier(),
 		testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000),
-		state.WithHeaderTimes(headertime.New(chain)))
+		state.WithHeaderTimes(headertime.New(headertime.WithFiller(headertime.OracleFiller(chain, headertime.OriginChain, false)))))
 	require.NoError(t, err)
 	h, err := NewHost(sm, hosts[0], stub.NewInferenceEngine(), "escrow-1", group, nil, WithChainOracle(chain))
 	require.NoError(t, err)

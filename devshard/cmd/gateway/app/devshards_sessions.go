@@ -42,6 +42,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			NodeManagerAddr: governanceSettings.NodeManagerAddr,
 			CometRPC:        endpoints.RPCEndpoint,
 			Chain:           chainClient,
+			DeferComet:      true,
 		})
 		if err != nil {
 			return chainSources{}, err
@@ -51,13 +52,24 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			return chainSources{}, errors.Join(err, follower.Close())
 		}
 		escrowBridge := bridge.NewGRPCBridge(chainClient)
-		headerTimes := heights.NewHeaderTimes(follower, chainClient, heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint))
+		verified := heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint)
+		headerTimes := heights.NewHeaderTimes(follower, chainClient, verified)
+		feed, err := heights.StartFeed(follower, heights.FeedConfig{
+			Source:          headerTimes,
+			Verified:        verified,
+			Chain:           chainClient,
+			NodeManagerAddr: governanceSettings.NodeManagerAddr,
+			StorageDir:      storageDir,
+		})
+		if err != nil {
+			return chainSources{}, errors.Join(err, follower.Close(), feed.Close())
+		}
 		return chainSources{
 			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, headerTimes, governance, routePrefix, adoption, steps),
 			ReadOnly:   readOnlySessions(records, storageDir, headerTimes),
 			Reader:     grpcChain,
 			Transport:  grpcChain,
-			Heights:    follower,
+			Heights:    feed,
 			Governance: governance,
 
 			ModelSnapshots: grpcChain,

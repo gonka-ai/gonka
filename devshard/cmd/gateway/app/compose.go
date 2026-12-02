@@ -432,6 +432,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		PromptTokens:            prompts,
 		StatsTokenizerFallbacks: metrics.NewStatsTokenizerRecorder(telemetry),
 		RequestBodies:           requestBodies,
+		HeaderTime:              sources.Heights.HeaderTimeView,
 	})
 	if err != nil {
 		return nil, err
