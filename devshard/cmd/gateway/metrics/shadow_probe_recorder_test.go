@@ -24,3 +24,21 @@ func TestTheShadowProbeRecorderSeparatesOutcomesAndTimings(t *testing.T) {
 	expectHistogram(t, telemetry, "devshard_gateway_shadow_probe_first_token_seconds", labels{"participant": "gonka1shadow", "model": "qwen"}, 1, 0.3)
 	expectHistogram(t, telemetry, "devshard_gateway_shadow_probe_duration_seconds", labels{"participant": "gonka1shadow", "model": "qwen"}, 2, 3)
 }
+
+// Test flow:
+//  1. Build a `ShadowProbeRecorder`, set the owed-vote count of one model to 5 and then to 2, and record two refusals at the cap on it and one on another model.
+//  2. Assert the gauge holds the last count for the model and the refusal counter counts each model separately.
+func TestTheShadowProbeRecorderReportsOwedVotesAndRefusalsPerModel(t *testing.T) {
+	telemetry := New()
+	recorder := NewShadowProbeRecorder(telemetry)
+
+	recorder.ShadowVotesOwed("qwen", 5)
+	recorder.ShadowVotesOwed("qwen", 2)
+	recorder.ShadowVoteBacklogRefused("qwen")
+	recorder.ShadowVoteBacklogRefused("qwen")
+	recorder.ShadowVoteBacklogRefused("other")
+
+	expectGauge(t, telemetry, "devshard_gateway_shadow_owed_votes", labels{"model": "qwen"}, 2)
+	expectCounter(t, telemetry, "devshard_gateway_shadow_vote_backlog_refusals_total", labels{"model": "qwen"}, 2)
+	expectCounter(t, telemetry, "devshard_gateway_shadow_vote_backlog_refusals_total", labels{"model": "other"}, 1)
+}

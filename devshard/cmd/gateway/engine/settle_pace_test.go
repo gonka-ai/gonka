@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -19,6 +20,7 @@ type pacedHandler struct {
 	voteResult user.TimeoutResult
 	voteErr    error
 	deadline   time.Time
+	label      string
 }
 
 func (h *pacedHandler) WaitTimeoutDeadline(context.Context, uint64, time.Time) (types.TimeoutReason, bool, user.TimeoutResult, error) {
@@ -47,7 +49,7 @@ func (h *pacedHandler) FinishTxFor(uint64) []byte { return nil }
 func (h *pacedHandler) IsNonceCanonicalFinished(uint64) bool { return false }
 
 func (h *pacedHandler) TimeoutDeadline(uint64, time.Time) (string, time.Time) {
-	return string(TimeoutKindRefused), h.deadline
+	return cmp.Or(h.label, string(TimeoutKindRefused)), h.deadline
 }
 
 func pacedStep(handler *pacedHandler, pace func(context.Context) error) (TimeoutVote, error) {
@@ -171,5 +173,21 @@ func TestAPacedStepWhoseDeadlineIsAheadComesBackDeferred(t *testing.T) {
 	}
 	if len(handler.steps) != 0 {
 		t.Fatalf("steps = %v, want none", handler.steps)
+	}
+}
+
+// Test flow:
+//  1. Settle a step through a handler whose vote asks to wait and whose deadline now reads as an execution one, as a refused round that recovered a receipt does.
+//  2. Assert the vote is deferred and names the execution round it waits for.
+//  3. Settle through a handler whose deadline still reads refused and assert the deferred vote names a refused round.
+func TestADeferredVoteNamesTheRoundItWaitsFor(t *testing.T) {
+	for _, waitingFor := range []TimeoutKind{TimeoutKindExecution, TimeoutKindRefused} {
+		handler := &pacedHandler{waitsLeft: 1, label: string(waitingFor)}
+
+		vote, err := pacedStep(handler, nil)
+
+		if err != nil || !vote.Deferred || vote.Kind != waitingFor {
+			t.Errorf("SettleTimeout() = %+v, %v, want a deferred vote waiting for %s", vote, err, waitingFor)
+		}
 	}
 }

@@ -186,6 +186,14 @@ type shadowOutcomes struct {
 	events   *journal.Journal
 }
 
+func (o shadowOutcomes) ShadowVotesOwed(model string, owed int64) {
+	o.recorder.ShadowVotesOwed(model, owed)
+}
+
+func (o shadowOutcomes) ShadowVoteBacklogRefused(model string) {
+	o.recorder.ShadowVoteBacklogRefused(model)
+}
+
 func (o shadowOutcomes) ShadowProbed(result shadow.Result) {
 	if result.Outcome == shadow.OutcomeServed {
 		o.recorder.ShadowProbeAnswered(result.Participant, result.Model, result.Outcome, result.Streamed, result.FirstToken, result.Total, result.OutputTokens)

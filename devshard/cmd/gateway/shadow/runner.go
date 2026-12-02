@@ -45,21 +45,24 @@ type Result struct {
 
 // Binding is everything the runner needs that only exists after the scheduler is built. See README.md.
 type Binding struct {
-	Escrows  Escrows
-	Lifetime context.Context
-	Voter    warmup.Voter
-	Probes   warmup.Probes
-	Outcomes Outcomes
+	Escrows      Escrows
+	Lifetime     context.Context
+	Voter        warmup.Voter
+	Backlog      Backlog
+	Probes       warmup.Probes
+	Outcomes     Outcomes
+	MaxOwedVotes func(model string) int64
 	// HardTimeout is read once per probe: the engine's bound on a client attempt, the only bound a probe has.
 	HardTimeout func() time.Duration
 }
 
 // Runner satisfies scheduler.ShadowProber. See ../docs/routing.md, "Shadow participants".
 type Runner struct {
-	binding Binding
-	bounds  Bounds
-	now     func() time.Time
-	send    sendFunc
+	binding   Binding
+	bounds    Bounds
+	now       func() time.Time
+	send      sendFunc
+	owedVotes owedCounter
 }
 
 type sendFunc func(ctx context.Context, session registry.EscrowSession, prepared *user.PreparedInference, answer io.Writer, onReceipt func()) (*host.HostResponse, error)
@@ -86,6 +89,7 @@ func (r *Runner) Probe(request scheduler.ProbeRequest) bool {
 		return false
 	}
 	request.Assignment.ReleaseEscrow()
+	r.takeOwed(request.Model)
 	go r.run(sentProbe{request: request, prepared: prepared, params: params, session: session, release: release})
 	return true
 }
@@ -127,14 +131,18 @@ func (r *Runner) run(probe sentProbe) {
 	probe.session.ArmQuietSettle()
 	if err == nil {
 		probe.release()
+		r.releaseOwed(probe.request.Model)
 		r.report(result)
 		return
 	}
 	releaseVote := r.holdForVote(probe)
-	defer releaseVote()
 	r.report(result)
-	r.binding.Voter.Settle(lifetime, probe.request.Assignment.Escrow, probe.request.Model, probe.params, probe.prepared.Nonce(), answered)
-	probe.session.ArmQuietSettle()
+	model, session := probe.request.Model, probe.session
+	r.binding.Voter.Owe(lifetime, probe.request.Assignment.Escrow, model, probe.params, probe.prepared.Nonce(), answered, func() {
+		r.releaseOwed(model)
+		session.ArmQuietSettle()
+		releaseVote()
+	})
 }
 
 func (r *Runner) holdForVote(probe sentProbe) func() {

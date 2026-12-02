@@ -159,6 +159,8 @@ Every event `settleSteps` reports goes to `Deps.Metrics`, and nowhere else. The 
 
 `settleQueue` holds what a race owes on a runtime timer instead of a goroutine. A race's votes go in as one task per distinct vote deadline (`voteGroups`), each armed at the earliest deadline among the votes of its group it will actually post (`earliestDue`), and `time.AfterFunc` spends a goroutine only once that moment arrives. `TimeoutPoster.VoteDeadline` is what makes this possible: the deadline is read before the wait, so a vote due in an hour costs one timer until its hour is up, and a deferred vote goes back to the queue under the deadline the poster now reports.
 
+`VoteQueue` is the same queue for votes owed outside a race, the failed shadow probes' (`warmup.Voter.Owe`): it takes no posting limit and has no `Stop` barrier, and a vote that defers goes back in at the poster's new deadline.
+
 `Engine.settle` therefore returns as soon as its tasks are held, one per distinct vote deadline, never when a vote is posted, and the race's registration is released by the last of them — so the escrow and the `Stop` barrier are held exactly as long as the vote is owed, or until `Stop` hands a vote that is not yet due on. The configured limit is read on each `Add` and applies to posting only: a due vote takes a place if one is free and otherwise queues for the next place a finishing vote gives back, and no vote is dropped (race.md, "The timeout-vote queue").
 
 ## The Stop barrier and the escrow hold

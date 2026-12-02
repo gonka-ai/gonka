@@ -33,6 +33,7 @@ const (
 
 	maxConsecutiveBurns          = 1_000
 	maxBurnsPerRequest           = 1_000
+	maxOwedShadowVotes           = 1_000_000
 	maxStartedAttemptsPerRequest = 1_000
 	maxDispatchQueueDepth        = 65_536
 
@@ -388,6 +389,9 @@ func (c *Config) validateScheduler(complain func(format string, args ...any)) {
 	}
 	if c.Scheduler.MaxBurnsPerRequest < 0 || c.Scheduler.MaxBurnsPerRequest > maxBurnsPerRequest {
 		complain("max_burns_per_request: %d must be in [0, %d]", c.Scheduler.MaxBurnsPerRequest, maxBurnsPerRequest)
+	}
+	if c.Scheduler.MaxOwedShadowVotes < 0 || c.Scheduler.MaxOwedShadowVotes > maxOwedShadowVotes {
+		complain("max_owed_shadow_votes: %d must be in [0, %d]", c.Scheduler.MaxOwedShadowVotes, maxOwedShadowVotes)
 	}
 	if c.Scheduler.DispatchQueueDepth < 1 || c.Scheduler.DispatchQueueDepth > maxDispatchQueueDepth {
 		complain("scheduler_dispatch_queue_depth: %d must be in [1, %d]", c.Scheduler.DispatchQueueDepth, maxDispatchQueueDepth)

@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const firesAtOnce time.Duration = 0
+const (
+	firesAtOnce    time.Duration = 0
+	unlimitedPosts int           = 0
+)
 
 // settleTask is one race's owed votes. See race.md, "The timeout-vote queue".
 type settleTask struct {
