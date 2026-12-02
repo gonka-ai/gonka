@@ -472,7 +472,7 @@ func TestComposeDiff_StoredPinnedPairOverflowLeavesQueueAndNonce(t *testing.T) {
 	s.mu.Lock()
 	s.addPendingTx(finish)
 	s.addPendingTx(miss)
-	_, _, err := s.composeDiffLockedInclude(context.Background(), nil, []uint64{id}, false)
+	_, _, err := s.composeDiffLockedInclude(context.Background(), nil, []uint64{id}, 0, false)
 	s.mu.Unlock()
 
 	require.ErrorContains(t, err, "mandatory diff transactions exceed")

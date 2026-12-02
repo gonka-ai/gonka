@@ -219,34 +219,7 @@ func (challengeCodec) MarshalAppend(dst []byte, msg any) ([]byte, error) {
 }
 
 func (challengeCodec) Unmarshal(data []byte, msg any) error {
-	m, ok := msg.(proto.Message)
-	if !ok {
-		return fmt.Errorf("challenge codec: unexpected %T", msg)
-	}
-	var field protowire.Number
-	discardOversize := true
-	switch m.(type) {
-	case *rpcpb.GetMempoolResponse:
-		field = 1
-		discardOversize = false
-	case *rpcpb.ChallengeReceiptResponse:
-		field = 2
-	case *rpcpb.VerifyTimeoutResponse, *rpcpb.VerifyErrorMissResponse:
-		field = 4
-	}
-	if field != 0 {
-		err := checkHostMempoolResponseWire(data, field)
-		if discardOversize && errors.Is(err, ErrMempoolCountLimit) {
-			data, err = stripHostMempoolField(data, field)
-			if err == nil {
-				warnDroppedHostMempool("rpc", m)
-			}
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return boundedCodec{}.Unmarshal(data, m)
+	return txListCodec{}.Unmarshal(data, msg)
 }
 
 type challengeClient = *connect.Client[challengeEnvelope, rpcpb.ChallengeReceiptResponse]

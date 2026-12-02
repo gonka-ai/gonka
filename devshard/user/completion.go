@@ -223,7 +223,7 @@ func (s *Session) guardCompletion(ctx context.Context) error {
 			}
 			continue
 		}
-		if err := host.VerifyPayload(&entry.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens); err != nil {
+		if err := host.VerifyPayloadForSession(&entry.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, s.sm.ProtocolVersion()); err != nil {
 			return fmt.Errorf("%w: nonce %d retry payload: %v", ErrInferenceCompletionPending, entry.Nonce, err)
 		}
 		result, retryErr := s.HandleTimeout(retryCtx, entry.Nonce, time.Unix(0, entry.PreparedAt), &entry.Payload)

@@ -788,29 +788,36 @@ func TestRPCClient_GetMempoolReadMaxBytes(t *testing.T) {
 		require.Len(t, txs, 1)
 		require.Len(t, txs[0].GetHeartbeat().GetObservedBlockHash(), n)
 	})
-	t.Run("above 10MiB is ResourceExhausted", func(t *testing.T) {
+	t.Run("omits a transaction too large for a bounded page", func(t *testing.T) {
 		rpc := newQueryRPCClient(t, queryLookup{mempool: largeHeartbeat(transport.DefaultRPCQueryReadMaxBytes + 1)},
 			transport.EndpointMempool, 0)
-		_, err := rpc.GetMempool(context.Background())
-		require.Error(t, err)
-		require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+		txs, err := rpc.GetMempool(context.Background())
+		require.NoError(t, err)
+		require.Empty(t, txs)
 	})
 }
 
-func TestRPCClient_GetMempoolReportsCountLimit(t *testing.T) {
-	txs := make([]*types.DevshardTx, 1<<16+1)
-	tx := &types.DevshardTx{}
+func TestRPCClientGetMempoolPaginates(t *testing.T) {
+	txs := make([]*types.DevshardTx, types.MaxTxListSize+1)
+	want := make([]uint64, len(txs))
 	for i := range txs {
-		txs[i] = tx
+		want[i] = uint64(i + 1)
+		txs[i] = &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}}
 	}
-	rpc := newQueryRPCClient(t, queryLookup{mempool: txs}, transport.EndpointMempool, 0)
-	got, err := rpc.GetMempool(context.Background())
-	require.ErrorIs(t, err, transport.ErrMempoolCountLimit)
-	require.Nil(t, got)
+	client := newQueryRPCClient(t, queryLookup{mempool: txs}, transport.EndpointMempool, 0)
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
 }
 
 func TestRPCClient_GetMempoolBoundsNestedMessages(t *testing.T) {
-	votes := make([]*types.TimeoutVote, 1<<17)
+	votes := make([]*types.TimeoutVote, types.MaxGroupSize+1)
 	vote := &types.TimeoutVote{}
 	for i := range votes {
 		votes[i] = vote
@@ -818,7 +825,7 @@ func TestRPCClient_GetMempoolBoundsNestedMessages(t *testing.T) {
 	tx := &types.DevshardTx{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{Votes: votes}}}
 	rpc := newQueryRPCClient(t, queryLookup{mempool: []*types.DevshardTx{tx}}, transport.EndpointMempool, 0)
 	_, err := rpc.GetMempool(context.Background())
-	require.ErrorContains(t, err, "mempool exceeds protobuf message limit")
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
 }
 
 func TestRPCClient_QueriesGzipRequestAndResponse(t *testing.T) {

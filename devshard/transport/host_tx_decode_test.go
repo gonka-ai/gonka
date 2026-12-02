@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -92,10 +93,11 @@ func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
 	logs := &warnCaptureLogger{}
 	logging.SetLogger(logs)
 	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
-	array := "[" + strings.Repeat(`"GgA=",`, maxHostMempoolTxs-1) + `"GgA="`
-	atLimit, err := decodeHostMempoolJSON([]byte(array + "]"))
-	require.NoError(t, err)
-	require.Len(t, atLimit, maxHostMempoolTxs)
+	array := "[" + strings.Repeat(`"GgA=",`, types.MaxTxListSize-1) + `"GgA="`
+	var atLimit InferenceResponse
+	require.NoError(t, decodeTxListJSON([]byte(`{"mempool":`+array+"]}"), &atLimit))
+	require.Len(t, atLimit.Mempool, types.MaxTxListSize)
+	require.Empty(t, logs.warns)
 	overLimit := array + `,"GgA="]`
 	body := `{"nonce":7,"receipt":"cmVjZWlwdA==","mempool":` + overLimit + "}"
 
@@ -107,7 +109,7 @@ func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
 	require.Equal(t, []byte("receipt"), response.Receipt)
 	require.Empty(t, response.Mempool)
 	require.Equal(t, []string{
-		"dropped optional host mempool subsystem=transport encoding=json response_type=*transport.InferenceResponse limit=65536 error=mempool exceeds 65536 transactions",
+		fmt.Sprintf("dropped optional host mempool subsystem=transport encoding=json response_type=*transport.InferenceResponse limit=%d error=%v", types.MaxTxListSize, ErrMempoolCountLimit),
 	}, logs.warns)
 
 	var vote VerifyTimeoutResponse
@@ -137,7 +139,7 @@ func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
 	logs := &warnCaptureLogger{}
 	logging.SetLogger(logs)
 	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
-	items := make([][]byte, maxHostMempoolTxs+1)
+	items := make([][]byte, types.MaxTxListSize+1)
 	signature := []byte("vote")
 	in := &rpcpb.VerifyTimeoutResponse{Signature: signature, VoterSlot: 2, Mempool: items}
 	var out rpcpb.VerifyTimeoutResponse
@@ -146,7 +148,7 @@ func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
 	require.Equal(t, uint32(2), out.GetVoterSlot())
 	require.Empty(t, out.GetMempool())
 	require.Equal(t, []string{
-		"dropped optional host mempool subsystem=transport encoding=rpc response_type=*rpcpb.VerifyTimeoutResponse limit=65536 error=mempool exceeds 65536 transactions",
+		fmt.Sprintf("dropped optional host mempool subsystem=transport encoding=rpc response_type=*rpcpb.VerifyTimeoutResponse limit=%d error=%v", types.MaxTxListSize, ErrMempoolCountLimit),
 	}, logs.warns)
 
 	receipt := []byte("receipt")
@@ -160,7 +162,7 @@ func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
 
 	in.Mempool = items[1:]
 	require.NoError(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, in), &out))
-	require.Len(t, out.GetMempool(), maxHostMempoolTxs)
+	require.Len(t, out.GetMempool(), types.MaxTxListSize)
 	require.Len(t, logs.warns, 2, "accepted mempool does not emit a drop warning")
 
 	query := &rpcpb.GetMempoolResponse{Txs: items}
@@ -212,7 +214,7 @@ func TestHTTPClient_MalformedOptionalMempoolPreservesMetadata(t *testing.T) {
 }
 
 func TestHTTPClient_GetMempoolBoundsNestedMessages(t *testing.T) {
-	votes := make([]*types.TimeoutVote, 2*maxHostMempoolTxs)
+	votes := make([]*types.TimeoutVote, types.MaxGroupSize+1)
 	vote := &types.TimeoutVote{}
 	for i := range votes {
 		votes[i] = vote
@@ -231,16 +233,16 @@ func TestHTTPClient_GetMempoolBoundsNestedMessages(t *testing.T) {
 	defer server.Close()
 	client := NewHTTPClient(server.URL, "escrow-1", testutil.MustGenerateKey(t), allowRetiredHTTP(DefaultClientConfig()))
 	_, err = client.GetMempool(context.Background())
-	require.ErrorContains(t, err, "mempool exceeds protobuf message limit")
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
 
-	got, err := decodeQueriedMempool([][]byte{mustMarshalHostMempoolTx(t, large)})
+	got, err := DevshardTxsFromBytes([][]byte{mustMarshalHostMempoolTx(t, large)})
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.True(t, proto.Equal(large, got[0]))
 }
 
 func TestHTTPClient_GetMempoolReportsCountLimit(t *testing.T) {
-	body := `{"txs":[` + strings.Repeat(`"",`, maxHostMempoolTxs) + `""]}`
+	body := `{"txs":[` + strings.Repeat(`"",`, types.MaxTxListSize) + `""]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, body)
 	}))

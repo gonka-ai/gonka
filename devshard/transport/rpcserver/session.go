@@ -95,6 +95,7 @@ func (f lookupAdapter) SessionForStartProof(id, addr string, decode func() ([]ty
 type SessionHandler struct {
 	rpcpbconnect.UnimplementedSessionServiceHandler
 	sessionResolver
+	mempoolPages transport.MempoolPager
 }
 
 func NewSessionHandler(lookup SessionLookup) *SessionHandler {
@@ -139,10 +140,11 @@ func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.Si
 		})
 	})
 	err = mapInferenceError(core.ServeInference(ctx, transport.InferenceCall{
-		SessionID: escrow,
-		Sender:    peer,
-		Body:      payload,
-		Source:    "RPC Chat",
+		MempoolChunks: req.Header().Get(transport.HeaderMempoolChunks) == "1",
+		SessionID:     escrow,
+		Sender:        peer,
+		Body:          payload,
+		Source:        "RPC Chat",
 		Evidence: &heightsync.RequestLegEvidence{
 			Body:      payload,
 			Sig:       req.Msg.GetSignature(),
@@ -232,7 +234,7 @@ func (h *SessionHandler) GetMempool(ctx context.Context, req *connect.Request[rp
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
 	}
-	_, _, srv, err := h.resolve(ctx, "rpc_get_mempool")
+	peer, escrow, srv, err := h.resolve(ctx, "rpc_get_mempool")
 	if err != nil {
 		return nil, err
 	}
@@ -243,15 +245,20 @@ func (h *SessionHandler) GetMempool(ctx context.Context, req *connect.Request[rp
 	if !ok {
 		return nil, unimplementedCore()
 	}
-	txs, err := core.ServeGetMempool(ctx)
+	txs, next, err := h.mempoolPages.Page(escrow, peer, req.Header().Get(transport.HeaderMempoolAfter), func() ([]*types.DevshardTx, error) {
+		return core.ServeGetMempool(ctx)
+	})
 	if err != nil {
+		if errors.Is(err, transport.ErrMempoolSnapshot) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+		}
 		return nil, mapCoreError(err)
 	}
 	raw, err := transport.DevshardTxsToBytes(txs)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, errors.New("encode mempool failed"))
 	}
-	return connect.NewResponse(&rpcpb.GetMempoolResponse{Txs: raw}), nil
+	return connect.NewResponse(&rpcpb.GetMempoolResponse{Txs: raw, NextAfter: next}), nil
 }
 
 func (h *SessionHandler) SeedHeightSync(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.SeedHeightSyncResponse], error) {

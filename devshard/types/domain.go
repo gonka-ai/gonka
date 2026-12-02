@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +14,16 @@ const DevshardStateRootAndProtocolVersion = "v6"
 
 // DefaultStateRootVersion is the tag used when no explicit bind version is provided.
 const DefaultStateRootVersion = DevshardStateRootAndProtocolVersion
+
+func EnforcesPromptShape(version string) bool {
+	version = strings.TrimSpace(version)
+	if len(version) != 0 && (version[0] == 'v' || version[0] == 'V') {
+		version = version[1:]
+	}
+	suffix := strings.TrimLeft(version, "0123456789")
+	number, err := strconv.Atoi(version[:len(version)-len(suffix)])
+	return err == nil && number >= 7
+}
 
 // NormalizeVersion returns the state-root / settlement protocol tag, defaulting when empty.
 func NormalizeVersion(version string) string {
