@@ -82,6 +82,9 @@ type raceDeps struct {
 	ModelContextLength uint64
 
 	Hold func(release func())
+	// Claim keeps a nonce off the schedule until settle has registered its vote.
+	Claim     func(escrowID string, nonce uint64) (release func())
+	KeepClaim func(nonce uint64, release func())
 
 	Report func(RaceOutcome)
 }

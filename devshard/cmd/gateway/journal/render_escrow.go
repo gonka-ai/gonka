@@ -239,6 +239,13 @@ func (j *Journal) EscrowTickFailed(err error) {
 	})
 }
 
+// SweepGraceIgnored renders a configured sweep grace the schedule leaves unread.
+func (j *Journal) SweepGraceIgnored(graceSeconds int64) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Info("timeout sweep grace is ignored; votes post at their mark", logkey.GraceSeconds, graceSeconds)
+	})
+}
+
 // TimeoutsSwept renders a sweep that found nonces owed a vote.
 func (j *Journal) TimeoutsSwept(due, applied, failed int) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {

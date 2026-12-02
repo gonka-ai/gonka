@@ -215,7 +215,7 @@ type Participants struct {
 	Unthrottled []string
 }
 
-// TimeoutSweep bounds the retry of execution timeouts no race is left to post; a zero BudgetPerTick turns the sweep off.
+// TimeoutSweep bounds one pre-finalize flush. A zero BudgetPerTick skips that flush. GraceSeconds is ignored.
 type TimeoutSweep struct {
 	BudgetPerTick int64
 	GraceSeconds  int64

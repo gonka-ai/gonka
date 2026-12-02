@@ -12,7 +12,7 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
     tmpfs:
-      - /tmp:rw,exec,size=${DEVSHARD_E2E_GO_TMPFS_SIZE:-1g}
+      - /tmp:rw,exec,size=${DEVSHARD_E2E_GO_TMPFS_SIZE:-8g}
     environment:
       DEVSHARD_E2E: "1"
       DEVSHARD_E2E_MOCK_CHAIN_IMAGE: ${DEVSHARD_E2E_MOCK_CHAIN_IMAGE:-devshard-mock-chain:local}

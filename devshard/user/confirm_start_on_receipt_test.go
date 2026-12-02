@@ -334,8 +334,8 @@ func TestHandleTimeoutDoesNotChallengeARefusalAfterTheReceipt(t *testing.T) {
 				synctest.Wait()
 
 				result := <-done
-				require.Equal(t, "skipped", result.Outcome)
-				require.Equal(t, "confirmed_before_vote", result.DetailReason)
+				require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+				require.Equal(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 				require.Empty(t, result.Reason, "a challenge that was not sent is not a refused timeout")
 				require.Zero(t, counter.calls.Load(), "verifiers must not be asked for a refusal against a started inference")
 			})
@@ -364,7 +364,7 @@ func TestHandleTimeoutStillChallengesAPendingInference(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, "refused", result.Reason)
-	require.NotEqual(t, "confirmed_before_vote", result.DetailReason)
+	require.NotEqual(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 	require.Equal(t, int32(2), counter.calls.Load(), "a still-pending inference is a refusal, and both verifiers are asked")
 }
 
@@ -455,8 +455,8 @@ func TestHandleTimeoutCancelDuringTheRefusalWaitDoesNotChallenge(t *testing.T) {
 		synctest.Wait()
 
 		result := <-done
-		require.Equal(t, "skipped", result.Outcome)
-		require.Equal(t, "context_canceled", result.DetailReason)
+		require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+		require.Equal(t, TimeoutDetailContextCanceled, result.DetailReason)
 		require.Zero(t, counter.calls.Load())
 	})
 }

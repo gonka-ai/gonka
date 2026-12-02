@@ -36,10 +36,13 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
 	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/timeouts"
 	"devshard/cmd/gateway/warmup"
+	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/signing"
 	"devshard/transport"
+	"devshard/user"
 )
 
 // Version is the build's version; package main copies its stamped Version here before Main runs.
@@ -247,6 +250,11 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	depletion := &depletionNotice{}
 	finishes := &finishNotice{}
 	shadowProbes := shadow.New(clock, probeBounds{configuration: configHolder, snapshots: observer})
+	voteSchedule := timeouts.New(timeouts.Config{
+		Limit:      func() int { return int(configHolder.Load().Engine.MaxConcurrentTimeoutVotes) },
+		DriveEvery: heightsync.DefaultBlockTime,
+		DriveSlack: user.TimeoutBuffer,
+	})
 	escrows, router, prober, err := newRouting(routingDeps{
 		Sessions:     journaledSessions(sources.Serving, gatewayStore),
 		Completions:  gatewayStore,
@@ -265,7 +273,8 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Ledger:       recorder,
 		Journal:      events,
 		Shadow:       shadowProbes,
-		Timeouts:     raceObserver,
+		Schedule:     voteSchedule,
+		DriveEvery:   heightsync.DefaultBlockTime,
 		Now:          clock,
 	})
 	if err != nil {
@@ -348,6 +357,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Journal:    events,
 		Suspicious: suspicious.Suspicious,
 		Timeouts:   sessions.Poster,
+		Schedule:   voteSchedule,
 		OwedVotes:  owedVotes,
 		Now:        clock,
 		E2E:        engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout},

@@ -2476,7 +2476,7 @@ func TestHandleTimeout_ExecutionTimeoutPrefersPendingFinishOverTimeoutVotes(t *t
 
 	result, err := session.HandleTimeout(ctx, prepared.diff.Nonce, time.Unix(0, 0), nil)
 	require.NoError(t, err, "pending FinishInference should be published instead of timeout votes")
-	require.Equal(t, "nonce_closed", result.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce].Status)
 }
 
@@ -2653,7 +2653,7 @@ func TestHandleTimeout_PendingFinishClosesBeforeDeadline(t *testing.T) {
 	defer cancel()
 	result, err := session.HandleTimeout(ctx, nonce, time.Now(), nil)
 	require.NoError(t, err)
-	require.Equal(t, "nonce_closed", result.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 	require.Empty(t, result.Reason, "the deadline was never reached")
 	require.False(t, verified)
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
@@ -2709,7 +2709,7 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	case err := <-errCh:
 		result := <-resultCh
 		require.NoError(t, err)
-		require.Equal(t, "nonce_closed", result.DetailReason)
+		require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 		require.Empty(t, result.Reason, "the deadline was never reached")
 		require.Less(t, time.Since(applied), time.Second)
 		require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
@@ -2959,7 +2959,7 @@ func requireRecoveredReceipt(t *testing.T, session *Session, nonce uint64, resul
 	switch rec.Status {
 	case types.StatusStarted:
 		require.ErrorIs(t, err, context.DeadlineExceeded, "the recovered receipt continues into the execution wait")
-		require.Equal(t, "context_canceled", result.DetailReason)
+		require.Equal(t, TimeoutDetailContextCanceled, result.DetailReason)
 	case types.StatusFinished:
 		require.NoError(t, err, "the executor's finish closed the recovered record")
 	default:

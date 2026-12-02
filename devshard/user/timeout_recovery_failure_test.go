@@ -212,7 +212,7 @@ func TestVoteTimeoutTightBudgetKeepsRacingEvidenceAheadOfTimeout(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED, needsWait)
-			require.Equal(t, "skipped", result.Outcome)
+			require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
 			require.Equal(t, before+1, session.Nonce())
 		})
 	}

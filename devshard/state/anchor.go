@@ -114,17 +114,44 @@ func secondsToMs(seconds int64) int64 {
 }
 
 func (sm *StateMachine) timeoutWindowLocked(rec *types.InferenceRecord, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
+	return timeoutWindow(rec, sm.state.Config, reason)
+}
+
+// TimeoutMarkMs is the floor block time from which a timeout of this reason applies to rec.
+func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (int64, error) {
+	anchorMs, windowMs, err := timeoutWindow(rec, config, reason)
+	if err != nil {
+		return 0, err
+	}
+	if anchorMs > math.MaxInt64-windowMs {
+		return math.MaxInt64, nil
+	}
+	return anchorMs + windowMs, nil
+}
+
+// TimeoutFloorMs is the block time of the floor the next diff is judged at.
+func (sm *StateMachine) TimeoutFloorMs() (int64, error) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	p, err := sm.floorPointLocked(sm.state.LatestNonce + 1)
+	if err != nil {
+		return 0, err
+	}
+	return sm.floorTimeMsLocked(p)
+}
+
+func timeoutWindow(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
 	switch reason {
 	case types.TimeoutReason_TIMEOUT_REASON_REFUSED:
 		if rec.Status != types.StatusPending {
 			return 0, 0, fmt.Errorf("%w: reason=refused requires pending, got %d", types.ErrInvalidTimeoutReason, rec.Status)
 		}
-		anchorMs, windowMs = rec.StartedAtTimeMs, secondsToMs(sm.state.Config.RefusalTimeout)
+		anchorMs, windowMs = rec.StartedAtTimeMs, secondsToMs(config.RefusalTimeout)
 	case types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
 		if rec.Status != types.StatusStarted {
 			return 0, 0, fmt.Errorf("%w: reason=execution requires started, got %d", types.ErrInvalidTimeoutReason, rec.Status)
 		}
-		anchorMs, windowMs = rec.ConfirmedAtTimeMs, secondsToMs(sm.state.Config.ExecutionTimeout)
+		anchorMs, windowMs = rec.ConfirmedAtTimeMs, secondsToMs(config.ExecutionTimeout)
 	default:
 		return 0, 0, fmt.Errorf("%w: unknown reason %v", types.ErrInvalidTimeoutReason, reason)
 	}
@@ -179,9 +206,20 @@ func (sm *StateMachine) TimeoutRemaining(inferenceID uint64, reason types.Timeou
 	return sm.timeoutRemainingLocked(rec, reason, sm.state.LatestNonce+1)
 }
 
-// RefusalProofClosed reports that a pending inference is past its refusal
-// deadline plus RefusalProofWindowSeconds at the next diff's height floor. It
-// is false for any other status, an unarmed record or an unknown header time.
+// RefusalProofMarkMs is the floor block time from which a pending inference is past its refusal deadline plus RefusalProofWindowSeconds. It is a function of journaled state only: the record's anchor, the session config, and the protocol constant.
+func RefusalProofMarkMs(rec *types.InferenceRecord, config types.SessionConfig) (int64, error) {
+	mark, err := TimeoutMarkMs(rec, config, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	if err != nil {
+		return 0, err
+	}
+	window := secondsToMs(types.RefusalProofWindowSeconds)
+	if mark > math.MaxInt64-window {
+		return math.MaxInt64, nil
+	}
+	return mark + window, nil
+}
+
+// RefusalProofClosed reports that a pending inference is past its refusal deadline plus RefusalProofWindowSeconds at the next diff's height floor. It is a function of journaled state only, so every verifier that has the journal agrees.
 func (sm *StateMachine) RefusalProofClosed(inferenceID uint64) bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -189,7 +227,7 @@ func (sm *StateMachine) RefusalProofClosed(inferenceID uint64) bool {
 	if !ok {
 		return false
 	}
-	anchorMs, windowMs, err := sm.timeoutWindowLocked(rec, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	mark, err := RefusalProofMarkMs(rec, sm.state.Config)
 	if err != nil {
 		return false
 	}
@@ -197,15 +235,11 @@ func (sm *StateMachine) RefusalProofClosed(inferenceID uint64) bool {
 	if err != nil {
 		return false
 	}
-	nowMs, err := sm.floorTimeMsLocked(p)
+	floor, err := sm.floorTimeMsLocked(p)
 	if err != nil {
 		return false
 	}
-	closeMs := windowMs + secondsToMs(types.RefusalProofWindowSeconds)
-	if closeMs < windowMs {
-		return false
-	}
-	return nowMs-anchorMs >= closeMs
+	return floor >= mark
 }
 
 func (sm *StateMachine) TimeoutDue(inferenceID uint64, reason types.TimeoutReason) error {

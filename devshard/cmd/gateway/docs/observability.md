@@ -45,7 +45,7 @@ Three mechanisms withhold work from a host, each on its own trigger, and each is
 | `host denied the crown` (`engine/crown_strikes.go`) | three content-free answers in a row | **Warn** — the strike count. The host keeps drawing nonces and starts a second attempt beside itself, so this is a spend, not only a quality signal |
 | `host crowned again` (`engine/crown_strikes.go`) | one answer with content | — |
 
-One more line belongs to the same family, on the money side rather than the routing one: `execution timeouts swept` (`escrow/manager.go`), written by the escrow tick only when the sweep found nonces to re-vote, carrying how many were due, applied and failed. Silence means nothing was owed.
+One more line belongs to the same family, on the money side rather than the routing one: `execution timeouts swept` (`journal/render_escrow.go`), written by the pre-finalize flush when it found votes to post, carrying how many were due, applied and failed. Silence means that flush found nothing. `timeout sweep grace is ignored; votes post at their mark` (`journal/render_escrow.go`) is written once when `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` is set, carrying `grace_seconds`.
 
 A second money-side line, `escrow settled past unresolved nonces` (**Warn**, `escrow/settlement.go`), is written when a forced settle finalized while started nonces were still unresolved in the completion journal: the escrow, `unresolved` (how many) and `nonces` (which). Each of those nonces was paid to its executors without waiting for its execution timeout; the line is not written when none was unresolved, and an ordinary settle never writes it, because it defers instead ([operations.md](./operations.md), "The completion journal").
 

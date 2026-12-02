@@ -18,7 +18,10 @@ import (
 	"devshard/user"
 )
 
-const nearBridgePrePoCWindows = 3
+const (
+	nearBridgePrePoCWindows = 3
+	noSweepGrace            = time.Duration(0)
+)
 
 type modelReading struct {
 	state    funding.ModelState
@@ -136,7 +139,6 @@ func (m *Manager) readModel(model ModelConfig, rows []store.DevshardRecord, comm
 	for _, countState := range countStates {
 		reading.report.Counts[countState] = 0
 	}
-	sweepGrace := time.Duration(configuration.TimeoutSweep.GraceSeconds) * time.Second
 	for _, row := range rows {
 		if row.Model == model.ModelID {
 			if !goneFromChain(row) {
@@ -145,7 +147,7 @@ func (m *Manager) readModel(model ModelConfig, rows []store.DevshardRecord, comm
 			if row.Active && row.RotationRole == roleTemp {
 				reading.state.ActiveTemps++
 			}
-			m.readRow(&reading, row, pricing, sweepGrace, now)
+			m.readRow(&reading, row, pricing, noSweepGrace, now)
 		}
 	}
 	for _, commitment := range commitments {

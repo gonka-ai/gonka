@@ -19,6 +19,8 @@ import (
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/cmd/gateway/timeouts"
+	"devshard/types"
 )
 
 // virtualTime is a fake clock and timer in one, so a deadline fires only when a test advances it.
@@ -230,10 +232,11 @@ type simDispatchParams struct{ prompt string }
 
 // simPoster stands in for the chain vote poster.
 type simPoster struct {
-	entered chan uint64
-	release chan struct{}
-	vote    TimeoutKind
-	err     error
+	schedule *timeouts.Schedule
+	entered  chan uint64
+	release  chan struct{}
+	vote     TimeoutKind
+	err      error
 
 	mu       sync.Mutex
 	posted   []uint64
@@ -259,6 +262,56 @@ func newSimPoster() *simPoster {
 func (p *simPoster) VoteDeadline(uint64, time.Time) time.Time { return time.Time{} }
 
 func (p *simPoster) Voteable(uint64) bool { return true }
+
+func (p *simPoster) VoteKind(step TimeoutStep) ScheduledVote {
+	if !step.Post || step.Kind != SettleByVote {
+		return ScheduleMiss
+	}
+	switch step.Event.Kind {
+	case TimeoutKindRefused:
+		return ScheduleRefusal
+	case TimeoutKindExecution:
+		return ScheduleExecution
+	default:
+		return ScheduleMiss
+	}
+}
+
+func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay func()) bool {
+	kind := p.VoteKind(step)
+	if kind == ScheduleMiss || p.schedule == nil {
+		return false
+	}
+	refusal := kind == ScheduleRefusal
+	reason := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	if refusal {
+		reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+	}
+	return p.schedule.Register(timeouts.Action{
+		EscrowID:    step.Event.EscrowID,
+		Nonce:       step.Nonce,
+		Kind:        reason,
+		HoldRetries: refusal,
+		Run: func(ctx context.Context) timeouts.Result {
+			_, err := p.SettleTimeout(ctx, step)
+			if refusal && err == nil && ctx.Err() == nil {
+				call(pay)
+			}
+			return timeouts.Result{Outcome: timeouts.Done}
+		},
+		Tried: func() {
+			call(tried)
+			if !refusal {
+				call(release)
+			}
+		},
+		Settled: func() {
+			if refusal {
+				call(release)
+			}
+		},
+	})
+}
 
 func (p *simPoster) SettleTimeout(_ context.Context, step TimeoutStep) (TimeoutVote, error) {
 	p.entered <- step.Nonce
@@ -342,6 +395,9 @@ func newSimulatorInPhase(
 		model:     model,
 		pinned:    map[string]bool{},
 	}
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 64 }})
+	schedule.Open("escrow-1", timeouts.Lane{})
+	sim.poster.schedule = schedule
 	engine, err := NewEngine(Deps{
 		Picker:     sim.picker,
 		Targets:    sim.target,
@@ -356,8 +412,9 @@ func newSimulatorInPhase(
 			sim.poster.resolvedWith(params)
 			return sim.poster, true
 		},
-		Now:   sim.clock.Now,
-		Timer: func() raceTimer { return sim.clock },
+		Now:      sim.clock.Now,
+		Timer:    func() raceTimer { return sim.clock },
+		Schedule: schedule,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine() = %v, want a running engine", err)
@@ -1089,16 +1146,8 @@ func TestSimulatorAHostCutAtTheBackstopAnswersForIt(t *testing.T) {
 		t.Error("window did not move for a host that held the request past the backstop")
 	}
 	sim.settleAll()
-	events := sim.timeoutEvents()
-	voted := false
-	for _, event := range events {
-		if event.Action == TimeoutActionSkipped {
-			t.Fatalf("timeout events = %+v, want the vote to run rather than be skipped", events)
-		}
-		voted = voted || event.Action == TimeoutActionCompleted
-	}
-	if !voted {
-		t.Fatalf("timeout events = %+v, want the vote carried through to a miss", events)
+	if posted := sim.poster.settled(); len(posted) != 1 || posted[0] != 10 {
+		t.Fatalf("votes posted = %v, want [10]", posted)
 	}
 	sim.assertNoSlotLeaked(t, 1)
 }
