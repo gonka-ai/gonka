@@ -90,6 +90,7 @@ func localSendError(err error) error {
 
 // VerifyRefusedProgress is the verifier's refused-timeout check.
 // Deadline, mempool, and payload checks do not contact the executor; a rejection is final.
+// Past the refusal proof window (RefusalProofClosed) the executor is not contacted at all.
 // SessionHead nonce T selects diffs from T+1, for any root and for a tip past LatestNonce.
 // session not found starts at nonce 1. Any other answered SessionHead error sends the
 // payload and no diffs. No HTTP response accepts the timeout. An answer with no verified
@@ -138,6 +139,12 @@ func VerifyRefusedProgress(
 			return false, ctx.Err()
 		}
 		return localAccept, localErr
+	}
+	// Past the proof window the executor is not asked again: the local
+	// checks above already rejected on any receipt this verifier holds.
+	if refusalProofClosed(ev, inferenceID) {
+		logging.Info("refused timeout: proof window closed, accepting without an executor call", "inference", inferenceID)
+		return true, nil
 	}
 	if tip == nil || executorClient == nil || st.LatestNonce == 0 {
 		accept, err := verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev)

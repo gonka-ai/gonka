@@ -130,7 +130,7 @@ func TestHTTP_RefusedTimeout_HonestReceiptRecovers(t *testing.T) {
 			prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 			require.NoError(t, err)
 			executorIdx := prepared.HostIdx()
-			rig.raise(t, env.session, 100_000)
+			rig.raise(t, env.session, refusalDueHeight)
 			diffs := rig.journal()
 			_, err = env.hosts[executorIdx].HandleRequest(ctx, host.HostRequest{Diffs: diffs, Nonce: diffs[len(diffs)-1].Nonce})
 			require.NoError(t, err)
@@ -189,7 +189,7 @@ func TestHTTP_RefusedTimeout_ForgedReceiptTimesOut(t *testing.T) {
 			prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 			require.NoError(t, err)
 			executorIdx := prepared.HostIdx()
-			rig.raise(t, env.session, 100_000)
+			rig.raise(t, env.session, refusalDueHeight)
 			forger := &forgingExecutor{}
 			routeExecutorTo(env, executorIdx, forger.serve(t, env, executorIdx))
 
@@ -286,6 +286,38 @@ func TestHTTP_ExecutionTimeout_ExecutorFinishIsSequenced(t *testing.T) {
 			require.NotEmpty(t, diffs)
 			require.NotNil(t, findFinish(diffs[len(diffs)-1].Txs, prepared.Nonce()),
 				"the finish from the challenge response is in the diff the user sent")
+		})
+	}
+}
+
+// Past the refusal proof window verifiers vote without calling the executor,
+// so an executor that holds every call open no longer blocks the timeout.
+func TestHTTP_RefusedTimeout_PastProofWindowSkipsHeldExecutor(t *testing.T) {
+	for _, wiring := range httpEvidenceWirings {
+		t.Run(wiring.name, func(t *testing.T) {
+			env, rig := setupArmedHTTPEnvWiring(t, 5, 1000000, 100, wiring.hostVerifier)
+			ctx := context.Background()
+
+			prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
+			require.NoError(t, err)
+			executorIdx := prepared.HostIdx()
+			rig.raise(t, env.session, 100+60+types.RefusalProofWindowSeconds+1)
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(srv.Close)
+			routeExecutorTo(env, executorIdx, httpTestClient(srv.URL, "escrow-1", env.userSigner))
+
+			result, err := env.session.HandleTimeout(ctx, prepared.Nonce(), time.Unix(0, 0), refusedPayload())
+			require.True(t, result.Applied, "%+v: %v", result, err)
+			require.Zero(t, calls.Load(), "verifiers must not call the executor past the window")
+
+			st := env.session.StateMachine().SnapshotState()
+			rec := st.Inferences[prepared.Nonce()]
+			require.Equal(t, types.StatusTimedOut, rec.Status)
+			require.Equal(t, uint32(1), st.HostStats[rec.ExecutorSlot].Missed)
 		})
 	}
 }

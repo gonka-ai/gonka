@@ -179,6 +179,35 @@ func (sm *StateMachine) TimeoutRemaining(inferenceID uint64, reason types.Timeou
 	return sm.timeoutRemainingLocked(rec, reason, sm.state.LatestNonce+1)
 }
 
+// RefusalProofClosed reports that a pending inference is past its refusal
+// deadline plus RefusalProofWindowSeconds at the next diff's height floor. It
+// is false for any other status, an unarmed record or an unknown header time.
+func (sm *StateMachine) RefusalProofClosed(inferenceID uint64) bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	rec, ok := sm.state.Inferences[inferenceID]
+	if !ok {
+		return false
+	}
+	anchorMs, windowMs, err := sm.timeoutWindowLocked(rec, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	if err != nil {
+		return false
+	}
+	p, err := sm.floorPointLocked(sm.state.LatestNonce + 1)
+	if err != nil {
+		return false
+	}
+	nowMs, err := sm.floorTimeMsLocked(p)
+	if err != nil {
+		return false
+	}
+	closeMs := windowMs + secondsToMs(types.RefusalProofWindowSeconds)
+	if closeMs < windowMs {
+		return false
+	}
+	return nowMs-anchorMs >= closeMs
+}
+
 func (sm *StateMachine) TimeoutDue(inferenceID uint64, reason types.TimeoutReason) error {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
