@@ -22,7 +22,7 @@ func TestE2E_SQLiteHostRestartRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
 
-	env, client := startGatewayEnv(t, e2eEnvOptions{
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{
 		hostVolumeNames: sqliteHostVolumeNames(t),
 	})
 
@@ -51,7 +51,7 @@ func TestE2E_SQLiteAllHostsRestartRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
 
-	env, client := startGatewayEnv(t, e2eEnvOptions{
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{
 		hostVolumeNames: sqliteHostVolumeNames(t),
 	})
 
@@ -80,7 +80,7 @@ func TestE2E_PostgresHostRestartRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
 
-	env, client := startGatewayEnv(t, e2eEnvOptions{
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{
 		usePostgresStorage: true,
 	})
 
@@ -109,7 +109,7 @@ func TestE2E_PostgresAllHostsRestartRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
 
-	env, client := startGatewayEnv(t, e2eEnvOptions{
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{
 		usePostgresStorage: true,
 	})
 
