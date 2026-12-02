@@ -101,6 +101,11 @@ The record carries no request or response body — capture files exist for that,
 | `Postgres settings are ignored: the gateway store is SQLite unless DEVSHARD_STORAGE_MODE is postgres` (`app/store_factory.go`) | **Warn**, at boot in `sqlite` mode only; `ignored_variables` names the `PG*` variables that are set and have no effect |
 | `the Postgres schema is newer than this build knows; an older binary is running on it` (`store/postgres/postgres.go`) | **Warn**, at boot; `schema_version` is what the database holds and `supported_schema_version` what this build applies; the older binary keeps running on it ([runbook.md](./runbook.md), "Release and rollback") |
 | `admin request failed` / `admin request refused` (`api/errors.go`) | the operator mutation lines are written on the successful path only, so a failed operator action would otherwise be invisible |
+| `peer poll failed` (`peerload/poller.go`) | **Warn**, only while the peer channel is on; one poll of one peer instance failed, and `error` names the instance and the cause: a refused handshake, a status, a replayed `seq`, a payload past a cap. Each peer instance has its own allowance of a burst of 3 and then one line per 5 min; a line past it is dropped, and the peer's last snapshot ages out as before ([peerload.md](./peerload.md), "The order of the checks") |
+| `peer listener log` (`peerload/server.go`) | **Warn**; a line the peer listener's HTTP server would have logged, a failed TLS handshake first of all, at most one per 10 s with a burst of 3 ([peerload.md](./peerload.md), "Limits on the listener") |
+| `peer listener stopped` (`peerload/plugin.go`) | **Warn**; the listener's serve loop ended with an error other than an orderly close, so this instance answers no peer until the process restarts while its own polling goes on |
+| `peer registry read failed` (`peerload/plugin.go`) | **Warn**; a read of the registry failed for the whole allowlist or for some addresses, and an address that failed keeps its last good entries ([peerload.md](./peerload.md), "Membership") |
+| `peer registration failed` (`peerload/plugin.go`) | **Warn**; the write of this instance's own registry entry failed; the next attempt waits 300 s, doubling up to 6 h, and a success clears the wait ([peerload.md](./peerload.md), "Membership") |
 
 `escrow` is always the escrow id as text. The chain carries the id behind `escrow created`, `escrow recovered from commitment` and `settle tx broadcast` as a number, and `escrow/` and `chain/` convert it to text before the journal writes it, because a JSON collector reads a number as a different type from every other line's `escrow`.
 
@@ -189,8 +194,15 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
+| `devshard_gateway_peer_discount` | The discount computed from peer load. The escrow score applies it while `devshard_gateway_peer_load_sharing_enabled` is 1; no limit reads it. |
+| `devshard_gateway_peer_foreign_inflight` | Requests other gateways report in flight on this host, each address clamped to this gateway's own concurrency for it. |
+| `devshard_gateway_peer_handshakes_total` | Peer channel handshakes, by the verifier's result. |
+| `devshard_gateway_peer_load_sharing_enabled` | 1 while routing applies the peer discount to the escrow score, 0 while the channel only reports it. Exported only while the channel is on. |
+| `devshard_gateway_peer_last_seen_seconds` | Seconds since this peer instance's last accepted snapshot. |
 | `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |
+
+The five `devshard_gateway_peer_*` families exist only while the peer channel is on ([peerload.md](./peerload.md)). `result` on the handshake counter is `accepted`, counted per side once a connection is past its handshake and, on the listening side, inside its address's cap and, on the polling side, has answered, or the refusal: `self`, `identity`, `not_allowed`, `fingerprint` or `protocol`.
 
 ### Watching the funding planner
 

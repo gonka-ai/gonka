@@ -1,0 +1,9 @@
+{
+  "register_instance": {
+    "instance_id": "gateway-eu-1",
+    "endpoint": "https://gw1.example.org:8443",
+    "spki_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "protocol": 1,
+    "topics": ["load@1", "health_check@2"]
+  }
+}

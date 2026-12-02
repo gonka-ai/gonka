@@ -13,7 +13,7 @@ import (
 // idleDispatcherGrace is how long an escrow's actor stays alive with an empty queue. See routing.md, "Idle dispatchers are reaped".
 const idleDispatcherGrace = 5 * time.Minute
 
-// Deps wires the runtime facts routing reads; Observer, Shadow, Now, OnEscrowExhausted, OnReserveTaken and OnMoneyShort are optional.
+// Deps wires the runtime facts routing reads; Observer, Shadow, Now, OnEscrowExhausted, OnReserveTaken, OnMoneyShort and PeerDiscount are optional.
 type Deps struct {
 	Escrows           escrowSource
 	Capacity          escrowWeights
@@ -27,6 +27,7 @@ type Deps struct {
 	OnEscrowExhausted func(escrowID string, reason ExhaustionReason)
 	OnReserveTaken    func(escrowID string)
 	OnMoneyShort      func(model string, reserveTokens uint64)
+	PeerDiscount      func(participant, model string) float64
 }
 
 // Scheduler owns one actor per escrow. See routing.md, "Picking an escrow".
@@ -44,6 +45,7 @@ type Scheduler struct {
 	onEscrowExhausted func(escrowID string, reason ExhaustionReason)
 	onReserveTaken    func(escrowID string)
 	onMoneyShort      func(model string, reserveTokens uint64)
+	peerDiscount      func(participant, model string) float64
 
 	tieBreak atomic.Int64
 
@@ -90,6 +92,7 @@ func NewScheduler(deps Deps) (*Scheduler, error) {
 		onEscrowExhausted: deps.OnEscrowExhausted,
 		onReserveTaken:    deps.OnReserveTaken,
 		onMoneyShort:      deps.OnMoneyShort,
+		peerDiscount:      deps.PeerDiscount,
 		dispatchers:       map[string]*dispatcher{},
 		blockedHosts:      map[string]map[string]bool{},
 		absentHosts:       map[string]map[string]bool{},

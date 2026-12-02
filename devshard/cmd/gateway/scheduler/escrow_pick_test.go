@@ -89,6 +89,10 @@ func (f *fakeWeights) EscrowWeight(escrowID, model string) float64 {
 	return f.byEscrow[escrowID]
 }
 
+func (f *fakeWeights) DiscountedEscrowWeight(escrowID, model string, discount func(participant string) float64) float64 {
+	return f.EscrowWeight(escrowID, model)
+}
+
 type candidate struct {
 	id          string
 	activeUsers int

@@ -112,6 +112,7 @@ type snapshotSource interface{ Snapshot() chain.PhaseSnapshot }
 // escrowWeights is satisfied by *limits.Capacity.
 type escrowWeights interface {
 	EscrowWeight(escrowID, model string) float64
+	DiscountedEscrowWeight(escrowID, model string, discount func(participant string) float64) float64
 }
 
 // hostLimiter is satisfied by *limits.ParticipantLimiter. See README, "The boundary types".

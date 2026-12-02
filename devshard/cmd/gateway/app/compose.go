@@ -3,17 +3,9 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"os/signal"
-	"runtime"
-	"syscall"
 	"time"
-
-	"common/httpguard"
-	"common/observability"
 
 	devshardpkg "devshard"
 	"devshard/cmd/gateway/accounting"
@@ -31,6 +23,7 @@ import (
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/metrics"
 	"devshard/cmd/gateway/nonces"
+	"devshard/cmd/gateway/peerload"
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -42,89 +35,10 @@ import (
 	"devshard/transport"
 )
 
-// Version is the build's version; package main copies its stamped Version here before Main runs.
-var Version = "dev"
-
 const (
 	shutdownGracePeriod = 10 * time.Second
 	chainRequestTimeout = 10 * time.Second
-
-	contentionMutexProfileFraction = 5
-	contentionBlockProfileRate     = time.Millisecond
 )
-
-// Main runs the gateway until SIGINT or SIGTERM and exits the process with status 1 when it fails.
-func Main() {
-	observability.InstallLoggerWithOptions(observability.LoggerOptions{Format: env.LogFormat(), Level: observability.ParseLogLevel(env.LogLevel())})
-	applyDialGuard()
-	if err := serve(); err != nil {
-		logging.Error("gateway exited", logkey.Error, err)
-		os.Exit(1)
-	}
-}
-
-// applyContentionProfiles samples lock contention and blocking for /debug/pprof when the operator asks. See ../docs/operations.md.
-func applyContentionProfiles(enabled *bool) {
-	if enabled == nil || !*enabled {
-		return
-	}
-	runtime.SetMutexProfileFraction(contentionMutexProfileFraction)
-	runtime.SetBlockProfileRate(int(contentionBlockProfileRate.Nanoseconds()))
-	logging.Info("lock contention and blocking are sampled for /debug/pprof",
-		logkey.Subsystem, "gateway", logkey.Used, "DEVSHARD_ENABLE_CONTENTION_PROFILES")
-}
-
-func warnOpenModels(configured *config.Config) {
-	if open := configured.OpenModels(); len(open) > 0 {
-		logging.Warn("models are open: any caller reaches them without a key and spends the escrows serving them",
-			logkey.Subsystem, "gateway", logkey.OpenModels, open)
-	}
-}
-
-// applyDialGuard arms the dial-time SSRF guard before anything can dial. See ../docs/operations.md.
-func applyDialGuard() {
-	allowed := env.AllowPrivateAddresses()
-	httpguard.SetAllowPrivate(allowed)
-	if allowed {
-		logging.Warn("dials to private addresses are allowed: the SSRF guard is off",
-			logkey.Subsystem, "gateway", logkey.Used, env.AllowPrivateAddressesVariable)
-	}
-}
-
-// serve owns the signal context so releasing it survives a panic; os.Exit skips a defer left in main.
-func serve() error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	stopTracing := startTracing(ctx)
-	defer stopTracing()
-	return run(ctx)
-}
-
-func run(ctx context.Context) error {
-	values, err := env.Load()
-	if err != nil {
-		return err
-	}
-	applyContentionProfiles(values.ContentionProfiles)
-	choice, err := chooseStore(values.StorageDir)
-	if err != nil {
-		return err
-	}
-	gatewayStore, err := choice.open(ctx)
-	if err != nil {
-		return err
-	}
-	sessionStorageDir, err := prepareStorageDir(values.StorageDir)
-	if err != nil {
-		return errors.Join(err, gatewayStore.Close())
-	}
-	values.StorageDir = &sessionStorageDir
-	gateway, err := compose(ctx, values, sessionStorageDir, gatewayStore, chainBackedSessions(gatewayStore, sessionStorageDir))
-	if err != nil {
-		return errors.Join(err, gatewayStore.Close())
-	}
-	return gateway.serve(ctx)
-}
 
 type gateway struct {
 	config       *config.Holder
@@ -146,6 +60,7 @@ type gateway struct {
 	nonces       *nonces.Recorder
 	events       *journal.Journal
 	warmup       *warmup.Prober
+	peers        *peerload.Plugin
 	hostPings    *hostping.Pinger
 	hostRPCStats *hostrpc.Poller
 	heights      *heights.Oracle
@@ -204,15 +119,17 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		}
 	}()
 	txClient, err := chain.NewTxClient(chain.Config{
-		Transport:    sources.Transport,
-		FeeDenom:     configuration.Tx.FeeDenom,
-		FeeAmount:    uint64(configuration.Tx.FeeAmount),
-		GasLimit:     uint64(configuration.Tx.GasLimit),
-		PollInterval: time.Duration(configuration.Tx.PollIntervalMS) * time.Millisecond,
-		PollTimeout:  time.Duration(configuration.Tx.PollTimeoutMS) * time.Millisecond,
-		CallTimeout:  time.Duration(configuration.Tx.CallTimeoutMS) * time.Millisecond,
-		Now:          clock,
-		Narrator:     events,
+		Transport:         sources.Transport,
+		FeeDenom:          configuration.Tx.FeeDenom,
+		FeeAmount:         uint64(configuration.Tx.FeeAmount),
+		GasLimit:          uint64(configuration.Tx.GasLimit),
+		RegistryFeeAmount: uint64(configuration.Tx.RegistryFeeAmount),
+		RegistryGasLimit:  uint64(configuration.Tx.RegistryGasLimit),
+		PollInterval:      time.Duration(configuration.Tx.PollIntervalMS) * time.Millisecond,
+		PollTimeout:       time.Duration(configuration.Tx.PollTimeoutMS) * time.Millisecond,
+		CallTimeout:       time.Duration(configuration.Tx.CallTimeoutMS) * time.Millisecond,
+		Now:               clock,
+		Narrator:          events,
 	})
 	if err != nil {
 		return nil, err
@@ -238,6 +155,21 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	hosts := perf.NewTracker(configHolder, clock)
 	hosts.SetNarrator(events)
 	recorder.SetCapability(hostCapabilities(hosts, participants, capacity))
+	peers, err := newPeerChannel(configuration.Peer, peerChannelSources{
+		registry:     sources.Registry,
+		txClient:     txClient,
+		signers:      environmentSigner{},
+		participants: participants,
+		hosts:        hosts,
+		capacity:     capacity,
+		configHolder: configHolder,
+		commitPoll:   time.Duration(configuration.Tx.PollTimeoutMS) * time.Millisecond,
+		now:          clock,
+	})
+	if err != nil {
+		return nil, err
+	}
+	peerDiscount := attachPeerChannel(peers, observer, telemetry, configHolder)
 
 	raceRecorder := metrics.NewRaceRecorder(telemetry, clock, func() time.Duration {
 		return time.Duration(configHolder.Load().Perf.HostStalenessSeconds) * time.Second
@@ -266,6 +198,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Journal:      events,
 		Shadow:       shadowProbes,
 		Timeouts:     raceObserver,
+		PeerDiscount: peerDiscount,
 		Now:          clock,
 	})
 	if err != nil {
@@ -454,6 +387,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		nonces:       recorder,
 		events:       events,
 		warmup:       prober,
+		peers:        peers,
 		hostPings:    hostping.New(configuration.HostPing, escrows, metrics.NewHostPingRecorder(telemetry)),
 		hostRPCStats: hostrpc.New(configuration.HostRPCStats, escrows, metrics.NewHostRPCRecorder(telemetry)),
 		heights:      sources.Heights,
@@ -464,6 +398,13 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
+}
+
+func warnOpenModels(configured *config.Config) {
+	if open := configured.OpenModels(); len(open) > 0 {
+		logging.Warn("models are open: any caller reaches them without a key and spends the escrows serving them",
+			logkey.Subsystem, "gateway", logkey.OpenModels, open)
+	}
 }
 
 func hostCapabilities(hosts *perf.Tracker, participants *limits.ParticipantLimiter, capacity *limits.Capacity) accounting.CapabilityFunc {

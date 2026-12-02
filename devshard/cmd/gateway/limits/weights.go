@@ -3,7 +3,10 @@ package limits
 
 import "math"
 
-const concurrencyWeightBase = 10_000
+const (
+	concurrencyWeightBase = 10_000
+	unscaled              = 1.0
+)
 
 // weightConcurrencyLimit = floor(weight * per10000 / 10000); 0 when per10000<=0 or weight<=0.
 func weightConcurrencyLimit(weight, per10000 float64) int64 {
@@ -30,26 +33,33 @@ func scaleFactor(currentAvailable, full float64) float64 {
 	return clampUnit(currentAvailable / full)
 }
 
-// escrowWeight = Σ over available hosts of currentWeight[h] * hostShares[h]. See README.md, "The capacity model".
-func escrowWeight(currentWeights, hostShares map[string]float64, available func(host string) bool) float64 {
+// escrowWeight = Σ over available hosts of currentWeight[h] * hostShares[h] * scale(h); a nil scale counts every host once. See README.md, "The capacity model".
+func escrowWeight(currentWeights, hostShares map[string]float64, available func(host string) bool, scale func(host string) float64) float64 {
 	var sum float64
 	for host, share := range hostShares {
 		if available != nil && !available(host) {
 			continue
 		}
-		sum += currentWeights[host] * share
+		sum += currentWeights[host] * share * scaleOf(scale, host)
 	}
 	return sum
 }
 
+func scaleOf(scale func(host string) float64, host string) float64 {
+	if scale == nil {
+		return unscaled
+	}
+	return scale(host)
+}
+
 // availableShare = Σ over available hosts of hostShares[h]: escrowWeight with every weight taken as one.
-func availableShare(hostShares map[string]float64, available func(host string) bool) float64 {
+func availableShare(hostShares map[string]float64, available func(host string) bool, scale func(host string) float64) float64 {
 	var sum float64
 	for host, share := range hostShares {
 		if available != nil && !available(host) {
 			continue
 		}
-		sum += share
+		sum += share * scaleOf(scale, host)
 	}
 	return sum
 }

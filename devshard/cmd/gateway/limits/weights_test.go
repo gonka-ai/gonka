@@ -115,7 +115,7 @@ func TestEscrowWeight(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := escrowWeight(tt.currentWeights, tt.hostShares, tt.available); got != tt.want {
+			if got := escrowWeight(tt.currentWeights, tt.hostShares, tt.available, nil); got != tt.want {
 				t.Errorf("escrowWeight(%v, %v) = %v, want %v", tt.currentWeights, tt.hostShares, got, tt.want)
 			}
 		})

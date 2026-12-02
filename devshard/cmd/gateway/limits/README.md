@@ -104,7 +104,7 @@ The volume follows the host count and the backoff, never the request rate. The p
 | --- | --- |
 | `weightConcurrencyLimit` | `floor(weight * per10000 / 10000)`, and 0 when either input is non-positive or not finite |
 | `scaleFactor` | `clamp(currentAvailable / full, 0, 1)`, and 1.0 when the baseline is non-positive |
-| `escrowWeight` | `Σ currentWeight[host] * hostShare[host]` over available hosts |
+| `escrowWeight` | `Σ currentWeight[host] * hostShare[host]` over available hosts; `DiscountedEscrowWeight` scales each share by the host's peer discount for the routing score alone |
 | `availableShare` | the same sum with every weight taken as one |
 
 `hostShares[host]` is `slots(host, escrow) / totalSlots(host, model)` across every escrow of the same model that host serves: a host's weight is earned per model, so its escrows of another model take nothing from it. Raw slot counts would count a participant once per escrow it serves instead of splitting it between them.

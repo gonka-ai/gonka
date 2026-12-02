@@ -502,3 +502,73 @@ func TestTheDispatchQueueDepthComesFromTheEnvironment(t *testing.T) {
 		t.Fatalf("scheduler_dispatch_queue_depth = %d, want 4096 from the environment", built.Scheduler.DispatchQueueDepth)
 	}
 }
+
+// Test flow:
+//  1. Table-driven: each case sets peer load sharing from nothing, from the environment, from a runtime override, from an override over an environment value, and from no override over an environment value.
+//  2. For each case, build a config.
+//  3. Assert the switch is off by default, follows the environment, is beaten by the override either way, and falls back to the environment when the override is gone.
+func TestPeerLoadSharingIsOffByDefaultAndFollowsTheOverrideThenTheEnvironment(t *testing.T) {
+	tests := []struct {
+		name      string
+		values    env.Values
+		overrides Overrides
+		want      bool
+	}{
+		{name: "nothing configured", want: false},
+		{name: "turned on by env", values: env.Values{Tunables: env.Tunables{PeerLoadSharingEnabled: boolPointer(true)}}, want: true},
+		{name: "turned on at runtime", overrides: Overrides{Tunables: env.Tunables{PeerLoadSharingEnabled: boolPointer(true)}}, want: true},
+		{
+			name:      "turned off at runtime over an env that turned it on",
+			values:    env.Values{Tunables: env.Tunables{PeerLoadSharingEnabled: boolPointer(true)}},
+			overrides: Overrides{Tunables: env.Tunables{PeerLoadSharingEnabled: boolPointer(false)}},
+			want:      false,
+		},
+		{
+			name:      "override removed over an env that turned it on",
+			values:    env.Values{Tunables: env.Tunables{PeerLoadSharingEnabled: boolPointer(true)}},
+			overrides: Overrides{},
+			want:      true,
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration, err := Build(testCase.values, testCase.overrides)
+			if err != nil {
+				t.Fatalf("Build(): %v", err)
+			}
+			if got := configuration.Peer.LoadSharingEnabled; got != testCase.want {
+				t.Errorf("peer_load_sharing_enabled = %v, want %v", got, testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Parse an admin settings document that sets `peer_load_sharing_enabled` to true.
+//  2. Build a config from it over an empty environment, then parse a document without the key and build again.
+//  3. Assert the key is accepted by the strict parser, turns the switch on, and its absence from the next document turns it off.
+func TestPeerLoadSharingIsAnAdminSettingsKey(t *testing.T) {
+	on, err := ParseOverrides([]byte(`{"peer_load_sharing_enabled":true}`))
+	if err != nil {
+		t.Fatalf("ParseOverrides(): %v, want the key accepted", err)
+	}
+	configuration, err := Build(env.Values{}, on)
+	if err != nil {
+		t.Fatalf("Build(): %v", err)
+	}
+	if !configuration.Peer.LoadSharingEnabled {
+		t.Fatal("peer_load_sharing_enabled set through the admin settings did not switch the mode on")
+	}
+
+	cleared, err := ParseOverrides([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParseOverrides(): %v", err)
+	}
+	configuration, err = Build(env.Values{}, cleared)
+	if err != nil {
+		t.Fatalf("Build(): %v", err)
+	}
+	if configuration.Peer.LoadSharingEnabled {
+		t.Fatal("peer_load_sharing_enabled stayed on after the admin settings dropped the key")
+	}
+}

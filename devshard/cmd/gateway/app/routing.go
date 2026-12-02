@@ -38,6 +38,7 @@ type routingDeps struct {
 	Journal      *journal.Journal
 	Shadow       *shadow.Runner
 	Timeouts     timeoutSink
+	PeerDiscount func(participant, model string) float64
 	Now          func() time.Time
 }
 
@@ -86,6 +87,7 @@ func newRouting(deps routingDeps) (*registry.Registry, *scheduler.Scheduler, *wa
 		OnReserveTaken:    escrows.ReserveTaken,
 		OnMoneyShort:      deps.Depletion.OnMoneyShort,
 		Shadow:            shadowProber(deps.Shadow),
+		PeerDiscount:      deps.PeerDiscount,
 	})
 	if err != nil {
 		return nil, nil, nil, err
