@@ -356,7 +356,7 @@ func TestARehydratedSessionsStartedRecordIsFlushedBeforeFinalize(t *testing.T) {
 func TestAVoteWaitsWhileItsSessionIsNotPublished(t *testing.T) {
 	registry := New(Deps{Now: fixedClock(), DriveEvery: time.Second})
 	execution := registry.ExecutionRun("not-published", 7, nil)
-	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false, unknownMarkMs)
+	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false, unknownMarkMs, nil)
 
 	for _, run := range []func(context.Context) timeouts.Result{execution, refusal} {
 		result := run(context.Background())
@@ -411,7 +411,7 @@ func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t 
 	require.NoError(t, err)
 	require.Greater(t, proofMark, unknownMarkMs)
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark, nil)
 	for range refusalGiveUpAfter - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome, "the ladder retries while failures accumulate")
@@ -442,7 +442,7 @@ func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T)
 	require.NoError(t, err)
 	schedule.FloorMoved(longResponseEscrowID, proofMark)
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark, nil)
 	for range refusalGiveUpAfter - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome)
@@ -450,4 +450,73 @@ func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T)
 	last := run(context.Background())
 	require.Equal(t, timeouts.Done, last.Outcome)
 	require.Nil(t, last.Next, "the run gives up when the floor is already past the proof-close mark")
+}
+
+// Test flow:
+//  1. Publish an escrow whose verifiers error on every timeout, start a pending nonce, and raise the floor past its refusal deadline.
+//  2. Run the refusal vote until the ladder runs out below the proof-close mark and chains a successor, counting the calls of its done callback.
+//  3. Move the schedule floor to the proof-close mark and run the successor until it gives up.
+//  4. Assert done was not called before the successor gave up, and was called once when it did.
+func TestAChainedRefusalIsDoneOnlyWhenItsSuccessorGivesUp(t *testing.T) {
+	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+		return erroringVoter{HostClient: voter.HostClient, slot: voter.slot}
+	})
+	nonce := pendingNonce(t, escrow)
+	raisePastRefusalMark(t, escrow)
+	record, tracked := escrow.machine.GetInference(nonce)
+	require.True(t, tracked)
+	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
+	require.NoError(t, err)
+	doneCalls := 0
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark, func() { doneCalls++ })
+
+	for range refusalGiveUpAfter - 1 {
+		require.Equal(t, timeouts.Retry, run(context.Background()).Outcome)
+	}
+	chained := run(context.Background())
+	require.NotNil(t, chained.Next, "the ladder chains a successor below the proof-close mark")
+	require.Zero(t, doneCalls, "a run that chains a successor is not done")
+
+	schedule.FloorMoved(longResponseEscrowID, proofMark)
+	successor := chained.Next.Run
+	for range refusalGiveUpAfter - 1 {
+		require.Equal(t, timeouts.Retry, successor(context.Background()).Outcome)
+		require.Zero(t, doneCalls, "a successor still retrying is not done")
+	}
+	last := successor(context.Background())
+	require.Equal(t, timeouts.Done, last.Outcome, "the successor gives up at the proof-close mark")
+	require.Nil(t, last.Next, "the successor does not chain again once the floor is at the proof-close mark")
+	require.Equal(t, 1, doneCalls, "the chain is done once, when its successor gives up")
+}
+
+// Test flow:
+//  1. Wrap a run that returns each outcome in notifyWhenDone with a counting done callback.
+//  2. Call it under a live context, and the plain Done also under a cancelled one.
+//  3. Assert done is called only for a Done without a successor under a live context.
+func TestARefusalRunIsDoneOnlyOnADoneWithoutASuccessorUnderALiveContext(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	testCases := []struct {
+		name      string
+		result    timeouts.Result
+		ctx       context.Context
+		doneCalls int
+	}{
+		{name: "done", result: timeouts.Result{Outcome: timeouts.Done}, ctx: context.Background(), doneCalls: 1},
+		{name: "applied", result: timeouts.Result{Outcome: timeouts.Done, Applied: true}, ctx: context.Background(), doneCalls: 1},
+		{name: "done with a successor", result: timeouts.Result{Outcome: timeouts.Done, Next: &timeouts.Action{}}, ctx: context.Background(), doneCalls: 0},
+		{name: "retry", result: timeouts.Result{Outcome: timeouts.Retry}, ctx: context.Background(), doneCalls: 0},
+		{name: "wait", result: timeouts.Result{Outcome: timeouts.Wait}, ctx: context.Background(), doneCalls: 0},
+		{name: "done under a cancelled context", result: timeouts.Result{Outcome: timeouts.Done}, ctx: cancelled, doneCalls: 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			doneCalls := 0
+			run := notifyWhenDone(func(context.Context) timeouts.Result { return testCase.result }, func() { doneCalls++ })
+
+			run(testCase.ctx)
+
+			require.Equal(t, testCase.doneCalls, doneCalls)
+		})
+	}
 }

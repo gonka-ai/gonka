@@ -110,10 +110,10 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 }
 
 // RefusalRun posts one refusal timeout for escrowID and gives up after refusalGiveUpAfter failures. A proofMark of unknownMarkMs means the record carries no refusal anchor; the run gives up as before. A known proofMark chains a successor at that mark when the ladder runs out before the floor reaches it, so the vote composes once the proof window closes.
-func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool, proofMark int64) func(context.Context) timeouts.Result {
+func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool, proofMark int64, done func()) func(context.Context) timeouts.Result {
 	var failures int
 	every := r.retryEvery()
-	return func(ctx context.Context) timeouts.Result {
+	return notifyWhenDone(func(ctx context.Context) timeouts.Result {
 		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, every)
 		if !ready {
 			return stop
@@ -143,14 +143,14 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 					Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
 					MarkMs:      proofMark,
 					HoldRetries: true,
-					Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing, proofMark),
+					Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing, proofMark, done),
 				}}
 			}
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		delay := refusalRetryDelay << (failures - 1)
 		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
-	}
+	}, done)
 }
 
 func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64, kind types.TimeoutReason, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
@@ -246,4 +246,17 @@ func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool)
 	}
 	r.mu.Unlock()
 	return r.holdForSweep(escrowID)
+}
+
+func notifyWhenDone(run func(context.Context) timeouts.Result, done func()) func(context.Context) timeouts.Result {
+	if done == nil {
+		return run
+	}
+	return func(ctx context.Context) timeouts.Result {
+		result := run(ctx)
+		if result.Outcome == timeouts.Done && result.Next == nil && ctx.Err() == nil {
+			done()
+		}
+		return result
+	}
 }
