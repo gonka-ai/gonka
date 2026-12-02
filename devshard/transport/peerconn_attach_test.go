@@ -816,6 +816,18 @@ func TestRPCClientGetMempoolPaginates(t *testing.T) {
 	require.ElementsMatch(t, want, gotIDs)
 }
 
+func TestRPCClient_GetMempoolBoundsNestedMessages(t *testing.T) {
+	votes := make([]*types.TimeoutVote, types.MaxGroupSize+1)
+	vote := &types.TimeoutVote{}
+	for i := range votes {
+		votes[i] = vote
+	}
+	tx := &types.DevshardTx{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{Votes: votes}}}
+	rpc := newQueryRPCClient(t, queryLookup{mempool: []*types.DevshardTx{tx}}, transport.EndpointMempool, 0)
+	_, err := rpc.GetMempool(context.Background())
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+}
+
 func TestRPCClient_QueriesGzipRequestAndResponse(t *testing.T) {
 	obs := newWireObserver()
 	lookup := queryLookup{
@@ -1048,6 +1060,33 @@ func TestRPCClient_ChallengeReceiptReadMaxBytes(t *testing.T) {
 		require.False(t, ran.Load(), "oversize ChallengeReceipt must not reach ServeChallengeReceipt")
 		require.Less(t, time.Since(start), time.Second, "oversize must not spend the 5s non-inference budget")
 	})
+}
+
+func TestRPCClient_OverCountRecoveryMempoolPreservesMetadata(t *testing.T) {
+	items := make([][]byte, 1<<16+1)
+	const endpoints = transport.EndpointChallengeReceipt + "," + transport.EndpointVerifyTimeout
+	rpc := newLargeRPCClient(t, largeRPCLookup{core: largeRPCCore{
+		verifyResp: &transport.VerifyTimeoutResponse{
+			Accept: true, Signature: []byte("vote"), VoterSlot: 2, Mempool: items,
+		},
+		challengeResp: &transport.ChallengeReceiptResponse{
+			Receipt: []byte("receipt"), Mempool: items,
+		},
+	}}, endpoints, transport.DefaultClientConfig())
+	ctx := context.Background()
+
+	receipt, mempool, err := rpc.ChallengeReceipt(ctx, 1, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []byte("receipt"), receipt)
+	require.Empty(t, mempool)
+
+	accept, sig, slot, mempool, _, err := rpc.VerifyTimeout(ctx, 1, types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		nil, nil, host.TimeoutArtifacts{})
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Equal(t, []byte("vote"), sig)
+	require.Equal(t, uint32(2), slot)
+	require.Empty(t, mempool)
 }
 
 func TestRPCClient_GossipTxsReadMaxBytes(t *testing.T) {

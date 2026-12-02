@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/host"
 	"devshard/transport/rpcpb"
@@ -90,6 +91,12 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	env, err := c.signEnvelope(body)
 	if err != nil {
 		return nil, err
+	}
+	if req.Payload == nil {
+		size := proto.Size(env)
+		if size > int(DefaultMaxBodySize) {
+			return nil, fmt.Errorf("%w: %d bytes exceeds %d", ErrHostRequestTooLarge, size, DefaultMaxBodySize)
+		}
 	}
 	if err := c.conn.takePeerBudget(ctx, rpcpbconnect.SessionServiceChatProcedure); err != nil {
 		return nil, err

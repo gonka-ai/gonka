@@ -286,7 +286,7 @@ func (s *Session) sendCatchUpChunk(ctx context.Context, hostIdx int, client Host
 // status and no Connect code a host sends. A host that answers, storage_busy
 // included, is applying its backlog at its own pace and is not one.
 func catchUpHostUnreachable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || transport.IsStorageBusy(err) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || transport.IsStorageBusy(err) {
 		return false
 	}
 	var status *transport.UpstreamStatusError
@@ -305,7 +305,7 @@ func catchUpHostUnreachable(err error) bool {
 // same. A divergence, fork, other 4xx, or a host absent from the chain would
 // fail the same way again.
 func catchUpChunkRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrHostAbsentFromChain) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || errors.Is(err, ErrHostAbsentFromChain) {
 		return false
 	}
 	if state.IsPostStateRootMismatchError(err) ||

@@ -39,6 +39,14 @@ func restartWithCompletionOrphan(t *testing.T) (*Session, *memoryCompletionStore
 	return recovered, journal
 }
 
+func queueOrphanTestHeartbeat(s *Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+		SlotsNum: uint64(len(s.group)),
+	}}})
+}
+
 func TestCompletionRestartClearsOrphanBeforeDrainOrProbe(t *testing.T) {
 	for _, probe := range []bool{false, true} {
 		t.Run(map[bool]string{false: "drain", true: "probe"}[probe], func(t *testing.T) {
@@ -52,6 +60,7 @@ func TestCompletionRestartClearsOrphanBeforeDrainOrProbe(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, p.IsProbe())
 			} else {
+				queueOrphanTestHeartbeat(s)
 				require.NoError(t, s.SendPendingDiff(context.Background()))
 			}
 			require.Equal(t, uint64(1), s.Nonce())
@@ -75,6 +84,7 @@ func TestCompletionOrphanDeletionFailurePreventsNonceReuse(t *testing.T) {
 				})
 				require.ErrorIs(t, err, ErrInferenceCompletionPending)
 			} else {
+				queueOrphanTestHeartbeat(s)
 				require.ErrorIs(t, s.SendPendingDiff(context.Background()), ErrInferenceCompletionPending)
 			}
 			require.Zero(t, s.Nonce())
@@ -82,6 +92,9 @@ func TestCompletionOrphanDeletionFailurePreventsNonceReuse(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, diffs)
 			journal.deleteErr = nil
+			if probe {
+				queueOrphanTestHeartbeat(s)
+			}
 			require.NoError(t, s.SendPendingDiff(context.Background()))
 			require.NoError(t, s.Finalize(context.Background()))
 		})
@@ -91,7 +104,7 @@ func TestCompletionOrphanDeletionFailurePreventsNonceReuse(t *testing.T) {
 func TestCompletionFinalizeClearsPreviouslyConsumedOrphan(t *testing.T) {
 	s, journal := restartWithCompletionOrphan(t)
 	s.SetInferenceCompletionStore(nil)
-	require.NoError(t, s.SendPendingDiff(context.Background()))
+	require.NoError(t, s.sendDiffRound(context.Background(), nil, false))
 	s.SetInferenceCompletionStore(journal)
 	require.NoError(t, s.Finalize(context.Background()))
 	entries, err := journal.ListInferenceCompletions("escrow-1")
@@ -154,7 +167,7 @@ func TestCompletionOrphanRequiresExactHistory(t *testing.T) {
 		t.Run(map[bool]string{false: "missing", true: "read_error"}[unreadable], func(t *testing.T) {
 			s, journal := restartWithCompletionOrphan(t)
 			s.SetInferenceCompletionStore(nil)
-			require.NoError(t, s.SendPendingDiff(context.Background()))
+			require.NoError(t, s.sendDiffRound(context.Background(), nil, false))
 			fault := &completionHistoryFault{Storage: s.store, missing: !unreadable}
 			if unreadable {
 				fault.err = errors.New("history unavailable")

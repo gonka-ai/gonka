@@ -52,21 +52,7 @@ func checkProtoTxList(data []byte, field protowire.Number) error {
 	return nil
 }
 
-type txListCodec struct{}
-
-func (txListCodec) Name() string { return "proto" }
-
-func (c txListCodec) Marshal(msg any) ([]byte, error) {
-	return c.MarshalAppend(nil, msg)
-}
-
-func (txListCodec) MarshalAppend(dst []byte, msg any) ([]byte, error) {
-	m, ok := msg.(proto.Message)
-	if !ok {
-		return nil, fmt.Errorf("proto codec: unexpected %T", msg)
-	}
-	return proto.MarshalOptions{}.MarshalAppend(dst, m)
-}
+type txListCodec struct{ boundedCodec }
 
 func (txListCodec) Unmarshal(data []byte, msg any) error {
 	m, ok := msg.(proto.Message)
@@ -74,20 +60,32 @@ func (txListCodec) Unmarshal(data []byte, msg any) error {
 		return fmt.Errorf("proto codec: unexpected %T", msg)
 	}
 	var field protowire.Number
+	optionalMempool := true
 	switch m.(type) {
 	case *rpcpb.GetMempoolResponse:
 		field = 1
+		optionalMempool = false
 	case *rpcpb.ChallengeReceiptResponse:
 		field = 2
 	case *rpcpb.VerifyTimeoutResponse, *rpcpb.VerifyErrorMissResponse:
 		field = 4
 	}
 	if field != 0 {
-		if err := checkProtoTxList(data, field); err != nil {
+		err := checkProtoTxList(data, field)
+		if errors.Is(err, types.ErrDecodeLimit) {
+			if !optionalMempool {
+				return ErrMempoolCountLimit
+			}
+			data, err = stripHostMempoolField(data, field)
+			if err == nil {
+				warnDroppedHostMempool("rpc", m)
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return proto.Unmarshal(data, m)
+	return (boundedCodec{}).Unmarshal(data, m)
 }
 
 type mempoolJSONResponse struct {
@@ -392,11 +390,14 @@ func decodeTxListJSON(data []byte, target any) error {
 	switch target.(type) {
 	case *GossipTxsRequest, *mempoolJSONResponse:
 		field = "txs"
-	case *InferenceResponse, *DevshardMetaEvent, *ChallengeReceiptResponse, *VerifyTimeoutResponse, *VerifyErrorMissResponse:
+	case *DevshardMetaEvent:
 		field = "mempool"
 	}
 	if field != "" {
 		if err := checkJSONTxList(data, field); err != nil {
+			if _, mempool := target.(*mempoolJSONResponse); mempool && errors.Is(err, types.ErrDecodeLimit) {
+				return ErrMempoolCountLimit
+			}
 			return err
 		}
 	}

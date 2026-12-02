@@ -363,10 +363,10 @@ func connectClientOptions(maxBytes int) []connect.ClientOption {
 	}
 	return []connect.ClientOption{
 		connect.WithReadMaxBytes(maxBytes),
+		connect.WithCodec(challengeCodec{}),
 		withGzipReadCap(maxBytes),
 		connect.WithSendGzip(),
 		connect.WithCompressMinBytes(MinGzipBodyBytes),
-		connect.WithCodec(boundedCodec{}),
 	}
 }
 
@@ -828,10 +828,7 @@ func (c *RPCClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint6
 	if err != nil {
 		return nil, nil, TagHeaderPending(fmt.Errorf("challenge-receipt: %w", err))
 	}
-	mempool, err := DevshardTxsFromBytes(resp.GetMempool())
-	if err != nil {
-		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
-	}
+	mempool := decodeHostMempool(resp.GetMempool())
 	return resp.GetReceipt(), mempool, nil
 }
 
@@ -853,12 +850,8 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 		if err != nil {
 			return err
 		}
-		decoded, dErr := DevshardTxsFromBytes(resp.Msg.GetMempool())
-		if dErr != nil {
-			return dErr
-		}
 		receipt = resp.Msg.GetReceipt()
-		mempool = decoded
+		mempool = decodeHostMempool(resp.Msg.GetMempool())
 		return nil
 	})
 	if err != nil {
@@ -944,10 +937,7 @@ func (c *RPCClient) VerifyTimeout(ctx context.Context, inferenceID uint64, reaso
 	if err != nil {
 		return false, nil, 0, nil, "", err
 	}
-	mempool, err := DevshardTxsFromBytes(resp.Mempool)
-	if err != nil {
-		return false, nil, 0, nil, "", fmt.Errorf("decode mempool: %w", err)
-	}
+	mempool := decodeHostMempool(resp.Mempool)
 	return resp.Accept, resp.Signature, resp.VoterSlot, mempool, resp.RejectCause, nil
 }
 
@@ -972,10 +962,7 @@ func (c *RPCClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64, dif
 	if err != nil {
 		return false, nil, 0, nil, "", err
 	}
-	mempool, err := DevshardTxsFromBytes(resp.Mempool)
-	if err != nil {
-		return false, nil, 0, nil, "", fmt.Errorf("decode mempool: %w", err)
-	}
+	mempool := decodeHostMempool(resp.Mempool)
 	return resp.Accept, resp.Signature, resp.VoterSlot, mempool, resp.RejectCause, nil
 }
 

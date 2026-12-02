@@ -30,9 +30,9 @@ func TestTxListPreflightBoundaries(t *testing.T) {
 			raw := make([][]byte, count)
 			body := []byte(`{"other":["ignored"],"m\u0065mpool":[` + strings.Repeat(`"",`, count-1) + `""]}`)
 			var jsonResp DevshardMetaEvent
-			protoBody, err := proto.Marshal(&rpcpb.ChallengeReceiptResponse{Mempool: raw})
+			protoBody, err := proto.Marshal(&rpcpb.GetMempoolResponse{Txs: raw})
 			require.NoError(t, err)
-			var protoResp rpcpb.ChallengeReceiptResponse
+			var protoResp rpcpb.GetMempoolResponse
 			jsonErr := decodeTxListJSON(body, &jsonResp)
 			protoErr := txListCodec{}.Unmarshal(protoBody, &protoResp)
 			txs, txErr := DevshardTxsFromBytes(raw)
@@ -41,14 +41,14 @@ func TestTxListPreflightBoundaries(t *testing.T) {
 				require.ErrorIs(t, protoErr, types.ErrDecodeLimit)
 				require.ErrorIs(t, txErr, types.ErrDecodeLimit)
 				require.Nil(t, jsonResp.Mempool)
-				require.Nil(t, protoResp.Mempool)
+				require.Nil(t, protoResp.Txs)
 				return
 			}
 			require.NoError(t, jsonErr)
 			require.NoError(t, protoErr)
 			require.NoError(t, txErr)
 			require.Len(t, jsonResp.Mempool, count)
-			require.Len(t, protoResp.Mempool, count)
+			require.Len(t, protoResp.Txs, count)
 			require.Len(t, txs, count)
 		})
 	}
@@ -109,8 +109,8 @@ func TestMempoolPagerKeepsStableSnapshotAndLegacyList(t *testing.T) {
 func TestSSEMempoolChunks(t *testing.T) {
 	client := &HTTPClient{config: DefaultClientConfig()}
 	const receipt = "data: {\"devshard_receipt\":{\"mempool_chunks\":true}}\n\ndata: [DONE]\n\n"
-	const first = receipt + "data: {\"devshard_meta\":{\"mempool\":[\"\"],\"more\":true}}\n\n"
-	const last = "data: {\"devshard_meta\":{\"mempool\":[\"\"]}}\n\n"
+	const first = receipt + "data: {\"devshard_meta\":{\"mempool\":[\"GgA=\"],\"more\":true}}\n\n"
+	const last = "data: {\"devshard_meta\":{\"mempool\":[\"GgA=\"]}}\n\n"
 	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(first+last), nil, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Mempool, 2)
@@ -203,8 +203,8 @@ func TestMempoolPagesAndSSETailFitByteLimits(t *testing.T) {
 	client := &HTTPClient{config: DefaultClientConfig()}
 	got, err := client.parseSSEResponse(context.Background(), strings.NewReader(receipt+rec.Body.String()), nil, nil)
 	require.NoError(t, err)
-	require.Len(t, got.Mempool, 3)
-	require.Equal(t, uint64(4), got.Mempool[2].GetFinishInference().GetInferenceId())
+	require.Len(t, got.Mempool, 1, "inline proposals still obey the per-transaction limit")
+	require.Equal(t, uint64(4), got.Mempool[0].GetFinishInference().GetInferenceId())
 }
 func TestMempoolPagerSaturationFinalReplayAndExpiry(t *testing.T) {
 	now := time.Now()
@@ -304,7 +304,7 @@ func TestLegacyResponsesThroughProxyRespectReceiveLimit(t *testing.T) {
 			})
 			mux.HandleFunc("/devshard/v6/sessions/escrow/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"mempool":[%s]}`, entries)
+				fmt.Fprintf(w, `{"nonce":7,"receipt":"cmVjZWlwdA==","mempool":[%s]}`, strings.Repeat(`"GgA=",`, count-1)+`"GgA="`)
 			})
 			origin := httptest.NewServer(mux)
 			defer origin.Close()
@@ -324,8 +324,10 @@ func TestLegacyResponsesThroughProxyRespectReceiveLimit(t *testing.T) {
 			req.Header().Set(HeaderMempoolAfter, mempoolFirstPage)
 			resp, rpcErr := rpc.GetMempool(ctx, req)
 			if count > types.MaxTxListSize {
-				require.ErrorIs(t, getErr, types.ErrDecodeLimit)
-				require.ErrorIs(t, chatErr, types.ErrDecodeLimit)
+				require.ErrorIs(t, getErr, ErrMempoolCountLimit)
+				require.NoError(t, chatErr)
+				require.Equal(t, []byte("receipt"), chat.Receipt)
+				require.Empty(t, chat.Mempool)
 				require.ErrorContains(t, rpcErr, types.ErrDecodeLimit.Error())
 				return
 			}

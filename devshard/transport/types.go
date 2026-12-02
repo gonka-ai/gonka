@@ -247,20 +247,13 @@ func HostResponseToJSON(resp *host.HostResponse) (InferenceResponse, error) {
 
 // HostResponseFromJSON converts an InferenceResponse back to HostResponse.
 func HostResponseFromJSON(ir InferenceResponse) (*host.HostResponse, error) {
-	mempool, err := DevshardTxsFromBytes(ir.Mempool)
-	if err != nil {
-		return nil, err
-	}
-	if len(mempool) == 0 {
-		mempool = nil
-	}
 	return &host.HostResponse{
 		StateSig:    ir.StateSig,
 		StateHash:   ir.StateHash,
 		Nonce:       ir.Nonce,
 		Receipt:     ir.Receipt,
 		ConfirmedAt: ir.ConfirmedAt,
-		Mempool:     mempool,
+		Mempool:     decodeHostMempool(ir.Mempool),
 	}, nil
 }
 
@@ -290,7 +283,7 @@ func DevshardTxsFromBytes(data [][]byte) ([]*types.DevshardTx, error) {
 	result := make([]*types.DevshardTx, len(data))
 	for i, b := range data {
 		tx := &types.DevshardTx{}
-		if err := proto.Unmarshal(b, tx); err != nil {
+		if err := types.UnmarshalHostTx(b, tx); err != nil {
 			return nil, fmt.Errorf("unmarshal tx %d: %w", i, err)
 		}
 		result[i] = tx

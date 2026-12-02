@@ -226,8 +226,8 @@ func TestComposeDiffReservesPromptAndPeerFramingBytes(t *testing.T) {
 			Signature: make([]byte, size),
 		}}}
 	}
-	session.pendingTxs = []*types.DevshardTx{reveal(8 << 20), reveal(3 << 20), reveal(3 << 20)}
-	prompt := append([]byte(`{"max_tokens":1,"content":"`), bytes.Repeat([]byte{'x'}, 3<<20)...)
+	session.pendingTxs = []*types.DevshardTx{reveal(8 << 20), reveal(1 << 20), reveal(1 << 20)}
+	prompt := append([]byte(`{"max_tokens":1,"content":"`), bytes.Repeat([]byte{'x'}, 8<<20)...)
 	prompt = append(prompt, '"', '}')
 	p, err := session.PrepareInference(context.Background(), InferenceParams{
 		Model: "llama", Prompt: prompt, InputLength: uint64(len(prompt)), MaxTokens: 1,
