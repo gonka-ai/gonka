@@ -133,7 +133,7 @@ paths:
 | [`deploy/join/docker-compose.yml`](../../deploy/join/docker-compose.yml) | Image tags; **edge-api** service; **proxy** (`EDGE_API_SERVICE_NAME`, depends_on edge-api) |
 | [`deploy/join/docker-compose.versiond.yml`](../../deploy/join/docker-compose.versiond.yml) | Postgres + versiond2 + versiond-router; `proxy.VERSIOND_SERVICE_NAME` |
 | [`deploy/join/docker-compose.edge-api-multi.yml`](../../deploy/join/docker-compose.edge-api-multi.yml) | Optional multi edge-api + router |
-| [`deploy/join/docker-compose.devshard-gateway.yml`](../../deploy/join/docker-compose.devshard-gateway.yml) | Gateway (`DEVSHARD_CHAIN_GRPC`) |
+| [`devshard/cmd/gateway/deploy/docker-compose.devshard-gateway.yml`](../cmd/gateway/deploy/docker-compose.devshard-gateway.yml) | Gateway (`DEVSHARD_CHAIN_GRPC`) |
 
 ```bash
 cd deploy/join
@@ -894,7 +894,8 @@ ORDER BY claimed_at DESC;
 
 #### 2.6b. Stale reclaim (`TestValidationLeaseRaceStaleReclaim`)
 
-Default `DEVSHARD_VALIDATION_LEASE_TTL` is **30m** — only with a shortened TTL.
+Default `DEVSHARD_VALIDATION_LEASE_TTL` is **32m**, matching the ML HTTP timeout.
+Use a shortened TTL for this test.
 
 1. Set e.g. `DEVSHARD_VALIDATION_LEASE_TTL=15s` and
    `DEVSHARD_VALIDATION_RETRY_INTERVAL=5s` on **all** HA versiond children;

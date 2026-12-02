@@ -6,47 +6,46 @@ today**. For the planned high-availability evolution see
 [proposals/high-availability.md](./proposals/high-availability.md); for binary
 rollout mechanics see [rolling-update.md](./rolling-update.md).
 
-Related: [merge-plan.md](./merge-plan.md) (runtime topology),
-[pixelplex-changes.md](./pixelplex-changes.md) (edge-api extraction),
-[storage-design.md](./storage-design.md) (storage-mode selection).
+Related: [merge-plan.md](./merge-plan.md) (runtime topology), [pixelplex-changes.md](./pixelplex-changes.md) (edge-api extraction), [storage-design.md](./storage-design.md) (storage-mode selection). Authenticated peer RPC hops (HTTP/2 on the public port from v6, Connect over HTTP/1.1 as the fallback): [grpc-transport-connection.md](./grpc-transport-connection.md). The shared peer-RPC token is [below](#peer-rpc-sessions-under-ha).
 
 ---
 
 ## 1. Top-level topology
 
-The public listener is `proxy-router/`, a host-local HAProxy. It distributes
-TCP connections across private nginx policy workers, which retain TLS, HTTP/2,
-CORS, rate limits, rewrites, and the existing on-chain route policy. The policy
-workers send only the two horizontally scaled API paths back to private
-HAProxy frontends:
+The public listener is `proxy-router/`, a host-local HAProxy. Today it
+distributes TCP connections on `:80/:443` across private nginx policy workers,
+which retain TLS, HTTP/2, CORS, rate limits, rewrites, and the existing on-chain
+route policy. The policy workers send only the two horizontally scaled API paths
+back to private HAProxy frontends. Phase 6 keeps authenticated `/rpc/` on the
+same `:80/:443`: the public frontends recognise a peer by its first bytes (the
+HTTP/2 preface, or ALPN `gonka-rpc/1` on TLS) and hand it to the `rpc_h2`
+frontend in the same process, which skips nginx.
 
 ```text
  clients
     |
     v
- proxy-router (public HAProxy, :80/:443)
+ proxy-router (public HAProxy)
     |
-    | TCP + PROXY v2, active checks
-    v
- proxy-policy slots A/B (private nginx)
+    +-- :80/:443 TCP + PROXY v2 --> proxy-policy slots A/B (private nginx)
+    |        |
+    |        +-- ordinary /v1, chain, dashboard --> existing services
+    |        +-- Tier A /v1 queries --> proxy-router :18082 --> ready edge-api
+    |        +-- /devshard/* (JSON) --> proxy-router :18081
+    |                                      |
+    |                                      +--> ready versiond-router slot 0
+    |                                      +--> ready versiond-router slot 1
+    |                                      +--> ready versiond-router slot 2
+    |                                               |
+    |                                               | identical consistent hash
+    |                                               v
+    |                                        versiond hosts --> devshardd children
+    |                                               |
+    |                                        shared PostgreSQL for HA versions
     |
-    +-- ordinary /v1, chain, dashboard --> existing services
-    |
-    +-- Tier A /v1 queries --> proxy-router :18082
-    |                           |
-    |                           +--> ready edge-api replicas
-    |
-    +-- /devshard/* ------> proxy-router :18081
-                                |
-                                +--> ready versiond-router slot 0
-                                +--> ready versiond-router slot 1
-                                +--> ready versiond-router slot 2
-                                         |
-                                         | identical consistent hash
-                                         v
-                                  versiond hosts --> devshardd children
-                                         |
-                                  shared PostgreSQL for HA versions
+    +-- :80 HTTP/2 preface / :443 ALPN gonka-rpc/1 --> rpc_h2 (same process; skips nginx)
+            |
+            +--> same versiond-router fleet :8081 (proto h2) --> versiond (h2c) --> child (h2c)
 ```
 
 `proxy-router` selects a ready router replica with the same escrow-derived
@@ -68,7 +67,9 @@ The public `proxy-router` process is still a **single host-level failure
 domain**. This deployment protects against failure or replacement of an inner
 router or policy worker, not against loss of the host, Docker daemon, public
 listener, or its network. A future multi-host ingress (provider LB, VIP, or
-Kubernetes Service) belongs above this layer and is outside this change.
+Kubernetes Service) belongs above this layer and is outside this change. Phase 6
+carries peer RPC on this same process and the same ports (below); it does not
+add a second public failure domain or a second public port.
 
 The stock Compose `devshard-postgres` is likewise one process and one
 host-local storage failure domain. It makes several `versiond` processes share
@@ -82,7 +83,8 @@ failover.
 |---------------|---------|---------|
 | 22 Tier A `/v1/*` query routes | `proxy-router :18082` → ready `edge-api` | Read-only chain queries |
 | Other `/v1/*`, `/api/v1/*` | `dapi` (`api:9000`) | Chat/inference, PoC, payloads, bridge, identity |
-| `/devshard/<version>/sessions/...` (protocol) | `proxy-router :18081` → `versiond-router` fleet → `versiond` → `devshardd` | Chat, gossip, payloads — version binds on owner chat |
+| `/devshard/<version>/sessions/...` (JSON protocol) | `proxy-router :18081` → `versiond-router` fleet → `versiond` → `devshardd` | Chat, gossip, payloads — version binds on owner chat. HTTP/1.1. nginx is on this hop. |
+| `/devshard/<version>/sessions/.../rpc/...` (Connect) | **HTTP/2:** `:80`/`:443` on `proxy-router` (preface / ALPN hand-off) → versiond-router `:8081` (`proto h2`) → versiond (h2c) → child (h2c). nginx is **not** on this hop. **HTTP/1.1 fallback:** same as JSON (nginx), reaching the same `_rpc` twin by path. Same version + escrow hash. | Authenticated peer RPC (Attach / Watch / Chat / …) |
 | `/devshard/sessions/...`, `/devshard/stats/...`, `/devshard/metrics` | `versiond` → bound/`primary` child | Versionless public observability (no bind) |
 | `/devshard/<version>/sessions/.../diffs\|mempool\|signatures` (legacy) | join proxy **internal rewrite** → versionless | Backward-compat for scrapers |
 | `/v1/devshard/*` (legacy) | rewritten → `/devshard/v1/*` → versiond | Backward-compat |
@@ -92,8 +94,10 @@ HTTP policy is rendered by `proxy/entrypoint.sh` into
 `proxy/nginx.unified.conf.template`. Tier A locations are emitted before the
 generic `/v1/ → dapi` location. `proxy-router/entrypoint.sh` separately renders
 the public and private HAProxy pools. The two processes have different owners:
-nginx decides *which service* a path belongs to; HAProxy decides *which healthy
-replica* of that service receives it.
+nginx decides *which service* a path belongs to on InferenceUrl; HAProxy decides
+*which healthy replica* of that service receives it. Authenticated `/rpc/` over
+HTTP/2 never enters nginx — `proxy-router` recognises it on the public bind and
+is the replica picker for it.
 
 ### HAProxy service pools
 
@@ -266,17 +270,37 @@ rollout. `versiond-router-fleet.sh wait-version <v>` is the machine-readable
 post-approval gate for per-host end-to-end capacity.
 Streaming responses are not buffered. SSE inactivity is bounded by
 `VERSIOND_ROUTER_STREAM_IDLE_SECONDS`; the separate tunnel timeout applies only
-after an HTTP Upgrade or CONNECT. Request path:
+after an HTTP Upgrade or CONNECT. Request path today (JSON and Connect over
+HTTP/1.1):
 
 ```text
 client
-  → public proxy-router
+  → public proxy-router :80/:443 (TCP)
   → nginx policy worker
   → proxy-router :18081
   → one ready versiond-router replica
   → versiond-N:8080
   → devshardd :500x
 ```
+
+Phase 6 carries authenticated `/rpc/` over HTTP/2 on the **same** `proxy-router`
+process and the same public ports; the TCP frontends hand a peer connection to
+the `rpc_h2` frontend and nginx is skipped. HTTP/2 on every hop through the
+child. Version + escrow hash is unchanged, so sticky placement and host
+evacuation stay the same operation:
+
+```text
+client
+  → public proxy-router :80 (HTTP/2 preface) or :443 (TLS, ALPN gonka-rpc/1, nginx's cert)
+  → one ready versiond-router replica :8081 (proto h2)
+  → versiond-N:8080 (h2c)
+  → devshardd :500x (h2c)
+```
+
+A peer whose probe finds no HTTP/2 on that port (an older wrapping) uses the
+JSON path above with Connect over HTTP/1.1; the router selects the `_rpc` twin
+by path, so it reaches the same child. Do not put HAProxy in the versiond
+image. See [grpc-transport-connection.md](./grpc-transport-connection.md).
 
 The fleet defaults to three fixed slots and requires two ready peers before one
 slot may stop. Each slot is a separate Compose project built from the same
@@ -290,6 +314,30 @@ change to that contract uses the explicit full-fleet maintenance operation,
 which drains every old router
 before exposing the new generation and restores exact old image+env snapshots
 if the required live routes do not return.
+
+Known limitations of this hop, recorded in
+[grpc-transport-connection.md](./grpc-transport-connection.md#known-limitations):
+
+- Transport discovery is scoped to scheme/host/port. Explicit protocol mismatch
+  is cached for 30 minutes ± 10%; connection closure uses exponential backoff
+  starting at 30 seconds. Empty RPC twins use bounded Connect/H1 fallback via
+  the original version and legacy placement maps. JSON capacity stays separate.
+  Native gRPC cannot use this H1 path. Public proxy restarts still interrupt
+  connections.
+- `update-devshard.sh --check`, proxy `/readyz`, and `verify-admission` do
+  not send a peer RPC. The `_rpc` health check is HTTP/1.1 `GET /readyz` on
+  router admin `:8404` followed by `GET /healthz` on the router's `:8081` over
+  HTTP/2 (the data dial); a router without that listen leaves the twin and
+  the proxy sends that version's peer RPC to the JSON backend over HTTP/1.1.
+  A remote endpoint `{id, host, port}` is
+  the versiond listen (`8080`); that process has to speak h2c, and the
+  updater on the network node cannot see which image a remote host runs.
+- Each `_rpc` twin repeats its sibling's health check at `inter 1s`. Only
+  enabled servers that DNS has resolved are probed. On a stock join that is
+  on the order of 20 extra `/readyz` plus `/healthz` requests per second
+  per versiond, and about 2 extra admin-port checks per second per router.
+  The interval stays: `fall 1` is what withdraws a failed server in about
+  a second.
 
 ### Multiple versiond instances (multi-host)
 
@@ -329,7 +377,7 @@ session. Without extra care, re-applying an already-durable nonce as a bare
 `INSERT` produced SQLSTATE `23505` and HTTP 500 even though durable state was
 correct.
 
-Shipped behaviour on the host (`devshardd`) and gateway (`devshardctl`):
+Shipped behaviour on the host (`devshardd`):
 
 | Mechanism | Behaviour |
 |-----------|-----------|
@@ -368,6 +416,52 @@ connection failures for every method and permits L7 retries only for
 `GET`/`HEAD`/`OPTIONS`; host reconcile heals RAM from shared Postgres when the
 request reaches another replica.
 
+### Peer RPC sessions under HA
+
+The router hashes every `/{version}/sessions/{escrow}/…` request by that
+escrow segment (`balance hash`, `hash-type consistent`, `hash-key addr`).
+HTTP/2 does not pin a connection: each stream is hashed on its own. One
+peer's calls are different keys:
+
+| Call | Hash key | Lands on |
+|------|----------|----------|
+| First `Attach` | the door escrow | the child that owns that escrow |
+| `Watch` and live token renewal | `_` (`HostRPCEscrowID`) | whichever child `_` hashes to |
+| Later data call | that call's escrow | the child that owns that escrow |
+
+A token is bound to the peer, host, and version, not to an escrow. Handshake
+and renewal are in
+[grpc-transport-connection.md](./grpc-transport-connection.md#handshake-on-that-path).
+A token that only the child that served `Attach` can check would be rejected
+on every call the hash sends elsewhere. JSON has no such token: one
+`POST /sessions/{id}/height-sync` is handled by the child that owns that
+escrow.
+
+The token is a stateless HMAC tag, so every child of one host and version can
+check it without a shared table. Nothing is written per `Attach`, and HA mode,
+Postgres, and the router play no part in admission. Sessions are not shared
+across versions or across participants. The escrow hash is unchanged.
+
+| Mechanism | Behaviour |
+|-----------|-----------|
+| **Token** | `version ‖ keyID ‖ host ‖ version ‖ peer ‖ attached_unix ‖ expires_unix ‖ sha256(attach_nonce) ‖ HMAC-SHA256`. The three strings are length-prefixed. `attached_unix` is the earlier of the signed Attach timestamp and the host clock, and `expires_unix` adds `SessionTTL` (2 minutes). |
+| **Key** | HKDF-SHA256 over the host's secp256k1 key, with info `devshard/peer-rpc-session/v1|<host>|<version>|<keyID>`. Each child of one host and version derives the same key; another version or host derives a different one. The key never leaves the process. Bumping `SessionKeyID` logs out every peer of that host at once. |
+| **Admission** | `handshakeGate` in the devshardd child opens `X-Devshard-Session`: constant-time MAC check, then key id, host, version, and expiry with a 5s replica skew. Neither the router nor versiond inspects the token. Data RPCs still run `AllowsSender` for their escrow. |
+| **Renewal** | A renewal adds a token; earlier tokens stay valid until their own expiry. The same signed request returns the same bytes. An `Attach` that presents a live token skips the door and the anonymous floor, and spends a per-peer renewal bucket (burst 4, 4/min) before ECDSA. `_` cannot open a session: an `Attach` there with an expired, forged, or missing token is `unauthenticated` before ECDSA, and the client clears the token and Attaches on a live door. |
+| **Watch** | Any child can serve `Watch` on `/sessions/_/rpc`. It is liveness only and ends on client cancel, `host shutting down`, or `session expired`. A peer holds at most eight concurrent Watches per child: two replicas, two generations during a rolling deploy, and two streams per process while a reopen is still unwinding. Replicas of one participant share a signer, so they count as one peer, and a second token from that signer shares the cap. The client reopens `Watch` on shutdown or EOF with the same token. Expiry and other `Unauthenticated` clear the token and `Attach` again. TTL refresh runs on its own timer, including while `Watch` is down. `/rpc/release` ends this generation's streams and stops its outbound dials. |
+
+Worst-case lifetime of a captured token is `SessionTTL` plus the replica skew,
+about two minutes. There is no per-token logout short of the key id.
+The router never takes the hash key from a request header.
+
+A forged or expired token fails in the child with
+`X-Devshard-Error: invalid_session_token`. This tree's versiond counts that
+header in the same per-origin budget as an unknown escrow; the pin's versiond
+does not. See
+[grpc-transport-connection.md](./grpc-transport-connection.md#wrong-escrow-id-by-origin-ip-versiond).
+Citest: `TestPeerRPCHASessionSpread` (`make citest-peerrpc-ha-session`) in
+[scenarios.md](../testenv/docs/scenarios.md).
+
 ---
 
 ## 4. Storage: per-instance SQLite vs shared Postgres
@@ -399,6 +493,17 @@ two consecutive successes admit it again. The index-rebuild gate remains an
 independent prerequisite. This keeps a child whose database connection was lost
 out of every per-version hash ring without making a single transient probe flap
 the whole pool.
+
+A validation lease row records the process that claimed it (`instance_id`) and
+the container hostname beside the participant address. Ownership matches the
+address and the process id. A binary from before that column existed writes a
+blank `instance_id`; a current binary will not complete or release that row,
+and `AcquireOneStale` reclaims it after the lease TTL. versiond allows blue/green overlap only when both binaries print the same
+`--print-fleet-compat` token (`D_ack`, originator freshness, and lease
+identity). A binary from before that flag prints nothing, so the swap falls
+back to stop/start and the two builds do not serve one escrow together. An
+operator who runs them together anyway still has the older binary matching
+leases on the address alone, so it can release a row a current binary holds.
 
 Every versiond replica of one participant must point at the same PostgreSQL:
 the same `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`, with
@@ -509,6 +614,7 @@ highly-available edge-api.
 | `edge-api` | yes | **yes**, balanced directly by `proxy-router` | none |
 | `versiond-router` | yes | **yes**, independent fixed slots | none |
 | `versiond` + `devshardd` | per-escrow state | **yes**, sticky hash behind router fleet | **shared Postgres** |
+| `gateway` | per-escrow state | **no**, one process per set of escrows | its own SQLite store, shared with no other process |
 | `decentralized-api` | no (event loop, NATS, keyring) | **no** (single-instance) | NATS, Redis, Postgres + leader election (proposed) |
 
 ---
@@ -516,6 +622,9 @@ highly-available edge-api.
 ## 7. Where to go next
 
 - **Binary rollout (same version, new sha; multi-instance drain):**
-  [rolling-update.md](./rolling-update.md).
+  [rolling-update.md](./rolling-update.md). Host leave the pool:
+  [versiond-host-evacuation.md](./versiond-host-evacuation.md).
+- **Peer RPC hops (HTTP/2 on the public port, Connect HTTP/1.1 fallback):**
+  [grpc-transport-connection.md](./grpc-transport-connection.md).
 - **Full HA target architecture (HA edge-api event hub, dapi service split,
   signer/NATS, Redis):** [proposals/high-availability.md](./proposals/high-availability.md).

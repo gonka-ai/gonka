@@ -1,6 +1,4 @@
-# syntax=docker/dockerfile:1.4
-
-FROM golang:1.25.9-alpine3.23 AS devshardctl-builder
+FROM golang:1.25.9-alpine3.23 AS gateway-builder
 
 ARG DEVSHARD_VERSION=dev
 
@@ -12,25 +10,26 @@ COPY common/ /app/common
 WORKDIR /app/devshard
 COPY devshard/go.mod devshard/go.sum ./
 
+ENV GOPROXY=https://proxy.golang.org,direct
 RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
     --mount=type=cache,id=devshard-go-mod,target=/go/pkg/mod \
-    go mod download
+    sh -c 'n=0; until go mod download; do n=$((n+1)); [ "$n" -ge 8 ] && exit 1; echo "go mod download retry $n"; sleep $((n*8)); done'
 
 COPY devshard/. .
 
-# devshardctl: pure Go, no CGO needed
+# gateway: pure Go, no CGO needed; the version stamp is hashed into every settlement payload.
 RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
     --mount=type=cache,id=devshard-go-mod,target=/go/pkg/mod \
     CGO_ENABLED=0 go build \
     -ldflags "-X main.Version=${DEVSHARD_VERSION} -X devshard/types.buildStateRootProtocolVersion=${DEVSHARD_VERSION}" \
-    -o /devshardctl ./cmd/devshardctl
+    -o /gateway ./cmd/gateway
 
-# Testenv / gateway-only image (no CGO devshardd build).
-FROM alpine:3.23 AS devshardctl-runtime
+# Gateway-only image (no CGO devshardd build).
+FROM alpine:3.23 AS gateway-runtime
 RUN apk add --no-cache ca-certificates wget
-COPY --from=devshardctl-builder /devshardctl /usr/local/bin/devshardctl
+COPY --from=gateway-builder /gateway /usr/local/bin/gateway
 EXPOSE 8080
-ENTRYPOINT ["devshardctl"]
+ENTRYPOINT ["gateway"]
 
 FROM golang:1.25.9-alpine3.23 AS builder
 
@@ -79,13 +78,6 @@ RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
 
 COPY devshard/. .
 
-# devshardctl: pure Go, no CGO needed
-RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
-    --mount=type=cache,id=devshard-go-mod,target=/go/pkg/mod \
-    CGO_ENABLED=0 go build \
-    -ldflags "-X main.Version=${DEVSHARD_VERSION} -X devshard/types.buildStateRootProtocolVersion=${DEVSHARD_VERSION}" \
-    -o ./build/devshardctl ./cmd/devshardctl
-
 # devshardd: CGO + muslc required for blst
 RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
     --mount=type=cache,id=devshard-go-mod,target=/go/pkg/mod \
@@ -98,4 +90,3 @@ RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
 FROM alpine:3.23 AS runtime
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /app/devshard/build/devshardd /usr/local/bin/devshardd
-COPY --from=builder /app/devshard/build/devshardctl /usr/local/bin/devshardctl

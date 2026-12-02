@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"gopkg.in/yaml.v3"
 )
 
 func TestIsPlaceholderKey(t *testing.T) {
@@ -362,8 +365,10 @@ func TestWriteCompose_MockChainService(t *testing.T) {
 	require.Contains(t, text, "Dockerfile.mock-chain")
 	require.Contains(t, text, "CONFIG_PATH")
 	require.Contains(t, text, "mock-dapi:")
-	require.Contains(t, text, "mock-openai:")
+	require.Contains(t, text, "mock-openai-0:")
 	require.Contains(t, text, "Dockerfile.mockopenai")
+	require.Contains(t, text, "MOCK_ML_NODES:")
+	require.Contains(t, text, "mock-openai-0=http://mock-openai-0:")
 	require.Contains(t, text, "versiond-0:")
 	require.Contains(t, text, "versiond-1:")
 	require.Contains(t, text, "versiond-2:")
@@ -373,6 +378,9 @@ func TestWriteCompose_MockChainService(t *testing.T) {
       dockerfile: versiond-router/Dockerfile`)
 	require.NotContains(t, text, "context: ../../versiond-router")
 	require.Contains(t, text, `VERSIOND_PORT: "8080"`)
+	require.Contains(t, text, `"18082:8081"`, "Connect gossip is on the router h2 frontend")
+	require.NotRegexp(t, `(?m)^  proxy:`, text,
+		"default gencompose must not add the Phase 6 proxy overlay")
 	require.Contains(t, text, `VERSIOND_LEGACY_HOST: "versiond-0"`)
 	require.Contains(t, text, `VERSIOND_NON_HA_VERSIONS: ""`)
 	require.Contains(t, text, "versiond-router-state:/var/lib/gonka-router",
@@ -400,31 +408,184 @@ func TestWriteCompose_MockChainService(t *testing.T) {
 	require.Equal(t, 2, strings.Count(text, "- versiond-pool"),
 		"only the sticky pair should resolve through the router pool")
 	require.Equal(t, 2, strings.Count(text, "DEVSHARD_STORAGE_MODE: postgres"))
-	require.Contains(t, text, "DEVSHARD_STORAGE_MODE: sqlite")
+	require.Contains(t, text, "DEVSHARD_STORAGE_MODE: hybrid",
+		"solo shares PG sessions/leases so HA can warm and citest can observe pending")
+	require.NotContains(t, text, "DEVSHARD_STORAGE_MODE: sqlite")
+	require.Equal(t, 3, strings.Count(text, "PGHOST:"),
+		"HA pair + solo all get PGHOST")
 	require.Contains(t, text, "DEVSHARD_VALIDATION_LEASE_TTL")
 	require.Contains(t, text, "DEVSHARD_VALIDATION_RETRY_INTERVAL")
 	require.Contains(t, text, "DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE")
 	require.Contains(t, text, "DEVSHARD_TESTENV_PAYLOAD_HTTP_STATUS")
 	require.Contains(t, text, "DEVSHARD_TESTENV_PAYLOAD_FAULT_VALIDATOR")
-	require.Contains(t, text, "devshardctl:")
+	require.Contains(t, text, "gateway:")
 	require.Contains(t, text, "DEVSHARD_PRIVATE_KEY")
-	require.Contains(t, text, "DEVSHARD_ESCROW_ID")
 	require.Contains(t, text, "DEVSHARD_PUBLIC_API")
 	require.Contains(t, text, "DEVSHARD_CHAIN_GRPC")
 	require.Contains(t, text, "DEVSHARD_CHAIN_RPC")
 	require.Contains(t, text, "NODE_RPC_URL")
-	require.Contains(t, text, "DEVSHARD_NODE_MANAGER_ADDR")
+	require.Contains(t, text, "LOG_FORMAT: ${LOG_FORMAT:-json}")
+	require.Contains(t, text, "DEVSHARD_OTEL_ENABLED: ${TESTENV_OTEL_ENABLED:-false}")
+	require.Contains(t, text, "OTEL_ENDPOINT: ${TESTENV_OTEL_ENDPOINT:-}")
+	require.NotContains(t, text, "DEVSHARD_LOG_PAYLOADS")
 	require.NotContains(t, text, "DEVSHARD_TX_QUERY_REST")
 	require.NotContains(t, text, "DEVSHARD_CHAIN_REST:")
 	require.NotContains(t, text, "MOCK_CHAIN_REST")
 	require.NotContains(t, text, ":1317")
 	require.Contains(t, text, "/health")
-	require.Contains(t, text, "DEVSHARD_MODEL")
-	require.Contains(t, text, "DEVSHARD_GATEWAY_HOST_PING_DISABLED")
+	require.Contains(t, text, "DEVSHARD_GATEWAY_HOST_PING_ENABLED")
 	require.Contains(t, text, "DEVSHARD_GATEWAY_HOST_PING_INTERVAL")
 	require.Contains(t, text, "DEVSHARD_GATEWAY_HOST_PING_TIMEOUT")
 	require.Contains(t, text, "DEVSHARD_GATEWAY_HOST_PING_CONCURRENCY")
-	require.Contains(t, text, "/v1/status")
+	require.Contains(t, text, "/healthz")
+}
+
+func TestWriteCompose_MLNodesPool(t *testing.T) {
+	dir := t.TempDir()
+	cfg := defaultConfig()
+	cfg.MLNodes = 2
+	require.NoError(t, fillConfig(cfg))
+	require.Equal(t, 2, cfg.ResolvedMLNodes())
+
+	outPath := filepath.Join(dir, "docker-compose.yml")
+	require.NoError(t, writeCompose(cfg, outPath))
+
+	body, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	text := string(body)
+	require.Contains(t, text, "mock-openai-0:")
+	require.Contains(t, text, "mock-openai-1:")
+	require.Contains(t, text, "MOCK_ML_NODES:")
+	require.Contains(t, text, "mock-openai-0=http://mock-openai-0:")
+	require.Contains(t, text, "mock-openai-1=http://mock-openai-1:")
+	require.Contains(t, text, fmt.Sprintf("%d:%d", cfg.MockOpenAI.HTTPPort, cfg.MockOpenAI.HTTPPort))
+	require.Contains(t, text, fmt.Sprintf("%d:%d", cfg.MockOpenAI.HTTPPort+1, cfg.MockOpenAI.HTTPPort))
+	require.NotContains(t, text, "\n  mock-openai:\n")
+}
+
+// TestWriteCompose_MockDapiObservabilityEnv pins the T5 knobs on mock-dapi:
+// without them the dapi hop never exports spans or JSON logs, and C8 cannot
+// see a third service on the trace.
+func TestWriteCompose_MockDapiObservabilityEnv(t *testing.T) {
+	dir := t.TempDir()
+	cfg := defaultConfig()
+	require.NoError(t, fillConfig(cfg))
+
+	outPath := filepath.Join(dir, "docker-compose.yml")
+	require.NoError(t, writeCompose(cfg, outPath))
+
+	body, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(body, &compose))
+
+	env := compose.Services["mock-dapi"].Environment
+	require.NotEmpty(t, env, "mock-dapi service missing from generated compose")
+	require.Equal(t, "${TESTENV_OTEL_ENABLED:-false}", env["DEVSHARD_OTEL_ENABLED"])
+	require.Equal(t, "${TESTENV_OTEL_ENDPOINT:-}", env["OTEL_ENDPOINT"])
+	require.Equal(t, "${LOG_FORMAT:-json}", env["LOG_FORMAT"])
+}
+
+func TestWriteCompose_ContentionProfilesEnv(t *testing.T) {
+	dir := t.TempDir()
+	cfg := defaultConfig()
+	cfg.Versiond.EnableContentionProfiles = true
+	require.NoError(t, fillConfig(cfg))
+
+	outPath := filepath.Join(dir, "docker-compose.yml")
+	require.NoError(t, writeCompose(cfg, outPath))
+
+	body, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(body, &compose))
+	require.Equal(t, "true", compose.Services["versiond-0"].Environment["DEVSHARD_ENABLE_CONTENTION_PROFILES"])
+	require.Equal(t, "true", compose.Services["gateway"].Environment["DEVSHARD_ENABLE_CONTENTION_PROFILES"])
+}
+
+func TestWriteCompose_GatewayRunsCmdGateway(t *testing.T) {
+	dir := t.TempDir()
+	cfg := defaultConfig()
+	cfg.Versiond.EnableContentionProfiles = true
+	require.NoError(t, fillConfig(cfg))
+
+	outPath := filepath.Join(dir, "docker-compose.yml")
+	require.NoError(t, writeCompose(cfg, outPath))
+
+	body, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	var compose struct {
+		Services map[string]struct {
+			Build struct {
+				Target string `yaml:"target"`
+			} `yaml:"build"`
+			Image       string            `yaml:"image"`
+			Entrypoint  []string          `yaml:"entrypoint"`
+			Environment map[string]string `yaml:"environment"`
+			Healthcheck struct {
+				Test []string `yaml:"test"`
+			} `yaml:"healthcheck"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(body, &compose))
+	gateway := compose.Services["gateway"]
+	require.Equal(t, "gateway-runtime", gateway.Build.Target)
+	require.Equal(t, "devshard-gateway:latest", gateway.Image)
+	require.Equal(t, []string{"gateway"}, gateway.Entrypoint)
+	require.Equal(t, "${TESTENV_USER_PRIVATE_KEY}", gateway.Environment["GATEWAY_ESCROW_KEY"])
+	require.Equal(t, "true", gateway.Environment["DEVSHARD_ENABLE_CONTENTION_PROFILES"])
+	require.Equal(t, "false", gateway.Environment["DEVSHARD_ESCROW_ROTATION_ENABLED"])
+	require.NotContains(t, gateway.Environment, "DEVSHARD_ESCROW_ID")
+	require.Contains(t, gateway.Healthcheck.Test[len(gateway.Healthcheck.Test)-1], "/healthz")
+
+	var seeds []map[string]string
+	require.NoError(t, json.Unmarshal([]byte(gateway.Environment["DEVSHARDS_JSON"]), &seeds))
+	require.Equal(t, []map[string]string{{
+		"id":              config.PrimaryEscrowID(cfg),
+		"model":           config.PrimaryModelID(cfg),
+		"private_key_env": "GATEWAY_ESCROW_KEY",
+	}}, seeds)
+}
+
+func TestWriteCompose_PerParticipantPostgres(t *testing.T) {
+	dir := t.TempDir()
+	cfg := defaultConfig()
+	cfg.Postgres.PerParticipant = true
+	require.NoError(t, fillConfig(cfg))
+
+	outPath := filepath.Join(dir, "docker-compose.yml")
+	require.NoError(t, writeCompose(cfg, outPath))
+
+	body, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(body, &compose))
+	require.Contains(t, compose.Services, "devshard-postgres-versiond-0")
+	require.Contains(t, compose.Services, "devshard-postgres-versiond-2")
+	require.NotContains(t, compose.Services, "devshard-postgres-versiond-1")
+	require.NotContains(t, compose.Services, "devshard-postgres")
+	for host, want := range map[string]string{
+		"versiond-0": "devshard-postgres-versiond-0",
+		"versiond-1": "devshard-postgres-versiond-0",
+		"versiond-2": "devshard-postgres-versiond-2",
+	} {
+		require.Equal(t, want, compose.Services[host].Environment["PGHOST"], host)
+	}
+	require.Equal(t, "postgres", compose.Services["versiond-1"].Environment["DEVSHARD_STORAGE_MODE"])
+	require.Equal(t, "hybrid", compose.Services["versiond-2"].Environment["DEVSHARD_STORAGE_MODE"])
 }
 
 func TestWriteCompose_SingleMode_FilePayloadFallback(t *testing.T) {
@@ -466,6 +627,7 @@ func TestWriteCompose_EnvFile(t *testing.T) {
 	text := string(body)
 	require.Contains(t, text, "TESTENV_USER_PRIVATE_KEY="+cfg.User.PrivateKeyHex)
 	require.Contains(t, text, "TESTENV_CHAIN_ID="+cfg.ChainID)
+	require.Contains(t, text, "LOG_FORMAT=json")
 }
 
 func TestFillConfig_MaterializesKeyrings(t *testing.T) {

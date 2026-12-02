@@ -1,9 +1,8 @@
 # Stack citest scenarios
 
-Implemented Go integration tests for the devshard testenv v2 stack. Most scenarios
-boot a real Docker Compose stack (mock-chain, mock-dapi, mock-openai, versiond × 2,
-versiond-router, devshardctl, Postgres) and assert production-like behaviour end to end.
-The unjoined-router scenario uses two separate Compose projects, described below.
+Most Go integration tests boot a real Docker Compose stack with mock-chain,
+mock-dapi, mock-openai, two versionds, versiond-router, gateway, and Postgres.
+The unjoined-router scenario uses two separate Compose projects.
 
 **Design history:** [`testenv-v2-plan.md`](./testenv-v2-plan.md) (planning doc; scenarios below are what shipped).
 
@@ -16,7 +15,7 @@ The unjoined-router scenario uses two separate Compose projects, described below
 | **mock-openai** | OpenAI-compatible ML upstream for devshardd after `AcquireMLNode` |
 | **versiond-0 / versiond-1** | Supervise linux **devshardd** child (protocol `v2`); both load the **same** `KEY_NAME` (HA participant `hosts[0]`) |
 | **versiond-router** | Sticky HAProxy (consistent hash on session id, per-version health-checked pools) |
-| **devshardctl** | Gateway (`/v1/chat/completions`, `/v1/status`) |
+| **gateway** | Gateway (`/v1/chat/completions`, `/v1/status`) |
 | **devshard-postgres** | Shared payload store (required for 2× versiond) |
 
 Citest uses an **isolated config** (subnet `172.31.0.0/24`) and lets Docker assign
@@ -42,6 +41,7 @@ make citest-versiond-rolling-update
 make citest-versiond-host-evacuation
 make citest-versiond-warm-cutover  # v5 warm-cutover boot + overlap swap
 make citest-escrow-longpoll       # escrow long-poll warm (rebuilds devshardd)
+make citest-ml-nodes              # multi mock-openai pool + per-node fault
 make citest-adversarial           # Phase 9 A1–A5 (A5 is 3-host)
 make citest-host-ping             # gateway host-ping e2e (rebuilds devshardd)
 make citest-height-sync           # height-sync cadence + host-claim overlays (rebuilds devshardd)
@@ -61,6 +61,10 @@ TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run TestParamsLongPoll -v -t
 
 Wrapper script: [`scripts/run-stack-citest.sh`](../scripts/run-stack-citest.sh).
 
+No-proxy grid, pinned baseline versiond versus this tree, JSON and Connect HTTP/1.1:
+[`scripts/run-noproxy-baseline-current-citest-grid.sh`](../scripts/run-noproxy-baseline-current-citest-grid.sh).
+See [No-proxy baseline versus current](#no-proxy-baseline-versus-current).
+
 CI: `workflow_dispatch` with `integration: true`, or PR comment `/run-testenv`
 (OWNER/MEMBER). The `devshard testenv` workflow discovers the runnable suites via
 `make -C devshard/testenv list-citest-targets` and fans them out into a GitHub
@@ -77,7 +81,7 @@ picked up automatically (no workflow edit). For a local sequential subset, use
 | **Unjoined router fleet** | Two routers on a separate network agree on explicit versiond endpoints and failover | `TestUnjoinedRouterFleet` |
 | **Params long-poll** | Governance patch wakes `GetRuntimeConfig` | `TestParamsLongPoll` |
 | **Epoch switch** | Epoch advance fast-forwards chain + bumps epoch in long-poll | `TestEpochSwitch` |
-| **Gateway chat** | devshardctl → router → devshardd → mock-openai (stream + non-stream) | `TestGatewayChat` |
+| **Gateway chat** | gateway → router → devshardd → mock-openai (stream + non-stream) | `TestGatewayChat` |
 | **Versiond failover** | Stop → first-502 failover to survivor | `TestVersiondStickySessionFailover` |
 | **Versiond restart persistence** | Restart preserves the gateway session | `TestVersiondRestartSessionPersistence` |
 | **HA stale standby catch-up** | Sticky primary advances PG, stop it; stale standby catch-up without `23505` | `TestHAStaleStandbyCatchupIdempotent` |
@@ -89,9 +93,14 @@ picked up automatically (no workflow edit). For a local sequential subset, use
 | **Versiond warm cutover** | v5 boot serves while recovery drains; overlap swap waits for `recovery_complete` then publishes | `TestVersiondWarmCutoverBoot`, `TestVersiondWarmCutoverOverlapWaitsThenServes` |
 | **Versiond host evacuation** | Router withdrawal, SSE completion, survivor recovery and readiness-gated rejoin | `TestVersiondHostEvacuation` |
 | **Escrow long-poll warm** | DAPI escrow-created host event → devshardd `escrow_cache` prefetch → first inference binds from cache with the live escrow query faulted | `TestEscrowLongPollWarmWithoutInferenceNode` |
+| **ML node pool** | N mock-openai instances behind mock-dapi `AcquireMLNode`; a fault on one node leaves the others healthy | `TestMLNodePool_PerNodeFault` |
 | **Host ping** | Gateway host-ping target set + metrics (unused → chat → ping tier → deactivate); kill switch; probe outage does not quarantine | `TestHostPing`, `TestHostPingKillSwitch` |
-| **Height-sync cadence** | Two chats seed `F` (§10.3.1), then quiet `Interval` → `heartbeat_opened`; one host stopped; peer-matrix opt-in | `TestContainerE2E_HeightSync_QuietEscrowHeartbeat`, `…OneHostStopped`, `…PeerMatrixOptIn` |
+| **Height-sync cadence** | Two chats seed `F` (§10.3.1), then quiet `Interval` → `heartbeat_opened`; one host stopped | `TestContainerE2E_HeightSync_QuietEscrowHeartbeat`, `…OneHostStopped` |
 | **Height-sync host claims** | Solo oracle overlay: lag / future `\|Δ\|>D` / fabricated `H+1`; chat 200; detection logs + spread | `TestContainerE2E_HeightSync_HostLowerHeightAutoAligns`, `…HostFutureHeightBeyondD`, `…HostFabricatedHashInsideD` |
+| **Baseline smoke** | Pinned 0.2.15-v5 versiond/router, this child, RPC off, no proxy | `TestBaselineSmoke` |
+| **Peer RPC chat** | Gateway chat over Connect HTTP/1.1; child counts Attach and Chat | `TestPeerRPCChat` |
+| **Peer RPC HA session** | Two escrows hashed to different children both seed and chat; one stateless token admits on both | `TestPeerRPCHASessionSpread` |
+| **Mixed fleet** | versiond-0 on 0.2.15-v5, versiond-1 and router on this tree, RPC on, both `:8080` HTTP/1.1 | `TestMixedFleetNoProxy` |
 
 Source files under `devshard/testenv/citest/` use the same behavior-oriented
 names. Versiond failover and restart persistence intentionally remain separate
@@ -119,12 +128,117 @@ Full plan: [`chain-transport-consolidation.md`](./chain-transport-consolidation.
 
 | ID | Name | What we validate | Test | Status |
 |----|------|------------------|------|--------|
-| **G1** | gRPC escrow create | devshardctl creates escrow via `common/chain/tx` + mock-chain gRPC; escrow visible on gRPC `DevshardEscrow` query | `TestG1_GatewayEscrowCreateGRPC` | ✅ |
-| **G2** | gRPC escrow read | Gateway reads escrow fields via gRPC bridge (no `RESTBridge` / LCD) | `TestG2_GatewayEscrowReadGRPC` | ✅ |
-| **G3** | Chat without LCD | Gateway chat with compose omitting `DEVSHARD_CHAIN_REST` and `DEVSHARD_TX_QUERY_REST` | `TestG3_GatewayChatGRPCOnly` | ✅ |
-| **G4** | REST removed gate | Static test: no `NewRESTBridge` / `RESTChainTxClient` in devshardctl | `TestG4_NoRESTChainClientsInGatewayProduction` | ✅ |
+| **G1** | gRPC escrow create | An escrow is created via `common/chain/tx` + mock-chain gRPC; escrow visible on gRPC `DevshardEscrow` query | `TestGatewayEscrowCreateGRPC` | ✅ |
+| **G2** | gRPC escrow read | Gateway reads escrow fields via gRPC bridge (no `RESTBridge` / LCD) | `TestGatewayEscrowReadGRPC` | ✅ |
+| **G3** | Chat without LCD | Gateway chat with compose omitting `DEVSHARD_CHAIN_REST` and `DEVSHARD_TX_QUERY_REST` | `TestGatewayChatGRPCOnly` | ✅ |
 
 Run: `make citest-grpc-transport` from `devshard/testenv/`.
+
+### No-proxy baseline versus current
+
+Peer RPC on the default compose. No `proxy` overlay; `DEVSHARD_RPC_H2_UPGRADE=false`
+keeps every cell on Connect over HTTP/1.1. HTTP/2 and native gRPC are not in
+this grid. Checklist:
+[`grpc-transport-phase6-plan.md`](../../docs/grpc-transport-phase6-plan.md) §8.2.
+
+| Column | versiond + router | Client |
+|--------|-------------------|--------|
+| **B1 JSON** | `devshard-versiond:0.2.15-v5` and `devshard-versiond-router:0.2.15-v5` | JSON ops GETs (Connect stays mounted) |
+| **B1+RPC** | same pin | Connect HTTP/1.1 on `versiond-router:8080` |
+| **N0 JSON** | this tree (`:latest`) | JSON |
+
+Peer RPC on this tree’s versiond and router is HTTP/2 by default, on
+`versiond-router:8080` directly or through the proxy overlay (plan §8.4).
+This grid forces HTTP/1.1 and so does not run that dial.
+
+RPC-on cells set:
+
+```text
+DEVSHARD_RPC_ENDPOINTS=signatures,mempool,diffs,gossip,repair,height-sync,verify-timeout,verify-error-miss,challenge-receipt,payload,chat
+```
+
+| Scenario | What we validate | Test | Run |
+|----------|------------------|------|-----|
+| **Baseline smoke** | Old hop + this child boots; router `/healthz`; gateway chat; record `GET /devshard/stats/rpc` | `TestBaselineSmoke` | `make citest-baseline-smoke` |
+| **Peer RPC chat** | Non-stream and SSE chat; child `Attach` and `Chat` counters | `TestPeerRPCChat` | `make citest-peerrpc-chat` |
+| **Peer RPC HA session** | Height seed and chat on two escrows that hash to different children. Every child checks the same HMAC token with its derived key | `TestPeerRPCHASessionSpread` | `make citest-peerrpc-ha-session` |
+| **HAProxy idle h2** | On `haproxy-rpc.cfg`, PING alone does not hold an idle h2 connection past `timeout http-keep-alive`; the client redials. An open Watch-style stream holds the one TCP | `TestProxyHAProxy_H2IdleConnection` | `make citest-proxy-h2-idle` |
+| **Mixed fleet** | versiond-0 pinned to 0.2.15-v5, versiond-1 and the router this tree; Chat+Attach; both images' `/{version}/healthz` | `TestMixedFleetNoProxy` | `make citest-mixed-fleet` |
+
+Height-sync and payload withholding use `citest-height-sync` and
+`citest-payload-withholding`. B1+RPC turns peer RPC on for those targets.
+
+The three columns over the existing `citest-*` suites, plus chat and the HA
+session on B1+RPC, are one sequential run:
+
+```bash
+cd devshard/testenv
+./scripts/run-noproxy-baseline-current-citest-grid.sh
+```
+
+Each cell is one line in
+[`grpc-transport-phase6-8.2-results.txt`](../../docs/grpc-transport-phase6-8.2-results.txt)
+(`B1-JSON citest-stack PASS`). A `PASS` or `EXPECTED-FAIL` line is skipped on
+the next run. A `FAIL` line is retried. `citest-baseline-smoke` and `citest-mixed-fleet` are separate
+targets; they are not inside the grid script.
+
+### Proxy overlay hop (§8.3)
+
+Peer RPC on this tree’s versiond and router, through `proxy:8080`, the same
+port that carries JSON and healthz. The second half of the test makes the
+proxy reset the HTTP/2 preface and requires the same peers to continue over
+Connect on HTTP/1.1 through that port.
+
+```bash
+cd devshard/testenv
+./scripts/run-peerrpc-overlay-citest.sh
+```
+
+`TestPeerRPCOverlayHop` (`make citest-peerrpc-overlay`).
+
+### Peer RPC parity (§8.4)
+
+Same chat and the same `GetSignatures` / `GetDiffs` read on one overlay stack.
+The gateway is the chat client: JSON on `:8080`, Connect over HTTP/2, then native gRPC.
+Unary reads use the escrow user key against the published router and `proxy` ports.
+
+```bash
+cd devshard/testenv
+./scripts/run-peerrpc-parity-citest.sh
+```
+
+`TestPeerRPCParity` (`make citest-peerrpc-parity`).
+
+### Peer RPC rate limits (§9)
+
+R1–R2 on the 0.2.15-v5 pin (Connect over HTTP/1.1, no proxy). R3–R7 on the
+current-image overlay, with the child budget and proxy zones lowered in that
+stack only. R8 checks both stacks at the default ceilings.
+
+```bash
+cd devshard/testenv
+./scripts/run-peerrpc-limits-citest.sh
+```
+
+`TestPeerRPCLimitsNoProxy` and `TestPeerRPCLimitsOverlay` (`make citest-peerrpc-limits`).
+
+### HTTP/2 suite rerun (§9.1)
+
+The §8.2 suite list on this tree’s versiond and versiond-router, with
+`TESTENV_PROXY_OVERLAY=1` and Connect over HTTP/2 on `proxy:8080`, the
+pooled InferenceUrl. Rate limits stay at the defaults. A solo participant
+(`http://versiond-N:8080`) keeps dialing that host directly, on h2c. The
+0.2.15-v5 pin and native gRPC are not in this grid.
+
+```bash
+cd devshard/testenv
+./scripts/run-h2-overlay-citest-grid.sh
+```
+
+Each cell is one line in
+[`grpc-transport-phase6-9.1-results.txt`](../../docs/grpc-transport-phase6-9.1-results.txt)
+(`H2 citest-stack PASS`). A `PASS` line is skipped on the next run. A `FAIL`
+line is retried.
 
 ---
 
@@ -140,10 +254,8 @@ service boundary responds.
    - mock-chain RPC `/health`
    - mock-dapi `/healthz` and `/v1/epochs/latest`
    - versiond-router `/healthz`
-   - devshardctl `/v1/status`
-3. `stack.RequireServicesRunning` — `docker compose ps` shows `mock-chain`, `mock-dapi`,
-   `mock-openai`, `versiond-router`, `devshardctl`, `devshard-postgres`, `versiond-0`,
-   `versiond-1` running.
+   - gateway `/v1/status`
+3. `stack.RequireServicesRunning` — `docker compose ps` shows `mock-chain`, `mock-dapi`, `mock-openai`, `versiond-router`, `gateway`, `devshard-postgres`, `versiond-0`, `versiond-1` running.
 
 **Pass criteria:** All health endpoints return 2xx; all listed containers running. Implies
 devshardd children started under versiond (protocol `v2`, chain dial to mock-chain).
@@ -400,9 +512,9 @@ bail-out). The testenv suite pins the end-to-end effect: the wait returns and th
 swap completes. With the testenv's empty journal the wait is sub-second, so the
 suite does not assert a measurable wait duration.
 
-Run: `make citest-versiond-warm-cutover` from `devshard/testenv/`. Also matched by
-the `citest-stack` pattern (`Versiond.*`); skips if the linux `devshardd` binary
-is absent (run `make build-devshardd` first).
+Run: `make citest-versiond-warm-cutover` from `devshard/testenv/`. Not part of
+`citest-stack`. Skips if the linux `devshardd` binary is absent (run
+`make build-devshardd` first).
 
 Tests: `TestVersiondWarmCutoverBoot`,
 `TestVersiondWarmCutoverOverlapWaitsThenServes`.
@@ -548,18 +660,17 @@ see new epoch. Covers CometBFT RPC face (3b) + params notification path used at 
 
 ## Gateway chat
 
-**What we test:** Full **MVP+ chat path**: devshardctl creates/uses escrow, routes through
-sticky versiond-router to devshardd, which calls mock-openai — **non-stream and SSE stream**.
+**What we test:** Full **MVP+ chat path**: the gateway uses its seeded escrow, routes through sticky versiond-router to devshardd, which calls mock-openai — **non-stream and SSE stream**.
 
 **How:**
 
 1. Boot the standard stack; wait gateway `/v1/status` and devshardd health via router
    `/{version}/healthz`.
-2. `POST /v1/chat/completions` on devshardctl (pooled chat, `stream=false`) with test API key.
+2. `POST /v1/chat/completions` on the gateway (pooled chat, `stream=false`) with test API key.
 3. Assert HTTP 200 and mock-openai deterministic assistant content/role.
 4. Repeat with `stream=true`; assemble SSE chunks; assert same mock-openai content shape.
 
-On failure, dumps logs for `devshardctl`, `versiond-0`, `versiond-1`, `mock-openai`.
+On failure, dumps logs for `gateway`, `versiond-0`, `versiond-1`, `mock-openai`.
 
 **Pass criteria:** Both stream modes return 200 with expected mock-openai payload. Escrow
 create/settle uses mock-chain gRPC only (see **G3** in
@@ -596,9 +707,7 @@ surviving session keeps working. Mid-stream SSE after StartConfirm is **not** sp
 
 ### Versiond restart persistence
 
-**What we test:** The **versiond → devshardd → router → gateway** stack survives versiond
-restarts without losing the active escrow session or regressing nonce/state. `devshardctl`
-stays up; restarted devshardd children recover from Postgres.
+**What we test:** The **versiond → devshardd → router → gateway** stack survives versiond restarts without losing the active escrow session or regressing nonce/state. The gateway stays up; restarted devshardd children recover from Postgres.
 
 **Test:** `TestVersiondRestartSessionPersistence` (`citest/versiond_restart_persistence_test.go`)
 
@@ -694,10 +803,13 @@ alignment (`INVALID(height_regression)`) stays a unit pin.
 | Suite | Command | Scenarios |
 |-------|---------|-----------|
 | Height-sync | `make citest-height-sync` | Cadence, dapi pause, host claims A/B/C ([`heightsync_host_claims.feature`](../scenarios/heightsync_host_claims.feature)) |
-| gRPC transport | `make citest-grpc-transport` | G1–G4 ✅ ([`chain-transport-consolidation.md`](./chain-transport-consolidation.md)) |
+| gRPC transport | `make citest-grpc-transport` | G1–G3 ✅ ([`chain-transport-consolidation.md`](./chain-transport-consolidation.md)) |
 | Adversarial | `make citest-adversarial` | A1–A5 (fault injection on mock-openai / mock-chain) |
-| Observability | `make citest-observability` | O1 Jaeger + Loki + host histogram scrape (isolated overlay) |
+| Observability | `make citest-observability` | Profile smoke, trace↔log correlation, jaeger-promtail regression, and the mock-dapi hop — see [`gateway-tracing.md`](../../docs/gateway-tracing.md) |
+| Observability (node-selection hop only) | `make citest-dapi-correlation` | Gateway, host, and mock-dapi share one trace; subset of `citest-observability` |
+| ML node pool | `make citest-ml-nodes` | Per-node ML fault targeting |
 | Gateway smoke | `TESTENV_GATEWAY_SMOKE=1` | Phase 7 wiring without full citest tag |
+| No-proxy baseline versus current | [`scripts/run-noproxy-baseline-current-citest-grid.sh`](../scripts/run-noproxy-baseline-current-citest-grid.sh) | B1 JSON, B1+RPC HTTP/1.1, N0 JSON; no `proxy` |
 
 See [`README.md`](../README.md) for adversarial and observability detail.
 
@@ -706,10 +818,9 @@ See [`README.md`](../README.md) for adversarial and observability detail.
 **What we test:** `common/chain/tx` creates a devshard escrow via mock-chain gRPC
 (`BroadcastTx` + `GetTx` + auth `Account` query) — no LCD for the tx path.
 
-**How:** `TestG1_GatewayEscrowCreateGRPC` boots the standard stack, dials mock-chain gRPC,
-calls `chaintx.CreateDevshardEscrow`, queries `DevshardEscrow` on gRPC.
+**How:** `TestGatewayEscrowCreateGRPC` boots the mock-chain stack, dials mock-chain gRPC, calls `chaintx.CreateDevshardEscrow`, queries `DevshardEscrow` on gRPC.
 
-**Run:** `make citest-grpc-transport` (or `-run TestG1_`).
+**Run:** `make citest-grpc-transport` (or `-run TestGatewayEscrowCreateGRPC`).
 
 ---
 
@@ -717,7 +828,7 @@ calls `chaintx.CreateDevshardEscrow`, queries `DevshardEscrow` on gRPC.
 
 **What we test:** Escrow read via `bridge.GRPCBridge` / `common/chain.Client` against dockerized mock-chain (no LCD).
 
-**Test:** `TestG2_GatewayEscrowReadGRPC` — boots mock-chain only, reads escrow `1` via gRPC.
+**Test:** `TestGatewayEscrowReadGRPC` — boots mock-chain only, reads escrow `1` via gRPC.
 
 ---
 
@@ -725,23 +836,11 @@ calls `chaintx.CreateDevshardEscrow`, queries `DevshardEscrow` on gRPC.
 
 **What we test:** Gateway chat (non-stream + SSE) with gRPC-only chain transport.
 
-**How:** `TestG3_GatewayChatGRPCOnly` — full standard stack with
-`docker compose up --build`; the compose gate asserts that devshardctl has no
-`DEVSHARD_CHAIN_REST` or `DEVSHARD_TX_QUERY_REST`.
+**How:** `TestGatewayChatGRPCOnly` — full standard stack with `docker compose up --build`; the compose gate asserts that the gateway has no `DEVSHARD_CHAIN_REST` or `DEVSHARD_TX_QUERY_REST`.
 
 **Pass criteria:** Non-stream + stream chat return 200.
 
-**Run:** `make citest-grpc-transport` (or `-run TestG3_`).
-
----
-
-## G4 — REST removed gate ✅
-
-**What we test:** Production gateway code must not call REST chain clients.
-
-**How:** `TestG4_NoRESTChainClientsInGatewayProduction` scans non-test `.go` files in `devshard/cmd/devshardctl`.
-
-**Pass criteria:** Test fails if `NewRESTBridge` or `NewRESTChainTxClient` appear in production paths.
+**Run:** `make citest-grpc-transport` (or `-run TestGatewayChatGRPCOnly`).
 
 ---
 
@@ -800,7 +899,7 @@ request-time round-trip through the escrow fetch path.
   appends an event.
 - mock-chain can fault the `DevshardEscrow` query
   (`POST /testenv/escrow-query-fault`) to simulate the request-time escrow
-  fetch path being down.
+  fetch path being down; `{absent:true}` instead answers `found=false` for every escrow, as a node behind the create height does.
 
 **How:** `TestEscrowLongPollWarmWithoutInferenceNode`
 
@@ -818,6 +917,25 @@ request-time round-trip through the escrow fetch path.
 inference succeeds with the live escrow query faulted.
 
 **Run:** `make citest-escrow-longpoll` (rebuilds `devshardd`; or `-run TestEscrowLongPollWarm`).
+
+---
+
+## ML node pool — per-node fault targeting
+
+**What we test:** the stack can express one ML node broken while the others stay healthy.
+`ml_nodes: N` in the citest config makes `gencompose` emit `mock-openai-0…N-1`, and mock-dapi
+hands them out through real `AcquireMLNode` node ids.
+
+**How:** `TestMLNodePool_PerNodeFault`
+
+1. `harness.BootMLNodePoolStack` with `ml_nodes: 2`; wait for stack health.
+2. Two `AcquireMLNode` calls return distinct `NodeId`s, then both locks are released.
+3. A latency fault applies to `mock-openai-1` only. Chat against node-0 stays fast; node-1 is slow.
+4. Stopping `mock-openai-1` leaves node-0 serving `/healthz`.
+
+**Pass criteria:** distinct node ids per acquire; fault and stop stay on the targeted instance.
+
+**Run:** `make citest-ml-nodes` (or `-run TestMLNodePool_`).
 
 ---
 
@@ -848,15 +966,11 @@ pattern and **no `t.Parallel()`**.
 **Can run in parallel (only across isolated hosts / CI runners, or if
 `network.subnet` + `base_ip` are parameterized per stack):**
 
-- Distinct top-level scenarios that each `BootStack` are logically independent
-  (own project dir, own stack, Docker-assigned ports): `TestStackSmoke`,
-  `TestRouterStickiness`, `TestGatewayChat`, `TestEpochSwitch`,
-  `TestParamsLongPoll`, `TestLegacyVersionPinnedToSingleHost`, the `G1/G2/G3`,
-  `A1–A5`, `O1`, and **escrow long-poll warm**.
+- Distinct top-level scenarios that each `BootStack` are logically independent (own project dir, own stack, Docker-assigned ports): `TestStackSmoke`, `TestRouterStickiness`, `TestGatewayChat`, `TestEpochSwitch`, `TestParamsLongPoll`, `TestLegacyVersionPinnedToSingleHost`, the `G1/G2/G3`, `A1–A5`, the observability suite (`O1`, correlation, jaeger-promtail regression), `TestMLNodePool_PerNodeFault`, and **escrow long-poll warm**.
 - They are grouped into separate Makefile targets (`citest-stack`,
   `citest-validation-lease-race`, `citest-payload-withholding`, `citest-versiond-rolling-update`,
   `citest-adversarial`, `citest-grpc-transport`, `citest-observability`,
-  `citest-escrow-longpoll`) so CI can fan them out to **separate runners** — the
+  `citest-ml-nodes`, `citest-escrow-longpoll`) so CI can fan them out to **separate runners** — the
   supported form of parallelism today. CI enumerates these targets automatically
   with `make list-citest-targets` (excludes the `citest-images` /
   `citest-stack-build` helpers) and builds a GitHub Actions matrix from the list,

@@ -14,7 +14,7 @@ type OracleSource interface {
 	Stale() bool
 }
 
-// PeerTipCache is the peer-tip store used by courier-mode users (devshardctl).
+// PeerTipCache is the peer-tip store used by courier-mode users.
 type PeerTipCache interface {
 	MaxFresh(now time.Time, freshness time.Duration) *HeightSyncSection
 }
@@ -74,7 +74,7 @@ type PeerTipOracleSource struct {
 // NewPeerTipOracleSource constructs a courier-mode oracle from a peer-tip cache.
 func NewPeerTipOracleSource(cache PeerTipCache, freshness time.Duration) *PeerTipOracleSource {
 	if freshness <= 0 {
-		freshness = 60 * time.Second
+		freshness = DefaultOriginatorFreshness
 	}
 	return &PeerTipOracleSource{cache: cache, freshness: freshness, now: time.Now}
 }

@@ -25,8 +25,8 @@ func GrantMLOpsPermissionsCmd() *cobra.Command {
 This single transaction does TWO things:
 
   1. Grants authz permissions for all ML ops message types — the warm key can
-     submit start/finish inference, validations, PoC commits, BLS DKG messages,
-     reward claims, etc. on behalf of the cold account.
+     submit start/finish inference, validations, PoC commits, bootstrap-model
+     intents, BLS DKG messages, reward claims, etc. on behalf of the cold account.
 
   2. Grants a feegrant fee allowance from cold to warm — when the warm key
      signs a transaction, it sets the cold account as the fee_granter so fees
@@ -107,7 +107,7 @@ Note: Chain ID will be auto-detected from the chain if not specified with --chai
 
 type settlementFileJSON struct {
 	EscrowID string `json:"escrow_id"`
-	// "version" name is used for compatibility with devshardctl v1
+	// "version" is the settlement file's historical field name
 	StateRootAndProtocolVersion string                    `json:"version"`
 	StateRoot                   string                    `json:"state_root"`
 	Nonce                       uint64                    `json:"nonce"`
@@ -134,7 +134,7 @@ type slotSignatureJSON struct {
 func SettleDevshardEscrowCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "settle-devshard-escrow <settlement-file.json>",
-		Short: "Settle a devshard escrow using a settlement JSON file produced by devshardctl",
+		Short: "Settle a devshard escrow using a settlement JSON file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			clientCtx, err := client.GetClientTxContext(cmd)

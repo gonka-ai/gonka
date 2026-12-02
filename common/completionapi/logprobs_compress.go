@@ -13,7 +13,7 @@ const skipDecodeAboveBytes = 4 << 10
 var droppedLogprobFields = []string{"bytes", "logprob"}
 
 // fieldsNoValidatorReads are the serving engine's own bookkeeping. Nothing in validation reads them
-// and the gateway drops all three on arrival (internalStrippedFields, devshardctl/stream_rewrite.go),
+// and the gateway strips all three from every reply (clientStrippedFields in its filters package),
 // so the hashed payload carries them for nothing.
 var fieldsNoValidatorReads = []string{"token_ids", "prompt_token_ids", "prompt_logprobs"}
 
@@ -159,20 +159,25 @@ func streamedLineBody(line string) (string, bool) {
 	return body, true
 }
 
-func dropFields(node any, fields []string) {
+func dropFields(node any, fields []string) bool {
+	dropped := false
 	switch typed := node.(type) {
 	case map[string]any:
 		for _, field := range fields {
-			delete(typed, field)
+			if _, present := typed[field]; present {
+				delete(typed, field)
+				dropped = true
+			}
 		}
 		for _, child := range typed {
-			dropFields(child, fields)
+			dropped = dropFields(child, fields) || dropped
 		}
 	case []any:
 		for _, child := range typed {
-			dropFields(child, fields)
+			dropped = dropFields(child, fields) || dropped
 		}
 	}
+	return dropped
 }
 
 // compressLogprobsIn checks every position before it strips any, so a refused document is left as it arrived.

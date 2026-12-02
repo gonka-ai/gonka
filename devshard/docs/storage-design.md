@@ -1,8 +1,6 @@
 # Devshard Storage Design
 
-This document records the storage decisions for devshard session state. It is
-intentionally decision-focused: each section states the invariant, why it exists,
-and the operational consequence.
+This document records the storage decisions for the persistence planes of the host and dapi: session storage and payload storage. It is intentionally decision-focused: each section states the invariant, why it exists, and the operational consequence.
 
 ## Goals
 
@@ -115,9 +113,14 @@ window; if old files accumulate, startup work grows until pruning catches up.
 
 ### Storage Mode Selection
 
-Decision: session storage (`NewStorage`) and payload storage
-(`common/storage/payloads.Open`) share one mode knob, resolved by
-`common/storage/mode`:
+There are **two persistence planes**, both switched by the same knob:
+
+| Plane | What it stores | Code | Switch |
+| --- | --- | --- | --- |
+| **Session storage** | Per-escrow diffs, signatures, snapshots, validation obs (host/runtime) | `devshard/storage.NewStorage` | `DEVSHARD_STORAGE_MODE` |
+| **Payload storage** | Inference payloads (dapi) | `common/storage/payloads` | `DEVSHARD_STORAGE_MODE` |
+
+`DEVSHARD_STORAGE_MODE` is resolved by `common/storage/mode`:
 
 ```text
 DEVSHARD_STORAGE_MODE = sqlite | hybrid | postgres | auto   # default: auto
@@ -131,8 +134,8 @@ postgres.
 
 | Mode | Meaning |
 | --- | --- |
-| `sqlite` | Local only (SQLite sessions / file payloads). `PGHOST` is ignored. |
-| `hybrid` | Requires `PGHOST`. Postgres primary with local fallback / reconnect. |
+| `sqlite` | Local only. `PGHOST` is ignored (warned if set). |
+| `hybrid` | Requires `PGHOST`. Postgres primary; session storage may degrade locally while reconnecting. |
 | `postgres` | Requires `PGHOST`. Fail-closed Postgres-only (multi-instance / HA). |
 | `auto` (default) | Legacy-compatible derivation (below). |
 
@@ -143,6 +146,27 @@ postgres.
 
 Fail-closed multi-instance deployments must set `DEVSHARD_STORAGE_MODE=postgres`
 explicitly (compose overlays / gencompose do).
+
+#### Uniform wiring
+
+Every Postgres-capable plane calls `mode.Resolve()`:
+
+- `sqlite` → never opens Postgres, even if `PGHOST` is set (logged as ignored)
+- `hybrid` / `postgres` → require `PGHOST`
+- Session storage under `hybrid` is the exception: it may serve existing
+  SQLite-owned escrows and reject new creates while reconnecting (owner-only
+  degraded mode). That fallback is intentional and session-only.
+
+**Migration is part of the switch.** Whenever `hybrid` or `postgres` opens
+successfully, local SQLite state is imported into Postgres *before* the plane
+serves:
+
+| Plane | Import on Postgres open | Runtime SQLite fallback |
+| --- | --- | --- |
+| Session storage | `MigrateSQLiteSessions` (postgres mode quarantines `*.migrated.<ts>`) | Yes (hybrid degraded / owner-only) |
+| Payload storage | `MigrateFilePayloadsToPostgres` (postgres mode quarantines trees) | Hybrid reconnect semantics |
+
+Imports are idempotent: a non-empty-destination guard makes a second boot a no-op, and a Postgres destination that already holds state is never overwritten by a stale local file.
 
 #### `sqlite` and `hybrid` (flexible)
 
@@ -297,24 +321,13 @@ write into an HTTP 500. Conflicting bytes remain a hard error (real fork).
 
 See [proposals/ha-diff-persist-consistency.md](./proposals/ha-diff-persist-consistency.md).
 
-### Legacy Migration Is Resumable
+### Host Signatures Are Written Off The Session Lock
 
-Decision: `MigrateLegacySQLite` is idempotent at the migration layer; live
-`AppendDiff` is separately idempotent for identical replay (above). Migration
-still verifies already-copied rows against the source after a boot failure.
+Decision: a session keeps each host signature in memory and queues its `AddSignature` for a background writer (`user/signature_writer.go`). Past 4096 queued writes the caller writes its own before returning. A read of a nonce below the in-memory trim, and `Close`, wait for the queue to reach the store first.
 
-Why: Migration may resume after a partial copy; identity checks prevent silent
-forks when a destination row already exists.
+Why: the session lock serialises an escrow's dispatch, and a synchronous signature write held it for a disk round trip on every response.
 
-Consequence:
-
-- Existing destination session must match the resolved epoch.
-- Existing destination diff for a legacy nonce is verified against the legacy
-  row.
-- Missing signatures are replayed with `AddSignature`.
-- Conflicting copied data stops migration with an error.
-- The legacy DB is renamed only after all resolved sessions are copied or
-  verified.
+Consequence: a crash loses the signatures still queued; recovery asks the hosts for them again. A read of a trimmed nonce waits out the whole queue under the session lock.
 
 ### Escrow ID Is Pinned To One Version
 
@@ -539,6 +552,7 @@ down after boot.
   `503` without terminating devshardd; two successful probes restore readiness.
   Application-pool saturation is exposed separately and does not by itself
   change readiness.
+- Storage uses `common/storage/pgtimeouts`. `PG_OPERATION_TIMEOUT` default `2s` bounds each call (`0` disables). `PG_IMPORT_TIMEOUT` default `5m` bounds the SQLite-to-Postgres boot import. The devshard session pool keeps its own statement timeout of `5s` and lock timeout of `3s`.
 - Storage mode helpers and `.pg-bound`: `devshard/storage/storage_mode.go`.
 - Drain check: `HasSQLiteSessions(storeDir)` or presence of rows in `_meta.db` `escrow_epoch`.
 - Production retention is `retain=3`: current epoch plus two previous epochs.
@@ -557,7 +571,8 @@ down after boot.
 | DDL placement CI guard | `scripts/check-storage-ddl.sh` |
 | Hybrid backend | `devshard/storage/hybrid.go` |
 | Managed pruning | `devshard/storage/managed.go` |
-| Legacy data copy | `devshard/storage/migrate.go` |
 | Factory / mode selection | `devshard/storage/factory.go`, `storage_mode.go` |
+| Shared mode resolver | `common/storage/mode` |
+| Shared Postgres timeouts | `common/storage/pgtimeouts` |
 | dapi wiring | `decentralized-api/main.go` |
 | devshardd wiring | `decentralized-api/cmd/devshardd/main.go` |

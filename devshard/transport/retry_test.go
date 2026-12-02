@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,28 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
 
 	"devshard/host"
 	"devshard/internal/testutil"
 )
-
-func TestIsUndeclaredVersionError(t *testing.T) {
-	const catalogBody = "version v2 is not present in the governance routing catalog"
-	const staticBody = "version v5 is not declared in VERSIOND_VERSIONS on this router"
-
-	require.True(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, catalogBody, ""))
-	require.True(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, staticBody, ""))
-	require.True(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, "", DevshardErrorUndeclaredVersion))
-	require.True(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, "unrelated", "UNDECLARED_VERSION"),
-		"header match is case-insensitive")
-	require.False(t, IsUndeclaredVersionError(http.StatusNotFound, catalogBody, ""))
-	require.False(t, IsUndeclaredVersionError(http.StatusInternalServerError, catalogBody, DevshardErrorUndeclaredVersion),
-		"a host must not spoof catalog immunity on a non-503")
-	require.False(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, "nginx limit", ""))
-	require.False(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, "", DevshardErrorRequestsDisabled))
-	require.False(t, IsUndeclaredVersionError(http.StatusServiceUnavailable, "", ""))
-}
 
 func TestSkipCatalogQuarantine(t *testing.T) {
 	require.True(t, SkipCatalogQuarantine("/sessions/1/height-sync", http.StatusServiceUnavailable, DevshardErrorUndeclaredVersion))
@@ -41,25 +26,6 @@ func TestSkipCatalogQuarantine(t *testing.T) {
 	require.False(t, SkipCatalogQuarantine("/sessions/1/height-sync", http.StatusServiceUnavailable, ""))
 	require.False(t, SkipCatalogQuarantine("/sessions/1/height-sync", http.StatusServiceUnavailable, DevshardErrorRequestsDisabled))
 	require.False(t, SkipCatalogQuarantine("/sessions/1/height-sync", http.StatusNotFound, DevshardErrorUndeclaredVersion))
-}
-
-func TestUndeclaredVersionFromError(t *testing.T) {
-	catalog := &UpstreamStatusError{
-		StatusCode:    http.StatusServiceUnavailable,
-		Body:          "version v2 is not present in the governance routing catalog",
-		DevshardError: DevshardErrorUndeclaredVersion,
-	}
-	require.Equal(t, catalog, UndeclaredVersionFromError(fmt.Errorf("send: %w", catalog)))
-	routerOnly := &UpstreamStatusError{
-		StatusCode:  http.StatusServiceUnavailable,
-		RouterError: DevshardErrorUndeclaredVersion,
-	}
-	require.Equal(t, routerOnly, UndeclaredVersionFromError(routerOnly))
-	require.Nil(t, UndeclaredVersionFromError(&UpstreamStatusError{
-		StatusCode: http.StatusServiceUnavailable,
-		Body:       "nginx limit",
-	}))
-	require.Nil(t, UndeclaredVersionFromError(fmt.Errorf("dial: timeout")))
 }
 
 func TestIsRetryableNonInference(t *testing.T) {
@@ -79,6 +45,26 @@ func TestIsRetryableNonInference(t *testing.T) {
 		StatusCode: http.StatusNotFound,
 		Body:       "version v2 is not present in the governance routing catalog",
 	}), "catalog phrase on a non-503 is not retryable")
+}
+
+func TestIsRetryableNonInference_EscrowLookupLimitedFailsFast(t *testing.T) {
+	require.False(t, IsRetryableNonInference(&UpstreamStatusError{
+		StatusCode: http.StatusTooManyRequests, DevshardError: DevshardErrorEscrowLookupLimited,
+	}))
+	limited := connect.NewError(connect.CodeResourceExhausted, errors.New("too many escrow lookups"))
+	limited.Meta().Set(HeaderDevshardError, DevshardErrorEscrowLookupLimited)
+	require.False(t, IsRetryableNonInference(limited))
+	require.False(t, IsRetryableNonInference(fmt.Errorf("seed: %w", limited)))
+	require.True(t, IsRetryableNonInference(&UpstreamStatusError{
+		StatusCode: http.StatusServiceUnavailable, DevshardError: DevshardErrorEscrowLookupLimited,
+	}), "the code only changes a 429")
+}
+
+func TestIsEscrowLookupLimited(t *testing.T) {
+	require.True(t, IsEscrowLookupLimited(http.StatusTooManyRequests, DevshardErrorEscrowLookupLimited))
+	require.True(t, IsEscrowLookupLimited(http.StatusTooManyRequests, " ESCROW_LOOKUP_LIMITED "))
+	require.False(t, IsEscrowLookupLimited(http.StatusTooManyRequests, ""))
+	require.False(t, IsEscrowLookupLimited(http.StatusServiceUnavailable, DevshardErrorEscrowLookupLimited))
 }
 
 func TestHTTPClient_NonInferenceRetries503ThenObservesOnce(t *testing.T) {
@@ -208,12 +194,13 @@ func TestHTTPClient_InferenceObservesRouterUndeclaredHeader(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewHTTPClient(server.URL, "escrow-1", signer, ClientConfig{
-		InferenceTimeout: DefaultClientConfig().InferenceTimeout,
-		GossipTimeout:    DefaultClientConfig().GossipTimeout,
-		VerifyTimeout:    DefaultClientConfig().VerifyTimeout,
-		QueryTimeout:     DefaultClientConfig().QueryTimeout,
-		ParticipantKey:   "shared-host",
-		Admission:        admission,
+		AllowRetiredHTTPSession: true,
+		InferenceTimeout:        DefaultClientConfig().InferenceTimeout,
+		GossipTimeout:           DefaultClientConfig().GossipTimeout,
+		VerifyTimeout:           DefaultClientConfig().VerifyTimeout,
+		QueryTimeout:            DefaultClientConfig().QueryTimeout,
+		ParticipantKey:          "shared-host",
+		Admission:               admission,
 	})
 
 	_, err := client.Send(context.Background(), host.HostRequest{
@@ -282,12 +269,13 @@ func TestHTTPClient_Inference503IsNotRetried(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewHTTPClient(server.URL, "escrow-1", signer, ClientConfig{
-		InferenceTimeout: DefaultClientConfig().InferenceTimeout,
-		GossipTimeout:    DefaultClientConfig().GossipTimeout,
-		VerifyTimeout:    DefaultClientConfig().VerifyTimeout,
-		QueryTimeout:     DefaultClientConfig().QueryTimeout,
-		ParticipantKey:   "shared-host",
-		Admission:        admission,
+		AllowRetiredHTTPSession: true,
+		InferenceTimeout:        DefaultClientConfig().InferenceTimeout,
+		GossipTimeout:           DefaultClientConfig().GossipTimeout,
+		VerifyTimeout:           DefaultClientConfig().VerifyTimeout,
+		QueryTimeout:            DefaultClientConfig().QueryTimeout,
+		ParticipantKey:          "shared-host",
+		Admission:               admission,
 	})
 
 	_, err := client.Send(context.Background(), host.HostRequest{
