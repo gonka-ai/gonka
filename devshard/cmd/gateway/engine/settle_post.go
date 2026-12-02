@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// settle posts the chain vote for every nonce the race left unfinished. Execution
-// and refusal votes go on the schedule; a miss claim stays on the settle queue.
-// See race.md, "Timeout votes".
 func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegistration) {
 	plan := outcome.TimeoutPlan()
 	if len(plan) == 0 {
@@ -75,10 +72,6 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 	}
 }
 
-// reportUnscheduled records a step the schedule does not post. A planned vote whose poster has no
-// live schedule behind it stays unreported: the settle queue no longer carries it. A vote the
-// schedule refuses because the record closed since the plan is a skip, reported as the settle
-// queue's nonce-finished skip was.
 func (e *Engine) reportUnscheduled(step TimeoutStep, poster TimeoutPoster) {
 	scheduler, _ := poster.(voteScheduler)
 	if step.Post && poster != nil && (scheduler == nil || e.deps.Schedule == nil) {

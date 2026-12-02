@@ -61,8 +61,7 @@ func (v escrowVotes) Voteable(nonce uint64) bool {
 	return engine.NewSessionTimeouts(v.session.UserSession(), nil).Voteable(nonce)
 }
 
-// VoteKind classifies a posted vote by the record's status. A receipt does not
-// make a Pending nonce an execution: that refusal is in the owed-vote book.
+// VoteKind classifies a posted vote by the record's status.
 func (v escrowVotes) VoteKind(step engine.TimeoutStep) engine.ScheduledVote {
 	if v.schedule == nil || v.registry == nil || !step.Post || step.Kind != engine.SettleByVote {
 		return engine.ScheduleMiss
@@ -85,10 +84,7 @@ func (v escrowVotes) VoteKind(step engine.TimeoutStep) engine.ScheduledVote {
 	}
 }
 
-// ScheduleVote registers the step the record's status selects. An execution
-// replaces the session's action and releases the race at its first try. A
-// refusal keeps the prompt, holds across retries, and pays the book when it
-// is posted or given up.
+// ScheduleVote registers the step the record's status selects.
 func (v escrowVotes) ScheduleVote(step engine.TimeoutStep, escrowMissing bool, tried, release, pay func()) bool {
 	if v.session.UserSession() != nil && !v.Voteable(step.Nonce) {
 		return false

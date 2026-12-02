@@ -190,13 +190,14 @@ func (m *Manager) settleOffTick(ctx context.Context, snapshot chain.PhaseSnapsho
 	})
 }
 
-// sweepTimeouts no longer selects votes. The schedule posts them at their mark. A configured grace is ignored, and said so once.
+const unsetGraceSeconds = 0
+
 func (m *Manager) sweepTimeouts(context.Context) {
 	if m.config == nil {
 		return
 	}
 	grace := m.config.Load().TimeoutSweep.GraceSeconds
-	if grace == 0 || !m.graceNoted.CompareAndSwap(false, true) {
+	if grace == unsetGraceSeconds || !m.graceNoted.CompareAndSwap(false, true) {
 		return
 	}
 	logging.Info("timeout sweep grace is ignored; votes post at their mark", "grace_seconds", grace)

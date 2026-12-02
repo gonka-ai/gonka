@@ -220,7 +220,13 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	r.observeServedBindings(session, escrowID, model)
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var published bool
+	defer func() {
+		r.mu.Unlock()
+		if published {
+			r.ensureTimeoutHold(escrowID)
+		}
+	}()
 	if r.closed {
 		return errors.Join(ErrClosed, session.Close())
 	}
@@ -231,15 +237,16 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	if listing.retiredLocked(escrowID) {
 		return session.Close()
 	}
-	published := r.live.Load()
-	if _, alreadyLive := published.byID[escrowID]; alreadyLive {
+	live := r.live.Load()
+	if _, alreadyLive := live.byID[escrowID]; alreadyLive {
 		return session.Close()
 	}
 	entry := newEscrowEntry(escrowID, model, r.sessions.Add(1), r.withChainMaxNonceLocked(session), r.now)
 	entry.isReserve.Store(flags.isReserve)
 	entry.hold = r.holdFor(entry)
 	entry.rescueHold = r.escalationHoldFor(entry)
-	r.live.Store(published.with(entry))
+	r.live.Store(live.with(entry))
+	published = true
 	r.pushMembershipLocked()
 	if r.publications != nil {
 		r.publications.EscrowPublished(escrowID, model)

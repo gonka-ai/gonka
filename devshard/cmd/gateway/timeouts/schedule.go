@@ -1,4 +1,4 @@
-// Package timeouts posts the gateway's timeout votes from one process-wide schedule. See docs/gateway-timeouts.md.
+// Package timeouts posts the gateway's timeout votes from one process-wide schedule. See ../docs/gateway-timeouts.md.
 package timeouts
 
 import (
@@ -67,6 +67,13 @@ func Flushing(ctx context.Context) bool {
 	return flushing
 }
 
+const (
+	indexNone      = -1
+	unknownFloorMs = int64(0)
+	unknownMarkMs  = int64(0)
+	noPostLimit    = 0
+)
+
 type place uint8
 
 const (
@@ -110,7 +117,6 @@ func (e *entry) addCallbacks(action Action) {
 	}
 }
 
-// wakeAt is when a crossed action may run off the timer.
 func (e *entry) wakeAt() time.Time {
 	if e.retryAt.After(e.action.NotBefore) {
 		return e.retryAt
@@ -119,11 +125,11 @@ func (e *entry) wakeAt() time.Time {
 }
 
 func (e *entry) orderMs() int64 {
-	if e.action.MarkMs > 0 {
+	if e.action.MarkMs > unknownMarkMs {
 		return e.action.MarkMs
 	}
 	if e.action.NotBefore.IsZero() {
-		return 0
+		return unknownMarkMs
 	}
 	return e.action.NotBefore.UnixMilli()
 }
@@ -145,8 +151,7 @@ type lane struct {
 	closed     bool
 
 	reconcileQueued bool
-	// release is touched only on the callback goroutine.
-	release func()
+	release         func()
 }
 
 // Schedule holds every registered timeout vote of the process.
@@ -185,7 +190,7 @@ func New(cfg Config) *Schedule {
 		cfg.After = time.AfterFunc
 	}
 	if cfg.Limit == nil {
-		cfg.Limit = func() int { return 0 }
+		cfg.Limit = func() int { return noPostLimit }
 	}
 	if cfg.DriveEvery <= 0 {
 		cfg.DriveEvery = RetryFloor
@@ -270,8 +275,7 @@ func (s *Schedule) unparkLocked(e *entry) {
 	}
 }
 
-// Open starts or updates one escrow's lane. Register drops an action for an
-// escrow that is not open.
+// Open starts or updates one escrow's lane.
 func (s *Schedule) Open(escrowID string, hooks Lane) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -290,12 +294,11 @@ func (s *Schedule) Open(escrowID string, hooks Lane) {
 		hooks:      hooks,
 		entries:    make(map[key]*entry),
 		waiting:    newQueue(floorBefore, entryIndex),
-		driveIndex: -1,
+		driveIndex: indexNone,
 	}
 }
 
-// Close drops every action of one escrow and lets go of its hold. A Run
-// already started for it returns, and its result is ignored.
+// Close drops every action of one escrow and lets go of its hold.
 func (s *Schedule) Close(escrowID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -319,10 +322,6 @@ func (s *Schedule) closeLaneLocked(l *lane) {
 }
 
 // Register adds or replaces the action with the same escrow, nonce, and kind.
-// A replacement for a running action waits for that Run to return. It starts
-// a goroutine only when the action can run now. It reports false when the
-// escrow is not open or the schedule is stopping; the action's callbacks are
-// not called then.
 func (s *Schedule) Register(action Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -334,11 +333,7 @@ func (s *Schedule) Register(action Action) bool {
 	return true
 }
 
-// Handoff replaces the escrow's action of kind from on that nonce with to,
-// and carries the callbacks from has not called yet over to to. It is a
-// refusal becoming an execution: the vote owed for the nonce changes kind,
-// and whoever waits on it keeps waiting. With no action of kind from it is
-// Register.
+// Handoff replaces the escrow's action of kind from on that nonce with to.
 func (s *Schedule) Handoff(from Kind, to Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -376,7 +371,7 @@ func (s *Schedule) registerLocked(l *lane, action Action, tried, settled []func(
 		s.resetLocked(e, action)
 		s.placeLocked(e)
 	default:
-		e = &entry{action: action, lane: l, index: -1}
+		e = &entry{action: action, lane: l, index: indexNone}
 		e.addCallbacks(action)
 		l.entries[k] = e
 		s.placeLocked(e)
@@ -388,8 +383,7 @@ func (s *Schedule) registerLocked(l *lane, action Action, tried, settled []func(
 	s.rearmLocked()
 }
 
-// Cancel drops that action. A Run already started returns, and its result is
-// ignored.
+// Cancel drops that action.
 func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -406,9 +400,7 @@ func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
 	s.rearmLocked()
 }
 
-// FloorMoved records the block time an escrow's floor has reached and
-// releases the actions whose mark it covers, oldest first. Zero or less is an
-// unknown floor time: nothing crosses until a known one arrives.
+// FloorMoved records the block time an escrow's floor has reached.
 func (s *Schedule) FloorMoved(escrowID string, floorMs int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -416,8 +408,8 @@ func (s *Schedule) FloorMoved(escrowID string, floorMs int64) {
 	if !open {
 		return
 	}
-	if floorMs <= 0 {
-		l.floorMs = 0
+	if floorMs <= unknownFloorMs {
+		l.floorMs = unknownFloorMs
 		s.laneDriveLocked(l)
 		s.rearmLocked()
 		return

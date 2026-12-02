@@ -457,8 +457,8 @@ func TestSessionTimeoutsMarkAVoteTheGroupNeverWeighedAsUnjudged(t *testing.T) {
 		wantUnjudged bool
 	}{
 		{user.TimeoutOutcomeVoteCollectionFailed, "deadline_exceeded", true},
-		{"diff_send_failed", "timeout_not_applied", false},
-		{"insufficient_votes", "vote_weight_short", false},
+		{user.TimeoutOutcomeDiffSendFailed, user.TimeoutDetailNotApplied, false},
+		{user.TimeoutOutcomeInsufficientVotes, user.TimeoutDetailVoteWeightShort, false},
 	} {
 		t.Run(testCase.outcome, func(t *testing.T) {
 			timeouts := &SessionTimeouts{handler: outcomeHandler{outcome: testCase.outcome, detail: testCase.detail}}

@@ -39,7 +39,7 @@ func (r *recordingSink) Open(string) { r.add(sinkEvent{name: "open"}) }
 func (r *recordingSink) FloorMoved(_ string, floorMs int64) {
 	r.add(sinkEvent{name: "floor", floor: floorMs})
 }
-func (r *recordingSink) Handoff(_ string, nonce uint64, markMs int64) {
+func (r *recordingSink) Handoff(_ string, nonce uint64, markMs int64, _ []types.SlotAssignment, _ uint32) {
 	r.add(sinkEvent{name: "handoff", nonce: nonce, markMs: markMs})
 }
 func (r *recordingSink) Cancel(_ string, nonce uint64, kind types.TimeoutReason) {

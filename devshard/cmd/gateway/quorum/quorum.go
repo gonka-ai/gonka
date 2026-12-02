@@ -1,10 +1,7 @@
-// Package quorum is the arithmetic of a timeout vote, shared by the vote queue and the sweep. See README.md.
+// Package quorum is the arithmetic of a timeout vote. See README.md.
 package quorum
 
-import (
-	"devshard/state"
-	"devshard/types"
-)
+import "devshard/types"
 
 // ExecutorSlot is the slot that runs a nonce in a group of the given size, as the protocol assigns it.
 func ExecutorSlot(nonce uint64, groupSize int) int {
@@ -12,6 +9,17 @@ func ExecutorSlot(nonce uint64, groupSize int) int {
 }
 
 // Voteable reports whether a timeout vote on the nonce can gather more accept weight than the threshold.
+// An empty group has no executor to exclude, so the vote is left to the chain.
 func Voteable(group []types.SlotAssignment, threshold uint32, nonce uint64) bool {
-	return state.TimeoutVoteable(group, threshold, nonce)
+	if len(group) == 0 {
+		return true
+	}
+	executor := group[ExecutorSlot(nonce, len(group))].ValidatorAddress
+	var voters uint32
+	for _, slot := range group {
+		if slot.ValidatorAddress != executor {
+			voters++
+		}
+	}
+	return voters > threshold
 }

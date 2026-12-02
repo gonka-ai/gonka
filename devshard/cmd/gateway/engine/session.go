@@ -12,14 +12,6 @@ import (
 	"devshard/user"
 )
 
-// The session's own words for a skip: the shared package exports no constant for any of them.
-const (
-	sessionOutcomeSkipped            = "skipped"
-	sessionDetailNonceClosed         = "nonce_closed"
-	sessionDetailContextCanceled     = "context_canceled"
-	sessionDetailConfirmedBeforeVote = "confirmed_before_vote"
-)
-
 // timeoutHandler is the session's protocol-timeout entry point; *user.Session satisfies it.
 type timeoutHandler interface {
 	timeoutclaim.FinishSource
@@ -70,7 +62,7 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	vote := TimeoutVote{
 		Kind:          TimeoutKind(result.Reason),
 		Detail:        result.DetailReason,
-		Skipped:       result.Outcome == sessionOutcomeSkipped,
+		Skipped:       result.Outcome == user.TimeoutOutcomeSkipped,
 		Unjudged:      result.Outcome == user.TimeoutOutcomeVoteCollectionFailed,
 		VerifyRejects: result.VerifyRejects,
 		Completeness:  step.Proof.completeness(),
@@ -95,9 +87,12 @@ func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result 
 	if !ready {
 		return skipped, false, false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: user.TimeoutDetailContextCanceled}, false, false, err
+	}
 	if step.Pace != nil {
 		if err := step.Pace(ctx); err != nil {
-			return user.TimeoutResult{Outcome: sessionOutcomeSkipped, DetailReason: sessionDetailContextCanceled}, false, false, err
+			return user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: user.TimeoutDetailContextCanceled}, false, false, err
 		}
 	}
 	result, needsWait, err := s.handler.VoteTimeout(ctx, step.Nonce, step.StartedAt, s.payload, reason)

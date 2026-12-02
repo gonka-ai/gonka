@@ -14,9 +14,10 @@ func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, 
 		return 0, 0, 0
 	}
 	l.flushing++
+	s.broadcastLocked()
 	flushCtx := context.WithValue(ctx, flushingKey{}, true)
 	ran := make(map[*entry]struct{})
-	for ctx.Err() == nil && !l.closed && (limit <= 0 || due < limit) {
+	for ctx.Err() == nil && !l.closed && (limit <= noPostLimit || due < limit) {
 		if l.running > 0 {
 			s.waitLocked(ctx)
 			continue
@@ -88,7 +89,6 @@ func (s *Schedule) Stop(ctx context.Context) {
 	}
 }
 
-// waitLocked sleeps until the schedule changes or ctx ends.
 func (s *Schedule) waitLocked(ctx context.Context) {
 	changed := s.changed
 	s.mu.Unlock()
@@ -110,7 +110,7 @@ func (s *Schedule) flushingLocked() bool {
 
 func (s *Schedule) placeLocked(e *entry) {
 	l := e.lane
-	if e.action.MarkMs > 0 && l.floorMs < e.action.MarkMs {
+	if e.action.MarkMs > unknownMarkMs && l.floorMs < e.action.MarkMs {
 		e.crossed = false
 		e.place = placeFloor
 		l.waiting.push(e)
@@ -159,9 +159,6 @@ func (s *Schedule) resetLocked(e *entry, action Action) {
 	e.attempted = false
 }
 
-// dropLocked forgets the action and calls its callbacks. A running one stays
-// known until its Run returns, so a Register meanwhile queues behind it
-// instead of running beside it.
 func (s *Schedule) dropLocked(e *entry) {
 	if e.cancelled {
 		return
@@ -223,10 +220,10 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 			s.queueLocked(e)
 			return
 		}
-		if e.action.MarkMs > 0 && e.action.MarkMs <= e.lane.floorMs {
+		if e.action.MarkMs > unknownMarkMs && e.action.MarkMs <= e.lane.floorMs {
 			e.action.MarkMs = e.lane.floorMs + 1
 		}
-		if e.action.MarkMs == 0 {
+		if e.action.MarkMs == unknownMarkMs {
 			e.retryAt = now.Add(s.cfg.DriveEvery)
 		}
 		s.placeLocked(e)
@@ -251,7 +248,7 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 func (s *Schedule) pumpLocked() {
 	limit := s.cfg.Limit()
 	var held []*entry
-	for s.ready.len() > 0 && (limit <= 0 || s.running < limit) {
+	for s.ready.len() > 0 && (limit <= noPostLimit || s.running < limit) {
 		e := s.ready.pop()
 		if s.claimedLocked(e) && !s.stopping {
 			s.parkLocked(e)
@@ -284,8 +281,6 @@ func (s *Schedule) run(e *entry) {
 	s.broadcastLocked()
 }
 
-// flushPickLocked is the lane's oldest action that can run now and has not
-// run in this Flush. It scans the lane, which is one escrow's open nonces.
 func (s *Schedule) flushPickLocked(l *lane, ran map[*entry]struct{}) *entry {
 	now := s.cfg.Now()
 	var best *entry
@@ -303,13 +298,10 @@ func (s *Schedule) flushPickLocked(l *lane, ran map[*entry]struct{}) *entry {
 	return best
 }
 
-// laneDriveLocked sets when the lane's floor is pushed next: DriveSlack after
-// the wall clock reaches its earliest mark, and no sooner than DriveEvery
-// after the last push.
 func (s *Schedule) laneDriveLocked(l *lane) {
 	s.drives.remove(l)
 	l.driveAt = time.Time{}
-	if l.closed || s.stopping || l.driving || l.hooks.Drive == nil || l.floorMs <= 0 {
+	if l.closed || s.stopping || l.driving || l.hooks.Drive == nil || l.floorMs <= unknownFloorMs {
 		return
 	}
 	top, any := l.waiting.peek()
@@ -412,78 +404,4 @@ func (s *Schedule) stopTimerLocked() {
 func (s *Schedule) broadcastLocked() {
 	close(s.changed)
 	s.changed = make(chan struct{})
-}
-
-// syncHoldLocked counts the action toward its lane's hold while it waits for
-// a first try, or with HoldRetries while it is registered at all.
-func (s *Schedule) syncHoldLocked(e *entry, live bool) {
-	want := live && (!e.attempted || e.next != nil || e.action.HoldRetries)
-	if want == e.holding {
-		return
-	}
-	e.holding = want
-	if want {
-		e.lane.holding++
-	} else {
-		e.lane.holding--
-	}
-	s.reconcileLaterLocked(e.lane)
-}
-
-func (s *Schedule) reconcileLaterLocked(l *lane) {
-	if l.reconcileQueued {
-		return
-	}
-	l.reconcileQueued = true
-	s.callLocked(func() { s.reconcileHold(l) })
-}
-
-// reconcileHold takes or gives back the lane's hold so it matches whether the
-// escrow still owes a vote. It runs on the callback goroutine.
-func (s *Schedule) reconcileHold(l *lane) {
-	s.mu.Lock()
-	l.reconcileQueued = false
-	want := l.holding > 0 && !l.closed
-	hold := l.hooks.Hold
-	s.mu.Unlock()
-	switch {
-	case want && l.release == nil && hold != nil:
-		if release, ok := hold(); ok {
-			l.release = release
-		}
-	case !want && l.release != nil:
-		l.release()
-		l.release = nil
-	}
-}
-
-// callLocked queues callbacks for the callback goroutine, which runs them in
-// the order they were queued.
-func (s *Schedule) callLocked(callbacks ...func()) {
-	if len(callbacks) == 0 {
-		return
-	}
-	s.callbacks = append(s.callbacks, callbacks...)
-	if !s.callingBack {
-		s.callingBack = true
-		go s.callBack()
-	}
-}
-
-func (s *Schedule) callBack() {
-	for {
-		s.mu.Lock()
-		batch := s.callbacks
-		s.callbacks = nil
-		if len(batch) == 0 {
-			s.callingBack = false
-			s.broadcastLocked()
-			s.mu.Unlock()
-			return
-		}
-		s.mu.Unlock()
-		for _, callback := range batch {
-			callback()
-		}
-	}
 }

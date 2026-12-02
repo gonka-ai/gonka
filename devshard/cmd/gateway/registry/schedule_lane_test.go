@@ -32,7 +32,8 @@ func (v rejectingVoter) VerifyErrorMiss(context.Context, uint64, []types.Diff, h
 func scheduledVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient) (longResponseEscrow, *timeouts.Schedule) {
 	t.Helper()
 	escrow := newVotingEscrow(t, client)
-	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second})
+	clock := fixedClock()
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second, Now: clock})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -40,7 +41,7 @@ func scheduledVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostCl
 	})
 	escrow.registry = New(Deps{
 		ServingSessions: func(context.Context, string) (EscrowSession, error) { return escrow.handle, nil },
-		Now:             fixedClock(),
+		Now:             clock,
 		Timeouts:        schedule,
 		DriveEvery:      time.Second,
 	})
@@ -63,16 +64,6 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 	return record.Status
 }
 
-func retryResult(t *testing.T, run func(context.Context) timeouts.Result) timeouts.Result {
-	t.Helper()
-	var result timeouts.Result
-	require.Eventually(t, func() bool {
-		result = run(context.Background())
-		return result.Outcome == timeouts.Retry
-	}, 5*time.Second, 10*time.Millisecond)
-	return result
-}
-
 // Test flow:
 //  1. Confirm a nonce on a session whose sink is the schedule, while the floor is still inside the execution mark.
 //  2. Assert the record stays started.
@@ -84,9 +75,7 @@ func TestAConfirmedNonceWaitsForItsMarkThenPosts(t *testing.T) {
 	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
 	check := escrow.session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 	require.True(t, check.AwaitFloor, "a vote inside its mark is not posted")
-	require.Never(t, func() bool {
-		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
-	}, 50*time.Millisecond, 5*time.Millisecond)
+	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
 
 	raisePastExecutionMark(t, escrow)
 	require.Eventually(t, func() bool {
@@ -104,11 +93,14 @@ func TestARefusedVerifierRetriesWithTheBackoff(t *testing.T) {
 	})
 	nonce := startedTwoHoursAgo(t, escrow)
 	run := escrow.registry.ExecutionRun(longResponseEscrowID, nonce, nil)
+	now := fixedClock()()
 
-	first := retryResult(t, run)
-	require.WithinDuration(t, time.Now().Add(executionRetryTick), first.RetryAt, 2*time.Second)
-	second := retryResult(t, run)
-	require.WithinDuration(t, time.Now().Add(2*executionRetryTick), second.RetryAt, 2*time.Second)
+	first := run(context.Background())
+	require.Equal(t, timeouts.Retry, first.Outcome)
+	require.Equal(t, now.Add(executionRetryTick), first.RetryAt)
+	second := run(context.Background())
+	require.Equal(t, timeouts.Retry, second.Outcome)
+	require.Equal(t, now.Add(2*executionRetryTick), second.RetryAt)
 	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce), "an undecided nonce is retried, not closed")
 }
 
@@ -157,6 +149,34 @@ func TestSessionOpenRegistersARecoveredNonceAndPostsItAtItsMark(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
 	}, 20*time.Second, 10*time.Millisecond, "session open registers the recovered nonce and it posts at its mark")
+}
+
+// Test flow:
+//  1. Confirm a voteable nonce whose mark is still ahead, then publish the escrow on a registry whose schedule is open.
+//  2. Assert the escrow is busy when Add returns, so retirement cannot close the session ahead of the vote.
+func TestARecoveredStartedRecordHoldsTheEscrow(t *testing.T) {
+	escrow := newVotingEscrow(t, func(voter acceptingVoter) user.HostClient { return voter })
+	nonce := startedConfirmedAt(t, escrow, time.Now().Unix(), false)
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		schedule.Stop(ctx)
+	})
+	escrow.registry = New(Deps{
+		ServingSessions: func(context.Context, string) (EscrowSession, error) { return escrow.handle, nil },
+		Now:             fixedClock(),
+		Timeouts:        schedule,
+		DriveEvery:      time.Second,
+	})
+	escrow.registry.ShareChainMaxNonce(1_700)
+
+	require.NoError(t, escrow.registry.Add(context.Background(), longResponseEscrowID, "llama"))
+
+	require.True(t, escrow.registry.IsBusy(longResponseEscrowID), "a recovered vote holds the escrow before Add returns")
+	require.NoError(t, escrow.registry.Retire(longResponseEscrowID))
+	require.True(t, escrow.registry.IsBusy(longResponseEscrowID), "retirement waits while the recovered vote is untried")
+	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
 }
 
 // Test flow:
@@ -245,9 +265,24 @@ func TestAnUntriedVoteHoldsTheEscrowUntilItIsTried(t *testing.T) {
 //  2. Assert the escrow stays idle and the record stays started, so the nonce was not queued for its mark.
 func TestAnUnvoteableStartedRecordIsNotScheduled(t *testing.T) {
 	escrow := newUnvoteableEscrow(t)
-	next := escrow.machine.LatestNonce() + 1
-	require.False(t, quorum.Voteable(escrow.machine.SnapshotStateNoInferences().Group, escrow.machine.VoteThreshold(), next))
-	nonce := startedConfirmedAt(t, escrow, time.Now().Unix(), false)
+	group := escrow.machine.SnapshotStateNoInferences().Group
+	threshold := escrow.machine.VoteThreshold()
+	var nonce uint64
+	for range len(group) {
+		next := escrow.machine.LatestNonce() + 1
+		if quorum.Voteable(group, threshold, next) {
+			_, err := escrow.session.SendInference(context.Background(), user.InferenceParams{
+				Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+			})
+			require.NoError(t, err)
+			require.NoError(t, escrow.session.SendPendingDiff(context.Background()))
+			continue
+		}
+		nonce = startedConfirmedAt(t, escrow, time.Now().Unix(), false)
+		break
+	}
+	require.NotZero(t, nonce)
+	require.False(t, quorum.Voteable(group, threshold, nonce))
 	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -19,6 +19,7 @@ const (
 	refusalRetryDelay      = 30 * time.Second
 	refusalGiveUpAfter     = 5
 	driveEveryFloor        = time.Second
+	noDispatchStart        = int64(0)
 )
 
 type timeoutLane struct {
@@ -47,7 +48,10 @@ func (l *timeoutLane) FloorMoved(escrowID string, floorMs int64) {
 	l.schedule.FloorMoved(escrowID, floorMs)
 }
 
-func (l *timeoutLane) Handoff(escrowID string, nonce uint64, markMs int64) {
+func (l *timeoutLane) Handoff(escrowID string, nonce uint64, markMs int64, group []types.SlotAssignment, threshold uint32) {
+	if !quorum.Voteable(group, threshold, nonce) {
+		return
+	}
 	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, markMs, nil))
 }
 
@@ -57,6 +61,12 @@ func (l *timeoutLane) Cancel(escrowID string, nonce uint64, kind types.TimeoutRe
 
 func (l *timeoutLane) Close(escrowID string) {
 	l.schedule.Close(escrowID)
+}
+
+func (r *Registry) ensureTimeoutHold(escrowID string) {
+	if r.schedule != nil {
+		r.schedule.EnsureHold(escrowID)
+	}
 }
 
 func (l *timeoutLane) execution(escrowID string, nonce uint64, markMs int64, prompt []byte) timeouts.Action {
@@ -80,12 +90,12 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 		}
 		defer finish()
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, 0)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 		switch {
-		case needsWait || result.DetailReason == timeoutDetailConfirmedBeforeVote:
+		case needsWait || result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
 			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
-		case result.Applied || (err == nil && result.Outcome == timeoutOutcomeApplied):
+		case result.Applied || (err == nil && result.Outcome == user.TimeoutOutcomeApplied):
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
 		case voteSkipped(result):
 			return timeouts.Result{Outcome: timeouts.Done}
@@ -114,14 +124,14 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		}
 		defer finish()
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, 0)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 		switch {
 		case needsWait:
 			return timeouts.Result{Outcome: timeouts.Done}
-		case result.DetailReason == timeoutDetailConfirmedBeforeVote:
+		case result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
 			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
-		case result.Applied || result.Outcome == timeoutOutcomeApplied:
+		case result.Applied || result.Outcome == user.TimeoutOutcomeApplied:
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
 		case voteSkipped(result) || escrowMissing || err == nil:
 			return timeouts.Result{Outcome: timeouts.Done}
@@ -216,10 +226,10 @@ func waitAgain(now time.Time, every time.Duration) timeouts.Result {
 }
 
 func voteSkipped(result user.TimeoutResult) bool {
-	return result.Outcome == timeoutOutcomeSkipped ||
-		result.DetailReason == timeoutDetailNonceClosed ||
-		result.DetailReason == timeoutDetailNonceCapReached ||
-		result.DetailReason == timeoutDetailNotArmed
+	return result.Outcome == user.TimeoutOutcomeSkipped ||
+		result.DetailReason == user.TimeoutDetailNonceClosed ||
+		result.DetailReason == user.TimeoutDetailNonceCapReached ||
+		result.DetailReason == user.TimeoutDetailNotArmed
 }
 
 func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool) {

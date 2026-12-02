@@ -31,7 +31,7 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 		finishTxFor(t, exec, nonce, rec.ExecutorSlot, testutil.TestResponseHash),
 	}}, nonce))
 	closed := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.Equal(t, "nonce_closed", closed.Skipped.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, closed.Skipped.DetailReason)
 	require.False(t, closed.Ready)
 	require.False(t, closed.AwaitFloor)
 
@@ -39,7 +39,7 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	cappedNonce := prepareNonce(t, capped)
 	capped.SetChainMaxNonce(uint32(capped.Nonce()))
 	capCheck := capped.TimeoutReady(ctx, cappedNonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.Equal(t, "nonce_cap_reached", capCheck.Skipped.DetailReason)
+	require.Equal(t, TimeoutDetailNonceCapReached, capCheck.Skipped.DetailReason)
 
 	unarmed, _, _, _ := setupArmedSession(t, 3, 100000, 10)
 	unarmedNonce := prepareNonce(t, unarmed)
@@ -50,7 +50,7 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sm.RestoreStateWithFloor(st, floor))
 	unarmedCheck := unarmed.TimeoutReady(ctx, unarmedNonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.Equal(t, "timeout_not_armed", unarmedCheck.Skipped.DetailReason)
+	require.Equal(t, TimeoutDetailNotArmed, unarmedCheck.Skipped.DetailReason)
 
 	require.Less(t, time.Since(started), time.Second, "a skip does not sleep")
 	_ = rig
@@ -82,7 +82,7 @@ func TestTimeoutReadyPublishesAQueuedFinishAndSkips(t *testing.T) {
 
 	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 
-	require.Equal(t, "nonce_closed", check.Skipped.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, check.Skipped.DetailReason)
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
 }
 
@@ -101,7 +101,7 @@ func TestTimeoutReadyPublishesAQueuedConfirmAndHandsOff(t *testing.T) {
 	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 
 	require.True(t, check.Handoff)
-	require.Equal(t, "confirmed_before_vote", check.Skipped.DetailReason)
+	require.Equal(t, TimeoutDetailConfirmedBeforeVote, check.Skipped.DetailReason)
 	require.False(t, check.Ready)
 	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
 	require.Less(t, time.Since(started), time.Second)

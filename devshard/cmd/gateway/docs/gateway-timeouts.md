@@ -2,7 +2,7 @@
 
 The gateway posts execution and refusal timeouts from one process-wide schedule. Compose wires it in `app/compose.go`. The vote stays `MsgTimeoutInference`, built by `user.Session.VoteTimeout`. The schedule starts no goroutine per nonce.
 
-**Related:** `cmd/gateway/docs/race.md` ("Timeout votes", "The swept vote and the retried vote"), `cmd/gateway/engine/README.md` ("The Stop barrier and the escrow hold").
+**Related:** `race.md` ("Timeout votes", "The swept vote and the retried vote"), `../engine/README.md` ("The Stop barrier and the escrow hold").
 
 ---
 
@@ -154,7 +154,7 @@ func Flushing(ctx context.Context) bool
 
 **Floor push.** A lane with a mark ahead and a known floor is pushed at `observedAt + (mark − floor) + DriveSlack`, then no sooner than `DriveEvery` (one heightsync block time) after the last push. At most one push per lane runs at a time. A quiet session therefore gets one push per mark, not one per nonce.
 
-**Hold.** The lane holds its escrow while any action waits for its first try, or has `HoldRetries`. `Wait` and a claim are not tries. Hold changes are merged on the callback goroutine, so a release and a new hold in quick succession may stay one hold.
+**Hold.** The lane holds its escrow while any action waits for its first try, or has `HoldRetries`. `Wait` and a claim are not tries. Hold changes are merged on the callback goroutine, so a release and a new hold in quick succession may stay one hold. The registry takes the hold again after the escrow is published, because a hold taken while it is still opening finds nothing to hold.
 
 **Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. It first waits for that escrow's running vote. `Run` sees `Flushing(ctx)`, so the registry's closure skips the finalize `TryLock` its caller already holds. It returns after the callbacks those Runs caused, so the hold is current when settlement decides. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
 
@@ -241,8 +241,6 @@ A refusal that becomes `Started` while it waits is handed off by the confirm. It
 | Restart backlog of n overdue nonces | n / 8 ticks of 15s | Drains at the posting limit |
 | Session open | Nothing; the next sweep scans | One pass over the records, the cost of one sweep pass |
 | Memory | A task and its closures per vote group | About 150 bytes per open nonce |
-
-Measured on Apple Silicon with `-race` off: `Register` then `Cancel` costs 0.36 µs. A floor move with 100 000 actions registered, 8 of them crossing and starting, plus 8 new registrations, costs 13 µs (`BenchmarkRegisterCancel`, `BenchmarkFloorMovedWithManyRegistered`).
 
 The cost of a vote is unchanged: it is still `VerifyTimeout` to every other host, capped by `MaxConcurrentTimeoutVotes`.
 

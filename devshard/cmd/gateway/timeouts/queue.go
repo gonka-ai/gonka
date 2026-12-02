@@ -2,8 +2,6 @@ package timeouts
 
 import "container/heap"
 
-// queue is a binary heap whose items record their own position, so remove
-// and peek are cheap. An item outside the heap has position -1.
 type queue[T any] struct {
 	items []T
 	less  func(a, b T) bool
@@ -35,7 +33,7 @@ func (q *queue[T]) Pop() any {
 	var zero T
 	q.items[last] = zero
 	q.items = q.items[:last]
-	*q.index(item) = -1
+	*q.index(item) = indexNone
 	return item
 }
 

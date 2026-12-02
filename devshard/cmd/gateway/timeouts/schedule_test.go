@@ -188,7 +188,7 @@ func idle(s *Schedule) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	s.mu.Lock()
-	for ctx.Err() == nil && (s.running > 0 || s.callingBack) {
+	for ctx.Err() == nil && (s.running > 0 || s.callingBack || s.driving > 0) {
 		changed := s.changed
 		s.mu.Unlock()
 		select {
@@ -275,7 +275,7 @@ func TestAnUnknownFloorRunsNothing(t *testing.T) {
 	var drives atomic.Int64
 	schedule.Open("escrow", Lane{Drive: func(context.Context) { drives.Add(1) }})
 	schedule.Register(gated("escrow", 1, execution, 100, r.done(1)))
-	schedule.FloorMoved("escrow", 0)
+	schedule.FloorMoved("escrow", unknownFloorMs)
 
 	r.none(t)
 	require.Zero(t, driveCount(schedule))
@@ -372,7 +372,7 @@ func TestThePostingLimitIsLive(t *testing.T) {
 	}
 	idle(schedule)
 
-	limit.Store(0)
+	limit.Store(noPostLimit)
 	for nonce := uint64(10); nonce < 20; nonce++ {
 		schedule.Register(gated("escrow", nonce, execution, 1, r.blocking(nonce)))
 	}
@@ -544,14 +544,10 @@ func TestFlushRunsOneEscrowAfterItsRunningVotes(t *testing.T) {
 	type counts struct{ due, applied, failed int }
 	flushed := make(chan counts, 1)
 	go func() {
-		due, applied, failed := schedule.Flush(context.Background(), "a", 0)
+		due, applied, failed := schedule.Flush(context.Background(), "a", noPostLimit)
 		flushed <- counts{due, applied, failed}
 	}()
-	waitFor(t, func() bool {
-		schedule.mu.Lock()
-		defer schedule.mu.Unlock()
-		return schedule.lanes["a"].flushing == 1
-	})
+	when(t, schedule, func() bool { return schedule.lanes["a"].flushing == 1 })
 	r.none(t)
 	r.result(1) <- Result{Outcome: Done, Applied: true}
 	r.result(3) <- Result{Outcome: Done, Applied: true}
@@ -608,13 +604,13 @@ func TestFlushStopsAtItsLimitAndItsContext(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	due, _, _ = schedule.Flush(cancelled, "a", 0)
+	due, _, _ = schedule.Flush(cancelled, "a", noPostLimit)
 	require.Zero(t, due)
 	r.none(t)
 
 	flushCtx, cancelFlush = context.WithCancel(context.Background())
 	defer cancelFlush()
-	due, _, _ = schedule.Flush(flushCtx, "a", 0)
+	due, _, _ = schedule.Flush(flushCtx, "a", noPostLimit)
 	require.Equal(t, 1, due)
 	require.Equal(t, uint64(3), r.next(t))
 	r.none(t)
@@ -636,16 +632,13 @@ func TestTheFloorIsPushedWhenTheWallClockReachesTheMark(t *testing.T) {
 
 	clock.advance(10 * time.Second)
 	clock.fire()
+	idle(schedule)
 	select {
 	case <-pushes:
-	case <-time.After(wait):
+	default:
 		t.Fatal("the floor was not pushed")
 	}
-	waitFor(t, func() bool {
-		schedule.mu.Lock()
-		defer schedule.mu.Unlock()
-		return schedule.driving == 0 && schedule.drives.len() == 1
-	})
+	require.Equal(t, 1, driveCount(schedule))
 	require.Equal(t, 10*time.Second, clock.Delay(), "the next push waits the gap after the last")
 
 	schedule.FloorMoved("escrow", 11_000)
@@ -677,7 +670,8 @@ func TestTheHoldCoversFirstAttemptsOnly(t *testing.T) {
 
 	schedule.Register(gated("escrow", 1, execution, 100, r.blocking(1)))
 	r.next(t)
-	waitFor(t, func() bool { return holds.Load() == 1 })
+	when(t, schedule, func() bool { return !schedule.callingBack })
+	require.Equal(t, int64(1), holds.Load())
 	r.result(1) <- Result{Outcome: Wait}
 	idle(schedule)
 	require.Zero(t, releases.Load(), "a vote that waits for the floor has not been tried")
@@ -883,7 +877,7 @@ func TestFlushAndStopIgnoreClaims(t *testing.T) {
 	schedule.Register(Action{EscrowID: "escrow", Nonce: 2, Kind: refusal, MarkMs: 100, NotBefore: clock.Now().Add(time.Hour), Run: r.done(2)})
 	r.none(t)
 
-	due, applied, _ := schedule.Flush(context.Background(), "escrow", 0)
+	due, applied, _ := schedule.Flush(context.Background(), "escrow", noPostLimit)
 	require.Equal(t, []int{1, 1}, []int{due, applied})
 	require.Equal(t, uint64(1), r.next(t))
 	require.True(t, known(schedule, "escrow", 2, refusal), "the wall gate holds in Flush")
@@ -922,8 +916,8 @@ func TestCallbacksRunOffTheCallersStack(t *testing.T) {
 	schedule.Cancel("escrow", 1, execution)
 	require.False(t, tried.Load())
 	sessionMu.Unlock()
-
-	waitFor(t, tried.Load)
+	when(t, schedule, func() bool { return !schedule.callingBack })
+	require.True(t, tried.Load())
 }
 
 // Test flow:
@@ -941,7 +935,8 @@ func TestStopPostsWhatIsDueOnce(t *testing.T) {
 	r := newRuns()
 	schedule.Register(gated("escrow", 1, execution, 100, r.blocking(1)))
 	r.next(t)
-	waitFor(t, func() bool { return holds.Load() == 1 })
+	when(t, schedule, func() bool { return !schedule.callingBack })
+	require.Equal(t, int64(1), holds.Load())
 	r.result(1) <- Result{Outcome: Retry, RetryAt: start.Add(time.Hour)}
 	idle(schedule)
 	schedule.Register(Action{EscrowID: "escrow", Nonce: 2, Kind: execution, MarkMs: 5_000, Run: r.done(2)})
@@ -963,14 +958,22 @@ func TestStopPostsWhatIsDueOnce(t *testing.T) {
 	schedule.mu.Unlock()
 }
 
-func waitFor(t *testing.T, ok func() bool) {
+func when(t *testing.T, s *Schedule, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(wait)
-	for !ok() {
-		if time.Now().After(deadline) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for !ready() {
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-timer.C:
+			s.mu.Lock()
 			t.Fatal("condition not reached")
 		}
-		time.Sleep(time.Millisecond)
+		s.mu.Lock()
 	}
 }
 
@@ -988,7 +991,7 @@ func BenchmarkRegisterCancel(b *testing.B) {
 
 func BenchmarkFloorMovedWithManyRegistered(b *testing.B) {
 	const registered, crossing = 100_000, 8
-	schedule, _ := newTestSchedule(b, 0)
+	schedule, _ := newTestSchedule(b, noPostLimit)
 	schedule.Open("escrow", Lane{})
 	schedule.FloorMoved("escrow", 1)
 	done := func(context.Context) Result { return Result{Outcome: Done} }

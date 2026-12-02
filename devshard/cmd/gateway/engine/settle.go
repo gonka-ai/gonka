@@ -11,8 +11,7 @@ import (
 	"devshard/user"
 )
 
-// TimeoutPoster posts one nonce's vote and says when the protocol will accept it, so the queue can hold
-// the vote without a goroutine sleeping for it. See README, "Timeout votes".
+// TimeoutPoster posts one nonce's vote and says when the protocol will accept it.
 type TimeoutPoster interface {
 	SettleTimeout(ctx context.Context, step TimeoutStep) (TimeoutVote, error)
 	VoteDeadline(nonce uint64, startedAt time.Time) time.Time
@@ -257,7 +256,7 @@ func postTimeout(ctx context.Context, poster TimeoutPoster, step TimeoutStep, es
 	if vote.Handoff {
 		handed := step.Event
 		handed.Action = TimeoutActionSkipped
-		handed.Reason = firstNamed(vote.Detail, sessionDetailConfirmedBeforeVote)
+		handed.Reason = firstNamed(vote.Detail, user.TimeoutDetailConfirmedBeforeVote)
 		report(handed)
 		if eOwns, _ := ctx.Value(scheduleOwnsExecution{}).(bool); eOwns {
 			return followUpNone
@@ -302,7 +301,7 @@ func TimeoutOutcome(vote TimeoutVote, err error, escrowMissing bool) (action Tim
 }
 
 func skippedReason(detail string) TimeoutReason {
-	if detail == sessionDetailNonceClosed {
+	if detail == user.TimeoutDetailNonceClosed {
 		return TimeoutReasonNonceFinished
 	}
 	return firstNamed(detail, TimeoutReasonNonceFinished)

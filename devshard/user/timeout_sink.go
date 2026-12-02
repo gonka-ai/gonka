@@ -11,7 +11,7 @@ const unknownChainMaxNonce uint32 = 0
 type TimeoutSink interface {
 	Open(escrowID string)
 	FloorMoved(escrowID string, floorMs int64)
-	Handoff(escrowID string, nonce uint64, markMs int64)
+	Handoff(escrowID string, nonce uint64, markMs int64, group []types.SlotAssignment, threshold uint32)
 	Cancel(escrowID string, nonce uint64, kind types.TimeoutReason)
 	Close(escrowID string)
 }
@@ -102,10 +102,6 @@ func (s *Session) handoffExecutionLocked(nonce uint64, rec *types.InferenceRecor
 	if _, done := s.timeoutHanded[nonce]; done {
 		return
 	}
-	group := s.sm.SnapshotStateNoInferences().Group
-	if !state.TimeoutVoteable(group, s.sm.VoteThreshold(), nonce) {
-		return
-	}
 	mark, err := state.TimeoutMarkMs(rec, s.sm.Config(), types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 	if err != nil {
 		return
@@ -114,7 +110,8 @@ func (s *Session) handoffExecutionLocked(nonce uint64, rec *types.InferenceRecor
 		s.timeoutHanded = make(map[uint64]struct{})
 	}
 	s.timeoutHanded[nonce] = struct{}{}
-	s.timeoutSink.Handoff(s.escrowID, nonce, mark)
+	group := s.sm.SnapshotStateNoInferences().Group
+	s.timeoutSink.Handoff(s.escrowID, nonce, mark, group, s.sm.VoteThreshold())
 }
 
 func (s *Session) cancelTimeoutLocked(nonce uint64) {

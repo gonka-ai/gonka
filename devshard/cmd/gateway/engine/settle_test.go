@@ -395,7 +395,7 @@ func TestSettleTimeoutsCarriesTheVerifierFailureItWasGiven(t *testing.T) {
 	}{
 		{"a named verifier failure", "verifier_unreachable", errors.New("collect"), "verifier_unreachable"},
 		{"an unnamed collection failure", "", errors.New("collect"), TimeoutReasonCollectionError},
-		{"a named short vote", "vote_weight_short", user.ErrTimeoutNotApplied, "vote_weight_short"},
+		{"a named short vote", user.TimeoutDetailVoteWeightShort, user.ErrTimeoutNotApplied, TimeoutReason(user.TimeoutDetailVoteWeightShort)},
 		{"an unnamed unapplied timeout", "", user.ErrTimeoutNotApplied, TimeoutReasonNotApplied},
 	}
 	for _, testCase := range tests {
