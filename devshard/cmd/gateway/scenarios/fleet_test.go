@@ -51,14 +51,15 @@ const (
 
 // participantBehaviour is what one participant does, read at the moment it is asked; only the validator's verdict is fixed when an escrow is built.
 type participantBehaviour struct {
-	delay        time.Duration
-	stall        bool
-	offline      bool
-	votesOffline bool
-	votesInvalid bool
-	inputTokens  uint64
-	contextLimit uint64
-	unlisted     bool
+	delay          time.Duration
+	completionGate <-chan struct{}
+	stall          bool
+	offline        bool
+	votesOffline   bool
+	votesInvalid   bool
+	inputTokens    uint64
+	contextLimit   uint64
+	unlisted       bool
 }
 
 // fleetEscrow keeps the user side in its own storage, so every session recovers from it as production does.
@@ -476,6 +477,13 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 		<-e.fleet.released
 		return nil, errParticipantStalled
 	}
+	if behaviour.completionGate != nil {
+		select {
+		case <-behaviour.completionGate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if behaviour.delay > 0 {
 		timer := time.NewTimer(behaviour.delay)
 		defer timer.Stop()
@@ -604,10 +612,10 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 	return response, nil
 }
 
-// writeStreamedAnswer is the role marker, one content delta and [DONE], as user.InProcessClient writes them.
+// writeStreamedAnswer is the role marker, one content delta that finishes the answer and [DONE], as user.InProcessClient writes them.
 func writeStreamedAnswer(stream io.Writer) {
 	fmt.Fprintf(stream, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")
-	fmt.Fprintf(stream, "data: {\"choices\":[{\"delta\":{\"content\":\"stub\"}}]}\n\n")
+	fmt.Fprintf(stream, "data: {\"choices\":[{\"delta\":{\"content\":\"stub\"},\"finish_reason\":\"stop\"}]}\n\n")
 	fmt.Fprintf(stream, "data: [DONE]\n\n")
 }
 

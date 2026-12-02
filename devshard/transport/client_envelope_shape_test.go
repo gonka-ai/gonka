@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/host"
+	"devshard/types"
 )
 
 // Test flow:
@@ -67,18 +68,18 @@ func TestParseSSE_ReceiptProjectionHandlesPaddingAndRejectsMalformedJSON(t *test
 // Test flow:
 //  1. Decode a JSON inference response whose mempool is one entry past the limit, under a key differing only in case, and one at the limit.
 //  2. Assert the response past the limit decodes with no mempool and the rest of its fields, and the one at the limit keeps its mempool.
-func TestDecodeInferenceResponseJSON_OversizedMempoolIsDropped(t *testing.T) {
+func TestUnwrapInferenceResponseBody_OversizedMempoolIsDropped(t *testing.T) {
 	entries := func(count int) string {
-		return strings.TrimSuffix(strings.Repeat(`"",`, count), ",")
+		return strings.TrimSuffix(strings.Repeat(`"GgA=",`, count), ",")
 	}
-	past, err := decodeInferenceResponseJSON([]byte(`{"MEMPOOL":[` + entries(maxResponseMempoolEntries+1) + `],"nonce":7}`))
+	past, err := UnwrapInferenceResponseBody([]byte(`{"MEMPOOL":[` + entries(types.MaxTxListSize+1) + `],"nonce":7}`))
 	require.NoError(t, err)
-	require.Empty(t, past.Mempool)
-	require.EqualValues(t, 7, past.Nonce)
+	require.Empty(t, past.Response.Mempool)
+	require.EqualValues(t, 7, past.Response.Nonce)
 
-	within, err := decodeInferenceResponseJSON([]byte(`{"mempool":[` + entries(maxResponseMempoolEntries) + `],"nonce":7}`))
+	within, err := UnwrapInferenceResponseBody([]byte(`{"mempool":[` + entries(types.MaxTxListSize) + `],"nonce":7}`))
 	require.NoError(t, err)
-	require.Len(t, within.Mempool, maxResponseMempoolEntries)
+	require.Len(t, within.Response.Mempool, types.MaxTxListSize)
 }
 
 // Test flow:

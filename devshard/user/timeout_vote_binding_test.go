@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/host"
 	"devshard/internal/statetest"
@@ -59,7 +60,7 @@ func sendUnreceiptedAtSlotOne(t *testing.T, session *Session, rig *floorRig, slo
 	t.Helper()
 	ctx := context.Background()
 	for (session.Nonce()+1)%uint64(slots) != 1 {
-		_, err := session.sendPendingDiff(ctx, nil, nil)
+		err := session.sendDiffRound(ctx, nil, false)
 		require.NoError(t, err)
 	}
 	id := session.Nonce() + 1
@@ -335,7 +336,10 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 
 		after := f.userSM.SnapshotState()
 		require.Equal(t, types.StatusPending, after.Inferences[f.id].Status)
-		require.Equal(t, before.LatestNonce+1, after.LatestNonce, "nonce consumed anyway")
+		require.Equal(t, before.LatestNonce, after.LatestNonce)
+		require.Equal(t, before.Fees, after.Fees)
+		require.Zero(t, diff.Nonce)
+		require.Empty(t, f.session.PendingTxs())
 	})
 
 	t.Run("applied", func(t *testing.T) {
@@ -353,6 +357,48 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 		require.True(t, HasMsgTimeout(diff.Txs, f.id))
 		require.Equal(t, types.StatusTimedOut, f.userSM.SnapshotState().Inferences[f.id].Status)
 	})
+}
+
+func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
+	f := newTimeoutVoteFixture(t)
+	f.dropHostReceipts()
+	s := f.session
+	verifier := &mockTimeoutVerifier{accept: true, signer: f.signers[2], group: f.group, slotIdx: 2}
+	votes := f.collect(t, map[int]TimeoutVerifier{2: verifier})
+	require.True(t, s.HasSufficientTimeoutVotes(votes))
+	s.diffTxByteLimit = proto.Size(timeoutTxFor(f.id, votes))
+
+	var invalid []*types.DevshardTx
+	for _, slot := range []uint32{2, 6} {
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: &types.MsgValidation{
+			InferenceId: f.id, ValidatorSlot: slot, EscrowId: s.escrowID,
+			ProposerSig: make([]byte, 65),
+		}}}
+		invalid = append(invalid, tx)
+	}
+	require.Greater(t, proto.Size(invalid[0])+proto.Size(invalid[1]), s.diffTxByteLimit)
+	require.NoError(t, s.ProcessResponse(2, &host.HostResponse{Mempool: invalid}, f.id))
+	require.Equal(t, invalid, s.PendingTxs())
+	for i, client := range s.clients {
+		s.clients[i] = struct{ HostClient }{client}
+	}
+	s.clients[2] = struct {
+		HostClient
+		TimeoutVerifier
+	}{s.clients[2], verifier}
+	before := s.sm.SnapshotState()
+
+	result, needsWait, err := s.VoteTimeout(context.Background(), f.id, time.Now().Add(-time.Hour), nil,
+		types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+
+	require.ErrorContains(t, err, "timed out")
+	require.False(t, needsWait)
+	require.True(t, result.Applied)
+	after := s.sm.SnapshotState()
+	require.Equal(t, types.StatusTimedOut, after.Inferences[f.id].Status)
+	require.Equal(t, before.LatestNonce+1, after.LatestNonce)
+	require.Equal(t, before.Config.FeePerNonce, after.Fees-before.Fees)
+	require.Equal(t, invalid, s.PendingTxs())
 }
 
 func TestCollectTimeoutVotes_WarmKeySignedVotesAccepted(t *testing.T) {

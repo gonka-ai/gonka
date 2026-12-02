@@ -2,15 +2,12 @@ package transport
 
 import (
 	"bytes"
-	stdjson "encoding/json"
 	"fmt"
 
 	json "github.com/goccy/go-json"
 	"google.golang.org/protobuf/proto"
 
 	"devshard/heightsync"
-	"devshard/internal/jsonshape"
-	"devshard/logging"
 	"devshard/types"
 )
 
@@ -121,9 +118,13 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 		}
 		req.Payload.Prompt = env.Prompt
 	}
+	hs, err := heightSyncFromProto(env.HeightSync)
+	if err != nil {
+		return UnwrappedInferenceRequest{}, err
+	}
 	return UnwrappedInferenceRequest{
 		SchemaVersion: int(env.SchemaVersion),
-		HeightSync:    heightSyncFromProto(env.HeightSync),
+		HeightSync:    hs,
 		Request:       req,
 		WholeBodyJSON: false,
 	}, nil
@@ -175,8 +176,8 @@ func UnwrapInferenceResponseBody(raw []byte) (UnwrappedInferenceResponse, error)
 		if err := rejectDeprecatedJSONEnvelopeKeys(raw); err != nil {
 			return UnwrappedInferenceResponse{}, err
 		}
-		resp, err := decodeInferenceResponseJSON(raw)
-		if err != nil {
+		var resp InferenceResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
 			return UnwrappedInferenceResponse{}, fmt.Errorf("decode legacy inference response json: %w", err)
 		}
 		return UnwrappedInferenceResponse{
@@ -194,13 +195,17 @@ func UnwrapInferenceResponseBody(raw []byte) (UnwrappedInferenceResponse, error)
 	if len(env.InferenceResponseJson) == 0 {
 		return UnwrappedInferenceResponse{}, fmt.Errorf("inference_response_json is empty")
 	}
-	resp, err := decodeInferenceResponseJSON(env.InferenceResponseJson)
-	if err != nil {
+	var resp InferenceResponse
+	if err := json.Unmarshal(env.InferenceResponseJson, &resp); err != nil {
 		return UnwrappedInferenceResponse{}, fmt.Errorf("decode inference response json: %w", err)
+	}
+	hs, err := heightSyncFromProto(env.HeightSync)
+	if err != nil {
+		return UnwrappedInferenceResponse{}, err
 	}
 	return UnwrappedInferenceResponse{
 		SchemaVersion: int(env.SchemaVersion),
-		HeightSync:    heightSyncFromProto(env.HeightSync),
+		HeightSync:    hs,
 		Response:      resp,
 		WholeBodyJSON: false,
 	}, nil
@@ -218,35 +223,6 @@ func isLikelyJSONObject(raw []byte) bool {
 		}
 	}
 	return false
-}
-
-type ignoredJSONValue struct{}
-
-func (*ignoredJSONValue) UnmarshalJSON([]byte) error { return nil }
-
-func decodeInferenceResponseJSON(raw []byte) (InferenceResponse, error) {
-	var response InferenceResponse
-	if !stdjson.Valid(raw) {
-		return response, fmt.Errorf("invalid inference response JSON")
-	}
-	var shapeErr error
-	jsonshape.Object(raw, func(key, value []byte) bool {
-		if jsonshape.KeyEqualFold(key, mempoolField) {
-			_, shapeErr = jsonshape.Check(value, jsonshape.Limits{RootMembers: maxResponseMempoolEntries})
-		}
-		return shapeErr == nil
-	})
-	if shapeErr == nil {
-		err := stdjson.Unmarshal(raw, &response)
-		return response, err
-	}
-	logging.Warn("inference_response_mempool_shape_rejected", "subsystem", "transport", "error", shapeErr)
-	var withoutMempool struct {
-		InferenceResponse
-		Mempool ignoredJSONValue `json:"mempool"`
-	}
-	err := stdjson.Unmarshal(raw, &withoutMempool)
-	return withoutMempool.InferenceResponse, err
 }
 
 func rejectDeprecatedJSONEnvelopeKeys(raw []byte) error {
@@ -281,9 +257,9 @@ func heightSyncToProto(hs *heightsync.HeightSyncSection) *types.InferenceHeightS
 	}
 }
 
-func heightSyncFromProto(hs *types.InferenceHeightSyncSection) *heightsync.HeightSyncSection {
+func heightSyncFromProto(hs *types.InferenceHeightSyncSection) (*heightsync.HeightSyncSection, error) {
 	if hs == nil {
-		return nil
+		return nil, nil
 	}
 	proof := ""
 	switch hs.GetProofType() {
@@ -294,7 +270,7 @@ func heightSyncFromProto(hs *types.InferenceHeightSyncSection) *heightsync.Heigh
 	if hs.GetResponse() {
 		dir = "response"
 	}
-	return &heightsync.HeightSyncSection{
+	sec := &heightsync.HeightSyncSection{
 		ChainID:               "",
 		ProofType:             proof,
 		MainnetHeight:         hs.GetMainnetHeight(),
@@ -305,6 +281,10 @@ func heightSyncFromProto(hs *types.InferenceHeightSyncSection) *heightsync.Heigh
 		OriginatorTimestampMs: hs.GetOriginatorTimestampUnixMs(),
 		SenderSignature:       cappedBytes(hs.GetSenderSignature(), heightsync.MaxOriginSignatureBytes),
 	}
+	if err := heightsync.CheckSectionWireBounds(sec); err != nil {
+		return nil, fmt.Errorf("decode height_sync: %w", err)
+	}
+	return sec, nil
 }
 
 func cappedBytes(b []byte, max int) []byte {

@@ -11,9 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/productscience/inference/x/inference/calculations"
 	"google.golang.org/protobuf/proto"
-
-	"common/completionapi"
 
 	"common/chainoracle/blocks"
 	"devshard"
@@ -1083,7 +1082,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	}
 
 	// Verify payload against the applied record (not unverified request-diff fields).
-	if err := VerifyPayload(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens); err != nil {
+	if err := VerifyPayloadForSession(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, h.sm.ProtocolVersion()); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
 
@@ -2122,11 +2121,15 @@ func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 // and that those accounting fields cover the actual prompt workload.
 // Used by both executor (signReceipt) and verifier (VerifyRefusedTimeout) paths.
 func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64) error {
-	hash, err := devshard.CanonicalPromptHash(p.Prompt)
+	return VerifyPayloadForSession(p, promptHash, model, inputLength, maxTokens, "")
+}
+
+func VerifyPayloadForSession(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64, version string) error {
+	prompt, err := devshard.InspectPromptCommitment(p.Prompt, types.EnforcesPromptShape(version))
 	if err != nil {
-		return fmt.Errorf("%w: %v", types.ErrPromptHashMismatch, err)
+		return fmt.Errorf("%w: %w", types.ErrPromptHashMismatch, err)
 	}
-	if !bytes.Equal(hash, promptHash) {
+	if !bytes.Equal(prompt.Hash, promptHash) {
 		return types.ErrPromptHashMismatch
 	}
 	if p.InputLength != inputLength {
@@ -2138,7 +2141,7 @@ func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLe
 	if p.Model != model {
 		return fmt.Errorf("%w: model %s vs %s", types.ErrPayloadMismatch, p.Model, model)
 	}
-	if err := verifyPayloadWorkload(p); err != nil {
+	if err := verifyPayloadWorkload(p, prompt); err != nil {
 		return err
 	}
 	return nil
@@ -2147,14 +2150,17 @@ func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLe
 // verifyPayloadWorkload binds signed accounting fields to the prompt body the
 // executor will run: input_length must equal prompt byte length (gateway
 // convention), and declared max_tokens must cover the effective body limit.
-func verifyPayloadWorkload(p *InferencePayload) error {
+func verifyPayloadWorkload(p *InferencePayload, prompt devshard.PromptCommitment) error {
 	promptLen := uint64(len(p.Prompt))
 	if p.InputLength != promptLen {
 		return fmt.Errorf("%w: input_length %d != prompt bytes %d", types.ErrPayloadMismatch, p.InputLength, promptLen)
 	}
-	bodyMaxTokens, err := completionapi.EffectiveMaxTokens(p.Prompt)
-	if err != nil {
-		return fmt.Errorf("%w: prompt max_tokens: %v", types.ErrPayloadMismatch, err)
+	if !prompt.HasRequestShape {
+		return fmt.Errorf("%w: expected a prompt JSON object", types.ErrPayloadMismatch)
+	}
+	bodyMaxTokens := uint64(calculations.DefaultMaxTokens)
+	if prompt.TokenLimit != nil {
+		bodyMaxTokens = *prompt.TokenLimit
 	}
 	if bodyMaxTokens > p.MaxTokens {
 		return fmt.Errorf("%w: prompt max_tokens %d exceeds declared %d", types.ErrPayloadMismatch, bodyMaxTokens, p.MaxTokens)

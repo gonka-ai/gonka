@@ -27,6 +27,30 @@ Clients must choose a versioned route.
 
 The legacy `/v1/devshard/*` path is deprecated and returns `410 Gone`.
 
+### Bounded-response rollout gate
+
+Before deploying strict clients to a protocol slot, deploy hosts that support
+bounded mempool replies to every replica serving that slot. Verify through the
+public ingress that an authenticated HTTP mempool request with `after=start`
+and a Connect GetMempool request with `Devshard-Mempool-After: start` both return
+`next_after` on every serving replica. Verify that chat advertises
+`mempool_chunks: true` in the SSE receipt when the request sends
+`Devshard-Mempool-Chunks: 1`. A replica that omits those markers must stay
+outside the strict-client slot. If a host-first rollout is unavailable, deploy
+hosts and clients together in a separate versioned slot.
+
+Strict clients reject legacy lists above 128 entries. Upgraded hosts still
+serve the legacy single-response format to callers that do not request paging
+or chunks. Before deploying a binary with strict stored-diff reads, check
+retained histories against the 65,536-transaction and 1,048,576 combined
+vote and sync-entry limits per diff, and the 128-entry limits per transaction.
+Confirm each retained diff can fit a catch-up request.
+
+Prompt shape limits apply to escrows bound to numeric protocol slots with
+major version 7 or higher. Coordinate activation of the first enforcing slot
+across SDKs and hosts before accepting commitments in it. Keep escrows with
+earlier commitments on their original slots so those prompts remain verifiable.
+
 ## Target flow
 
 The intended steady-state flow is:
@@ -216,8 +240,7 @@ with a local override can still run a version absent from `approved_versions`.
 
 Only the devshard binary. dapi is not managed by versiond.
 
-`devshardctl` is a client-side CLI shipped alongside each release for protocol
-compatibility. versiond does not manage it.
+The gateway is a client-side binary shipped alongside each release for protocol compatibility. versiond does not manage it.
 
 ## Temporary first release
 

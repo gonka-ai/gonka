@@ -53,13 +53,6 @@ func checkObjectAndField(t *testing.T, raw []byte) {
 	for name, value := range asMap {
 		require.Equalf(t, string(value), string(Field(raw, name)), "Field(%q) in %q", name, raw)
 	}
-	var folded struct {
-		Choices json.RawMessage `json:"choices"`
-		Usage   json.RawMessage `json:"usage"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &folded))
-	require.Equal(t, string(folded.Choices), string(FieldFold(raw, "choices")), "%q", raw)
-	require.Equal(t, string(folded.Usage), string(FieldFold(raw, "usage")), "%q", raw)
 }
 
 var rawSeeds = []string{
@@ -88,7 +81,7 @@ var rawSeeds = []string{
 }
 
 // Test flow:
-//  1. Walk each seed with Object, and read every member with Field and two with FieldFold.
+//  1. Walk each seed with Object, and read every member with Field.
 //  2. Assert the members, and each field's raw value, equal what encoding/json reads from the same bytes.
 func TestRawHelpersMatchEncodingJSON(t *testing.T) {
 	for _, s := range rawSeeds {
@@ -99,7 +92,7 @@ func TestRawHelpersMatchEncodingJSON(t *testing.T) {
 
 // Test flow:
 //  1. Fuzz the same comparison from the seeds.
-//  2. Assert Object, Field and FieldFold agree with encoding/json on every valid input.
+//  2. Assert Object and Field agree with encoding/json on every valid input.
 func FuzzRawHelpersMatchEncodingJSON(f *testing.F) {
 	for _, s := range rawSeeds {
 		f.Add([]byte(s))
@@ -110,16 +103,16 @@ func FuzzRawHelpersMatchEncodingJSON(f *testing.F) {
 }
 
 // Test flow:
-//  1. Compare a one-megabyte key with `choices` without regard to case, and find `choices` after it with FieldFold.
+//  1. Compare a one-megabyte key with `choices` and find `choices` after it with Field.
 //  2. Assert neither allocates.
-func TestKeyEqualFoldLongKeyDoesNotAllocate(t *testing.T) {
+func TestKeyEqualLongKeyDoesNotAllocate(t *testing.T) {
 	key := bytes.Repeat([]byte("k"), 1<<20)
 	raw := []byte(`{"` + string(key) + `":1,"choices":[]}`)
 	allocs := testing.AllocsPerRun(10, func() {
-		if KeyEqualFold(key, "choices") {
+		if KeyEqual(key, "choices") {
 			t.Fatal("unexpected match")
 		}
-		if FieldFold(raw, "choices") == nil {
+		if Field(raw, "choices") == nil {
 			t.Fatal("choices not found")
 		}
 	})

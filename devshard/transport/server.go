@@ -102,6 +102,7 @@ var (
 
 // Server wraps a host.Host and exposes it over HTTP via Echo.
 type Server struct {
+	mempoolPages MempoolPager
 	host         *host.Host
 	store        storage.Storage
 	gossip       *gossip.Gossip // nil until gossip is wired
@@ -478,13 +479,14 @@ func (s *Server) HandleInference(c echo.Context) (err error) {
 	observability.Request.SetInferenceBodyBytes(op, len(body))
 
 	return s.ServeInference(ctx, InferenceCall{
-		SessionID: sessionID,
-		Sender:    sender,
-		Body:      body,
-		Source:    c.Request().Method + " " + c.Path(),
-		Evidence:  requestLegEvidenceFromContext(c, s.host.EscrowID()),
-		Sink:      c.Response(),
-		Op:        op,
+		MempoolChunks: c.Request().Header.Get(HeaderMempoolChunks) == "1",
+		SessionID:     sessionID,
+		Sender:        sender,
+		Body:          body,
+		Source:        c.Request().Method + " " + c.Path(),
+		Evidence:      requestLegEvidenceFromContext(c, s.host.EscrowID()),
+		Sink:          c.Response(),
+		Op:            op,
 		OnStreamStart: func() {
 			w := c.Response()
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -793,7 +795,11 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		resp.Signature = sig
 		resp.VoterSlot = voterSlot
 	} else {
-		mempoolBytes, mErr := DevshardTxsToBytes(host.RecoveryTxsFor(s.host.MempoolTxs(), req.InferenceID))
+		txs, recoveryErr := s.host.RecoveryTxList(req.InferenceID, nil)
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+		mempoolBytes, mErr := DevshardTxsToBytes(txs)
 		if mErr != nil {
 			return nil, mErr
 		}
@@ -861,7 +867,11 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	// and reads this mempool, so that call still builds it.
 	var mempoolBytes [][]byte
 	if payload != nil || len(wires) == 0 {
-		mempoolBytes, err = DevshardTxsToBytes(host.RecoveryTxsFor(s.host.MempoolTxs(), req.InferenceID))
+		txs, recoveryErr := s.host.RecoveryTxList(req.InferenceID, receipt)
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+		mempoolBytes, err = DevshardTxsToBytes(txs)
 		if err != nil {
 			return nil, err
 		}
@@ -870,6 +880,9 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 }
 
 func mapVerifyHTTP(c echo.Context, err error) error {
+	if errors.Is(err, types.ErrHeaderPending) {
+		return HTTPError(c, http.StatusServiceUnavailable, DevshardErrorHeaderPending, err.Error())
+	}
 	if errors.Is(err, devshard.ErrRequestsDisabled) {
 		return HTTPError(c, http.StatusServiceUnavailable, DevshardErrorRequestsDisabled, devshard.ErrRequestsDisabled.Error())
 	}
@@ -1008,7 +1021,10 @@ func (s *Server) HandleGossipTxs(c echo.Context) (err error) {
 	}
 
 	var req GossipTxsRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeTxListJSON(body, &req); err != nil {
+		if errors.Is(err, types.ErrDecodeLimit) {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
 	}
 	observability.Request.SetGossipTxsBytes(op, len(req.Txs))
@@ -1135,8 +1151,33 @@ func (s *Server) HandleGetMempool(c echo.Context) (err error) {
 	op, finish := startHandlerSpan(c, "get_mempool")
 	defer finish(&err)
 
-	txs, err := s.ServeGetMempool(c.Request().Context())
+	escrow, after := s.host.EscrowID(), c.QueryParam("after")
+	var sender string
+	if after != "" {
+		header := c.Request().Header
+		sig, sigErr := hex.DecodeString(header.Get(HeaderSignature))
+		ts, tsErr := strconv.ParseInt(header.Get(HeaderTimestamp), 10, 64)
+		if sigErr != nil || len(sig) == 0 || tsErr != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid mempool paging signature")
+		}
+		sender, err = VerifyRequest(s.verifier, escrow, mempoolPageSignature(after), sig, ts, time.Now().Unix())
+		if err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid mempool paging signature")
+		}
+		if !s.isAllowedSender(sender) {
+			return echo.NewHTTPError(http.StatusForbidden, "sender not in group")
+		}
+	}
+	txs, next, err := s.mempoolPages.Page(escrow, sender, after, func() ([]*types.DevshardTx, error) {
+		return s.ServeGetMempool(c.Request().Context())
+	})
 	if err != nil {
+		if errors.Is(err, ErrMempoolSnapshot) {
+			if after != mempoolFirstPage {
+				return echo.NewHTTPError(http.StatusGone, err.Error())
+			}
+			return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	observability.Request.SetMempoolSize(op, len(txs))
@@ -1145,7 +1186,7 @@ func (s *Server) HandleGetMempool(c echo.Context) (err error) {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	observability.Request.SetResponseContentLength(op, len(data))
-	return writeJSON(c, http.StatusOK, map[string]interface{}{"txs": data})
+	return writeJSON(c, http.StatusOK, mempoolJSONResponse{Txs: data, NextAfter: next})
 }
 
 // ServeGetMempool is the transport-neutral core behind GET .../mempool

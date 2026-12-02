@@ -376,6 +376,14 @@ func TestServer_GetMempool(t *testing.T) {
 	require.NotEmpty(t, result.Txs)
 }
 
+func TestServerMempoolPagingRequiresAuthentication(t *testing.T) {
+	env := setupServerEnv(t)
+	const path = "/devshard/v2/sessions/escrow-1/mempool"
+	require.Equal(t, http.StatusOK, env.doGet(t, path).Code)
+	require.Equal(t, http.StatusUnauthorized, env.doGet(t, path+"?after=start").Code)
+	require.Empty(t, env.server.mempoolPages.snapshots)
+}
+
 func TestServer_RateLimit(t *testing.T) {
 	env := setupServerEnv(t)
 

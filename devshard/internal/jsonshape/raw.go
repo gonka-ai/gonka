@@ -1,9 +1,6 @@
 package jsonshape
 
 import (
-	"bytes"
-	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -21,12 +18,6 @@ const (
 	invalidHexRune     = -1
 	noValueEnd         = 0
 )
-
-// IsObject reports whether raw, past leading whitespace, opens an object.
-func IsObject(raw []byte) bool {
-	raw = bytes.TrimSpace(raw)
-	return len(raw) > 0 && raw[0] == '{'
-}
 
 // Object calls visit with each member's raw key and value until visit returns false.
 func Object(raw []byte, visit func(key, value []byte) bool) {
@@ -68,32 +59,12 @@ func Field(raw []byte, name string) []byte {
 	return result
 }
 
-// FieldFold returns the raw value of the last member whose name matches name without regard to case, as encoding/json fills a struct field.
-func FieldFold(raw []byte, name string) []byte {
-	var result []byte
-	Object(raw, func(key, value []byte) bool {
-		if KeyEqualFold(key, name) {
-			result = value
-		}
-		return true
-	})
-	return result
-}
-
 // KeyEqual reports whether the raw, possibly escaped, key spells name.
 func KeyEqual(key []byte, name string) bool {
-	return string(key) == name || equalKey(key, name, false)
+	return string(key) == name || equalKey(key, name)
 }
 
-// KeyEqualFold is KeyEqual without regard to case.
-func KeyEqualFold(key []byte, name string) bool {
-	if len(key) > len(name)*escapedRuneBytes {
-		return false
-	}
-	return strings.EqualFold(string(key), name) || equalKey(key, name, true)
-}
-
-func equalKey(key []byte, name string, fold bool) bool {
+func equalKey(key []byte, name string) bool {
 	if len(key) > len(name)*escapedRuneBytes {
 		return false
 	}
@@ -133,21 +104,12 @@ func equalKey(key []byte, name string, fold bool) bool {
 			}
 		}
 		want, width := utf8.DecodeRuneInString(name)
-		if r != want && (!fold || !foldRuneEqual(r, want)) {
+		if r != want {
 			return false
 		}
 		key, name = key[size:], name[width:]
 	}
 	return len(key) == 0 && name == ""
-}
-
-func foldRuneEqual(a, b rune) bool {
-	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
-		if r == b {
-			return true
-		}
-	}
-	return false
 }
 
 func hexRune(raw []byte) rune {

@@ -98,12 +98,14 @@ var VerifierQueueWaitTimeout = 120 * time.Second
 // rejected, or failed.
 var VerifyTimeoutSlowLog = 15 * time.Second
 
-// inflightSnapshotLimit caps how many occupying RPCs are spelled out on
-// timeout_vote_queue_expired. The count is still exact.
-const inflightSnapshotLimit = 8
-
-// nonceOutcomeRetention is how many nonces an outcome outlives its inference's seal.
-const nonceOutcomeRetention = 1024
+// inflightSnapshotLimit caps how many occupying RPCs are spelled out on timeout_vote_queue_expired; the count
+// is still exact. nonceOutcomeRetention is how many nonces an outcome outlives its inference's seal.
+// stateRootMismatchSide names this side in a state-root mismatch diagnostic.
+const (
+	inflightSnapshotLimit = 8
+	nonceOutcomeRetention = 1024
+	stateRootMismatchSide = "gateway"
+)
 
 // nonceOutcome tracks protocol-relevant facts observed for a single inference nonce.
 type nonceOutcome struct {
@@ -306,8 +308,7 @@ type Session struct {
 	addrToSlots map[string][]uint32 // validator address -> slot IDs
 	// participantKeys[i] is the canonical participant identifier for
 	// slot i: always the slot's gonka validator address (bech32). This
-	// matches the keying used by chain-side state in
-	// CapacityState/ParticipantRequestLimiter and by the transport
+	// matches the keying used by chain-side state and by the transport
 	// admission controller. Multi-slot validators legitimately repeat
 	// the same key here; ParticipantKeys() de-duplicates for views
 	// that want a per-host (not per-slot) list.
@@ -317,6 +318,7 @@ type Session struct {
 	diffs           []types.Diff        // append-only log
 	hostSyncNonce   map[int]uint64      // hostIdx -> last nonce sent
 	pendingTxs      []*types.DevshardTx // from host mempools, for next diff
+	diffTxByteLimit int                 // zero uses maxDiffTxBytes
 	// lastDropped is the newest diff the prefix drop removed from a session without a store. Its nonce is
 	// the slowest host cursor, which a receipt can move before that host's final response is checked.
 	lastDropped types.Diff
@@ -776,6 +778,19 @@ func (s *Session) inlineCatchUpLocked(hostIdx int, target uint64) (diffs []types
 	if err != nil {
 		return nil, false, err
 	}
+	if transport.DiffsExceedWireBytes(diffs, catchUpChunkWireBytes) {
+		if target >= from && target-from < uint64(len(diffs)) {
+			diffs = diffs[:target-from+1]
+		}
+		if transport.DiffsExceedWireBytes(diffs, catchUpChunkWireBytes) {
+			if len(diffs) != 1 || diffs[0].Nonce < target {
+				return nil, false, nil
+			}
+			if transport.DiffsExceedWireBytes(diffs, transport.MaxHostRequestBytes) {
+				return nil, false, fmt.Errorf("catch-up diff at nonce %d: %w", from, transport.ErrHostRequestTooLarge)
+			}
+		}
+	}
 	return diffs, true, nil
 }
 
@@ -1208,6 +1223,7 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 	if resp == nil {
 		return ErrNilHostResponse
 	}
+	resp = admissibleHostMempool(resp)
 	// A response without a state hash is not checked against a root, so its
 	// nonce is the only bound on the host's cursor.
 	if resp.Nonce > s.nonce {
@@ -1377,10 +1393,13 @@ type ParamsForHost func(b HostBinding) (params InferenceParams, probe bool, pers
 // PreviewLocalBestEffort leaves the SM unchanged until AppendDiff succeeds,
 // so persist failure cannot leave sequencer nonce/diffs ahead of durable state.
 func (s *Session) composeDiffLocked(ctx context.Context, extraTxs []*types.DevshardTx) (types.Diff, int, error) {
-	return s.composeDiffLockedInclude(ctx, extraTxs, nil)
+	return s.composeDiffLockedInclude(ctx, extraTxs, nil, 0, false)
 }
 
-func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, int, error) {
+func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64, promptBytes int, pendingOnly bool) (types.Diff, int, error) {
+	if s.sm == nil {
+		return types.Diff{}, 0, fmt.Errorf("compose diff: missing state machine")
+	}
 	nonce := s.nonce + 1
 	hostIdx := int(nonce % uint64(len(s.group)))
 
@@ -1395,38 +1414,79 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		s.retainPendingLocked(append(held, pending...), nil)
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
+	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
 	sort.SliceStable(pending, func(i, j int) bool {
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
 
-	candidates := make([]*types.DevshardTx, 0, len(pending)+len(extraTxs))
-	candidates = append(candidates, pending...)
-	candidates = append(candidates, extraTxs...)
-
-	hasStart := false
-	for _, tx := range candidates {
-		if tx.GetStartInference() != nil {
-			hasStart = true
-			break
+	budget := s.diffTxByteLimit
+	if budget == 0 {
+		budget = maxDiffTxBytes
+	}
+	if pendingOnly {
+		pending = slices.DeleteFunc(pending, s.invalidPendingValidation)
+	}
+	required := requiredDiffTxs(pending, extraTxs, includePinned, budget)
+	if !pendingOnly {
+		for _, tx := range extraTxs {
+			required[tx] = struct{}{}
 		}
 	}
-	if !hasStart {
+	candidates, wireDeferred, err := fitDiffCandidates(nonce, promptBytes, slices.Concat(pending, extraTxs), required)
+	if err != nil {
+		return types.Diff{}, 0, err
+	}
+	var overflow []*types.DevshardTx
+	if !pendingOnly {
+		pending = candidates[:len(candidates)-len(extraTxs)]
+		pending, overflow, err = s.boundPendingToDiffBudgetLocked(pending, extraTxs, includePinned, budget)
+		if err != nil {
+			return types.Diff{}, 0, err
+		}
+		held = append(held, overflow...)
+		candidates = slices.Concat(pending, extraTxs)
+	}
+
+	if !pendingOnly && !slices.ContainsFunc(candidates, func(tx *types.DevshardTx) bool {
+		return tx.GetStartInference() != nil
+	}) {
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}
 	}
 
-	var diff types.Diff
+	var warmBefore map[uint32]string
 	if s.store != nil {
-		warmBefore := s.sm.WarmKeys()
-		vd, err := s.sm.PreviewLocalBestEffort(nonce, candidates)
-		if err != nil {
-			return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
+		warmBefore = s.sm.WarmKeys()
+	}
+	var vd *state.ValidatedDiff
+	if pendingOnly {
+		vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, budget, required)
+		held = append(held, overflow...)
+	} else {
+		vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates)
+	}
+	if err != nil {
+		return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
+	}
+	held = append(held, wireDeferred...)
+	if pendingOnly {
+		if len(vd.Applied) == 0 {
+			s.retainPendingLocked(append(held, vd.Deferred...), nil)
+			return types.Diff{}, 0, nil
 		}
-		diff, err = s.signDiff(nonce, vd.Applied, vd.Root)
-		if err != nil {
+		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}
+	}
+	diff, err := s.signDiff(nonce, vd.Applied, vd.Root)
+	if err != nil {
+		return types.Diff{}, 0, err
+	}
+	if !transport.InferenceRequestFits(promptBytes, []types.Diff{diff}) || transport.DiffsExceedWireBytes([]types.Diff{diff}, catchUpChunkWireBytes) {
+		return types.Diff{}, 0, fmt.Errorf("nonce %d: %w", nonce, transport.ErrHostRequestTooLarge)
+	}
+	if s.store != nil {
 		delta := types.ComputeWarmKeyDelta(warmBefore, vd.WarmAfter)
 		if err := s.persistDiffRetryLocked(ctx, types.DiffRecord{
 			Diff:         diff,
@@ -1439,37 +1499,71 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		// so a retried compose cannot fork on a new UserSig after a durable
 		// write). The gateway is the single sequencer and holds s.mu across
 		// persist, so the nonce cannot have advanced concurrently.
-		if !s.sm.CommitValidated(vd) {
-			return types.Diff{}, 0, fmt.Errorf("commit diff nonce %d: state advanced concurrently", nonce)
-		}
-		s.diffs = append(s.diffs, diff)
-		s.setNonceLocked(nonce)
-		s.dropDiffPrefixLocked()
-		s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
-		s.maybeSaveSnapshotLocked()
-		s.observeTurnLocked(diff)
-		s.diffObserver(diff)
-		s.syncLaggingHostsLocked()
-		return diff, hostIdx, nil
 	}
-
-	postStateRoot, applied, deferred, err := s.sm.ApplyLocalBestEffortDeferred(nonce, candidates)
-	if err != nil {
-		return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
-	}
-	held = append(held, deferred...)
-	diff, err = s.signDiff(nonce, applied, postStateRoot)
-	if err != nil {
-		return types.Diff{}, 0, err
+	if !s.sm.CommitValidated(vd) {
+		return types.Diff{}, 0, fmt.Errorf("commit diff nonce %d: state advanced concurrently", nonce)
 	}
 	s.diffs = append(s.diffs, diff)
 	s.setNonceLocked(nonce)
 	s.dropDiffPrefixLocked()
-	s.retainPendingLocked(held, applied)
+	s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
+	s.maybeSaveSnapshotLocked()
 	s.observeTurnLocked(diff)
 	s.diffObserver(diff)
 	s.syncLaggingHostsLocked()
 	return diff, hostIdx, nil
+}
+
+func fitDiffCandidates(nonce uint64, promptBytes int, candidates []*types.DevshardTx, required map[*types.DevshardTx]struct{}) (selected, deferred []*types.DevshardTx, err error) {
+	wireBytes := transport.DiffContentWireBudget(nonce, promptBytes)
+	standaloneBytes := transport.DiffContentWireBudget(nonce, 0)
+	budget := types.NewDiffTxBudget(wireBytes)
+	reserve := func(tx *types.DevshardTx) error {
+		wireBytes -= types.DiffTxWireBytes(tx)
+		if wireBytes < 0 {
+			return fmt.Errorf("mandatory transactions: %w", transport.ErrHostRequestTooLarge)
+		}
+		fits, err := budget.TryAdd(tx)
+		if err != nil {
+			return fmt.Errorf("preflight mandatory transaction: %w", err)
+		}
+		if !fits {
+			return fmt.Errorf("%w: mandatory transactions exceed diff budget", types.ErrDecodeLimit)
+		}
+		return nil
+	}
+	for _, tx := range candidates {
+		if _, mandatory := required[tx]; mandatory {
+			if err := reserve(tx); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	full := false
+	for _, tx := range candidates {
+		if _, mandatory := required[tx]; mandatory {
+			selected = append(selected, tx)
+			continue
+		}
+		if !full {
+			fits, err := budget.TryAdd(tx)
+			if err != nil {
+				logging.Debug("dropped pending transaction outside diff framing", "error", err)
+				continue
+			}
+			if fits {
+				selected = append(selected, tx)
+				continue
+			}
+			if types.DiffTxWireBytes(tx) > standaloneBytes {
+				logging.Warn("pending transaction cannot fit any host request", "subsystem", "session", "tx_hash", types.TxHash(tx))
+				continue
+			}
+			full = true
+		}
+		deferred = append(deferred, tx)
+	}
+	return selected, deferred, nil
 }
 
 func finishInferenceID(tx *types.DevshardTx) (uint64, bool) {
@@ -1893,14 +1987,14 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		return nil, err
 	}
 
-	promptHash, err := devshard.CanonicalPromptHash(params.Prompt)
+	prompt, err := devshard.InspectPromptCommitment(params.Prompt, types.EnforcesPromptShape(s.sm.ProtocolVersion()))
 	if err != nil {
 		return nil, fmt.Errorf("canonical prompt hash: %w", err)
 	}
 	start := &types.MsgStartInference{
 		InferenceId:     nonce,
 		Model:           params.Model,
-		PromptHash:      promptHash,
+		PromptHash:      prompt.Hash,
 		InputLength:     params.InputLength,
 		MaxTokens:       params.MaxTokens,
 		ProtocolVersion: s.sm.ProtocolVersion(),
@@ -1947,7 +2041,7 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 	// Stopping the quiet settle here is what keeps that from becoming its
 	// own nonce while another inference is still arriving.
 	s.stopQuietSettleLocked()
-	diff, composedIdx, err := s.composeDiffLocked(persistCtx, txsForDiff)
+	diff, composedIdx, err := s.composeDiffLockedInclude(persistCtx, txsForDiff, nil, len(params.Prompt), false)
 	if err != nil {
 		if !probe {
 			s.removeUncommittedCompletionLocked(nonce)
@@ -2019,9 +2113,8 @@ func (s *Session) CatchUpBeforeSend(ctx context.Context, p *PreparedInference) e
 			return fmt.Errorf("catch up host %d before nonce %d: %w", p.hostIdx, p.diff.Nonce, err)
 		}
 		p.catchUp = catchUp
-	} else {
-		p.catchUp = s.drainOversizedBacklog(ctx, p.hostIdx, p.catchUp, p.diff.Nonce, p.onCatchUpFault)
 	}
+	p.catchUp = s.drainOversizedBacklog(ctx, p.hostIdx, p.catchUp, p.diff.Nonce, len(p.params.Prompt), p.onCatchUpFault)
 	p.farBehind, p.caughtUp = false, true
 	return nil
 }
@@ -2188,7 +2281,7 @@ func (s *Session) logStateRootMismatchUserDiagnostic(p *PreparedInference, err e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sm.LogStateRootMismatchDiagnostic(state.StateRootMismatchOpts{
-		Side:          "devshardctl",
+		Side:          stateRootMismatchSide,
 		Nonce:         p.diff.Nonce,
 		DiffPostState: p.diff.PostStateRoot,
 		SealClock:     s.sm.AutoSealStateClock(),
@@ -2357,10 +2450,10 @@ func (s *Session) refreshPendingTxsFromHost(ctx context.Context, h physicalHost,
 // request. Large sessions can accumulate hundreds of diffs; sending them all
 // at once risks timeouts and oversized request bodies. Chunking lets the host
 // replay state incrementally and the proxy bail out early if any chunk fails.
-const catchUpChunkSize = 200
+const catchUpChunkSize = host.CatchUpChunkSize
 
 const (
-	catchUpChunkWireBytes    = transport.MaxHostRequestBytes - 64<<10
+	catchUpChunkWireBytes    = transport.MaxHostRequestBytes - types.PeerWireFramingReserve
 	inlineCatchUpMeasureFrom = 16
 )
 
@@ -2380,12 +2473,13 @@ const catchUpChunkTimeout = 60 * time.Second
 //
 // This costs the request the drain: a host far behind delays its own next inference by however long the
 // chunks take, up to catchUpChunkTimeout each. Chosen over sending one body a proxy will refuse.
-func (s *Session) drainOversizedBacklog(ctx context.Context, hostIdx int, catchUp []types.Diff, targetNonce uint64, onFault func()) []types.Diff {
+func (s *Session) drainOversizedBacklog(ctx context.Context, hostIdx int, catchUp []types.Diff, targetNonce uint64, promptBytes int, onFault func()) []types.Diff {
 	backlog := catchUp
 	if len(backlog) > 0 && backlog[len(backlog)-1].Nonce == targetNonce {
 		backlog = backlog[:len(backlog)-1]
 	}
-	if len(backlog) < inlineCatchUpMeasureFrom || !transport.DiffsExceedWireBytes(backlog, inlineCatchUpMaxBytes) {
+	if len(backlog) == 0 || transport.InferenceRequestFits(promptBytes, catchUp) &&
+		(len(backlog) < inlineCatchUpMeasureFrom || !transport.DiffsExceedWireBytes(backlog, inlineCatchUpMaxBytes)) {
 		return catchUp
 	}
 
@@ -2460,6 +2554,10 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 			return fmt.Errorf("catch-up chunk %d to host %d: no diffs from nonce %d", chunkNum, hostIdx, from)
 		}
 		chunk = chunk[:transport.DiffsWithinWireBytes(chunk, catchUpChunkWireBytes)]
+		// If the diff alone exceeds the cap it cannot fit any request envelope.
+		if len(chunk) == 1 && transport.DiffsExceedWireBytes(chunk, transport.MaxHostRequestBytes) {
+			return fmt.Errorf("catch-up chunk %d to host %s at nonce %d: %w", chunkNum, hostLabel, chunk[0].Nonce, transport.ErrHostRequestTooLarge)
+		}
 		chunkNonce := chunk[len(chunk)-1].Nonce
 
 		logging.Info("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
@@ -2729,6 +2827,9 @@ func (s *Session) signDiff(nonce uint64, txs []*types.DevshardTx, postStateRoot 
 	if err != nil {
 		return types.Diff{}, fmt.Errorf("marshal diff content: %w", err)
 	}
+	if err := types.CheckDiffContentFraming(data); err != nil {
+		return types.Diff{}, fmt.Errorf("preflight signed diff: %w", err)
+	}
 	sig, err := s.signer.Sign(data)
 	if err != nil {
 		return types.Diff{}, fmt.Errorf("sign diff: %w", err)
@@ -2797,8 +2898,6 @@ func hostMayProposeTx(tx *types.DevshardTx) bool {
 		return inner.Validation != nil
 	case *types.DevshardTx_ValidationVote:
 		return inner.ValidationVote != nil
-	case *types.DevshardTx_RevealSeed:
-		return inner.RevealSeed != nil
 	case *types.DevshardTx_HeightAck:
 		return inner.HeightAck != nil
 	default:
@@ -3029,6 +3128,13 @@ const recoveryHostIdx = -1
 // and skip the envelope check.
 func (s *Session) addPendingFromHostLocked(hostIdx int, resp *host.HostResponse, tx *types.DevshardTx) {
 	if tx == nil {
+		return
+	}
+	tx = canonicalHostTx(tx)
+	if size := proto.Size(tx); size > maxHostTxBytes {
+		logging.Warn("dropped oversized host-proposed tx",
+			"subsystem", "session", "escrow", s.escrowID, "host_idx", hostIdx,
+			"tx_type", fmt.Sprintf("%T", tx.GetTx()), "tx_bytes", size)
 		return
 	}
 	if !hostMayProposeTx(tx) {
@@ -3508,7 +3614,7 @@ func (s *Session) errorMissResponseHash(inferenceID uint64, finishTx []byte) []b
 		return rec.ResponseHash
 	}
 	tx := &types.DevshardTx{}
-	if err := proto.Unmarshal(finishTx, tx); err != nil {
+	if err := types.UnmarshalHostTx(finishTx, tx); err != nil {
 		return nil
 	}
 	if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == inferenceID {
@@ -3849,12 +3955,18 @@ func (s *Session) SendPendingDiff(ctx context.Context) error {
 
 func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, error) {
 	s.mu.Lock()
-	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned)
-	if err != nil {
-		s.mu.Unlock()
-		return types.Diff{}, err
+	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned, 0, true)
+	if err != nil && !errors.Is(err, types.ErrNonceLimitExceeded) {
+		for _, tx := range extraTxs {
+			if tx.GetTimeoutInference() != nil {
+				s.addPendingTx(tx)
+			}
+		}
 	}
 	s.mu.Unlock()
+	if err != nil || diff.Nonce == 0 {
+		return diff, err
+	}
 
 	finalizeClients, release := s.getFinalizeClients()
 	defer release()
@@ -4092,7 +4204,7 @@ func (s *Session) HostLabel(hostIdx int) string {
 
 // SetParticipantKeys overrides the per-slot participant identifiers
 // used by admission control, the picker's PoC/throttle checks, and
-// CapacityState lookups. The canonical contract is that each entry is
+// chain-state lookups. The canonical contract is that each entry is
 // the slot's gonka validator address (matching the chain's
 // participant Index). NewSession already initializes the slice this
 // way; callers should only override when the underlying group changes
@@ -4279,8 +4391,7 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 			// A receipt moves the inference to Started. Publish its pending
 			// ConfirmStart before asking peers to verify an execution timeout so
 			// they evaluate the same receipt-backed state.
-			st := s.sm.SnapshotState()
-			if rec, ok := st.Inferences[nonce]; !ok {
+			if _, rec, ok := s.sm.SnapshotWithInference(nonce); !ok {
 				return 0, false, TimeoutResult{}, fmt.Errorf("execution timeout inference %d not found", nonce)
 			} else if rec.Status == types.StatusPending {
 				if err := s.SendPendingDiff(ctx); err != nil {
@@ -4434,8 +4545,8 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 	result.Votes = len(votes)
 	result.Accepted = s.HasSufficientTimeoutVotes(votes)
 	if result.Accepted {
-		s.AddPendingTimeoutTx(nonce, reason, votes)
-		diff, err := s.sendPendingDiff(ctx, nil, nil)
+		timeout := timeoutInferenceTx(nonce, reason, votes)
+		diff, err := s.sendPendingDiff(ctx, []*types.DevshardTx{timeout}, nil)
 		result.Applied = HasMsgTimeout(diff.Txs, nonce)
 		if !result.Applied {
 			if record, found := s.sm.GetInference(nonce); found && record.Status == types.StatusTimedOut {
@@ -4445,6 +4556,12 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 		if !result.Applied && reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && ctx.Err() == nil && s.nonceStarted(nonce) {
 			logging.Stage(ctx, "timeout_skipped", logFields("reason", "confirmed_before_refusal_applied")...)
 			return TimeoutResult{Outcome: "skipped", DetailReason: "deadline_not_due", Reason: "execution"}, true, nil
+		}
+		if err == nil && !result.Applied && s.recoveryLanded(nonce, reason) {
+			logging.Stage(ctx, "timeout_recovery_published", logFields("reason", result.Reason)...)
+			result.Outcome = "skipped"
+			result.DetailReason = "nonce_closed"
+			return result, false, nil
 		}
 		if err != nil {
 			result.DetailReason = "timeout_diff_delivery_failed"
@@ -4665,8 +4782,7 @@ func (s *Session) HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, r
 	// VerifyErrorMiss rejects Pending as no_finish_tx (Started/Finished only),
 	// and pairwise AB can leave a second nonce in flight so no heartbeat
 	// drains the receipt first. Publish catch-up while the Finish stays pinned.
-	st := s.sm.SnapshotState()
-	if rec, ok := st.Inferences[nonce]; !ok {
+	if _, rec, ok := s.sm.SnapshotWithInference(nonce); !ok {
 		return result, fmt.Errorf("error miss inference %d not found", nonce)
 	} else if rec.Status == types.StatusPending {
 		if err := s.SendPendingDiff(ctx); err != nil {

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"devshard/signing"
 	"devshard/state"
 	"devshard/stub"
+	"devshard/transport"
 	"devshard/types"
 )
 
@@ -130,6 +132,31 @@ func TestPrepareInference_StartInferenceIsMandatory(t *testing.T) {
 	require.False(t, ok, "failed start must not create an inference record")
 }
 
+func TestPrepareInferenceUsesBoundPromptPolicy(t *testing.T) {
+	prompt := append([]byte(`{"max_tokens":1,"nested":`), bytes.Repeat([]byte{'['}, 32)...)
+	prompt = append(prompt, '0')
+	prompt = append(prompt, bytes.Repeat([]byte{']'}, 32)...)
+	prompt = append(prompt, '}')
+	for _, version := range []string{"v6", "v7", "v8"} {
+		t.Run(version, func(t *testing.T) {
+			const balance = 100000
+			session, _, owner := setupSession(t, 3, balance, 10)
+			session.sm = statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+				balance, owner.Address(), signing.NewSecp256k1Verifier(), state.WithVersion(version))
+			prepared, err := session.PrepareInference(context.Background(), InferenceParams{
+				Prompt: prompt, Model: "llama", InputLength: uint64(len(prompt)), MaxTokens: 1,
+			})
+			if version == "v6" {
+				require.NoError(t, err)
+				require.NotNil(t, prepared)
+				return
+			}
+			require.ErrorIs(t, err, devshard.ErrPromptShape)
+			require.Nil(t, prepared)
+			require.Zero(t, session.Nonce())
+		})
+	}
+}
 func TestUser_PipelinesReceipt(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	ctx := context.Background()
@@ -161,6 +188,77 @@ func TestUser_PipelinesReceipt(t *testing.T) {
 	require.True(t, hasConfirm, "diff 2 should pipeline MsgConfirmStart for inference 1")
 }
 
+func TestComposeDiffDrainsSignedBacklogAcrossDecodeBudget(t *testing.T) {
+	const maxDiffTxCount = 1 << 16
+	const balance = 100000
+	session, _, owner := setupSession(t, 3, balance, 10)
+	reveal := &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: &types.MsgRevealSeed{}}}
+	session.pendingTxs = make([]*types.DevshardTx, maxDiffTxCount+1)
+	for i := range session.pendingTxs {
+		session.pendingTxs[i] = reveal
+	}
+	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	require.NotNil(t, prepared)
+	require.Len(t, session.pendingTxs, 2)
+	first := session.Diffs()[0]
+	require.Len(t, first.Txs, maxDiffTxCount)
+	require.NotNil(t, first.Txs[len(first.Txs)-1].GetStartInference())
+
+	second, _, err := session.composeDiffLocked(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, second.Txs, 2)
+	require.Empty(t, session.pendingTxs)
+	recipient := statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+		balance, owner.Address(), signing.NewSecp256k1Verifier())
+	for _, diff := range []types.Diff{first, second} {
+		_, err := recipient.ApplyDiff(diff)
+		require.NoError(t, err)
+	}
+}
+
+func TestComposeDiffReservesPromptAndPeerFramingBytes(t *testing.T) {
+	const balance = 100_000_000
+	session, _, owner := setupSession(t, 3, balance, 10)
+	reveal := func(size int) *types.DevshardTx {
+		return &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: &types.MsgRevealSeed{
+			Signature: make([]byte, size),
+		}}}
+	}
+	session.pendingTxs = []*types.DevshardTx{reveal(8 << 20), reveal(1 << 20), reveal(1 << 20)}
+	prompt := append([]byte(`{"max_tokens":1,"content":"`), bytes.Repeat([]byte{'x'}, 8<<20)...)
+	prompt = append(prompt, '"', '}')
+	p, err := session.PrepareInference(context.Background(), InferenceParams{
+		Model: "llama", Prompt: prompt, InputLength: uint64(len(prompt)), MaxTokens: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, p.diff.Txs, 2)
+	require.NotNil(t, p.diff.Txs[1].GetStartInference())
+	require.Len(t, session.pendingTxs, 1)
+	req, err := transport.HostRequestToJSON(host.HostRequest{
+		Diffs: []types.Diff{p.diff}, Nonce: p.Nonce(), Payload: p.Payload(),
+	})
+	require.NoError(t, err)
+	wire, err := transport.MarshalWrappedInferenceRequest(transport.CurrentInferenceEnvelopeSchemaVersion, nil, req)
+	require.NoError(t, err)
+	require.Less(t, len(wire), transport.MaxHostRequestBytes)
+	oversized := p.diff
+	oversized.Txs = append(append([]*types.DevshardTx{}, p.diff.Txs...), session.pendingTxs[0])
+	require.False(t, transport.InferenceRequestFits(len(prompt), []types.Diff{oversized}))
+
+	next, _, err := session.composeDiffLocked(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, next.Txs, 1)
+	require.False(t, transport.DiffsExceedWireBytes([]types.Diff{next}, catchUpChunkWireBytes))
+	require.Empty(t, session.pendingTxs)
+	recipient := statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+		balance, owner.Address(), signing.NewSecp256k1Verifier())
+	for _, diff := range []types.Diff{p.diff, next} {
+		_, err := recipient.ApplyDiff(diff)
+		require.NoError(t, err)
+	}
+}
 func TestUser_CollectsSignatures(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	ctx := context.Background()

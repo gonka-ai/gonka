@@ -308,7 +308,6 @@ func TestHTTPClient_Send_CapturesDevshardErrorHeader(t *testing.T) {
 	var statusErr *UpstreamStatusError
 	require.True(t, errors.As(err, &statusErr))
 	require.Equal(t, DevshardErrorEscrowSettled, statusErr.DevshardError)
-	require.True(t, IsUpstreamEscrowSettled(err))
 }
 
 func TestHTTPClient_Send_NoPayloadUsesQueryTimeout(t *testing.T) {
@@ -584,6 +583,24 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	txs, err := client.GetMempool(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, txs)
+}
+
+func TestHTTPClientGetMempoolPaginates(t *testing.T) {
+	client, _, _, _, h := setupClientTestEnv(t)
+	want := make([]uint64, types.MaxTxListSize+1)
+	for i := range want {
+		want[i] = uint64(i + 1)
+		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}})
+	}
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
 }
 
 func TestParseSSE_PartialResult(t *testing.T) {
@@ -1084,11 +1101,9 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 	notFound := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	notFound.Meta().Set(HeaderDevshardError, DevshardErrorEscrowNotFound)
 	require.True(t, IsUpstreamEscrowNotFound(fmt.Errorf("chat: %w", notFound)))
-	require.False(t, IsUpstreamEscrowSettled(notFound))
 
 	settled := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow settled"))
 	settled.Meta().Set(HeaderDevshardError, DevshardErrorEscrowSettled)
-	require.True(t, IsUpstreamEscrowSettled(fmt.Errorf("chat: %w", settled)))
 	require.False(t, IsUpstreamEscrowNotFound(settled))
 
 	missing := connect.NewError(connect.CodeNotFound, errors.New("session not found"))
@@ -1097,7 +1112,6 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 
 	open := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	require.False(t, IsUpstreamEscrowNotFound(open))
-	require.False(t, IsUpstreamEscrowSettled(open))
 }
 
 // newInfiniteDataLineReader opens an SSE data line that never terminates.
