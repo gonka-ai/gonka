@@ -50,7 +50,7 @@ func TestVerdictTracker_CountsAnsweredAndLostJobs(t *testing.T) {
 	require.Equal(t, 40*time.Second, s.AnswerTimeMax)
 }
 
-func TestVerdictTracker_OverdueReturnsEachJobOnce(t *testing.T) {
+func TestVerdictTracker_OverdueStartsAtTimeout(t *testing.T) {
 	tr := NewVerdictTracker()
 	t0 := time.Now()
 	tr.BeginStage(testVerdictHeight)
@@ -61,7 +61,6 @@ func TestVerdictTracker_OverdueReturnsEachJobOnce(t *testing.T) {
 	require.Len(t, jobs, 1)
 	require.Equal(t, "a", jobs[0].work.address)
 	require.Equal(t, uint64(1), jobs[0].nodeNum)
-	require.Empty(t, tr.overdue(testVerdictHeight, t0.Add(20*time.Minute), 10*time.Minute))
 	require.Empty(t, tr.overdue(testVerdictHeight, t0.Add(20*time.Minute), 0), "zero timeout turns re-dispatch off")
 }
 
@@ -78,6 +77,16 @@ func TestVerdictTracker_AnswerBeforeSentIsNotLost(t *testing.T) {
 	require.Equal(t, 1, s.Dispatched)
 	require.Equal(t, 1, s.Answered)
 	require.Zero(t, s.Lost)
+}
+
+func TestVerdictTracker_EarlyAnswerWithoutNodeIDCreditsTheAcceptingNode(t *testing.T) {
+	tr := NewVerdictTracker()
+	tr.BeginStage(testVerdictHeight)
+	now := time.Now()
+	tr.Answered(testVerdictHeight, "a", "test-model", 0, now)
+	tr.Sent(testVerdictHeight, verdictWork("a"), dispatchContext{}, 2, "node-2", now)
+	_, ok := tr.pickNode(testVerdictHeight, []broker.NodeResponse{verdictNode(2, "node-2")}, 1)
+	require.True(t, ok)
 }
 
 func TestVerdictTracker_IgnoresStagesNotBegun(t *testing.T) {
@@ -119,13 +128,32 @@ func TestVerdictTracker_PickNodeTakesTheLeastBusyAnsweringNode(t *testing.T) {
 	require.False(t, ok, "a node that has not answered in this stage is not picked")
 }
 
-func newRedispatchValidator(client *mlnodeclient.MockClient, tr *VerdictTracker) *OffChainValidator {
+func newRedispatchValidator(client mlnodeclient.MLNodeClient, tr *VerdictTracker) *OffChainValidator {
 	return &OffChainValidator{
 		nodeBroker:  &stubNodeBroker{client: client},
 		callbackUrl: "http://callback",
 		config:      ValidationConfig{VerdictTimeout: 10 * time.Minute},
 		verdicts:    tr,
 	}
+}
+
+func TestVerdictTracker_DuplicateCallbackDoesNotHidePendingWork(t *testing.T) {
+	tr := NewVerdictTracker()
+	tr.BeginStage(testVerdictHeight)
+	now := time.Now()
+	nodes := []broker.NodeResponse{verdictNode(2, "busy"), verdictNode(3, "idle")}
+	// Both nodes received the same job following a retry. Each answered it,
+	// but the busy node delivered its callback twice and still has other work.
+	tr.Sent(testVerdictHeight, verdictWork("retried"), dispatchContext{}, 2, "busy", now)
+	tr.Sent(testVerdictHeight, verdictWork("other"), dispatchContext{}, 2, "busy", now)
+	tr.Sent(testVerdictHeight, verdictWork("retried"), dispatchContext{}, 3, "idle", now)
+	tr.Answered(testVerdictHeight, "retried", "test-model", 2, now)
+	tr.Answered(testVerdictHeight, "retried", "test-model", 2, now)
+	tr.Answered(testVerdictHeight, "retried", "test-model", 3, now)
+
+	idx, ok := tr.pickNode(testVerdictHeight, nodes, 1)
+	require.True(t, ok)
+	require.Equal(t, "idle", nodes[idx].Node.Host)
 }
 
 func TestRedispatchOverdue_SendsALostJobOnceToAnotherAnsweringNode(t *testing.T) {
@@ -215,4 +243,103 @@ func TestRedispatchOverdue_KeepsTheJobLostWithoutAnotherAnsweringNode(t *testing
 	s := tr.Stats(testVerdictHeight)
 	require.Equal(t, 2, s.Lost)
 	require.Equal(t, map[string]int{"node-1 (node 1)": 1, "node-2 (node 2)": 1}, s.LostByNode)
+}
+
+func TestRedispatchOverdue_AlternateFirstAnswersAfterTimeout(t *testing.T) {
+	client := mlnodeclient.NewMockClient()
+	tr := NewVerdictTracker()
+	v := newRedispatchValidator(client, tr)
+	t0 := time.Now()
+	nodes := []broker.NodeResponse{verdictNode(1, "node-1"), verdictNode(2, "node-2")}
+	dc := dispatchContext{nodes: nodes, startHash: "start-hash", params: testModelPocParams()}
+	tr.BeginStage(testVerdictHeight)
+	tr.Sent(testVerdictHeight, verdictWork("lost"), dc, 1, "node-1", t0)
+	tr.Sent(testVerdictHeight, verdictWork("slow"), dc, 2, "node-2", t0)
+
+	v.redispatchOverdue(context.Background(), testVerdictHeight, t0.Add(10*time.Minute))
+	require.Zero(t, client.GenerateV2Called)
+	tr.Answered(testVerdictHeight, "slow", "test-model", 2, t0.Add(10*time.Minute+time.Second))
+	v.redispatchOverdue(context.Background(), testVerdictHeight, t0.Add(11*time.Minute))
+	require.Equal(t, 1, client.GenerateV2Called, "waiting for an alternate must not consume the only attempt")
+	require.Equal(t, 2, client.LastGenerateV2Req.NodeId)
+	v.redispatchOverdue(context.Background(), testVerdictHeight, t0.Add(12*time.Minute))
+	require.Equal(t, 1, client.GenerateV2Called)
+}
+
+type callbackDuringGenerate struct {
+	*mlnodeclient.MockClient
+	callback func()
+}
+
+func (c callbackDuringGenerate) GenerateV2(ctx context.Context, req mlnodeclient.PoCGenerateRequestV2) (*mlnodeclient.PoCGenerateResponseV2, error) {
+	c.callback()
+	return c.MockClient.GenerateV2(ctx, req)
+}
+
+func TestRedispatchOverdue_SkipsJobAnsweredDuringEarlierRetry(t *testing.T) {
+	tr := NewVerdictTracker()
+	tr.BeginStage(testVerdictHeight)
+	now := time.Now()
+	nodes := []broker.NodeResponse{verdictNode(1, "node-1"), verdictNode(2, "node-2")}
+	dc := dispatchContext{nodes: nodes, startHash: "start-hash", params: testModelPocParams()}
+	first := verdictWork("first")
+	first.pubKey = "first-pubkey"
+	tr.Sent(testVerdictHeight, first, dc, 1, "node-1", now.Add(-12*time.Minute))
+	tr.Sent(testVerdictHeight, verdictWork("second"), dc, 1, "node-1", now.Add(-11*time.Minute))
+	tr.Sent(testVerdictHeight, verdictWork("healthy"), dc, 2, "node-2", now)
+	tr.Answered(testVerdictHeight, "healthy", "test-model", 2, now)
+
+	// Both jobs are overdue. While node 2 accepts the first retry,
+	// node 1 delivers the original callback for the second job.
+	client := callbackDuringGenerate{mlnodeclient.NewMockClient(), func() {
+		tr.Answered(testVerdictHeight, "second", "test-model", 1, now)
+	}}
+	v := newRedispatchValidator(client, tr)
+	v.redispatchOverdue(t.Context(), testVerdictHeight, now)
+
+	require.Equal(t, 1, client.GenerateV2Called)
+	require.Equal(t, first.pubKey, client.LastGenerateV2Req.PublicKey)
+	require.Equal(t, 2, client.LastGenerateV2Req.NodeId)
+	stats := tr.Stats(testVerdictHeight)
+	require.Equal(t, 2, stats.Answered)
+	require.Equal(t, 1, stats.Redispatched)
+	require.Equal(t, map[string]int{"node-2 (node 2)": 1}, stats.LostByNode)
+}
+
+func TestVerdictTracker_ReleasesPayloadWhenRetryNoLongerPossible(t *testing.T) {
+	tr := NewVerdictTracker()
+	tr.BeginStage(testVerdictHeight)
+	client := mlnodeclient.NewMockClient()
+	v := newRedispatchValidator(client, tr)
+	nodes := []broker.NodeResponse{verdictNode(1, "silent"), verdictNode(2, "answering")}
+	dc := dispatchContext{nodes: nodes, startHash: "original-seed", params: testModelPocParams()}
+	start := time.Now()
+	send := func(address string, node broker.Node) *verdictJob {
+		work := verdictWork(address)
+		tr.Sent(testVerdictHeight, work, dc, node.NodeNum, node.Host, start)
+		return tr.stages[testVerdictHeight].jobs[verdictKey{address: address, modelID: work.modelId}]
+	}
+	assertReleased := func(job *verdictJob) {
+		t.Helper()
+		require.Nil(t, job.work.verified)
+		require.Zero(t, job.dc)
+	}
+
+	lost := send("lost", nodes[0].Node)
+	require.NotEmpty(t, lost.work.verified)
+	require.NotNil(t, lost.dc.params)
+
+	answered := send("answered", nodes[1].Node)
+	tr.Answered(testVerdictHeight, "answered", "test-model", 2, start)
+	assertReleased(answered)
+
+	tr.Answered(testVerdictHeight, "early", "test-model", 0, start)
+	assertReleased(send("early", nodes[1].Node))
+
+	v.redispatchOverdue(t.Context(), testVerdictHeight, start.Add(v.config.VerdictTimeout))
+	require.Equal(t, 1, client.GenerateV2Called)
+	require.Equal(t, dc.startHash, client.LastGenerateV2Req.BlockHash)
+	require.Len(t, client.LastGenerateV2Req.Validation.Artifacts, 1)
+	assertReleased(lost)
+	require.Equal(t, 1, tr.Stats(testVerdictHeight).Lost)
 }

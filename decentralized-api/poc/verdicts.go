@@ -45,20 +45,28 @@ type dispatchContext struct {
 }
 
 type verdictJob struct {
-	work         participantWork
-	dc           dispatchContext
-	nodeNum      uint64 // node holding the job now
-	sentAt       time.Time
-	redispatched bool // sent to a second node
-	retryTried   bool // a re-dispatch was attempted, sent or not
-	answered     bool
-	answeredAt   time.Time
+	work           participantWork
+	dc             dispatchContext
+	nodeNum        uint64 // node holding the job now
+	sentAt         time.Time
+	redispatched   bool // sent to a second node
+	retryTried     bool // a re-dispatch was attempted, sent or not
+	answered       bool
+	answeredAt     time.Time
+	awaitingNodeID bool // a callback without a node ID arrived before Sent
+}
+
+// Stage statistics outlive the proof vectors and node list needed for a retry.
+func (j *verdictJob) releaseRetryPayload() {
+	j.work = participantWork{}
+	j.dc = dispatchContext{}
 }
 
 type nodeVerdicts struct {
-	host     string
-	sent     int
-	answered int
+	host        string
+	waiting     int
+	hasAnswered bool
+	jobs        map[verdictKey]bool // true once this node has answered the job
 }
 
 type verdictStage struct {
@@ -69,7 +77,7 @@ type verdictStage struct {
 func (s *verdictStage) node(nodeNum uint64) *nodeVerdicts {
 	n := s.nodes[nodeNum]
 	if n == nil {
-		n = &nodeVerdicts{}
+		n = &nodeVerdicts{jobs: make(map[verdictKey]bool)}
 		s.nodes[nodeNum] = n
 	}
 	return n
@@ -127,13 +135,31 @@ func (t *VerdictTracker) Sent(height int64, work participantWork, dc dispatchCon
 	case !job.sentAt.IsZero():
 		job.redispatched = true
 	}
-	job.work = work
-	job.dc = dc
+	if !job.answered && !job.retryTried {
+		job.work = work
+		job.dc = dc
+	}
 	job.nodeNum = nodeNum
 	job.sentAt = now
 	n := stage.node(nodeNum)
 	n.host = host
-	n.sent++
+	if job.awaitingNodeID {
+		n.recordAnswer(key)
+		job.awaitingNodeID = false
+	} else if _, seen := n.jobs[key]; !seen {
+		n.jobs[key] = false
+		n.waiting++
+	}
+}
+
+// A node can deliver the same callback again after an HTTP timeout. The
+// original node and a retry node can also both answer the same job.
+func (n *nodeVerdicts) recordAnswer(key verdictKey) {
+	if answered, seen := n.jobs[key]; seen && !answered {
+		n.waiting--
+	}
+	n.jobs[key] = true
+	n.hasAnswered = true
 }
 
 // Answered records a /validated callback. nodeNum is the node_id the ML node
@@ -156,16 +182,19 @@ func (t *VerdictTracker) Answered(height int64, address, modelID string, nodeNum
 		nodeNum = job.nodeNum
 	}
 	if nodeNum != 0 {
-		stage.node(nodeNum).answered++
+		stage.node(nodeNum).recordAnswer(key)
+	} else {
+		job.awaitingNodeID = true
 	}
 	if !job.answered {
 		job.answered = true
 		job.answeredAt = now
+		job.releaseRetryPayload()
 	}
 }
 
-// overdue returns the jobs that have waited at least timeout for a verdict and
-// have not been re-dispatched yet, and marks them so each job is retried once.
+// overdue snapshots jobs that have waited at least timeout for a verdict.
+// They remain eligible until an answering node is available for the retry.
 func (t *VerdictTracker) overdue(height int64, now time.Time, timeout time.Duration) []verdictJob {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -178,11 +207,28 @@ func (t *VerdictTracker) overdue(height int64, now time.Time, timeout time.Durat
 		if job.answered || job.retryTried || job.sentAt.IsZero() || now.Sub(job.sentAt) < timeout {
 			continue
 		}
-		job.retryTried = true
 		out = append(out, *job)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].sentAt.Before(out[j].sentAt) })
 	return out
+}
+
+// claimRetry rechecks the snapshot just before dispatch. Callbacks can arrive
+// while the watcher is sending other jobs from the same batch.
+func (t *VerdictTracker) claimRetry(height int64, snapshot verdictJob) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stage := t.stages[height]
+	if stage == nil {
+		return false
+	}
+	job := stage.jobs[verdictKey{address: snapshot.work.address, modelID: snapshot.work.modelId}]
+	if job == nil || job.answered || job.retryTried || !job.sentAt.Equal(snapshot.sentAt) {
+		return false
+	}
+	job.retryTried = true
+	job.releaseRetryPayload()
+	return true
 }
 
 // pickNode returns the index in modelNodes of the node to re-dispatch to: not
@@ -199,12 +245,11 @@ func (t *VerdictTracker) pickNode(height int64, modelNodes []broker.NodeResponse
 	for i, nr := range modelNodes {
 		num := nr.Node.NodeNum
 		n := stage.nodes[num]
-		if num == exclude || n == nil || n.answered == 0 {
+		if num == exclude || n == nil || !n.hasAnswered {
 			continue
 		}
-		waiting := n.sent - n.answered
-		if best < 0 || waiting < bestWaiting {
-			best, bestWaiting = i, waiting
+		if best < 0 || n.waiting < bestWaiting {
+			best, bestWaiting = i, n.waiting
 		}
 	}
 	return best, best >= 0
@@ -284,16 +329,16 @@ func (v *OffChainValidator) watchVerdicts(pocHeight int64, challenge bool) {
 // redispatchOverdue sends every job that has waited VerdictTimeout without a
 // verdict to another node of its model that has answered in this stage. A job
 // is re-dispatched at most once, with the seed, recipe and nodes it was first
-// sent with; with no such node it stays lost and shows up in the stage summary.
+// sent with. If no node answers before the window ends, the summary records the loss.
 func (v *OffChainValidator) redispatchOverdue(ctx context.Context, pocHeight int64, now time.Time) {
 	for _, job := range v.verdicts.overdue(pocHeight, now, v.config.VerdictTimeout) {
+		if ctx.Err() != nil {
+			return
+		}
 		work := job.work
 		modelNodes := filterValidationNodesForModel(job.dc.nodes, work.modelId)
 		idx, ok := v.verdicts.pickNode(pocHeight, modelNodes, job.nodeNum)
-		if !ok {
-			logging.Debug("OffChainValidator: no verdict from ML node and no other node answering, not re-dispatching", types.PoC,
-				"participant", work.address, "modelId", work.modelId, "nodeNum", job.nodeNum,
-				"waited", now.Sub(job.sentAt).Round(time.Second))
+		if !ok || !v.verdicts.claimRetry(pocHeight, job) {
 			continue
 		}
 		logging.Warn("OffChainValidator: no verdict from ML node, re-dispatching", types.PoC,
