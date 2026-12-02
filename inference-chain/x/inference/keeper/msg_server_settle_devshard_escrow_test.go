@@ -758,3 +758,34 @@ func TestSettleDevshardEscrow_AllowlistBlocks(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "address is not allowed to create devshard escrows")
 }
+
+func TestSettleDevshardEscrow_UsesSignedInferenceAssignments(t *testing.T) {
+	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+	keys, slots := generateDevshardKeys(t, 2)
+	for _, addr := range slots {
+		setParticipantForDevshardTest(t, k, ctx, addr)
+	}
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
+	setActiveParticipantsForDevshardTest(t, k, ctx, 5, slots...)
+	creator := sdk.AccAddress(make([]byte, 20))
+	creator[0] = 0x21
+	escrow := types.DevshardEscrow{Id: 1, Creator: creator.String(), Amount: 5000, Slots: slots, EpochIndex: 5, FeePerNonce: 7}
+	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
+	require.NoError(t, err)
+	stats := []*types.DevshardSettlementHostStats{{SlotId: 0, AssignedInferences: 0}, {SlotId: 1, AssignedInferences: 3, Missed: 1, Invalid: 1}}
+	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 21, 20, types.DevshardInferenceAccountingVersion)
+	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).Return(nil)
+	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	_, err = ms.SettleDevshardEscrow(ctx, msg)
+	require.NoError(t, err)
+	idle, found := k.GetParticipant(ctx, slots[0])
+	require.True(t, found)
+	require.Zero(t, idle.CurrentEpochStats.InferenceCount, "service diffs must not become completed inferences")
+	busy, found := k.GetParticipant(ctx, slots[1])
+	require.True(t, found)
+	require.Equal(t, uint64(2), busy.CurrentEpochStats.InferenceCount)
+	require.Equal(t, uint64(1), busy.CurrentEpochStats.MissedRequests)
+	require.Equal(t, uint64(1), busy.CurrentEpochStats.InvalidatedInferences)
+	require.Equal(t, uint64(1), busy.CurrentEpochStats.ValidatedInferences)
+}

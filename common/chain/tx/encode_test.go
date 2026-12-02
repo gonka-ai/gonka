@@ -10,9 +10,9 @@ import (
 func TestEncodeSettlementHostStats_RoundTrip(t *testing.T) {
 	in := HostStats{
 		SlotID: 3, Missed: 1, Invalid: 2, Cost: 4_000,
-		RequiredValidations: 5, CompletedValidations: 6, Validated: 7, Finished: 8,
+		RequiredValidations: 5, CompletedValidations: 6, Validated: 7, Finished: 8, AssignedInferences: 1 << 40,
 	}
-	want := map[protowire.Number]uint64{1: 3, 2: 1, 3: 2, 4: 4_000, 5: 5, 6: 6, 7: 7, 8: 8}
+	want := map[protowire.Number]uint64{1: 3, 2: 1, 3: 2, 4: 4_000, 5: 5, 6: 6, 7: 7, 8: 8, 9: 1 << 40}
 	require.Equal(t, want, varintFields(t, encodeSettlementHostStats(in)))
 }
 

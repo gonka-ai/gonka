@@ -1,7 +1,7 @@
 // Package settlement holds the settle message the gateway posts, the slot order of its lists, the signatures it posts and the settlement root. See README.md.
 package settlement
 
-// Message is a settle payload with binary fields already decoded; with the settler it maps onto MsgSettleDevshardEscrow field for field, with HostStat carrying Validated and Finished as fields 7 and 8 of a host-stats entry.
+// Message is the decoded MsgSettleDevshardEscrow payload without the settler address.
 type Message struct {
 	EscrowID       uint64
 	StateRoot      []byte
@@ -23,6 +23,7 @@ type HostStat struct {
 	CompletedValidations uint32
 	Validated            uint32
 	Finished             uint32
+	AssignedInferences   uint64
 }
 
 // SlotSignature is one slot's settlement signature, already decoded.

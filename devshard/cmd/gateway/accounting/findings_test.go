@@ -12,7 +12,7 @@ import (
 
 // recordWith builds the totals a finding reads from an assigned count and a disposition breakdown.
 func recordWith(assigned uint64, dispositions map[Disposition]uint64) ParticipantRecord {
-	return ParticipantRecord{nonceTotals: nonceTotals{Assigned: assigned, Dispositions: dispositions}}
+	return ParticipantRecord{nonceTotals: nonceTotals{Assigned: assigned, AssignedInferences: assigned, Dispositions: dispositions}}
 }
 
 // troubledBook drives a book through the facts a struggling host produces, on a group of one so every

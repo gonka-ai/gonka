@@ -17,7 +17,7 @@ type File struct {
 	Signatures []FileSignature `json:"signatures"`
 }
 
-// FileHostStat is one host-stats entry of a File; the four counters after `cost` are omitted when zero.
+// FileHostStat is one host-stats entry of a File; the optional counters after `cost` are omitted when zero.
 type FileHostStat struct {
 	SlotID               uint32 `json:"slot_id"`
 	Missed               uint32 `json:"missed"`
@@ -27,6 +27,7 @@ type FileHostStat struct {
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
 	Validated            uint32 `json:"validated,omitempty"`
 	Finished             uint32 `json:"finished,omitempty"`
+	AssignedInferences   uint64 `json:"assigned_inferences,omitempty"`
 }
 
 // FileSignature is one slot signature of a File.

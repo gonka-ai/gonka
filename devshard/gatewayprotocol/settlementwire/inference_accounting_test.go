@@ -1,0 +1,89 @@
+package settlementwire
+
+import (
+	"testing"
+
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/productscience/inference/x/inference/keeper"
+	chain "github.com/productscience/inference/x/inference/types"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+
+	"devshard/gatewayprotocol/settlement"
+	"devshard/internal/testutil"
+	"devshard/signing"
+	"devshard/state"
+	"devshard/types"
+)
+
+func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	for _, version := range []string{"v7", "v7.0.1", "v8", "dev", "testapp"} {
+		t.Run(version, func(t *testing.T) {
+			testInferenceAccountingSettlementVersion(t, version)
+		})
+	}
+}
+
+func testInferenceAccountingSettlementVersion(t *testing.T, version string) {
+	t.Helper()
+	user := testutil.MustGenerateKey(t)
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	group := testutil.MakeGroup(hosts)
+	cfg := testutil.DefaultConfig(2)
+	cfg.CreateDevshardFee = 10
+	cfg.FeePerNonce = 7
+	const amount = 10000
+	sm, err := state.NewStateMachine("1", cfg, group, amount, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "1", user.Address(), cfg, group, amount), state.WithStateRootAndProtocolVersion(version))
+	require.NoError(t, err)
+	start := func(n uint64) *types.DevshardTx {
+		return &types.DevshardTx{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{InferenceId: n, Model: "llama", PromptHash: []byte("prompt"), InputLength: 100, MaxTokens: testutil.TestMaxTokens}}}
+	}
+	finalize := &types.DevshardTx{Tx: &types.DevshardTx_FinalizeRound{FinalizeRound: &types.MsgFinalizeRound{}}}
+	for i, txs := range [][]*types.DevshardTx{{start(1)}, nil, {start(3)}, {finalize}, nil, nil} {
+		_, _, err := sm.ApplyLocalBestEffort(uint64(i+1), txs)
+		require.NoError(t, err)
+	}
+	st := sm.SnapshotState()
+	require.Equal(t, types.PhaseSettlement, st.Phase)
+	payload, err := state.BuildSettlement("1", st, nil, st.LatestNonce)
+	require.NoError(t, err)
+	root, err := settlement.Root(*payload)
+	require.NoError(t, err)
+	runtimeRoot, err := sm.ComputeStateRoot()
+	require.NoError(t, err)
+	require.Equal(t, runtimeRoot, root)
+	msg := settlement.Message{EscrowID: 1, Version: st.StateRootAndProtocolVersion, Nonce: st.LatestNonce, Fees: st.Fees, RestHash: payload.RestHash, StateRoot: root, HostStats: settlement.HostStatsBySlot(st.HostStats)}
+	sigBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(&types.StateSignatureContent{StateRoot: root, EscrowId: "1", Nonce: st.LatestNonce})
+	require.NoError(t, err)
+	for slot, host := range hosts {
+		sig, err := host.Sign(sigBytes)
+		require.NoError(t, err)
+		msg.SlotSignatures = append(msg.SlotSignatures, settlement.SlotSignature{SlotID: uint32(slot), Signature: sig})
+	}
+	encoded, err := Marshal(user.Address(), msg)
+	require.NoError(t, err)
+	var decoded chain.MsgSettleDevshardEscrow
+	require.NoError(t, decoded.Unmarshal(encoded))
+	require.Equal(t, uint64(2), decoded.HostStats[1].AssignedInferences)
+	require.Equal(t, uint64(24), decoded.Fees)
+	escrow := chain.DevshardEscrow{Id: 1, Creator: user.Address(), Amount: amount, Slots: []string{hosts[0].Address(), hosts[1].Address()}, CreateDevshardFee: 10, FeePerNonce: 7}
+	approved := []*chain.DevshardApprovedVersion{{Name: version}}
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &decoded, &chain.DevshardEscrowParams{MaxNonce: 1000}, approved, nil))
+}
+
+func TestInferenceAccounting_HashMatchesChainIncludingAllCounters(t *testing.T) {
+	stats := map[uint32]*types.HostStats{0: {Missed: 1, Invalid: 2, Cost: 50, Validated: 3, Finished: 4, AssignedInferences: 8}, 1: {AssignedInferences: 1}}
+	hostHash, err := state.ComputeHostStatsHash(stats)
+	require.NoError(t, err)
+	encoded, err := Marshal("creator", settlement.Message{HostStats: settlement.HostStatsBySlot(stats)})
+	require.NoError(t, err)
+	var decoded chain.MsgSettleDevshardEscrow
+	require.NoError(t, decoded.Unmarshal(encoded))
+	chainHash, err := keeper.ComputeDevshardHostStatsHash(decoded.HostStats, chain.DevshardInferenceAccountingVersion)
+	require.NoError(t, err)
+	require.Equal(t, hostHash, chainHash)
+	require.Equal(t, types.DevshardStateRootAndProtocolVersion, chain.DevshardInferenceAccountingVersion)
+	require.Equal(t, uint32(4), decoded.HostStats[0].Finished)
+}

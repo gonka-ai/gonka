@@ -80,9 +80,9 @@ func findingsFor(record ParticipantRecord) []Finding {
 		FindingGatewayThrottled))
 	add(ratio(counted.stateDivergedGhosts, record.Assigned, stateDivergedWarning, neverCritical,
 		FindingStateDiverged))
-	add(ratio(uint64(record.ChainMissed), record.Assigned, chainMissWarning, chainMissCritical,
+	add(ratio(uint64(record.ChainMissed), record.AssignedInferences, chainMissWarning, chainMissCritical,
 		FindingChainMisses))
-	add(ratio(uint64(record.ChainInvalid), record.Assigned, chainInvalidWarning, chainInvalidCritical,
+	add(ratio(uint64(record.ChainInvalid), record.AssignedInferences, chainInvalidWarning, chainInvalidCritical,
 		FindingChainInvalid))
 	add(ratio(record.UnresolvedChallenges, record.Assigned, chainInvalidWarning, chainInvalidCritical,
 		FindingUnresolvedChallenges))

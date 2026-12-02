@@ -365,9 +365,9 @@ func participantRecord(t *testing.T, ledger *Recorder, participant string) accou
 }
 
 // Test flow:
-//  1. Observe an escrow state frozen at a fee of 10 per nonce and finalizing from nonce 3, as a sweep reads it.
+//  1. Observe an escrow state frozen at a fee of 10 per Start and finalizing from nonce 3, as a sweep reads it.
 //  2. Record a heartbeat service fact on nonce 1 and a plain round on nonce 5.
-//  3. Assert participant-1 pays 10 for the heartbeat and files the round after the chain's finalize nonce under finalize.
+//  3. Assert participant-1 pays no fee for the heartbeat and files the round after the chain's finalize nonce under finalize.
 func TestASweepTellsTheLedgerWhatTheChainCharges(t *testing.T) {
 	ledger := newLedgerForTest(t)
 	ledger.observeEscrowState("escrow-1", types.EscrowState{
@@ -381,8 +381,8 @@ func TestASweepTellsTheLedgerWhatTheChainCharges(t *testing.T) {
 
 	record := participantRecord(t, ledger, "participant-1")
 	want := map[accounting.ServicePurpose]uint64{accounting.ServiceHeartbeat: 1, accounting.ServiceFinalize: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 10 {
-		t.Fatalf("service_nonces/service_fee = %v/%d, want %v/10", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
+		t.Fatalf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
 	}
 }
 

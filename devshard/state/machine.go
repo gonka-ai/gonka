@@ -674,18 +674,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	}
 	sm.observeHeightSyncLocked(nonce, applied)
 
-	// Charge per applied nonce only during the active phase.
-	// NOTE: During the finalization round, the `txs` slice will contain a [types.MsgFinalizeRound] message,
-	// the call to [StateMachine.applyTx] above will transition the state machine's phase to [types.PhaseFinalizing],
-	// and this block will be skipped.
-	if sm.state.Phase == types.PhaseActive {
-		if sm.state.Balance < sm.state.Config.FeePerNonce {
-			return nil, nil, nil, types.ErrInsufficientBalance
-		}
-		sm.state.Balance -= sm.state.Config.FeePerNonce
-		sm.state.Fees += sm.state.Config.FeePerNonce
-	}
-
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
@@ -868,16 +856,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	}
 	sm.observeHeightSyncLocked(nonce, txs)
 
-	// 5. Charge per applied nonce only during the active phase.
-	if sm.state.Phase == types.PhaseActive {
-		if sm.state.Balance < sm.state.Config.FeePerNonce {
-			return nil, nil, types.ErrInsufficientBalance
-		}
-		sm.state.Balance -= sm.state.Config.FeePerNonce
-		sm.state.Fees += sm.state.Config.FeePerNonce
-	}
-
-	// 6. Update nonce.
+	// 5. Update nonce (fees were charged atomically with Start).
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
@@ -1287,6 +1266,12 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	}
 
 	sm.state.Balance -= reservedCost
+	if sm.state.Balance < sm.state.Config.FeePerNonce {
+		return types.ErrInsufficientBalance
+	}
+	if err := sm.chargeInferenceLocked(executorSlot); err != nil {
+		return err
+	}
 
 	rec := &types.InferenceRecord{
 		Status:             types.StatusPending,
@@ -1311,6 +1296,18 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		"model", msg.Model,
 		"reserved_cost", reservedCost,
 	)
+	return nil
+}
+
+// The caller's mutation journal rolls the reservation, fee and assignment back together, including failed previews and post-state-root mismatches.
+func (sm *StateMachine) chargeInferenceLocked(slot uint32) error {
+	hs := sm.hostStatsForWriteLocked(slot)
+	if hs.AssignedInferences == ^uint64(0) || sm.state.Fees > ^uint64(0)-sm.state.Config.FeePerNonce {
+		return fmt.Errorf("inference accounting overflow")
+	}
+	sm.state.Balance -= sm.state.Config.FeePerNonce
+	sm.state.Fees += sm.state.Config.FeePerNonce
+	hs.AssignedInferences++
 	return nil
 }
 

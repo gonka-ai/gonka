@@ -145,8 +145,7 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	require.Greater(t, session.Nonce(), uint64(maxNonce))
 	require.Zero(t, session.HeartbeatTurnovers())
 	after := sm.SnapshotState()
-	consumed := session.Nonce() - nearLimit
-	require.Equal(t, consumed*fee, after.Fees-before.Fees)
-	require.Equal(t, consumed*fee, before.Balance-after.Balance)
+	require.Equal(t, before.Fees, after.Fees, "height-sync rounds do not open inferences")
+	require.Equal(t, before.Balance, after.Balance)
 	t.Logf("nonce %d -> %d; fees charged: %d; simulated elapsed: %s", nearLimit, session.Nonce(), after.Fees-before.Fees, now.Sub(time.Unix(1_000, 0)))
 }

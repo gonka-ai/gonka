@@ -42,6 +42,7 @@ type GatewaySessionSnapshot struct {
 
 // GatewayHostStats is one slot's ledger row from GET /devshard/{id}/v1/debug/state.
 type GatewayHostStats struct {
+	AssignedInferences   uint64 `json:"AssignedInferences"`
 	Missed               uint32 `json:"Missed"`
 	Invalid              uint32 `json:"Invalid"`
 	Cost                 uint64 `json:"Cost"`

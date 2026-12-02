@@ -17,6 +17,10 @@ message DevshardHostStatsProto {
   uint64 cost = 4;
   uint32 required_validations = 5;
   uint32 completed_validations = 6;
+  // Fields 7-9 enter the hash only under v7.
+  uint32 validated = 7;
+  uint32 finished = 8;
+  uint64 assigned_inferences = 9;
 }
 
 message DevshardHostStatsMapProto {

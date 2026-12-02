@@ -88,17 +88,22 @@ func TestA5_ErrorFinishMiss(t *testing.T) {
 	})
 	require.True(t, ok, "ERROR miss did not land (missed %d→? timed_out missing)", beforeMissed)
 
-	// Sequencer FeePerNonce is charged on every applied nonce (receipt, Finish+
-	// ErrorMiss, height-sync heartbeats). Error-miss refunds ActualCost, so the
-	// balance drop in this window must equal fees for the new diffs — not a
-	// leftover reservation.
+	// Error-miss refunds ActualCost. Only Starts pay a fee; receipt/Finish, ErrorMiss and height-sync service diffs do not consume inference fees.
 	require.Greater(t, after.LatestNonce, before.LatestNonce)
-	charged := feePerNonce * (after.LatestNonce - before.LatestNonce)
+	var beforeAssigned, afterAssigned uint64
+	for _, hs := range before.HostStats {
+		beforeAssigned += hs.AssignedInferences
+	}
+	for _, hs := range after.HostStats {
+		afterAssigned += hs.AssignedInferences
+	}
+	require.GreaterOrEqual(t, afterAssigned, beforeAssigned)
+	charged := feePerNonce * (afterAssigned - beforeAssigned)
 	require.GreaterOrEqual(t, before.Balance, charged,
 		"balance underflow: before=%d fees=%d (nonce %d→%d fee=%d)",
 		before.Balance, charged, before.LatestNonce, after.LatestNonce, feePerNonce)
 	require.Equal(t, before.Balance-charged, after.Balance,
-		"client reservation must be refunded (before=%d after=%d nonce %d→%d fee=%d); drop must equal FeePerNonce × new diffs",
+		"client reservation must be refunded (before=%d after=%d nonce %d→%d fee=%d); drop must equal FeePerNonce × new Starts",
 		before.Balance, after.Balance, before.LatestNonce, after.LatestNonce, feePerNonce)
 	slotKey := fmt.Sprintf("%d", timedOut.ExecutorSlot)
 	beforeHS := before.HostStats[slotKey]
