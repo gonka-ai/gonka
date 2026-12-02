@@ -318,6 +318,7 @@ func buildHostManager(
 		cfg.VoteFalseOnFetchFailure,
 		cfg.TapeValidation,
 	)
+	validator.SetTapeSettings(cfg.TapeSettings)
 	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
 	closers.Add(validator.ClosePayloadClients)
 

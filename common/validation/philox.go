@@ -3,20 +3,10 @@ package validation
 import "math"
 
 // torch draws the exponential noise of a request with its own seed from a CUDA
-// Philox4x32-10 generator, one launch per sampling step: ceil(vocab/256) blocks
-// of 256 threads, thread i writing the four values of the block (step, 0, i, 0)
-// under the key (seed_lo, seed_hi) to elements i, i+stride, i+2*stride,
-// i+3*stride, stride = 256 * blocks. vLLM samples argmax p_i / q_i over the
-// kept tokens, so the value is a public function of seed, step and token, and a
-// validator recomputes it here. torch's last step is a fast-math logarithm, so
-// the values differ from its own in the last bits.
-//
-// This is the layout of a GPU that holds all blocks of the launch at once. A
-// card with fewer resident blocks (an H20 holds 624 of the 782 that
-// MiniMax-M2.7 needs) writes the ids past its own stride from other words, so
-// its honest answers are up to about a percent of positions further off the
-// winner. The thresholds carry that with the other differences between nodes;
-// the validator keeps the one layout.
+// Philox4x32-10 generator, one launch per sampling step. The value is a public
+// function of seed, step and token, and a validator recomputes it here, in the
+// layout of a GPU that holds all blocks of the launch at once. The layout, and
+// what a smaller card does: devshard/docs/proposals/tape-validation.md.
 
 const (
 	philoxM0 = 0xD2511F53

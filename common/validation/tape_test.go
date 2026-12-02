@@ -366,6 +366,33 @@ func TestTapeOfReplay_TheAnswersOwnEndIsJudgedAtItsPosition(t *testing.T) {
 	require.True(t, limit.EndPasses())
 }
 
+// An operator's settings stand over the built-in tables: a model outside them
+// is judged, a share and an end limit of its own replace the built-in ones.
+func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
+	lp := tapeTestLogprobs()
+	out := tapeAnswer(lp, 42)
+	stored, replay := storedTapeAnswer(t, out, true), replayStream(lp, out, "stop")
+
+	other := []byte(strings.Replace(tapeTestPrompt, tapeTestModel, "other/model", 1))
+	_, err := TapeOfReplay("42", other, stored, replay, tapeLogprobsMode)
+	require.ErrorIs(t, err, ErrTapeUnjudged)
+	settings := &TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}, Vocabs: map[string]int{"other/model": modelVocab[tapeTestModel]}}
+	tape, err := TapeOfReplayWith(settings, "42", other, stored, replay, tapeLogprobsMode)
+	require.NoError(t, err)
+	require.Equal(t, 0.05, tape.Thresholds.FlipRate)
+	require.Equal(t, endGapLimit, tape.EndLimit)
+	require.True(t, tape.Pass())
+
+	builtin, err := TapeOfReplay("42", []byte(tapeTestPrompt), stored, replay, tapeLogprobsMode)
+	require.NoError(t, err)
+	require.Equal(t, tapeThresholds[tapeTestModel], builtin.Thresholds)
+	own, err := TapeOfReplayWith(&TapeSettings{FlipRates: map[string]float64{tapeTestModel: 0.2}, EndGapLimit: 3}, "42",
+		[]byte(tapeTestPrompt), stored, replay, tapeLogprobsMode)
+	require.NoError(t, err)
+	require.Equal(t, 0.2, own.Thresholds.FlipRate)
+	require.Equal(t, 3.0, own.EndLimit)
+}
+
 // An answer the logprob comparison rejects on its output checks was replayed
 // all the same: the rejection keeps the replay, and the tape is scored on it.
 func TestTapeOfReplay_AnAnswerTheOutputChecksRejectIsScored(t *testing.T) {

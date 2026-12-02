@@ -14,12 +14,10 @@ import (
 // The tape of a request is the noise vLLM adds to the processed logprobs when
 // it samples under the request's seed: the token of a position is the argmax
 // of logprob + noise, and the noise is a public function of the seed, the
-// position and the token (philox.go). The logprob comparison replays an answer
-// with its tokens enforced and gets, for every position, the processed
-// logprobs of the answer's token and of the most likely ones. On that same
-// response the validator recomputes the noise and counts the positions whose
-// token is not the winner: an answer sampled under another seed, without the
-// seed or by another model is off the winner far more often than an honest one.
+// position and the token (philox.go). On the replay of the logprob comparison
+// the validator recomputes the noise and counts the positions whose token is
+// not the winner. The design and its measurements:
+// devshard/docs/proposals/tape-validation.md.
 
 const (
 	eulerGamma  = 0.5772156649015329
@@ -60,12 +58,8 @@ var modelVocab = map[string]int{
 // answer has no noise: Count is the positions whose token is not the most
 // likely one and the gaps are in logprob.
 //
-// Z sums the Gumbel residual noise(x) + logprob(x), which is standard Gumbel
-// for an answer sampled on its tape. Z, MeanR and the gaps are reported, not
-// judged: honest answers sit below the Gumbel mean by a drift that depends on
-// the model, the hardware and the temperature, which the square root in Z
-// turns into false failures as the answer grows; for the gaps see
-// TapeThresholds.
+// Z sums the Gumbel residual noise(x) + logprob(x). Z, MeanR and the gaps are
+// reported, not judged.
 type TapeSignals struct {
 	Steps  int     `json:"steps"`
 	MeanR  float64 `json:"mean_r"`
@@ -79,36 +73,13 @@ type TapeSignals struct {
 }
 
 // TapeThresholds challenge an answer with more positions off the winner than
-// the model's honest share allows for its length. The share is what holds
-// across requests and nodes: honest answers are 3-6 % off the winner at any
-// temperature, under a grammar and between MLNode versions.
-//
-// The gap is reported, not judged. It is in the units of the processed
-// logprobs, so it grows as 1/T: an honest answer at temperature 0.1 has a
-// median largest gap of 12.7 and up to 48 against 1.3 and 4.5 at temperature
-// 1. And between nodes that render a prompt or apply a grammar differently a
-// few positions sit tens of units off while the share stays where it is. Over
-// 1010 DeepSeek answers the logprob comparison passed, a bound of 7 on the
-// gap failed 34 %; the share alone fails 2.9 %.
+// the model's honest share allows for its length.
 type TapeThresholds struct {
 	FlipRate float64
 }
 
-// tapeThresholds. Honest answers, executor and validator the same checkpoint:
-// DeepSeek-V4-Flash-0731 FP8 on B300 and 2xH200 3.4-4.1 % of positions off the
-// winner (512 answers); its NVFP4 checkpoint of the B300 and B200 node configs
-// 4.3-6.0 % at temperatures 0 to 1 (1074 answers on one B300); MiniMax-M2.7
-// FP8 1.7-4.6 %; GLM-5.3-Flash FP8 2.4-2.7 %; the testnet Qwen models on one
-// RTX 3090 0.3-1.2 %. FlipRate is the honest share with two points for nodes
-// that were not measured.
-//
-// GLM-5.3-Flash stands higher: its 8xH200 executors are 7.5-8.3 % off the
-// winner for a B300 validator on the same image, the B300 ones 2.1-2.3 %.
-//
-// At DeepSeek's 0.08 on the logprob comparison's replay an answer under
-// another seed is 20 % off the winner, and three answers in four are flagged.
-// An answer of a checkpoint with half the experts pruned is 18 % off the
-// winner.
+// tapeThresholds: the honest share of positions off the winner by model, with
+// two points for nodes that were not measured.
 var tapeThresholds = map[string]TapeThresholds{
 	"deepseek-ai/DeepSeek-V4-Flash-0731": {FlipRate: 0.08},
 	"MiniMaxAI/MiniMax-M2.7":             {FlipRate: 0.08},
@@ -123,6 +94,42 @@ var tapeThresholds = map[string]TapeThresholds{
 func TapeThresholdsFor(model string) (TapeThresholds, bool) {
 	t, ok := tapeThresholds[model]
 	return t, ok
+}
+
+// TapeSettings are an operator's settings on top of the built-in tables: the
+// honest share and the width of the logits by model name, and the limit on the
+// end of an answer in logits (zero keeps the built-in one). A nil
+// *TapeSettings is the built-in tables.
+type TapeSettings struct {
+	FlipRates   map[string]float64
+	Vocabs      map[string]int
+	EndGapLimit float64
+}
+
+func (s *TapeSettings) vocab(model string) (int, bool) {
+	if s != nil {
+		if vocab, ok := s.Vocabs[model]; ok {
+			return vocab, true
+		}
+	}
+	vocab, ok := modelVocab[model]
+	return vocab, ok
+}
+
+func (s *TapeSettings) thresholds(model string) (TapeThresholds, bool) {
+	if s != nil {
+		if rate, ok := s.FlipRates[model]; ok {
+			return TapeThresholds{FlipRate: rate}, true
+		}
+	}
+	return TapeThresholdsFor(model)
+}
+
+func (s *TapeSettings) endLimit() float64 {
+	if s != nil && s.EndGapLimit > 0 {
+		return s.EndGapLimit
+	}
+	return endGapLimit
 }
 
 // Pass is the binomial bound on the positions off the winner: the honest count
@@ -203,26 +210,19 @@ type TapeResult struct {
 	// that token sits behind the winner of its position, in logits.
 	End    string
 	EndGap float64
+	// Thresholds and EndLimit are what the answer is judged by.
+	Thresholds TapeThresholds
+	EndLimit   float64
 }
 
 // Pass reports whether the answer stays within the model's thresholds.
 func (r TapeResult) Pass() bool {
-	t, _ := TapeThresholdsFor(r.Model)
-	return t.Pass(r.Signals)
+	return r.Thresholds.Pass(r.Signals)
 }
 
 // endGapLimit bounds, in logits, how far behind the winner of its position the
-// token that ends an answer may sit. The share of positions cannot see an
-// answer cut short: every token it keeps is on the tape, and the cut is one
-// position. An honest answer ends where the end token wins its position, or
-// loses a near-tie to the noise of another node; an answer cut where the model
-// was going on ends on a token tens of logits behind.
-//
-// Qwen3-0.6B on one RTX 3090, executor and validator one engine: over 515
-// honest answers the end token is at most 0.10 behind; over 648 answers cut at
-// 64 tokens under a sampler with no top_k or top_p it is 9 to 48 behind, three
-// of them under the limit. Under a top_k or top_p the sampler does not hold the
-// end token at the cut at all (432 answers of 432).
+// token that ends an answer may sit: the share of positions cannot see an
+// answer cut short.
 const endGapLimit = 10.0
 
 // endGapCeiling stands for an end token the validator's sampler masked out.
@@ -230,7 +230,7 @@ const endGapCeiling = 9000.0
 
 // EndPasses reports whether the answer ends where its tape ends it.
 func (r TapeResult) EndPasses() bool {
-	return r.End == "" || r.EndGap <= endGapLimit
+	return r.End == "" || r.EndGap <= r.EndLimit
 }
 
 // endGap is how far token x sits behind the best other candidate of its
@@ -262,6 +262,11 @@ func endGap(candidates map[int]float64, x int, seed uint64, step uint32, vocab i
 // the mode the replay was made in. An answer the validator cannot judge
 // returns ErrTapeUnjudged with the cause.
 func TapeOfReplay(inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
+	return TapeOfReplayWith(nil, inferenceID, promptPayload, responsePayload, replayResponse, logprobsMode)
+}
+
+// TapeOfReplayWith is TapeOfReplay under an operator's settings.
+func TapeOfReplayWith(settings *TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
 	if logprobsMode != tapeLogprobsMode {
 		return nil, unjudged("logprobs mode %q is not %s", logprobsMode, tapeLogprobsMode)
 	}
@@ -293,8 +298,9 @@ func TapeOfReplay(inferenceID string, promptPayload, responsePayload, replayResp
 	if request.Seed == nil || *request.Seed < 0 || *request.Seed >= 1<<63 || *request.Seed != math.Trunc(*request.Seed) {
 		return nil, unjudged("seed is not a whole non-negative number")
 	}
-	vocab, known := modelVocab[request.Model]
-	if _, calibrated := TapeThresholdsFor(request.Model); !known || !calibrated {
+	vocab, known := settings.vocab(request.Model)
+	thresholds, calibrated := settings.thresholds(request.Model)
+	if !known || !calibrated {
 		return nil, unjudged("no noise layout or thresholds for model %q", request.Model)
 	}
 
@@ -348,6 +354,8 @@ func TapeOfReplay(inferenceID string, promptPayload, responsePayload, replayResp
 		Grammar:     completionapi.GrammarConstrained(requestMap),
 		Finish:      storedFinishReason(responsePayload),
 		ReplayPast:  past,
+		Thresholds:  thresholds,
+		EndLimit:    settings.endLimit(),
 	}
 	// Where the answer ends is read from the validator's own engine, not from
 	// the finish_reason the executor stored: the engine stops on the answer's

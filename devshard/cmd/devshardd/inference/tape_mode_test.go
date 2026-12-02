@@ -105,6 +105,35 @@ func TestValidator_TapeVoteCastsTheVote(t *testing.T) {
 	}
 }
 
+// The tape replaces the logprob distance verdict and nothing else: an answer
+// on its tape that claims more output tokens than it has stays invalid.
+func TestValidator_TapeVoteDoesNotOverturnAnInflatedTokenCount(t *testing.T) {
+	engine := newTapeModeEngine(onTheTape)
+	v, req := tapeModeValidator(TapeVote, engine)
+	req.OutputTokens = 640
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, verdict.Valid)
+	require.Empty(t, verdict.Reason)
+
+	v, req = tapeModeValidator(TapeVote, engine)
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
+}
+
+// The operator's settings judge a model the built-in tables do not hold.
+func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeSettings(&TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}, Vocabs: map[string]int{"other/model": 151936}})
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, verdict.Valid)
+	require.Equal(t, "tape_fail", verdict.Reason)
+}
+
 // What the tape cannot judge keeps the vote of the logprob comparison.
 func TestValidator_TapeVoteKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)

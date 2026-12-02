@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ type runtimeConfig struct {
 	ValidationLeaseTTL      time.Duration
 	VoteFalseOnFetchFailure bool
 	TapeValidation          string
+	TapeSettings            *inference.TapeSettings
 	ShutdownGrace           time.Duration
 	Node                    ChainNodeConfig
 }
@@ -155,6 +157,10 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 	default:
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_TAPE_VALIDATION: unknown mode %q (vote, shadow, enforce, off)", tapeMode)
 	}
+	tapeSettings, err := loadTapeSettings()
+	if err != nil {
+		return runtimeConfig{}, err
+	}
 
 	return runtimeConfig{
 		Port:                        *port,
@@ -172,6 +178,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		ValidationLeaseTTL:          leaseTTL,
 		VoteFalseOnFetchFailure:     envBoolOr("DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE", true),
 		TapeValidation:              tapeMode,
+		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
@@ -284,6 +291,77 @@ func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 		return nil, fmt.Errorf("keyring: %w", err)
 	}
 	return kr, nil
+}
+
+// loadTapeSettings reads the operator's settings of the tape: lists of
+// model=value separated by commas, and the limit on the end of an answer.
+// Nothing set is the built-in tables.
+//
+//	DEVSHARD_TAPE_FLIP_RATES=Qwen/Qwen3-8B=0.05,Qwen/Qwen3-4B-Thinking-2507=0.05
+//	DEVSHARD_TAPE_VOCABS=Qwen/Qwen3-8B=151936,Qwen/Qwen3-4B-Thinking-2507=151936
+//	DEVSHARD_TAPE_END_GAP_LIMIT=10
+func loadTapeSettings() (*inference.TapeSettings, error) {
+	settings := &inference.TapeSettings{}
+	rates, err := modelValues("DEVSHARD_TAPE_FLIP_RATES")
+	if err != nil {
+		return nil, err
+	}
+	for model, value := range rates {
+		rate, err := strconv.ParseFloat(value, 64)
+		if err != nil || rate <= 0 || rate >= 1 {
+			return nil, fmt.Errorf("DEVSHARD_TAPE_FLIP_RATES: %s=%q is not a share between 0 and 1", model, value)
+		}
+		if settings.FlipRates == nil {
+			settings.FlipRates = map[string]float64{}
+		}
+		settings.FlipRates[model] = rate
+	}
+	vocabs, err := modelValues("DEVSHARD_TAPE_VOCABS")
+	if err != nil {
+		return nil, err
+	}
+	for model, value := range vocabs {
+		vocab, err := strconv.Atoi(value)
+		if err != nil || vocab <= 0 {
+			return nil, fmt.Errorf("DEVSHARD_TAPE_VOCABS: %s=%q is not a vocabulary size", model, value)
+		}
+		if settings.Vocabs == nil {
+			settings.Vocabs = map[string]int{}
+		}
+		settings.Vocabs[model] = vocab
+	}
+	if value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_END_GAP_LIMIT")); value != "" {
+		limit, err := strconv.ParseFloat(value, 64)
+		if err != nil || limit <= 0 {
+			return nil, fmt.Errorf("DEVSHARD_TAPE_END_GAP_LIMIT: %q is not a positive number of logits", value)
+		}
+		settings.EndGapLimit = limit
+	}
+	if settings.FlipRates == nil && settings.Vocabs == nil && settings.EndGapLimit == 0 {
+		return nil, nil
+	}
+	return settings, nil
+}
+
+// modelValues parses "model=value,model=value" from the environment.
+func modelValues(key string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, item := range strings.Split(os.Getenv(key), ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		cut := strings.LastIndex(item, "=")
+		model, value := "", ""
+		if cut > 0 {
+			model, value = strings.TrimSpace(item[:cut]), strings.TrimSpace(item[cut+1:])
+		}
+		if model == "" || value == "" {
+			return nil, fmt.Errorf("%s: %q is not model=value", key, item)
+		}
+		out[model] = value
+	}
+	return out, nil
 }
 
 func envOr(key, fallback string) string {
