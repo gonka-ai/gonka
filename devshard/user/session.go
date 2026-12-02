@@ -318,6 +318,7 @@ type Session struct {
 	diffs           []types.Diff        // append-only log
 	hostSyncNonce   map[int]uint64      // hostIdx -> last nonce sent
 	pendingTxs      []*types.DevshardTx // from host mempools, for next diff
+	diffTxByteLimit int                 // zero uses maxDiffTxBytes
 	// lastDropped is the newest diff the prefix drop removed from a session without a store. Its nonce is
 	// the slowest host cursor, which a receipt can move before that host's final response is checked.
 	lastDropped types.Diff
@@ -1405,10 +1406,14 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
 
+	budget := s.diffTxByteLimit
+	if budget == 0 {
+		budget = maxDiffTxBytes
+	}
 	if pendingOnly {
 		pending = slices.DeleteFunc(pending, s.invalidPendingValidation)
 	} else {
-		selected, overflow, err := s.boundPendingToDiffBudgetLocked(pending, extraTxs, includePinned)
+		selected, overflow, err := s.boundPendingToDiffBudgetLocked(pending, extraTxs, includePinned, budget)
 		if err != nil {
 			return types.Diff{}, 0, err
 		}
@@ -1443,8 +1448,8 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		var err error
 		if pendingOnly {
 			var overflow []*types.DevshardTx
-			required := requiredDiffTxs(pending, extraTxs, includePinned)
-			vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, maxDiffTxBytes, required)
+			required := requiredDiffTxs(pending, extraTxs, includePinned, budget)
+			vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, budget, required)
 			held = append(held, overflow...)
 		} else {
 			vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates)
@@ -2502,6 +2507,10 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 			return fmt.Errorf("catch-up chunk %d to host %d: no diffs from nonce %d", chunkNum, hostIdx, from)
 		}
 		chunk = chunk[:transport.DiffsWithinWireBytes(chunk, catchUpChunkWireBytes)]
+		// If the diff alone exceeds the cap it cannot fit any request envelope.
+		if len(chunk) == 1 && transport.DiffsExceedWireBytes(chunk, transport.MaxHostRequestBytes) {
+			return fmt.Errorf("catch-up chunk %d to host %s at nonce %d: %w", chunkNum, hostLabel, chunk[0].Nonce, transport.ErrHostRequestTooLarge)
+		}
 		chunkNonce := chunk[len(chunk)-1].Nonce
 
 		logging.Info("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,

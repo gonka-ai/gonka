@@ -591,6 +591,9 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 	if err != nil {
 		return nil, err
 	}
+	if req.Payload == nil && len(body) > MaxHostRequestBytes {
+		return nil, fmt.Errorf("%w: %d bytes exceeds %d", ErrHostRequestTooLarge, len(body), MaxHostRequestBytes)
+	}
 
 	resp, err := c.doPostRaw(ctx, "/sessions/"+c.escrowID+"/chat/completions", body, contentType)
 	if err != nil {

@@ -306,19 +306,60 @@ func TestBoundPendingToDiffBudget_ChargesEveryCandidateInPriorityOrder(t *testin
 	}
 	first, second, third := ack(0, 10), ack(1, 100), ack(2, 1)
 	extra := errorMissTx(1, nil)
-	old := maxDiffTxBytes
-	maxDiffTxBytes = proto.Size(extra) + proto.Size(first) + proto.Size(third)
-	t.Cleanup(func() { maxDiffTxBytes = old })
+	budget := proto.Size(extra) + proto.Size(first) + proto.Size(third)
 
-	kept, held, err := s.boundPendingToDiffBudgetLocked([]*types.DevshardTx{first, second, third}, []*types.DevshardTx{extra}, nil)
+	kept, held, err := s.boundPendingToDiffBudgetLocked([]*types.DevshardTx{first, second, third}, []*types.DevshardTx{extra}, nil, budget)
 	require.NoError(t, err)
 	require.Equal(t, []*types.DevshardTx{first}, kept)
 	require.Equal(t, []*types.DevshardTx{second, third}, held)
 
-	kept, held, err = s.boundPendingToDiffBudgetLocked([]*types.DevshardTx{first, third}, []*types.DevshardTx{extra}, nil)
+	kept, held, err = s.boundPendingToDiffBudgetLocked([]*types.DevshardTx{first, third}, []*types.DevshardTx{extra}, nil, budget)
 	require.NoError(t, err)
 	require.Equal(t, []*types.DevshardTx{first, third}, kept)
 	require.Empty(t, held)
+}
+
+func TestComposeDiff_OverBudgetInvalidValidationReleasesDedupKey(t *testing.T) {
+	f := newBoundsFixture(t, 0)
+	s := f.session
+	t.Cleanup(func() { _ = s.Close() })
+	f.send(t, 8)
+	require.NoError(t, s.DrainUnpinnedPending(t.Context()))
+
+	msg := &types.MsgValidation{
+		InferenceId: f.finishedByOther(t), ValidatorSlot: boundsProposer, Valid: true, EscrowId: s.escrowID,
+	}
+	invalid := &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: msg}}
+	corrected := proto.CloneOf(invalid)
+	corrected.GetValidation().ProposerSig = testutil.SignProposerTx(t, f.hosts[boundsProposer], corrected.GetValidation())
+	key := devshardTxKey(invalid)
+	require.NotEmpty(t, key)
+	require.Equal(t, key, devshardTxKey(corrected))
+
+	queue := func(tx *types.DevshardTx) {
+		t.Helper()
+		require.NoError(t, s.ProcessResponse(boundsProposer, &host.HostResponse{Mempool: []*types.DevshardTx{tx}}, s.Nonce()))
+	}
+	queue(invalid)
+	require.Equal(t, []*types.DevshardTx{invalid}, s.PendingTxs())
+
+	heartbeat := &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+		SlotsNum: uint64(len(s.group)), Reason: string(heightsync.ReasonQuietSession),
+	}}}
+	s.mu.Lock()
+	s.diffTxByteLimit = proto.Size(heartbeat) + proto.Size(invalid) - 1
+	_, queuedBefore := s.pendingTxKeys[key]
+	diff, _, err := s.composeDiffLocked(t.Context(), []*types.DevshardTx{heartbeat})
+	_, queuedAfter := s.pendingTxKeys[key]
+	s.mu.Unlock()
+	require.True(t, queuedBefore)
+	require.NoError(t, err)
+	require.Equal(t, []*types.DevshardTx{heartbeat}, diff.Txs)
+	require.False(t, queuedAfter)
+	require.Empty(t, s.PendingTxs())
+
+	queue(corrected)
+	require.Equal(t, []*types.DevshardTx{corrected}, s.PendingTxs())
 }
 
 func TestRequiredDiffTxs_ReservesTimeoutAndItsEvidenceTogether(t *testing.T) {
@@ -329,16 +370,12 @@ func TestRequiredDiffTxs_ReservesTimeoutAndItsEvidenceTogether(t *testing.T) {
 		ConfirmStart: &types.MsgConfirmStart{InferenceId: 2},
 	}}
 	timeout := timeoutInferenceTx(1, types.TimeoutReason_TIMEOUT_REASON_REFUSED, nil)
-	old := maxDiffTxBytes
-	t.Cleanup(func() { maxDiffTxBytes = old })
-	maxDiffTxBytes = proto.Size(receipt) + proto.Size(timeout)
+	budget := proto.Size(receipt) + proto.Size(timeout)
 	pending := []*types.DevshardTx{unrelated, receipt}
 	extra := []*types.DevshardTx{timeout}
 
-	require.Equal(t, map[*types.DevshardTx]struct{}{receipt: {}, timeout: {}}, requiredDiffTxs(pending, extra, nil))
-
-	maxDiffTxBytes--
-	require.Empty(t, requiredDiffTxs(pending, extra, nil))
+	require.Equal(t, map[*types.DevshardTx]struct{}{receipt: {}, timeout: {}}, requiredDiffTxs(pending, extra, nil, budget))
+	require.Empty(t, requiredDiffTxs(pending, extra, nil, budget-1))
 }
 
 func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
@@ -397,12 +434,10 @@ func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
 			s.addPendingTx(later)
 			s.mu.Unlock()
 
-			old := maxDiffTxBytes
-			maxDiffTxBytes = proto.Size(heartbeat) + proto.Size(later) - 1
-			t.Cleanup(func() { maxDiffTxBytes = old })
+			s.diffTxByteLimit = proto.Size(heartbeat) + proto.Size(later) - 1
 			diff := compose(heartbeat)
 			require.Equal(t, []*types.DevshardTx{heartbeat}, diff.Txs)
-			require.LessOrEqual(t, proto.Size(diff.Txs[0]), maxDiffTxBytes)
+			require.LessOrEqual(t, proto.Size(diff.Txs[0]), s.diffTxByteLimit)
 			require.Equal(t, []*types.DevshardTx{first, later}, s.PendingTxs())
 		})
 	}
@@ -410,9 +445,7 @@ func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
 
 func TestComposeDiff_RejectsMandatoryOverflowWithoutAdvancing(t *testing.T) {
 	s, _, _ := setupSession(t, 3, 1000000, 100)
-	old := maxDiffTxBytes
-	maxDiffTxBytes = 1
-	t.Cleanup(func() { maxDiffTxBytes = old })
+	s.diffTxByteLimit = 1
 	before := s.Nonce()
 
 	s.mu.Lock()
@@ -433,9 +466,7 @@ func TestComposeDiff_StoredPinnedPairOverflowLeavesQueueAndNonce(t *testing.T) {
 		FinishInference: &types.MsgFinishInference{InferenceId: id},
 	}}
 	miss := errorMissTx(id, nil)
-	old := maxDiffTxBytes
-	maxDiffTxBytes = proto.Size(finish) + proto.Size(miss) - 1
-	t.Cleanup(func() { maxDiffTxBytes = old })
+	s.diffTxByteLimit = proto.Size(finish) + proto.Size(miss) - 1
 	s.PinPendingFinish(id)
 
 	s.mu.Lock()
@@ -464,9 +495,7 @@ func TestComposeDiff_ErrorMissKeepsItsPinnedFinishUnderTightBudget(t *testing.T)
 			votes = append(votes, &types.ErrorMissVote{VoterSlot: uint32(i), Accept: true, Signature: make([]byte, 65)})
 		}
 	}
-	old := maxDiffTxBytes
-	maxDiffTxBytes = proto.Size(errorMissTx(id, votes)) + proto.Size(finish)
-	t.Cleanup(func() { maxDiffTxBytes = old })
+	s.diffTxByteLimit = proto.Size(errorMissTx(id, votes)) + proto.Size(finish)
 	wrapApplyingErrorMissVerifiers(s, keys)
 
 	result, err := s.HandleErrorMiss(context.Background(), id, raw, payload)
@@ -577,9 +606,7 @@ func TestPendingFlush_RejectedInGroupBatchesDoNotCharge(t *testing.T) {
 				txs = append(txs, &types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: msg}})
 			}
 			require.Len(t, txs, 4)
-			old := maxDiffTxBytes
-			maxDiffTxBytes = proto.Size(txs[1]) + proto.Size(txs[3])
-			t.Cleanup(func() { maxDiffTxBytes = old })
+			s.diffTxByteLimit = proto.Size(txs[1]) + proto.Size(txs[3])
 			require.NoError(t, s.ProcessResponse(boundsProposer, &host.HostResponse{Mempool: txs}, s.Nonce()))
 			require.Equal(t, txs, s.PendingTxs())
 			before := s.sm.SnapshotState()
@@ -616,11 +643,9 @@ func TestPendingFlush_RejectedInGroupBatchesDoNotCharge(t *testing.T) {
 }
 
 func TestComposeDiff_TxBytesStayWithinDiffBudget(t *testing.T) {
-	old := maxDiffTxBytes
-	maxDiffTxBytes = 600
-	t.Cleanup(func() { maxDiffTxBytes = old })
-
+	const budget = 600
 	f := newBoundsFixture(t, 0)
+	f.session.diffTxByteLimit = budget
 	f.send(t, 32)
 	var txs []*types.DevshardTx
 	targets := make(map[uint64]bool)
@@ -648,7 +673,7 @@ func TestComposeDiff_TxBytesStayWithinDiffBudget(t *testing.T) {
 				sealed[v.InferenceId] = true
 			}
 		}
-		require.LessOrEqual(t, total, maxDiffTxBytes, "diff %d", diff.Nonce)
+		require.LessOrEqual(t, total, budget, "diff %d", diff.Nonce)
 	}
 	require.Len(t, sealed, len(targets), "txs over the budget wait for a later diff instead of being lost")
 	f.finalize(t)

@@ -235,8 +235,13 @@ func (challengeCodec) Unmarshal(data []byte, msg any) error {
 		field = 4
 	}
 	if field != 0 {
-		var err error
-		data, err = hostMempoolResponseWire(data, field, discardOversize)
+		err := checkHostMempoolResponseWire(data, field)
+		if discardOversize && errors.Is(err, ErrMempoolCountLimit) {
+			data, err = stripHostMempoolField(data, field)
+			if err == nil {
+				warnDroppedHostMempool("rpc", m)
+			}
+		}
 		if err != nil {
 			return err
 		}

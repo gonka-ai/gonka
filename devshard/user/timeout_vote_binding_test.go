@@ -366,9 +366,7 @@ func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
 	verifier := &mockTimeoutVerifier{accept: true, signer: f.signers[2], group: f.group, slotIdx: 2}
 	votes := f.collect(t, map[int]TimeoutVerifier{2: verifier})
 	require.True(t, s.HasSufficientTimeoutVotes(votes))
-	old := maxDiffTxBytes
-	maxDiffTxBytes = proto.Size(timeoutTxFor(f.id, votes))
-	t.Cleanup(func() { maxDiffTxBytes = old })
+	s.diffTxByteLimit = proto.Size(timeoutTxFor(f.id, votes))
 
 	var invalid []*types.DevshardTx
 	for _, slot := range []uint32{2, 6} {
@@ -378,7 +376,7 @@ func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
 		}}}
 		invalid = append(invalid, tx)
 	}
-	require.Greater(t, proto.Size(invalid[0])+proto.Size(invalid[1]), maxDiffTxBytes)
+	require.Greater(t, proto.Size(invalid[0])+proto.Size(invalid[1]), s.diffTxByteLimit)
 	require.NoError(t, s.ProcessResponse(2, &host.HostResponse{Mempool: invalid}, f.id))
 	require.Equal(t, invalid, s.PendingTxs())
 	for i, client := range s.clients {

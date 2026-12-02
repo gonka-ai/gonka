@@ -16,6 +16,7 @@ import (
 
 	"devshard/host"
 	"devshard/internal/testutil"
+	"devshard/logging"
 	"devshard/transport/rpcpb"
 	"devshard/types"
 )
@@ -88,6 +89,9 @@ func TestDecodeHostMempoolChecksEntireWireEntry(t *testing.T) {
 }
 
 func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
+	logs := &warnCaptureLogger{}
+	logging.SetLogger(logs)
+	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
 	array := "[" + strings.Repeat(`"GgA=",`, maxHostMempoolTxs-1) + `"GgA="`
 	atLimit, err := decodeHostMempoolJSON([]byte(array + "]"))
 	require.NoError(t, err)
@@ -102,10 +106,24 @@ func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
 	require.Equal(t, uint64(7), response.Nonce)
 	require.Equal(t, []byte("receipt"), response.Receipt)
 	require.Empty(t, response.Mempool)
+	require.Equal(t, []string{
+		"dropped optional host mempool subsystem=transport encoding=json response_type=*transport.InferenceResponse limit=65536 error=mempool exceeds 65536 transactions",
+	}, logs.warns)
+
+	var vote VerifyTimeoutResponse
+	voteBody := `{"accept":true,"signature":"dm90ZQ==","voter_slot":2,"mempool":` + overLimit + "}"
+	require.NoError(t, json.Unmarshal([]byte(voteBody), &vote))
+	require.True(t, vote.Accept)
+	require.Equal(t, []byte("vote"), vote.Signature)
+	require.Equal(t, uint32(2), vote.VoterSlot)
+	require.Empty(t, vote.Mempool)
+	require.Len(t, logs.warns, 2)
+	require.Contains(t, logs.warns[1], "encoding=json response_type=*transport.VerifyTimeoutResponse")
 
 	duplicate := `{"mempool":["!"],"mempool":["GgA="]}`
 	require.NoError(t, json.Unmarshal([]byte(duplicate), &wire))
 	require.Len(t, wire.Mempool, 1)
+	require.Len(t, logs.warns, 2, "accepted mempool does not emit a drop warning")
 
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	sse := receiptOnlySSE + "data: [DONE]\n\ndata: " + `{"devshard_meta":{"mempool":` + overLimit + "}}\n\n"
@@ -116,6 +134,9 @@ func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
 }
 
 func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
+	logs := &warnCaptureLogger{}
+	logging.SetLogger(logs)
+	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
 	items := make([][]byte, maxHostMempoolTxs+1)
 	signature := []byte("vote")
 	in := &rpcpb.VerifyTimeoutResponse{Signature: signature, VoterSlot: 2, Mempool: items}
@@ -124,10 +145,28 @@ func TestHostMempoolRPCCountPreservesResponseMetadata(t *testing.T) {
 	require.Equal(t, signature, out.GetSignature())
 	require.Equal(t, uint32(2), out.GetVoterSlot())
 	require.Empty(t, out.GetMempool())
+	require.Equal(t, []string{
+		"dropped optional host mempool subsystem=transport encoding=rpc response_type=*rpcpb.VerifyTimeoutResponse limit=65536 error=mempool exceeds 65536 transactions",
+	}, logs.warns)
+
+	receipt := []byte("receipt")
+	challenge := &rpcpb.ChallengeReceiptResponse{Receipt: receipt, Mempool: items}
+	var challengeOut rpcpb.ChallengeReceiptResponse
+	require.NoError(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, challenge), &challengeOut))
+	require.Equal(t, receipt, challengeOut.GetReceipt())
+	require.Empty(t, challengeOut.GetMempool())
+	require.Len(t, logs.warns, 2)
+	require.Contains(t, logs.warns[1], "encoding=rpc response_type=*rpcpb.ChallengeReceiptResponse")
 
 	in.Mempool = items[1:]
 	require.NoError(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, in), &out))
 	require.Len(t, out.GetMempool(), maxHostMempoolTxs)
+	require.Len(t, logs.warns, 2, "accepted mempool does not emit a drop warning")
+
+	query := &rpcpb.GetMempoolResponse{Txs: items}
+	var queryOut rpcpb.GetMempoolResponse
+	require.ErrorIs(t, (challengeCodec{}).Unmarshal(mustMarshalHostMempoolTx(t, query), &queryOut), ErrMempoolCountLimit)
+	require.Len(t, logs.warns, 2, "standalone query returns the error")
 }
 
 func TestHTTPClient_MalformedOptionalMempoolPreservesMetadata(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 
 const maxHostTxBytes = types.MaxHostTxBytes
 
-var maxDiffTxBytes = 3 << 20
+const maxDiffTxBytes = 3 << 20
 
 func canonicalHostTx(tx *types.DevshardTx) *types.DevshardTx {
 	if tx == nil || !hasUnknownFields(tx.ProtoReflect()) {
@@ -99,12 +99,12 @@ func admissibleHostMempool(resp *host.HostResponse) *host.HostResponse {
 	return &out
 }
 
-func (s *Session) boundPendingToDiffBudgetLocked(pending, extraTxs []*types.DevshardTx, includePinned []uint64) (kept, held []*types.DevshardTx, err error) {
-	budget := maxDiffTxBytes
+func (s *Session) boundPendingToDiffBudgetLocked(pending, extraTxs []*types.DevshardTx, includePinned []uint64, limit int) (kept, held []*types.DevshardTx, err error) {
+	budget := limit
 	for _, tx := range extraTxs {
 		budget -= proto.Size(tx)
 	}
-	mandatory := requiredDiffTxs(pending, nil, includePinned)
+	mandatory := requiredDiffTxs(pending, nil, includePinned, limit)
 	total := 0
 	for _, tx := range pending {
 		size := proto.Size(tx)
@@ -115,7 +115,7 @@ func (s *Session) boundPendingToDiffBudgetLocked(pending, extraTxs []*types.Devs
 		}
 	}
 	if budget < 0 {
-		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", maxDiffTxBytes)
+		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", limit)
 	}
 	if total <= budget {
 		return pending, nil, nil
@@ -162,7 +162,7 @@ func deferTimeoutsForHeldEvidence(pending, extraTxs, held []*types.DevshardTx) (
 	return pending, extraTxs, held
 }
 
-func requiredDiffTxs(pending, extraTxs []*types.DevshardTx, includePinned []uint64) map[*types.DevshardTx]struct{} {
+func requiredDiffTxs(pending, extraTxs []*types.DevshardTx, includePinned []uint64, budget int) map[*types.DevshardTx]struct{} {
 	if len(extraTxs) == 0 && len(includePinned) == 0 {
 		return nil
 	}
@@ -188,7 +188,7 @@ func requiredDiffTxs(pending, extraTxs []*types.DevshardTx, includePinned []uint
 	if len(extraTxs) == 0 {
 		return required
 	}
-	remaining := maxDiffTxBytes
+	remaining := budget
 	for tx := range required {
 		remaining -= proto.Size(tx)
 	}

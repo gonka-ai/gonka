@@ -2,11 +2,13 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"devshard/logging"
 	"devshard/types"
 )
 
@@ -61,6 +63,20 @@ func decodeHostMempoolJSON(data json.RawMessage) ([][]byte, error) {
 		return nil, err
 	}
 	return mempool, nil
+}
+
+func decodeOptionalHostMempoolJSON(data json.RawMessage, response any) [][]byte {
+	mempool, err := decodeHostMempoolJSON(data)
+	if errors.Is(err, ErrMempoolCountLimit) {
+		warnDroppedHostMempool("json", response)
+	}
+	return mempool
+}
+
+func warnDroppedHostMempool(encoding string, response any) {
+	logging.Warn("dropped optional host mempool", "subsystem", "transport",
+		"encoding", encoding, "response_type", fmt.Sprintf("%T", response), "limit", maxHostMempoolTxs,
+		"error", ErrMempoolCountLimit)
 }
 
 func hostMempoolCountExceedsLimit(data []byte) bool {
@@ -121,7 +137,7 @@ func (r *InferenceResponse) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	r.Mempool, _ = decodeHostMempoolJSON(wire.Mempool)
+	r.Mempool = decodeOptionalHostMempoolJSON(wire.Mempool, r)
 	return nil
 }
 
@@ -134,7 +150,7 @@ func (r *VerifyTimeoutResponse) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	r.Mempool, _ = decodeHostMempoolJSON(wire.Mempool)
+	r.Mempool = decodeOptionalHostMempoolJSON(wire.Mempool, r)
 	return nil
 }
 
@@ -147,7 +163,7 @@ func (r *VerifyErrorMissResponse) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	r.Mempool, _ = decodeHostMempoolJSON(wire.Mempool)
+	r.Mempool = decodeOptionalHostMempoolJSON(wire.Mempool, r)
 	return nil
 }
 
@@ -160,7 +176,7 @@ func (r *ChallengeReceiptResponse) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	r.Mempool, _ = decodeHostMempoolJSON(wire.Mempool)
+	r.Mempool = decodeOptionalHostMempoolJSON(wire.Mempool, r)
 	return nil
 }
 
@@ -207,25 +223,22 @@ func chargeMempoolMessages(raw []byte, fields protoreflect.FieldDescriptors, bud
 	return nil
 }
 
-func hostMempoolResponseWire(data []byte, field protowire.Number, discardOversize bool) ([]byte, error) {
+func checkHostMempoolResponseWire(data []byte, field protowire.Number) error {
 	count := 0
 	for rest := data; len(rest) > 0; {
 		num, wireType, size := protowire.ConsumeField(rest)
 		if size < 0 {
-			return nil, fmt.Errorf("decode RPC response: %w", protowire.ParseError(size))
+			return fmt.Errorf("decode RPC response: %w", protowire.ParseError(size))
 		}
 		if num == field && wireType == protowire.BytesType {
 			count++
 			if count > maxHostMempoolTxs {
-				if !discardOversize {
-					return nil, ErrMempoolCountLimit
-				}
-				return stripHostMempoolField(data, field)
+				return ErrMempoolCountLimit
 			}
 		}
 		rest = rest[size:]
 	}
-	return data, nil
+	return nil
 }
 
 func stripHostMempoolField(data []byte, field protowire.Number) ([]byte, error) {

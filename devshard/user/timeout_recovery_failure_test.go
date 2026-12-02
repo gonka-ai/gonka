@@ -162,12 +162,10 @@ func TestVoteTimeoutTightBudgetKeepsRacingEvidenceAheadOfTimeout(t *testing.T) {
 			}
 			timeoutBytes := proto.Size(timeoutInferenceTx(nonce, tc.reason, votes))
 			evidenceBytes := proto.Size(evidence)
-			old := maxDiffTxBytes
-			t.Cleanup(func() { maxDiffTxBytes = old })
-			maxDiffTxBytes = max(timeoutBytes, evidenceBytes)
+			session.diffTxByteLimit = max(timeoutBytes, evidenceBytes)
 			if tc.deferEvidence {
 				require.Greater(t, evidenceBytes, timeoutBytes)
-				maxDiffTxBytes = timeoutBytes
+				session.diffTxByteLimit = timeoutBytes
 			}
 
 			var once sync.Once
@@ -204,7 +202,7 @@ func TestVoteTimeoutTightBudgetKeepsRacingEvidenceAheadOfTimeout(t *testing.T) {
 				require.Same(t, evidence, pending[0])
 				require.True(t, HasMsgTimeout(pending, nonce))
 
-				maxDiffTxBytes = evidenceBytes
+				session.diffTxByteLimit = evidenceBytes
 				require.NoError(t, session.SendPendingDiff(ctx))
 				rec, ok = session.sm.Inference(nonce)
 				require.True(t, ok)
