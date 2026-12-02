@@ -122,6 +122,11 @@ func (r *protocolRig) seed(t *testing.T, session *user.Session) {
 	require.NotZero(t, f, "the bootstrap inference's finish seeds the floor")
 }
 
+// refusalDueHeight puts a refused timeout of an inference started at the rig's
+// first height (100) past its deadline (+60 s) and inside the refusal proof
+// window (+300 s), so verifiers still challenge the executor.
+const refusalDueHeight = 200
+
 func (r *protocolRig) raise(t *testing.T, session *user.Session, h uint64) {
 	t.Helper()
 	r.height.Store(int64(h))

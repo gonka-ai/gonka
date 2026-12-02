@@ -127,6 +127,23 @@ func (h *Host) TimeoutDue(inferenceID uint64, reason types.TimeoutReason) error 
 	return h.sm.TimeoutDue(inferenceID, reason)
 }
 
+func (h *Host) RefusalProofClosed(inferenceID uint64) bool {
+	return h.sm.RefusalProofClosed(inferenceID)
+}
+
+// RefusalProofCloser reports that a pending inference is past the window in
+// which the executor may still answer a refusal check. *state.StateMachine
+// and *Host implement it.
+type RefusalProofCloser interface {
+	RefusalProofClosed(inferenceID uint64) bool
+}
+
+// refusalProofClosed is false when ev does not know the window.
+func refusalProofClosed(ev EvidenceVerifier, inferenceID uint64) bool {
+	c, ok := ev.(RefusalProofCloser)
+	return ok && c.RefusalProofClosed(inferenceID)
+}
+
 func timeoutDue(ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason) bool {
 	return ev != nil && ev.TimeoutDue(inferenceID, reason) == nil
 }
@@ -135,6 +152,7 @@ var (
 	_ FinishProposerVerifier = (*Host)(nil)
 	_ EvidenceVerifier       = (*Host)(nil)
 	_ PendingEvidenceJudge   = (*Host)(nil)
+	_ RefusalProofCloser     = (*Host)(nil)
 )
 
 // verifiedConfirm returns the first ConfirmStart for inferenceID in pool that
@@ -382,6 +400,9 @@ func (h *Host) RecoveryTxList(inferenceID uint64, receipt []byte) ([]*types.Devs
 //  6. If the executor produces a receipt signed for this escrow and this
 //     inference by the executor -> reject (it has the inference and will compute).
 //  7. If the executor is unreachable, or the receipt does not verify -> accept.
+//
+// Past the refusal proof window (RefusalProofClosed) step 5 is skipped: the
+// executor had that window to answer, so the vote rests on steps 1-4.
 func VerifyRefusedTimeout(
 	ctx context.Context,
 	st types.EscrowState,
@@ -447,7 +468,7 @@ func verifyRefusedTimeout(
 		return false, nil // bad payload -> reject timeout
 	}
 
-	if executorClient == nil {
+	if executorClient == nil || refusalProofClosed(ev, inferenceID) {
 		return true, nil
 	}
 	outcome, callErr := challengeRefused(ctx, st.EscrowID, inferenceID, rec, payload, diffs, executorClient, ingest, ev)
