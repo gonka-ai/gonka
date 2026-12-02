@@ -1,14 +1,12 @@
 # One schedule for gateway timeouts
 
-**Status:** Proposal. Steps 1 through 7 are implemented.  
-**Branch:** `ak/gateway-timeout-refactoring`, cut from `upstream/devshard/v7` at `f21ae163b`.  
-**Related:** `cmd/gateway/docs/race.md` ("Timeout votes", "The swept vote and the retried vote"), `cmd/gateway/engine/README.md` ("The Stop barrier and the escrow hold").
+The gateway posts execution and refusal timeouts from one process-wide schedule. Compose wires it in `app/compose.go`. The vote stays `MsgTimeoutInference`, built by `user.Session.VoteTimeout`. The schedule starts no goroutine per nonce.
 
-This note replaces the gateway's two timeout posters with one process-wide schedule. The schedule starts no goroutine per nonce. The vote it posts stays `MsgTimeoutInference`, built by `user.Session.VoteTimeout`.
+**Related:** `cmd/gateway/docs/race.md` ("Timeout votes", "The swept vote and the retried vote"), `cmd/gateway/engine/README.md` ("The Stop barrier and the escrow hold").
 
 ---
 
-## What is there now
+## What it replaced
 
 A nonce that is still open has two possible posters.
 
@@ -32,7 +30,7 @@ A refusal never enters the sweep. Verifiers hash the prompt against the record, 
 
 ---
 
-## Proposal
+## Design
 
 ```mermaid
 flowchart LR
@@ -311,123 +309,3 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Ordinary settlement while a vote is owed | Race registration or sweep hold makes it busy | Race registration, or the lane hold until the first try |
 | Forced settle | May finalize a `Started` nonce unvoted, at full reserve | Unchanged. `Flush` is the last chance |
 | 15s tick | Lifecycle, then the sweep | Lifecycle only |
-
----
-
-## Implementation plan
-
-Each step lands with its tests before the next starts. Production keeps exactly one poster per nonce at every step. Suites named "stay green" run unchanged.
-
-### Steps
-
-Mark the status `[x]` when that step's tests are green and the change has landed. Each step link jumps to its heading. Each heading links back to [Steps](#steps).
-
-| Status | Step | Delivers | Tests |
-| --- | --- | --- | --- |
-| [x] | [1. Mark](#step-1-mark) | `state.TimeoutMarkMs`, `TimeoutFloorMs`, no callers | `state/timeout_mark_test.go` |
-| [x] | [2. Schedule](#step-2-schedule) | `timeouts.Schedule`, no callers | `cmd/gateway/timeouts/schedule_test.go` |
-| [x] | [3. One-pass check](#step-3-one-pass-check) | `Session.TimeoutReady`; `WaitTimeoutDeadline` loops over it | `user/timeout_ready_test.go` |
-| [x] | [4. Session sink](#step-4-session-sink) | Session calls a sink on open, floor, confirm, close; nil in production | `user/timeout_sink_test.go` |
-| [x] | [5. Execution switch](#step-5-execution-switch) | Schedule posts every execution vote; claims replace the grace; the sweep stops | Rewritten sweep, settle, and engine execution tests |
-| [x] | [6. Refusals](#step-6-refusals) | Refusals, retries, and the book on the schedule | Engine refusal and owed-vote tests |
-| [x] | [7. Delete the old pieces](#step-7-delete-the-old-pieces) | No sweep, grace, `racesFromNonce`, or timeout tasks on `settleQueue` | Grace tests removed |
-
-### Step 1. Mark
-
-[Steps](#steps). `state.TimeoutMarkMs` and `StateMachine.TimeoutFloorMs`. `timeoutWindowLocked` delegates to the shared `timeoutWindow`, so `TimeoutDue` and the mark cannot drift.
-
-`state/timeout_mark_test.go`:
-
-- `TimeoutDue` refuses at `mark − 1` and passes at `mark`, for a pending refusal and a started execution.
-- `StartedInferencesPastDeadline(0, 0, 0, n)` selects exactly the records whose mark the floor has reached.
-- A missing anchor is `ErrTimeoutNotArmed`, a wrong status is `ErrInvalidTimeoutReason`, and a saturated window gives `MaxInt64`.
-- `TimeoutFloorMs` is the block time `TimeoutDue` reads, and an error while the header time is unknown.
-
-Stay green: `state/started_deadline_test.go`, `state/timeout_*_test.go`.
-
-### Step 2. Schedule
-
-[Steps](#steps). `cmd/gateway/timeouts`, with injected `Now` and `After`.
-
-`cmd/gateway/timeouts/schedule_test.go`, run with `-race`:
-
-- A thousand registrations start no goroutine, arm one timer, and keep one push entry for the escrow.
-- `FloorMoved` releases one escrow's crossed actions, oldest first; an unknown floor releases nothing and pushes nothing.
-- An already crossed action runs on `Register`; a wall gate runs on the timer.
-- Replace runs only the replacement; `Cancel` drops; `Register` on an unopened escrow returns false.
-- The posting limit is live, and zero is no limit. First attempts run before retries.
-- `Retry` waits `RetryAt` or `DriveEvery`; `Wait` waits for the next floor, or for its `RetryAt`.
-- Cancel and register while running: the result is ignored, and the replacement runs after, never beside.
-- `Flush` waits for the running vote, ignores retry delays, honors the gates, sets `Flushing`, counts, and stops at its limit and its context.
-- The floor push comes `DriveSlack` after the wall reaches the mark, then no sooner than the gap after the last push.
-- The hold covers first tries, survives `Wait`, ends on `Retry` unless `HoldRetries`, and ends on `Close`.
-- `Tried` and `Settled` run once, in order, keep across a replace, carry across a `Handoff`, and run off the caller's stack.
-- A claimed nonce waits with its hold until the last release; another nonce is not held up; release is idempotent. `Flush` and `Stop` ignore claims.
-- `Stop` posts the due once, drops the rest, gives back every hold, and refuses later registrations.
-- Benchmarks: `BenchmarkRegisterCancel`, `BenchmarkFloorMovedWithManyRegistered`.
-
-### Step 3. One-pass check
-
-[Steps](#steps). `Session.TimeoutReady` as described in [One vote](#one-vote). `WaitTimeoutDeadline` becomes a loop over it with today's sleep, push, and execution-to-refusal fallback, so no caller changes yet.
-
-`user/timeout_ready_test.go`:
-
-- Closed nonce, nonce cap, and unarmed record are skips.
-- A queued finish is published and skips the vote.
-- A refusal with a queued confirm publishes it and skips once the record is `Started`.
-- A floor behind the mark is "await floor"; at the mark it is ready; it never sleeps.
-
-Stay green: `user/timeout_deadline_test.go`, `user/timeout_sweep_test.go`, and every engine test that calls `HandleTimeout`.
-
-### Step 4. Session sink
-
-[Steps](#steps). `user.Session` takes an optional sink with `Open`, `FloorMoved`, `Handoff`, `Cancel`, and `Close`. On open it reports the floor and registers each `Started` record; on every floor advance it reports the floor; on an applied confirm it hands off; on a close it cancels; on session close it closes the lane. Calls are made under the session lock, which the schedule's leaf lock allows. Production passes nil, so nothing votes from here.
-
-`user/timeout_sink_test.go`, with a recording sink:
-
-- Open reports the floor before it registers, and registers each `Started` record at `TimeoutMarkMs`; a `Pending` record and a record without an anchor are not registered.
-- A confirm hands off; a finish and an applied timeout cancel both kinds; session close closes the lane.
-- A session rehydrated by `withServingSession` opens and closes its lane.
-
-### Step 5. Execution switch
-
-[Steps](#steps). One change, so a nonce never has two posters:
-
-- The gateway builds the schedule with `Limit` from `MaxConcurrentTimeoutVotes`, `DriveEvery` from the heightsync block time, and `DriveSlack: user.TimeoutBuffer`, and passes it as every session's sink. Lane `Drive` is `DriveTimeoutFloor`; `Hold` is the registry's `holdForSweep`.
-- The registry builds each execution `Run`: chain max nonce, finalize `TryLock` unless `Flushing(ctx)`, phase, then `TimeoutReady` and `VoteTimeout`, with the outcomes in [One vote](#one-vote). `TimeoutPoster` gains a method that registers a step with the race's callbacks.
-- The race claims each nonce in `launch`, before dispatch, and releases the claim with its registration, after settle has registered the nonce's vote.
-- The tick stops calling `SweepExecutionTimeouts`. `sweepBeforeFinalize` calls `Flush` with `BudgetPerTick` and keeps its busy and bounded-retry decisions on `due`, `applied`, and `failed`.
-- The race registers its `Started` steps through the poster instead of execution tasks on `settleQueue`. A race refusal task that sees the record start ends there instead of looping into an execution wait; the hand-off owns the vote.
-- Process stop follows [Who registers what](#who-registers-what).
-
-Tests rewritten onto the schedule clock:
-
-- `user/timeout_sweep_test.go` and `cmd/gateway/registry/timeout_sweep_test.go`: the nonce is registered at confirm or open; a vote inside its mark is not posted; a refused verifier decision retries with the backoff; an unvoteable nonce is not retried. `TestTwoEscrowsShareOneTicksBudget` and `TestALoneEscrowStillGetsTheWholeBudget` become one oldest-first test under the posting limit. `TestSweepClaimsANonceFromBeforeTheRestartWithoutWaitingOutTheGrace` becomes: session open registers the recovered nonce and it posts at its mark. `TestSweepHonoursTheGraceBeforeClaimingANonce` becomes: a claimed nonce is not posted until its race releases it.
-- `cmd/gateway/escrow/timeout_sweep_test.go`: a tick does not select timeouts; `TestAnUnforcedSettleWaitsWhileTheSweepSpentItsWholeBudget`, `TestAnUnforcedSettleRetriesAFailedVoteForABoundedTime`, `TestASettleWhoseSweepWasCancelledDoesNotFinalize`, and `TestASettleWhoseSweepFailsDoesNotFinalize` assert the same decisions against `Flush`.
-- Registry: an escrow with an untried action is busy without counting a request, drains on `Retire` until the vote is tried, and then closes; a rehydrated session's `Started` record is flushed before finalize.
-- Engine: `TestTwoHundredDeferredVotesStartOnTimeThroughSixtyFourPlaces`, `TestARaceWithTwoDeferredVotesIsSettledOnlyAfterTheLastOne`, `TestAVoteRefusedThenRecoveredFreesItsPlaceAndPostsAtTheExecutionDeadline`, `TestAVoteWhoseFinishAppliesEarlyIsPostedAtTheNextRecheck` (now: the finish cancels, `Run` is not called), `TestAVoteWhoseFinishAppliedIsPostedAtStopNotLeftOwed`, `TestStopCancelsAPostWaitingOnAFrozenFloor`, `TestStopReturnsWhenAQueuedVotesDeadlineKeepsSliding`, and `TestStopDoesNotCancelAVoteThatIsDue`.
-- New `engine/schedule_execution_test.go`: two unfinished losers register two execution actions and no `settleQueue` task; held winners are decided when their vote is tried; a race that panics releases its claims.
-
-Stay green: `TestStartedInferencesPastDeadline*` until [step 7](#step-7-delete-the-old-pieces).
-
-### Step 6. Refusals
-
-[Steps](#steps). The race registers its `Pending` steps as refusals by record status, through the poster, with the prompt, `HoldRetries`, and callbacks, and writes the book for each. Retries are `Retry` outcomes. `ReplayOwedVotes` registers from the book where the target is held, and pays the book where it is not, as today. `Stop` drops an unposted refusal and leaves the book owed.
-
-Keep green, with the schedule clock injected: `TestAFailedRefusedVoteIsPostedAgainAfterTheFirstDelay`, `TestAVoteARetryCannotChangeIsNotRetried`, `TestARefusedVoteIsRetriedFourTimesAtMost`, `TestStopPostsAWaitingRetryAtOnceAndSchedulesNoMore`, `TestAnUnjudgedRefusedVoteIsPostedAgain`, `TestAPostedRefusalVoteIsPaidInTheBook`, `TestAVoteStillOwedAtStopStaysInTheBook`, `TestAVoteGivenUpOnIsPaidInTheBook`, `TestAReplayedVoteHoldsItsEscrowUntilPosted`.
-
-New `engine/schedule_refusal_test.go`:
-
-- A `Pending` nonce with a receipt is registered as a refusal and written to the book.
-- A refusal with a queued confirm publishes it and hands off; the race's callbacks fire after the execution try.
-- The refusal `Run` receives the prompt; an execution `Run` for another nonce receives none. One schedule holds both.
-- A replayed refusal for a registered escrow holds its target until the action settles; one for an escrow that is not registered pays the book and registers nothing.
-
-### Step 7. Delete the old pieces
-
-[Steps](#steps). Delete `SweepExecutionTimeouts` on the escrow manager, registry, and session, `sweepDue`, `sweep_memory`, `racesFromNonce`, `adoptRecoveredNonces`, the grace argument of `StartedInferencesPastDeadline` (or the function, if it has no caller left), the gateway's `HandleTimeout` calls, and the timeout tasks on `settleQueue`. `TimeoutSweep.GraceSeconds` stays readable and is ignored, with a log line when it is set.
-
-- Delete `TestStartedInferencesPastDeadlineWaitsOutTheRaceGraceOnlyFromRacesFrom`.
-- Replace `BenchmarkStartedInferencesPastDeadline` with the schedule benchmarks if the function goes.
-
-After this step, `rg 'SweepExecutionTimeouts|racesFromNonce|adoptRecoveredNonces'` in `devshard/cmd/gateway` and `devshard/user` finds nothing.

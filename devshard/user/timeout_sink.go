@@ -5,9 +5,9 @@ import (
 	"devshard/types"
 )
 
-// TimeoutSink is the gateway's schedule, seen from a session. Every call is
-// made under the session lock, and the sink must not call back into the session.
-// A nil sink registers nothing. The gateway attaches the schedule after recover.
+const unknownChainMaxNonce uint32 = 0
+
+// TimeoutSink receives a session's timeout facts under the session lock.
 type TimeoutSink interface {
 	Open(escrowID string)
 	FloorMoved(escrowID string, floorMs int64)
@@ -16,9 +16,7 @@ type TimeoutSink interface {
 	Close(escrowID string)
 }
 
-// AttachTimeoutSink opens the lane for a session built before the gateway
-// could pass the sink into NewSession, which is every recovered session.
-// A second attach is ignored.
+// AttachTimeoutSink opens one timeout lane on a recovered session. A second attach is ignored.
 func (s *Session) AttachTimeoutSink(sink TimeoutSink) {
 	if sink == nil {
 		return
@@ -32,10 +30,9 @@ func (s *Session) AttachTimeoutSink(sink TimeoutSink) {
 	s.openTimeoutLaneLocked()
 }
 
-// ChainMaxKnown reports that the chain has told this session its max nonce.
-// Zero is the unknown value SetChainMaxNonce has not replaced.
+// ChainMaxKnown reports that SetChainMaxNonce has replaced the unknown value.
 func (s *Session) ChainMaxKnown() bool {
-	return s.chainMaxNonce.Load() != 0
+	return s.chainMaxNonce.Load() != unknownChainMaxNonce
 }
 
 func (s *Session) openTimeoutLane() {

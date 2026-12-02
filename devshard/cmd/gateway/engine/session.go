@@ -14,9 +14,10 @@ import (
 
 // The session's own words for a skip: the shared package exports no constant for any of them.
 const (
-	sessionOutcomeSkipped        = "skipped"
-	sessionDetailNonceClosed     = "nonce_closed"
-	sessionDetailContextCanceled = "context_canceled"
+	sessionOutcomeSkipped            = "skipped"
+	sessionDetailNonceClosed         = "nonce_closed"
+	sessionDetailContextCanceled     = "context_canceled"
+	sessionDetailConfirmedBeforeVote = "confirmed_before_vote"
 )
 
 // timeoutHandler is the session's protocol-timeout entry point; *user.Session satisfies it.

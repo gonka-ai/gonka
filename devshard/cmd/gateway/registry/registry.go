@@ -14,7 +14,6 @@ import (
 
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/timeouts"
-	"devshard/transport"
 	"devshard/user"
 )
 
@@ -121,7 +120,7 @@ func New(deps Deps) *Registry {
 	return registry
 }
 
-// Schedule is the process timeout schedule, or nil when this registry still sweeps.
+// Schedule is the process timeout schedule. Nil posts no timeout votes.
 func (r *Registry) Schedule() *timeouts.Schedule { return r.schedule }
 
 // SchedulesTimeouts reports that execution votes are posted by the schedule.
@@ -480,29 +479,4 @@ func sortedKeys[K cmp.Ordered, V any](entries map[K]V) []K {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-func (r *Registry) observeServedBindings(session EscrowSession, escrowID, model string) {
-	served := session.UserSession()
-	if r.servedBindings == nil || served == nil {
-		return
-	}
-	observe := r.servedBindings
-	served.SetServedBindingHandler(func(nonce uint64, _ int, participant string, verdict user.ServedBinding) {
-		observe(escrowID, model, participant, nonce, verdict)
-	})
-}
-
-func (r *Registry) bindPeerRPC(escrowID string, session EscrowSession) {
-	if r.peerRPC == nil {
-		return
-	}
-	dials := session.HostDials()
-	peers := make([]string, 0, len(dials))
-	for _, dial := range dials {
-		if peer := transport.PeerChildID(dial.ParticipantKey, dial.RoutePrefix); peer != "" {
-			peers = append(peers, peer)
-		}
-	}
-	r.peerRPC.BindEscrowHosts(escrowID, peers)
 }

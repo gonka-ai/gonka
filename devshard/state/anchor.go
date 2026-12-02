@@ -117,11 +117,7 @@ func (sm *StateMachine) timeoutWindowLocked(rec *types.InferenceRecord, reason t
 	return timeoutWindow(rec, sm.state.Config, reason)
 }
 
-// TimeoutMarkMs is the floor block time from which a timeout of this reason
-// applies to rec: its anchor plus the configured window. TimeoutDue passes
-// once the floor's block time is at or past it. A record with no anchor is
-// ErrTimeoutNotArmed, and a record in the wrong status for the reason is
-// ErrInvalidTimeoutReason. A window too large to add saturates.
+// TimeoutMarkMs is the floor block time from which a timeout of this reason applies to rec.
 func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (int64, error) {
 	anchorMs, windowMs, err := timeoutWindow(rec, config, reason)
 	if err != nil {
@@ -133,8 +129,7 @@ func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reaso
 	return anchorMs + windowMs, nil
 }
 
-// TimeoutFloorMs is the block time of the floor the next diff is judged at,
-// the "now" TimeoutDue compares a mark against. Zero is an empty floor.
+// TimeoutFloorMs is the block time of the floor the next diff is judged at.
 func (sm *StateMachine) TimeoutFloorMs() (int64, error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

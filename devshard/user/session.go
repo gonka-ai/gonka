@@ -1651,12 +1651,12 @@ func (s *Session) nonceCapReached() bool {
 
 func (s *Session) pastActiveCapLocked(nonce uint64) bool {
 	maxNonce := s.chainMaxNonce.Load()
-	return maxNonce != 0 && s.sm.Phase() == types.PhaseActive && nonce > types.MaxActiveNonce(maxNonce, len(s.group))
+	return maxNonce != unknownChainMaxNonce && s.sm.Phase() == types.PhaseActive && nonce > types.MaxActiveNonce(maxNonce, len(s.group))
 }
 
 func (s *Session) reservedForFinalizationLocked(nonce uint64) bool {
 	maxNonce := s.chainMaxNonce.Load()
-	if maxNonce == 0 {
+	if maxNonce == unknownChainMaxNonce {
 		return false
 	}
 	return nonce > uint64(maxNonce) || s.sm.Phase() == types.PhaseFinalizing || s.pastActiveCapLocked(nonce)
@@ -4416,9 +4416,6 @@ func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.Tim
 		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
 		return TimeoutCheck{Skipped: closed}
 	}
-	if err := ctx.Err(); err != nil {
-		return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, Err: err}
-	}
 	if publishConfirm && kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.queuedConfirm(nonce) {
 		if err := s.SendPendingDiff(ctx); err != nil && ctx.Err() != nil {
 			return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, Err: ctx.Err()}
@@ -4429,6 +4426,9 @@ func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.Tim
 		}
 	}
 	if s.awaitingFloor(nonce, kind) || s.floorTimeUnknown(nonce, kind) {
+		if err := ctx.Err(); err != nil {
+			return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, Err: err}
+		}
 		return TimeoutCheck{AwaitFloor: true}
 	}
 	return TimeoutCheck{Ready: true}

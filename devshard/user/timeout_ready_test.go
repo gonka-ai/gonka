@@ -129,6 +129,27 @@ func TestTimeoutReadyWaitsForTheFloorAndDoesNotSleep(t *testing.T) {
 	require.NoError(t, due.Err)
 }
 
+// Test flow:
+//  1. Cancel the context of a refusal whose floor has not reached the mark, and of one whose floor has.
+//  2. Ask the sleeping wait for each.
+//  3. Assert the early one stops, and the one already due is ready to vote.
+func TestACancelledWaitStillVotesOnceTheFloorHasReachedTheMark(t *testing.T) {
+	session, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+	nonce := prepareNonce(t, session)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, earlyReady, _, earlyErr := session.WaitTimeoutDeadline(ctx, nonce, time.Now())
+	require.False(t, earlyReady)
+	require.ErrorIs(t, earlyErr, context.Canceled)
+
+	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
+	_, dueReady, dueSkipped, dueErr := session.WaitTimeoutDeadline(ctx, nonce, time.Now())
+	require.True(t, dueReady)
+	require.NoError(t, dueErr)
+	require.Empty(t, dueSkipped.DetailReason)
+}
+
 func executorOf(t *testing.T, session *Session, nonce uint64) int {
 	t.Helper()
 	rec, ok := session.StateMachine().GetInference(nonce)

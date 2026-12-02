@@ -267,3 +267,24 @@ func TestARehydratedSessionsStartedRecordIsFlushedBeforeFinalize(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.StatusTimedOut, inferenceStatus(t, escrow, nonce), "the rehydrated session's started record is flushed before finalize")
 }
+
+// Test flow:
+//  1. Ask an execution run and a refusal run for an escrow that has no published session.
+//  2. Cancel the context and ask again.
+//  3. Assert both wait, so the vote stays registered until the session is published or the check is run again.
+func TestAVoteWaitsWhileItsSessionIsNotPublished(t *testing.T) {
+	registry := New(Deps{Now: fixedClock(), DriveEvery: time.Second})
+	execution := registry.ExecutionRun("not-published", 7, nil)
+	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false)
+
+	for _, run := range []func(context.Context) timeouts.Result{execution, refusal} {
+		result := run(context.Background())
+		require.Equal(t, timeouts.Wait, result.Outcome)
+		require.Equal(t, fixedClock()().Add(time.Second), result.RetryAt)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelled := run(ctx)
+		require.Equal(t, timeouts.Wait, cancelled.Outcome)
+	}
+}

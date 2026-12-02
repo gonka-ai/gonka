@@ -13,14 +13,14 @@ import (
 )
 
 const (
-	executionRetryTick = 15 * time.Second
-	executionRetryCap  = 128
-	refusalRetryDelay  = 30 * time.Second
-	refusalGiveUpAfter = 5
+	executionRetryTick     = 15 * time.Second
+	executionRetryCap      = 128
+	executionRetryShiftCap = 7
+	refusalRetryDelay      = 30 * time.Second
+	refusalGiveUpAfter     = 5
+	driveEveryFloor        = time.Second
 )
 
-// timeoutLane is the schedule, as a session's TimeoutSink. Calls arrive under
-// the session lock. Drive, Hold, and Run do not: the schedule runs them later.
 type timeoutLane struct {
 	schedule *timeouts.Schedule
 	registry *Registry
@@ -69,136 +69,63 @@ func (l *timeoutLane) execution(escrowID string, nonce uint64, markMs int64, pro
 	}
 }
 
-// ExecutionRun posts one execution vote for escrowID. prompt is the race's prompt; a session-opened action passes nil.
-// The retry count lives in the closure, so a new session after a restart starts it again at one tick.
+// ExecutionRun posts one execution timeout for escrowID and retries it with a growing delay.
 func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) func(context.Context) timeouts.Result {
 	var failures int
-	every := r.driveEvery
-	if every <= 0 {
-		every = time.Second
-	}
+	every := r.retryEvery()
 	return func(ctx context.Context) timeouts.Result {
-		if ctx.Err() != nil {
-			return timeouts.Result{Outcome: timeouts.Done}
+		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, every)
+		if !ready {
+			return stop
 		}
-		session, release, ok := r.sessionForVote(escrowID)
-		if !ok {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		defer release()
-		live := session.UserSession()
-		if !live.ChainMaxKnown() {
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		}
-		handle, isHandle := session.(sessionHandle)
-		if isHandle && !timeouts.Flushing(ctx) && !handle.finalizing.TryLock() {
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		}
-		if isHandle && !timeouts.Flushing(ctx) {
-			defer handle.finalizing.Unlock()
-		}
-		if session.Phase() != types.PhaseActive {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		snapshot := session.SnapshotStateNoInferences()
-		if !quorum.Voteable(snapshot.Group, session.VoteThreshold(), nonce) {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		check := live.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-		switch {
-		case check.Err != nil:
-			return timeouts.Result{Outcome: timeouts.Done}
-		case check.Handoff || check.Skipped.DetailReason != "":
-			return timeouts.Result{Outcome: timeouts.Done}
-		case check.AwaitFloor:
-			return timeouts.Result{Outcome: timeouts.Wait}
-		}
+		defer finish()
+		now := r.voteNow()
 		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, 0)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 		switch {
-		case needsWait || result.DetailReason == "confirmed_before_vote":
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		case result.Applied:
+		case needsWait || result.DetailReason == timeoutDetailConfirmedBeforeVote:
+			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
+		case result.Applied || (err == nil && result.Outcome == timeoutOutcomeApplied):
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
-		case result.Outcome == "skipped" || result.DetailReason == "nonce_closed" || result.DetailReason == "nonce_cap_reached" || result.DetailReason == "timeout_not_armed":
+		case voteSkipped(result):
 			return timeouts.Result{Outcome: timeouts.Done}
-		case err == nil && result.Outcome == "applied":
-			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
 		}
 		failures++
 		shift := failures - 1
-		if shift > 7 {
-			shift = 7
+		if shift > executionRetryShiftCap {
+			shift = executionRetryShiftCap
 		}
 		delay := time.Duration(1<<shift) * executionRetryTick
 		if delay > time.Duration(executionRetryCap)*executionRetryTick {
 			delay = time.Duration(executionRetryCap) * executionRetryTick
 		}
-		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: time.Now().Add(delay)}
+		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
 	}
 }
 
-// RefusalRun posts one refusal. prompt is the race's prompt. The book is paid
-// by the caller when the result is Done and the context is still live: a
-// judged vote, a give-up on the fifth failure, or an escrow that is gone.
-// The fifth failure is the one that stops; the four before it wait
-// 30s, 60s, 120s, and 240s.
+// RefusalRun posts one refusal timeout for escrowID and gives up after refusalGiveUpAfter failures.
 func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool) func(context.Context) timeouts.Result {
 	var failures int
-	every := r.driveEvery
-	if every <= 0 {
-		every = time.Second
-	}
+	every := r.retryEvery()
 	return func(ctx context.Context) timeouts.Result {
-		if ctx.Err() != nil {
-			return timeouts.Result{Outcome: timeouts.Done}
+		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, every)
+		if !ready {
+			return stop
 		}
-		session, release, ok := r.sessionForVote(escrowID)
-		if !ok || session.UserSession() == nil {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		defer release()
-		live := session.UserSession()
-		if !live.ChainMaxKnown() {
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		}
-		handle, isHandle := session.(sessionHandle)
-		if isHandle && !timeouts.Flushing(ctx) && !handle.finalizing.TryLock() {
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		}
-		if isHandle && !timeouts.Flushing(ctx) {
-			defer handle.finalizing.Unlock()
-		}
-		if session.Phase() != types.PhaseActive {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		snapshot := session.SnapshotStateNoInferences()
-		if !quorum.Voteable(snapshot.Group, session.VoteThreshold(), nonce) {
-			return timeouts.Result{Outcome: timeouts.Done}
-		}
-		check := live.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-		switch {
-		case check.Err != nil || check.Handoff || check.Skipped.DetailReason != "":
-			return timeouts.Result{Outcome: timeouts.Done}
-		case check.AwaitFloor:
-			return timeouts.Result{Outcome: timeouts.Wait}
-		}
+		defer finish()
+		now := r.voteNow()
 		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, 0)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 		switch {
 		case needsWait:
 			return timeouts.Result{Outcome: timeouts.Done}
-		case result.DetailReason == "confirmed_before_vote":
-			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: time.Now().Add(every)}
-		case result.Applied || result.Outcome == "applied":
+		case result.DetailReason == timeoutDetailConfirmedBeforeVote:
+			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
+		case result.Applied || result.Outcome == timeoutOutcomeApplied:
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
-		case result.Outcome == "skipped" || result.DetailReason == "nonce_closed" || result.DetailReason == "nonce_cap_reached" || result.DetailReason == "timeout_not_armed":
-			return timeouts.Result{Outcome: timeouts.Done}
-		case escrowMissing:
+		case voteSkipped(result) || escrowMissing || err == nil:
 			return timeouts.Result{Outcome: timeouts.Done}
 		case errors.Is(err, user.ErrTimeoutNotApplied) && result.Outcome != user.TimeoutOutcomeVoteCollectionFailed:
-			return timeouts.Result{Outcome: timeouts.Done}
-		case err == nil:
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		failures++
@@ -206,13 +133,95 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		delay := refusalRetryDelay << (failures - 1)
-		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: time.Now().Add(delay)}
+		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
 	}
 }
 
-// sessionForVote returns the session a vote runs against. A settlement
-// rehydrate is not in the live set, so the vote uses the session the
-// rehydrate opened. Any other session is held the way a sweep held it.
+func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64, kind types.TimeoutReason, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
+	now := r.voteNow()
+	finish = func() {}
+	if ctx.Err() != nil {
+		return nil, nil, finish, waitAgain(now, every), false
+	}
+	session, release, ok := r.sessionForVote(escrowID)
+	if !ok || session.UserSession() == nil {
+		if release != nil {
+			release()
+		}
+		return nil, nil, finish, waitAgain(now, every), false
+	}
+	live = session.UserSession()
+	if !live.ChainMaxKnown() {
+		release()
+		return nil, nil, finish, waitAgain(now, every), false
+	}
+	handle, isHandle := session.(sessionHandle)
+	locked := false
+	if isHandle && !timeouts.Flushing(ctx) {
+		if !handle.finalizing.TryLock() {
+			release()
+			return nil, nil, finish, waitAgain(now, every), false
+		}
+		locked = true
+	}
+	finish = func() {
+		if locked {
+			handle.finalizing.Unlock()
+		}
+		release()
+	}
+	if session.Phase() != types.PhaseActive {
+		finish()
+		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
+	}
+	snapshot := session.SnapshotStateNoInferences()
+	if !quorum.Voteable(snapshot.Group, session.VoteThreshold(), nonce) {
+		finish()
+		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
+	}
+	check := live.TimeoutReady(ctx, nonce, kind)
+	switch {
+	case check.Err != nil:
+		finish()
+		return nil, nil, func() {}, waitAgain(now, every), false
+	case check.Handoff || check.Skipped.DetailReason != "":
+		finish()
+		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
+	case check.AwaitFloor:
+		finish()
+		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Wait}, false
+	}
+	return session, live, finish, timeouts.Result{}, true
+}
+
+func (r *Registry) retryEvery() time.Duration {
+	if r.driveEvery > 0 {
+		return r.driveEvery
+	}
+	return driveEveryFloor
+}
+
+func (r *Registry) voteNow() time.Time {
+	if r.schedule != nil {
+		return r.schedule.Now()
+	}
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func waitAgain(now time.Time, every time.Duration) timeouts.Result {
+	return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
+}
+
+func voteSkipped(result user.TimeoutResult) bool {
+	return result.Outcome == timeoutOutcomeSkipped ||
+		result.DetailReason == timeoutDetailNonceClosed ||
+		result.DetailReason == timeoutDetailNonceCapReached ||
+		result.DetailReason == timeoutDetailNotArmed
+}
+
 func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool) {
 	r.mu.Lock()
 	if session, open := r.ephemeral[escrowID]; open {
