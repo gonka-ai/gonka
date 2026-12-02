@@ -14,12 +14,9 @@ import (
 	"devshard/cmd/gateway/store"
 )
 
-// trackedPricing prices a request at 1024 tokens on both sides.
 var trackedPricing = limits.WindowPricing{
-	Input:                 limits.RequestBounds{Min: 1, Initial: 4},
-	Output:                limits.RequestBounds{Min: 1, Initial: 4},
-	FallbackContextTokens: 1_024,
-	FallbackOutputTokens:  1_024,
+	FallbackContextTokens: 4_096,
+	FallbackOutputTokens:  4_096,
 }
 
 func newLimitsHarness(clock *time.Time) (*limits.GatewayLimiter, *limits.Capacity, *limits.ParticipantLimiter) {
@@ -101,9 +98,9 @@ func TestTheLimitsCollectorLeavesTheOwedVotesOffWithoutASource(t *testing.T) {
 
 // Test flow:
 //  1. Build a limits harness and register a `LimitsCollector`.
-//  2. Acquire one request for "qwen" with 250 input tokens and a 0.5 scale factor.
-//  3. Assert the inflight requests, inflight tokens, per-model inflight, and queue-depth gauges report the acquired traffic.
-//  4. Assert the unlabelled effective caps still report the configured caps, while the per-model enforced caps report the model's own scaled limits (overrides and capacity weights apply per model).
+//  2. Acquire one request for "qwen" with 250 input and 120 reserved output tokens, a 0.5 scale factor and an output budget of 5000 tokens per 10000 weight on a model of weight 10000.
+//  3. Assert the inflight requests, inflight input and output tokens, per-model inflight, and queue-depth gauges report the acquired traffic.
+//  4. Assert the unlabelled effective caps still report the configured caps, while the per-model enforced caps report the model's own limits: the configured request ceiling once weight is known, the scaled input ceiling and the weight-derived output budget.
 func TestTheLimitsCollectorMatchesTheLimiterAfterTraffic(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	limiter, capacity, participants := newLimitsHarness(&clock)
@@ -113,19 +110,22 @@ func TestTheLimitsCollectorMatchesTheLimiterAfterTraffic(t *testing.T) {
 		Models: func() []string { return []string{"qwen"} },
 	}))
 
-	if err := limiter.AcquireForModel(context.Background(), "qwen", 250, limits.ModelCapacity{ScaleFactor: 0.5}); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 250, Output: 120}, limits.ModelCapacity{ScaleFactor: 0.5, CurrentWeight: 10_000, BaselineWeight: 10_000, OutputTokensPer10000Weight: 5_000}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 
 	expectGauge(t, telemetry, "devshard_gateway_inflight_requests", labels{}, 1)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_input_tokens", labels{}, 250)
+	expectGauge(t, telemetry, "devshard_gateway_inflight_output_tokens", labels{}, 120)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_requests_by_model", labels{"model": "qwen"}, 1)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_input_tokens_by_model", labels{"model": "qwen"}, 250)
+	expectGauge(t, telemetry, "devshard_gateway_inflight_output_tokens_by_model", labels{"model": "qwen"}, 120)
 	expectGauge(t, telemetry, "devshard_gateway_limiter_queue_depth", labels{"model": "qwen"}, 0)
 	expectGauge(t, telemetry, "devshard_gateway_effective_max_concurrent_requests", labels{}, 8)
 	expectGauge(t, telemetry, "devshard_gateway_effective_max_input_tokens_in_flight", labels{}, 4000)
-	expectGauge(t, telemetry, "devshard_gateway_enforced_max_concurrent_requests_by_model", labels{"model": "qwen"}, 4)
+	expectGauge(t, telemetry, "devshard_gateway_enforced_max_concurrent_requests_by_model", labels{"model": "qwen"}, 8)
 	expectGauge(t, telemetry, "devshard_gateway_enforced_max_input_tokens_by_model", labels{"model": "qwen"}, 2000)
+	expectGauge(t, telemetry, "devshard_gateway_enforced_max_output_tokens_by_model", labels{"model": "qwen"}, 5000)
 }
 
 // Test flow:
@@ -142,7 +142,7 @@ func TestTheLimitsCollectorReportsEveryModelOnce(t *testing.T) {
 	}))
 
 	for _, model := range []string{"qwen", "mistral"} {
-		if err := limiter.AcquireForModel(context.Background(), model, 1, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), model, limits.TokenCost{Input: 1}, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
 			t.Fatalf("acquire %s: %v", model, err)
 		}
 	}

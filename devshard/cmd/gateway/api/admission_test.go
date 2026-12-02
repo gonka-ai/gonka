@@ -160,3 +160,20 @@ func TestARequestThatWaitedOutABlockInTheLimiterIsRefused(t *testing.T) {
 		t.Fatalf("races started: got %d, want 0", got)
 	}
 }
+
+// Test flow:
+//  1. Send a chat completion that asks for 2048 output tokens, under the default cap.
+//  2. Assert the request is served and the gateway limiter was asked to reserve 2048 output tokens, the same output budget the hosts are charged.
+func TestTheGatewayLimiterReservesTheRequestsOutputBudget(t *testing.T) {
+	live := newHarness(t)
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions",
+		`{"model":"qwen","max_tokens":2048,"messages":[{"role":"user","content":"hi"}]}`, nil)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status: got %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	if got := live.limiter.lastOutputTokens.Load(); got != 2048 {
+		t.Fatalf("output tokens reserved at the gateway limiter = %d, want 2048", got)
+	}
+}

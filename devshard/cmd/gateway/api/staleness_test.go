@@ -108,3 +108,20 @@ func TestABlockedPhaseOutranksStaleness(t *testing.T) {
 		t.Fatalf("admission() = %v, want the blocked-phase answer", err)
 	}
 }
+
+// Test flow:
+//  1. Call admission with the snapshot a gateway holds before the chain was ever read, and the default maximum snapshot age.
+//  2. Assert the call returns a ChainStaleError that maps to a 503 status: chat is refused until the first healthy snapshot, so no host is priced before weights can have arrived.
+func TestAdmissionRefusesEveryRequestBeforeTheFirstHealthySnapshot(t *testing.T) {
+	t.Parallel()
+
+	err := admission(chain.PhaseSnapshot{}, config.Modes{}, staleTestEpoch, config.Defaults().Chain.SnapshotMaxAgeSeconds)
+
+	var stale *ChainStaleError
+	if !errors.As(err, &stale) {
+		t.Fatalf("admission() before the first healthy snapshot = %v, want a ChainStaleError", err)
+	}
+	if statusForError(err) != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", statusForError(err))
+	}
+}

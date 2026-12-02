@@ -6,11 +6,11 @@ This document describes how the Gonka network keeps serving inference during the
 
 PoC version 2 runs the proof computation inside the vLLM process instead of a separate worker. During the validation stage a node re-runs a sampled set of nonces rather than generating new ones, so most of the GPU stays idle. A node in that state can still answer inference requests while it validates.
 
-The earlier behavior treated the whole sprint the same way: only preserved nodes served inference, through both generation and validation, and the gateway raised its per-weight concurrency limit for the entire sprint. Two facts let us do better during validation. The work is light, and each node knows whether its vLLM build allows inference while validation runs. Three changes use that:
+The earlier behavior treated the whole sprint the same way: only preserved nodes served inference, through both generation and validation, and the gateway raised its per-weight token bounds for the entire sprint. Two facts let us do better during validation. The work is light, and each node knows whether its vLLM build allows inference while validation runs. Three changes use that:
 
 1. ML nodes report, per node, whether they can serve inference during validation.
 2. The gateway routes inference to those capable nodes during the validation phase, on top of the preserved set.
-3. The raised concurrency limit applies only during the generation phase, not validation.
+3. The raised token bounds apply only during the generation phase, not validation.
 
 ## Capability Reporting
 
@@ -67,12 +67,12 @@ The per-node weight comes from the chain participants response (`chainMLNodeInfo
 
 Giving a capable miner real capacity needs both halves. `CapacityState.TotalWeightForModel` sums current weight only over available hosts, so the merge adds the miner to the preserved set and writes its capable-node weight into the current view. The full view stays at the steady-state weight.
 
-## Concurrency Limit
+## Token bounds during PoC
 
-While the chain reports requests blocked, the gateway prices its concurrency cap with `poc_max_concurrent_requests_per_10000_weight` instead of `requests_per_10000_weight`, because fewer nodes serve inference.
+While the chain reports requests blocked, the gateway prices its token bounds with `poc_input_tokens_per_10000_weight` and `poc_output_tokens_per_10000_weight` instead of `input_tokens_per_10000_weight` and `output_tokens_per_10000_weight`, because fewer nodes serve inference.
 
 **Phase-scoped cap (`devshard/cmd/gateway/app/capacity.go`)**:
-- `ForModel` takes `PoCRequestsPer10000Weight` while the phase snapshot reports `RequestsBlocked`, and `RequestsPer10000Weight` otherwise.
+- `ForModel` takes `PoCBudget` while the phase snapshot reports `RequestsBlocked`, and `Budget` otherwise.
 
 ## Fail-Closed Behavior
 
@@ -98,8 +98,8 @@ Every unknown resolves to "not capable", so a miner or node is never offered tra
 - `devshard/cmd/gateway/chain/versions.go` - the background capability poller
 - `devshard/cmd/gateway/chain/observer_fetch.go` - `mergePreservedWithValidationCapable`
 - `devshard/cmd/gateway/chain/snapshot.go` - `rawPoCValidationState`, `rawPoCBlockingState`
-- `devshard/cmd/gateway/app/capacity.go` - the phase-scoped concurrency cap
+- `devshard/cmd/gateway/app/capacity.go` - the phase-scoped token budgets
 
 ## Summary
 
-During PoC validation a node does light work, so it can answer inference alongside it. Each node reports whether its build allows that, the gateway learns it through `/v1/versions`, and during the validation phase the gateway routes inference to preserved miners plus the non-preserved miners whose nodes are capable, weighted by those nodes. The raised concurrency cap stays scoped to generation, where the serving set is smallest. Unknown capability always reads as not capable, so the change only ever adds traffic to nodes that have said they can take it.
+During PoC validation a node does light work, so it can answer inference alongside it. Each node reports whether its build allows that, the gateway learns it through `/v1/versions`, and during the validation phase the gateway routes inference to preserved miners plus the non-preserved miners whose nodes are capable, weighted by those nodes. The raised token bounds stay scoped to generation, where the serving set is smallest. Unknown capability always reads as not capable, so the change only ever adds traffic to nodes that have said they can take it.

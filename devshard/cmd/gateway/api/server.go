@@ -50,10 +50,10 @@ type InferenceEngine interface {
 	Run(ctx context.Context, request engine.Request, client io.Writer) (engine.RaceOutcome, error)
 }
 
-// GatewayLimiter is the admission slot and input-token budget a request holds while it races.
+// GatewayLimiter is the admission slot and the input and output tokens a request holds while it races.
 type GatewayLimiter interface {
-	AcquireForModel(ctx context.Context, model string, inputTokens int64, capacity limits.ModelCapacity) error
-	ReleaseForModel(model string, inputTokens int64)
+	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, capacity limits.ModelCapacity) error
+	ReleaseForModel(model string, cost limits.TokenCost)
 }
 
 // CapacityReader yields the already block- and availability-filtered capacity one Acquire needs.

@@ -114,7 +114,7 @@ Admin lines carry the action and its subject, **never a request body and never a
 | --- | --- |
 | is the gateway serving | `devshard_gateway_requests_total`, `devshard_http_request_duration_seconds`, `devshard_gateway_attempts_terminal_total{visibility="user_visible_winner"}` |
 | is it hiding failures | `devshard_gateway_requests_total{outcome="failure"}`, `devshard_gateway_user_requests_with_hidden_failure_total`, `devshard_gateway_attempt_failures_total{visibility="no_winner"}` |
-| is it admitting or refusing | `devshard_gateway_limit_rejections_total` (reason `client_gone` counts a request whose client left while the limiter held it), `devshard_gateway_prompt_count_gate_full_total` for a request `DEVSHARD_STATS_TOKENIZER` left on the byte estimate because every prompt count slot was taken, `devshard_gateway_limiter_queue_depth`, and `devshard_gateway_inflight_requests_by_model` against `devshard_gateway_enforced_max_concurrent_requests_by_model`, the cap after overrides and capacity scaling (`devshard_gateway_effective_max_concurrent_requests` is the configured cap before either) |
+| is it admitting or refusing | `devshard_gateway_limit_rejections_total` (reason `client_gone` counts a request whose client left while the limiter held it), `devshard_gateway_prompt_count_gate_full_total` for a request `DEVSHARD_STATS_TOKENIZER` left on the byte estimate because every prompt count slot was taken, `devshard_gateway_limiter_queue_depth`, and `devshard_gateway_inflight_requests_by_model` against `devshard_gateway_enforced_max_concurrent_requests_by_model`, the model's `max_concurrent_requests` backstop after its own override, scaled by capacity only while no baseline weight is known (`devshard_gateway_effective_max_concurrent_requests` is the configured cap before either) |
 | how are the hosts | `devshard_gateway_participant_*` (receipt, first content, inter-chunk, transport errors, missed deadlines), `devshard_gateway_host_ejected`, `devshard_gateway_participant_breaker_state`; a host's congestion windows are read from `GET /v1/admin/hosts`, not from `/metrics` |
 | are the shadow hosts fit to be trusted | `devshard_gateway_shadow_probes_total`, `devshard_gateway_shadow_probe_first_token_seconds`, `devshard_gateway_shadow_probe_duration_seconds`, `devshard_gateway_shadow_probe_output_tokens_total`, and the `shadow probe served` / `shadow probe failed` lines ([runbook.md](./runbook.md), "The participants setting") |
 | is money leaking | `devshard_gateway_ghost_nonces_burned_total`, `devshard_gateway_nonce_holds_total`, `devshard_gateway_timeout_actions_total`, `devshard_gateway_burn_budget_exhausted_total`, and `devshard_gateway_error_miss_verify_rejects_total` for an error the verifiers would not let the gateway claim back ([race.md](./race.md), "Error misses") |
@@ -177,10 +177,15 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_chain_epoch_switch_block_height` | Block height at which the current epoch switches. |
 | `devshard_gateway_chain_max_nonce` | Escrow max-nonce parameter; 0 means not yet fetched. |
 | `devshard_gateway_effective_max_input_tokens_in_flight` | Configured input-token cap, before per-model overrides and capacity scaling. |
-| `devshard_gateway_enforced_max_input_tokens_by_model` | Input-token cap a model's requests are judged against, after its overrides and capacity scaling. |
+| `devshard_gateway_enforced_max_input_tokens_by_model` | Input-token cap a model's requests are judged against: the tighter of the configured cap and the weight-derived one. |
+| `devshard_gateway_enforced_max_output_tokens_by_model` | Output-token cap a model's requests are judged against, derived from the model's weight. |
 | `devshard_gateway_escrow_drain_close_failures_total` | Drained escrows whose snapshot flush or session close failed. |
 | `devshard_gateway_escrow_weight` | Per-escrow effective host weight used by the capacity-aware picker. |
 | `devshard_gateway_host_seconds_per_output_token` | Slow-quartile decode cost per output token, measured from the first content chunk. |
+| `devshard_gateway_inflight_input_tokens` | Current in-flight input tokens tracked by the gateway limiter. |
+| `devshard_gateway_inflight_input_tokens_by_model` | Current in-flight input tokens per model. |
+| `devshard_gateway_inflight_output_tokens` | Current in-flight reserved output tokens tracked by the gateway limiter. |
+| `devshard_gateway_inflight_output_tokens_by_model` | Current in-flight reserved output tokens per model. |
 | `devshard_gateway_participant_first_content_seconds` | Time from inference send until first content by participant and model. |
 | `devshard_gateway_participant_inter_chunk_seconds` | Mean silence between streamed chunks within one attempt, by participant and model. |
 | `devshard_gateway_participant_max_inter_chunk_seconds` | Longest silence between two streamed chunks within one attempt, by participant and model. |
