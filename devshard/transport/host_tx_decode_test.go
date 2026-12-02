@@ -129,7 +129,7 @@ func TestHostMempoolJSONCountPreservesResponseMetadata(t *testing.T) {
 
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	sse := receiptOnlySSE + "data: [DONE]\n\ndata: " + `{"devshard_meta":{"mempool":` + overLimit + "}}\n\n"
-	response, err = client.parseSSEResponse(context.Background(), strings.NewReader(sse), nil, nil)
+	response, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(sse), nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, []byte("receipt"), response.Receipt)
 	require.Empty(t, response.Mempool)

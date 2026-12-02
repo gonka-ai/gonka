@@ -15,7 +15,7 @@ func TestReceiptlessSSEAccepted(t *testing.T) {
 	const body = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n"
 	var output bytes.Buffer
 	callbackCalled := false
-	resp, err := (&HTTPClient{}).parseSSEResponse(context.Background(), strings.NewReader(body), &output, func(*host.HostResponse) {
+	resp, err := (&HTTPClient{}).parseSSEResponse(context.Background(), 0, strings.NewReader(body), &output, func(*host.HostResponse) {
 		callbackCalled = true
 	})
 	require.NoError(t, err)
@@ -31,7 +31,7 @@ func TestEmptyExecutorReceiptEnvelopeAccepted(t *testing.T) {
 	const body = "data: {\"devshard_receipt\":{\"state_sig\":\"c2ln\",\"state_hash\":\"aGFzaA==\",\"nonce\":1}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n"
 	var output bytes.Buffer
 	var callbackResponse *host.HostResponse
-	resp, err := (&HTTPClient{}).parseSSEResponse(context.Background(), strings.NewReader(body), &output, func(h *host.HostResponse) {
+	resp, err := (&HTTPClient{}).parseSSEResponse(context.Background(), 0, strings.NewReader(body), &output, func(h *host.HostResponse) {
 		callbackResponse = h
 	})
 	require.NoError(t, err)

@@ -25,7 +25,7 @@ func TestParseSSE_WideEnvelopeCandidateIsForwardedAsData(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 	var forwarded bytes.Buffer
 
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(line+sseTerminator), &forwarded, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(line+sseTerminator), &forwarded, nil)
 
 	require.NoError(t, err)
 	require.Contains(t, forwarded.String(), `"devshard_k0":""`)
@@ -51,7 +51,7 @@ func TestParseSSE_ReceiptProjectionHandlesPaddingAndRejectsMalformedJSON(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			var forwarded bytes.Buffer
 			calls := 0
-			result, err := client.parseSSEResponse(context.Background(), strings.NewReader("data: "+tc.json+"\n\n"+sseTerminator), &forwarded, func(*host.HostResponse) { calls++ })
+			result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader("data: "+tc.json+"\n\n"+sseTerminator), &forwarded, func(*host.HostResponse) { calls++ })
 			require.NoError(t, err)
 			require.Equal(t, tc.nonce, result.Nonce)
 			if tc.nonce == 0 {

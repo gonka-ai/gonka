@@ -38,8 +38,14 @@ func TestHTTPClient_POSTResponseSizeLimit(t *testing.T) {
 			_, _, err := c.ChallengeReceiptWires(t.Context(), 1, nil, nil, nil)
 			return err
 		}},
-		{"gossip acknowledgement", func(t *testing.T, c *HTTPClient) error {
+		{"gossip nonce acknowledgement", func(t *testing.T, c *HTTPClient) error {
 			return c.GossipNonce(t.Context(), 1, nil, nil, 0)
+		}},
+		{"gossip transactions acknowledgement", func(t *testing.T, c *HTTPClient) error {
+			return c.GossipTxs(t.Context(), nil)
+		}},
+		{"challenge catch-up acknowledgement", func(t *testing.T, c *HTTPClient) error {
+			return c.ChallengeCatchUp(t.Context(), 1, nil, "")
 		}},
 		{"single-attempt height sync", func(t *testing.T, c *HTTPClient) error {
 			_, err := c.SeedHeightSync(t.Context())
@@ -76,4 +82,12 @@ func TestHTTPClient_POSTResponseSizeLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadPostResponseBody_DiscardStopsAtLimit(t *testing.T) {
+	input := &countingReader{r: &endlessReader{fill: 'x'}}
+	body, err := readPostResponseBody(io.NopCloser(input), true)
+	require.ErrorIs(t, err, ErrResponseBodyTooLarge)
+	require.Nil(t, body)
+	require.EqualValues(t, MaxJSONResponseBytes+1, input.n)
 }

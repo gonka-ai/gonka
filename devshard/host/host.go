@@ -490,6 +490,14 @@ func (h *Host) MempoolTxs() []*types.DevshardTx {
 	return h.mempool.Txs()
 }
 
+// InferenceMempoolTxs returns a bounded snapshot of transactions that satisfy
+// the host wire-size limit. The local Finish for inferenceID comes first.
+func (h *Host) InferenceMempoolTxs(inferenceID uint64, limit int) []*types.DevshardTx {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mempool.inferenceTxs(inferenceID, limit)
+}
+
 // AddTx inserts a tx into the local mempool (ProposedAt = 0). Used to copy
 // recovery txs from a challenge-receipt response into a verifier's pool.
 //
