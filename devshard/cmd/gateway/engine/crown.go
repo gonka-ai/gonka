@@ -28,11 +28,15 @@ func (c *raceCoordinator) settleClaims() {
 			c.crownWinner(c.byNonce[c.claims[0].Nonce], crownNoRival)
 		}
 	}
+	released := c.deps.Now()
 	for _, claim := range c.claims {
 		verdict := streamSuppressed
-		if c.byNonce[claim.Nonce] == c.winner {
+		attempt := c.byNonce[claim.Nonce]
+		if attempt == c.winner {
 			verdict = streamWinner
 		}
+		// The held claim kept the host from writing, so the silence window starts at the release.
+		attempt.touchContent(released)
 		claim.Reply <- verdict
 	}
 	c.claims = c.claims[:0]
