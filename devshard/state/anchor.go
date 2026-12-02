@@ -114,17 +114,49 @@ func secondsToMs(seconds int64) int64 {
 }
 
 func (sm *StateMachine) timeoutWindowLocked(rec *types.InferenceRecord, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
+	return timeoutWindow(rec, sm.state.Config, reason)
+}
+
+// TimeoutMarkMs is the floor block time from which a timeout of this reason
+// applies to rec: its anchor plus the configured window. TimeoutDue passes
+// once the floor's block time is at or past it. A record with no anchor is
+// ErrTimeoutNotArmed, and a record in the wrong status for the reason is
+// ErrInvalidTimeoutReason. A window too large to add saturates.
+func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (int64, error) {
+	anchorMs, windowMs, err := timeoutWindow(rec, config, reason)
+	if err != nil {
+		return 0, err
+	}
+	if anchorMs > math.MaxInt64-windowMs {
+		return math.MaxInt64, nil
+	}
+	return anchorMs + windowMs, nil
+}
+
+// TimeoutFloorMs is the block time of the floor the next diff is judged at,
+// the "now" TimeoutDue compares a mark against. Zero is an empty floor.
+func (sm *StateMachine) TimeoutFloorMs() (int64, error) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	p, err := sm.floorPointLocked(sm.state.LatestNonce + 1)
+	if err != nil {
+		return 0, err
+	}
+	return sm.floorTimeMsLocked(p)
+}
+
+func timeoutWindow(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
 	switch reason {
 	case types.TimeoutReason_TIMEOUT_REASON_REFUSED:
 		if rec.Status != types.StatusPending {
 			return 0, 0, fmt.Errorf("%w: reason=refused requires pending, got %d", types.ErrInvalidTimeoutReason, rec.Status)
 		}
-		anchorMs, windowMs = rec.StartedAtTimeMs, secondsToMs(sm.state.Config.RefusalTimeout)
+		anchorMs, windowMs = rec.StartedAtTimeMs, secondsToMs(config.RefusalTimeout)
 	case types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
 		if rec.Status != types.StatusStarted {
 			return 0, 0, fmt.Errorf("%w: reason=execution requires started, got %d", types.ErrInvalidTimeoutReason, rec.Status)
 		}
-		anchorMs, windowMs = rec.ConfirmedAtTimeMs, secondsToMs(sm.state.Config.ExecutionTimeout)
+		anchorMs, windowMs = rec.ConfirmedAtTimeMs, secondsToMs(config.ExecutionTimeout)
 	default:
 		return 0, 0, fmt.Errorf("%w: unknown reason %v", types.ErrInvalidTimeoutReason, reason)
 	}

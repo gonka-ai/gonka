@@ -350,6 +350,10 @@ type Session struct {
 	confirmWait      chan struct{}              // closed when a receipt is queued, so a refusal wait can stop
 	verifierQueue    *verifierHostQueue         // per-verifier RPC limiter for timeout votes
 	diffObserver     func(types.Diff)
+	timeoutSink      TimeoutSink
+	timeoutLaneOpen  bool
+	timeoutFloorMs   int64
+	timeoutHanded    map[uint64]struct{}
 
 	signatureWriter *signatureWriter
 	stepTimer       atomic.Pointer[StepTimer]
@@ -454,7 +458,6 @@ type Session struct {
 	heightSeedStop             context.CancelFunc
 	heightSeedDoneCh           chan struct{}
 	heightSeedSweeps           sync.WaitGroup
-	racesFromNonce             uint64
 
 	lastContact   []time.Time
 	lastPeerSeen  map[uint32][]byte
@@ -688,7 +691,13 @@ func NewSession(
 	if sess.heightSyncK > 0 || sess.heightSyncSlots > 0 {
 		sess.heightSyncWired.Store(true)
 	}
+	sess.openTimeoutLane()
 	return sess, nil
+}
+
+// WithTimeoutSink is the gateway's schedule. Nil, the default, registers nothing.
+func WithTimeoutSink(sink TimeoutSink) SessionOption {
+	return func(s *Session) { s.timeoutSink = sink }
 }
 
 // txPriority returns a sort key for pending tx ordering.
@@ -1511,6 +1520,7 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	s.observeTurnLocked(diff)
 	s.diffObserver(diff)
 	s.syncLaggingHostsLocked()
+	s.noteTimeoutDiffLocked(vd.Applied)
 	return diff, hostIdx, nil
 }
 
@@ -4362,6 +4372,92 @@ func (s *Session) HandleTimeout(ctx context.Context, nonce uint64, sendTime time
 	}
 }
 
+// TimeoutCheck is one pass over a nonce, with no sleep. Ready means the vote
+// may be posted. AwaitFloor means the record is open and the floor has not
+// reached its mark. Handoff means a refusal's queued confirm started the
+// record, so the refusal is not voted. Otherwise Skipped says why, and Err is
+// set when the pass itself failed.
+type TimeoutCheck struct {
+	Ready      bool
+	AwaitFloor bool
+	Handoff    bool
+	Skipped    TimeoutResult
+	Err        error
+}
+
+// TimeoutReady reports whether a timeout of kind may be voted for nonce. It
+// does not sleep and it does not push the floor. A refusal with a queued
+// confirm publishes that confirm; once the record is Started the refusal is a
+// hand-off, not a vote.
+func (s *Session) TimeoutReady(ctx context.Context, nonce uint64, kind types.TimeoutReason) TimeoutCheck {
+	return s.timeoutReady(ctx, nonce, kind, true)
+}
+
+// timeoutReady is TimeoutReady. publishConfirm is false for the sleeping wait:
+// publishing a queued confirm from there would turn today's
+// confirmed_before_vote into a send that can block on the confirm barrier.
+func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.TimeoutReason, publishConfirm bool) TimeoutCheck {
+	logFields := func(extra ...any) []any {
+		return append([]any{"escrow", s.escrowID, "nonce", nonce, "host", s.timeoutHostLabel(nonce)}, extra...)
+	}
+	closed := TimeoutResult{Outcome: "skipped", DetailReason: "nonce_closed"}
+	switch {
+	case s.nonceClosed(nonce):
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
+		return TimeoutCheck{Skipped: closed}
+	case s.nonceCapReached():
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_cap_reached")...)
+		return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "nonce_cap_reached"}}
+	case s.timeoutUnarmed(nonce):
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", "timeout_not_armed")...)
+		return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "timeout_not_armed"}}
+	}
+	if s.closedByPendingFinish(ctx, nonce) {
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
+		return TimeoutCheck{Skipped: closed}
+	}
+	if err := ctx.Err(); err != nil {
+		return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, Err: err}
+	}
+	if publishConfirm && kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.queuedConfirm(nonce) {
+		if err := s.SendPendingDiff(ctx); err != nil && ctx.Err() != nil {
+			return TimeoutCheck{Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, Err: ctx.Err()}
+		}
+		if s.nonceStarted(nonce) {
+			logging.Stage(ctx, "timeout_skipped", logFields("reason", "confirmed_before_vote")...)
+			return TimeoutCheck{Handoff: true, Skipped: TimeoutResult{Outcome: "skipped", DetailReason: "confirmed_before_vote"}}
+		}
+	}
+	if s.awaitingFloor(nonce, kind) || s.floorTimeUnknown(nonce, kind) {
+		return TimeoutCheck{AwaitFloor: true}
+	}
+	return TimeoutCheck{Ready: true}
+}
+
+// floorTimeUnknown reports that this kind's mark cannot be read because the
+// floor's block time is not known yet. A vote waits, as it does on the wall
+// fallback, instead of being posted early.
+func (s *Session) floorTimeUnknown(nonce uint64, kind types.TimeoutReason) bool {
+	rec, ok := s.sm.GetInference(nonce)
+	if !ok {
+		return false
+	}
+	switch {
+	case rec.Status == types.StatusPending && kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED:
+	case rec.Status == types.StatusStarted && kind == types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
+	default:
+		return false
+	}
+	_, err := s.sm.TimeoutRemaining(nonce, kind)
+	return err != nil
+}
+
+func (s *Session) queuedConfirm(nonce uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingConfirmLocked(nonce) != nil
+}
+
 // WaitTimeoutDeadline waits until the protocol timeout deadline for nonce, or
 // until the nonce closes / ctx cancels. On success ready is true and reason is
 // the timeout kind to vote. It may loop internally when a refusal wait ends
@@ -4374,18 +4470,6 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 			return append([]any{"escrow", s.escrowID, "nonce", nonce, "host", hostID}, extra...)
 		}
 		closed := TimeoutResult{Outcome: "skipped", DetailReason: "nonce_closed"}
-		if s.nonceClosed(nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
-			return 0, false, closed, nil
-		}
-		if s.nonceCapReached() {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_cap_reached")...)
-			return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "nonce_cap_reached"}, nil
-		}
-		if s.timeoutUnarmed(nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "timeout_not_armed")...)
-			return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "timeout_not_armed"}, nil
-		}
 
 		if reasonLabel == "execution" {
 			// A receipt moves the inference to Started. Publish its pending
@@ -4408,9 +4492,20 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 				}
 			}
 		}
-		if s.closedByPendingFinish(ctx, nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
-			return 0, false, closed, nil
+		kind := types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		if reasonLabel == "execution" {
+			kind = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+		}
+		// The sleeping wait does not publish a queued confirm. VoteTimeout still
+		// reports confirmed_before_vote for one, which is what callers see today.
+		check := s.timeoutReady(ctx, nonce, kind, false)
+		switch {
+		case check.Handoff:
+			continue
+		case check.Err != nil || !check.Ready && !check.AwaitFloor:
+			return 0, false, check.Skipped, check.Err
+		case check.Ready:
+			return kind, true, TimeoutResult{}, nil
 		}
 
 		// A finish can land while the deadline is still ahead. The wait rechecks
@@ -4964,6 +5059,7 @@ func (s *Session) Close() error {
 	s.stopSendCatchUps()
 	closeHostClients(s.clients)
 	s.mu.Lock()
+	s.closeTimeoutLaneLocked()
 	writer := s.signatureWriter
 	s.mu.Unlock()
 	if writer != nil {

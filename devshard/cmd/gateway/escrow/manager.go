@@ -11,6 +11,7 @@ import (
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/store"
+	"devshard/logging"
 )
 
 // TickInterval is how often the manager plans, settles and republishes. See README.md, "The tick".
@@ -66,7 +67,7 @@ type Manager struct {
 	timeoutSweeper TimeoutSweeper
 	sweepRecorder  SweepRecorder
 	narrator       lifecycleNarrator
-	sweeping       atomic.Bool
+	graceNoted     atomic.Bool
 	offTickWork    sync.WaitGroup
 	planner        fundingPlanner
 
@@ -189,22 +190,16 @@ func (m *Manager) settleOffTick(ctx context.Context, snapshot chain.PhaseSnapsho
 	})
 }
 
-// sweepTimeouts runs off the tick rather than on it: one vote round can outlast the tick interval, and
-// a second sweep over the same escrows would double the load the budget exists to bound.
-func (m *Manager) sweepTimeouts(ctx context.Context) {
-	settings := m.config.Load().TimeoutSweep
-	budget := int(settings.BudgetPerTick)
-	if m.timeoutSweeper == nil || budget <= 0 {
+// sweepTimeouts no longer selects votes. The schedule posts them at their mark. A configured grace is ignored, and said so once.
+func (m *Manager) sweepTimeouts(context.Context) {
+	if m.config == nil {
 		return
 	}
-	if !m.sweeping.CompareAndSwap(false, true) {
+	grace := m.config.Load().TimeoutSweep.GraceSeconds
+	if grace == 0 || !m.graceNoted.CompareAndSwap(false, true) {
 		return
 	}
-	m.offTickWork.Go(func() {
-		defer m.sweeping.Store(false)
-		grace := time.Duration(settings.GraceSeconds) * time.Second
-		m.recordSweep(m.timeoutSweeper.SweepExecutionTimeouts(ctx, grace, budget))
-	})
+	logging.Info("timeout sweep grace is ignored; votes post at their mark", "grace_seconds", grace)
 }
 
 func (m *Manager) recordSweep(due, applied, failed int) {

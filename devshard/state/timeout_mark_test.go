@@ -1,0 +1,133 @@
+package state
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"devshard/heightsync"
+	"devshard/internal/testutil"
+	"devshard/signing"
+	"devshard/types"
+)
+
+const (
+	blockTimeNowMs     = int64(10 * 24 * time.Hour / time.Millisecond)
+	floorHeightForTest = uint64(100)
+)
+
+type fixedBlockTime int64
+
+func (f fixedBlockTime) HeaderTimeMs(uint64, []byte) (int64, error) { return int64(f), nil }
+
+func newMachineAtBlockTime(tb testing.TB, nowMs int64, records map[uint64]*types.InferenceRecord) *StateMachine {
+	tb.Helper()
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(tb), testutil.MustGenerateKey(tb)}
+	user := testutil.MustGenerateKey(tb)
+	group := testutil.MakeGroup(hosts)
+	configuration := testutil.DefaultConfig(len(hosts))
+	store := testutil.MustMemoryStore(tb, "escrow-1", user.Address(), configuration, group, 1_000_000)
+	machine, err := NewStateMachine("escrow-1", configuration, group, 1_000_000, user.Address(), signing.NewSecp256k1Verifier(), store)
+	require.NoError(tb, err)
+	machine.headerTimes = fixedBlockTime(nowMs)
+	machine.mu.Lock()
+	machine.heightSyncFloor.Observe(0, []heightsync.FloorClaim{{Signer: 1, Height: floorHeightForTest, Hash: []byte{0x01}}})
+	for id, record := range records {
+		machine.state.Inferences[id] = record
+	}
+	machine.mu.Unlock()
+	return machine
+}
+
+func startedConfirmedAt(confirmedAtTimeMs int64) *types.InferenceRecord {
+	return &types.InferenceRecord{Status: types.StatusStarted, ConfirmedAtTimeMs: confirmedAtTimeMs}
+}
+
+// Test flow:
+//  1. Compute the execution and refusal marks of a started and a pending record.
+//  2. Put the floor one millisecond before each mark, then on it.
+//  3. Assert TimeoutDue refuses the vote before the mark and accepts it on the mark.
+func TestTimeoutMarkIsWhereTimeoutDueOpens(t *testing.T) {
+	anchor := blockTimeNowMs - time.Hour.Milliseconds()
+	records := map[uint64]*types.InferenceRecord{
+		1: {Status: types.StatusStarted, ConfirmedAtTimeMs: anchor},
+		2: {Status: types.StatusPending, StartedAtTimeMs: anchor},
+	}
+	config := newMachineAtBlockTime(t, blockTimeNowMs, nil).Config()
+	cases := []struct {
+		id     uint64
+		reason types.TimeoutReason
+	}{
+		{1, types.TimeoutReason_TIMEOUT_REASON_EXECUTION},
+		{2, types.TimeoutReason_TIMEOUT_REASON_REFUSED},
+	}
+	for _, c := range cases {
+		mark, err := TimeoutMarkMs(records[c.id], config, c.reason)
+		require.NoError(t, err)
+
+		early := newMachineAtBlockTime(t, mark-1, records)
+		require.ErrorIs(t, early.TimeoutDue(c.id, c.reason), types.ErrTimeoutNotDue, "one millisecond before the mark")
+
+		onMark := newMachineAtBlockTime(t, mark, records)
+		require.NoError(t, onMark.TimeoutDue(c.id, c.reason), "on the mark")
+	}
+}
+
+// Test flow:
+//  1. Build started records on both sides of their marks at a known block time.
+//  2. Read each record's mark.
+//  3. Assert the floor has reached exactly the record past its window and the one on it, not the one a millisecond short.
+func TestTimeoutMarkIsReachedExactlyAtTheWindowEdge(t *testing.T) {
+	config := newMachineAtBlockTime(t, blockTimeNowMs, nil).Config()
+	window := secondsToMs(config.ExecutionTimeout)
+	records := map[uint64]*types.InferenceRecord{
+		1: startedConfirmedAt(blockTimeNowMs - window - 1),
+		2: startedConfirmedAt(blockTimeNowMs - window),
+		3: startedConfirmedAt(blockTimeNowMs - window + 1),
+	}
+
+	var reached []uint64
+	for _, id := range []uint64{1, 2, 3} {
+		mark, err := TimeoutMarkMs(records[id], config, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+		require.NoError(t, err)
+		if blockTimeNowMs >= mark {
+			reached = append(reached, id)
+		}
+	}
+
+	require.Equal(t, []uint64{1, 2}, reached)
+}
+
+// Test flow:
+//  1. Ask for marks of a record with no anchor, a record in the wrong status, and a saturated window.
+//  2. Assert the unanchored record is unarmed, the wrong status is rejected, and the saturated mark does not wrap.
+func TestTimeoutMarkRejectsWhatTheProtocolCannotTimeOut(t *testing.T) {
+	config := newMachineAtBlockTime(t, blockTimeNowMs, nil).Config()
+
+	_, err := TimeoutMarkMs(&types.InferenceRecord{Status: types.StatusStarted}, config, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	require.ErrorIs(t, err, types.ErrTimeoutNotArmed)
+
+	_, err = TimeoutMarkMs(&types.InferenceRecord{Status: types.StatusPending, StartedAtTimeMs: 1}, config, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	require.ErrorIs(t, err, types.ErrInvalidTimeoutReason)
+
+	config.ExecutionTimeout = math.MaxInt64
+	mark, err := TimeoutMarkMs(startedConfirmedAt(blockTimeNowMs), config, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64), mark)
+}
+
+// Test flow:
+//  1. Read the timeout floor of a machine at a known block time, then of one whose header time is unknown.
+//  2. Assert the first is that block time and the second is an error, not zero.
+func TestTimeoutFloorIsTheBlockTimeTimeoutDueReads(t *testing.T) {
+	floor, err := newMachineAtBlockTime(t, blockTimeNowMs, nil).TimeoutFloorMs()
+	require.NoError(t, err)
+	require.Equal(t, blockTimeNowMs, floor)
+
+	unknown := newMachineAtBlockTime(t, blockTimeNowMs, nil)
+	unknown.headerTimes = nil
+	_, err = unknown.TimeoutFloorMs()
+	require.ErrorIs(t, err, types.ErrHeaderPending)
+}

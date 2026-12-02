@@ -19,6 +19,29 @@ type TimeoutPoster interface {
 	Voteable(nonce uint64) bool
 }
 
+// ScheduledVote is how a poster placed one step on the schedule.
+type ScheduledVote uint8
+
+const (
+	// ScheduleMiss means the step is not a vote the schedule posts. A miss claim stays on the settle queue.
+	ScheduleMiss ScheduledVote = iota
+	// ScheduleExecution is a Started record. The race releases at the first try.
+	ScheduleExecution
+	// ScheduleRefusal is a Pending record, including one that already has a receipt.
+	ScheduleRefusal
+)
+
+// voteScheduler registers a race's vote on the process schedule. VoteKind reads
+// the record: Pending is a refusal, Started is an execution. ScheduleVote
+// registers that action. tried fires with the group when the vote is first
+// tried. release fires at the step's release point: the first try for an
+// execution, and when the action leaves for a refusal. pay fires when a
+// refusal is posted or given up, not when Stop drops it unposted.
+type voteScheduler interface {
+	VoteKind(step TimeoutStep) ScheduledVote
+	ScheduleVote(step TimeoutStep, escrowMissing bool, tried, release, pay func()) bool
+}
+
 type TimeoutVote struct {
 	Kind          TimeoutKind
 	Detail        string
@@ -27,6 +50,8 @@ type TimeoutVote struct {
 	VerifyRejects []string
 	Completeness  MissProofCompleteness
 	Deferred      bool
+	// Handoff means a refusal's record started. The execution vote belongs to the schedule.
+	Handoff bool
 }
 
 type TimeoutEvent struct {
@@ -239,6 +264,16 @@ func postTimeout(ctx context.Context, poster TimeoutPoster, step TimeoutStep, es
 	}
 	report(step.Event)
 	vote, err := poster.SettleTimeout(ctx, step)
+	if vote.Handoff {
+		handed := step.Event
+		handed.Action = TimeoutActionSkipped
+		handed.Reason = firstNamed(vote.Detail, "confirmed_before_vote")
+		report(handed)
+		if eOwns, _ := ctx.Value(scheduleOwnsExecution{}).(bool); eOwns {
+			return followUpNone
+		}
+		return followUpDeferred
+	}
 	if vote.Deferred {
 		deferred := step.Event
 		deferred.Action = TimeoutActionDeferred
@@ -288,6 +323,17 @@ func firstNamed(detail string, fallback TimeoutReason) TimeoutReason {
 		return TimeoutReason(detail)
 	}
 	return fallback
+}
+
+type scheduleOwnsExecution struct{}
+
+// voteContext carries the request id and, when the schedule posts execution votes, the hand-off flag.
+func (e *Engine) voteContext(requestID string) context.Context {
+	ctx := settleContext(requestID)
+	if e.deps.Schedule != nil {
+		ctx = context.WithValue(ctx, scheduleOwnsExecution{}, true)
+	}
+	return ctx
 }
 
 // settleContext carries the race's request id into the shared session's timeout stages; an empty id adds none. See README, "Timeout votes".

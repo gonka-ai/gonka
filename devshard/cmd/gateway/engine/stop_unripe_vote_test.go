@@ -8,42 +8,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"devshard/cmd/gateway/timeouts"
 )
 
-const (
-	frozenFloorDeadlineAhead = time.Hour
-	frozenFloorBufferedPosts = 1
-	stoppedGuardWindow       = 100 * time.Millisecond
-)
-
-type frozenFloorPoster struct {
-	now    func() time.Time
-	unripe atomic.Bool
-	waits  chan struct{}
-	posts  atomic.Int64
-}
-
-func newFrozenFloorPoster(now func() time.Time) *frozenFloorPoster {
-	poster := &frozenFloorPoster{now: now, waits: make(chan struct{}, frozenFloorBufferedPosts)}
-	poster.unripe.Store(true)
-	return poster
-}
-
-func (p *frozenFloorPoster) VoteDeadline(uint64, time.Time) time.Time {
-	if p.unripe.Load() {
-		return p.now().Add(frozenFloorDeadlineAhead)
-	}
-	return postAtOnce
-}
-
-func (p *frozenFloorPoster) Voteable(uint64) bool { return true }
-
-func (p *frozenFloorPoster) SettleTimeout(ctx context.Context, _ TimeoutStep) (TimeoutVote, error) {
-	p.posts.Add(1)
-	p.waits <- struct{}{}
-	<-ctx.Done()
-	return TimeoutVote{}, ctx.Err()
-}
+const stoppedGuardWindow = 100 * time.Millisecond
 
 func stopWithin(t *testing.T, races *Engine, what string) {
 	t.Helper()
@@ -57,81 +26,78 @@ func stopWithin(t *testing.T, races *Engine, what string) {
 }
 
 // Test flow:
-//  1. Settle a refused attempt through a poster whose vote deadline is always an hour ahead, and fire the queue's timer so the deadline slides once.
+//  1. Settle an execution vote whose mark the floor has not reached.
 //  2. Stop the engine and assert it returns within two seconds.
-//  3. Assert no vote was posted, the book was never paid the nonce, and the race's registration is released.
+//  3. Assert the vote was not run and the registration was released. A mark the floor never reaches does not hold Stop.
 func TestStopReturnsWhenAQueuedVotesDeadlineKeepsSliding(t *testing.T) {
-	races, harness, book := bookedEngine(t, nil, nil)
-	poster := newFrozenFloorPoster(harness.now)
-	races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
+	poster := &schedulingPoster{marks: map[uint64]int64{7: 3_600_000}}
+	races, schedule, _ := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
 	registration := races.admit()
-	attempt := unsettledAttempt()
 
-	races.settle(race(attempt), nil, registration)
-	harness.fire(0)
-	awaitScheduled(t, harness, 2)
-	stopWithin(t, races, "a vote whose deadline slides was waited on")
+	races.settle(race(executionLoser(7)), nil, registration)
+	stopWithin(t, races, "a vote whose mark the floor has not reached was waited on")
 
-	require.Zero(t, poster.posts.Load(), "a vote that is not due is not posted at Stop")
-	owed, paid := book.snapshot()
-	require.Equal(t, []uint64{attempt.Nonce}, owed)
-	require.Empty(t, paid, "the vote stays owed in the book for the next gateway")
-	require.True(t, registration.released.Load(), "the race hands its vote to the store and releases its registration")
-	require.Zero(t, races.OwedTimeoutVotes(), "the queue holds nothing after Stop")
+	require.Zero(t, poster.runs.Load(), "a vote that is not due is not posted at Stop")
+	awaitReleased(t, registration)
+	require.Zero(t, races.OwedTimeoutVotes())
 }
 
 // Test flow:
-//  1. For a race whose escrow is present and for one marked escrow-missing, settle a refused attempt through a poster that is due, fire the timer and wait until its post is waiting.
-//  2. Make the vote unripe again, as a frozen floor does, and Stop the engine.
-//  3. Assert Stop returns within two seconds, the book was never paid the nonce, and the registration is released.
+//  1. For a race whose escrow is present and for one marked escrow-missing, settle an execution vote whose mark the floor has not reached.
+//  2. Stop the engine.
+//  3. Assert Stop returns within two seconds, the vote was not run, and the registration is released.
 func TestStopCancelsAPostWaitingOnAFrozenFloor(t *testing.T) {
 	for _, escrowMissing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("escrow missing %t", escrowMissing), func(t *testing.T) {
-			races, harness, book := bookedEngine(t, nil, nil)
-			poster := newFrozenFloorPoster(harness.now)
-			poster.unripe.Store(false)
-			races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
+			poster := &schedulingPoster{marks: map[uint64]int64{7: 3_600_000}}
+			races, schedule, _ := engineWithSchedule(t, poster)
+			poster.schedule = schedule
+			schedule.Open("escrow-1", timeouts.Lane{})
 			registration := races.admit()
-			outcome := race(unsettledAttempt())
+			outcome := race(executionLoser(7))
 			outcome.Lifecycle.EscrowMissing = escrowMissing
 
 			races.settle(outcome, nil, registration)
-			harness.fire(0)
-			select {
-			case <-poster.waits:
-			case <-time.After(2 * time.Second):
-				t.Fatal("the due vote's post never started waiting")
-			}
-			poster.unripe.Store(true)
-			stopWithin(t, races, "a post waiting on a frozen floor was waited on")
+			stopWithin(t, races, "a vote waiting on a frozen floor was waited on")
 
-			_, paid := book.snapshot()
-			require.Empty(t, paid, "a post cut by Stop leaves its vote owed")
-			require.True(t, registration.released.Load())
+			require.Zero(t, poster.runs.Load(), "a vote the floor has not reached is dropped")
+			awaitReleased(t, registration)
 		})
 	}
 }
 
 // Test flow:
-//  1. Settle a refused attempt through a poster that is due, fire the timer and wait until its post is in flight.
-//  2. Stop the engine while the vote stays due, wait until the engine is stopping, and assert Stop stays blocked for 100 ms.
-//  3. Let the post return and assert Stop returns within two seconds and the post's context was never cancelled.
+//  1. Settle a due execution vote whose run waits, and wait until the run has started.
+//  2. Stop the engine and assert it stays blocked while the run is in flight.
+//  3. Let the run return and assert Stop returns, and the run's context was not cancelled.
 func TestStopDoesNotCancelAVoteThatIsDue(t *testing.T) {
-	races, harness, _ := bookedEngine(t, nil, nil)
-	poster := &releasablePoster{started: make(chan struct{}), release: make(chan struct{})}
-	races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var cancelled atomic.Bool
+	poster := &schedulingPoster{vote: func(_ uint64, ctx context.Context) timeouts.Result {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			cancelled.Store(true)
+		}
+		return timeouts.Result{Outcome: timeouts.Done, Applied: true}
+	}}
+	races, schedule, _ := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
 
-	races.settle(race(unsettledAttempt()), nil, races.admit())
-	harness.fire(0)
+	races.settle(race(executionLoser(7)), nil, races.admit())
 	select {
-	case <-poster.started:
+	case <-started:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the due vote's post never started")
+		t.Fatal("the due vote's run never started")
 	}
 	stopped := make(chan struct{})
 	go func() { races.Stop(); close(stopped) }()
-	require.Eventually(t, func() bool { return races.stopping.Err() != nil }, 2*time.Second, time.Millisecond,
-		"Stop never began")
+	require.Eventually(t, func() bool { return races.stopping.Err() != nil }, 2*time.Second, time.Millisecond, "Stop never began")
 	require.Never(t, func() bool {
 		select {
 		case <-stopped:
@@ -140,32 +106,12 @@ func TestStopDoesNotCancelAVoteThatIsDue(t *testing.T) {
 			return false
 		}
 	}, stoppedGuardWindow, time.Millisecond, "Stop returned while a due vote was still being posted")
-	close(poster.release)
+	close(release)
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
-		t.Fatal("Stop did not return after the due vote's post returned")
+		t.Fatal("Stop did not return after the due vote's run returned")
 	}
 
-	require.False(t, poster.cancelled.Load(), "a vote that is due is posted on a live context")
-}
-
-type releasablePoster struct {
-	started   chan struct{}
-	release   chan struct{}
-	cancelled atomic.Bool
-}
-
-func (p *releasablePoster) VoteDeadline(uint64, time.Time) time.Time { return postAtOnce }
-
-func (p *releasablePoster) Voteable(uint64) bool { return true }
-
-func (p *releasablePoster) SettleTimeout(ctx context.Context, _ TimeoutStep) (TimeoutVote, error) {
-	close(p.started)
-	select {
-	case <-p.release:
-	case <-ctx.Done():
-		p.cancelled.Store(true)
-	}
-	return TimeoutVote{Kind: TimeoutKindRefused}, nil
+	require.False(t, cancelled.Load(), "a vote that is due is posted on a live context")
 }

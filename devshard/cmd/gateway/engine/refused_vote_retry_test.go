@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -9,10 +10,193 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/cmd/gateway/timeouts"
 	"devshard/host"
 	"devshard/types"
 	"devshard/user"
 )
+
+// voteClock is the schedule's wall clock. After records the callback and does not run it; fire does.
+type voteClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	delays []time.Duration
+	fn     func()
+}
+
+func newVoteClock() *voteClock { return &voteClock{now: time.Unix(1_700_000_000, 0)} }
+
+func (c *voteClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *voteClock) After(delay time.Duration, fn func()) *time.Timer {
+	c.mu.Lock()
+	if delay > 0 {
+		c.delays = append(c.delays, delay)
+	}
+	c.fn = fn
+	c.mu.Unlock()
+	return time.NewTimer(time.Hour)
+}
+
+func (c *voteClock) advance(by time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(by)
+	c.mu.Unlock()
+}
+
+func (c *voteClock) fire() {
+	c.mu.Lock()
+	fn := c.fn
+	c.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (c *voteClock) snapshot() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]time.Duration(nil), c.delays...)
+}
+
+// clockedPoster posts refusals and executions on the schedule. A refusal Run retries with the same
+// delays the registry uses; an execution Run does not retry, which is the sweep's job.
+type clockedPoster struct {
+	failingPoster
+	schedule *timeouts.Schedule
+	clock    *voteClock
+	unjudged bool
+	gate     chan struct{}
+	rounds   int
+	voteFn   func() (TimeoutVote, error)
+}
+
+func (p *clockedPoster) VoteKind(step TimeoutStep) ScheduledVote {
+	if !step.Post || step.Kind != SettleByVote {
+		return ScheduleMiss
+	}
+	switch step.Event.Kind {
+	case TimeoutKindRefused:
+		return ScheduleRefusal
+	case TimeoutKindExecution:
+		return ScheduleExecution
+	default:
+		return ScheduleMiss
+	}
+}
+
+func (p *clockedPoster) ScheduleVote(step TimeoutStep, escrowMissing bool, tried, release, pay func()) bool {
+	kind := p.VoteKind(step)
+	if kind == ScheduleMiss || p.schedule == nil {
+		return false
+	}
+	refusal := kind == ScheduleRefusal
+	reason := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	if refusal {
+		reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+	}
+	return p.schedule.Register(timeouts.Action{
+		EscrowID:    step.Event.EscrowID,
+		Nonce:       step.Nonce,
+		Kind:        reason,
+		HoldRetries: refusal,
+		Run: func(ctx context.Context) timeouts.Result {
+			if p.gate != nil {
+				<-p.gate
+			}
+			return p.outcome(ctx, step, escrowMissing, refusal, pay)
+		},
+		Tried: func() {
+			call(tried)
+			if !refusal {
+				call(release)
+			}
+		},
+		Settled: func() {
+			if refusal {
+				call(release)
+			}
+		},
+	})
+}
+
+func (p *clockedPoster) outcome(ctx context.Context, step TimeoutStep, escrowMissing, refusal bool, pay func()) timeouts.Result {
+	var vote TimeoutVote
+	var err error
+	switch {
+	case p.unjudged:
+		p.unjudged = false
+		p.mu.Lock()
+		p.posts++
+		p.mu.Unlock()
+		vote = TimeoutVote{Kind: TimeoutKindRefused, Unjudged: true}
+		err = fmt.Errorf("inference 7: %w: insufficient votes", user.ErrTimeoutNotApplied)
+	case p.voteFn != nil:
+		p.mu.Lock()
+		p.posts++
+		p.mu.Unlock()
+		vote, err = p.voteFn()
+	default:
+		vote, err = p.SettleTimeout(ctx, step)
+	}
+	if vote.Deferred && refusal {
+		return timeouts.Result{Outcome: timeouts.Wait, RetryAt: p.clock.Now().Add(refusedVoteFirstRetryDelay)}
+	}
+	if !refusal {
+		return timeouts.Result{Outcome: timeouts.Done}
+	}
+	action, _ := TimeoutOutcome(vote, err, escrowMissing)
+	postedKind := timeoutVoteKind(vote.Kind, step.Event.Kind)
+	if step.Event.Kind == TimeoutKindRefused && postedKind == TimeoutKindRefused &&
+		action == TimeoutActionFailed && !escrowMissing && (vote.Unjudged || !errors.Is(err, user.ErrTimeoutNotApplied)) {
+		p.mu.Lock()
+		p.rounds++
+		round := p.rounds
+		p.mu.Unlock()
+		if round >= refusedVoteRetries+1 {
+			if ctx.Err() == nil {
+				call(pay)
+			}
+			return timeouts.Result{Outcome: timeouts.Done}
+		}
+		delay := refusedVoteFirstRetryDelay << (round - 1)
+		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: p.clock.Now().Add(delay)}
+	}
+	if ctx.Err() == nil {
+		call(pay)
+	}
+	return timeouts.Result{Outcome: timeouts.Done}
+}
+
+func startClocked(t *testing.T, poster *clockedPoster, escrows ...string) (*Engine, *voteClock) {
+	t.Helper()
+	clock := newVoteClock()
+	races, harness := retryEngine(t, poster)
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 64 }, Now: clock.Now, After: clock.After})
+	races.deps.Schedule = schedule
+	poster.schedule = schedule
+	poster.clock = clock
+	for _, escrowID := range escrows {
+		schedule.Open(escrowID, timeouts.Lane{})
+	}
+	t.Cleanup(races.Stop)
+	_ = harness
+	return races, clock
+}
+
+func awaitDelay(t *testing.T, clock *voteClock, n int) []time.Duration {
+	t.Helper()
+	var delays []time.Duration
+	require.Eventually(t, func() bool {
+		delays = clock.snapshot()
+		return len(delays) >= n
+	}, 2*time.Second, time.Millisecond)
+	return delays
+}
 
 type failingPoster struct {
 	mu       sync.Mutex
@@ -84,36 +268,31 @@ func awaitReleased(t *testing.T, registration *raceRegistration) {
 }
 
 // Test flow:
-//  1. Settle an unsettled attempt through a poster that fails its first post, then fire the queue's timer.
-//  2. Assert one post landed, a retry is scheduled 30 seconds out, and the race's registration stays held with one owed vote.
-//  3. Advance the clock past the retry delay and fire the retry timer.
-//  4. Assert the second post lands, the registration is released, no further retry is scheduled, and nothing is owed.
+//  1. Settle an unsettled attempt through a poster that fails its first post on the schedule.
+//  2. Assert one post landed, the retry is armed 30 seconds out, and the race's registration stays held.
+//  3. Advance the schedule clock past the retry and fire it.
+//  4. Assert the second post lands, the registration is released, and no further retry is armed.
 func TestAFailedRefusedVoteIsPostedAgainAfterTheFirstDelay(t *testing.T) {
-	poster := &failingPoster{failures: alwaysFailing(1)}
-	races, harness := retryEngine(t, poster)
+	poster := &clockedPoster{failingPoster: failingPoster{failures: alwaysFailing(1)}}
+	races, clock := startClocked(t, poster, "escrow-1")
 	registration := races.admit()
 
 	races.settle(race(unsettledAttempt()), nil, registration)
-	harness.fire(0)
-	awaitPosts(t, poster, 1)
-	awaitScheduled(t, harness, 2)
-
-	require.Equal(t, 30*time.Second, harness.scheduledDelays()[1], "the first retry waits the first delay")
+	awaitPosts(t, &poster.failingPoster, 1)
+	require.Equal(t, []time.Duration{refusedVoteFirstRetryDelay}, awaitDelay(t, clock, 1), "the first retry waits the first delay")
 	require.False(t, registration.released.Load(), "a race with a retry still owed keeps its registration")
-	require.Eventually(t, func() bool { return races.OwedTimeoutVotes() == 1 }, 2*time.Second, time.Millisecond,
-		"a scheduled retry is owed")
 
-	harness.advance(30 * time.Second)
-	harness.fire(1)
-	awaitPosts(t, poster, 2)
+	clock.advance(refusedVoteFirstRetryDelay)
+	clock.fire()
+	awaitPosts(t, &poster.failingPoster, 2)
 	awaitReleased(t, registration)
-	require.Len(t, harness.scheduledDelays(), 2, "a vote that landed is not retried")
-	require.Eventually(t, func() bool { return races.OwedTimeoutVotes() == 0 }, 2*time.Second, time.Millisecond)
+	require.Equal(t, []time.Duration{refusedVoteFirstRetryDelay}, clock.snapshot(), "a vote that landed is not retried")
+	require.Zero(t, races.OwedTimeoutVotes())
 }
 
 // Test flow:
-//  1. For each table case's failure (the group judged the vote, the hosts dropped the escrow, an execution vote that belongs to the sweep), settle an outcome through a poster that fails with that error once, then fire the timer.
-//  2. Assert one post landed, the registration was released, and no retry was scheduled — the failure is one a retry cannot change.
+//  1. For each table case's failure (the group judged the vote, the hosts dropped the escrow, an execution vote the race does not retry), settle an outcome through a poster that fails with that error once.
+//  2. Assert one post landed, the registration was released, and the schedule armed no retry.
 func TestAVoteARetryCannotChangeIsNotRetried(t *testing.T) {
 	executionAttempt := unsettledAttempt()
 	executionAttempt.ReceiptTime = testEpoch.Add(200 * time.Millisecond)
@@ -132,65 +311,61 @@ func TestAVoteARetryCannotChangeIsNotRetried(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			poster := &failingPoster{failures: []error{testCase.failure}}
-			races, harness := retryEngine(t, poster)
+			poster := &clockedPoster{failingPoster: failingPoster{failures: []error{testCase.failure}}}
+			races, clock := startClocked(t, poster, "escrow-1")
 			registration := races.admit()
 			outcome := race(testCase.attempt)
 			outcome.Lifecycle.EscrowMissing = testCase.escrowMissing
 
 			races.settle(outcome, nil, registration)
-			harness.fire(0)
-			awaitPosts(t, poster, 1)
+			awaitPosts(t, &poster.failingPoster, 1)
 			awaitReleased(t, registration)
 
-			require.Len(t, harness.scheduledDelays(), 1, "nothing is scheduled for a vote a retry cannot change")
-			require.Eventually(t, func() bool { return races.OwedTimeoutVotes() == 0 }, 2*time.Second, time.Millisecond)
+			require.Empty(t, clock.snapshot(), "nothing is armed for a vote a retry cannot change")
+			require.Zero(t, races.OwedTimeoutVotes())
 		})
 	}
 }
 
 // Test flow:
-//  1. Settle an unsettled attempt through a poster that always fails, and advance/fire the queue's timer for four retry rounds.
+//  1. Settle an unsettled attempt through a poster that always fails, and advance the schedule clock through four retry rounds.
 //  2. Assert each round still owes a retry and holds the registration.
 //  3. Advance and fire a fifth time.
-//  4. Assert the fifth post lands, the registration releases, the four retry delays doubled from 30s to 240s, nothing is owed, and releasing the registration again is a no-op.
+//  4. Assert the fifth post lands, the registration releases, the four retry delays doubled from 30s to 240s, and releasing the registration again is a no-op.
 func TestARefusedVoteIsRetriedFourTimesAtMost(t *testing.T) {
-	poster := &failingPoster{failures: alwaysFailing(10)}
-	races, harness := retryEngine(t, poster)
+	poster := &clockedPoster{failingPoster: failingPoster{failures: alwaysFailing(10)}}
+	races, clock := startClocked(t, poster, "escrow-1")
 	registration := races.admit()
 
 	races.settle(race(unsettledAttempt()), nil, registration)
-	for round := range 4 {
-		harness.advance(4 * time.Minute)
-		harness.fire(round)
-		awaitPosts(t, poster, round+1)
-		awaitScheduled(t, harness, round+2)
+	for round := range refusedVoteRetries {
+		awaitPosts(t, &poster.failingPoster, round+1)
+		delays := awaitDelay(t, clock, round+1)
+		require.Equal(t, refusedVoteFirstRetryDelay<<round, delays[round], "round %d", round)
 		require.False(t, registration.released.Load(), "round %d still owes a retry", round)
+		clock.advance(delays[round])
+		clock.fire()
 	}
-	harness.advance(4 * time.Minute)
-	harness.fire(4)
-	awaitPosts(t, poster, 5)
+	awaitPosts(t, &poster.failingPoster, refusedVoteRetries+1)
 	awaitReleased(t, registration)
 
-	delays := harness.scheduledDelays()
-	require.Equal(t, []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second}, delays[1:])
-	require.Eventually(t, func() bool { return races.OwedTimeoutVotes() == 0 }, 2*time.Second, time.Millisecond)
+	require.Equal(t, []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second}, clock.snapshot())
+	require.Zero(t, races.OwedTimeoutVotes())
 	require.NotPanics(t, registration.release, "a second release must be a no-op")
-	races.Stop()
 }
 
 // Test flow:
-//  1. Settle an unsettled attempt through a poster that always fails, fire the first post, and wait for the retry to be scheduled.
+//  1. Settle an unsettled attempt through a poster that always fails, and wait for the retry to be armed.
 //  2. Call `Stop` on the engine and assert it returns promptly without waiting on the retry's timer.
-//  3. Assert the waiting retry was posted immediately at `Stop`, no further retry was scheduled, and the registration was released.
+//  3. Assert the waiting retry was posted immediately at `Stop`, no further retry was armed, and the registration was released.
 func TestStopPostsAWaitingRetryAtOnceAndSchedulesNoMore(t *testing.T) {
-	poster := &failingPoster{failures: alwaysFailing(10)}
-	races, harness := retryEngine(t, poster)
+	poster := &clockedPoster{failingPoster: failingPoster{failures: alwaysFailing(10)}}
+	races, clock := startClocked(t, poster, "escrow-1")
 	registration := races.admit()
 
 	races.settle(race(unsettledAttempt()), nil, registration)
-	harness.fire(0)
-	awaitScheduled(t, harness, 2)
+	awaitPosts(t, &poster.failingPoster, 1)
+	require.Equal(t, []time.Duration{refusedVoteFirstRetryDelay}, awaitDelay(t, clock, 1))
 
 	stopped := make(chan struct{})
 	go func() { races.Stop(); close(stopped) }()
@@ -201,7 +376,7 @@ func TestStopPostsAWaitingRetryAtOnceAndSchedulesNoMore(t *testing.T) {
 	}
 
 	require.Equal(t, 2, poster.postCount(), "the waiting retry is posted once at Stop")
-	require.Len(t, harness.scheduledDelays(), 2, "a stopped engine schedules no further retry")
+	require.Equal(t, []time.Duration{refusedVoteFirstRetryDelay}, clock.snapshot(), "a stopped engine arms no further retry")
 	require.True(t, registration.released.Load())
 }
 
@@ -237,19 +412,16 @@ func (p *unjudgedPoster) SettleTimeout(ctx context.Context, step TimeoutStep) (T
 }
 
 // Test flow:
-//  1. Settle an unsettled attempt through a poster whose first vote came back unjudged — the verifiers erred, so the group never weighed it — then fire the timer.
-//  2. Assert a retry is scheduled the first delay out: an unjudged vote is not the group's answer, however the session wrapped it.
+//  1. Settle an unsettled attempt through a poster whose first vote came back unjudged — the verifiers erred, so the group never weighed it.
+//  2. Assert a retry is armed the first delay out: an unjudged vote is not the group's answer, however the session wrapped it.
 func TestAnUnjudgedRefusedVoteIsPostedAgain(t *testing.T) {
-	poster := &unjudgedPoster{}
-	races, harness := retryEngine(t, poster)
-	registration := races.admit()
+	poster := &clockedPoster{unjudged: true}
+	races, clock := startClocked(t, poster, "escrow-1")
 
-	races.settle(race(unsettledAttempt()), nil, registration)
-	harness.fire(0)
+	races.settle(race(unsettledAttempt()), nil, races.admit())
 	awaitPosts(t, &poster.failingPoster, 1)
-	awaitScheduled(t, harness, 2)
 
-	require.Equal(t, 30*time.Second, harness.scheduledDelays()[1], "the retry waits the first delay")
+	require.Equal(t, []time.Duration{refusedVoteFirstRetryDelay}, awaitDelay(t, clock, 1), "the retry waits the first delay")
 }
 
 type outcomeHandler struct {

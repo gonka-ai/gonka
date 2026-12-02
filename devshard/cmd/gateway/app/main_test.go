@@ -1254,13 +1254,6 @@ func (s weightlessSession) Finalize(context.Context) error                  { re
 func (s weightlessSession) FlushSnapshot() error                            { return nil }
 func (s weightlessSession) Close() error                                    { return nil }
 func (s weightlessSession) UserSession() *user.Session                      { return nil }
-func (s weightlessSession) SweepExecutionTimeouts(context.Context, time.Duration, int) registry.SweepReport {
-	return registry.SweepReport{}
-}
-
-func (s weightlessSession) SweepBeforeFinalize(context.Context, int) (user.SweepReport, error) {
-	return user.SweepReport{}, nil
-}
 
 func (s weightlessSession) ProtocolVersion() string { return "" }
 

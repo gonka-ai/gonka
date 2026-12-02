@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"devshard/cmd/gateway/engine"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
@@ -139,63 +138,4 @@ func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, started.Status, "the fixture must leave the nonce started with its reserve held")
 	return nonce
-}
-
-// Test flow:
-//  1. Publish a real escrow session whose three hosts sign accepting timeout votes, and start one inference whose executor confirmed it two hours ago and never finished; share the chain's max_nonce.
-//  2. Judge that attempt as a race would: it streamed content for 281 seconds, stalled and never finished; assert the race plans a vote for it.
-//  3. Assert the nonce still holds its whole reservation.
-//  4. Run the registry's execution-timeout sweep, as the backstop for a vote the race failed to land; assert it finds the nonce due and applies the vote.
-//  5. Assert the record timed out and its reservation is back in the balance.
-func TestALongResponseWithoutAFinishIsVotedByTheRaceAndBackstoppedByTheSweep(t *testing.T) {
-	escrow := publishLongResponseEscrow(t)
-	escrow.registry.ShareChainMaxNonce(1_700)
-	nonce := startedTwoHoursAgo(t, escrow)
-	sentAt := time.Now().Add(-10 * time.Minute)
-	outcome := engine.RaceOutcome{
-		EscrowID: longResponseEscrowID,
-		Model:    "llama",
-		Attempts: []engine.AttemptOutcome{{
-			Nonce:         nonce,
-			StartedAt:     sentAt,
-			SendTime:      sentAt,
-			Completed:     sentAt.Add(281 * time.Second),
-			ContentSource: "delta.content",
-			Terminal:      engine.TerminalStalled,
-		}},
-	}
-
-	plan := outcome.TimeoutPlan()
-	require.Len(t, plan, 1)
-	require.True(t, plan[0].Post, "the race must vote on a long response that never finished")
-	record, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	balanceWhileHeld := escrow.machine.Balance()
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-
-	require.Equal(t, [3]int{1, 1, 0}, [3]int{due, applied, failed})
-	swept, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	require.Equal(t, types.StatusTimedOut, swept.Status)
-	require.Equal(t, balanceWhileHeld+record.ReservedCost, escrow.machine.Balance(), "the timed-out reservation must return to the balance")
-}
-
-// Test flow:
-//  1. Publish a real escrow session with one inference started two hours ago and never finished, and share the chain's max_nonce.
-//  2. Take the escrow's finalize lock, as a running Finalize does, and run the registry's execution-timeout sweep.
-//  3. Assert the sweep left the escrow alone: nothing due, and the record still started with its reserve held.
-func TestTheSweepLeavesAnEscrowAloneWhileItFinalizes(t *testing.T) {
-	escrow := publishLongResponseEscrow(t)
-	escrow.registry.ShareChainMaxNonce(1_700)
-	nonce := startedTwoHoursAgo(t, escrow)
-	escrow.handle.finalizing.Lock()
-	defer escrow.handle.finalizing.Unlock()
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-
-	require.Equal(t, [3]int{0, 0, 0}, [3]int{due, applied, failed})
-	record, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	require.Equal(t, types.StatusStarted, record.Status)
 }

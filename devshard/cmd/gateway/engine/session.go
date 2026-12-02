@@ -59,9 +59,12 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	if step.Kind == SettleByVote && s.handler.IsNonceCanonicalFinished(step.Nonce) {
 		return TimeoutVote{Completeness: step.Proof.completeness()}, user.ErrNonceFinishedWhileWaiting
 	}
-	result, deferred, err := s.settle(ctx, step)
+	result, deferred, handoff, err := s.settle(ctx, step)
 	if deferred {
 		return TimeoutVote{Deferred: true}, nil
+	}
+	if handoff {
+		return TimeoutVote{Handoff: true, Kind: TimeoutKind(result.Reason), Detail: result.DetailReason}, nil
 	}
 	vote := TimeoutVote{
 		Kind:          TimeoutKind(result.Reason),
@@ -77,25 +80,33 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	return vote, err
 }
 
-func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result user.TimeoutResult, deferred bool, err error) {
+func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result user.TimeoutResult, deferred, handoff bool, err error) {
 	if step.Kind == SettleByMissClaim && step.Proof != nil {
 		if finishTx := timeoutclaim.FinishTx(step.Proof.finishTx, step.Nonce, s.handler); timeoutclaim.ClaimsMiss(finishTx) {
 			result, err = s.handler.HandleErrorMiss(ctx, step.Nonce, finishTx, step.Proof.ResponsePayload)
-			return result, false, err
+			return result, false, false, err
 		}
 	}
 	if ctx.Err() == nil && s.VoteDeadline(step.Nonce, step.StartedAt).After(time.Now()) {
-		return user.TimeoutResult{}, true, nil
+		return user.TimeoutResult{}, true, false, nil
 	}
 	reason, ready, skipped, err := s.handler.WaitTimeoutDeadline(ctx, step.Nonce, step.StartedAt)
 	if !ready {
-		return skipped, false, err
+		return skipped, false, false, err
 	}
 	if step.Pace != nil {
 		if err := step.Pace(ctx); err != nil {
-			return user.TimeoutResult{Outcome: sessionOutcomeSkipped, DetailReason: sessionDetailContextCanceled}, false, err
+			return user.TimeoutResult{Outcome: sessionOutcomeSkipped, DetailReason: sessionDetailContextCanceled}, false, false, err
 		}
 	}
 	result, needsWait, err := s.handler.VoteTimeout(ctx, step.Nonce, step.StartedAt, s.payload, reason)
-	return result, needsWait, err
+	if needsWait {
+		// A schedule already holds the execution vote, so the refusal ends here.
+		// Without one, the same step is queued again and waited out, as before.
+		if owns, _ := ctx.Value(scheduleOwnsExecution{}).(bool); owns {
+			return result, false, true, nil
+		}
+		return result, true, false, nil
+	}
+	return result, false, false, err
 }

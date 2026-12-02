@@ -1,0 +1,137 @@
+package user
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"devshard/heightsync"
+	"devshard/host"
+	"devshard/internal/statetest"
+	"devshard/internal/testutil"
+	"devshard/types"
+)
+
+// Test flow:
+//  1. Ask TimeoutReady about a closed nonce, a nonce past the cap, and a record with no anchor.
+//  2. Assert each is a skip, and none of them waits.
+func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
+	ctx := context.Background()
+	nonce := prepareNonce(t, session)
+	started := time.Now()
+
+	rec, ok := session.StateMachine().GetInference(nonce)
+	require.True(t, ok)
+	exec := signers[rec.ExecutorSlot]
+	require.NoError(t, session.ProcessResponse(int(rec.ExecutorSlot), &host.HostResponse{Mempool: []*types.DevshardTx{
+		confirmTxFor(t, exec, nonce, &rec, time.Now().Unix()),
+		finishTxFor(t, exec, nonce, rec.ExecutorSlot, testutil.TestResponseHash),
+	}}, nonce))
+	closed := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.Equal(t, "nonce_closed", closed.Skipped.DetailReason)
+	require.False(t, closed.Ready)
+	require.False(t, closed.AwaitFloor)
+
+	capped, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+	cappedNonce := prepareNonce(t, capped)
+	capped.SetChainMaxNonce(uint32(capped.Nonce()))
+	capCheck := capped.TimeoutReady(ctx, cappedNonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.Equal(t, "nonce_cap_reached", capCheck.Skipped.DetailReason)
+
+	unarmed, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+	unarmedNonce := prepareNonce(t, unarmed)
+	sm := unarmed.StateMachine()
+	st := sm.ExportState()
+	st.Inferences[unarmedNonce].StartedAtTimeMs = 0
+	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())
+	require.NoError(t, err)
+	require.NoError(t, sm.RestoreStateWithFloor(st, floor))
+	unarmedCheck := unarmed.TimeoutReady(ctx, unarmedNonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.Equal(t, "timeout_not_armed", unarmedCheck.Skipped.DetailReason)
+
+	require.Less(t, time.Since(started), time.Second, "a skip does not sleep")
+	_ = rig
+}
+
+// Test flow:
+//  1. Queue a finish for a nonce whose deadline is still ahead.
+//  2. Ask TimeoutReady.
+//  3. Assert the finish was published and the vote is skipped.
+func TestTimeoutReadyPublishesAQueuedFinishAndSkips(t *testing.T) {
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
+	params := InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt,
+		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
+	nonce := prepared.Nonce()
+	rec, ok := session.StateMachine().Inference(nonce)
+	require.True(t, ok)
+	exec := signers[rec.ExecutorSlot]
+	require.NoError(t, session.ProcessResponse(int(rec.ExecutorSlot), &host.HostResponse{Mempool: []*types.DevshardTx{
+		confirmTxFor(t, exec, nonce, rec, time.Now().Unix()),
+		finishTxFor(t, exec, nonce, rec.ExecutorSlot, testutil.TestResponseHash),
+	}}, nonce))
+	require.Equal(t, types.StatusPending, session.StateMachine().SnapshotState().Inferences[nonce].Status,
+		"the finish is queued, not applied yet")
+
+	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+
+	require.Equal(t, "nonce_closed", check.Skipped.DetailReason)
+	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+}
+
+// Test flow:
+//  1. Queue a confirm for a pending nonce.
+//  2. Ask TimeoutReady for a refusal.
+//  3. Assert the confirm was published, the record started, and the refusal is a hand-off. The call does not sleep.
+func TestTimeoutReadyPublishesAQueuedConfirmAndHandsOff(t *testing.T) {
+	session, hosts, _, _ := setupArmedSession(t, 3, 100000, 10)
+	nonce := prepareNonce(t, session)
+	resp, _ := stampedReceiptResponse(t, session, hosts[executorOf(t, session, nonce)], nonce)
+	require.True(t, session.confirmStartOnReceipt(nonce, resp))
+	require.Equal(t, types.StatusPending, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+
+	started := time.Now()
+	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+
+	require.True(t, check.Handoff)
+	require.Equal(t, "confirmed_before_vote", check.Skipped.DetailReason)
+	require.False(t, check.Ready)
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+	require.Less(t, time.Since(started), time.Second)
+}
+
+// Test flow:
+//  1. Ask TimeoutReady for a pending refusal whose floor has not reached the mark.
+//  2. Move the floor to the mark and ask again.
+//  3. Assert the first answer waits for the floor without sleeping, and the second is ready to vote.
+func TestTimeoutReadyWaitsForTheFloorAndDoesNotSleep(t *testing.T) {
+	session, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+	nonce := prepareNonce(t, session)
+	ctx := context.Background()
+
+	started := time.Now()
+	early := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.True(t, early.AwaitFloor)
+	require.False(t, early.Ready)
+	require.Less(t, time.Since(started), time.Second, "waiting for the floor does not sleep")
+
+	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
+	due := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.True(t, due.Ready)
+	require.False(t, due.AwaitFloor)
+	require.NoError(t, due.Err)
+}
+
+func executorOf(t *testing.T, session *Session, nonce uint64) int {
+	t.Helper()
+	rec, ok := session.StateMachine().GetInference(nonce)
+	require.True(t, ok)
+	return int(rec.ExecutorSlot)
+}

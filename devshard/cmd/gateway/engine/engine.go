@@ -13,6 +13,7 @@ import (
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
+	"devshard/cmd/gateway/timeouts"
 )
 
 // Errors the engine returns. See README.md, "Errors the engine returns".
@@ -81,6 +82,8 @@ type Deps struct {
 
 	Timeouts  func(escrowID string, params any) (TimeoutPoster, bool)
 	OwedVotes owedVoteBook
+	// Schedule posts execution votes. Nil keeps them on the settle queue.
+	Schedule *timeouts.Schedule
 
 	Now   func() time.Time
 	Timer func() raceTimer
@@ -205,6 +208,9 @@ func (e *Engine) Stop() {
 	e.mu.Unlock()
 	e.cancelStopping()
 	e.tracked.Wait()
+	if e.deps.Schedule != nil {
+		e.deps.Schedule.Stop(context.Background())
+	}
 }
 
 func (e *Engine) policy(settings config.Engine) EscalationPolicy {
@@ -230,6 +236,8 @@ type raceRegistration struct {
 	mu         sync.Mutex
 	escrowHold func()
 	target     DispatchTarget
+	claims     map[uint64]func()
+	barrier    atomic.Bool
 }
 
 // holdEscrow keeps the first hold for as long as the vote is owed; a later one counts the same escrow and goes back.
@@ -263,18 +271,60 @@ func (r *raceRegistration) nonceFinished(nonce uint64) bool {
 	return target != nil && target.NonceFinished(nonce)
 }
 
+func (r *raceRegistration) keepClaim(nonce uint64, release func()) {
+	if release == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.claims == nil {
+		r.claims = map[uint64]func(){}
+	}
+	if !r.released.Load() {
+		r.claims[nonce] = release
+		release = nil
+	}
+	r.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+func (r *raceRegistration) releaseClaim(nonce uint64) {
+	r.mu.Lock()
+	release := r.claims[nonce]
+	delete(r.claims, nonce)
+	r.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+// releaseBarrier lets Stop return once this race has registered its votes.
+// The escrow hold stays until release.
+func (r *raceRegistration) releaseBarrier() {
+	if r.barrier.CompareAndSwap(false, true) {
+		r.engine.tracked.Done()
+	}
+}
+
 func (r *raceRegistration) release() {
 	if !r.released.CompareAndSwap(false, true) {
+		r.releaseBarrier()
 		return
 	}
 	r.mu.Lock()
 	hold := r.escrowHold
 	r.escrowHold = nil
+	claims := r.claims
+	r.claims = nil
 	r.mu.Unlock()
 	if hold != nil {
 		hold()
 	}
-	r.engine.tracked.Done()
+	for _, release := range claims {
+		release()
+	}
+	r.releaseBarrier()
 }
 
 // heldTargets hands the coordinator a plain target and parks its hold on the registration.
@@ -314,6 +364,13 @@ func (e *Engine) raceDeps(settings *config.Config, request Request, registration
 		ModelContextLength: settings.Limits.ContextLength(e.deps.Snapshots.Snapshot().Models[request.Model].MaxModelLen),
 
 		Hold: registration.holdEscrow,
+		Claim: func(escrowID string, nonce uint64) func() {
+			if e.deps.Schedule == nil {
+				return nil
+			}
+			return e.deps.Schedule.Claim(escrowID, nonce)
+		},
+		KeepClaim: registration.keepClaim,
 		Report: func(outcome RaceOutcome) {
 			e.record(outcome, request.Params, registration)
 			if request.OnOutcome != nil {
@@ -388,15 +445,59 @@ func (e *Engine) record(outcome RaceOutcome, params any, registration *raceRegis
 	e.settle(outcome, params, registration)
 }
 
-// settle posts the chain vote for every nonce the race left unfinished, on its own goroutine. See race.md, "Timeout votes".
+// settle posts the chain vote for every nonce the race left unfinished. Execution
+// and refusal votes go on the schedule; a miss claim stays on the settle queue.
+// See race.md, "Timeout votes".
 func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegistration) {
-	if len(outcome.TimeoutPlan()) == 0 {
+	plan := outcome.TimeoutPlan()
+	if len(plan) == 0 {
 		outcome.releaseHeldFinishes()
 		registration.release()
 		return
 	}
 	poster := e.poster(outcome.EscrowID, params)
-	groups := voteGroups(outcome.TimeoutPlan(), poster)
+	scheduler, _ := poster.(voteScheduler)
+	var queued, scheduled []TimeoutStep
+	for _, step := range plan {
+		switch {
+		case step.Kind == SettleByMissClaim:
+			queued = append(queued, step)
+		case e.schedulable(scheduler, step):
+			scheduled = append(scheduled, step)
+		default:
+			e.reportUnscheduled(step, poster)
+		}
+	}
+	if len(scheduled) > 0 {
+		tried := afterAll(len(scheduled), func() {
+			e.decideHeldWinners(outcome.EscrowID, scheduled, registration)
+			outcome.releaseHeldFinishes()
+		})
+		releaseRace := afterAll(len(scheduled), registration.release)
+		for _, step := range scheduled {
+			kind := scheduler.VoteKind(step)
+			pay := e.payRefusal(outcome.EscrowID, step.Nonce)
+			if scheduler.ScheduleVote(step, outcome.Lifecycle.EscrowMissing, tried, releaseRace, pay) {
+				if kind == ScheduleRefusal {
+					e.oweScheduledRefusal(outcome, params, step)
+				}
+				registration.releaseClaim(step.Nonce)
+				continue
+			}
+			tried()
+			releaseRace()
+		}
+		if len(queued) == 0 {
+			registration.releaseBarrier()
+			return
+		}
+	}
+	if len(queued) == 0 {
+		outcome.releaseHeldFinishes()
+		registration.release()
+		return
+	}
+	groups := voteGroups(queued, poster)
 	markPosted := afterAll(len(groups), outcome.releaseHeldFinishes)
 	markSettled := afterAll(len(groups), registration.release)
 	for _, group := range groups {
@@ -405,6 +506,38 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 			e.decideHeldWinners(outcome.EscrowID, group.steps, registration)
 			markPosted()
 		}, markSettled, firstVoteRound)
+	}
+}
+
+// reportUnscheduled records a step the schedule does not post. A planned vote whose poster has no
+// live schedule behind it stays unreported: the settle queue no longer carries it. A vote the
+// schedule refuses because the record closed since the plan is a skip, reported as the settle
+// queue's nonce-finished skip was.
+func (e *Engine) reportUnscheduled(step TimeoutStep, poster TimeoutPoster) {
+	scheduler, _ := poster.(voteScheduler)
+	if step.Post && poster != nil && (scheduler == nil || e.deps.Schedule == nil) {
+		return
+	}
+	skipped := step.Event
+	skipped.Action = TimeoutActionSkipped
+	if skipped.Reason == TimeoutReasonNone {
+		skipped.Reason = TimeoutReasonNoPoster
+		if step.Post && poster != nil {
+			skipped.Reason = TimeoutReasonNonceFinished
+		}
+	}
+	e.reportTimeout(skipped)
+}
+
+func (e *Engine) schedulable(scheduler voteScheduler, step TimeoutStep) bool {
+	return e.deps.Schedule != nil && scheduler != nil && step.Post && step.Kind == SettleByVote && scheduler.VoteKind(step) != ScheduleMiss
+}
+
+func (e *Engine) payRefusal(escrowID string, nonce uint64) func() {
+	return func() {
+		if e.deps.OwedVotes != nil {
+			e.deps.OwedVotes.Paid(escrowID, nonce)
+		}
 	}
 }
 
@@ -431,7 +564,7 @@ func (e *Engine) queueVotes(outcome RaceOutcome, poster TimeoutPoster, registrat
 				markSettled()
 				return
 			}
-			ctx, release := e.cancelUnripeOnStop(settleContext(outcome.RequestID), unripe)
+			ctx, release := e.cancelUnripeOnStop(e.voteContext(outcome.RequestID), unripe)
 			defer release()
 			pass := settleSteps(ctx, poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			if ctx.Err() != nil {
@@ -483,7 +616,7 @@ func (e *Engine) retryRefusedVotes(outcome RaceOutcome, poster TimeoutPoster, re
 		deadline: func() time.Time { return retryAt },
 		wake:     e.stopping,
 		post: func() {
-			pass := postTimeouts(settleContext(outcome.RequestID), poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
+			pass := postTimeouts(e.voteContext(outcome.RequestID), poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			e.payRefusals(outcome.EscrowID, steps, pass.pending())
 			e.followVotes(outcome, poster, registration, pass, func() {}, markSettled, round+1)
 		},

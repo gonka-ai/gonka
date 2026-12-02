@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/scheduler"
+	"devshard/cmd/gateway/timeouts"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -35,18 +36,18 @@ type Deps struct {
 	Closing          escrowObserver
 	Rehydrated       escrowObserver
 	ServedBindings   servedBindingObserver
-	SweptVotes       sweptVoteObserver
 	PeerRPC          peerRPCAdoption
 	Completions      user.InferenceCompletionStore
 	Now              func() time.Time
+	// Timeouts is the process schedule. Votes post through it.
+	Timeouts   *timeouts.Schedule
+	DriveEvery time.Duration
 }
 
 type peerRPCAdoption interface {
 	BindEscrowHosts(escrowID string, peers []string)
 	ReleaseEscrow(escrowID string)
 }
-
-type sweptVoteObserver func(escrowID, model, participant string, vote SweptVote)
 
 type servedBindingObserver func(escrowID, model, participant string, nonce uint64, verdict user.ServedBinding)
 
@@ -65,10 +66,13 @@ type Registry struct {
 	closingObserver  escrowObserver
 	rehydrated       escrowObserver
 	servedBindings   servedBindingObserver
-	sweptVotes       sweptVoteObserver
 	peerRPC          peerRPCAdoption
 	completions      user.InferenceCompletionStore
 	now              func() time.Time
+	schedule         *timeouts.Schedule
+	driveEvery       time.Duration
+	timeoutSink      user.TimeoutSink
+	ephemeral        map[string]EscrowSession
 
 	live          atomic.Pointer[liveSet]
 	drainingView  atomic.Pointer[[]*escrowEntry]
@@ -79,9 +83,6 @@ type Registry struct {
 	drainCloseFailures atomic.Int64
 
 	closing sync.WaitGroup
-
-	// sweepCursor rotates where the timeout sweep starts, so one escrow's backlog cannot hold the budget.
-	sweepCursor atomic.Uint64
 
 	mu       sync.Mutex
 	draining map[*escrowEntry]struct{}
@@ -104,16 +105,27 @@ func New(deps Deps) *Registry {
 		closingObserver:  deps.Closing,
 		rehydrated:       deps.Rehydrated,
 		servedBindings:   deps.ServedBindings,
-		sweptVotes:       deps.SweptVotes,
 		peerRPC:          deps.PeerRPC,
 		completions:      deps.Completions,
 		now:              deps.Now,
+		schedule:         deps.Timeouts,
+		driveEvery:       deps.DriveEvery,
 		draining:         map[*escrowEntry]struct{}{},
 		listings:         map[*Listing]struct{}{},
+		ephemeral:        map[string]EscrowSession{},
+	}
+	if deps.Timeouts != nil {
+		registry.timeoutSink = &timeoutLane{schedule: deps.Timeouts, registry: registry}
 	}
 	registry.live.Store(emptyLiveSet())
 	return registry
 }
+
+// Schedule is the process timeout schedule, or nil when this registry still sweeps.
+func (r *Registry) Schedule() *timeouts.Schedule { return r.schedule }
+
+// SchedulesTimeouts reports that execution votes are posted by the schedule.
+func (r *Registry) SchedulesTimeouts() bool { return r.schedule != nil }
 
 // Add publishes one escrow for routing and releases an unpublished session without flushing. See routing.md, "The escrow registry".
 func (r *Registry) Add(ctx context.Context, escrowID, model string) error {

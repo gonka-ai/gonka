@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,23 +42,30 @@ func (p *alternatingPoster) postCount() int {
 //  3. Assert the engine gave up on the vote within that many timers and paid it in the book, because a deferral does not reset the count of retry rounds already spent.
 func TestADeferralDoesNotRestartTheRetryRounds(t *testing.T) {
 	const timerBudget = 3 * (refusedVoteRetries + 1)
-	poster := &alternatingPoster{}
-	races, harness, book := bookedEngine(t, poster, nil)
+	var posts atomic.Int32
+	poster := &clockedPoster{voteFn: func() (TimeoutVote, error) {
+		if posts.Add(1)%2 == 0 {
+			return TimeoutVote{Deferred: true}, nil
+		}
+		return TimeoutVote{}, fmt.Errorf("collect timeout votes: %w", errVoteCause)
+	}}
+	races, clock := startClocked(t, poster, "escrow-1")
+	book := &recordingVoteBook{}
+	races.deps.OwedVotes = book
 	attempt := unsettledAttempt()
 
 	races.settle(race(attempt), nil, races.admit())
 	for position := range timerBudget {
 		require.Eventually(t, func() bool {
 			_, paid := book.snapshot()
-			return len(paid) > 0 || len(harness.scheduledDelays()) > position
+			return len(paid) > 0 || len(clock.snapshot()) > position
 		}, 2*time.Second, time.Millisecond, "timer %d was neither scheduled nor was the vote given up", position)
 		if _, paid := book.snapshot(); len(paid) > 0 {
 			break
 		}
-		harness.advance(4 * time.Minute)
-		harness.fire(position)
-		require.Eventually(t, func() bool { return poster.postCount() > position }, 2*time.Second, time.Millisecond, "timer %d did not post", position)
+		delays := clock.snapshot()
+		clock.advance(delays[len(delays)-1])
+		clock.fire()
 	}
 	awaitPaid(t, book, []uint64{attempt.Nonce})
-	races.Stop()
 }

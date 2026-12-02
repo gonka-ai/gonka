@@ -410,22 +410,3 @@ func TestAFailedTickIsNarratedWithItsError(t *testing.T) {
 
 	require.Equal(t, []string{"tick failed: store unavailable"}, narrator.recorded())
 }
-
-// Test flow:
-//  1. Configure a sweep budget and build a manager with a `recordingSweeper` (default fields: reports 1 due, 1 applied, 0 failed).
-//  2. Call sweepTimeouts and wait for the sweep work to finish.
-//  3. Assert the narrator recorded the "swept due 1 applied 1 failed 0" line.
-func TestASweepThatFoundVotesOwedIsNarrated(t *testing.T) {
-	cfg := config.Defaults()
-	cfg.TimeoutSweep.BudgetPerTick = 3
-	narrator := &recordingLifecycleNarrator{}
-	deps := testManagerDeps(t, newFakeStore(), &fakeTxClient{}, &fakeSnapshotSource{}, &cfg)
-	deps.Timeouts = &recordingSweeper{}
-	deps.Narrator = narrator
-	m := mustManager(t, deps)
-
-	m.sweepTimeouts(context.Background())
-	m.offTickWork.Wait()
-
-	require.Equal(t, []string{"swept due 1 applied 1 failed 0"}, narrator.recorded())
-}
