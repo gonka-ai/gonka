@@ -494,6 +494,9 @@ func (c *RPCClient) GetDiffs(ctx context.Context, from, to uint64) ([]types.Diff
 		if err := checkDiffPageTxsBytes(len(records), total); err != nil {
 			return err
 		}
+		if err := checkDiffPageTxs(len(records), func(i int) []byte { return records[i].GetDiff().GetTxs() }); err != nil {
+			return err
+		}
 		diffs = make([]types.Diff, len(records))
 		for i, rec := range records {
 			d, dErr := DiffFromJSON(DiffJSONFromProto(rec.GetDiff()))

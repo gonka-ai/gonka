@@ -362,23 +362,29 @@ func TestHostRequestFromJSONCountsDiffs(t *testing.T) {
 }
 
 // honestCatchUp is n diffs that fill CatchUpLimits exactly: per diff one
-// heartbeat with a full sync_vector and the rest of the tx budget empty.
+// heartbeat with a full sync_vector and the rest of the tx budget empty, the
+// last diff taking the remainder.
 func honestCatchUp(t *testing.T, n int) []DiffJSON {
 	t.Helper()
-	perDiff := CatchUpLimits.Txs / CatchUpMaxDiffs
-	txs := []*types.DevshardTx{{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
-		SlotsNum:   types.MaxGroupSize,
-		SyncVector: make([]*types.SyncVectorEntry, types.MaxGroupSize),
-	}}}}
-	for len(txs) < perDiff {
-		txs = append(txs, &types.DevshardTx{})
+	content := func(count int) []byte {
+		txs := []*types.DevshardTx{{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+			SlotsNum:   types.MaxGroupSize,
+			SyncVector: make([]*types.SyncVectorEntry, types.MaxGroupSize),
+		}}}}
+		for len(txs) < count {
+			txs = append(txs, &types.DevshardTx{})
+		}
+		b, err := proto.Marshal(&types.DiffContent{Txs: txs})
+		require.NoError(t, err)
+		return b
 	}
-	content, err := proto.Marshal(&types.DiffContent{Txs: txs})
-	require.NoError(t, err)
+	perDiff := CatchUpLimits.Txs / n
+	body := content(perDiff)
 	djs := make([]DiffJSON, n)
 	for i := range djs {
-		djs[i] = DiffJSON{Nonce: uint64(i + 1), Txs: content}
+		djs[i] = DiffJSON{Nonce: uint64(i + 1), Txs: body}
 	}
+	djs[n-1].Txs = content(CatchUpLimits.Txs - perDiff*(n-1))
 	return djs
 }
 
@@ -429,7 +435,8 @@ func TestCheckPayloadCounts(t *testing.T) {
 	b, err = proto.Marshal(&rpcpb.ChallengeReceiptRequest{Diffs: diffs[1:]})
 	require.NoError(t, err)
 	require.NoError(t, CheckDiffsPayload(b, PageLimits, field))
-	require.ErrorIs(t, CheckDiffsPayload(b, CatchUpLimits, field), types.ErrDecodeLimit)
+	// Catch-up keeps the page tx budget (an honest chunk is not ~8 txs/diff).
+	require.NoError(t, CheckDiffsPayload(b, CatchUpLimits, field))
 
 	b, err = proto.Marshal(&rpcpb.GossipTxsRequest{Txs: make([][]byte, types.MaxDecodedTxs+1)})
 	require.NoError(t, err)

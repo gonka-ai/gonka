@@ -1324,6 +1324,27 @@ func checkDiffPageTxsBytes(n, total int) error {
 	return nil
 }
 
+// checkDiffPageTxs counts the txs of a page, and the entries inside them,
+// summed over its records, before any record is decoded. DecodeDiffWire caps
+// each record at MaxDecodedTxs, so records and bytes alone admit a page of
+// DiffPageMaxNonces records each at that cap. A host packs pages by bytes
+// only, so an honest page of many small txs can trip this too: the error is
+// ErrDiffPageLimit and GetDiffPages halves the window. A single record always
+// passes, since it is held to the same budget. A record that does not parse
+// is left to its decode.
+func checkDiffPageTxs(n int, txs func(i int) []byte) error {
+	if n <= 1 {
+		return nil
+	}
+	count := types.TxCount{Limits: types.PageDecodeLimits}
+	for i := range n {
+		if err := count.AddDiffContent(txs(i)); errors.Is(err, types.ErrDecodeLimit) {
+			return fmt.Errorf("%w: %d records: %w", storage.ErrDiffPageLimit, n, err)
+		}
+	}
+	return nil
+}
+
 func (c *HTTPClient) getDiffWindow(ctx context.Context, from, to uint64) ([]types.Diff, error) {
 	type diffRecordJSON struct {
 		DiffJSON  `json:"diff"`
@@ -1353,6 +1374,9 @@ func (c *HTTPClient) getDiffWindow(ctx context.Context, from, to uint64) ([]type
 		total += len(rec.Txs)
 	}
 	if err := checkDiffPageTxsBytes(len(records), total); err != nil {
+		return nil, err
+	}
+	if err := checkDiffPageTxs(len(records), func(i int) []byte { return records[i].Txs }); err != nil {
 		return nil, err
 	}
 

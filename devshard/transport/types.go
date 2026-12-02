@@ -162,13 +162,15 @@ func DiffFromJSON(dj DiffJSON) (types.Diff, error) {
 	})
 }
 
-// DiffsFromJSON decodes a challenge / verify diffs list within lim.
-func DiffsFromJSON(djs []DiffJSON, lim DiffLimits) ([]types.Diff, error) {
+// DiffsFromJSON decodes a challenge / verify diffs list within lim. txs are
+// encoded DevshardTxs of the same request that share the budget; they are
+// counted, not decoded.
+func DiffsFromJSON(djs []DiffJSON, lim DiffLimits, txs ...[]byte) ([]types.Diff, error) {
+	if err := countDiffsJSON(djs, lim, txs...); err != nil {
+		return nil, err
+	}
 	if len(djs) == 0 {
 		return nil, nil
-	}
-	if err := countDiffsJSON(djs, lim); err != nil {
-		return nil, err
 	}
 	diffs := make([]types.Diff, 0, len(djs))
 	for i, dj := range djs {

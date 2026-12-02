@@ -154,6 +154,13 @@ func (sm *StateMachine) checkLogPlaneLocked(nonce uint64, txs []*types.DevshardT
 		heightsync.ObserveLogPlaneReject(res.Reason)
 		return res.Err
 	}
+	if res.Suppressed > 0 {
+		logging.Warn("heightsync: diff log-plane marks capped",
+			"subsystem", "heightsync",
+			"nonce", nonce,
+			"kept", len(res.Marks),
+			"suppressed", res.Suppressed)
+	}
 	sm.recordMarksLocked(res.Marks)
 	return nil
 }
