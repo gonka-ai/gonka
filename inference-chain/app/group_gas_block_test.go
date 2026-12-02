@@ -287,9 +287,10 @@ func TestGroupGasBlockBudget_TxThatFailsAnteHoldsNoBudget(t *testing.T) {
 }
 
 // Declared gas above the ceiling is refused by CheckTx and by FinalizeBlock,
-// with no fee charged and nothing reserved. Simulation does not apply the
-// ceiling: the SDK fee decorator skips the fee checker when it simulates, so
-// the same bytes get past ante and reach the wasm handler.
+// with no fee charged and nothing reserved. Simulation does not refuse declared
+// gas: the SDK fee decorator skips the fee checker when it simulates, so the
+// same bytes get past ante and reach the wasm handler. Simulation limits the
+// gas meter instead (SimulationGroupGasDecorator).
 func TestGroupGasCeiling_RefusedInCheckAndFinalizeButNotInSimulation(t *testing.T) {
 	f := setupGroupGasBlock(t, 1)
 	overCeiling := inferencetypes.MaxGroupGas + 1

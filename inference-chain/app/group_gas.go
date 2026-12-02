@@ -9,11 +9,32 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
+// cappedGroups returns the capped fee groups that msgs touch. It fails closed:
+// a WASM or IBC message is refused when the fee params, its group, or the
+// group's max_gas is missing. The declared-gas check and the simulation meter
+// both read the groups here, so the two cannot disagree on which apply.
+func cappedGroups(fp *inferencetypes.FeeParams, msgs []sdk.Msg) ([]*inferencetypes.FeeGroup, error) {
+	if fp == nil {
+		for _, msg := range msgs {
+			if inferencetypes.IsRequiredCappedFeeGroup(inferencetypes.FeeGroupOf(msg)) {
+				return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "fee params are missing")
+			}
+		}
+		return nil, nil
+	}
+	groups, err := fp.CappedGroups(msgs)
+	if err != nil {
+		return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
+	}
+	return groups, nil
+}
+
 // enforceDeclaredGroupGas rejects a transaction whose declared gas is above a
 // capped group's ceiling. During FinalizeBlock it also reserves that gas
 // against the group's block budget. CheckTx, ReCheckTx, and ProcessProposal
 // apply the per-transaction ceiling only. Simulation applies neither: the SDK
-// does not call the fee checker when it simulates.
+// does not call the fee checker when it simulates. SimulationGroupGasDecorator
+// limits the gas meter of a simulated transaction instead.
 //
 // The reservation is written from ante. BaseApp commits the ante branch
 // before the message handler runs, so a later out-of-gas failure still
@@ -30,18 +51,9 @@ func enforceDeclaredGroupGas(
 	msgs []sdk.Msg,
 	gas uint64,
 ) error {
-	if fp == nil {
-		for _, msg := range msgs {
-			if inferencetypes.IsRequiredCappedFeeGroup(inferencetypes.FeeGroupOf(msg)) {
-				return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "fee params are missing")
-			}
-		}
-		return nil
-	}
-
-	groups, err := fp.CappedGroups(msgs)
+	groups, err := cappedGroups(fp, msgs)
 	if err != nil {
-		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
+		return err
 	}
 	for _, group := range groups {
 		if gas > group.MaxGas {
