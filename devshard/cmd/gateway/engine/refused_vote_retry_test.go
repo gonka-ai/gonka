@@ -245,20 +245,9 @@ func retryEngine(t *testing.T, poster TimeoutPoster) (*Engine, *queueHarness) {
 	return races, harness
 }
 
-func (h *queueHarness) advance(by time.Duration) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.clock = h.clock.Add(by)
-}
-
 func awaitPosts(t *testing.T, poster *failingPoster, want int) {
 	t.Helper()
 	require.Eventually(t, func() bool { return poster.postCount() == want }, 2*time.Second, time.Millisecond)
-}
-
-func awaitScheduled(t *testing.T, harness *queueHarness, want int) {
-	t.Helper()
-	require.Eventually(t, func() bool { return len(harness.scheduledDelays()) == want }, 2*time.Second, time.Millisecond)
 }
 
 func awaitReleased(t *testing.T, registration *raceRegistration) {
@@ -395,20 +384,6 @@ func TestARetryRoundReportsItsOwnStartedAndFinishedEvents(t *testing.T) {
 	require.Len(t, events, 2)
 	require.Equal(t, TimeoutActionStarted, events[0].Action)
 	require.Equal(t, TimeoutActionFailed, events[1].Action)
-}
-
-type unjudgedPoster struct {
-	failingPoster
-}
-
-func (p *unjudgedPoster) SettleTimeout(ctx context.Context, step TimeoutStep) (TimeoutVote, error) {
-	if p.postCount() == 0 {
-		p.mu.Lock()
-		p.posts++
-		p.mu.Unlock()
-		return TimeoutVote{Kind: TimeoutKindRefused, Unjudged: true}, fmt.Errorf("inference 7: %w: insufficient votes", user.ErrTimeoutNotApplied)
-	}
-	return p.failingPoster.SettleTimeout(ctx, step)
 }
 
 // Test flow:

@@ -2,51 +2,12 @@ package registry
 
 import (
 	"context"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"devshard/host"
-	"devshard/internal/testutil"
 	"devshard/types"
-	"devshard/user"
 )
-
-type gatedVoter struct {
-	acceptingVoter
-	entered     chan struct{}
-	enteredOnce *sync.Once
-	release     chan struct{}
-}
-
-func (v gatedVoter) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
-	v.enteredOnce.Do(func() { close(v.entered) })
-	<-v.release
-	return v.acceptingVoter.VerifyTimeout(ctx, inferenceID, reason, payload, diffs, artifacts)
-}
-
-type waitSignallingContext struct {
-	context.Context
-	waited     chan struct{}
-	waitedOnce *sync.Once
-}
-
-func (c waitSignallingContext) Done() <-chan struct{} {
-	c.waitedOnce.Do(func() { close(c.waited) })
-	return c.Context.Done()
-}
-
-func overdueInsideGrace(grace time.Duration) int64 {
-	window := time.Duration(testutil.DefaultConfig(3).ExecutionTimeout)*time.Second + user.TimeoutBuffer
-	return time.Now().Add(-window - grace/4).Unix()
-}
-
-type sweepResult struct {
-	counts [3]int
-	err    error
-}
 
 // Test flow:
 //  1. Publish a real escrow session with one inference started two hours ago and never finished, and share the chain's max_nonce.

@@ -103,14 +103,8 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		failures++
-		shift := failures - 1
-		if shift > executionRetryShiftCap {
-			shift = executionRetryShiftCap
-		}
-		delay := time.Duration(1<<shift) * executionRetryTick
-		if delay > time.Duration(executionRetryCap)*executionRetryTick {
-			delay = time.Duration(executionRetryCap) * executionRetryTick
-		}
+		shift := min(failures-1, executionRetryShiftCap)
+		delay := min(time.Duration(1<<shift)*executionRetryTick, time.Duration(executionRetryCap)*executionRetryTick)
 		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
 	}
 }

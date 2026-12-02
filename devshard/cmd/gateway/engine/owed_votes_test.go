@@ -60,22 +60,6 @@ func (h *heldEscrows) counts() (holds, releases int) {
 	return h.holds, h.releases
 }
 
-func bookedEngine(t *testing.T, poster TimeoutPoster, targets escrowTargets) (*Engine, *queueHarness, *recordingVoteBook) {
-	t.Helper()
-	deps := completeEngineDeps(t)
-	deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, poster != nil }
-	book := &recordingVoteBook{}
-	deps.OwedVotes = book
-	if targets != nil {
-		deps.Targets = targets
-	}
-	races, err := NewEngine(deps)
-	require.NoError(t, err)
-	harness := newQueueHarness()
-	races.settles = harness.queue
-	return races, harness, book
-}
-
 func awaitPaid(t *testing.T, book *recordingVoteBook, want []uint64) {
 	t.Helper()
 	require.Eventually(t, func() bool {

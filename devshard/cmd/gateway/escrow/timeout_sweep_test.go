@@ -20,11 +20,8 @@ import (
 )
 
 type recordingSweeper struct {
-	mu      sync.Mutex
-	calls   int
-	grace   time.Duration
-	budget  int
-	blockOn chan struct{}
+	mu    sync.Mutex
+	calls int
 
 	settleLog    *callLog
 	settleEscrow string

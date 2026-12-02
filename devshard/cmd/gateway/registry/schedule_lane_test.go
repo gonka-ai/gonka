@@ -285,7 +285,7 @@ func TestAnUnvoteableStartedRecordIsNotScheduled(t *testing.T) {
 	group := escrow.machine.SnapshotStateNoInferences().Group
 	threshold := escrow.machine.VoteThreshold()
 	var nonce uint64
-	for range len(group) {
+	for range group {
 		next := escrow.machine.LatestNonce() + 1
 		if quorum.Voteable(group, threshold, next) {
 			_, err := escrow.session.SendInference(context.Background(), user.InferenceParams{

@@ -1,40 +1,13 @@
 package engine
 
 import (
-	"context"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
-
-type alternatingPoster struct {
-	mu    sync.Mutex
-	posts int
-}
-
-func (p *alternatingPoster) VoteDeadline(uint64, time.Time) time.Time { return time.Time{} }
-
-func (p *alternatingPoster) Voteable(uint64) bool { return true }
-
-func (p *alternatingPoster) SettleTimeout(context.Context, TimeoutStep) (TimeoutVote, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.posts++
-	if p.posts%2 == 0 {
-		return TimeoutVote{Deferred: true}, nil
-	}
-	return TimeoutVote{}, errVoteCause
-}
-
-func (p *alternatingPoster) postCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.posts
-}
 
 // Test flow:
 //  1. Settle one unsettled attempt through a poster whose posts alternate between a refusal and a deferral, so every retry comes back deferred and every deferred post comes back refused.

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -51,17 +50,6 @@ func awaitVoteEntered(t *testing.T, sim *simulator) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the winner's execution vote never reached the poster")
 	}
-}
-
-func fireVoteOnCleanup(t *testing.T, harness *queueHarness) func() {
-	t.Helper()
-	fire := sync.OnceFunc(func() {
-		if len(harness.scheduledDelays()) > 0 {
-			harness.fire(0)
-		}
-	})
-	t.Cleanup(fire)
-	return fire
 }
 
 type teeMetrics struct {

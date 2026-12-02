@@ -1008,12 +1008,12 @@ func TestResultNextChainsASuccessorAtItsMark(t *testing.T) {
 	})
 
 	schedule.FloorMoved("escrow", 250)
-	require.Eventually(t, func() bool { return first.Load() }, 2*time.Second, time.Millisecond, "the first Run fires when the floor reaches its mark")
-	require.Never(t, func() bool { return second.Load() }, 100*time.Millisecond, 5*time.Millisecond, "the successor stays parked at its mark")
+	require.Eventually(t, first.Load, 2*time.Second, time.Millisecond, "the first Run fires when the floor reaches its mark")
+	require.Never(t, second.Load, 100*time.Millisecond, 5*time.Millisecond, "the successor stays parked at its mark")
 	require.True(t, known(schedule, "escrow", 7, refusal), "the successor entry stays registered")
 
 	schedule.FloorMoved("escrow", 500)
-	require.Eventually(t, func() bool { return second.Load() }, 2*time.Second, time.Millisecond, "the successor fires when the floor reaches its mark")
+	require.Eventually(t, second.Load, 2*time.Second, time.Millisecond, "the successor fires when the floor reaches its mark")
 	require.False(t, known(schedule, "escrow", 7, refusal), "the successor entry drops after it completes")
 }
 
