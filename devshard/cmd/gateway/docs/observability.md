@@ -165,6 +165,7 @@ The families no question above needs, with the help text each one exports.
 
 | family | what it reports |
 | --- | --- |
+| `devshard_gateway_attempts_written_off_total` | Attempts that ended without content after the race had stopped counting them toward its attempt budget: a host that was silent past its deadline plus the silence window. Never cancelled for it. |
 | `devshard_gateway_cache_entries` | Replies the response cache currently holds. |
 | `devshard_gateway_cache_misses_total` | Requests the response cache could not serve. Against hits this is the only measure of whether the cache earns its memory. |
 | `devshard_gateway_capacity_weights_unobserved_by_model` | 1 while escrow scoring for a model runs on the membership-share fallback because the chain has reported no weights. |

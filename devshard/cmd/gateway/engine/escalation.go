@@ -39,8 +39,6 @@ func (s EscalationStage) Reason() StartReason {
 		return EscalationReasonFirstToken
 	case StageHedge:
 		return EscalationReasonHedge
-	case StageStall:
-		return EscalationReasonStall
 	}
 	return ""
 }
@@ -108,16 +106,13 @@ type EscalationAttempt struct {
 	Escalated       bool
 	Done            bool
 	Crowned         bool
-	Stalled         bool
 	NonceFinished   bool
 	EmptyStream     bool
 	ErrorBlamesHost bool
 	LaunchTime      time.Time
 	ClockStart      time.Time
 	ReceiptTime     time.Time
-	FirstToken      time.Time
 	FirstContent    time.Time
-	LastChunk       time.Time
 	Completed       time.Time
 
 	ReceiptDeadlineJudged    bool
@@ -221,13 +216,11 @@ func (p EscalationPolicy) triggerFor(attempt *EscalationAttempt, request Escalat
 		return ArmedEscalation{}, false
 	case attempt.Done:
 		return ArmedEscalation{Stage: StageAttemptFailed, Deadline: now}, true
-	case attempt.Stalled:
-		return ArmedEscalation{Stage: StageStall, Deadline: now}, true
 	case attempt.ClockStart.IsZero():
 		return ArmedEscalation{}, false
 	case attempt.ReceiptTime.IsZero():
 		return p.hedgeBefore(StageReceiptTimeout, p.receiptDeadline(attempt, request), attempt, request), true
-	case !attempt.FirstToken.IsZero():
+	case !attempt.FirstContent.IsZero():
 		return ArmedEscalation{}, false
 	}
 	return p.hedgeBefore(StageFirstToken, p.firstTokenDeadline(attempt, request), attempt, request), true
@@ -273,7 +266,7 @@ func (attempt *EscalationAttempt) owesNoDeadline() bool {
 	if attempt.ReceiptTime.IsZero() {
 		return attempt.ReceiptDeadlineJudged
 	}
-	return !attempt.FirstToken.IsZero() || attempt.FirstTokenDeadlineJudged
+	return !attempt.FirstContent.IsZero() || attempt.FirstTokenDeadlineJudged
 }
 
 func (p EscalationPolicy) receiptDeadline(attempt *EscalationAttempt, request EscalationRequest) time.Time {
