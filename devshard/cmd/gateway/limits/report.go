@@ -8,23 +8,24 @@ import (
 	"devshard/cmd/gateway/internal/safemath"
 )
 
-// ModelConcurrency is how many requests at full price the hosts of one model can take, "What a host's weight buys".
-func (l *ParticipantLimiter) ModelConcurrency(model string) int64 {
+// ModelRoom is the input and output tokens the windows of one model's hosts can hold between them right now, "What a host's weight buys".
+func (l *ParticipantLimiter) ModelRoom(model string) TokenCost {
 	if l == nil {
-		return 0
+		return TokenCost{}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
-	var requests int64
+	var room TokenCost
 	for tracked, state := range l.states {
-		if tracked.model != model || cutoffState(state, now) == CutoffOpen || state.bounds.Output.Step <= 0 {
+		if tracked.model != model || cutoffState(state, now) == CutoffOpen {
 			continue
 		}
-		requests = safemath.AddSaturating(requests, int64(state.output.tokens)/state.bounds.Output.Step)
+		room.Input = safemath.AddSaturating(room.Input, int64(state.input.tokens))
+		room.Output = safemath.AddSaturating(room.Output, int64(state.output.tokens))
 	}
-	return requests
+	return room
 }
 
 // WindowFor answers one pair without walking every tracked one, for a reader asking about a single host.

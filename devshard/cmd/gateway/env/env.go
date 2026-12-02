@@ -151,6 +151,7 @@ func ignoreUnusableValue(name, raw string) {
 
 // Load reads every gateway environment variable, accumulating parse failures so none is reported alone.
 func Load() (Values, error) {
+	warnRemovedVariables()
 	var values Values
 	var problems []error
 
@@ -274,8 +275,10 @@ func Load() (Values, error) {
 	readLenientInt("GATEWAY_DEFAULT_MAX_TOKENS", 1, &values.DefaultMaxTokens)
 	readLenientInt("GATEWAY_MAX_TOKENS_CAP", 1, &values.MaxTokensCap)
 	readLenientInt("GATEWAY_MAX_CONCURRENT_REQUESTS", 0, &values.MaxConcurrentRequests)
-	readLenientPositiveFloat("GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.MaxConcurrentRequestsPer10000Weight)
-	readLenientPositiveFloat("GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.PoCMaxConcurrentRequestsPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT", &values.InputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.OutputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_INPUT_TOKENS_PER_10000_WEIGHT", &values.PoCInputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.PoCOutputTokensPer10000Weight)
 	readLenientInt("GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT", 0, &values.MaxInputTokensInFlight)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_WAIT_MS", &values.AdmissionQueueWaitMS)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_PER_SLOT", &values.AdmissionQueuePerSlot)

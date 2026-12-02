@@ -37,6 +37,7 @@ const (
 const (
 	RejectionConcurrentRequests = "concurrent_requests"
 	RejectionInputTokens        = "input_tokens"
+	RejectionOutputTokens       = "output_tokens"
 	RejectionQueueDepth         = "queue_depth"
 	RejectionNoLiveWeight       = "no_live_weight"
 	RejectionClientGone         = "client_gone"

@@ -282,7 +282,7 @@ The forced send bounds a run of burns on one escrow and crosses only a full wind
 
 **The overdraft has no ceiling of its own, and that is deliberate.** `Overdraft` takes the tokens whether or not they fit, so an unthrottled host's in-flight total is not bounded by its own window. The bound is earlier and gateway-wide: `GatewayLimiter.AcquireForModel` refuses with 429 before the scheduler is reached. What the list waives is the participant's window, not the gateway's door.
 
-**What the waiver must not touch.** `Admits` and `Available` answer for the limiter, and `limits.Capacity` reads `Available` to size `EscrowWeight`, which sizes the gateway-wide concurrency limit. A participant that always reported itself available would inflate that door for every model it serves. The waiver lives in what the scheduler does with the answer, never in the answer.
+**What the waiver must not touch.** `Admits` and `Available` answer for the limiter, and `limits.Capacity` reads `Available` to size `EscrowWeight`, which sizes the gateway-wide token limits. A participant that always reported itself available would inflate that door for every model it serves. The waiver lives in what the scheduler does with the answer, never in the answer.
 
 ### A host with no chat budget
 

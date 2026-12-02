@@ -48,10 +48,8 @@ var oneToken = TokenCost{Input: 1, Output: 1}
 func testConfig() ParticipantConfig {
 	return ParticipantConfig{
 		Pricing: WindowPricing{
-			Input:                 RequestBounds{Min: 1, Initial: 4},
-			Output:                RequestBounds{Min: 1, Initial: 4},
-			FallbackContextTokens: 1,
-			FallbackOutputTokens:  1,
+			FallbackContextTokens: 4,
+			FallbackOutputTokens:  4,
 		},
 		Factors:       CongestionFactors{Soft: 0.85, Hard: 0.70, Severe: 0.50, Cross: 0.90},
 		Slack:         0.30,
@@ -65,6 +63,21 @@ func testConfig() ParticipantConfig {
 func newTestLimiter(cfg ParticipantConfig, now func() time.Time) *ParticipantLimiter {
 	l := NewParticipantLimiter(cfg, now)
 	l.jitter = zeroJitter
+	return l
+}
+
+func narrowableConfig() ParticipantConfig {
+	cfg := testConfig()
+	cfg.Pricing.FallbackContextTokens, cfg.Pricing.FallbackOutputTokens = 1, 1
+	return cfg
+}
+
+func newEarnedLimiter(cfg ParticipantConfig, participant, model string, now func() time.Time) *ParticipantLimiter {
+	l := newTestLimiter(cfg, now)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	state := l.stateLocked(key{participant: participant, model: model})
+	state.input.tokens, state.output.tokens = 4, 4
 	return l
 }
 
@@ -95,6 +108,11 @@ func (l *ParticipantLimiter) admits(participant, model string) bool {
 // answered posts one verdict for a request that carried a single token on each dimension.
 func (l *ParticipantLimiter) answered(participant, model string, verdict Verdict) {
 	l.OnResult(Result{Participant: participant, Model: model, Verdict: verdict, Carried: oneToken})
+}
+
+func (l *ParticipantLimiter) inputStepOf(participant, model string) int64 {
+	l.Acquire(participant, model, oneToken)
+	return l.states[key{participant: participant, model: model}].bounds.Input.Step
 }
 
 func (l *ParticipantLimiter) windowsOf(t *testing.T, participant, model string) (input, output float64) {
@@ -213,7 +231,7 @@ func TestSuccessBelowUtilizationGateLeavesWindowUnchanged(t *testing.T) {
 // Test flow:
 //  1. Acquire two one-token requests, meeting the growth gate of half the window (peak 2 against window/2 = 2).
 //  2. Post a Success verdict carrying a full window's worth of tokens.
-//  3. Assert both windows grow by one step (from 4 to 5).
+//  3. Assert both windows grow by one step (from 4 to 8).
 func TestAnAnswerCarryingAWindowsWorthOfTokensEarnsOneStep(t *testing.T) {
 	t.Parallel()
 	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
@@ -223,8 +241,8 @@ func TestAnAnswerCarryingAWindowsWorthOfTokensEarnsOneStep(t *testing.T) {
 	l.OnResult(Result{Participant: "p", Model: "m", Verdict: Success, Carried: TokenCost{Input: 4, Output: 4}})
 
 	input, output := l.windowsOf(t, "p", "m")
-	if input != 5 || output != 5 {
-		t.Fatalf("windows after an answer carrying a whole window = (%v, %v), want both 5: growth is one step per window's worth of tokens", input, output)
+	if input != 8 || output != 8 {
+		t.Fatalf("windows after an answer carrying a whole window = (%v, %v), want both 8: growth is one step per window's worth of tokens", input, output)
 	}
 }
 
@@ -234,7 +252,7 @@ func TestAnAnswerCarryingAWindowsWorthOfTokensEarnsOneStep(t *testing.T) {
 //  3. Assert both windows narrow to the soft congestion factor (4 × 0.85 = 3.4), since an Overload blames neither dimension and no cross factor applies.
 func TestOverloadNarrowsBothWindowsSoftly(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 
 	l.answered("p", "m", Overload)
@@ -252,7 +270,7 @@ func TestOverloadNarrowsBothWindowsSoftly(t *testing.T) {
 func TestOverloadFloorsWindowAtTheMinimum(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()
-	cfg.Pricing.Input.Initial, cfg.Pricing.Output.Initial = 1, 1
+	cfg.Pricing.FallbackContextTokens, cfg.Pricing.FallbackOutputTokens = 1, 1
 	l := newTestLimiter(cfg, fixedNow(testEpoch))
 	l.admitOne("p", "m")
 
@@ -371,8 +389,8 @@ func TestARefusalFromAHostNeverSeenCreatesItsState(t *testing.T) {
 //  5. Assert the cutoff is now open.
 func TestUpstreamFaultNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig()
-	l := newTestLimiter(cfg, fixedNow(testEpoch))
+	cfg := narrowableConfig()
+	l := newEarnedLimiter(cfg, "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 
 	for range cfg.AfterFailures - 1 {
@@ -380,7 +398,7 @@ func TestUpstreamFaultNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 		l.answered("p", "m", UpstreamFault)
 	}
 	hard := cfg.Factors.Hard
-	floor := float64(cfg.Pricing.Input.Min)
+	floor := float64(cfg.Pricing.FallbackContextTokens)
 	wantNarrowed := narrowedTo(narrowedTo(4, hard, floor), hard, floor)
 	input, output := l.windowsOf(t, "p", "m")
 	if input != wantNarrowed || output != wantNarrowed {
@@ -400,7 +418,7 @@ func TestUpstreamFaultNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 //  4. Post one more TransportFault and assert the cutoff opens, since a missed deadline must not clear the fault streak.
 func TestAMissedReceiptDeadlineNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 	l.answered("p", "m", TransportFault)
 	l.answered("p", "m", TransportFault)
@@ -424,7 +442,7 @@ func TestAMissedReceiptDeadlineNarrowsBothWindowsAndKeepsTheBreakersCount(t *tes
 //  4. Assert the output window only takes the cross factor (4 × 0.9 = 3.6), since prefill and decode share one device.
 func TestAMissedFirstTokenDeadlineBlamesPrefillAndOnlyGrazesDecode(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 
 	l.answered("p", "m", MissedFirstTokenDeadline)
@@ -446,7 +464,7 @@ func TestAMissedFirstTokenDeadlineBlamesPrefillAndOnlyGrazesDecode(t *testing.T)
 //  5. Assert a further request is still admitted, since a host that answered slowly is not one the cutoff is for.
 func TestAStalledStreamBlamesDecodeAndLeavesTheCutoffAlone(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 	l.answered("p", "m", TransportFault)
 	l.answered("p", "m", TransportFault)
@@ -519,7 +537,7 @@ func TestALateSuccessLiftsAHalfOpenCutoff(t *testing.T) {
 //  4. Post one more TransportFault and assert the cutoff opens, since an empty answer must not clear the fault streak.
 func TestAnEmptyAnswerNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 	l.answered("p", "m", TransportFault)
 	l.answered("p", "m", TransportFault)
@@ -543,7 +561,7 @@ func TestAnEmptyAnswerNarrowsBothWindowsAndKeepsTheBreakersCount(t *testing.T) {
 //  4. Assert a further request is refused, since an empty answer that left its nonce open counts towards the cutoff.
 func TestAnEmptyAnswerLeftOpenNarrowsSeverelyAndCountsTowardsTheCutoff(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 	l.answered("p", "m", TransportFault)
 	l.answered("p", "m", TransportFault)
@@ -580,7 +598,7 @@ func TestNoNarrowingGoesBelowTheMinimumWindow(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := testConfig()
-			cfg.Pricing.Input.Min, cfg.Pricing.Output.Min = 3, 3
+			cfg.Pricing.FallbackContextTokens, cfg.Pricing.FallbackOutputTokens = 3, 3
 			l := newTestLimiter(cfg, fixedNow(testEpoch))
 			l.admitOne("p", "m")
 
@@ -603,7 +621,7 @@ func TestNoNarrowingGoesBelowTheMinimumWindow(t *testing.T) {
 //  4. Assert the output window takes the cross factor (4 × 0.9 = 3.6).
 func TestADelayedButSuccessfulAnswerNarrowsInsteadOfWidening(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	l := newEarnedLimiter(narrowableConfig(), "p", "m", fixedNow(testEpoch))
 	l.admitOne("p", "m")
 	l.admitOne("p", "m")
 
@@ -639,8 +657,8 @@ func TestLatencyInsideTheSlackStillWidens(t *testing.T) {
 	})
 
 	input, output := l.windowsOf(t, "p", "m")
-	if input != 5 || output != 5 {
-		t.Fatalf("windows after an answer inside the slack = (%v, %v), want both 5: ordinary jitter is not congestion", input, output)
+	if input != 8 || output != 8 {
+		t.Fatalf("windows after an answer inside the slack = (%v, %v), want both 8: ordinary jitter is not congestion", input, output)
 	}
 }
 
@@ -1150,20 +1168,20 @@ func windowOf(t *testing.T, limiter *ParticipantLimiter, participant string) flo
 }
 
 // Test flow:
-//  1. Acquire one request and post an Overload verdict, shrinking the window below the initial 4.
+//  1. Give a host an earned window of 4 over a floor of 1, acquire one request and post an Overload verdict, shrinking the window below 4.
 //  2. Reconfigure the limiter with a new initial window of 32.
 //  3. Assert the tracked participant's window is lifted to the new initial 32.
 func TestReconfigureLiftsAWindowThatCollapsedBelowTheNewInitial(t *testing.T) {
 	t.Parallel()
-	limiter := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	limiter := newEarnedLimiter(narrowableConfig(), "host-a", "model-a", fixedNow(testEpoch))
 	limiter.admitOne("host-a", "model-a")
 	limiter.answered("host-a", "model-a", Overload)
 	if collapsed := windowOf(t, limiter, "host-a"); collapsed >= 4 {
-		t.Fatalf("window = %v, want it shrunk below the initial 4 by the overload", collapsed)
+		t.Fatalf("window = %v, want it shrunk below the 4 it had earned by the overload", collapsed)
 	}
 
 	lifted := testConfig()
-	lifted.Pricing.Input.Initial, lifted.Pricing.Output.Initial = 32, 32
+	lifted.Pricing.FallbackContextTokens, lifted.Pricing.FallbackOutputTokens = 32, 32
 	limiter.Reconfigure(lifted)
 
 	if got := windowOf(t, limiter, "host-a"); got != 32 {
@@ -1209,7 +1227,7 @@ func TestReconfigureLeavesAWindowThatAlreadyGrewPastTheNewInitial(t *testing.T) 
 	}
 
 	narrowed := testConfig()
-	narrowed.Pricing.Input.Initial, narrowed.Pricing.Output.Initial = 1, 1
+	narrowed.Pricing.FallbackContextTokens, narrowed.Pricing.FallbackOutputTokens = 1, 1
 	limiter.Reconfigure(narrowed)
 
 	if got := windowOf(t, limiter, "host-a"); got != grown {
@@ -1412,8 +1430,6 @@ func TestIdleEvictionIsRaceFreeUnderConcurrentAdmission(t *testing.T) {
 // pricedConfig prices windows in tokens the way production does.
 func pricedConfig() ParticipantConfig {
 	settings := testConfig()
-	settings.Pricing.Input = RequestBounds{Min: 1, Initial: 4}
-	settings.Pricing.Output = RequestBounds{Min: 1, Initial: 4}
 	settings.Pricing.FallbackContextTokens = 1_000
 	settings.Pricing.FallbackOutputTokens = 100
 	return settings
@@ -1422,8 +1438,8 @@ func pricedConfig() ParticipantConfig {
 // Test flow:
 //  1. Build a limiter with the priced test config and observe a context length of 400,000 for "long-context".
 //  2. Acquire one request each for "long-context" and an unnamed model governance never reported.
-//  3. Assert the long-context input window is priced at the model's own context length (4 × 400,000) while its output window uses the fallback output tokens (4 × 100).
-//  4. Assert the unnamed model's input window falls back to the configured default context length (4 × 1,000).
+//  3. Assert the long-context windows are one full request of that model, its reported context length 400,000 on input and the configured output cap of 100, and its input step is the context length 400,000.
+//  4. Assert the unnamed model's input window and step fall back to the configured default context length of 1,000.
 func TestAFreshHostIsPricedAtTheContextLengthGovernanceReports(t *testing.T) {
 	t.Parallel()
 	l := newTestLimiter(pricedConfig(), fixedNow(testEpoch))
@@ -1433,14 +1449,17 @@ func TestAFreshHostIsPricedAtTheContextLengthGovernanceReports(t *testing.T) {
 	l.Acquire("p", "unnamed-model", oneToken)
 
 	input, output := l.windowsOf(t, "p", "long-context")
-	if input != 4*400_000 {
-		t.Errorf("input window = %v, want %v: prefill is counted in the tokens of the model's own context length", input, 4*400_000)
+	if input != 400_000 || output != 100 {
+		t.Errorf("windows = (%v, %v), want (400000, 100): one full request of the model", input, output)
 	}
-	if output != 4*100 {
-		t.Errorf("output window = %v, want 400: decode is counted in the model's output cap, which governance does not set", output)
+	if unnamedInput, _ := l.windowsOf(t, "p", "unnamed-model"); unnamedInput != 1_000 {
+		t.Errorf("input window of a model governance did not name = %v, want the default context length 1000", unnamedInput)
 	}
-	if unnamed, _ := l.windowsOf(t, "p", "unnamed-model"); unnamed != 4*1_000 {
-		t.Errorf("input window of a model governance did not name = %v, want the default %v", unnamed, 4*1_000)
+	if step := l.inputStepOf("p", "long-context"); step != 400_000 {
+		t.Errorf("input step = %d, want 400000: an answer buys a whole request of the model's own context length", step)
+	}
+	if step := l.inputStepOf("p", "unnamed-model"); step != 1_000 {
+		t.Errorf("input step of a model governance did not name = %d, want the default 1000", step)
 	}
 }
 
@@ -1448,7 +1467,7 @@ func TestAFreshHostIsPricedAtTheContextLengthGovernanceReports(t *testing.T) {
 //  1. Configure an operator pin of 8,000 context tokens for "pinned".
 //  2. Observe governance reporting a context length of 400,000 for the same model.
 //  3. Acquire one request for "pinned".
-//  4. Assert its input window is priced at governance's 400,000 tokens, not the pinned 8,000.
+//  4. Assert its input step is governance's 400,000 tokens, not the pinned 8,000.
 func TestWhatGovernanceReportsOutranksAnOperatorsPin(t *testing.T) {
 	t.Parallel()
 	settings := pricedConfig()
@@ -1458,15 +1477,15 @@ func TestWhatGovernanceReportsOutranksAnOperatorsPin(t *testing.T) {
 
 	limiter.Acquire("p", "pinned", oneToken)
 
-	if input, _ := limiter.windowsOf(t, "p", "pinned"); input != 4*400_000 {
-		t.Fatalf("input window = %v, want %v: governance moves before an operator can react, so its length wins", input, 4*400_000)
+	if step := limiter.inputStepOf("p", "pinned"); step != 400_000 {
+		t.Fatalf("input step = %d, want 400000: governance moves before an operator can react, so its length wins", step)
 	}
 }
 
 // Test flow:
 //  1. Configure an operator pin of 8,000 context tokens for "pinned" and observe nothing for it.
 //  2. Acquire one request for "pinned".
-//  3. Assert its input window is priced at the pinned 8,000 tokens, not the fallback.
+//  3. Assert its input step is the pinned 8,000 tokens, not the fallback.
 func TestAnOperatorsPinPricesAModelGovernanceDoesNotName(t *testing.T) {
 	t.Parallel()
 	settings := pricedConfig()
@@ -1475,15 +1494,15 @@ func TestAnOperatorsPinPricesAModelGovernanceDoesNotName(t *testing.T) {
 
 	limiter.Acquire("p", "pinned", oneToken)
 
-	if input, _ := limiter.windowsOf(t, "p", "pinned"); input != 4*8_000 {
-		t.Fatalf("input window = %v, want %v: the pin stands in when governance names no length", input, 4*8_000)
+	if step := limiter.inputStepOf("p", "pinned"); step != 8_000 {
+		t.Fatalf("input step = %d, want 8000: the pin stands in when governance names no length", step)
 	}
 }
 
 // Test flow:
 //  1. Observe governance reporting 400,000 context tokens for "dropped", then a reply that no longer names it.
 //  2. Reconfigure with an operator pin of 8,000 tokens for "dropped" and acquire one request.
-//  3. Assert the input window is priced at the pinned 8,000 tokens, not the 400,000 governance stopped naming.
+//  3. Assert the input step is the pinned 8,000 tokens, not the 400,000 governance stopped naming.
 func TestAnOperatorsPinOutranksALengthGovernanceStoppedNaming(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(pricedConfig(), fixedNow(testEpoch))
@@ -1495,15 +1514,15 @@ func TestAnOperatorsPinOutranksALengthGovernanceStoppedNaming(t *testing.T) {
 
 	limiter.Acquire("p", "dropped", oneToken)
 
-	if input, _ := limiter.windowsOf(t, "p", "dropped"); input != 4*8_000 {
-		t.Fatalf("input window = %v, want %v: a length governance no longer names must not outrank the operator's pin", input, 4*8_000)
+	if step := limiter.inputStepOf("p", "dropped"); step != 8_000 {
+		t.Fatalf("input step = %d, want 8000: a length governance no longer names must not outrank the operator's pin", step)
 	}
 }
 
 // Test flow:
 //  1. Observe governance reporting 400,000 context tokens for "dropped", then a reply that no longer names it.
 //  2. Acquire one request for "dropped" with no operator pin.
-//  3. Assert the input window keeps the 400,000 tokens the model was last priced at, not the fallback.
+//  3. Assert the input step keeps the 400,000 tokens the model was last priced at, not the fallback.
 func TestALengthGovernanceStoppedNamingIsKeptWithoutAPin(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(pricedConfig(), fixedNow(testEpoch))
@@ -1512,24 +1531,31 @@ func TestALengthGovernanceStoppedNamingIsKeptWithoutAPin(t *testing.T) {
 
 	limiter.Acquire("p", "dropped", oneToken)
 
-	if input, _ := limiter.windowsOf(t, "p", "dropped"); input != 4*400_000 {
-		t.Fatalf("input window = %v, want %v: without a pin a model keeps the length it was last priced at", input, 4*400_000)
+	if step := limiter.inputStepOf("p", "dropped"); step != 400_000 {
+		t.Fatalf("input step = %d, want 400000: without a pin a model keeps the length it was last priced at", step)
 	}
 }
 
 // Test flow:
-//  1. Observe a context length for "model-a", acquire a request, and post an EmptyAnswerLeftOpen verdict that narrows its window.
-//  2. Observe the same context length for "model-a" again.
-//  3. Assert the window stays at the narrowed value, since observing a model again is not an operator raising the initial window.
+//  1. Observe a context length of 100 for "model-a", acquire a request, and give the host an earned window of 400 over its floor of 100.
+//  2. Post an EmptyAnswerLeftOpen verdict that narrows the window, and record it above the floor.
+//  3. Observe the same context length for "model-a" again.
+//  4. Assert the window stays at the narrowed value, since observing a model again is not an operator raising the initial window.
 func TestObservingModelsKeepsAWindowAHostHasAlreadyEarned(t *testing.T) {
 	t.Parallel()
-	l := newTestLimiter(pricedConfig(), fixedNow(testEpoch))
-	l.ObserveModels(map[string]int64{"model-a": 1_000})
+	l := newTestLimiter(narrowableConfig(), fixedNow(testEpoch))
+	l.ObserveModels(map[string]int64{"model-a": 100})
 	l.Acquire("p", "model-a", oneToken)
+	l.mu.Lock()
+	l.states[key{participant: "p", model: "model-a"}].input.tokens = 400
+	l.mu.Unlock()
 	l.answered("p", "model-a", EmptyAnswerLeftOpen)
 	narrowed, _ := l.windowsOf(t, "p", "model-a")
+	if narrowed <= 100 || narrowed >= 400 {
+		t.Fatalf("input window = %v after the narrowing, want it between the floor 100 and the earned 400", narrowed)
+	}
 
-	l.ObserveModels(map[string]int64{"model-a": 1_000})
+	l.ObserveModels(map[string]int64{"model-a": 100})
 
 	if input, _ := l.windowsOf(t, "p", "model-a"); input != narrowed {
 		t.Fatalf("input window = %v, want the %v the host had earned: observing a model is not an operator raising the initial window", input, narrowed)
@@ -1540,8 +1566,8 @@ func TestObservingModelsKeepsAWindowAHostHasAlreadyEarned(t *testing.T) {
 //  1. Observe a context length of 1,000 for "model-a" and acquire a request, recording the opened window.
 //  2. Observe a smaller context length of 100 for "model-a".
 //  3. Assert the window stays at the value it already had, since renaming a context is not a reason to take a window away.
-//  4. Assert the tracked bounds now use a floor and step of 100, following the new context unit.
-func TestObservingASmallerContextMovesTheFloorAndLeavesTheWindowAlone(t *testing.T) {
+//  4. Assert the tracked bounds now use a step of 100 and a floor of 100, one full request of the new context.
+func TestObservingASmallerContextMovesTheStepAndLeavesTheWindowAlone(t *testing.T) {
 	t.Parallel()
 	l := newTestLimiter(pricedConfig(), fixedNow(testEpoch))
 	l.ObserveModels(map[string]int64{"model-a": 1_000})
@@ -1555,13 +1581,13 @@ func TestObservingASmallerContextMovesTheFloorAndLeavesTheWindowAlone(t *testing
 		t.Fatalf("input window = %v, want the %v it already had: governance renaming a context is not a reason to take a window away", input, opened)
 	}
 	if got := l.states[key{participant: "p", model: "model-a"}].bounds.Input; got.Min != 100 || got.Step != 100 {
-		t.Fatalf("bounds = %+v, want a floor and a step of 100: the unit a window is judged in follows the model", got)
+		t.Fatalf("bounds = %+v, want a step and a floor of 100: both follow the model's context", got)
 	}
 }
 
 // Test flow:
 //  1. Acquire two requests to meet the growth gate and post a Success verdict carrying a full window's worth of tokens.
-//  2. Assert both windows grow by one step to 5, since one answer is worth one request of room.
+//  2. Assert both windows grow by one step to 8, since one answer is worth one request of room.
 //  3. Post an Overload verdict, narrowing the window, and record the narrowed input value.
 //  4. Acquire two more requests and post the same whole-window Success verdict again.
 //  5. Assert the window grows by exactly one step above the narrowed value, since growth climbs back at the same rate whether or not it was ever narrowed.
@@ -1575,8 +1601,8 @@ func TestAWindowEarnsOneStepPerAnswerWhetherOrNotItWasEverNarrowed(t *testing.T)
 	l.OnResult(wholeWindow)
 
 	input, output := l.windowsOf(t, "p", "m")
-	if input != 5 || output != 5 {
-		t.Fatalf("windows after one answer = (%v, %v), want both 5: one answer is worth one request of room", input, output)
+	if input != 8 || output != 8 {
+		t.Fatalf("windows after one answer = (%v, %v), want both 8: one answer is worth one request of room", input, output)
 	}
 
 	l.answered("p", "m", Overload)
@@ -1585,8 +1611,8 @@ func TestAWindowEarnsOneStepPerAnswerWhetherOrNotItWasEverNarrowed(t *testing.T)
 	l.admitOne("p", "m")
 	l.OnResult(wholeWindow)
 
-	if grown, _ := l.windowsOf(t, "p", "m"); grown != narrowedInput+1 {
-		t.Fatalf("window = %v after congestion, want %v: the rung is the same one on the way back up", grown, narrowedInput+1)
+	if grown, _ := l.windowsOf(t, "p", "m"); grown != narrowedInput+4 {
+		t.Fatalf("window = %v after congestion, want %v: the rung is the same one on the way back up", grown, narrowedInput+4)
 	}
 }
 
@@ -1594,13 +1620,12 @@ func TestAWindowEarnsOneStepPerAnswerWhetherOrNotItWasEverNarrowed(t *testing.T)
 func randomLimiterConfig(source *rand.Rand) ParticipantConfig {
 	limiterConfig := testConfig()
 	limiterConfig.Pricing = WindowPricing{
-		Input:                     RequestBounds{Min: source.Int63n(5) - 1, Initial: source.Int63n(9) - 1},
-		Output:                    RequestBounds{Min: source.Int63n(5) - 1, Initial: source.Int63n(9) - 1},
-		ConcurrencyPer10000Weight: float64(source.Intn(3)) * source.Float64() * 4,
-		FallbackContextTokens:     source.Int63n(8193) - 1,
-		FallbackOutputTokens:      source.Int63n(2049) - 1,
-		ContextTokensByModel:      map[string]int64{"pinned": source.Int63n(65536)},
-		OutputTokensByModel:       map[string]int64{"pinned": source.Int63n(4096)},
+		InputTokensPer10000Weight:  float64(source.Intn(3)) * source.Float64() * 40_000,
+		OutputTokensPer10000Weight: float64(source.Intn(3)) * source.Float64() * 4_000,
+		FallbackContextTokens:      source.Int63n(8193) - 1,
+		FallbackOutputTokens:       source.Int63n(2049) - 1,
+		ContextTokensByModel:       map[string]int64{"pinned": source.Int63n(65536)},
+		OutputTokensByModel:        map[string]int64{"pinned": source.Int63n(4096)},
 	}
 	limiterConfig.AfterFailures = source.Int63n(4)
 	limiterConfig.IdleEviction = time.Duration(source.Intn(3)) * time.Minute
@@ -1682,9 +1707,9 @@ func TestAdmitsReadsWhileAttemptsAndCutOffsWrite(t *testing.T) {
 
 // Test flow:
 //  1. Price a host whose weight times the configured share overflows an int64.
-//  2. Assert the earned concurrency saturates at the largest int64: a float out of an int64's range converts differently on each architecture, so it is never converted.
-func TestEarnedConcurrencySaturatesAWeightPastTheInt64Range(t *testing.T) {
-	if earned := earnedConcurrency(math.MaxFloat64, math.MaxFloat64); earned != math.MaxInt64 {
-		t.Fatalf("earnedConcurrency() = %d, want %d", earned, int64(math.MaxInt64))
+//  2. Assert the earned tokens saturate at the largest int64: a float out of an int64's range converts differently on each architecture, so it is never converted.
+func TestEarnedTokensSaturateAWeightPastTheInt64Range(t *testing.T) {
+	if earned := tokensForWeight(math.MaxFloat64, math.MaxFloat64); earned != math.MaxInt64 {
+		t.Fatalf("tokensForWeight() = %d, want %d", earned, int64(math.MaxInt64))
 	}
 }

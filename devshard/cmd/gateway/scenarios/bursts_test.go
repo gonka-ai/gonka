@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,7 +17,15 @@ import (
 	"devshard/types"
 )
 
-const fullContextAttempts = 2
+const (
+	fullContextAttempts           = 2
+	fullContextInputTokens        = 7_535
+	fullContextOutputTokens       = 64
+	requestsPerHost               = 5
+	inputTokensPer10000WeightEnv  = "GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT"
+	outputTokensPer10000WeightEnv = "GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT"
+	maxTokensCapEnv               = "GATEWAY_MAX_TOKENS_CAP"
+)
 
 func seededServing(harness *gatewayHarness) error {
 	for _, escrowID := range harness.seededIDs {
@@ -57,15 +66,21 @@ func plannerReasonsOnly(harness *gatewayHarness, allowed ...funding.Reason) erro
 
 // Test flow:
 //  1. Boot with four escrows of 363 124 for a target-4 model of that amount, each sized for twelve full-context attempts of 30 252 after the create fee, every participant answering after two seconds.
-//  2. Send forty full-context requests in four waves of ten 1.2 s apart, off the instants answers land, and advance two minutes: with the hedges the burst reserves more than the four escrows hold, so they run down through the range that pays one attempt but not two.
-//  3. Assert every request was answered 200 or 503, and every 503 left while no routable escrow of the model could pay one attempt: no 503 while some escrow can pay.
-//  4. Assert the four seeded escrows still serve and every planner create kept to the bucket (`money identity`, `unsettled budget` and `create reason` at every step).
+//  2. Open every host's windows at five full-context requests, 37 675 input and 320 output tokens per 10 000 weight at 7 535 and 64 tokens each, with the output cap at 64 so one full request on each side stays under the five the weight buys, and the hosts saturate at five such requests each before a window earns growth.
+//  3. Send forty full-context requests in four waves of ten 1.2 s apart, off the instants answers land, and advance two minutes: with the hedges the burst reserves more than the four escrows hold, so they run down through the range that pays one attempt but not two.
+//  4. Assert every request was answered 200 or 503, and every 503 left while no routable escrow of the model could pay one attempt: no 503 while some escrow can pay.
+//  5. Assert the four seeded escrows still serve and every planner create kept to the bucket (`money identity`, `unsettled budget` and `create reason` at every step).
 func TestAFullContextBurstIsServedWithoutAReplacementStorm(t *testing.T) {
 	const fullContextAttemptCost = 30_252
 	spec := plannerSpec()
 	spec.model.targetCount, spec.model.amount = 4, 363_124
 	spec.seeded = repeatSeeded(4, 363_124, regularRole)
 	spec.behaviours = everyParticipant(4, participantBehaviour{delay: 2 * time.Second})
+	spec.environment = map[string]string{
+		inputTokensPer10000WeightEnv:  strconv.Itoa(requestsPerHost * fullContextInputTokens),
+		outputTokensPer10000WeightEnv: strconv.Itoa(requestsPerHost * fullContextOutputTokens),
+		maxTokensCapEnv:               strconv.Itoa(fullContextOutputTokens),
+	}
 	for range 4 {
 		spec.steps = append(spec.steps, sendRequests{promptBytes: 30_000, maxTokens: 64, count: 10}, advance{by: 1200 * time.Millisecond})
 	}
