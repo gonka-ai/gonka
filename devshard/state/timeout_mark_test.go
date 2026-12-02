@@ -131,3 +131,45 @@ func TestTimeoutFloorIsTheBlockTimeTimeoutDueReads(t *testing.T) {
 	_, err = unknown.TimeoutFloorMs()
 	require.ErrorIs(t, err, types.ErrHeaderPending)
 }
+
+// Test flow:
+//  1. Compute the refusal proof mark of a pending record and the refusal mark it extends.
+//  2. Assert the proof mark is the refusal mark plus the proof window, and saturates at MaxInt64 when the sum overflows.
+func TestRefusalProofMarkExtendsTheRefusalMarkByTheProofWindow(t *testing.T) {
+	anchor := blockTimeNowMs - time.Hour.Milliseconds()
+	rec := &types.InferenceRecord{Status: types.StatusPending, StartedAtTimeMs: anchor}
+	config := newMachineAtBlockTime(t, blockTimeNowMs, nil).Config()
+
+	refusalMark, err := TimeoutMarkMs(rec, config, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	require.NoError(t, err)
+	proofMark, err := RefusalProofMarkMs(rec, config)
+	require.NoError(t, err)
+	require.Equal(t, refusalMark+secondsToMs(types.RefusalProofWindowSeconds), proofMark)
+
+	config.RefusalTimeout = math.MaxInt64 / 1000
+	saturated, err := RefusalProofMarkMs(rec, config)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64), saturated)
+}
+
+// Test flow:
+//  1. Put a pending record's proof mark one millisecond ahead of the floor, then on it.
+//  2. Assert RefusalProofClosed is false before the mark and true on it, so every verifier with the journal agrees.
+//  3. Assert a record with no anchor never closes, because the mark is unarmed and the proof window never opens.
+func TestRefusalProofClosesOnTheFloorAndNeverForAnUnarmedRecord(t *testing.T) {
+	anchor := blockTimeNowMs - time.Hour.Milliseconds()
+	armed := &types.InferenceRecord{Status: types.StatusPending, StartedAtTimeMs: anchor}
+	unarmed := &types.InferenceRecord{Status: types.StatusPending, StartedAtTimeMs: 0}
+	config := newMachineAtBlockTime(t, blockTimeNowMs, nil).Config()
+	proofMark, err := RefusalProofMarkMs(armed, config)
+	require.NoError(t, err)
+
+	before := newMachineAtBlockTime(t, proofMark-1, map[uint64]*types.InferenceRecord{1: armed})
+	require.False(t, before.RefusalProofClosed(1), "one millisecond before the proof mark")
+
+	onMark := newMachineAtBlockTime(t, proofMark, map[uint64]*types.InferenceRecord{1: armed})
+	require.True(t, onMark.RefusalProofClosed(1))
+
+	neverArmed := newMachineAtBlockTime(t, blockTimeNowMs, map[uint64]*types.InferenceRecord{2: unarmed})
+	require.False(t, neverArmed.RefusalProofClosed(2), "an unarmed record never closes the proof window")
+}

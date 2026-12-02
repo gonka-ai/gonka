@@ -977,6 +977,89 @@ func when(t *testing.T, s *Schedule, ready func() bool) {
 	}
 }
 
+// Test flow:
+//  1. Register an action whose Run returns Done with a Next parked at a higher mark.
+//  2. Move the floor past the first mark and assert the first Run fires and the successor parks.
+//  3. Move the floor past the successor's mark and assert the successor fires and the entry drops.
+func TestResultNextChainsASuccessorAtItsMark(t *testing.T) {
+	schedule, _ := newTestSchedule(t, 8)
+	schedule.Open("escrow", Lane{})
+	schedule.FloorMoved("escrow", 100)
+
+	var first, second atomic.Bool
+	schedule.Register(Action{
+		EscrowID: "escrow",
+		Nonce:    7,
+		Kind:     refusal,
+		MarkMs:   200,
+		Run: func(context.Context) Result {
+			first.Store(true)
+			return Result{Outcome: Done, Next: &Action{
+				EscrowID: "escrow",
+				Nonce:    7,
+				Kind:     refusal,
+				MarkMs:   500,
+				Run: func(context.Context) Result {
+					second.Store(true)
+					return Result{Outcome: Done}
+				},
+			}}
+		},
+	})
+
+	schedule.FloorMoved("escrow", 250)
+	require.Eventually(t, func() bool { return first.Load() }, 2*time.Second, time.Millisecond, "the first Run fires when the floor reaches its mark")
+	require.Never(t, func() bool { return second.Load() }, 100*time.Millisecond, 5*time.Millisecond, "the successor stays parked at its mark")
+	require.True(t, known(schedule, "escrow", 7, refusal), "the successor entry stays registered")
+
+	schedule.FloorMoved("escrow", 500)
+	require.Eventually(t, func() bool { return second.Load() }, 2*time.Second, time.Millisecond, "the successor fires when the floor reaches its mark")
+	require.False(t, known(schedule, "escrow", 7, refusal), "the successor entry drops after it completes")
+}
+
+// Test flow:
+//  1. Register an action whose Run returns Done with a Next parked at a higher mark, with a hold.
+//  2. Move the floor past the first mark and assert the hold survives the chain.
+//  3. Move the floor past the successor's mark and assert the hold releases once the successor completes.
+func TestResultNextKeepsTheHoldUntilTheSuccessorSettles(t *testing.T) {
+	schedule, _ := newTestSchedule(t, 8)
+	var holds, releases atomic.Int64
+	schedule.Open("escrow", Lane{Hold: func() (func(), bool) {
+		holds.Add(1)
+		return func() { releases.Add(1) }, true
+	}})
+	schedule.FloorMoved("escrow", 100)
+
+	schedule.Register(Action{
+		EscrowID:    "escrow",
+		Nonce:       7,
+		Kind:        refusal,
+		MarkMs:      200,
+		HoldRetries: true,
+		Run: func(context.Context) Result {
+			return Result{Outcome: Done, Next: &Action{
+				EscrowID:    "escrow",
+				Nonce:       7,
+				Kind:        refusal,
+				MarkMs:      500,
+				HoldRetries: true,
+				Run: func(context.Context) Result {
+					return Result{Outcome: Done}
+				},
+			}}
+		},
+	})
+
+	schedule.FloorMoved("escrow", 250)
+	require.Eventually(t, func() bool { return holds.Load() >= 1 }, 2*time.Second, time.Millisecond, "the hold is taken")
+	require.Equal(t, int64(0), releases.Load(), "the hold survives the chain to the successor")
+	require.True(t, known(schedule, "escrow", 7, refusal), "the successor entry stays registered")
+
+	schedule.FloorMoved("escrow", 500)
+	require.Eventually(t, func() bool { return releases.Load() >= 1 }, 2*time.Second, time.Millisecond, "the hold releases once the successor settles")
+	require.False(t, known(schedule, "escrow", 7, refusal), "the successor entry drops after it settles")
+}
+
 func BenchmarkRegisterCancel(b *testing.B) {
 	schedule, _ := newTestSchedule(b, 64)
 	schedule.Open("escrow", Lane{Drive: func(context.Context) {}})

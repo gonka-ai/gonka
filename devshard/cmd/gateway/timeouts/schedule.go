@@ -21,11 +21,12 @@ const (
 	Wait
 )
 
-// Result is one Run's answer. Applied counts the vote for Flush.
+// Result is one Run's answer. Applied counts the vote for Flush. Next chains a successor action in this entry's place, so a Run that gives up before its floor can hand the vote to one that waits for it.
 type Result struct {
 	Outcome Outcome
 	Applied bool
 	RetryAt time.Time
+	Next    *Action
 }
 
 // Action is one nonce's timeout vote, run once its mark and NotBefore have passed.
@@ -223,6 +224,16 @@ func (s *Schedule) Now() time.Time {
 		return time.Now()
 	}
 	return s.cfg.Now()
+}
+
+// FloorMs is the block time the lane's floor has reached, or unknownFloorMs when no floor has arrived.
+func (s *Schedule) FloorMs(escrowID string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l, open := s.lanes[escrowID]; open {
+		return l.floorMs
+	}
+	return unknownFloorMs
 }
 
 // Claim keeps one escrow's nonce from starting until release. Flush and Stop ignore claims.

@@ -205,6 +205,16 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 		s.syncHoldLocked(e, true)
 		return
 	}
+	if result.Next != nil {
+		if result.Outcome != Wait {
+			s.triedLocked(e)
+		}
+		next := *result.Next
+		s.resetLocked(e, next)
+		s.placeLocked(e)
+		s.syncHoldLocked(e, true)
+		return
+	}
 	now := s.cfg.Now()
 	switch result.Outcome {
 	case Wait:
