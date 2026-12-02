@@ -2261,7 +2261,9 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 	// Fan out catch-up to all missing hosts in parallel. Each goroutine
 	// tries GET /signatures first, then falls back to chunked sendCatchUp.
 	// A shared context is cancelled as soon as quorum is reached so
-	// in-progress catch-ups stop between chunks.
+	// in-progress catch-ups stop between chunks and no new retry round
+	// starts. GET /signatures fetches already in flight run to completion
+	// (bounded by the per-host timeout) so a surplus signature is kept.
 	collectCtx, collectCancel := context.WithCancel(ctx)
 	defer collectCancel()
 
@@ -2331,7 +2333,13 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 					return
 				}
 
-				fetchCtx, fetchCancel := context.WithTimeout(collectCtx, s.signatureCollectHostTimeout)
+				// The fetch derives from ctx, not collectCtx: reaching quorum must
+				// not abort a GET /signatures that is already in flight. Its
+				// signature is the surplus the chain needs to skip a revoked
+				// warm-key signature and still settle (#2285, #2354). The fetch
+				// stays bounded by the per-host timeout, and collectCtx still
+				// stops catch-ups and new retry rounds once quorum is reached.
+				fetchCtx, fetchCancel := context.WithTimeout(ctx, s.signatureCollectHostTimeout)
 				if s.fetchSignature(fetchCtx, h.idx, nonce, finClients[h.idx]) {
 					fetchCancel()
 					if s.hasQuorum(nonce, threshold) {
