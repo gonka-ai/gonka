@@ -326,7 +326,7 @@ func (r *RaceRecorder) RecordTimeout(event engine.TimeoutEvent) {
 	).Inc()
 	completeness := metricLabel(string(event.Completeness), labelUnknown)
 	for _, cause := range event.VerifyRejects {
-		r.missRejects.WithLabelValues(metricLabel(cause, labelUnknown), completeness).Inc()
+		r.missRejects.WithLabelValues(missRejectCauseLabel(cause), completeness).Inc()
 	}
 }
 

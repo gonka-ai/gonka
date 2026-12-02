@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -439,5 +441,34 @@ func TestEmittedLabelValuesMatchTheirWireStrings(t *testing.T) {
 		if label.emitted != label.want {
 			t.Errorf("label value %q no longer matches the string dashboards read, %q", label.emitted, label.want)
 		}
+	}
+}
+
+// Test flow:
+//  1. Record one error-miss timeout whose verifiers returned each of the five host causes, one of them padded, a blank cause and 50 distinct arbitrary causes.
+//  2. Assert each host cause keeps its wire name, the blank one stays "unknown" and the 50 others share "other": seven series, not 57.
+func TestAnUnknownVerifierRejectCauseIsFoldedToOther(t *testing.T) {
+	telemetry := New()
+	hostCauses := []string{"no_finish_tx", "no_payload", "sig", "hash_mismatch", "not_error_body"}
+	rejects := append([]string{" sig ", "  "}, hostCauses...)
+	for i := range 50 {
+		rejects = append(rejects, fmt.Sprintf("cause-%d-%s", i, strings.Repeat("x", 1024)))
+	}
+	newTestRaceRecorder(telemetry).RecordTimeout(engine.TimeoutEvent{
+		Participant: "gonka1host", Model: "qwen", Kind: "error", Action: "completed", Reason: "error",
+		Completeness: engine.MissProofWhole, VerifyRejects: rejects,
+	})
+
+	for _, cause := range hostCauses {
+		want := 1.0
+		if cause == "sig" {
+			want = 2
+		}
+		expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": cause, "completeness": "whole"}, want)
+	}
+	expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": "unknown", "completeness": "whole"}, 1)
+	expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": "other", "completeness": "whole"}, 50)
+	if series := len(family(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total").GetMetric()); series != 7 {
+		t.Fatalf("reject series = %d, want 7", series)
 	}
 }

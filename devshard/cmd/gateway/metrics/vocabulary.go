@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/types"
 )
 
@@ -45,6 +46,21 @@ func unopenedReasonLabel(reason string) string {
 		return reason
 	}
 	return UnopenedOther
+}
+
+// What a verifier's error-miss reject cause is folded to. See README.md, "Cardinality in practice".
+const (
+	missRejectOther = "other"
+)
+
+func missRejectCauseLabel(cause string) string {
+	label := metricLabel(cause, labelUnknown)
+	switch label {
+	case host.ErrorTimeoutRejectNoFinishTx, host.ErrorTimeoutRejectNoPayload, host.ErrorTimeoutRejectSig,
+		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody, labelUnknown:
+		return label
+	}
+	return missRejectOther
 }
 
 // What a probe wave did.
