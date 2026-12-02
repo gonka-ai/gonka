@@ -25,7 +25,7 @@ const (
 type TapeSettings = commonvalidation.TapeSettings
 
 // SetTapeSettings replaces the built-in table's entries with the operator's.
-func (v *Validator) SetTapeSettings(settings *TapeSettings) { v.tapeSettings = settings }
+func (v *Validator) SetTapeSettings(settings TapeSettings) { v.tapeSettings = settings }
 
 // judgeTape scores the answer on its tape from the replay the logprob
 // comparison made, which costs the ML node nothing, and logs what it finds

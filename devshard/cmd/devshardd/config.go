@@ -2,12 +2,11 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,7 +49,7 @@ type runtimeConfig struct {
 	ValidationLeaseTTL      time.Duration
 	VoteFalseOnFetchFailure bool
 	TapeValidation          string
-	TapeSettings            *inference.TapeSettings
+	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
 	Node                    ChainNodeConfig
 }
@@ -294,57 +293,32 @@ func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 	return kr, nil
 }
 
-// loadTapeSettings reads the operator's settings of the tape: the honest share
-// by model as model=share separated by commas, and the limit on the end of an
-// answer in logits. Nothing set is the built-in table.
+// loadTapeSettings reads the operator's settings of the tape by model, a JSON
+// object in DEVSHARD_TAPE_MODELS. Nothing set is the built-in table.
 //
-//	DEVSHARD_TAPE_FLIP_RATES=Qwen/Qwen3-8B=0.05,Qwen/Qwen3-4B-Thinking-2507=0.05
-//	DEVSHARD_TAPE_END_GAP_LIMIT=10
-func loadTapeSettings() (*inference.TapeSettings, error) {
-	rates, err := modelValues("DEVSHARD_TAPE_FLIP_RATES")
-	if err != nil {
-		return nil, err
-	}
-	settings := &inference.TapeSettings{FlipRates: map[string]float64{}}
-	for model, value := range rates {
-		rate, err := strconv.ParseFloat(value, 64)
-		if err != nil || !(rate > 0 && rate < 1) {
-			return nil, fmt.Errorf("DEVSHARD_TAPE_FLIP_RATES: %s=%q is not a share between 0 and 1", model, value)
-		}
-		settings.FlipRates[model] = rate
-	}
-	if value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_END_GAP_LIMIT")); value != "" {
-		limit, err := strconv.ParseFloat(value, 64)
-		if err != nil || !(limit > 0) || math.IsInf(limit, 0) {
-			return nil, fmt.Errorf("DEVSHARD_TAPE_END_GAP_LIMIT: %q is not a positive number of logits", value)
-		}
-		settings.EndGapLimit = limit
-	}
-	if len(settings.FlipRates) == 0 && settings.EndGapLimit == 0 {
+//	DEVSHARD_TAPE_MODELS={"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.05,"end_gap_limit":12}}
+func loadTapeSettings() (inference.TapeSettings, error) {
+	value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_MODELS"))
+	if value == "" {
 		return nil, nil
 	}
-	return settings, nil
-}
-
-// modelValues parses "model=value,model=value" from the environment.
-func modelValues(key string) (map[string]string, error) {
-	out := map[string]string{}
-	for _, item := range strings.Split(os.Getenv(key), ",") {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		cut := strings.LastIndex(item, "=")
-		model, value := "", ""
-		if cut > 0 {
-			model, value = strings.TrimSpace(item[:cut]), strings.TrimSpace(item[cut+1:])
-		}
-		if model == "" || value == "" {
-			return nil, fmt.Errorf("%s: %q is not model=value", key, item)
-		}
-		out[model] = value
+	var settings inference.TapeSettings
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&settings); err != nil {
+		return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %w", err)
 	}
-	return out, nil
+	for model, m := range settings {
+		switch {
+		case m.FlipRate < 0 || m.FlipRate >= 1:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s: flip_rate %v is not a share between 0 and 1", model, m.FlipRate)
+		case m.EndGapLimit < 0:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s: end_gap_limit %v is not a positive number of logits", model, m.EndGapLimit)
+		case m.FlipRate == 0 && m.EndGapLimit == 0:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s sets neither flip_rate nor end_gap_limit", model)
+		}
+	}
+	return settings, nil
 }
 
 func envOr(key, fallback string) string {

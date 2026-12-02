@@ -95,16 +95,16 @@ In `vote` the tape replaces only the distance verdict (`SimilarityValidationResu
 
 ### Settings
 
-The table above is built in. An operator sets other models, or other values, from the environment; the join compose files pass these to `versiond`, so they are set in `config.env`.
+The table above is built in. An operator sets other models, or other values for the ones in it, in one variable: a JSON object by model name. The join compose files pass it to `versiond`, so it is set in `config.env`.
 
-| variable | value |
+    DEVSHARD_TAPE_MODELS='{"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.05}}'
+
+| field | value |
 |---|---|
-| `DEVSHARD_TAPE_FLIP_RATES` | `model=p0`, separated by commas |
-| `DEVSHARD_TAPE_END_GAP_LIMIT` | the end limit in logits |
+| `flip_rate` | the honest share `p0` of the model |
+| `end_gap_limit` | the end limit of the model in logits |
 
-A model is judged when it has a share, built in or set. For a testnet:
-
-    DEVSHARD_TAPE_FLIP_RATES=Qwen/Qwen3-8B=0.05,Qwen/Qwen3-4B-Thinking-2507=0.05
+A field left out keeps the built-in value. A model is judged when it has a share, built in or set. A field the check does not know is refused at start.
 
 ### Log
 

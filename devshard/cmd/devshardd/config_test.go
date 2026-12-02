@@ -174,36 +174,33 @@ func TestLoadRuntimeConfig_PayloadZstdDefaultAndOverride(t *testing.T) {
 }
 
 func TestLoadTapeSettings(t *testing.T) {
-	for _, key := range []string{"DEVSHARD_TAPE_FLIP_RATES", "DEVSHARD_TAPE_END_GAP_LIMIT"} {
-		t.Setenv(key, "")
-	}
+	t.Setenv("DEVSHARD_TAPE_MODELS", "")
 	settings, err := loadTapeSettings()
 	if err != nil || settings != nil {
 		t.Fatalf("nothing set: got %+v, %v", settings, err)
 	}
 
-	t.Setenv("DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=0.05, Qwen/Qwen3-4B-Thinking-2507=0.06")
-	t.Setenv("DEVSHARD_TAPE_END_GAP_LIMIT", "12")
+	t.Setenv("DEVSHARD_TAPE_MODELS", `{"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.06,"end_gap_limit":12}}`)
 	settings, err = loadTapeSettings()
 	if err != nil {
 		t.Fatalf("loadTapeSettings: %v", err)
 	}
-	if settings.FlipRates["Qwen/Qwen3-8B"] != 0.05 || settings.FlipRates["Qwen/Qwen3-4B-Thinking-2507"] != 0.06 || settings.EndGapLimit != 12 {
+	if settings["Qwen/Qwen3-8B"].FlipRate != 0.05 || settings["Qwen/Qwen3-8B"].EndGapLimit != 0 ||
+		settings["Qwen/Qwen3-4B-Thinking-2507"].FlipRate != 0.06 || settings["Qwen/Qwen3-4B-Thinking-2507"].EndGapLimit != 12 {
 		t.Fatalf("settings got %+v", settings)
 	}
 
-	for _, refused := range [][2]string{
-		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=5"},
-		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=NaN"},
-		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B"},
-		{"DEVSHARD_TAPE_END_GAP_LIMIT", "-1"},
-		{"DEVSHARD_TAPE_END_GAP_LIMIT", "NaN"},
-		{"DEVSHARD_TAPE_END_GAP_LIMIT", "Inf"},
+	for name, value := range map[string]string{
+		"not JSON":             `Qwen/Qwen3-8B=0.05`,
+		"a share over one":     `{"Qwen/Qwen3-8B":{"flip_rate":5}}`,
+		"a negative limit":     `{"Qwen/Qwen3-8B":{"end_gap_limit":-1}}`,
+		"a misspelt field":     `{"Qwen/Qwen3-8B":{"fliprate":0.05}}`,
+		"a model with nothing": `{"Qwen/Qwen3-8B":{}}`,
 	} {
-		t.Run("refuses "+refused[0]+"="+refused[1], func(t *testing.T) {
-			t.Setenv(refused[0], refused[1])
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Setenv("DEVSHARD_TAPE_MODELS", value)
 			if _, err := loadTapeSettings(); err == nil {
-				t.Fatalf("%s=%q accepted", refused[0], refused[1])
+				t.Fatalf("%s accepted", value)
 			}
 		})
 	}

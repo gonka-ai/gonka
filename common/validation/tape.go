@@ -68,27 +68,28 @@ var tapeThresholds = map[string]TapeThresholds{
 	"Qwen/Qwen2.5-7B-Instruct":           {FlipRate: 0.02},
 }
 
-// TapeSettings are an operator's settings on top of the built-in table: the
-// honest share by model name, and the limit on the end of an answer in logits
-// (zero keeps the built-in one). A nil *TapeSettings is the built-in table.
-type TapeSettings struct {
-	FlipRates   map[string]float64
-	EndGapLimit float64
+// TapeModel is an operator's setting of one model. A zero field keeps the
+// built-in value.
+type TapeModel struct {
+	FlipRate    float64 `json:"flip_rate"`
+	EndGapLimit float64 `json:"end_gap_limit"`
 }
 
-func (s *TapeSettings) thresholds(model string) (TapeThresholds, bool) {
-	if s != nil {
-		if rate, ok := s.FlipRates[model]; ok {
-			return TapeThresholds{FlipRate: rate}, true
-		}
+// TapeSettings are an operator's settings by model name, on top of the
+// built-in table. Nil is the built-in table.
+type TapeSettings map[string]TapeModel
+
+func (s TapeSettings) thresholds(model string) (TapeThresholds, bool) {
+	if rate := s[model].FlipRate; rate > 0 {
+		return TapeThresholds{FlipRate: rate}, true
 	}
 	t, ok := tapeThresholds[model]
 	return t, ok
 }
 
-func (s *TapeSettings) endLimit() float64 {
-	if s != nil && s.EndGapLimit > 0 {
-		return s.EndGapLimit
+func (s TapeSettings) endLimit(model string) float64 {
+	if limit := s[model].EndGapLimit; limit > 0 {
+		return limit
 	}
 	return endGapLimit
 }
@@ -197,7 +198,7 @@ func (r TapeResult) EndPasses() bool {
 // the mode the replay was made in, settings the operator's (nil for the
 // built-in table). An answer the validator cannot judge returns
 // ErrTapeUnjudged with the cause.
-func TapeOfReplay(settings *TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
+func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
 	if !processedLogprobs(logprobsMode) {
 		return nil, unjudged("logprobs mode %q is not %s", logprobsMode, tapeLogprobsMode)
 	}
@@ -284,7 +285,7 @@ func TapeOfReplay(settings *TapeSettings, inferenceID string, promptPayload, res
 		Finish:      storedFinishReason(responsePayload),
 		ReplayPast:  past,
 		Thresholds:  thresholds,
-		EndLimit:    settings.endLimit(),
+		EndLimit:    settings.endLimit(request.Model),
 	}
 	// Where the answer ends is read from the validator's own engine, not from
 	// the finish_reason the executor stored: the engine stops on the answer's

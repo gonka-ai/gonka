@@ -381,7 +381,7 @@ func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
 	other := []byte(strings.Replace(tapeTestPrompt, tapeTestModel, "other/model", 1))
 	_, err := TapeOfReplay(nil, "42", other, stored, replay, tapeLogprobsMode)
 	require.ErrorIs(t, err, ErrTapeUnjudged)
-	settings := &TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}}
+	settings := TapeSettings{"other/model": {FlipRate: 0.05}}
 	tape, err := TapeOfReplay(settings, "42", other, stored, replay, tapeLogprobsMode)
 	require.NoError(t, err)
 	require.Equal(t, 0.05, tape.Thresholds.FlipRate)
@@ -391,7 +391,7 @@ func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
 	builtin, err := TapeOfReplay(nil, "42", []byte(tapeTestPrompt), stored, replay, tapeLogprobsMode)
 	require.NoError(t, err)
 	require.Equal(t, tapeThresholds[tapeTestModel], builtin.Thresholds)
-	own, err := TapeOfReplay(&TapeSettings{FlipRates: map[string]float64{tapeTestModel: 0.2}, EndGapLimit: 3}, "42",
+	own, err := TapeOfReplay(TapeSettings{tapeTestModel: {FlipRate: 0.2, EndGapLimit: 3}}, "42",
 		[]byte(tapeTestPrompt), stored, replay, tapeLogprobsMode)
 	require.NoError(t, err)
 	require.Equal(t, 0.2, own.Thresholds.FlipRate)

@@ -127,7 +127,7 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
 	v, req := tapeModeValidator(TapeVote, engine)
-	v.SetTapeSettings(&TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}})
+	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.05}})
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)

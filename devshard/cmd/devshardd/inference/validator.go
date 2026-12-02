@@ -54,7 +54,7 @@ type Validator struct {
 	vocabularySizes         VocabularyResolver
 	voteFalseOnFetchFailure bool
 	tapeMode                string
-	tapeSettings            *TapeSettings
+	tapeSettings            TapeSettings
 	payloadHTTPClient       *http.Client
 	payloadSigner           signing.Signer
 	rpcEndpoints            transport.EndpointSet

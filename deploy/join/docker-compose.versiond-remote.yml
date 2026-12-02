@@ -45,8 +45,7 @@ services:
       - KEYRING_DIR=/root/.inference
       # Inference validation on the tape: devshard/docs/proposals/tape-validation.md
       - DEVSHARD_TAPE_VALIDATION=${DEVSHARD_TAPE_VALIDATION:-}
-      - DEVSHARD_TAPE_FLIP_RATES=${DEVSHARD_TAPE_FLIP_RATES:-}
-      - DEVSHARD_TAPE_END_GAP_LIMIT=${DEVSHARD_TAPE_END_GAP_LIMIT:-}
+      - DEVSHARD_TAPE_MODELS=${DEVSHARD_TAPE_MODELS:-}
       - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}
       - OTEL_ENDPOINT=${OTEL_ENDPOINT:-}
       - OTEL_HEADERS=${OTEL_HEADERS:-}
