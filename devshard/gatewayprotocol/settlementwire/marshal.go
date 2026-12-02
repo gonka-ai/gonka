@@ -3,64 +3,41 @@ package settlementwire
 
 import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
-	"google.golang.org/protobuf/encoding/protowire"
 
 	"devshard/gatewayprotocol/settlement"
 )
 
-// Marshal encodes message as the MsgSettleDevshardEscrow that settler signs. Each host-stats entry carries Validated and Finished as fields 7 and 8, omitted when zero.
+// Marshal encodes message as the MsgSettleDevshardEscrow that settler signs.
 func Marshal(settler string, message settlement.Message) ([]byte, error) {
-	encoded, err := (&inferencetypes.MsgSettleDevshardEscrow{
-		Settler:   settler,
-		EscrowId:  message.EscrowID,
-		StateRoot: message.StateRoot,
-		Nonce:     message.Nonce,
-		RestHash:  message.RestHash,
-	}).Marshal()
-	if err != nil {
-		return nil, err
-	}
+	hostStats := make([]*inferencetypes.DevshardSettlementHostStats, 0, len(message.HostStats))
 	for _, hostStat := range message.HostStats {
-		entry, err := hostStatsEntry(hostStat)
-		if err != nil {
-			return nil, err
-		}
-		encoded = protowire.AppendTag(encoded, hostStatsFieldNumber, protowire.BytesType)
-		encoded = protowire.AppendBytes(encoded, entry)
+		hostStats = append(hostStats, chainHostStat(hostStat))
 	}
-	trailer, err := (&inferencetypes.MsgSettleDevshardEscrow{
+	return (&inferencetypes.MsgSettleDevshardEscrow{
+		Settler:                     settler,
+		EscrowId:                    message.EscrowID,
+		StateRoot:                   message.StateRoot,
+		Nonce:                       message.Nonce,
+		RestHash:                    message.RestHash,
+		HostStats:                   hostStats,
 		Signatures:                  chainSignatures(message.SlotSignatures),
 		Fees:                        message.Fees,
 		StateRootAndProtocolVersion: message.Version,
 	}).Marshal()
-	if err != nil {
-		return nil, err
-	}
-	return append(encoded, trailer...), nil
 }
 
-func hostStatsEntry(hostStat settlement.HostStat) ([]byte, error) {
-	entry, err := (&inferencetypes.DevshardSettlementHostStats{
+func chainHostStat(hostStat settlement.HostStat) *inferencetypes.DevshardSettlementHostStats {
+	return &inferencetypes.DevshardSettlementHostStats{
 		SlotId:               hostStat.SlotID,
 		Missed:               hostStat.Missed,
 		Invalid:              hostStat.Invalid,
 		Cost:                 hostStat.Cost,
 		RequiredValidations:  hostStat.RequiredValidations,
 		CompletedValidations: hostStat.CompletedValidations,
-	}).Marshal()
-	if err != nil {
-		return nil, err
+		Validated:            hostStat.Validated,
+		Finished:             hostStat.Finished,
+		Assigned:             hostStat.Assigned,
 	}
-	entry = appendNonZeroCounter(entry, validatedFieldNumber, hostStat.Validated)
-	return appendNonZeroCounter(entry, finishedFieldNumber, hostStat.Finished), nil
-}
-
-func appendNonZeroCounter(encoded []byte, number protowire.Number, value uint32) []byte {
-	if value == 0 {
-		return encoded
-	}
-	encoded = protowire.AppendTag(encoded, number, protowire.VarintType)
-	return protowire.AppendVarint(encoded, uint64(value))
 }
 
 func chainSignatures(signatures []settlement.SlotSignature) []*inferencetypes.DevshardSlotSignature {

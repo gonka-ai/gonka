@@ -101,10 +101,10 @@ func TestMarshalMatchesGoldens(t *testing.T) {
 	settleEmptyOptional := mustEncode(t, func() ([]byte, error) { return Marshal(fixedSettler, fixedMessageEmptyOptional()) })
 	settleZeroScalars := mustEncode(t, func() ([]byte, error) { return Marshal(fixedSettler, fixedMessageZeroScalars()) })
 	hostStats := mustEncode(t, func() ([]byte, error) {
-		return hostStatsEntry(settlement.HostStat{SlotID: 42, Missed: 3, Invalid: 1, Cost: 555, RequiredValidations: 10, CompletedValidations: 9})
+		return chainHostStat(settlement.HostStat{SlotID: 42, Missed: 3, Invalid: 1, Cost: 555, RequiredValidations: 10, CompletedValidations: 9}).Marshal()
 	})
 	hostStatsValidatedFinished := mustEncode(t, func() ([]byte, error) {
-		return hostStatsEntry(settlement.HostStat{SlotID: 42, Missed: 3, Invalid: 1, Cost: 555, RequiredValidations: 10, CompletedValidations: 9, Validated: 4, Finished: 9})
+		return chainHostStat(settlement.HostStat{SlotID: 42, Missed: 3, Invalid: 1, Cost: 555, RequiredValidations: 10, CompletedValidations: 9, Validated: 4, Finished: 9}).Marshal()
 	})
 	slotSignature := mustEncode(t, chainSignatures([]settlement.SlotSignature{
 		{SlotID: 42, Signature: []byte("standalone-fixed-signature")},
@@ -132,13 +132,13 @@ func TestMarshalMatchesGoldens(t *testing.T) {
 }
 
 // Test flow:
-//  1. Marshal a message whose host stats hold both counters, only validated, only finished and neither.
+//  1. Marshal host stats that exercise each optional counter and include a slot with all three at zero.
 //  2. Walk the raw message fields and collect, for each host-stats entry, its varint fields by number.
-//  3. Assert fields 1 to 6 are present, fields 7 and 8 carry the validated and finished counts, and a zero count writes no field.
-func TestMarshalWritesValidatedAndFinishedAsFieldsSevenAndEight(t *testing.T) {
+//  3. Assert fields 1 to 6 are present, fields 7, 8 and 9 carry the validated, finished and assigned counts, and a zero count writes no field.
+func TestMarshalWritesWorkCountersAsFieldsSevenThroughNine(t *testing.T) {
 	message := fixedMessageFull()
 	message.HostStats = []settlement.HostStat{
-		{SlotID: 1, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6, Validated: 4, Finished: 9},
+		{SlotID: 1, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6, Validated: 4, Finished: 9, Assigned: 1 << 33},
 		{SlotID: 2, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6, Validated: 4},
 		{SlotID: 3, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6, Finished: 300},
 		{SlotID: 4, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6},
@@ -163,7 +163,7 @@ func TestMarshalWritesValidatedAndFinishedAsFieldsSevenAndEight(t *testing.T) {
 	}
 
 	want := []map[protowire.Number]uint64{
-		{1: 1, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4, 8: 9},
+		{1: 1, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4, 8: 9, 9: 1 << 33},
 		{1: 2, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4},
 		{1: 3, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 8: 300},
 		{1: 4, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6},

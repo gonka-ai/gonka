@@ -2,7 +2,7 @@
 
 ## What it owns
 
-`Marshal` maps a `settlement.Message` and the settler's address onto the chain's generated `MsgSettleDevshardEscrow` and marshals it. The generated type tracks the chain's `.proto` by construction, so only the host-stats field is laid out by hand: its tag and length, and fields 7 and 8 of each entry. The host-stats type in this module stops at field 6, while a chain whose host-stats message defines `validated = 7` and `finished = 8` rebuilds the settlement root from them too, so `Marshal` appends `Validated` as field 7 and `Finished` as field 8 to each host-stats entry, each only when non-zero, as `common/chain/tx` does. The message is written as the generated fields 1 to 5, each host-stats entry, then the generated fields 7 to 9, which keeps the fields in ascending order. The generated type omits zero-valued scalars, as protobuf does; the chain decodes a message with them written or omitted to the same value. `Marshal` cannot fail for this message, which carries neither an `Any` nor a custom type, and the error is returned rather than dropped so a future field cannot make it silent.
+`Marshal` maps the settlement message and settler address onto the generated `MsgSettleDevshardEscrow`. The generated types encode `Validated`, `Finished` and `Assigned` as fields 7, 8 and 9 of each host-stats entry and omit zero-valued counters.
 
 ## What it does not own
 
@@ -14,4 +14,4 @@ The transaction around the message (the `Any` wrapper, body, auth info, sign doc
 
 ## Imports
 
-`devshard/gatewayprotocol/settlement`, `github.com/productscience/inference/x/inference/types`, `google.golang.org/protobuf/encoding/protowire` and the standard library. It is the one package in the tree that imports chain types.
+`devshard/gatewayprotocol/settlement`, `github.com/productscience/inference/x/inference/types` and the standard library. It is the one package in the tree that imports chain types.
