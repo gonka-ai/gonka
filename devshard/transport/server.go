@@ -615,6 +615,9 @@ func (s *Server) HandleVerifyTimeout(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, CatchUpLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req VerifyTimeoutRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -642,7 +645,7 @@ func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutReques
 	}
 
 	if len(req.Diffs) > 0 {
-		diffs, dErr := decodeDiffsJSON(req.Diffs)
+		diffs, dErr := decodeCatchUpDiffs(req.Diffs)
 		if dErr != nil {
 			return nil, dErr
 		}
@@ -749,6 +752,9 @@ func (s *Server) HandleVerifyErrorMiss(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, CatchUpLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req VerifyErrorMissRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -771,11 +777,12 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		return nil, devshard.ErrRequestsDisabled
 	}
 
-	if len(req.Diffs) > 0 {
-		diffs, dErr := decodeDiffsJSON(req.Diffs)
-		if dErr != nil {
-			return nil, dErr
-		}
+	// The finish tx shares the diffs' budget, as on SessionService.
+	diffs, dErr := decodeCatchUpDiffs(req.Diffs, req.FinishTx)
+	if dErr != nil {
+		return nil, dErr
+	}
+	if len(diffs) > 0 {
 		s.host.ApplyCatchUpDiffs(diffs)
 	}
 
@@ -826,6 +833,9 @@ func (s *Server) HandleChallengeReceipt(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, PageLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req ChallengeReceiptRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -846,6 +856,14 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	if forged, ok := forgedChallengeReceipt(s.host, req.InferenceID); ok {
 		return forged, nil
 	}
+	predecoded := PredecodedDiffs(ctx)
+	if predecoded == nil {
+		// The diffs are decoded one at a time under the host lock. Bound the
+		// whole page first; SessionService already did on the encoded payload.
+		if err := CheckDiffsJSON(req.Diffs, PageLimits); err != nil {
+			return nil, clientRequest(err.Error())
+		}
+	}
 	wires := make([]types.DiffWire, len(req.Diffs))
 	for i, dj := range req.Diffs {
 		wires[i] = types.DiffWire{
@@ -857,7 +875,7 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	}
 
 	payload := PayloadFromJSON(req.Payload)
-	receipt, _, err := s.host.ChallengeReceiptWire(ctx, req.InferenceID, payload, wires, PredecodedDiffs(ctx))
+	receipt, _, err := s.host.ChallengeReceiptWire(ctx, req.InferenceID, payload, wires, predecoded)
 	if err != nil {
 		return nil, err
 	}
@@ -910,17 +928,13 @@ func IsClientRequest(err error) bool {
 	return errors.As(err, &cre)
 }
 
-func decodeDiffsJSON(djs []DiffJSON) ([]types.Diff, error) {
-	if len(djs) == 0 {
-		return nil, nil
-	}
-	diffs := make([]types.Diff, 0, len(djs))
-	for i, dj := range djs {
-		d, err := DiffFromJSON(dj)
-		if err != nil {
-			return nil, clientRequest(fmt.Sprintf("decode diff %d: %v", i, err))
-		}
-		diffs = append(diffs, d)
+// decodeCatchUpDiffs decodes the catch-up diffs of a verify request within
+// CatchUpLimits, the budget SessionService applies to the same request. txs
+// are other encoded txs of the request that draw on that budget.
+func decodeCatchUpDiffs(djs []DiffJSON, txs ...[]byte) ([]types.Diff, error) {
+	diffs, err := DiffsFromJSON(djs, CatchUpLimits, txs...)
+	if err != nil {
+		return nil, clientRequest(err.Error())
 	}
 	return diffs, nil
 }
@@ -1020,6 +1034,9 @@ func (s *Server) HandleGossipTxs(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckTxsJSONBody(body); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req GossipTxsRequest
 	if err := decodeTxListJSON(body, &req); err != nil {
 		if errors.Is(err, types.ErrDecodeLimit) {

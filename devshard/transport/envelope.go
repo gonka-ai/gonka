@@ -89,6 +89,9 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 		if err := rejectDeprecatedJSONEnvelopeKeys(raw); err != nil {
 			return UnwrappedInferenceRequest{}, err
 		}
+		if err := CheckDiffsJSONBody(raw, CatchUpLimits); err != nil {
+			return UnwrappedInferenceRequest{}, err
+		}
 		var req InferenceRequest
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return UnwrappedInferenceRequest{}, fmt.Errorf("decode legacy inference request json: %w", err)
@@ -107,6 +110,11 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 	}
 	if len(env.InferenceRequestJson) == 0 {
 		return UnwrappedInferenceRequest{}, fmt.Errorf("inference_request_json is empty")
+	}
+	// HostRequestFromJSON counts the decoded diffs; this stops the records
+	// being allocated first.
+	if err := CheckDiffsJSONBody(env.InferenceRequestJson, CatchUpLimits); err != nil {
+		return UnwrappedInferenceRequest{}, err
 	}
 	var req InferenceRequest
 	if err := json.Unmarshal(env.InferenceRequestJson, &req); err != nil {

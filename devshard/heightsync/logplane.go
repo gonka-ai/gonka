@@ -87,6 +87,12 @@ type LogPlaneResult struct {
 
 const MaxEnvelopeBindingMarks = 256
 
+// MaxDiffLogPlaneMarks caps the marks CheckDiffLogPlane returns for one diff.
+// They land in a MarkLog ring of DefaultMarkLogCapacity, so more could not be
+// retained anyway. Inbound diffs are already tx-budgeted; this bounds diffs
+// that never pass an inbound budget (replay, stored diffs).
+const MaxDiffLogPlaneMarks = DefaultMarkLogCapacity
+
 // invalid and mark are metric-free on purpose. One diff is evaluated many
 // times — the compose trial loop re-checks a growing prefix per tx, replay and
 // catch-up re-check the same bytes, and a rolled-back apply discards its
@@ -99,7 +105,12 @@ func (r LogPlaneResult) invalid(err error, reason string) LogPlaneResult {
 	return r
 }
 
+// mark appends m unless the result is at its limit. Sites that build a costly
+// blob call admit first; the check here covers the rest.
 func (r *LogPlaneResult) mark(m AttributableMark) {
+	if !r.admit() {
+		return
+	}
 	r.Marks = append(r.Marks, m)
 }
 
@@ -121,7 +132,7 @@ func CheckDiffLogPlane(ctx context.Context, in LogPlaneInput, st LogPlaneState) 
 	if st.SlotsNum == 0 {
 		st.SlotsNum = 1
 	}
-	var out LogPlaneResult
+	out := LogPlaneResult{limit: MaxDiffLogPlaneMarks}
 
 	hbs, acks := collectLogPlaneTxs(in.Nonce, in.Txs)
 
@@ -807,6 +818,9 @@ func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []a
 		if bytes.Equal(hdr.BlockHash, hash) {
 			return
 		}
+		if !out.admit() {
+			return
+		}
 		m := AttributableMark{
 			Kind:      MarkDeferredFail,
 			Slot:      slot,
@@ -822,7 +836,7 @@ func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []a
 				producedAt, m.Origin, origin.Nonce)
 		}
 		out.DeferredFails = append(out.DeferredFails, m)
-		out.mark(m)
+		out.Marks = append(out.Marks, m)
 		logLogPlane(in.Nonce, slot, "L6", "DEFERRED_FAIL", m.Detail)
 	}
 	for _, ref := range hbs {
