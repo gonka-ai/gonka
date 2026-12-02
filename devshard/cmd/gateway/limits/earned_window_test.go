@@ -299,7 +299,7 @@ func TestTheFrontDoorFollowsWhatTheHostsEarned(t *testing.T) {
 	weightDerived := ModelCapacity{CurrentWeight: 10_000, BaselineWeight: 10_000, InputTokensPer10000Weight: 320_000, OutputTokensPer10000Weight: 32_768}
 
 	cold := newAdmission(2048, 0, TokenCost{}, weightDerived)
-	if cold.weightedOutput != (bound{limit: 32_768, isLimited: true}) || cold.weightedInput != (bound{limit: 320_000, isLimited: true}) {
+	if cold.weightedOutput != (bound{limit: 32_768, isLimited: true, source: CapWeight}) || cold.weightedInput != (bound{limit: 320_000, isLimited: true, source: CapWeight}) {
 		t.Fatalf("cold fleet bounds = %+v input, %+v output, want the tokens its weight buys", cold.weightedInput, cold.weightedOutput)
 	}
 
@@ -319,7 +319,7 @@ func TestTheFrontDoorTakesTheHostWindowsWithoutAWeight(t *testing.T) {
 
 	admitted := newAdmission(2048, 0, TokenCost{}, ModelCapacity{HostRoom: TokenCost{Input: 400_000, Output: 98_304}})
 
-	if admitted.weightedOutput != (bound{limit: 98_304, isLimited: true}) || admitted.weightedInput != (bound{limit: 400_000, isLimited: true}) {
+	if admitted.weightedOutput != (bound{limit: 98_304, isLimited: true, source: CapHostWindows}) || admitted.weightedInput != (bound{limit: 400_000, isLimited: true, source: CapHostWindows}) {
 		t.Fatalf("bounds = %+v input, %+v output, want the tokens the hosts can take", admitted.weightedInput, admitted.weightedOutput)
 	}
 }
@@ -386,7 +386,7 @@ func TestTheConfiguredRequestMaximumStaysACeilingOverATokenDoorTheHostsLifted(t 
 	t.Parallel()
 	grown := ModelCapacity{CurrentWeight: 10_000, BaselineWeight: 10_000, OutputTokensPer10000Weight: 32_768, HostRoom: TokenCost{Output: 50_000_000}}
 
-	if capped := newAdmission(2048, 0, TokenCost{}, grown); capped.concurrency != (bound{limit: 2048, isLimited: true}) || capped.weightedOutput.limit != 50_000_000 {
+	if capped := newAdmission(2048, 0, TokenCost{}, grown); capped.concurrency != (bound{limit: 2048, isLimited: true, source: CapConfigured}) || capped.weightedOutput.limit != 50_000_000 {
 		t.Fatalf("bounds = %+v requests, %+v output, want the configured 2048 requests over the 50000000 tokens the hosts hold", capped.concurrency, capped.weightedOutput)
 	}
 	if uncapped := newAdmission(0, 0, TokenCost{}, grown); uncapped.concurrency.isLimited {

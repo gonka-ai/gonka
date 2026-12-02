@@ -190,3 +190,44 @@ func TestTheLimiterRejectionAndCapabilityFieldsRoundTripThroughJSON(t *testing.T
 		}
 	}
 }
+
+// Test flow:
+//  1. Book limiter rejections for two models in one epoch and one in the next with `rejectingBook`.
+//  2. Read one model's counts for the first epoch, then every model's with AllModels, then the next epoch's, an epoch with none and epoch 0.
+//  3. Assert the counts are per reason and epoch, AllModels sums the models, and an epoch with none or epoch 0 gives an empty map.
+func TestLimiterRejectionsForReadsOneEpochByModel(t *testing.T) {
+	book := rejectingBook(t)
+
+	one := book.LimiterRejectionsFor(testEpoch, testModel)
+	all := book.LimiterRejectionsFor(testEpoch, AllModels)
+	next := book.LimiterRejectionsFor(testEpoch+1, testModel)
+	none := book.LimiterRejectionsFor(testEpoch+9, AllModels)
+	unreported := book.LimiterRejectionsFor(0, AllModels)
+
+	if !reflect.DeepEqual(one, map[string]uint64{rejectedInputTokens: 2, rejectedQueueDepth: 1}) {
+		t.Errorf("%s in epoch %d = %v, want input_tokens 2 and queue_depth 1", testModel, testEpoch, one)
+	}
+	if !reflect.DeepEqual(all, map[string]uint64{rejectedInputTokens: 3, rejectedQueueDepth: 1}) {
+		t.Errorf("every model in epoch %d = %v, want input_tokens 3 and queue_depth 1", testEpoch, all)
+	}
+	if !reflect.DeepEqual(next, map[string]uint64{rejectedQueueDepth: 1}) {
+		t.Errorf("%s in epoch %d = %v, want queue_depth 1", testModel, testEpoch+1, next)
+	}
+	if none == nil || len(none) != 0 {
+		t.Errorf("an epoch with no rejections = %v, want an empty map", none)
+	}
+	if unreported == nil || len(unreported) != 0 {
+		t.Errorf("epoch 0 = %v, want an empty map", unreported)
+	}
+}
+
+// Test flow:
+//  1. Read the limiter rejections of a nil book.
+//  2. Assert the answer is nil and nothing panics, so a reader can tell no ledger from a ledger with no rejections.
+func TestLimiterRejectionsForOnANilBookIsNil(t *testing.T) {
+	var book *Book
+
+	if counts := book.LimiterRejectionsFor(testEpoch, AllModels); counts != nil {
+		t.Fatalf("LimiterRejectionsFor() on a nil book = %v, want nil", counts)
+	}
+}

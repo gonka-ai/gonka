@@ -301,3 +301,34 @@ func TestARequestThatDoesNotWaitIsNotCharged(t *testing.T) {
 		t.Fatalf("queued bytes after two admitted requests = %d, want 0", held)
 	}
 }
+
+// Test flow:
+//  1. Create a limiter with MaxConcurrent 1 and a byte budget of three bodies, hold its only slot and queue one body of 1.6 MB.
+//  2. Assert the snapshot reports that body's bytes as held and the configured budget as the cap.
+//  3. Reconfigure the budget to one body and assert the snapshot reports the new cap with the same held bytes.
+//  4. Cancel the waiter and assert the snapshot reports no held bytes.
+func TestSnapshotReportsTheQueuedBytesAndTheByteBudget(t *testing.T) {
+	t.Parallel()
+	limiter := limiterHoldingItsOnlySlot(t, GatewayConfig{MaxQueuedBytes: queuedBodyLimit * queuedBodyBytes})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting := queueBody(ctx, limiter, queuedBodyBytes)
+	waitForQueuedBytes(t, limiter, queuedBodyBytes)
+
+	if got := limiter.Snapshot(); got.QueuedBytes != queuedBodyBytes || got.ConfiguredMaxQueuedBytes != queuedBodyLimit*queuedBodyBytes {
+		t.Fatalf("snapshot with one queued body = held %d, cap %d, want held %d, cap %d", got.QueuedBytes, got.ConfiguredMaxQueuedBytes, queuedBodyBytes, queuedBodyLimit*queuedBodyBytes)
+	}
+
+	limiter.Reconfigure(GatewayConfig{MaxConcurrent: 1, AcquireWait: queuedBytesWait, MaxQueuedBytes: queuedBodyBytes})
+	if got := limiter.Snapshot(); got.QueuedBytes != queuedBodyBytes || got.ConfiguredMaxQueuedBytes != queuedBodyBytes {
+		t.Fatalf("snapshot after lowering the budget = held %d, cap %d, want held %d, cap %d", got.QueuedBytes, got.ConfiguredMaxQueuedBytes, queuedBodyBytes, queuedBodyBytes)
+	}
+
+	cancel()
+	if err := verdictOf(t, waiting, "the cancelled waiter"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter = %v, want context.Canceled", err)
+	}
+	if got := limiter.Snapshot().QueuedBytes; got != 0 {
+		t.Fatalf("snapshot after the waiter left = held %d, want 0", got)
+	}
+}

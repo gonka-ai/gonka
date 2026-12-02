@@ -142,3 +142,16 @@ const (
 	refusalChainStale         = "chain_stale"
 	refusalOther              = "other"
 )
+
+// Which side of /v1/admin/capacity sets a model's headroom.
+type headroomSource string
+
+const (
+	headroomBoundByGateway headroomSource = "gateway"
+	headroomBoundByHosts   headroomSource = "hosts"
+)
+
+// What a /v1/admin/capacity query parameter holds when the request does not narrow the answer by it.
+const (
+	unfiltered = ""
+)

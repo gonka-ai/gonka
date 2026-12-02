@@ -9,6 +9,7 @@ import (
 type bound struct {
 	limit     int64
 	isLimited bool
+	source    CapSource
 }
 
 func (b bound) exceededBy(held, requested int64) bool {
@@ -22,7 +23,10 @@ func (b bound) isZero() bool {
 func tighter(first, second bound) bound {
 	switch {
 	case first.isLimited && second.isLimited:
-		return bound{limit: min(first.limit, second.limit), isLimited: true}
+		if first.limit <= second.limit {
+			return first
+		}
+		return second
 	case first.isLimited:
 		return first
 	}
@@ -81,6 +85,22 @@ func (a admission) enforced() Enforced {
 	}
 }
 
+func (a admission) caps() Caps {
+	return Caps{
+		Concurrency:  capOf(a.concurrency),
+		InputTokens:  capOf(tighter(a.inputCeiling, a.weightedInput)),
+		OutputTokens: capOf(a.weightedOutput),
+		NoLiveWeight: a.noLiveWeight,
+	}
+}
+
+func capOf(b bound) Cap {
+	if !b.isLimited {
+		return Cap{BoundBy: CapUnlimited}
+	}
+	return Cap{Limit: b.limit, BoundBy: b.source}
+}
+
 func (a admission) queueTooDeep(queued int64, waiting TokenCost, perSlot int64) bool {
 	reached := func(held int64, limit bound) bool {
 		return limit.isLimited && limit.limit > 0 && held >= safemath.MulSaturating(limit.limit, perSlot)
@@ -93,24 +113,35 @@ func concurrencyBound(maxConcurrent int64, capacity ModelCapacity) bound {
 		return bound{}
 	}
 	if capacity.BaselineWeight > 0 {
-		return bound{limit: maxConcurrent, isLimited: true}
+		return bound{limit: maxConcurrent, isLimited: true, source: CapConfigured}
 	}
-	return bound{limit: scaleClamp(maxConcurrent, capacity.ScaleFactor), isLimited: true}
+	return configuredBound(maxConcurrent, capacity.ScaleFactor)
 }
 
 func ceilingBound(maxInputTokens int64, capacity ModelCapacity) bound {
 	if maxInputTokens <= 0 {
 		return bound{}
 	}
-	return bound{limit: scaleClamp(maxInputTokens, capacity.ScaleFactor), isLimited: true}
+	return configuredBound(maxInputTokens, capacity.ScaleFactor)
+}
+
+func configuredBound(configured int64, scale float64) bound {
+	limit := scaleClamp(configured, scale)
+	if limit == configured {
+		return bound{limit: limit, isLimited: true, source: CapConfigured}
+	}
+	return bound{limit: limit, isLimited: true, source: CapScaled}
 }
 
 func weightedBound(per10000 float64, capacity ModelCapacity, hostWindowTokens int64) bound {
 	if per10000 > 0 && capacity.BaselineWeight > 0 {
 		earned := min(tokensForWeight(capacity.CurrentWeight, per10000), tokensForWeight(capacity.BaselineWeight, per10000))
-		return bound{limit: max(earned, hostWindowTokens), isLimited: true}
+		if earned > hostWindowTokens {
+			return bound{limit: earned, isLimited: true, source: CapWeight}
+		}
+		return bound{limit: hostWindowTokens, isLimited: true, source: CapHostWindows}
 	}
-	return bound{limit: hostWindowTokens, isLimited: hostWindowTokens > 0}
+	return bound{limit: hostWindowTokens, isLimited: hostWindowTokens > 0, source: CapHostWindows}
 }
 
 func scaleClamp(base int64, scale float64) int64 {

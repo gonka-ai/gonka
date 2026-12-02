@@ -180,6 +180,10 @@ func (l *countingLimiter) ReleaseForModel(_ string, cost limits.TokenCost) {
 	l.tokens.Add(-cost.Input)
 }
 
+func (l *countingLimiter) Snapshot() limits.LimiterSnapshot { return limits.LimiterSnapshot{} }
+
+func (l *countingLimiter) Caps(string, limits.ModelCapacity) limits.Caps { return limits.Caps{} }
+
 type fakeCapacity struct{ capacity limits.ModelCapacity }
 
 func (f *fakeCapacity) ForModel(string) limits.ModelCapacity { return f.capacity }
@@ -835,6 +839,8 @@ func (s *spyLimiterBook) RecordLimiterRejection(epoch uint64, model, reason stri
 	defer s.mu.Unlock()
 	s.booked = append(s.booked, fmt.Sprintf("%d/%s/%s", epoch, model, reason))
 }
+
+func (s *spyLimiterBook) LimiterRejectionsFor(uint64, string) map[string]uint64 { return nil }
 
 func (s *spyLimiterBook) entries() []string {
 	s.mu.Lock()

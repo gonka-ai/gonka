@@ -48,6 +48,11 @@ type HostWindow struct {
 	OutputWindowTokens   float64
 	InputFloorTokens     int64
 	OutputFloorTokens    int64
+	InputInitialTokens   int64
+	OutputInitialTokens  int64
+	InputStepTokens      int64
+	OutputStepTokens     int64
+	InflightRequests     int64
 	InflightInputTokens  int64
 	InflightOutputTokens int64
 	PeakInputTokens      int64
@@ -65,6 +70,11 @@ func (l *ParticipantLimiter) windowOf(tracked key, state *hostState, now time.Ti
 		OutputWindowTokens:   state.output.tokens,
 		InputFloorTokens:     state.bounds.Input.Min,
 		OutputFloorTokens:    state.bounds.Output.Min,
+		InputInitialTokens:   state.bounds.Input.Initial,
+		OutputInitialTokens:  state.bounds.Output.Initial,
+		InputStepTokens:      state.bounds.Input.Step,
+		OutputStepTokens:     state.bounds.Output.Step,
+		InflightRequests:     state.requests,
 		InflightInputTokens:  state.input.inflight,
 		InflightOutputTokens: state.output.inflight,
 		PeakInputTokens:      state.input.epochPeak,

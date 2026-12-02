@@ -104,6 +104,21 @@ func (c *modelCounter) give(cost TokenCost) {
 	c.tokens.Output = max(c.tokens.Output-cost.Output, 0)
 }
 
+// Cap is one limit and what set it; Limit means nothing when BoundBy is CapUnlimited.
+type Cap struct {
+	Limit   int64
+	BoundBy CapSource
+}
+
+// Caps is what a model's next request would be judged against.
+type Caps struct {
+	Concurrency  Cap
+	InputTokens  Cap
+	OutputTokens Cap
+
+	NoLiveWeight bool
+}
+
 // waiter is one blocked Acquire; its reason is what a timed-out wait reports. See capacity.md, "The queue".
 type waiter struct {
 	model     string
@@ -151,6 +166,8 @@ type LimiterSnapshot struct {
 	EnforcedByModel                  map[string]Enforced
 	ConfiguredMaxConcurrentRequests  int64
 	ConfiguredMaxInputTokensInFlight int64
+	QueuedBytes                      int64
+	ConfiguredMaxQueuedBytes         int64
 }
 
 func NewGatewayLimiter(cfg GatewayConfig) *GatewayLimiter {
@@ -174,6 +191,8 @@ func (l *GatewayLimiter) Snapshot() LimiterSnapshot {
 		EnforcedByModel:                  make(map[string]Enforced, len(l.models)),
 		ConfiguredMaxConcurrentRequests:  l.cfg.MaxConcurrent,
 		ConfiguredMaxInputTokensInFlight: l.cfg.MaxInputTokens,
+		QueuedBytes:                      l.queuedBytes,
+		ConfiguredMaxQueuedBytes:         l.cfg.MaxQueuedBytes,
 	}
 	for model, counter := range l.models {
 		snapshot.ByModel[model] = InFlight{Requests: counter.inFlight, InputTokens: counter.tokens.Input, OutputTokens: counter.tokens.Output}
@@ -190,6 +209,14 @@ func (l *GatewayLimiter) Snapshot() LimiterSnapshot {
 		snapshot.Total.QueuedOutputTokens += blocked.cost.Output
 	}
 	return snapshot
+}
+
+// Caps reads the limits a request for the model would meet now and records nothing in the limiter.
+func (l *GatewayLimiter) Caps(model string, capacity ModelCapacity) Caps {
+	model = strings.TrimSpace(model)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.admissionFor(model, TokenCost{}, capacity).caps()
 }
 
 // AcquireForModel takes one request's input tokens and its reserved output tokens, the same cost a host is later charged.
