@@ -73,8 +73,8 @@ type mlExecuteFunc func(ctx context.Context, model, escrowID string, body []byte
 // similarity pass threshold (long-poll snapshot first, chain fallback).
 // vocabularySizes bounds enforced token ids by the model's vocab before the replay reaches the ML node.
 // voteFalseOnFetchFailure converts executor-attributable payload failures into
-// Valid:false instead of abandoning the attempt. tapeMode is TapeVote, TapeShadow,
-// TapeEnforce or TapeOff.
+// Valid:false instead of abandoning the attempt. tapeMode is TapeVote, TapeShadow
+// or TapeOff.
 func NewValidator(
 	br bridge.MainnetBridge,
 	recorder PayloadAuthClient,
@@ -150,6 +150,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, observability.Classify(observability.ReasonOriginalParseErr, observability.WhereRuntimeValidate, fmt.Errorf("parse original response: %w", err))
 	}
 
+	logprobsMode := v.chainParams.LogprobsMode()
 	result, err := commonvalidation.ExecuteValidationWithPolicy(
 		ctx,
 		inferenceID,
@@ -159,7 +160,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			return v.executeMLRequest(ctx, req.Model, req.EscrowID, body)
 		},
 		req.InputTokens, req.OutputTokens,
-		v.chainParams.LogprobsMode(),
+		logprobsMode,
 		v.vocabularySizes.Resolve(ctx, epochID, req.Model),
 		commonvalidation.DefaultShortOutputScoringPolicy.ForModel(req.Model),
 	)
@@ -173,7 +174,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			fmt.Errorf("evaluate validation result: %w", err))
 	}
 	verdict := &devshardpkg.ValidateResult{Valid: valid}
-	v.judgeTape(req, inferenceID, promptPayload, responsePayload, result, verdict)
+	v.judgeTape(req, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
 	return verdict, nil
 }
 

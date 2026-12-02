@@ -19,11 +19,6 @@ import (
 // not the winner. The design and its measurements:
 // devshard/docs/proposals/tape-validation.md.
 
-const (
-	eulerGamma  = 0.5772156649015329
-	gumbelSigma = 1.2825498301618641 // pi / sqrt(6)
-)
-
 // tapeLogprobsMode is the logprobs mode the tape is read in: the logprobs the
 // engine sampled from, after the temperature, the cuts, the penalties and the
 // masks of the request.
@@ -33,40 +28,23 @@ const tapeLogprobsMode = "processed_logprobs"
 // sampler masked out.
 const maskedLogprob = -9000.0
 
-// samplingEps is vLLM's bound below which a temperature is greedy.
-const samplingEps = 1e-5
+// minTemperature: vLLM samples a temperature under 0.01 at 0.01, and only a
+// temperature of 0 greedily.
+const minTemperature = 0.01
 
 // ErrTapeUnjudged marks an answer whose tape the validator cannot judge. It is
 // not a verdict on the executor.
 var ErrTapeUnjudged = errors.New("tape not judged")
 
-// modelVocab is the width of the logits of each served model, config.json
-// vocab_size; torch's noise layout depends on it.
-var modelVocab = map[string]int{
-	"deepseek-ai/DeepSeek-V4-Flash-0731": 129280,
-	"zai-org/GLM-5.3-Flash":              154880,
-	"MiniMaxAI/MiniMax-M2.7":             200064,
-	"Qwen/Qwen3-0.6B":                    151936,
-	"Qwen/Qwen3-4B-Instruct-2507":        151936,
-	"Qwen/Qwen2.5-1.5B-Instruct":         151936,
-	"Qwen/Qwen2.5-7B-Instruct":           152064,
-}
-
 // TapeSignals summarise one answer. Count is the number of positions whose
 // token is not the argmax of logprob + noise among the tokens the replay
-// returned, MaxGap and SumGap the score gaps of those positions. A greedy
-// answer has no noise: Count is the positions whose token is not the most
-// likely one and the gaps are in logprob.
-//
-// Z sums the Gumbel residual noise(x) + logprob(x). Z, MeanR and the gaps are
-// reported, not judged.
+// returned, MaxGap the largest score gap of those positions; it is reported,
+// not judged. A greedy answer has no noise: Count is the positions whose token
+// is not the most likely one and the gap is in logprob.
 type TapeSignals struct {
 	Steps  int     `json:"steps"`
-	MeanR  float64 `json:"mean_r"`
-	Z      float64 `json:"z"`
 	Count  int     `json:"count"`
 	MaxGap float64 `json:"max_gap"`
-	SumGap float64 `json:"sum_gap"`
 	// Masked positions are counted off the winner but not scored: the
 	// replaying engine masked the answer's token out of its own cut.
 	Masked int `json:"masked,omitempty"`
@@ -90,30 +68,12 @@ var tapeThresholds = map[string]TapeThresholds{
 	"Qwen/Qwen2.5-7B-Instruct":           {FlipRate: 0.02},
 }
 
-// TapeThresholdsFor returns the model's thresholds and whether it has any.
-func TapeThresholdsFor(model string) (TapeThresholds, bool) {
-	t, ok := tapeThresholds[model]
-	return t, ok
-}
-
-// TapeSettings are an operator's settings on top of the built-in tables: the
-// honest share and the width of the logits by model name, and the limit on the
-// end of an answer in logits (zero keeps the built-in one). A nil
-// *TapeSettings is the built-in tables.
+// TapeSettings are an operator's settings on top of the built-in table: the
+// honest share by model name, and the limit on the end of an answer in logits
+// (zero keeps the built-in one). A nil *TapeSettings is the built-in table.
 type TapeSettings struct {
 	FlipRates   map[string]float64
-	Vocabs      map[string]int
 	EndGapLimit float64
-}
-
-func (s *TapeSettings) vocab(model string) (int, bool) {
-	if s != nil {
-		if vocab, ok := s.Vocabs[model]; ok {
-			return vocab, true
-		}
-	}
-	vocab, ok := modelVocab[model]
-	return vocab, ok
 }
 
 func (s *TapeSettings) thresholds(model string) (TapeThresholds, bool) {
@@ -122,7 +82,8 @@ func (s *TapeSettings) thresholds(model string) (TapeThresholds, bool) {
 			return TapeThresholds{FlipRate: rate}, true
 		}
 	}
-	return TapeThresholdsFor(model)
+	t, ok := tapeThresholds[model]
+	return t, ok
 }
 
 func (s *TapeSettings) endLimit() float64 {
@@ -145,53 +106,50 @@ func (t TapeThresholds) Pass(s TapeSignals) bool {
 // logprobs[t] maps a token to its logprob at position t and includes the
 // answer's own token out[t]. A greedy answer has no tape: its token must be
 // the most likely one.
-func ScoreTape(logprobs []map[int]float64, out []int, seed uint64, vocab int, greedy bool) TapeSignals {
-	var s TapeSignals
-	var sumR float64
-	scored := 0
+func ScoreTape(logprobs []map[int]float64, out []int, seed uint64, greedy bool) TapeSignals {
+	s := TapeSignals{Steps: len(out)}
 	for t, x := range out {
-		scoreX, ok := logprobs[t][x]
-		if !ok || scoreX <= maskedLogprob {
+		gap, masked := lag(logprobs[t], x, seed, uint32(t), greedy)
+		switch {
+		case masked:
 			s.Count++
 			s.Masked++
+		case gap > 0:
+			s.Count++
+			s.MaxGap = math.Max(s.MaxGap, gap)
+		}
+	}
+	return s
+}
+
+// lag is how far token x sits behind the best other candidate of its position
+// under the seed's noise, zero when it is the winner, and whether the engine
+// masked x out of its sampler.
+func lag(candidates map[int]float64, x int, seed uint64, step uint32, greedy bool) (float64, bool) {
+	scoreX, ok := candidates[x]
+	if !ok || scoreX <= maskedLogprob {
+		return 0, true
+	}
+	if !greedy {
+		scoreX += TapeNoise(seed, step, x)
+	}
+	gap := 0.0
+	for token, score := range candidates {
+		if token == x || score <= maskedLogprob {
 			continue
 		}
 		if !greedy {
-			noise := TapeNoise(seed, uint32(t), vocab, x)
-			sumR += noise + scoreX
-			scoreX += noise
-			scored++
+			score += TapeNoise(seed, step, token)
 		}
-		best := math.Inf(-1)
-		for token, score := range logprobs[t] {
-			if token == x || score <= maskedLogprob {
-				continue
-			}
-			if !greedy {
-				score += TapeNoise(seed, uint32(t), vocab, token)
-			}
-			best = math.Max(best, score)
-		}
-		if best > scoreX {
-			s.Count++
-			s.SumGap += best - scoreX
-			s.MaxGap = math.Max(s.MaxGap, best-scoreX)
-		}
+		gap = math.Max(gap, score-scoreX)
 	}
-	s.Steps = len(out)
-	if scored > 0 {
-		n := float64(scored)
-		s.MeanR = sumR / n
-		s.Z = (sumR - eulerGamma*n) / (gumbelSigma * math.Sqrt(n))
-	}
-	return s
+	return gap, false
 }
 
 // TapeResult holds the signals of an answer scored on its tape and what the
 // request asked of the sampler: a share that drifts with one of these is seen
 // in the log without the ML node's own.
 type TapeResult struct {
-	Model   string
 	Signals TapeSignals
 	// Temperature, TopP and TopK are the request's own, nil when it leaves
 	// them to the model's defaults.
@@ -233,41 +191,14 @@ func (r TapeResult) EndPasses() bool {
 	return r.End == "" || r.EndGap <= r.EndLimit
 }
 
-// endGap is how far token x sits behind the best other candidate of its
-// position, zero when it is the winner.
-func endGap(candidates map[int]float64, x int, seed uint64, step uint32, vocab int, greedy bool) float64 {
-	scoreX, ok := candidates[x]
-	if !ok || scoreX <= maskedLogprob {
-		return endGapCeiling
-	}
-	if !greedy {
-		scoreX += TapeNoise(seed, step, vocab, x)
-	}
-	gap := 0.0
-	for token, score := range candidates {
-		if token == x || score <= maskedLogprob {
-			continue
-		}
-		if !greedy {
-			score += TapeNoise(seed, step, vocab, token)
-		}
-		gap = math.Max(gap, score-scoreX)
-	}
-	return gap
-}
-
 // TapeOfReplay scores a stored answer on its tape from the response of the
 // replay the logprob comparison made for it: no further call to the engine.
 // replayResponse is ValidationResult.GetValidationResponseBytes, logprobsMode
-// the mode the replay was made in. An answer the validator cannot judge
-// returns ErrTapeUnjudged with the cause.
-func TapeOfReplay(inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
-	return TapeOfReplayWith(nil, inferenceID, promptPayload, responsePayload, replayResponse, logprobsMode)
-}
-
-// TapeOfReplayWith is TapeOfReplay under an operator's settings.
-func TapeOfReplayWith(settings *TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
-	if logprobsMode != tapeLogprobsMode {
+// the mode the replay was made in, settings the operator's (nil for the
+// built-in table). An answer the validator cannot judge returns
+// ErrTapeUnjudged with the cause.
+func TapeOfReplay(settings *TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
+	if !processedLogprobs(logprobsMode) {
 		return nil, unjudged("logprobs mode %q is not %s", logprobsMode, tapeLogprobsMode)
 	}
 	modified, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, validationReplaySeed(inferenceID), logprobsMode)
@@ -298,10 +229,9 @@ func TapeOfReplayWith(settings *TapeSettings, inferenceID string, promptPayload,
 	if request.Seed == nil || *request.Seed < 0 || *request.Seed >= 1<<63 || *request.Seed != math.Trunc(*request.Seed) {
 		return nil, unjudged("seed is not a whole non-negative number")
 	}
-	vocab, known := settings.vocab(request.Model)
 	thresholds, calibrated := settings.thresholds(request.Model)
-	if !known || !calibrated {
-		return nil, unjudged("no noise layout or thresholds for model %q", request.Model)
+	if !calibrated {
+		return nil, unjudged("no thresholds for model %q", request.Model)
 	}
 
 	original, err := UnmarshalResponsePayload(responsePayload)
@@ -344,10 +274,9 @@ func TapeOfReplayWith(settings *TapeSettings, inferenceID string, promptPayload,
 			}
 		}
 	}
-	greedy := request.Temperature != nil && *request.Temperature < samplingEps
+	greedy := request.Temperature != nil && *request.Temperature == 0
 	result := &TapeResult{
-		Model:       request.Model,
-		Signals:     ScoreTape(logprobs, out, uint64(*request.Seed), vocab, greedy),
+		Signals:     ScoreTape(logprobs, out, uint64(*request.Seed), greedy),
 		Temperature: request.Temperature,
 		TopP:        request.TopP,
 		TopK:        request.TopK,
@@ -382,12 +311,16 @@ func TapeOfReplayWith(settings *TapeSettings, inferenceID string, promptPayload,
 		if result.End == "appended" {
 			step = len(out)
 		}
-		// Processed logprobs are logits over the temperature.
+		// Processed logprobs are logits over the temperature the engine sampled at.
 		scale := 1.0
 		if request.Temperature != nil && !greedy {
-			scale = *request.Temperature
+			scale = math.Max(*request.Temperature, minTemperature)
 		}
-		result.EndGap = math.Min(endGap(endCandidates, end, uint64(*request.Seed), uint32(step), vocab, greedy)*scale, endGapCeiling)
+		gap, masked := lag(endCandidates, end, uint64(*request.Seed), uint32(step), greedy)
+		result.EndGap = math.Min(gap*scale, endGapCeiling)
+		if masked {
+			result.EndGap = endGapCeiling
+		}
 	}
 	return result, nil
 }

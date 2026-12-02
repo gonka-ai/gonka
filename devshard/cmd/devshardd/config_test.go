@@ -174,7 +174,7 @@ func TestLoadRuntimeConfig_PayloadZstdDefaultAndOverride(t *testing.T) {
 }
 
 func TestLoadTapeSettings(t *testing.T) {
-	for _, key := range []string{"DEVSHARD_TAPE_FLIP_RATES", "DEVSHARD_TAPE_VOCABS", "DEVSHARD_TAPE_END_GAP_LIMIT"} {
+	for _, key := range []string{"DEVSHARD_TAPE_FLIP_RATES", "DEVSHARD_TAPE_END_GAP_LIMIT"} {
 		t.Setenv(key, "")
 	}
 	settings, err := loadTapeSettings()
@@ -183,26 +183,27 @@ func TestLoadTapeSettings(t *testing.T) {
 	}
 
 	t.Setenv("DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=0.05, Qwen/Qwen3-4B-Thinking-2507=0.06")
-	t.Setenv("DEVSHARD_TAPE_VOCABS", "Qwen/Qwen3-8B=151936")
 	t.Setenv("DEVSHARD_TAPE_END_GAP_LIMIT", "12")
 	settings, err = loadTapeSettings()
 	if err != nil {
 		t.Fatalf("loadTapeSettings: %v", err)
 	}
-	if settings.FlipRates["Qwen/Qwen3-8B"] != 0.05 || settings.FlipRates["Qwen/Qwen3-4B-Thinking-2507"] != 0.06 ||
-		settings.Vocabs["Qwen/Qwen3-8B"] != 151936 || settings.EndGapLimit != 12 {
+	if settings.FlipRates["Qwen/Qwen3-8B"] != 0.05 || settings.FlipRates["Qwen/Qwen3-4B-Thinking-2507"] != 0.06 || settings.EndGapLimit != 12 {
 		t.Fatalf("settings got %+v", settings)
 	}
 
-	for key, value := range map[string]string{
-		"DEVSHARD_TAPE_FLIP_RATES":    "Qwen/Qwen3-8B=5",
-		"DEVSHARD_TAPE_VOCABS":        "Qwen/Qwen3-8B",
-		"DEVSHARD_TAPE_END_GAP_LIMIT": "-1",
+	for _, refused := range [][2]string{
+		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=5"},
+		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B=NaN"},
+		{"DEVSHARD_TAPE_FLIP_RATES", "Qwen/Qwen3-8B"},
+		{"DEVSHARD_TAPE_END_GAP_LIMIT", "-1"},
+		{"DEVSHARD_TAPE_END_GAP_LIMIT", "NaN"},
+		{"DEVSHARD_TAPE_END_GAP_LIMIT", "Inf"},
 	} {
-		t.Run("refuses "+key, func(t *testing.T) {
-			t.Setenv(key, value)
+		t.Run("refuses "+refused[0]+"="+refused[1], func(t *testing.T) {
+			t.Setenv(refused[0], refused[1])
 			if _, err := loadTapeSettings(); err == nil {
-				t.Fatalf("%s=%q accepted", key, value)
+				t.Fatalf("%s=%q accepted", refused[0], refused[1])
 			}
 		})
 	}
@@ -216,7 +217,7 @@ func TestLoadRuntimeConfig_TapeValidationMode(t *testing.T) {
 		{env: "", want: "vote"},
 		{env: "vote", want: "vote"},
 		{env: "shadow", want: "shadow"},
-		{env: "enforce", want: "enforce"},
+		{env: "enforce", wantErr: true},
 		{env: "off", want: "off"},
 		{env: "on", wantErr: true},
 	} {

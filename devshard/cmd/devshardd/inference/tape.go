@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"errors"
 	"fmt"
 
 	commonvalidation "common/validation"
@@ -9,7 +8,8 @@ import (
 	"devshard/logging"
 )
 
-// How the tape of an answer takes part in a validation (DEVSHARD_TAPE_VALIDATION).
+// How the tape of an answer takes part in a validation (DEVSHARD_TAPE_VALIDATION);
+// devshard/docs/proposals/tape-validation.md.
 const (
 	// TapeVote: the tape casts the vote in place of the logprob distance; an
 	// answer it cannot judge, and a rejection that is not about the distance,
@@ -17,8 +17,6 @@ const (
 	TapeVote = "vote"
 	// TapeShadow: the logprob comparison votes, the tape is logged beside it.
 	TapeShadow = "shadow"
-	// TapeEnforce: an answer off its tape is voted invalid as well.
-	TapeEnforce = "enforce"
 	// TapeOff: the tape is not scored.
 	TapeOff = "off"
 )
@@ -26,23 +24,21 @@ const (
 // TapeSettings are the operator's per-model settings of the tape.
 type TapeSettings = commonvalidation.TapeSettings
 
-// SetTapeSettings replaces the built-in tables' entries with the operator's.
+// SetTapeSettings replaces the built-in table's entries with the operator's.
 func (v *Validator) SetTapeSettings(settings *TapeSettings) { v.tapeSettings = settings }
 
 // judgeTape scores the answer on its tape from the replay the logprob
 // comparison made, which costs the ML node nothing, and logs what it finds
 // beside the comparison's verdict. In TapeVote the tape's verdict replaces the
-// logprob distance verdict. In TapeEnforce a verdict that the comparison left
-// valid turns invalid when the answer is off the tape. An answer the tape
-// cannot judge keeps the comparison's vote in every mode.
+// logprob distance verdict. An answer the tape cannot judge keeps the
+// comparison's vote.
 func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID string, promptPayload, responsePayload []byte,
-	result commonvalidation.ValidationResult, verdict *devshardpkg.ValidateResult) {
-	if v.tapeMode != TapeVote && v.tapeMode != TapeShadow && v.tapeMode != TapeEnforce {
+	logprobsMode string, result commonvalidation.ValidationResult, verdict *devshardpkg.ValidateResult) {
+	if v.tapeMode != TapeVote && v.tapeMode != TapeShadow {
 		return
 	}
 	fields := []any{"subsystem", "validation", "inferenceId", inferenceID, "executor", req.ExecutorAddress,
 		"model", req.Model, "mode", v.tapeMode, "comparison", verdict.Valid}
-	outcome, valid := "pass", true
 	defer func() {
 		if r := recover(); r != nil {
 			fields = append(fields, "tape", "error", "cause", fmt.Sprintf("panic: %v", r))
@@ -50,24 +46,21 @@ func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID strin
 		logging.Info("tape validation", append(fields, "voted", verdict.Valid)...)
 	}()
 
-	tape, err := commonvalidation.TapeOfReplayWith(v.tapeSettings, inferenceID, promptPayload, responsePayload,
-		result.GetValidationResponseBytes(), v.chainParams.LogprobsMode())
+	tape, err := commonvalidation.TapeOfReplay(v.tapeSettings, inferenceID, promptPayload, responsePayload,
+		result.GetValidationResponseBytes(), logprobsMode)
 	if err != nil {
-		outcome = "error"
-		if errors.Is(err, commonvalidation.ErrTapeUnjudged) {
-			outcome = "unjudged"
-		}
-		fields = append(fields, "tape", outcome, "cause", err.Error())
+		fields = append(fields, "tape", "unjudged", "cause", err.Error())
 		return
 	}
-	signals := tape.Signals
+	outcome := "pass"
 	switch {
 	case !tape.Pass():
-		outcome, valid = "fail", false
+		outcome = "fail"
 	case !tape.EndPasses():
-		outcome, valid = "end", false
+		outcome = "end"
 	}
-	details := []any{"steps", signals.Steps, "count", signals.Count, "max_gap", signals.MaxGap, "z", signals.Z}
+	signals := tape.Signals
+	details := []any{"steps", signals.Steps, "count", signals.Count, "max_gap", signals.MaxGap}
 	if signals.Masked > 0 {
 		details = append(details, "masked", signals.Masked)
 	}
@@ -94,12 +87,12 @@ func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID strin
 	if tape.End != "" {
 		details = append(details, "end", tape.End, "end_gap", tape.EndGap)
 	}
-	fields = append(fields, "tape", outcome, "tape_valid", valid, "agree", valid == verdict.Valid)
+	fields = append(fields, "tape", outcome)
 	fields = append(fields, details...)
 	// The tape replaces only the logprob distance verdict: a rejection for usage,
 	// min_tokens, a stop token or an output check stays final.
 	_, distanceVerdict := result.(*commonvalidation.SimilarityValidationResult)
-	if v.tapeMode == TapeVote && distanceVerdict && verdict.Valid != valid || v.tapeMode == TapeEnforce && verdict.Valid && !valid {
+	if valid := outcome == "pass"; v.tapeMode == TapeVote && distanceVerdict && verdict.Valid != valid {
 		verdict.Valid = valid
 		if !valid {
 			verdict.Reason = "tape_" + outcome

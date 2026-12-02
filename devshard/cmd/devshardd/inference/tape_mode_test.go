@@ -127,7 +127,7 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
 	v, req := tapeModeValidator(TapeVote, engine)
-	v.SetTapeSettings(&TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}, Vocabs: map[string]int{"other/model": 151936}})
+	v.SetTapeSettings(&TapeSettings{FlipRates: map[string]float64{"other/model": 0.05}})
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)
@@ -160,40 +160,6 @@ func TestValidator_TapeShadowDoesNotChangeTheVote(t *testing.T) {
 	require.True(t, verdict.Valid)
 	require.Empty(t, verdict.Reason)
 	require.Equal(t, 1, engine.replays)
-}
-
-func TestValidator_TapeEnforceVotesAnAnswerOffItsTapeInvalid(t *testing.T) {
-	engine := newTapeModeEngine(offTheTape)
-	v, req := tapeModeValidator(TapeEnforce, engine)
-	verdict, err := v.Validate(context.Background(), req)
-	require.NoError(t, err)
-	require.False(t, verdict.Valid)
-	require.Equal(t, "tape_fail", verdict.Reason)
-	require.Equal(t, 1, engine.replays)
-
-	honest := newTapeModeEngine(onTheTape)
-	v, req = tapeModeValidator(TapeEnforce, honest)
-	verdict, err = v.Validate(context.Background(), req)
-	require.NoError(t, err)
-	require.True(t, verdict.Valid)
-	require.Empty(t, verdict.Reason)
-}
-
-// What the tape cannot judge keeps the vote of the logprob comparison.
-func TestValidator_TapeEnforceKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
-	engine := newTapeModeEngine(offTheTape)
-	engine.model = "other/model"
-	v, req := tapeModeValidator(TapeEnforce, engine)
-	verdict, err := v.Validate(context.Background(), req)
-	require.NoError(t, err)
-	require.True(t, verdict.Valid)
-
-	raw := newTapeModeEngine(offTheTape)
-	v, req = tapeModeValidator(TapeEnforce, raw)
-	v.chainParams = stubChainParams{}
-	verdict, err = v.Validate(context.Background(), req)
-	require.NoError(t, err)
-	require.True(t, verdict.Valid)
 }
 
 func TestValidator_TapeOffIsTheLogprobComparisonAlone(t *testing.T) {

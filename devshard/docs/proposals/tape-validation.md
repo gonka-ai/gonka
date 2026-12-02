@@ -26,6 +26,8 @@ torch draws the exponential noise of a request with its own seed from a CUDA Phi
 - thread `i` writes the four values of the block `(step, 0, i, 0)` under the key `(seed_lo, seed_hi)` to elements `i`, `i+stride`, `i+2*stride`, `i+3*stride`, with `stride = 256 * blocks`;
 - vLLM samples `argmax p_i / q_i` over the kept tokens, which is `argmax (logprob_i + noise_i)` with `noise_i = -ln(q_i)`.
 
+The stride is not shorter than the row, so element `i` is the first value of thread `i`: the noise of a token does not depend on the width of the logits.
+
 `TorchExponential` and `TapeNoise` recompute these values in Go. They are checked against torch's own (`testdata/torch_exponential_100000.json`). torch's last step is a fast-math logarithm, so the values differ from its own in the last bits.
 
 This is the layout of a GPU that holds all blocks of the launch at once. A card with fewer resident blocks writes the ids past its own stride from other words: an H20 holds 624 of the 782 blocks MiniMax-M2.7 needs. Honest answers of such a card are up to about a percent of positions further off the winner. The thresholds carry that with the other differences between nodes. The validator keeps the one layout: a table of cards would have to be updated on every validator for each new card.
@@ -35,12 +37,9 @@ This is the layout of a GPU that holds all blocks of the launch at once. A card 
 For every position the replay returns the processed logprobs of the answer's token and of the five most likely tokens. A position is off the winner (a flip) when another candidate has a larger `logprob + noise`.
 
 - A token the validator's sampler masked out counts as a flip.
-- A request at temperature 0 has no noise: its token must be the most likely one.
+- A request at temperature 0 has no noise: its token must be the most likely one. vLLM samples a temperature under 0.01 at 0.01, noise included.
 
-`TapeSignals` also carries the largest and the summed gap of the flips, and the Gumbel residual `Z`. They are logged and not judged:
-
-- `Z` sits below the Gumbel mean by a drift that depends on the model, the hardware and the temperature; the square root in it turns that drift into false failures as the answer grows.
-- The gap is in the units of the processed logprobs, so it grows as `1/T`: an honest answer at temperature 0.1 has a median largest gap of 12.7 and up to 48, against 1.3 and 4.5 at temperature 1. Between nodes that render a prompt or apply a grammar differently a few positions sit tens of units off while the share stays where it is. Over 1010 DeepSeek answers the logprob comparison passed, a bound of 7 on the gap failed 34 %; the share alone fails 2.9 %.
+`TapeSignals` also carries the largest gap of the flips. It is logged and not judged. The gap is in the units of the processed logprobs, so it grows as `1/T`: an honest answer at temperature 0.1 has a median largest gap of 12.7 and up to 48, against 1.3 and 4.5 at temperature 1. Between nodes that render a prompt or apply a grammar differently a few positions sit tens of units off while the share stays where it is. Over 1010 DeepSeek answers the logprob comparison passed, a bound of 7 on the gap failed 34 %; the share alone fails 2.9 %.
 
 ### Verdict (`TapeThresholds.Pass`)
 
@@ -69,7 +68,7 @@ Where the answer ends is read from the validator's replay, not from the stored `
 - or the answer carries no end token and the engine closes it with its own (`end=appended`);
 - or the replay runs to the token limit, and there is no end to judge.
 
-In the first two cases the answer fails when the ending token is more than `endGapLimit` = 10 logits behind the winner of its position. The gap is multiplied by the temperature, because processed logprobs are logits over the temperature.
+In the first two cases the answer fails when the ending token is more than `endGapLimit` = 10 logits behind the winner of its position, or when the validator's sampler masked it out. The gap is multiplied by the temperature, because processed logprobs are logits over the temperature.
 
 Qwen3-0.6B on one RTX 3090, executor and validator one engine: over 515 honest answers the end token is at most 0.10 behind. Over 648 answers cut at 64 tokens under a sampler with no top_k or top_p it is 9 to 48 behind, three of them under the limit. Under a top_k or top_p the sampler does not hold the end token at the cut at all (432 answers of 432).
 
@@ -77,8 +76,8 @@ Qwen3-0.6B on one RTX 3090, executor and validator one engine: over 515 honest a
 
 The comparison's verdict stands (`ErrTapeUnjudged`) for:
 
-- a logprobs mode other than `processed_logprobs`, beam search, tokens forced by the request itself;
-- a model without a vocabulary size or a threshold;
+- raw logprobs, beam search, tokens forced by the request itself;
+- a model without a threshold;
 - no replay response: the comparison failed before the replay, or passed on the engine's 4xx;
 - a replay shorter than the answer, or one that returns another token.
 
@@ -90,29 +89,26 @@ The comparison's verdict stands (`ErrTapeUnjudged`) for:
 |---|---|
 | `vote` (default) | the tape, in place of the logprob distance |
 | `shadow` | the logprob comparison; the tape is only logged |
-| `enforce` | both must pass |
 | `off` | the logprob comparison alone |
 
 In `vote` the tape replaces only the distance verdict (`SimilarityValidationResult`). A rejection for usage, `min_tokens`, a stop token or an output check stays final, whatever the tape says.
 
 ### Settings
 
-The tables above are built in. An operator sets other models, or other values, from the environment; the join compose files pass these to `versiond`, so they are set in `config.env`.
+The table above is built in. An operator sets other models, or other values, from the environment; the join compose files pass these to `versiond`, so they are set in `config.env`.
 
 | variable | value |
 |---|---|
 | `DEVSHARD_TAPE_FLIP_RATES` | `model=p0`, separated by commas |
-| `DEVSHARD_TAPE_VOCABS` | `model=vocab_size` (the width of the logits, `config.json`), separated by commas |
 | `DEVSHARD_TAPE_END_GAP_LIMIT` | the end limit in logits |
 
-A model is judged when it has both a vocabulary size and a share, built in or set. For a testnet:
+A model is judged when it has a share, built in or set. For a testnet:
 
     DEVSHARD_TAPE_FLIP_RATES=Qwen/Qwen3-8B=0.05,Qwen/Qwen3-4B-Thinking-2507=0.05
-    DEVSHARD_TAPE_VOCABS=Qwen/Qwen3-8B=151936,Qwen/Qwen3-4B-Thinking-2507=151936
 
 ### Log
 
-Every mode but `off` writes one `tape validation` line per validation: `comparison` (the comparison's verdict), `tape` (`pass`, `fail`, `end`, `unjudged`, `error`), `tape_valid`, `agree`, `steps`, `count`, `max_gap`, `z`, the request's `temperature` / `top_p` / `top_k` / `grammar`, `finish`, `replay_past`, `end`, `end_gap`, `voted` (the vote).
+Every mode but `off` writes one `tape validation` line per validation: `mode`, `comparison` (the comparison's verdict), `tape` (`pass`, `fail`, `end`, `unjudged`, `error`), `steps`, `count`, `max_gap`, the request's `temperature` / `top_p` / `top_k` / `grammar`, `finish`, `replay_past`, `end`, `end_gap`, `voted` (the vote).
 
 ## Why it works
 
@@ -148,7 +144,7 @@ DeepSeek-V4-Flash-0731 on live engines through the Go path (executor: `ModifyReq
 
 ## Limits
 
-- A short answer gives the share little to judge: an answer of one token always passes.
+- A short answer gives the share little to judge: at a share of 0.08 an answer of one token always passes, and one of ten tokens passes with three flips.
 - An answer cut where its end token is within the limit passes.
 - When the replay does not return the answer's tokens, the check does not judge the answer.
 - Each answer is judged on its own, so that the other hosts of a challenge recompute the vote from the answer.

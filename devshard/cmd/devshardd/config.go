@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -153,9 +154,9 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 
 	tapeMode := envOr("DEVSHARD_TAPE_VALIDATION", inference.TapeVote)
 	switch tapeMode {
-	case inference.TapeVote, inference.TapeShadow, inference.TapeEnforce, inference.TapeOff:
+	case inference.TapeVote, inference.TapeShadow, inference.TapeOff:
 	default:
-		return runtimeConfig{}, fmt.Errorf("DEVSHARD_TAPE_VALIDATION: unknown mode %q (vote, shadow, enforce, off)", tapeMode)
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_TAPE_VALIDATION: unknown mode %q (vote, shadow, off)", tapeMode)
 	}
 	tapeSettings, err := loadTapeSettings()
 	if err != nil {
@@ -293,51 +294,33 @@ func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 	return kr, nil
 }
 
-// loadTapeSettings reads the operator's settings of the tape: lists of
-// model=value separated by commas, and the limit on the end of an answer.
-// Nothing set is the built-in tables.
+// loadTapeSettings reads the operator's settings of the tape: the honest share
+// by model as model=share separated by commas, and the limit on the end of an
+// answer in logits. Nothing set is the built-in table.
 //
 //	DEVSHARD_TAPE_FLIP_RATES=Qwen/Qwen3-8B=0.05,Qwen/Qwen3-4B-Thinking-2507=0.05
-//	DEVSHARD_TAPE_VOCABS=Qwen/Qwen3-8B=151936,Qwen/Qwen3-4B-Thinking-2507=151936
 //	DEVSHARD_TAPE_END_GAP_LIMIT=10
 func loadTapeSettings() (*inference.TapeSettings, error) {
-	settings := &inference.TapeSettings{}
 	rates, err := modelValues("DEVSHARD_TAPE_FLIP_RATES")
 	if err != nil {
 		return nil, err
 	}
+	settings := &inference.TapeSettings{FlipRates: map[string]float64{}}
 	for model, value := range rates {
 		rate, err := strconv.ParseFloat(value, 64)
-		if err != nil || rate <= 0 || rate >= 1 {
+		if err != nil || !(rate > 0 && rate < 1) {
 			return nil, fmt.Errorf("DEVSHARD_TAPE_FLIP_RATES: %s=%q is not a share between 0 and 1", model, value)
-		}
-		if settings.FlipRates == nil {
-			settings.FlipRates = map[string]float64{}
 		}
 		settings.FlipRates[model] = rate
 	}
-	vocabs, err := modelValues("DEVSHARD_TAPE_VOCABS")
-	if err != nil {
-		return nil, err
-	}
-	for model, value := range vocabs {
-		vocab, err := strconv.Atoi(value)
-		if err != nil || vocab <= 0 {
-			return nil, fmt.Errorf("DEVSHARD_TAPE_VOCABS: %s=%q is not a vocabulary size", model, value)
-		}
-		if settings.Vocabs == nil {
-			settings.Vocabs = map[string]int{}
-		}
-		settings.Vocabs[model] = vocab
-	}
 	if value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_END_GAP_LIMIT")); value != "" {
 		limit, err := strconv.ParseFloat(value, 64)
-		if err != nil || limit <= 0 {
+		if err != nil || !(limit > 0) || math.IsInf(limit, 0) {
 			return nil, fmt.Errorf("DEVSHARD_TAPE_END_GAP_LIMIT: %q is not a positive number of logits", value)
 		}
 		settings.EndGapLimit = limit
 	}
-	if settings.FlipRates == nil && settings.Vocabs == nil && settings.EndGapLimit == 0 {
+	if len(settings.FlipRates) == 0 && settings.EndGapLimit == 0 {
 		return nil, nil
 	}
 	return settings, nil
