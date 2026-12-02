@@ -27,7 +27,36 @@ func NewMempool() *Mempool {
 func (m *Mempool) Add(entry MempoolEntry) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.entries[types.TxHash(entry.Tx)] = entry
+	hash := types.TxHash(entry.Tx)
+	if previous := m.entries[hash]; entry.ProposedAt == 0 && previous.ProposedAt != 0 {
+		return
+	}
+	m.entries[hash] = entry
+}
+
+func (m *Mempool) recoveryTxs(inferenceID uint64, receipt []byte) (matches []*types.DevshardTx, confirm, finish *types.DevshardTx) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var confirmLocal bool
+	for _, entry := range m.entries {
+		tx := entry.Tx
+		if cs := tx.GetConfirmStart(); cs != nil && cs.InferenceId == inferenceID {
+			matches = append(matches, tx)
+			local := entry.ProposedAt != 0
+			if (len(receipt) != 0 && bytes.Equal(receipt, cs.ExecutorSig) || len(receipt) == 0 && local) &&
+				(confirm == nil || !confirmLocal && local) {
+				confirm = tx
+				confirmLocal = local
+			}
+		}
+		if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == inferenceID {
+			matches = append(matches, tx)
+			if entry.ProposedAt != 0 {
+				finish = tx
+			}
+		}
+	}
+	return matches, confirm, finish
 }
 
 // RemoveIncluded removes entries whose tx matches any tx in the diff (by hash).

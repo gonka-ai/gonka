@@ -407,13 +407,13 @@ func TestCheckPayloadPassesHonestCatchUp(t *testing.T) {
 }
 
 func TestDevshardTxsFromBytesCap(t *testing.T) {
-	data := make([][]byte, types.MaxDecodedTxs+1)
+	data := make([][]byte, types.MaxTxListSize+1)
 	_, err := DevshardTxsFromBytes(data)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 
-	txs, err := DevshardTxsFromBytes(data[:types.MaxDecodedTxs])
+	txs, err := DevshardTxsFromBytes(data[:types.MaxTxListSize])
 	require.NoError(t, err)
-	require.Len(t, txs, types.MaxDecodedTxs)
+	require.Len(t, txs, types.MaxTxListSize)
 }
 
 func TestCheckPayloadCounts(t *testing.T) {

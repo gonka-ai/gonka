@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -248,13 +247,12 @@ func HostResponseToJSON(resp *host.HostResponse) (InferenceResponse, error) {
 
 // HostResponseFromJSON converts an InferenceResponse back to HostResponse.
 func HostResponseFromJSON(ir InferenceResponse) (*host.HostResponse, error) {
-	var mempool []*types.DevshardTx
-	for i, b := range ir.Mempool {
-		tx := &types.DevshardTx{}
-		if err := proto.Unmarshal(b, tx); err != nil {
-			return nil, fmt.Errorf("unmarshal mempool tx %d: %w", i, err)
-		}
-		mempool = append(mempool, tx)
+	mempool, err := DevshardTxsFromBytes(ir.Mempool)
+	if err != nil {
+		return nil, err
+	}
+	if len(mempool) == 0 {
+		mempool = nil
 	}
 	return &host.HostResponse{
 		StateSig:    ir.StateSig,
@@ -281,13 +279,12 @@ func DevshardTxsToBytes(txs []*types.DevshardTx) ([][]byte, error) {
 
 // DevshardTxsFromBytes deserializes proto byte slices to DevshardTx.
 func DevshardTxsFromBytes(data [][]byte) ([]*types.DevshardTx, error) {
-	if len(data) > types.MaxDecodedTxs {
-		return nil, fmt.Errorf("%w: %d, at most %d", types.ErrDecodeLimit, len(data), types.MaxDecodedTxs)
+	if len(data) > types.MaxTxListSize {
+		return nil, txListLimit()
 	}
-	var count types.TxCount
-	for _, b := range data {
-		if err := count.AddTx(b); errors.Is(err, types.ErrDecodeLimit) {
-			return nil, err
+	for i, b := range data {
+		if err := types.CheckDevshardTx(b); err != nil {
+			return nil, fmt.Errorf("preflight tx %d: %w", i, err)
 		}
 	}
 	result := make([]*types.DevshardTx, len(data))
@@ -366,6 +363,7 @@ func TimeoutReasonFromString(s string) (types.TimeoutReason, error) {
 
 // DevshardReceiptEvent is the first SSE event, sent before execution starts.
 type DevshardReceiptEvent struct {
+	MempoolChunks     bool   `json:"mempool_chunks,omitempty"`
 	StateSig          []byte `json:"state_sig,omitempty"`
 	StateHash         []byte `json:"state_hash,omitempty"`
 	Nonce             uint64 `json:"nonce"`
@@ -378,4 +376,5 @@ type DevshardReceiptEvent struct {
 // DevshardMetaEvent is the final SSE event, sent after execution completes.
 type DevshardMetaEvent struct {
 	Mempool [][]byte `json:"mempool,omitempty"`
+	More    bool     `json:"more,omitempty"`
 }

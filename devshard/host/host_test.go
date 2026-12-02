@@ -762,22 +762,38 @@ func TestHost_PayloadMismatch_MaxTokensWorkload(t *testing.T) {
 // 2. Verify a payload declaring max_tokens 1; it passes.
 func TestVerifyPayloadWorkload_RejectsZeroReservation(t *testing.T) {
 	zero := []byte(`{"model":"llama","messages":[{"role":"user","content":"hi"}],"max_tokens":0}`)
-	err := verifyPayloadWorkload(&InferencePayload{
+	zeroCommitment, err := devshard.InspectPromptCommitment(zero, true)
+	require.NoError(t, err)
+	err = verifyPayloadWorkload(&InferencePayload{
 		Prompt:      zero,
 		Model:       "llama",
 		InputLength: uint64(len(zero)),
 		MaxTokens:   0,
-	})
+	}, zeroCommitment)
 	require.ErrorIs(t, err, types.ErrPayloadMismatch)
 	require.Contains(t, err.Error(), "below floor")
 
 	short := []byte(`{"model":"llama","messages":[{"role":"user","content":"hi"}],"max_tokens":1}`)
+	shortCommitment, err := devshard.InspectPromptCommitment(short, true)
+	require.NoError(t, err)
 	require.NoError(t, verifyPayloadWorkload(&InferencePayload{
 		Prompt:      short,
 		Model:       "llama",
 		InputLength: uint64(len(short)),
 		MaxTokens:   1,
-	}))
+	}, shortCommitment))
+}
+
+func TestVerifyPayloadPromptShapeUsesSessionVersion(t *testing.T) {
+	raw := append([]byte(`{"max_tokens":1,"nested":`), bytes.Repeat([]byte{'['}, 32)...)
+	raw = append(raw, '0')
+	raw = append(raw, bytes.Repeat([]byte{']'}, 32)...)
+	raw = append(raw, '}')
+	p := &InferencePayload{Prompt: raw, Model: "llama", InputLength: uint64(len(raw)), MaxTokens: 1}
+	committed, err := devshard.InspectPromptCommitment(raw, false)
+	require.NoError(t, err)
+	require.NoError(t, VerifyPayloadForSession(p, committed.Hash, p.Model, p.InputLength, p.MaxTokens, "v6"))
+	require.ErrorIs(t, VerifyPayloadForSession(p, committed.Hash, p.Model, p.InputLength, p.MaxTokens, "v7"), devshard.ErrPromptShape)
 }
 
 func TestHost_StoresOwnSignature(t *testing.T) {

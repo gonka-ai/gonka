@@ -1436,16 +1436,7 @@ func (s *Postgres) GetDiffWires(escrowID string, fromNonce, toNonce uint64) ([]t
 		return nil, err
 	}
 	defer rows.Close()
-	var out []types.DiffWire
-	for rows.Next() {
-		var w types.DiffWire
-		// pgx scans bytea into a fresh slice, so the row buffer is not aliased.
-		if err := rows.Scan(&w.Nonce, &w.Txs, &w.UserSig, &w.PostStateRoot); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
+	return readDiffWires(rows)
 }
 
 // DiffStateHash reads one state_hash. Transactions and signatures stay in the table.

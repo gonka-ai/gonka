@@ -164,6 +164,20 @@ func isConnectMessageTooLarge(err error) bool {
 		strings.Contains(msg, "attach request too large")
 }
 
+func gossipBatchError(err error) error {
+	var status *UpstreamStatusError
+	if errors.As(err, &status) {
+		switch status.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+		}
+	}
+	if connect.CodeOf(err) == connect.CodeInvalidArgument || isConnectMessageTooLarge(err) {
+		return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+	}
+	return err
+}
+
 // IsHeightSyncSeedPath reports POST /sessions/:id/height-sync (the cold-start
 // seed). Distinct from /heightsync/repair. Seed failures are the gateway's
 // own liveness probe and must not feed the participant limiter.

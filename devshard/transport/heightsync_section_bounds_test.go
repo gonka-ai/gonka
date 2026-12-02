@@ -74,7 +74,7 @@ func TestChat_OversizedOriginatorSenderIDRejected(t *testing.T) {
 }
 
 func TestChat_HonestSectionWithAckFanKeepsMarksBounded(t *testing.T) {
-	code, body, marks, alloc := postHeightAckFan(t, 64, 20000)
+	code, body, marks, alloc := postHeightAckFan(t, 64, CatchUpLimits.Txs)
 	require.Equal(t, http.StatusInternalServerError, code)
 	require.Contains(t, body, "invalid user signature")
 	require.Positive(t, marks)

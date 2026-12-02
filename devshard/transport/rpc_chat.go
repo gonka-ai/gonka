@@ -105,6 +105,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 		c.conn.refundPeerBudget(rpcpbconnect.SessionServiceChatProcedure)
 		return nil, err
 	}
+	creq.Header().Set(HeaderMempoolChunks, "1")
 	cs, err := c.sessionChatClient().Chat(ctx, creq)
 	if err != nil {
 		c.finishChatError(path, err)

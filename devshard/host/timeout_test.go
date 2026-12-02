@@ -375,6 +375,19 @@ func TestVerifyExecution_StubFinishDoesNotReject(t *testing.T) {
 	require.Len(t, executor.challengePages, 1)
 }
 
+func TestOversizedExecutorRecoveryResponseCannotAuthorizeTimeout(t *testing.T) {
+	g := newEvidenceGroup(t)
+	executor := &mockExecutorClient{challengeReceiptErr: types.ErrDecodeLimit}
+	st := stateWithStarted(1, 1)
+	accept, err := VerifyExecutionTimeout(context.Background(), st, 1, st.Inferences[1], nil, executor, nil, due(g.sm))
+	require.False(t, accept)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+
+	st = stateWithPendingFull(1, 1)
+	accept, err = VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], testPayload(), nil, executor, nil, due(g.sm))
+	require.False(t, accept)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+}
 func TestVerifyExecution_SignedFinishRejects(t *testing.T) {
 	st := stateWithStarted(1, 1)
 	g := newEvidenceGroup(t)

@@ -28,13 +28,9 @@ import (
 // (empty EndpointSet) never constructs this type.
 type RPCClient struct {
 	*HTTPClient
-	conn      *PeerConn
-	endpoints EndpointSet
-	session   rpcpbconnect.SessionServiceClient
-	// sessionQuery is a second SessionServiceClient with the 10 MiB catch-up
-	// read cap (DefaultMaxBodySize). Connect applies WithReadMaxBytes per
-	// client, not per RPC, so GetDiffs / GetMempool cannot share the 16 KiB
-	// session client.
+	conn         *PeerConn
+	endpoints    EndpointSet
+	session      rpcpbconnect.SessionServiceClient
 	sessionQuery rpcpbconnect.SessionServiceClient
 	// sessionLarge is a third SessionServiceClient with the 10 MiB dispute
 	// read cap (VerifyTimeout, VerifyErrorMiss, and a decoded
@@ -90,16 +86,17 @@ func NewRPCClient(httpClient *HTTPClient, conn *PeerConn, endpoints EndpointSet)
 		}
 		base := conn.cfg.connectBase(httpClient.escrowID)
 		opts := connectClientOptions(conn.cfg.ReadMaxBytes)
+		listOpts := append(connectClientOptions(DefaultRPCLargeReadMaxBytes), connect.WithCodec(txListCodec{}))
 		c.session = rpcpbconnect.NewSessionServiceClient(conn.http, base, opts...)
 		c.sessionQuery = rpcpbconnect.NewSessionServiceClient(conn.http, base, connectClientOptions(DefaultRPCQueryReadMaxBytes)...)
-		c.sessionLarge = rpcpbconnect.NewSessionServiceClient(conn.http, base, connectClientOptions(DefaultRPCLargeReadMaxBytes)...)
+		c.sessionLarge = rpcpbconnect.NewSessionServiceClient(conn.http, base, listOpts...)
 		c.challengeLarge = newChallengeClient(conn.http, base, connectClientOptions(DefaultRPCLargeReadMaxBytes))
 		c.sessionChat = rpcpbconnect.NewSessionServiceClient(conn.http, base, chatClientOptions(conn.cfg.ChatCompressMinBytes)...)
 		c.gossip = rpcpbconnect.NewGossipServiceClient(conn.http, base, opts...)
 		if conn.cfg.GRPC {
 			c.sessionGRPC = rpcpbconnect.NewSessionServiceClient(conn.httpFor(true), base, maybeGRPC(opts, true)...)
 			c.sessionQueryGRPC = rpcpbconnect.NewSessionServiceClient(conn.httpFor(true), base, maybeGRPC(connectClientOptions(DefaultRPCQueryReadMaxBytes), true)...)
-			c.sessionLargeGRPC = rpcpbconnect.NewSessionServiceClient(conn.httpFor(true), base, maybeGRPC(connectClientOptions(DefaultRPCLargeReadMaxBytes), true)...)
+			c.sessionLargeGRPC = rpcpbconnect.NewSessionServiceClient(conn.httpFor(true), base, maybeGRPC(listOpts, true)...)
 			c.challengeLargeGRPC = newChallengeClient(conn.httpFor(true), base, maybeGRPC(connectClientOptions(DefaultRPCLargeReadMaxBytes), true))
 			c.sessionChatGRPC = rpcpbconnect.NewSessionServiceClient(conn.httpFor(true), base, maybeGRPC(chatClientOptions(conn.cfg.ChatCompressMinBytes), true)...)
 			c.gossipGRPC = rpcpbconnect.NewGossipServiceClient(conn.httpFor(true), base, maybeGRPC(opts, true)...)
@@ -550,27 +547,28 @@ func (c *RPCClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.config.QueryTimeout)
 	defer cancel()
-	var txs []*types.DevshardTx
-	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceGetMempoolProcedure, func() error {
-		req, err := tokenRequest(ctx, c, &rpcpb.GetMempoolRequest{})
-		if err != nil {
-			return err
+	return readMempoolPages(mempoolFirstPage, func(after string) ([][]byte, string, error) {
+		var raw [][]byte
+		var next string
+		err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceGetMempoolProcedure, func() error {
+			req, err := tokenRequest(ctx, c, &rpcpb.GetMempoolRequest{})
+			if err != nil {
+				return err
+			}
+			req.Header().Set(HeaderMempoolAfter, after)
+			resp, err := c.sessionLargeClient().GetMempool(ctx, req)
+			if err != nil {
+				return err
+			}
+			raw = resp.Msg.GetTxs()
+			next = resp.Msg.GetNextAfter()
+			return nil
+		})
+		if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+			err = fmt.Errorf("%w: %w", ErrMempoolSnapshot, err)
 		}
-		resp, err := c.sessionQueryClient().GetMempool(ctx, req)
-		if err != nil {
-			return err
-		}
-		decoded, dErr := DevshardTxsFromBytes(resp.Msg.GetTxs())
-		if dErr != nil {
-			return dErr
-		}
-		txs = decoded
-		return nil
+		return raw, next, err
 	})
-	if err != nil {
-		return nil, fmt.Errorf("get mempool: %w", err)
-	}
-	return txs, nil
 }
 
 func (c *RPCClient) GossipNonce(ctx context.Context, nonce uint64, stateHash, stateSig []byte, slotID uint32) error {
@@ -598,16 +596,16 @@ func (c *RPCClient) GossipTxs(ctx context.Context, txs []*types.DevshardTx) erro
 	}
 	txBytes, err := DevshardTxsToBytes(txs)
 	if err != nil {
-		return fmt.Errorf("encode txs: %w", err)
+		return fmt.Errorf("%w: encode txs: %w", types.ErrGossipBatchRejected, err)
 	}
 	payload, err := proto.Marshal(&rpcpb.GossipTxsRequest{Txs: txBytes})
 	if err != nil {
 		return err
 	}
-	return c.gossipSigned(ctx, c.config.GossipTimeout, rpcpbconnect.GossipServiceTxsProcedure, payload, func(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) error {
+	return gossipBatchError(c.gossipSigned(ctx, c.config.GossipTimeout, rpcpbconnect.GossipServiceTxsProcedure, payload, func(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) error {
 		_, err := c.gossipClient().Txs(ctx, req)
 		return err
-	})
+	}))
 }
 
 func (c *RPCClient) gossipSigned(ctx context.Context, timeout time.Duration, procedure string, payload []byte, call func(context.Context, *connect.Request[rpcpb.SignedEnvelope]) error) error {

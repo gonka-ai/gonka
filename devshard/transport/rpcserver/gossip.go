@@ -61,6 +61,9 @@ func (h *GossipHandler) Txs(ctx context.Context, req *connect.Request[rpcpb.Sign
 	if err := requireGroupMember(srv, peer); err != nil {
 		return nil, err
 	}
+	if err := transport.CheckGossipTxList(payload); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
 	if err := checkTxsPayload(payload, gossipTxsTxs); err != nil {
 		return nil, err
 	}
