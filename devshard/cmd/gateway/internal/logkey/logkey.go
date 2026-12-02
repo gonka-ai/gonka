@@ -39,6 +39,7 @@ const (
 	SweptDue     = "swept_due"
 	SweptApplied = "swept_applied"
 	SweptFailed  = "swept_failed"
+	GraceSeconds = "grace_seconds"
 
 	ContextLimit         = "context_limit"
 	PreviousContextLimit = "previous_context_limit"

@@ -137,6 +137,10 @@ func (n *recordingLifecycleNarrator) TimeoutsSwept(due, applied, failed int) {
 	n.note("swept due %d applied %d failed %d", due, applied, failed)
 }
 
+func (n *recordingLifecycleNarrator) SweepGraceIgnored(graceSeconds int64) {
+	n.note("sweep grace ignored %d", graceSeconds)
+}
+
 func (n *recordingLifecycleNarrator) EscrowSettledPastUnresolved(escrowID string, nonces []uint64) {
 	n.note("settled past unresolved %s %v", escrowID, nonces)
 }

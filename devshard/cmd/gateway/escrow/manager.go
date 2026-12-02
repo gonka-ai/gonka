@@ -11,7 +11,6 @@ import (
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/store"
-	"devshard/logging"
 )
 
 // TickInterval is how often the manager plans, settles and republishes. See README.md, "The tick".
@@ -200,7 +199,7 @@ func (m *Manager) sweepTimeouts(context.Context) {
 	if grace == unsetGraceSeconds || !m.graceNoted.CompareAndSwap(false, true) {
 		return
 	}
-	logging.Info("timeout sweep grace is ignored; votes post at their mark", "grace_seconds", grace)
+	m.narrator.SweepGraceIgnored(grace)
 }
 
 func (m *Manager) recordSweep(due, applied, failed int) {

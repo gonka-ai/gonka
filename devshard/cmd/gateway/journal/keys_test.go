@@ -186,6 +186,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"SettledRecordDropped":        func(events *Journal) { events.SettledRecordDropped("5") },
 		"EscrowTickFailed":            func(events *Journal) { events.EscrowTickFailed(failure) },
 		"TimeoutsSwept":               func(events *Journal) { events.TimeoutsSwept(4, 3, 1) },
+		"SweepGraceIgnored":           func(events *Journal) { events.SweepGraceIgnored(90) },
 		"EscrowSettledPastUnresolved": func(events *Journal) { events.EscrowSettledPastUnresolved("7", []uint64{5, 6}) },
 		"EscrowPlanned": func(events *Journal) {
 			events.EscrowPlanned("qwen", 2, 1, "guard,idle_starved", false, 131_112, 974_444, 1)

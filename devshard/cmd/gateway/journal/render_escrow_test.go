@@ -255,6 +255,13 @@ func TestEscrowLifecycleTransitionsRenderTheLinesTheirProducersNarrate(t *testin
 			want:    logcapture.Entry{Level: "error", Msg: "escrow tick failed", Fields: []any{"error", tickFailure}},
 		},
 		{
+			name:    "a configured sweep grace is ignored",
+			produce: func(events *Journal) { events.SweepGraceIgnored(90) },
+			want: logcapture.Entry{Level: "info", Msg: "timeout sweep grace is ignored; votes post at their mark", Fields: []any{
+				"grace_seconds", int64(90),
+			}},
+		},
+		{
 			name:    "a sweep found votes owed",
 			produce: func(events *Journal) { events.TimeoutsSwept(4, 3, 1) },
 			want: logcapture.Entry{Level: "info", Msg: "execution timeouts swept", Fields: []any{

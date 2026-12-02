@@ -126,6 +126,7 @@ type lifecycleNarrator interface {
 	SettledRecordDropped(escrowID string)
 	EscrowTickFailed(err error)
 	TimeoutsSwept(due, applied, failed int)
+	SweepGraceIgnored(graceSeconds int64)
 	EscrowSettledPastUnresolved(escrowID string, nonces []uint64)
 	EscrowPlanned(model string, creates, retires int, reasons string, moneyShort bool, need, liquid uint64, fullCount int)
 	EscrowStarved(escrowID string, free uint64)
