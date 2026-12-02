@@ -26,8 +26,6 @@ type Overrides struct {
 	Models                  map[string]ModelSettings     `json:"models,omitempty"`
 	ModelLimits             map[string]LegacyModelLimits `json:"model_limits,omitempty"`
 	ModelAccess             LegacyModelAccess            `json:"model_access,omitempty"`
-
-	removedKeysHeld []removedKeys
 }
 
 // ParticipantOverrides is the settings key `participants`; a nil list is not overridden.
@@ -54,7 +52,6 @@ func ParseStoredOverrides(raw []byte) (Overrides, error) {
 	if err := json.Unmarshal(raw, &overrides); err != nil {
 		return Overrides{}, fmt.Errorf("parsing stored overrides: %w", err)
 	}
-	overrides.removedKeysHeld = heldRemovedKeys(raw)
 	return overrides, nil
 }
 
