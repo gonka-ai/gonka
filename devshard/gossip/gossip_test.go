@@ -438,6 +438,40 @@ func TestBroadcastTxs_Dedup(t *testing.T) {
 	peer.mu.Unlock()
 }
 
+type failingBatchPeer struct {
+	mockPeer
+	attempts int
+	batches  [][]*types.DevshardTx
+}
+
+func (p *failingBatchPeer) GossipTxs(ctx context.Context, txs []*types.DevshardTx) error {
+	p.attempts++
+	p.batches = append(p.batches, txs)
+	if p.attempts == 1 {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
+}
+
+func TestBroadcastTxsRetriesFailedBatchForOnePeer(t *testing.T) {
+	flaky := &failingBatchPeer{}
+	healthy := &mockPeer{}
+	g := NewGossip("escrow-1", 0, []PeerClient{flaky, healthy}, nil)
+	txs := make([]*types.DevshardTx, types.MaxTxListSize+1)
+	for i := range txs {
+		txs[i] = &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: uint64(i + 1)},
+		}}
+	}
+	g.BroadcastTxs(context.Background(), txs)
+	require.Len(t, healthy.txsCalls, 2)
+	require.Len(t, flaky.batches, 2)
+	require.Len(t, flaky.batches[1], 1)
+	g.BroadcastTxs(context.Background(), nil)
+	require.Len(t, healthy.txsCalls, 2)
+	require.Len(t, flaky.batches, 3)
+	require.ElementsMatch(t, flaky.batches[0], flaky.batches[2])
+}
 func TestBroadcastTxs_EmptyIsNoop(t *testing.T) {
 	peer := &mockPeer{}
 	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil)
@@ -450,6 +484,49 @@ func TestBroadcastTxs_EmptyIsNoop(t *testing.T) {
 	peer.mu.Unlock()
 }
 
+type retryBacklogPeer struct {
+	mockPeer
+	offline   bool
+	delivered []uint64
+}
+
+func (p *retryBacklogPeer) GossipTxs(_ context.Context, txs []*types.DevshardTx) error {
+	if p.offline {
+		return context.DeadlineExceeded
+	}
+	for _, tx := range txs {
+		p.delivered = append(p.delivered, tx.GetFinishInference().GetInferenceId())
+	}
+	return nil
+}
+
+type retryBacklogPool struct {
+	mockMempool
+	source []*types.DevshardTx
+}
+
+func (p *retryBacklogPool) Txs() []*types.DevshardTx { return p.source }
+
+func TestGossipDrainsRetryBacklogFIFOAndRecoversOverflow(t *testing.T) {
+	peer := &retryBacklogPeer{offline: true}
+	pool := &retryBacklogPool{source: make([]*types.DevshardTx, maxGossipRetryEntries+2)}
+	want := make([]uint64, len(pool.source))
+	for i := range pool.source {
+		want[i] = uint64(i + 1)
+		pool.source[i] = &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}}
+	}
+	g := NewGossip("escrow-1", 0, []PeerClient{peer}, pool)
+	g.BroadcastTxs(context.Background(), pool.source)
+	require.Len(t, g.failedTxs[0].items, maxGossipRetryEntries)
+	require.True(t, g.failedTxs[0].overflow)
+	peer.offline = false
+	g.retryBroadcasts(context.Background())
+	require.Equal(t, want, peer.delivered)
+	require.Empty(t, g.failedTxs[0].items)
+	require.False(t, g.failedTxs[0].overflow)
+}
 func TestPruneBelow(t *testing.T) {
 	g := NewGossip("escrow-1", 0, nil, nil)
 
@@ -481,6 +558,56 @@ func TestPruneBelow(t *testing.T) {
 	g.mu.Unlock()
 }
 
+type byteBoundRetryPeer struct {
+	mockPeer
+	offline   bool
+	delivered []uint64
+	costs     []int
+	timeouts  []time.Duration
+}
+
+func (p *byteBoundRetryPeer) GossipTxs(ctx context.Context, txs []*types.DevshardTx) error {
+	if p.offline {
+		return context.DeadlineExceeded
+	}
+	deadline, _ := ctx.Deadline()
+	p.timeouts = append(p.timeouts, time.Until(deadline))
+	cost := 0
+	for _, tx := range txs {
+		cost += newGossipTx(tx).wireBytes
+	}
+	p.costs = append(p.costs, cost)
+	for _, tx := range txs {
+		if tx.GetFinishInference().GetInferenceId() == 2 {
+			return types.ErrGossipBatchRejected
+		}
+	}
+	for _, tx := range txs {
+		p.delivered = append(p.delivered, tx.GetFinishInference().GetInferenceId())
+	}
+	return nil
+}
+
+func TestGossipDeliveryPacksBytesAndSkipsPermanentRejection(t *testing.T) {
+	tx := func(id uint64, size int) *types.DevshardTx {
+		return &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: id, ResponseHash: make([]byte, size)},
+		}}
+	}
+	peer := &byteBoundRetryPeer{offline: true}
+	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil)
+	txs := []*types.DevshardTx{tx(1, 4<<20), tx(2, 0), tx(3, 4<<20), tx(4, 0), tx(5, 8<<20)}
+	g.BroadcastTxs(context.Background(), txs)
+	require.Len(t, g.failedTxs[0].items, 4)
+	peer.offline = false
+	g.retryBroadcasts(context.Background())
+	require.Equal(t, []uint64{1, 3, 4}, peer.delivered)
+	require.Empty(t, g.failedTxs[0].items)
+	require.Greater(t, peer.timeouts[0], gossipBatchTimeout-250*time.Millisecond)
+	for _, cost := range peer.costs {
+		require.LessOrEqual(t, cost, gossipBatchWireBytes)
+	}
+}
 func TestRecovery_UpdatesWatermark(t *testing.T) {
 	recoveredSigs := []GossipSig{
 		{Nonce: 4, StateHash: []byte("h4"), Sig: []byte("s4"), SlotID: 0},

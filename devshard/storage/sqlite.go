@@ -852,15 +852,7 @@ func (s *SQLite) GetDiffWires(escrowID string, fromNonce, toNonce uint64) ([]typ
 		return nil, err
 	}
 	defer rows.Close()
-	var out []types.DiffWire
-	for rows.Next() {
-		var w types.DiffWire
-		if err := rows.Scan(&w.Nonce, &w.Txs, &w.UserSig, &w.PostStateRoot); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
+	return readDiffWires(rows)
 }
 
 func (s *SQLite) DiffStateHash(escrowID string, nonce uint64) ([]byte, bool, error) {
@@ -1591,17 +1583,13 @@ func marshalTxs(txs []*types.DevshardTx) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal txs: %w", err)
 	}
+	if err := types.CheckDiffContentFraming(data); err != nil {
+		return nil, fmt.Errorf("preflight txs: %w", err)
+	}
 	return data, nil
 }
 
 // unmarshalTxs deserializes a proto blob back into DevshardTx slice.
 func unmarshalTxs(data []byte) ([]*types.DevshardTx, error) {
-	if len(data) == 0 {
-		return nil, nil
-	}
-	wrapper := &types.DiffContent{}
-	if err := proto.Unmarshal(data, wrapper); err != nil {
-		return nil, fmt.Errorf("unmarshal txs: %w", err)
-	}
-	return wrapper.Txs, nil
+	return types.DecodeDiffTransactions(data)
 }

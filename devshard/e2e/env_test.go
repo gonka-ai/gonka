@@ -13,17 +13,19 @@ import (
 
 const (
 	defaultEscrowID = "1"
+	// defaultStandModel is what the committed mock-chain config serves; a test can ask for another.
+	defaultStandModel = "stub-model"
 
-	mockChainAlias  = "mock-chain"
-	devshardCtlName = "devshardctl"
-	postgresAlias   = "postgres"
+	mockChainAlias = "mock-chain"
+	gatewayName    = "devshard-gateway"
+	postgresAlias  = "postgres"
 )
 
 type e2eImages struct {
-	mockChain   string
-	host        string
-	devshardctl string
-	postgres    string
+	mockChain string
+	host      string
+	gateway   string
+	postgres  string
 }
 
 func signerAddress(t *testing.T, privateKey string) string {
@@ -46,10 +48,10 @@ func requireE2EEnabled(t *testing.T) {
 func requiredImages(t *testing.T) e2eImages {
 	t.Helper()
 	images := e2eImages{
-		mockChain:   os.Getenv("DEVSHARD_E2E_MOCK_CHAIN_IMAGE"),
-		host:        os.Getenv("DEVSHARD_E2E_HOST_IMAGE"),
-		devshardctl: os.Getenv("DEVSHARD_E2E_DEVSHARDCTL_IMAGE"),
-		postgres:    testutil.EnvDefault("DEVSHARD_E2E_POSTGRES_IMAGE", "postgres:18.1-bookworm"),
+		mockChain: os.Getenv("DEVSHARD_E2E_MOCK_CHAIN_IMAGE"),
+		host:      os.Getenv("DEVSHARD_E2E_HOST_IMAGE"),
+		gateway:   os.Getenv("DEVSHARD_E2E_GATEWAY_IMAGE"),
+		postgres:  testutil.EnvDefault("DEVSHARD_E2E_POSTGRES_IMAGE", "postgres:18.1-bookworm"),
 	}
 	var missing []string
 	if images.mockChain == "" {
@@ -58,8 +60,8 @@ func requiredImages(t *testing.T) e2eImages {
 	if images.host == "" {
 		missing = append(missing, "DEVSHARD_E2E_HOST_IMAGE")
 	}
-	if images.devshardctl == "" {
-		missing = append(missing, "DEVSHARD_E2E_DEVSHARDCTL_IMAGE")
+	if images.gateway == "" {
+		missing = append(missing, "DEVSHARD_E2E_GATEWAY_IMAGE")
 	}
 	if len(missing) > 0 {
 		t.Fatalf("DEVSHARD_E2E=1 requires prebuilt e2e images; missing %s", strings.Join(missing, ", "))

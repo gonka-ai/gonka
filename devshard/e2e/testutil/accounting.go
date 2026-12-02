@@ -32,28 +32,27 @@ type AccountingParticipant struct {
 	PendingClassification uint64              `json:"pending_classification"`
 	Unclassified          uint64              `json:"unclassified"`
 	Overclassified        uint64              `json:"overclassified"`
+	ChainCost             uint64              `json:"chain_cost"`
+	ReservedCost          uint64              `json:"reserved_cost"`
+	ActualCost            uint64              `json:"actual_cost"`
+	RefundedCost          uint64              `json:"refunded_cost"`
+	InputTokens           uint64              `json:"input_tokens"`
+	OutputTokens          uint64              `json:"output_tokens"`
+	ServiceNonces         map[string]uint64   `json:"service_nonces"`
 	CrossChecks           AccountingChecks    `json:"cross_checks"`
 	Counters              []AccountingCounter `json:"counters"`
 }
 
+// AccountingCounter is one classified bucket of the gateway's nonce ledger, keyed flat beside its count.
 type AccountingCounter struct {
-	EscrowID string               `json:"escrow_id"`
-	Key      AccountingCounterKey `json:"key"`
-	Count    uint64               `json:"count"`
-}
-
-type AccountingCounterKey struct {
-	SlotID                 uint32 `json:"slot_id"`
-	Disposition            string `json:"disposition"`
-	DispatchPhase          string `json:"dispatch_phase,omitempty"`
-	TimeoutEvaluationPhase string `json:"timeout_evaluation_phase,omitempty"`
-	QuarantineMode         string `json:"quarantine_mode,omitempty"`
-	NoSendReason           string `json:"no_send_reason,omitempty"`
-	FailureOrigin          string `json:"failure_origin,omitempty"`
-	DetailReason           string `json:"detail_reason,omitempty"`
-	TimeoutKind            string `json:"timeout_kind,omitempty"`
-	TimeoutOutcome         string `json:"timeout_outcome,omitempty"`
-	TimeoutReason          string `json:"timeout_reason,omitempty"`
+	EscrowID      string `json:"escrow_id"`
+	SlotID        uint32 `json:"slot_id"`
+	Disposition   string `json:"disposition"`
+	GhostReason   string `json:"ghost_reason,omitempty"`
+	TimeoutKind   string `json:"timeout_kind,omitempty"`
+	TimeoutAction string `json:"timeout_action,omitempty"`
+	TimeoutReason string `json:"timeout_reason,omitempty"`
+	Count         uint64 `json:"count"`
 }
 
 type AccountingChecks struct {
@@ -153,6 +152,16 @@ func AccountingDispositionTotal(resp AccountingParticipantsResponse) uint64 {
 	return total
 }
 
+// AccountingParticipantRow finds one participant's row, by its address.
+func AccountingParticipantRow(resp AccountingParticipantsResponse, participant string) (AccountingParticipant, bool) {
+	for _, row := range resp.Participants {
+		if row.Participant == participant {
+			return row, true
+		}
+	}
+	return AccountingParticipant{}, false
+}
+
 func AccountingDispositionCount(resp AccountingParticipantsResponse, disposition string) uint64 {
 	var total uint64
 	for _, participant := range resp.Participants {
@@ -161,17 +170,15 @@ func AccountingDispositionCount(resp AccountingParticipantsResponse, disposition
 	return total
 }
 
-func AccountingGhostCounterCount(resp AccountingParticipantsResponse, noSendReason, quarantineMode string) uint64 {
+// AccountingGhostCounterCount sums the ghost burns the ledger filed under one reason, or under any reason when it is empty.
+func AccountingGhostCounterCount(resp AccountingParticipantsResponse, ghostReason string) uint64 {
 	var total uint64
 	for _, participant := range resp.Participants {
 		for _, counter := range participant.Counters {
-			if counter.Key.Disposition != "ghost" {
+			if counter.Disposition != "ghost" {
 				continue
 			}
-			if noSendReason != "" && counter.Key.NoSendReason != noSendReason {
-				continue
-			}
-			if quarantineMode != "" && counter.Key.QuarantineMode != quarantineMode {
+			if ghostReason != "" && counter.GhostReason != ghostReason {
 				continue
 			}
 			total += counter.Count

@@ -308,7 +308,6 @@ func TestHTTPClient_Send_CapturesDevshardErrorHeader(t *testing.T) {
 	var statusErr *UpstreamStatusError
 	require.True(t, errors.As(err, &statusErr))
 	require.Equal(t, DevshardErrorEscrowSettled, statusErr.DevshardError)
-	require.True(t, IsUpstreamEscrowSettled(err))
 }
 
 func TestHTTPClient_Send_NoPayloadUsesQueryTimeout(t *testing.T) {
@@ -584,6 +583,24 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	txs, err := client.GetMempool(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, txs)
+}
+
+func TestHTTPClientGetMempoolPaginates(t *testing.T) {
+	client, _, _, _, h := setupClientTestEnv(t)
+	want := make([]uint64, types.MaxTxListSize+1)
+	for i := range want {
+		want[i] = uint64(i + 1)
+		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}})
+	}
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
 }
 
 func TestParseSSE_PartialResult(t *testing.T) {
@@ -934,6 +951,10 @@ func TestMaxSSEEventBytes_DefaultsToHardCap(t *testing.T) {
 	require.Equal(t, 4096, client.maxSSEEventBytes())
 }
 
+func TestMaxSSEEventBytes_DefaultCapIsSixteenMebibytes(t *testing.T) {
+	require.Equal(t, 16<<20, DefaultMaxSSEEventBytes)
+}
+
 func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
 	// A selected executor can answer 200 + text/event-stream, start a data line
 	// and then stream forever without a newline, [DONE] or a receipt. The read
@@ -1023,7 +1044,6 @@ func TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap(t *testing.T) {
 	require.Contains(t, forwarded[0], "top_logprobs")
 }
 
-// A host that does not stream writes its whole response as one data line, and the gateway always asks for logprobs, so a few thousand tokens already pass 1 MiB.
 func TestParseSSE_WholeResponseWithLogprobsParsesAsOneEvent(t *testing.T) {
 	const entry = `{"token":"tok","logprob":-0.1234567890123,"bytes":[116,111,107],"top_logprobs":[{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]}]}`
 	logprobEntries := strings.TrimSuffix(strings.Repeat(entry+",", 4096), ",")
@@ -1081,11 +1101,9 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 	notFound := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	notFound.Meta().Set(HeaderDevshardError, DevshardErrorEscrowNotFound)
 	require.True(t, IsUpstreamEscrowNotFound(fmt.Errorf("chat: %w", notFound)))
-	require.False(t, IsUpstreamEscrowSettled(notFound))
 
 	settled := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow settled"))
 	settled.Meta().Set(HeaderDevshardError, DevshardErrorEscrowSettled)
-	require.True(t, IsUpstreamEscrowSettled(fmt.Errorf("chat: %w", settled)))
 	require.False(t, IsUpstreamEscrowNotFound(settled))
 
 	missing := connect.NewError(connect.CodeNotFound, errors.New("session not found"))
@@ -1094,10 +1112,33 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 
 	open := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	require.False(t, IsUpstreamEscrowNotFound(open))
-	require.False(t, IsUpstreamEscrowSettled(open))
 }
 
 // newInfiniteDataLineReader opens an SSE data line that never terminates.
 func newInfiniteDataLineReader(filler io.Reader) io.Reader {
 	return io.MultiReader(strings.NewReader("data: "), filler)
+}
+
+// A host may answer application/json despite being asked to stream, and the gateway's force-streaming
+// switch makes that the normal case rather than the legacy one. Without the acknowledgement the
+// attempt looks refused: timeoutKind reads a zero receipt as a refusal, which is the wrong vote
+// against a host that answered.
+func TestHTTPClient_Send_JSONResponseStillDeliversTheReceipt(t *testing.T) {
+	signer := testutil.MustGenerateKey(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body, marshalErr := json.Marshal(InferenceResponse{Nonce: 7, Receipt: []byte("receipt-7")})
+		require.NoError(t, marshalErr)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	client := NewHTTPClient(server.URL, "escrow-1", signer, allowRetiredHTTP(DefaultClientConfig()))
+
+	var acknowledged *host.HostResponse
+	response, err := client.Send(context.Background(), host.HostRequest{Nonce: 7}, nil,
+		func(partial *host.HostResponse) { acknowledged = partial })
+
+	require.NoError(t, err)
+	require.NotNil(t, acknowledged, "the JSON path never acknowledged the nonce")
+	require.Equal(t, response, acknowledged, "the acknowledgement carried something other than the response")
 }

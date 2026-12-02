@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"common/completionapi"
 
 	"devshard/heightsync"
@@ -129,6 +127,23 @@ func (h *Host) TimeoutDue(inferenceID uint64, reason types.TimeoutReason) error 
 	return h.sm.TimeoutDue(inferenceID, reason)
 }
 
+func (h *Host) RefusalProofClosed(inferenceID uint64) bool {
+	return h.sm.RefusalProofClosed(inferenceID)
+}
+
+// RefusalProofCloser reports that a pending inference is past the window in
+// which the executor may still answer a refusal check. *state.StateMachine
+// and *Host implement it.
+type RefusalProofCloser interface {
+	RefusalProofClosed(inferenceID uint64) bool
+}
+
+// refusalProofClosed is false when ev does not know the window.
+func refusalProofClosed(ev EvidenceVerifier, inferenceID uint64) bool {
+	c, ok := ev.(RefusalProofCloser)
+	return ok && c.RefusalProofClosed(inferenceID)
+}
+
 func timeoutDue(ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason) bool {
 	return ev != nil && ev.TimeoutDue(inferenceID, reason) == nil
 }
@@ -137,6 +152,7 @@ var (
 	_ FinishProposerVerifier = (*Host)(nil)
 	_ EvidenceVerifier       = (*Host)(nil)
 	_ PendingEvidenceJudge   = (*Host)(nil)
+	_ RefusalProofCloser     = (*Host)(nil)
 )
 
 // verifiedConfirm returns the first ConfirmStart for inferenceID in pool that
@@ -331,6 +347,48 @@ func VerifiedRecoveryTxsFor(ev EvidenceVerifier, st types.EscrowState, inference
 	return out
 }
 
+func (h *Host) RecoveryTxList(inferenceID uint64, receipt []byte) ([]*types.DevshardTx, error) {
+	pool, confirm, finish := h.mempool.recoveryTxs(inferenceID, receipt)
+	if len(pool) <= types.MaxTxListSize {
+		prioritized := make([]*types.DevshardTx, 0, len(pool))
+		if confirm != nil {
+			prioritized = append(prioritized, confirm)
+		}
+		if finish != nil {
+			prioritized = append(prioritized, finish)
+		}
+		for _, tx := range pool {
+			if tx != confirm && tx != finish {
+				prioritized = append(prioritized, tx)
+			}
+		}
+		return prioritized, nil
+	}
+	var confirmPending, finishPending bool
+	if confirm == nil || finish == nil {
+		st, rec, ok := h.SnapshotForTimeout(inferenceID)
+		if ok && rec != nil {
+			if confirm == nil && rec.Status == types.StatusPending {
+				confirm, confirmPending = verifiedConfirmOrPending(h, inferenceID, rec, receipt, pool, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+			}
+			if finish == nil && (rec.Status == types.StatusPending || rec.Status == types.StatusStarted) {
+				finish, finishPending = verifiedFinishOrPending(h, st.EscrowID, inferenceID, rec, confirm, pool, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+			}
+		}
+	}
+	if confirmPending || finishPending {
+		return nil, evidencePendingErr(inferenceID)
+	}
+	var selected []*types.DevshardTx
+	if confirm != nil {
+		selected = append(selected, confirm)
+	}
+	if finish != nil {
+		selected = append(selected, finish)
+	}
+	return selected, nil
+}
+
 // VerifyRefusedTimeout checks if a refused timeout is valid.
 //
 // Flow:
@@ -342,6 +400,9 @@ func VerifiedRecoveryTxsFor(ev EvidenceVerifier, st types.EscrowState, inference
 //  6. If the executor produces a receipt signed for this escrow and this
 //     inference by the executor -> reject (it has the inference and will compute).
 //  7. If the executor is unreachable, or the receipt does not verify -> accept.
+//
+// Past the refusal proof window (RefusalProofClosed) step 5 is skipped: the
+// executor had that window to answer, so the vote rests on steps 1-4.
 func VerifyRefusedTimeout(
 	ctx context.Context,
 	st types.EscrowState,
@@ -403,11 +464,11 @@ func verifyRefusedTimeout(
 	}
 
 	// Verifier validates payload against on-chain record (same checks executor does).
-	if err := VerifyPayload(payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens); err != nil {
+	if err := VerifyPayloadForSession(payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, st.StateRootAndProtocolVersion); err != nil {
 		return false, nil // bad payload -> reject timeout
 	}
 
-	if executorClient == nil {
+	if executorClient == nil || refusalProofClosed(ev, inferenceID) {
 		return true, nil
 	}
 	outcome, callErr := challengeRefused(ctx, st.EscrowID, inferenceID, rec, payload, diffs, executorClient, ingest, ev)
@@ -415,6 +476,9 @@ func verifyRefusedTimeout(
 }
 
 func finishRefusedChallenge(outcome refusedChallenge, callErr error, deferPending func() bool) (bool, error) {
+	if errors.Is(callErr, types.ErrDecodeLimit) {
+		return false, callErr
+	}
 	if errors.Is(callErr, types.ErrHeaderPending) && deferPending() {
 		return false, callErr
 	}
@@ -523,6 +587,9 @@ func VerifyExecutionTimeout(
 	// to return, and the timeout stands.
 	if executorClient != nil {
 		_, executorMempool, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
+		if errors.Is(err, types.ErrDecodeLimit) {
+			return false, err
+		}
 		if errors.Is(err, types.ErrHeaderPending) && headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_EXECUTION) {
 			return false, err
 		}
@@ -634,8 +701,11 @@ func resolveFinishMessage(finishTx []byte, localMempool []*types.DevshardTx, inf
 }
 
 func decodeFinishTx(finishTx []byte) *types.MsgFinishInference {
+	if err := types.CheckDevshardTx(finishTx); err != nil {
+		return nil
+	}
 	tx := &types.DevshardTx{}
-	if err := proto.Unmarshal(finishTx, tx); err != nil {
+	if err := types.UnmarshalHostTx(finishTx, tx); err != nil {
 		return nil
 	}
 	return tx.GetFinishInference()

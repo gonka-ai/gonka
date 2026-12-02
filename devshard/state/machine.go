@@ -495,6 +495,32 @@ func (sm *StateMachine) takeDeferredLocked() []*types.DevshardTx {
 // SM is unchanged. Used for persist-first compose: preview →
 // persist → CommitValidated (which installs the post-state without recompute).
 func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.DevshardTx) (*ValidatedDiff, error) {
+	return sm.previewLocalBestEffort(nonce, txs, nil)
+}
+
+func (sm *StateMachine) PreviewPendingBestEffort(nonce uint64, txs []*types.DevshardTx, maxBytes int, required map[*types.DevshardTx]struct{}) (*ValidatedDiff, []*types.DevshardTx, error) {
+	budget := pendingApplyBudget{remaining: maxBytes, required: required}
+	if len(required) != 0 {
+		for _, tx := range txs {
+			if _, mandatory := required[tx]; mandatory {
+				budget.remaining -= proto.Size(tx)
+			}
+		}
+	}
+	if budget.remaining < 0 {
+		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", maxBytes)
+	}
+	vd, err := sm.previewLocalBestEffort(nonce, txs, &budget)
+	return vd, budget.held, err
+}
+
+type pendingApplyBudget struct {
+	remaining int
+	required  map[*types.DevshardTx]struct{}
+	held      []*types.DevshardTx
+}
+
+func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) (*ValidatedDiff, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -502,12 +528,15 @@ func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	var marks []heightsync.AttributableMark
 	sm.obsDeferred = &obs
 	sm.marksDeferred = &marks
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget)
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
 	if err != nil {
 		// localBestEffortLocked undoes its journal on every error path.
 		return nil, err
+	}
+	if j == nil {
+		return &ValidatedDiff{Deferred: sm.takeDeferredLocked(), nonce: nonce}, nil
 	}
 	warmAfter := copyStringMap(sm.state.WarmKeys)
 	sm.detachJournalLocked(j)
@@ -527,7 +556,7 @@ func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	// valid to redo when the live state is still at that point. Any mutation
 	// to this SM advances the nonce, so an unchanged nonce means no
 	// intervening change; a mismatch means someone else already committed.
-	if vd.nonce != sm.state.LatestNonce+1 {
+	if vd.journal == nil || vd.nonce != sm.state.LatestNonce+1 {
 		return false
 	}
 	sm.redoJournalLocked(vd.journal)
@@ -587,14 +616,14 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 // preview/undo-on-success and warm-key capture that persist-first needs are
 // handled by the PreviewLocalBestEffort wrapper.
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
 // localBestEffortJournaled is localBestEffortLocked that also returns the
 // closed journal of a successful apply.
-func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
+func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
 	sm.deferred = nil
 	expectedNonce := sm.state.LatestNonce + 1
 	if nonce != expectedNonce {
@@ -642,25 +671,43 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	// Once MsgFinalizeRound has flipped the phase, heartbeats and height acks
 	// are over: skip them before the log plane so a leftover mempool ack
 	// cannot abort the N+1 finalize rounds.
-	var applied []*types.DevshardTx
+	var applied, logPlaneTxs []*types.DevshardTx
 	var logPlaneReject error
+	cut := false
 	for _, tx := range txs {
+		var size int
+		if budget != nil {
+			if _, required := budget.required[tx]; !required {
+				if !cut {
+					size = proto.Size(tx)
+					cut = size > budget.remaining
+				}
+				if cut {
+					budget.held = append(budget.held, tx)
+					continue
+				}
+			}
+		}
 		if sm.state.Phase == types.PhaseFinalizing && heightSyncTraffic(tx) {
 			logDroppedTx(nonce, tx, types.ErrSessionFinalizing)
 			continue
 		}
-		trial := make([]*types.DevshardTx, 0, len(applied)+1)
-		trial = append(trial, applied...)
-		trial = append(trial, tx)
-		if reason, err := sm.logPlaneErrLocked(nonce, trial); err != nil {
-			// Counted once here, where the tx is actually dropped: the same
-			// prefix is re-checked for every later tx in the set.
-			heightsync.ObserveLogPlaneReject(reason)
-			if tx.GetStartInference() != nil {
-				return nil, nil, nil, err
+		trial := logPlaneTxs
+		if tx.GetRevealSeed() == nil {
+			trial = append(trial, tx)
+		}
+		if len(trial) != len(logPlaneTxs) {
+			reason, err := sm.logPlaneErrLocked(nonce, trial)
+			if err != nil {
+				// Counted once here, where the tx is actually dropped: the same
+				// prefix is re-checked for every later tx in the set.
+				heightsync.ObserveLogPlaneReject(reason)
+				if tx.GetStartInference() != nil {
+					return nil, nil, nil, err
+				}
+				logPlaneReject = err
+				continue
 			}
-			logPlaneReject = err
-			continue
 		}
 		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
 			sm.dropOrDeferLocked(nonce, tx, err)
@@ -673,7 +720,14 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
+		if budget != nil {
+			budget.remaining -= size
+		}
 		applied = append(applied, tx)
+		logPlaneTxs = trial
+	}
+	if budget != nil && len(applied) == 0 {
+		return nil, nil, nil, nil
 	}
 	if len(applied) == 0 && logPlaneReject != nil {
 		return nil, nil, nil, logPlaneReject
@@ -1548,6 +1602,9 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	if len(msg.ResponseHash) != sha256.Size || len(msg.ServedHash) != sha256.Size {
 		return 0, fmt.Errorf("%w: response %d bytes, served %d bytes", types.ErrInvalidFinishHash, len(msg.ResponseHash), len(msg.ServedHash))
 	}
+	if len(msg.ObservedBlockHash) > heightsync.MaxObservedBlockHashBytes {
+		return 0, fmt.Errorf("%w: observed block hash %d bytes", types.ErrInvalidFinishHash, len(msg.ObservedBlockHash))
+	}
 	expected, ok := sm.slotToAddress[msg.ExecutorSlot]
 	if !ok {
 		return 0, fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, msg.ExecutorSlot)
@@ -2125,11 +2182,14 @@ func (sm *StateMachine) HostSignerAllowed(slotID uint32, recovered string) bool 
 	sm.mu.RLock()
 	cached := sm.hostSignerCachedLocked(slotID, recovered)
 	expected, inGroup := sm.slotToAddress[slotID]
+	_, bound := sm.state.WarmKeys[slotID]
 	sm.mu.RUnlock()
 	if cached {
 		return true
 	}
-	if !inGroup {
+	// A bound slot accepts only its warm key on apply; asking the chain here
+	// would admit a second granted key that apply then rejects.
+	if !inGroup || bound {
 		return false
 	}
 	return sm.CheckWarmKey(recovered, expected)

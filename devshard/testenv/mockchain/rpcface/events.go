@@ -43,3 +43,9 @@ func txResult(height int64, events ...abci.Event) cmttypes.EventDataTx {
 		Result: abci.ExecTxResult{Events: events},
 	}}
 }
+
+func newBlockEvent(header *cmttypes.Header) cmttypes.EventDataNewBlock {
+	block := cmttypes.MakeBlock(header.Height, nil, nil, nil)
+	block.Header = *header
+	return cmttypes.EventDataNewBlock{Block: block, BlockID: blockIDOf(header)}
+}

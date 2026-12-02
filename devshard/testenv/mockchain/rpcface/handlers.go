@@ -6,6 +6,7 @@ import (
 	"github.com/cometbft/cometbft/p2p"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	rpctypes "github.com/cometbft/cometbft/rpc/jsonrpc/types"
+	cmttypes "github.com/cometbft/cometbft/types"
 
 	"devshard/testenv/mockchain/store"
 )
@@ -21,6 +22,17 @@ func statusHandler(st *store.Store) (*ctypes.ResultStatus, error) {
 			CatchingUp:        false,
 		},
 	}, nil
+}
+
+func blockHandler(c *chainHeaders, heightPtr *int64) (*ctypes.ResultBlock, error) {
+	height, err := c.resolve(heightPtr)
+	if err != nil {
+		return nil, err
+	}
+	header := c.headerAt(height)
+	block := cmttypes.MakeBlock(height, nil, nil, nil)
+	block.Header = *header
+	return &ctypes.ResultBlock{BlockID: blockIDOf(header), Block: block}, nil
 }
 
 func healthHandler(*rpctypes.Context) (*ctypes.ResultHealth, error) {
