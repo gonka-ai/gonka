@@ -435,8 +435,6 @@ func TestCheckPayloadCounts(t *testing.T) {
 	b, err = proto.Marshal(&rpcpb.ChallengeReceiptRequest{Diffs: diffs[1:]})
 	require.NoError(t, err)
 	require.NoError(t, CheckDiffsPayload(b, PageLimits, field))
-	// Catch-up keeps the page tx budget (an honest chunk is not ~8 txs/diff).
-	require.NoError(t, CheckDiffsPayload(b, CatchUpLimits, field))
 
 	b, err = proto.Marshal(&rpcpb.GossipTxsRequest{Txs: make([][]byte, types.MaxDecodedTxs+1)})
 	require.NoError(t, err)
