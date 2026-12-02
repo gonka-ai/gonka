@@ -50,8 +50,9 @@ const (
 
 // DefaultFeeParams returns the fee tree module migration 14 installs.
 // The StoreCommit new-key price is added later by the v0.2.17 upgrade.
-// WASM and IBC declared-gas ceilings are written by that upgrade too,
-// not by this default tree.
+// WASM and IBC carry their declared-gas ceiling here, so a chain started
+// from this tree accepts contract and IBC transactions without running that
+// upgrade. Neither group is enabled or priced here: the upgrade does both.
 func DefaultFeeParams() *FeeParams {
 	storeCommitURL := sdk.MsgTypeURL(&MsgPoCV2StoreCommit{})
 	hdURL := sdk.MsgTypeURL(&MsgSubmitHardwareDiff{})
@@ -88,6 +89,8 @@ func DefaultFeeParams() *FeeParams {
 				},
 			},
 			{Name: FeeGroupCosmos, MinGasPrice: 1},
+			{Name: FeeGroupWasm, MaxGas: MaxGroupGas},
+			{Name: FeeGroupIBC, MaxGas: MaxGroupGas},
 		},
 	}
 }
@@ -177,6 +180,22 @@ func (fp *FeeParams) Validate() error {
 		}
 		if _, ok := groupNames[name]; !ok {
 			return fmt.Errorf("enabled fee group %q has no groups[] entry", name)
+		}
+	}
+	return nil
+}
+
+// RequireCappedGroups rejects a tree with no WASM or IBC group, and a nil
+// tree. MsgUpdateParams replaces the whole tree, and a WASM or IBC
+// transaction is refused when its group has no ceiling, so an update that
+// drops either group would switch those transactions off.
+//
+// Validate does not call this. The v0.2.16 upgrade handler and a genesis
+// exported before v0.2.17 validate a tree that has neither group.
+func (fp *FeeParams) RequireCappedGroups() error {
+	for _, name := range []string{FeeGroupWasm, FeeGroupIBC} {
+		if fp.GroupByName(name) == nil {
+			return fmt.Errorf("fee_params.groups[%q] is required: it carries the declared-gas ceiling", name)
 		}
 	}
 	return nil

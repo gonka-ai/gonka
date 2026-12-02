@@ -146,25 +146,16 @@ func TestFeeParamsValidate(t *testing.T) {
 	require.Equal(t, uint64(0), fp.Groups[0].Msgs[0].Base.PeriodLength, "Validate must not rewrite governance message contents")
 
 	fp = types.DefaultFeeParams()
-	fp.Groups = append(fp.Groups,
-		&types.FeeGroup{Name: types.FeeGroupWasm, MaxGas: 0},
-		&types.FeeGroup{Name: types.FeeGroupIBC, MaxGas: types.MaxGroupGas},
-	)
-	require.Error(t, fp.Validate(), "wasm max_gas cannot be zero")
+	fp.GroupByName(types.FeeGroupWasm).MaxGas = 0
+	require.ErrorContains(t, fp.Validate(), `groups["wasm"].max_gas`, "wasm max_gas cannot be zero")
 
 	fp = types.DefaultFeeParams()
-	fp.Groups = append(fp.Groups,
-		&types.FeeGroup{Name: types.FeeGroupWasm, MaxGas: types.MaxGroupGas + 1},
-		&types.FeeGroup{Name: types.FeeGroupIBC, MaxGas: types.MaxGroupGas},
-	)
-	require.Error(t, fp.Validate(), "wasm max_gas cannot exceed the safety maximum")
+	fp.GroupByName(types.FeeGroupWasm).MaxGas = types.MaxGroupGas + 1
+	require.ErrorContains(t, fp.Validate(), `groups["wasm"].max_gas`, "wasm max_gas cannot exceed the safety maximum")
 
 	fp = types.DefaultFeeParams()
-	fp.Groups = append(fp.Groups,
-		&types.FeeGroup{Name: types.FeeGroupWasm, MaxGas: types.MaxGroupGas},
-		&types.FeeGroup{Name: types.FeeGroupIBC, MaxGas: 0},
-	)
-	require.Error(t, fp.Validate(), "ibc max_gas cannot be zero")
+	fp.GroupByName(types.FeeGroupIBC).MaxGas = 0
+	require.ErrorContains(t, fp.Validate(), `groups["ibc"].max_gas`, "ibc max_gas cannot be zero")
 
 	fp = types.DefaultFeeParams()
 	fp.GroupByName(types.FeeGroupEpoch).MaxGas = 1
@@ -215,8 +206,16 @@ func TestIsNetworkDuty(t *testing.T) {
 func TestDefaultFeeParamsTree(t *testing.T) {
 	fp := types.DefaultFeeParams()
 	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos}, fp.EnabledFeeGroups)
-	require.Nil(t, fp.GroupByName(types.FeeGroupWasm))
-	require.Nil(t, fp.GroupByName(types.FeeGroupIBC))
+	// WASM and IBC carry a ceiling in the default tree, with no price, and
+	// are not enabled. A chain started from it accepts their transactions.
+	require.NoError(t, fp.Validate())
+	for _, name := range []string{types.FeeGroupWasm, types.FeeGroupIBC} {
+		group := fp.GroupByName(name)
+		require.NotNil(t, group, name)
+		require.Equal(t, types.MaxGroupGas, group.MaxGas, name)
+		require.Zero(t, group.MinGasPrice, name)
+		require.False(t, fp.IsGroupEnabled(name), name)
+	}
 	g, rule := fp.RuleForTypeURL(sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{}))
 	require.NotNil(t, g)
 	require.Equal(t, types.FeeGroupEpoch, g.Name)

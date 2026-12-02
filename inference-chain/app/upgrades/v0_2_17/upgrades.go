@@ -38,6 +38,11 @@ const ibcMinGasPriceNgonka = wasmMinGasPriceNgonka
 // onboardingMinGasPriceNgonka stays at the cosmos group rate.
 const onboardingMinGasPriceNgonka uint64 = 1
 
+// devshardMinGasPriceNgonka is the activation price for the devshard fee
+// group, the cosmos group rate. The gateway signs 1,000,000 ngonka at a
+// 500,000 gas limit, which is 2 ngonka per gas.
+const devshardMinGasPriceNgonka uint64 = 1
+
 func CreateUpgradeHandler(
 	mm *module.Manager,
 	configurator module.Configurator,
@@ -116,6 +121,11 @@ func CreateUpgradeHandler(
 			return toVM, err
 		}
 		if err := enableOnboardingFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		// MsgSettleDevshardEscrow leaves the network-duty list in this binary,
+		// so its group is priced in the same upgrade.
+		if err := enableDevshardFeeGroup(ctx, k); err != nil {
 			return toVM, err
 		}
 
@@ -319,6 +329,38 @@ func enableOnboardingFeeGroup(ctx context.Context, k keeper.Keeper) error {
 	k.LogInfo("enabled onboarding fee group", types.Upgrades,
 		"min_gas_price", group.MinGasPrice,
 		"static_gas", rule.GetStatic().GetGas(),
+		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// enableDevshardFeeGroup turns on the devshard fee group at
+// devshardMinGasPriceNgonka. It prices MsgCreateDevshardEscrow,
+// MsgSettleDevshardEscrow and MsgSetDevshardRequestsEnabled. A price
+// already stored for the group is kept. The group has no gas ceiling.
+func enableDevshardFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	group := fp.GroupByName(types.FeeGroupDevshard)
+	if group == nil {
+		group = &types.FeeGroup{Name: types.FeeGroupDevshard, MinGasPrice: devshardMinGasPriceNgonka}
+		fp.Groups = append(fp.Groups, group)
+	} else if group.MinGasPrice == 0 {
+		group.MinGasPrice = devshardMinGasPriceNgonka
+	}
+	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupDevshard) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupDevshard)
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("enabled devshard fee group", types.Upgrades,
+		"min_gas_price", group.MinGasPrice,
 		"enabled_fee_groups", fp.EnabledFeeGroups)
 	return k.SetParams(ctx, params)
 }

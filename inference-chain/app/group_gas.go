@@ -18,6 +18,11 @@ import (
 // The reservation is written from ante. BaseApp commits the ante branch
 // before the message handler runs, so a later out-of-gas failure still
 // occupies the block budget.
+//
+// Neither refusal is ErrOutOfGas. A client that answers "out of gas" by
+// raising its gas limit would ask for more of the gas that was refused.
+// Above the ceiling is ErrInvalidGasLimit. A full block budget is
+// ErrFeeGroupBlockGasExceeded, and the same transaction can fit a later block.
 func enforceDeclaredGroupGas(
 	ctx sdk.Context,
 	k *inferencemodulekeeper.Keeper,
@@ -40,7 +45,7 @@ func enforceDeclaredGroupGas(
 	}
 	for _, group := range groups {
 		if gas > group.MaxGas {
-			return errorsmod.Wrapf(sdkerrors.ErrOutOfGas,
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidGasLimit,
 				"declared gas %d exceeds %s maximum %d",
 				gas, group.Name, group.MaxGas)
 		}
@@ -60,7 +65,7 @@ func enforceDeclaredGroupGas(
 			return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
 		}
 		if inferencetypes.GroupGasExceeds(used, gas, group.MaxGas) {
-			return errorsmod.Wrapf(sdkerrors.ErrOutOfGas,
+			return errorsmod.Wrapf(inferencetypes.ErrFeeGroupBlockGasExceeded,
 				"block %s gas %d+%d exceeds %d",
 				group.Name, used, gas, group.MaxGas)
 		}
