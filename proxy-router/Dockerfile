@@ -1,4 +1,4 @@
-FROM haproxy:3.2.27-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+FROM haproxy:3.2.28-alpine@sha256:6e68cf7542cc9e23f052ce6bf95af9d3373685fe1f766caa58a6620188f34099
 
 LABEL ai.gonka.component="proxy-router" \
       ai.gonka.proxy-policy-contract="1"
