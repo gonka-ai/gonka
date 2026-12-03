@@ -134,8 +134,8 @@ func TestMarshalMatchesGoldens(t *testing.T) {
 // Test flow:
 //  1. Marshal host stats that exercise each optional counter and include a slot with all three at zero.
 //  2. Walk the raw message fields and collect, for each host-stats entry, its varint fields by number.
-//  3. Assert fields 1 to 6 are present, fields 7, 8 and 9 carry the validated, finished and assigned counts, and a zero count writes no field.
-func TestMarshalWritesWorkCountersAsFieldsSevenThroughNine(t *testing.T) {
+//  3. Assert fields 1 to 6 are present, fields 7, 8 and 11 carry the validated, finished and assigned counts, and a zero count writes no field.
+func TestMarshalWritesWorkCountersToTheirWireFields(t *testing.T) {
 	message := fixedMessageFull()
 	message.HostStats = []settlement.HostStat{
 		{SlotID: 1, Missed: 2, Invalid: 3, Cost: 400, RequiredValidations: 5, CompletedValidations: 6, Validated: 4, Finished: 9, Assigned: 1 << 33},
@@ -163,7 +163,7 @@ func TestMarshalWritesWorkCountersAsFieldsSevenThroughNine(t *testing.T) {
 	}
 
 	want := []map[protowire.Number]uint64{
-		{1: 1, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4, 8: 9, 9: 1 << 33},
+		{1: 1, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4, 8: 9, 11: 1 << 33},
 		{1: 2, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 7: 4},
 		{1: 3, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6, 8: 300},
 		{1: 4, 2: 2, 3: 3, 4: 400, 5: 5, 6: 6},

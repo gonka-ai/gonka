@@ -2,7 +2,7 @@
 
 ## What it owns
 
-`Marshal` maps the settlement message and settler address onto the generated `MsgSettleDevshardEscrow`. The generated types encode `Validated`, `Finished` and `Assigned` as fields 7, 8 and 9 of each host-stats entry and omit zero-valued counters.
+`Marshal` maps the settlement message and settler address onto the generated `MsgSettleDevshardEscrow`. The generated types encode `Validated`, `Finished` and `Assigned` as fields 7, 8 and 11 of each host-stats entry and omit zero-valued counters.
 
 ## What it does not own
 

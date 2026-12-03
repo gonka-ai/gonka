@@ -11,7 +11,7 @@ transactions and speculative previews do not change the committed count.
 Confirmations, finishes, timeouts, heartbeats and empty drain diffs do not
 increment it. Sealing an inference does not subtract it.
 
-The counter is part of the host-stats hash (protobuf field 9), snapshots,
+The counter is part of the host-stats hash (protobuf field 11), snapshots,
 gateway settlement JSON, and the existing settlement transaction. All hosts
 sign the same state root covering it. The chain checks the routing-derived
 nonce count as an upper bound, and validates `missed <= assigned` and

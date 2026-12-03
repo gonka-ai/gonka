@@ -32,7 +32,7 @@ type HostStatsProto struct {
 	Validated            uint32                 `protobuf:"varint,7,opt,name=validated,proto3" json:"validated,omitempty"`
 	Finished             uint32                 `protobuf:"varint,8,opt,name=finished,proto3" json:"finished,omitempty"`
 	// Cumulative accepted starts, including misses; numeric v7+ only.
-	Assigned      uint64 `protobuf:"varint,9,opt,name=assigned,proto3" json:"assigned,omitempty"`
+	Assigned      uint64 `protobuf:"varint,11,opt,name=assigned,proto3" json:"assigned,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -436,7 +436,7 @@ const file_devshard_v1_state_proto_rawDesc = "" +
 	"\x15completed_validations\x18\x06 \x01(\rR\x14completedValidations\x12\x1c\n" +
 	"\tvalidated\x18\a \x01(\rR\tvalidated\x12\x1a\n" +
 	"\bfinished\x18\b \x01(\rR\bfinished\x12\x1a\n" +
-	"\bassigned\x18\t \x01(\x04R\bassigned\"J\n" +
+	"\bassigned\x18\v \x01(\x04R\bassigned\"J\n" +
 	"\x11HostStatsMapProto\x125\n" +
 	"\aentries\x18\x01 \x03(\v2\x1b.devshard.v1.HostStatsProtoR\aentries\"\xbf\x06\n" +
 	"\x14InferenceRecordProto\x12!\n" +
