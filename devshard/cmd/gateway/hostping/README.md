@@ -19,6 +19,7 @@ A host answers requests, but only when there are requests. Between them the gate
 - **One address is pinged once.** A validator holding several slots answers on one socket; pinging per slot would say the same thing three times and label it once.
 - **The label is the participant key**, as everywhere else in the gateway's metrics — not the dial host, which is an implementation detail of where that participant happens to be deployed today.
 - **A host that leaves is forgotten** (`Sink.Forget`), so a retired escrow's hosts do not sit at their last reading for ever.
+- **A host's clock divergence is its current reading or nothing.** A reading from the other `source` replaces its series instead of sitting beside it, and a ping that carries no usable timestamp, or gets no answer, removes it, since a `common/probe` result without divergence means no divergence sample (`metrics/host_ping_recorder.go`, `HostPingRecorder.Observe`). A participant pinged at more than one address keeps whichever reading landed last, as `up` does.
 - **Cold dials stay out of the warm distribution.** A connect cost folded into the RTT histogram reads as the host being slow.
 - **Timeout must be at most half the interval**, which `common/probe` enforces: a wave that can outlast its own period would overlap itself.
 
