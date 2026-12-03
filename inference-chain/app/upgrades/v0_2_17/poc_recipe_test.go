@@ -7,6 +7,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/module"
 	icahosttypes "github.com/cosmos/ibc-go/v8/modules/apps/27-interchain-accounts/host/types"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +45,7 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 
 			disabled := fakeDisableList{}
 			icaHost := &fakeICAHost{params: icahosttypes.NewParams(true, []string{"*"})}
-			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k, disabled, icaHost)
+			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k, k.BlsKeeper.(blskeeper.Keeper), disabled, icaHost)
 			_, err = handler(ctx, upgradetypes.Plan{Name: UpgradeName}, module.VersionMap{"capability": 1})
 			require.NoError(t, err)
 			upgraded, err := k.GetParams(ctx)
