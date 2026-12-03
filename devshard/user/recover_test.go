@@ -1866,11 +1866,7 @@ func TestRecoverSession_WarmsHeaderCatchUpFromLowestUnfinishedStart(t *testing.T
 	store := newTestStore(t)
 	height := uint64(100)
 	now := time.Now()
-	// The carried clock's recovery: replay does not resolve the floor time
-	// from the map (v7, flag off, hard-fails the apply on a missing header),
-	// and the warm catch-up polls the rows later timeouts need.
-	session, group, hosts, user := setupRecoverableHeartbeatSessionConfig(t, store, &height, &now,
-		func(config *types.SessionConfig) { config.HeightsyncTimeoutClock = true })
+	session, group, hosts, user := setupRecoverableHeartbeatSession(t, store, &height, &now)
 
 	floor, hash, known := session.StateMachine().HeightSyncFloorAsOf(session.Nonce() + 1)
 	require.True(t, known)

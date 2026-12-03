@@ -20,7 +20,7 @@ const MaxDecodedDiffs = host.ChallengePageMaxNonces
 
 // CatchUpMaxDiffs bounds owner chat and the verify RPCs: one catch-up chunk
 // plus the target diff.
-const CatchUpMaxDiffs = host.CatchUpChunkSize + 1
+const CatchUpMaxDiffs = 201
 
 // DiffLimits bound one request that carries diffs.
 type DiffLimits struct {

@@ -28,8 +28,6 @@ func newMachineAtBlockTime(tb testing.TB, nowMs int64, records map[uint64]*types
 	user := testutil.MustGenerateKey(tb)
 	group := testutil.MakeGroup(hosts)
 	configuration := testutil.DefaultConfig(len(hosts))
-	// These machines read the carried heightstamp clock; name it.
-	configuration.HeightsyncTimeoutClock = true
 	store := testutil.MustMemoryStore(tb, "escrow-1", user.Address(), configuration, group, 1_000_000)
 	machine, err := NewStateMachine("escrow-1", configuration, group, 1_000_000, user.Address(), signing.NewSecp256k1Verifier(), store)
 	require.NoError(tb, err)

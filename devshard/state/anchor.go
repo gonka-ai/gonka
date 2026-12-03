@@ -2,7 +2,6 @@ package state
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -41,14 +40,10 @@ func (sm *StateMachine) checkFloorStampLocked(leg string, m, height uint64, hash
 	}
 	stamped := heightsync.StampPresent(hash)
 	if p.Height == 0 {
-		// The carried heightstamp clock (HeightsyncTimeoutClock on) rejects a
-		// start while F is empty, stamped or not, on StartRequiresFloor tags:
-		// the timeout clock needs the anchor an unstamped start would skip.
-		// An earlier tag still applies an empty first start so a stored
-		// session replays. With the flag off the machine follows upstream v7
-		// exactly: an unstamped start applies. A stamp on an empty floor was
-		// already rejected on either path.
-		if leg == "start" && sm.state.Config.HeightsyncTimeoutClock && types.StartRequiresFloor(sm.state.StateRootAndProtocolVersion) {
+		// v7 and later reject a start while F is empty, stamped or not. An
+		// earlier tag still applies an empty first start so a stored session
+		// replays. A stamp on an empty floor was already rejected.
+		if leg == "start" && types.StartRequiresFloor(sm.state.StateRootAndProtocolVersion) {
 			return p, fmt.Errorf("%w: %s stamp %d, floor as of nonce %d is empty", types.ErrStampNotFloor, leg, height, m)
 		}
 		if stamped || height != 0 {
@@ -69,35 +64,15 @@ func StartStamp(rec *types.InferenceRecord) (uint64, []byte) {
 	return rec.StartedAtHeight, append([]byte(nil), rec.StartedAtBlockHash...)
 }
 
-// checkStartStamp admits the executor's confirm. carriedClock is the
-// session's HeightsyncTimeoutClock.
-//
-// With the carried heightstamp clock on: a start with no floor may be
-// confirmed at the host's tip: that stamp is what first raises the floor. A
-// start that already carried a floor may be confirmed at that same block, or
-// at a newer one. A lower height, or the same height on a different block, is
-// rejected. An empty confirm is still legal when the start itself carried no
-// floor.
-//
-// With the flag off the rule is upstream v7's: a confirm carries exactly the
-// start's floor; a stamped confirm on a floorless start, a newer height, or a
-// different block is rejected, and an empty confirm on a floorless start is
-// legal.
-func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte, carriedClock bool) error {
+// checkStartStamp admits the executor's confirm. Both timeout clocks use
+// this rule. A start with no floor may be confirmed at the host's tip: that
+// stamp is what first raises the floor. A start that already carried a floor
+// may be confirmed at that same block, or at a newer one. A lower height, or
+// the same height on a different block, is rejected. An empty confirm is
+// still legal when the start itself carried no floor.
+func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte) error {
 	want, wantHash := StartStamp(rec)
 	present := heightsync.StampPresent(hash)
-	if !carriedClock {
-		if want == 0 {
-			if present || height != 0 {
-				return fmt.Errorf("%w: confirm stamp %d, start carried no floor", types.ErrStampNotFloor, height)
-			}
-			return nil
-		}
-		if !present || height != want || !bytes.Equal(hash, wantHash) {
-			return fmt.Errorf("%w: confirm stamp %d, start floor %d", types.ErrStampNotFloor, height, want)
-		}
-		return nil
-	}
 	if height == 0 && !present {
 		if want == 0 {
 			return nil
@@ -116,79 +91,19 @@ func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte, car
 	return fmt.Errorf("%w: confirm stamp %d, start floor %d", types.ErrStampNotFloor, height, want)
 }
 
-// floorTimeMsLocked is the carried time of a floor point. With
-// HeightsyncTimeoutClock on, the header map does not supply this clock. A
-// stored row whose hash agrees and whose time differs is a warning: a later
-// dispute rolls back a timeout that was decided on this claimed time.
-//
-// With the flag off the timeouts path is v7's: the floor clock is the header
-// source itself, resolved the way v7 resolved it. Caller holds sm.mu.
+// floorTimeMsLocked is the carried time of a floor point. The header map does
+// not supply this clock. A stored row whose hash agrees and whose time
+// differs is a warning: a later dispute rolls back a timeout that was decided
+// on this claimed time. Caller holds sm.mu.
 func (sm *StateMachine) floorTimeMsLocked(p heightsync.FloorPoint) (int64, error) {
 	if p.Height == 0 {
 		return 0, nil
-	}
-	if !sm.state.Config.HeightsyncTimeoutClock {
-		// v7's floor clock: the header source answers the point's stamp,
-		// regardless of any time the claim carried. A bogus carried time
-		// (forged far-future raise) must not move this clock.
-		return sm.resolveFloorTimeMsLocked(p.Height, p.Hash)
 	}
 	if p.TimeMs > 0 {
 		sm.warnFloorTimeAgainstMapLocked(p)
 		return p.TimeMs, nil
 	}
 	return 0, fmt.Errorf("%w: height %d", types.ErrFloorTimeMissing, p.Height)
-}
-
-// resolveFloorTimeMsLocked is v7's floorTimeMsLocked: the block time for a
-// stamp, answered by the header source. A source that has not stored the
-// height yet is ErrHeaderPending; journal replay waits for it the way v7 did,
-// because the binary that wrote the journal resolved the same stamp. Caller
-// holds sm.mu; this is the v7 timeouts path, not the carried one.
-func (sm *StateMachine) resolveFloorTimeMsLocked(height uint64, hash []byte) (int64, error) {
-	if sm.headerTimes == nil {
-		return 0, fmt.Errorf("%w: no header time source for height %d", types.ErrHeaderPending, height)
-	}
-	ms, err := sm.headerTimes.HeaderTimeMs(height, hash)
-	if errors.Is(err, types.ErrHeaderPending) && sm.replayingPersisted {
-		if awaiter, ok := sm.headerTimes.(HeaderTimeAwaiter); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), ReplayHeaderAwait)
-			ms, err = awaiter.AwaitHeaderTimeMs(ctx, height, hash)
-			cancel()
-		}
-	}
-	if err != nil {
-		return 0, err
-	}
-	if ms <= 0 {
-		return 0, fmt.Errorf("%w: height %d has no block time", types.ErrHeaderPending, height)
-	}
-	return ms, nil
-}
-
-// checkRaiseResolvableLocked refuses a diff whose floor claim raises F to a
-// stamp this machine cannot date. It runs only on the v7 timeouts path
-// (HeightsyncTimeoutClock off): there the floor clock is the header source,
-// so a raise the source cannot resolve would jam every later timeout. On the
-// carried path a claim that brought no time is simply inert. Caller holds
-// sm.mu.
-func (sm *StateMachine) checkRaiseResolvableLocked(nonce uint64, tx *types.DevshardTx) error {
-	if sm.state.Config.HeightsyncTimeoutClock || sm.heightSyncFloor == nil {
-		return nil
-	}
-	cur, _ := sm.heightSyncFloor.Max()
-	for _, c := range floorClaims(sm.state, []*types.DevshardTx{tx}) {
-		if c.Signer == heightsync.SequencerSigner || c.Height <= cur || !heightsync.StampPresent(c.Hash) {
-			continue
-		}
-		if c.TimeMs > 0 {
-			continue
-		}
-		if _, err := sm.resolveFloorTimeMsLocked(c.Height, c.Hash); err != nil {
-			return fmt.Errorf("floor claim %d at nonce %d: %w", c.Height, nonce, err)
-		}
-	}
-	return nil
 }
 
 // warnFloorTimeAgainstMapLocked logs a carried floor time that disagrees with
@@ -231,31 +146,6 @@ func (sm *StateMachine) settledFloorPointLocked(nonce uint64) (heightsync.FloorP
 	return p, nil
 }
 
-// fillStampTimeMsLocked is the v7-path apply-time fill for a stamp that
-// carried no observed_time_ms: the record keeps the source's block time, the
-// way v7 filled StartedAtTimeMs from the header map at apply. StoredAt is
-// preferred. A source without a stored-row view (test clocks) answers through
-// HeaderTimeMs; production sources implement StoredAt, so this never fetches
-// under sm.mu. A miss leaves the stamp time zero, as an uncarried stamp was
-// before. On the carried path (HeightsyncTimeoutClock on) anchors come from
-// the message alone. Caller holds sm.mu.
-func (sm *StateMachine) fillStampTimeMsLocked(height uint64, hash []byte, carried int64) int64 {
-	if carried > 0 || height == 0 || sm.state.Config.HeightsyncTimeoutClock {
-		return carried
-	}
-	if ms, err := sm.stampTimeMsLocked(height, hash); err == nil && ms > 0 {
-		return ms
-	}
-	if _, hasStored := sm.storedHeadersLocked(); hasStored || sm.headerTimes == nil {
-		return 0
-	}
-	ms, err := sm.headerTimes.HeaderTimeMs(height, hash)
-	if err != nil || ms <= 0 {
-		return 0
-	}
-	return ms
-}
-
 // stampTimeMsLocked reads a stamp time from the stored header map for gateway
 // TimeoutDue when carried times are unset. StoredAt only — never HeaderTimeMs /
 // fetch under sm.mu. A miss is ErrHeaderPending; a different hash is
@@ -291,15 +181,11 @@ func (sm *StateMachine) HeightAckHashDisagrees(ack *types.MsgHeightAck) error {
 
 // ackHashMismatchLocked reports an ack that must not enter the log.
 // A missing row is not a mismatch: the poller may still be catching up, and
-// the ack applies. The check runs on compose, and only on the carried-clock
-// path: v7 (HeightsyncTimeoutClock off) has no such rule. A replica applying
-// a committed diff still records the ack and logs the disagreement from
-// NoteHostAck.
+// the ack applies. The check runs on compose for both timeout clocks. A
+// replica applying a committed diff still records the ack and logs the
+// disagreement from NoteHostAck.
 func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 	if sm == nil || ack == nil || ack.ObservedHeight == 0 || !heightsync.StampPresent(ack.ObservedBlockHash) {
-		return nil
-	}
-	if !sm.state.Config.HeightsyncTimeoutClock {
 		return nil
 	}
 	view, ok := sm.headerTimes.(HeaderAckView)
@@ -331,9 +217,6 @@ func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 
 func (sm *StateMachine) noteAcceptedHostAckLocked(ack *types.MsgHeightAck) {
 	if sm == nil || ack == nil || ack.ObservedHeight == 0 || !heightsync.StampPresent(ack.ObservedBlockHash) {
-		return
-	}
-	if !sm.state.Config.HeightsyncTimeoutClock {
 		return
 	}
 	view, ok := sm.headerTimes.(HeaderAckView)

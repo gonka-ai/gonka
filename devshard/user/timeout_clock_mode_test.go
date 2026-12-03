@@ -31,8 +31,8 @@ func captureWarns(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// Legacy refusal opens on wall sendTime even when the stamp Decide is not due,
-// and records a gateway mismatch.
+// A flag-off refusal opens on the wall clock. A header a day ahead does not
+// hold the vote. The shadow still records that the stamp was not due.
 func TestLegacyRefusalOpensOnWallDespiteStampNotDue(t *testing.T) {
 	session, hosts, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	require.False(t, session.sm.Config().HeightsyncTimeoutClock)
@@ -161,7 +161,7 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.Equal(t, "execution", reason)
 	require.Equal(t, time.Unix(confirmedAt, 0).Add(time.Duration(config.ExecutionTimeout)*time.Second+TimeoutBuffer), deadline)
 	require.False(t, time.Now().Before(deadline))
-	require.Greater(t, mismatchCount("gateway", "execution"), before)
+	require.Equal(t, before, mismatchCount("gateway", "execution"), "a missing header row is not a counted mismatch")
 
 	var opened atomic.Int32
 	for i := range session.clients {

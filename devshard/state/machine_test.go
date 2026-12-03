@@ -24,8 +24,6 @@ func newTestSM(t *testing.T, hosts []*signing.Secp256k1Signer, balance uint64) (
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// State-package drivers exercise the carried heightstamp clock; name it.
-	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 	store := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, balance)
 	sm, err := NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, store,

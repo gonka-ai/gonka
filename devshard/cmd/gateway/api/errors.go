@@ -37,6 +37,7 @@ const (
 	statusClientClosedRequest = 499
 	noHostRetryAfter          = time.Second
 	requestCapRetryAfter      = 30 * time.Second
+	floorClosedRetryAfter     = 5 * time.Second
 	maxHostExcerptBytes       = 512
 	noHostExcerpt             = ""
 	invalidUTF8Replacement    = ""
@@ -198,6 +199,9 @@ func statusForError(err error) int {
 	if shardHasNoRoom(err) || requestCapped(err) {
 		return http.StatusServiceUnavailable
 	}
+	if _, closed := floorClosed(err); closed {
+		return http.StatusServiceUnavailable
+	}
 	switch {
 	case errors.Is(err, user.ErrInferenceCompletionPending):
 		return http.StatusServiceUnavailable
@@ -301,6 +305,14 @@ func requestCapped(err error) bool {
 	return errors.Is(err, scheduler.ErrRequestCapped)
 }
 
+func floorClosed(err error) (*user.HeightSeedError, bool) {
+	var unopened *user.HeightSeedError
+	if errors.As(err, &unopened) {
+		return unopened, true
+	}
+	return nil, false
+}
+
 func shardHasNoRoom(err error) bool {
 	return errors.Is(err, scheduler.ErrHostsBusy) ||
 		errors.Is(err, scheduler.ErrNoEscrowCapacity) ||
@@ -320,7 +332,11 @@ func (s *Server) writeErrorForModel(w http.ResponseWriter, err error, model stri
 // Retry-After is rounded up: a zero would tell a client to retry immediately, which a queue timeout does not mean.
 func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration *config.Config) {
 	throttled, ours := rateLimited(err)
+	unopened, closed := floorClosed(err)
 	switch {
+	case closed:
+		w.Header().Set(transport.HeaderDevshardError, unopened.Code)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(floorClosedRetryAfter.Seconds()), 10))
 	case ours && throttled.RetryAfter > 0:
 		seconds := int64(math.Ceil(throttled.RetryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))

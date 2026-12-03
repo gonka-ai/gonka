@@ -20,9 +20,6 @@ func TestComposeOmitsFutureHostAck(t *testing.T) {
 	userKey := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// The future-stamp omission is the carried clock's compose rule; v7
-	// (flag off) has no such check.
-	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 	clients := make([]HostClient, len(hosts))
 	userSM := sessionMachine(t, config, group, 100000, userKey.Address(), verifier,

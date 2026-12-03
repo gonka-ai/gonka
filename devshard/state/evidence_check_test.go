@@ -21,8 +21,6 @@ func evidenceSM(t *testing.T, resolve WarmKeyResolver) (*StateMachine, []*signin
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// Evidence checks exercise the carried heightstamp clock's stamp rules.
-	config.HeightsyncTimeoutClock = true
 	var opts []SMOption
 	if resolve != nil {
 		opts = append(opts, WithWarmKeyResolver(resolve))

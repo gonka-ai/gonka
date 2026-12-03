@@ -405,16 +405,21 @@ func (s *Session) HeartbeatTurnTracker() *heightsync.TurnTracker {
 	return s.turnTracker
 }
 
+// timeoutFloorRoundInterval spaces the rounds that push the floor toward a timeout mark.
+func (s *Session) timeoutFloorRoundInterval() time.Duration {
+	if interval := s.sm.HeartbeatConfig().BlockTime; interval > 0 {
+		return interval
+	}
+	return heightsync.DefaultBlockTime
+}
+
 func (s *Session) DriveTimeoutFloor(ctx context.Context) error {
 	if s == nil || s.sm == nil || s.sm.Phase() != types.PhaseActive {
 		return nil
 	}
+	interval := s.timeoutFloorRoundInterval()
 	s.mu.Lock()
 	now := time.Now()
-	interval := s.sm.HeartbeatConfig().BlockTime
-	if interval <= 0 {
-		interval = heightsync.DefaultBlockTime
-	}
 	if !s.lastTimeoutFloorRound.IsZero() && now.Sub(s.lastTimeoutFloorRound) < interval {
 		s.mu.Unlock()
 		return nil

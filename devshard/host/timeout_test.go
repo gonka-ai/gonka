@@ -293,13 +293,6 @@ func TestVerifyRefused_StartedAtMismatch_Rejects(t *testing.T) {
 
 	accept, err := VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], payload, nil, executor, nil, due(nil))
 	require.NoError(t, err)
-	if !evidenceHeader {
-		// The legacy clock is upstream v7's path, which never reads the
-		// payload's StartedAt: the challenge runs, and its garbage receipt
-		// cannot stand against the timeout.
-		require.True(t, accept, "the legacy clock does not bind the payload's started_at")
-		return
-	}
 	require.False(t, accept, "should reject: payload started_at is not the record")
 	require.Zero(t, executor.challengePayload, "a mismatched start time is not sent to the executor")
 }
@@ -415,6 +408,7 @@ func TestOversizedExecutorRecoveryResponseCannotAuthorizeTimeout(t *testing.T) {
 	require.False(t, accept)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 }
+
 func TestVerifyExecution_SignedFinishRejects(t *testing.T) {
 	st := stateWithStarted(1, 1)
 	g := newEvidenceGroup(t)

@@ -50,6 +50,10 @@ type warmupNarrator interface {
 	WarmupVoted(escrowID string, nonce uint64, action engine.TimeoutAction, reason engine.TimeoutReason)
 }
 
+type floorSession interface {
+	AwaitWarmupFloor(ctx context.Context) error
+}
+
 // Epochs stamps the escrow with the epoch the ledger first saw it in, exactly as its own sweep would.
 type Epochs interface {
 	Snapshot() chain.PhaseSnapshot
@@ -123,6 +127,11 @@ func (w *Prober) warm(escrowID, model string) {
 	}
 	if err := session.WaitHeightSeedReady(ctx); err != nil {
 		return
+	}
+	if floor, gated := session.(floorSession); gated {
+		if err := floor.AwaitWarmupFloor(ctx); err != nil {
+			return
+		}
 	}
 
 	// The probe's diff is signed before its send, so the group can be taught now instead of an inference later.

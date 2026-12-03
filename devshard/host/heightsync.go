@@ -58,6 +58,7 @@ func (h *Host) maybeAckHeartbeatsLocked(diffs []types.Diff, hdr *blocks.Header, 
 	if len(mine) == 0 {
 		return
 	}
+
 	for _, item := range mine {
 		ack := h.buildHeightAckLocked(item, hdr, hdrErr, now)
 		if ack == nil {
@@ -130,12 +131,7 @@ func (h *Host) floorStampCandidate(producingNonce, height uint64) int64 {
 // about to sign. candidate is the tip/event time when the stamp height is that
 // tip, or floor TimeMs when carrying F without a tip time. Caller holds h.mu
 // when the map may race with apply; StoredAt itself is concurrency-safe.
-// The rule belongs to the carried heightstamp clock: with
-// HeightsyncTimeoutClock off the host follows v7 and signs no time.
 func (h *Host) resolveStampTime(height uint64, hash []byte, candidate int64) (int64, error) {
-	if h.sm == nil || !h.sm.Config().HeightsyncTimeoutClock {
-		return 0, nil
-	}
 	return heightsync.ResolveObservedTimeMs(h.stampTimeSource(), height, hash, candidate)
 }
 

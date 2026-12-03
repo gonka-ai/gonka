@@ -493,7 +493,7 @@ type Session struct {
 	// disableHeightSyncHeartbeat skips the producer cadence. The gateway
 	// leaves this false. Tests set it when one session must not tick.
 	disableHeightSyncHeartbeat bool
-	lastTimeoutFloorRound time.Time
+	lastTimeoutFloorRound      time.Time
 	// lastFloorSpanAt is when this session last opened a height span. Chats
 	// waiting on a stale floor share that span: another one waits until a
 	// cadence interval has passed.
@@ -2599,7 +2599,7 @@ func (s *Session) refreshPendingTxsFromHost(ctx context.Context, h physicalHost,
 // request. Large sessions can accumulate hundreds of diffs; sending them all
 // at once risks timeouts and oversized request bodies. Chunking lets the host
 // replay state incrementally and the proxy bail out early if any chunk fails.
-const catchUpChunkSize = host.CatchUpChunkSize
+const catchUpChunkSize = 200
 
 const (
 	catchUpChunkWireBytes    = transport.MaxHostRequestBytes - types.PeerWireFramingReserve
@@ -4584,6 +4584,9 @@ func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.Tim
 // floor's block time is not known yet. A vote waits, as it does on the wall
 // fallback, instead of being posted early.
 func (s *Session) floorTimeUnknown(nonce uint64, kind types.TimeoutReason) bool {
+	if s.sm == nil || !s.sm.Config().HeightsyncTimeoutClock {
+		return false
+	}
 	rec, ok := s.sm.GetInference(nonce)
 	if !ok {
 		return false
@@ -4662,7 +4665,7 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 		// the record and publishes a queued finish so the record can close before
 		// the deadline; the caller then skips the vote.
 		recordClosed := func() bool {
-			if s.nonceClosed(nonce) || s.timeoutDueAtFloor(nonce) {
+			if s.nonceClosed(nonce) {
 				return true
 			}
 			s.mu.Lock()
@@ -4711,6 +4714,9 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 				logging.Stage(ctx, "timeout_floor_round_failed", logFields("error", err)...)
 			}
 			if s.awaitingFloor(nonce, reason) {
+				if !sleepUntilDeadlineWithHeartbeat(ctx, time.Now().Add(s.timeoutFloorRoundInterval()), nil, nil) {
+					return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
+				}
 				continue
 			}
 		}
@@ -4954,25 +4960,7 @@ func (s *Session) timeoutDeadlineLocked(nonce uint64, sendTime time.Time) (strin
 	defer s.mu.Unlock()
 	cfg := s.sm.Config()
 	if !cfg.HeightsyncTimeoutClock {
-		label, deadline, snap := s.legacyTimeoutDeadlineLocked(nonce, sendTime, cfg)
-		// The v7 refinement: an armed record's deadline is now + remaining +
-		// TimeoutBuffer whenever the floor clock answers, exactly as v7's
-		// TimeoutDeadline refined its wall deadline.
-		if rec, ok := s.sm.GetInference(nonce); ok {
-			reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
-			if label == "execution" {
-				reason = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-			}
-			if reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && rec.Status == types.StatusPending || rec.Status == types.StatusStarted {
-				if remaining, err := s.sm.TimeoutRemaining(nonce, reason); err == nil {
-					deadline = time.Now()
-					if remaining > 0 {
-						deadline = deadline.Add(remaining).Add(TimeoutBuffer)
-					}
-				}
-			}
-		}
-		return label, deadline, snap
+		return s.legacyTimeoutDeadlineLocked(nonce, sendTime, cfg)
 	}
 	rec, ok := s.sm.GetInference(nonce)
 	started := ok && rec.Status == types.StatusStarted
@@ -5330,14 +5318,11 @@ func (s *Session) floorStampCandidateLocked(nonce, height uint64) int64 {
 // resolveStampTimeLocked applies the optimistic map rule for a stamp the
 // gateway is about to sign. candidate is an event/floor time when the map
 // misses; 0 is allowed. Caller holds s.mu.
-// The rule belongs to the carried heightstamp clock: with
-// HeightsyncTimeoutClock off the gateway follows v7 and signs no time.
 func (s *Session) resolveStampTimeLocked(height uint64, hash []byte, candidate int64) (int64, error) {
-	if s.sm == nil || !s.sm.Config().HeightsyncTimeoutClock {
-		return 0, nil
-	}
 	var src heightsync.StoredStampTime
-	src, _ = s.sm.HeaderTimes().(heightsync.StoredStampTime)
+	if s.sm != nil {
+		src, _ = s.sm.HeaderTimes().(heightsync.StoredStampTime)
+	}
 	return heightsync.ResolveObservedTimeMs(src, height, hash, candidate)
 }
 
@@ -5455,23 +5440,10 @@ func deadlineNotReached(_ string, deadline time.Time) bool {
 	return time.Now().Before(deadline)
 }
 
-func (s *Session) timeoutDueAtFloor(nonce uint64) bool {
-	rec, ok := s.sm.GetInference(nonce)
-	if !ok {
-		return false
-	}
-	reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
-	switch rec.Status {
-	case types.StatusPending:
-	case types.StatusStarted:
-		reason = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-	default:
-		return false
-	}
-	return s.sm.TimeoutDue(nonce, reason) == nil
-}
-
 func (s *Session) awaitingFloor(nonce uint64, reason types.TimeoutReason) bool {
+	if s.sm == nil || !s.sm.Config().HeightsyncTimeoutClock {
+		return false
+	}
 	rec, ok := s.sm.GetInference(nonce)
 	if !ok {
 		return false

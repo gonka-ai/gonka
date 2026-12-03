@@ -20,7 +20,6 @@ func armedCarriedSession(t *testing.T) (*Session, *floorRig) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
-	config.HeightsyncTimeoutClock = true
 	session, _, rig := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100_000, 10)
 	return session, rig
 }

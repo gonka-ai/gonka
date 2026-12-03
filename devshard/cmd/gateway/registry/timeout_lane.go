@@ -123,6 +123,9 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 		switch {
+		case needsWait && stillPending(session, nonce):
+			_, deadline := live.TimeoutDeadline(nonce, time.Time{})
+			return waitAgain(now, max(time.Until(deadline), every))
 		case needsWait:
 			return timeouts.Result{Outcome: timeouts.Done}
 		case result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
@@ -208,6 +211,11 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Wait}, false
 	}
 	return session, live, finish, timeouts.Result{}, true
+}
+
+func stillPending(session EscrowSession, nonce uint64) bool {
+	record, tracked := session.Inference(nonce)
+	return tracked && record.Status == types.StatusPending
 }
 
 func (r *Registry) retryEvery() time.Duration {

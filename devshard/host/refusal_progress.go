@@ -331,9 +331,7 @@ func challengeAndMaybeRetry(
 	unreachable func(error) bool,
 ) (bool, error) {
 	outcome, err := challengeOnce(ctx, st, inferenceID, rec, payload, cursor, executorClient, ingest, ev, tip, journal, queryTimeout, unreachable)
-	accept, done, err := classifyChallenge(outcome, err, unreachable, func() bool {
-		return headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	})
+	accept, done, err := classifyChallenge(outcome, err, unreachable)
 	if done {
 		return accept, err
 	}
@@ -346,7 +344,7 @@ func challengeAndMaybeRetry(
 // classifyChallenge turns a challengeFrom result into an accept decision.
 // done is false when the caller may retry a matching root. Map-lag
 // ErrHeaderPending is not a yes vote; only unreachable() decides that.
-func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool, deferPending func() bool) (accept bool, done bool, ret error) {
+func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool) (accept bool, done bool, ret error) {
 	if errors.Is(err, types.ErrDecodeLimit) {
 		return false, true, err
 	}
@@ -354,9 +352,6 @@ func classifyChallenge(outcome refusedChallenge, err error, unreachable func(err
 		var call *executorCallError
 		if !errors.As(err, &call) {
 			return false, true, err
-		}
-		if errors.Is(call.err, types.ErrHeaderPending) && deferPending != nil && deferPending() {
-			return false, true, call.err
 		}
 		if unreachable(call.err) {
 			return true, true, nil
@@ -417,9 +412,7 @@ func refusalAfterProgress(
 			return true, nil
 		}
 		outcome, err := challengeOnce(ctx, st, inferenceID, rec, payload, nonce+1, executorClient, ingest, ev, tip, journal, queryTimeout, unreachable)
-		accept, done, err := classifyChallenge(outcome, err, unreachable, func() bool {
-			return headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-		})
+		accept, done, err := classifyChallenge(outcome, err, unreachable)
 		if !done {
 			previous = nonce
 			continue

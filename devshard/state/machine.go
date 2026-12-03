@@ -264,13 +264,6 @@ func WithStampWallClock(now func() time.Time) SMOption {
 	return func(sm *StateMachine) { sm.stampWallClock = now }
 }
 
-// WithHeightsyncTimeoutClock flips the session onto the carried heightstamp
-// timeout clock after construction, for drivers that build their config
-// inside a helper they do not own.
-func WithHeightsyncTimeoutClock(on bool) SMOption {
-	return func(sm *StateMachine) { sm.state.Config.HeightsyncTimeoutClock = on }
-}
-
 // WithHeaderWait bounds waitFloorTimeIfMissing on settlement drain when
 // carried floor TimeMs is 0. Zero keeps headertime.AnswerWait.
 func WithHeaderWait(d time.Duration) SMOption {
@@ -872,10 +865,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
-		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
-			sm.dropOrDeferLocked(nonce, tx, err)
-			continue
-		}
 		if err := sm.applyTxAtomicLocked(tx, nonce); err != nil {
 			if tx.GetStartInference() != nil {
 				return nil, nil, nil, fmt.Errorf("mandatory start inference: %w", err)
@@ -1082,9 +1071,6 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 
 	// 4. Apply each tx.
 	for _, tx := range txs {
-		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
-			return nil, nil, err
-		}
 		if err := sm.applyTx(tx, nonce); err != nil {
 			return nil, nil, err
 		}
@@ -1520,16 +1506,8 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		StartedAtHeight:    anchor.Height,
 		StartedAtBlockHash: append([]byte(nil), anchor.Hash...),
 	}
-	if sm.state.Config.HeightsyncTimeoutClock {
-		rec.StartedAtTimeMs = sm.fillStampTimeMsLocked(anchor.Height, anchor.Hash, msg.ObservedTimeMs)
-	} else {
-		// v7: the record's stamp time is the floor clock's answer for the
-		// anchor, and a stamp the source cannot date rejects the diff.
-		startedAtMs, err := sm.floorTimeMsLocked(anchor)
-		if err != nil {
-			return err
-		}
-		rec.StartedAtTimeMs = startedAtMs
+	if msg.ObservedTimeMs > 0 {
+		rec.StartedAtTimeMs = msg.ObservedTimeMs
 	}
 
 	sm.putInferenceLocked(msg.InferenceId, rec)
@@ -1559,22 +1537,9 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err := sm.checkReceiptLocked(rec, msg, sm.hostSignerAllowedLocked); err != nil {
 		return err
 	}
-	var anchor heightsync.FloorPoint
-	if sm.state.Config.HeightsyncTimeoutClock {
-		var err error
-		anchor, err = sm.confirmAnchorLocked(msg, diffNonce)
-		if err != nil {
-			return err
-		}
-	} else {
-		// v7: the record anchors to the floor as of this diff, not to the
-		// stamp the receipt carried, and its time is the floor clock's
-		// answer. A floor the source cannot date rejects the diff.
-		var err error
-		anchor, err = sm.floorPointLocked(diffNonce)
-		if err != nil {
-			return err
-		}
+	anchor, err := sm.confirmAnchorLocked(msg, diffNonce)
+	if err != nil {
+		return err
 	}
 	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
 		return err
@@ -1591,14 +1556,8 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	} else {
 		rec.ConfirmedAtBlockHash = nil
 	}
-	if sm.state.Config.HeightsyncTimeoutClock {
-		rec.ConfirmedAtTimeMs = sm.fillStampTimeMsLocked(anchor.Height, anchor.Hash, msg.ObservedTimeMs)
-	} else {
-		confirmedAtMs, err := sm.floorTimeMsLocked(anchor)
-		if err != nil {
-			return err
-		}
-		rec.ConfirmedAtTimeMs = confirmedAtMs
+	if msg.ObservedTimeMs > 0 {
+		rec.ConfirmedAtTimeMs = msg.ObservedTimeMs
 	}
 	logging.Debug("inference pending -> started", "subsystem", "state",
 		"inference_id", msg.InferenceId,
@@ -1627,7 +1586,7 @@ func (sm *StateMachine) confirmAnchorLocked(msg *types.MsgConfirmStart, diffNonc
 // msg describe, and asks allowed whether the recovered key may act for the
 // executor slot. Caller holds sm.mu.
 func (sm *StateMachine) checkReceiptLocked(rec *types.InferenceRecord, msg *types.MsgConfirmStart, allowed func(uint32, string) bool) error {
-	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash, sm.state.Config.HeightsyncTimeoutClock); err != nil {
+	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash); err != nil {
 		return err
 	}
 	receiptContent := &types.ExecutorReceiptContent{
@@ -1724,11 +1683,9 @@ func (sm *StateMachine) checkAppliedReceipt(rec *types.InferenceRecord, msg *typ
 	if err != nil {
 		return err
 	}
-	// The carried clock anchors the record to the stamp the receipt named, so
-	// a re-delivered receipt must name it again. On the v7 path the record
-	// anchors to the floor at apply instead, and v7 has no such bind.
-	if sm.state.Config.HeightsyncTimeoutClock &&
-		(rec.ConfirmedAtHeight != msg.ObservedHeight || (rec.ConfirmedAtHeight == 0 && heightsync.StampPresent(msg.ObservedBlockHash))) {
+	// The record anchors to the stamp the receipt named, so a re-delivered
+	// receipt must name it again.
+	if rec.ConfirmedAtHeight != msg.ObservedHeight || (rec.ConfirmedAtHeight == 0 && heightsync.StampPresent(msg.ObservedBlockHash)) {
 		return fmt.Errorf("%w: confirm stamp %d, confirmed height %d", types.ErrStampNotFloor, msg.ObservedHeight, rec.ConfirmedAtHeight)
 	}
 	if unbound != "" && !sm.CheckWarmKey(unbound, expected) {

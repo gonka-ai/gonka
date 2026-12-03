@@ -19,8 +19,6 @@ func newProtocolFloorDriver(t *testing.T, version string) *floorDriver {
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// Protocol-tag tests pin the carried heightstamp clock; name it.
-	config.HeightsyncTimeoutClock = true
 	sm, err := NewStateMachine("escrow-1", config, group, 1_000_000, user.Address(),
 		signing.NewSecp256k1Verifier(),
 		testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000),

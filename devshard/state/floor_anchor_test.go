@@ -195,8 +195,6 @@ func newSMWithKeys(t *testing.T, user *signing.Secp256k1Signer, hosts []*signing
 	t.Helper()
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// State-package drivers exercise the carried heightstamp clock; name it.
-	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 	store := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000)
 	opts := []SMOption{

@@ -197,10 +197,9 @@ type Host struct {
 	// answerNow and answerAfter are the verifier's wall clock and timer.
 	// Tests set them. Production leaves both nil: waitAnswer uses time.Now
 	// and time.NewTimer (stopped on early return).
-	answerNow         func() time.Time
-	answerAfter       func(time.Duration) <-chan time.Time
-	answerHolds       answerHolds
-	evidenceDeferrals evidenceDeferrals
+	answerNow   func() time.Time
+	answerAfter func(time.Duration) <-chan time.Time
+	answerHolds answerHolds
 
 	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
 	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
@@ -1057,18 +1056,9 @@ func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord,
 		return queued, nil
 	}
 	tipH, tipHash := headerStamp(hdr, hdrErr)
-	var obsH uint64
-	var obsHash []byte
-	if !h.sm.Config().HeightsyncTimeoutClock {
-		// v7 path: the confirm carries exactly the start's own stamp, which
-		// may be empty — the same stamp v7 signed. A floorless start is
-		// confirmed floorless; the floor rises on heightsync acks instead.
-		obsH, obsHash = state.StartStamp(&rec)
-	} else {
-		obsH, obsHash = h.referenceStamp(inferenceID, tipH, tipHash)
-		if obsH == 0 || !heightsync.StampPresent(obsHash) {
-			return nil, errConfirmAwaitingHeader
-		}
+	obsH, obsHash := h.referenceStamp(inferenceID, tipH, tipHash)
+	if obsH == 0 || !heightsync.StampPresent(obsHash) {
+		return nil, errConfirmAwaitingHeader
 	}
 	var tipTime int64
 	if obsH == tipH {

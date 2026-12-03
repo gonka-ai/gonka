@@ -15,7 +15,7 @@ A nonce that is still open has two possible posters.
 - It skips a closed nonce, a reached nonce cap, and a record with no anchor (`timeoutUnarmed`).
 - For an execution label on a record that is still `Pending`, it publishes the queued confirm (`SendPendingDiff`), and falls back to a refusal label if the record still has not started.
 - It publishes a queued finish (`closedByPendingFinish`) and skips the vote when the finish closes the nonce.
-- It sleeps until the floor reaches the mark (`timeoutDueAtFloor`), or until a wall deadline of `now + TimeoutRemaining + TimeoutBuffer`. If the wall deadline passes first, it pushes the floor (`DriveTimeoutFloor`) and loops.
+- It sleeps until the deadline of the session's clock (`TimeoutDeadline`): the wall anchor plus `TimeoutBuffer`, or the stamp time with `HeightsyncTimeoutClock` on. A floor past the mark does not end the sleep early. With the flag on and the floor still short of the mark, it pushes the floor (`DriveTimeoutFloor`), waits one block interval and loops.
 - A refusal wait that sees the record become `Started` loops into an execution wait.
 
 A refusal carries the prompt. A failed refusal is retried at 30s, 60s, 120s, and 240s, four times at most. An execution vote is posted once. The race's registration holds the escrow and the `Stop` barrier until its last vote, retries included, is posted or given up. When a group's first vote is posted, the race releases the winners' held finishes and decides the held winners' samples.
@@ -184,6 +184,7 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Finalize holds the escrow and not `Flushing(ctx)` | `Wait` with `RetryAt` one `DriveEvery` ahead. `Flush` posts it under that lock |
 | Session left the active phase | `Done` |
 | Applied | `Done`, `Applied` |
+| `needsWait` from `VoteTimeout` on a record still `Pending` (the session's deadline is ahead of the mark) | `Wait` with `RetryAt` at that deadline, at least one tick ahead |
 | `needsWait` from `VoteTimeout` (a receipt started the record) | `Done` for the refusal. The confirm's `Handoff` already registered the execution |
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |

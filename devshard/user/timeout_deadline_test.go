@@ -187,14 +187,13 @@ func TestRefusalOpensOnTheGatewayWallClock(t *testing.T) {
 	require.False(t, refusalPast(deadline.Add(-time.Millisecond), deadline), "one millisecond earlier is not past the deadline")
 	require.True(t, refusalPast(deadline.Add(time.Millisecond), deadline))
 
-	// A header time for the start stamp, far enough ahead that the floor clock
-	// is past the window. v7's refinement collapses the deadline to now: the
-	// chain clock already aged the refusal out.
+	// A header time for the start stamp, far enough ahead that stamp Decide
+	// would be due. Legacy Active stays on the wall; the deadline does not move.
 	headers.ms.Store(time.Now().Add(24 * time.Hour).UnixMilli())
 	headers.calls.Store(0)
 	reason, filled := session.TimeoutDeadline(nonce, sendTime)
 	require.Equal(t, "refused", reason)
-	require.False(t, time.Now().Before(filled), "the floor clock past the window makes the deadline due now")
+	require.Equal(t, deadline, filled)
 
 	session.StateMachine().SetHeaderTimes(headers)
 	headers.ms.Store(0)

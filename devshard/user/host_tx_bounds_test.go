@@ -83,9 +83,6 @@ func newBoundsFixture(t *testing.T, feePerNonce uint64) *boundsFixture {
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(numHosts)
 	config.FeePerNonce = feePerNonce
-	// Hosts stamp confirms from their oracle tip; the first confirm seeds F.
-	// Stamped confirms are the carried-clock path, so the flag must be on.
-	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 
 	f := &boundsFixture{hosts: hosts}

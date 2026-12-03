@@ -1042,7 +1042,7 @@ func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T)
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
-	rig.raise(t, session, 100_000)
+	rig.raise(t, session, 300)
 	nonce := prepared.diff.Nonce
 	execIdx := int(nonce % uint64(len(session.clients)))
 	execHost := session.clients[execIdx].(*InProcessClient).Host
@@ -2345,7 +2345,7 @@ func TestHandleTimeout_RefusedReject_PublishesConfirmStart(t *testing.T) {
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
-	rig.raise(t, session, 100_000)
+	rig.raise(t, session, 300)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2722,7 +2722,7 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
-	rig.raise(t, session, 100_000)
+	rig.raise(t, session, 300)
 	nonce := prepared.diff.Nonce
 	rec, ok := session.StateMachine().Inference(nonce)
 	require.True(t, ok)

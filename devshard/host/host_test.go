@@ -263,20 +263,9 @@ func TestHost_SignsState(t *testing.T) {
 
 func TestHost_ExecutorReceipt(t *testing.T) {
 	// 3 hosts. Inference 1: executor = group[1%3] = slot 1.
-	// The tip stamp on the receipt is the carried clock's compose rule, so
-	// this host runs HeightsyncTimeoutClock; the legacy v7 receipt carries
-	// the start's own stamp instead.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	group := testutil.MakeGroup(hosts)
-	config := testutil.DefaultConfig(len(hosts))
-	config.HeightsyncTimeoutClock = true
-	receiptSM, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), signing.NewSecp256k1Verifier(),
-		testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000),
-		state.WithStateRootAndProtocolVersion("v6"))
-	require.NoError(t, err)
-	h, err := NewHost(receiptSM, hosts[1], stub.NewInferenceEngine(), "escrow-1", group, nil, WithGrace(10), WithChainOracle(tipOracle()))
-	require.NoError(t, err)
+	h := newTestHost(t, 1, hosts, user, 10000, 10) // host at slot 1
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
@@ -1150,8 +1139,6 @@ func TestHost_ConfirmWaitsUntilAHeaderExists(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// The awaiting confirm is the carried-clock compose rule; name it.
-	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 	sm, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000))
 	require.NoError(t, err)

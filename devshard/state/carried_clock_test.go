@@ -124,8 +124,6 @@ func pairedFloorDrivers(t *testing.T) (a, b *floorDriver) {
 	smA, user := newTestSM(t, hosts, 1_000_000)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	// Paired drivers replay the carried heightstamp clock; name it on both.
-	config.HeightsyncTimeoutClock = true
 	smB, err := NewStateMachine("escrow-1", config, group, 1_000_000, user.Address(),
 		signing.NewSecp256k1Verifier(),
 		testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000),
