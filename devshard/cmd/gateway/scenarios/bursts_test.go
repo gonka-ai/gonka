@@ -324,15 +324,16 @@ func TestFiftyWakeupsInFifteenSecondsBuyAtMostTwo(t *testing.T) {
 }
 
 // Test flow:
-//  1. Boot with a guarantee of one and take every participant offline, so every attempt is refused and replaced on the same escrow until the cap on started attempts per request, one per host, stops it.
+//  1. Boot with a guarantee of one, let the escrow's height floor form, then take every participant offline, so every attempt is refused and replaced on the same escrow until the cap on started attempts per request, one per host, stops it.
 //  2. Send two 264-token requests at once, so their nonces interleave on the escrow's slots, and advance two minutes.
 //  3. Assert neither request was answered 200 and each started exactly the capped number of attempts on the seeded escrow, one on each of that many distinct hosts, so the reservations each race made are that many attempts' worth; log the count against the two attempts a slot is priced for (`money identity` at every step).
 func TestRefusedAttemptsReplacedOnOneEscrowStayWithinItsHosts(t *testing.T) {
 	startedAttempts := int(config.Defaults().Engine.MaxStartedAttemptsPerRequest)
 	spec := plannerSpec()
 	spec.model.fullContextSlots = 1
-	spec.behaviours = everyParticipant(4, participantBehaviour{offline: true})
 	spec.steps = []harnessStep{
+		advance{by: time.Second},
+		changeParticipants{change: func(behaviour *participantBehaviour) { behaviour.offline = true }},
 		sendRequests{promptBytes: 200, maxTokens: 64, count: 2},
 		advance{by: 2 * time.Minute},
 		expectThat{label: "the replacements stayed within the escrow's hosts", verify: func(harness *gatewayHarness) error {

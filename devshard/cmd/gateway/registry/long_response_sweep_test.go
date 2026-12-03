@@ -116,6 +116,16 @@ func startedTwoHoursAgo(t *testing.T, escrow longResponseEscrow) uint64 {
 func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
 	t.Helper()
 	baseHeight, _, _ := escrow.machine.HeightSyncFloorAsOf(escrow.machine.LatestNonce() + 1)
+	nonce := confirmOnTheCurrentFloor(t, escrow, confirmedAt, delivered)
+	if age := time.Now().Unix() - confirmedAt; age > 0 {
+		raiseFloor(t, escrow, baseHeight+uint64(age))
+	}
+	return nonce
+}
+
+// confirmOnTheCurrentFloor confirms a nonce with the given wall time and leaves the floor where it is.
+func confirmOnTheCurrentFloor(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
+	t.Helper()
 	prepared, err := escrow.session.PrepareInferenceFn(func(user.HostBinding) (user.InferenceParams, bool, context.Context, error) {
 		return user.InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}, false, nil, nil
 	})
@@ -131,11 +141,8 @@ func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int
 	signature := testutil.SignExecutorReceipt(t, escrow.signers[record.ExecutorSlot], longResponseEscrowID, nonce, record.PromptHash, record.Model, record.InputLength, record.MaxTokens, stamp)
 	require.NoError(t, escrow.session.ProcessResponse(prepared.HostIdx(), &host.HostResponse{Nonce: nonce, Receipt: signature, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs}, nonce))
 	require.NoError(t, escrow.session.SendPendingDiff(context.Background()))
-	if age := time.Now().Unix() - confirmedAt; age > 0 {
-		raiseFloor(t, escrow, baseHeight+uint64(age))
-	}
 	started, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
-	require.Equal(t, types.StatusStarted, started.Status, "the fixture must leave the nonce started with its reserve held")
+	require.Contains(t, []types.InferenceStatus{types.StatusStarted, types.StatusTimedOut}, started.Status, "the fixture must confirm the nonce; a schedule may already have posted its due vote")
 	return nonce
 }

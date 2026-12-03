@@ -32,7 +32,7 @@ func (n *Recorder) watchDiffs(escrowID string, session registry.EscrowSession, d
 
 type diffSource interface {
 	SetDiffObserver(observer func(types.Diff))
-	Diffs() []types.Diff
+	DiffsAbove(nonce uint64) ([]types.Diff, error)
 }
 
 type firstObservedDiff struct {
@@ -56,17 +56,19 @@ func (n *Recorder) watchSessionDiffs(escrowID string, source diffSource, diffs D
 	if n.service == nil {
 		return
 	}
-	watermark, restored := n.service.Book.TakeRestoredWatermark(escrowID)
-	if !restored {
+	watermark, pending := n.service.Book.TakeReplayWatermark(escrowID)
+	if !pending {
 		return
 	}
-	// A shutdown that abandoned work closes the journal while that work still composes diffs, so the last run's ledger never took them.
-	// Every service diff it dropped lies above the watermark it saved; the replay hands over those still retained, up to the first the observer saw.
-	retained := source.Diffs()
+	missed, err := source.DiffsAbove(watermark)
+	if err != nil {
+		logging.Warn("the diffs composed before the first watch could not be read", logkey.Escrow, escrowID, logkey.AboveNonce, watermark, "error", err)
+		return
+	}
 	seen, firstObserved := first.seen.Load(), first.nonce.Load()
-	for index := range retained {
-		diff := retained[index]
-		if diff.Nonce > watermark && (!seen || diff.Nonce < firstObserved) && !startsInference(diff) {
+	for index := range missed {
+		diff := missed[index]
+		if (!seen || diff.Nonce < firstObserved) && !startsInference(diff) {
 			diffs.DiffComposed(escrowID, &diff)
 		}
 	}

@@ -78,6 +78,7 @@ func ShortHost(address string) string {
 // What an attempt delivered and how long each stage took.
 const (
 	Terminal          = "terminal"
+	AboveNonce        = "above_nonce"
 	NonceFinished     = "nonce_finished"
 	StateDivergent    = "state_divergent"
 	LocalFault        = "local_fault"

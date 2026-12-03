@@ -50,8 +50,8 @@ type escrowLedger struct {
 	inFlightReserved uint64
 	challengedCost   uint64
 
-	restoredLatest     uint64
-	restoredUnreplayed bool
+	replayAbove   uint64
+	replayPending bool
 }
 
 type serviceKey struct {
@@ -133,7 +133,9 @@ func (b *Book) OpenEscrow(metadata EscrowMetadata) error {
 		b.touchLocked(metadata.EscrowID)
 		return nil
 	}
-	b.escrows[metadata.EscrowID] = newEscrowLedger(metadata)
+	opened := newEscrowLedger(metadata)
+	opened.replayPending = true
+	b.escrows[metadata.EscrowID] = opened
 	b.touchLocked(metadata.EscrowID)
 	return nil
 }
@@ -191,16 +193,16 @@ func (b *Book) MoneyTotals(escrowID string) (MoneyTotals, bool) {
 	return totals, true
 }
 
-// TakeRestoredWatermark answers once per escrow restored at start-up the latest nonce its saved ledger held. See docs/accounting.md, "Storage".
-func (b *Book) TakeRestoredWatermark(escrowID string) (latestNonce uint64, restored bool) {
+// TakeReplayWatermark answers once per escrow the nonce above which its ledger lacks the composed diffs. See docs/accounting.md, "Storage".
+func (b *Book) TakeReplayWatermark(escrowID string) (above uint64, pending bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	escrow, known := b.escrows[escrowID]
-	if !known || !escrow.restoredUnreplayed {
+	if !known || !escrow.replayPending {
 		return 0, false
 	}
-	escrow.restoredUnreplayed = false
-	return escrow.restoredLatest, true
+	escrow.replayPending = false
+	return escrow.replayAbove, true
 }
 
 func (b *Book) RecordValidation(escrowID string, validatorSlot uint32) error {

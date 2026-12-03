@@ -15,7 +15,7 @@ A nonce that is still open has two possible posters.
 - It skips a closed nonce, a reached nonce cap, and a record with no anchor (`timeoutUnarmed`).
 - For an execution label on a record that is still `Pending`, it publishes the queued confirm (`SendPendingDiff`), and falls back to a refusal label if the record still has not started.
 - It publishes a queued finish (`closedByPendingFinish`) and skips the vote when the finish closes the nonce.
-- It sleeps until the deadline of the session's clock (`TimeoutDeadline`): the wall anchor plus `TimeoutBuffer`, or the stamp time with `HeightsyncTimeoutClock` on. A floor past the mark does not end the sleep early. With the flag on and the floor still short of the mark, it pushes the floor (`DriveTimeoutFloor`), waits one block interval and loops.
+- It sleeps until the deadline of the session's clock (`TimeoutDeadline`). With `HeightsyncTimeoutClock` off that is the wall anchor plus `TimeoutBuffer`. With it on, the vote is due once the chain's now, the later of the floor's block time and the newest block in the header map, reaches the record's carried time plus the window; the wall clock does not open it. Neither clock waits for the floor to reach the mark.
 - A refusal wait that sees the record become `Started` loops into an execution wait.
 
 A refusal carries the prompt. A failed refusal is retried at 30s, 60s, 120s, and 240s, four times at most. An execution vote is posted once. The race's registration holds the escrow and the `Stop` barrier until its last vote, retries included, is posted or given up. When a group's first vote is posted, the race releases the winners' held finishes and decides the held winners' samples.
@@ -79,7 +79,7 @@ func (sm *StateMachine) TimeoutFloorMs() (int64, error)
 
 The mark carries no buffer. The race already votes at the mark, and a timeout transaction applies there. `TimeoutBuffer` becomes the schedule's `DriveSlack`: when the wall clock says the floor should have reached a mark, the floor gets 5s to arrive by heartbeat or traffic before the schedule pushes it. That keeps the race's push timing and drops the sweep's extra 5s.
 
-When the async header-time work lands, a session on the wall clock registers `MarkMs: 0` and `NotBefore` at its wall deadline. The schedule already gates on both.
+Execution and refusal votes register with `MarkMs: 0`: a run first asks the session for that vote's deadline (`user.Session.OpenVoteDeadline`) and waits for it. Nothing queued is published before then, so a confirm and finish still ride on the next request's diff. The floor mark is used only by the refusal successor that waits for the proof window to close.
 
 ---
 

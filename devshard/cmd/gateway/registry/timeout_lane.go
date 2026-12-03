@@ -54,7 +54,7 @@ func (l *timeoutLane) Handoff(escrowID string, nonce uint64, markMs int64, group
 	if !quorum.Voteable(group, threshold, nonce) {
 		return
 	}
-	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, markMs, nil))
+	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, nil))
 }
 
 func (l *timeoutLane) Cancel(escrowID string, nonce uint64, kind types.TimeoutReason) {
@@ -71,12 +71,11 @@ func (r *Registry) ensureTimeoutHold(escrowID string) {
 	}
 }
 
-func (l *timeoutLane) execution(escrowID string, nonce uint64, markMs int64, prompt []byte) timeouts.Action {
+func (l *timeoutLane) execution(escrowID string, nonce uint64, prompt []byte) timeouts.Action {
 	return timeouts.Action{
 		EscrowID: escrowID,
 		Nonce:    nonce,
 		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
-		MarkMs:   markMs,
 		Run:      l.registry.ExecutionRun(escrowID, nonce, prompt),
 	}
 }
@@ -95,7 +94,10 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 		switch {
-		case needsWait || result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
+		case needsWait:
+			_, deadline := live.TimeoutDeadline(nonce, time.Time{})
+			return waitAgain(now, max(time.Until(deadline), every))
+		case result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
 			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
 		case result.Applied || (err == nil && result.Outcome == user.TimeoutOutcomeApplied):
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
@@ -198,6 +200,10 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 		finish()
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
 	}
+	if deadline, open := live.OpenVoteDeadline(nonce, kind); open && time.Until(deadline) > 0 {
+		finish()
+		return nil, nil, func() {}, waitAgain(now, max(time.Until(deadline), every)), false
+	}
 	check := live.TimeoutReady(ctx, nonce, kind)
 	switch {
 	case check.Err != nil:
@@ -206,9 +212,6 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	case check.Handoff || check.Skipped.DetailReason != "":
 		finish()
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
-	case check.AwaitFloor:
-		finish()
-		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Wait}, false
 	}
 	return session, live, finish, timeouts.Result{}, true
 }

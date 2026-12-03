@@ -111,7 +111,8 @@ type composingSource struct {
 
 func (source *composingSource) SetDiffObserver(observer func(types.Diff)) { source.observer = observer }
 
-func (source *composingSource) Diffs() []types.Diff {
+func (source *composingSource) DiffsAbove(nonce uint64) ([]types.Diff, error) {
 	source.observer(source.composedDuringRead)
-	return append(source.diffs, source.composedDuringRead)
+	above := slices.DeleteFunc(append(slices.Clone(source.diffs), source.composedDuringRead), func(diff types.Diff) bool { return diff.Nonce <= nonce })
+	return above, nil
 }

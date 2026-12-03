@@ -82,22 +82,31 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 }
 
 // Test flow:
-//  1. Confirm a nonce on a session whose sink is the schedule, while the floor is still inside the execution mark.
-//  2. Assert the record stays started.
-//  3. Raise the floor past the mark and assert the schedule posts the vote.
-func TestAConfirmedNonceWaitsForItsMarkThenPosts(t *testing.T) {
+//  1. On the wall clock, confirm a nonce now and raise the floor past its execution mark.
+//  2. Assert the schedule posts nothing while the wall deadline is ahead.
+func TestAFloorPastTheMarkDoesNotPostAVoteInsideItsWallDeadline(t *testing.T) {
 	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient { return voter })
 	nonce := startedConfirmedAt(t, escrow, time.Now().Unix(), false)
 
-	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
-	check := escrow.session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-	require.True(t, check.AwaitFloor, "a vote inside its mark is not posted")
-	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
-
 	raisePastExecutionMark(t, escrow)
+
+	require.Never(t, func() bool {
+		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
+	}, 2*time.Second, 50*time.Millisecond, "the wall deadline is ahead")
+}
+
+// Test flow:
+//  1. On the wall clock, confirm a nonce two hours ago and leave the floor inside its execution mark.
+//  2. Assert the schedule posts the vote without waiting for the floor.
+func TestAVotePastItsWallDeadlineIsPostedWithoutWaitingForTheFloor(t *testing.T) {
+	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient { return voter })
+
+	nonce := confirmOnTheCurrentFloor(t, escrow, time.Now().Add(-2*time.Hour).Unix(), false)
+	require.Error(t, escrow.machine.TimeoutDue(nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION), "the floor is inside the mark")
+
 	require.Eventually(t, func() bool {
 		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
-	}, 20*time.Second, 10*time.Millisecond, "the vote posts when the floor reaches its mark")
+	}, 20*time.Second, 10*time.Millisecond, "the vote posts on the wall deadline")
 }
 
 // Test flow:
