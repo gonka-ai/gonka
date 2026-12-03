@@ -96,7 +96,7 @@ func appendBlock(ring *hostEventRing, height int64) uint64 {
 	return ring.AppendBlock(&gen.BlockPayload{
 		Height:           height,
 		Hash:             []byte{byte(height)},
-		HeaderTimeUnixMs: time.Now().UnixMilli(),
+		HeaderTimeUnixMs: height * 1_000,
 		EpochIndex:       1,
 		Header:           []byte{0xa, byte(height)},
 	})

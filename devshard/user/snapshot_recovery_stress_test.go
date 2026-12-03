@@ -108,7 +108,7 @@ func TestStressSnapshotRecoveryBudget(t *testing.T) {
 	verifier := signing.NewSecp256k1Verifier()
 	for _, fixture := range fixtures {
 		clients := buildSnapshotRecoveryStressClients(t, fixture.escrowID, fixture.group, fixture.hosts, fixture.user, latestNonce)
-		recovered, recoveredSM, err := recoverForTest(t, spy, fixture.user, verifier, fixture.escrowID, testutil.RuntimeTestVersion, fixture.group, clients)
+		recovered, recoveredSM, err := recoverForTest(t, spy, fixture.user, verifier, fixture.escrowID, testutil.SessionVersion(), fixture.group, clients)
 		require.NoError(t, err, "recover %s", fixture.escrowID)
 		require.Equal(t, latestNonce, recovered.Nonce(), "recover nonce %s", fixture.escrowID)
 
@@ -185,7 +185,7 @@ func buildSnapshotRecoveryStressSession(
 
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       escrowID,
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    userKey.Address(),
 		Config:         config,
 		Group:          group,

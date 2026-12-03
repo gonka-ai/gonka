@@ -150,9 +150,10 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, confirmedAt, rec.ConfirmedAt)
 
+	// No header map: v7's floor-clock refinement cannot answer, so the wall
+	// deadline stands. The execution stamp (the armed confirm time, ~now) is
+	// not due for a long time either way.
 	headers := &countingHeaders{}
-	// Stamp not due for a long time.
-	headers.byHeight = map[uint64]int64{rec.ConfirmedAtHeight: time.Now().Add(24 * time.Hour).UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "execution")
@@ -188,6 +189,9 @@ func TestLegacyExecutionPrefersOutcomeConfirmedAt(t *testing.T) {
 	session.nonceStates[nonce].confirmedAt = outcomeAt
 	session.mu.Unlock()
 
+	// No header map: v7's floor-clock refinement cannot answer, so the
+	// in-memory receipt time stays the deadline anchor.
+	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	reason, deadline := session.TimeoutDeadline(nonce, time.Now())
 	require.Equal(t, "execution", reason)
 	require.Equal(t, time.Unix(outcomeAt, 0).Add(time.Duration(config.ExecutionTimeout)*time.Second+TimeoutBuffer), deadline)
@@ -234,9 +238,9 @@ func TestLegacyMismatchIsOncePerKind(t *testing.T) {
 	beforeExecution := mismatchCount("gateway", "execution")
 	pastSend := time.Now().Add(-refusal - TimeoutBuffer - time.Second)
 	session.TimeoutDeadline(nonce, pastSend)
-	afterFirst := headers.calls.Load()
+	afterFirst := headers.storedCalls.Load()
 	session.TimeoutDeadline(nonce, pastSend)
-	require.Equal(t, afterFirst, headers.calls.Load(), "a recorded mismatch does not read the map again")
+	require.Equal(t, afterFirst, headers.storedCalls.Load(), "a recorded mismatch does not read the map again")
 	require.Equal(t, beforeRefused+1, mismatchCount("gateway", "refused"))
 	require.Equal(t, beforeExecution, mismatchCount("gateway", "execution"))
 
@@ -271,10 +275,11 @@ func TestLegacyShadowUsesTheOpenDeadline(t *testing.T) {
 	require.True(t, ok)
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 
-	// One millisecond past the bare timeout is still inside TimeoutBuffer.
+	// One millisecond past the bare timeout is still inside TimeoutBuffer. No
+	// header map: v7's floor-clock refinement cannot answer, so the wall
+	// deadline (and its buffer) is what keeps the vote closed.
 	sendTime := time.Now().Add(-refusal - time.Millisecond)
 	headers := &countingHeaders{}
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: sendTime.UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "refused")
@@ -292,15 +297,22 @@ func TestLegacyShadowUsesTheOpenDeadline(t *testing.T) {
 
 // Wall and stamp both past the open deadline do not warn or increment.
 func TestLegacyBothDueDoesNotWarn(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
+	session, _, _, rig := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
 	rec, ok := session.sm.GetInference(nonce)
 	require.True(t, ok)
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 
 	sendTime := time.Now().Add(-refusal - TimeoutBuffer - time.Second)
+	// Move the floor past the start stamp, then date the stamp's row past the
+	// wall arm and the floor's row far ahead: the wall and the stamp are both
+	// due, and v7's floor clock has also raced past the window.
+	rig.raise(t, session, rec.StartedAtHeight+1)
 	headers := &countingHeaders{}
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: sendTime.UnixMilli()}
+	headers.byHeight = map[uint64]int64{
+		rec.StartedAtHeight:     sendTime.UnixMilli(),
+		rec.StartedAtHeight + 1: time.Now().Add(24 * time.Hour).UnixMilli(),
+	}
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "refused")
@@ -337,6 +349,9 @@ func TestLegacyZeroSendTimeUsesStartedAt(t *testing.T) {
 	require.True(t, ok)
 	require.Positive(t, rec.StartedAt)
 
+	// No header map: v7's floor-clock refinement cannot answer, so the
+	// restart wall arm counted from StartedAt stands.
+	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 	reason, deadline := session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
@@ -400,16 +415,16 @@ func TestLegacyShadowReadsTheMapOnlyWhenWallIsDue(t *testing.T) {
 	before := mismatchCount("gateway", "refused")
 	session.TimeoutDeadline(nonce, sendTime)
 	session.TimeoutDeadline(nonce, sendTime)
-	require.Equal(t, int32(0), headers.calls.Load(), "a wait poll does not read the header map")
+	require.Equal(t, int32(0), headers.storedCalls.Load(), "a wait poll does not read the header map for the shadow")
 	require.Equal(t, before, mismatchCount("gateway", "refused"))
 
 	past := time.Now().Add(-refusal - TimeoutBuffer - time.Second)
 	headers.byHeight[rec.StartedAtHeight] = past.UnixMilli()
 	logs := captureWarns(t)
 	session.TimeoutDeadline(nonce, past)
-	require.Equal(t, int32(1), headers.calls.Load())
+	require.Equal(t, int32(1), headers.storedCalls.Load())
 	session.TimeoutDeadline(nonce, past)
-	require.Equal(t, int32(1), headers.calls.Load(), "an agreeing due sample is not read again")
+	require.Equal(t, int32(1), headers.storedCalls.Load(), "an agreeing due sample is not read again")
 	require.Equal(t, before, mismatchCount("gateway", "refused"))
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
@@ -431,7 +446,7 @@ func TestInferenceConfirmedDoesNotReadTheHeaderMap(t *testing.T) {
 	for range 8 {
 		require.False(t, session.inferenceConfirmed(nonce, past))
 	}
-	require.Equal(t, int32(0), headers.calls.Load())
+	require.Equal(t, int32(0), headers.storedCalls.Load(), "the label check never takes the shadow's map read")
 }
 
 // A stamp that opened more than TimeoutBuffer before the wall arm is stamp_early
@@ -451,9 +466,9 @@ func TestLegacyShadowLabelsStampEarlyAndBothDue(t *testing.T) {
 	before := mismatchCount("gateway", "refused")
 	logs := captureWarns(t)
 	session.TimeoutDeadline(nonce, justDue)
-	afterEarly := headers.calls.Load()
+	afterEarly := headers.storedCalls.Load()
 	session.TimeoutDeadline(nonce, justDue)
-	require.Equal(t, afterEarly, headers.calls.Load())
+	require.Equal(t, afterEarly, headers.storedCalls.Load())
 	require.Equal(t, before+1, mismatchCount("gateway", "refused"))
 	require.Contains(t, logs.String(), `"mismatch_cause":"stamp_early"`)
 	require.Contains(t, logs.String(), `"stamp_due":true`)
@@ -486,10 +501,10 @@ func TestLegacyMissingStampDoesNotIncrement(t *testing.T) {
 	before := mismatchCount("gateway", "refused")
 	logs := captureWarns(t)
 	session.TimeoutDeadline(nonce, past)
-	after := headers.calls.Load()
+	after := headers.storedCalls.Load()
 	require.Positive(t, after)
 	session.TimeoutDeadline(nonce, past)
-	require.Equal(t, after, headers.calls.Load())
+	require.Equal(t, after, headers.storedCalls.Load())
 	require.Equal(t, before, mismatchCount("gateway", "refused"))
 	require.Contains(t, logs.String(), `"mismatch_cause":"stamp_missing"`)
 }

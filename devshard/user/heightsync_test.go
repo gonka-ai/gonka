@@ -245,6 +245,9 @@ func setupFloorlessHeartbeatSessionTimes(t *testing.T, height *uint64, oracles [
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(numHosts)
+	// These fixtures stamp confirms and acks from oracle tips and read the
+	// carried clock, so they run on the HeightsyncTimeoutClock path.
+	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 
 	// Hosts stamp the same header time the gateway will check. A second map

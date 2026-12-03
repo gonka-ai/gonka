@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"context"
 	"time"
 
 	"devshard/chainoracle/blocks/headertime"
@@ -11,6 +12,18 @@ import (
 type HeaderTimeSource interface {
 	HeaderTimeMs(height uint64, hash []byte) (int64, error)
 }
+
+// HeaderTimeAwaiter is a source that can wait for a height it does not hold
+// yet. *headertime.Source implements it. The v7 timeout path
+// (HeightsyncTimeoutClock off) awaits a missing header only while replaying a
+// persisted journal: the binary that wrote the journal resolved the same
+// claim, so a restart must be able to resolve it too.
+type HeaderTimeAwaiter interface {
+	AwaitHeaderTimeMs(ctx context.Context, height uint64, hash []byte) (int64, error)
+}
+
+// ReplayHeaderAwait bounds the header wait during journal replay.
+const ReplayHeaderAwait = 10 * time.Second
 
 // HeaderTimeWatch is a header map that reports when a time is stored.
 // The chat gate waits on that signal instead of polling the sequencer lock.

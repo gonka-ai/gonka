@@ -151,12 +151,12 @@ func TestSession_Validation_InvalidationConverges(t *testing.T) {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for !allDrained() {
-		require.NoError(t, session.SendPendingDiff(ctx))
+		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 		require.False(t, time.Now().After(deadline), "validate goroutines did not drain")
 	}
 	time.Sleep(100 * time.Millisecond)
 	for i := 0; i < 2*numHosts; i++ {
-		require.NoError(t, session.SendPendingDiff(ctx))
+		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 	}
 
 	// Snapshot before finalize. Terminal outcomes may already be auto-sealed
@@ -295,7 +295,7 @@ func TestSession_FetchFailureVerdict_ChallengeThenInvalidate(t *testing.T) {
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		require.NoError(t, session.SendPendingDiff(ctx))
+		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 		countStatuses()
 		if invalidated > 0 && allDrained() {
 			break
@@ -414,12 +414,12 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for !allDrained() {
-		require.NoError(t, session.SendPendingDiff(ctx))
+		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 		require.False(t, time.Now().After(deadline), "validate goroutines did not drain")
 	}
 	time.Sleep(100 * time.Millisecond)
 	for i := 0; i < 2*len(hosts); i++ {
-		require.NoError(t, session.SendPendingDiff(ctx))
+		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 	}
 
 	// Terminal invalidations are auto-sealed out of the live map before

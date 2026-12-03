@@ -14,7 +14,9 @@ import (
 
 func TestVerifyRefused_FutureConfirmVotesForTimeout(t *testing.T) {
 	wall := time.UnixMilli(1_700_000_000_000)
-	g := newEvidenceGroup(t, state.WithStampWallClock(func() time.Time { return wall }))
+	// The future-stamp drop is the carried clock's rule; the legacy verifier's
+	// floor gate would refuse this confirm before the wall check ran.
+	g := newEvidenceGroup(t, state.WithStampWallClock(func() time.Time { return wall }), state.WithHeightsyncTimeoutClock(true))
 	st := stateWithPendingFull(1, 1)
 	rec := st.Inferences[1]
 	future := wall.Add(10 * time.Minute).UnixMilli()

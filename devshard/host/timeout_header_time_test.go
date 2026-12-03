@@ -68,7 +68,7 @@ func (c *headerChain) Subscribe(context.Context, int64) (<-chan *blocks.Header, 
 	return nil, errFakeOracleNotImpl
 }
 
-func TestTimeoutVoteNeedsTheFloorBlockOnTheLocalChain(t *testing.T) {
+func TestExecutionVoteDefersOnAFinishWhoseBlockIsAboutToLand(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -121,7 +121,7 @@ func TestTimeoutVoteNeedsTheFloorBlockOnTheLocalChain(t *testing.T) {
 	// does not move the clock; a dispute rolls the decision back if it disagrees.
 	far := &types.MsgHeightAck{RefNonce: 6, SlotId: 2, ObservedHeight: 1_000_000, ObservedBlockHash: farHash,
 		ObservedTimeMs: anchorAt.Add(500 * time.Millisecond).UnixMilli(),
-		SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+		SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 	require.NoError(t, heightsync.SignAck(hosts[2], far))
 	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 7, []*types.DevshardTx{{Tx: &types.DevshardTx_HeightAck{HeightAck: far}}}))
 	require.NoError(t, err)
@@ -158,6 +158,8 @@ func TestSignPathDoesNotWaitForTheHeaderMap(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
+	// Never consulting the map at apply is the carried-clock rule; name it.
+	config.HeightsyncTimeoutClock = true
 	hash := []byte{0xaa}
 	chain := newHeaderChain()
 	src := &countingHeaderSource{Source: headertime.New(headertime.WithFiller(headertime.OracleFiller(chain, headertime.OriginChain, false)))}
@@ -282,7 +284,7 @@ func TestExecutionVoteRejectsOnAFinishWhileThatHeightIsMissing(t *testing.T) {
 	}
 	floorAck := &types.MsgHeightAck{RefNonce: 6, SlotId: 2, ObservedHeight: 200, ObservedBlockHash: floorHash,
 		ObservedTimeMs: anchorAt.Add(time.Hour).UnixMilli(),
-		SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+		SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 	require.NoError(t, heightsync.SignAck(hosts[2], floorAck))
 	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 7, []*types.DevshardTx{{Tx: &types.DevshardTx_HeightAck{HeightAck: floorAck}}}))
 	require.NoError(t, err)

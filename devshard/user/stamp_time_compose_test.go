@@ -9,11 +9,24 @@ import (
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/internal/testutil"
+	"devshard/signing"
 	"devshard/types"
 )
 
+// armedCarriedSession builds the armed fixture on the carried heightstamp
+// clock: the stamp-time fills these tests pin are gated on
+// HeightsyncTimeoutClock.
+func armedCarriedSession(t *testing.T) (*Session, *floorRig) {
+	t.Helper()
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	config := testutil.DefaultConfig(len(hosts))
+	config.HeightsyncTimeoutClock = true
+	session, _, rig := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100_000, 10)
+	return session, rig
+}
+
 func TestResolveStampTimeLocked_MapHitMissDisagree(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 100_000, 10)
+	session, _ := armedCarriedSession(t)
 	hash := []byte{0xaa}
 	src := headertime.New()
 	require.NoError(t, src.Seed(100, hash, 5_000))
@@ -37,7 +50,7 @@ func TestResolveStampTimeLocked_MapHitMissDisagree(t *testing.T) {
 }
 
 func TestStartCompose_FillsObservedTimeFromMap(t *testing.T) {
-	session, _, _, rig := setupArmedSession(t, 3, 100_000, 10)
+	session, rig := armedCarriedSession(t)
 	floor, hash, known := session.sm.HeightSyncFloorAsOf(session.Nonce() + 1)
 	require.True(t, known)
 	require.NotZero(t, floor)
@@ -68,7 +81,7 @@ func TestStartCompose_FillsObservedTimeFromMap(t *testing.T) {
 }
 
 func TestStartCompose_EmptyMapUsesFloorTime(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 100_000, 10)
+	session, _ := armedCarriedSession(t)
 	p, known := session.sm.HeightSyncFloorPointAsOf(session.Nonce() + 1)
 	require.True(t, known)
 	require.NotZero(t, p.Height)
@@ -96,7 +109,7 @@ func TestStartCompose_EmptyMapUsesFloorTime(t *testing.T) {
 }
 
 func TestHeartbeatCompose_EmptyMapUsesFloorTime(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 100_000, 10)
+	session, _ := armedCarriedSession(t)
 	p, known := session.sm.HeightSyncFloorPointAsOf(session.Nonce() + 1)
 	require.True(t, known)
 	require.Positive(t, p.TimeMs)

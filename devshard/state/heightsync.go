@@ -158,6 +158,13 @@ func (sm *StateMachine) checkLogPlaneLocked(nonce uint64, txs []*types.DevshardT
 		heightsync.ObserveLogPlaneReject(res.Reason)
 		return res.Err
 	}
+	if res.Suppressed > 0 {
+		logging.Warn("heightsync: diff log-plane marks capped",
+			"subsystem", "heightsync",
+			"nonce", nonce,
+			"kept", len(res.Marks),
+			"suppressed", res.Suppressed)
+	}
 	sm.recordMarksLocked(res.Marks)
 	return nil
 }
@@ -276,10 +283,10 @@ func (sm *StateMachine) observeHeightSyncLocked(nonce uint64, txs []*types.Devsh
 		return
 	}
 	sm.journalHeightSyncLocked(txs)
-	observeHeightSync(sm.state, sm.turnTracker, sm.heightSyncFloor, nonce, txs)
+	observeHeightSync(sm.state, sm.turnTracker, sm.heightSyncFloor, nonce, txs, floorClaims(sm.state, txs))
 }
 
-func observeHeightSync(st *types.EscrowState, tracker *heightsync.TurnTracker, floor *heightsync.FloorIndex, nonce uint64, txs []*types.DevshardTx) {
+func observeHeightSync(st *types.EscrowState, tracker *heightsync.TurnTracker, floor *heightsync.FloorIndex, nonce uint64, txs []*types.DevshardTx, claims []heightsync.FloorClaim) {
 	tracker.Observe(nonce, txs, heightsync.LogResidentHeight(txs, tracker.LastCompletedHeight()))
 	// Every Diff-resident height is a reference height and feeds L0, heartbeats
 	// and acks included. Only host-signed first-party stamps raise F (spec §14
@@ -294,7 +301,7 @@ func observeHeightSync(st *types.EscrowState, tracker *heightsync.TurnTracker, f
 	// verifiers different floors and therefore different L0 verdicts for every
 	// later diff — an escrow split. Floor updates therefore run only on apply.
 	before := floorPoints(floor)
-	floor.Observe(nonce, floorClaims(st, txs))
+	floor.Observe(nonce, claims)
 	logFloorTimeRaises(st.EscrowID, before, floorPoints(floor))
 	for _, mm := range floor.DrainTimeMismatches() {
 		logging.Warn("floor stamp time disagrees with an earlier floor time",
@@ -407,7 +414,9 @@ func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heigh
 						_ = applyForceHeightSyncTurnTo(st, msg, rec.Nonce)
 					}
 				}
-				observeHeightSync(st, foldTracker, foldFloor, rec.Nonce, rec.Txs)
+				// The refold has no header source under it; claims replay exactly
+				// the carried times the original apply observed.
+				observeHeightSync(st, foldTracker, foldFloor, rec.Nonce, rec.Txs, floorClaims(st, rec.Txs))
 			}
 			return nil
 		})

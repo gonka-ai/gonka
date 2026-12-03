@@ -538,7 +538,7 @@ func timeoutClockDebug(c echo.Context, clock bool) error {
 }
 
 // sessionConfigFromEnv mirrors bridge.SessionConfigAtBind so e2e hosts stay
-// aligned with devshardctl when escrow params come from mock-chain gRPC.
+// aligned with the gateway when escrow params come from mock-chain gRPC.
 // DEVSHARD_HEIGHTSYNC_TIMEOUT_CLOCK is that escrow flag. Unset is legacy.
 func sessionConfigFromEnv(groupSize int) (types.SessionConfig, error) {
 	clock, err := boolEnv("DEVSHARD_HEIGHTSYNC_TIMEOUT_CLOCK", false)

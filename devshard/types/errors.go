@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	ErrGossipBatchRejected             = errors.New("gossip transaction batch rejected")
 	ErrInvalidNonce                    = errors.New("invalid nonce: must be sequential")
 	ErrInvalidUserSig                  = errors.New("invalid user signature")
 	ErrInvalidProposerSig              = errors.New("invalid proposer signature: not a group member")

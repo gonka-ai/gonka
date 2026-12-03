@@ -215,6 +215,9 @@ func TestLegacyReceiptWithoutConfirmedAtIsRejected(t *testing.T) {
 	require.False(t, session.confirmStartOnReceipt(prepared.Nonce(), resp))
 	require.Empty(t, pendingConfirmStarts(session))
 
+	// No header map: v7's floor-clock refinement cannot answer, so the
+	// deadline stays the legacy wall arm counted from the send time.
+	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	reason, deadline := session.TimeoutDeadline(prepared.Nonce(), time.Unix(1_700_000_000, 0))
 	require.Equal(t, "refused", reason)
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
@@ -373,8 +376,8 @@ func TestHandleTimeoutDoesNotChallengeARefusalAfterTheReceipt(t *testing.T) {
 				synctest.Wait()
 
 				result := <-done
-				require.Equal(t, "skipped", result.Outcome)
-				require.Equal(t, "confirmed_before_vote", result.DetailReason)
+				require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+				require.Equal(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 				require.Empty(t, result.Reason, "a challenge that was not sent is not a refused timeout")
 				require.Zero(t, counter.calls.Load(), "verifiers must not be asked for a refusal against a started inference")
 			})
@@ -403,7 +406,7 @@ func TestHandleTimeoutStillChallengesAPendingInference(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, "refused", result.Reason)
-	require.NotEqual(t, "confirmed_before_vote", result.DetailReason)
+	require.NotEqual(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 	require.Equal(t, int32(2), counter.calls.Load(), "a still-pending inference is a refusal, and both verifiers are asked")
 }
 
@@ -494,8 +497,8 @@ func TestHandleTimeoutCancelDuringTheRefusalWaitDoesNotChallenge(t *testing.T) {
 		synctest.Wait()
 
 		result := <-done
-		require.Equal(t, "skipped", result.Outcome)
-		require.Equal(t, "context_canceled", result.DetailReason)
+		require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+		require.Equal(t, TimeoutDetailContextCanceled, result.DetailReason)
 		require.Zero(t, counter.calls.Load())
 	})
 }
@@ -517,10 +520,16 @@ func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 	// A diff composed at nonce 0 binds to slot 1, so that is the client the budget would refuse.
 	refusing := &admissionRefusingClient{InProcessClient: *session.clients[1].(*InProcessClient)}
 	session.clients[1] = refusing
+	session.mu.Lock()
+	session.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+		SlotsNum: uint64(len(session.group)),
+	}}})
+	session.mu.Unlock()
 
-	_, err := session.sendPendingDiff(context.Background(), nil, nil)
+	diff, err := session.sendPendingDiff(context.Background(), nil, nil)
 
 	require.NoError(t, err, "the vote was already cast; the participant budget must not be able to refuse its diff")
+	require.Equal(t, uint64(1), diff.Nonce)
 	require.Zero(t, refusing.refusals, "the admission-gated client must not be the one that carries it")
 }
 
@@ -528,7 +537,7 @@ func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 func TestTheCatchUpBypassesTheParticipantBudget(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	// An empty catch-up returns before any client, so the refusal needs a diff to be reachable.
-	_, err := session.sendPendingDiff(context.Background(), nil, nil)
+	err := session.sendDiffRound(context.Background(), nil, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, session.Diffs(), "the catch-up needs a diff to carry")
 

@@ -114,7 +114,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -151,7 +151,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	finalizeNonce := session.StateMachine().FinalizeNonce()
 	require.NoError(t, session.FlushSnapshot())
 
-	recovered, _, err := recoverForTest(t, store, user, verifier, "escrow-1", testutil.RuntimeTestVersion, group, clients)
+	recovered, _, err := recoverForTest(t, store, user, verifier, "escrow-1", testutil.SessionVersion(), group, clients)
 	require.NoError(t, err)
 	require.Equal(t, types.PhaseFinalizing, recovered.StateMachine().Phase())
 	require.Equal(t, finalizeNonce, recovered.StateMachine().FinalizeNonce())
@@ -202,7 +202,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -234,7 +234,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 
 func (f *storedFinalizeFixture) recover(t *testing.T) *Session {
 	t.Helper()
-	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", testutil.RuntimeTestVersion, f.group, f.clients)
+	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", testutil.SessionVersion(), f.group, f.clients)
 	require.NoError(t, err)
 	return recovered
 }

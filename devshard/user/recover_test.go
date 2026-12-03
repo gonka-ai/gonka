@@ -147,8 +147,18 @@ func setupRecoverableSession(
 		_, err := session.SendInference(ctx, params)
 		require.NoError(t, err)
 	}
+	flushSignatureWriter(session)
 
 	return group, hosts, user
+}
+
+func flushSignatureWriter(s *Session) {
+	s.mu.Lock()
+	writer := s.signatureWriter
+	s.mu.Unlock()
+	if writer != nil {
+		writer.flush()
+	}
 }
 
 func TestRecoverSession_HappyPath(t *testing.T) {
@@ -174,6 +184,7 @@ func TestRecoverSession_HappyPath(t *testing.T) {
 	// Recover.
 	session, _, err := recoverForTest(t, store, user, verifier, "escrow-1", "v6", group, clients)
 	require.NoError(t, err)
+	t.Cleanup(func() { flushSignatureWriter(session) })
 	require.Equal(t, uint64(numInferences), session.Nonce())
 	require.Len(t, session.Diffs(), numInferences)
 
@@ -286,8 +297,21 @@ func setupRecoverableHeartbeatSession(
 	now *time.Time,
 ) (*Session, []types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 	t.Helper()
+	return setupRecoverableHeartbeatSessionConfig(t, store, height, now, nil)
+}
+
+// setupRecoverableHeartbeatSessionConfig is setupRecoverableHeartbeatSession
+// with a config tweak applied before the session is stored.
+func setupRecoverableHeartbeatSessionConfig(
+	t *testing.T,
+	store storage.Storage,
+	height *uint64,
+	now *time.Time,
+	mutateConfig func(*types.SessionConfig),
+) (*Session, []types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
+	t.Helper()
 	session, group, hosts, user := setupRecoverableHeartbeatSessionWithOracles(
-		t, store, height, now, newSessionOracles(3, *height, []byte{0xaa}))
+		t, store, height, now, newSessionOracles(3, *height, []byte{0xaa}), mutateConfig)
 	seedFloorByInference(t, session)
 	return session, group, hosts, user
 }
@@ -346,6 +370,7 @@ func setupRecoverableHeartbeatSessionWithOracles(
 	height *uint64,
 	now *time.Time,
 	oracles []*sessionOracle,
+	mutateConfig ...func(*types.SessionConfig),
 ) (*Session, []types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 	t.Helper()
 	const numHosts = 3
@@ -357,6 +382,11 @@ func setupRecoverableHeartbeatSessionWithOracles(
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(numHosts)
+	for _, mutate := range mutateConfig {
+		if mutate != nil {
+			mutate(&config)
+		}
+	}
 	verifier := signing.NewSecp256k1Verifier()
 
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
@@ -1064,6 +1094,7 @@ func TestRecoverSession_HostRestartLosesLocalHeartbeatAckMempool(t *testing.T) {
 	var height uint64 = 100
 	now := time.Unix(1000, 0).UTC()
 	session, group, hosts, user := setupRecoverableHeartbeatSession(t, store, &height, &now)
+	t.Cleanup(func() { require.NoError(t, session.Close()) })
 	ctx := context.Background()
 	firstTurn := session.Nonce() + 1
 
@@ -1076,7 +1107,9 @@ func TestRecoverSession_HostRestartLosesLocalHeartbeatAckMempool(t *testing.T) {
 		refNonce:   firstTurn,
 		slotID:     uint32(targetHostIdx),
 	}
+	session.mu.Lock()
 	session.clients[targetHostIdx] = targetClient
+	session.mu.Unlock()
 
 	session.dispatchHeartbeatSpan(ctx, span)
 	require.True(t, targetClient.Dropped(),
@@ -1119,8 +1152,8 @@ func TestRecoverSession_HostRestartLosesLocalHeartbeatAckMempool(t *testing.T) {
 		refNonce:   firstTurn,
 		slotID:     uint32(targetHostIdx),
 	}
-	session.clients[targetHostIdx] = restartedTarget
 	session.mu.Lock()
+	session.clients[targetHostIdx] = restartedTarget
 	session.hostSyncNonce[targetHostIdx] = floor
 	session.mu.Unlock()
 
@@ -1833,7 +1866,11 @@ func TestRecoverSession_WarmsHeaderCatchUpFromLowestUnfinishedStart(t *testing.T
 	store := newTestStore(t)
 	height := uint64(100)
 	now := time.Now()
-	session, group, hosts, user := setupRecoverableHeartbeatSession(t, store, &height, &now)
+	// The carried clock's recovery: replay does not resolve the floor time
+	// from the map (v7, flag off, hard-fails the apply on a missing header),
+	// and the warm catch-up polls the rows later timeouts need.
+	session, group, hosts, user := setupRecoverableHeartbeatSessionConfig(t, store, &height, &now,
+		func(config *types.SessionConfig) { config.HeightsyncTimeoutClock = true })
 
 	floor, hash, known := session.StateMachine().HeightSyncFloorAsOf(session.Nonce() + 1)
 	require.True(t, known)

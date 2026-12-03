@@ -17,6 +17,33 @@ import (
 	"devshard/types"
 )
 
+func TestOversizedRecoveryListPreservesLocalEvidence(t *testing.T) {
+	const inferenceID = 10
+	receipt := []byte{1, 2, 3}
+	h := &Host{mempool: NewMempool()}
+	confirm := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{
+		ConfirmStart: &types.MsgConfirmStart{InferenceId: inferenceID, ExecutorSig: receipt},
+	}}
+	finish := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+		FinishInference: &types.MsgFinishInference{InferenceId: inferenceID, ObservedHeight: 100},
+	}}
+	h.mempool.Add(MempoolEntry{Tx: confirm, ProposedAt: 1})
+	h.mempool.Add(MempoolEntry{Tx: finish, ProposedAt: 1})
+	h.mempool.AddTx(finish)
+	for i := 0; i < types.MaxTxListSize; i++ {
+		h.mempool.AddTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: inferenceID, OutputTokens: uint64(i)},
+		}})
+	}
+	txs, pickedConfirm, pickedFinish := h.mempool.recoveryTxs(inferenceID, receipt)
+	require.Greater(t, len(txs), types.MaxTxListSize)
+	require.Same(t, confirm, pickedConfirm)
+	require.Same(t, finish, pickedFinish)
+	want, err := h.RecoveryTxList(inferenceID, receipt)
+	require.NoError(t, err)
+	require.Equal(t, []*types.DevshardTx{confirm, finish}, want)
+}
+
 // Compile-time guard: VerifyErrorMiss must not grow a ctx, ExecutorClient,
 // payload fetcher, SessionConfig, or clock. Adding any of those is a protocol
 // regression (verifiers would wait or contact the executor).

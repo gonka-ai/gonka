@@ -11,7 +11,7 @@ import (
 
 // MustMemoryStore opens an in-memory devshard store with a session row for tests.
 func MustMemoryStore(
-	t *testing.T,
+	t testing.TB,
 	escrowID string,
 	creatorAddr string,
 	config types.SessionConfig,
@@ -23,7 +23,7 @@ func MustMemoryStore(
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       escrowID,
 		EpochID:        1,
-		Version:        RuntimeTestVersion,
+		Version:        SessionVersion(),
 		CreatorAddr:    creatorAddr,
 		Config:         config,
 		Group:          group,

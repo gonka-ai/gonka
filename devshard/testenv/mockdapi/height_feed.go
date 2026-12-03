@@ -46,6 +46,11 @@ func (f *HeightFeed) Progress(height int64) (mockheights.Block, bool) {
 	return f.chain.Progress(height)
 }
 
+// ProgressAt is Progress with an explicit block time.
+func (f *HeightFeed) ProgressAt(height int64, timeMs int64) (mockheights.Block, bool) {
+	return f.chain.ProgressAt(height, timeMs)
+}
+
 // Server is the in-process NodeManager the poller dials.
 func (f *HeightFeed) Server() gen.NodeManagerServer { return f.srv }
 

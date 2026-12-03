@@ -582,8 +582,8 @@ func (sm *StateMachine) stateClockLocked(sealNonce uint64) (StateClockWindow, er
 	return win, nil
 }
 
-// AutoSealStateClock returns the seal clock as of the next nonce. Used for
-// mismatch forensics on devshardctl.
+// AutoSealStateClock returns the deterministic state-clock window over the
+// current live inference tail. Used for mismatch forensics on the gateway.
 func (sm *StateMachine) AutoSealStateClock() StateClockWindow {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

@@ -126,6 +126,7 @@ type StateMachine struct {
 
 	warmResolver WarmKeyResolver // optional, nil = no warm key support
 	headerTimes  HeaderTimeSource
+	deferred     []*types.DevshardTx
 	// headerWait bounds the settlement wait when floor TimeMs is still 0
 	// (waitFloorTimeIfMissing). Zero uses headertime.AnswerWait. Replay and
 	// TimeoutDue do not use this field.
@@ -198,6 +199,7 @@ type ValidatedDiff struct {
 	Root      []byte
 	WarmAfter map[uint32]string
 	Applied   []*types.DevshardTx // populated for the best-effort (gateway) path
+	Deferred  []*types.DevshardTx
 	nonce     uint64
 	journal   *mutationJournal
 	obs       []deferredObsWrite
@@ -228,16 +230,21 @@ func WithVersion(version string) SMOption {
 	return WithStateRootAndProtocolVersion(version)
 }
 
-// fixtureProtocolVersion is empty in a production binary. The test helper
-// package sets it to v6 so an inference fixture can apply an unstamped start.
+// SetFixtureProtocolVersion pins the version NewStateMachine uses when the
+// caller does not pass one. The pin lives in types so test support packages
+// can read it without importing the package under test. Production leaves it
+// empty and gets EffectiveStateRootAndProtocolVersion (v7 unstamped).
 // WithStateRootAndProtocolVersion still wins.
-var fixtureProtocolVersion string
-
-// SetFixtureProtocolVersion sets the version NewStateMachine uses when the
-// caller does not pass one. Production leaves it empty and gets
-// EffectiveStateRootAndProtocolVersion (v7 unstamped).
 func SetFixtureProtocolVersion(version string) {
-	fixtureProtocolVersion = version
+	types.SetFixtureProtocolVersion(version)
+}
+
+// FixtureProtocolVersion is the pinned fixture version, empty in production.
+// Session stores written under the pin must record the same version, or a
+// recovered session replays under a different tag than the live apply and the
+// state roots diverge at the first diff.
+func FixtureProtocolVersion() string {
+	return types.FixtureProtocolVersion()
 }
 
 // WithHeartbeatConfig sets log-plane heartbeat knobs (K_hb, D_ack, D). Zero
@@ -255,6 +262,13 @@ func WithHeaderTimes(src HeaderTimeSource) SMOption {
 // checks clock-free. Apply does not read it.
 func WithStampWallClock(now func() time.Time) SMOption {
 	return func(sm *StateMachine) { sm.stampWallClock = now }
+}
+
+// WithHeightsyncTimeoutClock flips the session onto the carried heightstamp
+// timeout clock after construction, for drivers that build their config
+// inside a helper they do not own.
+func WithHeightsyncTimeoutClock(on bool) SMOption {
+	return func(sm *StateMachine) { sm.state.Config.HeightsyncTimeoutClock = on }
 }
 
 // WithHeaderWait bounds waitFloorTimeIfMissing on settlement drain when
@@ -395,8 +409,8 @@ func NewStateMachine(
 	initialBalance := balance - config.CreateDevshardFee
 
 	version := types.EffectiveStateRootAndProtocolVersion
-	if fixtureProtocolVersion != "" {
-		version = fixtureProtocolVersion
+	if pinned := types.FixtureProtocolVersion(); pinned != "" {
+		version = pinned
 	}
 	sm := &StateMachine{
 		state: &types.EscrowState{
@@ -613,27 +627,52 @@ func (sm *StateMachine) ApplyLocalBestEffort(nonce uint64, txs []*types.Devshard
 // SM is unchanged. Used for persist-first compose: preview →
 // persist → CommitValidated (which installs the post-state without recompute).
 func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.DevshardTx) (*ValidatedDiff, error) {
-	var vd *ValidatedDiff
-	err := sm.withResolvedDecision(nonce, txs, false, func() error {
-		var obs []deferredObsWrite
-		var marks []heightsync.AttributableMark
-		sm.obsDeferred = &obs
-		sm.marksDeferred = &marks
-		root, applied, j, err := sm.localBestEffortJournaled(nonce, txs)
-		sm.obsDeferred = nil
-		sm.marksDeferred = nil
-		if err != nil {
-			return err
+	return sm.previewLocalBestEffort(nonce, txs, nil)
+}
+
+func (sm *StateMachine) PreviewPendingBestEffort(nonce uint64, txs []*types.DevshardTx, maxBytes int, required map[*types.DevshardTx]struct{}) (*ValidatedDiff, []*types.DevshardTx, error) {
+	budget := pendingApplyBudget{remaining: maxBytes, required: required}
+	if len(required) != 0 {
+		for _, tx := range txs {
+			if _, mandatory := required[tx]; mandatory {
+				budget.remaining -= proto.Size(tx)
+			}
 		}
-		warmAfter := copyStringMap(sm.state.WarmKeys)
-		sm.detachJournalLocked(j)
-		vd = &ValidatedDiff{
-			Root: root, WarmAfter: warmAfter, Applied: applied,
-			nonce: nonce, journal: j, obs: obs, marks: marks,
-		}
-		return nil
-	})
-	return vd, err
+	}
+	if budget.remaining < 0 {
+		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", maxBytes)
+	}
+	vd, err := sm.previewLocalBestEffort(nonce, txs, &budget)
+	return vd, budget.held, err
+}
+
+type pendingApplyBudget struct {
+	remaining int
+	required  map[*types.DevshardTx]struct{}
+	held      []*types.DevshardTx
+}
+
+func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) (*ValidatedDiff, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	var obs []deferredObsWrite
+	var marks []heightsync.AttributableMark
+	sm.obsDeferred = &obs
+	sm.marksDeferred = &marks
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget)
+	sm.obsDeferred = nil
+	sm.marksDeferred = nil
+	if err != nil {
+		// localBestEffortLocked undoes its journal on every error path.
+		return nil, err
+	}
+	if j == nil {
+		return &ValidatedDiff{Deferred: sm.takeDeferredLocked(), nonce: nonce}, nil
+	}
+	warmAfter := copyStringMap(sm.state.WarmKeys)
+	sm.detachJournalLocked(j)
+	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
 }
 
 // CommitValidated installs a previously validated diff's post-state and flushes
@@ -649,7 +688,7 @@ func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	// valid to redo when the live state is still at that point. Any mutation
 	// to this SM advances the nonce, so an unchanged nonce means no
 	// intervening change; a mismatch means someone else already committed.
-	if vd.nonce != sm.state.LatestNonce+1 {
+	if vd.journal == nil || vd.nonce != sm.state.LatestNonce+1 {
 		return false
 	}
 	sm.redoJournalLocked(vd.journal)
@@ -698,6 +737,19 @@ func logDroppedTx(nonce uint64, tx *types.DevshardTx, err error) {
 	logging.Debug("dropped tx", "subsystem", "state", "nonce", nonce, "error", err)
 }
 
+func (sm *StateMachine) dropOrDeferLocked(nonce uint64, tx *types.DevshardTx, err error) {
+	logDroppedTx(nonce, tx, err)
+	if errors.Is(err, types.ErrHeaderPending) {
+		sm.deferred = append(sm.deferred, tx)
+	}
+}
+
+func (sm *StateMachine) takeDeferredLocked() []*types.DevshardTx {
+	out := sm.deferred
+	sm.deferred = nil
+	return out
+}
+
 func heightSyncTraffic(tx *types.DevshardTx) bool {
 	return tx != nil && (tx.GetHeartbeat() != nil || tx.GetHeightAck() != nil)
 }
@@ -709,14 +761,15 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 // preview/undo-on-success and warm-key capture that persist-first needs are
 // handled by the PreviewLocalBestEffort wrapper.
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
 // localBestEffortJournaled is localBestEffortLocked that also returns the
 // closed journal of a successful apply.
-func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
+func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
+	sm.deferred = nil
 	expectedNonce := sm.state.LatestNonce + 1
 	if nonce != expectedNonce {
 		return nil, nil, nil, fmt.Errorf("%w: expected %d, got %d", types.ErrInvalidNonce, expectedNonce, nonce)
@@ -763,52 +816,81 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	// Once MsgFinalizeRound has flipped the phase, heartbeats and height acks
 	// are over: skip them before the log plane so a leftover mempool ack
 	// cannot abort the N+1 finalize rounds.
-	var applied []*types.DevshardTx
+	var applied, logPlaneTxs []*types.DevshardTx
 	var logPlaneReject error
+	cut := false
 	for _, tx := range txs {
+		var size int
+		if budget != nil {
+			if _, required := budget.required[tx]; !required {
+				if !cut {
+					size = proto.Size(tx)
+					cut = size > budget.remaining
+				}
+				if cut {
+					budget.held = append(budget.held, tx)
+					continue
+				}
+			}
+		}
 		if sm.state.Phase == types.PhaseFinalizing && heightSyncTraffic(tx) {
-			logDroppedTx(nonce, tx, types.ErrSessionFinalizing)
+			sm.dropOrDeferLocked(nonce, tx, types.ErrSessionFinalizing)
 			continue
 		}
-		trial := make([]*types.DevshardTx, 0, len(applied)+1)
-		trial = append(trial, applied...)
-		trial = append(trial, tx)
-		if reason, err := sm.logPlaneErrLocked(nonce, trial); err != nil {
-			// Counted once here, where the tx is actually dropped: the same
-			// prefix is re-checked for every later tx in the set.
-			heightsync.ObserveLogPlaneReject(reason)
-			if tx.GetStartInference() != nil {
-				return nil, nil, nil, err
+		trial := logPlaneTxs
+		if tx.GetRevealSeed() == nil {
+			trial = append(trial, tx)
+		}
+		if len(trial) != len(logPlaneTxs) {
+			reason, err := sm.logPlaneErrLocked(nonce, trial)
+			if err != nil {
+				// Counted once here, where the tx is actually dropped: the same
+				// prefix is re-checked for every later tx in the set.
+				heightsync.ObserveLogPlaneReject(reason)
+				if tx.GetStartInference() != nil {
+					return nil, nil, nil, err
+				}
+				logPlaneReject = err
+				continue
 			}
-			logPlaneReject = err
-			continue
 		}
 		if err := sm.ackHashMismatchLocked(tx.GetHeightAck()); err != nil {
-			logDroppedTx(nonce, tx, err)
+			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
 		if ack := tx.GetHeightAck(); ack != nil {
 			if err := sm.checkStampNotFutureLocked("compose", "ack", ack.GetObservedHeight(), ack.GetObservedTimeMs()); err != nil {
-				logDroppedTx(nonce, tx, err)
+				sm.dropOrDeferLocked(nonce, tx, err)
 				continue
 			}
 		}
 		if err := sm.checkTxExecutorStampClockLocked("compose", tx); err != nil {
-			logDroppedTx(nonce, tx, err)
+			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
 		if err := sm.checkHostRaiseWithinTipLocked(tx); err != nil {
-			logDroppedTx(nonce, tx, err)
+			sm.dropOrDeferLocked(nonce, tx, err)
+			continue
+		}
+		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
+			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
 		if err := sm.applyTxAtomicLocked(tx, nonce); err != nil {
 			if tx.GetStartInference() != nil {
 				return nil, nil, nil, fmt.Errorf("mandatory start inference: %w", err)
 			}
-			logDroppedTx(nonce, tx, err)
+			sm.dropOrDeferLocked(nonce, tx, err)
 			continue
 		}
+		if budget != nil {
+			budget.remaining -= size
+		}
 		applied = append(applied, tx)
+		logPlaneTxs = trial
+	}
+	if budget != nil && len(applied) == 0 {
+		return nil, nil, nil, nil
 	}
 	if len(applied) == 0 && logPlaneReject != nil {
 		return nil, nil, nil, logPlaneReject
@@ -1000,6 +1082,9 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 
 	// 4. Apply each tx.
 	for _, tx := range txs {
+		if err := sm.checkRaiseResolvableLocked(nonce, tx); err != nil {
+			return nil, nil, err
+		}
 		if err := sm.applyTx(tx, nonce); err != nil {
 			return nil, nil, err
 		}
@@ -1435,8 +1520,16 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		StartedAtHeight:    anchor.Height,
 		StartedAtBlockHash: append([]byte(nil), anchor.Hash...),
 	}
-	if msg.ObservedTimeMs > 0 {
-		rec.StartedAtTimeMs = msg.ObservedTimeMs
+	if sm.state.Config.HeightsyncTimeoutClock {
+		rec.StartedAtTimeMs = sm.fillStampTimeMsLocked(anchor.Height, anchor.Hash, msg.ObservedTimeMs)
+	} else {
+		// v7: the record's stamp time is the floor clock's answer for the
+		// anchor, and a stamp the source cannot date rejects the diff.
+		startedAtMs, err := sm.floorTimeMsLocked(anchor)
+		if err != nil {
+			return err
+		}
+		rec.StartedAtTimeMs = startedAtMs
 	}
 
 	sm.putInferenceLocked(msg.InferenceId, rec)
@@ -1466,9 +1559,22 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err := sm.checkReceiptLocked(rec, msg, sm.hostSignerAllowedLocked); err != nil {
 		return err
 	}
-	anchor, err := sm.confirmAnchorLocked(msg, diffNonce)
-	if err != nil {
-		return err
+	var anchor heightsync.FloorPoint
+	if sm.state.Config.HeightsyncTimeoutClock {
+		var err error
+		anchor, err = sm.confirmAnchorLocked(msg, diffNonce)
+		if err != nil {
+			return err
+		}
+	} else {
+		// v7: the record anchors to the floor as of this diff, not to the
+		// stamp the receipt carried, and its time is the floor clock's
+		// answer. A floor the source cannot date rejects the diff.
+		var err error
+		anchor, err = sm.floorPointLocked(diffNonce)
+		if err != nil {
+			return err
+		}
 	}
 	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
 		return err
@@ -1485,8 +1591,14 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	} else {
 		rec.ConfirmedAtBlockHash = nil
 	}
-	if msg.ObservedTimeMs > 0 {
-		rec.ConfirmedAtTimeMs = msg.ObservedTimeMs
+	if sm.state.Config.HeightsyncTimeoutClock {
+		rec.ConfirmedAtTimeMs = sm.fillStampTimeMsLocked(anchor.Height, anchor.Hash, msg.ObservedTimeMs)
+	} else {
+		confirmedAtMs, err := sm.floorTimeMsLocked(anchor)
+		if err != nil {
+			return err
+		}
+		rec.ConfirmedAtTimeMs = confirmedAtMs
 	}
 	logging.Debug("inference pending -> started", "subsystem", "state",
 		"inference_id", msg.InferenceId,
@@ -1515,7 +1627,7 @@ func (sm *StateMachine) confirmAnchorLocked(msg *types.MsgConfirmStart, diffNonc
 // msg describe, and asks allowed whether the recovered key may act for the
 // executor slot. Caller holds sm.mu.
 func (sm *StateMachine) checkReceiptLocked(rec *types.InferenceRecord, msg *types.MsgConfirmStart, allowed func(uint32, string) bool) error {
-	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash); err != nil {
+	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash, sm.state.Config.HeightsyncTimeoutClock); err != nil {
 		return err
 	}
 	receiptContent := &types.ExecutorReceiptContent{
@@ -1612,7 +1724,11 @@ func (sm *StateMachine) checkAppliedReceipt(rec *types.InferenceRecord, msg *typ
 	if err != nil {
 		return err
 	}
-	if rec.ConfirmedAtHeight != msg.ObservedHeight || (rec.ConfirmedAtHeight == 0 && heightsync.StampPresent(msg.ObservedBlockHash)) {
+	// The carried clock anchors the record to the stamp the receipt named, so
+	// a re-delivered receipt must name it again. On the v7 path the record
+	// anchors to the floor at apply instead, and v7 has no such bind.
+	if sm.state.Config.HeightsyncTimeoutClock &&
+		(rec.ConfirmedAtHeight != msg.ObservedHeight || (rec.ConfirmedAtHeight == 0 && heightsync.StampPresent(msg.ObservedBlockHash))) {
 		return fmt.Errorf("%w: confirm stamp %d, confirmed height %d", types.ErrStampNotFloor, msg.ObservedHeight, rec.ConfirmedAtHeight)
 	}
 	if unbound != "" && !sm.CheckWarmKey(unbound, expected) {
@@ -1716,6 +1832,9 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	}
 	if len(msg.ResponseHash) != sha256.Size || len(msg.ServedHash) != sha256.Size {
 		return 0, fmt.Errorf("%w: response %d bytes, served %d bytes", types.ErrInvalidFinishHash, len(msg.ResponseHash), len(msg.ServedHash))
+	}
+	if len(msg.ObservedBlockHash) > heightsync.MaxObservedBlockHashBytes {
+		return 0, fmt.Errorf("%w: observed block hash %d bytes", types.ErrInvalidFinishHash, len(msg.ObservedBlockHash))
 	}
 	expected, ok := sm.slotToAddress[msg.ExecutorSlot]
 	if !ok {

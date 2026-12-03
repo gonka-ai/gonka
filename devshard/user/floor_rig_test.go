@@ -36,11 +36,29 @@ type floorRig struct {
 	feed    *mockdapi.HeightFeed
 	gateway *headertime.Source
 	hosts   []*headertime.Source
+	lastH   atomic.Uint64
+	lastMs  atomic.Int64
 }
+
+// floorStepMs ages the mock chain one second per height when a raise jumps
+// many heights at once. TimeoutDue ages against the floor's carried block
+// time, so a raise of N heights must move that clock at least the timeout
+// window past the anchor; the wall clock alone advances only the test's own
+// runtime. The wall clock still wins when it is ahead (coverTimeout sleeps
+// the window first), so single-height raises keep wall-paced stamps.
+const floorStepMs = 1000
 
 func (r *floorRig) set(h uint64) {
 	if r.feed != nil && h > 0 {
-		r.feed.Progress(int64(h))
+		stamp := time.Now().UnixMilli()
+		if lastH := r.lastH.Load(); lastH > 0 && h > lastH {
+			if stepped := r.lastMs.Load() + int64(h-lastH)*floorStepMs; stepped > stamp {
+				stamp = stepped
+			}
+		}
+		r.feed.ProgressAt(int64(h), stamp)
+		r.lastH.Store(h)
+		r.lastMs.Store(stamp)
 	}
 	r.height.Store(h)
 	for _, o := range r.oracles {
@@ -142,6 +160,11 @@ func setupArmedSession(t *testing.T, numHosts int, balance uint64, grace uint64,
 
 func armedSessionFor(t *testing.T, group []types.SlotAssignment, signers []*signing.Secp256k1Signer, config types.SessionConfig, balance, grace uint64, opts ...SessionOption) (*Session, *signing.Secp256k1Signer, *floorRig) {
 	t.Helper()
+	return armedSessionWithSM(t, group, signers, config, balance, grace, nil, opts...)
+}
+
+func armedSessionWithSM(t *testing.T, group []types.SlotAssignment, signers []*signing.Secp256k1Signer, config types.SessionConfig, balance, grace uint64, smOpts []state.SMOption, opts ...SessionOption) (*Session, *signing.Secp256k1Signer, *floorRig) {
+	t.Helper()
 	rig := &floorRig{}
 	rig.height.Store(100)
 	rig.clock.Store(time.Now().UnixNano())
@@ -154,8 +177,10 @@ func armedSessionFor(t *testing.T, group []types.SlotAssignment, signers []*sign
 		rig.feed.ServeChain(rig.hosts[i])
 	}
 	startHeaderPolls(t, rig)
-	_, fresh := rig.feed.Progress(100)
+	seed, fresh := rig.feed.Progress(100)
 	require.True(t, fresh)
+	rig.lastH.Store(100)
+	rig.lastMs.Store(seed.TimeMs)
 	rig.waitHeight(100)
 	require.True(t, rig.heightSynced(100), "pollers store the starting height")
 
@@ -172,13 +197,15 @@ func armedSessionFor(t *testing.T, group []types.SlotAssignment, signers []*sign
 				break
 			}
 		}
-		sm := statetest.MustStateMachine(t, "escrow-1", config, group, balance, user.Address(), verifier, state.WithHeaderTimes(rig.hosts[i]))
+		hostOpts := append(append([]state.SMOption{}, smOpts...), state.WithHeaderTimes(rig.hosts[i]))
+		sm := statetest.MustStateMachine(t, "escrow-1", config, group, balance, user.Address(), verifier, hostOpts...)
 		h, err := host.NewHost(sm, slotSigner, stub.NewInferenceEngine(), "escrow-1", group, nil,
 			host.WithGrace(grace), host.WithChainOracle(oracles[i]))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}
-	userSM := statetest.MustStateMachine(t, "escrow-1", config, group, balance, user.Address(), verifier, state.WithHeaderTimes(rig.gateway))
+	userOpts := append(append([]state.SMOption{}, smOpts...), state.WithHeaderTimes(rig.gateway))
+	userSM := statetest.MustStateMachine(t, "escrow-1", config, group, balance, user.Address(), verifier, userOpts...)
 	all := append([]SessionOption{
 		WithHeightSyncCadence(10, uint64(len(group))),
 		WithHeartbeatClock(func() time.Time { return time.Unix(0, rig.clock.Load()) }),
@@ -406,11 +433,19 @@ func stampedReceiptResponse(t *testing.T, session *Session, signer signing.Signe
 	confirmedAt := time.Now().Unix()
 	stamp.StartedAt = rec.StartedAt
 	stamp.ConfirmedAt = confirmedAt
+	// A real host signs the map time of its stamp into the receipt; the
+	// carried time is the record's timeout anchor.
+	if stamp.Height > 0 {
+		if ms, ok := session.StateMachine().StampHeaderTime(stamp.Height, stamp.Hash); ok {
+			stamp.TimeMs = ms
+		}
+	}
 	sig := testutil.SignExecutorReceipt(t, signer, session.escrowID, nonce, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, stamp)
-	resp := &host.HostResponse{Nonce: nonce, Receipt: sig, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash}
+	resp := &host.HostResponse{Nonce: nonce, Receipt: sig, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash,
+		ObservedTimeMs: stamp.TimeMs}
 	tx := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: nonce, ExecutorSig: sig, ConfirmedAt: confirmedAt,
-		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash,
+		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
 	}}}
 	return resp, tx
 }

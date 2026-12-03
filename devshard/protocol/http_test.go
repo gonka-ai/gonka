@@ -625,7 +625,7 @@ func TestHTTP_RefusedTimeoutChallengeRecoveryLandsInNextDiff(t *testing.T) {
 
 	prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, env.session, 100_000)
+	rig.raise(t, env.session, refusalDueHeight)
 	executorIdx := prepared.HostIdx()
 	diffs := env.session.Diffs()
 	_, err = env.hosts[executorIdx].HandleRequest(ctx, host.HostRequest{Diffs: diffs, Nonce: diffs[len(diffs)-1].Nonce})
@@ -646,7 +646,7 @@ func TestHTTP_RefusedTimeoutRecoveryDeduplicatesAcrossVerifierRejects(t *testing
 
 	prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, env.session, 100_000)
+	rig.raise(t, env.session, refusalDueHeight)
 	diffs := env.session.Diffs()
 	_, err = env.hosts[prepared.HostIdx()].HandleRequest(ctx, host.HostRequest{Diffs: diffs, Nonce: diffs[len(diffs)-1].Nonce})
 	require.NoError(t, err)
@@ -674,7 +674,7 @@ func TestHTTP_RefusedTimeoutRecoveryIgnoresUnrelatedMempool(t *testing.T) {
 
 	prepared, err := session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, session, 100_000)
+	rig.raise(t, session, refusalDueHeight)
 	beforeDiffs := len(session.Diffs())
 
 	_, err = session.HandleTimeout(ctx, prepared.Nonce(), time.Unix(0, 0), refusedPayload())
@@ -724,7 +724,7 @@ func TestHTTP_RefusedTimeoutChallengeTimeoutThenRecoveryTxIsAvailable(t *testing
 
 	prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, env.session, 100_000)
+	rig.raise(t, env.session, refusalDueHeight)
 	executorIdx := prepared.HostIdx()
 	diffs := env.session.Diffs()
 	_, err = env.hosts[executorIdx].HandleRequest(ctx, host.HostRequest{Diffs: diffs, Nonce: diffs[len(diffs)-1].Nonce})
@@ -1432,7 +1432,7 @@ func testHTTPHonestRecoveryConfirmStart(t *testing.T, header bool) {
 
 	prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, env.session, 100_000)
+	rig.raise(t, env.session, refusalDueHeight)
 	nonce := prepared.Nonce()
 	executorIdx := prepared.HostIdx()
 	diffs := env.session.Diffs()
@@ -1486,7 +1486,7 @@ func TestHTTP_T2_OmittedConfirmStart_VotingVerifiersRetainPoolCopy(t *testing.T)
 
 	prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 	require.NoError(t, err)
-	rig.raise(t, env.session, 100_000)
+	rig.raise(t, env.session, refusalDueHeight)
 	executorIdx := prepared.HostIdx()
 	nonce := prepared.Nonce()
 	diffs := env.session.Diffs()

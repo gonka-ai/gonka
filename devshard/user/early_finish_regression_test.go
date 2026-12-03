@@ -317,7 +317,7 @@ func TestChallengeRecoveredUnapplicableFinishDoesNotVeto(t *testing.T) {
 			result, err := f.handleTimeout(t)
 			require.ErrorContains(t, err, "insufficient votes")
 			require.Equal(t, "execution", result.Reason)
-			require.Equal(t, "insufficient_votes", result.Outcome)
+			require.Equal(t, TimeoutOutcomeInsufficientVotes, result.Outcome)
 			require.False(t, result.Applied, "%+v", result)
 			require.Equal(t, int32(len(reject)), calls.Load())
 

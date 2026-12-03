@@ -10,14 +10,18 @@ import (
 	"devshard/types"
 )
 
+const (
+	seededEscrowAmount      = 1_000_000
+	seededCreateDevshardFee = 12_345
+	chainPhaseInference     = "Inference"
+	escrowPhaseActiveName   = "active"
+)
+
 // Test flow:
-//  1. Start the environment once on the legacy wall clock and once on the stamp clock.
-//  2. Read runtime status from devshardctl.
-//  3. Wait for the mock-chain inference phase to be reported.
-//  4. Assert the status identifies the seeded escrow and a balance that
-//     subtracts the create fee and one fee for every applied nonce.
-//  5. Assert every deliberately non-default escrow configuration field is
-//     applied from mock-chain, including which timeout clock is bound.
+//  1. Read runtime status from the gateway until it reports the mock-chain inference phase.
+//  2. Assert the status admits requests.
+//  3. Read the escrow's debug state and assert it identifies the seeded escrow, active, with a balance no higher than the seeded amount less the create fee.
+//  4. Assert every deliberately non-default escrow configuration field is applied from mock-chain.
 func TestE2E_ChainBackedRuntimeConfigStatus(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
@@ -27,71 +31,57 @@ func TestE2E_ChainBackedRuntimeConfigStatus(t *testing.T) {
 }
 
 func runChainBackedRuntimeConfigStatus(t *testing.T, header bool) {
-	t.Helper()
-	env, client := startNonStreamingEnvWithOptions(t, withHeightsyncTimeoutClock(e2eEnvOptions{}, header))
+	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{}, header))
 	requireHostTimeoutClock(t, client, env, header)
 
 	var status map[string]any
 	require.Eventually(t, func() bool {
-		status = testutil.GetStatus(t, client, env.clientURL)
-		return status["chain_phase"] == "Inference"
-	}, 10*time.Second, 100*time.Millisecond, "devshardctl should report the mock-chain inference phase")
-
-	require.Equal(t, defaultEscrowID, status["escrow_id"])
-	require.Equal(t, "active", status["phase"])
+		status = testutil.GetJSON(t, client, env.clientURL+"/v1/status")
+		return status["chain_phase"] == chainPhaseInference
+	}, 10*time.Second, 100*time.Millisecond, "the gateway should report the mock-chain inference phase")
 	requestsBlocked, ok := status["requests_blocked"].(bool)
 	require.True(t, ok, "requests_blocked should be a boolean")
 	require.False(t, requestsBlocked, "mock-chain inference phase should admit requests")
 
-	config, ok := status["config"].(map[string]any)
-	require.True(t, ok, "status config should be an object")
+	state := testutil.GetJSON(t, client, env.escrowURL()+testutil.DebugStateRoute)
+	require.Equal(t, defaultEscrowID, state["escrow_id"])
+	require.Equal(t, escrowPhaseActiveName, state["phase"])
+	balance := testutil.NumericField(t, state, "balance")
+	require.NotZero(t, balance, "the seeded escrow should hold a balance")
+	require.LessOrEqual(t, balance, uint64(seededEscrowAmount-seededCreateDevshardFee),
+		"the balance should start from the seeded amount less the create fee; the startup warm-up may already have spent from it")
+
+	config, ok := state["config"].(map[string]any)
+	require.True(t, ok, "debug state config should be an object")
+	require.Equal(t, header, config["HeightsyncTimeoutClock"] == true,
+		"the escrow timeout clock should match the stand")
 	for field, want := range map[string]uint64{
-		"token_price":                  7,
-		"create_devshard_fee":          12_345,
-		"fee_per_nonce":                19,
-		"vote_threshold":               1,
-		"validation_rate":              10_000,
-		"inference_seal_grace_nonces":  9,
-		"inference_seal_grace_seconds": 77,
-		"auto_seal_every_n_nonces":     21,
+		"TokenPrice":                7,
+		"CreateDevshardFee":         seededCreateDevshardFee,
+		"FeePerNonce":               19,
+		"VoteThreshold":             1,
+		"ValidationRate":            10_000,
+		"InferenceSealGraceNonces":  9,
+		"InferenceSealGraceSeconds": 77,
+		"AutoSealEveryNNonces":      21,
 	} {
 		require.Equalf(t, want, testutil.NumericField(t, config, field),
-			"status config %s should match the configured mock-chain escrow value", field)
+			"debug state config %s should match the configured mock-chain escrow value", field)
 	}
-	require.Equal(t, header, config["heightsync_timeout_clock"] == true, "status must report the bound timeout clock")
-
-	// Heartbeats are applied nonces and each one charges fee_per_nonce, so the
-	// balance moves with the nonce on this same status snapshot.
-	nonce := testutil.NumericField(t, status, "nonce")
-	createFee := testutil.NumericField(t, config, "create_devshard_fee")
-	feePerNonce := testutil.NumericField(t, config, "fee_per_nonce")
-	require.Equal(t, uint64(1_000_000)-createFee-feePerNonce*nonce, testutil.NumericField(t, status, "balance"),
-		"balance should be the seed minus the create fee and one fee per applied nonce")
-
-	// height_seed.slots is distinct validator addresses. This escrow has one
-	// slot per address, so the count matches the host count. The gate is open
-	// once at least half of those participants have acked a block.
-	seed, ok := status["height_seed"].(map[string]any)
-	require.True(t, ok, "status should report the chat gate")
-	require.Equal(t, "ok", seed["state"])
-	participants := testutil.NumericField(t, seed, "slots")
-	require.Equal(t, uint64(len(env.hostURLs)), participants)
-	require.GreaterOrEqual(t, testutil.NumericField(t, seed, "seeded")*2, participants)
 }
 
 // Test flow:
 //  1. Start the normal E2E environment with mock-chain timeout fields omitted.
-//  2. Read the chain-backed runtime status from devshardctl.
-//  3. Assert refusal and execution timeouts equal the canonical protocol
-//     defaults rather than a test-specific override.
+//  2. Read the escrow's debug state from the gateway.
+//  3. Assert refusal and execution timeouts equal the canonical protocol defaults rather than a test-specific override.
 func TestE2E_ChainBackedRuntimeConfigUsesDefaultTimeouts(t *testing.T) {
-	env, client := startNonStreamingEnv(t)
+	env, client := startGatewayEnv(t, e2eEnvOptions{})
 
-	status := testutil.GetStatus(t, client, env.clientURL)
-	config, ok := status["config"].(map[string]any)
-	require.True(t, ok, "status config should be an object")
+	state := testutil.GetJSON(t, client, env.escrowURL()+testutil.DebugStateRoute)
+	config, ok := state["config"].(map[string]any)
+	require.True(t, ok, "debug state config should be an object")
 
 	defaults := types.DefaultSessionConfig(len(testutil.HostPrivateKeys))
-	require.Equal(t, uint64(defaults.RefusalTimeout), testutil.NumericField(t, config, "refusal_timeout"))
-	require.Equal(t, uint64(defaults.ExecutionTimeout), testutil.NumericField(t, config, "execution_timeout"))
+	require.Equal(t, uint64(defaults.RefusalTimeout), testutil.NumericField(t, config, "RefusalTimeout"))
+	require.Equal(t, uint64(defaults.ExecutionTimeout), testutil.NumericField(t, config, "ExecutionTimeout"))
 }

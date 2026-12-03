@@ -36,7 +36,7 @@ type File struct {
 	MLNodes        int               `yaml:"ml_nodes"`
 	Versiond       VersiondCfg       `yaml:"versiond"`
 	VersiondRouter VersiondRouterCfg `yaml:"versiond_router"`
-	Devshardctl    DevshardctlCfg    `yaml:"devshardctl"`
+	Gateway        GatewayCfg        `yaml:"gateway"`
 	Postgres       PostgresCfg       `yaml:"postgres"`
 	Escrow         EscrowMeta        `yaml:"escrow"`
 	Hosts          []HostCfg         `yaml:"hosts"`
@@ -105,6 +105,8 @@ type EpochGroupBinding struct {
 	ModelID             string `yaml:"model_id"`
 	ValidationThreshold int64  `yaml:"validation_threshold_value"`
 	ValidationExponent  int32  `yaml:"validation_threshold_exponent"`
+	HfRepo              string `yaml:"hf_repo"`
+	HfCommit            string `yaml:"hf_commit"`
 }
 
 // MockChainCfg is the listen addresses of cmd/mockchain.
@@ -140,6 +142,13 @@ type MockOpenAINodeCfg struct {
 	Hang          bool    `yaml:"hang,omitempty"`
 	FailureRate   float64 `yaml:"failure_rate,omitempty"`
 	HTTPStatus    int     `yaml:"http_status,omitempty"`
+	// TTFTP99 and TokenIntervalP99 switch the delays to seeded lognormal draws.
+	TTFTP99          string `yaml:"ttft_p99,omitempty"`
+	TokenIntervalP99 string `yaml:"token_interval_p99,omitempty"`
+	JitterSeed       uint64 `yaml:"jitter_seed,omitempty"`
+	// Host binds this node to one host ID (HostCfg.ID) in mock-dapi, so only
+	// that host acquires it. Empty keeps the node in the shared pool.
+	Host string `yaml:"host,omitempty"`
 }
 
 // VersiondCfg holds versiond supervisor defaults for compose.
@@ -163,8 +172,8 @@ type VersiondRouterCfg struct {
 	IP   string `yaml:"ip"`
 }
 
-// DevshardctlCfg is the gateway service (Phase 7 wires REST paths).
-type DevshardctlCfg struct {
+// GatewayCfg is the gateway service.
+type GatewayCfg struct {
 	Host      string `yaml:"host"`
 	Port      int    `yaml:"port"`
 	StatsPort int    `yaml:"stats_port"`
@@ -203,9 +212,11 @@ type HostCfg struct {
 	// so identity count and router-pool membership follow this field rather
 	// than roster position. Empty keeps the 2-of-N default below.
 	KeyName string `yaml:"key_name"`
+	// Env adds or replaces environment variables of this host's container.
+	Env map[string]string `yaml:"env,omitempty"`
 }
 
-// UserCfg is the devshardctl operator identity.
+// UserCfg is the gateway operator identity.
 type UserCfg struct {
 	PrivateKeyHex string `yaml:"private_key_hex"`
 	Address       string `yaml:"address"`
@@ -260,7 +271,7 @@ const (
 	DefaultProxyPort        = 8080
 	ProxyOverlayURL         = "http://proxy:8080"
 	ProxyOverlayEnv         = "TESTENV_PROXY_OVERLAY"
-	DefaultDevshardctlHost  = "devshardctl"
+	DefaultGatewayHost      = "gateway"
 	DefaultPostgresHost     = "devshard-postgres"
 	DefaultPostgresPort     = 5432
 	DefaultPostgresDB       = "devshardd"
@@ -268,7 +279,7 @@ const (
 	DefaultPostgresPassword = "devshardd"
 	DefaultEscrowSlots      = 4
 	// DefaultEscrowSlotURL is the versiond-router origin (no /devshard/<v> suffix).
-	// devshardctl transport clients append RoutePrefix separately.
+	// gateway transport clients append RoutePrefix separately.
 	DefaultEscrowSlotURL = "http://versiond-router:8080"
 	DefaultEscrowAmount  = uint64(1_000_000)
 	DefaultTokenPrice    = uint64(100)
@@ -409,14 +420,14 @@ func (c *File) ApplyDefaults() {
 		c.VersiondRouter.Port = DefaultVersiondRouterPort
 	}
 
-	if c.Devshardctl.Host == "" {
-		c.Devshardctl.Host = DefaultDevshardctlHost
+	if c.Gateway.Host == "" {
+		c.Gateway.Host = DefaultGatewayHost
 	}
-	if c.Devshardctl.Port == 0 {
-		c.Devshardctl.Port = DefaultUserPort
+	if c.Gateway.Port == 0 {
+		c.Gateway.Port = DefaultUserPort
 	}
-	if c.Devshardctl.StatsPort == 0 {
-		c.Devshardctl.StatsPort = DefaultStatsPort
+	if c.Gateway.StatsPort == 0 {
+		c.Gateway.StatsPort = DefaultStatsPort
 	}
 
 	if c.Postgres.Host == "" {
@@ -744,6 +755,10 @@ func (c *File) Validate() error {
 	if c.Versiond.Mode == VersiondModeSingle && c.Postgres.Enabled {
 		return errors.New("versiond.mode single must use postgres.enabled: false (file payload fallback); use mode multi for shared Postgres")
 	}
+	hostIDs := make(map[string]bool, len(c.Hosts))
+	for _, h := range c.Hosts {
+		hostIDs[h.ID] = true
+	}
 	seenMLNodes := make(map[string]struct{}, len(c.MockOpenAI.Nodes))
 	for i, node := range c.MockOpenAI.Nodes {
 		if strings.TrimSpace(node.Name) == "" {
@@ -760,6 +775,9 @@ func (c *File) Validate() error {
 		}
 		if node.HTTPStatus != 0 && (node.HTTPStatus < 400 || node.HTTPStatus > 599) {
 			return fmt.Errorf("mock_openai.nodes[%d] http_status must be between 400 and 599", i)
+		}
+		if node.Host != "" && !hostIDs[node.Host] {
+			return fmt.Errorf("mock_openai.nodes[%d].host %q is not a configured host", i, node.Host)
 		}
 		seenMLNodes[node.Name] = struct{}{}
 	}

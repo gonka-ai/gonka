@@ -421,14 +421,16 @@ func awaitVerifierDue(
 	reason types.TimeoutReason,
 ) (bool, error) {
 	m, ok := ev.(verifierMap)
-	if ok && m != nil && !m.HeightsyncTimeoutClock() {
-		return awaitVerifierLegacyDue(ev, m, inferenceID, rec, reason)
-	}
 	if !ok || m == nil || !m.HasHeaderFeed() {
+		// No stored header map: the floor's carried time is the only stamp
+		// clock, so the flag changes nothing. This is the v7 due check.
 		if timeoutDue(ev, inferenceID, reason) {
 			return true, nil
 		}
 		return false, nil
+	}
+	if !m.HeightsyncTimeoutClock() {
+		return awaitVerifierLegacyDue(ev, m, inferenceID, rec, reason)
 	}
 	return awaitVerifierStampDue(ctx, ev, m, inferenceID, rec, reason)
 }

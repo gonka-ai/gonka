@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,8 @@ type e2eEnv struct {
 	clientURL   string
 	statsURL    string
 
+	gateway          testcontainers.Container
+	mockChain        testcontainers.Container
 	images           e2eImages
 	hostURLs         []string
 	hostControlURLs  []string
@@ -61,26 +65,47 @@ type containerSpec struct {
 	waitLog           string
 	waitLogOccurrence int
 	mounts            []mount.Mount
+	files             []testcontainers.ContainerFile
+}
+
+const (
+	// One source for both the stand and the assertions that read what the stand configured.
+	e2eHostCount    = 3
+	e2eMaxTokensCap = 4096
+)
+
+// standModel is the routed model the stand serves; the escrow and the client body have to name the same one.
+func standModel(opts e2eEnvOptions) string {
+	if opts.model == "" {
+		return defaultStandModel
+	}
+	return opts.model
 }
 
 type e2eEnvOptions struct {
-	hostVolumeNames         []string
-	usePostgresStorage      bool
-	hostEnv                 map[string]string
-	hostEnvOverrides        map[int]map[string]string
-	mockChainEnv            map[string]string
-	devshardctlEnvOverrides map[string]string
-}
+	hostVolumeNames     []string
+	usePostgresStorage  bool
+	hostEnv             map[string]string
+	hostEnvOverrides    map[int]map[string]string
+	mockChainEnv        map[string]string
+	gatewayEnvOverrides map[string]string
+	// mockChainParams patches the chain's escrow params first: a session takes its deadlines when opened.
+	mockChainParams map[string]any
+	// gatewayVolumeName keeps storage across a restart; without it Docker recreates the dir empty.
+	gatewayVolumeName string
 
-func startHappyPathEnv(ctx context.Context, t *testing.T, images e2eImages) *e2eEnv {
-	t.Helper()
-	return startE2EEnv(ctx, t, images, e2eEnvOptions{})
+	// model routes the whole stand at one routed model id, so a test can reach a filter profile.
+	model string
+
+	mockChainAliases []string
+	mockChainFiles   []testcontainers.ContainerFile
+	gatewayFiles     []testcontainers.ContainerFile
 }
 
 func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEnvOptions) *e2eEnv {
 	t.Helper()
-	testutil.DebugLogf(t, "E2E images: mock-chain=%s host=%s devshardctl=%s postgres=%s",
-		images.mockChain, images.host, images.devshardctl, images.postgres)
+	testutil.DebugLogf(t, "E2E images: mock-chain=%s host=%s gateway=%s postgres=%s",
+		images.mockChain, images.host, images.gateway, images.postgres)
 
 	networkName := fmt.Sprintf("devshard-e2e-%s-%d",
 		strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(t.Name())),
@@ -111,16 +136,18 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 	t.Cleanup(func() { env.terminate(context.Background(), t) })
 
 	mockChain := env.startContainer(ctx, t, containerSpec{
-		name:  mockChainAlias,
-		image: images.mockChain,
-		port:  "9090/tcp",
-		extraPorts: []string{
-			"26657/tcp",
-		},
-		aliases: []string{mockChainAlias},
-		env:     opts.mockChainEnv,
-		waitLog: "mock-chain gRPC listening",
+		name:       mockChainAlias,
+		image:      images.mockChain,
+		port:       "9090/tcp",
+		aliases:    append([]string{mockChainAlias}, opts.mockChainAliases...),
+		env:        opts.mockChainEnv,
+		extraPorts: []string{"26657/tcp", "9191/tcp"},
+		waitLog:    "mock-chain gRPC listening",
+		files:      opts.mockChainFiles,
 	})
+	if len(opts.mockChainParams) > 0 {
+		patchMockChainParams(ctx, t, mockChain, opts.mockChainParams)
+	}
 
 	postgres := env.startContainer(ctx, t, containerSpec{
 		name:    postgresAlias,
@@ -140,7 +167,7 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 		waitLogOccurrence: 2,
 	})
 
-	env.hostURLs = make([]string, 3)
+	env.hostURLs = make([]string, e2eHostCount)
 	env.hostControlURLs = make([]string, len(env.hostURLs))
 	for i := range env.hostURLs {
 		env.hostURLs[i] = fmt.Sprintf("http://devshard-host-%d:8080", i)
@@ -152,50 +179,94 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 		env.hostControlURLs[i] = containerURL(ctx, t, env.startHostWithEnv(ctx, t, i, opts.hostEnvOverrides[i]), "8080/tcp")
 	}
 
-	devshardctlEnv := map[string]string{
-		"DEVSHARD_E2E":           "1",
-		"DEVSHARD_ESCROW_ID":     defaultEscrowID,
-		"DEVSHARD_CHAIN_GRPC":    mockChainAlias + ":9090",
-		"DEVSHARD_CHAIN_RPC":     "http://" + mockChainAlias + ":26657",
-		"NODE_RPC_URL":           "http://" + mockChainAlias + ":26657",
-		"DEVSHARD_PUBLIC_API":    "http://" + mockChainAlias + ":9191",
-		"DEVSHARD_PARAMS_SOURCE": "chain",
-		"DEVSHARD_PRIVATE_KEY":   testutil.EnvDefault("DEVSHARD_E2E_USER_PRIVATE_KEY", testutil.UserPrivateKey),
-		"DEVSHARD_ADMIN_API_KEY": testutil.AdminAPIKey,
-		"DEVSHARD_STORAGE_PATH":  "/tmp/devshardctl",
-		"DEVSHARD_MODEL":         "stub-model",
-		"GATEWAY_MAX_TOKENS_CAP": "4096",
-		"DEVSHARD_STATS_PORT":    "9091",
-		// Hosts are Docker DNS names that resolve to private IPs.
-		// Production leaves this unset so the dial-time SSRF guard stays on.
-		"DEVSHARD_ALLOW_PRIVATE_ADDRESSES": "true",
-		// Production quiet-settle default is 5m; keep 5s so settle waits stay under budget.
-		"DEVSHARD_QUIET_SETTLE_DELAY": "5s",
-	}
-	for k, v := range opts.devshardctlEnvOverrides {
-		devshardctlEnv[k] = v
-	}
-	devshardctl := env.startContainer(ctx, t, containerSpec{
-		name:  devshardCtlName,
-		image: images.devshardctl,
-		port:  "8080/tcp",
-		extraPorts: []string{
-			"9091/tcp",
-		},
-		aliases:  []string{devshardCtlName},
-		env:      devshardctlEnv,
-		waitPath: "/v1/status",
-	})
-
-	env.clientURL = containerURL(ctx, t, devshardctl, "8080/tcp")
-	testutil.DebugLogf(t, "devshardctl client URL: %s", env.clientURL)
-	env.statsURL = containerURL(ctx, t, devshardctl, "9091/tcp")
-	testutil.DebugLogf(t, "devshardctl accounting stats URL: %s", env.statsURL)
-	testutil.WaitGatewayHeightSeedReady(t, env.clientURL, 3*time.Minute)
-
+	env.mockChain = mockChain
+	env.startGateway(ctx, t, opts)
 	require.NotNil(t, mockChain)
 	require.NotNil(t, postgres)
 	return env
+}
+
+// startGateway runs cmd/gateway against the stand's hosts and mock chain.
+func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOptions) {
+	t.Helper()
+	gatewayEnv := map[string]string{
+		"DEVSHARDS_JSON":         fmt.Sprintf(`[{"id":%q,"model":%q,"private_key_env":"GATEWAY_ESCROW_KEY"}]`, defaultEscrowID, standModel(opts)),
+		"GATEWAY_ESCROW_KEY":     testutil.EnvDefault("DEVSHARD_E2E_USER_PRIVATE_KEY", testutil.UserPrivateKey),
+		"DEVSHARD_CHAIN_GRPC":    mockChainAlias + ":9090",
+		"DEVSHARD_PUBLIC_API":    "http://" + mockChainAlias + ":9191",
+		"DEVSHARD_ADMIN_API_KEY": testutil.AdminAPIKey,
+		"DEVSHARD_STORAGE_DIR":   "/tmp/gateway",
+		"GATEWAY_MAX_TOKENS_CAP": strconv.Itoa(e2eMaxTokensCap),
+		"DEVSHARD_PORT":          "8080",
+		// Off in production, on here: it is the only surface that says what became of each nonce.
+		"DEVSHARD_STATS_ENABLED":          "true",
+		"DEVSHARD_STATS_PORT":             "9091",
+		"DEVSHARD_STATS_SNAPSHOT_SECONDS": "3600",
+		// Hosts are Docker DNS names that resolve to private IPs.
+		// Production leaves this unset so the dial-time SSRF guard stays on.
+		"DEVSHARD_ALLOW_PRIVATE_ADDRESSES": "true",
+		// On in production, off here: the stand's hosts have no catalog and no oracle, so no session
+		// could seed a tip. The cadence itself is left on.
+		"DEVSHARD_REQUIRE_HEIGHT_SEED": "false",
+		// The stand runs no node manager, so governance is read from the mock chain.
+		"DEVSHARD_PARAMS_SOURCE": "chain",
+	}
+	for k, v := range opts.gatewayEnvOverrides {
+		gatewayEnv[k] = v
+	}
+	spec := containerSpec{
+		name:       gatewayName,
+		image:      e.images.gateway,
+		port:       "8080/tcp",
+		extraPorts: []string{"9091/tcp"},
+		aliases:    []string{gatewayName},
+		env:        gatewayEnv,
+		// /metrics, not /v1/status: the kill switch turns that route off and the wait would never end.
+		waitPath: "/metrics",
+		files:    opts.gatewayFiles,
+	}
+	if opts.gatewayVolumeName == "" {
+		spec.tmpfs = map[string]string{"/tmp": "rw"}
+	} else {
+		spec.mounts = []mount.Mount{{Type: mount.TypeVolume, Source: opts.gatewayVolumeName, Target: "/tmp"}}
+		t.Cleanup(func() { removeDockerVolumes(context.Background(), t, []string{opts.gatewayVolumeName}) })
+	}
+	e.gateway = e.startContainer(ctx, t, spec)
+	e.readGatewayURLs(ctx, t)
+}
+
+// restartGateway restarts the same container, so the storage the ledger snapshotted into survives.
+func (e *e2eEnv) restartGateway(ctx context.Context, t *testing.T) {
+	t.Helper()
+	require.NotNil(t, e.gateway, "no gateway container: this scenario did not ask for one")
+	testutil.DebugLogf(t, "restarting %s", gatewayName)
+	require.NoError(t, e.gateway.Stop(ctx, nil), "stop %s", gatewayName)
+	require.NoError(t, e.gateway.Start(ctx), "start %s", gatewayName)
+	// Docker reassigns published ports on start, so the pre-restart URLs point at a dead socket.
+	e.readGatewayURLs(ctx, t)
+}
+
+func (e *e2eEnv) readGatewayURLs(ctx context.Context, t *testing.T) {
+	t.Helper()
+	host, err := e.gateway.Host(ctx)
+	require.NoError(t, err)
+	port, err := e.gateway.MappedPort(ctx, "8080/tcp")
+	require.NoError(t, err)
+	e.clientURL = "http://" + host + ":" + port.Port()
+	ledgerPort, err := e.gateway.MappedPort(ctx, "9091/tcp")
+	require.NoError(t, err)
+	e.statsURL = "http://" + host + ":" + ledgerPort.Port()
+	testutil.DebugLogf(t, "gateway client URL: %s, nonce ledger URL: %s", e.clientURL, e.statsURL)
+}
+
+func patchMockChainParams(ctx context.Context, t *testing.T, mockChain testcontainers.Container, params map[string]any) {
+	t.Helper()
+	host, err := mockChain.Host(ctx)
+	require.NoError(t, err)
+	port, err := mockChain.MappedPort(ctx, "9191/tcp")
+	require.NoError(t, err)
+	testutil.PostJSON(t, &http.Client{Timeout: testutil.DefaultRequestTimeout},
+		"http://"+host+":"+port.Port()+"/testenv/params", params)
 }
 
 func hostName(index int) string {
@@ -222,7 +293,7 @@ func (e *e2eEnv) createPostgresHostDatabases(ctx context.Context, t *testing.T, 
 }
 
 // e2eHostSessionEnv returns escrow session fields that must match
-// e2e/mock-chain-config.yaml so devshardctl (chain-backed) and hosts agree.
+// e2e/mock-chain-config.yaml so the gateway (chain-backed) and hosts agree.
 func e2eHostSessionEnv() map[string]string {
 	return map[string]string{
 		"DEVSHARD_TOKEN_PRICE":                  "7",
@@ -336,7 +407,12 @@ func dockerStartRetryable(err error) bool {
 
 func (e *e2eEnv) stopHost(ctx context.Context, t *testing.T, index int) {
 	t.Helper()
-	name := hostName(index)
+	e.stopContainer(ctx, t, hostName(index))
+}
+
+// stopContainer terminates one container by name and forgets it.
+func (e *e2eEnv) stopContainer(ctx context.Context, t *testing.T, name string) {
+	t.Helper()
 	testutil.DebugLogf(t, "stopping %s", name)
 	for i := range e.containers {
 		if e.containers[i].name != name {
@@ -347,6 +423,12 @@ func (e *e2eEnv) stopHost(ctx context.Context, t *testing.T, index int) {
 		return
 	}
 	t.Fatalf("container %s not found", name)
+}
+
+// stopMockChain silences the chain so the observer stops refreshing its snapshot.
+func (e *e2eEnv) stopMockChain(ctx context.Context, t *testing.T) {
+	t.Helper()
+	e.stopContainer(ctx, t, mockChainAlias)
 }
 
 func (e *e2eEnv) restartAllHosts(ctx context.Context, t *testing.T) {
@@ -388,6 +470,7 @@ func (e *e2eEnv) startContainer(ctx context.Context, t *testing.T, spec containe
 				Networks:       []string{e.networkName},
 				NetworkAliases: map[string][]string{e.networkName: spec.aliases},
 				Tmpfs:          spec.tmpfs,
+				Files:          spec.files,
 				HostConfigModifier: func(hostConfig *container.HostConfig) {
 					hostConfig.Mounts = append(hostConfig.Mounts, spec.mounts...)
 				},

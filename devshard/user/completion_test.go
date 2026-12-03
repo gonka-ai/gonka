@@ -201,7 +201,7 @@ func TestCompletionCrashBeforeStartAllowsDifferentNextRequest(t *testing.T) {
 func TestCompletionAmbiguousDurableStartCannotBeDiscarded(t *testing.T) {
 	s, _, creator := setupSession(t, 3, 100000, 10)
 	db := newTestStore(t)
-	require.NoError(t, db.CreateSession(storage.CreateSessionParams{EscrowID: "escrow-1", Version: testutil.RuntimeTestVersion, CreatorAddr: creator.Address(), Config: s.sm.SnapshotState().Config, Group: s.group, InitialBalance: 100000}))
+	require.NoError(t, db.CreateSession(storage.CreateSessionParams{EscrowID: "escrow-1", Version: testutil.SessionVersion(), CreatorAddr: creator.Address(), Config: s.sm.SnapshotState().Config, Group: s.group, InitialBalance: 100000}))
 	s.store = db
 	journal := newMemoryCompletionStore()
 	s.SetInferenceCompletionStore(journal)

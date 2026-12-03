@@ -22,12 +22,28 @@ func newAckTestHost(t *testing.T, hostIdx int, hosts []*signing.Secp256k1Signer,
 	return newAckTestHostVersion(t, "", hostIdx, hosts, user, opts...)
 }
 
+// newCarriedAckTestHost is newAckTestHost on the carried heightstamp clock:
+// the stamp-time fills are gated on HeightsyncTimeoutClock.
+func newCarriedAckTestHost(t *testing.T, hostIdx int, hosts []*signing.Secp256k1Signer, user *signing.Secp256k1Signer, opts ...HostOption) *Host {
+	t.Helper()
+	return newAckTestHostConfig(t, func(config *types.SessionConfig) { config.HeightsyncTimeoutClock = true },
+		"", hostIdx, hosts, user, opts...)
+}
+
 // newAckTestHostVersion is newAckTestHost with an explicit state-root tag.
 // Empty version keeps the package fixture (v6 via TestMain).
 func newAckTestHostVersion(t *testing.T, version string, hostIdx int, hosts []*signing.Secp256k1Signer, user *signing.Secp256k1Signer, opts ...HostOption) *Host {
 	t.Helper()
+	return newAckTestHostConfig(t, nil, version, hostIdx, hosts, user, opts...)
+}
+
+func newAckTestHostConfig(t *testing.T, mutate func(*types.SessionConfig), version string, hostIdx int, hosts []*signing.Secp256k1Signer, user *signing.Secp256k1Signer, opts ...HostOption) *Host {
+	t.Helper()
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
+	if mutate != nil {
+		mutate(&config)
+	}
 	verifier := signing.NewSecp256k1Verifier()
 	var smOpts []state.SMOption
 	if version != "" {
@@ -468,7 +484,7 @@ func TestHost_HeartbeatAck_LagsButClearsHostFloor(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(90)
 	or.setHash([]byte{0xbb})
-	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or)) // executor(3) = 0
+	h := newCarriedAckTestHost(t, 0, hosts, user, WithChainOracle(or)) // executor(3) = 0
 
 	const slots = uint64(3)
 	const floorTime int64 = 1_600_000_000_000

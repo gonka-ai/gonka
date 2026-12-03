@@ -53,6 +53,13 @@ func (c *Chain) Watch(fn func(Block)) {
 // current tip starts a new series and drops the old stamps. A repeat of a
 // recorded height keeps the first timestamp.
 func (c *Chain) Progress(height int64) (Block, bool) {
+	return c.ProgressAt(height, time.Now().UnixMilli())
+}
+
+// ProgressAt is Progress with an explicit block time. Tests that raise the
+// floor across many heights in one step use it to age the chain's clock
+// without sleeping.
+func (c *Chain) ProgressAt(height int64, timeMs int64) (Block, bool) {
 	if height <= 0 {
 		return Block{}, false
 	}
@@ -65,7 +72,7 @@ func (c *Chain) Progress(height int64) (Block, bool) {
 		c.mu.Unlock()
 		return b, false
 	}
-	b := Block{Height: height, Hash: append([]byte(nil), c.hash...), TimeMs: time.Now().UnixMilli()}
+	b := Block{Height: height, Hash: append([]byte(nil), c.hash...), TimeMs: timeMs}
 	c.at[height] = b
 	if height > c.tip {
 		c.tip = height

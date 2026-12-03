@@ -14,6 +14,21 @@ type diffScanner interface {
 	Err() error
 }
 
+func readDiffWires(rows diffScanner) ([]types.DiffWire, error) {
+	var out []types.DiffWire
+	for rows.Next() {
+		var wire types.DiffWire
+		if err := rows.Scan(&wire.Nonce, &wire.Txs, &wire.UserSig, &wire.PostStateRoot); err != nil {
+			return nil, err
+		}
+		if err := types.CheckDiffContentFraming(wire.Txs); err != nil {
+			return nil, fmt.Errorf("corrupt diff row at nonce %d: %w", wire.Nonce, err)
+		}
+		out = append(out, wire)
+	}
+	return out, rows.Err()
+}
+
 // readDiffRecords scans one stored diff per row. The query must not join
 // signatures: that repeats txs_proto once per signature.
 func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
@@ -38,7 +53,7 @@ func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
 func diffRecordFromStored(nonce uint64, txsProto, userSig, postStateRoot, stateHash []byte, warmJSON *string, createdAt int64, headerJSON *string) (types.DiffRecord, error) {
 	txs, err := unmarshalTxs(txsProto)
 	if err != nil {
-		return types.DiffRecord{}, err
+		return types.DiffRecord{}, fmt.Errorf("corrupt diff row at nonce %d: %w", nonce, err)
 	}
 	rec := types.DiffRecord{
 		Diff: types.Diff{

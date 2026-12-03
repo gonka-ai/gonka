@@ -13,22 +13,8 @@ Release lines:
 Previous line: [release-0.2.15-v5.md](./release-0.2.15-v5.md).
 Peer RPC path: [grpc-transport-connection.md](./grpc-transport-connection.md).
 Architecture: [high-availability-architecture.md](./high-availability-architecture.md).
-Load simulation: [gateway-load-simulation.md](./gateway-load-simulation.md).
-Bounty: [v6-bounty-estimation.md](./v6-bounty-estimation.md) has the detailed
-bounty explanation and estimation (proposed payouts, lead-role notes, and the
-two supporting methods).
 
-## Summary
 
-v6 is mainly a performance and operability release. Authenticated peer RPC over
-HTTP/2 (with HTTP/1.1 fallback on the old wrapping), gzip on that path, and
-per-peer / per-connection rate limits land alongside the Docker load-test
-harness and a set of security patches.
-
-On testnet load tests, sustained RPS improved by roughly **30–50%** versus the
-previous line. Steady-state memory is lower, and catch-up no longer spikes
-process memory: diffs are paged (at most 64 nonces / 8 MiB per read) and the
-gateway sends at most 200 diffs per chunk instead of holding the whole journal.
 
 ## What this release is
 
@@ -228,10 +214,6 @@ kept with the run.
 ```bash
 make -C devshard/testenv loadtest SCENARIO=normal-load
 ```
-
-The in-process `loadsim` tag is a separate measurement. It does not start
-Docker, and it does not exercise the host transport. See
-[gateway-load-simulation.md](./gateway-load-simulation.md).
 
 [Devshard load tests v6](https://github.com/gonka-ai/gonka/actions/runs/38140509094/job/114477018374)
 (`8b29799`, job "Build and Test Devshard") did not run these scenarios. The

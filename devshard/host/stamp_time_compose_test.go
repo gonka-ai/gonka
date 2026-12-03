@@ -67,7 +67,7 @@ func TestConfirmStart_ComposeFillsTimeFromMap(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(100)
 	or.setHash(hash)
-	h := newAckTestHost(t, 1, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 1, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(src)
 	raiseFloor(t, h, user, hosts, 100, hash)
 
@@ -126,7 +126,7 @@ func TestConfirmStart_ComposeMapMissUsesTipTime(t *testing.T) {
 	or.setHeight(100)
 	or.setHash(hash)
 	or.setTime(tipAt)
-	h := newAckTestHost(t, 1, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 1, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(headertime.New())
 	raiseFloor(t, h, user, hosts, 100, hash)
 
@@ -172,7 +172,7 @@ func TestConfirmStart_ComposeMapDisagreeRejects(t *testing.T) {
 	or.setHash(hash)
 	// Agreeing tip time while raising the floor; disagree only on confirm.
 	or.setTime(time.UnixMilli(5_000))
-	h := newAckTestHost(t, 1, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 1, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(src)
 	raiseFloor(t, h, user, hosts, 100, hash)
 
@@ -217,7 +217,7 @@ func TestHeightAck_ComposeFillsTimeFromMap(t *testing.T) {
 	or.setHeight(100)
 	or.setHash(hash)
 	// Host 0 owns nonce 3 (3%3==0).
-	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 0, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(src)
 
 	slots := uint64(len(hosts))
@@ -248,7 +248,7 @@ func TestConfirmStart_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	or.setHeight(100)
 	or.setHash(hash)
 	or.setTime(time.UnixMilli(wantTime))
-	h := newAckTestHost(t, 1, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 1, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(headertime.New())
 	raiseFloor(t, h, user, hosts, 100, hash)
 
@@ -302,7 +302,7 @@ func TestHeightAck_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(90)
 	or.setHash([]byte{0xbb})
-	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or))
+	h := newCarriedAckTestHost(t, 0, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(headertime.New())
 
 	d1 := stampedHeartbeatDiff(t, user, 1, 1, 100, slots, hash)
@@ -334,7 +334,8 @@ func TestFinish_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	or.setHeight(100)
 	or.setHash(hash)
 	or.setTime(time.UnixMilli(wantTime))
-	h := newAckTestHostVersion(t, "v7", 1, hosts, user, WithChainOracle(or))
+	h := newAckTestHostConfig(t, func(config *types.SessionConfig) { config.HeightsyncTimeoutClock = true },
+		"v7", 1, hosts, user, WithChainOracle(or))
 	require.True(t, types.StampRequiresTime(h.sm.ProtocolVersion()))
 	h.sm.SetHeaderTimes(headertime.New())
 	raiseFloorTimed(t, h, user, hosts, 100, hash, wantTime)

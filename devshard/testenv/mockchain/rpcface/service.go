@@ -35,6 +35,7 @@ type Service struct {
 	store *store.Store
 	bus   *cmttypes.EventBus
 	env   *core.Environment
+	chain *chainHeaders
 
 	blockInterval      time.Duration
 	blockIntervalDelta time.Duration
@@ -68,25 +69,16 @@ func NewService(st *store.Store, config Config) (*Service, error) {
 		Config:   *cmtCfg.RPC,
 	}
 
-	signed, err := newSignedBlocks(st.GetChainID())
-	if err != nil {
-		_ = bus.Stop()
-		return nil, err
-	}
-	if err := signed.ensureThrough(st.GetBlockHeight()); err != nil {
-		_ = bus.Stop()
-		return nil, err
-	}
-
-	return &Service{
+	s := &Service{
 		store:              st,
 		bus:                bus,
 		env:                env,
 		blockInterval:      interval,
 		blockIntervalDelta: config.BlockIntervalDelta,
 		blockSeed:          config.BlockSeed,
-		signed:             signed,
-	}, nil
+	}
+	s.chain = newChainHeaders(st, interval)
+	return s, nil
 }
 
 // Store returns the backing chain store.
@@ -97,17 +89,14 @@ func (s *Service) Store() *store.Store {
 // BlockStamp is the hash and time published on JSON-RPC /block and NewBlock
 // for height. Hosts that read the chain over gRPC stamp this same pair.
 func (s *Service) BlockStamp(height int64) (hash []byte, at time.Time, err error) {
-	if s == nil || s.signed == nil || height <= 0 {
+	if s == nil || height <= 0 {
 		return nil, time.Time{}, fmt.Errorf("mockchain rpc: no signed header at %d", height)
 	}
-	if err := s.signed.ensureThrough(height); err != nil {
-		return nil, time.Time{}, err
-	}
-	sh, err := s.signed.at(height)
+	header, id, err := s.BlockAt(&height)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	return append([]byte(nil), sh.Header.Hash()...), sh.Header.Time, nil
+	return append([]byte(nil), id.Hash...), header.Time, nil
 }
 
 // EventBus exposes the CometBFT event bus (tests).
@@ -151,14 +140,7 @@ func (s *Service) PublishEscrowSettled(id uint64, settler string, totalPayout, f
 }
 
 func (s *Service) publishNewBlock(height int64) error {
-	if err := s.signed.ensureThrough(height); err != nil {
-		return err
-	}
-	ev, err := s.signed.newBlockEvent(height)
-	if err != nil {
-		return err
-	}
-	return s.bus.PublishEventNewBlock(ev)
+	return s.bus.PublishEventNewBlock(newBlockEvent(s.chain.headerAt(height)))
 }
 
 func (s *Service) runBlockTicker(ctx context.Context) {
@@ -194,11 +176,16 @@ func (s *Service) routes() map[string]*rpcserver.RPCFunc {
 			func(_ *rpctypes.Context) (*ctypes.ResultStatus, error) { return statusHandler(st) },
 			"",
 		),
-		"block":      rpcserver.NewRPCFunc(s.blockRPC, "height"),
-		"header":     rpcserver.NewRPCFunc(s.headerRPC, "height"),
-		"commit":     rpcserver.NewRPCFunc(s.commitRPC, "height"),
-		"validators": rpcserver.NewRPCFunc(s.validatorsRPC, "height,page,per_page"),
-		"blockchain": rpcserver.NewRPCFunc(s.blockchainRPC, "minHeight,maxHeight"),
+		"block": rpcserver.NewRPCFunc(
+			func(_ *rpctypes.Context, height *int64) (*ctypes.ResultBlock, error) {
+				return blockHandler(s.chain, height)
+			},
+			"height",
+		),
+		"commit":     rpcserver.NewRPCFunc(s.chain.commitHandler, "height"),
+		"header":     rpcserver.NewRPCFunc(s.chain.headerHandler, "height"),
+		"validators": rpcserver.NewRPCFunc(s.chain.validatorsHandler, "height,page,per_page"),
+		"blockchain": rpcserver.NewRPCFunc(s.chain.blockchainHandler, "minHeight,maxHeight"),
 	}
 }
 

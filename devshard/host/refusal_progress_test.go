@@ -1204,12 +1204,12 @@ func TestClassifyChallenge_PlainHeaderPendingIsNotYes(t *testing.T) {
 		}
 		return progressUnreachable(err)
 	}
-	accept, done, err := classifyChallenge(0, &executorCallError{err: types.ErrHeaderPending}, unreachable)
+	accept, done, err := classifyChallenge(0, &executorCallError{err: types.ErrHeaderPending}, unreachable, func() bool { return false })
 	require.NoError(t, err)
 	require.False(t, accept)
 	require.False(t, done, "map-lag header_pending must not finish as a refusal yes")
 
-	accept, done, err = classifyChallenge(0, &executorCallError{err: net.ErrClosed}, unreachable)
+	accept, done, err = classifyChallenge(0, &executorCallError{err: net.ErrClosed}, unreachable, func() bool { return false })
 	require.NoError(t, err)
 	require.True(t, accept)
 	require.True(t, done)

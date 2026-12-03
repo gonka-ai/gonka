@@ -80,7 +80,7 @@ func TestTimeoutDeadlineReadsTheConfirmedHeightAfterARestart(t *testing.T) {
 
 	require.Equal(t, "execution", reason, "the record carries the receipt this session forgot")
 	require.WithinDuration(t, time.UnixMilli(stamp.UnixMilli()).Add(exec), deadline, 20*time.Millisecond)
-	require.Positive(t, headers.calls.Load())
+	require.Positive(t, headers.storedCalls.Load())
 }
 
 // Test flow:
@@ -102,18 +102,26 @@ func TestTimeoutDeadlineKeepsARecordWithoutTheStampRefused(t *testing.T) {
 	require.Equal(t, sendTime.Add(time.Duration(session.sm.Config().RefusalTimeout)*time.Second+TimeoutBuffer), deadline)
 }
 
-// countingHeaders counts map reads. ms == 0 is an empty map. AwaitHeaderTimeMs
-// and GetBlockHeader count calls the execution trigger must not make.
+// countingHeaders counts map reads. ms == 0 is an empty map. calls tracks
+// HeaderTimeMs, the floor-clock read the v7 timeout refinement makes on every
+// deadline check; storedCalls tracks StoredAt, the shadow's height-keyed
+// read. AwaitHeaderTimeMs and GetBlockHeader count calls the execution
+// trigger must not make.
 type countingHeaders struct {
-	calls     atomic.Int32
-	awaited   atomic.Int32
-	blockGets atomic.Int32
-	ms        atomic.Int64
-	byHeight  map[uint64]int64
+	calls       atomic.Int32
+	storedCalls atomic.Int32
+	awaited     atomic.Int32
+	blockGets   atomic.Int32
+	ms          atomic.Int64
+	byHeight    map[uint64]int64
 }
 
 func (c *countingHeaders) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
 	c.calls.Add(1)
+	return c.timeAt(height)
+}
+
+func (c *countingHeaders) timeAt(height uint64) (int64, error) {
 	if c.byHeight != nil {
 		if ms, ok := c.byHeight[height]; ok && ms > 0 {
 			return ms, nil
@@ -129,7 +137,8 @@ func (c *countingHeaders) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
 // StoredAt is the height-keyed read the execution deadline uses. It does not
 // fetch. A height that is not in the map stays a miss.
 func (c *countingHeaders) StoredAt(height uint64) (headertime.Record, bool) {
-	ms, err := c.HeaderTimeMs(height, []byte{1})
+	c.storedCalls.Add(1)
+	ms, err := c.timeAt(height)
 	if err != nil || ms <= 0 {
 		return headertime.Record{}, false
 	}
@@ -178,13 +187,14 @@ func TestRefusalOpensOnTheGatewayWallClock(t *testing.T) {
 	require.False(t, refusalPast(deadline.Add(-time.Millisecond), deadline), "one millisecond earlier is not past the deadline")
 	require.True(t, refusalPast(deadline.Add(time.Millisecond), deadline))
 
-	// A header time for the start stamp, far enough ahead that stamp Decide
-	// would be due. Legacy Active stays on the wall; the deadline does not move.
+	// A header time for the start stamp, far enough ahead that the floor clock
+	// is past the window. v7's refinement collapses the deadline to now: the
+	// chain clock already aged the refusal out.
 	headers.ms.Store(time.Now().Add(24 * time.Hour).UnixMilli())
 	headers.calls.Store(0)
 	reason, filled := session.TimeoutDeadline(nonce, sendTime)
 	require.Equal(t, "refused", reason)
-	require.Equal(t, deadline, filled)
+	require.False(t, time.Now().Before(filled), "the floor clock past the window makes the deadline due now")
 
 	session.StateMachine().SetHeaderTimes(headers)
 	headers.ms.Store(0)
@@ -251,7 +261,7 @@ func TestRefusalDeadlineRestoresFromTheHeaderMapAfterRestart(t *testing.T) {
 	reason, deadline = session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
 	require.True(t, refusalPast(time.Now(), deadline), "map stamp past RefusalTimeout opens now")
-	require.Positive(t, headers.calls.Load(), "restart refusal reads StoredAt")
+	require.Positive(t, headers.storedCalls.Load(), "restart refusal reads StoredAt")
 
 	var opened atomic.Int32
 	for i := range session.clients {

@@ -538,6 +538,8 @@ func TestStateRootIgnoresHeaderMapDifferences(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
+	// The carried clock keeps map differences out of the state root; name it.
+	config.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 	hash := []byte{0xaa}
 	headerMs := (3 * time.Hour).Milliseconds()

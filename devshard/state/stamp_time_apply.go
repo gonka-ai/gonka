@@ -28,7 +28,12 @@ func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, 
 		return nil
 	}
 	if observedTimeMs <= 0 {
-		if types.StampRequiresTime(sm.state.StateRootAndProtocolVersion) {
+		// Replay accepts what the journal committed: a v7 journal written
+		// before this rule, or by a binary that composed no time, must still
+		// restore. Live compose is where the rule bites. The rule belongs to
+		// the carried heightstamp clock: with HeightsyncTimeoutClock off the
+		// machine follows upstream v7, which has no stamp-time requirement.
+		if !sm.replayingPersisted && sm.state.Config.HeightsyncTimeoutClock && types.StampRequiresTime(sm.state.StateRootAndProtocolVersion) {
 			return fmt.Errorf("%w: %s height %d", types.ErrStampTimeMissing, leg, height)
 		}
 		return nil
@@ -63,7 +68,7 @@ type latestHeaderClock interface {
 // decided on this time. A stamp below the newest stored block can still carry
 // the floor while the poller has moved on, so that case stays on the floor rule.
 func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height uint64, carried int64) error {
-	if sm == nil || carried <= 0 {
+	if sm == nil || carried <= 0 || !sm.state.Config.HeightsyncTimeoutClock {
 		return nil
 	}
 	if err := sm.checkStampNotFutureLocked(stage, leg, height, carried); err != nil {
@@ -115,7 +120,7 @@ func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height 
 // missing tip skips the cap, and a stamp at or below the current floor is
 // a carry and stays. Caller holds sm.mu.
 func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) error {
-	if sm == nil {
+	if sm == nil || !sm.state.Config.HeightsyncTimeoutClock {
 		return nil
 	}
 	height, ok := heightsync.HostSignedStamp(tx)
@@ -151,7 +156,7 @@ func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) erro
 // Apply skips it: replicas with different clocks would split. A nil clock
 // skips it, so replay and tests stay clock-free. Caller holds sm.mu.
 func (sm *StateMachine) checkStampNotFutureLocked(stage, leg string, height uint64, carried int64) error {
-	if sm == nil || carried <= 0 || stage == "apply" || sm.stampWallClock == nil {
+	if sm == nil || carried <= 0 || stage == "apply" || sm.stampWallClock == nil || !sm.state.Config.HeightsyncTimeoutClock {
 		return nil
 	}
 	now := sm.stampWallClock()
@@ -248,13 +253,22 @@ func stampHashesAgree(a, b []byte) bool {
 
 // warnDeferredStampTimeMismatches compares carried clocks against the header
 // map after a later poller fill. Warn only; state and floor are not mutated.
-// Covers live start/confirm stamps and the tip floor TimeMs. Safe without
-// sm.mu held (takes RLock).
+// Covers live start/confirm stamps and the tip floor TimeMs.
+//
+// The lock is a TryRLock on purpose: this runs on the source's Watch
+// callback, and a fetch the state machine is itself waiting on (the v7
+// floor-clock resolve under sm.mu) fires the same notification before it can
+// close the flight. Blocking here would stall that fetch past its wait and
+// turn a resolvable stamp into a spurious ErrHeaderPending. A skipped round
+// loses nothing: apply already warns synchronously, and the next store fires
+// the watch again.
 func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	if sm == nil {
 		return
 	}
-	sm.mu.RLock()
+	if !sm.mu.TryRLock() {
+		return
+	}
 	defer sm.mu.RUnlock()
 	sm.warnDeferredStampTimeMismatchesLocked()
 }

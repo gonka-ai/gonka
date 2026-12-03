@@ -689,9 +689,16 @@ func (s *Session) drainUnpinnedPendingLocked() ([]composedDiff, error) {
 		if len(candidates) == 0 {
 			return out, nil
 		}
-		diff, hostIdx, err := s.composeDiffLocked(context.Background(), nil)
+		before := len(s.pendingTxs)
+		diff, hostIdx, err := s.composeDiffLockedInclude(context.Background(), nil, nil, 0, true)
 		if err != nil {
 			return out, err
+		}
+		if diff.Nonce == 0 {
+			if len(s.pendingTxs) >= before {
+				return out, nil
+			}
+			continue
 		}
 		out = append(out, composedDiff{diff: diff, hostIdx: hostIdx})
 	}
