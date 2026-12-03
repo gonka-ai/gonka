@@ -266,7 +266,7 @@ func initRegistry() {
 	}, []string{"reason"})
 	peerRPCChatDroppedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "devshard_peer_rpc_chat_dropped_total",
-		Help: "Inbound Chat streams the child ended or refused before or during inference (pending_cap, read_timeout, send_timeout).",
+		Help: "Inbound Chat streams the child ended or refused before or during inference (pending_cap, not_owner, preempted, read_timeout, send_timeout).",
 	}, []string{"reason"})
 	peerSessionState = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "devshard_peer_session_state",
@@ -675,6 +675,8 @@ func IncPeerRPCGate(reason string) {
 
 const (
 	PeerRPCChatDroppedPendingCap  = "pending_cap"
+	PeerRPCChatDroppedNotOwner    = "not_owner"
+	PeerRPCChatDroppedPreempted   = "preempted"
 	PeerRPCChatDroppedReadTimeout = "read_timeout"
 	PeerRPCChatDroppedSendTimeout = "send_timeout"
 )

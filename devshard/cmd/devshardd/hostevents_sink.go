@@ -39,6 +39,7 @@ type escrowWarmSink struct {
 	// warmKeys is the host's copy of the chain's warm-key log; nil when the
 	// bridge keeps none (tests).
 	warmKeys *bridge.WarmKeyLogCopy
+	onWarm   func(*bridge.EscrowInfo)
 
 	mu            sync.Mutex
 	lastRehydrate time.Time
@@ -54,6 +55,11 @@ func newEscrowWarmSink(b bridge.MainnetBridge, store devshardstorage.Storage, lo
 // withWarmKeys gives the sink the copy that warm-key events feed.
 func (s *escrowWarmSink) withWarmKeys(cp *bridge.WarmKeyLogCopy) *escrowWarmSink {
 	s.warmKeys = cp
+	return s
+}
+
+func (s *escrowWarmSink) withOnWarm(fn func(*bridge.EscrowInfo)) *escrowWarmSink {
+	s.onWarm = fn
 	return s
 }
 
@@ -91,6 +97,9 @@ func (s *escrowWarmSink) WarmFromInfo(info *bridge.EscrowInfo) error {
 	row := devshardbridge.EscrowCacheFromInfo(info)
 	if slotContains(info.Slots, s.localAddr) {
 		row.SlotURLs = s.slotURLs(info.Slots)
+	}
+	if s.onWarm != nil {
+		s.onWarm(info)
 	}
 	if err := s.store.PutEscrowCache(row); err != nil {
 		return fmt.Errorf("cache escrow %s: %w", info.EscrowID, err)

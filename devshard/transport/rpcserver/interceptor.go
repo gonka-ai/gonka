@@ -118,12 +118,13 @@ func handshakeGate(auth *PeerAuthHandler, next http.Handler, implemented map[str
 		if chat {
 			gate, err := openChatGate(ctx, auth, w)
 			if err != nil {
-				auth.observeRPC(ctx, r.URL.Path, PeerFromContext(ctx), true, true, false, false)
+				auth.observeRPC(ctx, r.URL.Path, PeerFromContext(ctx), true, connect.CodeOf(err) == connect.CodeResourceExhausted, false, false)
 				_ = ew.Write(w, r, err)
 				return
 			}
 			defer gate.finish()
 			ctx = withChatGate(ctx, gate)
+			r.Body = &chatGateBody{ReadCloser: r.Body, gate: gate}
 		}
 		// Chat is charged by admitChat after acquireStream (finding 6).
 		// Watch is weight 0 so charging here is a no-op.
