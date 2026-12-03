@@ -100,20 +100,21 @@ type EscalationRequest struct {
 }
 
 type EscalationAttempt struct {
-	FirstContentP75 time.Duration
-	FleetHedgeScale float64
-	Suspicious      bool
-	Escalated       bool
-	Done            bool
-	Crowned         bool
-	NonceFinished   bool
-	EmptyStream     bool
-	ErrorBlamesHost bool
-	LaunchTime      time.Time
-	ClockStart      time.Time
-	ReceiptTime     time.Time
-	FirstContent    time.Time
-	Completed       time.Time
+	FirstContentP75  time.Duration
+	FleetHedgeScale  float64
+	Suspicious       bool
+	Escalated        bool
+	Done             bool
+	Crowned          bool
+	NonceFinished    bool
+	EmptyStream      bool
+	ErrorBlamesHost  bool
+	LaunchTime       time.Time
+	ClockStart       time.Time
+	UnsentClockStart time.Time
+	ReceiptTime      time.Time
+	FirstContent     time.Time
+	Completed        time.Time
 
 	ReceiptDeadlineJudged    bool
 	FirstTokenDeadlineJudged bool

@@ -44,6 +44,7 @@ type deadlinePlan struct {
 	Pick      time.Time
 	Cancelled bool
 
+	PickStopped   bool
 	RetryRuledOut bool
 }
 
@@ -130,7 +131,8 @@ func (p deadlinePlan) crowned() bool {
 	return false
 }
 
-func (p deadlinePlan) picking() bool { return !p.Pick.IsZero() }
+// picking is true while a pick runs and until a stopped pick returns, so no escalation fires into a pick that startPick would refuse.
+func (p deadlinePlan) picking() bool { return !p.Pick.IsZero() || p.PickStopped }
 
 // escalationDisarmed lists every reason no escalation arms. See README.md, "Escalation and the deadline ladder".
 func (p deadlinePlan) escalationDisarmed(now time.Time) bool {
@@ -180,8 +182,13 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 	}
 }
 
+// escalate starts the pick an armed escalation asks for. A trigger the plan no longer arms by the time it fires stays unconsumed, so the next plan can arm it again.
 func (c *raceCoordinator) escalate(armed ArmedEscalation) {
-	confirmed, ok := c.deps.Policy.Confirm(armed, c.deps.Now(), c.plan().Attempts, c.escalationRequest())
+	now, plan := c.deps.Now(), c.plan()
+	if plan.escalationDisarmed(now) {
+		return
+	}
+	confirmed, ok := c.deps.Policy.Confirm(armed, now, plan.Attempts, c.escalationRequest())
 	if !ok {
 		return
 	}
@@ -266,24 +273,26 @@ func (c *raceCoordinator) plan() deadlinePlan {
 		Pick:      c.pickDeadline(),
 		Cancelled: c.cancelled,
 
+		PickStopped:   c.picking() && c.pickStopped,
 		RetryRuledOut: c.retryRuledOut,
 	}
 }
 
 func (c *raceCoordinator) escalationAttempt(attempt *liveAttempt) EscalationAttempt {
 	return EscalationAttempt{
-		Suspicious:      attempt.suspicious,
-		Escalated:       attempt.escalated,
-		Done:            attempt.done,
-		Crowned:         attempt == c.winner,
-		NonceFinished:   attempt.nonceFinished,
-		EmptyStream:     attempt.outcome != nil && attempt.outcome.Terminal == TerminalEmptyStream,
-		ErrorBlamesHost: attempt.outcome != nil && errorBlamesHost(*attempt.outcome),
-		LaunchTime:      attempt.launchTime,
-		ClockStart:      attempt.clockStart(),
-		ReceiptTime:     attempt.receiptTime,
-		FirstContent:    attempt.firstContent,
-		Completed:       attempt.completed,
+		Suspicious:       attempt.suspicious,
+		Escalated:        attempt.escalated,
+		Done:             attempt.done,
+		Crowned:          attempt == c.winner,
+		NonceFinished:    attempt.nonceFinished,
+		EmptyStream:      attempt.outcome != nil && attempt.outcome.Terminal == TerminalEmptyStream,
+		ErrorBlamesHost:  attempt.outcome != nil && errorBlamesHost(*attempt.outcome),
+		LaunchTime:       attempt.launchTime,
+		ClockStart:       attempt.clockStart(),
+		UnsentClockStart: attempt.unsentClockStart(),
+		ReceiptTime:      attempt.receiptTime,
+		FirstContent:     attempt.firstContent,
+		Completed:        attempt.completed,
 
 		FirstContentP75: attempt.observedFirst,
 		FleetHedgeScale: attempt.fleetScale,
@@ -295,8 +304,16 @@ func (c *raceCoordinator) escalationAttempt(attempt *liveAttempt) EscalationAtte
 
 // clockStart is the send, or while the catch-up runs the first time it found the host unreachable, a minute after launch at the latest. See race.md, "Deadlines".
 func (attempt *liveAttempt) clockStart() time.Time {
-	if !attempt.sendTime.IsZero() || attempt.launchTime.IsZero() {
+	if !attempt.sendTime.IsZero() {
 		return attempt.sendTime
+	}
+	return attempt.unsentClockStart()
+}
+
+// unsentClockStart is the clock start the attempt had before its send, and is zero until it is launched.
+func (attempt *liveAttempt) unsentClockStart() time.Time {
+	if attempt.launchTime.IsZero() {
+		return time.Time{}
 	}
 	latest := attempt.launchTime.Add(maxCatchUpBeforeSend)
 	if !attempt.catchUpFault.IsZero() && attempt.catchUpFault.Before(latest) {
