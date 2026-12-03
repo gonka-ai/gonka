@@ -12,6 +12,7 @@ import (
 
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/filters"
+	"devshard/heightsync"
 )
 
 func notFinite(value float64) bool { return math.IsNaN(value) || math.IsInf(value, 0) }
@@ -109,6 +110,11 @@ func (c *Config) validateServer(complain func(format string, args ...any)) {
 	}
 	if c.HeightSync.QuietSettleDelayMS < 1 {
 		complain("quiet_settle_delay_ms: %d must be >= 1", c.HeightSync.QuietSettleDelayMS)
+	}
+	if c.HeightSync.Enabled {
+		if _, err := heightsync.NewAnchorScheduler(uint64(c.HeightSync.AnchorK), uint64(c.HeightSync.AnchorSlots), nil); err != nil {
+			complain("heightsync_slots: must not exceed heightsync_k while height sync is enabled: %w", err)
+		}
 	}
 }
 

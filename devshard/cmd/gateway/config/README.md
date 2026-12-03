@@ -67,6 +67,7 @@ Most checks are ordinary range bounds. These are the ones that exist because a l
 - `engine_max_started_attempts_per_request` is capped at 1000 for the same reason: a cap above the host group never binds.
 - `rotation_settle_margin_blocks` below 1.
 - `tx_call_timeout_ms` must be at most `tx_poll_timeout_ms`: a single chain call outlasting the whole commit wait it is part of would make the call, not the wait, the bound.
+- `heightsync_slots` must not exceed `heightsync_k` while height sync is on, each read as the anchor scheduler reads it (0 is its default, 10 for K and 1 for the slots): `Validate` asks `heightsync.NewAnchorScheduler` rather than repeating its rule, and a cadence the scheduler refuses would leave the host clients without an anchor scheduler while height sync reads as on.
 - `drain_timeout_seconds` must be at least `MinDrainTimeoutSeconds` (1200), the streaming hard timeout, so the drain never ends an attempt still within the deadlines the race armed for it ([`docs/race.md`](../docs/race.md), "Client departure and the drain").
 - `chain_grpc` is checked as `host:port`, not as a URL: a gRPC target carries no scheme, so a URL check would pass anything.
 

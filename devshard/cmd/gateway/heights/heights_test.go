@@ -84,6 +84,43 @@ func TestAGatewayWithoutHeightSyncCarriesNoCourier(t *testing.T) {
 }
 
 // Test flow:
+//  1. Table-driven: set heightsync_k and heightsync_slots on a default config, which has height sync on.
+//  2. Assert Validate refuses exactly the cadences the anchor scheduler cannot hold, which used to turn height sync off with only a warning.
+//  3. For each cadence Validate accepts, assert BuildCourier returns a courier with an anchor scheduler.
+func TestACadenceValidateAcceptsNeverLeavesTheClientsWithoutACourier(t *testing.T) {
+	testCases := []struct {
+		name        string
+		anchorK     int64
+		anchorSlots int64
+		refused     bool
+	}{
+		{"slots above k", 2, 3, true},
+		{"slots above k 0, read as 10", 0, 11, true},
+		{"slots equal to k", 3, 3, false},
+		{"k and slots 0, read as 10 and 1", 0, 0, false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			configuration := config.Defaults()
+			configuration.HeightSync.AnchorK = testCase.anchorK
+			configuration.HeightSync.AnchorSlots = testCase.anchorSlots
+
+			err := configuration.Validate()
+
+			if (err != nil) != testCase.refused {
+				t.Fatalf("Validate() with heightsync_k %d and heightsync_slots %d = %v, want refused %v", testCase.anchorK, testCase.anchorSlots, err, testCase.refused)
+			}
+			if testCase.refused {
+				return
+			}
+			if courier := BuildCourier(configuration.HeightSync, nil); courier == nil || courier.HeightSync == nil {
+				t.Fatalf("BuildCourier() with heightsync_k %d and heightsync_slots %d = %+v, want a courier with an anchor scheduler", testCase.anchorK, testCase.anchorSlots, courier)
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Build a courier with height sync enabled.
 //  2. Record an unsigned origin tip into its peer-tip cache.
 //  3. Ask the courier's scheduler to decide an anchor.

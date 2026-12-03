@@ -149,6 +149,14 @@ func TestValidateCatchesEveryRuleBreach(t *testing.T) {
 		{"max_concurrent_prompt_counts too low", func(c *Config) { c.Server.MaxConcurrentPromptCounts = 0 }, "max_concurrent_prompt_counts"},
 		{"session_retention_epochs negative", func(c *Config) { c.Server.SessionRetentionEpochs = -1 }, "session_retention_epochs"},
 		{"quiet_settle_delay_ms too low", func(c *Config) { c.HeightSync.QuietSettleDelayMS = 0 }, "quiet_settle_delay_ms"},
+		{"heightsync_slots above heightsync_k", func(c *Config) {
+			c.HeightSync.AnchorK = 2
+			c.HeightSync.AnchorSlots = 3
+		}, "heightsync_slots"},
+		{"heightsync_slots above heightsync_k 0, read as the scheduler's 10", func(c *Config) {
+			c.HeightSync.AnchorK = 0
+			c.HeightSync.AnchorSlots = 11
+		}, "heightsync_slots"},
 		{"public_api not a url", func(c *Config) { c.Chain.PublicAPIBaseURL = "://not-a-url" }, "public_api"},
 		{"chain_versions_poll_interval_seconds too low", func(c *Config) { c.Chain.VersionsPollIntervalSeconds = 0 }, "chain_versions_poll_interval_seconds"},
 		{"chain_versions_poll_interval_seconds too high", func(c *Config) { c.Chain.VersionsPollIntervalSeconds = maxVersionsPollIntervalSeconds + 1 }, "chain_versions_poll_interval_seconds"},
@@ -415,6 +423,47 @@ func TestContextLengthTakesGovernanceOverTheOperatorsPin(t *testing.T) {
 				t.Fatalf("ContextLength = %d, want %d", got, testCase.want)
 			}
 		})
+	}
+}
+
+// Test flow:
+//  1. Table-driven: build a default config, which has height sync on, with each height-sync cadence the anchor scheduler accepts.
+//  2. Assert `Validate` accepts every one.
+func TestValidateAcceptsEveryHeightSyncCadenceTheSchedulerAccepts(t *testing.T) {
+	testCases := []struct {
+		name        string
+		anchorK     int64
+		anchorSlots int64
+	}{
+		{"slots equal to k", 3, 3},
+		{"slots equal to k 0, read as 10", 0, 10},
+		{"slots 0, read as 1", 5, 0},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			configuration := Defaults()
+			configuration.HeightSync.AnchorK = testCase.anchorK
+			configuration.HeightSync.AnchorSlots = testCase.anchorSlots
+
+			if err := configuration.Validate(); err != nil {
+				t.Fatalf("Validate() with heightsync_k %d and heightsync_slots %d = %v, want nil", testCase.anchorK, testCase.anchorSlots, err)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Build a default config with height sync off, heightsync_k 2 and heightsync_slots 3.
+//  2. Assert `Validate` accepts it, since no anchor scheduler is built while height sync is off.
+func TestValidateIgnoresTheHeightSyncCadenceWhileHeightSyncIsOff(t *testing.T) {
+	configuration := Defaults()
+	configuration.HeightSync.Enabled = false
+	configuration.HeightSync.AnchorK = 2
+	configuration.HeightSync.AnchorSlots = 3
+
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("Validate() with height sync off, heightsync_k 2 and heightsync_slots 3 = %v, want nil", err)
 	}
 }
 
