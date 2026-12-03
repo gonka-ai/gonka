@@ -1,6 +1,7 @@
 package rpcserver
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"math"
@@ -129,6 +130,10 @@ type channelLimiter struct {
 	procPendingChats  int
 	maxPendingPerPeer int
 	maxPendingTotal   int
+	pendingUnread     [pendingLanes]*list.List
+	pendingResolving  [pendingLanes]*list.List
+	drainingChats     int
+	maxDrainingChats  int
 	// evictVisited is how many keys the last at-cap idle walk inspected.
 	evictVisited int
 
@@ -161,6 +166,7 @@ func newChannelLimiter(cfg transport.ChannelLimitConfig, now func() time.Time) *
 		pendingChats:      make(map[string]int),
 		maxPendingPerPeer: maxPendingChatsPerPeer,
 		maxPendingTotal:   maxPendingChatsTotal,
+		maxDrainingChats:  maxPendingChatsPerPeer,
 	}
 }
 
@@ -319,12 +325,32 @@ func (l *channelLimiter) acquireWatch(ctx context.Context, peer, procedure strin
 	return nil
 }
 
+type pendingLane int
+
+const (
+	laneStranger pendingLane = iota
+	laneOwner
+	pendingLanes
+)
+
+type pendingTicket struct {
+	peer      string
+	lane      pendingLane
+	elem      *list.Element
+	evict     func()
+	held      bool
+	charged   bool
+	resolving bool
+	cut       bool
+	draining  bool
+}
+
 // acquirePendingChat counts one Chat whose envelope is not read yet. The
 // count is released when that Chat takes its stream slot or the request
 // ends, whichever is first.
-func (l *channelLimiter) acquirePendingChat(ctx context.Context, peer string) error {
+func (l *channelLimiter) acquirePendingChat(ctx context.Context, peer string, lane pendingLane, evict func()) (*pendingTicket, error) {
 	if l == nil || l.cfg.Disabled || peer == "" {
-		return nil
+		return nil, nil
 	}
 	procedure := rpcpbconnect.SessionServiceChatProcedure
 	perPeerUnlimited := transport.IsUnlimitedRPCLimit(l.cfg.EffectiveMaxStreams())
@@ -333,37 +359,161 @@ func (l *channelLimiter) acquirePendingChat(ctx context.Context, peer string) er
 	if !perPeerUnlimited && l.pendingChats[peer] >= l.maxPendingPerPeer {
 		l.streamMu.Unlock()
 		l.warnBanned(ctx, procedure, zoneStreams, peer)
-		return rateLimitExhausted("too many pending chats", time.Second)
+		return nil, rateLimitExhausted("too many pending chats", time.Second)
 	}
+	var victim *pendingTicket
 	if !procUnlimited && l.procPendingChats >= l.maxPendingTotal {
-		l.streamMu.Unlock()
-		l.warnBanned(ctx, procedure, zoneStreams, "process")
-		return rateLimitExhausted("too many pending chats", time.Second)
+		victim = l.pendingVictimLocked(lane, peer)
+		if victim == nil {
+			l.streamMu.Unlock()
+			l.warnBanned(ctx, procedure, zoneStreams, "process")
+			return nil, rateLimitExhausted("too many pending chats", time.Second)
+		}
+		l.cutPendingLocked(victim)
 	}
+	t := &pendingTicket{peer: peer, lane: lane, evict: evict, held: true, charged: true}
+	t.elem = l.pendingQueueLocked(lane, false).PushBack(t)
 	l.pendingChats[peer]++
 	l.procPendingChats++
 	l.streamMu.Unlock()
+	if victim != nil {
+		observability.IncPeerRPCChatDropped(observability.PeerRPCChatDroppedPreempted)
+		if victim.evict != nil {
+			victim.evict()
+		}
+	}
+	return t, nil
+}
+
+func (l *channelLimiter) pendingQueueLocked(lane pendingLane, resolving bool) *list.List {
+	queues := &l.pendingUnread
+	if resolving {
+		queues = &l.pendingResolving
+	}
+	if queues[lane] == nil {
+		queues[lane] = list.New()
+	}
+	return queues[lane]
+}
+
+func (l *channelLimiter) pendingVictimLocked(lane pendingLane, peer string) *pendingTicket {
+	if l.drainingChats >= l.maxDrainingChats {
+		return nil
+	}
+	for low := laneStranger; low < lane; low++ {
+		if v := firstOtherSigner(l.pendingUnread[low], peer); v != nil {
+			return v
+		}
+	}
+	for low := laneStranger; low < lane; low++ {
+		if v := firstOtherSigner(l.pendingResolving[low], peer); v != nil {
+			return v
+		}
+	}
 	return nil
 }
 
-func (l *channelLimiter) releasePendingChat(peer string) {
-	if l == nil || peer == "" {
+func firstOtherSigner(q *list.List, peer string) *pendingTicket {
+	if q == nil {
+		return nil
+	}
+	for e := q.Front(); e != nil; e = e.Next() {
+		if t := e.Value.(*pendingTicket); t.peer != peer {
+			return t
+		}
+	}
+	return nil
+}
+
+func (l *channelLimiter) unholdLocked(t *pendingTicket) {
+	if !t.held {
 		return
 	}
-	l.streamMu.Lock()
-	defer l.streamMu.Unlock()
-	n, ok := l.pendingChats[peer]
-	if !ok {
-		return
+	t.held = false
+	if t.elem != nil {
+		l.pendingQueueLocked(t.lane, t.resolving).Remove(t.elem)
+		t.elem = nil
 	}
 	if l.procPendingChats > 0 {
 		l.procPendingChats--
 	}
-	if n <= 1 {
-		delete(l.pendingChats, peer)
+}
+
+func (l *channelLimiter) unchargeLocked(t *pendingTicket) {
+	if !t.charged {
 		return
 	}
-	l.pendingChats[peer] = n - 1
+	t.charged = false
+	if n := l.pendingChats[t.peer]; n <= 1 {
+		delete(l.pendingChats, t.peer)
+	} else {
+		l.pendingChats[t.peer] = n - 1
+	}
+}
+
+func (l *channelLimiter) cutPendingLocked(t *pendingTicket) {
+	l.unholdLocked(t)
+	t.cut = true
+	t.draining = true
+	l.drainingChats++
+}
+
+func (l *channelLimiter) pinPendingChat(t *pendingTicket) bool {
+	if l == nil || t == nil {
+		return true
+	}
+	l.streamMu.Lock()
+	defer l.streamMu.Unlock()
+	if !t.held {
+		return false
+	}
+	if !t.resolving {
+		if t.elem != nil {
+			l.pendingQueueLocked(t.lane, false).Remove(t.elem)
+		}
+		t.resolving = true
+		t.elem = l.pendingQueueLocked(t.lane, true).PushBack(t)
+	}
+	return true
+}
+
+func (l *channelLimiter) claimPendingChat(t *pendingTicket) bool {
+	if l == nil || t == nil {
+		return true
+	}
+	l.streamMu.Lock()
+	defer l.streamMu.Unlock()
+	if !t.held {
+		return false
+	}
+	l.unholdLocked(t)
+	l.unchargeLocked(t)
+	return true
+}
+
+func (l *channelLimiter) pendingCut(t *pendingTicket) bool {
+	if l == nil || t == nil {
+		return false
+	}
+	l.streamMu.Lock()
+	defer l.streamMu.Unlock()
+	return t.cut
+}
+
+func (l *channelLimiter) releasePendingChat(t *pendingTicket) {
+	if l == nil || t == nil {
+		return
+	}
+	l.streamMu.Lock()
+	defer l.streamMu.Unlock()
+	l.unholdLocked(t)
+	l.unchargeLocked(t)
+	if t.draining {
+		t.draining = false
+		if l.drainingChats > 0 {
+			l.drainingChats--
+		}
+	}
 }
 
 func (l *channelLimiter) releaseStream(peer, procedure string) {
