@@ -375,6 +375,23 @@ func TestAMissedDeadlineIsCountedAgainstTheHostThatMissedIt(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a race recorder and record a served race whose winner has no write-off and whose loser was written off before it ended.
+//  2. Assert the written-off counter reports the model once, for the loser alone.
+func TestAWrittenOffAttemptIsCountedOncePerModel(t *testing.T) {
+	telemetry := New()
+	recorder := newTestRaceRecorder(telemetry)
+	silent := winningAttempt()
+	silent.Nonce, silent.Terminal, silent.WrittenOffAt = 12, engine.TerminalClientCancelled, at(time.Second)
+
+	recorder.RecordRace(engine.RaceOutcome{
+		Model: "qwen", InputTokens: 100, Decision: "primary", WinnerNonce: 11,
+		Succeeded: true, Attempts: []engine.AttemptOutcome{winningAttempt(), silent},
+	})
+
+	expectCounter(t, telemetry, "devshard_gateway_attempts_written_off_total", labels{"model": "qwen"}, 1)
+}
+
+// Test flow:
 //  1. Build a race recorder and record a classify overflow for one host.
 //  2. Assert the stream-carry-overflow counter reports it against that host.
 func TestAClassifyOverflowIsAttributedToItsHost(t *testing.T) {

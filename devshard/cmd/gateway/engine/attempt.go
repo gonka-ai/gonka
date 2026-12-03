@@ -96,7 +96,6 @@ const (
 	AttemptDispatched AttemptEventKind = iota
 	AttemptCatchUpFaulted
 	AttemptReceipt
-	AttemptFirstToken
 	AttemptContent
 	AttemptChunk
 	AttemptDone
@@ -235,7 +234,6 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 	w.state.hostTerminated = w.state.hostTerminated || filters.HasSSEDone(chunk)
 	if w.state.firstToken.IsZero() {
 		w.state.firstToken = now
-		w.spec.emit(w.progress(AttemptFirstToken, now))
 	}
 
 	facts := w.spec.Classifier.Classify(chunk)

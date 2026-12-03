@@ -341,6 +341,7 @@ type simulator struct {
 	ledger                  *simLedger
 	poster                  *simPoster
 	snapshots               *simSnapshots
+	journal                 *recordingJournal
 	clock                   *virtualTime
 	client                  *recordingSink
 	model                   string
@@ -360,9 +361,13 @@ func engineSettings(policy EscalationPolicy, modes config.Modes) *config.Config 
 		Engine: config.Engine{
 			ReceiptTimeoutMS:      policy.ReceiptTimeout.Milliseconds(),
 			FirstTokenFloorMS:     policy.FirstTokenFloor.Milliseconds(),
+			FirstTokenCeilingMS:   policy.FirstTokenCeiling.Milliseconds(),
 			InterChunkStallMS:     policy.InterChunkStall.Milliseconds(),
 			LoserGraceMS:          policy.LoserGrace.Milliseconds(),
 			MaxAttemptsPerRequest: int64(policy.MaxAttemptsPerRequest),
+
+			MaxStartedAttemptsPerRequest: int64(policy.MaxStartedAttempts),
+			HedgeFirstTokenFloorMS:       policy.HedgeFirstTokenFloor.Milliseconds(),
 		},
 	}
 }
@@ -390,6 +395,7 @@ func newSimulatorInPhase(
 		ledger:    newSimLedger(),
 		poster:    newSimPoster(),
 		snapshots: newSimSnapshots(phase),
+		journal:   &recordingJournal{},
 		clock:     newVirtualTime(),
 		client:    &recordingSink{},
 		model:     model,
@@ -406,6 +412,7 @@ func newSimulatorInPhase(
 		Snapshots:  sim.snapshots,
 		Config:     config.NewHolder(engineSettings(policy, modes)),
 		Metrics:    sim.metrics,
+		Journal:    sim.journal,
 		Ledger:     sim.ledger,
 		Suspicious: func(participant string) bool { return sim.pinned[participant] },
 		Timeouts: func(_ string, params any) (TimeoutPoster, bool) {
@@ -1101,15 +1108,13 @@ func TestSimulatorStopWaitsForARaceThatIsStillRunning(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start a one-host simulator with a 500ms inter-chunk-stall policy and script host-0 to send one content chunk, pause at streaming, then hold the request open past its deadlines.
-//  2. Run the race, wait for the pause, wait for the inter-chunk-stall deadline to arm, then advance the virtual clock past the streaming hard timeout backstop.
+//  1. Start a one-host simulator and script host-0 to send one content chunk, pause at streaming, then hold the request open past its deadlines.
+//  2. Run the race, wait for the pause, wait for the hard timeout backstop to arm, then advance the virtual clock past it.
 //  3. Resume the host and let the race finish.
 //  4. Assert the attempt is TerminalHardTimeout, neither finished its nonce nor was confirmed, and the host's window moved.
 //  5. Settle the race and assert the timeout vote ran to completion rather than being skipped, and no slot leaked.
 func TestSimulatorAHostCutAtTheBackstopAnswersForIt(t *testing.T) {
-	policy := settledPolicy()
-	policy.InterChunkStall = 500 * time.Millisecond
-	sim := newSimulator(t, policy, 1, qwenModel)
+	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
 	streaming, resume := make(chan uint64, 1), make(chan struct{})
 	sim.host(10, 0, "host-0", &hostScript{
 		receipt:   true,
@@ -1125,7 +1130,7 @@ func TestSimulatorAHostCutAtTheBackstopAnswersForIt(t *testing.T) {
 		outcomes <- err
 	}()
 	<-streaming
-	sim.clock.waitArmed(t, policy.InterChunkStall)
+	sim.clock.waitArmed(t, streamingHardTimeout)
 	sim.clock.advance(streamingHardTimeout + time.Second)
 	close(resume)
 	select {

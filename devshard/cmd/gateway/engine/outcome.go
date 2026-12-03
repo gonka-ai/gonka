@@ -65,6 +65,7 @@ type AttemptOutcome struct {
 	FirstContent time.Time
 	LastChunk    time.Time
 	Completed    time.Time
+	WrittenOffAt time.Time
 
 	ContentChunks         int64
 	StreamChunks          int64

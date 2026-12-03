@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"time"
+
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/limits"
@@ -29,13 +31,12 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 		}
 	case AttemptReceipt:
 		attempt.receiptTime = event.At
-	case AttemptFirstToken:
-		attempt.firstToken, attempt.lastChunk = event.At, event.At
-		c.deps.Fleet.recordFirstToken(attempt, event.At)
 	case AttemptContent:
-		attempt.firstContent, attempt.lastChunk = event.At, event.At
+		attempt.firstContent = event.At
+		attempt.touchContent(event.At)
+		c.deps.Fleet.recordFirstToken(attempt, event.At)
 	case AttemptChunk:
-		attempt.lastChunk = event.At
+		attempt.touchContent(event.At)
 	case AttemptDone:
 		if event.Outcome != nil {
 			event.Outcome.MissProof.takeHeldFinish()
@@ -53,6 +54,7 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		return
 	}
 	attempt.recordDeadlines(attempt.outcome)
+	attempt.outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	c.countRefusal(attempt)
 	c.traceStep(RaceStep{
 		Kind: RaceStepAttemptFinished, RequestID: c.request.RequestID, EscrowID: c.escrowID,
@@ -115,6 +117,7 @@ func (c *raceCoordinator) unreportedOutcome(attempt *liveAttempt) AttemptOutcome
 		Terminal:    TerminalUnclassified,
 	}
 	attempt.recordDeadlines(&outcome)
+	outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	return outcome
 }
 
@@ -133,7 +136,7 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 	if terminal == TerminalClientCancelled && attempt.backstopped {
 		terminal = TerminalHardTimeout
 	}
-	if terminal == TerminalClientCancelled && (attempt.wentSilentMidContent(outcome) || c.abandonedByHosts()) {
+	if terminal == TerminalClientCancelled && (attempt.silentAtEnd(outcome, c.deps.Policy.InterChunkStall) || c.abandonedByHosts()) {
 		terminal = TerminalStalled
 	}
 	if attempt == c.winner && terminal == TerminalLost {
@@ -146,8 +149,26 @@ func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {
 	return !outcome.HostTerminated && !attempt.nonceFinished
 }
 
-func (attempt *liveAttempt) wentSilentMidContent(outcome AttemptOutcome) bool {
-	return attempt.stalled && outcome.ContentChunks > 0
+// silentAtEnd is an attempt that had sent content and then said nothing for the silence window before it ended; time a held claim kept it waiting is not silence.
+func (attempt *liveAttempt) silentAtEnd(outcome AttemptOutcome, window time.Duration) bool {
+	return outcome.ContentChunks > 0 && attempt.completed.Sub(attempt.lastContent) >= window
+}
+
+// touchContent only moves the last content forward: a chunk offered late must not pull it behind a claim's release, since the held claim kept the host from writing and the silence window starts at the release.
+func (attempt *liveAttempt) touchContent(at time.Time) {
+	if at.After(attempt.lastContent) {
+		attempt.lastContent = at
+	}
+}
+
+// writtenOffAt is when an attempt that never sent content stopped counting for the budget, or zero when it was not written off before it ended.
+func (c *raceCoordinator) writtenOffAt(attempt *liveAttempt) time.Time {
+	facts := c.escalationAttempt(attempt)
+	writeOffAt := c.deps.Policy.writeOffAt(&facts, c.escalationRequest())
+	if writeOffAt.IsZero() || attempt.completed.Before(writeOffAt) {
+		return time.Time{}
+	}
+	return writeOffAt
 }
 
 func (c *raceCoordinator) traceUnreported(attempt *liveAttempt, reason FailureReason) {
