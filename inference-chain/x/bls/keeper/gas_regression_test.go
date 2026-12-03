@@ -1,9 +1,12 @@
 package keeper
 
 import (
+	"bytes"
 	"testing"
 
 	storetypes "cosmossdk.io/store/types"
+	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/x/bls/types"
@@ -54,6 +57,358 @@ func makeVerificationSubmission() *types.VerificationVectorSubmission {
 		validity[i] = true
 	}
 	return &types.VerificationVectorSubmission{DealerValidity: validity}
+}
+
+func TestRequestThresholdSignature_SkipsDealerPartReads(t *testing.T) {
+	k, ctx := setupBlsKeeperForRetryTests(t)
+	const epochID = uint64(9)
+	participants := make([]types.BLSParticipantInfo, gasRegressionN)
+	for i := range participants {
+		participants[i] = types.BLSParticipantInfo{Address: string(rune('a' + i))}
+	}
+	require.NoError(t, k.SetEpochBLSData(ctx, types.EpochBLSData{
+		EpochId:        epochID,
+		DkgPhase:       types.DKGPhase_DKG_PHASE_SIGNED,
+		GroupPublicKey: []byte{1, 2, 3},
+		Participants:   participants,
+	}))
+	for i := 0; i < gasRegressionN; i++ {
+		require.NoError(t, k.SetDealerPart(ctx, epochID, uint32(i), makeDealerPart(participants[i].Address)))
+	}
+
+	fullCtx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	fullStart := fullCtx.GasMeter().GasConsumed()
+	_, err := k.GetEpochBLSData(fullCtx, epochID)
+	require.NoError(t, err)
+	fullUsed := fullCtx.GasMeter().GasConsumed() - fullStart
+
+	signCtx := ctx.WithBlockHeight(10).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	signStart := signCtx.GasMeter().GasConsumed()
+	err = k.RequestThresholdSignature(signCtx, types.SigningData{
+		CurrentEpochId: epochID,
+		ChainId:        bytes.Repeat([]byte{1}, 32),
+		RequestId:      bytes.Repeat([]byte{2}, 32),
+		Data:           [][]byte{bytes.Repeat([]byte{3}, 32)},
+	})
+	require.NoError(t, err)
+	signUsed := signCtx.GasMeter().GasConsumed() - signStart
+
+	require.Less(t, signUsed, fullUsed/2,
+		"signing request %d must stay under half of the full epoch load %d", signUsed, fullUsed)
+}
+
+func TestSubmitDealerPart_GasIndependentOfEarlierDealers(t *testing.T) {
+	k, ctx := setupBlsKeeperForRetryTests(t)
+	ctx = ctx.WithBlockHeight(10)
+	participants := make([]types.BLSParticipantInfo, gasRegressionN)
+	for i := range participants {
+		participants[i] = types.BLSParticipantInfo{
+			Address:        string(rune('a' + i)),
+			SlotStartIndex: uint32(i),
+			SlotEndIndex:   uint32(i),
+		}
+	}
+
+	const emptyEpoch = uint64(20)
+	require.NoError(t, k.SetEpochBLSData(ctx, types.EpochBLSData{
+		EpochId:                   emptyEpoch,
+		DkgPhase:                  types.DKGPhase_DKG_PHASE_DEALING,
+		DealingPhaseDeadlineBlock: ctx.BlockHeight() + 100,
+		TSlotsDegree:              1,
+		Participants:              participants,
+	}))
+	emptyUsed := submitDealerGas(t, k, ctx, dealerPartMsg(participants[0].Address, emptyEpoch, len(participants)))
+
+	const seededEpoch = uint64(21)
+	require.NoError(t, k.SetEpochBLSData(ctx, types.EpochBLSData{
+		EpochId:                   seededEpoch,
+		DkgPhase:                  types.DKGPhase_DKG_PHASE_DEALING,
+		DealingPhaseDeadlineBlock: ctx.BlockHeight() + 100,
+		TSlotsDegree:              1,
+		Participants:              participants,
+	}))
+	for i := 0; i < gasRegressionN-1; i++ {
+		require.NoError(t, k.SetDealerPart(ctx, seededEpoch, uint32(i), makeDealerPart(participants[i].Address)))
+	}
+
+	fullCtx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	fullStart := fullCtx.GasMeter().GasConsumed()
+	_, err := k.GetEpochBLSData(fullCtx, seededEpoch)
+	require.NoError(t, err)
+	fullUsed := fullCtx.GasMeter().GasConsumed() - fullStart
+
+	seededUsed := submitDealerGas(t, k, ctx, dealerPartMsg(participants[gasRegressionN-1].Address, seededEpoch, len(participants)))
+
+	require.Less(t, seededUsed, emptyUsed*2,
+		"submit with %d earlier parts used %d, empty epoch used %d", gasRegressionN-1, seededUsed, emptyUsed)
+	require.Less(t, seededUsed, fullUsed/2,
+		"submit %d must stay under half of the full epoch load %d", seededUsed, fullUsed)
+}
+
+func dealerPartMsg(creator string, epochID uint64, participants int) *types.MsgSubmitDealerPart {
+	cipher := make([]byte, types.MinEncryptedShareCiphertextLen)
+	shares := make([]types.EncryptedSharesForParticipant, participants)
+	for i := range shares {
+		shares[i] = types.EncryptedSharesForParticipant{EncryptedShares: [][]byte{cipher}}
+	}
+	return &types.MsgSubmitDealerPart{
+		Creator:                        creator,
+		EpochId:                        epochID,
+		Commitments:                    [][]byte{[]byte("c0"), []byte("c1")},
+		EncryptedSharesForParticipants: shares,
+	}
+}
+
+func submitDealerGas(t *testing.T, k Keeper, ctx sdk.Context, msg *types.MsgSubmitDealerPart) storetypes.Gas {
+	t.Helper()
+	metered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	start := metered.GasMeter().GasConsumed()
+	_, err := NewMsgServerImpl(k).SubmitDealerPart(metered, msg)
+	require.NoError(t, err)
+	return metered.GasMeter().GasConsumed() - start
+}
+
+// The four other BLS duty messages pay no fee and any account can send them.
+// A sender the handler rejects must not pay for the dealer parts,
+// submissions, and complaints of the epoch it names. Every epoch here holds a
+// dealer part and a verification submission for each participant.
+func TestBLSDutyMessages_RejectedSenderSkipsSubKeyScans(t *testing.T) {
+	k, ctx := setupBlsKeeperForRetryTests(t)
+	ctx = ctx.WithBlockHeight(10)
+	ms := NewMsgServerImpl(k)
+
+	participants := make([]types.BLSParticipantInfo, gasRegressionN)
+	for i := range participants {
+		participants[i] = types.BLSParticipantInfo{
+			Address:        string(rune('a' + i)),
+			SlotStartIndex: uint32(i),
+			SlotEndIndex:   uint32(i),
+		}
+	}
+	const stranger = "stranger"
+
+	// seed stores the epoch with its sub-keys and returns the gas of one full read.
+	seed := func(epoch types.EpochBLSData) storetypes.Gas {
+		epoch.Participants = participants
+		require.NoError(t, k.SetEpochBLSData(ctx, epoch))
+		for i := 0; i < gasRegressionN; i++ {
+			require.NoError(t, k.SetDealerPart(ctx, epoch.EpochId, uint32(i), makeDealerPart(participants[i].Address)))
+			require.NoError(t, k.SetVerificationSubmission(ctx, epoch.EpochId, uint32(i), makeVerificationSubmission()))
+		}
+		metered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		start := metered.GasMeter().GasConsumed()
+		_, err := k.GetEpochBLSData(metered, epoch.EpochId)
+		require.NoError(t, err)
+		return metered.GasMeter().GasConsumed() - start
+	}
+
+	const (
+		verifyingEpoch = uint64(30)
+		finishedEpoch  = uint64(31)
+		disputingEpoch = uint64(32)
+		previousEpoch  = uint64(33)
+		newEpoch       = uint64(34)
+		signingEpoch   = uint64(35)
+	)
+	verifyingLoad := seed(types.EpochBLSData{
+		EpochId:                     verifyingEpoch,
+		DkgPhase:                    types.DKGPhase_DKG_PHASE_VERIFYING,
+		VerifyingPhaseDeadlineBlock: ctx.BlockHeight() + 100,
+	})
+	finishedLoad := seed(types.EpochBLSData{
+		EpochId:  finishedEpoch,
+		DkgPhase: types.DKGPhase_DKG_PHASE_SIGNED,
+	})
+	disputingLoad := seed(types.EpochBLSData{
+		EpochId:                     disputingEpoch,
+		DkgPhase:                    types.DKGPhase_DKG_PHASE_DISPUTING,
+		DisputingPhaseDeadlineBlock: ctx.BlockHeight() + 100,
+	})
+	previousLoad := seed(types.EpochBLSData{
+		EpochId:        previousEpoch,
+		DkgPhase:       types.DKGPhase_DKG_PHASE_SIGNED,
+		GroupPublicKey: []byte{1, 2, 3},
+	})
+	newLoad := seed(types.EpochBLSData{
+		EpochId:        newEpoch,
+		DkgPhase:       types.DKGPhase_DKG_PHASE_COMPLETED,
+		GroupPublicKey: []byte{4, 5, 6},
+	})
+	signingLoad := seed(types.EpochBLSData{
+		EpochId:        signingEpoch,
+		DkgPhase:       types.DKGPhase_DKG_PHASE_SIGNED,
+		GroupPublicKey: []byte{1, 2, 3},
+	})
+
+	requestID := bytes.Repeat([]byte{7}, 32)
+	require.NoError(t, k.RequestThresholdSignature(ctx, types.SigningData{
+		CurrentEpochId: signingEpoch,
+		ChainId:        bytes.Repeat([]byte{1}, 32),
+		RequestId:      requestID,
+		Data:           [][]byte{bytes.Repeat([]byte{3}, 32)},
+	}))
+
+	allFalse := make([]bool, gasRegressionN)
+	cases := []struct {
+		name     string
+		fullLoad storetypes.Gas
+		wantErr  string
+		send     func(ctx sdk.Context) error
+	}{
+		{
+			name:     "verification vector from an account outside the epoch",
+			fullLoad: verifyingLoad,
+			wantErr:  "is not a participant",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.SubmitVerificationVector(ctx, &types.MsgSubmitVerificationVector{
+					Creator: stranger, EpochId: verifyingEpoch, DealerValidity: allFalse,
+				})
+				return err
+			},
+		},
+		{
+			name:     "verification vector for a finished epoch",
+			fullLoad: finishedLoad,
+			wantErr:  "expected VERIFYING",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.SubmitVerificationVector(ctx, &types.MsgSubmitVerificationVector{
+					Creator: participants[0].Address, EpochId: finishedEpoch, DealerValidity: allFalse,
+				})
+				return err
+			},
+		},
+		{
+			name:     "second verification vector from the same participant",
+			fullLoad: verifyingLoad,
+			wantErr:  "has already submitted",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.SubmitVerificationVector(ctx, &types.MsgSubmitVerificationVector{
+					Creator: participants[0].Address, EpochId: verifyingEpoch, DealerValidity: allFalse,
+				})
+				return err
+			},
+		},
+		{
+			name:     "complaint response from an account that is not the dealer",
+			fullLoad: disputingLoad,
+			wantErr:  "is not dealer index",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.RespondDealerComplaints(ctx, &types.MsgRespondDealerComplaints{
+					Creator: stranger, EpochId: disputingEpoch, DealerIndex: 0,
+					Responses: []types.DealerComplaintResponse{{ComplainerIndex: 1}},
+				})
+				return err
+			},
+		},
+		{
+			name:     "group key validation from an account outside the previous epoch",
+			fullLoad: previousLoad + newLoad,
+			wantErr:  "not found in previous epoch",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.SubmitGroupKeyValidationSignature(ctx, &types.MsgSubmitGroupKeyValidationSignature{
+					Creator: stranger, NewEpochId: newEpoch, SlotIndices: []uint32{0}, PartialSignature: make([]byte, 48),
+				})
+				return err
+			},
+		},
+		{
+			name:     "partial signature from an account outside the epoch",
+			fullLoad: signingLoad,
+			wantErr:  "slot ownership validation failed",
+			send: func(ctx sdk.Context) error {
+				_, err := ms.SubmitPartialSignature(ctx, &types.MsgSubmitPartialSignature{
+					Creator: stranger, RequestId: requestID, SlotIndices: []uint32{0}, PartialSignature: make([]byte, 48),
+				})
+				return err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			metered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			start := metered.GasMeter().GasConsumed()
+			err := tc.send(metered)
+			used := metered.GasMeter().GasConsumed() - start
+
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Less(t, used, tc.fullLoad/2,
+				"rejected message used %d, one full epoch read is %d", used, tc.fullLoad)
+		})
+	}
+}
+
+// An accepted partial signature needs the participants, the slot public keys,
+// and the threshold. All three are on the base record. This runs a signing
+// request to completion with real keys while the dealer parts of the epoch
+// stay in their sub-keys.
+func TestSubmitPartialSignature_CompletesOnBaseRecord(t *testing.T) {
+	k, ctx := setupTimingKeeper(t)
+	ctx = ctx.WithBlockHeight(10)
+	ms := NewMsgServerImpl(k)
+
+	const (
+		epochID         = uint64(50)
+		totalSlots      = uint32(4)
+		numParticipants = 4
+		commitmentCount = 3
+	)
+	participants := buildTimingParticipants(totalSlots, numParticipants)
+	dealerCoeffs, totalCoeffs := buildDealerCoefficients(numParticipants, commitmentCount)
+	_, _, _, g2Gen := bls12381.Generators()
+	dealerParts := make([]*types.DealerPartStorage, numParticipants)
+	validDealers := make([]bool, numParticipants)
+	for i := range dealerParts {
+		commitments := make([][]byte, commitmentCount)
+		for j := range commitments {
+			commitments[j] = g2BytesFromScalar(g2Gen, dealerCoeffs[i][j])
+		}
+		dealerParts[i] = &types.DealerPartStorage{DealerAddress: participants[i].Address, Commitments: commitments}
+		validDealers[i] = true
+	}
+	epoch := types.EpochBLSData{
+		EpochId:        epochID,
+		ITotalSlots:    totalSlots,
+		TSlotsDegree:   uint32(commitmentCount - 1),
+		Participants:   participants,
+		DkgPhase:       types.DKGPhase_DKG_PHASE_SIGNED,
+		GroupPublicKey: g2BytesFromScalar(g2Gen, totalCoeffs[0]),
+		DealerParts:    dealerParts,
+		ValidDealers:   validDealers,
+	}
+	slotPublicKeys, err := k.PrecomputeSlotPublicKeys(&epoch)
+	require.NoError(t, err)
+	epoch.SlotPublicKeys = slotPublicKeys
+	require.NoError(t, k.SetEpochBLSData(ctx, epoch))
+
+	requestID := bytes.Repeat([]byte{9}, 32)
+	require.NoError(t, k.RequestThresholdSignature(ctx, types.SigningData{
+		CurrentEpochId: epochID,
+		ChainId:        bytes.Repeat([]byte{1}, 32),
+		RequestId:      requestID,
+		Data:           [][]byte{bytes.Repeat([]byte{3}, 32)},
+	}))
+	request, err := k.GetSigningStatus(ctx, requestID)
+	require.NoError(t, err)
+	messageG1, err := k.hashToG1(request.MessageHash)
+	require.NoError(t, err)
+	slotScalars := computeSlotScalars(totalCoeffs, totalSlots)
+
+	// One slot per participant; the threshold is the degree plus one.
+	for i := 0; i < commitmentCount; i++ {
+		slot := participants[i].SlotStartIndex
+		_, err := ms.SubmitPartialSignature(ctx, &types.MsgSubmitPartialSignature{
+			Creator:          participants[i].Address,
+			RequestId:        requestID,
+			SlotIndices:      []uint32{slot},
+			PartialSignature: g1SignatureFromScalar(messageG1, slotScalars[slot]),
+		})
+		require.NoError(t, err)
+	}
+
+	request, err = k.GetSigningStatus(ctx, requestID)
+	require.NoError(t, err)
+	require.Equal(t, types.ThresholdSigningStatus_THRESHOLD_SIGNING_STATUS_COMPLETED, request.Status)
+	require.True(t, k.verifyFinalSignatureBlst(request.FinalSignature, request.MessageHash, epoch.GroupPublicKey))
 }
 
 func TestSetEpochBLSData_GasBoundedWhenSplitFieldsNulled(t *testing.T) {

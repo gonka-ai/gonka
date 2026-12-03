@@ -5,6 +5,7 @@ import (
 
 	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	icahosttypes "github.com/cosmos/ibc-go/v8/modules/apps/27-interchain-accounts/host/types"
 	keepertest "github.com/productscience/inference/testutil/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -41,9 +42,19 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, found)
 
-			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k)
+			disabled := fakeDisableList{}
+			icaHost := &fakeICAHost{params: icahosttypes.NewParams(true, []string{"*"})}
+			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k, disabled, icaHost)
 			_, err = handler(ctx, upgradetypes.Plan{Name: UpgradeName}, module.VersionMap{"capability": 1})
 			require.NoError(t, err)
+			upgraded, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			require.Equal(t, types.MaxGroupGas, upgraded.FeeParams.GroupByName(types.FeeGroupWasm).MaxGas)
+			require.Equal(t, types.MaxGroupGas, upgraded.FeeParams.GroupByName(types.FeeGroupIBC).MaxGas)
+			require.Contains(t, upgraded.FeeParams.EnabledFeeGroups, types.FeeGroupIBC)
+			require.Len(t, disabled, len(GroupProposalMsgTypes))
+			require.Equal(t, ICAHostAllowMessages, icaHost.params.AllowMessages)
+			require.Equal(t, uint64(ibcMinGasPriceNgonka), upgraded.FeeParams.GroupByName(types.FeeGroupIBC).MinGasPrice)
 			recipe, found, err := k.GetEpochPocRecipe(ctx, 5)
 			require.NoError(t, err)
 			require.True(t, found)
