@@ -129,3 +129,11 @@ const (
 	hostsOverloadedMessage     = "upstream hosts are overloaded; retry the request"
 	hostExcerptSeparator       = ": "
 )
+
+// Which side of /v1/admin/capacity sets a model's headroom.
+type headroomSource string
+
+const (
+	headroomBoundByGateway headroomSource = "gateway"
+	headroomBoundByHosts   headroomSource = "hosts"
+)

@@ -1269,7 +1269,8 @@ func openWindow(participant string, inflight int64) HostWindow {
 	return HostWindow{
 		Participant: participant, Model: "model-a",
 		InputWindowTokens: 4, OutputWindowTokens: 4, InputFloorTokens: 4, OutputFloorTokens: 4,
-		InflightInputTokens: inflight, InflightOutputTokens: inflight,
+		InputInitialTokens: 4, OutputInitialTokens: 4, InputStepTokens: 4, OutputStepTokens: 4,
+		InflightRequests: inflight, InflightInputTokens: inflight, InflightOutputTokens: inflight,
 		PeakInputTokens: inflight, PeakOutputTokens: inflight,
 		Cutoff: CutoffClosed, Available: true,
 	}
@@ -1300,6 +1301,27 @@ func TestAcquireForgetsAPairIdlePastTheEvictionWindow(t *testing.T) {
 }
 
 // Test flow:
+//  1. Configure a one-hour idle eviction window.
+//  2. Acquire a request that carries no tokens for host-zero and keep it in flight.
+//  3. Advance the clock past the eviction window and acquire a request for host-new.
+//  4. Assert the snapshot still holds host-zero with its one request in flight, since a request holds its pair even when it holds no tokens.
+func TestAcquireKeepsAPairWhoseOnlyRequestCarriesNoTokens(t *testing.T) {
+	t.Parallel()
+	clock := newMovingClock(testEpoch)
+	limiter := newTestLimiter(idleEvictionConfig(), clock.now)
+	_, admission := limiter.Acquire("host-zero", "model-a", TokenCost{})
+	require.Equal(t, AdmissionOpen, admission)
+
+	clock.advance(time.Hour + time.Minute)
+	require.True(t, limiter.admits("host-new", "model-a"))
+
+	windows := limiter.Snapshot()
+	require.Len(t, windows, 2)
+	require.Equal(t, "host-zero", windows[1].Participant)
+	require.Equal(t, int64(1), windows[1].InflightRequests)
+}
+
+// Test flow:
 //  1. Configure a one-hour idle eviction window and a cutoff whose cooldown runs from 2 to 4 hours.
 //  2. Trip host-probing's cutoff, advance the clock past its cooldown, and acquire/release its half-open probe.
 //  3. Trip host-cut-off's cutoff too, without letting its cooldown expire.
@@ -1326,6 +1348,7 @@ func TestAcquireForgetsAnIdleHalfOpenPairButKeepsARunningCutoff(t *testing.T) {
 			Participant: "host-cut-off", Model: "model-a",
 			InputWindowTokens: 4, OutputWindowTokens: 4,
 			InputFloorTokens: 4, OutputFloorTokens: 4,
+			InputInitialTokens: 4, OutputInitialTokens: 4, InputStepTokens: 4, OutputStepTokens: 4,
 			Cutoff: CutoffOpen, BackoffCount: 1,
 		},
 		openWindow("host-trigger", 1),
@@ -1714,4 +1737,57 @@ func TestEarnedTokensSaturateAWeightPastTheInt64Range(t *testing.T) {
 	if earned := tokensForWeight(math.MaxFloat64, math.MaxFloat64); earned != math.MaxInt64 {
 		t.Fatalf("tokensForWeight() = %d, want %d", earned, int64(math.MaxInt64))
 	}
+}
+
+// Test flow:
+//  1. Build a limiter from `weightedConfig` and observe a weight of 10000 for "weak".
+//  2. Acquire two requests for "weak", then read its window with `WindowFor`; assert it reports two requests in flight and the floor, initial size and step of both windows.
+//  3. Release one request twice; assert the count drops to one, and to zero once the second is released.
+func TestAHostWindowCountsRequestsAndCarriesItsBounds(t *testing.T) {
+	t.Parallel()
+	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weak": 10_000}})
+	cost := TokenCost{Input: 1_000, Output: 100}
+	first, _ := limiter.Acquire("weak", earnedModel, cost)
+	second, _ := limiter.Acquire("weak", earnedModel, cost)
+
+	window, tracked := limiter.WindowFor("weak", earnedModel)
+
+	if !tracked || window.InflightRequests != 2 {
+		t.Fatalf("WindowFor() = %+v, tracked %v, want two requests in flight", window, tracked)
+	}
+	if window.InputFloorTokens != 320_000 || window.InputInitialTokens != 320_000 || window.InputStepTokens != 40_000 {
+		t.Fatalf("input bounds = %d/%d/%d, want floor and initial 320000 and step 40000", window.InputFloorTokens, window.InputInitialTokens, window.InputStepTokens)
+	}
+	if window.OutputFloorTokens != 32_768 || window.OutputInitialTokens != 32_768 || window.OutputStepTokens != 4_096 {
+		t.Fatalf("output bounds = %d/%d/%d, want floor and initial 32768 and step 4096", window.OutputFloorTokens, window.OutputInitialTokens, window.OutputStepTokens)
+	}
+	first()
+	first()
+	if window, _ = limiter.WindowFor("weak", earnedModel); window.InflightRequests != 1 {
+		t.Fatalf("InflightRequests = %d after one release called twice, want 1", window.InflightRequests)
+	}
+	second()
+	if window, _ = limiter.WindowFor("weak", earnedModel); window.InflightRequests != 0 {
+		t.Fatalf("InflightRequests = %d after both releases, want 0", window.InflightRequests)
+	}
+}
+
+// Test flow:
+//  1. Configure a one-hour idle eviction window and acquire a request carrying no tokens for host-silent, keeping its lease.
+//  2. Advance the clock past the eviction window and acquire a request for host-trigger, which runs the idle scan.
+//  3. Assert host-silent is still tracked with its request counted, since a pair with a request in flight is not idle however few tokens it holds.
+func TestAcquireKeepsAPairHoldingARequestWithNoTokens(t *testing.T) {
+	t.Parallel()
+	clock := newMovingClock(testEpoch)
+	limiter := newTestLimiter(idleEvictionConfig(), clock.now)
+	_, admission := limiter.Acquire("host-silent", "model-a", TokenCost{})
+	require.Equal(t, AdmissionOpen, admission)
+
+	clock.advance(time.Hour + time.Minute)
+	require.True(t, limiter.admits("host-trigger", "model-a"))
+
+	window, tracked := limiter.WindowFor("host-silent", "model-a")
+	require.True(t, tracked, "the pair was evicted while its request was in flight")
+	require.Equal(t, int64(1), window.InflightRequests)
 }

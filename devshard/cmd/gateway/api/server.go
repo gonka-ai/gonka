@@ -50,10 +50,12 @@ type InferenceEngine interface {
 	Run(ctx context.Context, request engine.Request, client io.Writer) (engine.RaceOutcome, error)
 }
 
-// GatewayLimiter is the admission slot and the input and output tokens a request holds while it races.
+// GatewayLimiter is the admission slot and the input and output tokens a request holds while it races, and what it holds and would be judged against now.
 type GatewayLimiter interface {
 	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, capacity limits.ModelCapacity) error
 	ReleaseForModel(model string, cost limits.TokenCost)
+	Snapshot() limits.LimiterSnapshot
+	Caps(model string, capacity limits.ModelCapacity) limits.Caps
 }
 
 // CapacityReader yields the already block- and availability-filtered capacity one Acquire needs.
@@ -174,9 +176,10 @@ type LimitRejections interface {
 	Rejected(model, reason string)
 }
 
-// LimiterRejectionLedger books a limiter refusal against the epoch it happened in; *accounting.Book satisfies it.
+// LimiterRejectionLedger books a limiter refusal against the epoch it happened in and reads one epoch back; *accounting.Book satisfies it.
 type LimiterRejectionLedger interface {
 	RecordLimiterRejection(epoch uint64, model, reason string)
+	LimiterRejectionsFor(epoch uint64, model string) map[string]uint64
 }
 
 // StatsTokenizerFallbacks counts the requests that found the prompt count gate full and carried the byte estimate; *metrics.StatsTokenizerRecorder satisfies it.
