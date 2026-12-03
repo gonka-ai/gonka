@@ -134,9 +134,14 @@ func (p deadlinePlan) crowned() bool {
 // picking is true while a pick runs and until a stopped pick returns, so no escalation fires into a pick that startPick would refuse.
 func (p deadlinePlan) picking() bool { return !p.Pick.IsZero() || p.PickStopped }
 
+// disarmedOutsideBudget reports whether a pick, a departed client, a crown or a ruled-out retry disarms escalation whatever the budget holds.
+func (p deadlinePlan) disarmedOutsideBudget() bool {
+	return p.picking() || p.detached() || p.crowned() || p.RetryRuledOut
+}
+
 // escalationDisarmed lists every reason no escalation arms. See README.md, "Escalation and the deadline ladder".
 func (p deadlinePlan) escalationDisarmed(now time.Time) bool {
-	return p.picking() || p.detached() || p.crowned() || p.budgetSpent(now) || p.RetryRuledOut
+	return p.disarmedOutsideBudget() || p.budgetSpent(now)
 }
 
 type wallTimer struct{ timer *time.Timer }
@@ -182,7 +187,7 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 	}
 }
 
-// escalate starts the pick an armed escalation asks for. A trigger the plan no longer arms by the time it fires stays unconsumed, so the next plan can arm it again.
+// escalate starts the pick an armed escalation asks for. A trigger the plan no longer arms when it fires, because the catch-up applied a receipt, content or a crown or a pick is still outstanding, stays unconsumed so the next plan can arm it again.
 func (c *raceCoordinator) escalate(armed ArmedEscalation) {
 	now, plan := c.deps.Now(), c.plan()
 	if plan.escalationDisarmed(now) {

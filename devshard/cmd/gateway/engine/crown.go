@@ -35,7 +35,6 @@ func (c *raceCoordinator) settleClaims() {
 		if attempt == c.winner {
 			verdict = streamWinner
 		}
-		// The held claim kept the host from writing, so the silence window starts at the release.
 		attempt.touchContent(released)
 		claim.Reply <- verdict
 	}

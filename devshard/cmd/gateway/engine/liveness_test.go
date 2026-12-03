@@ -22,7 +22,6 @@ const (
 	livenessNonceC = 12
 )
 
-// livenessPolicy is Budget 2 and Limit 3 over three hosts, with no hedge, so the ladder's first rung is the receipt or first-content deadline.
 func livenessPolicy() EscalationPolicy {
 	policy := settledPolicy()
 	policy.ReceiptTimeout = livenessReceipt
@@ -34,14 +33,12 @@ func livenessPolicy() EscalationPolicy {
 	return policy
 }
 
-// elapsed is how far the virtual clock has moved from the epoch.
 func (v *virtualTime) elapsed() time.Duration {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.now.Sub(testEpoch)
 }
 
-// fireAt waits until the coordinator has armed its timer for exactly the offset from the epoch, then moves the virtual clock there.
 func (v *virtualTime) fireAt(t *testing.T, offset time.Duration, what string) {
 	t.Helper()
 	target := testEpoch.Add(offset)
@@ -63,7 +60,6 @@ func (v *virtualTime) fireAt(t *testing.T, offset time.Duration, what string) {
 	}
 }
 
-// drainArms drops the arms queued before the state a test is about to wait on.
 func (v *virtualTime) drainArms() {
 	for {
 		select {
@@ -74,7 +70,6 @@ func (v *virtualTime) drainArms() {
 	}
 }
 
-// assertNoWakeupWithin fails on an arm no further out than limit: the coordinator woke for something other than the backstop.
 func (v *virtualTime) assertNoWakeupWithin(t *testing.T, limit time.Duration) {
 	t.Helper()
 	for {
@@ -102,7 +97,6 @@ type raceResult struct {
 	err     error
 }
 
-// livenessRace is a race over hosts the test scripted, nonce 10 onward in dispatch order.
 type livenessRace struct {
 	sim      *simulator
 	arrivals map[uint64]chan uint64
@@ -127,12 +121,10 @@ func startRaceOver(t *testing.T, sim *simulator, scripts ...*hostScript) *livene
 		results <- raceResult{outcome: outcome, err: err}
 	}()
 	race.results = results
-	// A failing test leaves silent hosts running: the backstop ends them so the engine's Stop can return.
 	t.Cleanup(func() { sim.clock.advance(streamingHardTimeout + time.Hour) })
 	return race
 }
 
-// startLivenessRace is hosts A and B scripted by the test and a healthy host C, Budget 2 and Limit 3.
 func startLivenessRace(t *testing.T, a, b *hostScript) *livenessRace {
 	t.Helper()
 	return startRaceOver(t, newSimulator(t, livenessPolicy(), 3, qwenModel), a, b, healthyScript(nil))
@@ -160,7 +152,6 @@ func (r *livenessRace) assertPicks(t *testing.T, want int) {
 	}
 }
 
-// finished is the race's one result, taken once and remembered with the virtual time it arrived at.
 func (r *livenessRace) finished(t *testing.T, what string) raceResult {
 	t.Helper()
 	if r.result == nil {
@@ -170,7 +161,6 @@ func (r *livenessRace) finished(t *testing.T, what string) raceResult {
 	return *r.result
 }
 
-// served is the race's answer to the client; it fails when the race ended in an error.
 func (r *livenessRace) served(t *testing.T) RaceOutcome {
 	t.Helper()
 	result := r.finished(t, "the race's answer")
@@ -187,7 +177,6 @@ func (r *livenessRace) failed(t *testing.T) {
 	}
 }
 
-// assertStillRunning fails if the race ended or reported before the moment the test is waiting for.
 func (r *livenessRace) assertStillRunning(t *testing.T, until string) {
 	t.Helper()
 	select {
@@ -200,7 +189,6 @@ func (r *livenessRace) assertStillRunning(t *testing.T, until string) {
 	}
 }
 
-// feedOrFail hands a chunk to a host script and fails, instead of hanging, if the host no longer reads it.
 func feedOrFail(t *testing.T, feed chan<- string, chunk string) {
 	t.Helper()
 	select {
@@ -210,7 +198,6 @@ func feedOrFail(t *testing.T, feed chan<- string, chunk string) {
 	}
 }
 
-// finishLosers moves the clock to the loser grace once the winner has been served, and returns the reported race.
 func (r *livenessRace) finishLosers(t *testing.T) RaceOutcome {
 	t.Helper()
 	r.served(t)
@@ -223,7 +210,6 @@ func (r *livenessRace) finishLosers(t *testing.T) RaceOutcome {
 	return reported
 }
 
-// awaitForwarded waits until the client has been sent bytes, which is after the crown.
 func awaitForwarded(t *testing.T, sim *simulator) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -245,7 +231,6 @@ func missedVerdicts(sim *simulator, verdict limits.Verdict) map[string]int {
 	return missed
 }
 
-// awaitMissedVerdict waits for the coordinator to narrow the participant for the verdict, which it does on its own goroutine.
 func awaitMissedVerdict(t *testing.T, sim *simulator, verdict limits.Verdict, participant string) {
 	t.Helper()
 	giveUp := time.Now().Add(10 * time.Second)
@@ -267,7 +252,6 @@ func crownedSteps(sim *simulator) int {
 	return crowned
 }
 
-// assertRescuedByThird checks the shared outcome of rows 1 to 3: the healthy third host is dispatched at the silent host's write-off, wins, and nothing was cancelled.
 func assertRescuedByThird(t *testing.T, reported RaceOutcome, verdict limits.Verdict, wantDispatch time.Duration) {
 	t.Helper()
 	if reported.WinnerNonce != livenessNonceC {
@@ -354,7 +338,6 @@ func TestTwoHostsWithoutAReceiptDoNotHoldTheHealthyThirdHostage(t *testing.T) {
 	}
 }
 
-// assertServedAlone checks a race the first host answered by itself: nothing else was dispatched, picked, or woken for.
 func assertServedAlone(t *testing.T, race *livenessRace) RaceOutcome {
 	t.Helper()
 	race.served(t)

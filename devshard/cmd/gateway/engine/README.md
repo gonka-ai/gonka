@@ -58,7 +58,7 @@ A nonce the race can no longer spend is **stranded**, not dropped: it is committ
 
 `EscalationPolicy` is pure over its arguments: no host performance, no phase snapshot, no clock of its own. `nextDeadline` takes the earliest armed deadline, with the declaration order of `deadlineTrigger` breaking exact ties.
 
-An `ArmedEscalation` is a deadline to arm, not a permission to escalate; only `Confirm` converts it, by re-deriving the same stage at the same deadline. The attempt's `escalated` flag is consumed before the pick starts, so a pick that finds no host cannot retry the same trigger.
+An `ArmedEscalation` is a deadline to arm, not a permission to escalate; only `Confirm` converts it, by re-deriving the same stage at the same deadline. `escalate` re-checks the disarm list on a fresh plan before consuming the trigger, so a trigger the plan no longer arms by then, because the catch-up applied a receipt, content or a crown or a pick is still outstanding, stays armed. The attempt's `escalated` flag is consumed before the pick starts, so a pick that finds no host cannot retry the same trigger.
 
 Escalation is disarmed entirely when a pick is already running (that pick *is* the escalation), when the client has left (another attempt is another nonce to settle for a response nobody will read), when an attempt has been crowned, when the budget is spent — as many contenders as it allows, or as many started as the host group has — or when a trusted host's refusal or rejection of the request rules out a retry (race.md, "Escalation").
 

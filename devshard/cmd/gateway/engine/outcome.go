@@ -65,7 +65,6 @@ type AttemptOutcome struct {
 	FirstContent time.Time
 	LastChunk    time.Time
 	Completed    time.Time
-	// WrittenOffAt is when an attempt that never sent content stopped counting for the budget; zero when it ended before that.
 	WrittenOffAt time.Time
 
 	ContentChunks         int64

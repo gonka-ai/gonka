@@ -48,14 +48,13 @@ func TestStartPickRefusesOnlyWhileContendersFillTheBudget(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a paused coordinator with a 5 second receipt timeout and a 10 second silence window, and four attempts: one that ended before its write-off, one that ended after it, one that sent content, and one sent but never receipted that ended at the write-off exactly.
+//  1. Build a paused coordinator with a 5 second receipt timeout and a 10 second silence window, and four attempts: one that ended before its write-off, one that ended after it, one that sent content, and one sent but never receipted that ended at the write-off exactly, none with a reported outcome.
 //  2. Take `attemptRecord` for each.
 //  3. Assert `WrittenOffAt` is the receipt deadline plus the window for the two silent attempts that ended at or past it, and zero for the other two.
 func TestAnAttemptRecordNamesTheWriteOffOnlyOfASilentAttemptThatEndedPastIt(t *testing.T) {
 	ended := func(nonce uint64, endedAfter time.Duration) *liveAttempt {
 		return &liveAttempt{
 			nonce: nonce, participant: "host-a", sendTime: testEpoch, done: true, completed: testEpoch.Add(endedAfter), cancel: func() {},
-			outcome: &AttemptOutcome{Nonce: nonce, Terminal: TerminalClientCancelled, SendTime: testEpoch},
 		}
 	}
 	early, late, atTheInstant := ended(1, 14*time.Second), ended(2, time.Minute), ended(4, 15*time.Second)
@@ -172,7 +171,7 @@ func TestAnEscalationTheCatchUpDisarmsStaysArmedUntilASeatFrees(t *testing.T) {
 //  1. Build a paused coordinator with Budget 1 and one attempt sent at the epoch, with a 5 second receipt timeout and a 10 second silence window, so it is written off at 15 seconds.
 //  2. For each case set the attempt's receipt time, read its phase at 21 seconds and try `startPick`.
 //  3. Assert a receipt at 20 seconds, after the write-off, leaves the attempt written off and lets the pick start, and a receipt at 14 seconds keeps it awaiting and refuses the pick.
-//  4. End the attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
+//  4. In the written-off case only, end the attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
 func TestAReceiptAfterTheWriteOffDoesNotGiveTheSeatBack(t *testing.T) {
 	for _, testCase := range []struct {
 		name        string
@@ -252,7 +251,7 @@ func TestAnEscalationStaysUnconsumedWhileAStoppedPickHasNotReturned(t *testing.T
 //  1. Build a paused coordinator with Budget 1 and one attempt launched at the epoch whose catch-up found the host unreachable at the epoch, with a 5 second receipt timeout and a 10 second silence window, so it is written off at 15 seconds.
 //  2. For each case set the attempt's send time and read its phase at 21 seconds.
 //  3. Assert a send at 20 seconds, after the write-off, leaves the attempt written off, and a send at 14 seconds moves the write-off to 29 seconds and keeps it awaiting.
-//  4. End the written-off attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
+//  4. In the written-off case only, end the attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
 func TestASendAfterTheWriteOffDoesNotGiveTheSeatBack(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
