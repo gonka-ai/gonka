@@ -63,6 +63,8 @@ var tapeThresholds = map[string]TapeThresholds{
 	"MiniMaxAI/MiniMax-M2.7":             {FlipRate: 0.08},
 	"zai-org/GLM-5.3-Flash":              {FlipRate: 0.09},
 	"Qwen/Qwen3-0.6B":                    {FlipRate: 0.02},
+	"Qwen/Qwen3-8B":                      {FlipRate: 0.05},
+	"Qwen/Qwen3-4B-Thinking-2507":        {FlipRate: 0.05},
 	"Qwen/Qwen3-4B-Instruct-2507":        {FlipRate: 0.02},
 	"Qwen/Qwen2.5-1.5B-Instruct":         {FlipRate: 0.02},
 	"Qwen/Qwen2.5-7B-Instruct":           {FlipRate: 0.02},

@@ -55,6 +55,7 @@ An honest executor also flips: hardware and quantization shift the logprobs a li
 | MiniMax-M2.7 | 0.08 | FP8: 1.7–4.6 % |
 | GLM-5.3-Flash | 0.09 | B300 executors for a B300 validator: 2.1–2.3 %; 8×H200 executors on the same image: 7.5–8.3 % |
 | testnet Qwen models | 0.02 | one RTX 3090: 0.3–1.2 % |
+| Qwen3-8B, Qwen3-4B-Thinking-2507 | 0.05 | not measured; set for the devnet |
 
 At DeepSeek's 0.08 an answer under another seed is 20 % off the winner and three answers in four are flagged. An answer of a checkpoint with half the experts pruned is 18 % off the winner.
 
