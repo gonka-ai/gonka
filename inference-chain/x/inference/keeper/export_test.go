@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"cosmossdk.io/collections"
+	"cosmossdk.io/log"
 	"cosmossdk.io/store/prefix"
 	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -19,6 +20,14 @@ func GetMustBeValidatedInferencesForTesting(ms types.MsgServer, ctx sdk.Context,
 
 func CheckPoCV2StoreCommitRecheckOverlapForTesting(k Keeper, ctx sdk.Context, msg *types.MsgPoCV2StoreCommit) error {
 	return k.checkPoCV2StoreCommitRecheckOverlap(ctx, msg)
+}
+
+func (k *Keeper) SetLoggerForTesting(logger log.Logger) {
+	k.logger = logger
+}
+
+func SetRawStoreBytesForTesting(k Keeper, ctx context.Context, key, bz []byte) error {
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
 }
 
 func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeight int64, addr sdk.AccAddress, modelID string, bz []byte) error {
