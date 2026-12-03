@@ -160,13 +160,13 @@ func (am AppModule) checkConfirmationPoCTrigger(
 	windowBlocks := decimal.NewFromInt(triggerWindowLength)
 	triggerProbability := expectedConfirmations.Div(windowBlocks)
 
-	// Use block hash at H-1 as randomness source
-	prevBlockHash := sdkCtx.HeaderInfo().Hash
-	if len(prevBlockHash) < 8 {
-		return fmt.Errorf("block hash too short: %d bytes", len(prevBlockHash))
+	// FinalizeBlock supplies the current block's hash. Its proposer can influence this draw.
+	blockHash := sdkCtx.HeaderInfo().Hash
+	if len(blockHash) < 8 {
+		return fmt.Errorf("block hash too short: %d bytes", len(blockHash))
 	}
 
-	blockHashSeed := int64(binary.BigEndian.Uint64(prevBlockHash[:8]))
+	blockHashSeed := int64(binary.BigEndian.Uint64(blockHash[:8]))
 	randFloat := calculations.DeterministicFloat(blockHashSeed, fmt.Sprintf("confirmation_poc_trigger_%d", blockHeight))
 
 	shouldTrigger := randFloat.LessThan(triggerProbability)

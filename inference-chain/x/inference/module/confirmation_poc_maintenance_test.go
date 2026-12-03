@@ -211,6 +211,34 @@ func TestConfirmationMaintenance_CompletedWindowProtectsThenDutiesResume(t *test
 	}
 }
 
+func TestConfirmationMaintenance_RebookingUsesReplacementWindow(t *testing.T) {
+	am, k, ctx, collateral := maintenanceConfirmationApp(t)
+	// Both the original window and its shorter replacement overlap generation.
+	original := scheduleConfirmationMaintenance(t, k, ctx, 1750, 2010, 30)
+	_, err := keeper.NewMsgServerImpl(k).CancelMaintenance(ctx.WithBlockHeight(1850), &types.MsgCancelMaintenance{
+		Creator: testutil.Executor, ReservationId: original,
+	})
+	require.NoError(t, err)
+	replacement := scheduleConfirmationMaintenance(t, k, ctx, 1851, 2020, 1)
+	require.NotEqual(t, original, replacement)
+
+	event := triggerMaintenanceConfirmation(t, am, k, ctx, 2000)
+	require.Equal(t, []uint64{replacement}, event.MaintenanceReservationIds)
+	addr := sdk.MustAccAddressFromBech32(testutil.Executor)
+	require.NoError(t, k.ProcessMaintenanceTransitions(ctx.WithBlockHeight(2010)))
+	require.False(t, k.IsParticipantInActiveMaintenance(ctx, addr))
+	require.NoError(t, k.ProcessMaintenanceTransitions(ctx.WithBlockHeight(2020)))
+	require.True(t, k.IsParticipantInActiveMaintenance(ctx, addr))
+	require.NoError(t, k.ProcessMaintenanceTransitions(ctx.WithBlockHeight(2021)))
+	require.False(t, k.IsParticipantInActiveMaintenance(ctx, addr))
+	state, found := k.GetMaintenanceState(ctx, addr)
+	require.True(t, found)
+	require.Equal(t, uint64(399), state.CreditBlocks)
+	require.NoError(t, am.updateConfirmationWeights(ctx.WithBlockHeight(2281), &event))
+	requireUnchangedConfirmationWeightAndRatio(t, k, ctx)
+	require.Zero(t, collateral.calls)
+}
+
 func TestConfirmationMaintenance_ReactiveReservationCannotExempt(t *testing.T) {
 	for _, created := range []int64{2000, 2001} {
 		t.Run(map[int64]string{2000: "same trigger block", 2001: "after trigger"}[created], func(t *testing.T) {

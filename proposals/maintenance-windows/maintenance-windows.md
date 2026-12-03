@@ -277,6 +277,12 @@ block is 37 blocks before maintenance begins. Reservations captured for an
 in-flight event stay locked even if governance later shortens generation or
 disables new confirmation triggers.
 
+The current confirmation trigger uses the proposed block's hash. Its proposer
+can influence whether a draw falls inside an existing maintenance window.
+Keep `maintenance_enabled=false` on mainnet until the draw resists proposer
+bias and reservations are locked before the result becomes predictable.
+Track this activation requirement in [#2234](https://github.com/gonka-ai/gonka/issues/2234).
+
 This change must be deployed before enabling maintenance. Legacy reservations
 without a recorded scheduling height and events without a candidate snapshot
 do not establish an exemption. Networks that previously enabled maintenance
