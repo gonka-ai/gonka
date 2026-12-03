@@ -13,19 +13,15 @@ import (
 // SubmitDealerPart handles the submission of dealer parts during the dealing phase of DKG.
 //
 // Persists the submitted dealer part under its own KV sub-key via SetDealerPart
-// rather than rewriting the entire EpochBLSData struct. Previously, each dealer
-// submission rewrote EpochBLSData with the growing DealerParts slice inline,
-// which meant the Nth dealer paid gas roughly N times the first dealer's cost.
-// Between the DAPI's simulation-time gas estimate and block execution, more
-// dealer parts could land, pushing the real write cost above the estimate and
-// failing later dealers with "out of gas" — which in turn dropped them from the
-// signing group and could cause the whole DKG round to fail. Per-sub-key writes
-// make every dealer pay the same constant gas regardless of submission order.
+// rather than rewriting the entire EpochBLSData struct. The read is the base
+// epoch record plus this sender's sub-key. GetEpochBLSData would also scan
+// every other dealer part, so gas would grow with parts that landed earlier
+// in the block and a simulation taken at the start of dealing would be too small.
 func (ms msgServer) SubmitDealerPart(goCtx context.Context, msg *types.MsgSubmitDealerPart) (*types.MsgSubmitDealerPartResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	// Phase, deadline, and participant list live on the base record; avoid
-	// rehydrating every other participant's dealer part on each submission.
+	// Phase, deadline, and the participant list live on the base record.
+	// Dealer parts, verifications, and complaints stay unread.
 	epochBLSData, err := ms.GetEpochBLSDataBase(ctx, msg.EpochId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get epoch %d BLS data: %w", msg.EpochId, err)
@@ -54,6 +50,8 @@ func (ms msgServer) SubmitDealerPart(goCtx context.Context, msg *types.MsgSubmit
 		return nil, fmt.Errorf("creator %s is not a participant in epoch %d", msg.Creator, msg.EpochId)
 	}
 
+	// A pre-split base record may still carry this slot inline. Current
+	// submissions are stored only under the sender's sub-key.
 	alreadySubmitted, err := ms.HasSubmittedDealerPart(ctx, msg.EpochId, &epochBLSData, participantIndex)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check dealer part for epoch %d participant %d: %w", msg.EpochId, participantIndex, err)
