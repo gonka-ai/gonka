@@ -118,13 +118,13 @@ For the testnet variables use the information below (seed host `xj7-5.s.filfox.i
 
 ```bash
 # Warm ML operational key name (created on the server in step 14 — not the offline cold key).
-export KEY_NAME="new-joiner-52095"
+export KEY_NAME="new-joiner-18215"
 export KEYRING_PASSWORD="12345678"
 export API_PORT="8000"
 # Must be unique on chain — query the seed before choosing a port:
 # curl -sS "$NODE/v1/participants" | jq '.[] | select(.inferenceUrl | contains("<your-domain-url>"))'
-export PUBLIC_URL="http://xj7-5.s.filfox.io:19242"
-export P2P_EXTERNAL_ADDRESS="tcp://xj7-5.s.filfox.io:19241"
+export PUBLIC_URL="http://xj7-5.s.filfox.io:19250"
+export P2P_EXTERNAL_ADDRESS="tcp://xj7-5.s.filfox.io:19249"
 export ACCOUNT_PUBKEY="<your-account-pub-key-from-previous-step>"
 export NODE_CONFIG="./node-config.json"
 export HF_HOME="/srv/dai/cache/"
@@ -133,7 +133,7 @@ export SEED_NODE_RPC_URL="http://xj7-5.s.filfox.io:19242/chain-rpc/"
 # Seed P2P is the seed host's published CometBFT P2P port (18221 → 19241), not :5000.
 export SEED_NODE_P2P_URL="tcp://xj7-5.s.filfox.io:19241"
 export BEACON_STATE_URL="https://sepolia.checkpoint-sync.ethpandaops.io"
-export DAPI_API__POC_CALLBACK_URL="http://172.18.114.132:9100"
+export DAPI_API__POC_CALLBACK_URL="http://172.18.114.125:9100"
 export DAPI_CHAIN_NODE__URL="http://node:26657"
 export DAPI_CHAIN_NODE__P2P_URL="http://node:26656"
 export RPC_SERVER_URL_1="http://xj7-5.s.filfox.io:19242/chain-rpc/"
@@ -145,7 +145,7 @@ export KEYRING_BACKEND="file"
 
 # ML node image — pin for Ampere/CUDA 12.9 hosts (e.g. filfox RTX 3090).
 # Default compose may point at a newer CUDA 13 tag that will not run on this GPU.
-export MLNODE_IMAGE="ghcr.io/gonka-ai/mlnode:3.0.12-post4"
+export MLNODE_IMAGE="ghcr.io/gonka-ai/mlnode:4.0.0-sigma2"
 
 # Observability (docs/observability/observability-overview.md)
 # Jaeger and Grafana UIs are disabled by default. Set credentials below first,
