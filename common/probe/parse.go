@@ -11,14 +11,24 @@ import (
 // Unix ms for ~2001..~2286. Values in this band in an *_unix_ns / *-Ns field
 // are almost certainly milliseconds mislabeled as nanoseconds.
 const (
-	unixMilliMin int64 = 1_000_000_000_000      // ~2001-09-09
-	unixMilliMax int64 = 10_000_000_000_000     // ~2286-11-20
+	unixMilliMin int64 = 1_000_000_000_000  // ~2001-09-09
+	unixMilliMax int64 = 10_000_000_000_000 // ~2286-11-20
 )
 
-// pingJSON uses pointers so absent/null timestamps are distinct from zero.
+// pingJSON uses pointers so absent and null timestamps stay distinct from a
+// present number. A present 0 is still unset: see unixNsOrUnset.
 type pingJSON struct {
 	RecvUnixNs *int64 `json:"recv_unix_ns"`
 	SendUnixNs *int64 `json:"send_unix_ns"`
+}
+
+// unixNsOrUnset treats 0 as an unset timestamp. Unix epoch is not a wall clock
+// in this contract, and encoding/json emits 0 for an int64 the server never set.
+func unixNsOrUnset(n int64) (int64, bool) {
+	if n == 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv, hasSend bool, err error) {
@@ -27,20 +37,24 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 		if perr != nil {
 			return 0, 0, false, false, fmt.Errorf("probe: parse %s: %w", HeaderServerRecvNs, perr)
 		}
-		if err := rejectMillisAsNanos(n); err != nil {
-			return 0, 0, false, false, err
+		if n, ok := unixNsOrUnset(n); ok {
+			if err := rejectMillisAsNanos(n); err != nil {
+				return 0, 0, false, false, err
+			}
+			recv, hasRecv = n, true
 		}
-		recv, hasRecv = n, true
 	}
 	if v := h.Get(HeaderServerSendNs); v != "" {
 		n, perr := strconv.ParseInt(v, 10, 64)
 		if perr != nil {
 			return 0, 0, false, false, fmt.Errorf("probe: parse %s: %w", HeaderServerSendNs, perr)
 		}
-		if err := rejectMillisAsNanos(n); err != nil {
-			return 0, 0, false, false, err
+		if n, ok := unixNsOrUnset(n); ok {
+			if err := rejectMillisAsNanos(n); err != nil {
+				return 0, 0, false, false, err
+			}
+			send, hasSend = n, true
 		}
-		send, hasSend = n, true
 	}
 	if hasRecv && hasSend {
 		if send < recv {
@@ -60,19 +74,23 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 	if jerr := json.Unmarshal(body, &pj); jerr != nil {
 		return 0, 0, false, false, nil // not JSON ping; ignore
 	}
-	hasRecv = pj.RecvUnixNs != nil
-	hasSend = pj.SendUnixNs != nil
+	if pj.RecvUnixNs != nil {
+		if n, ok := unixNsOrUnset(*pj.RecvUnixNs); ok {
+			recv, hasRecv = n, true
+		}
+	}
+	if pj.SendUnixNs != nil {
+		if n, ok := unixNsOrUnset(*pj.SendUnixNs); ok {
+			send, hasSend = n, true
+		}
+	}
 	if !hasRecv && !hasSend {
+		// Absent, null, or explicit 0 on both sides: no usable timestamps.
 		return 0, 0, false, false, nil
 	}
 	if !hasRecv || !hasSend {
 		// Partial JSON pairs are unusable for four-timestamp math.
 		return 0, 0, false, false, fmt.Errorf("probe: incomplete ping timestamp json")
-	}
-	recv, send = *pj.RecvUnixNs, *pj.SendUnixNs
-	if recv == 0 && send == 0 {
-		// Explicit zero pair: treat as no usable timestamps (Date fallback ok).
-		return 0, 0, false, false, nil
 	}
 	if err := rejectMillisAsNanos(recv); err != nil {
 		return 0, 0, false, false, err
