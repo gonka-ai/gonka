@@ -117,6 +117,7 @@ func (c *raceCoordinator) unreportedOutcome(attempt *liveAttempt) AttemptOutcome
 		Terminal:    TerminalUnclassified,
 	}
 	attempt.recordDeadlines(&outcome)
+	outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	return outcome
 }
 
@@ -153,7 +154,7 @@ func (attempt *liveAttempt) silentAtEnd(outcome AttemptOutcome, window time.Dura
 	return outcome.ContentChunks > 0 && attempt.completed.Sub(attempt.lastContent) >= window
 }
 
-// touchContent only moves the last content forward: a chunk offered late must not pull it behind a claim's release.
+// touchContent only moves the last content forward: a chunk offered late must not pull it behind a claim's release, since the held claim kept the host from writing and the silence window starts at the release.
 func (attempt *liveAttempt) touchContent(at time.Time) {
 	if at.After(attempt.lastContent) {
 		attempt.lastContent = at
@@ -163,7 +164,6 @@ func (attempt *liveAttempt) touchContent(at time.Time) {
 // writtenOffAt is when an attempt that never sent content stopped counting for the budget, or zero when it was not written off before it ended.
 func (c *raceCoordinator) writtenOffAt(attempt *liveAttempt) time.Time {
 	facts := c.escalationAttempt(attempt)
-	facts.Done = false
 	writeOffAt := c.deps.Policy.writeOffAt(&facts, c.escalationRequest())
 	if writeOffAt.IsZero() || attempt.completed.Before(writeOffAt) {
 		return time.Time{}
@@ -286,7 +286,6 @@ func (c *raceCoordinator) attemptRecord(attempt *liveAttempt) AttemptOutcome {
 	record.LaunchedAt = attempt.launchTime
 	record.NonceFinished = attempt.nonceFinished
 	record.FinishApplied = attempt.finishApplied
-	record.WrittenOffAt = c.writtenOffAt(attempt)
 	record.PhaseTransitionAborted = c.phaseAborted(attempt, record)
 	record.Terminal = c.racedTerminal(attempt, record)
 	return record

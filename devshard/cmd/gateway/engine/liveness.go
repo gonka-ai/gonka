@@ -6,13 +6,9 @@ import "time"
 type AttemptPhase uint8
 
 const (
-	// PhaseAwaiting has no content yet and is inside its content deadline plus the silence window.
 	PhaseAwaiting AttemptPhase = iota
-	// PhaseAnswering has content: crowned, holding a claim or suppressed.
 	PhaseAnswering
-	// PhaseWrittenOff has no content past its deadline plus the silence window; it runs on and may still win.
 	PhaseWrittenOff
-	// PhaseEnded is done.
 	PhaseEnded
 )
 
@@ -33,9 +29,9 @@ func (p EscalationPolicy) Phase(attempt *EscalationAttempt, request EscalationRe
 	return PhaseAwaiting
 }
 
-// writeOffAt is when an attempt that has sent no content stops counting, and is zero once it has content, is done or was never launched; a launched attempt not yet sent has one. A send or a receipt at or after the write-off it would otherwise have does not move it later.
+// writeOffAt is when an attempt that has sent no content stops counting, and is zero once it has content or was never launched; a launched attempt not yet sent has one. A send or a receipt at or after the write-off it would otherwise have does not move it later.
 func (p EscalationPolicy) writeOffAt(attempt *EscalationAttempt, request EscalationRequest) time.Time {
-	if attempt.Done || !attempt.FirstContent.IsZero() || attempt.ClockStart.IsZero() {
+	if !attempt.FirstContent.IsZero() || attempt.ClockStart.IsZero() {
 		return time.Time{}
 	}
 	if unsent := attempt.UnsentClockStart; unsent.Before(attempt.ClockStart) && !unsent.IsZero() {
@@ -63,14 +59,16 @@ func (p deadlinePlan) contenders(now time.Time) int {
 	return count
 }
 
-// budgetSpent is the one place the seat count and the started-attempt cap are read.
-func (p deadlinePlan) budgetSpent(now time.Time) bool {
-	return p.contenders(now) >= p.Budget || len(p.Attempts) >= p.Limit
-}
+func (p deadlinePlan) seatsFull(now time.Time) bool { return p.contenders(now) >= p.Budget }
+
+func (p deadlinePlan) capReached() bool { return len(p.Attempts) >= p.Limit }
+
+// budgetSpent reports whether no further attempt may start: every seat is held or the started-attempt cap is reached.
+func (p deadlinePlan) budgetSpent(now time.Time) bool { return p.seatsFull(now) || p.capReached() }
 
 // writeOff is the next instant a silent attempt gives up its seat, and is zero unless that could let an escalation through.
 func (p deadlinePlan) writeOff(now time.Time) time.Time {
-	if p.picking() || p.detached() || p.crowned() || p.RetryRuledOut || len(p.Attempts) >= p.Limit || p.contenders(now) < p.Budget {
+	if p.disarmedOutsideBudget() || p.capReached() || !p.seatsFull(now) {
 		return time.Time{}
 	}
 	var earliest time.Time
