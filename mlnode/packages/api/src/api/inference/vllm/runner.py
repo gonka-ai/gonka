@@ -34,6 +34,7 @@ _HEARTBEAT_SERIES = (
     ("iteration_tokens_total_count", sum),
     ("num_requests_running", max),
     ("num_requests_waiting", max),
+    ('num_requests_waiting_by_reason\\{[^}]*reason="deferred"', max),
 )
 
 
@@ -57,11 +58,11 @@ def _scrape_heartbeat(host: str, port: int):
         txt = response.text
     except requests.exceptions.ConnectTimeout:
         # Saturation, not death: the caller's grace window decides.
-        return None, None, None
+        return (None,) * len(_HEARTBEAT_SERIES)
     except requests.ConnectionError:
         raise
     except Exception:
-        return None, None, None
+        return (None,) * len(_HEARTBEAT_SERIES)
     values = []
     for name, reduce_fn in _HEARTBEAT_SERIES:
         try:
@@ -80,7 +81,7 @@ def _scrape_heartbeats(host: str, ports: list[int]):
 
 
 def _heartbeat_verdict(
-    port: int, st: dict, iters, running, waiting, now: float, grace: int
+    port: int, st: dict, iters, running, waiting, deferred, now: float, grace: int
 ) -> bool:
     """Advance one replica's heartbeat state and return its liveness."""
     if grace <= 0:
@@ -93,7 +94,9 @@ def _heartbeat_verdict(
         st.update(ts=now, iter=iters, hung=0, seen=True)
         return True
 
-    idle = complete and running == 0 and waiting == 0
+    # Deferred requests (e.g. a structured-output grammar still compiling) cannot
+    # be scheduled yet, so they are not work the engine is failing to do.
+    idle = complete and running == 0 and waiting - (deferred or 0) <= 0
     progressed = iters is not None and iters != st["iter"]
     if idle or progressed:
         st["ts"] = now
@@ -109,13 +112,14 @@ def _heartbeat_verdict(
     if st["hung"] >= HANG_CONSECUTIVE:
         logger.error(
             "vLLM instance on port %s: scheduler heartbeat frozen >%ss "
-            "over %d consecutive checks with running=%s waiting=%s -- "
+            "over %d consecutive checks with running=%s waiting=%s deferred=%s -- "
             "reporting unhealthy for restart",
             port,
             grace,
             st["hung"],
             running,
             waiting,
+            deferred,
         )
         return False
     return True
@@ -369,13 +373,13 @@ class VLLMRunner(IVLLMRunner):
             except requests.ConnectionError:
                 return False
 
-            for port, (iters, running, waiting) in scrapes.items():
+            for port, (iters, running, waiting, deferred) in scrapes.items():
                 st = self._hb.setdefault(
                     port,
                     {"ts": now, "iter": None, "hung": 0, "seen": False},
                 )
                 ok = _heartbeat_verdict(
-                    port, st, iters, running, waiting, now, grace
+                    port, st, iters, running, waiting, deferred, now, grace
                 )
                 healthy = healthy and ok
             return healthy
