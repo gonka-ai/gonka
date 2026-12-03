@@ -65,6 +65,57 @@ func TestMsgUpdateParams(t *testing.T) {
 	}
 }
 
+// A params update replaces the whole fee tree. One that drops the WASM or IBC
+// group passes Params.Validate and would switch those transactions off.
+func TestMsgUpdateParamsRequiresWasmAndIbcGroups(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	original := types.DefaultParams()
+	require.NoError(t, k.SetParams(ctx, original))
+
+	without := func(name string) types.Params {
+		params := types.DefaultParams()
+		kept := make([]*types.FeeGroup, 0, len(params.FeeParams.Groups))
+		for _, group := range params.FeeParams.Groups {
+			if group.Name != name {
+				kept = append(kept, group)
+			}
+		}
+		params.FeeParams.Groups = kept
+		return params
+	}
+	noTree := types.DefaultParams()
+	noTree.FeeParams = nil
+
+	for _, tc := range []struct {
+		name   string
+		params types.Params
+		want   string
+	}{
+		{name: "no wasm group", params: without(types.FeeGroupWasm), want: `fee_params.groups["wasm"] is required`},
+		{name: "no ibc group", params: without(types.FeeGroupIBC), want: `fee_params.groups["ibc"] is required`},
+		{name: "no fee tree", params: noTree, want: `fee_params.groups["wasm"] is required`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, tc.params.Validate(), "the tree alone is valid: old handlers and old exports still read it")
+			msg := &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: tc.params}
+			require.ErrorContains(t, msg.ValidateBasic(), tc.want)
+			_, err := ms.UpdateParams(ctx, msg)
+			require.ErrorContains(t, err, tc.want)
+			stored, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			require.Equal(t, original, stored, "rejected update must not change live params")
+		})
+	}
+
+	// Turning the price off keeps the group, so it is accepted.
+	free := types.DefaultParams()
+	free.FeeParams.EnabledFeeGroups = []string{types.FeeGroupEpoch, types.FeeGroupCosmos}
+	msg := &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: free}
+	require.NoError(t, msg.ValidateBasic())
+	_, err := ms.UpdateParams(ctx, msg)
+	require.NoError(t, err)
+}
+
 func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 	k, ms, ctx := setupMsgServer(t)
 	original := types.DefaultParams()

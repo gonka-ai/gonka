@@ -18,8 +18,9 @@ import (
 func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.MsgSubmitVerificationVector) (*types.MsgSubmitVerificationVectorResponse, error) {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 
-	// Retrieve EpochBLSData for the requested epoch
-	epochBLSData, err := ms.GetEpochBLSData(sdkCtx, msg.EpochId)
+	// Phase, deadline, and the participant list live on the base record. The
+	// dealer parts, submissions, and complaints are loaded after these checks.
+	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
 			return nil, status.Error(codes.NotFound, fmt.Sprintf("no DKG data found for epoch %d", msg.EpochId))
@@ -49,6 +50,20 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 
 	if participantIndex == -1 {
 		return nil, status.Error(codes.PermissionDenied, fmt.Sprintf("address %s is not a participant in epoch %d", msg.Creator, msg.EpochId))
+	}
+
+	// A repeat is rejected on the sender's own sub-key, before the scans.
+	ownSubmission, err := ms.GetVerificationSubmission(sdkCtx, msg.EpochId, uint32(participantIndex))
+	if err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get verification submission for epoch %d: %v", msg.EpochId, err))
+	}
+	if ownSubmission != nil && len(ownSubmission.DealerValidity) > 0 {
+		return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("participant %s has already submitted verification vector for epoch %d", msg.Creator, msg.EpochId))
+	}
+
+	epochBLSData, err = ms.loadEpochBLSDataSubKeys(sdkCtx, msg.EpochId, epochBLSData)
+	if err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
 	}
 
 	// Verify participant has not already submitted verification using dealer_validity length
