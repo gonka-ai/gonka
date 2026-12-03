@@ -1506,8 +1506,13 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		StartedAtHeight:    anchor.Height,
 		StartedAtBlockHash: append([]byte(nil), anchor.Hash...),
 	}
+	// A start is not dated before the floor it copies: the refusal deadline and
+	// the proof window count from this anchor, and an earlier date would let
+	// verifiers vote without asking the executor. The floor time is journaled,
+	// so every replica records the same value.
 	if msg.ObservedTimeMs > 0 {
-		rec.StartedAtTimeMs = msg.ObservedTimeMs
+		rec.StartedAtTimeMs = max(msg.ObservedTimeMs, anchor.TimeMs)
+		sm.warnStartTimeAwayFromFloorLocked(msg, diffNonce, anchor, rec.StartedAtTimeMs)
 	}
 
 	sm.putInferenceLocked(msg.InferenceId, rec)

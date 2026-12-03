@@ -33,7 +33,7 @@ Do the steps in order. Each step’s test plan gates the next. Update the status
   2. **Map already has** `(height, hash)` and `map.time != stamp.time` → **reject** that compose or apply (known disagreement).
   3. **Map fills later** (poller) and then disagrees with an already-accepted stamp / floor time → **warn only** (stand-in for a future dispute). Do not rewind the log.
 - **Who fills at compose.** Prefer the local map when it has the row. On map miss, still compose: take `observed_time_ms` from the same optimistic source already used for the height (e.g. carried floor stamp time, or the block event that raised the tip)—never wait for the map.
-- **Record fields.** On start/confirm apply, copy `observed_time_ms` into `InferenceRecord.StartedAtTimeMs` / `ConfirmedAtTimeMs`. For the new protocol these slots are **carried chain times**, not wall clock. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as today.
+- **Record fields.** On start/confirm apply, copy `observed_time_ms` into `InferenceRecord.StartedAtTimeMs` / `ConfirmedAtTimeMs`. For the new protocol these slots are **carried chain times**, not wall clock. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as today. A start is not dated before the floor it copies: when `observed_time_ms` is earlier than the carried time of that floor point, the record takes the floor's time. The refusal deadline and the refusal proof window count from this anchor, so an earlier date would let verifiers vote without asking the executor.
 - **`time(F)`.** Taken from the stamp that raised the floor to that `(height, hash)`, stored beside the floor point. No map lookup at seal/drain.
 - **Timeout apply stays votes-only.** Unchanged by this plan.
 - **Verifier `AnswerWait` stays.** Local policy for answering challenges; not apply.
@@ -140,7 +140,7 @@ On apply of stamped messages (all current protocol tags that carry the field), u
 
 1. Existing height/hash height-sync checks unchanged.
 2. If `observed_time_ms > 0`:
-   - **Start:** set `rec.StartedAtTimeMs = msg.ObservedTimeMs` (carried chain time).
+   - **Start:** set `rec.StartedAtTimeMs` to the later of `msg.ObservedTimeMs` and the carried time of the floor point the start copies. Both are journaled, so replicas agree. A zero `msg.ObservedTimeMs` stays zero.
    - **Confirm:** set `rec.ConfirmedAtTimeMs = msg.ObservedTimeMs`.
    - Heartbeat / ack / finish: do not need inference record fields; their times feed the floor index in [step 4](#step-4-floor-index-stores-timef-from-the-stamp-that-set-it).
 3. **Map miss** for `(height, hash)` → **autotrust** the carried time; apply continues. No wait, no `ErrHeaderPending`, no warn required for the miss itself.

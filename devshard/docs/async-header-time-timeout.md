@@ -51,7 +51,7 @@ A lookup reads the map. It does not call out. A missing entry means "this proces
 
 ## Messages that carry a stamp and do not wait
 
-> **Superseded for stamp times:** every height stamp now also carries `observed_time_ms` ([stamped-block-time-plan.md](stamped-block-time-plan.md)). Compose fills it from the map or an optimistic candidate (floor/tip); apply copies it onto the record. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as before.
+> **Superseded for stamp times:** every height stamp now also carries `observed_time_ms` ([stamped-block-time-plan.md](stamped-block-time-plan.md)). Compose fills it from the map or an optimistic candidate (floor/tip); apply copies it onto the record, except that a start is never dated before the floor it copies. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as before.
 
 ### Gateway, `MsgStartInference`
 

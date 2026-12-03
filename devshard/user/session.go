@@ -901,6 +901,11 @@ func (s *Session) diffRangeLocked(from, to uint64) ([]types.Diff, error) {
 	return s.appendRetainedLocked(out, from, to), nil
 }
 
+// DiffsAbove returns the composed diffs above nonce in order, reading the ones no longer retained from the store.
+func (s *Session) DiffsAbove(nonce uint64) ([]types.Diff, error) {
+	return s.diffRange(nonce+1, s.PublishedNonce())
+}
+
 // diffRange is diffRangeLocked with the store read done after s.mu is
 // released. A nonce below the retained suffix was persisted before it was
 // retained and is never rewritten, so that read needs no lock. A failed
@@ -4518,20 +4523,18 @@ func (s *Session) HandleTimeout(ctx context.Context, nonce uint64, sendTime time
 	}
 }
 
-// TimeoutCheck is one pass over a nonce, with no sleep. Ready means the vote
-// may be posted. AwaitFloor means the record is open and the floor has not
-// reached its mark. Handoff means a refusal's queued confirm started the
+// TimeoutCheck is one pass over a nonce, with no sleep. Ready means the record
+// is open for a vote; TimeoutDeadline says whether it is due. Handoff means a refusal's queued confirm started the
 // record, so the refusal is not voted. Otherwise Skipped says why, and Err is
 // set when the pass itself failed.
 type TimeoutCheck struct {
-	Ready      bool
-	AwaitFloor bool
-	Handoff    bool
-	Skipped    TimeoutResult
-	Err        error
+	Ready   bool
+	Handoff bool
+	Skipped TimeoutResult
+	Err     error
 }
 
-// TimeoutReady reports whether a timeout of kind may be voted for nonce. It
+// TimeoutReady reports whether nonce is still open for a timeout of kind. It
 // does not sleep and it does not push the floor. A refusal with a queued
 // confirm publishes that confirm; once the record is Started the refusal is a
 // hand-off, not a vote.
@@ -4571,34 +4574,7 @@ func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.Tim
 			return TimeoutCheck{Handoff: true, Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailConfirmedBeforeVote}}
 		}
 	}
-	if s.awaitingFloor(nonce, kind) || s.floorTimeUnknown(nonce, kind) {
-		if err := ctx.Err(); err != nil {
-			return TimeoutCheck{Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, Err: err}
-		}
-		return TimeoutCheck{AwaitFloor: true}
-	}
 	return TimeoutCheck{Ready: true}
-}
-
-// floorTimeUnknown reports that this kind's mark cannot be read because the
-// floor's block time is not known yet. A vote waits, as it does on the wall
-// fallback, instead of being posted early.
-func (s *Session) floorTimeUnknown(nonce uint64, kind types.TimeoutReason) bool {
-	if s.sm == nil || !s.sm.Config().HeightsyncTimeoutClock {
-		return false
-	}
-	rec, ok := s.sm.GetInference(nonce)
-	if !ok {
-		return false
-	}
-	switch {
-	case rec.Status == types.StatusPending && kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED:
-	case rec.Status == types.StatusStarted && kind == types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
-	default:
-		return false
-	}
-	_, err := s.sm.TimeoutRemaining(nonce, kind)
-	return err != nil
 }
 
 func (s *Session) queuedConfirm(nonce uint64) bool {
@@ -4655,7 +4631,7 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 		switch {
 		case check.Handoff:
 			continue
-		case check.Err != nil || !check.Ready && !check.AwaitFloor:
+		case check.Err != nil || !check.Ready:
 			return 0, false, check.Skipped, check.Err
 		case check.Ready && !deadlineNotReached(reasonLabel, deadline):
 			return kind, true, TimeoutResult{}, nil
@@ -4705,20 +4681,6 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 			// Applied receipt: the executor now owes a finish. Keep waiting here
 			// for the execution deadline so barrier holders never see this sleep.
 			continue
-		}
-		if s.awaitingFloor(nonce, reason) {
-			if err := s.DriveTimeoutFloor(ctx); err != nil {
-				if ctx.Err() != nil {
-					return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
-				}
-				logging.Stage(ctx, "timeout_floor_round_failed", logFields("error", err)...)
-			}
-			if s.awaitingFloor(nonce, reason) {
-				if !sleepUntilDeadlineWithHeartbeat(ctx, time.Now().Add(s.timeoutFloorRoundInterval()), nil, nil) {
-					return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
-				}
-				continue
-			}
 		}
 		// A queued confirm (not yet Started) ends the refusal wait; VoteTimeout
 		// reports confirmed_before_vote. Do not treat that as an execution wait.
@@ -5064,6 +5026,25 @@ func (s *Session) refusalDeadlineFor(nonce uint64, sendTime time.Time, rec types
 	return deadline
 }
 
+// OpenVoteDeadline is when a timeout of kind may first be voted for nonce, read
+// from that vote's own clock: a queued confirm does not move a refusal to the
+// execution deadline. It publishes nothing. open is false when the record no
+// longer takes that vote.
+func (s *Session) OpenVoteDeadline(nonce uint64, kind types.TimeoutReason) (deadline time.Time, open bool) {
+	rec, tracked := s.sm.GetInference(nonce)
+	if !tracked || rec.Status != types.StatusPending && rec.Status != types.StatusStarted {
+		return time.Time{}, false
+	}
+	if kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED {
+		if rec.Status != types.StatusPending {
+			return time.Time{}, false
+		}
+		return s.refusalDeadlineFor(nonce, time.Time{}, rec), true
+	}
+	_, deadline = s.TimeoutDeadline(nonce, time.Time{})
+	return deadline, true
+}
+
 // clockMismatchKey is one gateway mismatch sample: a nonce and a timeout kind.
 type clockMismatchKey struct {
 	nonce uint64
@@ -5172,33 +5153,17 @@ func legacyShadowStamp(snap legacyShadowSnap) (stampMs int64, missing bool) {
 // not open the challenge. TimeoutDeadline calls this only when
 // HeightsyncTimeoutClock is set. Caller holds s.mu.
 func (s *Session) refusalDeadlineLocked(nonce uint64, sendTime time.Time, rec types.InferenceRecord, refusalTimeoutSeconds int64) time.Time {
-	interval := timeoutInterval(refusalTimeoutSeconds)
-	now := time.Now()
-	wallUnix := int64(0)
-	if !sendTime.IsZero() {
-		wallUnix = sendTime.Unix()
-	} else if rec.StartedAt > 0 {
-		wallUnix = rec.StartedAt
+	startMs, ok := rec.StartedAtTimeMs, rec.StartedAtTimeMs > 0
+	if !ok {
+		startMs, ok = s.startedHeightTimeLocked(rec)
 	}
-	startMs, ok := s.startedHeightTimeLocked(rec)
-	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
-		HeightsyncTimeoutClock: true,
-		Reason:                 headertime.KindRefused,
-		Now:                    now,
-		WallAnchor:             wallUnix,
-		StampTimeMs:            startMs,
-		StampMissing:           !ok,
-		StampHeight:            rec.StartedAtHeight,
-		Interval:               interval,
-		Caller:                 headertime.CallerGateway,
-	})
-	return deadline
+	return s.chainDeadlineLocked(startMs, ok, timeoutInterval(refusalTimeoutSeconds), time.Now())
 }
 
-// executionDeadlineLocked is the header-mode gateway execution trigger.
-// Active is stamp Decide. A carried ConfirmedAtTimeMs wins over the map.
-// A stamp miss wakes on the feed poll; confirmed_at is only the feed-behind
-// log, not Active due. TimeoutDeadline calls this only when
+// executionDeadlineLocked is the header-mode gateway execution trigger: the
+// carried confirm time plus the window, judged on the chain clock. A confirm
+// with no known time does not open, and is logged as feed behind once the local
+// confirm wall has passed. TimeoutDeadline calls this only when
 // HeightsyncTimeoutClock is set. Caller holds s.mu.
 func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecord, outcome *nonceOutcome, now time.Time) time.Time {
 	interval := timeoutInterval(s.sm.Config().ExecutionTimeout)
@@ -5208,33 +5173,13 @@ func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecor
 		confirmedMs = rec.ConfirmedAtTimeMs
 		ok = true
 	}
-	wallUnix := rec.ConfirmedAt
-	if wallUnix <= 0 && outcome != nil {
-		wallUnix = outcome.confirmedAt
-	}
-	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
-		HeightsyncTimeoutClock: true,
-		Reason:                 headertime.KindExecution,
-		Now:                    now,
-		WallAnchor:             wallUnix,
-		StampTimeMs:            confirmedMs,
-		StampMissing:           !ok,
-		StampHeight:            rec.ConfirmedAtHeight,
-		Interval:               interval,
-		Caller:                 headertime.CallerGateway,
-	})
+	deadline := s.chainDeadlineLocked(confirmedMs, ok, interval, now)
 	if ok {
 		return deadline
 	}
-	// Stamp miss: Due wakes on FeedPoll. Stretch that wake while the local
-	// confirm wall has not yet passed, and log feed-behind once it has.
-	// The wall instant does not open the challenge.
-	confirmedAt := int64(0)
-	if outcome != nil {
+	confirmedAt := rec.ConfirmedAt
+	if outcome != nil && outcome.confirmedAt > 0 {
 		confirmedAt = outcome.confirmedAt
-	}
-	if confirmedAt <= 0 {
-		confirmedAt = wallUnix
 	}
 	if outcome != nil && confirmedWallPast(confirmedAt, interval, now) && !outcome.feedBehindLogged {
 		outcome.feedBehindLogged = true
@@ -5245,17 +5190,7 @@ func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecor
 			"detail", "gateway block feed is behind the chain",
 		)
 	}
-	wake := headertime.FeedPoll
-	if confirmedAt > 0 && !confirmedWallPast(confirmedAt, interval, now) {
-		until := time.Until(time.Unix(confirmedAt, 0).Add(interval))
-		if until > wake {
-			wake = until
-		}
-	}
-	if wake <= 0 {
-		wake = headertime.FeedPoll
-	}
-	return now.Add(wake)
+	return deadline
 }
 
 // noteTimeoutClockEvalLocked records a legacy wall/stamp due mismatch once per
@@ -5414,6 +5349,39 @@ func legacyTimeoutDuration(timeoutSeconds int64) time.Duration {
 	return d
 }
 
+// chainDeadlineLocked turns the header clock into a wake instant. The chain's
+// now is the later of the floor's block time and the newest block in the header
+// map, so a floor that lags does not hold the vote and the wall clock does not
+// open it. A due anchor answers an instant already past; otherwise the wait
+// wakes after what the chain still lacks, and no sooner than a feed poll.
+// Caller holds s.mu.
+func (s *Session) chainDeadlineLocked(anchorMs int64, anchored bool, window time.Duration, now time.Time) time.Time {
+	chainMs := s.chainNowMs()
+	if !anchored || anchorMs <= 0 || chainMs <= 0 {
+		return now.Add(headertime.FeedPoll)
+	}
+	elapsed := time.Duration(max(chainMs-anchorMs, 0)) * time.Millisecond
+	if chainMs >= anchorMs && elapsed >= window {
+		return now.Add(-time.Millisecond)
+	}
+	return now.Add(max(window-elapsed, headertime.FeedPoll))
+}
+
+// chainNowMs is the later of the floor's block time and the newest block time
+// the header map holds. Zero when neither is known.
+func (s *Session) chainNowMs() int64 {
+	now, err := s.sm.TimeoutFloorMs()
+	if err != nil {
+		now = 0
+	}
+	if headers, ok := s.sm.HeaderTimes().(interface{ LatestStored() (uint64, int64, bool) }); ok {
+		if _, latest, known := headers.LatestStored(); known {
+			now = max(now, latest)
+		}
+	}
+	return now
+}
+
 // timeoutInterval converts a protocol timeout in seconds. A value that does
 // not fit in a Duration saturates instead of wrapping into the past.
 func timeoutInterval(seconds int64) time.Duration {
@@ -5438,30 +5406,6 @@ func refusalPast(now, deadline time.Time) bool {
 // places a not-yet result in the future and a due result in the past.
 func deadlineNotReached(_ string, deadline time.Time) bool {
 	return time.Now().Before(deadline)
-}
-
-func (s *Session) awaitingFloor(nonce uint64, reason types.TimeoutReason) bool {
-	if s.sm == nil || !s.sm.Config().HeightsyncTimeoutClock {
-		return false
-	}
-	rec, ok := s.sm.GetInference(nonce)
-	if !ok {
-		return false
-	}
-	switch {
-	case rec.Status == types.StatusPending && reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED:
-		s.mu.Lock()
-		confirmed := s.pendingConfirmLocked(nonce) != nil
-		s.mu.Unlock()
-		if confirmed {
-			return false
-		}
-	case rec.Status == types.StatusStarted && reason == types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
-	default:
-		return false
-	}
-	remaining, err := s.sm.TimeoutRemaining(nonce, reason)
-	return err == nil && remaining > 0
 }
 
 // timeoutUnarmed reports that this inference can never grow a timeout.

@@ -325,6 +325,30 @@ func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, h
 	}
 }
 
+// warnStartTimeAwayFromFloorLocked reports a start dated away from the floor it
+// copies. A gateway composes the floor's own time, so a difference is evidence
+// for a later dispute: the diff at nonce holds the signed start time, and the
+// diff at floor_nonce holds the host stamp that set the floor time. Warn only.
+// Caller holds sm.mu.
+func (sm *StateMachine) warnStartTimeAwayFromFloorLocked(msg *types.MsgStartInference, nonce uint64, floor heightsync.FloorPoint, recordedMs int64) {
+	if floor.TimeMs <= 0 || msg.ObservedTimeMs == floor.TimeMs {
+		return
+	}
+	logging.Warn("start is not dated at the floor it copies",
+		"subsystem", "state",
+		"escrow_id", sm.state.EscrowID,
+		"nonce", nonce,
+		"inference_id", msg.InferenceId,
+		"floor_height", floor.Height,
+		"floor_hash", hex.EncodeToString(floor.Hash),
+		"floor_nonce", floor.Nonce,
+		"floor_author_slot", floor.Author,
+		"start_time_ms", msg.ObservedTimeMs,
+		"floor_time_ms", floor.TimeMs,
+		"recorded_time_ms", recordedMs,
+	)
+}
+
 // wireHeaderStampWatch installs a Watch callback that warns on deferred map
 // disagrees. Cancel runs outside sm.mu.
 func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {

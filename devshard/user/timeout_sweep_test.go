@@ -119,8 +119,8 @@ func startedNonceAged(t *testing.T, session *Session, hosts []*signing.Secp256k1
 // Test flow:
 //  1. Attach a sink, then confirm a nonce at the current floor.
 //  2. Assert the confirm handed the nonce to the sink.
-//  3. Assert an execution vote is not ready: the floor has not reached the mark.
-func TestAConfirmRegistersTheNonceAndAVoteInsideItsMarkIsNotReady(t *testing.T) {
+//  3. Assert the record is open and the execution deadline is still ahead.
+func TestAConfirmRegistersTheNonceAndAVoteInsideItsWindowIsNotDue(t *testing.T) {
 	session, hosts, rig := setupSweepSession(t, true)
 	sink := &recordingSink{}
 	session.AttachTimeoutSink(sink)
@@ -135,8 +135,9 @@ func TestAConfirmRegistersTheNonceAndAVoteInsideItsMarkIsNotReady(t *testing.T) 
 	}
 	require.True(t, handed, "a confirm registers the nonce with the schedule")
 	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-	require.True(t, check.AwaitFloor, "a vote inside its mark is not posted")
-	require.False(t, check.Ready)
+	require.True(t, check.Ready)
+	_, deadline := session.TimeoutDeadline(nonce, time.Now())
+	require.True(t, deadline.After(time.Now()), "a vote inside its window is not due")
 	record, tracked := session.sm.GetInference(nonce)
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, record.Status)

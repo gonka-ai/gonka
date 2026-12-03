@@ -73,13 +73,19 @@ func TestTimeoutDeadlineReadsTheConfirmedHeightAfterARestart(t *testing.T) {
 	exec := time.Duration(session.sm.Config().ExecutionTimeout) * time.Second
 	headers := &countingHeaders{}
 	session.StateMachine().SetHeaderTimes(headers)
-	stamp := time.Now().Add(-exec + time.Millisecond)
-	setConfirmedHeightTime(t, session, headers, nonce, stamp.UnixMilli())
+	record, tracked := session.sm.GetInference(nonce)
+	require.True(t, tracked)
+	anchor := record.ConfirmedAtTimeMs
+	if anchor <= 0 {
+		anchor = time.Now().UnixMilli()
+	}
+	setConfirmedHeightTime(t, session, headers, nonce, anchor)
+	headers.latest.Store(anchor + (exec - 5*time.Second).Milliseconds())
 
 	reason, deadline := session.TimeoutDeadline(nonce, time.Now())
 
 	require.Equal(t, "execution", reason, "the record carries the receipt this session forgot")
-	require.WithinDuration(t, time.UnixMilli(stamp.UnixMilli()).Add(exec), deadline, 20*time.Millisecond)
+	require.WithinDuration(t, time.Now().Add(5*time.Second), deadline, 200*time.Millisecond, "five seconds of chain time are left")
 	require.Positive(t, headers.storedCalls.Load())
 }
 
@@ -114,6 +120,13 @@ type countingHeaders struct {
 	blockGets   atomic.Int32
 	ms          atomic.Int64
 	byHeight    map[uint64]int64
+	latest      atomic.Int64
+}
+
+// LatestStored is the newest block the test says the chain has reached.
+func (c *countingHeaders) LatestStored() (uint64, int64, bool) {
+	latest := c.latest.Load()
+	return 1, latest, latest > 0
 }
 
 func (c *countingHeaders) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
@@ -253,14 +266,13 @@ func TestRefusalDeadlineRestoresFromTheHeaderMapAfterRestart(t *testing.T) {
 	require.True(t, deadline.After(time.Now()), "a map miss does not open the refusal")
 	require.False(t, session.timeoutUnarmed(nonce), "header_pending is not unarmed")
 
-	stamp := time.Now().Add(-refusal - time.Millisecond)
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: stamp.UnixMilli()}
+	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: rec.StartedAtTimeMs}
+	headers.latest.Store(rec.StartedAtTimeMs + (refusal + time.Millisecond).Milliseconds())
 	headers.calls.Store(0)
 
 	reason, deadline = session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
-	require.True(t, refusalPast(time.Now(), deadline), "map stamp past RefusalTimeout opens now")
-	require.Positive(t, headers.storedCalls.Load(), "restart refusal reads StoredAt")
+	require.True(t, refusalPast(time.Now(), deadline), "a newest block past RefusalTimeout opens now")
 
 	var opened atomic.Int32
 	for i := range session.clients {
@@ -309,24 +321,22 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 
 	reason, deadline := session.TimeoutDeadline(nonce, time.Now())
 	require.Equal(t, "execution", reason)
-	want := time.UnixMilli(stamp).Add(exec)
-	require.WithinDuration(t, want, deadline, 20*time.Millisecond)
-	require.False(t, refusalPast(want.Add(-time.Millisecond), want))
-	require.NotEqual(t, want.Add(TimeoutBuffer), deadline)
+	require.True(t, deadline.After(time.Now()), "the newest block is inside the window")
 
-	if time.Now().Add(time.Millisecond).Before(want) {
-		result, needsWait, err := session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-		require.NoError(t, err)
-		require.True(t, needsWait)
-		require.Equal(t, "skipped", result.Outcome)
-		require.Equal(t, "deadline_not_due", result.DetailReason)
-		require.Zero(t, opened.Load())
-	}
-	if d := time.Until(want); d > 0 {
-		time.Sleep(d + 15*time.Millisecond)
-	}
+	result, needsWait, err := session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	require.NoError(t, err)
+	require.True(t, needsWait)
+	require.Equal(t, "skipped", result.Outcome)
+	require.Equal(t, "deadline_not_due", result.DetailReason)
+	require.Zero(t, opened.Load())
+
+	rig.set(started.ConfirmedAtHeight + uint64(exec/time.Second) + 2)
+	require.Eventually(t, func() bool {
+		_, deadline := session.TimeoutDeadline(nonce, time.Now())
+		return !deadline.After(time.Now())
+	}, 5*time.Second, 10*time.Millisecond, "the newest block passes the window")
 	opened.Store(0)
-	result, _, _ := session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	result, _, _ = session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 	require.Positive(t, opened.Load())
 	require.Equal(t, "execution", result.Reason)
 	require.NotEqual(t, "skipped", result.Outcome)
@@ -343,7 +353,7 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	log.SetOutput(&logs)
 	defer log.SetOutput(prevLog)
 	opened.Store(0)
-	result, needsWait, err := session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	result, needsWait, err = session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 	require.NoError(t, err)
 	require.True(t, needsWait)
 	require.Equal(t, "skipped", result.Outcome)
@@ -363,11 +373,12 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	require.Zero(t, headers.awaited.Load(), "the gap did not call AwaitHeaderTimeMs")
 	require.Zero(t, headers.blockGets.Load(), "the gap did not call GetBlockHeader")
 
-	// Header-mode refusal needs a start stamp past RefusalTimeout (sendTime alone
-	// does not open). Seed the map for the pending nonce's start height.
+	// Header-mode refusal needs a newest block past the start plus RefusalTimeout
+	// (sendTime alone does not open).
 	pendingRec, ok := session.sm.GetInference(pending)
 	require.True(t, ok)
-	headers.byHeight = map[uint64]int64{pendingRec.StartedAtHeight: time.Now().Add(-refusal - time.Millisecond).UnixMilli()}
+	headers.byHeight = map[uint64]int64{pendingRec.StartedAtHeight: pendingRec.StartedAtTimeMs}
+	headers.latest.Store(pendingRec.StartedAtTimeMs + (refusal + time.Millisecond).Milliseconds())
 	headers.ms.Store(0)
 	session.StateMachine().SetHeaderTimes(headers)
 	opened.Store(0)

@@ -34,7 +34,6 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	closed := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	require.Equal(t, TimeoutDetailNonceClosed, closed.Skipped.DetailReason)
 	require.False(t, closed.Ready)
-	require.False(t, closed.AwaitFloor)
 
 	capped, _, _, _ := setupArmedSession(t, 3, 100000, 10)
 	cappedNonce := prepareNonce(t, capped)
@@ -113,28 +112,26 @@ func TestTimeoutReadyPublishesAQueuedConfirmAndHandsOff(t *testing.T) {
 }
 
 // Test flow:
-//  1. Ask TimeoutReady for a pending refusal whose floor has not reached the mark.
-//  2. Move the floor to the mark and ask again.
-//  3. Assert the first answer waits for the floor without sleeping, and the second is ready to vote.
-func TestTimeoutReadyWaitsForTheFloorAndDoesNotSleep(t *testing.T) {
+//  1. On the header clock, ask TimeoutReady for a pending refusal inside its window.
+//  2. Move the floor past the window and ask for the deadline again.
+//  3. Assert the record is ready without sleeping either time, and only the second deadline has passed.
+func TestTimeoutReadyLeavesTheDueQuestionToTheDeadline(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
 	config.HeightsyncTimeoutClock = true
 	session, _, _ := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100000, 10)
 	nonce := prepareNonce(t, session)
-	ctx := context.Background()
 
 	started := time.Now()
-	early := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.True(t, early.AwaitFloor)
-	require.False(t, early.Ready)
-	require.Less(t, time.Since(started), time.Second, "waiting for the floor does not sleep")
+	early := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	_, earlyDeadline := session.TimeoutDeadline(nonce, time.Now())
+	require.True(t, early.Ready)
+	require.True(t, earlyDeadline.After(time.Now()), "neither chain clock reached the window")
+	require.Less(t, time.Since(started), time.Second, "asking does not sleep")
 
 	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
-	due := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.True(t, due.Ready)
-	require.False(t, due.AwaitFloor)
-	require.NoError(t, due.Err)
+	_, dueDeadline := session.TimeoutDeadline(nonce, time.Now())
+	require.False(t, dueDeadline.After(time.Now()), "the floor passed the window")
 }
 
 // Test flow:

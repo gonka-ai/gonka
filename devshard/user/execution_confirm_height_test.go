@@ -86,57 +86,46 @@ func TestExecutionDeadlineRetriesUntilConfirmHeightIsStored(t *testing.T) {
 	session, src := confirmBelowFloor(t, stamp, false)
 	window := 5 * time.Second
 
-	// The row is not stored yet. Past the timeout, the sweep waits and does
-	// not open. It does not fetch.
+	// The row is not stored yet, so the confirm has no time: the wait polls the
+	// feed and does not open. It does not fetch.
 	now := stamp.Add(window + time.Second)
 	outcome := &nonceOutcome{confirmedAt: stamp.Unix()}
-	deadline := deadlineForConfirm(session, 102, now, outcome)
-	require.Equal(t, now.Add(executionFeedPoll), deadline)
+	require.Equal(t, now.Add(executionFeedPoll), deadlineForConfirm(session, 102, now, outcome))
 	require.True(t, outcome.feedBehindLogged)
 
+	// With the row stored, the newest block (one second after the confirm) is
+	// inside the window, whatever the wall clock says.
 	src.Observe(blocks.HashOnlyHeader(102, stamp, "mockchain", []byte{0xaa}), headertime.OriginDAPI, true)
+	require.Equal(t, now.Add(window-time.Second), deadlineForConfirm(session, 102, now, outcome))
 
-	// Inside the window the row is visible and the challenge stays closed.
-	inside := stamp.Add(time.Second)
-	require.Equal(t, stamp.Add(window), deadlineForConfirm(session, 102, inside, outcome))
-
-	// A wall clock exactly on time(height)+ExecutionTimeout is not due.
-	edge := stamp.Add(window)
-	require.Equal(t, edge.Add(time.Millisecond), deadlineForConfirm(session, 102, edge, outcome))
-
-	// One millisecond later the same row opens the challenge.
-	due := edge.Add(time.Millisecond)
-	require.Equal(t, due.Add(-time.Millisecond), deadlineForConfirm(session, 102, due, outcome))
+	// A block at time(height)+ExecutionTimeout opens the challenge.
+	src.Observe(blocks.HashOnlyHeader(110, stamp.Add(window), "mockchain", []byte{0xaa}), headertime.OriginDAPI, true)
+	require.Equal(t, now.Add(-time.Millisecond), deadlineForConfirm(session, 102, now, outcome))
 }
 
 func TestExecutionDeadlineUsesCarriedConfirmTime(t *testing.T) {
 	stamp := time.Unix(1_700_000_000, 0).UTC()
 	session, src := confirmBelowFloor(t, stamp, false)
 	window := 5 * time.Second
-	carried := stamp.UnixMilli()
 	rec := types.InferenceRecord{
-		Status: types.StatusStarted, ConfirmedAtHeight: 102, ConfirmedAtTimeMs: carried,
+		Status: types.StatusStarted, ConfirmedAtHeight: 102, ConfirmedAtTimeMs: stamp.UnixMilli(),
+	}
+	deadlineAt := func(now time.Time, outcome *nonceOutcome) time.Time {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		return session.executionDeadlineLocked(7, rec, outcome, now)
 	}
 
-	inside := stamp.Add(time.Second)
-	session.mu.Lock()
-	deadline := session.executionDeadlineLocked(7, rec, &nonceOutcome{}, inside)
-	session.mu.Unlock()
-	require.Equal(t, stamp.Add(window), deadline, "the carried confirm time is the deadline while the map has no row")
+	now := stamp.Add(window + time.Minute)
+	require.Equal(t, now.Add(window-time.Second), deadlineAt(now, &nonceOutcome{}),
+		"the carried confirm time is the anchor while the map has no row, and the wall clock does not open it")
 
-	due := stamp.Add(window + time.Millisecond)
+	src.Observe(blocks.HashOnlyHeader(110, stamp.Add(window), "mockchain", []byte{0xaa}), headertime.OriginDAPI, true)
 	outcome := &nonceOutcome{confirmedAt: stamp.Unix()}
-	session.mu.Lock()
-	deadline = session.executionDeadlineLocked(7, rec, outcome, due)
-	session.mu.Unlock()
-	require.Equal(t, due.Add(-time.Millisecond), deadline)
+	require.Equal(t, now.Add(-time.Millisecond), deadlineAt(now, outcome))
 	require.False(t, outcome.feedBehindLogged)
 	require.False(t, outcome.confirmTimeMismatchLogged)
 
 	src.Observe(blocks.HashOnlyHeader(102, stamp.Add(time.Hour), "mockchain", []byte{0xaa}), headertime.OriginDAPI, true)
-	session.mu.Lock()
-	deadline = session.executionDeadlineLocked(7, rec, outcome, due)
-	session.mu.Unlock()
-	require.Equal(t, due.Add(-time.Millisecond), deadline, "a later map row does not move the carried deadline")
-	require.True(t, outcome.confirmTimeMismatchLogged)
+	require.Equal(t, now.Add(-time.Millisecond), deadlineAt(now, outcome), "a later map row does not move the carried deadline")
 }

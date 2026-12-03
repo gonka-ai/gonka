@@ -124,7 +124,8 @@ func TestHeaderStampDueDoesNotShadowWall(t *testing.T) {
 	require.True(t, ok)
 	refusal := time.Duration(config.RefusalTimeout) * time.Second
 	headers := &countingHeaders{}
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: time.Now().Add(-refusal - time.Second).UnixMilli()}
+	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: rec.StartedAtTimeMs}
+	headers.latest.Store(rec.StartedAtTimeMs + (refusal + time.Second).Milliseconds())
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "refused")
@@ -389,10 +390,10 @@ func TestHeaderZeroSendTimeUsesStampMap(t *testing.T) {
 
 	reason, deadline := session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
-	require.True(t, deadline.After(time.Now()), "map miss does not open")
+	require.True(t, deadline.After(time.Now()), "the chain clock is inside the window")
 
-	stamp := time.Now().Add(-refusal - time.Millisecond)
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: stamp.UnixMilli()}
+	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: rec.StartedAtTimeMs}
+	headers.latest.Store(rec.StartedAtTimeMs + (refusal + time.Millisecond).Milliseconds())
 	reason, deadline = session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
 	require.True(t, refusalPast(time.Now(), deadline))

@@ -383,7 +383,7 @@ func (s *Session) floorGateStatus() HeightSeedStatus {
 		s.floorGateOpened.Store(true)
 	}
 	if !s.floorGateOpened.Load() {
-		if until := s.heightSeedGateUntil.Load(); until > 0 && time.Now().After(time.Unix(0, until)) {
+		if until := s.heightSeedGateUntil.Load(); until > 0 && !time.Now().Before(time.Unix(0, until)) {
 			st.State = HeightSeedStateMissed
 			return st
 		}
