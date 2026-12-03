@@ -50,10 +50,6 @@ func CreateUpgradeHandler(
 	disabledMsgs MsgDisableList,
 	icaHost ICAHostKeeper,
 ) upgradetypes.UpgradeHandler {
-	// Checked when the app is built, not at the upgrade height.
-	if disabledMsgs == nil || icaHost == nil {
-		panic("v0.2.17 upgrade needs the circuit breaker disable list and the ICA host keeper")
-	}
 	return func(ctx context.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
 

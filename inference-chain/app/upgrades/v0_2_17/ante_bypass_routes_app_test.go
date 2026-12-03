@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"cosmossdk.io/log"
+	upgradetypes "cosmossdk.io/x/upgrade/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -22,6 +23,7 @@ import (
 	"github.com/productscience/inference/app/upgrades/v0_2_17"
 	"github.com/productscience/inference/x/inference/epochgroup"
 	inferencemodule "github.com/productscience/inference/x/inference/module"
+	"github.com/productscience/inference/x/inference/types"
 )
 
 // These tests run the two route steps against the real app: its message
@@ -135,4 +137,40 @@ func TestRestrictICAHostMessages_WritesHostParams(t *testing.T) {
 	after := testApp.ICAHostKeeper.GetParams(ctx)
 	require.True(t, after.HostEnabled)
 	require.Equal(t, v0_2_17.ICAHostAllowMessages, after.AllowMessages)
+}
+
+// The app hands the handler its circuit breaker disable list and its
+// interchain account host keeper. This runs the handler the app registered,
+// through the upgrade keeper, so a wrong argument there fails here and not at
+// the upgrade height.
+func TestRegisteredHandler_RunsWithAppKeepers(t *testing.T) {
+	testApp, ctx := newRoutesTestApp(t)
+	require.True(t, testApp.UpgradeKeeper.HasHandler(v0_2_17.UpgradeName))
+
+	// State of the previous binary: PREFILL fields on the model, no scheme
+	// blocks, "*" on the interchain account host.
+	params := types.DefaultParams()
+	model := params.PocParams.Models[0]
+	prefill := model.Schemes[0]
+	model.SeqLen = prefill.SeqLen
+	model.StatTest = prefill.StatTest
+	model.DynamicCoefficient = prefill.DynamicCoefficient
+	model.Schemes = nil
+	require.NoError(t, testApp.InferenceKeeper.SetParams(ctx, params))
+	require.NoError(t, testApp.InferenceKeeper.SetEpoch(ctx, &types.Epoch{Index: 5, PocStartBlockHeight: 100}))
+	require.NoError(t, testApp.InferenceKeeper.EffectiveEpochIndex.Set(ctx, 5))
+	testApp.ICAHostKeeper.SetParams(ctx, icahosttypes.NewParams(true, []string{"*"}))
+	// Every module is at its current version, so no module migration runs.
+	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, testApp.ModuleManager.GetVersionMap()))
+
+	require.NoError(t, testApp.UpgradeKeeper.ApplyUpgrade(ctx, upgradetypes.Plan{
+		Name: v0_2_17.UpgradeName, Height: ctx.BlockHeight(),
+	}))
+
+	for _, typeURL := range v0_2_17.GroupProposalMsgTypes {
+		allowed, err := testApp.CircuitBreakerKeeper.IsAllowed(ctx, typeURL)
+		require.NoError(t, err)
+		require.False(t, allowed, typeURL)
+	}
+	require.Equal(t, v0_2_17.ICAHostAllowMessages, testApp.ICAHostKeeper.GetParams(ctx).AllowMessages)
 }

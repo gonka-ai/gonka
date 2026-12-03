@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	blstypes "github.com/productscience/inference/x/bls/types"
-	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -85,9 +84,4 @@ func TestRestrictICAHostMessages_ReplacesWildcard(t *testing.T) {
 	} {
 		require.False(t, icahosttypes.ContainsMsgType(allow, msg), sdk.MsgTypeURL(msg))
 	}
-}
-
-func TestCreateUpgradeHandler_PanicsWithoutRouteKeepers(t *testing.T) {
-	require.Panics(t, func() { CreateUpgradeHandler(nil, nil, keeper.Keeper{}, nil, &fakeICAHost{}) })
-	require.Panics(t, func() { CreateUpgradeHandler(nil, nil, keeper.Keeper{}, fakeDisableList{}, nil) })
 }
