@@ -96,6 +96,7 @@ type Result struct {
     Outcome Outcome
     Applied bool
     RetryAt time.Time
+    Next    *Action // a successor that takes this action's place
 }
 
 type Action struct {
@@ -147,6 +148,7 @@ func Flushing(ctx context.Context) bool
 **Outcomes.**
 
 - `Done` drops the action and calls `Tried` and `Settled`.
+- A result with `Next` puts the successor, with its own `Run`, in the action's place: `Tried` fires unless the outcome is `Wait`, and `Settled` stays on the entry until the successor leaves. A replacement registered while the action ran takes the place instead, and the successor is dropped. A run that must end with a callback carries it into the successor it builds (`registry/timeout_lane.go`, `RefusalRun`).
 - `Retry` calls `Tried` and runs it again at `RetryAt`, or `DriveEvery` from now.
 - `Wait` keeps it untried. With a `RetryAt` it runs again then. Without one it runs after the floor moves past what the schedule last saw.
 
@@ -189,7 +191,7 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
 | Execution vote failed | `Retry` at 1, 2, 4, … 15s ticks, capped at 128 |
 | Refusal judged and not applied | `Done`. The book is paid |
-| Refusal failed otherwise, escrow present | `Retry` at 30s, 60s, 120s, 240s; the fifth failure is `Done` and pays the book as given up |
+| Refusal failed otherwise, escrow present | `Retry` at 30s, 60s, 120s, 240s; the fifth failure is `Done` and pays the book as given up. While the floor is still below the record's refusal proof mark, the fifth failure chains a successor at that mark instead, and the book is paid when the last action of the chain returns `Done` (`registry/timeout_lane.go`, `RefusalRun`) |
 | Refusal, escrow gone | `Done` |
 
 The retry counter lives in the `Run` closure. A restart forgets it, as it forgets the sweep's memory today.
