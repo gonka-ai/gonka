@@ -33,20 +33,24 @@ func (p EscalationPolicy) Phase(attempt *EscalationAttempt, request EscalationRe
 	return PhaseAwaiting
 }
 
-// contentDue is the deadline the host owes content by: its receipt, then its first content.
-func (p EscalationPolicy) contentDue(attempt *EscalationAttempt, request EscalationRequest) time.Time {
-	if attempt.ReceiptTime.IsZero() {
-		return p.receiptDeadline(attempt, request)
-	}
-	return p.firstTokenDeadline(attempt, request)
-}
-
-// writeOffAt is when an attempt that has sent no content stops counting; zero once it has content, is done or has not been sent.
+// writeOffAt is when an attempt that has sent no content stops counting, and is zero once it has content, is done or was never launched; a launched attempt not yet sent has one. A send or a receipt at or after the write-off it would otherwise have does not move it later.
 func (p EscalationPolicy) writeOffAt(attempt *EscalationAttempt, request EscalationRequest) time.Time {
 	if attempt.Done || !attempt.FirstContent.IsZero() || attempt.ClockStart.IsZero() {
 		return time.Time{}
 	}
-	return p.contentDue(attempt, request).Add(p.InterChunkStall)
+	if unsent := attempt.UnsentClockStart; unsent.Before(attempt.ClockStart) && !unsent.IsZero() {
+		unsentFacts := *attempt
+		unsentFacts.ClockStart = unsent
+		unsentWriteOff := p.receiptDeadline(&unsentFacts, request).Add(p.InterChunkStall)
+		if !attempt.ClockStart.Before(unsentWriteOff) {
+			return unsentWriteOff
+		}
+	}
+	receiptWriteOff := p.receiptDeadline(attempt, request).Add(p.InterChunkStall)
+	if attempt.ReceiptTime.IsZero() || !attempt.ReceiptTime.Before(receiptWriteOff) {
+		return receiptWriteOff
+	}
+	return p.firstTokenDeadline(attempt, request).Add(p.InterChunkStall)
 }
 
 func (p deadlinePlan) contenders(now time.Time) int {

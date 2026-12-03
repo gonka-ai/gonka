@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -128,5 +129,156 @@ func TestTheFleetSamplesFirstContentNotTheFirstByte(t *testing.T) {
 	coordinator.apply(AttemptEvent{Kind: AttemptContent, Nonce: 1, At: raceStart.Add(3 * time.Second)})
 	if fleet.filled != 1 {
 		t.Fatalf("fleet samples = %d after the first content, want 1", fleet.filled)
+	}
+}
+
+// Test flow:
+//  1. Build a paused coordinator with Budget 2 and Limit 3: an escalated attempt A and an attempt B sent a second later, both past their receipt deadline, so at 15 seconds A is written off and B's escalation is armed.
+//  2. Queue A's receipt stamped at 14 seconds, before its write-off, and call `expire` with the armed trigger: the catch-up applies the receipt and A contends again.
+//  3. Assert B is not marked escalated and no pick started.
+//  4. Move the clock to 5 minutes and assert the plan arms B's escalation again and `nextDeadline` names it.
+func TestAnEscalationTheCatchUpDisarmsStaysArmedUntilASeatFrees(t *testing.T) {
+	fixture := newRaceFixture(livenessPolicy(), 4)
+	fixture.host(60, 3, "host-spare", &hostScript{hold: true})
+	first := &liveAttempt{nonce: 50, participant: "host-a", sendTime: testEpoch, escalated: true, cancel: func() {}}
+	second := &liveAttempt{nonce: 51, participant: "host-b", sendTime: testEpoch.Add(time.Second), cancel: func() {}}
+	first.receiptDeadline, second.receiptDeadline = deadlineMissed, deadlineMissed
+	coordinator := pausedCoordinator(fixture, 2, first, second)
+	coordinator.escrowID = "escrow-1"
+	now := testEpoch.Add(15 * time.Second)
+	coordinator.deps.Now = func() time.Time { return now }
+	arm := nextDeadline(now, coordinator.plan())
+	if arm.Trigger != triggerEscalation {
+		t.Fatalf("trigger = %v, want an escalation armed once the first attempt is written off", arm.Trigger)
+	}
+	coordinator.events <- AttemptEvent{Kind: AttemptReceipt, Nonce: 50, At: testEpoch.Add(14 * time.Second)}
+
+	coordinator.expire(arm)
+
+	if coordinator.picking() {
+		coordinator.pickCancel()
+		t.Fatalf("a pick started although the receipt filled the budget again")
+	}
+	if second.escalated {
+		t.Fatalf("the escalation was consumed with no pick, so no later write-off can rescue the race")
+	}
+	now = testEpoch.Add(5 * time.Minute)
+	if got := nextDeadline(now, coordinator.plan()).Trigger; got != triggerEscalation {
+		t.Fatalf("trigger at 5 minutes = %v, want the escalation armed again once both attempts are written off", got)
+	}
+}
+
+// Test flow:
+//  1. Build a paused coordinator with Budget 1 and one attempt sent at the epoch, with a 5 second receipt timeout and a 10 second silence window, so it is written off at 15 seconds.
+//  2. For each case set the attempt's receipt time, read its phase at 21 seconds and try `startPick`.
+//  3. Assert a receipt at 20 seconds, after the write-off, leaves the attempt written off and lets the pick start, and a receipt at 14 seconds keeps it awaiting and refuses the pick.
+//  4. End the attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
+func TestAReceiptAfterTheWriteOffDoesNotGiveTheSeatBack(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		receipt     time.Duration
+		wantPhase   AttemptPhase
+		wantPicking bool
+	}{
+		{"a receipt after the write-off", 20 * time.Second, PhaseWrittenOff, true},
+		{"a receipt before the write-off", 14 * time.Second, PhaseAwaiting, false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newRaceFixture(livenessPolicy(), 4)
+			fixture.host(60, 3, "host-spare", &hostScript{hold: true})
+			attempt := &liveAttempt{nonce: 50, participant: "host-a", sendTime: testEpoch, receiptTime: testEpoch.Add(testCase.receipt), cancel: func() {}}
+			coordinator := pausedCoordinator(fixture, 1, attempt)
+			coordinator.escrowID = "escrow-1"
+			now := testEpoch.Add(21 * time.Second)
+			coordinator.deps.Now = func() time.Time { return now }
+
+			facts := coordinator.escalationAttempt(attempt)
+			if got := coordinator.deps.Policy.Phase(&facts, coordinator.escalationRequest(), now); got != testCase.wantPhase {
+				t.Fatalf("phase at 21 seconds = %v, want %v", got, testCase.wantPhase)
+			}
+			coordinator.startPick(EscalationReasonFirstToken, nil)
+			if coordinator.picking() != testCase.wantPicking {
+				t.Fatalf("picking = %v, want %v", coordinator.picking(), testCase.wantPicking)
+			}
+			if coordinator.picking() {
+				coordinator.pickCancel()
+			}
+			if testCase.wantPhase != PhaseWrittenOff {
+				return
+			}
+
+			attempt.done, attempt.completed = true, testEpoch.Add(25*time.Second)
+			want := testEpoch.Add(livenessReceipt + livenessSilence)
+			if got := coordinator.attemptRecord(attempt).WrittenOffAt; !got.Equal(want) {
+				t.Fatalf("WrittenOffAt = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Build a paused coordinator with Budget 2 and Limit 3 over an escalated attempt and a second one sent a second later, both past their receipt deadline, and mark a pick as started and stopped but not yet returned.
+//  2. At 15 seconds, when the first attempt is written off, call `expire` with the arm if the plan arms an escalation.
+//  3. Assert the second attempt is not marked escalated.
+//  4. Return the pick with no host, move the clock to 5 minutes and assert the plan arms the escalation again.
+func TestAnEscalationStaysUnconsumedWhileAStoppedPickHasNotReturned(t *testing.T) {
+	fixture := newRaceFixture(livenessPolicy(), 4)
+	fixture.host(60, 3, "host-spare", &hostScript{hold: true})
+	first := &liveAttempt{nonce: 50, participant: "host-a", sendTime: testEpoch, escalated: true, cancel: func() {}}
+	second := &liveAttempt{nonce: 51, participant: "host-b", sendTime: testEpoch.Add(time.Second), cancel: func() {}}
+	first.receiptDeadline, second.receiptDeadline = deadlineMissed, deadlineMissed
+	coordinator := pausedCoordinator(fixture, 2, first, second)
+	coordinator.escrowID = "escrow-1"
+	now := testEpoch.Add(15 * time.Second)
+	coordinator.deps.Now = func() time.Time { return now }
+	_, cancel := context.WithCancel(context.Background())
+	coordinator.pickCancel, coordinator.pickStarted, coordinator.pickStopped = cancel, testEpoch, true
+
+	if arm := nextDeadline(now, coordinator.plan()); arm.Trigger == triggerEscalation {
+		coordinator.expire(arm)
+	}
+
+	if second.escalated {
+		t.Fatalf("the escalation was consumed while a stopped pick had not returned, so startPick refused it")
+	}
+	coordinator.applyPick(pickedHost{err: context.DeadlineExceeded})
+	now = testEpoch.Add(5 * time.Minute)
+	if got := nextDeadline(now, coordinator.plan()).Trigger; got != triggerEscalation {
+		t.Fatalf("trigger at 5 minutes = %v, want the escalation armed once the pick returned", got)
+	}
+}
+
+// Test flow:
+//  1. Build a paused coordinator with Budget 1 and one attempt launched at the epoch whose catch-up found the host unreachable at the epoch, with a 5 second receipt timeout and a 10 second silence window, so it is written off at 15 seconds.
+//  2. For each case set the attempt's send time and read its phase at 21 seconds.
+//  3. Assert a send at 20 seconds, after the write-off, leaves the attempt written off, and a send at 14 seconds moves the write-off to 29 seconds and keeps it awaiting.
+//  4. End the written-off attempt at 25 seconds with no outcome and assert `attemptRecord` names 15 seconds as `WrittenOffAt`.
+func TestASendAfterTheWriteOffDoesNotGiveTheSeatBack(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		send      time.Duration
+		wantPhase AttemptPhase
+	}{
+		{"a send after the write-off", 20 * time.Second, PhaseWrittenOff},
+		{"a send before the write-off", 14 * time.Second, PhaseAwaiting},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newRaceFixture(livenessPolicy(), 4)
+			attempt := &liveAttempt{nonce: 50, participant: "host-a", launchTime: testEpoch, catchUpFault: testEpoch, sendTime: testEpoch.Add(testCase.send), cancel: func() {}}
+			coordinator := pausedCoordinator(fixture, 1, attempt)
+			now := testEpoch.Add(21 * time.Second)
+
+			facts := coordinator.escalationAttempt(attempt)
+			if got := coordinator.deps.Policy.Phase(&facts, coordinator.escalationRequest(), now); got != testCase.wantPhase {
+				t.Fatalf("phase at 21 seconds = %v, want %v", got, testCase.wantPhase)
+			}
+			if testCase.wantPhase != PhaseWrittenOff {
+				return
+			}
+			attempt.done, attempt.completed = true, testEpoch.Add(25*time.Second)
+			if got, want := coordinator.attemptRecord(attempt).WrittenOffAt, testEpoch.Add(15*time.Second); !got.Equal(want) {
+				t.Fatalf("WrittenOffAt = %v, want %v", got, want)
+			}
+		})
 	}
 }
