@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS accounting_escrows (
 	fee_per_nonce  INTEGER NOT NULL,
 	retired        INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounting_limiter_rejections (
+	epoch  INTEGER NOT NULL,
+	model  TEXT    NOT NULL,
+	reason TEXT    NOT NULL,
+	count  INTEGER NOT NULL,
+	PRIMARY KEY (epoch, model, reason)
+);
 CREATE TABLE IF NOT EXISTS accounting_slots (
 	escrow_id         TEXT    NOT NULL,
 	slot_id           INTEGER NOT NULL,
@@ -160,13 +167,14 @@ var (
 		"accounting_slots",
 		"accounting_escrows",
 	}
-	clearedTables      = append(slices.Clone(escrowTables), "accounting_meta")
+	clearedTables      = append(slices.Clone(escrowTables), limiterRejectionsTable, "accounting_meta")
 	firstContentTables = []string{firstContentTable, firstContentDistributionTable}
 )
 
 const (
 	firstContentTable                     = "accounting_first_content"
 	firstContentDistributionTable         = "accounting_first_content_distribution"
+	limiterRejectionsTable                = "accounting_limiter_rejections"
 	metaSchemaVersion                     = "schema_version"
 	metaUpdatedAt                         = "updated_at"
 	metaFirstContentDistributionWrittenAt = "first_content_distribution_written_at"

@@ -42,7 +42,25 @@ func (s *Store) Load(ctx context.Context) (Snapshot, error) {
 	for _, escrowID := range order {
 		snapshot.Escrows = append(snapshot.Escrows, *escrows[escrowID])
 	}
+	if snapshot.LimiterRejections, err = s.readLimiterRejections(ctx); err != nil {
+		return Snapshot{}, err
+	}
 	return snapshot, nil
+}
+
+func (s *Store) readLimiterRejections(ctx context.Context) ([]PersistedLimiterRejection, error) {
+	var stored []PersistedLimiterRejection
+	err := s.eachRow(ctx,
+		`SELECT epoch, model, reason, count FROM `+limiterRejectionsTable+` ORDER BY epoch, model, reason`, "limiter rejections",
+		func(rows *sql.Rows) error {
+			var rejection PersistedLimiterRejection
+			if err := rows.Scan(&rejection.EpochIndex, &rejection.Model, &rejection.Reason, &rejection.Count); err != nil {
+				return err
+			}
+			stored = append(stored, rejection)
+			return nil
+		})
+	return stored, err
 }
 
 func (s *Store) readMeta(ctx context.Context) (int, time.Time, error) {

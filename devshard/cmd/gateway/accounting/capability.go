@@ -11,19 +11,25 @@ type HostCapability struct {
 	ContextRefusals            uint64 `json:"context_refusals,omitempty"`
 	OutputOverruns             uint64 `json:"output_overruns,omitempty"`
 
-	InputWindowTokens    uint64 `json:"input_window_tokens,omitempty"`
-	OutputWindowTokens   uint64 `json:"output_window_tokens,omitempty"`
-	InflightInputTokens  uint64 `json:"window_inflight_input_tokens,omitempty"`
-	InflightOutputTokens uint64 `json:"window_inflight_output_tokens,omitempty"`
-	WindowCutoff         string `json:"window_cutoff,omitempty"`
-	WindowWeight         uint64 `json:"window_weight,omitempty"`
+	InputWindowTokens        uint64 `json:"input_window_tokens,omitempty"`
+	OutputWindowTokens       uint64 `json:"output_window_tokens,omitempty"`
+	InputWindowFloorTokens   uint64 `json:"input_window_floor_tokens,omitempty"`
+	OutputWindowFloorTokens  uint64 `json:"output_window_floor_tokens,omitempty"`
+	InflightInputTokens      uint64 `json:"window_inflight_input_tokens,omitempty"`
+	InflightOutputTokens     uint64 `json:"window_inflight_output_tokens,omitempty"`
+	PeakInflightInputTokens  uint64 `json:"peak_inflight_input_tokens,omitempty"`
+	PeakInflightOutputTokens uint64 `json:"peak_inflight_output_tokens,omitempty"`
+	WindowCutoff             string `json:"window_cutoff,omitempty"`
+	WindowWeight             uint64 `json:"window_weight,omitempty"`
 }
 
 func (c HostCapability) empty() bool {
 	return !c.ProtocolVersionUnsupported && !c.ToolChoiceUnsupported && c.ContextLimit == 0 &&
 		c.VersionRefusals == 0 && c.ToolRefusals == 0 && c.ContextRefusals == 0 && c.OutputOverruns == 0 &&
 		c.InputWindowTokens == 0 && c.OutputWindowTokens == 0 &&
+		c.InputWindowFloorTokens == 0 && c.OutputWindowFloorTokens == 0 &&
 		c.InflightInputTokens == 0 && c.InflightOutputTokens == 0 &&
+		c.PeakInflightInputTokens == 0 && c.PeakInflightOutputTokens == 0 &&
 		c.WindowCutoff == "" && c.WindowWeight == 0
 }
 

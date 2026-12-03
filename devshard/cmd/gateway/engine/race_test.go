@@ -2378,7 +2378,7 @@ func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 //  3. Release the other request, then report the outcome's verdicts to the limiter.
 //  4. Assert the participant is not cut off, since the refusal landed while the host was still carrying other work of ours.
 func TestARefusalFromAHostStillCarryingOurWorkLeavesItsCutoffCountAlone(t *testing.T) {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	otherRequest, admission := limiter.Acquire(testParticipant, testModel, limits.TokenCost{Input: 1, Output: 1})
 	if admission != limits.AdmissionOpen || otherRequest == nil {
 		t.Fatalf("Acquire() for the host's other request = %s, want open", admission)
@@ -2400,7 +2400,7 @@ func TestARefusalFromAHostStillCarryingOurWorkLeavesItsCutoffCountAlone(t *testi
 //  2. Complete the attempt as unavailable.
 //  3. Assert the participant is cut off immediately, since the refusal landed with the host carrying nothing else of ours.
 func TestARefusalFromAHostCarryingNothingElseCountsTheMomentItLands(t *testing.T) {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	refused := refusedAttempt(100)
 	coordinator := refusalCoordinator(limiter, refused)
 

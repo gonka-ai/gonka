@@ -104,7 +104,7 @@ func TestAStalledExecutorIsLateThenSwept(t *testing.T) {
 }
 
 // Test flow:
-//  1. Boot with the warm-up probe armed, widen the admission limit to 50 requests per 10 000 weight (the default would answer half the burst with 429), make every participant stall after its receipt, and send two hundred requests at one instant across the seeded escrow and the one the guarantee funds: a request whose escrow's 64-waiter dispatch buffer is full is offered to the other escrow.
+//  1. Boot with the warm-up probe armed, widen the admission budgets to 50 000 000 tokens per 10 000 weight (the default would answer half the burst with 429), make every participant stall after its receipt, and send two hundred requests at one instant across the seeded escrow and the one the guarantee funds: a request whose escrow's 64-waiter dispatch buffer is full is offered to the other escrow.
 //  2. Advance one minute and count the Started records.
 //  3. Restart the gateway: the races and the timeout votes they owed die with the old process, so only the sweep can clear the records; assert the restart severed the open sessions and every counted record is still Started.
 //  4. Advance past the execution timeout, its buffer and the sweep grace, plus one tick per eight records and two more.
@@ -112,7 +112,7 @@ func TestAStalledExecutorIsLateThenSwept(t *testing.T) {
 func TestTwoHundredOverdueRecordsDrainWithinTheSweepBudget(t *testing.T) {
 	spec := plannerSpec()
 	spec.armedFloor = true
-	spec.environment = map[string]string{"GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT": "50"}
+	spec.environment = map[string]string{"GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT": "50000000", "GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT": "50000000"}
 	started := 0
 	spec.steps = []harnessStep{
 		changeParticipants{change: func(behaviour *participantBehaviour) { behaviour.stall = true }},
