@@ -471,6 +471,9 @@ func (p *Poller) installFloor() {
 	if p.Source == nil {
 		return
 	}
+	if p.EpochFloor == nil {
+		p.epochs.Seed(p.Source.StoredEpochStarts())
+	}
 	p.Source.SetFloorHeight(p.bootFloor())
 }
 
@@ -739,7 +742,8 @@ func (p *Poller) noteEpoch(epoch, height uint64) {
 }
 
 // epochWindow tracks the current and previous epoch starts from BLOCK
-// payloads. Floor is the first height of epoch current−1.
+// payloads, seeded at boot from the epochs already stored. Floor is the
+// first height of epoch current−1.
 type epochWindow struct {
 	mu            sync.Mutex
 	current       uint64
@@ -772,6 +776,20 @@ func (w *epochWindow) Note(epoch, height uint64) {
 			w.previousStart = height
 		}
 	}
+}
+
+func (w *epochWindow) Seed(epoch, start, previousStart uint64) {
+	if w == nil || epoch == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.current != 0 {
+		return
+	}
+	w.current = epoch
+	w.currentStart = start
+	w.previousStart = previousStart
 }
 
 func (w *epochWindow) Floor() uint64 {
