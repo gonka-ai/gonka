@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -304,12 +303,6 @@ func setupHTTPRecoveryVerifierSession(t *testing.T, env *httpTestEnv, recovery [
 }
 
 type protocolHeaderTimes struct{ ms int64 }
-
-// LatestStored is a newest block far past any window. Its height sits above
-// every stamp, so the checks that compare a stamp with that block stay quiet.
-func (p protocolHeaderTimes) LatestStored() (uint64, int64, bool) {
-	return math.MaxInt64, time.Now().Add(24 * time.Hour).UnixMilli(), p.ms > 0
-}
 
 func (p protocolHeaderTimes) HeaderTimeMs(uint64, []byte) (int64, error) {
 	if p.ms <= 0 {

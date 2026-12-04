@@ -53,6 +53,7 @@ const (
 // participantBehaviour is what one participant does, read at the moment it is asked; only the validator's verdict is fixed when an escrow is built.
 type participantBehaviour struct {
 	delay          time.Duration
+	cancelLag      time.Duration
 	completionGate <-chan struct{}
 	stall          bool
 	offline        bool
@@ -197,6 +198,9 @@ type hostFleet struct {
 	released    chan struct{}
 	releaseOnce sync.Once
 
+	firstLongPromptContext uint64
+	firstLongPromptHost    string
+
 	sendsMu sync.Mutex
 	sends   map[string]int
 
@@ -242,6 +246,28 @@ func (f *hostFleet) changeBehaviour(indexes []int, change func(*participantBehav
 	for _, index := range indexes {
 		change(f.behaviours[f.order[index]])
 	}
+}
+
+// contextOf is the context a participant runs for one prompt: the first host sent a long prompt keeps the spec's shorter one.
+func (f *hostFleet) contextOf(address string, promptBytes int) uint64 {
+	f.behavioursMu.Lock()
+	defer f.behavioursMu.Unlock()
+	if f.firstLongPromptContext > 0 && promptBytes > longPromptBytes {
+		if f.firstLongPromptHost == "" {
+			f.firstLongPromptHost = address
+		}
+		if f.firstLongPromptHost == address {
+			return f.firstLongPromptContext
+		}
+	}
+	return f.behaviours[address].contextLimit
+}
+
+// shortenedHost is the participant that took the first long prompt, empty before one was sent.
+func (f *hostFleet) shortenedHost() string {
+	f.behavioursMu.Lock()
+	defer f.behavioursMu.Unlock()
+	return f.firstLongPromptHost
 }
 
 func (f *hostFleet) release() { f.releaseOnce.Do(func() { close(f.released) }) }
@@ -513,8 +539,9 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 			return nil, ctx.Err()
 		}
 	}
-	if inputTokens := uint64(len(request.Prompt)) / bytesPerToken; behaviour.contextLimit > 0 && inputTokens+request.MaxTokens > behaviour.contextLimit {
-		writeContextRefusal(request, behaviour.contextLimit, inputTokens)
+	contextLimit := e.fleet.contextOf(e.address, len(request.Prompt))
+	if inputTokens := uint64(len(request.Prompt)) / bytesPerToken; contextLimit > 0 && inputTokens+request.MaxTokens > contextLimit {
+		writeContextRefusal(request, contextLimit, inputTokens)
 		return nil, errPromptOverContext
 	}
 	answer := stub.NewInferenceEngine()
@@ -605,6 +632,7 @@ func (c *fleetClient) Send(ctx context.Context, request host.HostRequest, stream
 		return result.response, result.err
 	case <-ctx.Done():
 		guarded.close()
+		time.Sleep(c.fleet.behaviourOf(c.address).cancelLag)
 		return nil, ctx.Err()
 	}
 }

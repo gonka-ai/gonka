@@ -3,9 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,44 +30,27 @@ const (
 	headerTimeBlockMs      = 6_000
 	headerTimeMaxTokens    = 64
 	headerTimePromptTokens = 1
+	headerTimeStampSkewMs  = 1
 )
 
-type recordedBlockTimes struct {
-	mu    sync.Mutex
-	asked []uint64
+// stampedBlockMs is the time a host signs for a height, a millisecond off what the sources answer.
+func stampedBlockMs(height uint64) int64 {
+	return int64(height)*headerTimeBlockMs + headerTimeStampSkewMs
 }
 
-func (times *recordedBlockTimes) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
-	times.mu.Lock()
-	defer times.mu.Unlock()
-	times.asked = append(times.asked, height)
+type sourceBlockTimes struct{}
+
+func (sourceBlockTimes) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
 	return int64(height) * headerTimeBlockMs, nil
-}
-
-func (times *recordedBlockTimes) askedFor(height uint64) bool {
-	times.mu.Lock()
-	defer times.mu.Unlock()
-	return slices.Contains(times.asked, height)
 }
 
 type healthyRPCOracle struct {
 	blocks.BlockOracle
-	hash  []byte
-	mu    sync.Mutex
-	asked []uint64
+	hash []byte
 }
 
 func (rpc *healthyRPCOracle) AtWait(_ context.Context, height int64, _ time.Duration) (*blocks.Header, error) {
-	rpc.mu.Lock()
-	rpc.asked = append(rpc.asked, uint64(height))
-	rpc.mu.Unlock()
 	return &blocks.Header{Height: height, BlockHash: rpc.hash, Time: time.UnixMilli(height * headerTimeBlockMs)}, nil
-}
-
-func (rpc *healthyRPCOracle) askedFor(height uint64) bool {
-	rpc.mu.Lock()
-	defer rpc.mu.Unlock()
-	return slices.Contains(rpc.asked, height)
 }
 
 type downGRPCOracle struct {
@@ -139,6 +120,7 @@ func (fixture headerTimeFixture) raiseFloor(t *testing.T, machine *state.StateMa
 		SlotId:            slot,
 		ObservedHeight:    height,
 		ObservedBlockHash: hash,
+		ObservedTimeMs:    stampedBlockMs(height),
 		SyncState:         types.SyncState_SYNCED,
 		PeerSeen:          []byte{0xff},
 	}
@@ -151,36 +133,35 @@ func (fixture headerTimeFixture) raiseFloor(t *testing.T, machine *state.StateMa
 	}
 }
 
-// Test flow:
-//  1. Open a serving session over a block-time source that records the heights it is asked for.
-//  2. Apply a heartbeat and a host ack that claims a height above the floor.
-//  3. Assert the claim is applied and the floor is the claimed height.
-//  4. Assert the source was asked for that height.
-func TestAServingSessionRaisesTheFloorThroughItsHeaderTimeSource(t *testing.T) {
-	fixture := newHeaderTimeFixture(t)
-	times := &recordedBlockTimes{}
-	machine := fixture.openServing(t, times).StateMachine()
-	hash := []byte{0xaa}
-
-	fixture.raiseFloor(t, machine, headerTimeFloorHeight, hash)
-
-	floor, _, known := machine.HeightSyncFloorAsOf(machine.LatestNonce() + 1)
-	if !known || floor != headerTimeFloorHeight {
-		t.Fatalf("floor = %d, known = %v, want %d", floor, known, headerTimeFloorHeight)
-	}
-	if !times.askedFor(headerTimeFloorHeight) {
-		t.Fatalf("the session never asked its source for height %d", headerTimeFloorHeight)
+func requireFloorAt(t *testing.T, machine *state.StateMachine, height uint64) {
+	t.Helper()
+	point, known := machine.HeightSyncFloorPointAsOf(machine.LatestNonce() + 1)
+	if !known || point.Height != height || point.TimeMs != stampedBlockMs(height) {
+		t.Fatalf("HeightSyncFloorPointAsOf() = (%d at %d ms, %v), want %d at %d ms", point.Height, point.TimeMs, known, height, stampedBlockMs(height))
 	}
 }
 
 // Test flow:
-//  1. Open a serving session over a block-time source and raise the floor with a host ack.
-//  2. Apply a start inference stamped with the floor.
-//  3. Assert the record's start anchor is the block time the source gave for the floor.
-//  4. Assert the refusal timeout is armed.
-func TestAServingSessionArmsTheRefusalTimeoutAtTheFloorBlockTime(t *testing.T) {
+//  1. Open a serving session over a block-time source.
+//  2. Apply a heartbeat and a host ack that claims a height above the floor, stamped a millisecond off the source's answer.
+//  3. Assert the floor is the claimed height at the stamp's own time.
+func TestAServingSessionRaisesTheFloorAtTheStampsOwnTime(t *testing.T) {
 	fixture := newHeaderTimeFixture(t)
-	machine := fixture.openServing(t, &recordedBlockTimes{}).StateMachine()
+	machine := fixture.openServing(t, sourceBlockTimes{}).StateMachine()
+
+	fixture.raiseFloor(t, machine, headerTimeFloorHeight, []byte{0xaa})
+
+	requireFloorAt(t, machine, headerTimeFloorHeight)
+}
+
+// Test flow:
+//  1. Open a serving session over a block-time source and raise the floor with a host ack.
+//  2. Apply a start inference stamped with the floor and its time.
+//  3. Assert the record's start anchor is the floor's stamped time.
+//  4. Assert the refusal timeout is armed.
+func TestAServingSessionArmsTheRefusalTimeoutAtTheStampedFloorTime(t *testing.T) {
+	fixture := newHeaderTimeFixture(t)
+	machine := fixture.openServing(t, sourceBlockTimes{}).StateMachine()
 	hash := []byte{0xaa}
 	fixture.raiseFloor(t, machine, headerTimeFloorHeight, hash)
 	nonce := machine.LatestNonce() + 1
@@ -192,6 +173,7 @@ func TestAServingSessionArmsTheRefusalTimeoutAtTheFloorBlockTime(t *testing.T) {
 		MaxTokens:         headerTimeMaxTokens,
 		ObservedHeight:    headerTimeFloorHeight,
 		ObservedBlockHash: hash,
+		ObservedTimeMs:    stampedBlockMs(headerTimeFloorHeight),
 	}}}
 
 	if _, err := machine.ApplyDiff(testutil.SignDiff(t, fixture.user, headerTimeEscrowID, nonce, []*types.DevshardTx{start})); err != nil {
@@ -199,8 +181,8 @@ func TestAServingSessionArmsTheRefusalTimeoutAtTheFloorBlockTime(t *testing.T) {
 	}
 
 	record, tracked := machine.GetInference(nonce)
-	if !tracked || record.StartedAtTimeMs != headerTimeFloorHeight*headerTimeBlockMs {
-		t.Fatalf("start anchor = %d, tracked = %v, want %d", record.StartedAtTimeMs, tracked, headerTimeFloorHeight*headerTimeBlockMs)
+	if !tracked || record.StartedAtTimeMs != stampedBlockMs(headerTimeFloorHeight) {
+		t.Fatalf("start anchor = %d, tracked = %v, want %d", record.StartedAtTimeMs, tracked, stampedBlockMs(headerTimeFloorHeight))
 	}
 	if _, err := machine.TimeoutRemaining(nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED); err != nil {
 		t.Fatalf("TimeoutRemaining(refused) = %v, want an armed timeout", err)
@@ -209,17 +191,16 @@ func TestAServingSessionArmsTheRefusalTimeoutAtTheFloorBlockTime(t *testing.T) {
 
 // Test flow:
 //  1. Open and close a serving session, so the escrow has stored session metadata.
-//  2. Open a read-only session over the same storage with a block-time source that records the heights it is asked for.
+//  2. Open a read-only session over the same storage with a block-time source.
 //  3. Apply a heartbeat and a host ack that claims a height above the floor.
-//  4. Assert the floor is the claimed height and the source was asked for it.
-func TestAReadOnlySessionRaisesTheFloorThroughItsHeaderTimeSource(t *testing.T) {
+//  4. Assert the floor is the claimed height at the stamp's own time.
+func TestAReadOnlySessionRaisesTheFloorAtTheStampsOwnTime(t *testing.T) {
 	fixture := newHeaderTimeFixture(t)
 	if err := fixture.openServing(t, nil).Close(); err != nil {
 		t.Fatalf("Close() = %v, want nil", err)
 	}
-	times := &recordedBlockTimes{}
 
-	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, times)(context.Background(), headerTimeEscrowID)
+	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, sourceBlockTimes{})(context.Background(), headerTimeEscrowID)
 
 	if err != nil {
 		t.Fatalf("read-only session open = %v, want nil", err)
@@ -227,45 +208,33 @@ func TestAReadOnlySessionRaisesTheFloorThroughItsHeaderTimeSource(t *testing.T) 
 	t.Cleanup(func() { _ = readOnly.Close() })
 	machine := readOnly.UserSession().StateMachine()
 	fixture.raiseFloor(t, machine, headerTimeFloorHeight, []byte{0xaa})
-	floor, _, known := machine.HeightSyncFloorAsOf(machine.LatestNonce() + 1)
-	if !known || floor != headerTimeFloorHeight {
-		t.Fatalf("floor = %d, known = %v, want %d", floor, known, headerTimeFloorHeight)
-	}
-	if !times.askedFor(headerTimeFloorHeight) {
-		t.Fatalf("the read-only session never asked its source for height %d", headerTimeFloorHeight)
-	}
+	requireFloorAt(t, machine, headerTimeFloorHeight)
 }
 
 // Test flow:
 //  1. Open a serving session over a header time source whose RPC oracle is healthy and whose gRPC oracle always fails, then raise the floor with a host ack.
 //  2. Close it and reopen the serving session over a fresh source built the same way, as a restarted gateway would, and raise the floor to the next height.
 //  3. Close that and open a read-only session over a third fresh source, and raise the floor once more.
-//  4. Assert each session holds the height it raised, each source asked its own RPC oracle for that height, and the gRPC oracle was never called.
+//  4. Assert each session holds the height it raised at the stamp's time, and the gRPC oracle was never called.
 func TestSessionsOpenAndReopenWithChainGRPCDownAndRPCHealthy(t *testing.T) {
 	fixture := newHeaderTimeFixture(t)
 	hash := []byte{0xaa}
 	grpc := &downGRPCOracle{}
-	raiseFloorAndCheck := func(machine *state.StateMachine, rpc *healthyRPCOracle, height uint64) {
+	raiseFloorAndCheck := func(machine *state.StateMachine, height uint64) {
 		t.Helper()
 		fixture.raiseFloor(t, machine, height, hash)
-		floor, _, known := machine.HeightSyncFloorAsOf(machine.LatestNonce() + 1)
-		if !known || floor != height {
-			t.Fatalf("floor = %d, known = %v, want %d", floor, known, height)
-		}
-		if !rpc.askedFor(height) {
-			t.Fatalf("the source never asked the RPC oracle for height %d", height)
-		}
+		requireFloorAt(t, machine, height)
 	}
 	firstRPC := &healthyRPCOracle{hash: hash}
 	first := fixture.openServing(t, heights.NewHeaderTimes(&heights.Oracle{BlockOracle: grpc}, nil, firstRPC))
-	raiseFloorAndCheck(first.StateMachine(), firstRPC, headerTimeFloorHeight)
+	raiseFloorAndCheck(first.StateMachine(), headerTimeFloorHeight)
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close() = %v, want nil", err)
 	}
 
 	secondRPC := &healthyRPCOracle{hash: hash}
 	second := fixture.openServing(t, heights.NewHeaderTimes(&heights.Oracle{BlockOracle: grpc}, nil, secondRPC))
-	raiseFloorAndCheck(second.StateMachine(), secondRPC, headerTimeFloorHeight+1)
+	raiseFloorAndCheck(second.StateMachine(), headerTimeFloorHeight+1)
 	if err := second.Close(); err != nil {
 		t.Fatalf("Close() = %v, want nil", err)
 	}
@@ -276,7 +245,7 @@ func TestSessionsOpenAndReopenWithChainGRPCDownAndRPCHealthy(t *testing.T) {
 		t.Fatalf("read-only session open = %v, want nil", err)
 	}
 	t.Cleanup(func() { _ = readOnly.Close() })
-	raiseFloorAndCheck(readOnly.UserSession().StateMachine(), thirdRPC, headerTimeFloorHeight+2)
+	raiseFloorAndCheck(readOnly.UserSession().StateMachine(), headerTimeFloorHeight+2)
 
 	if calls := grpc.calls.Load(); calls != 0 {
 		t.Fatalf("the gRPC oracle was called %d times, want 0", calls)

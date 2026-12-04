@@ -42,7 +42,7 @@ The schedule's lane holds an escrow through `holdForSweep`, on published and dra
 
 ## Votes
 
-Execution and refusal votes are posted by the process schedule (`cmd/gateway/timeouts`) once the session's deadline has passed (`user.Session.TimeoutDeadline`: the wall clock, or with `HeightsyncTimeoutClock` the later of the floor's block time and the newest header-map block). They do not wait for the floor to reach a mark. Opening a session registers every `Started` record; a confirm hands a refusal to an execution; a finish or a timeout cancels both. `SweepBeforeFinalize` flushes the due votes of an escrow about to finalize, one budget per attempt, and skips an escrow that has left the active phase. An unvoteable nonce is not retried. A tick does not select votes. A run that finds its vote not due waits for that deadline (`timeout_lane.go`, `ExecutionRun`, `RefusalRun`).
+Execution and refusal votes are posted by the process schedule (`cmd/gateway/timeouts`) once the session's deadline has passed (`user.Session.TimeoutDeadline`: the wall clock, or with `HeightsyncTimeoutClock` the wall clock against the block time of the record's stamp). They do not wait for the floor to reach a mark. Opening a session registers every `Started` record; a confirm hands a refusal to an execution; a finish or a timeout cancels both. `SweepBeforeFinalize` flushes the due votes of an escrow about to finalize, one budget per attempt, and skips an escrow that has left the active phase. An unvoteable nonce is not retried. A tick does not select votes. A run that finds its vote not due waits for that deadline (`timeout_lane.go`, `ExecutionRun`, `RefusalRun`).
 
 ## The first-inference floor gate
 

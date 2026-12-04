@@ -36,27 +36,18 @@ func TestAWallClockWaitIsNotOpenedByAFloorPastTheMark(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-// chainHeaders is a header map whose newest block the test sets.
-type chainHeaders struct {
-	latestMs atomic.Int64
-	reads    atomic.Int32
-}
+// emptyHeaders is a header map that holds no row and counts how often it is read.
+type emptyHeaders struct{ reads atomic.Int32 }
 
-func (h *chainHeaders) HeaderTimeMs(uint64, []byte) (int64, error) { return 0, types.ErrHeaderPending }
+func (h *emptyHeaders) HeaderTimeMs(uint64, []byte) (int64, error) { return 0, types.ErrHeaderPending }
 
-func (h *chainHeaders) StoredAt(uint64) (headertime.Record, bool) {
+func (h *emptyHeaders) StoredAt(uint64) (headertime.Record, bool) {
 	h.reads.Add(1)
 	return headertime.Record{}, false
 }
 
-func (h *chainHeaders) LatestStored() (uint64, int64, bool) {
-	h.reads.Add(1)
-	latest := h.latestMs.Load()
-	return 1, latest, latest > 0
-}
-
-// headerClockStarted confirms a nonce on the header clock and returns it with its carried confirm time.
-func headerClockStarted(t *testing.T, windowSeconds int64) (*Session, uint64, int64) {
+// headerClockStarted confirms a nonce on the header clock and leaves its header map empty, so only the carried confirm time is known.
+func headerClockStarted(t *testing.T, windowSeconds int64) (*Session, uint64, *emptyHeaders) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -67,39 +58,38 @@ func headerClockStarted(t *testing.T, windowSeconds int64) (*Session, uint64, in
 	record, tracked := session.StateMachine().GetInference(nonce)
 	require.True(t, tracked)
 	require.Positive(t, record.ConfirmedAtTimeMs)
-	return session, nonce, record.ConfirmedAtTimeMs
+	headers := &emptyHeaders{}
+	session.StateMachine().SetHeaderTimes(headers)
+	return session, nonce, headers
 }
 
 // Test flow:
-//  1. Confirm a nonce on the header clock with a sixty second window.
-//  2. Give the header map a newest block sixty one seconds after the confirm and leave the floor where it is.
-//  3. Assert the deadline has passed and the vote is ready.
-func TestAHeaderClockVoteIsDueOnceTheNewestBlockPassesTheWindowAlthoughTheFloorLags(t *testing.T) {
-	session, nonce, confirmedMs := headerClockStarted(t, 60)
-	headers := &chainHeaders{}
-	headers.latestMs.Store(confirmedMs + 61_000)
-	session.StateMachine().SetHeaderTimes(headers)
+//  1. Confirm a nonce on the header clock with a one second window and leave the floor inside it.
+//  2. Wait for the deadline.
+//  3. Assert the wall clock opens the vote although the floor has not reached the mark.
+func TestAHeaderClockVoteIsOpenedByTheWallClockAlthoughTheFloorLags(t *testing.T) {
+	session, nonce, _ := headerClockStarted(t, 1)
+	require.Error(t, session.StateMachine().TimeoutDue(nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION), "the floor is inside the mark")
 
-	_, deadline := session.TimeoutDeadline(nonce, time.Now())
-	check := session.TimeoutReady(t.Context(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reason, ready, _, err := session.WaitTimeoutDeadline(ctx, nonce, time.Now())
 
-	require.True(t, deadline.Before(time.Now()), "the newest block is past the window")
-	require.True(t, check.Ready)
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, reason)
 }
 
 // Test flow:
-//  1. Confirm a nonce on the header clock with a one second window and let the wall clock pass it.
-//  2. Keep both the floor and the newest block inside the window.
-//  3. Assert the deadline is still ahead, then wait under a one second context and assert it ends with that context without spinning.
-func TestAHeaderClockVoteIsNotOpenedByTheWallClock(t *testing.T) {
-	session, nonce, confirmedMs := headerClockStarted(t, 3600)
-	headers := &chainHeaders{}
-	headers.latestMs.Store(confirmedMs)
-	session.StateMachine().SetHeaderTimes(headers)
-
+//  1. Confirm a nonce on the header clock with a one hour window.
+//  2. Wait for the deadline under a one second context.
+//  3. Assert the wait ends with that context, not ready, without spinning.
+func TestAHeaderClockWaitSleepsToItsDeadlineWithoutSpinning(t *testing.T) {
+	session, nonce, headers := headerClockStarted(t, 3600)
 	_, deadline := session.TimeoutDeadline(nonce, time.Now())
-	require.True(t, deadline.After(time.Now()), "neither chain clock reached the window")
+	require.True(t, deadline.After(time.Now()))
 	headers.reads.Store(0)
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_, ready, _, err := session.WaitTimeoutDeadline(ctx, nonce, time.Now())

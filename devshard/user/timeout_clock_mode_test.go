@@ -124,8 +124,7 @@ func TestHeaderStampDueDoesNotShadowWall(t *testing.T) {
 	require.True(t, ok)
 	refusal := time.Duration(config.RefusalTimeout) * time.Second
 	headers := &countingHeaders{}
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: rec.StartedAtTimeMs}
-	headers.latest.Store(rec.StartedAtTimeMs + (refusal + time.Second).Milliseconds())
+	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: time.Now().Add(-refusal - time.Second).UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "refused")
@@ -151,10 +150,9 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, confirmedAt, rec.ConfirmedAt)
 
-	// No header map: v7's floor-clock refinement cannot answer, so the wall
-	// deadline stands. The execution stamp (the armed confirm time, ~now) is
-	// not due for a long time either way.
 	headers := &countingHeaders{}
+	// Stamp not due for a long time.
+	headers.byHeight = map[uint64]int64{rec.ConfirmedAtHeight: time.Now().Add(24 * time.Hour).UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
 	before := mismatchCount("gateway", "execution")
@@ -162,7 +160,7 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.Equal(t, "execution", reason)
 	require.Equal(t, time.Unix(confirmedAt, 0).Add(time.Duration(config.ExecutionTimeout)*time.Second+TimeoutBuffer), deadline)
 	require.False(t, time.Now().Before(deadline))
-	require.Equal(t, before, mismatchCount("gateway", "execution"), "a missing header row is not a counted mismatch")
+	require.Greater(t, mismatchCount("gateway", "execution"), before)
 
 	var opened atomic.Int32
 	for i := range session.clients {
@@ -390,10 +388,10 @@ func TestHeaderZeroSendTimeUsesStampMap(t *testing.T) {
 
 	reason, deadline := session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
-	require.True(t, deadline.After(time.Now()), "the chain clock is inside the window")
+	require.True(t, deadline.After(time.Now()), "map miss does not open")
 
-	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: rec.StartedAtTimeMs}
-	headers.latest.Store(rec.StartedAtTimeMs + (refusal + time.Millisecond).Milliseconds())
+	stamp := time.Now().Add(-refusal - time.Millisecond)
+	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: stamp.UnixMilli()}
 	reason, deadline = session.TimeoutDeadline(nonce, time.Time{})
 	require.Equal(t, "refused", reason)
 	require.True(t, refusalPast(time.Now(), deadline))

@@ -112,8 +112,8 @@ func TestTimeoutReadyPublishesAQueuedConfirmAndHandsOff(t *testing.T) {
 }
 
 // Test flow:
-//  1. On the header clock, ask TimeoutReady for a pending refusal inside its window.
-//  2. Move the floor past the window and ask for the deadline again.
+//  1. On the header clock, ask TimeoutReady for a pending refusal whose start block is fresh.
+//  2. Date the start block past the refusal window and ask for the deadline again.
 //  3. Assert the record is ready without sleeping either time, and only the second deadline has passed.
 func TestTimeoutReadyLeavesTheDueQuestionToTheDeadline(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -121,17 +121,23 @@ func TestTimeoutReadyLeavesTheDueQuestionToTheDeadline(t *testing.T) {
 	config.HeightsyncTimeoutClock = true
 	session, _, _ := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100000, 10)
 	nonce := prepareNonce(t, session)
+	record, tracked := session.StateMachine().GetInference(nonce)
+	require.True(t, tracked)
+	headers := &countingHeaders{}
+	headers.byHeight = map[uint64]int64{record.StartedAtHeight: time.Now().UnixMilli()}
+	session.StateMachine().SetHeaderTimes(headers)
 
 	started := time.Now()
 	early := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	_, earlyDeadline := session.TimeoutDeadline(nonce, time.Now())
 	require.True(t, early.Ready)
-	require.True(t, earlyDeadline.After(time.Now()), "neither chain clock reached the window")
+	require.True(t, earlyDeadline.After(time.Now()), "the start block is inside the window")
 	require.Less(t, time.Since(started), time.Second, "asking does not sleep")
 
-	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
+	window := time.Duration(config.RefusalTimeout) * time.Second
+	headers.byHeight = map[uint64]int64{record.StartedAtHeight: time.Now().Add(-window - time.Second).UnixMilli()}
 	_, dueDeadline := session.TimeoutDeadline(nonce, time.Now())
-	require.False(t, dueDeadline.After(time.Now()), "the floor passed the window")
+	require.False(t, dueDeadline.After(time.Now()), "the start block is past the window")
 }
 
 // Test flow:

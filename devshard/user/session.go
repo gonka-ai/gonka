@@ -5153,17 +5153,33 @@ func legacyShadowStamp(snap legacyShadowSnap) (stampMs int64, missing bool) {
 // not open the challenge. TimeoutDeadline calls this only when
 // HeightsyncTimeoutClock is set. Caller holds s.mu.
 func (s *Session) refusalDeadlineLocked(nonce uint64, sendTime time.Time, rec types.InferenceRecord, refusalTimeoutSeconds int64) time.Time {
-	startMs, ok := rec.StartedAtTimeMs, rec.StartedAtTimeMs > 0
-	if !ok {
-		startMs, ok = s.startedHeightTimeLocked(rec)
+	interval := timeoutInterval(refusalTimeoutSeconds)
+	now := time.Now()
+	wallUnix := int64(0)
+	if !sendTime.IsZero() {
+		wallUnix = sendTime.Unix()
+	} else if rec.StartedAt > 0 {
+		wallUnix = rec.StartedAt
 	}
-	return s.chainDeadlineLocked(startMs, ok, timeoutInterval(refusalTimeoutSeconds), time.Now())
+	startMs, ok := s.startedHeightTimeLocked(rec)
+	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
+		HeightsyncTimeoutClock: true,
+		Reason:                 headertime.KindRefused,
+		Now:                    now,
+		WallAnchor:             wallUnix,
+		StampTimeMs:            startMs,
+		StampMissing:           !ok,
+		StampHeight:            rec.StartedAtHeight,
+		Interval:               interval,
+		Caller:                 headertime.CallerGateway,
+	})
+	return deadline
 }
 
-// executionDeadlineLocked is the header-mode gateway execution trigger: the
-// carried confirm time plus the window, judged on the chain clock. A confirm
-// with no known time does not open, and is logged as feed behind once the local
-// confirm wall has passed. TimeoutDeadline calls this only when
+// executionDeadlineLocked is the header-mode gateway execution trigger.
+// Active is stamp Decide. A carried ConfirmedAtTimeMs wins over the map.
+// A stamp miss wakes on the feed poll; confirmed_at is only the feed-behind
+// log, not Active due. TimeoutDeadline calls this only when
 // HeightsyncTimeoutClock is set. Caller holds s.mu.
 func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecord, outcome *nonceOutcome, now time.Time) time.Time {
 	interval := timeoutInterval(s.sm.Config().ExecutionTimeout)
@@ -5173,13 +5189,33 @@ func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecor
 		confirmedMs = rec.ConfirmedAtTimeMs
 		ok = true
 	}
-	deadline := s.chainDeadlineLocked(confirmedMs, ok, interval, now)
+	wallUnix := rec.ConfirmedAt
+	if wallUnix <= 0 && outcome != nil {
+		wallUnix = outcome.confirmedAt
+	}
+	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
+		HeightsyncTimeoutClock: true,
+		Reason:                 headertime.KindExecution,
+		Now:                    now,
+		WallAnchor:             wallUnix,
+		StampTimeMs:            confirmedMs,
+		StampMissing:           !ok,
+		StampHeight:            rec.ConfirmedAtHeight,
+		Interval:               interval,
+		Caller:                 headertime.CallerGateway,
+	})
 	if ok {
 		return deadline
 	}
-	confirmedAt := rec.ConfirmedAt
-	if outcome != nil && outcome.confirmedAt > 0 {
+	// Stamp miss: Due wakes on FeedPoll. Stretch that wake while the local
+	// confirm wall has not yet passed, and log feed-behind once it has.
+	// The wall instant does not open the challenge.
+	confirmedAt := int64(0)
+	if outcome != nil {
 		confirmedAt = outcome.confirmedAt
+	}
+	if confirmedAt <= 0 {
+		confirmedAt = wallUnix
 	}
 	if outcome != nil && confirmedWallPast(confirmedAt, interval, now) && !outcome.feedBehindLogged {
 		outcome.feedBehindLogged = true
@@ -5190,7 +5226,17 @@ func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecor
 			"detail", "gateway block feed is behind the chain",
 		)
 	}
-	return deadline
+	wake := headertime.FeedPoll
+	if confirmedAt > 0 && !confirmedWallPast(confirmedAt, interval, now) {
+		until := time.Until(time.Unix(confirmedAt, 0).Add(interval))
+		if until > wake {
+			wake = until
+		}
+	}
+	if wake <= 0 {
+		wake = headertime.FeedPoll
+	}
+	return now.Add(wake)
 }
 
 // noteTimeoutClockEvalLocked records a legacy wall/stamp due mismatch once per
@@ -5347,39 +5393,6 @@ func legacyTimeoutDuration(timeoutSeconds int64) time.Duration {
 		d += TimeoutBuffer
 	}
 	return d
-}
-
-// chainDeadlineLocked turns the header clock into a wake instant. The chain's
-// now is the later of the floor's block time and the newest block in the header
-// map, so a floor that lags does not hold the vote and the wall clock does not
-// open it. A due anchor answers an instant already past; otherwise the wait
-// wakes after what the chain still lacks, and no sooner than a feed poll.
-// Caller holds s.mu.
-func (s *Session) chainDeadlineLocked(anchorMs int64, anchored bool, window time.Duration, now time.Time) time.Time {
-	chainMs := s.chainNowMs()
-	if !anchored || anchorMs <= 0 || chainMs <= 0 {
-		return now.Add(headertime.FeedPoll)
-	}
-	elapsed := time.Duration(max(chainMs-anchorMs, 0)) * time.Millisecond
-	if chainMs >= anchorMs && elapsed >= window {
-		return now.Add(-time.Millisecond)
-	}
-	return now.Add(max(window-elapsed, headertime.FeedPoll))
-}
-
-// chainNowMs is the later of the floor's block time and the newest block time
-// the header map holds. Zero when neither is known.
-func (s *Session) chainNowMs() int64 {
-	now, err := s.sm.TimeoutFloorMs()
-	if err != nil {
-		now = 0
-	}
-	if headers, ok := s.sm.HeaderTimes().(interface{ LatestStored() (uint64, int64, bool) }); ok {
-		if _, latest, known := headers.LatestStored(); known {
-			now = max(now, latest)
-		}
-	}
-	return now
 }
 
 // timeoutInterval converts a protocol timeout in seconds. A value that does

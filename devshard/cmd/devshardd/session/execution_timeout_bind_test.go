@@ -88,9 +88,6 @@ func TestExecutionTimeout_ColdExecutorStaysUnbound(t *testing.T) {
 	// The execution vote reads time(ConfirmedAtHeight) from the map. Height
 	// 500 is a minute behind the one-second execution window.
 	verHeaders.Observe(blocks.HashOnlyHeader(500, time.Now().Add(-time.Minute), "test-chain", hash), headertime.OriginChain, true)
-	// The raise to 600 is the floor the execution vote reads. Its block time
-	// is past the one-second window.
-	verHeaders.Observe(blocks.HashOnlyHeader(600, time.Now(), "test-chain", hash), headertime.OriginChain, true)
 	heartbeat := &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
 		SlotsNum: uint64(len(hosts)),
 		Reason:   string(heightsync.ReasonQuietSession),

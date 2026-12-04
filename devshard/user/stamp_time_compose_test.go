@@ -13,9 +13,8 @@ import (
 	"devshard/types"
 )
 
-// armedCarriedSession builds the armed fixture on the carried heightstamp
-// clock: the stamp-time fills these tests pin are gated on
-// HeightsyncTimeoutClock.
+// armedCarriedSession builds the armed fixture for the carried stamp-time
+// fills, which do not depend on the timeout clock.
 func armedCarriedSession(t *testing.T) (*Session, *floorRig) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}

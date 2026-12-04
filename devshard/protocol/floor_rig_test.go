@@ -210,10 +210,13 @@ const refusalDueHeight = 200
 
 func (r *protocolRig) raise(t *testing.T, session *user.Session, h uint64) {
 	t.Helper()
+	if previous := uint64(r.height.Load()); h > previous {
+		r.clock.Add(int64(h-previous) * int64(time.Second))
+	}
 	r.height.Store(int64(h))
 	ctx := context.Background()
 	for range 8 {
-		r.clock.Add(int64(time.Hour))
+		r.clock.Add(int64(time.Second))
 		r.remember(h)
 		_ = session.MaybeHeartbeat(ctx)
 		_ = session.SendPendingDiff(ctx)
