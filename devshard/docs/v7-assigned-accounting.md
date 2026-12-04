@@ -14,9 +14,9 @@ increment it. Sealing an inference does not subtract it.
 The counter is part of the host-stats hash (protobuf field 11), snapshots,
 gateway settlement JSON, and the existing settlement transaction. All hosts
 sign the same state root covering it. The chain checks the routing-derived
-nonce count as an upper bound, and validates `missed <= assigned` and
-`invalid <= assigned - missed`. A zero v7 counter means zero work; it never
-falls back to the nonce count.
+nonce count as an upper bound, and validates `missed <= assigned`,
+`invalid <= assigned - missed`, and `finished <= assigned - missed`. A zero v7
+counter means zero work; it never falls back to the nonce count.
 
 Participant epoch accounting retains its existing meaning:
 

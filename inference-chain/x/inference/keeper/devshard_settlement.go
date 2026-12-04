@@ -200,6 +200,7 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		return fmt.Errorf("no slots in escrow")
 	}
 	seenStatSlots := make(map[uint32]bool, len(msg.HostStats))
+	usesAssignedCount := devshardversion.UsesAssignedCount(msg.StateRootAndProtocolVersion)
 	var totalCost uint64
 	for _, hs := range msg.HostStats {
 		if seenStatSlots[hs.SlotId] {
@@ -216,6 +217,9 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		completed := assignedToSlot - uint64(hs.Missed)
 		if uint64(hs.Invalid) > completed {
 			return fmt.Errorf("slot %d invalid count %d exceeds completed per slot %d", hs.SlotId, hs.Invalid, completed)
+		}
+		if usesAssignedCount && uint64(hs.Finished) > completed {
+			return fmt.Errorf("slot %d finished count %d exceeds completed per slot %d", hs.SlotId, hs.Finished, completed)
 		}
 		nextTotalCost, carry := bits.Add64(totalCost, hs.Cost, 0)
 		if carry != 0 {
