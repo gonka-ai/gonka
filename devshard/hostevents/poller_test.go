@@ -1186,6 +1186,58 @@ func TestPoller_EpochAdvancePrunesOlderThanPrevious(t *testing.T) {
 	cancel()
 }
 
+// Test flow:
+//  1. Fill the map with heights 96..99 of epoch 4 and 100..104 of epoch 5, as the stored rows are after a restart mid-epoch.
+//  2. Serve BLOCK 105 of epoch 5 and BLOCK 106 of epoch 6, the first heights the poller sees after the restart.
+//  3. Assert the floor is 100, the first height of epoch current−1, and that 100..104 are still stored.
+func TestPoller_EpochAdvanceAfterRestartKeepsThePreviousEpoch(t *testing.T) {
+	src := headertime.New(headertime.WithBlockInterval(time.Second))
+	for h := int64(96); h <= 104; h++ {
+		epoch := uint64(5)
+		if h < 100 {
+			epoch = 4
+		}
+		src.ObserveEpoch(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginDAPI, true, epoch)
+	}
+	srv := &fakeHostEventsServer{}
+	srv.SetHandlers(func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		return &gen.GetHostEventsResponse{
+			Generation: 1, NextCursor: 2, SupportedKinds: blockKinds(),
+			Events: []*gen.HostEvent{
+				{
+					Seq: 1, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+					Block: &gen.BlockPayload{Height: 105, Hash: []byte{105}, HeaderTimeUnixMs: 105_000, EpochIndex: 5},
+				},
+				{
+					Seq: 2, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+					Block: &gen.BlockPayload{Height: 106, Hash: []byte{106}, HeaderTimeUnixMs: 106_000, EpochIndex: 6},
+				},
+			},
+		}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hostevents.NewPoller(hostevents.PollerConfig{
+		Config: hostevents.Config{
+			Client: dialFake(t, srv), ServerMaxWait: 20 * time.Millisecond,
+			ErrorBackoffMin: time.Millisecond, ErrorBackoffMax: 2 * time.Millisecond,
+		},
+		Source: src, BlocksVerified: true,
+	}).Run(ctx)
+	require.Eventually(t, func() bool {
+		_, ok := src.StoredAt(106)
+		return ok
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, uint64(100), src.Floor(), "Floor() = %d, want 100, the first height of epoch current−1", src.Floor())
+	for h := uint64(100); h <= 104; h++ {
+		_, stored := src.StoredAt(h)
+		require.True(t, stored, "StoredAt(%d) = false, want true: it is in epoch current−1", h)
+	}
+	_, ninetyNine := src.StoredAt(99)
+	require.False(t, ninetyNine, "StoredAt(99) = true, want false: epoch 4 is older than current−1")
+	cancel()
+}
+
 func coverExactly(t *testing.T, batches [][2]int64, from, to int64) {
 	t.Helper()
 	seen := make(map[int64]bool)

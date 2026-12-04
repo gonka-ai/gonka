@@ -1143,25 +1143,35 @@ func (s *Source) CloseCache() error {
 // StoredEpochFloor is EpochFloor from the epochs already stored. epoch 0
 // rows (Comet, catch-up) are ignored. Unknown previous start returns 0.
 func (s *Source) StoredEpochFloor() uint64 {
+	epoch, _, previousStart := s.StoredEpochStarts()
+	return EpochFloor(epoch, previousStart)
+}
+
+// StoredEpochStarts reports the highest epoch already stored, its lowest
+// stored height and the lowest stored height of the epoch before it. epoch 0
+// rows (Comet, catch-up) are ignored; an unknown start is 0.
+func (s *Source) StoredEpochStarts() (epoch, start, previousStart uint64) {
 	if s == nil {
-		return 0
+		return 0, 0, 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	maxEpoch := uint64(0)
 	mins := make(map[uint64]uint64)
 	for h, e := range s.entries {
 		if e.epoch == 0 {
 			continue
 		}
-		if e.epoch > maxEpoch {
-			maxEpoch = e.epoch
+		if e.epoch > epoch {
+			epoch = e.epoch
 		}
 		if m, ok := mins[e.epoch]; !ok || h < m {
 			mins[e.epoch] = h
 		}
 	}
-	return EpochFloor(maxEpoch, mins[maxEpoch-1])
+	if epoch == 0 {
+		return 0, 0, 0
+	}
+	return epoch, mins[epoch], mins[epoch-1]
 }
 
 func rowFromEntry(height uint64, e entry) Row {
