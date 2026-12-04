@@ -34,8 +34,9 @@ func (msg *MsgSubmitNewUnfundedParticipant) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid address (%s)", err)
 	}
 	// URL optional; if provided, must be valid format with SSRF protection
-	if strings.TrimSpace(msg.Url) != "" {
-		if err := utils.ValidateURLWithSSRFProtection("url", msg.Url); err != nil {
+	// Same rule as MsgSubmitNewParticipant: validate the trimmed value.
+	if url := strings.TrimSpace(msg.Url); url != "" {
+		if err := utils.ValidateURLWithSSRFProtection("url", url); err != nil {
 			return err
 		}
 	}
