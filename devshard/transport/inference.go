@@ -224,7 +224,8 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 			return werr
 		}
 	} else if resp.ExecutionJob != nil {
-		resp.ExecutionJob.ResponseWriter = w
+		served := &servedStream{InferenceSink: w}
+		resp.ExecutionJob.ResponseWriter = served
 		execCtx, cancelExec := s.host.ExecutionContext(ctx)
 		execResult, execErr := s.host.RunExecution(execCtx, resp.ExecutionJob)
 		cancelExec()
@@ -236,6 +237,14 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 			}
 			observability.RecordExecutionNoFinish(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, reason, where)
 			logging.Error("deferred execution failed", "subsystem", "server", "error", execErr)
+			// The receipt announced a devshard_meta tail, and without it the client
+			// reads the stream as truncated. Send it when the stream is empty or
+			// reached [DONE]. After an answer cut in the middle, the tail would make
+			// the client bind that partial answer as complete, though no Finish was
+			// signed over it. No Finish is recorded as published either way.
+			if call.MempoolChunks && served.emptyOrDone() {
+				return writeMempoolTail(w, s.host.MempoolTxs(), true)
+			}
 			return nil
 		}
 		if execResult != nil && execResult.PartialResponse {
@@ -270,6 +279,39 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	}
 	return nil
 }
+
+// servedStream is the sink an execution writes its answer to. It records
+// whether anything was written and whether a line was data: [DONE], which the
+// client reads as the end of a complete answer.
+type servedStream struct {
+	InferenceSink
+	wrote bool
+	done  bool
+	line  []byte // the current line, kept up to two bytes past sseDoneLine
+}
+
+const sseDoneLine = "data: [DONE]"
+
+func (s *servedStream) Write(p []byte) (int, error) {
+	n, err := s.InferenceSink.Write(p)
+	if n > 0 {
+		s.wrote = true
+	}
+	for _, b := range p[:n] {
+		switch {
+		case b == '\n':
+			s.done = s.done || string(s.line) == sseDoneLine || string(s.line) == sseDoneLine+"\r"
+			s.line = s.line[:0]
+		case len(s.line) < len(sseDoneLine)+2:
+			s.line = append(s.line, b)
+		}
+	}
+	return n, err
+}
+
+// emptyOrDone reports whether the client can count the stream complete:
+// nothing was written, or the answer reached [DONE].
+func (s *servedStream) emptyOrDone() bool { return !s.wrote || s.done }
 
 func writeMempoolTail(w http.ResponseWriter, mempoolTxs []*types.DevshardTx, chunks bool) error {
 	if chunks {
