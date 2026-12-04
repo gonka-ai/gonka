@@ -227,12 +227,14 @@ func (k Keeper) PrecomputeSlotPublicKeysBlst(epochBLSData *types.EpochBLSData) (
 		// Perform MSM with blst
 		// 255 bits for BLS12-381 scalar field
 		aggregatedPubKeyP2 := blst.P2AffinesMult(totalCommitmentsAffine, scalars, 255)
-		slotAffine := aggregatedPubKeyP2.ToAffine()
-		if !slotAffine.KeyValidate() {
-			return nil, fmt.Errorf("aggregated slot public key for slot %d is invalid or identity", slotIndex)
-		}
 
-		pkBytes := slotAffine.Compress()
+		// An identity key is stored, not treated as an error. The owner of a
+		// slot receives every dealer's share for it, so it can pick its own
+		// polynomial to make the aggregate at that slot zero while its dealer
+		// part passes every check. Failing here would let one slot owner fail
+		// the whole DKG. verifyBLSPartialSignatureBlst rejects an identity
+		// key, so the affected slot cannot produce an accepted signature.
+		pkBytes := aggregatedPubKeyP2.ToAffine().Compress()
 		slotPublicKeys[slotIndex] = pkBytes
 	}
 
