@@ -89,6 +89,17 @@ git clone https://github.com/gonka-ai/gonka.git
 cd gonka/deploy/join
 ```
 
+#### 2.1 Switch TMKMS to the testnet image
+
+The `docker-compose.yml` on `main` pins the mainnet TMKMS image (`tmkms-softsign-with-keygen:0.2.16`). On testnet, replace it with the testnet build from `testnet/main` before you pull images:
+
+```bash
+sed -i 's|ghcr.io/product-science/tmkms-softsign-with-keygen:[^[:space:]]*|ghcr.io/product-science/tmkms-softsign-with-keygen:0.2.11-testnet|' docker-compose.yml
+
+grep -n 'tmkms-softsign' docker-compose.yml
+# expect: image: ghcr.io/product-science/tmkms-softsign-with-keygen:0.2.11-testnet
+```
+
 
 
 ### 3. Create `config.env`
