@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
@@ -21,11 +22,14 @@ import (
 // is what the proposal filter reads.
 type proposalTestTx struct {
 	testFeeTx
-	signers [][]byte
-	sigErr  error
+	signers   [][]byte
+	sigErr    error
+	unordered bool
 }
 
 func (t proposalTestTx) GetSigners() ([][]byte, error) { return t.signers, t.sigErr }
+func (t proposalTestTx) GetUnordered() bool            { return t.unordered }
+func (proposalTestTx) GetTimeoutTimeStamp() time.Time  { return time.Unix(1_800_000_000, 0) }
 
 // proposalEntry is one transaction of a proposal. Its label is its raw bytes.
 type proposalEntry struct {
@@ -39,6 +43,14 @@ func proposalTx(label string, gas uint64, msgs []sdk.Msg, signers ...string) pro
 		ids[i] = []byte(signer)
 	}
 	return proposalEntry{label: label, tx: proposalTestTx{testFeeTx: testFeeTx{msgs: msgs, gas: gas}, signers: ids}}
+}
+
+func unorderedProposalTx(label string, gas uint64, msgs []sdk.Msg, signers ...string) proposalEntry {
+	entry := proposalTx(label, gas, msgs, signers...)
+	tx := entry.tx.(proposalTestTx)
+	tx.unordered = true
+	entry.tx = tx
+	return entry
 }
 
 // undecodable is raw bytes the decoder does not know.
@@ -175,6 +187,54 @@ func TestOmitExcessGroupGas_OtherSignersStillFit(t *testing.T) {
 		proposalTx("e-ibc-10M", groupGasCeiling, ibcMsgs(), "erin"),
 		// WASM is now full.
 		proposalTx("f-wasm-1", 1, wasmMsgs(), "frank"),
+	))
+}
+
+// An unordered transaction has no account sequence, so a signer that was held
+// back does not hold it back. It is still judged on its own gas: one that
+// fits is kept, one that does not is left out. A sequenced transaction of the
+// same signer stays held back, also when it comes after a kept unordered one.
+func TestOmitExcessGroupGas_UnorderedTxIsNotHeldBackBySigner(t *testing.T) {
+	k, ctx := newProposalKeeper(t, cappedFeeParams(t))
+
+	require.Equal(t, []string{"a-wasm-6M", "b-bank-unordered", "b-wasm-1M-unordered", "bc-bank-unordered", "c-bank"}, keptLabels(ctx, k,
+		proposalTx("a-wasm-6M", sixMillionGas, wasmMsgs(), "alice"),
+		// Over budget: bob is held back from here on.
+		proposalTx("b-wasm-6M", sixMillionGas, wasmMsgs(), "bob"),
+		// No sequence, no capped group: kept.
+		unorderedProposalTx("b-bank-unordered", 200_000, bankMsgs(), "bob"),
+		// Sequenced: bob's sequence has a gap.
+		proposalTx("b-bank", 200_000, bankMsgs(), "bob"),
+		// No sequence and fits the budget (6M+1M): kept and counted.
+		unorderedProposalTx("b-wasm-1M-unordered", 1_000_000, wasmMsgs(), "bob"),
+		// No sequence, but 7M+4M is over the budget.
+		unorderedProposalTx("b-wasm-4M-unordered", fourMillionGas, wasmMsgs(), "bob"),
+		// Co-signed with bob and unordered: kept, and carol is not held back.
+		unorderedProposalTx("bc-bank-unordered", 200_000, bankMsgs(), "bob", "carol"),
+		proposalTx("c-bank", 200_000, bankMsgs(), "carol"),
+	))
+}
+
+// Leaving an unordered transaction out creates no sequence gap, so its
+// signers' later transactions are not held back, and the walk does not stop
+// when its signers cannot be read.
+func TestOmitExcessGroupGas_OmittedUnorderedTxDoesNotHoldBackItsSigners(t *testing.T) {
+	k, ctx := newProposalKeeper(t, cappedFeeParams(t))
+
+	require.Equal(t, []string{"a-wasm-6M", "b-bank", "c-wasm-4M", "d-bank"}, keptLabels(ctx, k,
+		proposalTx("a-wasm-6M", sixMillionGas, wasmMsgs(), "alice"),
+		// Over budget and unordered: left out, bob and carol are not held back.
+		unorderedProposalTx("bc-wasm-6M-unordered", sixMillionGas, wasmMsgs(), "bob", "carol"),
+		proposalTx("b-bank", 200_000, bankMsgs(), "bob"),
+		proposalTx("c-wasm-4M", fourMillionGas, wasmMsgs(), "carol"),
+		// Over budget, unordered, and without readable signers: left out,
+		// and the transactions after it are still considered.
+		proposalEntry{label: "nosig-wasm-6M-unordered", tx: proposalTestTx{
+			testFeeTx: testFeeTx{msgs: wasmMsgs(), gas: sixMillionGas},
+			sigErr:    fmt.Errorf("no signers"),
+			unordered: true,
+		}},
+		proposalTx("d-bank", 200_000, bankMsgs(), "dave"),
 	))
 }
 

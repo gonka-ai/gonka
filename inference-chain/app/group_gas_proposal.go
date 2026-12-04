@@ -36,6 +36,9 @@ type txSignerIDs interface {
 // omitExcessGroupGas walks txs in proposal order. A transaction that would
 // exceed a WASM or IBC block budget is left out, and so is every later
 // transaction from one of its signers, so account sequences stay contiguous.
+// An unordered transaction has no account sequence, so the signer rule does
+// not apply to it: leaving one out does not hold back its signers, and one
+// from a held-back signer is still considered on its own gas.
 // The running totals are local to this call. They are not written to state.
 func omitExcessGroupGas(
 	ctx sdk.Context,
@@ -59,12 +62,16 @@ func omitExcessGroupGas(
 		if decErr != nil {
 			break
 		}
+		unordered := isUnorderedTx(tx)
 		signers, signerErr := proposalSignerIDs(tx)
-		if signersBlocked(signers, blocked) {
+		if !unordered && signersBlocked(signers, blocked) {
 			blockSigners(signers, blocked)
 			continue
 		}
 		if !groupGasFits(k, fp, tx, used) {
+			if unordered {
+				continue
+			}
 			if signerErr != nil || len(signers) == 0 {
 				break
 			}
@@ -81,6 +88,13 @@ func omitExcessGroupGas(
 		out = append(out, bz)
 	}
 	return out
+}
+
+// isUnorderedTx reports whether tx is an unordered transaction, which carries
+// a timeout instead of an account sequence.
+func isUnorderedTx(tx sdk.Tx) bool {
+	unorderedTx, ok := tx.(sdk.TxWithUnordered)
+	return ok && unorderedTx.GetUnordered()
 }
 
 func groupGasFits(k *inferencemodulekeeper.Keeper, fp *inferencetypes.FeeParams, tx sdk.Tx, used map[string]uint64) bool {

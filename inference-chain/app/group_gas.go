@@ -31,8 +31,11 @@ func cappedGroups(fp *inferencetypes.FeeParams, msgs []sdk.Msg) ([]*inferencetyp
 
 // enforceDeclaredGroupGas rejects a transaction whose declared gas is above a
 // capped group's ceiling. During FinalizeBlock it also reserves that gas
-// against the group's block budget. CheckTx, ReCheckTx, and ProcessProposal
-// apply the per-transaction ceiling only. Simulation applies neither: the SDK
+// against the group's block budget. CheckTx and ReCheckTx apply the
+// per-transaction ceiling only. ProcessProposal applies neither: the app uses
+// the SDK's no-op mempool, and with it the default handler accepts a proposal
+// without running the ante checks. FinalizeBlock then refuses a transaction
+// above the ceiling before its fee is taken. Simulation applies neither: the SDK
 // does not call the fee checker when it simulates. SimulationGroupGasDecorator
 // limits the gas meter of a simulated transaction instead.
 //

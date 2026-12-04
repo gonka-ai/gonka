@@ -21,6 +21,7 @@ import (
 
 	"github.com/productscience/inference/app"
 	"github.com/productscience/inference/app/upgrades/v0_2_17"
+	blstypes "github.com/productscience/inference/x/bls/types"
 	"github.com/productscience/inference/x/inference/epochgroup"
 	inferencemodule "github.com/productscience/inference/x/inference/module"
 	"github.com/productscience/inference/x/inference/types"
@@ -43,6 +44,13 @@ func newRoutesTestApp(t *testing.T) (*app.App, sdk.Context) {
 
 	// More than one app is built in this test process.
 	inferencemodule.IgnoreDuplicateDenomRegistration = true
+
+	// A test that ran earlier in this process may have rendered a module
+	// address with the default prefix. The SDK caches that string, and the
+	// app would then be built with a "cosmos" authority.
+	cacheEnabled := sdk.IsAddrCacheEnabled()
+	sdk.SetAddrCacheEnabled(false)
+	t.Cleanup(func() { sdk.SetAddrCacheEnabled(cacheEnabled) })
 
 	config := sdk.GetConfig()
 	config.SetBech32PrefixForAccount("gonka", "gonkapub")
@@ -160,6 +168,12 @@ func TestRegisteredHandler_RunsWithAppKeepers(t *testing.T) {
 	require.NoError(t, testApp.InferenceKeeper.SetEpoch(ctx, &types.Epoch{Index: 5, PocStartBlockHeight: 100}))
 	require.NoError(t, testApp.InferenceKeeper.EffectiveEpochIndex.Set(ctx, 5))
 	testApp.ICAHostKeeper.SetParams(ctx, icahosttypes.NewParams(true, []string{"*"}))
+	// BLS params of the previous binary: no quorum fraction, no attempt cap.
+	blsParams := blstypes.DefaultParams()
+	blsParams.DkgQuorumNumerator = 0
+	blsParams.DkgQuorumDenominator = 0
+	blsParams.MaxDealerAttemptsPerEpoch = 0
+	require.NoError(t, testApp.BlsKeeper.SetParams(ctx, blsParams))
 	// Every module is at its current version, so no module migration runs.
 	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, testApp.ModuleManager.GetVersionMap()))
 
@@ -173,4 +187,10 @@ func TestRegisteredHandler_RunsWithAppKeepers(t *testing.T) {
 		require.False(t, allowed, typeURL)
 	}
 	require.Equal(t, v0_2_17.ICAHostAllowMessages, testApp.ICAHostKeeper.GetParams(ctx).AllowMessages)
+
+	upgradedBLS, err := testApp.BlsKeeper.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, blstypes.DefaultDKGQuorumNumerator, upgradedBLS.DkgQuorumNumerator)
+	require.Equal(t, blstypes.DefaultDKGQuorumDenominator, upgradedBLS.DkgQuorumDenominator)
+	require.Equal(t, blstypes.DefaultMaxDealerAttemptsPerEpoch, upgradedBLS.MaxDealerAttemptsPerEpoch)
 }

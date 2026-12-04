@@ -6,6 +6,7 @@ import (
 
 	storetypes "cosmossdk.io/store/types"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
@@ -117,7 +118,7 @@ func TestSubmitDealerPart_GasIndependentOfEarlierDealers(t *testing.T) {
 		TSlotsDegree:              1,
 		Participants:              participants,
 	}))
-	emptyUsed := submitDealerGas(t, k, ctx, dealerPartMsg(participants[0].Address, emptyEpoch, len(participants)))
+	emptyUsed := submitDealerGas(t, k, ctx, dealerPartMsg(t, ctx.ChainID(), participants[0].Address, emptyEpoch, len(participants)))
 
 	const seededEpoch = uint64(21)
 	require.NoError(t, k.SetEpochBLSData(ctx, types.EpochBLSData{
@@ -137,7 +138,7 @@ func TestSubmitDealerPart_GasIndependentOfEarlierDealers(t *testing.T) {
 	require.NoError(t, err)
 	fullUsed := fullCtx.GasMeter().GasConsumed() - fullStart
 
-	seededUsed := submitDealerGas(t, k, ctx, dealerPartMsg(participants[gasRegressionN-1].Address, seededEpoch, len(participants)))
+	seededUsed := submitDealerGas(t, k, ctx, dealerPartMsg(t, ctx.ChainID(), participants[gasRegressionN-1].Address, seededEpoch, len(participants)))
 
 	require.Less(t, seededUsed, emptyUsed*2,
 		"submit with %d earlier parts used %d, empty epoch used %d", gasRegressionN-1, seededUsed, emptyUsed)
@@ -145,16 +146,29 @@ func TestSubmitDealerPart_GasIndependentOfEarlierDealers(t *testing.T) {
 		"submit %d must stay under half of the full epoch load %d", seededUsed, fullUsed)
 }
 
-func dealerPartMsg(creator string, epochID uint64, participants int) *types.MsgSubmitDealerPart {
+// dealerPartMsg builds a dealer part for a degree-1 polynomial, with the proof
+// of knowledge the handler requires for each commitment.
+func dealerPartMsg(t *testing.T, chainID, creator string, epochID uint64, participants int) *types.MsgSubmitDealerPart {
+	t.Helper()
 	cipher := make([]byte, types.MinEncryptedShareCiphertextLen)
 	shares := make([]types.EncryptedSharesForParticipant, participants)
 	for i := range shares {
 		shares[i] = types.EncryptedSharesForParticipant{EncryptedShares: [][]byte{cipher}}
 	}
+	coefficients := []fr.Element{fr.NewElement(7), fr.NewElement(3)}
+	commitments := make([][]byte, len(coefficients))
+	proofs := make([]types.CommitmentKnowledgeProof, len(coefficients))
+	for i := range coefficients {
+		commitment, proof, err := types.BuildCommitmentKnowledgeProof(chainID, epochID, creator, uint32(i), &coefficients[i])
+		require.NoError(t, err)
+		commitments[i] = commitment
+		proofs[i] = proof
+	}
 	return &types.MsgSubmitDealerPart{
 		Creator:                        creator,
 		EpochId:                        epochID,
-		Commitments:                    [][]byte{[]byte("c0"), []byte("c1")},
+		Commitments:                    commitments,
+		CommitmentProofs:               proofs,
 		EncryptedSharesForParticipants: shares,
 	}
 }
