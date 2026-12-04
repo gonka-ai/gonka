@@ -20,6 +20,7 @@ var postgresVariables = []string{
 	postgresHostVariable, "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE", "PGSERVICE", "PGSERVICEFILE", "PGPASSFILE",
 	pgtimeouts.EnvConnectTimeout, pgtimeouts.EnvOperationTimeout, "PG_POOL_MAX_CONNS",
 	"PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGAPPNAME", "PGOPTIONS", "PGTARGETSESSIONATTRS",
+	"PGCONNECT_TIMEOUT", "PGSSLSNI", "PGSSLPASSWORD", "PGSSLNEGOTIATION", "PGTZ",
 }
 
 // StorageBackend is where the gateway keeps its control-plane state. See ../docs/operations.md, "Storing state in Postgres".
@@ -28,7 +29,7 @@ type StorageBackend struct {
 	InstanceID string
 }
 
-// ResolveStorageBackend reads DEVSHARD_STORAGE_MODE: unset or sqlite is the local store, postgres is a shared one, anything else is refused, hybrid and auto included. The connection comes from the libpq PG* variables.
+// ResolveStorageBackend reads DEVSHARD_STORAGE_MODE: unset or sqlite is the local store, postgres is a shared one, anything else is refused, hybrid and auto included.
 func ResolveStorageBackend() (StorageBackend, error) {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(mode.EnvStorageMode)))
 	switch mode.Mode(raw) {
@@ -56,7 +57,7 @@ func resolvePostgres() (StorageBackend, error) {
 	return StorageBackend{Mode: mode.Postgres, InstanceID: instanceID}, nil
 }
 
-// IgnoredPostgresVariables names the PG* variables set while the store is SQLite, so an operator who set them hears they have no effect.
+// IgnoredPostgresVariables names the variables the Postgres store would read that are set while the store is SQLite, so an operator who set them hears they have no effect.
 func IgnoredPostgresVariables() []string {
 	var set []string
 	for _, name := range postgresVariables {

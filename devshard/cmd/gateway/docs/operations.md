@@ -157,7 +157,7 @@ The gateway is one process per set of escrows. It keeps its state in its own SQL
 
 `DEVSHARD_STORAGE_MODE` selects the control-plane store: unset or `sqlite` keeps `gateway.db` under `DEVSHARD_STORAGE_DIR`, `postgres` uses a database of its own, and any other value, `hybrid` and `auto` included, is refused at boot. Switching modes is an operator action: each store starts from its own data and nothing is copied between them.
 
-In `postgres` mode `GATEWAY_INSTANCE_ID` (a stable name for this process, written to the boot log) and `PGHOST` are required; the connection comes from the libpq `PG*` variables, with `PG_CONNECT_TIMEOUT`, `PG_OPERATION_TIMEOUT` and `PG_POOL_MAX_CONNS` as for the hosts. With several hosts in `PGHOST` the connect timeout per host is capped at `PG_OPERATION_TIMEOUT` divided by the number of hosts plus one, so a host that never answers leaves the next host and the statement room inside one operation; the cap counts one address per host name, and on a slow link raise `PG_OPERATION_TIMEOUT` so the first host can still finish connecting.
+In `postgres` mode `GATEWAY_INSTANCE_ID` (a stable name for this process, written to the boot log) and `PGHOST` are required; the connection comes from the `PG*` variables pgx reads, a subset of libpq's ([`env/README.md`](../env/README.md)), with `PG_CONNECT_TIMEOUT`, `PG_OPERATION_TIMEOUT` and `PG_POOL_MAX_CONNS` as for the hosts. With several hosts in `PGHOST` the connect timeout per host is capped at `PG_OPERATION_TIMEOUT` divided by the number of hosts plus one, so a host that never answers leaves the next host and the statement room inside one operation; the cap counts one address per host name, and on a slow link raise `PG_OPERATION_TIMEOUT` so the first host can still finish connecting.
 
 Boot refuses, with no SQLite fallback:
 
@@ -169,7 +169,7 @@ The client API keys, the settings document with its `models` block and legacy ke
 
 Connect directly or through a session-level pooler: the pool uses prepared statements and startup parameters, which transaction pooling breaks.
 
-While the mode is `sqlite`, any `PG*` variable that is set is ignored and named in the boot log ([observability.md](./observability.md), "Lines that mean something happened").
+While the mode is `sqlite`, the `PG*` variables have no effect; the boot log names those that are set and that the Postgres store would read ([observability.md](./observability.md), "Lines that mean something happened").
 
 ## Outbound dependencies
 
