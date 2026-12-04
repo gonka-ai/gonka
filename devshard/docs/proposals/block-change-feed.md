@@ -278,7 +278,7 @@ On devshardd, `DEVSHARD_HOST_EVENTS_ENABLED` only removes the escrow kinds from 
 - `NODE_MANAGER_ADDR` is unset, or the RPC is `Unimplemented`
 - `supported_kinds` is empty or does not contain `BLOCK` (an old dapi)
 - the RPC returns `Unavailable` (a stalled feed)
-- the poll succeeds but no `BLOCK` event arrives for three `BlockInterval()` (a syncing node, or a dapi that silently drops the kind)
+- no `BLOCK` event arrives for three `BlockInterval()`, whether the polls succeed or fail with an error other than `Unavailable` or `Unimplemented` (a syncing node, a dapi that silently drops the kind, or one whose calls time out)
 - on the gateway, a dapi header failed verification within the last 5 minutes (the only case that still delivers `BLOCK`s)
 
 Warm-key and escrow events from a successful poll are still applied. When `BLOCK` events resume and suppress has expired, dapi is the primary writer again. Operators read `block_feed_live` on the gateway debug route and on `devshard_hostevents_block_feed_live`.

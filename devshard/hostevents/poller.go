@@ -344,6 +344,7 @@ func (p *Poller) Run(ctx context.Context) {
 			}
 			backoff = nextBackoff(backoff, p.ErrorBackoffMin, p.ErrorBackoffMax)
 			p.Log.Warn("hostevents: long-poll failed", "err", err, "backoff", backoff)
+			p.noteFailedPoll()
 			continue
 		}
 		logPoll := !afterSent || after != 0 || logResetFollowUp
@@ -605,6 +606,18 @@ func (p *Poller) noteFeed(resp *gen.GetHostEventsResponse) {
 	if p.blockWatch.IsZero() {
 		p.blockWatch = now
 		p.setBlockLive(true)
+		return
+	}
+	iv := p.blockInterval()
+	if iv > 0 && now.Sub(p.blockWatch) >= 3*iv {
+		p.setBlockLive(false)
+	}
+}
+
+func (p *Poller) noteFailedPoll() {
+	now := p.Clock.Now()
+	if p.blockWatch.IsZero() {
+		p.blockWatch = now
 		return
 	}
 	iv := p.blockInterval()
