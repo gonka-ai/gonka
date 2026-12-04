@@ -46,6 +46,8 @@ message Params {
   uint32 dkg_quorum_denominator = 10;
 
   // Maximum MsgSubmitDealerPart attempts per participant in one epoch's dealing phase.
+  // The same value limits MsgSubmitVerificationVector attempts per participant in the
+  // verifying phase. The two message types are counted separately.
   // v0.2.17 writes 3 (initial submission + up to 2 retries). Later changes go through governance.
   // Must be positive; a zero value is invalid.
   uint32 max_dealer_attempts_per_epoch = 11;

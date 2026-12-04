@@ -33,6 +33,8 @@ const (
 
 	// DefaultMaxDealerAttemptsPerEpoch is written by the v0.2.17 upgrade and used
 	// for a new genesis (initial submission + up to 2 retries). A stored zero is invalid.
+	// The value limits dealer part attempts and, counted separately, verification
+	// vector attempts.
 	DefaultMaxDealerAttemptsPerEpoch uint32 = 3
 )
 

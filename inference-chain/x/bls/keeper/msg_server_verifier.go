@@ -263,8 +263,10 @@ func (ms msgServer) resolveAndValidateDealerValidityProofs(
 			return nil, nil, fmt.Errorf("missing proof for dealer %d", dealerIndex)
 		}
 
-		hasValidDealerCommitments, err := hasNonIdentityDealerSlotPublicKeys(epochBLSData, dealerIndex, slotIndices)
-		if err != nil || !hasValidDealerCommitments {
+		// The dealer's keys for the verifier's slots are built once and used
+		// for both the fault check and the proof check.
+		slotPublicKeys, ok := nonIdentityDealerSlotPublicKeys(epochBLSData, dealerIndex, slotIndices)
+		if !ok {
 			// Objective fault in the dealer's own public commitments (e.g., missing commitments
 			// or polynomial root / G2 identity at a verifier slot). Do not revert the verifier's
 			// submission or drop complaints against other dealers; downgrade this dealer vote to false.
@@ -273,7 +275,7 @@ func (ms msgServer) resolveAndValidateDealerValidityProofs(
 			continue
 		}
 
-		if err := ms.verifyDealerValidityProof(epochBLSData, dealerIndex, slotIndices, proof.ProofSignature); err != nil {
+		if err := ms.verifyDealerValidityProof(epochBLSData, dealerIndex, slotPublicKeys, slotIndices, proof.ProofSignature); err != nil {
 			return nil, nil, fmt.Errorf("invalid proof for dealer %d: %w", dealerIndex, err)
 		}
 	}
@@ -281,14 +283,18 @@ func (ms msgServer) resolveAndValidateDealerValidityProofs(
 	return effectiveValidity, objectiveDealerFaults, nil
 }
 
-func hasNonIdentityDealerSlotPublicKeys(epochBLSData *types.EpochBLSData, dealerIndex int, slotIndices []uint32) (bool, error) {
+// nonIdentityDealerSlotPublicKeys builds the dealer's public keys for
+// slotIndices. The result is indexed by absolute slot and has an entry only
+// for those slots. ok is false when the dealer's own commitments are at fault:
+// they are missing or malformed, or one of the keys is the identity.
+func nonIdentityDealerSlotPublicKeys(epochBLSData *types.EpochBLSData, dealerIndex int, slotIndices []uint32) (slotPublicKeys [][]byte, ok bool) {
 	if dealerIndex < 0 || dealerIndex >= len(epochBLSData.Participants) {
-		return false, fmt.Errorf("dealer index %d out of range", dealerIndex)
+		return nil, false
 	}
 	if dealerIndex >= len(epochBLSData.DealerParts) ||
 		epochBLSData.DealerParts[dealerIndex] == nil ||
 		len(epochBLSData.DealerParts[dealerIndex].Commitments) == 0 {
-		return false, nil
+		return nil, false
 	}
 
 	slotPublicKeys, err := buildDealerSlotPublicKeysForSlots(
@@ -297,18 +303,18 @@ func hasNonIdentityDealerSlotPublicKeys(epochBLSData *types.EpochBLSData, dealer
 		slotIndices,
 	)
 	if err != nil {
-		return false, nil
+		return nil, false
 	}
 	for _, slotIndex := range slotIndices {
 		if int(slotIndex) >= len(slotPublicKeys) {
-			return false, nil
+			return nil, false
 		}
 		pk := new(blst.P2Affine).Uncompress(slotPublicKeys[slotIndex])
 		if pk == nil || !pk.KeyValidate() {
-			return false, nil
+			return nil, false
 		}
 	}
-	return true, nil
+	return slotPublicKeys, true
 }
 
 func participantSlotIndices(epochBLSData *types.EpochBLSData, participantIndex int) ([]uint32, error) {
@@ -375,23 +381,10 @@ func validateComplaintIndices(epochBLSData *types.EpochBLSData, dealerIndex, com
 	return nil
 }
 
-func (ms msgServer) verifyDealerValidityProof(epochBLSData *types.EpochBLSData, dealerIndex int, slotIndices []uint32, proofSignature []byte) error {
-	if dealerIndex < 0 || dealerIndex >= len(epochBLSData.Participants) {
-		return fmt.Errorf("dealer index %d out of range", dealerIndex)
-	}
-	if dealerIndex >= len(epochBLSData.DealerParts) || epochBLSData.DealerParts[dealerIndex] == nil || len(epochBLSData.DealerParts[dealerIndex].Commitments) == 0 {
-		return fmt.Errorf("dealer %d has no commitments", dealerIndex)
-	}
-
+// verifyDealerValidityProof checks the verifier's proof for one dealer against
+// slotPublicKeys, the dealer's keys from nonIdentityDealerSlotPublicKeys.
+func (ms msgServer) verifyDealerValidityProof(epochBLSData *types.EpochBLSData, dealerIndex int, slotPublicKeys [][]byte, slotIndices []uint32, proofSignature []byte) error {
 	epochForProof := *epochBLSData
-	slotPublicKeys, err := buildDealerSlotPublicKeysForSlots(
-		epochBLSData.DealerParts[dealerIndex].Commitments,
-		epochBLSData.ITotalSlots,
-		slotIndices,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to precompute dealer slot public keys: %w", err)
-	}
 	epochForProof.SlotPublicKeys = slotPublicKeys
 
 	proofHash := types.BuildDealerValidityProofHash(epochBLSData.EpochId, uint32(dealerIndex))

@@ -171,6 +171,14 @@ func (k Keeper) CalculateSlotsWithDealerParts(epochBLSData *types.EpochBLSData) 
 }
 
 func (k Keeper) transitionFromVerifyingToDisputing(ctx sdk.Context, epochBLSData *types.EpochBLSData) error {
+	// This runs at the end of the deadline block or later. Every later block
+	// is past the deadline, so no verification vector is accepted for this
+	// epoch again, whatever the outcome below, and the attempt counters are no
+	// longer needed.
+	if err := k.DeleteVerificationAttemptsForEpoch(ctx, epochBLSData.EpochId); err != nil {
+		return fmt.Errorf("failed to clear verification attempts for epoch %d: %w", epochBLSData.EpochId, err)
+	}
+
 	quorumSlots, err := k.dkgQuorumSlots(ctx)
 	if err != nil {
 		return err

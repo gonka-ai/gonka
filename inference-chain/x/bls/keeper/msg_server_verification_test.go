@@ -834,3 +834,90 @@ func TestSubmitVerificationVector_InfinityProofOnHonestDealerRejected(t *testing
 	require.NoError(t, err)
 	require.Empty(t, stored.VerificationSubmissions[0].DealerValidity)
 }
+
+func TestVerificationAttempts_CappedAndClearedAfterVerifyingPhase(t *testing.T) {
+	k, _, goCtx := setupMsgServerVerification(t)
+	ctx := sdk.UnwrapSDKContext(goCtx)
+
+	const epochID = uint64(501)
+	epochBLSData := createTestEpochBLSDataInVerifyingPhase(epochID, 3)
+	require.NoError(t, k.SetEpochBLSData(ctx, epochBLSData))
+	verifier := epochBLSData.Participants[0].Address
+	msg := &types.MsgSubmitVerificationVector{Creator: verifier, EpochId: epochID}
+
+	attemptsOf := func(participantIndex uint32) uint32 {
+		attempts, err := k.GetVerificationAttempts(ctx, epochID, participantIndex)
+		require.NoError(t, err)
+		return attempts
+	}
+
+	// A message that fails a precondition does not use an attempt: an
+	// outsider, an unknown epoch, a block past the deadline.
+	require.Error(t, k.CheckAndRecordVerificationVectorAttempt(ctx, &types.MsgSubmitVerificationVector{Creator: "outsider", EpochId: epochID}, true))
+	require.Error(t, k.CheckAndRecordVerificationVectorAttempt(ctx, &types.MsgSubmitVerificationVector{Creator: verifier, EpochId: epochID + 1}, true))
+	pastDeadline := ctx.WithBlockHeight(epochBLSData.VerifyingPhaseDeadlineBlock + 1)
+	err := k.CheckAndRecordVerificationVectorAttempt(pastDeadline, msg, true)
+	require.ErrorContains(t, err, "verifying phase deadline has passed")
+	require.Equal(t, uint32(0), attemptsOf(0))
+
+	// The deadline block itself is still accepted, as in the handler.
+	atDeadline := ctx.WithBlockHeight(epochBLSData.VerifyingPhaseDeadlineBlock)
+	require.NoError(t, k.CheckAndRecordVerificationVectorAttempt(atDeadline, msg, false))
+
+	// A check that does not record leaves the counter alone.
+	require.NoError(t, k.CheckAndRecordVerificationVectorAttempt(ctx, msg, false))
+	require.Equal(t, uint32(0), attemptsOf(0))
+
+	// The cap is max_dealer_attempts_per_epoch, 3 by default.
+	for i := uint32(1); i <= types.DefaultMaxDealerAttemptsPerEpoch; i++ {
+		require.NoError(t, k.CheckAndRecordVerificationVectorAttempt(ctx, msg, true))
+		require.Equal(t, i, attemptsOf(0))
+	}
+	err = k.CheckAndRecordVerificationVectorAttempt(ctx, msg, true)
+	require.ErrorContains(t, err, "max verification vector attempts")
+	require.Equal(t, types.DefaultMaxDealerAttemptsPerEpoch, attemptsOf(0))
+
+	// Counters are per participant and separate from the dealer part counters.
+	other := &types.MsgSubmitVerificationVector{Creator: epochBLSData.Participants[1].Address, EpochId: epochID}
+	require.NoError(t, k.CheckAndRecordVerificationVectorAttempt(ctx, other, true))
+	require.Equal(t, uint32(1), attemptsOf(1))
+	dealerAttempts, err := k.GetDealerPartAttempts(ctx, epochID, 0)
+	require.NoError(t, err)
+	require.Equal(t, uint32(0), dealerAttempts)
+
+	// A participant with a stored vector is rejected without using an attempt.
+	require.NoError(t, k.SetVerificationSubmission(ctx, epochID, 2, &types.VerificationVectorSubmission{DealerValidity: []bool{true, true, true}}))
+	stored := &types.MsgSubmitVerificationVector{Creator: epochBLSData.Participants[2].Address, EpochId: epochID}
+	err = k.CheckAndRecordVerificationVectorAttempt(ctx, stored, true)
+	require.ErrorContains(t, err, "already submitted verification vector")
+	require.Equal(t, uint32(0), attemptsOf(2))
+
+	// Governance raising the cap immediately unlocks another attempt.
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.MaxDealerAttemptsPerEpoch = 4
+	require.NoError(t, k.SetParams(ctx, params))
+	require.NoError(t, k.CheckAndRecordVerificationVectorAttempt(ctx, msg, true))
+	require.Error(t, k.CheckAndRecordVerificationVectorAttempt(ctx, msg, true))
+
+	// Unset (0) fails closed rather than silently defaulting.
+	params.MaxDealerAttemptsPerEpoch = 0
+	require.NoError(t, k.SetParams(ctx, params))
+	err = k.CheckAndRecordVerificationVectorAttempt(ctx, msg, false)
+	require.ErrorContains(t, err, "max_dealer_attempts_per_epoch is not set")
+	params.MaxDealerAttemptsPerEpoch = types.DefaultMaxDealerAttemptsPerEpoch
+	require.NoError(t, k.SetParams(ctx, params))
+
+	// Leaving VERIFYING clears the counters, whatever the outcome of the phase.
+	require.NoError(t, k.ProcessDKGPhaseTransitionForEpoch(atDeadline, epochID))
+	after, err := k.GetEpochBLSDataBase(ctx, epochID)
+	require.NoError(t, err)
+	require.NotEqual(t, types.DKGPhase_DKG_PHASE_VERIFYING, after.DkgPhase)
+	require.Equal(t, uint32(0), attemptsOf(0))
+	require.Equal(t, uint32(0), attemptsOf(1))
+
+	// Outside VERIFYING the message is rejected without using an attempt.
+	err = k.CheckAndRecordVerificationVectorAttempt(ctx, msg, true)
+	require.ErrorContains(t, err, "is not in verifying phase")
+	require.Equal(t, uint32(0), attemptsOf(0))
+}

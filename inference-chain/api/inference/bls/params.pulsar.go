@@ -1609,6 +1609,8 @@ type Params struct {
 	DkgQuorumNumerator   uint32 `protobuf:"varint,9,opt,name=dkg_quorum_numerator,json=dkgQuorumNumerator,proto3" json:"dkg_quorum_numerator,omitempty"`
 	DkgQuorumDenominator uint32 `protobuf:"varint,10,opt,name=dkg_quorum_denominator,json=dkgQuorumDenominator,proto3" json:"dkg_quorum_denominator,omitempty"`
 	// Maximum MsgSubmitDealerPart attempts per participant in one epoch's dealing phase.
+	// The same value limits MsgSubmitVerificationVector attempts per participant in the
+	// verifying phase. The two message types are counted separately.
 	// v0.2.17 writes 3 (initial submission + up to 2 retries). Later changes go through governance.
 	// Must be positive; a zero value is invalid.
 	MaxDealerAttemptsPerEpoch uint32 `protobuf:"varint,11,opt,name=max_dealer_attempts_per_epoch,json=maxDealerAttemptsPerEpoch,proto3" json:"max_dealer_attempts_per_epoch,omitempty"`
