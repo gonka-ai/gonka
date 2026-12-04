@@ -3,6 +3,7 @@ package metrics
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"devshard/heightsync"
 	"devshard/host"
@@ -48,15 +49,20 @@ func unopenedReasonLabel(reason string) string {
 	return UnopenedOther
 }
 
-// What a verifier's error-miss reject cause is folded to. See README.md, "Cardinality in practice".
-const missRejectOther = "other"
+// What a verifier's error-miss reject cause is folded to, and the blank cause that stays unknown. See README.md, "Cardinality in practice".
+const (
+	missRejectBlank = ""
+	missRejectOther = "other"
+)
 
 func missRejectCauseLabel(cause string) string {
-	label := metricLabel(cause, labelUnknown)
+	label := strings.TrimSpace(cause)
 	switch label {
 	case host.ErrorTimeoutRejectNoFinishTx, host.ErrorTimeoutRejectNoPayload, host.ErrorTimeoutRejectSig,
-		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody, labelUnknown:
+		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody:
 		return label
+	case missRejectBlank:
+		return labelUnknown
 	}
 	return missRejectOther
 }

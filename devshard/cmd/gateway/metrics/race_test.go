@@ -471,3 +471,33 @@ func TestAnUnknownVerifierRejectCauseIsFoldedToOther(t *testing.T) {
 		t.Fatalf("reject series = %d, want 7", series)
 	}
 }
+
+// Test flow:
+//  1. Table-driven: each case is one error-miss timeout whose only verifier cause is whitespace, the word "unknown", or a padded " unknown ".
+//  2. For each case, record the timeout on its own telemetry.
+//  3. Assert the cause is counted once, under "unknown" only when it is blank and under "other" when it is spelled out, like any cause the host package does not define.
+func TestAVerifierRejectCauseSpelledUnknownIsFoldedToOther(t *testing.T) {
+	t.Parallel()
+	testCases := []struct {
+		name     string
+		cause    string
+		expected string
+	}{
+		{name: "a whitespace-only cause", cause: "  ", expected: "unknown"},
+		{name: "the cause spelled unknown", cause: "unknown", expected: "other"},
+		{name: "the cause spelled unknown with padding", cause: " unknown ", expected: "other"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			telemetry := New()
+			newTestRaceRecorder(telemetry).RecordTimeout(engine.TimeoutEvent{
+				Participant: "gonka1host", Model: "qwen", Kind: "error", Action: "completed", Reason: "error",
+				Completeness: engine.MissProofWhole, VerifyRejects: []string{testCase.cause},
+			})
+
+			expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total",
+				labels{"cause": testCase.expected, "completeness": "whole"}, 1)
+		})
+	}
+}
