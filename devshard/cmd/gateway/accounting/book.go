@@ -205,6 +205,18 @@ func (b *Book) TakeReplayWatermark(escrowID string) (above uint64, pending bool)
 	return escrow.replayAbove, true
 }
 
+// RestoreReplayWatermark puts back a watermark a failed replay took, so the next sweep reads it again.
+func (b *Book) RestoreReplayWatermark(escrowID string, above uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	escrow, known := b.escrows[escrowID]
+	if !known || escrow.replayPending {
+		return
+	}
+	escrow.replayAbove = above
+	escrow.replayPending = true
+}
+
 func (b *Book) RecordValidation(escrowID string, validatorSlot uint32) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		if int(validatorSlot) >= len(escrow.metadata.Slots) {

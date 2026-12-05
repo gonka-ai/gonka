@@ -48,7 +48,12 @@ func (v rejectingVoter) VerifyErrorMiss(context.Context, uint64, []types.Diff, h
 
 func scheduledVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient) (longResponseEscrow, *timeouts.Schedule) {
 	t.Helper()
-	escrow := newVotingEscrow(t, client)
+	return scheduledVotingEscrowConfigured(t, client, nil)
+}
+
+func scheduledVotingEscrowConfigured(t *testing.T, client func(acceptingVoter) user.HostClient, configure func(*types.SessionConfig)) (longResponseEscrow, *timeouts.Schedule) {
+	t.Helper()
+	escrow := buildVotingEscrow(t, client, configure)
 	clock := fixedClock()
 	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second, Now: clock})
 	t.Cleanup(func() {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/timeouts"
 	"devshard/types"
 	"devshard/user"
@@ -100,6 +101,58 @@ func TestARefusalVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
 	require.Equal(t, voteRoundLimit, ended.Rounds)
 	require.True(t, ended.Exhausted)
 	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, ended.Kind)
+}
+
+// Test flow:
+//  1. Publish an escrow whose verifiers reject every timeout, on the wall clock and on the header clock, and start a pending nonce whose refusal is due.
+//  2. Run the refusal once on the wall clock, and voteRoundLimit times on the header clock.
+//  3. Assert the wall clock gives the short vote up at once, and the header clock retries it until its last round.
+func TestAShortRefusalIsFinalOnTheWallClockAndRetriedOnTheHeaderClock(t *testing.T) {
+	for _, header := range []bool{false, true} {
+		header := header
+		name := "legacy"
+		if header {
+			name = "header"
+		}
+		t.Run(name, func(t *testing.T) {
+			escrow, _, log := failingVoteEscrowConfigured(t, func(voter acceptingVoter) user.HostClient {
+				return rejectingVoter{HostClient: voter.HostClient, slot: voter.slot}
+			}, func(config *types.SessionConfig) { config.HeightsyncTimeoutClock = header })
+			nonce := pendingNonce(t, escrow)
+			raisePastRefusalMark(t, escrow)
+			if header {
+				record, tracked := escrow.machine.GetInference(nonce)
+				require.True(t, tracked)
+				times := headertime.New()
+				require.NoError(t, times.Seed(record.StartedAtHeight, record.StartedAtBlockHash, 1_000))
+				escrow.machine.SetHeaderTimes(times)
+			}
+			run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+
+			first := run(context.Background())
+			if !header {
+				require.Equal(t, timeouts.Done, first.Outcome, "a short wall-clock vote is the group's answer")
+				require.Equal(t, []VoteStage{VoteStarted, VoteGaveUp}, log.stages())
+				return
+			}
+			require.Equal(t, timeouts.Retry, first.Outcome, "a short header-clock vote can be a feed that has not caught up")
+			for range voteRoundLimit - 2 {
+				require.Equal(t, timeouts.Retry, run(context.Background()).Outcome)
+			}
+			last := run(context.Background())
+			require.Equal(t, timeouts.Done, last.Outcome)
+			require.Equal(t, VoteGaveUp, log.last().Stage)
+			require.Equal(t, voteRoundLimit, log.last().Rounds)
+		})
+	}
+}
+
+func failingVoteEscrowConfigured(t *testing.T, client func(acceptingVoter) user.HostClient, configure func(*types.SessionConfig)) (longResponseEscrow, *timeouts.Schedule, *progressLog) {
+	t.Helper()
+	escrow, schedule := scheduledVotingEscrowConfigured(t, client, configure)
+	log := &progressLog{}
+	escrow.registry.SetVoteReport(log.record)
+	return escrow, schedule, log
 }
 
 func countStage(stages []VoteStage, want VoteStage) int {

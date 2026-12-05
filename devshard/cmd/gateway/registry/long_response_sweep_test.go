@@ -79,9 +79,17 @@ func publishVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClie
 
 func newVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient, hostOptions ...host.HostOption) longResponseEscrow {
 	t.Helper()
+	return buildVotingEscrow(t, client, nil, hostOptions...)
+}
+
+func buildVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient, configure func(*types.SessionConfig), hostOptions ...host.HostOption) longResponseEscrow {
+	t.Helper()
 	signers := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	group := testutil.MakeGroup(signers)
 	config := testutil.DefaultConfig(len(group))
+	if configure != nil {
+		configure(&config)
+	}
 	creator := testutil.MustGenerateKey(t)
 	verifier := signing.NewSecp256k1Verifier()
 	rig := newFloorRig(len(signers), floorStartHeight)

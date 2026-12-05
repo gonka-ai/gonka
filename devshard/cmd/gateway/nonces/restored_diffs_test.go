@@ -103,6 +103,88 @@ func TestTheReplayStopsAtTheFirstDiffTheObserverSaw(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Watch a restored escrow whose store read fails, as a sweep that meets a store error on the first handover.
+//  2. Watch it again, as the next sweep of the same session.
+//  3. Assert the journal receives the missed diffs on the second watch and not a third time.
+func TestAFailedReplayIsReadAgainOnTheNextWatch(t *testing.T) {
+	const escrowID = "escrow-1"
+	source := &failingSource{fails: 1, diffs: []types.Diff{{Nonce: 2}, {Nonce: 3}}}
+	group := testutil.MakeGroup([]*signing.Secp256k1Signer{testutil.MustGenerateKey(t)})
+	book := accounting.NewBook(func() time.Time { return time.Time{} })
+	if err := book.OpenEscrow(accounting.EscrowMetadata{EscrowID: escrowID, Model: "llama", Slots: group}); err != nil {
+		t.Fatalf("OpenEscrow() = %v, want nil", err)
+	}
+	recorder, journal := recorderFor(&accounting.Service{Book: book}), &composedNonces{}
+
+	recorder.watchSessionDiffs(escrowID, source, journal)
+	if len(journal.nonces) != 0 {
+		t.Fatalf("journal took diffs %v on the failed read, want none", journal.nonces)
+	}
+
+	recorder.replayMissedDiffs(escrowID, source, journal)
+	if want := []uint64{2, 3}; !slices.Equal(journal.nonces, want) {
+		t.Fatalf("journal took diffs %v on the next watch, want %v", journal.nonces, want)
+	}
+	recorder.replayMissedDiffs(escrowID, source, journal)
+	if want := []uint64{2, 3}; !slices.Equal(journal.nonces, want) {
+		t.Fatalf("journal took diffs %v after the replay, want %v", journal.nonces, want)
+	}
+}
+
+// Test flow:
+//  1. Hand a session's diffs to the journal, then put the watermark back, as a failed read does.
+//  2. Watch the same session again without replacing it.
+//  3. Assert the sweep reads the watermark again instead of leaving it consumed.
+func TestTheNextSweepOfTheSameSessionReadsARestoredWatermark(t *testing.T) {
+	const escrowID = "escrow-1"
+	session, group := severedSession(t, escrowID)
+	if err := session.SendFinalizeRound(context.Background()); err != nil {
+		t.Fatalf("SendFinalizeRound() = %v, want the local diff to compose", err)
+	}
+	retained := session.Diffs()
+	book := accounting.NewBook(func() time.Time { return time.Time{} })
+	if err := book.OpenEscrow(accounting.EscrowMetadata{EscrowID: escrowID, Model: "llama", Slots: group}); err != nil {
+		t.Fatalf("OpenEscrow() = %v, want nil", err)
+	}
+	recorder, journal := recorderFor(&accounting.Service{Book: book}), &composedNonces{}
+	watched := watchedSession{session: session}
+
+	recorder.watchDiffs(escrowID, watched, journal)
+	if len(journal.nonces) != 1 {
+		t.Fatalf("journal took diffs %v, want the one composed diff", journal.nonces)
+	}
+	book.RestoreReplayWatermark(escrowID, retained[0].Nonce-1)
+	recorder.watchDiffs(escrowID, watched, journal)
+	if len(journal.nonces) != 2 {
+		t.Fatalf("journal took diffs %v after the watermark was restored, want the diff read again", journal.nonces)
+	}
+}
+
+type failingSource struct {
+	fails    int
+	diffs    []types.Diff
+	observer func(types.Diff)
+}
+
+func (source *failingSource) SetDiffObserver(observer func(types.Diff)) {
+	source.observer = observer
+}
+
+func (source *failingSource) DiffsAbove(nonce uint64) ([]types.Diff, error) {
+	if source.fails > 0 {
+		source.fails--
+		return nil, errors.New("store")
+	}
+	above := make([]types.Diff, 0, len(source.diffs))
+	for _, diff := range source.diffs {
+		if diff.Nonce > nonce {
+			above = append(above, diff)
+		}
+	}
+	return above, nil
+}
+
 type composingSource struct {
 	diffs              []types.Diff
 	composedDuringRead types.Diff

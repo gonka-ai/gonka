@@ -74,6 +74,32 @@ func TestAProbeVoteCutByTheShutdownStaysOwedForTheNextProcess(t *testing.T) {
 }
 
 // Test flow:
+//  1. Serve a probe, then cancel the warmup while its catch-up is still running.
+//  2. Assert the probe's vote is paid out of the book, so the next process does not replay a probe the host already served.
+func TestAServedProbeIsPaidWhenShutdownCutsTheCatchUp(t *testing.T) {
+	stop := make(chan struct{})
+	book := &spyOwedVotes{}
+	warmup, _, _ := newWarmupUnderTest(stubSession{}, nil)
+	warmup.owed = book
+	warmup.stop = stop
+	warmup.probe = func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+		nonceCommitted(7)
+		return 7, true, nil
+	}
+	warmup.catchUp = func(ctx context.Context, _ registry.EscrowSession) error {
+		close(stop)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	warmup.warm("escrow-1", "model-a")
+
+	if len(book.paid) != 1 || book.paid[0] != 7 {
+		t.Fatalf("paid = %v, want the served probe's nonce", book.paid)
+	}
+}
+
+// Test flow:
 //  1. Warm one escrow whose probe is served, and one whose probe is refused and then voted.
 //  2. Assert each probe's vote was paid out of the book, so no later process replays it.
 func TestAServedOrVotedProbeIsPaidOutOfTheBook(t *testing.T) {

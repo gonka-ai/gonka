@@ -169,8 +169,7 @@ func Flushing(ctx context.Context) bool
 1. A closed nonce, a reached nonce cap, or an unarmed record is a skip.
 2. A queued finish is published. If it closes the nonce, that is a skip.
 3. For a refusal, a queued confirm for that nonce is published. If the record is then `Started`, the refusal is a skip: the confirm hands it off (see [Who registers what](#who-registers-what)).
-4. If the floor has not reached the mark, the result is "await floor".
-5. Otherwise the vote is ready.
+4. Otherwise the vote is ready. The floor mark is not waited on here: the run waits on the session's own deadline (`OpenVoteDeadline`) before it asks.
 
 `WaitTimeoutDeadline` becomes a loop over `TimeoutReady` with its current sleep and push, so hosts and tests keep today's behavior.
 
@@ -179,7 +178,6 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Seen in `Run` | Outcome |
 | --- | --- |
 | Skip from `TimeoutReady` | `Done` |
-| Await floor | `Wait` (the lane push covers a quiet floor) |
 | Chain max nonce unknown | `Wait` with `RetryAt` one tick ahead. Not a try, the hold stays |
 | Finalize holds the escrow and not `Flushing(ctx)` | `Wait` with `RetryAt` one `DriveEvery` ahead. `Flush` posts it under that lock |
 | Session left the active phase | `Done` |
@@ -189,7 +187,9 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
 | Execution vote failed | `Retry` at 15s, then 30s; the third failure (`voteRoundLimit`) is `Done` and reported as given up |
-| Refusal judged and not applied | `Done`. The book is paid |
+| Refusal judged and not applied, wall clock | `Done`. The book is paid |
+| Refusal short of weight, header clock | `Retry` at 30s, then 60s. A feed that has not caught up is not the group's answer |
+| Recovery closed the nonce, no error | `Done`, reported skipped. The book is paid |
 | Refusal failed otherwise, escrow present | `Retry` at 30s, then 60s; the third failure (`voteRoundLimit`) is `Done`, reports the give-up and pays the book as given up. Nothing is chained, so nothing holds the escrow after the last round |
 | Refusal, escrow gone | `Done` |
 
@@ -275,7 +275,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Receipt applies before the refusal mark | The wait loops into execution | `Handoff(refused, execution)` keeps the callbacks and the hold |
 | Receipt applies while the refusal `Run` is in flight | `needsWait`, the race waits for execution | The refusal result is ignored. The `Handoff` already registered execution |
 | Refusal with a queued confirm | `confirmed_before_vote`, retried as a failed refusal | `TimeoutReady` publishes the confirm, then the hand-off |
-| Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | `Retry` at the same delays, four times |
+| Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | `Retry` at 30s, then 60s; the third round gives up. A short vote retries only on the header clock; on the wall clock it is final |
 | Refusal judged and not applied | Book paid, no retry | `Done`, book paid |
 | Refusal, escrow gone | No retry | `Done` |
 | Refusal unvoteable | Skipped once | Not registered. Reported `skipped`. A replay pays the book |

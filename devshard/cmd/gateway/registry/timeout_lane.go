@@ -17,9 +17,6 @@ const (
 	refusalRetryDelay  = 30 * time.Second
 	voteRoundLimit     = 3
 	driveEveryFloor    = time.Second
-	noDispatchStart    = int64(0)
-	unknownMarkMs      = int64(0)
-	unknownFloorMs     = int64(0)
 )
 
 type timeoutLane struct {
@@ -95,7 +92,7 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 			report(VoteStarted, 0, "")
 		}
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, timeoutclaim.UnknownDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 		switch {
 		case needsWait:
@@ -135,7 +132,7 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 			report(VoteStarted, 0, "")
 		}
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, timeoutclaim.UnknownDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 		switch {
 		case needsWait && stillPending(session, nonce):
@@ -151,10 +148,13 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		case voteSkipped(result):
 			report(VoteSkipped, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
-		case escrowMissing || err == nil:
+		case escrowMissing:
 			report(VoteGaveUp, failures+1, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
-		case errors.Is(err, user.ErrTimeoutNotApplied) && result.Outcome != user.TimeoutOutcomeVoteCollectionFailed:
+		case err == nil:
+			report(VoteSkipped, failures, result.Outcome)
+			return timeouts.Result{Outcome: timeouts.Done}
+		case errors.Is(err, user.ErrTimeoutNotApplied) && !refusalRetried(live, result):
 			report(VoteGaveUp, failures+1, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
@@ -224,6 +224,16 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
 	}
 	return session, live, finish, timeouts.Result{}, true
+}
+
+func refusalRetried(live *user.Session, result user.TimeoutResult) bool {
+	if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+		return true
+	}
+	if result.Outcome != user.TimeoutOutcomeInsufficientVotes || live == nil || live.StateMachine() == nil {
+		return false
+	}
+	return live.StateMachine().Config().HeightsyncTimeoutClock
 }
 
 func stillPending(session EscrowSession, nonce uint64) bool {
