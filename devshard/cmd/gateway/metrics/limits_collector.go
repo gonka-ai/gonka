@@ -58,7 +58,7 @@ func NewLimitsCollector(sources LimitsSources) *LimitsCollector {
 		sources:                sources,
 		inflightRequests:       gaugeDesc("devshard_gateway_inflight_requests", "Current in-flight requests tracked by the gateway limiter."),
 		bufferedResponseBytes:  gaugeDesc("devshard_gateway_buffered_response_bytes", "Bytes held for non-streaming replies being assembled, across every request at once."),
-		owedTimeoutVotes:       gaugeDesc("devshard_gateway_owed_timeout_votes", "Timeout votes taken from finished races and not yet posted, waiting out a protocol deadline or a free poster."),
+		owedTimeoutVotes:       gaugeDesc("devshard_gateway_owed_timeout_votes", "Error-miss claims taken from finished races and not yet posted, waiting out a protocol deadline or a free poster; the execution and refusal votes waiting on the process schedule are not counted."),
 		inflightInputTokens:    gaugeDesc("devshard_gateway_inflight_input_tokens", "Current in-flight input tokens tracked by the gateway limiter."),
 		effectiveMaxConcurrent: gaugeDesc("devshard_gateway_effective_max_concurrent_requests", "Configured concurrent-request cap, before per-model overrides and capacity scaling."),
 		effectiveMaxTokens:     gaugeDesc("devshard_gateway_effective_max_input_tokens_in_flight", "Configured input-token cap, before per-model overrides and capacity scaling."),
