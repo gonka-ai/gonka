@@ -230,12 +230,26 @@ func (b *Book) RecordServiceNonce(escrowID string, nonce uint64, purpose Service
 	})
 }
 
-func (b *Book) RecordAppliedTimeout(escrowID string, nonce uint64) error {
+func (b *Book) RecordAppliedTimeout(escrowID string, nonce uint64, kind engine.TimeoutKind) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		escrow.timeouts[escrow.slotOf(nonce)]++
 		escrow.appendEvent(nonce, ProtocolTimeoutApplied, b.now())
+		escrow.settleAppliedTimeout(nonce, kind)
 		return nil
 	})
+}
+
+func (e *escrowLedger) settleAppliedTimeout(nonce uint64, kind engine.TimeoutKind) {
+	record, tracked := e.nonces[nonce]
+	if !tracked || record.timeoutAction == engine.TimeoutActionCompleted {
+		return
+	}
+	if kind != engine.TimeoutKindUnset {
+		record.timeoutKind = kind
+	}
+	record.timeoutAction = engine.TimeoutActionCompleted
+	record.timeoutReason = engine.TimeoutReasonNone
+	e.reclassify(nonce, record)
 }
 
 func (b *Book) RecordInvalidVerdict(escrowID string, nonce uint64) error {
@@ -298,6 +312,9 @@ func (b *Book) RecordRace(escrowID string, attempts []Attempt) error {
 func (b *Book) RecordTimeout(escrowID string, nonce uint64, kind engine.TimeoutKind, action engine.TimeoutAction, reason engine.TimeoutReason) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		record := escrow.record(nonce)
+		if record.timeoutAction == engine.TimeoutActionCompleted && action != engine.TimeoutActionCompleted {
+			return nil
+		}
 		if kind != engine.TimeoutKindUnset {
 			record.timeoutKind = kind
 		}

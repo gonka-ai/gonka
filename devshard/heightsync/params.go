@@ -35,6 +35,12 @@ const (
 
 	DefaultSyncDeltaBlocks uint64 = 2 // D; Strong escalation is spec §8
 
+	// HostRaiseRejectBlocks is how far past the composing gateway's polled tip
+	// a host stamp may raise the floor before compose omits it. A raise past
+	// D and within this bound is signed with a warning: it is the raise the
+	// deferred Strong proof would check.
+	HostRaiseRejectBlocks uint64 = 10
+
 	// DefaultBlockTime is the assumed mainnet block interval, and the only
 	// deployment fact in this file.
 	//

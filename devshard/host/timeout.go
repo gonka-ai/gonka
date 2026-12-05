@@ -243,13 +243,15 @@ func (h *Host) RecoveryTxList(inferenceID uint64, receipt []byte) ([]*types.Devs
 		}
 		return prioritized, nil
 	}
-	st, rec, ok := h.SnapshotForTimeout(inferenceID)
-	if ok && rec != nil {
-		if confirm == nil && rec.Status == types.StatusPending {
-			confirm = verifiedConfirmIn(h, inferenceID, rec, receipt, pool)
-		}
-		if finish == nil && (rec.Status == types.StatusPending || rec.Status == types.StatusStarted) {
-			finish = verifiedFinishIn(h, st.EscrowID, inferenceID, rec, confirm, pool)
+	if confirm == nil || finish == nil {
+		st, rec, ok := h.SnapshotForTimeout(inferenceID)
+		if ok && rec != nil {
+			if confirm == nil && rec.Status == types.StatusPending {
+				confirm = verifiedConfirmIn(h, inferenceID, rec, receipt, pool)
+			}
+			if finish == nil && (rec.Status == types.StatusPending || rec.Status == types.StatusStarted) {
+				finish = verifiedFinishIn(h, st.EscrowID, inferenceID, rec, confirm, pool)
+			}
 		}
 	}
 	var selected []*types.DevshardTx

@@ -72,6 +72,8 @@ const (
 	// One source for both the stand and the assertions that read what the stand configured.
 	e2eHostCount    = 3
 	e2eMaxTokensCap = 4096
+	// mockDapiGRPCPort is the node-manager port, as a real dapi serves it.
+	mockDapiGRPCPort = "9400"
 )
 
 // standModel is the routed model the stand serves; the escrow and the client body have to name the same one.
@@ -104,8 +106,8 @@ type e2eEnvOptions struct {
 
 func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEnvOptions) *e2eEnv {
 	t.Helper()
-	testutil.DebugLogf(t, "E2E images: mock-chain=%s host=%s gateway=%s postgres=%s",
-		images.mockChain, images.host, images.gateway, images.postgres)
+	testutil.DebugLogf(t, "E2E images: mock-chain=%s mock-dapi=%s host=%s gateway=%s postgres=%s",
+		images.mockChain, images.mockDapi, images.host, images.gateway, images.postgres)
 
 	networkName := fmt.Sprintf("devshard-e2e-%s-%d",
 		strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(t.Name())),
@@ -148,6 +150,7 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 	if len(opts.mockChainParams) > 0 {
 		patchMockChainParams(ctx, t, mockChain, opts.mockChainParams)
 	}
+	env.startMockDapi(ctx, t)
 
 	postgres := env.startContainer(ctx, t, containerSpec{
 		name:    postgresAlias,
@@ -186,6 +189,25 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 	return env
 }
 
+// startMockDapi runs the testenv mock dapi as the gateway's node manager: it follows the mock chain's blocks over CometBFT and serves them as the dapi block feed, so the gateway's header-time map keeps a live tip.
+func (e *e2eEnv) startMockDapi(ctx context.Context, t *testing.T) {
+	t.Helper()
+	e.startContainer(ctx, t, containerSpec{
+		name:    mockDapiAlias,
+		image:   e.images.mockDapi,
+		port:    "9100/tcp",
+		aliases: []string{mockDapiAlias},
+		env: map[string]string{
+			"MOCK_DAPI_GRPC_ADDR":    ":" + mockDapiGRPCPort,
+			"MOCK_DAPI_HTTP_ADDR":    ":9100",
+			"MOCK_CHAIN_GRPC_ADDR":   mockChainAlias + ":9090",
+			"MOCK_CHAIN_RPC_ADDR":    "http://" + mockChainAlias + ":26657",
+			"MOCK_CHAIN_TESTENV_URL": "http://" + mockChainAlias + ":9191",
+		},
+		waitPath: "/testenv/ml-stats",
+	})
+}
+
 // startGateway runs cmd/gateway against the stand's hosts and mock chain.
 func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOptions) {
 	t.Helper()
@@ -208,8 +230,9 @@ func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOpti
 		// On in production, off here: the stand's hosts have no catalog and no oracle, so no session
 		// could seed a tip. The cadence itself is left on.
 		"DEVSHARD_REQUIRE_HEIGHT_SEED": "false",
-		// The stand runs no node manager, so governance is read from the mock chain.
+		// Governance is read from the mock chain; the mock dapi serves the gateway only its block and warm-key feed.
 		"DEVSHARD_PARAMS_SOURCE": "chain",
+		"NODE_MANAGER_ADDR":      mockDapiAlias + ":" + mockDapiGRPCPort,
 	}
 	for k, v := range opts.gatewayEnvOverrides {
 		gatewayEnv[k] = v

@@ -251,3 +251,19 @@ func TestSessionsOpenAndReopenWithChainGRPCDownAndRPCHealthy(t *testing.T) {
 		t.Fatalf("the gRPC oracle was called %d times, want 0", calls)
 	}
 }
+
+// Test flow:
+//  1. Open a serving session with the default height-sync settings, as the gateway does.
+//  2. Ask it for a heartbeat.
+//  3. Assert it composed one: the quiet-escrow heartbeat is always on and no setting turns it off.
+func TestAServingSessionComposesTheHeartbeatWithTheDefaultSettings(t *testing.T) {
+	fixture := newHeaderTimeFixture(t)
+	session := fixture.openServing(t, sourceBlockTimes{})
+	before := session.Nonce()
+
+	_ = session.MaybeHeartbeat(t.Context())
+
+	if after := session.Nonce(); after <= before {
+		t.Fatalf("Nonce() after MaybeHeartbeat = %d, want past %d", after, before)
+	}
+}

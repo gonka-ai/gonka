@@ -16,6 +16,7 @@ const (
 	Slot                = "slot"
 	Role                = "role"
 	Reason              = "reason"
+	Rounds              = "rounds"
 	Kind                = "kind"
 	Outcome             = "outcome"
 	Action              = "action"

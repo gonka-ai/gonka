@@ -47,6 +47,10 @@ type InferenceResponse struct {
 	Receipt     []byte   `json:"receipt,omitempty"`
 	ConfirmedAt int64    `json:"confirmed_at,omitempty"`
 	Mempool     [][]byte `json:"mempool,omitempty"` // each: proto bytes of DevshardTx
+	// The receipt's stamp is signed with it, so the reader must see the same values.
+	ObservedHeight    uint64 `json:"observed_height,omitempty"`
+	ObservedBlockHash []byte `json:"observed_block_hash,omitempty"`
+	ObservedTimeMs    int64  `json:"observed_time_ms,omitempty"`
 }
 
 // VerifyTimeoutRequest is the JSON body for POST /sessions/:id/verify-timeout.
@@ -244,6 +248,10 @@ func HostResponseToJSON(resp *host.HostResponse) (InferenceResponse, error) {
 		Receipt:     resp.Receipt,
 		ConfirmedAt: resp.ConfirmedAt,
 		Mempool:     mempool,
+
+		ObservedHeight:    resp.ObservedHeight,
+		ObservedBlockHash: resp.ObservedBlockHash,
+		ObservedTimeMs:    resp.ObservedTimeMs,
 	}, nil
 }
 
@@ -256,6 +264,10 @@ func HostResponseFromJSON(ir InferenceResponse) (*host.HostResponse, error) {
 		Receipt:     ir.Receipt,
 		ConfirmedAt: ir.ConfirmedAt,
 		Mempool:     decodeHostMempool(ir.Mempool),
+
+		ObservedHeight:    ir.ObservedHeight,
+		ObservedBlockHash: ir.ObservedBlockHash,
+		ObservedTimeMs:    ir.ObservedTimeMs,
 	}, nil
 }
 
@@ -366,6 +378,7 @@ type DevshardReceiptEvent struct {
 	ConfirmedAt       int64  `json:"confirmed_at,omitempty"`
 	ObservedHeight    uint64 `json:"observed_height,omitempty"`
 	ObservedBlockHash []byte `json:"observed_block_hash,omitempty"`
+	ObservedTimeMs    int64  `json:"observed_time_ms,omitempty"`
 }
 
 // DevshardMetaEvent is the final SSE event, sent after execution completes.

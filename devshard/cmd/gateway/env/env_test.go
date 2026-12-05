@@ -321,14 +321,10 @@ func TestTheHeightSyncSwitchesKeepTheirExactSpellings(t *testing.T) {
 		{name: "the seed gate turns off for no", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "no", want: false},
 		{name: "the seed gate stays on for f", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "f", want: true},
 		{name: "the seed gate stays on for an unknown value", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "maybe", want: true},
-		{name: "the heartbeat turns on for 1", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "1", want: true},
-		{name: "the heartbeat stays off for yes", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "yes", want: false},
-		{name: "the heartbeat stays off for false", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "false", want: false},
 	}
 	switches := map[string]func(Values) *bool{
 		"DEVSHARD_GATEWAY_CHAIN_ORACLE": func(values Values) *bool { return values.HeightSyncChainOracle },
 		"DEVSHARD_REQUIRE_HEIGHT_SEED":  func(values Values) *bool { return values.HeightSyncRequireSeed },
-		"DEVSHARD_HEIGHTSYNC_HEARTBEAT": func(values Values) *bool { return values.HeightSyncHeartbeat },
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

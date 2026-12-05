@@ -13,6 +13,15 @@ import (
 // stampTimeRaiseDeferredMsg is the log line for a host stamp whose carried
 // time is more than StampTimeRaiseDelta ahead of the previous floor time.
 // The floor entry keeps that carried time.
+// hostRaiseNeedsStrongProofMsg is the log line for a host stamp that raises
+// the floor past the polled tip plus D and within HostRaiseRejectBlocks.
+// Compose signs it.
+const hostRaiseNeedsStrongProofMsg = "host stamp raises the floor past the polled tip; strong proof is deferred"
+
+// hostRaiseRejectedMsg is the log line for a host stamp that raises the floor
+// more than HostRaiseRejectBlocks past the polled tip. Compose omits it.
+const hostRaiseRejectedMsg = "host stamp raises the floor too far past the polled tip; compose omits it"
+
 const stampTimeRaiseDeferredMsg = "host stamp time is more than 45s ahead of the floor; strong check deferred"
 
 // checkObservedStampTimeLocked checks a stamp while applying it.
@@ -107,13 +116,16 @@ func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height 
 		types.ErrStampTimeBeforeChain, leg, height, carried, latestH, latestMs)
 }
 
-// checkHostRaiseWithinTipLocked drops a host ack, confirm, or finish that
-// would raise F above the composing gateway's polled tip plus D. Strong
-// proof for that raise is deferred, so the gateway refuses to sign it. A
-// Finish is omitted whole because its stamp sits inside proposer_sig.
-// Apply does not call this: replicas with different tips would split. A
-// missing tip skips the cap, and a stamp at or below the current floor is
-// a carry and stays. Caller holds sm.mu.
+// checkHostRaiseWithinTipLocked guards a host ack, confirm, or finish that
+// would raise F above the composing gateway's polled tip. Past tip + D the
+// raise is the one the deferred Strong proof would check: compose signs it
+// and warns. Past tip + HostRaiseRejectBlocks compose omits it and warns, so
+// a host cannot pin F far ahead of the chain, while a feed a few blocks
+// behind the hosts does not lose an honest receipt. A Finish is omitted
+// whole because its stamp sits inside proposer_sig. Apply does not call
+// this: replicas with different tips would split. A missing tip skips the
+// check, and a stamp at or below the current floor is a carry and stays.
+// Caller holds sm.mu.
 func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) error {
 	if sm == nil {
 		return nil
@@ -136,14 +148,31 @@ func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) erro
 	if d == 0 {
 		d = heightsync.DefaultSyncDeltaBlocks
 	}
-	maxH := tip + d
-	if maxH < tip {
-		maxH = ^uint64(0)
-	}
-	if height <= maxH {
+	if height <= saturatingAdd(tip, d) {
 		return nil
 	}
-	return fmt.Errorf("%w: height %d tip %d D %d", types.ErrStampHeightAboveTip, height, tip, d)
+	reject := max(heightsync.HostRaiseRejectBlocks, d)
+	fields := []any{
+		"subsystem", "state",
+		"escrow_id", sm.state.EscrowID,
+		"height", height,
+		"tip", tip,
+		"delta_blocks", d,
+		"reject_blocks", reject,
+	}
+	if height <= saturatingAdd(tip, reject) {
+		logging.Warn(hostRaiseNeedsStrongProofMsg, fields...)
+		return nil
+	}
+	logging.Warn(hostRaiseRejectedMsg, fields...)
+	return fmt.Errorf("%w: height %d tip %d reject %d", types.ErrStampHeightAboveTip, height, tip, reject)
+}
+
+func saturatingAdd(a, b uint64) uint64 {
+	if a > ^uint64(0)-b {
+		return ^uint64(0)
+	}
+	return a + b
 }
 
 // checkStampNotFutureLocked rejects a host stamp dated more than

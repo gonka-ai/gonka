@@ -2,7 +2,7 @@ package e2e
 
 import (
 	"context"
-	"net/http"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,8 +19,8 @@ const (
 	slowInferenceDelayMillis    = "3000"
 	liveSendStalledSlot         = 2
 	stalledInferenceDelayMillis = "600000"
-	warmupProbeNonce            = 1
-	warmupProbePollInterval     = 250 * time.Millisecond
+	emptyStreamSlot             = 1
+	emptyStreamCompletions      = 6
 )
 
 // receiptDelayedStandOptions runs the stand on short protocol deadlines with one host delaying its receipt.
@@ -106,6 +106,51 @@ func TestE2E_AccountingFinishedUsageUnknown(t *testing.T) {
 }
 
 // Test flow:
+//  1. Start the three-host environment with one host publishing an empty assistant message.
+//  2. Send six non-streaming completions one after another, enough that the empty host is the primary of at least one whatever nonces the floor and the warm-up probe spent first.
+//  3. Assert every client received content, so the empty stream never won.
+//  4. Poll accounting until the empty host has a finish counted finished_unused and a content host one counted finished_used.
+//  5. Assert accounting stays coherent and every assigned nonce is counted once.
+func TestE2E_AccountingEmptyStreamUsesContentHost(t *testing.T) {
+	const emptyCompletionBody = `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":0}}`
+
+	env, client := startGatewayEnv(t, e2eEnvOptions{
+		hostEnvOverrides: map[int]map[string]string{
+			emptyStreamSlot: {
+				e2econfig.StubInferenceResponseBodyEnv: emptyCompletionBody,
+			},
+		},
+	})
+	emptyHost := signerAddress(t, testutil.HostPrivateKeys[emptyStreamSlot])
+
+	before := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
+		return len(resp.Participants) > 0
+	})
+	beforeUsed := testutil.AccountingDispositionCount(before, "finished_used")
+	beforeEmptyRow, _ := testutil.AccountingParticipantRow(before, emptyHost)
+	beforeEmptyUnused := beforeEmptyRow.Dispositions["finished_unused"]
+
+	for completion := range emptyStreamCompletions {
+		label := fmt.Sprintf("accounting empty stream uses content host %d", completion)
+		resp := testutil.SendCompletionRaw(t, client, env.clientURL, label, testutil.AdminAPIKey)
+		testutil.LogRawResponse(t, label, resp)
+		testutil.RequireOpenAINonStreamingCompletion(t, resp)
+	}
+
+	accounting := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
+		emptyRow, found := testutil.AccountingParticipantRow(resp, emptyHost)
+		return found &&
+			emptyRow.Dispositions["finished_unused"] > beforeEmptyUnused &&
+			testutil.AccountingDispositionCount(resp, "finished_used") > beforeUsed
+	})
+	emptyRow, _ := testutil.AccountingParticipantRow(accounting, emptyHost)
+	require.Greater(t, emptyRow.Dispositions["finished_unused"], beforeEmptyUnused, "the empty host's finish should be counted as finished_unused once a content host won")
+	require.Greater(t, testutil.AccountingDispositionCount(accounting, "finished_used"), beforeUsed, "a content host should be counted as finished_used")
+	testutil.AssertAccountingResponseCoherent(t, accounting, "stub-model")
+	testutil.AssertNonceAccountingBalanced(t, accounting)
+}
+
+// Test flow:
 //  1. Start the three-host environment with one host delaying inference.
 //  2. Send one non-streaming completion asynchronously so its sent nonce stays live.
 //  3. Poll accounting until the sent nonce appears in the in_flight bucket.
@@ -148,11 +193,11 @@ func TestE2E_AccountingLiveInFlightIsCountedOnce(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start the three-host environment on short protocol deadlines with the host of the first traffic nonce stalling after its receipt.
-//  2. Wait for the warm-up probe to take nonce 1, so the next nonce lands on the stalling host.
+//  1. Start the three-host environment on short protocol deadlines, without the warm-up probe, with one host stalling after its receipt.
+//  2. Wait for the floor bootstrap to settle, and send completions to other hosts until the stalling host owns the next nonce.
 //  3. Send one non-streaming completion and observe its live sent nonce in the stalling host's in_flight bucket.
 //  4. Assert the user request still succeeds through another host.
-//  5. Poll accounting until the stalling host's timed-out live send has left in_flight and become an unfinished disposition, and assert nonce accounting still balances.
+//  5. Poll accounting until the stalling host's timed-out live send has left in_flight and become an unfinished disposition and the sweep has read the chain's missed count, and assert the cross-checks are clean and nonce accounting still balances.
 func TestE2E_AccountingLiveSendTimeout(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
@@ -162,8 +207,10 @@ func TestE2E_AccountingLiveSendTimeout(t *testing.T) {
 }
 
 func runAccountingLiveSendTimeout(t *testing.T, header bool) {
+	gateway := shortDeadlineGateway()
+	gateway["GATEWAY_WARM_NEW_ESCROWS"] = "false"
 	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{
-		gatewayEnvOverrides: shortDeadlineGateway(),
+		gatewayEnvOverrides: gateway,
 		mockChainParams:     shortDeadlineChain(),
 		hostEnvOverrides: map[int]map[string]string{
 			0:                   shortDeadlines(nil),
@@ -173,9 +220,7 @@ func runAccountingLiveSendTimeout(t *testing.T, header bool) {
 	}, header))
 	requireHostTimeoutClock(t, client, env, header)
 
-	latestNonce := awaitWarmupProbeNonce(t, client, env.clientURL)
-	nextSlot := int((latestNonce + 1) % uint64(len(env.hostURLs)))
-	require.Equal(t, liveSendStalledSlot, nextSlot, "test setup expects the stalling host to own the first traffic nonce")
+	waitNextTrafficSlot(t, client, env.clientURL, len(env.hostURLs), liveSendStalledSlot)
 
 	stalledHost := signerAddress(t, testutil.HostPrivateKeys[liveSendStalledSlot])
 	before := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
@@ -210,7 +255,7 @@ func runAccountingLiveSendTimeout(t *testing.T, header bool) {
 
 	accounting := testutil.WaitAccountingParticipants(t, client, env.statsURL, "model=stub-model", func(resp testutil.AccountingParticipantsResponse) bool {
 		row, found := testutil.AccountingParticipantRow(resp, stalledHost)
-		return found && row.InFlight == 0 && unfinishedNonces(row) > beforeUnfinished
+		return found && row.InFlight == 0 && unfinishedNonces(row) > beforeUnfinished && crossChecksSettled(resp)
 	})
 	row, _ := testutil.AccountingParticipantRow(accounting, stalledHost)
 	require.Zero(t, row.InFlight, "the timed-out live send should leave the stalling host's in_flight bucket")
@@ -219,29 +264,20 @@ func runAccountingLiveSendTimeout(t *testing.T, header bool) {
 	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
-func unfinishedNonces(row testutil.AccountingParticipant) uint64 {
-	return row.Dispositions["unfinished_refused"] + row.Dispositions["unfinished_execution"]
+// crossChecksSettled reports whether the recorder's sweep has caught up with the applied timeouts: the ledger counts one as soon as its diff lands, and reads the chain's missed count only at its next sweep.
+func crossChecksSettled(resp testutil.AccountingParticipantsResponse) bool {
+	return testutil.AccountingCrossCheckTimeoutAppliedTotal(resp) == testutil.AccountingCrossCheckHostMissedTotal(resp)
 }
 
-// awaitWarmupProbeNonce waits until the gateway's warm-up probe has taken its nonce and returns the latest nonce.
-func awaitWarmupProbeNonce(t *testing.T, client *http.Client, clientURL string) uint64 {
-	t.Helper()
-	deadline := time.Now().Add(testutil.DefaultRequestTimeout)
-	for time.Now().Before(deadline) {
-		if latest := gatewaySessionNonce(t, client, clientURL); latest >= warmupProbeNonce {
-			return latest
-		}
-		time.Sleep(warmupProbePollInterval)
-	}
-	t.Fatalf("the gateway's warm-up probe took no nonce within %s", testutil.DefaultRequestTimeout)
-	return 0
+func unfinishedNonces(row testutil.AccountingParticipant) uint64 {
+	return row.Dispositions["unfinished_refused"] + row.Dispositions["unfinished_execution"]
 }
 
 // Test flow:
 //  1. Start the three-host environment on short protocol deadlines with one host delaying its receipt.
 //  2. Send one non-streaming completion and observe the no-receipt nonce in-flight.
 //  3. Stop that executor before it can publish receipt or finish, while a fast secondary wins.
-//  4. Poll accounting until the delayed host's row holds nothing in flight and its timed-out nonce is unfinished_refused.
+//  4. Poll accounting until the delayed host's row holds nothing in flight, its timed-out nonce is unfinished_refused and the sweep has read the chain's missed count.
 //  5. Assert that row carries no unfinished_execution, its timeout applied, and nonce accounting still balances.
 func TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused(t *testing.T) {
 	env, client := startGatewayEnv(t, receiptDelayedStandOptions())
@@ -280,7 +316,8 @@ func TestE2E_AccountingNoReceiptTimeoutBecomesUnfinishedRefused(t *testing.T) {
 			row.InFlight == 0 &&
 			row.Dispositions["unfinished_refused"] > 0 &&
 			row.Dispositions["unfinished_execution"] == 0 &&
-			row.TimeoutOutcomes["applied"] > 0
+			row.TimeoutOutcomes["applied"] > 0 &&
+			crossChecksSettled(resp)
 	})
 	row, _ := testutil.AccountingParticipantRow(accounting, delayedHost)
 	require.Zero(t, row.InFlight, "the timed-out no-receipt send should leave the in_flight bucket")

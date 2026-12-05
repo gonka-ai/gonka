@@ -284,6 +284,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		return nil, err
 	}
 	hosts.SetUnvoteableSource(escrows)
+	escrows.SetVoteReport(func(progress registry.VoteProgress) { raceObserver.RecordTimeout(scheduledVoteEvent(progress)) })
 	retention := newSessionRetention(storageDir, configuration.Server.SessionRetentionEpochs, gatewayStore, escrows)
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { retention.observe(ctx, snapshot) })
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { escrows.ShareChainMaxNonce(snapshot.MaxNonce) })

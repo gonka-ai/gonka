@@ -188,12 +188,14 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | `needsWait` from `VoteTimeout` (a receipt started the record) | `Done` for the refusal. The confirm's `Handoff` already registered the execution |
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
-| Execution vote failed | `Retry` at 1, 2, 4, … 15s ticks, capped at 128 |
+| Execution vote failed | `Retry` at 15s, then 30s; the third failure (`voteRoundLimit`) is `Done` and reported as given up |
 | Refusal judged and not applied | `Done`. The book is paid |
-| Refusal failed otherwise, escrow present | `Retry` at 30s, 60s, 120s, 240s; the fifth failure is `Done` and pays the book as given up |
+| Refusal failed otherwise, escrow present | `Retry` at 30s, then 60s; the third failure (`voteRoundLimit`) is `Done` and pays the book as given up, unless it chains a successor at the proof-close mark |
 | Refusal, escrow gone | `Done` |
 
-The retry counter lives in the `Run` closure. A restart forgets it, as it forgets the sweep's memory today.
+The retry counter lives in the `Run` closure. A restart forgets it, so a vote resumed by the next process gets `voteRoundLimit` rounds again.
+
+**What the ledger hears.** The schedule's votes report to the same recorder the engine's do (`registry.SetVoteReport`, bound in `app/compose.go`; `app/observers.go`, `scheduledVoteEvent`): `started` on the first round, then `skipped` when the record no longer takes the vote, or `failed` when the group answered no or every round failed. A vote that used every round is an Error line, "timeout vote gave up after its last round", with its rounds; one the group answered no stays the Warn "timeout vote failed". An applied vote reports nothing of its own: the timeout in the composed diff settles the nonce (`accounting`, `RecordAppliedTimeout`), and a later report never replaces that applied outcome. So every scheduled vote ends final in the ledger, `unfinished_refused` or `unfinished_execution` with its outcome, and none stays in flight. A restart restores an unfinished nonce as `abandoned_by_restart`; the resumed vote reports again and its outcome replaces that.
 
 ---
 

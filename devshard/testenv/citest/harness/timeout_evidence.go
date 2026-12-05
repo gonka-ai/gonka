@@ -48,7 +48,6 @@ func BootTimeoutEvidenceStackClock(t *testing.T, prefix string, header bool) (*S
 		HeightsyncTimeoutClock: &header,
 	})
 	stack.RunGencompose(t)
-	EnableHeartbeatCompose(t, stack.ComposePath)
 	cfg := stack.LoadConfig(t)
 	requireFourVersiondHosts(t, cfg)
 	stack.Up(t)

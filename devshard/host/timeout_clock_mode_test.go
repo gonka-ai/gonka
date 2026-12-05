@@ -333,3 +333,90 @@ func TestLegacyVerifierExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.True(t, ready)
 	require.Greater(t, verifierMismatchCount("execution"), before)
 }
+
+// legacyRecordDueIn is a pending record whose wall refusal deadline, on m's clock, is remaining away.
+func legacyRecordDueIn(m *scriptMap, remaining time.Duration) *types.InferenceRecord {
+	return &types.InferenceRecord{
+		Status:          types.StatusPending,
+		StartedAt:       m.now.Add(remaining - m.interval).Unix(),
+		StartedAtHeight: 100,
+	}
+}
+
+// Test flow:
+//  1. On the wall clock, challenge a refusal whose deadline is thirty seconds away on the verifier's clock.
+//  2. Assert the verifier arms one thirty-second timer instead of rejecting.
+//  3. Move the clock past the deadline, fire the timer, and assert the verifier votes.
+func TestLegacyVerifierWaitsForADeadlineUnderSixtySecondsAway(t *testing.T) {
+	m := &scriptMap{now: time.Unix(1_800_000_600, 0), missing: true, interval: 5 * time.Minute, legacyClock: true}
+	rec := legacyRecordDueIn(m, 30*time.Second)
+	type answer struct {
+		ready bool
+		err   error
+	}
+	answered := make(chan answer, 1)
+
+	go func() {
+		ready, err := awaitVerifierDue(context.Background(), m, 9, rec, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+		answered <- answer{ready: ready, err: err}
+	}()
+
+	require.Eventually(t, func() bool { return m.afterCount() == 1 }, time.Second, 5*time.Millisecond)
+	m.mu.Lock()
+	require.Equal(t, 30*time.Second, m.afters[0])
+	m.now = m.now.Add(30 * time.Second)
+	m.mu.Unlock()
+	m.fire(0)
+	got := <-answered
+	require.NoError(t, got.err)
+	require.True(t, got.ready, "the verifier votes once its own deadline has passed")
+}
+
+// Test flow:
+//  1. On the wall clock, challenge a refusal whose deadline is sixty seconds away on the verifier's clock.
+//  2. Assert the verifier does not vote and arms no timer.
+func TestLegacyVerifierIgnoresADeadlineSixtySecondsAway(t *testing.T) {
+	m := &scriptMap{now: time.Unix(1_800_000_600, 0), missing: true, interval: 5 * time.Minute, legacyClock: true}
+
+	ready, err := awaitVerifierDue(context.Background(), m, 10, legacyRecordDueIn(m, headertime.AnswerWait), types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+
+	require.NoError(t, err)
+	require.False(t, ready)
+	require.Zero(t, m.afterCount())
+}
+
+const tooEarlyWarning = "timeout challenge rejected: it is a full answer window or more early on this verifier's clock"
+
+// Test flow:
+//  1. Challenge a refusal a full answer window early, once on the header clock and once on the wall clock.
+//  2. Assert each is rejected without a timer and logs the same warning, naming the clock and the time left.
+func TestAChallengeAFullWindowEarlyIsRejectedWithAWarningOnBothClocks(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		legacy bool
+		clock  string
+	}{
+		{name: "header clock", clock: "header"},
+		{name: "wall clock", legacy: true, clock: "wall"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			captured := &capturingLogger{}
+			logging.SetLogger(captured)
+			t.Cleanup(func() { logging.SetLogger(loggingDiscard{}) })
+			now := time.Unix(1_800_000_600, 0)
+			m := &scriptMap{now: now, stamp: now, interval: headertime.AnswerWait, legacyClock: testCase.legacy}
+			rec := &types.InferenceRecord{Status: types.StatusPending, StartedAt: now.Unix(), StartedAtHeight: 100}
+
+			ready, err := awaitVerifierDue(context.Background(), m, 11, rec, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+
+			require.NoError(t, err)
+			require.False(t, ready)
+			require.Zero(t, m.afterCount())
+			warning, found := captured.find(tooEarlyWarning)
+			require.True(t, found, "the rejection is logged")
+			require.Equal(t, "warn", warning.level)
+			require.Contains(t, warning.kv, testCase.clock)
+			require.Contains(t, warning.kv, headertime.AnswerWait.Milliseconds())
+		})
+	}
+}

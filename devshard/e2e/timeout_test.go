@@ -110,12 +110,12 @@ func slotMisses(t *testing.T, client *http.Client, escrowURL string, slot uint64
 }
 
 // Test flow:
-//  1. Start the default three-host environment on the short-deadline chain config and stop slot 1.
+//  1. Start the default three-host environment on the short-deadline chain config, with persistent SQLite volumes so a restarted host keeps its store, and stop slot 1.
 //  2. Send non-streaming completions through the gateway and assert the remaining hosts serve them.
 //  3. Wait for the escrow-bound refusal deadline and assert an inference executed by slot 1 becomes timed out.
 //  4. Read a live host's stored diffs and assert a MsgTimeoutInference for it was applied with threshold-sufficient votes from the other slots.
 //  5. Assert the escrow state marks slot 1 as missed.
-//  6. Restart slot 1, continue the session, and finalize successfully.
+//  6. Restart slot 1 on its own volume, continue the session, and finalize successfully. A host that comes back with an empty store is host_storage_loss_test.go's case.
 func TestE2E_TimeoutProtocolEndToEnd(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
@@ -128,7 +128,9 @@ func runE2ETimeoutProtocol(t *testing.T, header bool) {
 	const unavailableSlot = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
-	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header))
+	opts := withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header)
+	opts.hostVolumeNames = sqliteHostVolumeNames(t)
+	env, client := startGatewayEnv(t, opts)
 	requireHostTimeoutClock(t, client, env, header)
 	require.Equal(t, uint64(timeoutProtocolRefusalSeconds), testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "RefusalTimeout"),
 		"timeout protocol should use the escrow-bound refusal timeout")

@@ -162,7 +162,6 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 			RefusalTimeoutSeconds:      sessionTimeouts.RefusalTimeoutSeconds,
 			ExecutionTimeoutSeconds:    sessionTimeouts.ExecutionTimeoutSeconds,
 			RequireHeightSeed:          heightSettings.Enabled && heightSettings.RequireSeed,
-			DisableHeightSyncHeartbeat: !heightSettings.Heartbeat,
 			ExtraClientConfig:          peerRPCClientConfig(heights.BuildCourier(heightSettings, follower), adoption),
 			Heartbeat:                  governance.Heartbeat(),
 			QuietSettleDelay:           time.Duration(heightSettings.QuietSettleDelayMS) * time.Millisecond,

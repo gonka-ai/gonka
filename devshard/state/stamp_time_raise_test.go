@@ -478,7 +478,7 @@ func TestComposeDropsHostRaiseAboveTip(t *testing.T) {
 		require.Equal(t, atCap, floorHeight(t, d.sm))
 	})
 
-	t.Run("ack above tip plus D is dropped and apply still stores it", func(t *testing.T) {
+	t.Run("ack more than the reject bound above the tip is dropped and apply still stores it", func(t *testing.T) {
 		d := v7Driver(t)
 		d.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
 		d.raiseWithTime(tip, hash, now)
@@ -557,4 +557,72 @@ func TestComposeDropsHostRaiseAboveTip(t *testing.T) {
 		require.NoError(t, d2.apply(fin))
 		require.Equal(t, raiseTestFarther, floorHeight(t, d2.sm))
 	})
+}
+
+// raiseAckAboveTip composes one host ack that claims height on a floor at the polled tip, and returns what compose signed.
+func raiseAckAboveTip(t *testing.T, height uint64) (*floorDriver, []*types.DevshardTx) {
+	t.Helper()
+	d := v7Driver(t)
+	d.sm.SetHeaderTimes(storedTip{height: raiseTestFloor, timeMs: raiseTestT0})
+	d.raiseWithTime(raiseTestFloor, []byte{0xaa}, raiseTestT0)
+	d.turn++
+	ref := d.next()
+	require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
+	ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, height, []byte{0xab}, types.SyncState_SYNCED, raiseTestT0)
+	return d, composeBestEffort(t, d, ack)
+}
+
+// Test flow:
+//  1. On a floor at the polled tip, compose host acks one block past D, at the reject bound, and one block past it.
+//  2. Assert the first two are signed and raise the floor with a strong-proof warning.
+//  3. Assert the last is omitted with a rejection warning and the floor stays at the tip.
+func TestComposeWarnsOnAHostRaisePastDAndOmitsOnePastTheRejectBound(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		above  uint64
+		signed bool
+	}{
+		{name: "one block past D", above: heightsync.DefaultSyncDeltaBlocks + 1, signed: true},
+		{name: "at the reject bound", above: heightsync.HostRaiseRejectBlocks, signed: true},
+		{name: "one block past the reject bound", above: heightsync.HostRaiseRejectBlocks + 1, signed: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			warnings := installWarnCapture(t)
+			height := raiseTestFloor + testCase.above
+
+			d, applied := raiseAckAboveTip(t, height)
+
+			if testCase.signed {
+				require.Len(t, applied, 1)
+				require.Equal(t, height, floorHeight(t, d.sm))
+				require.Equal(t, 1, warnings.count(hostRaiseNeedsStrongProofMsg))
+				require.Zero(t, warnings.count(hostRaiseRejectedMsg))
+				return
+			}
+			require.Empty(t, applied)
+			require.Equal(t, raiseTestFloor, floorHeight(t, d.sm))
+			require.Equal(t, 1, warnings.count(hostRaiseRejectedMsg))
+			require.Zero(t, warnings.count(hostRaiseNeedsStrongProofMsg))
+		})
+	}
+}
+
+// Test flow:
+//  1. Start an inference on a floor at the polled tip, then compose its executor's confirm stamped three blocks above that tip, as a host ahead of a lagging feed sends it.
+//  2. Assert the confirm is signed, so the receipt is not lost, and a strong-proof warning was written.
+func TestComposeKeepsAReceiptStampedJustAheadOfALaggingTip(t *testing.T) {
+	warnings := installWarnCapture(t)
+	d := v7Driver(t)
+	d.sm.SetHeaderTimes(storedTip{height: raiseTestFloor, timeMs: raiseTestT0})
+	d.raiseWithTime(raiseTestFloor, []byte{0xaa}, raiseTestT0)
+	id := d.next()
+	require.NoError(t, d.apply(startTxWithTime(id, raiseTestFloor, []byte{0xaa}, raiseTestT0)))
+
+	applied := composeBestEffort(t, d, d.confirmWithTime(id, raiseTestFloor+3, []byte{0xab}, raiseTestT0))
+
+	require.Len(t, applied, 1)
+	record, tracked := d.sm.GetInference(id)
+	require.True(t, tracked)
+	require.Equal(t, types.StatusStarted, record.Status)
+	require.Equal(t, 1, warnings.count(hostRaiseNeedsStrongProofMsg))
 }

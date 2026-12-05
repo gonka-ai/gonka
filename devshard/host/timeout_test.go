@@ -253,9 +253,10 @@ func TestVerifyRefused_InferenceNotPending(t *testing.T) {
 
 func TestVerifyRefused_DeadlineNotPassed(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
-	// Legacy due is now.Unix()-StartedAt >= RefusalTimeout. A fresh anchor
-	// stays inside the window. Header mode ignores this and uses the stamp.
-	st.Inferences[1].StartedAt = time.Now().Unix()
+	// Legacy due is now.Unix()-StartedAt >= RefusalTimeout. An anchor a
+	// second ahead leaves a full AnswerWait, which is no vote and not a wait.
+	// Header mode ignores this and uses the stamp.
+	st.Inferences[1].StartedAt = time.Now().Unix() + 1
 
 	accept, err := VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], testPayload(), nil, nil, nil, notDue(nil))
 	require.NoError(t, err)
@@ -577,9 +578,10 @@ func TestVerifyExecution_NilExecutorClient(t *testing.T) {
 
 func TestVerifyExecution_DeadlineNotPassed(t *testing.T) {
 	st := stateWithStarted(1, 1)
-	// Legacy due is now.Unix()-ConfirmedAt >= ExecutionTimeout. A fresh
-	// anchor stays inside the window. Header mode ignores this and uses the stamp.
-	st.Inferences[1].ConfirmedAt = time.Now().Unix()
+	// Legacy due is now.Unix()-ConfirmedAt >= ExecutionTimeout. An anchor a
+	// second ahead leaves a full AnswerWait, which is no vote and not a wait.
+	// Header mode ignores this and uses the stamp.
+	st.Inferences[1].ConfirmedAt = time.Now().Unix() + 1
 
 	accept, err := VerifyExecutionTimeout(context.Background(), st, 1, st.Inferences[1], nil, nil, nil, notDue(nil))
 	require.NoError(t, err)

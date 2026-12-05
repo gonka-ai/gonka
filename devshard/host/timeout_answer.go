@@ -411,7 +411,8 @@ func executionStampAnchor(rec *types.InferenceRecord, reason types.TimeoutReason
 //
 // Legacy (HeightsyncTimeoutClock=false): Active is wall StartedAt/ConfirmedAt.
 // The stamp is shadowed through CompareLegacyShadow and does not block the
-// wall result. There is no AnswerWait on this path.
+// wall result. A challenge under AnswerWait early waits for the wall
+// deadline, as a header one does; AnswerWait or more early gets no vote.
 // Header: existing stamp Decide / schedule / feed_behind behaviour.
 func awaitVerifierDue(
 	ctx context.Context,
@@ -422,7 +423,7 @@ func awaitVerifierDue(
 ) (bool, error) {
 	m, ok := ev.(verifierMap)
 	if ok && m != nil && !m.HeightsyncTimeoutClock() {
-		return awaitVerifierLegacyDue(ev, m, inferenceID, rec, reason)
+		return awaitVerifierLegacyDue(ctx, ev, m, inferenceID, rec, reason)
 	}
 	if !ok || m == nil || !m.HasHeaderFeed() {
 		if timeoutDue(ev, inferenceID, reason) {
@@ -464,6 +465,7 @@ func escrowIDOf(ev EvidenceVerifier) string {
 // uses, and it never blocks the wall result. There is no AnswerWait and no
 // TimeoutBuffer on this check.
 func awaitVerifierLegacyDue(
+	ctx context.Context,
 	ev EvidenceVerifier,
 	m verifierMap,
 	inferenceID uint64,
@@ -514,7 +516,33 @@ func awaitVerifierLegacyDue(
 			Cause:     shadow.Cause,
 		}, wallUnix, stampMs, height)
 	}
-	return due, nil
+	if due || !armed {
+		return due, nil
+	}
+	return awaitLegacyDeadline(ctx, ev, m, inferenceID, reason, deadline, now)
+}
+
+// awaitLegacyDeadline gives a wall-clock challenge the same answer window a
+// header-clock one has: under AnswerWait early it waits for the verifier's
+// own deadline and answers then, and AnswerWait or more early it does not
+// vote. A verifier whose clock runs behind the gateway's then still votes
+// instead of rejecting a challenge that is due by the time it answers.
+func awaitLegacyDeadline(ctx context.Context, ev EvidenceVerifier, m verifierMap, inferenceID uint64, reason types.TimeoutReason, deadline, now time.Time) (bool, error) {
+	if m == nil {
+		return false, nil
+	}
+	remaining := deadline.Sub(now)
+	if remaining >= headertime.AnswerWait {
+		warnChallengeTooEarly(ev, inferenceID, reason, "wall", remaining)
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := waitAnswer(ctx, ev, remaining, nil); err != nil && err != errAnswerTimer {
+		return false, err
+	}
+	return !m.VerifierNow().Before(deadline), nil
 }
 
 // claimVerifierClockMismatch is true the first time this inference and reason
@@ -578,6 +606,7 @@ func awaitVerifierStampDue(
 		case headertime.OutcomeDue:
 			return true, nil
 		case headertime.OutcomeIgnore:
+			warnChallengeTooEarly(ev, inferenceID, reason, "header", time.UnixMilli(ms).Add(interval).Sub(now))
 			return false, nil
 		case headertime.OutcomeFeedBehind:
 			logging.Warn("verifier block feed is behind the chain",
@@ -623,6 +652,22 @@ func awaitVerifierStampDue(
 			return false, nil
 		}
 	}
+}
+
+// challengeTooEarlyMsg is the warning for a challenge rejected because it is
+// AnswerWait or more early on this verifier's clock, on either clock mode.
+const challengeTooEarlyMsg = "timeout challenge rejected: it is a full answer window or more early on this verifier's clock"
+
+func warnChallengeTooEarly(ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason, clock string, remaining time.Duration) {
+	logging.Warn(challengeTooEarlyMsg,
+		"subsystem", "host",
+		"escrow", escrowIDOf(ev),
+		"inference", inferenceID,
+		"reason", reason.String(),
+		"clock", clock,
+		"remaining_ms", remaining.Milliseconds(),
+		"answer_wait_ms", headertime.AnswerWait.Milliseconds(),
+	)
 }
 
 var errAnswerTimer = errAnswerTimerSentinel{}

@@ -406,7 +406,7 @@ func raisePastRefusalMark(t *testing.T, escrow longResponseEscrow) {
 // Test flow:
 //  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
 //  2. Raise the floor past the refusal deadline so the vote is due, and run the refusal vote
-//     refusalGiveUpAfter times so the ladder exhausts below the proof mark.
+//     voteRoundLimit times so the ladder exhausts below the proof mark.
 //  3. Assert the last run chains a successor at the proof-close mark instead of giving up.
 func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t *testing.T) {
 	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
@@ -421,12 +421,12 @@ func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t 
 	require.Greater(t, proofMark, unknownMarkMs)
 
 	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
-	for range refusalGiveUpAfter - 1 {
+	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome, "the ladder retries while failures accumulate")
 	}
 	last := run(context.Background())
-	require.Equal(t, timeouts.Done, last.Outcome, "the ladder gives up after refusalGiveUpAfter failures")
+	require.Equal(t, timeouts.Done, last.Outcome, "the ladder gives up after voteRoundLimit failures")
 	require.NotNil(t, last.Next, "the run chains a successor at the proof-close mark")
 	require.Equal(t, proofMark, last.Next.MarkMs, "the successor waits at the proof-close mark")
 	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, last.Next.Kind)
@@ -437,7 +437,7 @@ func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t 
 // Test flow:
 //  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
 //  2. Raise the floor past the refusal deadline, and move the schedule floor past the proof-close mark.
-//  3. Run the refusal vote refusalGiveUpAfter times.
+//  3. Run the refusal vote voteRoundLimit times.
 //  4. Assert the last run gives up without chaining, because the floor is already past the proof mark.
 func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T) {
 	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
@@ -452,7 +452,7 @@ func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T)
 	schedule.FloorMoved(longResponseEscrowID, proofMark)
 
 	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
-	for range refusalGiveUpAfter - 1 {
+	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome)
 	}
