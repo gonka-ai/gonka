@@ -3,6 +3,8 @@ package filters
 import (
 	"bytes"
 	stdjson "encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 
 	json "github.com/goccy/go-json"
@@ -97,6 +99,9 @@ func completionAsChunks(payload []byte) ([]byte, bool) {
 				delta[field] = value
 			}
 		}
+		if toolCalls, held := delta["tool_calls"]; held {
+			delta["tool_calls"] = indexedToolCalls(toolCalls)
+		}
 		if len(delta) > 0 {
 			emitChunk(&events, completion, []sseChunkChoice{{
 				Index:    rawOr(choice.Index, "0"),
@@ -120,6 +125,39 @@ func completionAsChunks(payload []byte) ([]byte, bool) {
 		emitChunk(&events, completion, []sseChunkChoice{}, usage)
 	}
 	return events.Bytes(), true
+}
+
+// indexedToolCalls gives each tool call the index a streamed delta carries: a client merges tool call deltas by it, and a non-streamed message has none. The index goes in front of the host's own bytes; a shape it cannot index is kept as the host sent it.
+func indexedToolCalls(raw json.RawMessage) json.RawMessage {
+	var calls []json.RawMessage
+	if stdjson.Unmarshal(raw, &calls) != nil {
+		return raw
+	}
+	indexed := false
+	for position, call := range calls {
+		var fields map[string]json.RawMessage
+		if stdjson.Unmarshal(call, &fields) != nil || fields == nil {
+			return raw
+		}
+		if _, present := fields["index"]; present {
+			continue
+		}
+		members := bytes.TrimSpace(call)[1:]
+		separator := ","
+		if bytes.HasPrefix(bytes.TrimLeft(members, jsonWhitespace), []byte("}")) {
+			separator = ""
+		}
+		calls[position] = slices.Concat([]byte(`{"index":`+strconv.Itoa(position)+separator), members)
+		indexed = true
+	}
+	if !indexed {
+		return raw
+	}
+	encoded, err := encodeCompact(calls)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 // encodeCompact drops HTML escaping, which would inflate every < > & to six bytes on a path carrying whole model responses.
