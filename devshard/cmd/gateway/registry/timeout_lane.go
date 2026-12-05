@@ -13,15 +13,10 @@ import (
 )
 
 const (
-	executionRetryTick     = 15 * time.Second
-	executionRetryCap      = 128
-	executionRetryShiftCap = 7
-	refusalRetryDelay      = 30 * time.Second
-	refusalGiveUpAfter     = 5
-	driveEveryFloor        = time.Second
-	noDispatchStart        = int64(0)
-	unknownMarkMs          = int64(0)
-	unknownFloorMs         = int64(0)
+	executionRetryTick = 15 * time.Second
+	refusalRetryDelay  = 30 * time.Second
+	voteRoundLimit     = 3
+	driveEveryFloor    = time.Second
 )
 
 type timeoutLane struct {
@@ -54,7 +49,7 @@ func (l *timeoutLane) Handoff(escrowID string, nonce uint64, markMs int64, group
 	if !quorum.Voteable(group, threshold, nonce) {
 		return
 	}
-	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, markMs, nil))
+	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, nil))
 }
 
 func (l *timeoutLane) Cancel(escrowID string, nonce uint64, kind types.TimeoutReason) {
@@ -71,19 +66,19 @@ func (r *Registry) ensureTimeoutHold(escrowID string) {
 	}
 }
 
-func (l *timeoutLane) execution(escrowID string, nonce uint64, markMs int64, prompt []byte) timeouts.Action {
+func (l *timeoutLane) execution(escrowID string, nonce uint64, prompt []byte) timeouts.Action {
 	return timeouts.Action{
 		EscrowID: escrowID,
 		Nonce:    nonce,
 		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
-		MarkMs:   markMs,
 		Run:      l.registry.ExecutionRun(escrowID, nonce, prompt),
 	}
 }
 
-// ExecutionRun posts one execution timeout for escrowID and retries it with a growing delay.
+// ExecutionRun posts one execution timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures.
 func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) func(context.Context) timeouts.Result {
 	var failures int
+	var started bool
 	every := r.retryEvery()
 	return func(ctx context.Context) timeouts.Result {
 		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, every)
@@ -91,27 +86,39 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 			return stop
 		}
 		defer finish()
+		report := r.voteReporter(session, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+		if !started {
+			started = true
+			report(VoteStarted, 0, "")
+		}
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, timeoutclaim.UnknownDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
 		switch {
-		case needsWait || result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
+		case needsWait:
+			_, deadline := live.TimeoutDeadline(nonce, time.Time{})
+			return waitAgain(now, max(time.Until(deadline), every))
+		case result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
 			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
 		case result.Applied || (err == nil && result.Outcome == user.TimeoutOutcomeApplied):
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
 		case voteSkipped(result):
+			report(VoteSkipped, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		failures++
-		shift := min(failures-1, executionRetryShiftCap)
-		delay := min(time.Duration(1<<shift)*executionRetryTick, time.Duration(executionRetryCap)*executionRetryTick)
-		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
+		if failures >= voteRoundLimit {
+			report(VoteGaveUp, failures, result.Outcome)
+			return timeouts.Result{Outcome: timeouts.Done}
+		}
+		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(executionRetryTick << (failures - 1))}
 	}
 }
 
-// RefusalRun posts one refusal timeout for escrowID and gives up after refusalGiveUpAfter failures. A proofMark of unknownMarkMs means the record carries no refusal anchor; the run gives up as before. A known proofMark chains a successor at that mark when the ladder runs out before the floor reaches it, so the vote composes once the proof window closes.
-func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool, proofMark int64) func(context.Context) timeouts.Result {
+// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up.
+func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool) func(context.Context) timeouts.Result {
 	var failures int
+	var started bool
 	every := r.retryEvery()
 	return func(ctx context.Context) timeouts.Result {
 		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, every)
@@ -119,33 +126,41 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 			return stop
 		}
 		defer finish()
+		report := r.voteReporter(session, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+		if !started {
+			started = true
+			report(VoteStarted, 0, "")
+		}
 		now := r.voteNow()
-		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, noDispatchStart)
+		payload := timeoutclaim.Payload(session.Inference, nonce, prompt, timeoutclaim.UnknownDispatchStart)
 		result, needsWait, err := live.VoteTimeout(ctx, nonce, time.Time{}, payload, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 		switch {
+		case needsWait && stillPending(session, nonce):
+			_, deadline := live.TimeoutDeadline(nonce, time.Time{})
+			return waitAgain(now, max(time.Until(deadline), every))
 		case needsWait:
+			report(VoteSkipped, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		case result.DetailReason == user.TimeoutDetailConfirmedBeforeVote:
 			return timeouts.Result{Outcome: timeouts.Wait, RetryAt: now.Add(every)}
 		case result.Applied || result.Outcome == user.TimeoutOutcomeApplied:
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
-		case voteSkipped(result) || escrowMissing || err == nil:
+		case voteSkipped(result):
+			report(VoteSkipped, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
-		case errors.Is(err, user.ErrTimeoutNotApplied) && result.Outcome != user.TimeoutOutcomeVoteCollectionFailed:
+		case escrowMissing:
+			report(VoteGaveUp, failures+1, result.Outcome)
+			return timeouts.Result{Outcome: timeouts.Done}
+		case err == nil:
+			report(VoteSkipped, failures, result.Outcome)
+			return timeouts.Result{Outcome: timeouts.Done}
+		case errors.Is(err, user.ErrTimeoutNotApplied) && !refusalRetried(live, result):
+			report(VoteGaveUp, failures+1, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		failures++
-		if failures >= refusalGiveUpAfter {
-			if proofMark > unknownMarkMs && r.schedule.FloorMs(escrowID) < proofMark {
-				return timeouts.Result{Outcome: timeouts.Done, Next: &timeouts.Action{
-					EscrowID:    escrowID,
-					Nonce:       nonce,
-					Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
-					MarkMs:      proofMark,
-					HoldRetries: true,
-					Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing, proofMark),
-				}}
-			}
+		if failures >= voteRoundLimit {
+			report(VoteGaveUp, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		delay := refusalRetryDelay << (failures - 1)
@@ -195,6 +210,10 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 		finish()
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
 	}
+	if deadline, open := live.OpenVoteDeadline(nonce, kind); open && time.Until(deadline) > 0 {
+		finish()
+		return nil, nil, func() {}, waitAgain(now, max(time.Until(deadline), every)), false
+	}
 	check := live.TimeoutReady(ctx, nonce, kind)
 	switch {
 	case check.Err != nil:
@@ -203,11 +222,23 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	case check.Handoff || check.Skipped.DetailReason != "":
 		finish()
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
-	case check.AwaitFloor:
-		finish()
-		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Wait}, false
 	}
 	return session, live, finish, timeouts.Result{}, true
+}
+
+func refusalRetried(live *user.Session, result user.TimeoutResult) bool {
+	if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+		return true
+	}
+	if result.Outcome != user.TimeoutOutcomeInsufficientVotes || live == nil || live.StateMachine() == nil {
+		return false
+	}
+	return live.StateMachine().Config().HeightsyncTimeoutClock
+}
+
+func stillPending(session EscrowSession, nonce uint64) bool {
+	record, tracked := session.Inference(nonce)
+	return tracked && record.Status == types.StatusPending
 }
 
 func (r *Registry) retryEvery() time.Duration {

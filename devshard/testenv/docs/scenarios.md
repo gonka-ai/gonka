@@ -1041,7 +1041,13 @@ pattern and **no `t.Parallel()`**.
 **Can run in parallel (only across isolated hosts / CI runners, or if
 `network.subnet` + `base_ip` are parameterized per stack):**
 
-- Distinct top-level scenarios that each `BootStack` are logically independent (own project dir, own stack, Docker-assigned ports): `TestStackSmoke`, `TestRouterStickiness`, `TestGatewayChat`, `TestEpochSwitch`, `TestParamsLongPoll`, `TestLegacyVersionPinnedToSingleHost`, the `G1/G2/G3`, `A1–A5`, the observability suite (`O1`, correlation, jaeger-promtail regression), `TestMLNodePool_PerNodeFault`, **escrow long-poll warm**, and **block feed** (`TestBlockFeed_*`).
+- Distinct top-level scenarios that each `BootStack` are logically independent
+  (own project dir, own stack, Docker-assigned ports): `TestStackSmoke`,
+  `TestRouterStickiness`, `TestGatewayChat`, `TestEpochSwitch`,
+  `TestParamsLongPoll`, `TestLegacyVersionPinnedToSingleHost`, the `G1/G2/G3`,
+  `A1–A5`, the observability suite (`O1`, correlation, disposition, payload capture,
+  jaeger-promtail regression), `TestMLNodePool_PerNodeFault`, **escrow
+  long-poll warm**, and **block feed** (`TestBlockFeed_*`).
 - They are grouped into separate Makefile targets (`citest-stack`,
   `citest-validation-lease-race`, `citest-payload-withholding`, `citest-versiond-rolling-update`,
   `citest-adversarial`, `citest-grpc-transport`, `citest-observability`,

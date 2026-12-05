@@ -63,7 +63,6 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.HeightSync.Enabled, values.HeightSyncEnabled)
 	overrideIfSet(&configuration.HeightSync.RequireSeed, values.HeightSyncRequireSeed)
 	overrideIfSet(&configuration.HeightSync.ChainOracle, values.HeightSyncChainOracle)
-	overrideIfSet(&configuration.HeightSync.Heartbeat, values.HeightSyncHeartbeat)
 	overrideIfSet(&configuration.HeightSync.AnchorK, values.HeightSyncAnchorK)
 	overrideIfSet(&configuration.HeightSync.AnchorSlots, values.HeightSyncAnchorSlots)
 	overrideIfSet(&configuration.HeightSync.QuietSettleDelayMS, values.HeightSyncQuietSettleDelayMS)

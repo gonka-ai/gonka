@@ -138,7 +138,7 @@ func ledgerScript() []func(*Book) {
 			sweepEscrow(book, otherEscrow, 1, 905, liveInferences(1, 1, types.StatusChallenged))
 		},
 		func(book *Book) {
-			_ = book.RecordAppliedTimeout(testEscrow, 7)
+			_ = book.RecordAppliedTimeout(testEscrow, 7, engine.TimeoutKindExecution)
 			_ = book.RecordValidation(testEscrow, 1)
 			_ = book.RecordInvalidVerdict(otherEscrow, 1)
 			sweepEscrow(book, testEscrow, 8, 950, liveInferences(5, 8, types.StatusFinished))

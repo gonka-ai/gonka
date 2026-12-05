@@ -74,7 +74,7 @@ func (n *Recorder) RecordDiffFacts(escrowID string, facts []accounting.DiffFact)
 		case accounting.DiffFactInvalidVerdict:
 			n.reportFact(n.service.Book.RecordInvalidVerdict(escrowID, fact.Nonce))
 		case accounting.DiffFactAppliedTimeout:
-			n.reportFact(n.service.Book.RecordAppliedTimeout(escrowID, fact.Nonce))
+			n.reportFact(n.service.Book.RecordAppliedTimeout(escrowID, fact.Nonce, fact.TimeoutKind))
 		case accounting.DiffFactServiceNonce:
 			n.reportFact(n.service.Book.RecordServiceNonce(escrowID, fact.Nonce, fact.Purpose))
 		}

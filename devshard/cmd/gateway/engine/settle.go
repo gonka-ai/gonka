@@ -54,6 +54,8 @@ type TimeoutEvent struct {
 	Reason        TimeoutReason
 	VerifyRejects []string
 	Completeness  MissProofCompleteness
+	Rounds        int
+	Exhausted     bool
 }
 
 // SettleKind is how a nonce is settled. See ../docs/race.md, "Error misses".

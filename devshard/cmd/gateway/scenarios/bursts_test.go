@@ -324,15 +324,16 @@ func TestFiftyWakeupsInFifteenSecondsBuyAtMostTwo(t *testing.T) {
 }
 
 // Test flow:
-//  1. Boot with a guarantee of one and take every participant offline, so every attempt is refused and replaced on the same escrow until the cap on started attempts per request, one per host, stops it.
+//  1. Boot with a guarantee of one, let the escrow's height floor form, then take every participant offline, so every attempt is refused and replaced on the same escrow until the cap on started attempts per request, one per host, stops it.
 //  2. Send two 264-token requests at once, so their nonces interleave on the escrow's slots, and advance two minutes.
 //  3. Assert neither request was answered 200 and each started exactly the capped number of attempts on the seeded escrow, one on each of that many distinct hosts, so the reservations each race made are that many attempts' worth; log the count against the two attempts a slot is priced for (`money identity` at every step).
 func TestRefusedAttemptsReplacedOnOneEscrowStayWithinItsHosts(t *testing.T) {
 	startedAttempts := int(config.Defaults().Engine.MaxStartedAttemptsPerRequest)
 	spec := plannerSpec()
 	spec.model.fullContextSlots = 1
-	spec.behaviours = everyParticipant(4, participantBehaviour{offline: true})
 	spec.steps = []harnessStep{
+		advance{by: time.Second},
+		changeParticipants{change: func(behaviour *participantBehaviour) { behaviour.offline = true }},
 		sendRequests{promptBytes: 200, maxTokens: 64, count: 2},
 		advance{by: 2 * time.Minute},
 		expectThat{label: "the replacements stayed within the escrow's hosts", verify: func(harness *gatewayHarness) error {
@@ -465,56 +466,51 @@ func TestTokenDenseInputKeepsTheGuarantee(t *testing.T) {
 
 const (
 	contextRefusalMissLabel = "defect: the refusing host is charged a miss for an engine error after the receipt is signed"
-	refusingExecutorSlot    = 2
 	warmUpRecords           = 1
 	warmUpProbeCost         = 60
-	refusedRecordID         = warmUpRecords + 1
 	shorterHostContext      = 4_096
+	longPromptBytes         = 1_000
 )
 
 // Test flow:
 //  1. Boot with the warm-up probe armed and a guarantee of one, every host running the model's whole 8 192-token context and refusing a longer prompt the way devshardd relays vLLM's 400, and send one 40 000-byte prompt.
-//  2. Advance three minutes; assert the client was answered 400 and the race stopped at the first refusal: one attempt after the probe, on slot 2, Started and holding the escrow's only reservation.
+//  2. Advance three minutes; assert the client was answered 400 and the race stopped at the first refusal: one attempt after the probe, Started and holding the escrow's only reservation.
 //  3. Advance forty one-minute steps, past the session's execution timeout of 1 920 seconds and its margins.
 //  4. Assert the execution timeout returned that reservation, the refused record is TimedOut or sealed by the heartbeat's nonces, and the wallet balances against the chain (`money identity` at every step).
 //  5. Pin the host defect: the refusing host alone is charged one miss for its engine error after the signed receipt.
 func TestAnOverContextPromptIsAnsweredAfterTheFirstRefusal(t *testing.T) {
-	behaviours := everyParticipant(4, participantBehaviour{contextLimit: 8_192})
-	runSteps(t, contextRefusalSpec(behaviours, 40_000, http.StatusBadRequest, 1))
+	runSteps(t, contextRefusalSpec(0, 40_000, http.StatusBadRequest, 1))
 }
 
 // Test flow:
-//  1. Boot with the warm-up probe armed and a guarantee of one, the probe taking record 1, the executor of the first real attempt (slot 2) running a 4 096-token context under the model's 8 192 and the other hosts the whole length, and send one 20 000-byte prompt that fits the model.
+//  1. Boot with the warm-up probe armed and a guarantee of one, the first host sent a long prompt running a 4 096-token context under the model's 8 192 and the other hosts the whole length, and send one 20 000-byte prompt that fits the model.
 //  2. Advance three minutes; assert the race retried the refusal on a longer host and the client was answered 200: two attempts, the probe finished and the refused one Started and holding the escrow's only reservation.
 //  3. Advance forty one-minute steps, past the session's execution timeout.
 //  4. Assert the execution timeout returned the refused attempt's reservation, its record is TimedOut or sealed by the heartbeat's nonces, and the wallet balances (`money identity` at every step).
 //  5. Pin the host defect: the refusing host alone is charged one miss.
 func TestAShorterHostsContextRefusalIsRetriedOnALongerHost(t *testing.T) {
-	runSteps(t, contextRefusalSpec(withAShorterFirstExecutor(), 20_000, http.StatusOK, 2))
+	runSteps(t, contextRefusalSpec(shorterHostContext, 20_000, http.StatusOK, 2))
 }
 
 // Test flow:
-//  1. Boot with the warm-up probe armed and a guarantee of one, the probe taking record 1, the executor of the first real attempt (slot 2) running a 4 096-token context under the model's 8 192 and the other hosts the whole length, and send one 40 000-byte prompt larger than the model's context.
+//  1. Boot with the warm-up probe armed and a guarantee of one, the first host sent a long prompt running a 4 096-token context under the model's 8 192 and the other hosts the whole length, and send one 40 000-byte prompt larger than the model's context.
 //  2. Advance three minutes; assert the client was answered 400 without a retry: one attempt after the probe, on the shorter host, Started and holding the escrow's only reservation.
 //  3. Advance forty one-minute steps, past the session's execution timeout.
 //  4. Assert the execution timeout returned that reservation, the refused record is TimedOut or sealed by the heartbeat's nonces, and the wallet balances (`money identity` at every step).
 //  5. Pin the host defect: the refusing host alone is charged one miss.
 func TestAPromptOverTheModelIsNotRetriedPastAShorterHost(t *testing.T) {
-	runSteps(t, contextRefusalSpec(withAShorterFirstExecutor(), 40_000, http.StatusBadRequest, 1))
-}
-
-func withAShorterFirstExecutor() map[int]participantBehaviour {
-	behaviours := everyParticipant(4, participantBehaviour{contextLimit: 8_192})
-	behaviours[refusingExecutorSlot] = participantBehaviour{contextLimit: shorterHostContext}
-	return behaviours
+	runSteps(t, contextRefusalSpec(shorterHostContext, 40_000, http.StatusBadRequest, 1))
 }
 
 // contextRefusalSpec sends one prompt at hosts that refuse past their context, and follows the refused attempt to its execution timeout.
-func contextRefusalSpec(behaviours map[int]participantBehaviour, promptBytes, wantStatus, wantAttempts int) testSpec {
+func contextRefusalSpec(firstHostContext uint64, promptBytes, wantStatus, wantAttempts int) testSpec {
+	var refusedID uint64
+	var refusedSlot uint32
 	spec := plannerSpec()
 	spec.armedFloor = true
 	spec.model.fullContextSlots = 1
-	spec.behaviours = behaviours
+	spec.behaviours = everyParticipant(4, participantBehaviour{contextLimit: 8_192})
+	spec.firstLongPromptContext = firstHostContext
 	spec.pins = map[string]string{
 		contextRefusalMissLabel: "the host signs its receipt before its engine refuses and publishes no Finish over the refusal (host/host.go, RunExecution), so only an execution-timeout vote settles the record, and it marks the executor missed",
 	}
@@ -528,9 +524,19 @@ func contextRefusalSpec(behaviours map[int]participantBehaviour, promptBytes, wa
 			if started := harness.fleet.inferencesStartedOn(escrowID); !built || started != warmUpRecords+wantAttempts || len(state.Inferences) != warmUpRecords+wantAttempts {
 				return fmt.Errorf("escrow %s started %d attempts with %d records, want the warm-up probe and %d attempts", escrowID, started, len(state.Inferences), wantAttempts)
 			}
-			refused, recorded := state.Inferences[refusedRecordID]
-			if !recorded || refused.ExecutorSlot != refusingExecutorSlot || refused.Status != types.StatusStarted || reserved != refused.ReservedCost {
-				return fmt.Errorf("refused record %+v with %d reserved, want it Started on slot %d holding the only reservation", refused, reserved, refusingExecutorSlot)
+			started := 0
+			var refused *types.InferenceRecord
+			for id, record := range state.Inferences {
+				if record.Status == types.StatusStarted {
+					started++
+					refused, refusedID, refusedSlot = record, id, record.ExecutorSlot
+				}
+			}
+			if started != 1 || reserved != refused.ReservedCost {
+				return fmt.Errorf("%d Started records, refused %+v with %d reserved, want one holding the only reservation", started, refused, reserved)
+			}
+			if executor := state.Group[refusedSlot].ValidatorAddress; firstHostContext > 0 && executor != harness.fleet.shortenedHost() {
+				return fmt.Errorf("the refused record is on %s, want the shorter host %s", executor, harness.fleet.shortenedHost())
 			}
 			return nil
 		}},
@@ -541,7 +547,7 @@ func contextRefusalSpec(behaviours map[int]participantBehaviour, promptBytes, wa
 	spec.steps = append(spec.steps,
 		expectThat{label: "the execution timeout returned the refused attempt's reservation", verify: func(harness *gatewayHarness) error {
 			_, reserved, state, _ := machineMoney(harness, harness.seededIDs[0])
-			if refused, live := state.Inferences[refusedRecordID]; reserved != 0 || (live && refused.Status != types.StatusTimedOut) {
+			if refused, live := state.Inferences[refusedID]; reserved != 0 || (live && refused.Status != types.StatusTimedOut) {
 				return fmt.Errorf("refused record %+v with %d reserved, want it timed out or sealed and nothing reserved", refused, reserved)
 			}
 			return walletBalanced(harness)
@@ -550,14 +556,14 @@ func contextRefusalSpec(behaviours map[int]participantBehaviour, promptBytes, wa
 			_, _, state, _ := machineMoney(harness, harness.seededIDs[0])
 			for slot, stats := range state.HostStats {
 				wantMissed := uint32(0)
-				if slot == refusingExecutorSlot {
+				if slot == refusedSlot {
 					wantMissed = 1
 				}
 				if stats.Missed != wantMissed {
 					return nil
 				}
 			}
-			return fmt.Errorf("slot %d was charged one miss for the prompt its engine refused", refusingExecutorSlot)
+			return fmt.Errorf("slot %d was charged one miss for the prompt its engine refused", refusedSlot)
 		}},
 	)
 	return spec

@@ -54,7 +54,6 @@ func (d WarmKeyLogDecorator) PostHandle(ctx sdk.Context, tx sdk.Tx, simulate, su
 func warmKeyLogMeters(mode sdk.ExecMode) bool {
 	return mode == sdk.ExecModeFinalize || mode == sdk.ExecModeSimulate
 }
-
 func (d WarmKeyLogDecorator) record(ctx sdk.Context, msg sdk.Msg, depth int) error {
 	switch m := msg.(type) {
 	case *authz.MsgGrant:

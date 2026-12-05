@@ -221,6 +221,10 @@ func startGatewayVerifierPoller(t *testing.T, rpcURL string, nm gen.NodeManagerC
 	return src, p, cancel
 }
 
+// Test flow:
+//  1. Serve a dapi page with one forged block, then live pages that grow the chain to block 101.
+//  2. Wait for the forged page to be rejected and for two live pages to arrive.
+//  3. Assert exactly one rejection and no dapi row for block 101: dapi blocks stay suppressed, while the verifier may still store 101 from its own Comet read.
 func TestGateway_SetOnDAPIFailureSuppressesForgedPage(t *testing.T) {
 	c := observer.NewSignedChain(100)
 	rpc := c.ServeJSONRPC()
@@ -253,8 +257,9 @@ func TestGateway_SetOnDAPIFailureSuppressesForgedPage(t *testing.T) {
 		return rejectedBlocks(t) >= before+1 && !p.BlockFeedLive()
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool { return livePages.Load() >= 2 }, 2*time.Second, 10*time.Millisecond)
-	_, stored := src.StoredAt(101)
-	require.False(t, stored, "blocks are suppressed after the forged page")
+	if row, stored := src.StoredAt(101); stored {
+		require.NotEqual(t, headertime.OriginDAPI, row.Origin, "dapi blocks are suppressed after the forged page; only the verifier's own Comet read may store 101")
+	}
 	require.Equal(t, before+1, rejectedBlocks(t))
 }
 

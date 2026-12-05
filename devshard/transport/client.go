@@ -896,6 +896,7 @@ func (c *HTTPClient) handleSSELine(
 			result.ConfirmedAt = receipt.ConfirmedAt
 			result.ObservedHeight = receipt.ObservedHeight
 			result.ObservedBlockHash = receipt.ObservedBlockHash
+			result.ObservedTimeMs = receipt.ObservedTimeMs
 		}
 		if rawHS, ok := envelope["height_sync"]; ok && string(rawHS) != "null" {
 			var hs heightsync.HeightSyncSection
@@ -1081,7 +1082,7 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 	}
 	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
 	if err != nil {
-		return nil, nil, TagHeaderPending(err)
+		return nil, nil, err
 	}
 	var resp ChallengeReceiptResponse
 	if err := decodeTxListJSON(respBody, &resp); err != nil {
@@ -1126,7 +1127,7 @@ func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint
 	}
 	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
 	if err != nil {
-		return nil, nil, TagHeaderPending(err)
+		return nil, nil, err
 	}
 	var resp ChallengeReceiptResponse
 	if err := decodeTxListJSON(respBody, &resp); err != nil {

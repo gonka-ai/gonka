@@ -33,7 +33,7 @@ func newMachineAtBlockTime(tb testing.TB, nowMs int64, records map[uint64]*types
 	require.NoError(tb, err)
 	machine.headerTimes = fixedBlockTime(nowMs)
 	machine.mu.Lock()
-	machine.heightSyncFloor.Observe(0, []heightsync.FloorClaim{{Signer: 1, Height: floorHeightForTest, Hash: []byte{0x01}}})
+	machine.heightSyncFloor.Observe(0, []heightsync.FloorClaim{{Signer: 1, Height: floorHeightForTest, Hash: []byte{0x01}, TimeMs: nowMs}})
 	for id, record := range records {
 		machine.state.Inferences[id] = record
 	}
@@ -126,10 +126,8 @@ func TestTimeoutFloorIsTheBlockTimeTimeoutDueReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, blockTimeNowMs, floor)
 
-	unknown := newMachineAtBlockTime(t, blockTimeNowMs, nil)
-	unknown.headerTimes = nil
-	_, err = unknown.TimeoutFloorMs()
-	require.ErrorIs(t, err, types.ErrHeaderPending)
+	_, err = newMachineAtBlockTime(t, 0, nil).TimeoutFloorMs()
+	require.ErrorIs(t, err, types.ErrFloorTimeMissing)
 }
 
 // Test flow:

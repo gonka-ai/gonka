@@ -59,9 +59,10 @@ type Recorder struct {
 
 	pinnedEpochs sync.Map
 
-	observing sync.Map
-	diffs     atomic.Pointer[DiffJournal]
-	wake      chan struct{}
+	observing    sync.Map
+	replayCursor sync.Map
+	diffs        atomic.Pointer[DiffJournal]
+	wake         chan struct{}
 
 	readingLock    chan struct{}
 	timedOutAtSeal map[string]map[uint64]struct{}

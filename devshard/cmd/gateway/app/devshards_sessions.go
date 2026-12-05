@@ -162,7 +162,6 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 			RefusalTimeoutSeconds:      sessionTimeouts.RefusalTimeoutSeconds,
 			ExecutionTimeoutSeconds:    sessionTimeouts.ExecutionTimeoutSeconds,
 			RequireHeightSeed:          heightSettings.Enabled && heightSettings.RequireSeed,
-			DisableHeightSyncHeartbeat: !heightSettings.Heartbeat,
 			ExtraClientConfig:          peerRPCClientConfig(heights.BuildCourier(heightSettings, follower), adoption),
 			Heartbeat:                  governance.Heartbeat(),
 			QuietSettleDelay:           time.Duration(heightSettings.QuietSettleDelayMS) * time.Millisecond,
@@ -172,9 +171,16 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 		if err != nil {
 			return nil, err
 		}
-		heights.StartCadence(session, heightSettings)
-		return registry.NewSessionHandle(session, machine), nil
+		return servingHandle(session, machine, heightSettings), nil
 	}
+}
+
+func servingHandle(session *user.Session, machine *state.StateMachine, settings config.HeightSync) registry.EscrowSession {
+	heights.StartCadence(session, settings)
+	if !settings.Enabled {
+		return registry.NewSessionHandle(session, machine)
+	}
+	return registry.NewSessionHandle(session, machine, registry.WithChatFloorGate())
 }
 
 func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string {

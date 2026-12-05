@@ -15,7 +15,7 @@ A nonce that is still open has two possible posters.
 - It skips a closed nonce, a reached nonce cap, and a record with no anchor (`timeoutUnarmed`).
 - For an execution label on a record that is still `Pending`, it publishes the queued confirm (`SendPendingDiff`), and falls back to a refusal label if the record still has not started.
 - It publishes a queued finish (`closedByPendingFinish`) and skips the vote when the finish closes the nonce.
-- It sleeps until the floor reaches the mark (`timeoutDueAtFloor`), or until a wall deadline of `now + TimeoutRemaining + TimeoutBuffer`. If the wall deadline passes first, it pushes the floor (`DriveTimeoutFloor`) and loops.
+- It sleeps until the deadline of the session's clock (`TimeoutDeadline`). With `HeightsyncTimeoutClock` off that is the wall anchor plus `TimeoutBuffer`. With it on, the vote is due once the gateway's wall clock passes the block time of the record's stamp plus the window: a refusal reads that time from the header map, an execution takes the carried confirm time and reads the map only without one, and a missing time does not open. Neither clock waits for the floor to reach the mark.
 - A refusal wait that sees the record become `Started` loops into an execution wait.
 
 A refusal carries the prompt. A failed refusal is retried at 30s, 60s, 120s, and 240s, four times at most. An execution vote is posted once. The race's registration holds the escrow and the `Stop` barrier until its last vote, retries included, is posted or given up. When a group's first vote is posted, the race releases the winners' held finishes and decides the held winners' samples.
@@ -79,7 +79,7 @@ func (sm *StateMachine) TimeoutFloorMs() (int64, error)
 
 The mark carries no buffer. The race already votes at the mark, and a timeout transaction applies there. `TimeoutBuffer` becomes the schedule's `DriveSlack`: when the wall clock says the floor should have reached a mark, the floor gets 5s to arrive by heartbeat or traffic before the schedule pushes it. That keeps the race's push timing and drops the sweep's extra 5s.
 
-When the async header-time work lands, a session on the wall clock registers `MarkMs: 0` and `NotBefore` at its wall deadline. The schedule already gates on both.
+Execution and refusal votes register with `MarkMs: 0`: a run first asks the session for that vote's deadline (`user.Session.OpenVoteDeadline`) and waits for it. Nothing queued is published before then, so a confirm and finish still ride on the next request's diff. No vote waits for a floor mark: a refusal does not wait for the refusal proof window either, because a verifier already votes yes on any executor answer that carries no receipt (see "How a verifier judges a refusal" below).
 
 ---
 
@@ -169,8 +169,7 @@ func Flushing(ctx context.Context) bool
 1. A closed nonce, a reached nonce cap, or an unarmed record is a skip.
 2. A queued finish is published. If it closes the nonce, that is a skip.
 3. For a refusal, a queued confirm for that nonce is published. If the record is then `Started`, the refusal is a skip: the confirm hands it off (see [Who registers what](#who-registers-what)).
-4. If the floor has not reached the mark, the result is "await floor".
-5. Otherwise the vote is ready.
+4. Otherwise the vote is ready. The floor mark is not waited on here: the run waits on the session's own deadline (`OpenVoteDeadline`) before it asks.
 
 `WaitTimeoutDeadline` becomes a loop over `TimeoutReady` with its current sleep and push, so hosts and tests keep today's behavior.
 
@@ -179,20 +178,26 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Seen in `Run` | Outcome |
 | --- | --- |
 | Skip from `TimeoutReady` | `Done` |
-| Await floor | `Wait` (the lane push covers a quiet floor) |
 | Chain max nonce unknown | `Wait` with `RetryAt` one tick ahead. Not a try, the hold stays |
 | Finalize holds the escrow and not `Flushing(ctx)` | `Wait` with `RetryAt` one `DriveEvery` ahead. `Flush` posts it under that lock |
 | Session left the active phase | `Done` |
 | Applied | `Done`, `Applied` |
+| `needsWait` from `VoteTimeout` on a record still `Pending` (the session's deadline is ahead of the mark) | `Wait` with `RetryAt` at that deadline, at least one tick ahead |
 | `needsWait` from `VoteTimeout` (a receipt started the record) | `Done` for the refusal. The confirm's `Handoff` already registered the execution |
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
-| Execution vote failed | `Retry` at 1, 2, 4, … 15s ticks, capped at 128 |
-| Refusal judged and not applied | `Done`. The book is paid |
-| Refusal failed otherwise, escrow present | `Retry` at 30s, 60s, 120s, 240s; the fifth failure is `Done` and pays the book as given up |
+| Execution vote failed | `Retry` at 15s, then 30s; the third failure (`voteRoundLimit`) is `Done` and reported as given up |
+| Refusal judged and not applied, wall clock | `Done`. The book is paid |
+| Refusal short of weight, header clock | `Retry` at 30s, then 60s. A feed that has not caught up is not the group's answer |
+| Recovery closed the nonce, no error | `Done`, reported skipped. The book is paid |
+| Refusal failed otherwise, escrow present | `Retry` at 30s, then 60s; the third failure (`voteRoundLimit`) is `Done`, reports the give-up and pays the book as given up. Nothing is chained, so nothing holds the escrow after the last round |
 | Refusal, escrow gone | `Done` |
 
-The retry counter lives in the `Run` closure. A restart forgets it, as it forgets the sweep's memory today.
+The retry counter lives in the `Run` closure. A restart forgets it, so a vote resumed by the next process gets `voteRoundLimit` rounds again.
+
+**How a verifier judges a refusal.** A verifier votes no only on evidence that the executor started: a verified `ConfirmStart` it already holds, or a receipt the executor returns to the challenge. Every other outcome of the challenge is a yes: no answer at all, an answer without a receipt, and any HTTP or RPC error the executor answers with, including 404, 500 and an answer over the decode limit (a receipt is small, so an executor that follows the protocol never sends one that large). The one exception is storage busy (503 `storage_busy`): the executor received the request but its store applied none of it, so the verifier casts no vote and returns the answer, and the gateway asks again in its next round (`host.VerifyRefusedProgress`, `host.VerifyRefusedTimeout`, `host.WithExecutorBusy`). A lagging executor is still brought up to date and challenged again while its tip moves, as before. Past the refusal proof window the verifier still votes yes without contacting the executor (`RefusalProofClosed`), but no gateway vote waits for that window any more.
+
+**What the ledger hears.** The schedule's votes report to the same recorder the engine's do (`registry.SetVoteReport`, bound in `app/compose.go`; `app/observers.go`, `scheduledVoteEvent`): `started` on the first round, then `skipped` when the record no longer takes the vote, or `failed` when the group answered no or every round failed. A vote that used every round is an Error line, "timeout vote gave up after its last round", with its rounds; one the group answered no stays the Warn "timeout vote failed". An applied vote reports nothing of its own: the timeout in the composed diff settles the nonce (`accounting`, `RecordAppliedTimeout`), and a later report never replaces that applied outcome. So every scheduled vote ends final in the ledger, `unfinished_refused` or `unfinished_execution` with its outcome, and none stays in flight. A restart restores an unfinished nonce as `abandoned_by_restart`; the resumed vote reports again and its outcome replaces that.
 
 ---
 
@@ -270,7 +275,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Receipt applies before the refusal mark | The wait loops into execution | `Handoff(refused, execution)` keeps the callbacks and the hold |
 | Receipt applies while the refusal `Run` is in flight | `needsWait`, the race waits for execution | The refusal result is ignored. The `Handoff` already registered execution |
 | Refusal with a queued confirm | `confirmed_before_vote`, retried as a failed refusal | `TimeoutReady` publishes the confirm, then the hand-off |
-| Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | `Retry` at the same delays, four times |
+| Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | `Retry` at 30s, then 60s; the third round gives up. A short vote retries only on the header clock; on the wall clock it is final |
 | Refusal judged and not applied | Book paid, no retry | `Done`, book paid |
 | Refusal, escrow gone | No retry | `Done` |
 | Refusal unvoteable | Skipped once | Not registered. Reported `skipped`. A replay pays the book |

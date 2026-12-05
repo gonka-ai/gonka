@@ -18,7 +18,7 @@ import (
 
 const rpcProbeTimeout = 3 * time.Second
 
-// NewHeaderTimes is where a session reads the block time of a floor height. See README.md, "What it owns".
+// NewHeaderTimes is the header-time map a session reads. See README.md, "What it owns".
 // The map keeps the first header when two writes disagree. A commit-verified oracle publishes every header it accepts.
 func NewHeaderTimes(follower *Oracle, chainClient *chain.Client, verified blocks.BlockOracle) *headertime.Source {
 	opts := []headertime.Option{headertime.WithGateway()}

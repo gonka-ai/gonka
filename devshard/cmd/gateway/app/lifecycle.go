@@ -138,6 +138,15 @@ type httpListener interface {
 }
 type stopper interface{ Stop() }
 
+// stopInOrder is one shutdown step over several stoppers. See operations.md, "Shutdown".
+type stopInOrder []stopper
+
+func (all stopInOrder) Stop() {
+	for _, each := range all {
+		each.Stop()
+	}
+}
+
 // idleConnections is satisfied by *http.Client, whose pooled sockets nothing above it closes.
 type idleConnections interface{ CloseIdleConnections() }
 
@@ -278,7 +287,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		endRequests:     g.endRequests,
 		races:           g.races,
 		dispatchers:     g.router,
-		escrowLifecycle: g.manager,
+		escrowLifecycle: stopInOrder{g.manager, g.warmup, g.shadow},
 		chainObserver:   g.observer,
 		nonceSweep:      g.nonces,
 		sessions:        g.escrows,
