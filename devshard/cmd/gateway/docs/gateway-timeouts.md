@@ -79,7 +79,7 @@ func (sm *StateMachine) TimeoutFloorMs() (int64, error)
 
 The mark carries no buffer. The race already votes at the mark, and a timeout transaction applies there. `TimeoutBuffer` becomes the schedule's `DriveSlack`: when the wall clock says the floor should have reached a mark, the floor gets 5s to arrive by heartbeat or traffic before the schedule pushes it. That keeps the race's push timing and drops the sweep's extra 5s.
 
-Execution and refusal votes register with `MarkMs: 0`: a run first asks the session for that vote's deadline (`user.Session.OpenVoteDeadline`) and waits for it. Nothing queued is published before then, so a confirm and finish still ride on the next request's diff. The floor mark is used only by the refusal successor that waits for the proof window to close.
+Execution and refusal votes register with `MarkMs: 0`: a run first asks the session for that vote's deadline (`user.Session.OpenVoteDeadline`) and waits for it. Nothing queued is published before then, so a confirm and finish still ride on the next request's diff. No vote waits for a floor mark: a refusal does not wait for the refusal proof window either, because a verifier already votes yes on any executor answer that carries no receipt (see "How a verifier judges a refusal" below).
 
 ---
 
@@ -190,10 +190,12 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
 | Execution vote failed | `Retry` at 15s, then 30s; the third failure (`voteRoundLimit`) is `Done` and reported as given up |
 | Refusal judged and not applied | `Done`. The book is paid |
-| Refusal failed otherwise, escrow present | `Retry` at 30s, then 60s; the third failure (`voteRoundLimit`) is `Done` and pays the book as given up, unless it chains a successor at the proof-close mark |
+| Refusal failed otherwise, escrow present | `Retry` at 30s, then 60s; the third failure (`voteRoundLimit`) is `Done`, reports the give-up and pays the book as given up. Nothing is chained, so nothing holds the escrow after the last round |
 | Refusal, escrow gone | `Done` |
 
 The retry counter lives in the `Run` closure. A restart forgets it, so a vote resumed by the next process gets `voteRoundLimit` rounds again.
+
+**How a verifier judges a refusal.** A verifier votes no only on evidence that the executor started: a verified `ConfirmStart` it already holds, or a receipt the executor returns to the challenge. Every other outcome of the challenge is a yes: no answer at all, an answer without a receipt, and any HTTP or RPC error the executor answers with, including 404, 500 and an answer over the decode limit (a receipt is small, so an executor that follows the protocol never sends one that large). The one exception is storage busy (503 `storage_busy`): the executor received the request but its store applied none of it, so the verifier casts no vote and returns the answer, and the gateway asks again in its next round (`host.VerifyRefusedProgress`, `host.VerifyRefusedTimeout`, `host.WithExecutorBusy`). A lagging executor is still brought up to date and challenged again while its tip moves, as before. Past the refusal proof window the verifier still votes yes without contacting the executor (`RefusalProofClosed`), but no gateway vote waits for that window any more.
 
 **What the ledger hears.** The schedule's votes report to the same recorder the engine's do (`registry.SetVoteReport`, bound in `app/compose.go`; `app/observers.go`, `scheduledVoteEvent`): `started` on the first round, then `skipped` when the record no longer takes the vote, or `failed` when the group answered no or every round failed. A vote that used every round is an Error line, "timeout vote gave up after its last round", with its rounds; one the group answered no stays the Warn "timeout vote failed". An applied vote reports nothing of its own: the timeout in the composed diff settles the nonce (`accounting`, `RecordAppliedTimeout`), and a later report never replaces that applied outcome. So every scheduled vote ends final in the ledger, `unfinished_refused` or `unfinished_execution` with its outcome, and none stays in flight. A restart restores an unfinished nonce as `abandoned_by_restart`; the resumed vote reports again and its outcome replaces that.
 

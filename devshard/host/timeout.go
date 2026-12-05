@@ -6,13 +6,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"syscall"
 
 	"common/completionapi"
 
 	"devshard/state"
+	"devshard/storage"
 	"devshard/types"
 )
 
@@ -294,7 +292,8 @@ func VerifiedRecoveryTxsFor(ev EvidenceVerifier, st types.EscrowState, inference
 //  5. Challenge the executor once, with the payload and the supplied diffs.
 //  6. If the executor produces a receipt signed for this escrow and this
 //     inference by the executor -> reject (it has the inference and will compute).
-//  7. If the executor is unreachable, or the receipt does not verify -> accept.
+//  7. If the executor does not answer, answers with any error but storage busy,
+//     or its receipt does not verify -> accept. Storage busy casts no vote and is returned.
 func VerifyRefusedTimeout(
 	ctx context.Context,
 	st types.EscrowState,
@@ -306,7 +305,7 @@ func VerifyRefusedTimeout(
 	ingest TxSink,
 	ev EvidenceVerifier,
 ) (bool, error) {
-	return verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev, nil)
+	return verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev)
 }
 
 type refusedChallenge int
@@ -328,7 +327,6 @@ func verifyRefusedTimeout(
 	executorClient ExecutorClient,
 	ingest TxSink,
 	ev EvidenceVerifier,
-	unreachable func(error) bool,
 ) (accept bool, err error) {
 	if rec == nil {
 		return false, fmt.Errorf("inference %d not found", inferenceID)
@@ -395,41 +393,37 @@ func verifyRefusedTimeout(
 		return true, nil
 	}
 	outcome, callErr := challengeRefused(ctx, st.EscrowID, inferenceID, rec, payload, diffs, executorClient, ingest, ev)
-	return finishRefusedChallenge(outcome, callErr, unreachable)
+	return finishRefusedChallenge(ctx, outcome, callErr)
 }
 
-// defaultRefusedUnreachable is used when VerifyRefusedTimeout has no transport
-// classifier. Plain ErrHeaderPending is not a yes; net/context failures are.
-// Production refusal goes through VerifyRefusedProgress with executorUnreachable.
-func defaultRefusedUnreachable(err error) bool {
-	if err == nil || errors.Is(err, types.ErrHeaderPending) {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.ETIMEDOUT) {
-		return true
-	}
-	var netErr net.Error
-	return errors.As(err, &netErr)
-}
-
-// finishRefusedChallenge accepts the refusal only when the challenge error is
-// unreachable (same rule as classifyChallenge). Answered soft failures,
-// including plain ErrHeaderPending, are not a yes vote.
-func finishRefusedChallenge(outcome refusedChallenge, callErr error, unreachable func(error) bool) (bool, error) {
-	if errors.Is(callErr, types.ErrDecodeLimit) {
-		return false, callErr
-	}
+// finishRefusedChallenge votes yes on every challenge error but storage busy: an executor that answers without a receipt, or does not answer, has shown no start. A busy answer casts no vote and is returned, so the gateway asks again.
+func finishRefusedChallenge(ctx context.Context, outcome refusedChallenge, callErr error) (bool, error) {
 	if callErr != nil {
-		if unreachable == nil {
-			unreachable = defaultRefusedUnreachable
+		if executorBusy(ctx, callErr) {
+			return false, callErr
 		}
-		return unreachable(callErr), nil
+		return true, nil
 	}
 	return outcome != refusedReceipt, nil
+}
+
+type executorBusyKey struct{}
+
+// WithExecutorBusy sets which executor answers a refusal check reads as storage busy, besides storage.ErrStorageBusy.
+func WithExecutorBusy(ctx context.Context, busy func(error) bool) context.Context {
+	return context.WithValue(ctx, executorBusyKey{}, busy)
+}
+
+// executorBusy reports that the executor received the request but its store applied none of it.
+func executorBusy(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, storage.ErrStorageBusy) {
+		return true
+	}
+	busy, _ := ctx.Value(executorBusyKey{}).(func(error) bool)
+	return busy != nil && busy(err)
 }
 
 func challengeRefused(

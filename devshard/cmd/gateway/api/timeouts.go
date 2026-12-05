@@ -130,9 +130,8 @@ func (v escrowVotes) registerRefusal(step engine.TimeoutStep, escrowMissing bool
 	if _, err := state.TimeoutMarkMs(&record, config, types.TimeoutReason_TIMEOUT_REASON_REFUSED); err != nil {
 		return false
 	}
-	proofMark, _ := state.RefusalProofMarkMs(&record, config)
 	escrowID := v.escrowOf(step)
-	run := v.registry.RefusalRun(escrowID, step.Nonce, v.prompt, escrowMissing, proofMark)
+	run := v.registry.RefusalRun(escrowID, step.Nonce, v.prompt, escrowMissing)
 	return v.schedule.Register(timeouts.Action{
 		EscrowID:    escrowID,
 		Nonce:       step.Nonce,

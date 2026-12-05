@@ -45,6 +45,7 @@ func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState,
 		journal = refusalJournal{store: s.store, escrowID: s.host.EscrowID()}
 	}
 	ctx = host.WithColdWalk(ctx, s.coldWalks, executorAddr)
+	ctx = host.WithExecutorBusy(ctx, IsStorageBusy)
 	return host.VerifyRefusedProgress(ctx, st, inferenceID, rec, payload, mempool, executor, s.host, s.host, tip, journal, query, verify, executorUnreachable)
 }
 

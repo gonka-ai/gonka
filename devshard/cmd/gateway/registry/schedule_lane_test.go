@@ -365,7 +365,7 @@ func TestARehydratedSessionsStartedRecordIsFlushedBeforeFinalize(t *testing.T) {
 func TestAVoteWaitsWhileItsSessionIsNotPublished(t *testing.T) {
 	registry := New(Deps{Now: fixedClock(), DriveEvery: time.Second})
 	execution := registry.ExecutionRun("not-published", 7, nil)
-	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false, unknownMarkMs)
+	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false)
 
 	for _, run := range []func(context.Context) timeouts.Result{execution, refusal} {
 		result := run(context.Background())
@@ -405,10 +405,9 @@ func raisePastRefusalMark(t *testing.T, escrow longResponseEscrow) {
 
 // Test flow:
 //  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
-//  2. Raise the floor past the refusal deadline so the vote is due, and run the refusal vote
-//     voteRoundLimit times so the ladder exhausts below the proof mark.
-//  3. Assert the last run chains a successor at the proof-close mark instead of giving up.
-func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t *testing.T) {
+//  2. Raise the floor past the refusal deadline so the vote is due, leave it below the refusal proof-close mark, and run the refusal vote voteRoundLimit times.
+//  3. Assert the last run gives up without chaining anything: a refusal no longer waits for the proof window, so nothing holds the escrow after the last round.
+func TestARefusalGivesUpAfterItsLastRoundAlthoughTheFloorIsBelowTheProofCloseMark(t *testing.T) {
 	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
 		return erroringVoter{HostClient: voter.HostClient, slot: voter.slot}
 	})
@@ -418,45 +417,15 @@ func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t 
 	require.True(t, tracked)
 	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
 	require.NoError(t, err)
-	require.Greater(t, proofMark, unknownMarkMs)
+	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark, "the floor is still below the proof-close mark")
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
 	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome, "the ladder retries while failures accumulate")
 	}
 	last := run(context.Background())
+
 	require.Equal(t, timeouts.Done, last.Outcome, "the ladder gives up after voteRoundLimit failures")
-	require.NotNil(t, last.Next, "the run chains a successor at the proof-close mark")
-	require.Equal(t, proofMark, last.Next.MarkMs, "the successor waits at the proof-close mark")
-	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, last.Next.Kind)
-	require.True(t, last.Next.HoldRetries, "the successor keeps the hold")
-	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark, "the floor is still below the proof-close mark")
-}
-
-// Test flow:
-//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
-//  2. Raise the floor past the refusal deadline, and move the schedule floor past the proof-close mark.
-//  3. Run the refusal vote voteRoundLimit times.
-//  4. Assert the last run gives up without chaining, because the floor is already past the proof mark.
-func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T) {
-	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
-		return erroringVoter{HostClient: voter.HostClient, slot: voter.slot}
-	})
-	nonce := pendingNonce(t, escrow)
-	raisePastRefusalMark(t, escrow)
-	record, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
-	require.NoError(t, err)
-	schedule.FloorMoved(longResponseEscrowID, proofMark)
-
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
-	for range voteRoundLimit - 1 {
-		result := run(context.Background())
-		require.Equal(t, timeouts.Retry, result.Outcome)
-	}
-	last := run(context.Background())
-	require.Equal(t, timeouts.Done, last.Outcome)
-	require.Nil(t, last.Next, "the run gives up when the floor is already past the proof-close mark")
+	require.Nil(t, last.Next, "no successor waits for the proof window")
 }

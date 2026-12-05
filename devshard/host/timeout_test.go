@@ -196,8 +196,8 @@ func TestVerifyRefused_ChallengeErrorAcceptsTimeout(t *testing.T) {
 	}{
 		{name: "net closed", err: net.ErrClosed, accept: true},
 		{name: "challenge timeout", err: context.DeadlineExceeded, accept: true},
-		{name: "plain header pending", err: types.ErrHeaderPending, accept: false},
-		{name: "generic answered error", err: errors.New("executor 500"), accept: false},
+		{name: "plain header pending", err: types.ErrHeaderPending, accept: true},
+		{name: "generic answered error", err: errors.New("executor 500"), accept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := stateWithPendingFull(1, 1)
@@ -396,16 +396,11 @@ func TestVerifyExecution_StubFinishDoesNotReject(t *testing.T) {
 	require.Len(t, executor.challengePages, 1)
 }
 
-func TestOversizedExecutorRecoveryResponseCannotAuthorizeTimeout(t *testing.T) {
+func TestOversizedExecutorRecoveryResponseCannotAuthorizeAnExecutionTimeout(t *testing.T) {
 	g := newEvidenceGroup(t)
 	executor := &mockExecutorClient{challengeReceiptErr: types.ErrDecodeLimit}
 	st := stateWithStarted(1, 1)
 	accept, err := VerifyExecutionTimeout(context.Background(), st, 1, st.Inferences[1], nil, executor, nil, due(g.sm))
-	require.False(t, accept)
-	require.ErrorIs(t, err, types.ErrDecodeLimit)
-
-	st = stateWithPendingFull(1, 1)
-	accept, err = VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], testPayload(), nil, executor, nil, due(g.sm))
 	require.False(t, accept)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 }

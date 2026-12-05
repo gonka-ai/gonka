@@ -29,7 +29,7 @@ func TestARefusalWhoseWallDeadlineIsAheadWaitsInsteadOfFinishing(t *testing.T) {
 	raiseFloor(t, escrow, height+uint64(escrow.machine.Config().RefusalTimeout)+60)
 	require.Equal(t, types.StatusPending, inferenceStatus(t, escrow, nonce))
 
-	result := escrow.registry.RefusalRun(longResponseEscrowID, nonce, nil, false, unknownMarkMs)(context.Background())
+	result := escrow.registry.RefusalRun(longResponseEscrowID, nonce, nil, false)(context.Background())
 
 	require.Equal(t, timeouts.Wait, result.Outcome, "a vote that is not due yet is still owed")
 	require.Greater(t, result.RetryAt.Sub(fixedClock()()), 30*time.Second, "the retry waits for the wall deadline")

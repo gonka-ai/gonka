@@ -93,7 +93,8 @@ func localSendError(err error) error {
 // Past the refusal proof window (RefusalProofClosed) the executor is not contacted at all.
 // SessionHead nonce T selects diffs from T+1, for any root and for a tip past LatestNonce.
 // session not found starts at nonce 1. Any other answered SessionHead error sends the
-// payload and no diffs. No HTTP response accepts the timeout. An answer with no verified
+// payload and no diffs. No HTTP response accepts the timeout, and so does an answer over
+// the decode limit. Storage busy casts no vote and is returned. An answer with no verified
 // receipt rechecks the tip only when the previous root matched, and challenges from the
 // new tip, at most RefusalProgressRetries times.
 // WithColdWalk, on this verifier only, keeps one gated walk in flight per executor: a
@@ -141,7 +142,7 @@ func VerifyRefusedProgress(
 	if unreachable == nil {
 		unreachable = func(error) bool { return true }
 	}
-	localAccept, localErr := verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, nil, nil, ev, unreachable)
+	localAccept, localErr := verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, nil, nil, ev)
 	if localErr != nil || !localAccept {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -155,7 +156,7 @@ func VerifyRefusedProgress(
 		return true, nil
 	}
 	if tip == nil || executorClient == nil || st.LatestNonce == 0 {
-		accept, err = verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev, unreachable)
+		accept, err = verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev)
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -331,7 +332,7 @@ func challengeAndMaybeRetry(
 	unreachable func(error) bool,
 ) (bool, error) {
 	outcome, err := challengeOnce(ctx, st, inferenceID, rec, payload, cursor, executorClient, ingest, ev, tip, journal, queryTimeout, unreachable)
-	accept, done, err := classifyChallenge(outcome, err, unreachable)
+	accept, done, err := classifyChallenge(ctx, outcome, err, unreachable)
 	if done {
 		return accept, err
 	}
@@ -342,18 +343,20 @@ func challengeAndMaybeRetry(
 }
 
 // classifyChallenge turns a challengeFrom result into an accept decision.
-// done is false when the caller may retry a matching root. Map-lag
-// ErrHeaderPending is not a yes vote; only unreachable() decides that.
-func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool) (accept bool, done bool, ret error) {
-	if errors.Is(err, types.ErrDecodeLimit) {
-		return false, true, err
-	}
+// done is false when the caller may retry a matching root. An executor that
+// does not answer, or answers more than the decode limit, gets a yes vote at
+// once; storage busy casts no vote and is returned; any other answered error
+// is judged by the tip recheck, which ends in a yes unless a receipt arrives.
+func classifyChallenge(ctx context.Context, outcome refusedChallenge, err error, unreachable func(error) bool) (accept bool, done bool, ret error) {
 	if err != nil {
 		var call *executorCallError
 		if !errors.As(err, &call) {
 			return false, true, err
 		}
-		if unreachable(call.err) {
+		switch {
+		case executorBusy(ctx, call.err):
+			return false, true, call.err
+		case errors.Is(call.err, types.ErrDecodeLimit) || unreachable(call.err):
 			return true, true, nil
 		}
 		return false, false, nil
@@ -401,6 +404,9 @@ func refusalAfterProgress(
 		if ownProbeTimeout(ctx, probeErr, queryErr) {
 			return false, probeErr
 		}
+		if executorBusy(ctx, queryErr) {
+			return false, queryErr
+		}
 		if queryErr != nil || nonce <= previous || nonce > st.LatestNonce || len(root) != 32 {
 			return true, nil
 		}
@@ -412,7 +418,7 @@ func refusalAfterProgress(
 			return true, nil
 		}
 		outcome, err := challengeOnce(ctx, st, inferenceID, rec, payload, nonce+1, executorClient, ingest, ev, tip, journal, queryTimeout, unreachable)
-		accept, done, err := classifyChallenge(outcome, err, unreachable)
+		accept, done, err := classifyChallenge(ctx, outcome, err, unreachable)
 		if !done {
 			previous = nonce
 			continue

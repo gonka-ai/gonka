@@ -118,8 +118,8 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 	}
 }
 
-// RefusalRun posts one refusal timeout for escrowID and gives up after voteRoundLimit failures. A proofMark of unknownMarkMs means the record carries no refusal anchor; the run gives up as before. A known proofMark chains a successor at that mark when the ladder runs out before the floor reaches it, so the vote composes once the proof window closes.
-func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool, proofMark int64) func(context.Context) timeouts.Result {
+// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up.
+func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool) func(context.Context) timeouts.Result {
 	var failures int
 	var started bool
 	every := r.retryEvery()
@@ -160,16 +160,6 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		}
 		failures++
 		if failures >= voteRoundLimit {
-			if proofMark > unknownMarkMs && r.schedule.FloorMs(escrowID) < proofMark {
-				return timeouts.Result{Outcome: timeouts.Done, Next: &timeouts.Action{
-					EscrowID:    escrowID,
-					Nonce:       nonce,
-					Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
-					MarkMs:      proofMark,
-					HoldRetries: true,
-					Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing, proofMark),
-				}}
-			}
 			report(VoteGaveUp, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}

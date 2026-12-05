@@ -119,6 +119,7 @@ type recordingExecutor struct {
 	nonce        uint64
 	root         []byte
 	headErr      error
+	answerErr    error
 	calls        []recordedChallenge
 	block        bool
 	queryBudget  time.Duration
@@ -161,7 +162,7 @@ func (e *recordingExecutor) ChallengeReceiptWires(ctx context.Context, inference
 	require.NoError(e.t, err)
 	e.record(len(raw), diffs, payload != nil)
 	e.sampleHeap()
-	return nil, nil, nil
+	return nil, nil, e.answerErr
 }
 
 func (e *recordingExecutor) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
@@ -180,7 +181,7 @@ func (e *recordingExecutor) ChallengeReceipt(ctx context.Context, inferenceID ui
 		payload: payload != nil,
 	})
 	e.sampleHeap()
-	return nil, nil, nil
+	return nil, nil, e.answerErr
 }
 
 func (e *recordingExecutor) wait(ctx context.Context) error {
