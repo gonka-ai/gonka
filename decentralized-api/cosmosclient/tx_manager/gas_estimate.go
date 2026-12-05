@@ -449,6 +449,14 @@ func isHardwareDiffOnly(msgs []sdk.Msg) bool {
 // isBlsDkgSimGas reports a single DKG message whose gas limit comes from
 // Simulate. These are not on the PoC fast path, so broadcast waits for
 // the simulation instead of a static ceiling.
+//
+// Every sender simulates on the state before the block and the messages
+// then run one after another. A message belongs here only if its simulated
+// gas covers the most it can cost in the block. Dealer parts, verification
+// vectors and complaint responses write their own sub-key and cost the same
+// in any order. The group key validation signature that crosses the
+// threshold also rewrites the epoch record; its chain handler meters that
+// write in simulation for every signer.
 func isBlsDkgSimGas(msgs []sdk.Msg) bool {
 	if len(msgs) != 1 {
 		return false
