@@ -21,10 +21,26 @@ func TestExecutionTimeoutAppliesAfterTheFloorCoversTheStamp(t *testing.T) {
 	TimeoutBuffer = 10 * time.Millisecond
 	t.Cleanup(func() { TimeoutBuffer = saved })
 
+	for _, header := range []bool{false, true} {
+		header := header
+		name := "legacy"
+		if header {
+			name = "header"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			runExecutionTimeoutAfterFloorCoversStamp(t, header)
+		})
+	}
+}
+
+func runExecutionTimeoutAfterFloorCoversStamp(t *testing.T, header bool) {
+	t.Helper()
 	signers := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	group := testutil.MakeGroup(signers)
 	config := testutil.DefaultConfig(3)
 	config.ExecutionTimeout = 5
+	config.HeightsyncTimeoutClock = header
 	session, _, rig := armedSessionFor(t, group, signers, config, 100000, 10, WithDisableHeightSyncHeartbeat(true))
 
 	prepared, err := session.PrepareInference(context.Background(), InferenceParams{
@@ -40,11 +56,13 @@ func TestExecutionTimeoutAppliesAfterTheFloorCoversTheStamp(t *testing.T) {
 	require.Equal(t, types.StatusStarted, rec.Status)
 	require.NotZero(t, rec.ConfirmedAtHeight)
 
+	session.mu.Lock()
 	for i := range session.clients {
 		session.clients[i] = &verifyingHost{HostClient: session.clients[i], mockTimeoutVerifier: &mockTimeoutVerifier{
 			accept: true, signer: signers[i], group: group, slotIdx: i,
 		}}
 	}
+	session.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	target := time.UnixMilli(headerStampMs(t, session.StateMachine(), rec.ConfirmedAtHeight, nil)).Add(time.Duration(config.ExecutionTimeout) * time.Second)

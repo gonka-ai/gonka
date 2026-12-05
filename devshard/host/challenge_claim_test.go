@@ -824,12 +824,27 @@ func TestChallengeStackedWaitCapReturnsGap(t *testing.T) {
 	}
 }
 
+// waitDiffWriterIdle waits until the host's diff writer has seen an empty queue and returned, so a test hook it reads can be reset without a race.
+func waitDiffWriterIdle(t *testing.T, h *Host) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		h.writer.mu.Lock()
+		defer h.writer.mu.Unlock()
+		return !h.writer.running
+	}, 2*time.Second, time.Millisecond, "the diff writer did not go idle")
+}
+
 func TestChallengeStackedSharedBatchFailureRetriesOnce(t *testing.T) {
 	f := newWriterFixture(t, 10)
 	f.store.before = func(context.Context) error { return errors.New("disk") }
 	release := make(chan struct{})
+	var releaseOnce sync.Once
 	testBeforeTakeQueue = func() { <-release }
-	t.Cleanup(func() { testBeforeTakeQueue = nil })
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		waitDiffWriterIdle(t, f.host)
+		testBeforeTakeQueue = nil
+	})
 	low, err := diffWiresFromDiffs(f.diffs[:5])
 	require.NoError(t, err)
 	high, err := diffWiresFromDiffs(f.diffs[5:])
@@ -853,7 +868,7 @@ func TestChallengeStackedSharedBatchFailureRetriesOnce(t *testing.T) {
 		second <- err
 	}()
 	require.Eventually(t, func() bool { return f.queued() == 2 }, 2*time.Second, time.Millisecond)
-	close(release)
+	releaseOnce.Do(func() { close(release) })
 
 	require.Error(t, <-first)
 	err = <-second

@@ -81,9 +81,9 @@ type EscrowSessionFields struct {
 	AutoSealEveryNNonces      uint32
 	ValidationRate            uint32
 	VoteThresholdFactor       uint32 // percent; 0 == legacy groupSize/2
-	RefusalTimeout         int64
-	ExecutionTimeout       int64
-	HeightsyncTimeoutClock bool
+	RefusalTimeout            int64
+	ExecutionTimeout          int64
+	HeightsyncTimeoutClock    bool
 }
 
 // ComputeVoteThreshold derives the slot-majority vote threshold from group

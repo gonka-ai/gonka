@@ -1413,11 +1413,8 @@ func TestAttack_GossipEmptySigBypass(t *testing.T) {
 // diff carries the executor's MsgConfirmStart and a peer SM applies it.
 func TestHTTP_T1_HonestRecovery_ConfirmStartReachesSessionAndPeer(t *testing.T) {
 	for _, header := range []bool{false, true} {
-		name := "legacy"
-		if header {
-			name = "header"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(timeoutClockName(header), func(t *testing.T) {
+			t.Parallel()
 			testHTTPHonestRecoveryConfirmStart(t, header)
 		})
 	}

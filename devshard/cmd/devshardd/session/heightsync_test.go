@@ -13,7 +13,6 @@ import (
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/hostevents"
 
-
 	"devshard/state"
 	"devshard/stub"
 

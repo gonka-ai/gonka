@@ -291,6 +291,9 @@ func TestRunServesMetricsAndShutsDownGracefully(t *testing.T) {
 	}
 }
 
+// composedServerStartWithin bounds the wait for run() to listen; startup dials absent chain endpoints, which takes seconds under a loaded test run.
+const composedServerStartWithin = 30 * time.Second
+
 // Test flow:
 //  1. Start run() in the background against a free port with a fake chain environment and an admin key.
 //  2. Poll POST /v1/chat/completions, as the admin, with a model no escrow serves until it responds.
@@ -308,8 +311,13 @@ func TestRunServesTheChatCompletionsRouteFromTheComposedServer(t *testing.T) {
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	var status int
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(composedServerStartWithin)
 	for {
+		select {
+		case err := <-runResult:
+			t.Fatalf("run() returned before serving: %v", err)
+		default:
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions",
 			strings.NewReader(`{"model":"nobody-serves-this","messages":[{"role":"user","content":"hi"}]}`))
 		if err != nil {
@@ -323,7 +331,7 @@ func TestRunServesTheChatCompletionsRouteFromTheComposedServer(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("gateway did not serve /v1/chat/completions within 5s (last error: %v)", err)
+			t.Fatalf("gateway did not serve /v1/chat/completions within %s (last error: %v)", composedServerStartWithin, err)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

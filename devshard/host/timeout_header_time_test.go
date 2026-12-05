@@ -121,7 +121,7 @@ func TestTimeoutVoteNeedsTheFloorBlockOnTheLocalChain(t *testing.T) {
 	// does not move the clock; a dispute rolls the decision back if it disagrees.
 	far := &types.MsgHeightAck{RefNonce: 6, SlotId: 2, ObservedHeight: 1_000_000, ObservedBlockHash: farHash,
 		ObservedTimeMs: anchorAt.Add(500 * time.Millisecond).UnixMilli(),
-		SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+		SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 	require.NoError(t, heightsync.SignAck(hosts[2], far))
 	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 7, []*types.DevshardTx{{Tx: &types.DevshardTx_HeightAck{HeightAck: far}}}))
 	require.NoError(t, err)
@@ -282,7 +282,7 @@ func TestExecutionVoteRejectsOnAFinishWhileThatHeightIsMissing(t *testing.T) {
 	}
 	floorAck := &types.MsgHeightAck{RefNonce: 6, SlotId: 2, ObservedHeight: 200, ObservedBlockHash: floorHash,
 		ObservedTimeMs: anchorAt.Add(time.Hour).UnixMilli(),
-		SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+		SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 	require.NoError(t, heightsync.SignAck(hosts[2], floorAck))
 	_, err = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 7, []*types.DevshardTx{{Tx: &types.DevshardTx_HeightAck{HeightAck: floorAck}}}))
 	require.NoError(t, err)

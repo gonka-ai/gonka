@@ -318,7 +318,7 @@ func unmarshalInferenceEntry(data []byte) (uint64, *types.InferenceRecord, error
 		ConfirmedAtBlockHash: append([]byte(nil), msg.ConfirmedAtBlockHash...),
 		// Stamp *TimeMs are never written by marshalInferenceEntry; leave zero
 		// on root-decode so seal/drain keep using the live record / floor.
-		VotesValid:  msg.VotesValid,
+		VotesValid:   msg.VotesValid,
 		VotesInvalid: msg.VotesInvalid,
 		ValidatedBy:  types.Bitmap128FromBytes(msg.ValidatedBy),
 	}

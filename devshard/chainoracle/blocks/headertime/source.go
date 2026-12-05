@@ -141,7 +141,8 @@ type hostHashWarn struct {
 
 // headerListener is one Watch registration.
 type headerListener struct {
-	fn func()}
+	fn func()
+}
 
 // catchSpan is one queued catch-up. A backward job stores its anchor and
 // reads the catch floor when it starts. A forward job stores a fixed span.
@@ -387,7 +388,6 @@ func (s *Source) EnsureHeights(heights []uint64) {
 		go s.fetchInto(height, flight, filler)
 	}
 }
-
 
 // Seed stores a header resolved with a local diff record. A hash that
 // disagrees with a row already stored is a conflict.
@@ -840,6 +840,7 @@ func (s *Source) ensureFromLocked(height uint64) {
 	}
 	s.enqueueBackwardLocked(height)
 }
+
 // noteHeightLocked extends the tip run, or queues the gap under it.
 // The caller holds s.mu. A height below the run is already stored. Its job
 // fills from that anchor up to the catch floor. The floor moves when the job
@@ -1149,7 +1150,8 @@ func (s *Source) fillBatch(from, to uint64) {
 	s.flushHostWarns()
 	if len(rows) > 0 {
 		s.notifyListeners()
-	}}
+	}
+}
 
 func (s *Source) batchTimeout() time.Duration {
 	d := s.fetchTimeout

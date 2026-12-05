@@ -119,6 +119,7 @@ func slotMisses(t *testing.T, client *http.Client, escrowURL string, slot uint64
 func TestE2E_TimeoutProtocolEndToEnd(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
 			runE2ETimeoutProtocol(t, header)
 		})
 	}
@@ -170,6 +171,7 @@ func runE2ETimeoutProtocol(t *testing.T, header bool) {
 func TestE2E_ExecutionTimeoutProtocolEndToEnd(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
 			runE2EExecutionTimeoutProtocol(t, header)
 		})
 	}
@@ -225,20 +227,26 @@ func runE2EExecutionTimeoutProtocol(t *testing.T, header bool) {
 //  2. Send one completion, so no host is left to fail over to.
 //  3. Assert the client sees 5xx within a minute, not a truncated 200 and not a header timeout.
 func TestE2E_AllHostsExecutionHangSurfaces5xx(t *testing.T) {
-	hang := map[string]string{stubExecutionHangEnv: "true"}
-	opts := timeoutProtocolEnvOptions()
-	opts.hostEnvOverrides = map[int]map[string]string{
-		0: hang,
-		1: hang,
-		2: hang,
-	}
-	env, client := startGatewayEnv(t, opts)
-	client.Timeout = allHostsHangAnswerWithin
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
+			hang := map[string]string{stubExecutionHangEnv: "true"}
+			opts := withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header)
+			opts.hostEnvOverrides = map[int]map[string]string{
+				0: hang,
+				1: hang,
+				2: hang,
+			}
+			env, client := startGatewayEnv(t, opts)
+			requireHostTimeoutClock(t, client, env, header)
+			client.Timeout = allHostsHangAnswerWithin
 
-	response := testutil.SendCompletionRaw(t, client, env.clientURL, "all hosts execution hang", testutil.AdminAPIKey)
-	testutil.LogRawResponse(t, "all hosts execution hang", response)
-	require.GreaterOrEqual(t, response.StatusCode, http.StatusInternalServerError,
-		"with every slot hung the gateway must surface 5xx, not a truncated 200: %s", response.Body)
+			response := testutil.SendCompletionRaw(t, client, env.clientURL, "all hosts execution hang", testutil.AdminAPIKey)
+			testutil.LogRawResponse(t, "all hosts execution hang", response)
+			require.GreaterOrEqual(t, response.StatusCode, http.StatusInternalServerError,
+				"with every slot hung the gateway must surface 5xx, not a truncated 200: %s", response.Body)
+		})
+	}
 }
 
 func timeoutClockSubtest(header bool) string {

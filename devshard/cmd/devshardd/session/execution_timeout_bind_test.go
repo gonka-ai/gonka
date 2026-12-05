@@ -13,8 +13,8 @@ import (
 	"common/httpguard"
 
 	devshardpkg "devshard"
-	"devshard/chainoracle/blocks/headertime"
 	"devshard/bridge"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/testutil"
