@@ -646,6 +646,32 @@ func (g *Gateway) settleTerminalErr(id string, cause error) error {
 	return fmt.Errorf("%w: escrow %s: %v", bridge.ErrEscrowSettled, id, cause)
 }
 
+// isSettlementQuorumShortfall reports whether the chain rejected a settlement
+// for too few counted slot votes (x/inference VerifyDevshardSettlement). This
+// happens when the bundle held exactly local quorum and the chain skipped a
+// signature, e.g. a warm key whose authz grant was revoked (#2285).
+func isSettlementQuorumShortfall(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "insufficient quorum")
+}
+
+// collectSpareSettlementSignatures asks the hosts missing from the rejected
+// bundle to sign the final state. Without it the stored set still holds local
+// quorum, so the next settle attempt skips Finalize and broadcasts the same
+// bundle again. Signatures it collects are stored, so the next attempt
+// (resident or rehydrated) builds a larger bundle. It cannot help when no
+// other host answers.
+func collectSpareSettlementSignatures(ctx context.Context, id string, rt *devshardRuntime) {
+	if rt == nil || rt.session == nil {
+		return
+	}
+	nonce := rt.session.Nonce()
+	before := len(rt.session.Signatures()[nonce])
+	weight, threshold, _ := rt.session.CollectSpareSignatures(ctx, nonce)
+	after := len(rt.session.Signatures()[nonce])
+	log.Printf("devshard_settle_spare_signatures escrow=%s nonce=%d signatures_before=%d signatures_after=%d weight=%d threshold=%d",
+		id, nonce, before, after, weight, threshold)
+}
+
 func (g *Gateway) settleDevshardOnChain(ctx context.Context, id string, req adminSettleEscrowRequest) (*SettleDevshardEscrowResult, error) {
 	log.Printf("devshard_settle_start escrow=%s", id)
 	g.mu.Lock()
@@ -764,6 +790,9 @@ func (g *Gateway) settleDevshardOnChain(ctx context.Context, id string, req admi
 	result, err := txMgr.SettleDevshardEscrow(ctx, signer, params)
 	if err != nil {
 		log.Printf("devshard_settle_failed escrow=%s stage=broadcast_or_confirm error=%q", id, err.Error())
+		if isSettlementQuorumShortfall(err) {
+			collectSpareSettlementSignatures(ctx, id, rt)
+		}
 		return nil, g.settleTerminalErr(id, err)
 	}
 	log.Printf("devshard_settle_confirmed escrow=%s tx_hash=%s settler=%s", id, result.TxHash, result.Settler)
