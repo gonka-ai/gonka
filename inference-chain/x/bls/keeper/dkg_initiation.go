@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"sort"
 
@@ -9,6 +10,7 @@ import (
 	"cosmossdk.io/store/prefix"
 	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	"github.com/productscience/inference/x/bls/types"
 )
@@ -21,11 +23,11 @@ func (k Keeper) dealerPartsStore(ctx sdk.Context, epochID uint64) prefix.Store {
 	return prefix.NewStore(store, types.DealerPartEpochPrefix(epochID))
 }
 
-// dealerCommitmentsStore returns a prefix.Store scoped to the dealers'
-// commitments for a single epoch, keyed like dealerPartsStore.
-func (k Keeper) dealerCommitmentsStore(ctx sdk.Context, epochID uint64) prefix.Store {
+// dealerPartAttemptsStore returns a prefix.Store scoped to per-participant
+// MsgSubmitDealerPart attempt counters for a single epoch.
+func (k Keeper) dealerPartAttemptsStore(ctx sdk.Context, epochID uint64) prefix.Store {
 	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	return prefix.NewStore(store, types.DealerCommitmentsEpochPrefix(epochID))
+	return prefix.NewStore(store, types.DealerPartAttemptsEpochPrefix(epochID))
 }
 
 // verificationSubmissionsStore returns a prefix.Store scoped to all
@@ -35,6 +37,13 @@ func (k Keeper) dealerCommitmentsStore(ctx sdk.Context, epochID uint64) prefix.S
 func (k Keeper) verificationSubmissionsStore(ctx sdk.Context, epochID uint64) prefix.Store {
 	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	return prefix.NewStore(store, types.VerificationSubmissionEpochPrefix(epochID))
+}
+
+// verificationAttemptsStore returns a prefix.Store scoped to per-participant
+// MsgSubmitVerificationVector attempt counters for a single epoch.
+func (k Keeper) verificationAttemptsStore(ctx sdk.Context, epochID uint64) prefix.Store {
+	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	return prefix.NewStore(store, types.VerificationAttemptsEpochPrefix(epochID))
 }
 
 // dealerComplaintsStore returns a prefix.Store scoped to all dealer
@@ -148,6 +157,12 @@ func (k Keeper) InitiateKeyGenerationForEpoch(ctx sdk.Context, epochID uint64, f
 	}
 
 	// Store the EpochBLSData
+	if err := k.DeleteDealerPartAttemptsForEpoch(ctx, epochID); err != nil {
+		return fmt.Errorf("failed to clear dealer attempts for epoch %d: %w", epochID, err)
+	}
+	if err := k.DeleteVerificationAttemptsForEpoch(ctx, epochID); err != nil {
+		return fmt.Errorf("failed to clear verification attempts for epoch %d: %w", epochID, err)
+	}
 	if err := k.SetEpochBLSData(ctx, epochBLSData); err != nil {
 		return fmt.Errorf("failed to store epoch %d BLS data: %w", epochID, err)
 	}
@@ -161,6 +176,7 @@ func (k Keeper) InitiateKeyGenerationForEpoch(ctx sdk.Context, epochID uint64, f
 		ITotalSlots:  iTotalSlots,
 		TSlotsDegree: tSlotsDegree,
 		Participants: blsParticipants,
+		ChainId:      ctx.ChainID(),
 	}
 
 	if err := ctx.EventManager().EmitTypedEvent(&event); err != nil {
@@ -435,57 +451,11 @@ func (k Keeper) SetDealerPart(ctx sdk.Context, epochID uint64, participantIndex 
 	if dealerPart == nil {
 		return fmt.Errorf("nil dealer part")
 	}
-	// Commitments go under their own sub-key so the verifier can read them
-	// without the encrypted shares; GetDealerPart joins the two back.
-	commitments, err := k.cdc.Marshal(&types.DealerPartStorage{Commitments: dealerPart.Commitments})
-	if err != nil {
-		return fmt.Errorf("marshal dealer commitments: %w", err)
-	}
-	rest := *dealerPart
-	rest.Commitments = nil
-	value, err := k.cdc.Marshal(&rest)
+	value, err := k.cdc.Marshal(dealerPart)
 	if err != nil {
 		return fmt.Errorf("marshal dealer part: %w", err)
 	}
-	k.dealerCommitmentsStore(ctx, epochID).Set(types.DealerPartSubKey(participantIndex), commitments)
 	k.dealerPartsStore(ctx, epochID).Set(types.DealerPartSubKey(participantIndex), value)
-	return nil
-}
-
-// GetDealerCommitments reads only a dealer's commitments. Parts written
-// before the commitments split keep them inline and are read whole.
-// Returns nil if the dealer has not submitted.
-func (k Keeper) GetDealerCommitments(ctx sdk.Context, epochID uint64, participantIndex uint32) ([][]byte, error) {
-	value := k.dealerCommitmentsStore(ctx, epochID).Get(types.DealerPartSubKey(participantIndex))
-	if value == nil {
-		dp, err := k.GetDealerPart(ctx, epochID, participantIndex)
-		if err != nil || dp == nil {
-			return nil, err
-		}
-		return dp.Commitments, nil
-	}
-	var c types.DealerPartStorage
-	if err := k.cdc.Unmarshal(value, &c); err != nil {
-		return nil, fmt.Errorf("unmarshal dealer commitments %d: %w", participantIndex, err)
-	}
-	return c.Commitments, nil
-}
-
-// joinDealerCommitments fills dp.Commitments from the commitments sub-key
-// when the stored part does not carry them inline.
-func (k Keeper) joinDealerCommitments(ctx sdk.Context, epochID uint64, participantIndex uint32, dp *types.DealerPartStorage) error {
-	if len(dp.Commitments) > 0 {
-		return nil
-	}
-	value := k.dealerCommitmentsStore(ctx, epochID).Get(types.DealerPartSubKey(participantIndex))
-	if value == nil {
-		return nil
-	}
-	var c types.DealerPartStorage
-	if err := k.cdc.Unmarshal(value, &c); err != nil {
-		return fmt.Errorf("unmarshal dealer commitments %d: %w", participantIndex, err)
-	}
-	dp.Commitments = c.Commitments
 	return nil
 }
 
@@ -498,9 +468,6 @@ func (k Keeper) GetDealerPart(ctx sdk.Context, epochID uint64, participantIndex 
 	}
 	var dp types.DealerPartStorage
 	if err := k.cdc.Unmarshal(value, &dp); err != nil {
-		return nil, err
-	}
-	if err := k.joinDealerCommitments(ctx, epochID, participantIndex, &dp); err != nil {
 		return nil, err
 	}
 	return &dp, nil
@@ -524,16 +491,254 @@ func (k Keeper) DeleteDealerPartsForEpoch(ctx sdk.Context, epochID uint64) error
 	for _, key := range keysToDelete {
 		dealerStore.Delete(key)
 	}
+	return k.DeleteDealerPartAttemptsForEpoch(ctx, epochID)
+}
 
-	commitmentsStore := k.dealerCommitmentsStore(ctx, epochID)
-	cit := commitmentsStore.Iterator(nil, nil)
-	keysToDelete = keysToDelete[:0]
-	for ; cit.Valid(); cit.Next() {
-		keysToDelete = append(keysToDelete, append([]byte(nil), cit.Key()...))
+// HasSubmittedDealerPart reports whether participantIndex already has a stored
+// dealer part in epochID (either inline on a pre-split record or under its sub-key).
+func (k Keeper) HasSubmittedDealerPart(ctx sdk.Context, epochID uint64, epochBLSData *types.EpochBLSData, participantIndex int) (bool, error) {
+	if epochBLSData != nil && participantIndex >= 0 && participantIndex < len(epochBLSData.DealerParts) {
+		inline := epochBLSData.DealerParts[participantIndex]
+		if inline != nil && inline.DealerAddress != "" {
+			return true, nil
+		}
 	}
-	cit.Close()
+	stored, err := k.GetDealerPart(ctx, epochID, uint32(participantIndex))
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && stored.DealerAddress != "", nil
+}
+
+// GetDealerPartAttempts returns the recorded MsgSubmitDealerPart attempt count
+// for participantIndex in epochID.
+func (k Keeper) GetDealerPartAttempts(ctx sdk.Context, epochID uint64, participantIndex uint32) (uint32, error) {
+	bz := k.dealerPartAttemptsStore(ctx, epochID).Get(types.DealerPartSubKey(participantIndex))
+	if len(bz) == 0 {
+		return 0, nil
+	}
+	if len(bz) != 4 {
+		return 0, fmt.Errorf("invalid dealer part attempts value length %d", len(bz))
+	}
+	return binary.BigEndian.Uint32(bz), nil
+}
+
+// SetDealerPartAttempts writes the MsgSubmitDealerPart attempt count for
+// participantIndex in epochID.
+func (k Keeper) SetDealerPartAttempts(ctx sdk.Context, epochID uint64, participantIndex uint32, attempts uint32) {
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[:], attempts)
+	k.dealerPartAttemptsStore(ctx, epochID).Set(types.DealerPartSubKey(participantIndex), buf[:])
+}
+
+// DeleteDealerPartAttemptsForEpoch clears all per-participant dealer attempt
+// counters for epochID once dealing ends or DKG state is reset.
+func (k Keeper) DeleteDealerPartAttemptsForEpoch(ctx sdk.Context, epochID uint64) error {
+	attemptsStore := k.dealerPartAttemptsStore(ctx, epochID)
+	it := attemptsStore.Iterator(nil, nil)
+
+	var keysToDelete [][]byte
+	for ; it.Valid(); it.Next() {
+		keysToDelete = append(keysToDelete, append([]byte(nil), it.Key()...))
+	}
+	it.Close()
+
 	for _, key := range keysToDelete {
-		commitmentsStore.Delete(key)
+		attemptsStore.Delete(key)
+	}
+	return nil
+}
+
+// CheckAndRecordDealerPartAttempt enforces cheap dealing preconditions and the
+// governed per-participant attempt cap before heavy BLS verification runs.
+// When recordAttempt is true, the participant's attempt counter for msg.EpochId
+// is incremented in the current context's store branch.
+func (k Keeper) CheckAndRecordDealerPartAttempt(ctx sdk.Context, msg *types.MsgSubmitDealerPart, recordAttempt bool) error {
+	if msg == nil {
+		return sdkerrors.ErrInvalidRequest.Wrap("dealer part message is nil")
+	}
+
+	epochBLSData, err := k.GetEpochBLSDataBase(ctx, msg.EpochId)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to get epoch %d BLS data: %v", msg.EpochId, err)
+	}
+	if epochBLSData.DkgPhase != types.DKGPhase_DKG_PHASE_DEALING {
+		return sdkerrors.ErrInvalidRequest.Wrapf("DKG for epoch %d is not in dealing phase (current phase: %s)", msg.EpochId, epochBLSData.DkgPhase.String())
+	}
+	if ctx.BlockHeight() > epochBLSData.DealingPhaseDeadlineBlock {
+		return sdkerrors.ErrInvalidRequest.Wrapf("dealing phase deadline has passed for epoch %d", msg.EpochId)
+	}
+
+	participantIndex := -1
+	for i, participant := range epochBLSData.Participants {
+		if participant.Address == msg.Creator {
+			participantIndex = i
+			break
+		}
+	}
+	if participantIndex == -1 {
+		return sdkerrors.ErrUnauthorized.Wrapf("creator %s is not a participant in epoch %d", msg.Creator, msg.EpochId)
+	}
+
+	alreadySubmitted, err := k.HasSubmittedDealerPart(ctx, msg.EpochId, &epochBLSData, participantIndex)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to check dealer part for epoch %d participant %d: %v", msg.EpochId, participantIndex, err)
+	}
+	if alreadySubmitted {
+		return sdkerrors.ErrInvalidRequest.Wrapf("participant %s has already submitted dealer part for epoch %d", msg.Creator, msg.EpochId)
+	}
+
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to get BLS params: %v", err)
+	}
+	if params.MaxDealerAttemptsPerEpoch == 0 {
+		return sdkerrors.ErrInvalidRequest.Wrap("max_dealer_attempts_per_epoch is not set")
+	}
+
+	attempts, err := k.GetDealerPartAttempts(ctx, msg.EpochId, uint32(participantIndex))
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrap(err.Error())
+	}
+	if attempts >= params.MaxDealerAttemptsPerEpoch {
+		return sdkerrors.ErrInvalidRequest.Wrapf(
+			"participant %s has reached max dealer part attempts (%d) for epoch %d",
+			msg.Creator,
+			params.MaxDealerAttemptsPerEpoch,
+			msg.EpochId,
+		)
+	}
+
+	if recordAttempt {
+		k.SetDealerPartAttempts(ctx, msg.EpochId, uint32(participantIndex), attempts+1)
+	}
+	return nil
+}
+
+// HasSubmittedVerificationVector reports whether participantIndex already has a
+// stored verification vector in epochID (either inline on a pre-split record or
+// under its sub-key).
+func (k Keeper) HasSubmittedVerificationVector(ctx sdk.Context, epochID uint64, epochBLSData *types.EpochBLSData, participantIndex int) (bool, error) {
+	if epochBLSData != nil && participantIndex >= 0 && participantIndex < len(epochBLSData.VerificationSubmissions) {
+		inline := epochBLSData.VerificationSubmissions[participantIndex]
+		if inline != nil && len(inline.DealerValidity) > 0 {
+			return true, nil
+		}
+	}
+	stored, err := k.GetVerificationSubmission(ctx, epochID, uint32(participantIndex))
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && len(stored.DealerValidity) > 0, nil
+}
+
+// GetVerificationAttempts returns the recorded MsgSubmitVerificationVector
+// attempt count for participantIndex in epochID.
+func (k Keeper) GetVerificationAttempts(ctx sdk.Context, epochID uint64, participantIndex uint32) (uint32, error) {
+	bz := k.verificationAttemptsStore(ctx, epochID).Get(types.VerificationSubmissionSubKey(participantIndex))
+	if len(bz) == 0 {
+		return 0, nil
+	}
+	if len(bz) != 4 {
+		return 0, fmt.Errorf("invalid verification attempts value length %d", len(bz))
+	}
+	return binary.BigEndian.Uint32(bz), nil
+}
+
+// SetVerificationAttempts writes the MsgSubmitVerificationVector attempt count
+// for participantIndex in epochID.
+func (k Keeper) SetVerificationAttempts(ctx sdk.Context, epochID uint64, participantIndex uint32, attempts uint32) {
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[:], attempts)
+	k.verificationAttemptsStore(ctx, epochID).Set(types.VerificationSubmissionSubKey(participantIndex), buf[:])
+}
+
+// DeleteVerificationAttemptsForEpoch clears all per-participant verification
+// attempt counters for epochID once verifying ends or DKG state is reset.
+func (k Keeper) DeleteVerificationAttemptsForEpoch(ctx sdk.Context, epochID uint64) error {
+	attemptsStore := k.verificationAttemptsStore(ctx, epochID)
+	it := attemptsStore.Iterator(nil, nil)
+
+	var keysToDelete [][]byte
+	for ; it.Valid(); it.Next() {
+		keysToDelete = append(keysToDelete, append([]byte(nil), it.Key()...))
+	}
+	it.Close()
+
+	for _, key := range keysToDelete {
+		attemptsStore.Delete(key)
+	}
+	return nil
+}
+
+// CheckAndRecordVerificationVectorAttempt enforces the cheap verifying
+// preconditions and the per-participant attempt cap before the handler checks
+// any dealer validity proof. A message that fails one of those preconditions
+// (phase, deadline, participant, earlier submission) is rejected here without
+// using an attempt. Every other message uses one, including a message the
+// handler then rejects on its content before any proof check, such as a wrong
+// dealer_validity length. The cap is max_dealer_attempts_per_epoch: one
+// governed value limits both DKG submission types, each with its own counter.
+// When recordAttempt is true, the participant's attempt counter for msg.EpochId
+// is incremented in the current context's store branch.
+func (k Keeper) CheckAndRecordVerificationVectorAttempt(ctx sdk.Context, msg *types.MsgSubmitVerificationVector, recordAttempt bool) error {
+	if msg == nil {
+		return sdkerrors.ErrInvalidRequest.Wrap("verification vector message is nil")
+	}
+
+	epochBLSData, err := k.GetEpochBLSDataBase(ctx, msg.EpochId)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to get epoch %d BLS data: %v", msg.EpochId, err)
+	}
+	if epochBLSData.DkgPhase != types.DKGPhase_DKG_PHASE_VERIFYING {
+		return sdkerrors.ErrInvalidRequest.Wrapf("DKG for epoch %d is not in verifying phase (current phase: %s)", msg.EpochId, epochBLSData.DkgPhase.String())
+	}
+	if ctx.BlockHeight() > epochBLSData.VerifyingPhaseDeadlineBlock {
+		return sdkerrors.ErrInvalidRequest.Wrapf("verifying phase deadline has passed for epoch %d", msg.EpochId)
+	}
+
+	participantIndex := -1
+	for i, participant := range epochBLSData.Participants {
+		if participant.Address == msg.Creator {
+			participantIndex = i
+			break
+		}
+	}
+	if participantIndex == -1 {
+		return sdkerrors.ErrUnauthorized.Wrapf("creator %s is not a participant in epoch %d", msg.Creator, msg.EpochId)
+	}
+
+	alreadySubmitted, err := k.HasSubmittedVerificationVector(ctx, msg.EpochId, &epochBLSData, participantIndex)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to check verification vector for epoch %d participant %d: %v", msg.EpochId, participantIndex, err)
+	}
+	if alreadySubmitted {
+		return sdkerrors.ErrInvalidRequest.Wrapf("participant %s has already submitted verification vector for epoch %d", msg.Creator, msg.EpochId)
+	}
+
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrapf("failed to get BLS params: %v", err)
+	}
+	if params.MaxDealerAttemptsPerEpoch == 0 {
+		return sdkerrors.ErrInvalidRequest.Wrap("max_dealer_attempts_per_epoch is not set")
+	}
+
+	attempts, err := k.GetVerificationAttempts(ctx, msg.EpochId, uint32(participantIndex))
+	if err != nil {
+		return sdkerrors.ErrInvalidRequest.Wrap(err.Error())
+	}
+	if attempts >= params.MaxDealerAttemptsPerEpoch {
+		return sdkerrors.ErrInvalidRequest.Wrapf(
+			"participant %s has reached max verification vector attempts (%d) for epoch %d",
+			msg.Creator,
+			params.MaxDealerAttemptsPerEpoch,
+			msg.EpochId,
+		)
+	}
+
+	if recordAttempt {
+		k.SetVerificationAttempts(ctx, msg.EpochId, uint32(participantIndex), attempts+1)
 	}
 	return nil
 }
@@ -584,7 +789,7 @@ func (k Keeper) DeleteVerificationSubmissionsForEpoch(ctx sdk.Context, epochID u
 	for _, key := range keysToDelete {
 		store.Delete(key)
 	}
-	return nil
+	return k.DeleteVerificationAttemptsForEpoch(ctx, epochID)
 }
 
 // SetDealerComplaint writes a single dealer complaint under its own
@@ -671,6 +876,25 @@ func (k Keeper) DeleteDealerComplaintsForEpoch(ctx sdk.Context, epochID uint64) 
 	return nil
 }
 
+// GetEpochBLSDataBase reads the epoch metadata record. Dealer parts,
+// verification submissions, and complaints stay unread.
+func (k Keeper) GetEpochBLSDataBase(ctx sdk.Context, epochID uint64) (types.EpochBLSData, error) {
+	store := k.storeService.OpenKVStore(ctx)
+	value, err := store.Get(types.EpochBLSDataKey(epochID))
+	if err != nil {
+		return types.EpochBLSData{}, err
+	}
+	if value == nil {
+		return types.EpochBLSData{}, types.ErrEpochBLSDataNotFound
+	}
+
+	var epochBLSData types.EpochBLSData
+	if err := k.cdc.Unmarshal(value, &epochBLSData); err != nil {
+		return types.EpochBLSData{}, err
+	}
+	return epochBLSData, nil
+}
+
 // GetEpochBLSData retrieves EpochBLSData from the state. DealerParts and
 // VerificationSubmissions are rehydrated from per-participant sub-keys so
 // callers see the same shape they always have (slices indexed by
@@ -683,22 +907,19 @@ func (k Keeper) DeleteDealerComplaintsForEpoch(ctx sdk.Context, epochID uint64) 
 // the split take effect immediately after upgrade without a migration
 // step.
 func (k Keeper) GetEpochBLSData(ctx sdk.Context, epochID uint64) (types.EpochBLSData, error) {
-	store := k.storeService.OpenKVStore(ctx)
-	key := types.EpochBLSDataKey(epochID)
-
-	value, err := store.Get(key)
+	epochBLSData, err := k.GetEpochBLSDataBase(ctx, epochID)
 	if err != nil {
 		return types.EpochBLSData{}, err
 	}
-	if value == nil {
-		return types.EpochBLSData{}, types.ErrEpochBLSDataNotFound
-	}
+	return k.loadEpochBLSDataSubKeys(ctx, epochID, epochBLSData)
+}
 
-	var epochBLSData types.EpochBLSData
-	if err := k.cdc.Unmarshal(value, &epochBLSData); err != nil {
-		return types.EpochBLSData{}, err
-	}
-
+// loadEpochBLSDataSubKeys adds the dealer parts, verification submissions,
+// and complaints to a record read with GetEpochBLSDataBase. A handler that
+// checks the sender on the base record calls this after the checks, so a
+// rejected sender never pays for the sub-key scans and an accepted one reads
+// the base record once.
+func (k Keeper) loadEpochBLSDataSubKeys(ctx sdk.Context, epochID uint64, epochBLSData types.EpochBLSData) (types.EpochBLSData, error) {
 	numParticipants := len(epochBLSData.Participants)
 
 	// Ensure DealerParts has an entry per participant. If the base struct
@@ -745,9 +966,6 @@ func (k Keeper) GetEpochBLSData(ctx sdk.Context, epochID uint64) (types.EpochBLS
 			var dp types.DealerPartStorage
 			if err := k.cdc.Unmarshal(value, &dp); err != nil {
 				return fmt.Errorf("unmarshal dealer part %d: %w", idx, err)
-			}
-			if err := k.joinDealerCommitments(ctx, epochID, idx, &dp); err != nil {
-				return err
 			}
 			epochBLSData.DealerParts[idx] = &dp
 			return nil
@@ -801,29 +1019,6 @@ func (k Keeper) GetEpochBLSData(ctx sdk.Context, epochID uint64) (types.EpochBLS
 		epochBLSData.DealerComplaints = append(epochBLSData.DealerComplaints, c)
 	}
 
-	return epochBLSData, nil
-}
-
-// GetEpochBLSDataBase returns only the base EpochBLSData record, without
-// rehydrating DealerParts, VerificationSubmissions or DealerComplaints from
-// their sub-keys. Everything the threshold-signing hot path reads
-// (Participants, SlotPublicKeys, GroupPublicKey, TSlotsDegree, DkgPhase and
-// the phase deadlines) lives in the base record, while the dealer parts
-// alone are tens of KB per BLS participant. Callers that need the split-out
-// fields must use GetEpochBLSData.
-func (k Keeper) GetEpochBLSDataBase(ctx sdk.Context, epochID uint64) (types.EpochBLSData, error) {
-	store := k.storeService.OpenKVStore(ctx)
-	value, err := store.Get(types.EpochBLSDataKey(epochID))
-	if err != nil {
-		return types.EpochBLSData{}, err
-	}
-	if value == nil {
-		return types.EpochBLSData{}, types.ErrEpochBLSDataNotFound
-	}
-	var epochBLSData types.EpochBLSData
-	if err := k.cdc.Unmarshal(value, &epochBLSData); err != nil {
-		return types.EpochBLSData{}, err
-	}
 	return epochBLSData, nil
 }
 

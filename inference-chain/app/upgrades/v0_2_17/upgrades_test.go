@@ -5,14 +5,180 @@ import (
 
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	icacontrollertypes "github.com/cosmos/ibc-go/v8/modules/apps/27-interchain-accounts/controller/types"
+	ibctransfertypes "github.com/cosmos/ibc-go/v8/modules/apps/transfer/types"
+	clienttypes "github.com/cosmos/ibc-go/v8/modules/core/02-client/types"
+	channeltypes "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
 	"github.com/stretchr/testify/require"
 
 	keepertest "github.com/productscience/inference/testutil/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
+func TestEnsureGroupGasCeilings_AddsWasmAndIbc(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	kept := make([]*types.FeeGroup, 0, 2)
+	for _, group := range params.FeeParams.Groups {
+		if group.Name == types.FeeGroupEpoch || group.Name == types.FeeGroupCosmos {
+			group.MaxGas = 50
+			kept = append(kept, group)
+		}
+	}
+	params.FeeParams.Groups = kept
+	params.FeeParams.EnabledFeeGroups = []string{types.FeeGroupEpoch, types.FeeGroupCosmos}
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, ensureGroupGasCeilings(ctx, k))
+	require.NoError(t, ensureGroupGasCeilings(ctx, k))
+	require.NoError(t, enableWasmFeeGroup(ctx, k))
+	require.NoError(t, enableIbcFeeGroup(ctx, k))
+	require.NoError(t, enableIbcFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos, types.FeeGroupWasm, types.FeeGroupIBC}, updated.FeeParams.EnabledFeeGroups)
+	wasm := updated.FeeParams.GroupByName(types.FeeGroupWasm)
+	ibc := updated.FeeParams.GroupByName(types.FeeGroupIBC)
+	require.Equal(t, types.MaxGroupGas, wasm.MaxGas)
+	require.Equal(t, uint64(wasmMinGasPriceNgonka), wasm.MinGasPrice)
+	require.Equal(t, types.MaxGroupGas, ibc.MaxGas)
+	require.Equal(t, uint64(ibcMinGasPriceNgonka), ibc.MinGasPrice)
+	for _, group := range updated.FeeParams.Groups {
+		if types.IsRequiredCappedFeeGroup(group.Name) {
+			continue
+		}
+		require.Zero(t, group.MaxGas, group.Name)
+	}
+	require.NoError(t, updated.FeeParams.Validate())
+}
+
 func TestUpgradeName(t *testing.T) {
 	require.Equal(t, "v0.2.17", UpgradeName)
+}
+
+func TestUpdateEpochFeeGroup_WritesActivationPrice(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	fp := types.DefaultFeeParams()
+	storeURL := sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{})
+	kept := make([]*types.MsgGasRule, 0, len(fp.Groups[0].Msgs))
+	for _, rule := range fp.Groups[0].Msgs {
+		if rule.TypeUrl == storeURL && rule.GetStatic() != nil {
+			continue
+		}
+		kept = append(kept, rule)
+	}
+	fp.Groups[0].Msgs = kept
+	params.FeeParams = fp
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, updateEpochFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	_, rules := updated.FeeParams.RulesForTypeURL(storeURL)
+	var delta *types.MsgGasRule
+	var static *types.StaticParams
+	for _, rule := range rules {
+		if rule.GetStoredDelta() != nil {
+			delta = rule
+		}
+		if s := rule.GetStatic(); s != nil {
+			static = s
+			require.Nil(t, rule.Base)
+		}
+	}
+	require.NotNil(t, delta)
+	require.NotNil(t, static)
+	require.Equal(t, types.StoreCommitGasPerNewKey, static.Gas)
+	require.Equal(t, uint64(100), delta.GetStoredDelta().GasPerUnit)
+	require.Equal(t, uint64(500_000), delta.Base.Gas)
+	require.NoError(t, updated.FeeParams.Validate())
+}
+
+func TestEnableOnboardingFeeGroup_TurnsOnGroupAndCreationGas(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.FeeParams = types.DefaultFeeParams()
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, enableOnboardingFeeGroup(ctx, k))
+	require.NoError(t, enableOnboardingFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Contains(t, updated.FeeParams.EnabledFeeGroups, types.FeeGroupOnboarding)
+	group := updated.FeeParams.GroupByName(types.FeeGroupOnboarding)
+	require.NotNil(t, group)
+	require.Equal(t, uint64(1), group.MinGasPrice)
+	_, rule := updated.FeeParams.RuleForTypeURL(sdk.MsgTypeURL(&types.MsgSubmitNewParticipant{}))
+	require.NotNil(t, rule)
+	require.Equal(t, types.NewParticipantGas, rule.GetStatic().GetGas())
+	require.Equal(t, uint64(1), updated.FeeParams.EnabledPayingPrice([]sdk.Msg{&types.MsgSubmitNewParticipant{}}, types.IsNetworkDuty))
+	_, rules := updated.FeeParams.RulesForTypeURL(sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{}))
+	var staticGas, base uint64
+	for _, rule := range rules {
+		if s := rule.GetStatic(); s != nil {
+			staticGas = s.Gas
+		}
+		if rule.GetStoredDelta() != nil && rule.Base != nil {
+			base = rule.Base.Gas
+		}
+	}
+	require.Equal(t, uint64(500_000), base)
+	require.Equal(t, uint64(0), staticGas)
+}
+
+func TestEnableDevshardFeeGroup_PricesAllThreeMessages(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.FeeParams = types.DefaultFeeParams()
+	require.NoError(t, k.SetParams(ctx, params))
+
+	settle := []sdk.Msg{&types.MsgSettleDevshardEscrow{}}
+	require.False(t, types.IsNetworkDuty(settle[0]))
+	require.Equal(t, uint64(0), params.FeeParams.EnabledPayingPrice(settle, types.IsNetworkDuty))
+
+	require.NoError(t, enableDevshardFeeGroup(ctx, k))
+	require.NoError(t, enableDevshardFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos, types.FeeGroupDevshard}, updated.FeeParams.EnabledFeeGroups)
+	group := updated.FeeParams.GroupByName(types.FeeGroupDevshard)
+	require.NotNil(t, group)
+	require.Equal(t, devshardMinGasPriceNgonka, group.MinGasPrice)
+	require.Equal(t, uint64(0), group.MaxGas)
+	for _, msg := range []sdk.Msg{
+		&types.MsgCreateDevshardEscrow{},
+		&types.MsgSettleDevshardEscrow{},
+		&types.MsgSetDevshardRequestsEnabled{},
+	} {
+		require.Equal(t, devshardMinGasPriceNgonka,
+			updated.FeeParams.EnabledPayingPrice([]sdk.Msg{msg}, types.IsNetworkDuty), sdk.MsgTypeURL(msg))
+	}
+}
+
+func TestEnableDevshardFeeGroup_KeepsExistingPrice(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	fp := types.DefaultFeeParams()
+	fp.Groups = append(fp.Groups, &types.FeeGroup{Name: types.FeeGroupDevshard, MinGasPrice: 7})
+	params.FeeParams = fp
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, enableDevshardFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Contains(t, updated.FeeParams.EnabledFeeGroups, types.FeeGroupDevshard)
+	require.Equal(t, uint64(7), updated.FeeParams.GroupByName(types.FeeGroupDevshard).MinGasPrice)
 }
 
 func TestEnableWasmFeeGroup_AddsWasmBesideExistingGroups(t *testing.T) {
@@ -43,12 +209,61 @@ func TestEnableWasmFeeGroup_AddsWasmBesideExistingGroups(t *testing.T) {
 	require.Equal(t, uint64(1), updated.FeeParams.EnabledPayingPrice([]sdk.Msg{&types.MsgPoCV2StoreCommit{}}, types.IsNetworkDuty))
 }
 
+// A group with a block budget and no price lets one zero-fee transaction take
+// the budget every block. The upgrade must leave IBC priced.
+func TestEnableIbcFeeGroup_PricesIbcMessages(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.FeeParams = types.DefaultFeeParams()
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, ensureGroupGasCeilings(ctx, k))
+	require.NoError(t, enableIbcFeeGroup(ctx, k))
+	require.NoError(t, enableIbcFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos, types.FeeGroupIBC}, updated.FeeParams.EnabledFeeGroups)
+	ibc := updated.FeeParams.GroupByName(types.FeeGroupIBC)
+	require.Equal(t, uint64(ibcMinGasPriceNgonka), ibc.MinGasPrice)
+	require.Equal(t, types.MaxGroupGas, ibc.MaxGas)
+	require.NoError(t, updated.FeeParams.Validate())
+
+	for _, msg := range []sdk.Msg{
+		&ibctransfertypes.MsgTransfer{},
+		&channeltypes.MsgRecvPacket{},
+		&channeltypes.MsgAcknowledgement{},
+		&clienttypes.MsgUpdateClient{},
+		&icacontrollertypes.MsgSendTx{},
+	} {
+		require.Equal(t, uint64(ibcMinGasPriceNgonka), updated.FeeParams.EnabledPayingPrice([]sdk.Msg{msg}, types.IsNetworkDuty), sdk.MsgTypeURL(msg))
+	}
+}
+
+func TestEnableIbcFeeGroup_KeepsExistingPrice(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	fp := types.DefaultFeeParams()
+	fp.GroupByName(types.FeeGroupIBC).MinGasPrice = 7
+	params.FeeParams = fp
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, enableIbcFeeGroup(ctx, k))
+
+	updated, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Contains(t, updated.FeeParams.EnabledFeeGroups, types.FeeGroupIBC)
+	require.Equal(t, uint64(7), updated.FeeParams.GroupByName(types.FeeGroupIBC).MinGasPrice)
+}
+
 func TestEnableWasmFeeGroup_IdempotentAndKeepsExistingPrice(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	params, err := k.GetParams(ctx)
 	require.NoError(t, err)
 	fp := types.DefaultFeeParams()
-	fp.Groups = append(fp.Groups, &types.FeeGroup{Name: types.FeeGroupWasm, MinGasPrice: 4})
+	fp.GroupByName(types.FeeGroupWasm).MinGasPrice = 4
 	fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupWasm)
 	params.FeeParams = fp
 	require.NoError(t, k.SetParams(ctx, params))
@@ -97,6 +312,34 @@ func TestMigrateEpochValidationParams(t *testing.T) {
 	again, err := k.GetParams(ctx)
 	require.NoError(t, err)
 	require.Equal(t, uint32(64), again.EpochValidationParams.MaxValidationsPerMessage)
+	require.Equal(t, types.DefaultMinEpochAcceptanceWeight, again.EpochValidationParams.MinEpochAcceptanceWeight)
+}
+
+func TestMigrateEpochValidationParams_FillsMissingAcceptanceFloor(t *testing.T) {
+	k, ctx, _ := keepertest.InferenceKeeperReturningMocks(t)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.EpochValidationParams = &types.EpochValidationParams{
+		MaxPositiveDistributionRows: 32,
+		MaxValidationsPerMessage:    16,
+	}
+	require.NoError(t, k.SetParams(ctx, params))
+
+	require.NoError(t, migrateEpochValidationParams(ctx, k))
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint32(32), got.EpochValidationParams.MaxPositiveDistributionRows)
+	require.Equal(t, uint32(16), got.EpochValidationParams.MaxValidationsPerMessage)
+	require.Equal(t, types.DefaultMinEpochAcceptanceWeight, got.EpochValidationParams.MinEpochAcceptanceWeight)
+
+	got.EpochValidationParams.MinEpochAcceptanceWeight = 25
+	require.NoError(t, k.SetParams(ctx, got))
+	require.NoError(t, migrateEpochValidationParams(ctx, k))
+	again, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(25), again.EpochValidationParams.MinEpochAcceptanceWeight)
+	require.Equal(t, uint32(32), again.EpochValidationParams.MaxPositiveDistributionRows)
 }
 
 // A post-v0.2.16 model keeps seq_len and stat_test, stores the controller on

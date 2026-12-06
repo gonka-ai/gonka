@@ -47,6 +47,7 @@ type HandlerOptions struct {
 	FeegrantStoreService corestoretypes.KVStoreService
 	CircuitKeeper        *circuitkeeper.Keeper
 	InferenceKeeper      *inferencemodulekeeper.Keeper
+	BlsKeeper            BlsDealerAttemptKeeper
 	Codec                codec.Codec
 	AuthzKeeper          AuthzAuthorizationKeeper
 }
@@ -335,7 +336,9 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		ante.NewSetUpContextDecorator(), // outermost AnteDecorator. SetUpContext must be called first
 		TxParamsCacheDecorator{},        // inference params, auth params and signer accounts read once per tx
 		wasmkeeper.NewLimitSimulationGasDecorator(options.NodeConfig.SimulationGasLimit), // after setup context to enforce limits early
-		NewCountTXDecorator(options.TXCounterStoreKey),                                   // wasm env.transaction.index from a transient counter
+		// The fee checker does not run in Simulate; this applies a capped fee group's max_gas there.
+		SimulationGroupGasDecorator{InferenceKeeper: options.InferenceKeeper},
+		NewCountTXDecorator(options.TXCounterStoreKey), // wasm env.transaction.index from a transient counter
 		wasmkeeper.NewGasRegisterDecorator(options.WasmKeeper.GetGasRegister()),
 		circuitante.NewCircuitBreakerDecorator(options.CircuitKeeper),
 		ante.NewExtensionOptionsDecorator(options.ExtensionOptionChecker),
@@ -382,9 +385,15 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		// proven they signed the transaction before we read grant storage.
 		// CheckTx-only and only for network-duty fee-bypassed txs.
 		NewMsgExecAuthorizationDecorator(options.Codec, options.AuthzKeeper),
+		// PoC voter snapshot eligibility after signature and MsgExec grant
+		// verification: GetPoCValidationSnapshot must not run on unauthenticated txs.
+		NewPocVoterEligibilityDecorator(options.InferenceKeeper, options.Codec),
 		// Bridge early-reject after sig verification: group membership / bridge-state
 		// reads must not run on unauthenticated txs.
 		NewBridgeExchangeEarlyRejectDecorator(options.InferenceKeeper),
+		// Per-(epoch, participant) attempt ceiling on MsgSubmitDealerPart before
+		// handler crypto runs; ante state commits even if SubmitDealerPart rejects.
+		NewBlsDealerAttemptDecorator(options.BlsKeeper, options.Codec, options.AuthzKeeper),
 		ante.NewIncrementSequenceDecorator(ak),
 		ibcante.NewRedundantRelayDecorator(options.IBCKeeper),
 	}
@@ -542,6 +551,7 @@ func (app *App) setAnteHandler(txConfig client.TxConfig, nodeConfig wasmtypes.No
 			NodeConfig:           &nodeConfig,
 			WasmKeeper:           &app.WasmKeeper,
 			InferenceKeeper:      &app.InferenceKeeper,
+			BlsKeeper:            &app.BlsKeeper,
 			Codec:                app.appCodec,
 			AuthzKeeper:          &app.AuthzKeeper,
 			TXCounterStoreKey:    txCounterStoreKey,

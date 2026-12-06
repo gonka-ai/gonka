@@ -16,7 +16,8 @@ import (
 func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgRespondDealerComplaints) (*types.MsgRespondDealerComplaintsResponse, error) {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 
-	// Only the base record and this dealer's complaints are needed, not every dealer part.
+	// Phase, deadline, and the participant list live on the base record. The
+	// complaints are read per sub-key after the sender is known to be the dealer.
 	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {

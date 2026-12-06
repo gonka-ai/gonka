@@ -336,6 +336,7 @@ func New(
 	app.sm.RegisterStoreDecoders()
 
 	app.setAnteHandler(app.txConfig, nodeConfig, app.UnsafeFindStoreKey("transient:"+inferencetypes.ModuleName)) // runtime names module transient keys "transient:<module>"
+	app.setGroupGasPrepareProposal()
 
 	app.registerMigrations()
 

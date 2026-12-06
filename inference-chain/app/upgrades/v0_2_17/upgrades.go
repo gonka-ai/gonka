@@ -1,11 +1,16 @@
 // Package v0_2_17 prepares the transitional PREFILL and permanent DECODE recipes,
-// writes the epoch-validation admission caps, and enables the wasm fee group.
+// writes the epoch-validation admission caps, stores the DKG slot quorum, and
+// enables the wasm fee group.
 //
 // Moves flat recipes and dynamic coefficients into PREFILL blocks, adds DECODE
 // templates, and preserves poc_scheme. Pre-v0.2.16 static weight factors remain
 // on the model. Admission defaults are written when stored params do not have
 // them yet, then retained accounts and weights are repaired. After migrations,
-// the wasm fee group is enabled.
+// the wasm and ibc fee groups are enabled at 1000 ngonka/gas, the epoch fee group
+// carries the new store-commit key price, the onboarding fee group is enabled, and
+// WASM and IBC receive a 10,000,000 declared-gas ceiling. block.max_gas stays unchanged.
+// x/group proposals are disabled and the interchain account host gets an
+// explicit allow list, because both run messages that skip the ante checks.
 package v0_2_17
 
 import (
@@ -14,22 +19,48 @@ import (
 	"slices"
 
 	upgradetypes "cosmossdk.io/x/upgrade/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 
+	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// wasmMinGasPriceNgonka matches the cosmos group rate installed by v0.2.16.
-const wasmMinGasPriceNgonka uint64 = 1
+// wasmMinGasPriceNgonka is the activation price for the wasm fee group.
+// At 1000 ngonka/gas a transaction at the 10,000,000 gas ceiling pays 10 GNK.
+const wasmMinGasPriceNgonka uint64 = 1000
+
+// ibcMinGasPriceNgonka is the activation price for the ibc fee group. It is
+// the wasm price: an IBC packet can run a contract, so a lower price here
+// would be a cheaper way to buy contract gas. A priced group also means the
+// 10,000,000 gas block budget cannot be taken by a zero-fee transaction.
+const ibcMinGasPriceNgonka = wasmMinGasPriceNgonka
+
+// onboardingMinGasPriceNgonka stays at the cosmos group rate.
+const onboardingMinGasPriceNgonka uint64 = 1
+
+// devshardMinGasPriceNgonka is the activation price for the devshard fee
+// group, the cosmos group rate. The gateway signs 1,000,000 ngonka at a
+// 500,000 gas limit, which is 2 ngonka per gas.
+const devshardMinGasPriceNgonka uint64 = 1
 
 func CreateUpgradeHandler(
 	mm *module.Manager,
 	configurator module.Configurator,
 	k keeper.Keeper,
+	blsKeeper blskeeper.Keeper,
+	disabledMsgs MsgDisableList,
+	icaHost ICAHostKeeper,
 ) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
+
+		// The DKG quorum fields do not exist on earlier params. Write 1/2,
+		// or the fraction in plan.Info when both fields are present.
+		if err := MigrateDKGQuorum(ctx, blsKeeper, plan.Info); err != nil {
+			return nil, err
+		}
 
 		// Existing chains have no epoch_validation_params field. Write the
 		// admission defaults before the audit so this block reads the governed caps.
@@ -48,12 +79,11 @@ func CreateUpgradeHandler(
 		if err := k.RepairEpochValidationState(ctx); err != nil {
 			return nil, err
 		}
-		// Votes already stored have no signer counter. Seed counters only for
-		// stages that can still accept votes. Finished confirmation triggers
-		// are not scanned or deleted here; the bounded confirmation cleanup
-		// walks them on later blocks.
-		if err := k.RebuildPocValidationV2Counts(ctx); err != nil {
-			return nil, err
+
+		// Stored fee params are the v0.2.16 tree. DefaultFeeParams is not
+		// reapplied. Write the ceilings before any params.Validate call.
+		if err := ensureGroupGasCeilings(ctx, k); err != nil {
+			return fromVM, err
 		}
 
 		if err := migratePocSchemeBlocks(ctx, k); err != nil {
@@ -79,21 +109,67 @@ func CreateUpgradeHandler(
 			return toVM, err
 		}
 
-		// After migrations, so a fee-params migration cannot drop the wasm group.
+		// Migration 14 may replace a nil or empty fee tree from DefaultFeeParams.
+		// Re-apply the ceilings so that result still has WASM and IBC.
+		if err := ensureGroupGasCeilings(ctx, k); err != nil {
+			return toVM, err
+		}
+		// The signer/stage validation cap is gone in this binary, so the epoch
+		// fee group must carry the new store-commit key price in the same upgrade.
 		if err := enableWasmFeeGroup(ctx, k); err != nil {
 			return toVM, err
 		}
+		if err := enableIbcFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		if err := updateEpochFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		if err := enableOnboardingFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		// MsgSettleDevshardEscrow leaves the network-duty list in this binary,
+		// so its group is priced in the same upgrade.
+		if err := enableDevshardFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+
+		// Routes that run messages without ante: see ante_bypass_routes.go.
+		if err := DisableGroupProposals(ctx, disabledMsgs); err != nil {
+			return toVM, err
+		}
+		if err := RestrictICAHostMessages(ctx, icaHost); err != nil {
+			return toVM, err
+		}
+		k.LogInfo("closed ante bypass routes", types.Upgrades,
+			"disabled_msgs", GroupProposalMsgTypes,
+			"ica_host_allow_messages", ICAHostAllowMessages)
 
 		k.LogInfo("successfully upgraded", types.Upgrades, "version", UpgradeName)
 		return toVM, nil
 	}
 }
 
-// enableWasmFeeGroup turns on the compiled wasm fee group at the cosmos rate.
-// Epoch and cosmos groups already on the chain are left in place. A wasm
-// price governance already set above zero is kept. Liquidity-pool execute
-// bypass stays a separate ante decorator and is not changed here.
+// enableWasmFeeGroup turns on the compiled wasm fee group at
+// wasmMinGasPriceNgonka. Epoch and cosmos groups already on the chain are
+// left in place. A wasm price already set above zero is kept.
+// Liquidity-pool execute bypass stays a separate ante decorator and is not
+// changed here.
 func enableWasmFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	return enableCappedFeeGroup(ctx, k, types.FeeGroupWasm, wasmMinGasPriceNgonka)
+}
+
+// enableIbcFeeGroup turns on the compiled ibc fee group at
+// ibcMinGasPriceNgonka. The group has a block budget, and a budget on a
+// free group lets one zero-fee transaction take it every block. Relayers
+// and IBC transfers pay this price from the upgrade height.
+func enableIbcFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	return enableCappedFeeGroup(ctx, k, types.FeeGroupIBC, ibcMinGasPriceNgonka)
+}
+
+// enableCappedFeeGroup adds a capped group to enabled_fee_groups at price.
+// A price already set above zero is kept, and so is a ceiling already set.
+func enableCappedFeeGroup(ctx context.Context, k keeper.Keeper, name string, price uint64) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
@@ -103,37 +179,213 @@ func enableWasmFeeGroup(ctx context.Context, k keeper.Keeper) error {
 	}
 	fp := params.FeeParams
 
-	group := fp.GroupByName(types.FeeGroupWasm)
+	group := fp.GroupByName(name)
 	if group == nil {
-		group = &types.FeeGroup{Name: types.FeeGroupWasm, MinGasPrice: wasmMinGasPriceNgonka}
+		group = &types.FeeGroup{Name: name, MinGasPrice: price}
 		fp.Groups = append(fp.Groups, group)
 	} else if group.MinGasPrice == 0 {
-		group.MinGasPrice = wasmMinGasPriceNgonka
+		group.MinGasPrice = price
 	}
-	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupWasm) {
-		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupWasm)
+	if group.MaxGas == 0 {
+		group.MaxGas = types.MaxGroupGas
+	}
+	if !slices.Contains(fp.EnabledFeeGroups, name) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, name)
 	}
 	if err := fp.Validate(); err != nil {
 		return err
 	}
 
-	k.LogInfo("enabled wasm fee group", types.Upgrades,
+	k.LogInfo("enabled capped fee group", types.Upgrades,
+		"group", name,
+		"min_gas_price", group.MinGasPrice,
+		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// ensureGroupGasCeilings writes the WASM and IBC declared-gas ceilings.
+// Either group is created when missing. Prices are set separately by
+// enableWasmFeeGroup and enableIbcFeeGroup. Every other group keeps
+// max_gas at 0.
+func ensureGroupGasCeilings(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	for _, name := range []string{types.FeeGroupWasm, types.FeeGroupIBC} {
+		group := fp.GroupByName(name)
+		if group == nil {
+			group = &types.FeeGroup{Name: name}
+			fp.Groups = append(fp.Groups, group)
+		}
+		group.MaxGas = types.MaxGroupGas
+	}
+	for _, group := range fp.Groups {
+		if group == nil || types.IsRequiredCappedFeeGroup(group.Name) {
+			continue
+		}
+		group.MaxGas = 0
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("set wasm and ibc gas ceilings", types.Upgrades,
+		"max_gas", types.MaxGroupGas,
+		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// updateEpochFeeGroup writes the activation price for a newly inserted
+// (stage, participant, model) store-commit key on the epoch fee group.
+// The price is a static rule. stored_delta stays the count rate. The
+// signer/stage validation cap is not enforced by this binary, so this
+// upgrade must not finish while new keys are still free.
+func updateEpochFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	group := fp.GroupByName(types.FeeGroupEpoch)
+	if group == nil {
+		return fmt.Errorf("epoch fee group missing; refusing to activate without a new-key charge")
+	}
+	storeURL := sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{})
+	var delta, staticRule *types.MsgGasRule
+	for _, rule := range group.Msgs {
+		if rule == nil || rule.TypeUrl != storeURL {
+			continue
+		}
+		if rule.GetStoredDelta() != nil {
+			delta = rule
+		}
+		if rule.GetStatic() != nil {
+			staticRule = rule
+		}
+	}
+	if delta == nil {
+		return fmt.Errorf("store commit fee rule missing; refusing to activate without a new-key charge")
+	}
+	if staticRule == nil {
+		staticRule = &types.MsgGasRule{TypeUrl: storeURL}
+		group.Msgs = append(group.Msgs, staticRule)
+	}
+	staticRule.Base = nil
+	staticRule.Func = &types.MsgGasRule_Static{
+		Static: &types.StaticParams{Gas: types.StoreCommitGasPerNewKey},
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("updated epoch fee group", types.Upgrades,
+		"static_gas", staticRule.GetStatic().GetGas(),
+		"ngonka_per_key_at_price_1", staticRule.GetStatic().GetGas())
+	return k.SetParams(ctx, params)
+}
+
+// enableOnboardingFeeGroup turns on the onboarding fee group at 1 ngonka
+// per gas and sets the one-time creation surcharge. Updating an existing
+// participant does not pay that surcharge. This does not change the epoch
+// fee group's StoreCommit period base or static new-key gas.
+func enableOnboardingFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	group := fp.GroupByName(types.FeeGroupOnboarding)
+	if group == nil {
+		group = &types.FeeGroup{Name: types.FeeGroupOnboarding, MinGasPrice: onboardingMinGasPriceNgonka}
+		fp.Groups = append(fp.Groups, group)
+	} else if group.MinGasPrice == 0 {
+		group.MinGasPrice = onboardingMinGasPriceNgonka
+	}
+	submitURL := sdk.MsgTypeURL(&types.MsgSubmitNewParticipant{})
+	var rule *types.MsgGasRule
+	for _, candidate := range group.Msgs {
+		if candidate != nil && candidate.TypeUrl == submitURL {
+			rule = candidate
+			break
+		}
+	}
+	if rule == nil {
+		rule = &types.MsgGasRule{TypeUrl: submitURL}
+		group.Msgs = append(group.Msgs, rule)
+	}
+	rule.Func = &types.MsgGasRule_Static{
+		Static: &types.StaticParams{Gas: types.NewParticipantGas},
+	}
+	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupOnboarding) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupOnboarding)
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("enabled onboarding fee group", types.Upgrades,
+		"min_gas_price", group.MinGasPrice,
+		"static_gas", rule.GetStatic().GetGas(),
+		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// enableDevshardFeeGroup turns on the devshard fee group at
+// devshardMinGasPriceNgonka. It prices MsgCreateDevshardEscrow,
+// MsgSettleDevshardEscrow and MsgSetDevshardRequestsEnabled. A price
+// already stored for the group is kept. The group has no gas ceiling.
+func enableDevshardFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	group := fp.GroupByName(types.FeeGroupDevshard)
+	if group == nil {
+		group = &types.FeeGroup{Name: types.FeeGroupDevshard, MinGasPrice: devshardMinGasPriceNgonka}
+		fp.Groups = append(fp.Groups, group)
+	} else if group.MinGasPrice == 0 {
+		group.MinGasPrice = devshardMinGasPriceNgonka
+	}
+	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupDevshard) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupDevshard)
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("enabled devshard fee group", types.Upgrades,
 		"min_gas_price", group.MinGasPrice,
 		"enabled_fee_groups", fp.EnabledFeeGroups)
 	return k.SetParams(ctx, params)
 }
 
 // migrateEpochValidationParams writes the admission caps when the stored
-// params do not have them yet. A later governance value is left in place.
+// params do not have them yet. A missing acceptance floor is filled with the
+// historical raw-weight gate. A later governance value is left in place.
 func migrateEpochValidationParams(ctx context.Context, k keeper.Keeper) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
 	}
-	if params.EpochValidationParams != nil {
+	if params.EpochValidationParams == nil {
+		params.EpochValidationParams = types.DefaultEpochValidationParams()
+		return k.SetParams(ctx, params)
+	}
+	if params.EpochValidationParams.MinEpochAcceptanceWeight >= 1 {
 		return nil
 	}
-	params.EpochValidationParams = types.DefaultEpochValidationParams()
+	params.EpochValidationParams.MinEpochAcceptanceWeight = types.DefaultMinEpochAcceptanceWeight
 	return k.SetParams(ctx, params)
 }
 
