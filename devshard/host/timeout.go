@@ -414,8 +414,10 @@ func challengeRefused(
 	ingest TxSink,
 	ev EvidenceVerifier,
 ) (refusedChallenge, error) {
+	callCtx, cancel := receiptContext(ctx, RefusalQueryTimeout)
+	defer cancel()
 	return judgeRefusedChallenge(escrowID, inferenceID, rec, ingest, ev, func() ([]byte, []*types.DevshardTx, error) {
-		return executorClient.ChallengeReceipt(ctx, inferenceID, payload, diffs)
+		return executorClient.ChallengeReceipt(callCtx, inferenceID, payload, diffs)
 	})
 }
 

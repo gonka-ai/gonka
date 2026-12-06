@@ -906,6 +906,68 @@ func (p *blockingHeadPeer) SessionHead(ctx context.Context) (uint64, []byte, err
 	return h.nonce, h.root, h.err
 }
 
+// blockingReceiptPeer answers SessionHead at once and holds ChallengeReceipt until the call context ends.
+type blockingReceiptPeer struct {
+	progressPeer
+}
+
+func (p *blockingReceiptPeer) ChallengeReceipt(ctx context.Context, _ uint64, _ *InferencePayload, _ []types.Diff) ([]byte, []*types.DevshardTx, error) {
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+func (p *blockingReceiptPeer) ChallengeReceiptWires(ctx context.Context, _ uint64, _ *InferencePayload, _ []types.DiffWire, _ WireReload) ([]byte, []*types.DevshardTx, error) {
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+// Test flow:
+//  1. Hold a pending nonce whose tip already matches, so the check asks for the receipt and sends no catch-up page.
+//  2. Answer SessionHead at once and leave ChallengeReceipt open.
+//  3. Assert the verifier votes yes when the query budget ends, without waiting out the verify budget. A parent cancel during that call casts no vote.
+func TestAHeldReceiptVotesYesWithinTheQueryBudget(t *testing.T) {
+	root := bytes.Repeat([]byte{1}, 32)
+	st := progressState(1)
+	journal := &progressJournal{diffs: progressDiffs(1, root)}
+	head := progressPeer{
+		heads: []struct {
+			nonce uint64
+			root  []byte
+			err   error
+		}{{nonce: 1, root: root}},
+	}
+
+	t.Run("held", func(t *testing.T) {
+		peer := &blockingReceiptPeer{progressPeer: head}
+		start := time.Now()
+		accept, err := VerifyRefusedProgress(
+			context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
+			peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
+			50*time.Millisecond, time.Second, progressUnreachable,
+		)
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.True(t, accept)
+		require.Less(t, elapsed, 500*time.Millisecond)
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		peer := &blockingReceiptPeer{progressPeer: head}
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			cancel()
+		}()
+		accept, err := VerifyRefusedProgress(
+			ctx, st, 1, st.Inferences[1], testPayload(), nil,
+			peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
+			time.Second, 2*time.Second, progressUnreachable,
+		)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, accept)
+	})
+}
+
 // Test flow:
 //  1. Hold a pending nonce and a journal.
 //  2. Leave SessionHead silent until its query deadline, then answer it with a connection deadline and with a closed connection.
