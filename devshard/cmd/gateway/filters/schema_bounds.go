@@ -220,15 +220,7 @@ func (b SchemaBounds) validatePatternPropertyKeys(object map[string]any) error {
 // an integer, an integer bound outside int64, a boolean exclusiveMinimum/exclusiveMaximum, and a
 // multipleOf that is not positive.
 func validateSchemaNumbers(object map[string]any) error {
-	integer := false
-	switch typed := object["type"].(type) {
-	case string:
-		integer = typed == "integer"
-	case []any:
-		for _, entry := range typed {
-			integer = integer || entry == "integer"
-		}
-	}
+	integer := schemaHasType(object, "integer")
 	for _, key := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"} {
 		raw, present := object[key]
 		if !present {
@@ -277,7 +269,44 @@ func validateSchemaCounts(object map[string]any) error {
 			return fmt.Errorf("schema %s exceeded: limit %.0f", key, limit)
 		}
 	}
+	return validateClosedObjectMinProperties(object)
+}
+
+// validateClosedObjectMinProperties: xgrammar compiles an object without additionalProperties,
+// unevaluatedProperties or patternProperties as closed and refuses a minProperties above its keys.
+func validateClosedObjectMinProperties(object map[string]any) error {
+	raw, present := object["minProperties"]
+	if !present || !schemaHasType(object, "object") {
+		return nil
+	}
+	for _, key := range []string{"additionalProperties", "unevaluatedProperties"} {
+		if extra, ok := object[key]; ok && extra != false {
+			return nil
+		}
+	}
+	if patterns, _ := object["patternProperties"].(map[string]any); len(patterns) > 0 {
+		return nil
+	}
+	properties, _ := object["properties"].(map[string]any)
+	if value, _ := schemaNumber(raw); value > float64(len(properties)) {
+		return fmt.Errorf("schema minProperties exceeds the listed properties of a closed object")
+	}
 	return nil
+}
+
+// schemaHasType reports whether the node's type is name or a list containing it.
+func schemaHasType(object map[string]any, name string) bool {
+	switch typed := object["type"].(type) {
+	case string:
+		return typed == name
+	case []any:
+		for _, entry := range typed {
+			if entry == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ObjectBounds bounds an arbitrary nested JSON object, with no JSON-Schema semantics.
