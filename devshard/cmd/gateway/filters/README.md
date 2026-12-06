@@ -235,6 +235,7 @@ Four fields carry a nested payload, and each has its own bound family, kept sepa
 - `$ref`, `$defs` and `definitions` are forbidden outright.
 - `type` must be a JSON-Schema primitive, or an array of them; anything else crashes xgrammar's grammar compiler (CVE-2025-48944).
 - `pattern` must be a string, under 512 bytes, and must compile (CVE-2025-48944).
+- `pattern` and `patternProperties` keys must also avoid what xgrammar's regex converter rejects (`\p`/`\P` outside a class, inline flags, `(?P<`, NUL, a leading `]` in a class, `\x{..}` as a range start or under a quantifier); `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum` must be numbers, whole on an `integer` type, and `multipleOf` positive. On vLLM <= 0.25 with `backend=auto` such a schema is admitted through the guidance fallback and then fails to compile on an engine already latched to xgrammar, which kills EngineCore (vllm-project/vllm#43920, fixed upstream by #47312).
 
 The walk distinguishes two key families. `schemaDataKeys` — `enum`, `const`, `default`, `examples`, `required`, `dependentRequired` — hold literal data, not child schemas, so the walker must not recurse into them. `schemaChildMapKeys` — `properties`, `patternProperties`, `dependentSchemas` — hold name-to-schema maps: each value is walked as its own child schema, and the wrapper map itself is not counted as an extra node.
 
@@ -259,10 +260,10 @@ The six constraint fields — `json`, `regex`, `choice`, `grammar`, `json_object
 Each constraint pairs with its own validator in a map, so a new constraint field cannot be added without one — a coverage test checks the pairing. Per-constraint caps:
 
 - `json` must be an object, not a string-encoded schema, and clears `SchemaBounds`.
-- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, and must compile.
+- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, and must compile. `regex` also gets the xgrammar check from Schema bounds.
 - `choice` is a non-empty string array, at most 256 entries, each under 1024 bytes, with a total under the shared size cap.
-- `grammar` is capped at 8 KiB and 200 levels of nesting. The check tracks *active* bracket depth: unmatched opens, the CVE-2026-25048 proof-of-concept shape, drive the depth up without a close ever bringing it down.
-- `structural_tag` accepts only the object form (vLLM's `StructuralTagResponseFormat`) under 4 KiB; a JSON-encoded string form crashes the engine with an HTTP 500.
+- `grammar` is capped at 8 KiB and 200 levels of nesting. The check tracks *active* bracket depth: unmatched opens, the CVE-2026-25048 proof-of-concept shape, drive the depth up without a close ever bringing it down. The grammar must then parse as an EBNF subset xgrammar compiles (a `root` rule, no repeated rule names, no empty alternatives, no undefined references); a Lark grammar is checked after the same conversion vLLM applies before xgrammar sees it. Same engine crash as above.
+- `structural_tag` accepts only the object form (vLLM's `StructuralTagResponseFormat`) under 4 KiB; a JSON-encoded string form crashes the engine with an HTTP 500. The schemas of the legacy `structures` form clear `SchemaBounds`.
 
 ### `chat_template_kwargs`
 

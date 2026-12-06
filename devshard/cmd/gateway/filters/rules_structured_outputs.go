@@ -40,7 +40,13 @@ func structuredOutputsConstraintValidators(bounds structuredOutputsBounds) map[s
 			return nil
 		},
 		"regex": func(value any) error {
-			return validStructuredOutputsPattern(value, bounds.MaxPatternLen, "regex")
+			if err := validStructuredOutputsPattern(value, bounds.MaxPatternLen, "regex"); err != nil {
+				return err
+			}
+			if problem := xgrammarRegexProblem(value.(string)); problem != "" {
+				return Reject("structured_outputs.regex: not supported by xgrammar: %s", problem)
+			}
+			return nil
 		},
 		"choice": func(value any) error {
 			return validStructuredOutputsChoice(value, bounds.MaxChoiceEntries, bounds.MaxChoiceEntryLen, bounds.MaxSizeBytes)
@@ -55,7 +61,7 @@ func structuredOutputsConstraintValidators(bounds structuredOutputsBounds) map[s
 			return nil
 		},
 		"structural_tag": func(value any) error {
-			return validStructuredOutputsStructuralTag(value, bounds.MaxStructuralTagLen)
+			return validStructuredOutputsStructuralTag(value, bounds.MaxStructuralTagLen, bounds.SchemaBounds)
 		},
 	}
 }
@@ -191,11 +197,15 @@ func validStructuredOutputsGrammar(value any, maxLen, maxNesting int) error {
 			return Reject("structured_outputs.grammar: nesting depth exceeded: %d > %d", maxDepth, maxNesting)
 		}
 	}
+	if problem := xgrammarGrammarProblem(grammar); problem != "" {
+		return Reject("structured_outputs.grammar: not supported by xgrammar: %s", problem)
+	}
 	return nil
 }
 
 // validStructuredOutputsStructuralTag accepts only the object form; a JSON-encoded string crashes the engine.
-func validStructuredOutputsStructuralTag(value any, maxLen int) error {
+// The schemas of the legacy `structures` form get the same bounds as any other schema.
+func validStructuredOutputsStructuralTag(value any, maxLen int, schemaBounds SchemaBounds) error {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return Reject("structured_outputs.structural_tag: invalid shape: must be an object (a JSON-encoded string crashes the engine)")
@@ -206,6 +216,15 @@ func validStructuredOutputsStructuralTag(value any, maxLen int) error {
 	}
 	if size > maxLen {
 		return Reject("structured_outputs.structural_tag: length exceeded: %d > %d", size, maxLen)
+	}
+	structures, _ := object["structures"].([]any)
+	for i, entry := range structures {
+		item, _ := entry.(map[string]any)
+		if schema, ok := item["schema"].(map[string]any); ok {
+			if err := schemaBounds.Check(schema); err != nil {
+				return Reject("structured_outputs.structural_tag: structures[%d].schema: %v", i, err)
+			}
+		}
 	}
 	return nil
 }

@@ -884,7 +884,8 @@ func TestValidStructuredOutputsGrammar(t *testing.T) {
 		}
 	})
 	t.Run("accepts nesting depth exactly at the limit", func(t *testing.T) {
-		document := parseTestDocument(t, `{"structured_outputs":{"grammar":"`+strings.Repeat("(", structuredOutputsMaxGrammarNesting)+`"}}`)
+		grammar := `root ::= ` + strings.Repeat("(", structuredOutputsMaxGrammarNesting) + `\"a\"` + strings.Repeat(")", structuredOutputsMaxGrammarNesting)
+		document := parseTestDocument(t, `{"structured_outputs":{"grammar":"`+grammar+`"}}`)
 		if err := runRule(t, document, "structured_outputs", rule); err != nil {
 			t.Fatalf("validStructuredOutputs() = %v, want nil", err)
 		}
@@ -898,7 +899,7 @@ func TestValidStructuredOutputsGrammar(t *testing.T) {
 		}
 	})
 	t.Run("balanced brackets do not accumulate depth", func(t *testing.T) {
-		document := parseTestDocument(t, `{"structured_outputs":{"grammar":"`+strings.Repeat("()", 250)+`"}}`)
+		document := parseTestDocument(t, `{"structured_outputs":{"grammar":"root ::= `+strings.Repeat(`(\"a\")`, 250)+`"}}`)
 		if err := runRule(t, document, "structured_outputs", rule); err != nil {
 			t.Fatalf("validStructuredOutputs() = %v, want nil", err)
 		}

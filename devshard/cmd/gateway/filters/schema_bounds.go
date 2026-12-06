@@ -2,6 +2,7 @@ package filters
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 
 	json "github.com/goccy/go-json"
@@ -107,6 +108,12 @@ func (b SchemaBounds) walk(schema any, depth int, nodes *int) error {
 	if err := b.validateSchemaPattern(object); err != nil {
 		return err
 	}
+	if err := b.validatePatternPropertyKeys(object); err != nil {
+		return err
+	}
+	if err := validateSchemaNumbers(object); err != nil {
+		return err
+	}
 	for _, branchKey := range branchSchemaKeys {
 		if arms, ok := object[branchKey].([]any); ok && len(arms) > b.MaxBranch {
 			return fmt.Errorf("schema branch arms exceeded: %s limit %d", branchKey, b.MaxBranch)
@@ -183,6 +190,54 @@ func (b SchemaBounds) validateSchemaPattern(object map[string]any) error {
 	}
 	if _, err := regexp.Compile(pattern); err != nil {
 		return fmt.Errorf("schema pattern is not a valid regular expression: %w", err)
+	}
+	if problem := xgrammarRegexProblem(pattern); problem != "" {
+		return fmt.Errorf("schema pattern is not supported by xgrammar: %s", problem)
+	}
+	return nil
+}
+
+// validatePatternPropertyKeys caps patternProperties keys and refuses the xgrammar-incompatible ones.
+func (b SchemaBounds) validatePatternPropertyKeys(object map[string]any) error {
+	keys, _ := object["patternProperties"].(map[string]any)
+	for key := range keys {
+		if b.MaxPatternLen > 0 && len(key) > b.MaxPatternLen {
+			return fmt.Errorf("patternProperties key is not a valid regular expression: length %d exceeds limit %d", len(key), b.MaxPatternLen)
+		}
+		if problem := xgrammarRegexProblem(key); problem != "" {
+			return fmt.Errorf("patternProperties key is not supported by xgrammar: %s", problem)
+		}
+	}
+	return nil
+}
+
+// validateSchemaNumbers rejects numeric bounds xgrammar fails to compile: a fractional bound on
+// an integer, a boolean exclusiveMinimum/exclusiveMaximum, and a multipleOf that is not positive.
+func validateSchemaNumbers(object map[string]any) error {
+	integer := false
+	switch typed := object["type"].(type) {
+	case string:
+		integer = typed == "integer"
+	case []any:
+		for _, entry := range typed {
+			integer = integer || entry == "integer"
+		}
+	}
+	for _, key := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"} {
+		raw, present := object[key]
+		if !present {
+			continue
+		}
+		value, ok := schemaNumber(raw)
+		if !ok {
+			return fmt.Errorf("schema %s must be a number", key)
+		}
+		if integer && value != math.Trunc(value) {
+			return fmt.Errorf("schema %s must be a whole number on an integer type", key)
+		}
+		if key == "multipleOf" && value <= 0 {
+			return fmt.Errorf("schema multipleOf must be greater than 0")
+		}
 	}
 	return nil
 }
@@ -265,4 +320,16 @@ func jsonMarshaledSize(v any) (int, error) {
 		return 0, err
 	}
 	return counter.n - 1, nil
+}
+
+// schemaNumber reads a JSON number decoded either as float64 or, under UseNumber, as json.Number.
+func schemaNumber(raw any) (float64, bool) {
+	switch typed := raw.(type) {
+	case float64:
+		return typed, true
+	case json.Number:
+		value, err := typed.Float64()
+		return value, err == nil
+	}
+	return 0, false
 }
