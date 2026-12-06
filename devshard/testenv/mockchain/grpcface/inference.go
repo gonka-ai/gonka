@@ -3,11 +3,15 @@ package grpcface
 import (
 	"context"
 
+	p2p "github.com/cometbft/cometbft/proto/tendermint/p2p"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	cmttypes "github.com/cometbft/cometbft/types"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"devshard/testenv/mockchain/rpcface"
 	"devshard/testenv/mockchain/store"
 )
 
@@ -44,7 +48,7 @@ func (s *InferenceServer) DevshardEscrow(_ context.Context, req *inferencetypes.
 		return nil, status.Error(codes.Unavailable, "devshard escrow query faulted (testenv)")
 	}
 	e := s.store.GetEscrow(req.GetId())
-	if e == nil {
+	if e == nil || s.store.EscrowQueryAbsent() {
 		return &inferencetypes.QueryGetDevshardEscrowResponse{Found: false}, nil
 	}
 	return &inferencetypes.QueryGetDevshardEscrowResponse{Escrow: e, Found: true}, nil
@@ -95,18 +99,71 @@ func (s *InferenceServer) GranteesByMessageType(_ context.Context, req *inferenc
 	return &inferencetypes.QueryGranteesByMessageTypeResponse{Grantees: out}, nil
 }
 
-// CometServer implements cmtservice for GetLatestBlock (Phase 3a).
+func (s *InferenceServer) WarmKeyLog(_ context.Context, req *inferencetypes.QueryWarmKeyLogRequest) (*inferencetypes.QueryWarmKeyLogResponse, error) {
+	if req.GetGranter() == "" {
+		return nil, status.Error(codes.InvalidArgument, "invalid granter address")
+	}
+	return &inferencetypes.QueryWarmKeyLogResponse{Entries: s.store.GetWarmKeyLog(req.GetGranter())}, nil
+}
+
+func (s *InferenceServer) WarmKeyEntry(_ context.Context, req *inferencetypes.QueryWarmKeyEntryRequest) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
+	if req.GetGranter() == "" || req.GetId() == 0 {
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+	entry := s.store.GetWarmKeyEntry(req.GetGranter(), req.GetId())
+	if entry == nil {
+		return nil, status.Error(codes.NotFound, "warm-key entry not found")
+	}
+	return &inferencetypes.QueryWarmKeyEntryResponse{Entry: entry}, nil
+}
+
+// CometServer implements cmtservice for GetLatestBlock (Phase 3a) and GetBlockByHeight.
 type CometServer struct {
 	cmtservice.UnimplementedServiceServer
 	store *store.Store
+	rpc   *rpcface.Service
 }
 
-// NewCometServer returns a cmtservice server backed by store.
-func NewCometServer(st *store.Store) *CometServer {
-	return &CometServer{store: st}
+// NewCometServer returns a cmtservice server backed by store. With rpc set, blocks carry the time and hash the CometBFT RPC serves at the same height; without it GetBlockByHeight is unimplemented.
+func NewCometServer(st *store.Store, rpc *rpcface.Service) *CometServer {
+	return &CometServer{store: st, rpc: rpc}
+}
+
+// GetNodeInfo answers with the chain id as "network"; the gateway reads it before signing anything.
+func (s *CometServer) GetNodeInfo(_ context.Context, _ *cmtservice.GetNodeInfoRequest) (*cmtservice.GetNodeInfoResponse, error) {
+	return &cmtservice.GetNodeInfoResponse{
+		DefaultNodeInfo: &p2p.DefaultNodeInfo{Network: s.store.GetChainID()},
+	}, nil
+}
+
+func (s *CometServer) GetBlockByHeight(_ context.Context, req *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
+	if s.rpc == nil {
+		return nil, status.Error(codes.Unimplemented, "mockchain grpc: no block source")
+	}
+	header, id, err := s.rpc.BlockAt(&req.Height)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return &cmtservice.GetBlockByHeightResponse{BlockId: protoBlockID(id), SdkBlock: sdkBlock(header)}, nil
+}
+
+func protoBlockID(id cmttypes.BlockID) *cmtproto.BlockID {
+	pb := id.ToProto()
+	return &pb
+}
+
+func sdkBlock(header *cmttypes.Header) *cmtservice.Block {
+	return &cmtservice.Block{Header: cmtservice.Header{Height: header.Height, ChainID: header.ChainID, Time: header.Time}}
 }
 
 func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestBlockRequest) (*cmtservice.GetLatestBlockResponse, error) {
+	if s.rpc != nil {
+		header, id, err := s.rpc.BlockAt(nil)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		return &cmtservice.GetLatestBlockResponse{BlockId: protoBlockID(id), SdkBlock: sdkBlock(header)}, nil
+	}
 	height := s.store.GetBlockHeight()
 	return &cmtservice.GetLatestBlockResponse{
 		SdkBlock: &cmtservice.Block{

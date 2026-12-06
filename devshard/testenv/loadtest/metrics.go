@@ -26,16 +26,14 @@ import (
 // MetricsSample keeps absent metrics absent, rather than reporting them as zero.
 // Start time and PID distinguish process lifetimes, including restarts.
 type MetricsSample struct {
-	At               time.Time           `json:"at"`
-	Phase            string              `json:"phase"`
-	Target           string              `json:"target"`
-	Values           map[string]float64  `json:"values,omitempty"`
-	Errors           []string            `json:"errors,omitempty"`
-	EscrowID         string              `json:"escrow_id,omitempty"`
-	Nonce            *uint64             `json:"nonce,omitempty"`
-	State            *GatewayStateSizes  `json:"state,omitempty"`
-	StateUnavailable string              `json:"state_unavailable,omitempty"`
-	BuildInfo        []map[string]string `json:"build_info,omitempty"`
+	At        time.Time           `json:"at"`
+	Phase     string              `json:"phase"`
+	Target    string              `json:"target"`
+	Values    map[string]float64  `json:"values,omitempty"`
+	Errors    []string            `json:"errors,omitempty"`
+	EscrowID  string              `json:"escrow_id,omitempty"`
+	Nonce     *uint64             `json:"nonce,omitempty"`
+	BuildInfo []map[string]string `json:"build_info,omitempty"`
 	// Domain keeps the domainMetricPrefixes series, keyed name{label="v",...}.
 	Domain map[string]float64 `json:"domain,omitempty"`
 	// ChainPhase is the escrow's /v1/status chain_phase as the gateway sees it.
@@ -56,15 +54,9 @@ type ProcessMetricsSummary struct {
 }
 
 type EscrowMetricsSummary struct {
-	EscrowID           string             `json:"escrow_id"`
-	Samples            int                `json:"samples"`
-	FirstNonce         *uint64            `json:"first_nonce,omitempty"`
-	LastNonce          *uint64            `json:"last_nonce,omitempty"`
-	First              *GatewayStateSizes `json:"first,omitempty"`
-	Last               *GatewayStateSizes `json:"last,omitempty"`
-	MaxDiffs           int                `json:"max_diffs"`
-	MaxDiffBytes       int64              `json:"max_diff_bytes"`
-	MaxSignatureNonces int                `json:"max_signature_nonces"`
+	EscrowID   string  `json:"escrow_id"`
+	FirstNonce *uint64 `json:"first_nonce,omitempty"`
+	LastNonce  *uint64 `json:"last_nonce,omitempty"`
 }
 
 type MetricsSummary struct {
@@ -221,7 +213,7 @@ done
 
 func dockerProbe(ctx context.Context, dir, project, compose, service, executable, metricsURL string) (string, error) {
 	script := processProbe
-	if metricsURL != "" {
+	if metricsURL != probeProcessOnly {
 		script = `wget -q -T 3 -O - "$2" || exit 1
 ` + script
 	}
@@ -289,7 +281,7 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			if err != nil {
 				sample.Errors = append(sample.Errors, err.Error())
 			}
-			if service == "devshardctl" {
+			if service == gatewayService {
 				httpBody, httpErr := getMetricsHTTP(ctx, gatewayURL+"/metrics", apiKey)
 				if httpErr != nil {
 					sample.Errors = append(sample.Errors, httpErr.Error())
@@ -312,11 +304,7 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			add(sample)
 		}
 		wg.Add(1)
-		gatewayBinary := "devshardctl"
-		if cfg.Devshardctl.Binary == "gateway" {
-			gatewayBinary = "gateway"
-		}
-		go scrape("gateway", "devshardctl", gatewayBinary, "")
+		go scrape(gatewayService, gatewayService, gatewayExecutable, probeProcessOnly)
 		for _, host := range cfg.Hosts {
 			wg.Add(1)
 			go scrape(host.ID+"/devshardd", host.ID, "devshardd", fmt.Sprintf("http://127.0.0.1:%d/%s/metrics", config.DefaultHostPort, cfg.Versiond.VersionName))
@@ -332,41 +320,15 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 			for _, id := range ids {
 				base := scopedGatewayURL(gatewayURL, id)
 				sample := MetricsSample{At: time.Now().UTC(), Target: "escrow", EscrowID: id}
-				if cfg.Devshardctl.Binary == "gateway" {
-					sample.StateUnavailable = "standalone gateway does not expose legacy state-size counters"
-				} else {
-					sizes, err := fetchGatewayStateSizes(ctx, base, apiKey)
-					if err != nil {
-						sample.Errors = append(sample.Errors, err.Error())
-					} else {
-						sample.State = &sizes
-					}
-				}
-
 				statusBody, err := getMetricsHTTP(ctx, base+"/v1/status", apiKey)
 				if err != nil {
 					sample.Errors = append(sample.Errors, err.Error())
 				} else {
-					var status struct {
-						Nonce      *uint64 `json:"nonce"`
-						ChainPhase string  `json:"chain_phase"`
-						Devshards  []struct {
-							ID    string  `json:"id"`
-							Nonce *uint64 `json:"nonce"`
-						} `json:"devshards"`
-					}
-					if err := json.Unmarshal([]byte(statusBody), &status); err != nil {
+					nonce, chainPhase, err := parseStatus(statusBody)
+					if err != nil {
 						sample.Errors = append(sample.Errors, err.Error())
 					} else {
-						sample.Nonce, sample.ChainPhase = status.Nonce, status.ChainPhase
-						if sample.Nonce == nil {
-							for _, shard := range status.Devshards {
-								if shard.ID == id {
-									sample.Nonce = shard.Nonce
-									break
-								}
-							}
-						}
+						sample.Nonce, sample.ChainPhase = nonce, chainPhase
 					}
 				}
 				add(sample)
@@ -394,6 +356,24 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 		}
 	}()
 	return c, nil
+}
+
+// parseStatus reads the chain phase and the nonce of the single escrow the gateway lists under devshards.
+func parseStatus(body string) (*uint64, string, error) {
+	var status struct {
+		ChainPhase string `json:"chain_phase"`
+		Devshards  []struct {
+			Nonce uint64 `json:"nonce"`
+		} `json:"devshards"`
+	}
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
+		return nil, "", err
+	}
+	if len(status.Devshards) == 1 {
+		nonce := status.Devshards[0].Nonce
+		return &nonce, status.ChainPhase, nil
+	}
+	return nil, status.ChainPhase, nil
 }
 
 func newMetricsCollector(ctx context.Context, file *os.File, outputDir string, interval time.Duration) *metricsCollector {
@@ -425,16 +405,6 @@ func (c *metricsCollector) observe(sample MetricsSample) {
 		if s == nil {
 			s = &EscrowMetricsSummary{EscrowID: sample.EscrowID}
 			c.escrows[sample.EscrowID] = s
-		}
-		if sample.State != nil {
-			s.Samples++
-			if s.First == nil {
-				s.First = sample.State
-			}
-			s.Last = sample.State
-			s.MaxDiffs = max(s.MaxDiffs, sample.State.Diffs)
-			s.MaxDiffBytes = max(s.MaxDiffBytes, sample.State.DiffsBytes)
-			s.MaxSignatureNonces = max(s.MaxSignatureNonces, sample.State.SignatureNonces)
 		}
 		if sample.Nonce != nil {
 			if s.FirstNonce == nil {

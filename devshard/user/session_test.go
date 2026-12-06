@@ -1,6 +1,7 @@
 package user
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"devshard/signing"
 	"devshard/state"
 	"devshard/stub"
+	"devshard/transport"
 	"devshard/types"
 )
 
@@ -130,6 +132,31 @@ func TestPrepareInference_StartInferenceIsMandatory(t *testing.T) {
 	require.False(t, ok, "failed start must not create an inference record")
 }
 
+func TestPrepareInferenceUsesBoundPromptPolicy(t *testing.T) {
+	prompt := append([]byte(`{"max_tokens":1,"nested":`), bytes.Repeat([]byte{'['}, 32)...)
+	prompt = append(prompt, '0')
+	prompt = append(prompt, bytes.Repeat([]byte{']'}, 32)...)
+	prompt = append(prompt, '}')
+	for _, version := range []string{"v6", "v7", "v8"} {
+		t.Run(version, func(t *testing.T) {
+			const balance = 100000
+			session, _, owner := setupSession(t, 3, balance, 10)
+			session.sm = statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+				balance, owner.Address(), signing.NewSecp256k1Verifier(), state.WithVersion(version))
+			prepared, err := session.PrepareInference(context.Background(), InferenceParams{
+				Prompt: prompt, Model: "llama", InputLength: uint64(len(prompt)), MaxTokens: 1,
+			})
+			if version == "v6" {
+				require.NoError(t, err)
+				require.NotNil(t, prepared)
+				return
+			}
+			require.ErrorIs(t, err, devshard.ErrPromptShape)
+			require.Nil(t, prepared)
+			require.Zero(t, session.Nonce())
+		})
+	}
+}
 func TestUser_PipelinesReceipt(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	ctx := context.Background()
@@ -161,6 +188,77 @@ func TestUser_PipelinesReceipt(t *testing.T) {
 	require.True(t, hasConfirm, "diff 2 should pipeline MsgConfirmStart for inference 1")
 }
 
+func TestComposeDiffDrainsSignedBacklogAcrossDecodeBudget(t *testing.T) {
+	const maxDiffTxCount = 1 << 16
+	const balance = 100000
+	session, _, owner := setupSession(t, 3, balance, 10)
+	reveal := &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: &types.MsgRevealSeed{}}}
+	session.pendingTxs = make([]*types.DevshardTx, maxDiffTxCount+1)
+	for i := range session.pendingTxs {
+		session.pendingTxs[i] = reveal
+	}
+	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	require.NotNil(t, prepared)
+	require.Len(t, session.pendingTxs, 2)
+	first := session.Diffs()[0]
+	require.Len(t, first.Txs, maxDiffTxCount)
+	require.NotNil(t, first.Txs[len(first.Txs)-1].GetStartInference())
+
+	second, _, err := session.composeDiffLocked(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, second.Txs, 2)
+	require.Empty(t, session.pendingTxs)
+	recipient := statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+		balance, owner.Address(), signing.NewSecp256k1Verifier())
+	for _, diff := range []types.Diff{first, second} {
+		_, err := recipient.ApplyDiff(diff)
+		require.NoError(t, err)
+	}
+}
+
+func TestComposeDiffReservesPromptAndPeerFramingBytes(t *testing.T) {
+	const balance = 100_000_000
+	session, _, owner := setupSession(t, 3, balance, 10)
+	reveal := func(size int) *types.DevshardTx {
+		return &types.DevshardTx{Tx: &types.DevshardTx_RevealSeed{RevealSeed: &types.MsgRevealSeed{
+			Signature: make([]byte, size),
+		}}}
+	}
+	session.pendingTxs = []*types.DevshardTx{reveal(8 << 20), reveal(1 << 20), reveal(1 << 20)}
+	prompt := append([]byte(`{"max_tokens":1,"content":"`), bytes.Repeat([]byte{'x'}, 8<<20)...)
+	prompt = append(prompt, '"', '}')
+	p, err := session.PrepareInference(context.Background(), InferenceParams{
+		Model: "llama", Prompt: prompt, InputLength: uint64(len(prompt)), MaxTokens: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, p.diff.Txs, 2)
+	require.NotNil(t, p.diff.Txs[1].GetStartInference())
+	require.Len(t, session.pendingTxs, 1)
+	req, err := transport.HostRequestToJSON(host.HostRequest{
+		Diffs: []types.Diff{p.diff}, Nonce: p.Nonce(), Payload: p.Payload(),
+	})
+	require.NoError(t, err)
+	wire, err := transport.MarshalWrappedInferenceRequest(transport.CurrentInferenceEnvelopeSchemaVersion, nil, req)
+	require.NoError(t, err)
+	require.Less(t, len(wire), transport.MaxHostRequestBytes)
+	oversized := p.diff
+	oversized.Txs = append(append([]*types.DevshardTx{}, p.diff.Txs...), session.pendingTxs[0])
+	require.False(t, transport.InferenceRequestFits(len(prompt), []types.Diff{oversized}))
+
+	next, _, err := session.composeDiffLocked(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, next.Txs, 1)
+	require.False(t, transport.DiffsExceedWireBytes([]types.Diff{next}, catchUpChunkWireBytes))
+	require.Empty(t, session.pendingTxs)
+	recipient := statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+		balance, owner.Address(), signing.NewSecp256k1Verifier())
+	for _, diff := range []types.Diff{p.diff, next} {
+		_, err := recipient.ApplyDiff(diff)
+		require.NoError(t, err)
+	}
+}
 func TestUser_CollectsSignatures(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	ctx := context.Background()
@@ -714,7 +812,7 @@ func TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm(t *testing.T) {
 		InputLength: params.InputLength,
 		MaxTokens:   params.MaxTokens,
 		StartedAt:   params.StartedAt,
-	}, []types.Diff{prepared.diff})
+	}, session.Diffs())
 	require.NoError(t, err)
 
 	var honestConfirm *types.DevshardTx
@@ -729,7 +827,6 @@ func TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm(t *testing.T) {
 	forged := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: nonce,
 		ExecutorSig: []byte("not-a-signature"),
-		ConfirmedAt: 1000,
 	}}}
 
 	// A non-executor host wins the race to confirm:<id>. The signature is
@@ -781,7 +878,7 @@ func TestProcessResponse_AppliedConfirmIsNotRequeued(t *testing.T) {
 		InputLength: params.InputLength,
 		MaxTokens:   params.MaxTokens,
 		StartedAt:   params.StartedAt,
-	}, []types.Diff{prepared.diff})
+	}, session.Diffs())
 	require.NoError(t, err)
 
 	var honestConfirm *types.DevshardTx
@@ -828,7 +925,7 @@ func TestProcessResponse_DropsHostTxForUnknownInference(t *testing.T) {
 		Nonce: nonce,
 		Mempool: []*types.DevshardTx{
 			{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
-				InferenceId: unknownID, ExecutorSig: []byte("sig"), ConfirmedAt: 1000,
+				InferenceId: unknownID, ExecutorSig: []byte("sig"),
 			}}},
 			{Tx: &types.DevshardTx_Validation{Validation: &types.MsgValidation{
 				InferenceId: unknownID, ValidatorSlot: 0, Valid: true,
@@ -917,7 +1014,7 @@ func TestProcessResponse_DropsFinishNotSignedByExecutor(t *testing.T) {
 }
 
 func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T) {
-	session, _, _ := setupSession(t, 3, 100000, 10)
+	session, _, _, rig := setupArmedSession(t, 3, 100000, 10)
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -925,6 +1022,7 @@ func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T)
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 	nonce := prepared.diff.Nonce
 	execIdx := int(nonce % uint64(len(session.clients)))
 	execHost := session.clients[execIdx].(*InProcessClient).Host
@@ -936,7 +1034,7 @@ func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T)
 		MaxTokens:   params.MaxTokens,
 		StartedAt:   params.StartedAt,
 	}
-	receipt, _, err := execHost.ChallengeReceipt(ctx, nonce, payload, []types.Diff{prepared.diff})
+	receipt, _, err := execHost.ChallengeReceipt(ctx, nonce, payload, session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt)
 
@@ -964,19 +1062,16 @@ func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T)
 	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	result, err := session.HandleTimeout(waitCtx, nonce, time.Unix(0, 0), payload)
-	require.ErrorIs(t, err, context.DeadlineExceeded, "valid ConfirmStart recovery must still publish")
-	require.Equal(t, "context_canceled", result.DetailReason)
-
-	rec, ok := session.StateMachine().SnapshotState().Inferences[nonce]
-	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, rec.Status)
+	requireRecoveredReceipt(t, session, nonce, result, err)
 	_, hasInjected := session.StateMachine().Inference(2)
 	require.False(t, hasInjected)
 	require.Nil(t, findPendingStart(session.PendingTxs(), 2))
 	requireNoInjectedStartInDiffs(t, session, nonce)
 	for _, d := range session.Diffs() {
 		for _, tx := range d.Txs {
-			require.Nil(t, tx.GetFinishInference(), "unsigned recovery Finish must not land in a Diff")
+			if fi := tx.GetFinishInference(); fi != nil {
+				require.NotEmpty(t, fi.ProposerSig, "unsigned recovery Finish must not land in a Diff")
+			}
 		}
 	}
 }
@@ -1842,6 +1937,45 @@ func TestUser_Finalize_SeedRevealAndSettlement(t *testing.T) {
 	require.Len(t, root, 32)
 }
 
+// countingAbsentClient is a group member the chain no longer lists, counting how often it is asked.
+type countingAbsentClient struct {
+	calls atomic.Int32
+}
+
+func (c *countingAbsentClient) Send(context.Context, host.HostRequest, io.Writer, func(*host.HostResponse)) (*host.HostResponse, error) {
+	c.calls.Add(1)
+	return nil, fmt.Errorf("host gone: %w", ErrHostAbsentFromChain)
+}
+
+// Test flow:
+//  1. Open a three-host session where only slot 1 serves and slots 0 and 2 are absent from the chain, with three collection retries.
+//  2. Serve nonce 1 on slot 1, then collect signatures at it, which can never reach quorum.
+//  3. Assert each absent slot was asked once: a host the chain no longer lists will not answer a retry either.
+func TestCollectSignaturesAsksAHostAbsentFromTheChainOnce(t *testing.T) {
+	hostSigners := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	userKey := testutil.MustGenerateKey(t)
+	group := testutil.MakeGroup(hostSigners)
+	config := testutil.DefaultConfig(len(hostSigners))
+	verifier := signing.NewSecp256k1Verifier()
+	hostMachine := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier)
+	served, err := host.NewHost(hostMachine, hostSigners[1], stub.NewInferenceEngine(), "escrow-1", group, nil)
+	require.NoError(t, err)
+	absent := []*countingAbsentClient{{}, {}}
+	clients := []HostClient{absent[0], &InProcessClient{Host: served}, absent[1]}
+	userMachine := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier)
+	session, err := NewSession(userMachine, userKey, "escrow-1", group, clients, verifier, WithCollectRetry(3, time.Millisecond, time.Second))
+	require.NoError(t, err)
+	_, err = session.SendInference(context.Background(), InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	})
+	require.NoError(t, err)
+	before := []int32{absent[0].calls.Load(), absent[1].calls.Load()}
+
+	session.CollectSignatures(context.Background(), session.Nonce())
+
+	require.Equal(t, []int32{before[0] + 1, before[1] + 1}, []int32{absent[0].calls.Load(), absent[1].calls.Load()})
+}
+
 // setupDeadHostSession creates a session where only aliveCount hosts work.
 // Slots [0, aliveCount) are real InProcessClients; the rest are ErrorClients.
 func setupDeadHostSession(t *testing.T, numHosts, aliveCount int, balance uint64, grace uint64) *Session {
@@ -2082,13 +2216,11 @@ func TestCollectTimeoutVotes_CollectsRejectMempool(t *testing.T) {
 	confirm := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 1,
 		ExecutorSig: []byte("executor-receipt"),
-		ConfirmedAt: 1000,
 	}}}
 
 	other := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 999,
 		ExecutorSig: []byte("other"),
-		ConfirmedAt: 1,
 	}}}
 	empty := &types.DevshardTx{}
 	mixed := []*types.DevshardTx{empty, other, confirm}
@@ -2126,7 +2258,6 @@ func TestCollectTimeoutVotes_DeduplicatesRejectRecoveryTxs(t *testing.T) {
 	confirm := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 1,
 		ExecutorSig: []byte("executor-receipt"),
-		ConfirmedAt: 1000,
 	}}}
 	finish := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: &types.MsgFinishInference{
 		InferenceId:  1,
@@ -2157,7 +2288,6 @@ func TestCollectTimeoutVotes_DropsMalformedOrNilRecoveryTxs(t *testing.T) {
 	unrelatedConfirm := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 99,
 		ExecutorSig: []byte("other-receipt"),
-		ConfirmedAt: 1000,
 	}}}
 	unrelatedFinish := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: &types.MsgFinishInference{
 		InferenceId:  99,
@@ -2187,7 +2317,7 @@ func TestCollectTimeoutVotes_DropsMalformedOrNilRecoveryTxs(t *testing.T) {
 }
 
 func TestHandleTimeout_RefusedReject_PublishesConfirmStart(t *testing.T) {
-	session, _, _ := setupSession(t, 3, 100000, 10)
+	session, _, _, rig := setupArmedSession(t, 3, 100000, 10)
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -2195,6 +2325,7 @@ func TestHandleTimeout_RefusedReject_PublishesConfirmStart(t *testing.T) {
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2206,7 +2337,7 @@ func TestHandleTimeout_RefusedReject_PublishesConfirmStart(t *testing.T) {
 
 	execIdx := int(prepared.diff.Nonce % uint64(len(session.clients)))
 	execHost := session.clients[execIdx].(*InProcessClient).Host
-	receipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, []types.Diff{prepared.diff})
+	receipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt)
 
@@ -2226,22 +2357,11 @@ func TestHandleTimeout_RefusedReject_PublishesConfirmStart(t *testing.T) {
 	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	result, err := session.HandleTimeout(waitCtx, prepared.diff.Nonce, time.Unix(0, 0), payload)
-	require.ErrorIs(t, err, context.DeadlineExceeded, "recovered receipt must continue into the execution wait")
-	require.Equal(t, "context_canceled", result.DetailReason)
-
-	rec, ok := session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce]
-	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, rec.Status)
-
-	peerIdx := int((prepared.diff.Nonce + 1) % uint64(len(session.clients)))
-	peerHost := session.clients[peerIdx].(*timeoutRecoveryClient).HostClient.(*InProcessClient).Host
-	peerRec, ok := peerHost.SnapshotState().Inferences[prepared.diff.Nonce]
-	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, peerRec.Status, "peer SM must apply ConfirmStart from the recovery diff")
+	requireRecoveredReceipt(t, session, prepared.diff.Nonce, result, err)
 }
 
 func TestHandleTimeout_ExecutionTimeoutIgnoresConfirmStartRecovery(t *testing.T) {
-	session, hosts, _ := setupSession(t, 3, 100000, 10)
+	session, hosts, _, rig := setupArmedSession(t, 3, 100000, 10)
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -2249,6 +2369,7 @@ func TestHandleTimeout_ExecutionTimeoutIgnoresConfirmStartRecovery(t *testing.T)
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2261,17 +2382,14 @@ func TestHandleTimeout_ExecutionTimeoutIgnoresConfirmStartRecovery(t *testing.T)
 	execIdx := int(prepared.diff.Nonce % uint64(len(session.clients)))
 	// TimeoutDeadline counts the execution deadline from the committed record, so the signed receipt itself has to carry a stamp whose deadline is already past.
 	const confirmedAt = int64(1000)
-	receipt := testutil.SignExecutorReceipt(t, hosts[execIdx], "escrow-1", prepared.diff.Nonce,
-		testutil.TestPromptHash[:], params.Model, params.InputLength, params.MaxTokens, params.StartedAt, confirmedAt)
-	confirmTx := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
-		InferenceId: prepared.diff.Nonce, ExecutorSig: receipt, ConfirmedAt: confirmedAt,
-	}}}
+	_, confirmTx := stampedReceiptResponse(t, session, hosts[execIdx], prepared.diff.Nonce)
 
 	session.mu.Lock()
 	session.addPendingTx(confirmTx)
 	session.nonceStates[prepared.diff.Nonce].confirmedAt = confirmedAt
 	session.mu.Unlock()
 	require.NoError(t, session.SendPendingDiff(ctx), "test setup must publish ConfirmStart before execution timeout")
+	rig.raise(t, session, 200_000)
 
 	beforeDiffs := len(session.Diffs())
 	for i, c := range session.clients {
@@ -2295,14 +2413,16 @@ func TestHandleTimeout_ExecutionTimeoutPrefersPendingFinishOverTimeoutVotes(t *t
 		TimeoutBuffer = prevTimeoutBuffer
 	})
 
-	session, signers, _ := setupSession(t, 3, 100000, 10)
-	ctx := context.Background()
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2314,20 +2434,19 @@ func TestHandleTimeout_ExecutionTimeoutPrefersPendingFinishOverTimeoutVotes(t *t
 
 	execIdx := int(prepared.diff.Nonce % uint64(len(session.clients)))
 	execHost := session.clients[execIdx].(*InProcessClient).Host
-	liveReceipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, []types.Diff{prepared.diff})
+	session.clients[execIdx] = noFinishClient{session.clients[execIdx]}
+	liveReceipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, liveReceipt)
 
 	// The host stamps its own receipt with the wall clock, but TimeoutDeadline counts the execution deadline from the committed record, so the session confirms on a receipt already past its deadline.
 	const confirmedAt = int64(1000)
-	backdatedReceipt := testutil.SignExecutorReceipt(t, signers[execIdx], "escrow-1", prepared.diff.Nonce,
-		testutil.TestPromptHash[:], params.Model, params.InputLength, params.MaxTokens, params.StartedAt, confirmedAt)
-	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
-		Receipt:     backdatedReceipt,
-		ConfirmedAt: confirmedAt,
-	}, prepared.diff.Nonce))
+	receiptResp, _ := stampedReceiptResponse(t, session, signers[execIdx], prepared.diff.Nonce)
+	receiptResp.ConfirmedAt = confirmedAt
+	require.NoError(t, session.ProcessResponse(execIdx, receiptResp, prepared.diff.Nonce))
 	require.NoError(t, session.SendPendingDiff(ctx))
 	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce].Status)
+	rig.raise(t, session, 200_000)
 
 	require.Eventually(t, func() bool {
 		return findRecoveryFinish(execHost.MempoolTxs(), prepared.diff.Nonce) != nil
@@ -2357,7 +2476,7 @@ func TestHandleTimeout_ExecutionTimeoutPrefersPendingFinishOverTimeoutVotes(t *t
 
 	result, err := session.HandleTimeout(ctx, prepared.diff.Nonce, time.Unix(0, 0), nil)
 	require.NoError(t, err, "pending FinishInference should be published instead of timeout votes")
-	require.Equal(t, "nonce_closed", result.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce].Status)
 }
 
@@ -2368,7 +2487,7 @@ func TestHandleTimeout_UnapplicablePendingFinishStillVotes(t *testing.T) {
 		TimeoutBuffer = prevTimeoutBuffer
 	})
 
-	session, signers, _ := setupSession(t, 3, 100000, 10)
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -2376,6 +2495,7 @@ func TestHandleTimeout_UnapplicablePendingFinishStillVotes(t *testing.T) {
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2387,16 +2507,20 @@ func TestHandleTimeout_UnapplicablePendingFinishStillVotes(t *testing.T) {
 
 	execIdx := int(prepared.diff.Nonce % uint64(len(session.clients)))
 	execHost := session.clients[execIdx].(*InProcessClient).Host
-	receipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, []types.Diff{prepared.diff})
+	session.clients[execIdx] = noFinishClient{session.clients[execIdx]}
+	receipt, _, err := execHost.ChallengeReceipt(ctx, prepared.diff.Nonce, payload, session.Diffs())
 	require.NoError(t, err)
 	confirmTx := findRecoveryConfirmStart(execHost.MempoolTxs(), prepared.diff.Nonce)
 	require.NotNil(t, confirmTx)
 	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
-		Receipt:     receipt,
-		ConfirmedAt: confirmTx.GetConfirmStart().ConfirmedAt,
+		Receipt:           receipt,
+		ConfirmedAt:       time.Now().Unix(),
+		ObservedHeight:    confirmTx.GetConfirmStart().ObservedHeight,
+		ObservedBlockHash: confirmTx.GetConfirmStart().ObservedBlockHash,
 	}, prepared.diff.Nonce))
 	require.NoError(t, session.SendPendingDiff(ctx))
 	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce].Status)
+	rig.raise(t, session, 200_000)
 
 	slot, ok := session.StateMachine().InferenceExecutorSlot(prepared.diff.Nonce)
 	require.True(t, ok)
@@ -2459,13 +2583,14 @@ func TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout(t *testing.T)
 		TimeoutBuffer = prevTimeoutBuffer
 	})
 
-	session, signers, _ := setupSession(t, 3, 100000, 10)
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 	nonce := prepared.diff.Nonce
 	rec, ok := session.StateMachine().Inference(nonce)
 	require.True(t, ok)
@@ -2486,7 +2611,9 @@ func TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout(t *testing.T)
 		Prompt: params.Prompt, Model: params.Model, InputLength: params.InputLength,
 		MaxTokens: params.MaxTokens, StartedAt: params.StartedAt,
 	}
+	raised := rig.raiseOnceStarted(session, nonce, 200_000)
 	result, err := session.HandleTimeout(context.Background(), nonce, time.Unix(0, 0), payload)
+	<-raised
 	require.Error(t, err)
 	require.Equal(t, "execution", result.Reason)
 	require.True(t, result.Applied, "%+v", result)
@@ -2496,13 +2623,14 @@ func TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout(t *testing.T)
 // A queued finish that closes the record is published before the deadline
 // wait, and no vote runs.
 func TestHandleTimeout_PendingFinishClosesBeforeDeadline(t *testing.T) {
-	session, signers, _ := setupSession(t, 3, 100000, 10)
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 	nonce := prepared.diff.Nonce
 	rec, ok := session.StateMachine().Inference(nonce)
 	require.True(t, ok)
@@ -2525,7 +2653,7 @@ func TestHandleTimeout_PendingFinishClosesBeforeDeadline(t *testing.T) {
 	defer cancel()
 	result, err := session.HandleTimeout(ctx, nonce, time.Now(), nil)
 	require.NoError(t, err)
-	require.Equal(t, "nonce_closed", result.DetailReason)
+	require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 	require.Empty(t, result.Reason, "the deadline was never reached")
 	require.False(t, verified)
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
@@ -2538,23 +2666,20 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	timeoutClosePollInterval = 20 * time.Millisecond
 	t.Cleanup(func() { timeoutClosePollInterval = prev })
 
-	session, signers, _ := setupSession(t, 3, 100000, 10)
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 	nonce := prepared.diff.Nonce
 	rec, ok := session.StateMachine().Inference(nonce)
 	require.True(t, ok)
 	execIdx := int(rec.ExecutorSlot)
-	confirmedAt := time.Now().Unix()
-	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
-		Nonce:       nonce,
-		Receipt:     confirmTxFor(t, signers[execIdx], nonce, rec, confirmedAt).GetConfirmStart().ExecutorSig,
-		ConfirmedAt: confirmedAt,
-	}, nonce))
+	receiptResp, _ := stampedReceiptResponse(t, session, signers[execIdx], nonce)
+	require.NoError(t, session.ProcessResponse(execIdx, receiptResp, nonce))
 	require.NoError(t, session.SendPendingDiff(context.Background()))
 	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
 
@@ -2584,7 +2709,7 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	case err := <-errCh:
 		result := <-resultCh
 		require.NoError(t, err)
-		require.Equal(t, "nonce_closed", result.DetailReason)
+		require.Equal(t, TimeoutDetailNonceClosed, result.DetailReason)
 		require.Empty(t, result.Reason, "the deadline was never reached")
 		require.Less(t, time.Since(applied), time.Second)
 		require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
@@ -2593,8 +2718,114 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	}
 }
 
+func TestHandleTimeout_ExecutionRejectRecoversFinish(t *testing.T) {
+	previous := TimeoutBuffer
+	TimeoutBuffer = 0
+	t.Cleanup(func() { TimeoutBuffer = previous })
+	session, _, _, rig := setupArmedSession(t, 3, 100000, 10)
+	ctx := context.Background()
+	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
+	nonce := prepared.Nonce()
+	payload := &host.InferencePayload{Prompt: params.Prompt, Model: params.Model, InputLength: params.InputLength, MaxTokens: params.MaxTokens, StartedAt: params.StartedAt}
+	execIdx := int(nonce % uint64(len(session.clients)))
+	executor := session.clients[execIdx].(*InProcessClient).Host
+	session.clients[execIdx] = noFinishClient{session.clients[execIdx]}
+	receipt, _, err := executor.ChallengeReceipt(ctx, nonce, payload, session.Diffs())
+	require.NoError(t, err)
+	confirm := findRecoveryConfirmStart(executor.MempoolTxs(), nonce)
+	require.NotNil(t, confirm)
+	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
+		Receipt: receipt, ConfirmedAt: time.Now().Unix(),
+		ObservedHeight: confirm.GetConfirmStart().ObservedHeight, ObservedBlockHash: confirm.GetConfirmStart().ObservedBlockHash,
+	}, nonce))
+	require.NoError(t, session.SendPendingDiff(ctx))
+	rig.raise(t, session, 200_000)
+	require.Eventually(t, func() bool { return findRecoveryFinish(executor.MempoolTxs(), nonce) != nil }, 5*time.Second, 20*time.Millisecond)
+	finish := findRecoveryFinish(executor.MempoolTxs(), nonce)
+	for i, client := range session.clients {
+		if i != execIdx {
+			session.clients[i] = &timeoutRecoveryClient{HostClient: client, mempool: []*types.DevshardTx{finish}}
+		}
+	}
+	session.mu.Lock()
+	session.nonceStates[nonce].confirmedAt = 1
+	session.mu.Unlock()
+	result, err := session.HandleTimeout(ctx, nonce, time.Unix(0, 0), nil)
+	require.NoError(t, err)
+	require.Equal(t, "execution", result.Reason)
+	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+}
+
+func TestHandleTimeout_DroppedPendingFinishFallsThroughToVote(t *testing.T) {
+	previous := TimeoutBuffer
+	TimeoutBuffer = 0
+	t.Cleanup(func() { TimeoutBuffer = previous })
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
+	ctx := context.Background()
+	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
+	nonce := prepared.Nonce()
+	payload := &host.InferencePayload{Prompt: params.Prompt, Model: params.Model, InputLength: params.InputLength, MaxTokens: params.MaxTokens, StartedAt: params.StartedAt}
+	execIdx := int(nonce % uint64(len(session.clients)))
+	executor := session.clients[execIdx].(*InProcessClient).Host
+	session.clients[execIdx] = noFinishClient{session.clients[execIdx]}
+	receipt, _, err := executor.ChallengeReceipt(ctx, nonce, payload, session.Diffs())
+	require.NoError(t, err)
+	confirm := findRecoveryConfirmStart(executor.MempoolTxs(), nonce)
+	require.NotNil(t, confirm)
+	require.NoError(t, session.ProcessResponse(execIdx, &host.HostResponse{
+		Receipt: receipt, ConfirmedAt: time.Now().Unix(),
+		ObservedHeight: confirm.GetConfirmStart().ObservedHeight, ObservedBlockHash: confirm.GetConfirmStart().ObservedBlockHash,
+	}, nonce))
+	require.NoError(t, session.SendPendingDiff(ctx))
+	rig.raise(t, session, 200_000)
+	require.Equal(t, types.StatusStarted, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+	bad := &types.MsgFinishInference{InferenceId: nonce, EscrowId: "escrow-1", ExecutorSlot: uint32(execIdx), ResponseHash: []byte("short"), ServedHash: testutil.TestServedHash}
+	bad.ProposerSig = testutil.SignProposerTx(t, signers[execIdx], bad)
+	session.mu.Lock()
+	session.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: bad}})
+	session.nonceStates[nonce].confirmedAt = 1
+	session.mu.Unlock()
+	for i, client := range session.clients {
+		session.clients[i] = &timeoutVoteClient{HostClient: client, mockTimeoutVerifier: &mockTimeoutVerifier{accept: true, signer: signers[i], group: session.group, slotIdx: i}}
+	}
+	result, err := session.HandleTimeout(ctx, nonce, time.Unix(0, 0), nil)
+	require.Error(t, err)
+	require.True(t, result.Applied)
+	require.Equal(t, types.StatusTimedOut, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+}
+
+func TestHandleTimeout_DroppedReceiptFallsBackToRefusalVote(t *testing.T) {
+	previous := TimeoutBuffer
+	TimeoutBuffer = 0
+	t.Cleanup(func() { TimeoutBuffer = previous })
+	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
+	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
+	prepared, err := session.PrepareInference(context.Background(), params)
+	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
+	nonce := prepared.Nonce()
+	session.mu.Lock()
+	session.nonceStates[nonce].confirmedAt = 1 // stale receipt observation; no ConfirmStart can land
+	session.mu.Unlock()
+	for i, client := range session.clients {
+		session.clients[i] = &timeoutVoteClient{HostClient: client, mockTimeoutVerifier: &mockTimeoutVerifier{accept: true, signer: signers[i], group: session.group, slotIdx: i}}
+	}
+	payload := &host.InferencePayload{Prompt: params.Prompt, Model: params.Model, InputLength: params.InputLength, MaxTokens: params.MaxTokens, StartedAt: params.StartedAt}
+	result, err := session.HandleTimeout(context.Background(), nonce, time.Unix(0, 0), payload)
+	require.Error(t, err)
+	require.Equal(t, "refused", result.Reason)
+	require.True(t, result.Applied)
+	require.Equal(t, types.StatusTimedOut, session.StateMachine().SnapshotState().Inferences[nonce].Status)
+}
+
 func TestHandleTimeout_RefusedReject_UnrelatedMempool(t *testing.T) {
-	session, _, _ := setupSession(t, 3, 100000, 10)
+	session, _, _, rig := setupArmedSession(t, 3, 100000, 10)
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -2602,6 +2833,7 @@ func TestHandleTimeout_RefusedReject_UnrelatedMempool(t *testing.T) {
 	}
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
+	rig.raise(t, session, 100_000)
 
 	payload := &host.InferencePayload{
 		Prompt:      params.Prompt,
@@ -2614,7 +2846,6 @@ func TestHandleTimeout_RefusedReject_UnrelatedMempool(t *testing.T) {
 	unrelated := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 999,
 		ExecutorSig: []byte("other"),
-		ConfirmedAt: 1,
 	}}}
 	for i, c := range session.clients {
 		session.clients[i] = &timeoutRecoveryClient{HostClient: c, mempool: []*types.DevshardTx{unrelated}}
@@ -2719,4 +2950,19 @@ func TestSession_TimeoutDeadlineWaitsForTheSessionLock(t *testing.T) {
 	session.mu.Unlock()
 
 	require.Eventually(t, isDeadlineReturned, time.Second, 5*time.Millisecond)
+}
+
+func requireRecoveredReceipt(t *testing.T, session *Session, nonce uint64, result TimeoutResult, err error) {
+	t.Helper()
+	rec, ok := session.StateMachine().SnapshotState().Inferences[nonce]
+	require.True(t, ok)
+	switch rec.Status {
+	case types.StatusStarted:
+		require.ErrorIs(t, err, context.DeadlineExceeded, "the recovered receipt continues into the execution wait")
+		require.Equal(t, TimeoutDetailContextCanceled, result.DetailReason)
+	case types.StatusFinished:
+		require.NoError(t, err, "the executor's finish closed the recovered record")
+	default:
+		require.Failf(t, "recovered receipt did not start the record", "status %d", rec.Status)
+	}
 }

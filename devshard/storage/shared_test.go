@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"sort"
 	"testing"
 
@@ -11,6 +12,52 @@ import (
 )
 
 const storageTestVersion = "v1"
+
+func overLimitStoredDiff(t *testing.T) []byte {
+	t.Helper()
+	tx := &types.DevshardTx{Tx: &types.DevshardTx_ErrorMiss{ErrorMiss: &types.MsgErrorMiss{
+		Votes: make([]*types.ErrorMissVote, types.MaxGroupSize+1),
+	}}}
+	raw, err := proto.Marshal(&types.DiffContent{Txs: []*types.DevshardTx{tx}})
+	require.NoError(t, err)
+	return raw
+}
+
+func TestSQLiteStoredDiffReportsDecodeLimitAsCorruption(t *testing.T) {
+	store := newTestSQLite(t)
+	require.NoError(t, store.CreateSession(defaultParams()))
+	pool, _, err := store.poolFor("escrow-1")
+	require.NoError(t, err)
+	_, err = pool.writeDB.Exec(
+		`INSERT INTO diffs (escrow_id, nonce, txs_proto, created_at) VALUES (?, ?, ?, ?)`,
+		"escrow-1", 17, overLimitStoredDiff(t), 1,
+	)
+	require.NoError(t, err)
+	_, err = store.GetDiffs("escrow-1", 17, 17)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+	require.ErrorContains(t, err, "corrupt diff row at nonce 17")
+	_, err = store.GetDiffWires("escrow-1", 17, 17)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+	require.ErrorContains(t, err, "corrupt diff row at nonce 17")
+}
+
+func TestPostgresStoredDiffReportsDecodeLimitAsCorruption(t *testing.T) {
+	store := newTestPostgres(t)
+	params := defaultParams()
+	require.NoError(t, store.CreateSession(params))
+	require.NoError(t, store.AppendDiff(params.EscrowID, makeDiffRecord(1)))
+	_, err := store.pool.Exec(context.Background(),
+		`UPDATE devshard_diffs SET txs_proto = $1 WHERE epoch_id = $2 AND escrow_id = $3 AND nonce = 1`,
+		overLimitStoredDiff(t), params.EpochID, params.EscrowID,
+	)
+	require.NoError(t, err)
+	_, err = store.GetDiffs(params.EscrowID, 1, 1)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+	require.ErrorContains(t, err, "corrupt diff row at nonce 1")
+	_, err = store.GetDiffWires(params.EscrowID, 1, 1)
+	require.ErrorIs(t, err, types.ErrDecodeLimit)
+	require.ErrorContains(t, err, "corrupt diff row at nonce 1")
+}
 
 func makeDiffRecord(nonce uint64) types.DiffRecord {
 	return types.DiffRecord{
@@ -425,25 +472,25 @@ func runSealedInferenceBatchInsert(t *testing.T, store Storage) {
 	require.NoError(t, store.CreateSession(defaultParams()))
 
 	rich := InferenceRow{
-		InferenceID:        7,
-		SealedNonce:        11,
-		ObsPresent:         true,
-		SealedStatus:       3,
-		SealedExecutorSlot: 2,
-		SealedVotesValid:   4,
-		SealedVotesInvalid: 1,
-		SealedValidatedBy:  []byte{0x0f, 0xf0},
-		SealedModel:        "llama",
-		SealedPromptHash:   []byte("prompt"),
-		SealedResponseHash: []byte("response"),
-		SealedInputLength:  100,
-		SealedMaxTokens:    50,
-		SealedInputTokens:  10,
-		SealedOutputTokens: 20,
-		SealedReservedCost: 150,
-		SealedActualCost:   30,
-		SealedStartedAt:    1000,
-		SealedConfirmedAt:  2000,
+		InferenceID:             7,
+		SealedNonce:             11,
+		ObsPresent:              true,
+		SealedStatus:            3,
+		SealedExecutorSlot:      2,
+		SealedVotesValid:        4,
+		SealedVotesInvalid:      1,
+		SealedValidatedBy:       []byte{0x0f, 0xf0},
+		SealedModel:             "llama",
+		SealedPromptHash:        []byte("prompt"),
+		SealedResponseHash:      []byte("response"),
+		SealedInputLength:       100,
+		SealedMaxTokens:         50,
+		SealedInputTokens:       10,
+		SealedOutputTokens:      20,
+		SealedReservedCost:      150,
+		SealedActualCost:        30,
+		SealedStartedAtHeight:   1000,
+		SealedConfirmedAtHeight: 2000,
 	}
 	bare := InferenceRow{InferenceID: 8, SealedNonce: 12}
 	require.NoError(t, store.InsertSealedInference("escrow-1", InferenceRow{InferenceID: 8, SealedNonce: 1}))

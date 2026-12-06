@@ -11,9 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/productscience/inference/x/inference/calculations"
 	"google.golang.org/protobuf/proto"
-
-	"common/completionapi"
 
 	"common/chainoracle/blocks"
 	"devshard"
@@ -186,7 +185,8 @@ type Host struct {
 	maxNonce devshard.MaxNonceProvider // nil = do not enforce
 
 	// oracle is optional mainnet height source. LatestHeight returns ErrNoChainOracle when nil.
-	oracle blocks.BlockOracle
+	oracle            blocks.BlockOracle
+	evidenceDeferrals evidenceDeferrals
 
 	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
 	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
@@ -671,7 +671,7 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	if diffsApplied {
 		lastAppliedTxs = req.Diffs[len(req.Diffs)-1].Txs
 	}
-	newlyApplied, err := h.applyDiffsLocked(ctx, req.Diffs)
+	newlyApplied, err := h.applyDiffsAwaitingHeadersLocked(ctx, req.Diffs)
 	if err != nil {
 		h.mu.Unlock()
 		if errors.Is(err, types.ErrNonceLimitExceeded) {
@@ -993,24 +993,20 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 // MsgConfirmStart queued in the mempool. A receipt this host already queued is
 // returned as is, so every retry hands out the same bytes: whichever copy lands
 // in a diff, RemoveIncluded clears the queued one. Otherwise it signs a new
-// receipt with a wall-clock confirmed_at and the reference stamp for
-// inferenceID, and queues it. Caller must hold h.mu.
+// receipt stamped with the height-sync floor as of inferenceID, and queues it.
+// Caller must hold h.mu.
 func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord, hdr *blocks.Header, hdrErr error) (*types.MsgConfirmStart, error) {
 	if queued := h.mempool.QueuedConfirmStart(inferenceID); queued != nil {
 		return queued, nil
 	}
-	confirmedAt := time.Now().Unix()
-	obsH, obsHash := headerStamp(hdr, hdrErr)
-	obsH, obsHash = h.referenceStamp(inferenceID, obsH, obsHash)
+	obsH, obsHash := state.StartStamp(&rec)
 	receiptData, err := proto.Marshal(&types.ExecutorReceiptContent{
 		InferenceId:       inferenceID,
 		PromptHash:        rec.PromptHash,
 		Model:             rec.Model,
 		InputLength:       rec.InputLength,
 		MaxTokens:         rec.MaxTokens,
-		StartedAt:         rec.StartedAt,
 		EscrowId:          h.escrowID,
-		ConfirmedAt:       confirmedAt,
 		ObservedHeight:    obsH,
 		ObservedBlockHash: obsHash,
 	})
@@ -1024,7 +1020,6 @@ func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord,
 	confirm := &types.MsgConfirmStart{
 		InferenceId:       inferenceID,
 		ExecutorSig:       sig,
-		ConfirmedAt:       confirmedAt,
 		ObservedHeight:    obsH,
 		ObservedBlockHash: obsHash,
 	}
@@ -1045,7 +1040,7 @@ func (h *Host) findDiff(diffs []types.Diff, nonce uint64) *types.Diff {
 }
 
 // signReceipt verifies the payload and signs the executor receipt (sync, under mutex).
-// Returns the receipt sig, confirmed_at timestamp, and an ExecuteRequest if this host is the executor.
+// Returns the receipt sig, the local time it was handed out, and an ExecuteRequest if this host is the executor.
 // A reconnect does not get the body here: resolveStoredResponse loads it from payload storage.
 //
 // Authorization comes from applied escrow state for req.Nonce, not from MsgStartInference
@@ -1087,7 +1082,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	}
 
 	// Verify payload against the applied record (not unverified request-diff fields).
-	if err := VerifyPayload(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, rec.StartedAt); err != nil {
+	if err := VerifyPayloadForSession(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, h.sm.ProtocolVersion()); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
 
@@ -1124,7 +1119,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	if err != nil {
 		return nil, 0, nil, nil, outcome, err
 	}
-	sig, confirmedAt := confirm.ExecutorSig, confirm.ConfirmedAt
+	sig, confirmedAt := confirm.ExecutorSig, time.Now().Unix()
 	outcome.observedHeight = confirm.ObservedHeight
 	outcome.observedHash = confirm.ObservedBlockHash
 
@@ -2125,12 +2120,16 @@ func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 // VerifyPayload checks that an InferencePayload matches the expected on-chain fields
 // and that those accounting fields cover the actual prompt workload.
 // Used by both executor (signReceipt) and verifier (VerifyRefusedTimeout) paths.
-func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64, startedAt int64) error {
-	hash, err := devshard.CanonicalPromptHash(p.Prompt)
+func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64) error {
+	return VerifyPayloadForSession(p, promptHash, model, inputLength, maxTokens, "")
+}
+
+func VerifyPayloadForSession(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64, version string) error {
+	prompt, err := devshard.InspectPromptCommitment(p.Prompt, types.EnforcesPromptShape(version))
 	if err != nil {
-		return fmt.Errorf("%w: %v", types.ErrPromptHashMismatch, err)
+		return fmt.Errorf("%w: %w", types.ErrPromptHashMismatch, err)
 	}
-	if !bytes.Equal(hash, promptHash) {
+	if !bytes.Equal(prompt.Hash, promptHash) {
 		return types.ErrPromptHashMismatch
 	}
 	if p.InputLength != inputLength {
@@ -2139,13 +2138,10 @@ func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLe
 	if p.MaxTokens != maxTokens {
 		return fmt.Errorf("%w: max_tokens %d vs %d", types.ErrPayloadMismatch, p.MaxTokens, maxTokens)
 	}
-	if p.StartedAt != startedAt {
-		return fmt.Errorf("%w: started_at %d vs %d", types.ErrPayloadMismatch, p.StartedAt, startedAt)
-	}
 	if p.Model != model {
 		return fmt.Errorf("%w: model %s vs %s", types.ErrPayloadMismatch, p.Model, model)
 	}
-	if err := verifyPayloadWorkload(p); err != nil {
+	if err := verifyPayloadWorkload(p, prompt); err != nil {
 		return err
 	}
 	return nil
@@ -2154,14 +2150,17 @@ func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLe
 // verifyPayloadWorkload binds signed accounting fields to the prompt body the
 // executor will run: input_length must equal prompt byte length (gateway
 // convention), and declared max_tokens must cover the effective body limit.
-func verifyPayloadWorkload(p *InferencePayload) error {
+func verifyPayloadWorkload(p *InferencePayload, prompt devshard.PromptCommitment) error {
 	promptLen := uint64(len(p.Prompt))
 	if p.InputLength != promptLen {
 		return fmt.Errorf("%w: input_length %d != prompt bytes %d", types.ErrPayloadMismatch, p.InputLength, promptLen)
 	}
-	bodyMaxTokens, err := completionapi.EffectiveMaxTokens(p.Prompt)
-	if err != nil {
-		return fmt.Errorf("%w: prompt max_tokens: %v", types.ErrPayloadMismatch, err)
+	if !prompt.HasRequestShape {
+		return fmt.Errorf("%w: expected a prompt JSON object", types.ErrPayloadMismatch)
+	}
+	bodyMaxTokens := uint64(calculations.DefaultMaxTokens)
+	if prompt.TokenLimit != nil {
+		bodyMaxTokens = *prompt.TokenLimit
 	}
 	if bodyMaxTokens > p.MaxTokens {
 		return fmt.Errorf("%w: prompt max_tokens %d exceeds declared %d", types.ErrPayloadMismatch, bodyMaxTokens, p.MaxTokens)

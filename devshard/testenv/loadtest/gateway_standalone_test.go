@@ -13,21 +13,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Test flow: accept both inference wire formats without losing the start time
-// used to judge stuck work; reject duplicate nonces rather than hide records.
+// The V7 debug list carries block time in milliseconds; the pending judge uses seconds.
 func TestStandaloneInferenceWireFormat(t *testing.T) {
-	for _, raw := range []string{
-		`{"inferences":{"7":{"status":"started","started_at":123,"executor_slot":2}}}`,
-		`{"inferences":[{"nonce":7,"status":"started","record":{"status":1,"started_at":123,"executor_slot":2}}]}`,
-	} {
-		var body debugInferencesResponse
-		require.NoError(t, json.Unmarshal([]byte(raw), &body))
-		require.Equal(t, int64(123), body.Inferences["7"].StartedAt)
-		require.Equal(t, "started", body.Inferences["7"].Status)
-		require.Equal(t, uint32(2), body.Inferences["7"].ExecutorSlot)
-	}
-	var body debugInferencesResponse
-	require.ErrorContains(t, json.Unmarshal([]byte(`{"inferences":[{"nonce":7,"record":{}},{"nonce":7,"record":{}}]}`), &body), "duplicate")
+	records, err := decodeInferenceRecords(json.RawMessage(`[{"nonce":7,"status":"started","record":{"status":1,"started_at_time_ms":123000,"executor_slot":2}}]`))
+	require.NoError(t, err)
+	require.Equal(t, int64(123), records["7"].StartedAt)
+	require.Equal(t, "started", records["7"].Status)
+	require.Equal(t, uint32(2), records["7"].ExecutorSlot)
+	_, err = decodeInferenceRecords(json.RawMessage(`[{"nonce":7,"record":{}},{"nonce":7,"record":{}}]`))
+	require.ErrorContains(t, err, "duplicate")
 }
 
 // Test flow: the standalone API rejects legacy nested settings. Assert the
@@ -36,6 +30,7 @@ func TestStandaloneGatewaySettings(t *testing.T) {
 	s, err := LoadScenario(filepath.Join("scenarios", "poc-gateway-v7.yaml"))
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPut, r.Method)
 		require.Equal(t, "/v1/admin/settings", r.URL.Path)
 		require.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
 		var body map[string]any
@@ -77,8 +72,7 @@ func TestStandaloneRunnerConfiguration(t *testing.T) {
 	require.NoError(t, writeRunnerConfig(t.TempDir(), workDir, scenario, profiles, false, nil, nil))
 	cfg, err := config.Load(filepath.Join(workDir, "config.yaml"))
 	require.NoError(t, err)
-	require.Equal(t, "gateway", cfg.Devshardctl.Binary)
-	require.Equal(t, "local/gateway:46ce696a-v2", cfg.Devshardctl.Image)
+	require.Equal(t, "local/gateway:46ce696a-v2", cfg.Gateway.Image)
 	require.Equal(t, "v2", cfg.Versiond.VersionName)
 	scenario.Gateway.Protocol = "v6"
 	require.ErrorContains(t, writeRunnerConfig(t.TempDir(), t.TempDir(), scenario, profiles, false, nil, nil), "does not match host protocol")

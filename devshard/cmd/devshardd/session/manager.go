@@ -30,8 +30,10 @@ import (
 	"common/chainoracle/blocks"
 	devshardpkg "devshard"
 	"devshard/bridge"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/host"
+	"devshard/hostevents"
 	"devshard/observability"
 	"devshard/runtimeparams"
 	devshardserver "devshard/server"
@@ -106,6 +108,8 @@ type HostManager struct {
 
 	// Height-sync scheduler (NodeManager GetBlockHeader or chain client). Nil when neither is available.
 	chainOracle      blocks.BlockOracle
+	headerTimes      *headertime.Source
+	hostEvents       *hostevents.Poller
 	heightSync       *heightsync.AnchorScheduler
 	heightSyncCloser func()
 	heightSyncTip    interface{ Observe(h *blocks.Header) }
@@ -995,7 +999,7 @@ func (m *HostManager) create(escrowID string, escrow *bridge.EscrowInfo) (*trans
 	config := bridge.SessionConfigAtBind(len(group), escrow)
 
 	sm, err := state.NewStateMachine(escrowID, config, group, escrow.Amount, creatorAddr, m.verifier, m.store,
-		m.sessionSMOpts(state.WithWarmKeyResolver(m.bridge.VerifyWarmKey), state.WithVersion(m.boundVersion))...,
+		m.sessionSMOpts(state.WithWarmKeyResolver(bridge.ApplyWarmKeyCheck(m.bridge)), state.WithVersion(m.boundVersion))...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create state machine: %w", err)
@@ -1321,7 +1325,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 		return state.NewStateMachine(
 			escrowID, meta.Config, meta.Group, meta.InitialBalance,
 			meta.CreatorAddr, m.verifier, m.store,
-			m.sessionSMOpts(state.WithWarmKeyResolver(m.bridge.VerifyWarmKey), state.WithVersion(recoveredVersion))...,
+			m.sessionSMOpts(state.WithWarmKeyResolver(bridge.ApplyWarmKeyCheck(m.bridge)), state.WithVersion(recoveredVersion))...,
 		)
 	}
 	sm, err := newStateMachine()
@@ -1384,7 +1388,12 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 			err = storage.ReadDiffPages(m.store, escrowID, replayFrom, meta.LatestNonce, func(page []types.DiffRecord) error {
 				for _, rec := range page {
 					sm.InjectWarmKeys(rec.WarmKeyDelta)
-					root, applyErr := sm.ApplyLocalPersisted(rec.Nonce, rec.Txs)
+					var root []byte
+					applyErr := state.RetryWhileHeaderPending(context.Background(), state.ReplayHeaderWait, func() error {
+						var err error
+						root, err = sm.ApplyLocalPersisted(rec.Nonce, rec.Txs)
+						return err
+					})
 					if applyErr != nil {
 						return fmt.Errorf("replay nonce %d: %w", rec.Nonce, applyErr)
 					}
@@ -1703,6 +1712,10 @@ func (m *HostManager) serveGetPayload(ctx context.Context, escrowID string, grou
 		emit(observability.LevelWarn, "payload request failed", observability.MetricStatusError, observability.ReasonMissingInferenceID, nil)
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "inference_id required")
 	}
+	if !validPayloadInferenceID(in.InferenceID) {
+		emit(observability.LevelWarn, "payload request failed", observability.MetricStatusError, observability.ReasonInvalidInferenceID, nil)
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid inference_id")
+	}
 
 	if payloadFaultMatches(m.payloadFaultStatus, m.payloadFaultAddr, in.ValidatorAddress) {
 		emit(observability.LevelWarn, "testenv payload fault", observability.MetricStatusError, observability.ReasonPayloadRetrieveErr, nil,
@@ -1886,6 +1899,13 @@ func (m *HostManager) authenticatePayloadAuth(ctx context.Context, group []types
 	}
 	if requestAge < -maxFuture {
 		return 0, observability.ReasonTimestampInFuture, echo.NewHTTPError(http.StatusBadRequest, "request timestamp in the future")
+	}
+
+	if !validPayloadAddress(in.ValidatorAddress) {
+		return 0, observability.ReasonNotGroupMember, echo.NewHTTPError(http.StatusUnauthorized, "not a group member")
+	}
+	if !validPayloadSignature(in.Signature) {
+		return 0, observability.ReasonInvalidSignature, echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
 	}
 
 	granterAddress, err := m.findGranterInGroup(in.ValidatorAddress, group)
@@ -2259,6 +2279,9 @@ func (m *HostManager) hostOpts(epochID uint64) []host.HostOption {
 func (m *HostManager) sessionSMOpts(extra ...state.SMOption) []state.SMOption {
 	if m.params != nil {
 		extra = append(extra, state.WithHeartbeatConfig(m.params.SessionParams().Heartbeat))
+	}
+	if m.headerTimes != nil {
+		extra = append(extra, state.WithHeaderTimes(m.headerTimes))
 	}
 	return extra
 }

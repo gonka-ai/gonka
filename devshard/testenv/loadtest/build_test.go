@@ -41,7 +41,7 @@ images:
 	require.Equal(t, build.Devshardd, cfg.Versiond.HostBinaryMount)
 	require.Equal(t, "lab/versiond:67230e4dcc0a", cfg.Versiond.Image)
 	require.Equal(t, "lab/versiond-router:67230e4dcc0a", cfg.VersiondRouter.Image)
-	require.Equal(t, "lab/devshard-gateway:67230e4dcc0a", cfg.Devshardctl.Image)
+	require.Equal(t, "lab/devshard-gateway:67230e4dcc0a", cfg.Gateway.Image)
 	require.True(t, cfg.MockDapi.AnnounceVersion)
 
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(body, "  gateway: lab/devshard-gateway:67230e4dcc0a\n", "", 1)), 0o644))

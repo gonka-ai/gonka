@@ -69,6 +69,7 @@ loadtest-remote: ## Run client traffic against GONKA_BASE without Docker (SCENAR
 	exec go run ./cmd/remote-loadtest -scenario "loadtest/scenarios/$(SCENARIO).yaml" $(if $(strip $(LOAD_DATASET)),-load-dataset "$(LOAD_DATASET)")
 endif
 
+
 .PHONY: loadtest-prodlike
 loadtest-prodlike: build-devshardd ## Run the production-like 15-minute scenario (about 22 min).
 	go run ./cmd/loadtest -scenario loadtest/scenarios/prod-like-15m.yaml
@@ -113,7 +114,8 @@ dev-logs: ## Follow dev overlay logs.
 	docker compose $(DEV_OVERLAY) logs -f
 
 .PHONY: citest-images citest-stack citest-baseline-smoke citest-stack-build list-citest-targets
-.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-timeout-evidence
+.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-block-feed citest-timeout-evidence
+.PHONY: citest-unjoined-router-fleet
 .PHONY: citest-versiond-rolling-update citest-versiond-host-evacuation citest-adversarial citest-payload-withholding
 .PHONY: citest-observability citest-dapi-correlation citest-ml-nodes citest-grpc-transport citest-force-upstream-streaming citest-height-sync citest-height-sync-dapi-compat citest-host-ping citest-retired-session-http citest-peerrpc-chat citest-peerrpc-ha-session citest-proxy-h2-idle citest-peerrpc-overlay citest-peerrpc-parity citest-peerrpc-limits citest-mixed-fleet citest-peerrpc-cross-version-compat test-gateway-smoke
 .PHONY: build-baseline-infra fetch-limits-pin build-limits-pin
@@ -135,7 +137,7 @@ list-citest-targets: ## Print runnable citest suite targets (one per line) for t
 # TESTENV_VERSIOND_ROUTER_IMAGE (see docs/grpc-transport-phase6-plan.md).
 # gencompose names the pool mock-openai-0 … mock-openai-{N-1}. Every member
 # shares image devshard-mock-openai:latest, so building the first service is enough.
-CITEST_BUILD_SERVICES := mock-chain mock-dapi mock-openai-0 devshardctl
+CITEST_BUILD_SERVICES := mock-chain mock-dapi mock-openai-0 gateway
 CITEST_BUILD_INFRA := versiond-router versiond-0
 # Rolling-update and warm-cutover stay in their own targets. Versiond.* used to
 # pull them into this suite as well.
@@ -210,6 +212,11 @@ citest-baseline-smoke: ## Pinned 0.2.15-v5 versiond/router, this child, Connect 
 	TESTENV_VERSIOND_ROUTER_IMAGE=$(BASELINE_VERSIOND_ROUTER_IMAGE) \
 		go test -tags=testenvci ./citest/ -run '^TestBaselineSmoke$$' -count=1 -v -timeout 30m
 
+citest-unjoined-router-fleet: gen-compose ## Two real routers agree on file-backed versiond membership across disjoint networks (#1733).
+	docker compose $(COMPOSE_BASE) pull devshard-postgres
+	docker compose $(COMPOSE_BASE) build mock-chain mock-dapi mock-openai-0 $(CITEST_BUILD_INFRA)
+	TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run '^TestUnjoinedRouterFleet$$' -count=1 -v -timeout 20m
+
 citest-validation-lease-race: citest-images ## Validation lease race, pending stretch, and stale reclaim.
 	$(CITEST_RPC_RUN) -run '^TestValidationLeaseRace' -count=1 -v -timeout 45m
 
@@ -224,6 +231,10 @@ citest-timeout-evidence: citest-images ## Refusal and execution timeouts against
 citest-escrow-longpoll: citest-images ## Escrow long-poll warm; first inference without live escrow fetch (v4-deploy-test-plan §6).
 	$(MAKE) build-devshardd
 	$(CITEST_RPC_RUN) -run '^TestEscrowLongPollWarm' -count=1 -v -timeout 30m
+
+citest-block-feed: citest-images ## Block-change feed: live heights, catch-up, stall, reset, warm-key, bad header.
+	$(MAKE) build-devshardd
+	$(CITEST_RPC_RUN) -run '^TestBlockFeed_' -count=1 -v -timeout 45m
 
 citest-escrow-funding-fallback: citest-images ## Escrow funding fallback: an oversized request moves to another escrow; 503 only once every escrow refuses.
 	$(CITEST_RPC_RUN) -run '^TestGateway(MovesOversizedRequest|ReturnsRetryable503)' -count=1 -v -timeout 30m
@@ -240,20 +251,19 @@ citest-versiond-warm-cutover: citest-images ## v5 warm-cutover boot + overlap sw
 citest-adversarial: citest-images ## Phase 9 adversarial citest (TESTENV_CITEST=1).
 	$(CITEST_RPC_RUN) -run 'TestA1_|TestA2_|TestA3_|TestA4_|TestA5_' -count=1 -v -timeout 30m
 
-citest-force-upstream-streaming: citest-images ## Force-upstream streaming + aggregate spill citest.
-	$(CITEST_RPC_RUN) -run 'TestGatewayForcedStream|TestGatewayAggregateSpill|TestGatewayAggregateOversize' -count=1 -v -timeout 60m
+citest-force-upstream-streaming: citest-images ## Force-upstream streaming citest.
+	$(CITEST_RPC_RUN) -run 'TestGatewayForcedStream' -count=1 -v -timeout 60m
 
-citest-grpc-transport: citest-images ## Phase 12b G1–G4 gRPC-only gateway citest (see docs/chain-transport-consolidation.md).
-	$(CITEST_RPC_RUN) -run 'TestG1_|TestG2_|TestG3_' -count=1 -v -timeout 30m
-	cd .. && go test ./cmd/devshardctl/ -run TestG4_NoRESTChainClientsInGatewayProduction -count=1 -v
+citest-grpc-transport: citest-images ## Phase 12b G1–G3 gRPC-only gateway citest (see docs/chain-transport-consolidation.md).
+	$(CITEST_RPC_RUN) -run '^TestGateway(EscrowCreateGRPC|EscrowReadGRPC|ChatGRPCOnly)$$' -count=1 -v -timeout 30m
 
-citest-observability: citest-images ## O1 smoke plus trace, disposition, payload, and shadow-host correlation.
+citest-observability: citest-images ## O1 smoke plus trace and log correlation.
 	$(MAKE) build-devshardd
-	$(CITEST_RPC_RUN) -run 'TestO1_ObservabilitySmoke|TestTraceLogCorrelation|TestDispositionTrace|TestDispositionLabelValues|TestJaegerPromtailRegression|TestPayloadCapture|TestShadowHostMultiAttemptSameTrace' -count=1 -v -timeout 90m
+	$(CITEST_RPC_RUN) -run 'TestO1_ObservabilitySmoke|TestTraceLogCorrelation|TestJaegerPromtailRegression' -count=1 -v -timeout 90m
 
-citest-dapi-correlation: citest-images ## Gateway/host/mock-dapi trace + log correlation, incl. multi-host attempts.
+citest-dapi-correlation: citest-images ## Gateway/host/mock-dapi trace + log correlation.
 	$(MAKE) build-devshardd
-	$(CITEST_RPC_RUN) -run '^(TestTraceLogCorrelationGatewayHostDapi|TestShadowHostMultiAttemptSameTrace)$$' -count=1 -v -timeout 45m
+	$(CITEST_RPC_RUN) -run '^TestTraceLogCorrelationGatewayHostDapi$$' -count=1 -v -timeout 45m
 
 citest-ml-nodes: citest-images ## Multi mock-openai pool with per-node fault targeting.
 	$(MAKE) build-devshardd

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -118,6 +117,16 @@ func (p *jsonlPoller[T]) sample(ctx context.Context, label string) {
 	p.samples = append(p.samples, samples...)
 }
 
+// halt ends the schedule and waits for its sample in flight; the artifact stays open for samples
+// the caller takes until stop. It is safe on a nil poller.
+func (p *jsonlPoller[T]) halt() {
+	if p == nil {
+		return
+	}
+	p.cancel()
+	<-p.done
+}
+
 // stop ends the schedule, takes one last sample labeled finalLabel unless it
 // is empty, and closes the artifact. It is safe on a nil poller.
 func (p *jsonlPoller[T]) stop(finalLabel string, finalContexts ...context.Context) []T {
@@ -211,71 +220,21 @@ func getJSON(ctx context.Context, url, apiKey string, out any) error {
 	return json.NewDecoder(response.Body).Decode(out)
 }
 
-// ThrottleSample is one GW-dbg throttle snapshot of a resident runtime, from
-// GET /v1/admin/devshards/{id}/participants. The snapshot has no quarantine
-// reason; reasons come from the transitions counter in metrics.jsonl.
-type ThrottleSample struct {
-	At           time.Time             `json:"at"`
-	EscrowID     string                `json:"escrow_id,omitempty"`
-	Participants []ThrottleParticipant `json:"participants,omitempty"`
-	Error        string                `json:"error,omitempty"`
-}
-
-type ThrottleParticipant struct {
-	ParticipantKey        string `json:"participant_key"`
-	Quarantined           bool   `json:"quarantined"`
-	ShadowQuarantined     bool   `json:"shadow_quarantined,omitempty"`
-	ProbeQuarantined      bool   `json:"probe_quarantined,omitempty"`
-	QuarantineMode        string `json:"quarantine_mode,omitempty"`
-	QuarantineUntil       string `json:"quarantine_until,omitempty"`
-	QuarantineRemainingMS int64  `json:"quarantine_remaining_ms,omitempty"`
-	FailureStrikes        int    `json:"failure_strikes,omitempty"`
-	Blocked               bool   `json:"blocked"`
-}
-
-func (p ThrottleParticipant) inQuarantine() bool {
-	return p.Quarantined || p.ShadowQuarantined || p.ProbeQuarantined
-}
-
-func collectThrottle(gatewayURL, apiKey string) func(context.Context, string) []ThrottleSample {
-	return func(ctx context.Context, _ string) []ThrottleSample {
-		now := time.Now().UTC()
-		devshards, err := fetchGatewayDevshards(ctx, gatewayURL, apiKey)
-		if err != nil {
-			return []ThrottleSample{{At: now, Error: err.Error()}}
-		}
-		var samples []ThrottleSample
-		for _, id := range residentIDs(devshards) {
-			sample := ThrottleSample{At: time.Now().UTC(), EscrowID: id}
-			var body struct {
-				Participants []ThrottleParticipant `json:"participants"`
-			}
-			if err := getJSON(ctx, gatewayURL+"/v1/admin/devshards/"+id+"/participants", apiKey, &body); err != nil {
-				sample.Error = err.Error()
-			}
-			sample.Participants = body.Participants
-			samples = append(samples, sample)
-		}
-		return samples
-	}
-}
-
-// PendingSample is the GW-dbg pending view of one resident runtime.
-// /v1/debug/pending lists queued txs without timestamps, so the age comes from
-// /v1/debug/inferences: started_at (unix seconds) of pending/started records.
+// PendingSample is one resident escrow's open work, read from /v1/state and /v1/debug/inferences.
+// OpenStarted maps each open nonce to its started_at, so no-nonce-left-pending can leave burned nonces out.
+// Unanchored lists the open nonces with no block-time anchor: the state machine never makes them due, so they are judged stuck.
 type PendingSample struct {
-	At              time.Time `json:"at"`
-	EscrowID        string    `json:"escrow_id,omitempty"`
-	Active          bool      `json:"active"`
-	Nonce           uint64    `json:"nonce"`
-	PendingTxs      int       `json:"pending_txs"`
-	Open            int       `json:"open_inferences"`
-	MaxAgeSeconds   float64   `json:"max_age_seconds"`
-	OldestInference string    `json:"oldest_inference,omitempty"`
-	OldestStatus    string    `json:"oldest_status,omitempty"`
-	// OpenStarted maps each open nonce to its started_at, so no-nonce-left-pending can leave burned nonces out.
-	OpenStarted map[string]int64 `json:"open_started,omitempty"`
-	Error       string           `json:"error,omitempty"`
+	At              time.Time        `json:"at"`
+	EscrowID        string           `json:"escrow_id,omitempty"`
+	Active          bool             `json:"active"`
+	Nonce           uint64           `json:"nonce"`
+	Open            int              `json:"open_inferences"`
+	MaxAgeSeconds   float64          `json:"max_age_seconds"`
+	OldestInference string           `json:"oldest_inference,omitempty"`
+	OldestStatus    string           `json:"oldest_status,omitempty"`
+	OpenStarted     map[string]int64 `json:"open_started,omitempty"`
+	Unanchored      []string         `json:"unanchored_open,omitempty"`
+	Error           string           `json:"error,omitempty"`
 }
 
 // DebugInference is the subset of a /v1/debug/inferences record the
@@ -291,15 +250,16 @@ type DebugInference struct {
 
 func fetchDebugInferences(ctx context.Context, runtimeURL, apiKey string) (map[string]DebugInference, error) {
 	var body struct {
-		Inferences inferenceEntries `json:"inferences"`
+		Inferences json.RawMessage `json:"inferences"`
 	}
 	if err := getJSON(ctx, runtimeURL+"/v1/debug/inferences", apiKey, &body); err != nil {
 		return nil, err
 	}
-	return body.Inferences, nil
+	return decodeInferenceRecords(body.Inferences)
 }
 
-func collectPending(gatewayURL, apiKey string) func(context.Context, string) []PendingSample {
+// collectPending samples the pending view of each resident escrow and hands seen every inference list it reads.
+func collectPending(gatewayURL, apiKey string, seen func(escrowID string, inferences map[string]DebugInference)) func(context.Context, string) []PendingSample {
 	return func(ctx context.Context, _ string) []PendingSample {
 		devshards, err := fetchGatewayDevshards(ctx, gatewayURL, apiKey)
 		if err != nil {
@@ -312,18 +272,16 @@ func collectPending(gatewayURL, apiKey string) func(context.Context, string) []P
 			}
 			base := scopedGatewayURL(gatewayURL, d.ID)
 			sample := PendingSample{At: time.Now().UTC(), EscrowID: d.ID, Active: d.Active}
-			var pending struct {
-				Nonce   uint64            `json:"nonce"`
-				Pending []json.RawMessage `json:"pending"`
-			}
 			var errs []string
-			if err := getJSON(ctx, base+"/v1/debug/pending", apiKey, &pending); err != nil {
+			var err error
+			if sample.Nonce, err = fetchEscrowNonce(ctx, base, apiKey); err != nil {
 				errs = append(errs, err.Error())
 			}
-			sample.Nonce, sample.PendingTxs = pending.Nonce, len(pending.Pending)
 			inferences, err := fetchDebugInferences(ctx, base, apiKey)
 			if err != nil {
 				errs = append(errs, err.Error())
+			} else if seen != nil {
+				seen(d.ID, inferences)
 			}
 			summarizePending(&sample, inferences)
 			sample.Error = strings.Join(errs, "; ")
@@ -339,7 +297,8 @@ func summarizePending(sample *PendingSample, inferences map[string]DebugInferenc
 			continue
 		}
 		sample.Open++
-		if inference.StartedAt <= 0 {
+		if inference.StartedAt <= noTimeAnchor {
+			sample.Unanchored = append(sample.Unanchored, id)
 			continue
 		}
 		if sample.OpenStarted == nil {
@@ -351,6 +310,7 @@ func summarizePending(sample *PendingSample, inferences map[string]DebugInferenc
 			sample.MaxAgeSeconds, sample.OldestInference, sample.OldestStatus = age, id, inference.Status
 		}
 	}
+	sort.Strings(sample.Unanchored)
 }
 
 // HostStatsSample is one Host-stats read through docker exec. Kind is
@@ -624,7 +584,6 @@ func queryLeaseCounts(ctx context.Context, dir, project, compose string, cfg *co
 		if !included[service] {
 			continue
 		}
-		// gencompose gives every Postgres service the same Postgres.User and Postgres.Database.
 		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "-f", compose, "exec", "-T", service,
 			"psql", "-U", cfg.Postgres.User, "-d", cfg.Postgres.Database, "-tA", "-F", "\t", "-c", leaseCountQuery)
 		cmd.Dir = dir
@@ -700,11 +659,7 @@ func countLogLines(path, needle string) (int, error) {
 	return count, scanner.Err()
 }
 
-// escrowMissingLine is the gateway startup line for an escrow it marks inactive
-// because the chain lookup said NotFound (cmd/devshardctl/main.go).
-var escrowMissingLine = regexp.MustCompile(`devshard (\S+) escrow missing on chain, marking inactive`)
-
-// readEscrowMissing returns the escrow IDs of every escrowMissingLine in the log.
+// readEscrowMissing returns the escrow IDs of every gatewayEscrowGoneMessage line in the log.
 func readEscrowMissing(path string) ([]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -715,8 +670,8 @@ func readEscrowMissing(path string) ([]string, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for scanner.Scan() {
-		if m := escrowMissingLine.FindStringSubmatch(scanner.Text()); m != nil {
-			ids = append(ids, m[1])
+		if id, ok := gatewayEscrowGone(scanner.Text()); ok {
+			ids = append(ids, id)
 		}
 	}
 	return ids, scanner.Err()

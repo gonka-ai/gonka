@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 
 	"devshard/transport/rpcpb/rpcpbconnect"
+	"devshard/types"
 )
 
 // Non-inference 429/503 (and transient dial failures) retry with exponential
@@ -21,23 +23,6 @@ const (
 	nonInferenceRetryBudget  = 5 * time.Second
 	nonInferenceRetryInitial = 50 * time.Millisecond
 )
-
-// IsUndeclaredVersionError reports a versiond-router catalog miss. Used to
-// classify the error for clients and retries. Status must be 503 — a host
-// must not look like a catalog miss by putting the phrase in some other body.
-//
-// Quarantine skipping is NOT this function: see SkipCatalogQuarantine.
-func IsUndeclaredVersionError(statusCode int, body, devshardError string) bool {
-	if statusCode != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.EqualFold(strings.TrimSpace(devshardError), DevshardErrorUndeclaredVersion) {
-		return true
-	}
-	b := strings.ToLower(body)
-	return strings.Contains(b, "not present in the governance routing catalog") ||
-		strings.Contains(b, "not declared in versiond_versions")
-}
 
 // SkipCatalogQuarantine is the limiter exemption for a router-generated
 // undeclared-version 503. It applies only to non-inference paths (height-sync
@@ -58,23 +43,6 @@ func SkipCatalogQuarantine(path string, statusCode int, routerError string) bool
 	return strings.EqualFold(strings.TrimSpace(routerError), DevshardErrorUndeclaredVersion)
 }
 
-// UndeclaredVersionFromError returns the upstream 503 catalog miss wrapped in
-// err, or nil if err is not that class of failure.
-func UndeclaredVersionFromError(err error) *UpstreamStatusError {
-	var status *UpstreamStatusError
-	if !errors.As(err, &status) {
-		return nil
-	}
-	if IsUndeclaredVersionError(status.StatusCode, status.Body, status.DevshardError) {
-		return status
-	}
-	if status.StatusCode == http.StatusServiceUnavailable &&
-		strings.EqualFold(strings.TrimSpace(status.RouterError), DevshardErrorUndeclaredVersion) {
-		return status
-	}
-	return nil
-}
-
 // IsEscrowLookupLimited is a 429 from a host (or its versiond) whose
 // unknown-escrow lookup budget refused a first bind. The budget refills over
 // a minute, so the call is not retried inside the 5 s non-inference budget.
@@ -87,14 +55,29 @@ func IsEscrowLookupLimited(statusCode int, devshardError string) bool {
 // the request's diffs in time and applied none of them, so the same request
 // may be resent.
 func IsStorageBusy(err error) bool {
+	return isUnavailableWithCode(err, DevshardErrorStorageBusy)
+}
+
+func IsHeaderPending(err error) bool {
+	return isUnavailableWithCode(err, DevshardErrorHeaderPending)
+}
+
+func TagHeaderPending(err error) error {
+	if err == nil || errors.Is(err, types.ErrHeaderPending) || !IsHeaderPending(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrHeaderPending, err)
+}
+
+func isUnavailableWithCode(err error, code string) bool {
 	var status *UpstreamStatusError
 	if errors.As(err, &status) {
 		return status.StatusCode == http.StatusServiceUnavailable &&
-			strings.EqualFold(strings.TrimSpace(status.DevshardError), DevshardErrorStorageBusy)
+			strings.EqualFold(strings.TrimSpace(status.DevshardError), code)
 	}
 	var ce *connect.Error
 	if errors.As(err, &ce) && ce.Code() == connect.CodeUnavailable {
-		return strings.EqualFold(strings.TrimSpace(ce.Meta().Get(HeaderDevshardError)), DevshardErrorStorageBusy)
+		return strings.EqualFold(strings.TrimSpace(ce.Meta().Get(HeaderDevshardError)), code)
 	}
 	return false
 }
@@ -179,6 +162,20 @@ func isConnectMessageTooLarge(err error) bool {
 		strings.Contains(msg, "http.MaxBytesReader") ||
 		strings.Contains(msg, "bandwidth exhausted") ||
 		strings.Contains(msg, "attach request too large")
+}
+
+func gossipBatchError(err error) error {
+	var status *UpstreamStatusError
+	if errors.As(err, &status) {
+		switch status.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+		}
+	}
+	if connect.CodeOf(err) == connect.CodeInvalidArgument || isConnectMessageTooLarge(err) {
+		return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+	}
+	return err
 }
 
 // IsHeightSyncSeedPath reports POST /sessions/:id/height-sync (the cold-start

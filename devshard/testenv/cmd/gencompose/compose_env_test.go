@@ -99,7 +99,7 @@ func TestWriteCompose_PerHostStorageMode(t *testing.T) {
 }
 
 // Test flow:
-// 1. Render compose from the defaults and check versiond, versiond-router and devshardctl build from the checkout.
+// 1. Render compose from the defaults and check versiond, versiond-router and gateway build from the checkout.
 // 2. Name a prebuilt image for each and render again.
 // 3. Check each of the three runs its image and has no build section, while the mocks still build.
 // 4. Check mock-dapi names no version by default and the hosts' version when asked, which the router catalog and versiond follow.
@@ -125,11 +125,11 @@ func TestWriteCompose_PrebuiltImages(t *testing.T) {
 	require.Equal(t, "devshard-versiond:latest", services["versiond-0"].Image)
 	require.NotEmpty(t, services["versiond-0"].Build)
 	require.NotEmpty(t, services["versiond-router"].Build)
-	require.NotEmpty(t, services["devshardctl"].Build)
+	require.NotEmpty(t, services["gateway"].Build)
 
 	cfg.Versiond.Image = "lab/versiond:67230e4dcc0a"
 	cfg.VersiondRouter.Image = "lab/versiond-router:67230e4dcc0a"
-	cfg.Devshardctl.Image = "lab/devshard-gateway:67230e4dcc0a"
+	cfg.Gateway.Image = "lab/devshard-gateway:67230e4dcc0a"
 	services = render(cfg)
 	for _, host := range cfg.Hosts {
 		require.Equal(t, "lab/versiond:67230e4dcc0a", services[host.ID].Image)
@@ -137,8 +137,8 @@ func TestWriteCompose_PrebuiltImages(t *testing.T) {
 	}
 	require.Equal(t, "lab/versiond-router:67230e4dcc0a", services["versiond-router"].Image)
 	require.Empty(t, services["versiond-router"].Build)
-	require.Equal(t, "lab/devshard-gateway:67230e4dcc0a", services["devshardctl"].Image)
-	require.Empty(t, services["devshardctl"].Build)
+	require.Equal(t, "lab/devshard-gateway:67230e4dcc0a", services["gateway"].Image)
+	require.Empty(t, services["gateway"].Build)
 	require.NotEmpty(t, services["mock-chain"].Build)
 
 	cfg.Versiond.VersionName = "v6"

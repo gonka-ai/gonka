@@ -595,18 +595,6 @@ func (s Scenario) validate(dataset bool) error {
 			return fmt.Errorf("gateway.redundancy.secondary_wait_after_winner must be positive")
 		}
 	}
-	for name, value := range s.Gateway.ParticipantThrottle.settings() {
-		if value == "" {
-			continue
-		}
-		duration, err := time.ParseDuration(value)
-		if err != nil {
-			return fmt.Errorf("gateway.participant_throttle.%s: %w", name, err)
-		}
-		if duration < time.Millisecond {
-			return fmt.Errorf("gateway.participant_throttle.%s must be at least 1ms", name)
-		}
-	}
 	rotation := s.Gateway.EscrowRotation
 	if rotation.Enabled {
 		if rotation.PrePoCBlocks <= 0 {

@@ -3,8 +3,10 @@ package gossip
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"devshard/logging"
 	"devshard/storage"
 	"devshard/types"
+	"google.golang.org/protobuf/proto"
 )
 
 // nonceRecord tracks state hash seen at a given nonce.
@@ -51,7 +54,8 @@ type Gossip struct {
 	lastAfterReq      time.Time      // last time AfterRequest was called
 	lastAfterReqNonce uint64         // nonce from the most recent AfterRequest call
 
-	broadcastedTxs map[uint64]bool // hash of proto bytes -> already sent
+	broadcastedTxs []map[uint64]bool
+	failedTxs      []gossipRetryQueue
 
 	stopCh    chan struct{}
 	stopped   chan struct{}
@@ -78,7 +82,8 @@ func NewGossip(escrowID string, slotID uint32, peers []PeerClient, mempool Mempo
 		RecoveryDelay:  60 * time.Second,
 		RecoveryTick:   60 * time.Second,
 		mempool:        mempool,
-		broadcastedTxs: make(map[uint64]bool),
+		broadcastedTxs: make([]map[uint64]bool, len(peers)),
+		failedTxs:      make([]gossipRetryQueue, len(peers)),
 		stopCh:         make(chan struct{}),
 		stopped:        make(chan struct{}),
 	}
@@ -258,8 +263,14 @@ func (g *Gossip) PruneBelow(nonce uint64) {
 	// Cap dedup map to prevent unbounded growth. Clearing causes at most
 	// one redundant broadcast per tx, which is harmless.
 	const maxBroadcastedTxs = 10000
-	if len(g.broadcastedTxs) > maxBroadcastedTxs {
-		clear(g.broadcastedTxs)
+	for i, sent := range g.broadcastedTxs {
+		if len(sent) > maxBroadcastedTxs && !g.failedTxs[i].overflow {
+			for hash, delivered := range sent {
+				if delivered {
+					delete(sent, hash)
+				}
+			}
+		}
 	}
 }
 
@@ -267,29 +278,251 @@ func (g *Gossip) PruneBelow(nonce uint64) {
 // Stale txs are rare and critical, so we broadcast to everyone (not K random).
 func (g *Gossip) BroadcastTxs(ctx context.Context, txs []*types.DevshardTx) {
 	if len(txs) == 0 {
+		g.retryBroadcasts(ctx)
 		return
 	}
-
-	g.mu.Lock()
-	var newTxs []*types.DevshardTx
+	entries := make([]gossipTx, 0, len(txs))
 	for _, tx := range txs {
-		h := types.TxHash(tx)
-		if !g.broadcastedTxs[h] {
-			g.broadcastedTxs[h] = true
-			newTxs = append(newTxs, tx)
+		item := newGossipTx(tx)
+		if item.wireBytes > gossipBatchWireBytes {
+			logging.Warn("transaction exceeds gossip wire limit", "subsystem", "gossip", "tx_hash", item.hash)
+			continue
+		}
+		entries = append(entries, item)
+	}
+	var wg sync.WaitGroup
+	for peerIndex, peer := range g.peers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for remaining := entries; len(remaining) != 0; {
+				count := gossipBatchPrefix(remaining)
+				batch := remaining[:count]
+				remaining = remaining[count:]
+				g.mu.Lock()
+				pending := make([]gossipTx, 0, len(batch))
+				sent := g.sentTxsLocked(peerIndex)
+				retry := &g.failedTxs[peerIndex]
+				for _, item := range batch {
+					if _, exists := sent[item.hash]; exists || retry.contains(item.hash) {
+						continue
+					}
+					sent[item.hash] = false
+					pending = append(pending, item)
+				}
+				g.mu.Unlock()
+				if len(pending) == 0 {
+					continue
+				}
+				delivered, err := sendGossipBatch(ctx, peer, pending)
+				g.mu.Lock()
+				for i, item := range pending {
+					if i >= delivered {
+						delete(sent, item.hash)
+						retry.push(item)
+					} else {
+						sent[item.hash] = true
+					}
+				}
+				g.mu.Unlock()
+				if err != nil {
+					logging.Debug("gossip send failed", "subsystem", "gossip", "error", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+const (
+	maxGossipRetryEntries = 10000
+	gossipRetryInterval   = 2 * time.Second
+	gossipBatchTimeout    = 5 * time.Second
+	gossipRetryBudget     = gossipBatchTimeout + time.Second
+	gossipBatchWireBytes  = types.PeerRequestWireLimit - types.PeerWireFramingReserve
+)
+
+type gossipTx struct {
+	hash      uint64
+	tx        *types.DevshardTx
+	wireBytes int
+}
+
+func newGossipTx(tx *types.DevshardTx) gossipTx {
+	return gossipTx{hash: types.TxHash(tx), tx: tx, wireBytes: types.TxListEntryWireBytes(proto.Size(tx))}
+}
+
+func gossipBatchPrefix(entries []gossipTx) int {
+	left := gossipBatchWireBytes
+	for i, item := range entries[:min(len(entries), types.MaxTxListSize)] {
+		left -= item.wireBytes
+		if left < 0 {
+			return i
 		}
 	}
-	peers := make([]PeerClient, len(g.peers))
-	copy(peers, g.peers)
-	g.mu.Unlock()
+	return min(len(entries), types.MaxTxListSize)
+}
 
-	if len(newTxs) == 0 {
+type gossipRetryQueue struct {
+	items    []gossipTx
+	keys     map[uint64]struct{}
+	overflow bool
+	draining bool
+}
+
+func (q *gossipRetryQueue) contains(hash uint64) bool {
+	_, ok := q.keys[hash]
+	return ok
+}
+
+func (q *gossipRetryQueue) push(item gossipTx) {
+	if q.contains(item.hash) {
 		return
 	}
+	if len(q.items) == maxGossipRetryEntries {
+		q.overflow = true
+		return
+	}
+	if q.keys == nil {
+		q.keys = make(map[uint64]struct{})
+	}
+	q.keys[item.hash] = struct{}{}
+	q.items = append(q.items, item)
+}
 
-	sendParallel(ctx, peers, func(ctx context.Context, peer PeerClient) error {
-		return peer.GossipTxs(ctx, newTxs)
-	})
+func (g *Gossip) sentTxsLocked(index int) map[uint64]bool {
+	if g.broadcastedTxs[index] == nil {
+		g.broadcastedTxs[index] = make(map[uint64]bool)
+	}
+	return g.broadcastedTxs[index]
+}
+
+func sendGossipBatch(ctx context.Context, peer PeerClient, entries []gossipTx) (int, error) {
+	sendCtx, cancel := context.WithTimeout(ctx, gossipBatchTimeout)
+	if err := sendCtx.Err(); err != nil {
+		cancel()
+		return 0, err
+	}
+	txs := make([]*types.DevshardTx, len(entries))
+	for i, item := range entries {
+		txs[i] = item.tx
+	}
+	err := peer.GossipTxs(sendCtx, txs)
+	cancel()
+	if err == nil {
+		return len(entries), nil
+	}
+	if !errors.Is(err, types.ErrGossipBatchRejected) {
+		return 0, err
+	}
+	if len(entries) == 1 {
+		logging.Warn("peer permanently rejected gossip transaction", "subsystem", "gossip", "tx_hash", entries[0].hash, "error", err)
+		return 1, nil
+	}
+	mid := len(entries) / 2
+	left, err := sendGossipBatch(ctx, peer, entries[:mid])
+	if err != nil {
+		return left, err
+	}
+	right, err := sendGossipBatch(ctx, peer, entries[mid:])
+	return left + right, err
+}
+
+func (g *Gossip) retryBroadcasts(ctx context.Context) {
+	var wg sync.WaitGroup
+	for index, peer := range g.peers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(ctx, gossipRetryBudget)
+			defer cancel()
+			g.drainRetryQueue(ctx, index, peer)
+		}()
+	}
+	wg.Wait()
+}
+
+func (g *Gossip) drainRetryQueue(ctx context.Context, index int, peer PeerClient) {
+	g.mu.Lock()
+	q := &g.failedTxs[index]
+	if q.draining || (len(q.items) == 0 && !q.overflow) {
+		g.mu.Unlock()
+		return
+	}
+	q.draining = true
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		q.draining = false
+		g.mu.Unlock()
+	}()
+
+	for ctx.Err() == nil {
+		g.mu.Lock()
+		count := gossipBatchPrefix(q.items)
+		batch := slices.Clone(q.items[:count])
+		refill := count == 0 && q.overflow
+		g.mu.Unlock()
+		if refill {
+			if g.refillGossipOverflow(ctx, index) {
+				continue
+			}
+			return
+		}
+		if len(batch) == 0 {
+			return
+		}
+		delivered, err := sendGossipBatch(ctx, peer, batch)
+		g.mu.Lock()
+		sent := g.sentTxsLocked(index)
+		for _, item := range batch[:delivered] {
+			sent[item.hash] = true
+			delete(q.keys, item.hash)
+		}
+		clear(q.items[:delivered])
+		q.items = q.items[delivered:]
+		if len(q.items) == 0 {
+			q.items = nil
+		}
+		g.mu.Unlock()
+		if err != nil {
+			logging.Debug("gossip retry failed", "subsystem", "gossip", "error", err)
+			return
+		}
+	}
+}
+
+func (g *Gossip) refillGossipOverflow(ctx context.Context, index int) bool {
+	source, ok := g.mempool.(interface{ Txs() []*types.DevshardTx })
+	if !ok {
+		g.mu.Lock()
+		g.failedTxs[index].overflow = false
+		g.mu.Unlock()
+		logging.Warn("gossip overflow needs transaction re-offer", "subsystem", "gossip", "peer_index", index)
+		return false
+	}
+	txs := source.Txs()
+	entries := make([]gossipTx, 0, len(txs))
+	for _, tx := range txs {
+		if ctx.Err() != nil {
+			return false
+		}
+		item := newGossipTx(tx)
+		if item.wireBytes <= gossipBatchWireBytes {
+			entries = append(entries, item)
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	q := &g.failedTxs[index]
+	q.overflow = false
+	sent := g.sentTxsLocked(index)
+	for _, item := range entries {
+		if _, exists := sent[item.hash]; !exists {
+			q.push(item)
+		}
+	}
+	return len(q.items) != 0
 }
 
 // Start begins the background re-propagation and recovery loops.
@@ -311,6 +544,16 @@ func (g *Gossip) Stop() {
 
 func (g *Gossip) backgroundLoop(ctx context.Context) {
 	defer close(g.stopped)
+	retryCtx, cancelRetry := context.WithCancel(ctx)
+	retryDone := make(chan struct{})
+	go func() {
+		defer close(retryDone)
+		g.runBroadcastRetries(retryCtx)
+	}()
+	defer func() {
+		cancelRetry()
+		<-retryDone
+	}()
 	rebroadcastTicker := time.NewTicker(30 * time.Second)
 	defer rebroadcastTicker.Stop()
 
@@ -331,6 +574,21 @@ func (g *Gossip) backgroundLoop(ctx context.Context) {
 			g.rebroadcastStale(ctx)
 		case <-recoveryTicker.C:
 			g.tryRecovery(ctx)
+		}
+	}
+}
+
+func (g *Gossip) runBroadcastRetries(ctx context.Context) {
+	ticker := time.NewTicker(gossipRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-g.stopCh:
+			return
+		case <-ticker.C:
+			g.retryBroadcasts(ctx)
 		}
 	}
 }

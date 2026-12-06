@@ -1,7 +1,6 @@
 package loadtest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"time"
 )
 
@@ -47,60 +45,6 @@ func (g Gateway) validate() error {
 	return nil
 }
 
-// inferenceEntries accepts the legacy nonce map and the standalone gateway's
-// [{nonce,status,record}] shape, preserving the record fields the judges read.
-type inferenceEntries map[string]DebugInference
-
-func (entries *inferenceEntries) UnmarshalJSON(data []byte) error {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return fmt.Errorf("empty inference response")
-	}
-	if data[0] != '[' {
-		var legacy map[string]DebugInference
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return err
-		}
-		*entries = legacy
-		return nil
-	}
-	var rows []struct {
-		Nonce  uint64          `json:"nonce"`
-		Status string          `json:"status"`
-		Record json.RawMessage `json:"record"`
-	}
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return err
-	}
-	result := make(inferenceEntries, len(rows))
-	for _, row := range rows {
-		// record.status is the numeric protocol enum; status beside it is its name.
-		var record map[string]json.RawMessage
-		if err := json.Unmarshal(row.Record, &record); err != nil {
-			return err
-		}
-		delete(record, "status")
-		body, err := json.Marshal(record)
-		if err != nil {
-			return err
-		}
-		var value DebugInference
-		if err := json.Unmarshal(body, &value); err != nil {
-			return err
-		}
-		value.Status = row.Status
-		key := strconv.FormatUint(row.Nonce, 10)
-		if _, exists := result[key]; exists {
-			return fmt.Errorf("duplicate inference nonce %s", key)
-		}
-		result[key] = value
-	}
-	*entries = result
-	return nil
-}
-
-// recordGatewayImage fails before starting a stack if the requested image is
-// missing and records its content ID, since a local tag can be moved later.
 func recordGatewayImage(ctx context.Context, gateway Gateway, outputDir string) error {
 	body, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", `{"id":{{json .Id}},"architecture":{{json .Architecture}},"entrypoint":{{json .Config.Entrypoint}}}`, gateway.Image).Output()
 	if err != nil {
@@ -118,19 +62,6 @@ func recordGatewayImage(ctx context.Context, gateway Gateway, outputDir string) 
 		return err
 	}
 	return os.WriteFile(filepath.Join(outputDir, "gateway-image.json"), append(body, '\n'), 0o644)
-}
-
-func writeStandaloneGatewayState(ctx context.Context, gatewayURL, apiKey, outputDir string) error {
-	var state map[string]any
-	if err := getJSON(ctx, gatewayURL+"/v1/state", apiKey, &state); err != nil {
-		return err
-	}
-	state["legacy_state_sizes_unavailable"] = "standalone gateway does not expose /v1/debug/state-sizes"
-	body, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(outputDir, "gateway-state.json"), append(body, '\n'), 0o644)
 }
 
 // Precedence is CLI > build manifest > scenario. Copy the manifest so a run

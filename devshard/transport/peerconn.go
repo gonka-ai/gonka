@@ -116,7 +116,8 @@ type PeerConnConfig struct {
 	H2PingTimeout time.Duration
 	// GRPC uses connect.WithGRPC while the live origin is HTTP/2. The
 	// HTTP/1.1 fallback stays Connect. Ignored when H2URL is empty.
-	GRPC bool
+	GRPC                 bool
+	ChatCompressMinBytes int
 }
 
 func (c PeerConnConfig) version() string {
@@ -259,7 +260,8 @@ type PeerConn struct {
 	doorMu     sync.Mutex
 	doors      map[string]int
 	deadDoors  map[string]struct{}
-	hadDoor    bool // set by the first real addDoor; empty doors then mean none
+	refusals   map[string]uint64 // dead-door answers per id; reviveDoor keeps them
+	hadDoor    bool              // set by the first real addDoor; empty doors then mean none
 	attachDoor string
 	// authByDoor caches PeerAuth clients per escrow. The creator door is
 	// seeded from authDoor; other doors are built once and dropped with the door.
@@ -354,6 +356,7 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 		doorCh:         make(chan struct{}),
 		doors:          make(map[string]int),
 		deadDoors:      make(map[string]struct{}),
+		refusals:       make(map[string]uint64),
 		attachDoor:     cfg.DoorEscrowID,
 		authByDoor:     make(map[string]rpcpbconnect.PeerAuthServiceClient),
 		authByDoorGRPC: make(map[string]rpcpbconnect.PeerAuthServiceClient),
@@ -375,7 +378,7 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 func newPeerConnTransports(cfg PeerConnConfig, maxConns int) (*originSwitchTransport, http.RoundTripper) {
 	dialer := httpguard.NewDialer()
 	h1 := &http.Transport{
-		MaxIdleConnsPerHost: maxConns,
+		MaxIdleConnsPerHost: min(maxConns, DefaultRPCMaxIdleConnsPerPeer),
 		MaxConnsPerHost:     maxConns,
 		IdleConnTimeout:     120 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,

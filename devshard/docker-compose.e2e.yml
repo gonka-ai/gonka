@@ -1,31 +1,36 @@
 services:
   e2e-test:
     image: ${DEVSHARD_E2E_GO_IMAGE:-golang:1.25.9-alpine3.23}
-    working_dir: /app
+    # The module replaces reach ../common and ../inference-chain, so the repo root is the mount.
+    working_dir: /repo/devshard
     volumes:
-      - .:/app
-      # Module root is /app, so the go.mod replace common => ../common is /common.
-      - ../common:/common
+      - ..:/repo
       - /var/run/docker.sock:/var/run/docker.sock
+      # CI supplies bind paths restored by actions/cache; local runs use volumes.
+      - ${DEVSHARD_E2E_GOMODCACHE:-e2e-go-mod}:/go/pkg/mod
+      - ${DEVSHARD_E2E_GOCACHE:-e2e-go-build}:/root/.cache/go-build
     extra_hosts:
       - host.docker.internal:host-gateway
     tmpfs:
-      - /tmp:rw,exec,size=${DEVSHARD_E2E_GO_TMPFS_SIZE:-1g}
+      - /tmp:rw,exec,size=${DEVSHARD_E2E_GO_TMPFS_SIZE:-8g}
     environment:
       DEVSHARD_E2E: "1"
       DEVSHARD_E2E_MOCK_CHAIN_IMAGE: ${DEVSHARD_E2E_MOCK_CHAIN_IMAGE:-devshard-mock-chain:local}
       DEVSHARD_E2E_HOST_IMAGE: ${DEVSHARD_E2E_HOST_IMAGE:-devshard-host:local}
-      DEVSHARD_E2E_DEVSHARDCTL_IMAGE: ${DEVSHARD_E2E_DEVSHARDCTL_IMAGE:-devshardctl:local}
+      DEVSHARD_E2E_GATEWAY_IMAGE: ${DEVSHARD_E2E_GATEWAY_IMAGE:-devshard-gateway:local}
       DEVSHARD_E2E_POSTGRES_IMAGE: ${DEVSHARD_E2E_POSTGRES_IMAGE:-postgres:18.1-bookworm}
       DEVSHARD_E2E_GOTESTSUM: ${DEVSHARD_E2E_GOTESTSUM:-gotest.tools/gotestsum@v1.13.0}
       DEVSHARD_E2E_DEBUG: ${DEVSHARD_E2E_DEBUG:-}
-      GOTMPDIR: /tmp
+      # Cold Go builds exceed the 1 GiB /tmp tmpfs, so compiler scratch uses the disk-backed repository mount.
+      GOTMPDIR: /repo/devshard/build/go-tmp
+      GOMODCACHE: /go/pkg/mod
+      GOCACHE: /root/.cache/go-build
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
     command:
       - sh
       - -c
       - |
-        mkdir -p build/test-results/e2e
+        mkdir -p build/test-results/e2e "$$GOTMPDIR"
         format=testname
         case "$$DEVSHARD_E2E_DEBUG" in
           1|true|TRUE|yes|YES) format=standard-verbose ;;
@@ -33,4 +38,8 @@ services:
         go run "$$DEVSHARD_E2E_GOTESTSUM" \
           --format "$$format" \
           --junitfile build/test-results/e2e/junit.xml \
-          -- ./e2e -count=1 -v
+          -- ./e2e -count=1 -v -timeout 60m
+
+volumes:
+  e2e-go-mod:
+  e2e-go-build:

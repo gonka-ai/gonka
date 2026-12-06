@@ -2,6 +2,7 @@ package loadtest
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,10 +38,6 @@ func processSample(target string, offset time.Duration, pid, goroutines, heap fl
 	}}
 }
 
-func transitionKey(participant, mode, reason string) string {
-	return quarantineFamily + `{mode="` + mode + `",model="m-a",participant_key="` + participant + `",reason="` + reason + `"}`
-}
-
 func settleTx(seq uint64, escrow, nonce uint64, root string, fees uint64, stats ...ledgerface.SettleHostStatView) ledgerface.TxView {
 	return ledgerface.TxView{Seq: seq, Type: "settle", Settle: &ledgerface.SettleTxView{EscrowID: escrow, Nonce: nonce, StateRootAndProtocolVersion: root, Fees: fees, HostStats: stats}}
 }
@@ -60,13 +57,12 @@ func passingInputs() InvariantInputs {
 			Grace: 95 * time.Second, MaxPendingAge: 220 * time.Second, SteadyAfter: 2 * time.Minute,
 			Baseline: [2]time.Duration{time.Minute, 2 * time.Minute}, TrendEarly: [2]time.Duration{2 * time.Minute, 4 * time.Minute},
 			TrendLate: [2]time.Duration{8 * time.Minute, 10 * time.Minute}, Cases: map[string]string{"no-runtime-for-deactivated-escrow": "escrow-rotation-per-model-settlement"},
-			Quarantine: map[string]time.Duration{"empty_stream": 45 * time.Second},
 		},
 		Hosts:     []InvariantHost{{"versiond-0", "p0"}, {"versiond-1", "p0"}, {"versiond-2", "p1"}, {"versiond-3", "p2"}, {"versiond-4", "p3"}},
 		NodeHosts: map[string]string{"n2": "versiond-3"},
 		Events: []EventRecord{
 			{ID: "e1", Case: "receipt-then-empty-stream", Action: "ml_fault", Target: "n2", Params: map[string]any{"patch": map[string]any{"empty_stream": true}}, StartedAt: atPtr(3 * time.Minute), EndedAt: atPtr(4 * time.Minute)},
-			{ID: "e2", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "devshardctl", StartedAt: atPtr(5 * time.Minute), EndedAt: atPtr(5*time.Minute + 10*time.Second)},
+			{ID: "e2", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "gateway", StartedAt: atPtr(5 * time.Minute), EndedAt: atPtr(5*time.Minute + 10*time.Second)},
 			{ID: "e3", Case: "host-under-poc-challenge", Action: "dapi_challenge", Target: "versiond-4", StartedAt: atPtr(6 * time.Minute), EndedAt: atPtr(7 * time.Minute)},
 		},
 		Accounting: []AccountingSnapshot{
@@ -93,14 +89,6 @@ func passingInputs() InvariantInputs {
 	for offset := time.Duration(0); offset < in.Workload; offset += time.Second {
 		in.Requests = append(in.Requests, RequestResult{StartedAt: at(offset), Duration: 100 * time.Millisecond, Status: 200, Outcome: "completed"})
 	}
-	for offset := 3*time.Minute + 25*time.Second; offset <= 4*time.Minute+15*time.Second; offset += throttlePollEvery {
-		quarantined := offset >= 3*time.Minute+30*time.Second && offset <= 4*time.Minute+10*time.Second
-		p := ThrottleParticipant{ParticipantKey: "p2", ShadowQuarantined: quarantined, FailureStrikes: 3}
-		if quarantined {
-			p.QuarantineUntil = at(3*time.Minute + 30*time.Second + 45*time.Second).Format(time.RFC3339Nano)
-		}
-		in.Throttle = append(in.Throttle, ThrottleSample{At: at(offset), EscrowID: "11", Participants: []ThrottleParticipant{p, {ParticipantKey: "p1"}}})
-	}
 	for offset := time.Duration(0); offset < in.Workload; offset += 10 * time.Second {
 		pid := 1.0
 		if offset >= 5*time.Minute+10*time.Second {
@@ -108,9 +96,9 @@ func passingInputs() InvariantInputs {
 		}
 		gateway := processSample("gateway", offset, pid, 100, 50<<20)
 		if pid == 1 {
-			gateway.Domain = map[string]float64{transitionKey("p2", "shadow", "empty_stream_quarantine"): 0}
+			gateway.Domain = map[string]float64{attemptFailureKey("p2", "empty_stream"): 0}
 			if offset >= 3*time.Minute+30*time.Second {
-				gateway.Domain[transitionKey("p2", "shadow", "empty_stream_quarantine")] = 1
+				gateway.Domain[attemptFailureKey("p2", "empty_stream")] = 1
 			}
 		}
 		host := processSample("versiond-2/devshardd", offset, 7, 200, 80<<20)
@@ -309,7 +297,42 @@ func TestInvariantPendingAge(t *testing.T) {
 	checks, _ := evaluateInvariants(in)
 	dirty := checksNamed(t, checks, "no-nonce-left-pending.clean_end_state")[0]
 	require.Equal(t, "dirty=1 apart=0", dirty.Actual)
-	require.Equal(t, "escrow 11 open=3 pending_txs=0", dirty.Details)
+	require.Equal(t, "escrow 11 open=3", dirty.Details)
+}
+
+// Test flow:
+// 1. Settle-poll escrow 11 every second for 60 s after a drain at 10m10s, with 14 inferences still open for the first 8 s.
+// 2. Require clean_end_state to pass, judged on the first two clean polls, and max_pending_age to ignore a post-drain poll 400 s old.
+// 3. Keep the inferences open through the first 30 s after drain and close them at 45 s.
+// 4. Require clean_end_state to fail on escrow 11 with its open inferences.
+func TestInvariantCleanEndStateWaitsForTheSettle(t *testing.T) {
+	settling := func(openFor time.Duration) InvariantInputs {
+		in := passingInputs()
+		in.Pending = in.Pending[:len(in.Pending)-2]
+		in.PendingSettleFrom = at(10*time.Minute + 10*time.Second)
+		for after := time.Duration(0); after < 60*time.Second; after += time.Second {
+			s := PendingSample{At: in.PendingSettleFrom.Add(after), EscrowID: "11", Nonce: 50}
+			if after < openFor {
+				s.Open = 14
+			}
+			if after == 50*time.Second {
+				s.Open, s.MaxAgeSeconds = 1, 400
+			}
+			in.Pending = append(in.Pending, s)
+		}
+		return in
+	}
+
+	checks, _ := evaluateInvariants(settling(8 * time.Second))
+	clean := checksNamed(t, checks, "no-nonce-left-pending.clean_end_state")[0]
+	require.True(t, clean.Passed, "actual=%s details=%s", clean.Actual, clean.Details)
+	age := checksNamed(t, checks, "no-nonce-left-pending.max_pending_age")[0]
+	require.True(t, age.Passed, "actual=%s details=%s", age.Actual, age.Details)
+
+	checks, _ = evaluateInvariants(settling(45 * time.Second))
+	clean = checksNamed(t, checks, "no-nonce-left-pending.clean_end_state")[0]
+	require.False(t, clean.Passed)
+	require.Equal(t, "escrow 11 open=14", clean.Details)
 }
 
 // Test flow:
@@ -353,6 +376,73 @@ func TestInvariantPendingAgeLeavesOutBurnedNonces(t *testing.T) {
 }
 
 // Test flow:
+// 1. Give one pending sample of escrow 11 an open nonce 77 with no time anchor, so no age can be read for it.
+// 2. Require max_pending_age to fail on that nonce, named in the details, as a FIX only on a repeat.
+// 3. Record nonce 77 as burned by the gateway.
+// 4. Require max_pending_age to pass.
+func TestInvariantPendingAgeFailsAnOpenNonceWithNoTimeAnchor(t *testing.T) {
+	unanchored := func() InvariantInputs {
+		in := passingInputs()
+		s := &in.Pending[20]
+		s.Open, s.Unanchored = 1, []string{"77"}
+		return in
+	}
+
+	checks, report := evaluateInvariants(unanchored())
+	check := checksNamed(t, checks, "no-nonce-left-pending.max_pending_age")[0]
+	require.False(t, check.Passed)
+	require.True(t, check.fixOnRepeat)
+	require.Contains(t, check.Actual, "unanchored=1")
+	require.Equal(t, "escrow "+unanchored().Pending[20].EscrowID+" inference 77 open with no time anchor", check.Details)
+	body, err := json.Marshal(report.Tables["no-nonce-left-pending"])
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"unanchored_open":1`)
+
+	in := unanchored()
+	in.Burns = []gatewayBurn{{EscrowID: in.Pending[20].EscrowID, Nonce: "77"}}
+	checks, _ = evaluateInvariants(in)
+	check = checksNamed(t, checks, "no-nonce-left-pending.max_pending_age")[0]
+	require.True(t, check.Passed, "actual=%s details=%s", check.Actual, check.Details)
+}
+
+// Test flow:
+// 1. Hold escrow 11 inference 77, executed on slot 2 (p2, versiond-3), open from 2m50s to 7m00s, three polls above the 220 s bound.
+// 2. Require max_pending_age to fail as a single record that is a FIX only on a repeat, its details naming host versiond-3, fault e1 and the global gateway restart e2.
+// 3. Add a second record over the bound on escrow 10 whose executor is unknown, at 8m00s and 300 s old.
+// 4. Require the check to fail outright, the oldest record first, with every fault window its open time overlaps.
+func TestInvariantPendingAgeNamesTheHostAndFaultOfEachRecord(t *testing.T) {
+	in := passingInputs()
+	for i := range in.Pending {
+		s := &in.Pending[i]
+		if s.EscrowID == "11" && !s.At.Before(at(6*time.Minute+10*time.Second)) && !s.At.After(at(7*time.Minute)) {
+			s.Open, s.OldestInference, s.OldestStatus = 2, "77", "pending"
+			s.MaxAgeSeconds = s.At.Sub(at(2*time.Minute + 50*time.Second)).Seconds()
+		}
+	}
+	in.Inferences["11"]["77"] = DebugInference{Status: "pending", ExecutorSlot: 2, StartedAt: at(2*time.Minute + 50*time.Second).Unix()}
+
+	checks, report := evaluateInvariants(in)
+	check := checksNamed(t, checks, "no-nonce-left-pending.max_pending_age")[0]
+	require.False(t, check.Passed)
+	require.True(t, check.fixOnRepeat)
+	require.Equal(t, "max=250s records_over=1 samples_over=3 unanchored=0 burned_max=0s burned_samples_over=0", check.Actual)
+	require.Equal(t, "escrow 11 inference 77 (pending) on versiond-3 in e1, e2: 250s old at "+at(7*time.Minute).Format(time.RFC3339)+", 3 polls over", check.Details)
+	body, err := json.Marshal(report.Tables["no-nonce-left-pending"])
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"max_age_host":"versiond-3"`)
+	require.Contains(t, string(body), `"max_age_faults":["e1","e2"]`)
+
+	in.Pending = append(in.Pending, PendingSample{At: at(8 * time.Minute), EscrowID: "10", Open: 1, OldestInference: "5", OldestStatus: "open", MaxAgeSeconds: 300})
+	checks, _ = evaluateInvariants(in)
+	check = checksNamed(t, checks, "no-nonce-left-pending.max_pending_age")[0]
+	require.False(t, check.Passed)
+	require.False(t, check.fixOnRepeat)
+	require.Contains(t, check.Actual, "records_over=2 samples_over=4")
+	require.Equal(t, "escrow 10 inference 5 (open) on an unknown host in e1, e2, e3: 300s old at "+at(8*time.Minute).Format(time.RFC3339)+", 1 polls over; "+
+		"escrow 11 inference 77 (pending) on versiond-3 in e1, e2: 250s old at "+at(7*time.Minute).Format(time.RFC3339)+", 3 polls over", check.Details)
+}
+
+// Test flow:
 // 1. Keep a deactivated escrow resident in the gateway registry.
 // 2. Require no-runtime-for-deactivated-escrow to fail, carry the case from the settings, and pass otherwise.
 func TestInvariantResidentRuntimes(t *testing.T) {
@@ -363,55 +453,6 @@ func TestInvariantResidentRuntimes(t *testing.T) {
 	})
 	checks, _ := evaluateInvariants(passingInputs())
 	require.Equal(t, "escrow-rotation-per-model-settlement", checksNamed(t, checks, "no-runtime-for-deactivated-escrow.no_resident_deactivated")[0].Case)
-}
-
-// Test flow:
-// 1. Quarantine an honest host, give the empty-stream fault an http reason, and give the challenged host an empty_stream quarantine.
-// 2. Stretch quarantine_until beyond the configured duration.
-// 3. Require each quarantines-match-faults check to fail on its fixture.
-func TestInvariantQuarantine(t *testing.T) {
-	addTransition := func(in *InvariantInputs, offset time.Duration, participant, mode, reason string) {
-		for i := range in.Metrics {
-			if in.Metrics[i].Target == "gateway" && in.Metrics[i].At.After(at(offset-time.Second)) && in.Metrics[i].At.Before(at(5*time.Minute+10*time.Second)) {
-				in.Metrics[i].Domain[transitionKey(participant, mode, reason)] = 1
-			} else if in.Metrics[i].Target == "gateway" && in.Metrics[i].Domain != nil {
-				in.Metrics[i].Domain[transitionKey(participant, mode, reason)] = 0
-			}
-		}
-	}
-	runInvariantCases(t, []invariantCase{
-		{name: "pass honest", check: "quarantines-match-faults.honest_not_quarantined", passed: true},
-		{name: "honest quarantined", check: "quarantines-match-faults.honest_not_quarantined", passed: false, mutate: func(in *InvariantInputs) {
-			in.Throttle[3].Participants[1].Quarantined = true
-		}},
-		{name: "pass reason", check: "quarantines-match-faults.e1.reason", passed: true},
-		{name: "wrong reason", check: "quarantines-match-faults.e1.reason", passed: false, mutate: func(in *InvariantInputs) {
-			addTransition(in, 3*time.Minute+40*time.Second, "p2", "probe", "http_throttle_quarantine")
-		}},
-		{name: "pass challenge", check: "quarantines-match-faults.e3.reason", passed: true},
-		{name: "challenge gets empty_stream quarantine", check: "quarantines-match-faults.e3.reason", passed: false, mutate: func(in *InvariantInputs) {
-			for i := range in.Metrics {
-				if in.Metrics[i].Target == "gateway" && in.Metrics[i].At.After(at(5*time.Minute+10*time.Second)) {
-					value := 0.0
-					if in.Metrics[i].At.After(at(6*time.Minute + 20*time.Second)) {
-						value = 1
-					}
-					in.Metrics[i].Domain = map[string]float64{transitionKey("p3", "shadow", "empty_stream_quarantine"): value}
-				}
-			}
-		}},
-		{name: "pass durations", check: "quarantines-match-faults.durations", passed: true},
-		{name: "quarantine too long", check: "quarantines-match-faults.durations", passed: false, mutate: func(in *InvariantInputs) {
-			for i := range in.Throttle {
-				if in.Throttle[i].Participants[0].ShadowQuarantined {
-					in.Throttle[i].Participants[0].QuarantineUntil = at(6 * time.Minute).Format(time.RFC3339Nano)
-				}
-			}
-		}},
-		{name: "unattributed transition", check: "quarantines-match-faults.quarantine_attributed", passed: false, mutate: func(in *InvariantInputs) {
-			addTransition(in, 2*time.Minute, "p3", "probe", "transport_failure_quarantine")
-		}},
-	})
 }
 
 func failRequests(from, to time.Duration, every int, status int) func(*InvariantInputs) {
@@ -443,7 +484,7 @@ func dropRequests(from, to time.Duration, every int) func(*InvariantInputs) {
 // Test flow:
 // 1. Add errors in quiet time, slow quiet requests, and errors inside the empty-stream window.
 // 2. Add non-503 errors inside an epoch-advance window and remove the baseline.
-// 3. Add generator drops in quiet time and errors where two fault windows overlap.
+// 3. Add generator drops in quiet time, errors where two fault windows overlap, and errors begun in an earlier fault's grace tail that run into the next fault.
 // 4. Require each error-rate-and-latency check to fail on its fixture, and drops and overlaps to stay out of the single-fault bounds.
 func TestInvariantLatencyAndErrors(t *testing.T) {
 	fail := failRequests
@@ -458,7 +499,7 @@ func TestInvariantLatencyAndErrors(t *testing.T) {
 			fail(6*time.Minute, 6*time.Minute+30*time.Second, 5, 502)(in)
 		}},
 		{name: "requests cut by a gateway restart stay out of the fault they started in", check: "error-rate-and-latency.e3.error_rate", passed: true, mutate: func(in *InvariantInputs) {
-			in.Events = append(in.Events, EventRecord{ID: "e6", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "devshardctl", StartedAt: atPtr(6*time.Minute + 40*time.Second), EndedAt: atPtr(6*time.Minute + 42*time.Second)})
+			in.Events = append(in.Events, EventRecord{ID: "e6", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "gateway", StartedAt: atPtr(6*time.Minute + 40*time.Second), EndedAt: atPtr(6*time.Minute + 42*time.Second)})
 			for i := range in.Requests {
 				offset := in.Requests[i].StartedAt.Sub(fixtureT0)
 				if offset >= 6*time.Minute+30*time.Second && offset < 6*time.Minute+40*time.Second {
@@ -467,6 +508,14 @@ func TestInvariantLatencyAndErrors(t *testing.T) {
 			}
 		}},
 		{name: "an earlier fault's grace tail does not shield an active fault", check: "error-rate-and-latency.e3.error_rate", passed: false, mutate: fail(6*time.Minute, 6*time.Minute+45*time.Second, 5, 502)},
+		{name: "requests begun in an earlier fault's grace tail and running when the next fault starts are that pair's overlap", check: "error-rate-and-latency.e3.error_rate", passed: true, mutate: func(in *InvariantInputs) {
+			for i := range in.Requests {
+				offset := in.Requests[i].StartedAt.Sub(fixtureT0)
+				if offset >= 5*time.Minute+50*time.Second && offset < 6*time.Minute {
+					in.Requests[i].Duration, in.Requests[i].Outcome, in.Requests[i].Status = 15*time.Second, "error", 502
+				}
+			}
+		}},
 		{name: "pass quiet errors", check: "error-rate-and-latency.quiet_error_rate", passed: true},
 		{name: "quiet errors", check: "error-rate-and-latency.quiet_error_rate", passed: false, mutate: fail(8*time.Minute+40*time.Second, 10*time.Minute, 20, 500)},
 		{name: "pass latency", check: "error-rate-and-latency.quiet_latency", passed: true},
@@ -501,7 +550,7 @@ func TestInvariantLatencyAndErrors(t *testing.T) {
 // 2. Require the restart's active window to end at 3:45, the first request start that succeeded, and at its 90 s recovery budget when nothing succeeds; a non-restart event still ends at its EndedAt.
 // 3. Require all 25 outage errors (3:20-3:45) in the e1+e6 overlap row, none in e1's own row, and e1's error check to pass.
 func TestInvariantRestartWindowEndsWhenTheGatewayServesAgain(t *testing.T) {
-	restart := EventRecord{ID: "e6", Case: "gateway-restart-while-participant-absent", Action: "gateway_restart", Target: "devshardctl", StartedAt: atPtr(3*time.Minute + 20*time.Second), EndedAt: atPtr(3*time.Minute + 25*time.Second)}
+	restart := EventRecord{ID: "e6", Case: "gateway-restart-while-participant-absent", Action: "gateway_restart", Target: "gateway", StartedAt: atPtr(3*time.Minute + 20*time.Second), EndedAt: atPtr(3*time.Minute + 25*time.Second)}
 	in := passingInputs()
 	in.Events = append(in.Events, restart)
 	failRequests(3*time.Minute+20*time.Second, 3*time.Minute+45*time.Second, 1, 502)(&in)
@@ -521,6 +570,30 @@ func TestInvariantRestartWindowEndsWhenTheGatewayServesAgain(t *testing.T) {
 	require.Equal(t, 25, rows["e1+e6"].Errors)
 	require.Zero(t, rows["e1"].Errors)
 	require.True(t, checksNamed(t, checks, "error-rate-and-latency.e1.error_rate")[0].Passed)
+}
+
+// Test flow:
+// 1. Keep only the requests of the baseline and of the fault windows, so no quiet request is left.
+// 2. Require quiet_latency, quiet_error_rate and quiet_empty_streams to be NOT_JUDGED, not PASS, naming the missing quiet requests.
+func TestInvariantQuietChecksNeedQuietRequests(t *testing.T) {
+	in := passingInputs()
+	var kept []RequestResult
+	for _, r := range in.Requests {
+		offset := r.StartedAt.Sub(fixtureT0)
+		if offset < 2*time.Minute || (offset >= 3*time.Minute && offset <= 8*time.Minute+35*time.Second) {
+			kept = append(kept, r)
+		}
+	}
+	in.Requests = kept
+
+	checks, _ := evaluateInvariants(in)
+
+	for _, name := range []string{"error-rate-and-latency.quiet_latency", "error-rate-and-latency.quiet_error_rate", "error-rate-and-latency.quiet_empty_streams"} {
+		check := checksNamed(t, checks, name)[0]
+		require.Equal(t, statusNotJudged, check.Status, "%s actual=%s", name, check.Actual)
+		require.True(t, check.Passed, name)
+		require.Equal(t, "no request fell outside the baseline and every fault window", check.Details, name)
+	}
 }
 
 // Test flow:
@@ -546,7 +619,7 @@ func TestInvariantReportsOverlappingFaultsApart(t *testing.T) {
 func TestInvariantsMarkWhatTheRunCouldNotJudge(t *testing.T) {
 	in := passingInputs()
 	in.Events = append(in.Events,
-		EventRecord{ID: "e6", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "devshardctl", StartedAt: atPtr(6*time.Minute + 40*time.Second), EndedAt: atPtr(6*time.Minute + 42*time.Second)},
+		EventRecord{ID: "e6", Case: "gateway-killed-mid-race", Action: "gateway_restart", Target: "gateway", StartedAt: atPtr(6*time.Minute + 40*time.Second), EndedAt: atPtr(6*time.Minute + 42*time.Second)},
 		EventRecord{ID: "e7", Case: "host-hangs-after-first-token", Action: "ml_fault", Target: "n2", StartedAt: atPtr(4*time.Minute + 20*time.Second), EndedAt: atPtr(4*time.Minute + 50*time.Second)},
 	)
 	failRequests(4*time.Minute, 4*time.Minute+20*time.Second, 10, 502)(&in)
@@ -637,7 +710,7 @@ func TestInvariantTrends(t *testing.T) {
 }
 
 // Test flow:
-// 1. Fill the gateway chat cache at 30 MiB a minute up to its 256 MiB cap, with heap in use rising by the same bytes.
+// 1. Keep one gateway process and fill its chat cache at 128 MiB a minute up to its 256 MiB cap, with heap in use rising by the same bytes.
 // 2. Require heap_slope to pass and the gateway row to report the heap slope with the cache subtracted.
 // 3. Drop the cache series from every gateway sample.
 // 4. Require heap_slope to be NOT_JUDGED, not FIX, and the gateway row to note that the cache could not be told from growth.
@@ -650,8 +723,9 @@ func TestInvariantHeapSlopeLeavesOutTheGatewayCache(t *testing.T) {
 			if s.Target != "gateway" {
 				continue
 			}
-			cache := min(s.At.Sub(fixtureT0).Minutes()*float64(30<<20), float64(256<<20))
+			cache := min(s.At.Sub(fixtureT0).Minutes()*float64(128<<20), float64(256<<20))
 			s.Values["go_memstats_heap_alloc_bytes"] += cache
+			s.Values["loadtest_process_pid"], s.Values["loadtest_process_start_ticks"] = 1, 1
 			if s.Domain == nil {
 				s.Domain = map[string]float64{}
 			}
@@ -696,13 +770,227 @@ func TestInvariantHeapSlopeLeavesOutTheGatewayCache(t *testing.T) {
 }
 
 // Test flow:
-// 1. Leave one event unapplied, strip the ML fault's strikes and transitions, and keep the gateway PID through its restart.
+// 1. Run for 14 min, restart the gateway at 4 min and let the new process warm its heap up by 50 MiB a minute for 2 min, then stay flat.
+// 2. Require heap_slope to pass, judged over the 8 min from 6 min on, and the gateway row to report that steady start.
+// 3. Keep the new process growing by 5 MiB a minute after its warm-up.
+// 4. Require heap_slope to fail on the gateway live heap.
+func TestInvariantHeapSlopeWaitsOutARestartedProcessWarmUp(t *testing.T) {
+	restarted := func(after func(warm time.Duration) float64) InvariantInputs {
+		in := passingInputs()
+		in.Workload = 14 * time.Minute
+		for offset := 10 * time.Minute; offset < in.Workload; offset += 10 * time.Second {
+			in.Metrics = append(in.Metrics, processSample("gateway", offset, 2, 100, 50<<20))
+		}
+		in.Events[1].StartedAt, in.Events[1].EndedAt = atPtr(4*time.Minute), atPtr(4*time.Minute+5*time.Second)
+		for i := range in.Metrics {
+			s := &in.Metrics[i]
+			offset := s.At.Sub(fixtureT0)
+			if s.Target != "gateway" {
+				continue
+			}
+			if s.Domain == nil {
+				s.Domain = map[string]float64{}
+			}
+			s.Domain["devshard_gateway_cache_bytes{}"] = 0
+			if offset < 4*time.Minute {
+				continue
+			}
+			s.Values["loadtest_process_pid"], s.Values["loadtest_process_start_ticks"] = 2, 2
+			warm := offset - 4*time.Minute
+			s.Values["go_memstats_heap_alloc_bytes"] = float64(50<<20) + min(warm, 2*time.Minute).Minutes()*float64(50<<20)
+			if warm > 2*time.Minute {
+				s.Values["go_memstats_heap_alloc_bytes"] += after(warm - 2*time.Minute)
+			}
+		}
+		return in
+	}
+
+	checks, report := evaluateInvariants(restarted(func(time.Duration) float64 { return 0 }))
+	check := checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.True(t, check.Passed, "actual=%s details=%s", check.Actual, check.Details)
+	body, err := json.Marshal(report.Tables["no-restarts-or-resource-growth"])
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(body, &rows))
+	var gateway map[string]any
+	for _, row := range rows {
+		if row["target"] == "gateway" {
+			gateway = row
+		}
+	}
+	require.NotNil(t, gateway)
+	require.Equal(t, "6m0s", gateway["steady_from"])
+	require.InDelta(t, 0, gateway["heap_live_slope_bytes_per_min"], 1)
+
+	checks, _ = evaluateInvariants(restarted(func(grown time.Duration) float64 { return grown.Minutes() * float64(5<<20) }))
+	check = checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.False(t, check.Passed)
+	require.Contains(t, check.Details, "gateway live heap +")
+}
+
+// Test flow:
+// 1. Give a host a flat GC sawtooth sampled every second, with irregular GC periods of 40-90 s.
+// 2. Shift the sawtooth by 0, 5, ..., 25 s against the run start, which moves which GC lands in which 30 s floor bucket.
+// 3. Require heap_slope to pass at every shift and the host row slope to stay below 1 MiB/min.
+func TestInvariantHeapSlopeIgnoresTheBucketPhase(t *testing.T) {
+	var gcs []float64
+	for k, next := 0, 0.0; next < 700; k++ {
+		next += 40 + 50*math.Pow(math.Sin(float64(k)*1.7+0.3), 2)
+		gcs = append(gcs, next)
+	}
+	sawtooth := func(second int) float64 {
+		last := 0.0
+		for _, gc := range gcs {
+			if gc <= float64(second) {
+				last = gc
+			}
+		}
+		return float64(80<<20) + float64(3<<20)*(float64(second)-last)
+	}
+	for shift := 0; shift < 30; shift += 5 {
+		in := passingInputs()
+		var metrics []MetricsSample
+		for _, s := range in.Metrics {
+			if s.Target == "versiond-2/devshardd" {
+				continue
+			}
+			if s.Target == "gateway" {
+				s.Domain = map[string]float64{"devshard_gateway_cache_bytes{}": 0}
+			}
+			metrics = append(metrics, s)
+		}
+		for second := 0; second < 600; second++ {
+			host := processSample("versiond-2/devshardd", time.Duration(second)*time.Second, 7, 200, sawtooth(max(second-shift, 0)))
+			host.Domain = map[string]float64{`devshard_diff_fork_detected_total{}`: 0}
+			metrics = append(metrics, host)
+		}
+		in.Metrics = metrics
+		checks, report := evaluateInvariants(in)
+		check := checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+		require.True(t, check.Passed, "shift=%ds actual=%s details=%s", shift, check.Actual, check.Details)
+		body, err := json.Marshal(report.Tables["no-restarts-or-resource-growth"])
+		require.NoError(t, err)
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(body, &rows))
+		for _, row := range rows {
+			if row["target"] == "versiond-2/devshardd" {
+				require.Less(t, row["heap_live_slope_bytes_per_min"], float64(1<<20), "shift=%ds", shift)
+			}
+		}
+	}
+}
+
+// Test flow:
+// 1. Run for 15 min and fill the gateway chat cache at 40 MiB a minute up to its 256 MiB cap, with the heap less the cache rising twice as fast until then.
+// 2. Require heap_slope to pass, judged on the gateway from the first sample at the cap, 6m30s, on.
+// 3. Keep the cache rising at 20 MiB a minute to the end of the run.
+// 4. Require heap_slope to be NOT_JUDGED and the gateway row to note that the cache never stopped filling.
+func TestInvariantHeapSlopeJudgesTheGatewayAfterItsCacheFills(t *testing.T) {
+	filling := func(cache func(offset time.Duration) float64) InvariantInputs {
+		in := passingInputs()
+		in.Workload = 15 * time.Minute
+		var metrics []MetricsSample
+		for _, s := range in.Metrics {
+			if s.Target != "gateway" {
+				metrics = append(metrics, s)
+			}
+		}
+		for offset := time.Duration(0); offset < in.Workload; offset += 10 * time.Second {
+			s := processSample("gateway", offset, 1, 100, float64(50<<20)+3*cache(offset))
+			s.Domain = map[string]float64{"devshard_gateway_cache_bytes{}": cache(offset)}
+			metrics = append(metrics, s)
+		}
+		in.Metrics = metrics
+		in.Events = in.Events[:1]
+		return in
+	}
+	gatewayRow := func(t *testing.T, report InvariantReport) map[string]any {
+		t.Helper()
+		body, err := json.Marshal(report.Tables["no-restarts-or-resource-growth"])
+		require.NoError(t, err)
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(body, &rows))
+		for _, row := range rows {
+			if row["target"] == "gateway" {
+				return row
+			}
+		}
+		require.FailNow(t, "no gateway row")
+		return nil
+	}
+
+	checks, report := evaluateInvariants(filling(func(offset time.Duration) float64 {
+		return min(offset.Minutes()*float64(40<<20), float64(256<<20))
+	}))
+	check := checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.True(t, check.Passed, "actual=%s details=%s", check.Actual, check.Details)
+	require.Empty(t, check.Status, "details=%s", check.Details)
+	row := gatewayRow(t, report)
+	require.Equal(t, "6m30s", row["heap_steady_from"])
+	require.InDelta(t, 0, row["heap_live_slope_bytes_per_min"], 1)
+
+	checks, report = evaluateInvariants(filling(func(offset time.Duration) float64 { return offset.Minutes() * float64(20<<20) }))
+	check = checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.True(t, check.Passed)
+	require.Equal(t, statusNotJudged, check.Status)
+	require.Contains(t, check.Details, "gateway heap not judged")
+	require.Contains(t, gatewayRow(t, report)["note"], "devshard_gateway_cache_bytes still rising")
+}
+
+// Test flow:
+// 1. Restart a host at 4 min and grow its heap by 5 MiB a minute after its 2 min warm-up, a 4 min steady window.
+// 2. Require heap_slope to be NOT_JUDGED, naming the short window, and the host row to carry the same note.
+// 3. Grow the host by 5 MiB a minute over the whole 8 min steady window of the run without a restart.
+// 4. Require heap_slope to fail on that host.
+func TestInvariantHeapSlopeNeedsAnEightMinuteWindow(t *testing.T) {
+	growing := func(restartAt time.Duration) InvariantInputs {
+		in := passingInputs()
+		for i := range in.Metrics {
+			s := &in.Metrics[i]
+			offset := s.At.Sub(fixtureT0)
+			if s.Target != "versiond-2/devshardd" || offset < restartAt {
+				continue
+			}
+			if restartAt > 0 {
+				s.Values["loadtest_process_pid"], s.Values["loadtest_process_start_ticks"] = 8, 8
+			}
+			s.Values["go_memstats_heap_alloc_bytes"] = float64(80<<20) + (offset-restartAt).Minutes()*float64(5<<20)
+		}
+		return in
+	}
+
+	checks, report := evaluateInvariants(growing(4 * time.Minute))
+	check := checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.True(t, check.Passed, "actual=%s details=%s", check.Actual, check.Details)
+	require.Equal(t, statusNotJudged, check.Status)
+	require.Contains(t, check.Details, "versiond-2/devshardd heap +")
+	require.Contains(t, check.Details, "steady window 4m0s is shorter than 8m0s")
+	body, err := json.Marshal(report.Tables["no-restarts-or-resource-growth"])
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal(body, &rows))
+	var host map[string]any
+	for _, row := range rows {
+		if row["target"] == "versiond-2/devshardd" {
+			host = row
+		}
+	}
+	require.NotNil(t, host)
+	require.Contains(t, host["note"], "steady window 4m0s is shorter than 8m0s")
+
+	checks, _ = evaluateInvariants(growing(0))
+	check = checksNamed(t, checks, "no-restarts-or-resource-growth.heap_slope")[0]
+	require.False(t, check.Passed)
+	require.Contains(t, check.Details, "versiond-2/devshardd live heap +")
+}
+
+// Test flow:
+// 1. Leave one event unapplied, strip the ML fault's attempt failures, and keep the gateway PID through its restart.
 // 2. Require the faults-fired-and-ml-nodes-bound check of that event to fail and to carry no case.
 func TestInvariantFaultFired(t *testing.T) {
 	runInvariantCases(t, []invariantCase{
 		{name: "pass ml fault", check: "faults-fired-and-ml-nodes-bound.e1.fired", passed: true},
 		{name: "ml fault left no trace", check: "faults-fired-and-ml-nodes-bound.e1.fired", passed: false, mutate: func(in *InvariantInputs) {
-			in.Throttle = nil
 			for i := range in.Metrics {
 				in.Metrics[i].Domain = nil
 			}
@@ -931,7 +1219,7 @@ func TestParseReconcileTick(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "versiond-5", service)
 	require.Equal(t, time.Date(2026, 10, 13, 6, 21, 30, 5e8, time.UTC), when)
-	_, _, ok = parseReconcileTick("devshardctl-1 | 2026/10/13 06:10:29 INFO served chat")
+	_, _, ok = parseReconcileTick("gateway-1 | 2026/10/13 06:10:29 INFO served chat")
 	require.False(t, ok)
 }
 

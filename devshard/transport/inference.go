@@ -13,6 +13,7 @@ import (
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/storage"
+	"devshard/types"
 )
 
 // InferenceSink is the SSE byte destination. HTTP uses Echo's Response
@@ -24,6 +25,7 @@ type InferenceSink interface {
 
 // InferenceCall is one Chat / HandleInference execution.
 type InferenceCall struct {
+	MempoolChunks bool
 	SessionID     string
 	Sender        string
 	Body          []byte
@@ -106,6 +108,11 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 				"HandleInference: storage busy", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
+		if errors.Is(err, types.ErrHeaderPending) {
+			call.Sink.Header().Set(HeaderDevshardError, DevshardErrorHeaderPending)
+			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
+				"HandleInference: header pending", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
+		}
 		return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 			"HandleInference: handle request", inferenceHTTPError(err))
 	}
@@ -127,6 +134,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 
 	w := call.Sink
 	receiptEvent := DevshardReceiptEvent{
+		MempoolChunks:     call.MempoolChunks,
 		StateSig:          resp.StateSig,
 		StateHash:         resp.StateHash,
 		Nonce:             resp.Nonce,
@@ -239,10 +247,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		}
 	}
 
-	mempoolTxs := s.host.MempoolTxs()
-	mempoolBytes, _ := DevshardTxsToBytes(mempoolTxs)
-	metaWrapper := map[string]interface{}{"devshard_meta": DevshardMetaEvent{Mempool: mempoolBytes}}
-	_ = writeSSEEvent(w, metaWrapper)
+	tailErr := writeMempoolTail(w, s.host.MempoolTxs(), call.MempoolChunks)
 
 	if s.gossip != nil && resp.StateSig != nil {
 		go s.gossip.AfterRequest(context.Background(), resp.Nonce, resp.StateHash, resp.StateSig)
@@ -260,5 +265,32 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		observability.RecordNoReceiptExpected(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, resp.ReceiptReason, observability.WhereHostSignReceipt)
 	}
 
+	if call.MempoolChunks {
+		return tailErr
+	}
 	return nil
+}
+
+func writeMempoolTail(w http.ResponseWriter, mempoolTxs []*types.DevshardTx, chunks bool) error {
+	if chunks {
+		mempoolTxs = sseTailBudget.transmissible(mempoolTxs)
+	}
+	for {
+		count := len(mempoolTxs)
+		if chunks {
+			count = sseTailBudget.prefix(mempoolTxs)
+		}
+		mempoolBytes, err := DevshardTxsToBytes(mempoolTxs[:count])
+		if err != nil {
+			return err
+		}
+		mempoolTxs = mempoolTxs[count:]
+		meta := DevshardMetaEvent{Mempool: mempoolBytes, More: len(mempoolTxs) != 0}
+		if err := writeSSEEvent(w, map[string]DevshardMetaEvent{"devshard_meta": meta}); err != nil {
+			return err
+		}
+		if !meta.More {
+			return nil
+		}
+	}
 }

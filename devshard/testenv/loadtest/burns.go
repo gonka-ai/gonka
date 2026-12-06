@@ -10,11 +10,9 @@ import (
 	"time"
 )
 
-const ghostStage = "ghost_probe_skipped"
-const standaloneBurnMessage = "nonce burned for nobody"
-
-// faultBurnReasons are the burns a fault causes: the gateway ejected or cut off the slot's host.
-var faultBurnReasons = map[string]bool{"participant_ejected_no_send": true, "participant_cut_off_no_send": true}
+// faultBurnReasons are the burns a fault causes: the gateway ejected or cut off the slot's host, or
+// its session holds no client for a host the chain did not list when the escrow opened.
+var faultBurnReasons = map[string]bool{"participant_ejected_no_send": true, "participant_cut_off_no_send": true, "participant_absent_from_chain_no_send": true}
 
 // recoveryBurnReasons are burns while a host is throttled or catching up on state it missed.
 // A paused host or one refusing Chats over its peer budget can cause both. Peer-budget faults
@@ -30,8 +28,7 @@ type gatewayBurn struct {
 	Reason   string    `json:"reason"`
 }
 
-// readGatewayBurns returns legacy ghost_probe_skipped and standalone burn lines in the text or JSON
-// log format, in log order.
+// readGatewayBurns returns every gatewayBurnMessage line of a compose log, in the text or the JSON log format, in log order.
 func readGatewayBurns(path string) ([]gatewayBurn, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -43,7 +40,7 @@ func readGatewayBurns(path string) ([]gatewayBurn, error) {
 	scanner.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if !strings.Contains(line, ghostStage) && !strings.Contains(line, standaloneBurnMessage) {
+		if !strings.Contains(line, gatewayBurnMessage) {
 			continue
 		}
 		burn, ok, err := parseGatewayBurn(line)
@@ -58,11 +55,27 @@ func readGatewayBurns(path string) ([]gatewayBurn, error) {
 }
 
 func parseGatewayBurn(line string) (gatewayBurn, bool, error) {
+	fields := logLineFields(line)
+	if fields["msg"] != gatewayBurnMessage || fields["nonce"] == "" {
+		return gatewayBurn{}, false, nil
+	}
+	if _, err := strconv.ParseUint(fields["nonce"], 10, 64); err != nil {
+		return gatewayBurn{}, false, fmt.Errorf("nonce %q: %w", fields["nonce"], err)
+	}
+	burn := gatewayBurn{EscrowID: fields["escrow"], Nonce: fields["nonce"], Host: fields["host"], Reason: fields["reason"]}
+	if at, err := time.Parse(time.RFC3339Nano, fields["time"]); err == nil {
+		burn.At = at.UTC()
+	}
+	return burn, true, nil
+}
+
+// logLineFields returns the string and number fields of one log line, JSON or key=value.
+func logLineFields(line string) map[string]string {
 	fields := map[string]string{}
 	if start := strings.Index(line, "{"); start >= 0 && json.Valid([]byte(line[start:])) {
 		var record map[string]any
 		if err := json.Unmarshal([]byte(line[start:]), &record); err != nil {
-			return gatewayBurn{}, false, err
+			return fields
 		}
 		for key, value := range record {
 			switch v := value.(type) {
@@ -79,21 +92,7 @@ func parseGatewayBurn(line string) (gatewayBurn, bool, error) {
 			}
 		}
 	}
-	if fields["stage"] != ghostStage && fields["msg"] != standaloneBurnMessage {
-		return gatewayBurn{}, false, nil
-	}
-	// A standalone scheduler refusal may have no committed nonce at all.
-	if fields["msg"] == standaloneBurnMessage && fields["nonce"] == "" {
-		return gatewayBurn{}, false, nil
-	}
-	if _, err := strconv.ParseUint(fields["nonce"], 10, 64); err != nil {
-		return gatewayBurn{}, false, fmt.Errorf("nonce %q: %w", fields["nonce"], err)
-	}
-	burn := gatewayBurn{EscrowID: fields["escrow"], Nonce: fields["nonce"], Host: fields["host"], Reason: fields["reason"]}
-	if at, err := time.Parse(time.RFC3339Nano, fields["time"]); err == nil {
-		burn.At = at.UTC()
-	}
-	return burn, true, nil
+	return fields
 }
 
 // ghostSet maps escrow to burned nonce to whether the ghost rate leaves it out. Escrow "" holds

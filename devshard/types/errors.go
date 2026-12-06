@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	ErrGossipBatchRejected             = errors.New("gossip transaction batch rejected")
 	ErrInvalidNonce                    = errors.New("invalid nonce: must be sequential")
 	ErrInvalidUserSig                  = errors.New("invalid user signature")
 	ErrInvalidProposerSig              = errors.New("invalid proposer signature: not a group member")
@@ -23,6 +24,11 @@ var (
 	ErrActualCostExceedsMax            = errors.New("actual cost exceeds reserved cost")
 	ErrInsufficientVotes               = errors.New("insufficient votes for timeout")
 	ErrInvalidTimeoutReason            = errors.New("timeout reason does not match inference status")
+	ErrStampNotFloor                   = errors.New("stamp is not the height-sync floor")
+	ErrTimeoutNotArmed                 = errors.New("inference has no height anchor for this timeout")
+	ErrTimeoutNotDue                   = errors.New("timeout is not due at the height-sync floor")
+	ErrHeaderPending                   = errors.New("block header for the height-sync floor is not available yet")
+	ErrHeaderMismatch                  = errors.New("height-sync floor hash does not match the chain block")
 	ErrDuplicateVote                   = errors.New("duplicate vote from slot")
 	ErrAlreadyFinalizing               = errors.New("session is already finalizing")
 	ErrEmptyTx                         = errors.New("devshard tx has no message set")

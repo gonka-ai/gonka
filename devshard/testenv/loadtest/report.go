@@ -22,6 +22,7 @@ var reportStatusOrder = []string{statusFix, "XPASS", statusInvalid, "XFAIL", sta
 var endStatePrefixes = []string{"devshard.", "escrow_rotation.", "invariants.escrow-accounting-reconciles.", "invariants.no-nonce-left-pending.", "invariants.no-runtime-for-deactivated-escrow."}
 
 type runReport struct {
+	build          *BuildRecord
 	runError       string
 	invariantScope []string
 	gatewayImage   *struct {
@@ -36,8 +37,11 @@ type runReport struct {
 	windows []requestWindowStats
 	poc     []pocWindowReport
 	ladder  ladderReport
+	latency runLatency
 	health  *harnessHealth
-	build   *BuildRecord
+	inputs  RunInputs
+	// scenario is the run's run.yaml; nil when it is missing or does not load.
+	scenario *Scenario
 }
 
 // WriteReport renders the run's fixed-template report from its artifacts
@@ -60,6 +64,9 @@ func writeReport(outputDir string, terminal bool) (string, error) {
 	report := run.render(filepath.Base(outputDir))
 	if err := os.WriteFile(filepath.Join(outputDir, reportFileName), []byte(report), 0o644); err != nil {
 		return "", err
+	}
+	if _, err := writeRunSummary(outputDir, run); err != nil {
+		return report, fmt.Errorf("write %s: %w", runSummaryFileName, err)
 	}
 	if terminal {
 		report = strings.TrimSuffix(report, RenderModelBreakdown(run.summary.ModelBreakdown)) + RenderModelBreakdownText(run.summary.ModelBreakdown)
@@ -107,7 +114,14 @@ func loadRunReport(outputDir string) (runReport, error) {
 	run.windows, run.health = invariants.Tables.ErrorRateAndLatency, invariants.Health
 	run.poc = invariants.Tables.PoC
 	run.invariantScope = invariants.Tables.Scope.Selected
+	if err := readReportArtifact(outputDir, runInputsFile, false, &run.inputs); err != nil {
+		return run, err
+	}
+	if scenario, err := LoadScenario(filepath.Join(outputDir, "run.yaml")); err == nil {
+		run.scenario = &scenario
+	}
 	run.ladder = loadLadder(outputDir, run.summary)
+	run.latency = loadRunLatency(outputDir)
 	return run, nil
 }
 
@@ -162,12 +176,17 @@ func (r runReport) checkCells(name string) (status, expected, actual string) {
 	return reportStatus(check), check.Expected, check.Actual
 }
 
+// verdict is the run's overall result as the report heads it.
+func (r runReport) verdict() string {
+	if r.passed {
+		return statusPass
+	}
+	return "FAIL"
+}
+
 func (r runReport) render(runName string) string {
 	var out strings.Builder
-	verdict := "PASS"
-	if !r.passed {
-		verdict = "FAIL"
-	}
+	verdict := r.verdict()
 	counts := map[string]int{}
 	for _, check := range r.checks {
 		counts[reportStatus(check)]++
@@ -186,12 +205,13 @@ func (r runReport) render(runName string) string {
 	if len(r.invariantScope) > 0 {
 		fmt.Fprintf(&out, "Invariant scope: %s. Other invariant groups were not evaluated.\n\n", strings.Join(r.invariantScope, ", "))
 	}
+	fmt.Fprintf(&out, "Machine-readable summary: %s.\n\n", runSummaryFileName)
 	fmt.Fprintf(&out, "Verdict: %s. %s\n\n", verdict, strings.Join(countCells, " · "))
 	if r.runError != "" {
 		fmt.Fprintf(&out, "Run error: %s\n\n", r.runError)
 	}
 	r.renderStalledShare(&out)
-	out.WriteString("FIX: a bound was broken and needs a fix. XPASS: a known bug no longer reproduces; drop its marker. INVALID: a harness stall covers the check. XFAIL: a known bug failed as expected. NOT_JUDGED: the run left no data for the check. PASS: the bound held.\n")
+	out.WriteString("FIX: a bound was broken and needs a fix. XPASS: a known bug did not reproduce in this run; drop its marker once it passes 5 runs in a row (its details count them). INVALID: a harness stall covers the check. XFAIL: a known bug failed as expected. NOT_JUDGED: the run left no data for the check. PASS: the bound held.\n")
 	r.renderTraffic(&out)
 	r.renderLadder(&out)
 	r.renderPoC(&out)
@@ -227,8 +247,12 @@ func (r runReport) renderTraffic(out *strings.Builder) {
 	writeReportRow(out, "generator drops", shareOf(r.summary.Dropped, r.summary.Requests), percentBound(droppedBound), droppedStatus)
 	writeReportRow(out, "of them generator behind", shareOf(r.summary.Behind, r.summary.Requests), "", "")
 	writeReportRow(out, "latency p50 / p95", fmt.Sprintf("%s / %s", r.summary.P50, r.summary.P95), "", "")
+	if r.latency.Note == "" {
+		writeReportRow(out, "latency p95 of completed requests", r.latency.P95Completed.String(), "", "")
+	}
 	writeReportRow(out, "quiet window errors", quietErrors, strings.TrimPrefix(quietErrorsBound, "error rate "), quietErrorsStatus)
 	writeReportRow(out, "quiet window latency", quietLatency, quietLatencyBound, quietLatencyStatus)
+	r.renderLatencyClasses(out)
 }
 
 func (r runReport) renderFaultWindows(out *strings.Builder) {

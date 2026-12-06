@@ -25,14 +25,16 @@ func main() {
 	keepStack := flag.Bool("keep-stack", false, "keep the Docker stack and work directory after the run")
 	loadDataset := flag.String("load-dataset", "", "JSONL dataset with captured client requests and ML responses")
 	metricsInterval := flag.Duration("metrics-interval", time.Second, "process and escrow metrics sampling interval (minimum 100ms)")
+	runTimeout := flag.Duration("timeout", 0, "overall preparation and workload timeout; zero uses the scenario duration and per-request timeouts")
 	strictXFail := flag.Bool("strict-xfail", false, "fail the run when a known_bug case passes (XPASS)")
+	checkHistory := flag.String("check-history", "", "file of outcomes judged across runs: known_bug XPASS runs in a row, max_pending_age repeats; default: check-history.json beside the run directory")
 	reportDir := flag.String("report", "", "rebuild report.md and timeline.html, and print a console summary of an existing run, without running")
 	gatewayImage := flag.String("gateway-image", "", "override the standalone gateway image selected by the scenario or -build")
 	buildPath := flag.String("build", "", "YAML file naming a prebuilt devshardd and versiond, versiond-router and gateway images to run instead of building them from this checkout")
 	recheckDir := flag.String("recheck", "", "judge every check of an existing run directory again from its saved inputs, rewrite assertions.json, invariants.json, report.md and timeline.html, and print a console summary, without a stack")
 	flag.Parse()
 	if *recheckDir != "" {
-		passed, notes, err := loadtest.EvaluateSavedRun(*recheckDir, *strictXFail)
+		passed, notes, err := loadtest.EvaluateSavedRun(*recheckDir, *strictXFail, *checkHistory)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -68,6 +70,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if *runTimeout < 0 {
+		log.Fatal("timeout must be positive")
+	}
 	var build *loadtest.Build
 	if *buildPath != "" {
 		if build, err = loadtest.LoadBuild(*buildPath); err != nil {
@@ -90,6 +95,11 @@ func main() {
 	}
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
+	if *runTimeout > 0 {
+		var cancel context.CancelFunc
+		signalCtx, cancel = context.WithTimeout(signalCtx, *runTimeout)
+		defer cancel()
+	}
 	result, err := loadtest.RunScenario(signalCtx, loadtest.RunnerConfig{
 		ScenarioPath:    *scenarioPath,
 		ProfilesDir:     *profilesDir,
@@ -101,6 +111,7 @@ func main() {
 		StrictXFail:     *strictXFail,
 		Build:           build,
 		GatewayImage:    *gatewayImage,
+		CheckHistory:    *checkHistory,
 	})
 	if err != nil && !result.WorkloadStarted {
 		log.Fatalf("loadtest: workload did not start: %v", err)
@@ -232,12 +243,6 @@ func printDiagnostics(result loadtest.RunResult) {
 	summary := result.Summary
 	printMLNodeStats(result.MLStats)
 	fmt.Fprintln(os.Stdout)
-	if result.GatewayStateUnavailable != "" {
-		fmt.Fprintln(os.Stdout, "Gateway state: "+result.GatewayStateUnavailable)
-	} else {
-		printGatewayStateSizes(result.GatewayState)
-	}
-	fmt.Fprintln(os.Stdout)
 	printAccounting(result.Accounting)
 	printMetricsSummary(result.Metrics, summary.Completed)
 	if len(result.CPUProfiles) > 0 {
@@ -345,17 +350,6 @@ func printMLNodeStats(stats map[string]loadtest.MLNodeStats) {
 	}
 }
 
-func printGatewayStateSizes(sizes loadtest.GatewayStateSizes) {
-	fmt.Fprintln(os.Stdout, "Gateway state")
-	fmt.Fprintln(os.Stdout, "-------------")
-	fmt.Fprintf(os.Stdout, "  diff history:        %d\n", sizes.Diffs)
-	fmt.Fprintf(os.Stdout, "  diff payload:        %.3f MiB (%d bytes)\n", sizes.DiffsMB, sizes.DiffsBytes)
-	fmt.Fprintf(os.Stdout, "  signature nonces:    %d\n", sizes.SignatureNonces)
-	fmt.Fprintf(os.Stdout, "  nonce states:        %d\n", sizes.NonceStates)
-	fmt.Fprintf(os.Stdout, "  pending transactions: %d\n", sizes.PendingTxs)
-	fmt.Fprintf(os.Stdout, "  applied tx keys:     %d\n", sizes.AppliedTxKeys)
-}
-
 func formatIntCounts(counts map[string]int) string {
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
@@ -407,10 +401,7 @@ func printMetricsSummary(summary loadtest.MetricsSummary, completed int) {
 		if escrow.LastNonce != nil {
 			last = fmt.Sprint(*escrow.LastNonce)
 		}
-		fmt.Fprintf(os.Stdout, "  escrow=%s nonce=%s -> %s samples=%d max retained diffs=%d payload=%.3f MiB max signature nonces=%d\n", escrow.EscrowID, first, last, escrow.Samples, escrow.MaxDiffs, float64(escrow.MaxDiffBytes)/(1<<20), escrow.MaxSignatureNonces)
-		if escrow.First != nil && escrow.Last != nil {
-			fmt.Fprintf(os.Stdout, "    diffs=%d -> %d signatures=%d -> %d nonce states=%d -> %d applied tx keys=%d -> %d pending txs=%d -> %d\n", escrow.First.Diffs, escrow.Last.Diffs, escrow.First.SignatureNonces, escrow.Last.SignatureNonces, escrow.First.NonceStates, escrow.Last.NonceStates, escrow.First.AppliedTxKeys, escrow.Last.AppliedTxKeys, escrow.First.PendingTxs, escrow.Last.PendingTxs)
-		}
+		_, _ = fmt.Fprintf(os.Stdout, "  escrow=%s nonce=%s -> %s\n", escrow.EscrowID, first, last)
 	}
 	if len(summary.CollectionErrors) > 0 {
 		fmt.Fprintf(os.Stdout, "  collection/artifact errors: %d (see metrics-summary.json)\n", len(summary.CollectionErrors))

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"devshard/testenv/config"
+	"devshard/testenv/mockchain/ledgerface"
 	"devshard/testenv/replay"
 )
 
@@ -35,26 +36,25 @@ type RunnerConfig struct {
 	// Build runs prebuilt artifacts instead of building them from the checkout.
 	Build        *Build
 	GatewayImage string
+	CheckHistory string
 }
 
 type RunResult struct {
-	WorkloadStarted         bool
-	Summary                 Summary
-	Terminal                TerminalSummary
-	Assertions              []AssertionResult
-	OutputDir               string
-	WorkDir                 string
-	GatewayURL              string
-	Allocations             map[string]uint64
-	MLStats                 map[string]MLNodeStats
-	GatewayState            GatewayStateSizes
-	GatewayStateUnavailable string
-	Metrics                 MetricsSummary
-	Events                  []EventRecord
-	CPUProfiles             []CPUProfileResult
-	ContentionProfiles      []ContentionProfileResult
-	ProfileSnapshots        []ProfileSnapshotResult
-	Accounting              *AccountingReport
+	WorkloadStarted    bool
+	Summary            Summary
+	Terminal           TerminalSummary
+	Assertions         []AssertionResult
+	OutputDir          string
+	WorkDir            string
+	GatewayURL         string
+	Allocations        map[string]uint64
+	MLStats            map[string]MLNodeStats
+	Metrics            MetricsSummary
+	Events             []EventRecord
+	CPUProfiles        []CPUProfileResult
+	ContentionProfiles []ContentionProfileResult
+	ProfileSnapshots   []ProfileSnapshotResult
+	Accounting         *AccountingReport
 }
 
 type MLNodeStats struct {
@@ -66,16 +66,6 @@ type MLNodeStats struct {
 	ReplayHits          uint64 `json:"replay_hits"`
 	ReplayMisses        uint64 `json:"replay_misses"`
 	Error               string `json:"error,omitempty"`
-}
-
-type GatewayStateSizes struct {
-	Diffs           int     `json:"diffs"`
-	DiffsBytes      int64   `json:"diffs_bytes"`
-	DiffsMB         float64 `json:"diffs_mb"`
-	SignatureNonces int     `json:"signature_nonces"`
-	NonceStates     int     `json:"nonce_states"`
-	PendingTxs      int     `json:"pending_txs"`
-	AppliedTxKeys   int     `json:"applied_tx_keys"`
 }
 
 // AssertionResult is one human-readable load-test assertion outcome.
@@ -91,6 +81,8 @@ type AssertionResult struct {
 	Status string `json:"status,omitempty"`
 	// spans are the windows the check judged; see markInvalid.
 	spans []timeSpan
+	// fixOnRepeat marks a failure that is a FIX only when it repeats; see recordCheckHistory.
+	fixOnRepeat bool
 }
 
 type assertionFailures struct {
@@ -128,18 +120,22 @@ func formatAssertionFailure(check AssertionResult) string {
 // orphan check. It can differ from the number of client requests because the
 // gateway may serve cache hits or create speculative attempts.
 // Sealed counts unfinished records of deactivated escrows, whose settlement
-// escrow-accounting-reconciles judges; InFlight counts unfinished records still within the pending-age bound.
+// escrow-accounting-reconciles judges, except challenged ones under a pending-age bound on an escrow not yet sealed;
+// InFlight counts unfinished records still within the pending-age bound.
 type TerminalSummary struct {
 	Finished int `json:"finished"`
 	Ghost    int `json:"ghost"`
 	// GhostExcluded counts burns left out of Ghost and Total: burns a fault caused on a host inside its fault window.
-	GhostExcluded int            `json:"ghost_excluded"`
-	Total         int            `json:"total"`
-	Orphaned      int            `json:"orphaned"`
-	Sealed        int            `json:"sealed"`
-	InFlight      int            `json:"in_flight"`
-	GhostRate     float64        `json:"ghost_rate"`
-	Statuses      map[string]int `json:"statuses,omitempty"`
+	GhostExcluded int `json:"ghost_excluded"`
+	Total         int `json:"total"`
+	Orphaned      int `json:"orphaned"`
+	Sealed        int `json:"sealed"`
+	InFlight      int `json:"in_flight"`
+	// ChallengedAtSeal counts the sealed records still challenged on an escrow settled on chain or parked with settlement off.
+	ChallengedAtSeal         int            `json:"challenged_at_seal"`
+	ChallengedAtSealByEscrow map[string]int `json:"challenged_at_seal_by_escrow,omitempty"`
+	GhostRate                float64        `json:"ghost_rate"`
+	Statuses                 map[string]int `json:"statuses,omitempty"`
 }
 
 func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err error) {
@@ -307,20 +303,8 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	if err != nil {
 		return result, err
 	}
-	result.GatewayURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.Devshardctl.Port)
-	accountingURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Devshardctl.StatsPort)
-	stateGatewayURL := result.GatewayURL
-	if scenario.Gateway.Implementation == "gateway" || replaySelector != nil || len(scenario.RequestModels()) > 1 {
-		// Replay and multi-model stacks configure Gateway through DEVSHARDS_JSON, so even a
-		// single dataset model uses the multi-DevShard debug route.
-		stateGatewayURL = scopedGatewayURL(result.GatewayURL, config.PrimaryEscrowID(cfg))
-	}
-	debugGatewayURL := stateGatewayURL
-	if scenario.Gateway.EscrowRotation.Enabled {
-		// Rotation adds runtimes while the test is running. The orphan check
-		// discovers and inspects all of them through the Gateway root.
-		debugGatewayURL = result.GatewayURL
-	}
+	result.GatewayURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.Gateway.Port)
+	accountingURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Gateway.StatsPort)
 	log.Printf("loadtest: waiting for gateway at %s", result.GatewayURL)
 	if err := waitGateway(ctx, result.GatewayURL); err != nil {
 		_ = writeComposeLogs(ctx, opts.OutputDir, opts.TestenvDir, project, composePath, scenario.Diagnostics.LogTail())
@@ -428,13 +412,15 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 		inputs.Started = invariants.started
 	}
 	if scenario.Assertions.EscrowRotation.RequireNewEscrow {
-		inputs.CurrentEscrowIDs, err = fetchGatewayDevshardIDs(ctx, debugGatewayURL, apiKey)
+		inputs.CurrentEscrowIDs, err = fetchGatewayDevshardIDs(ctx, result.GatewayURL, apiKey)
 		if err != nil {
 			inputs.CurrentEscrowError = err.Error()
 		}
 	}
 	if scenario.Assertions.Devshard.NoOrphanedWork {
-		poll, terminal, _ := waitForNoOrphanedWork(ctx, debugGatewayURL, apiKey, orphanJudgeFor(scenario, inputs, result.Events), scenario.Gateway.EscrowRotation.Enabled)
+		judge := orphanJudgeFor(scenario, inputs, result.Events)
+		judge.ChainURL = fmt.Sprintf("http://127.0.0.1:%d", cfg.MockChain.TestenvPort)
+		poll, terminal, _ := waitForNoOrphanedWork(ctx, result.GatewayURL, apiKey, judge)
 		inputs.Orphans, result.Terminal = &poll, terminal
 	}
 	if accountingEnabled(scenario.Assertions.Accounting) {
@@ -456,10 +442,17 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 		end := invariants.collectEndState(ctx, rotationModels, filepath.Join(opts.OutputDir, "compose-pre-drain.log"))
 		inputs.Invariants = &end
 	}
+	if inputs.Invariants == nil {
+		ledger := chainLedger{}
+		if ledger.SettleTxs, ledger.Escrows, err = fetchChainLedger(ctx, fmt.Sprintf("http://127.0.0.1:%d", cfg.MockChain.TestenvPort)); err != nil {
+			ledger.Error = err.Error()
+		}
+		inputs.ChainLedger = &ledger
+	}
 	if err := writeRunInputs(opts.OutputDir, inputs); err != nil {
 		return result, fmt.Errorf("write %s: %w", runInputsFile, err)
 	}
-	assertions, _, err := recheckRun(opts.OutputDir, opts.StrictXFail)
+	assertions, _, err := recheckRun(opts.OutputDir, opts.StrictXFail, opts.CheckHistory)
 	if err != nil {
 		return result, fmt.Errorf("evaluate checks: %w", err)
 	}
@@ -475,23 +468,6 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 		}
 		log.Printf("loadtest: final Compose log collection failed: %v", err)
 	}
-	if scenario.Gateway.Implementation == "gateway" {
-		result.GatewayStateUnavailable = "legacy state-size counters unavailable; native escrow state saved in gateway-state.json"
-		if err := writeStandaloneGatewayState(ctx, stateGatewayURL, apiKey, opts.OutputDir); err != nil && assertionErr == nil {
-			return result, err
-		}
-	} else {
-		gatewayState, stateErr := fetchGatewayStateSizes(ctx, stateGatewayURL, apiKey)
-		if stateErr == nil {
-			result.GatewayState = gatewayState
-			if err := writeGatewayStateSizes(opts.OutputDir, gatewayState); err != nil && assertionErr == nil {
-				return result, err
-			}
-		} else if assertionErr == nil {
-			return result, stateErr
-		}
-	}
-
 	mlStats, statsErr := fetchMLNodeStats(ctx, cfg.MockDapi.HTTPPort)
 	if statsErr == nil {
 		result.MLStats = mlStats
@@ -501,7 +477,7 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	} else if assertionErr == nil {
 		return result, statsErr
 	}
-	_ = writeGatewayInferences(ctx, stateGatewayURL, apiKey, opts.OutputDir)
+	_ = writeGatewayInferences(ctx, result.GatewayURL, apiKey, opts.OutputDir)
 	if assertionErr != nil {
 		return result, assertionErr
 	}
@@ -511,94 +487,37 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	return result, nil
 }
 
-func applyGatewayScenarioSettings(ctx context.Context, gatewayURL, apiKey string, scenario Scenario, rotationModels []string) error {
-	duration := scenario.SecondaryWaitAfterWinner()
-
-	settings := map[string]any{
-		"redundancy": map[string]any{
-			"secondary_wait_after_winner_ms": duration.Milliseconds(),
-		},
+// rotationModelSettings expands the scenario rotation into one model entry per rotated model, with
+// the per-model settlement overrides.
+func rotationModelSettings(rotation GatewayEscrowRotation, rotationModels []string) ([]map[string]any, error) {
+	overrides := map[string]*bool{}
+	for _, model := range rotation.Models {
+		overrides[model.Model] = model.SettlementEnabled
 	}
-	throttle := map[string]any{}
-	for name, value := range scenario.Gateway.ParticipantThrottle.settings() {
-		if value == "" {
-			continue
+	models := make([]map[string]any, 0, len(rotationModels))
+	for _, modelID := range rotationModels {
+		model := map[string]any{
+			"model_id":        modelID,
+			"temp_count":      rotation.TempCount,
+			"target_count":    rotation.TargetCount,
+			"amount":          rotation.Amount,
+			"private_key_env": rotation.PrivateKeyEnv,
 		}
-		quarantine, err := time.ParseDuration(value)
-		if err != nil || quarantine < time.Millisecond {
-			return fmt.Errorf("invalid gateway.participant_throttle.%s: %q", name, value)
-		}
-		throttle[name+"_ms"] = quarantine.Milliseconds()
-	}
-	if len(throttle) > 0 {
-		settings["participant_throttle"] = throttle
-	}
-	if scenario.Gateway.EscrowRotation.Enabled {
-		rotation := scenario.Gateway.EscrowRotation
-		overrides := map[string]*bool{}
-		for _, model := range rotation.Models {
-			overrides[model.Model] = model.SettlementEnabled
-		}
-		models := make([]map[string]any, 0, len(rotationModels))
-		for _, modelID := range rotationModels {
-			model := map[string]any{
-				"model_id":        modelID,
-				"temp_count":      rotation.TempCount,
-				"target_count":    rotation.TargetCount,
-				"amount":          rotation.Amount,
-				"private_key_env": rotation.PrivateKeyEnv,
+		if enabled, ok := overrides[modelID]; ok {
+			delete(overrides, modelID)
+			if enabled != nil {
+				model["settlement_enabled"] = *enabled
 			}
-			if enabled, ok := overrides[modelID]; ok {
-				delete(overrides, modelID)
-				if enabled != nil {
-					model["settlement_enabled"] = *enabled
-				}
-			}
-			models = append(models, model)
 		}
-		if len(models) == 0 {
-			return fmt.Errorf("gateway.escrow_rotation is enabled but no model IDs were found")
-		}
-		for modelID := range overrides {
-			return fmt.Errorf("gateway.escrow_rotation.models: %s is not a rotated model", modelID)
-		}
-		settings["escrow_rotation"] = map[string]any{
-			"enabled":            true,
-			"settlement_enabled": rotation.SettlementEnabled,
-			"pre_poc_blocks":     rotation.PrePoCBlocks,
-			"models":             models,
-		}
+		models = append(models, model)
 	}
-
-	if scenario.Gateway.Implementation == "gateway" {
-		settings = map[string]any{"rotation_enabled": false}
-		if scenario.Gateway.EngineLoserGrace != "" {
-			grace, _ := time.ParseDuration(scenario.Gateway.EngineLoserGrace)
-			settings["engine_loser_grace_ms"] = grace.Milliseconds()
-		}
+	if len(models) == 0 {
+		return nil, fmt.Errorf("gateway.escrow_rotation is enabled but no model IDs were found")
 	}
-	body, err := json.Marshal(settings)
-	if err != nil {
-		return fmt.Errorf("marshal gateway settings: %w", err)
+	for modelID := range overrides {
+		return nil, fmt.Errorf("gateway.escrow_rotation.models: %s is not a rotated model", modelID)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, gatewayURL+"/v1/admin/settings", strings.NewReader(string(body)))
-	if err != nil {
-		return fmt.Errorf("create gateway settings request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		request.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
-	if err != nil {
-		return fmt.Errorf("apply gateway settings: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		reply, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("apply gateway settings returned %s: %s", response.Status, strings.TrimSpace(string(reply)))
-	}
-	return nil
+	return models, nil
 }
 
 func rotationModelIDs(cfg *config.File, replayModels []string, scenario Scenario) []string {
@@ -674,11 +593,9 @@ func writeRunnerConfig(testenvDir, workDir string, scenario Scenario, profiles m
 		return err
 	}
 	cfg.Versiond.Mode = scenario.Topology.VersiondMode
-	cfg.Devshardctl.PoCRequestMode = scenario.Gateway.PoCRequestMode
-	cfg.Devshardctl.Binary = ""
+	cfg.Gateway.PoCRequestMode = scenario.Gateway.PoCRequestMode
 	if scenario.Gateway.Implementation == "gateway" {
-		cfg.Devshardctl.Binary = "gateway"
-		cfg.Devshardctl.Image = scenario.Gateway.Image
+		cfg.Gateway.Image = scenario.Gateway.Image
 	}
 	cfg.Versiond.DisablePeriodicSnapshots = scenario.Diagnostics.DisablePeriodicSnapshots
 	cfg.Versiond.EnableContentionProfiles = scenario.Diagnostics.ContentionProfiles
@@ -835,7 +752,7 @@ func configureParticipants(cfg *config.File, participants int) {
 func randomizeTestenv(cfg *config.File) error {
 	ports := []*int{
 		&cfg.MockChain.GRPCPort, &cfg.MockChain.RPCPort, &cfg.MockChain.TestenvPort,
-		&cfg.MockDapi.GRPCPort, &cfg.MockDapi.HTTPPort, &cfg.Devshardctl.Port, &cfg.Devshardctl.StatsPort,
+		&cfg.MockDapi.GRPCPort, &cfg.MockDapi.HTTPPort, &cfg.Gateway.Port, &cfg.Gateway.StatsPort,
 		&cfg.VersiondRouter.Port,
 	}
 	for _, port := range ports {
@@ -849,11 +766,11 @@ func randomizeTestenv(cfg *config.File) error {
 	base := fmt.Sprintf("172.31.%d", segment)
 	cfg.Network.BaseIP = base
 	cfg.Network.Subnet = base + ".0/24"
-	cfg.VersiondRouter.IP = ""
-	cfg.Devshardctl.IP = ""
-	cfg.Postgres.IP = ""
+	cfg.VersiondRouter.IP = composeAssignedIP
+	cfg.Gateway.IP = composeAssignedIP
+	cfg.Postgres.IP = composeAssignedIP
 	for i := range cfg.Hosts {
-		cfg.Hosts[i].IP = ""
+		cfg.Hosts[i].IP = composeAssignedIP
 	}
 	cfg.ApplyDefaults()
 	return nil
@@ -1045,29 +962,6 @@ func writeMLNodeStats(outputDir string, stats map[string]MLNodeStats) error {
 	return os.WriteFile(filepath.Join(outputDir, "ml-stats.json"), append(body, '\n'), 0o644)
 }
 
-func fetchGatewayStateSizes(ctx context.Context, gatewayURL, apiKey string) (GatewayStateSizes, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, gatewayURL+"/v1/debug/state-sizes", nil)
-	if err != nil {
-		return GatewayStateSizes{}, err
-	}
-	if apiKey != "" {
-		request.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
-	if err != nil {
-		return GatewayStateSizes{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return GatewayStateSizes{}, fmt.Errorf("gateway state sizes endpoint returned %s", response.Status)
-	}
-	var sizes GatewayStateSizes
-	if err := json.NewDecoder(response.Body).Decode(&sizes); err != nil {
-		return GatewayStateSizes{}, err
-	}
-	return sizes, nil
-}
-
 // scopedGatewayURL selects a runtime in multi-DevShard mode for diagnostic
 // endpoints. Client traffic intentionally keeps using the Gateway root URL,
 // which performs model-based routing.
@@ -1078,14 +972,6 @@ func scopedGatewayURL(gatewayURL, escrowID string) string {
 		return base
 	}
 	return base + "/devshard/" + id
-}
-
-func writeGatewayStateSizes(outputDir string, sizes GatewayStateSizes) error {
-	body, err := json.MarshalIndent(sizes, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(outputDir, "gateway-state.json"), append(body, '\n'), 0o644)
 }
 
 // assertRun judges the request, mock ML, escrow rotation and drain checks from the run's summary
@@ -1184,7 +1070,19 @@ func orphanJudgeFor(scenario Scenario, inputs RunInputs, events []EventRecord) o
 		nodeHosts[node.Name] = node.Host
 	}
 	judge.Ghosts = newGhostSet(inputs.Burns, burnExcuse(InvariantInputs{Started: inputs.Started, Workload: scenario.Duration(), Settings: settings, Hosts: inputs.Hosts, NodeHosts: nodeHosts, Events: events}))
+	judge.SettlementOff = func(model string) bool { return settlementDisabledModels(scenario, []string{model})[model] }
+	if ledger, _, _ := spendSources(inputs); ledger != nil {
+		judge.Escrows = escrowsByID(ledger.Escrows)
+	}
 	return judge
+}
+
+func escrowsByID(escrows []ledgerface.EscrowView) map[string]ledgerface.EscrowView {
+	byID := make(map[string]ledgerface.EscrowView, len(escrows))
+	for _, escrow := range escrows {
+		byID[strconv.FormatUint(escrow.ID, 10)] = escrow
+	}
+	return byID
 }
 
 func formatTerminalSummary(summary TerminalSummary) string {
@@ -1192,13 +1090,30 @@ func formatTerminalSummary(summary TerminalSummary) string {
 	if summary.Total == 0 && summary.Statuses != nil {
 		statusCounts = "none"
 	}
-	return fmt.Sprintf("finished=%d orphaned=%d sealed=%d in_flight=%d ghost=%d ghost_excluded=%d total=%d ghost_rate=%.2f%% statuses=%s", summary.Finished, summary.Orphaned, summary.Sealed, summary.InFlight, summary.Ghost, summary.GhostExcluded, summary.Total, summary.GhostRate*100, statusCounts)
+	atSeal := strconv.Itoa(summary.ChallengedAtSeal)
+	if len(summary.ChallengedAtSealByEscrow) > 0 {
+		atSeal += " (escrow " + formatEscrowCounts(summary.ChallengedAtSealByEscrow) + ")"
+	}
+	return fmt.Sprintf("finished=%d orphaned=%d sealed=%d challenged_at_seal=%s in_flight=%d ghost=%d ghost_excluded=%d total=%d ghost_rate=%.2f%% statuses=%s", summary.Finished, summary.Orphaned, summary.Sealed, atSeal, summary.InFlight, summary.Ghost, summary.GhostExcluded, summary.Total, summary.GhostRate*100, statusCounts)
 }
 
 type debugInference = DebugInference
 
 type debugInferencesResponse struct {
-	Inferences inferenceEntries `json:"inferences"`
+	Inferences json.RawMessage `json:"inferences"`
+}
+
+// decodeDebugInferences reads the drain check's view of the debug inference records.
+func decodeDebugInferences(raw json.RawMessage) (map[string]debugInference, error) {
+	records, err := decodeInferenceRecords(raw)
+	if err != nil {
+		return nil, err
+	}
+	inferences := make(map[string]debugInference, len(records))
+	for nonce, record := range records {
+		inferences[nonce] = debugInference{Status: record.Status, StartedAt: record.StartedAt}
+	}
+	return inferences, nil
 }
 
 // orphanJudge is what devshard.no_orphaned_work judges a debug read by.
@@ -1207,6 +1122,35 @@ type orphanJudge struct {
 	MaxPendingAge time.Duration // above zero, unfinished records younger than it stay in flight
 	Timeout       time.Duration
 	Ghosts        ghostSet
+	// Escrows is the mock chain's view of each escrow by ID; SettlementOff reports a model whose escrows park on deactivation.
+	Escrows       map[string]ledgerface.EscrowView
+	SettlementOff func(model string) bool
+	// ChainURL, when set, is the mock chain the live poll reads Escrows from before each judgement.
+	ChainURL string
+}
+
+// escrowState is how far a runtime's escrow is from final for the orphan check.
+type escrowState int
+
+const (
+	escrowActive escrowState = iota
+	// escrowDeactivated is due a settlement the chain has not recorded, or its chain state is unknown.
+	escrowDeactivated
+	// escrowSealed is settled on chain or parked with settlement off: no diff reaches it again.
+	escrowSealed
+)
+
+// stateOf places a runtime's escrow for the orphan check. An escrow the chain read does not show stays
+// escrowDeactivated, so its challenged records keep being judged by age.
+func (j orphanJudge) stateOf(runtime orphanRuntime) escrowState {
+	if runtime.Active {
+		return escrowActive
+	}
+	escrow, known := j.Escrows[runtime.EscrowID]
+	if known && (escrow.Settled || j.SettlementOff != nil && j.SettlementOff(escrow.ModelID)) {
+		return escrowSealed
+	}
+	return escrowDeactivated
 }
 
 // orphanRuntime is one runtime's /v1/debug/inferences; EscrowID is empty for a runtime read
@@ -1233,9 +1177,8 @@ type orphanPoll struct {
 }
 
 // waitForNoOrphanedWork polls until judgeOrphans reaches a verdict or the deadline passes.
-func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge orphanJudge, aggregateRuntimeState ...bool) (orphanPoll, TerminalSummary, error) {
+func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge orphanJudge) (orphanPoll, TerminalSummary, error) {
 	log.Printf("loadtest: stage=devshard_orphan_check_start timeout=%s max_ghost_rate=%.2f%%", judge.Timeout, judge.MaxGhostRate*100)
-	aggregate := len(aggregateRuntimeState) > 0 && aggregateRuntimeState[0]
 	deadline := time.NewTimer(judge.Timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(time.Second)
@@ -1243,7 +1186,15 @@ func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge
 	client := &http.Client{Timeout: 5 * time.Second}
 	var poll orphanPoll
 	for {
-		snapshot, err := fetchOrphanSnapshot(ctx, client, gatewayURL, apiKey, aggregate)
+		if judge.ChainURL != "" {
+			var escrows struct {
+				Escrows []ledgerface.EscrowView `json:"escrows"`
+			}
+			if err := getJSON(ctx, judge.ChainURL+"/testenv/escrows", "", &escrows); err == nil {
+				judge.Escrows = escrowsByID(escrows.Escrows)
+			}
+		}
+		snapshot, err := fetchOrphanSnapshot(ctx, client, gatewayURL, apiKey)
 		if err == nil {
 			poll.Last, poll.ReadError = &snapshot, ""
 		} else {
@@ -1291,7 +1242,14 @@ func judgeOrphans(poll orphanPoll, judge orphanJudge) (TerminalSummary, bool, er
 	}
 	state := TerminalSummary{Statuses: make(map[string]int)}
 	for _, runtime := range poll.Last.Runtimes {
-		mergeTerminalSummary(&state, summarizeDebugInferences(runtime.Inferences, judge.Ghosts.escrow(runtime.EscrowID), !runtime.Active, poll.Last.At, judge.MaxPendingAge))
+		summary := summarizeDebugInferences(runtime.Inferences, judge.Ghosts.escrow(runtime.EscrowID), judge.stateOf(runtime), poll.Last.At, judge.MaxPendingAge)
+		if summary.ChallengedAtSeal > 0 {
+			if state.ChallengedAtSealByEscrow == nil {
+				state.ChallengedAtSealByEscrow = map[string]int{}
+			}
+			state.ChallengedAtSealByEscrow[runtime.EscrowID] += summary.ChallengedAtSeal
+		}
+		mergeTerminalSummary(&state, summary)
 	}
 	if state.Total > 0 {
 		state.GhostRate = float64(state.Ghost) / float64(state.Total)
@@ -1315,14 +1273,10 @@ func judgeOrphans(poll orphanPoll, judge orphanJudge) (TerminalSummary, bool, er
 	return state, true, fmt.Errorf("DevShard still has orphaned inference work after %s (%s)", judge.Timeout, details)
 }
 
-func fetchOrphanSnapshot(ctx context.Context, client *http.Client, gatewayURL, apiKey string, aggregate bool) (orphanSnapshot, error) {
-	runtimes := []debugRuntime{{url: gatewayURL, active: true}}
-	if aggregate {
-		var err error
-		runtimes, err = fetchDebugRuntimes(ctx, gatewayURL, apiKey)
-		if err != nil {
-			return orphanSnapshot{}, err
-		}
+func fetchOrphanSnapshot(ctx context.Context, client *http.Client, gatewayURL, apiKey string) (orphanSnapshot, error) {
+	runtimes, err := fetchDebugRuntimes(ctx, gatewayURL, apiKey)
+	if err != nil {
+		return orphanSnapshot{}, err
 	}
 	snapshot := orphanSnapshot{At: time.Now().UTC()}
 	for _, runtime := range runtimes {
@@ -1340,6 +1294,10 @@ func fetchOrphanSnapshot(ctx context.Context, client *http.Client, gatewayURL, a
 		var body debugInferencesResponse
 		decodeErr := json.NewDecoder(response.Body).Decode(&body)
 		response.Body.Close()
+		var inferences map[string]debugInference
+		if decodeErr == nil {
+			inferences, decodeErr = decodeDebugInferences(body.Inferences)
+		}
 		if response.StatusCode != http.StatusOK {
 			if decodeErr == nil {
 				return orphanSnapshot{}, fmt.Errorf("GET /v1/debug/inferences returned %s", response.Status)
@@ -1349,7 +1307,7 @@ func fetchOrphanSnapshot(ctx context.Context, client *http.Client, gatewayURL, a
 		if decodeErr != nil {
 			return orphanSnapshot{}, fmt.Errorf("decode /v1/debug/inferences: %w", decodeErr)
 		}
-		snapshot.Runtimes = append(snapshot.Runtimes, orphanRuntime{EscrowID: runtime.escrowID, Active: runtime.active, Inferences: body.Inferences})
+		snapshot.Runtimes = append(snapshot.Runtimes, orphanRuntime{EscrowID: runtime.escrowID, Active: runtime.active, Inferences: inferences})
 	}
 	return snapshot, nil
 }
@@ -1479,12 +1437,13 @@ func mergeTerminalSummary(dst *TerminalSummary, src TerminalSummary) {
 	dst.Orphaned += src.Orphaned
 	dst.Sealed += src.Sealed
 	dst.InFlight += src.InFlight
+	dst.ChallengedAtSeal += src.ChallengedAtSeal
 	for status, count := range src.Statuses {
 		dst.Statuses[status] += count
 	}
 }
 
-func summarizeDebugInferences(inferences map[string]debugInference, ghosts map[string]bool, deactivated bool, now time.Time, maxPendingAge time.Duration) TerminalSummary {
+func summarizeDebugInferences(inferences map[string]debugInference, ghosts map[string]bool, state escrowState, now time.Time, maxPendingAge time.Duration) TerminalSummary {
 	summary := TerminalSummary{Statuses: make(map[string]int)}
 	for id, inference := range inferences {
 		if excluded, ghost := ghosts[id]; ghost {
@@ -1503,7 +1462,14 @@ func summarizeDebugInferences(inferences map[string]debugInference, ghosts map[s
 		}
 		switch {
 		case isTerminalInferenceStatus(inference.Status):
-		case deactivated:
+		// Settlement seals a challenged record as it stands and pays its executor; a parked escrow gets no further diff.
+		case state == escrowSealed:
+			summary.Sealed++
+			if inference.Status == "challenged" {
+				summary.ChallengedAtSeal++
+			}
+		// Until the escrow settles, Finalize still folds the hosts' challenge votes in, so a challenged record is judged by age.
+		case state == escrowDeactivated && (inference.Status != "challenged" || maxPendingAge == 0):
 			summary.Sealed++
 		case maxPendingAge > 0 && inference.StartedAt > 0 && now.Sub(time.Unix(inference.StartedAt, 0)) <= maxPendingAge:
 			summary.InFlight++
@@ -1524,6 +1490,24 @@ func isTerminalInferenceStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+// formatEscrowCounts lists per-escrow counts as "id:count" in escrow ID order.
+func formatEscrowCounts(counts map[string]int) string {
+	ids := make([]string, 0, len(counts))
+	for id := range counts {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		x, _ := strconv.ParseUint(ids[i], 10, 64)
+		y, _ := strconv.ParseUint(ids[j], 10, 64)
+		return x < y || x == y && ids[i] < ids[j]
+	})
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprintf("%s:%d", id, counts[id]))
+	}
+	return strings.Join(parts, " ")
 }
 
 func formatStatusCounts(counts map[string]int) string {
@@ -1681,7 +1665,8 @@ func markKnownBugs(checks []AssertionResult, cases []Case, strict bool) []Assert
 			if check.Passed {
 				check.Status = "XPASS"
 				check.Passed = !strict
-				log.Printf("loadtest: XPASS %s: case %s passed although known_bug %s is set; remove the marker if the fix landed", check.Name, check.Case, bug)
+				check.Details = strings.TrimSuffix("known_bug "+bug+"; "+check.Details, "; ")
+				log.Printf("loadtest: XPASS %s: case %s passed although known_bug %s is set: the bug did not reproduce in this run", check.Name, check.Case, bug)
 			} else {
 				check.Status = "XFAIL"
 				check.Passed = true

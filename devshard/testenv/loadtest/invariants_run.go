@@ -23,11 +23,12 @@ type invariantRun struct {
 	apiKey     string
 	settings   invariantSettings
 	started    time.Time
-	throttle   *jsonlPoller[ThrottleSample]
 	pending    *jsonlPoller[PendingSample]
 	hostStats  *jsonlPoller[HostStatsSample]
 	dapiHosts  *jsonlPoller[DapiHostSample]
 	accounting *jsonlPoller[AccountingSnapshot]
+	// liveInferences is the last inference list the pending poller read for each escrow; only that poller writes it.
+	liveInferences map[string]map[string]DebugInference
 	// bindingChecked is set once warnBinding has judged the warm-up sample.
 	bindingChecked bool
 }
@@ -35,7 +36,7 @@ type invariantRun struct {
 // startInvariantRun starts the pollers right before the workload; started is
 // the workload start the event timeline is planned against.
 func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File, project, compose, gatewayURL, statsURL, apiKey string, scenario Scenario, started time.Time) (*invariantRun, error) {
-	r := &invariantRun{opts: opts, cfg: cfg, scenario: scenario, project: project, compose: compose, gatewayURL: gatewayURL, apiKey: apiKey, settings: resolveInvariantSettings(scenario), started: started}
+	r := &invariantRun{opts: opts, cfg: cfg, scenario: scenario, project: project, compose: compose, gatewayURL: gatewayURL, apiKey: apiKey, settings: resolveInvariantSettings(scenario), started: started, liveInferences: map[string]map[string]DebugInference{}}
 	planned, _, err := planEvents(scenario, cfg)
 	if err != nil {
 		return nil, err
@@ -44,11 +45,9 @@ func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File,
 	if r.accounting, err = startJSONLPoller(ctx, out("accounting-snapshots.jsonl"), "baseline", atTimes(accountingBoundaries(started, planned, r.settings.Grace, scenario.Duration())), collectAccounting(statsURL)); err != nil {
 		return nil, err
 	}
-	if r.throttle, err = startJSONLPoller(ctx, out("throttle.jsonl"), "start", everyInterval(throttlePollEvery), collectThrottle(gatewayURL, apiKey)); err != nil {
-		r.stop()
-		return nil, err
-	}
-	if r.pending, err = startJSONLPoller(ctx, out("pending.jsonl"), "start", everyInterval(pendingPollEvery), collectPending(gatewayURL, apiKey)); err != nil {
+	if r.pending, err = startJSONLPoller(ctx, out("pending.jsonl"), "start", everyInterval(pendingPollEvery), collectPending(gatewayURL, apiKey, func(escrowID string, inferences map[string]DebugInference) {
+		r.liveInferences[escrowID] = inferences
+	})); err != nil {
 		r.stop()
 		return nil, err
 	}
@@ -90,7 +89,6 @@ func (r *invariantRun) stop(finalContexts ...context.Context) {
 		return
 	}
 	r.accounting.stop("final", finalContexts...)
-	r.throttle.stop("final", finalContexts...)
 	r.pending.stop("final", finalContexts...)
 	r.hostStats.stop("final", finalContexts...)
 	r.dapiHosts.stop("final", finalContexts...)
@@ -110,11 +108,34 @@ func (r *invariantRun) warnBinding(samples []DapiHostSample, warmup time.Time, b
 	log.Printf("loadtest: stage=binding_check result=ok hosts=%d", len(bound))
 }
 
+// settlePending polls the pending view every pendingSettlePoll for pendingPostDrain after drain and
+// returns when it began; clean_end_state judges the first pendingSettle of these polls.
+func (r *invariantRun) settlePending(ctx context.Context) time.Time {
+	if r.pending == nil {
+		return time.Time{}
+	}
+	from := time.Now().UTC()
+	r.pending.halt()
+	log.Printf("loadtest: stage=pending_settle polls=%s for=%s", pendingSettlePoll, pendingPostDrain)
+	ticker := time.NewTicker(pendingSettlePoll)
+	defer ticker.Stop()
+	for deadline := from.Add(pendingPostDrain); time.Now().Before(deadline); {
+		r.pending.sample(ctx, "settle")
+		select {
+		case <-ctx.Done():
+			return from
+		case <-ticker.C:
+		}
+	}
+	return from
+}
+
 // collectEndState runs after drain: it stops the pollers and reads what the invariants need once,
 // from the stack and from compose-pre-drain.log at logPath.
 func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []string, logPath string) invariantEndState {
+	settleFrom := r.settlePending(ctx)
 	r.stop(ctx)
-	end := invariantEndState{SettlementDisabled: settlementDisabledModels(r.scenario, rotationModels), DidNotCompress: -1}
+	end := invariantEndState{PendingSettleFrom: settleFrom, SettlementDisabled: settlementDisabledModels(r.scenario, rotationModels), DidNotCompress: -1}
 	if ticks, err := readReconcileTicks(logPath); err != nil {
 		log.Printf("loadtest: invariants read versiond reconcile ticks: %v", err)
 	} else {
@@ -138,6 +159,7 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 			end.Inferences[d.ID] = inferences
 		}
 	}
+	end.LastLiveInferences = listsNotServed(r.liveInferences, end.Inferences)
 	chainURL := fmt.Sprintf("http://127.0.0.1:%d", r.cfg.MockChain.TestenvPort)
 	if end.SettleTxs, end.Escrows, err = fetchChainLedger(ctx, chainURL); err != nil {
 		end.ChainError = err.Error()

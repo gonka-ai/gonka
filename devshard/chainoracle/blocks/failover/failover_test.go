@@ -3,6 +3,7 @@ package failover_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -321,6 +322,34 @@ func TestOracle_NMUnavailableBackoffThenChain(t *testing.T) {
 	require.Equal(t, int64(2), chain.calls.Load())
 }
 
+// Test flow:
+//  1. Keep dapi GetBlockHeader down while chain serves, and step the clock past each backoff.
+//  2. Assert dapi is tried again after 1m, then after 5m, and every 5m from then on.
+func TestOracle_NMBackoffRetriesDAPIEvery5m(t *testing.T) {
+	nm := &recOracle{err: status.Error(codes.Unavailable, "dapi down")}
+	chain := &recOracle{hdr: chainHdr()}
+	o := failover.New(nil, nm, chain)
+	now := time.Now()
+	o.SetNow(func() time.Time { return now })
+
+	_, err := o.Latest(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(1), nm.calls.Load())
+
+	for i, wait := range []time.Duration{time.Minute, 5 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		now = now.Add(wait - time.Second)
+		_, err = o.Latest(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, int64(i+1), nm.calls.Load(), "dapi stays in backoff before %s", wait)
+
+		now = now.Add(2 * time.Second)
+		_, err = o.Latest(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, int64(i+2), nm.calls.Load(), "dapi is tried first again after %s", wait)
+		now = now.Add(-time.Second)
+	}
+}
+
 func TestOracle_NMNotFoundBackoffThenChain(t *testing.T) {
 	nm := &recOracle{err: blocks.ErrHeaderNotFound}
 	chain := &recOracle{hdr: chainHdr()}
@@ -387,7 +416,7 @@ func TestOracle_AtNotFoundDoesNotBackoffLatest(t *testing.T) {
 	require.Equal(t, int64(2), nm.calls.Load(), "At miss must not put Latest GetBlockHeader in backoff")
 }
 
-func TestOracle_NMUnimplementedReprobesEvery15m(t *testing.T) {
+func TestOracle_NMUnimplementedReprobesEvery5m(t *testing.T) {
 	nm := &recOracle{err: blocks.ErrHeaderRPCUnimplemented}
 	chain := &recOracle{hdr: chainHdr()}
 	o := failover.New(nil, nm, chain)
@@ -403,13 +432,13 @@ func TestOracle_NMUnimplementedReprobesEvery15m(t *testing.T) {
 	h, err = o.Latest(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int64(99), h.Height)
-	require.Equal(t, int64(1), nm.calls.Load(), "Unimplemented must skip GetBlockHeader until 15m")
+	require.Equal(t, int64(1), nm.calls.Load(), "Unimplemented must skip GetBlockHeader until 5m")
 
 	o.SetNow(func() time.Time { return now.Add(failover.NMUnimplementedReprobe + time.Second) })
 	h, err = o.Latest(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int64(99), h.Height)
-	require.Equal(t, int64(2), nm.calls.Load(), "one re-probe after 15m")
+	require.Equal(t, int64(2), nm.calls.Load(), "one re-probe after 5m")
 
 	nm.err = nil
 	nm.hdr = nmHdr()
@@ -597,5 +626,104 @@ func TestOracle_AtSingleflightSharesRPC(t *testing.T) {
 		require.NoError(t, errs[i])
 		require.Equal(t, int64(7), got[i].Height)
 		require.Equal(t, []byte{1, 2, 3, 4}, got[i].BlockHash)
+	}
+}
+
+type waitingNM struct {
+	recOracle
+	waited atomic.Int64
+}
+
+func (w *waitingNM) AtWait(ctx context.Context, height int64, wait time.Duration) (*blocks.Header, error) {
+	w.waited.Store(int64(wait))
+	return w.At(ctx, height)
+}
+
+func TestHeaderAtWaitAsksTheNodeManagerWithTheWait(t *testing.T) {
+	nm := &waitingNM{recOracle: recOracle{hdr: nmHdr()}}
+	chain := &recOracle{hdr: nmHdr()}
+	tip := &recOracle{hdr: blocks.HashOnlyHeader(7, time.Unix(1, 0), "gonka-test", []byte{0xee})}
+	o := failover.New(tip, nm, chain)
+	o.SetCometConnected(true)
+
+	h, err := o.HeaderAtWait(context.Background(), 7, 3*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, []byte{1, 2, 3, 4}, h.BlockHash, "the local NewBlock window is not consulted")
+	require.Equal(t, int64(3*time.Second), nm.waited.Load())
+	require.Zero(t, chain.calls.Load())
+}
+
+func TestHeaderAtWaitTrustsANodeManagerNotFound(t *testing.T) {
+	nm := &recOracle{}
+	chain := &recOracle{hdr: nmHdr()}
+	o := failover.New(nil, nm, chain)
+
+	h, err := o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.NoError(t, err)
+	require.True(t, blocks.IsDummyHeader(h))
+	require.Zero(t, chain.calls.Load(), "a height dapi has not proven is not taken from the chain feed")
+}
+
+func TestHeaderAtWaitFallsBackToTheChainWhenTheNodeManagerIsDown(t *testing.T) {
+	nm := &recOracle{err: status.Error(codes.Unavailable, "down")}
+	chain := &recOracle{hdr: nmHdr()}
+	o := failover.New(nil, nm, chain)
+
+	h, err := o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), h.Height)
+	require.Equal(t, int64(1), chain.calls.Load())
+}
+
+func TestHeaderAtWaitDoesNotFallBackAfterAVerificationRejection(t *testing.T) {
+	nm := &recOracle{err: fmt.Errorf("%w: forged", blocks.ErrHeaderUnverified)}
+	chain := &recOracle{hdr: nmHdr()}
+	o := failover.New(nil, nm, chain)
+
+	_, err := o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.ErrorIs(t, err, blocks.ErrHeaderUnverified)
+	require.Zero(t, chain.calls.Load(), "dapi answered that the header is not proven")
+}
+
+func TestHeaderAtWaitDoesNotFallBackOnAnInternalAnswer(t *testing.T) {
+	nm := &recOracle{err: status.Error(codes.Internal, "observer: commit rpc: i/o timeout")}
+	chain := &recOracle{hdr: nmHdr()}
+	o := failover.New(nil, nm, chain)
+
+	_, err := o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.Error(t, err)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.Zero(t, chain.calls.Load(), "a gRPC status is judged by its code, not by the words in its message")
+}
+
+func TestHeaderAtWaitIgnoresTransportWordsInARejection(t *testing.T) {
+	nm := &recOracle{err: fmt.Errorf("%w: chain id \"i/o timeout\" connection refused", blocks.ErrHeaderUnverified)}
+	chain := &recOracle{hdr: nmHdr()}
+	o := failover.New(nil, nm, chain)
+	_, err := o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.ErrorIs(t, err, blocks.ErrHeaderUnverified)
+
+	nm = &recOracle{err: errors.New("i/o timeout")}
+	o = failover.New(nil, nm, chain)
+	_, err = o.HeaderAtWait(context.Background(), 7, time.Second)
+	require.Error(t, err, "a plain error is not a gRPC transport status")
+	require.Zero(t, chain.calls.Load())
+}
+
+func TestHeaderAtWaitDoesNotInheritLatestBackoff(t *testing.T) {
+	for _, latestErr := range []error{blocks.ErrHeaderNotFound, blocks.ErrHeaderUnverified, status.Error(codes.Internal, "observer failure")} {
+		t.Run(latestErr.Error(), func(t *testing.T) {
+			nm := &recOracle{err: latestErr}
+			chain := &recOracle{hdr: nmHdr()}
+			o := failover.New(nil, nm, chain)
+			_, err := o.Latest(context.Background())
+			require.NoError(t, err)
+			nm.err = blocks.ErrHeaderUnverified
+			calls := nm.calls.Load()
+			_, err = o.HeaderAtWait(context.Background(), 7, time.Second)
+			require.ErrorIs(t, err, blocks.ErrHeaderUnverified)
+			require.Equal(t, calls+1, nm.calls.Load())
+			require.EqualValues(t, 1, chain.calls.Load())
+		})
 	}
 }

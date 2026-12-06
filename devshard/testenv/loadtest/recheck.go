@@ -36,6 +36,8 @@ type RunInputs struct {
 	Accounting         *AccountingReport  `json:"accounting"`
 	AccountingError    string             `json:"accounting_error,omitempty"`
 	Invariants         *invariantEndState `json:"invariants"`
+	// ChainLedger is the run-summary spend source when Invariants did not read the chain.
+	ChainLedger *chainLedger `json:"chain_ledger,omitempty"`
 }
 
 // invariantEndState is what the invariants read once after drain, from the stack and the logs.
@@ -47,6 +49,10 @@ type invariantEndState struct {
 	ReconcileTicks     map[string][]time.Time               `json:"reconcile_ticks"`
 	Devshards          []GatewayDevshard                    `json:"devshards"`
 	Inferences         map[string]map[string]DebugInference `json:"inferences"`
+	// PendingSettleFrom is when the pending poller turned from its schedule to settle polls after drain.
+	PendingSettleFrom time.Time `json:"pending_settle_from,omitzero"`
+	// LastLiveInferences is the last list the pending poller read for each escrow Inferences lacks, such as one settled and pruned before drain.
+	LastLiveInferences map[string]map[string]DebugInference `json:"last_live_inferences,omitempty"`
 	SettleTxs          []ledgerface.TxView                  `json:"settle_txs"`
 	Escrows            []ledgerface.EscrowView              `json:"escrows"`
 	ChainError         string                               `json:"chain_error,omitempty"`
@@ -68,9 +74,10 @@ func writeRunInputs(dir string, inputs RunInputs) error {
 
 // EvaluateSavedRun judges every check of a saved run again from its directory, without a stack,
 // and rewrites its assertions.json and invariants.json. A run without run-inputs.json is judged
-// from what its other files hold; the notes name what could not be recomputed.
-func EvaluateSavedRun(dir string, strictXFail bool) (bool, []string, error) {
-	checks, notes, err := recheckRun(dir, strictXFail)
+// from what its other files hold; the notes name what could not be recomputed. history is the
+// check history file; empty means check-history.json beside dir.
+func EvaluateSavedRun(dir string, strictXFail bool, history string) (bool, []string, error) {
+	checks, notes, err := recheckRun(dir, strictXFail, history)
 	if err != nil {
 		return false, notes, err
 	}
@@ -83,7 +90,7 @@ func EvaluateSavedRun(dir string, strictXFail bool) (bool, []string, error) {
 
 // recheckRun is the one evaluation both the live run and EvaluateSavedRun use: it reads the
 // scenario, the inputs and the artifacts back from dir.
-func recheckRun(dir string, strictXFail bool) ([]AssertionResult, []string, error) {
+func recheckRun(dir string, strictXFail bool, history string) ([]AssertionResult, []string, error) {
 	scenario, err := LoadScenario(filepath.Join(dir, "run.yaml"))
 	if err != nil {
 		return nil, nil, err
@@ -104,7 +111,19 @@ func recheckRun(dir string, strictXFail bool) ([]AssertionResult, []string, erro
 		return nil, nil, err
 	}
 	checks, err := evaluateRun(dir, scenario, summary, events, inputs, strictXFail)
-	return checks, notes, err
+	if err != nil || inputs.Started.IsZero() {
+		return checks, notes, err
+	}
+	if history == "" {
+		history = defaultCheckHistory(dir)
+	}
+	key := historyKey{Scenario: scenario.Scenario}
+	if marked, err := recordCheckHistory(history, key, dir, inputs.Started, checks); err != nil {
+		notes = append(notes, fmt.Sprintf("check history %s: %v", history, err))
+	} else {
+		checks = marked
+	}
+	return checks, notes, nil
 }
 
 func evaluateRun(dir string, scenario Scenario, summary Summary, events []EventRecord, inputs RunInputs, strictXFail bool) ([]AssertionResult, error) {
@@ -141,7 +160,7 @@ func evaluateRunInvariants(dir string, scenario Scenario, events []EventRecord, 
 	in := InvariantInputs{
 		Started: inputs.Started, Workload: scenario.Duration(), Settings: resolveInvariantSettings(scenario), Hosts: inputs.Hosts,
 		NodeHosts: map[string]string{}, Events: events, Burns: inputs.Burns, ChainMaxNonce: scenario.Topology.Chain.MaxNonce,
-		SettlementDisabled: end.SettlementDisabled, ReconcileTicks: end.ReconcileTicks, Devshards: end.Devshards, Inferences: end.Inferences,
+		PendingSettleFrom: end.PendingSettleFrom, SettlementDisabled: end.SettlementDisabled, ReconcileTicks: end.ReconcileTicks, Devshards: end.Devshards, Inferences: end.Inferences,
 		SettleTxs: end.SettleTxs, Escrows: end.Escrows, ChainError: end.ChainError, Leases: end.Leases, LeasesError: end.LeasesError,
 		LeaseExcluded: end.LeaseExcluded, EscrowMissing: end.EscrowMissing, DidNotCompress: end.DidNotCompress, PayloadFiles: end.PayloadFiles,
 	}
@@ -153,7 +172,6 @@ func evaluateRunInvariants(dir string, scenario Scenario, events []EventRecord, 
 		return nil, fmt.Errorf("read requests.jsonl: %w", err)
 	}
 	in.Accounting = readSamples[AccountingSnapshot](dir, "accounting-snapshots.jsonl")
-	in.Throttle = readSamples[ThrottleSample](dir, "throttle.jsonl")
 	in.Pending = readSamples[PendingSample](dir, "pending.jsonl")
 	in.HostStats = readSamples[HostStatsSample](dir, "host-stats.jsonl")
 	in.DapiHosts = readSamples[DapiHostSample](dir, "dapi-host-stats.jsonl")

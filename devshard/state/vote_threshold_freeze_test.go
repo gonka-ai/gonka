@@ -61,7 +61,7 @@ func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 	// Pending inference; executor slot = group[1 % 6].SlotID.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{txStart(&types.MsgStartInference{
 		InferenceId: 1, PromptHash: []byte("p"), Model: "m",
-		InputLength: 10, MaxTokens: testutil.TestMaxTokens, StartedAt: 1,
+		InputLength: 10, MaxTokens: testutil.TestMaxTokens,
 	})})
 	_, err = sm.ApplyDiff(diff)
 	require.NoError(t, err)
@@ -74,6 +74,7 @@ func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 		v.VoterSlot = i
 		votes[i] = v
 	}
+	makeTimeoutDue(t, sm, 1)
 	diff = testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{txTimeout(&types.MsgTimeoutInference{
 		InferenceId: 1, Reason: types.TimeoutReason_TIMEOUT_REASON_REFUSED, Votes: votes,
 	})})
@@ -110,15 +111,15 @@ func TestNewStateMachine_LegacyZeroFeePerNonceUsesCompiledDefault(t *testing.T) 
 
 // TestVoteThreshold_ConfigFieldNotUsedOutsideStatePackage ensures consensus code
 // does not read SessionConfig.VoteThreshold directly outside devshard/state.
-// Observability (proxy /status) and bind (types/config.go) are allowlisted.
+// Bind (types/config.go, bridge/config.go) is allowlisted.
 func TestVoteThreshold_ConfigFieldNotUsedOutsideStatePackage(t *testing.T) {
 	root := repoRoot(t)
 	allowSubstrings := []string{
 		string(filepath.Join("devshard", "state")),
 		string(filepath.Join("devshard", "types", "config.go")),
 		string(filepath.Join("devshard", "bridge", "config.go")),
-		string(filepath.Join("devshard", "cmd", "devshardctl", "proxy.go")),
 	}
+	baselineCheckouts := filepath.Join(root, "devshard", "testenv", "baselines")
 	var violations []string
 	scanRoots := []string{
 		filepath.Join(root, "devshard"),
@@ -135,6 +136,9 @@ func TestVoteThreshold_ConfigFieldNotUsedOutsideStatePackage(t *testing.T) {
 				return err
 			}
 			if info.IsDir() {
+				if path == baselineCheckouts {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {

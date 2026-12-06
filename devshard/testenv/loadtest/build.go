@@ -83,7 +83,7 @@ func (b *Build) apply(cfg *config.File) {
 	cfg.Versiond.HostBinaryMount = b.Devshardd
 	cfg.Versiond.Image = b.Images.Versiond
 	cfg.VersiondRouter.Image = b.Images.VersiondRouter
-	cfg.Devshardctl.Image = b.Images.Gateway
+	cfg.Gateway.Image = b.Images.Gateway
 	cfg.MockDapi.AnnounceVersion = true
 }
 

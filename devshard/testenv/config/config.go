@@ -36,7 +36,7 @@ type File struct {
 	MLNodes        int               `yaml:"ml_nodes"`
 	Versiond       VersiondCfg       `yaml:"versiond"`
 	VersiondRouter VersiondRouterCfg `yaml:"versiond_router"`
-	Devshardctl    DevshardctlCfg    `yaml:"devshardctl"`
+	Gateway        GatewayCfg        `yaml:"gateway"`
 	Postgres       PostgresCfg       `yaml:"postgres"`
 	Escrow         EscrowMeta        `yaml:"escrow"`
 	Hosts          []HostCfg         `yaml:"hosts"`
@@ -100,6 +100,8 @@ type EpochGroupBinding struct {
 	ModelID             string `yaml:"model_id"`
 	ValidationThreshold int64  `yaml:"validation_threshold_value"`
 	ValidationExponent  int32  `yaml:"validation_threshold_exponent"`
+	HfRepo              string `yaml:"hf_repo"`
+	HfCommit            string `yaml:"hf_commit"`
 }
 
 // MockChainCfg is the listen addresses of cmd/mockchain.
@@ -112,11 +114,10 @@ type MockChainCfg struct {
 
 // MockDapiCfg is the listen addresses of cmd/mockdapi.
 type MockDapiCfg struct {
-	GRPCPort int    `yaml:"grpc_port"`
-	HTTPPort int    `yaml:"http_port"`
-	Host     string `yaml:"host"`
-	// AnnounceVersion makes /versions name versiond.version_name instead of the built-in v2.
-	AnnounceVersion bool `yaml:"announce_version,omitempty"`
+	AnnounceVersion bool   `yaml:"announce_version,omitempty"`
+	GRPCPort        int    `yaml:"grpc_port"`
+	HTTPPort        int    `yaml:"http_port"`
+	Host            string `yaml:"host"`
 }
 
 // MockOpenAICfg is the listen addresses of cmd/mockopenai.
@@ -148,6 +149,7 @@ type MockOpenAINodeCfg struct {
 
 // VersiondCfg holds versiond supervisor defaults for compose.
 type VersiondCfg struct {
+	Image                    string `yaml:"image,omitempty"`
 	Mode                     string `yaml:"mode"` // single | multi — see VersiondModeSingle/Multi
 	VersionName              string `yaml:"version_name"`
 	HostBinaryMount          string `yaml:"host_binary_mount"`
@@ -158,22 +160,18 @@ type VersiondCfg struct {
 	KeyringPassword          string `yaml:"keyring_password"`
 	DisablePeriodicSnapshots bool   `yaml:"disable_periodic_snapshots,omitempty"`
 	EnableContentionProfiles bool   `yaml:"enable_contention_profiles,omitempty"`
-	// Image runs this prebuilt image instead of building versiond from the checkout.
-	Image string `yaml:"image,omitempty"`
 }
 
 // VersiondRouterCfg is the sticky HAProxy router in front of versiond instances.
 type VersiondRouterCfg struct {
+	Image string `yaml:"image,omitempty"`
 	Host  string `yaml:"host"`
 	Port  int    `yaml:"port"`
 	IP    string `yaml:"ip"`
-	Image string `yaml:"image,omitempty"`
 }
 
-// DevshardctlCfg is the gateway service (Phase 7 wires REST paths).
-type DevshardctlCfg struct {
-	// Binary selects the legacy devshardctl or the standalone gateway.
-	Binary         string `yaml:"binary,omitempty"`
+// GatewayCfg is the gateway service.
+type GatewayCfg struct {
 	PoCRequestMode string `yaml:"poc_request_mode,omitempty"`
 	Host           string `yaml:"host"`
 	Port           int    `yaml:"port"`
@@ -218,7 +216,7 @@ type HostCfg struct {
 	Env map[string]string `yaml:"env,omitempty"`
 }
 
-// UserCfg is the devshardctl operator identity.
+// UserCfg is the gateway operator identity.
 type UserCfg struct {
 	PrivateKeyHex string `yaml:"private_key_hex"`
 	Address       string `yaml:"address"`
@@ -273,7 +271,7 @@ const (
 	DefaultProxyPort        = 8080
 	ProxyOverlayURL         = "http://proxy:8080"
 	ProxyOverlayEnv         = "TESTENV_PROXY_OVERLAY"
-	DefaultDevshardctlHost  = "devshardctl"
+	DefaultGatewayHost      = "gateway"
 	DefaultPostgresHost     = "devshard-postgres"
 	DefaultPostgresPort     = 5432
 	DefaultPostgresDB       = "devshardd"
@@ -281,7 +279,7 @@ const (
 	DefaultPostgresPassword = "devshardd"
 	DefaultEscrowSlots      = 4
 	// DefaultEscrowSlotURL is the versiond-router origin (no /devshard/<v> suffix).
-	// devshardctl transport clients append RoutePrefix separately.
+	// gateway transport clients append RoutePrefix separately.
 	DefaultEscrowSlotURL = "http://versiond-router:8080"
 	DefaultEscrowAmount  = uint64(1_000_000)
 	DefaultTokenPrice    = uint64(100)
@@ -422,14 +420,14 @@ func (c *File) ApplyDefaults() {
 		c.VersiondRouter.Port = DefaultVersiondRouterPort
 	}
 
-	if c.Devshardctl.Host == "" {
-		c.Devshardctl.Host = DefaultDevshardctlHost
+	if c.Gateway.Host == "" {
+		c.Gateway.Host = DefaultGatewayHost
 	}
-	if c.Devshardctl.Port == 0 {
-		c.Devshardctl.Port = DefaultUserPort
+	if c.Gateway.Port == 0 {
+		c.Gateway.Port = DefaultUserPort
 	}
-	if c.Devshardctl.StatsPort == 0 {
-		c.Devshardctl.StatsPort = DefaultStatsPort
+	if c.Gateway.StatsPort == 0 {
+		c.Gateway.StatsPort = DefaultStatsPort
 	}
 
 	if c.Postgres.Host == "" {
@@ -730,13 +728,6 @@ func (c *File) onChainHostCount() int {
 
 // Validate enforces invariants gencompose and mock-chain rely on.
 func (c *File) Validate() error {
-	if c.Devshardctl.Binary != "" && c.Devshardctl.Binary != "devshardctl" && c.Devshardctl.Binary != "gateway" {
-		return errors.New("devshardctl.binary must be devshardctl or gateway")
-	}
-	if c.Devshardctl.Binary == "gateway" && strings.TrimSpace(c.Devshardctl.Image) == "" {
-		return errors.New("standalone gateway requires devshardctl.image")
-	}
-
 	if c.ChainID == "" {
 		return errors.New("chain_id must not be empty")
 	}
