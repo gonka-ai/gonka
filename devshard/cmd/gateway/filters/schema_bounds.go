@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
+	"strings"
 
 	json "github.com/goccy/go-json"
 )
@@ -212,7 +214,8 @@ func (b SchemaBounds) validatePatternPropertyKeys(object map[string]any) error {
 }
 
 // validateSchemaNumbers rejects numeric bounds xgrammar fails to compile: a fractional bound on
-// an integer, a boolean exclusiveMinimum/exclusiveMaximum, and a multipleOf that is not positive.
+// an integer, an integer bound outside int64, a boolean exclusiveMinimum/exclusiveMaximum, and a
+// multipleOf that is not positive.
 func validateSchemaNumbers(object map[string]any) error {
 	integer := false
 	switch typed := object["type"].(type) {
@@ -234,6 +237,9 @@ func validateSchemaNumbers(object map[string]any) error {
 		}
 		if integer && value != math.Trunc(value) {
 			return fmt.Errorf("schema %s must be a whole number on an integer type", key)
+		}
+		if integer && key != "multipleOf" && !withinInt64(raw, value) {
+			return fmt.Errorf("schema %s must fit in a 64-bit integer on an integer type", key)
 		}
 		if key == "multipleOf" && value <= 0 {
 			return fmt.Errorf("schema multipleOf must be greater than 0")
@@ -323,6 +329,16 @@ func jsonMarshaledSize(v any) (int, error) {
 }
 
 // schemaNumber reads a JSON number decoded either as float64 or, under UseNumber, as json.Number.
+// withinInt64 mirrors xgrammar's integer bound check: an integer literal must fit int64 exactly,
+// any other number is compared as a double, where 2^63 is already out of range.
+func withinInt64(raw any, value float64) bool {
+	if number, ok := raw.(json.Number); ok && !strings.ContainsAny(string(number), ".eE") {
+		_, err := strconv.ParseInt(string(number), 10, 64)
+		return err == nil
+	}
+	return value >= -9223372036854775808.0 && value < 9223372036854775808.0
+}
+
 func schemaNumber(raw any) (float64, bool) {
 	switch typed := raw.(type) {
 	case float64:

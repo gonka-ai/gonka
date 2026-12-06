@@ -68,6 +68,8 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		"fractional integer maximum": {"type": []any{"integer", "null"}, "maximum": -0.5},
 		"boolean exclusiveMinimum":   {"type": "number", "exclusiveMinimum": true},
 		"negative multipleOf":        {"type": "number", "multipleOf": -1.0},
+		"integer maximum past int64": {"type": "integer", "maximum": 1e20},
+		"integer exclusiveMax 2^63":  {"type": "integer", "exclusiveMaximum": 9223372036854775808.0},
 	}
 	for name, schema := range rejected {
 		wrapped := map[string]any{"type": "object", "properties": map[string]any{"v": schema}}
@@ -79,6 +81,8 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		{"type": "string", "pattern": `[\p{L}]+`},
 		{"type": "integer", "minimum": 2.0, "exclusiveMaximum": 10.0, "multipleOf": 2.0},
 		{"type": "number", "minimum": 1.5, "multipleOf": 0.5},
+		{"type": "number", "maximum": 1e20},
+		{"type": "integer", "minimum": -1e15, "maximum": 9.2e18},
 	}
 	for _, schema := range accepted {
 		if err := bounds.Check(schema); err != nil {
@@ -111,6 +115,8 @@ func TestConvertLarkToEBNFMatchesVLLM(t *testing.T) {
 func TestSchemaNumbersThroughParsedRequest(t *testing.T) {
 	ok := `{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":100,"exclusiveMinimum":0},"x":{"type":"number","minimum":0.5,"multipleOf":0.25}}}`
 	bad := `{"type":"object","properties":{"n":{"type":"integer","minimum":1.5}}}`
+	edge := `{"type":"object","properties":{"n":{"type":"integer","maximum":9223372036854775807}}}`
+	over := `{"type":"object","properties":{"n":{"type":"integer","maximum":9223372036854775808}}}`
 	cases := []struct {
 		name, param string
 		rule        RuleFunc
@@ -132,6 +138,12 @@ func TestSchemaNumbersThroughParsedRequest(t *testing.T) {
 		}
 		if err := runRule(t, parseTestDocument(t, c.body(bad)), c.param, c.rule); err == nil {
 			t.Errorf("%s: fractional integer bound accepted", c.name)
+		}
+		if err := runRule(t, parseTestDocument(t, c.body(edge)), c.param, c.rule); err != nil {
+			t.Errorf("%s: int64 max bound rejected: %v", c.name, err)
+		}
+		if err := runRule(t, parseTestDocument(t, c.body(over)), c.param, c.rule); err == nil {
+			t.Errorf("%s: integer bound past int64 accepted", c.name)
 		}
 	}
 }
