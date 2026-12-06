@@ -55,12 +55,10 @@ Debug mode prints E2E request/response details. The testcontainers Docker lifecy
 
 ## Reports
 
-The Compose runner uses `gotestsum` and writes one JUnit report per shard:
+The Compose runner uses `gotestsum` and writes one JUnit report:
 
 ```text
-devshard/build/test-results/e2e/junit-short.xml
-devshard/build/test-results/e2e/junit-accounting.xml
-devshard/build/test-results/e2e/junit-timeout.xml
+devshard/build/test-results/e2e/junit.xml
 ```
 
 CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
@@ -77,7 +75,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
 - `timeout_test.go`: refused-executor timeout votes, timeout transaction
   application, recovery, and finalization.
-- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and the host's gossip recovery fetches the gap from its peers only on its 60 s tick, after finalize has given up.
+- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
 - `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.
