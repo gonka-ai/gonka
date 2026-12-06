@@ -1307,6 +1307,34 @@ what happened during and after the drain.
 | `traffic.go` | Traffic-profile validation and request scheduling. |
 | `results/` | Local artifacts from completed and failed runs; not committed. |
 
+## Preserved snapshots in mock-chain
+
+`poc_window` publishes a preserved snapshot before enabling the PoC/cPoC phase. The gateway reads it through the existing `PreservedNodesSnapshot` gRPC query; its normal participant cache stays enabled. Model IDs and ML-node IDs are stable from stack startup, and `active_participants.epoch_id` identifies the cached epoch.
+
+The internal admin endpoint accepts a ready snapshot:
+
+```http
+POST /testenv/preserved-snapshot
+Content-Type: application/json
+
+{
+  "snapshot": {
+    "episode_anchor_height": 150,
+    "model_preserved_nodes": [{
+      "model_id": "test-model",
+      "participants": [{
+        "participant_id": "<participant address>",
+        "node_ids": ["<participant address>-node"]
+      }]
+    }]
+  }
+}
+```
+
+The runner uses the current mock-chain block height as the episode anchor and passes the same value to the phase schedule as `episode_anchor_height`. It remains fixed while blocks advance: PoC reports it as `poc_start_block_height`, and cPoC as `trigger_height`. A snapshot with a different anchor does not describe the current episode.
+
+`{"snapshot": null}` clears the override; the gRPC query then returns `found: false`. An explicit snapshot with an empty `model_preserved_nodes` list returns `found: true` and preserves nobody. Cleanup returns the phase to Inference before clearing the snapshot. If the phase reset fails, cleanup keeps the snapshot so the still-active phase can continue to read it.
+
 ## PoC with one preserved participant
 
 `poc-preserved-load` runs four participant identities at a constant 32 RPS for

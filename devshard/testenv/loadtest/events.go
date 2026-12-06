@@ -21,6 +21,7 @@ import (
 
 	"devshard/testenv/config"
 	"devshard/testenv/gatewayphase"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
 // HostFault freezes a whole versiond container, including its devshardd child.
@@ -441,14 +442,15 @@ type eventOps interface {
 	Tripfile(ctx context.Context, host, path string, present bool) error
 }
 
-// mockControl drives the mock admin routes: ml_fault on mock-openai,
-// participant and epoch on mock-chain, challenge and phase on mock-dapi.
+// mockControl drives fault injection, phase schedules, and preserved snapshots through the mock admin routes.
 type mockControl interface {
 	MLFault(ctx context.Context, node string, patch map[string]any) error
 	ChainParticipant(ctx context.Context, address, mode string) error
 	EpochAdvance(ctx context.Context) error
 	DAPIChallenge(ctx context.Context, host string, challenged bool) error
 	GatewayPhase(ctx context.Context, steps []gatewayphase.StepJSON) error
+	ChainBlockHeight(ctx context.Context) (int64, error)
+	ChainPreservedSnapshot(ctx context.Context, snapshot *inferencetypes.PreservedNodesSnapshot) error
 }
 
 // plannedEvent is an event resolved against the generated topology.
@@ -877,6 +879,27 @@ func (c httpMockControl) GatewayPhase(ctx context.Context, steps []gatewayphase.
 		steps = []gatewayphase.StepJSON{}
 	}
 	return c.post(ctx, c.dapiURL+"/testenv/phase", map[string]any{"steps": steps})
+}
+
+func (c httpMockControl) ChainBlockHeight(ctx context.Context) (int64, error) {
+	var state struct {
+		BlockHeight string `json:"block_height"`
+	}
+	if err := getJSON(ctx, c.chainURL+"/v1/epochs/latest", "", &state); err != nil {
+		return 0, err
+	}
+	height, err := strconv.ParseInt(state.BlockHeight, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("mock-chain block height: %w", err)
+	}
+	if height <= 0 {
+		return 0, fmt.Errorf("mock-chain block height must be positive")
+	}
+	return height, nil
+}
+
+func (c httpMockControl) ChainPreservedSnapshot(ctx context.Context, snapshot *inferencetypes.PreservedNodesSnapshot) error {
+	return c.post(ctx, c.chainURL+"/testenv/preserved-snapshot", map[string]any{"snapshot": snapshot})
 }
 
 func (c httpMockControl) post(ctx context.Context, url string, payload any) error {

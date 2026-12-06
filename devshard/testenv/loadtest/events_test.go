@@ -21,6 +21,7 @@ import (
 
 	"devshard/testenv/config"
 	"devshard/testenv/gatewayphase"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 
 	"github.com/stretchr/testify/require"
 )
@@ -221,6 +222,14 @@ func (f *fakeEventCalls) EpochAdvance(ctx context.Context) error {
 func (f *fakeEventCalls) GatewayPhase(ctx context.Context, steps []gatewayphase.StepJSON) error {
 	body, _ := json.Marshal(steps)
 	return f.record(ctx, fmt.Sprintf("phase %s", body))
+}
+
+func (f *fakeEventCalls) ChainBlockHeight(ctx context.Context) (int64, error) {
+	return 150, f.record(ctx, "chain_height")
+}
+func (f *fakeEventCalls) ChainPreservedSnapshot(ctx context.Context, snapshot *inferencetypes.PreservedNodesSnapshot) error {
+	body, _ := json.Marshal(snapshot)
+	return f.record(ctx, "preserved_snapshot "+string(body))
 }
 
 func (f *fakeEventCalls) DAPIChallenge(ctx context.Context, host string, challenged bool) error {
