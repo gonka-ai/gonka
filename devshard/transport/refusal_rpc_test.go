@@ -476,8 +476,9 @@ func testRefusalChallengePagesStayUnderReadCap(t *testing.T, header bool) {
 // 500 bytes, checked in process. HeapAlloc is sampled on every catch-up call
 // after a GC, while that call's page is still reachable. The rise above the
 // seeded journal stays within a few challenge pages. One refused-timeout
-// check covers a down executor, one behind, and one caught up. A verify
-// budget that expires returns the error and does not accept.
+// check covers a down executor, one behind, and one caught up. A held
+// executor is absent: the verify budget ends in a yes, and the walk does
+// not count as delivered.
 func TestRefusalLargeJournal(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "legacy"
@@ -500,8 +501,9 @@ func testRefusalLargeJournal(t *testing.T, header bool) {
 	n := refusalLargeJournalDiffs
 	half := uint64(n / 2)
 
-	// The deadline runs first. A finished cold walk remembers that it sent
-	// the journal, and the next cold check would send the payload only.
+	// The held executor runs first. It votes yes when the budget ends, and
+	// the unanswered page does not count as a delivered journal, so the
+	// next cold check still sends every diff.
 	t.Run("deadline", func(t *testing.T) {
 		exec := &recordingExecutor{
 			t:            t,
@@ -511,8 +513,9 @@ func testRefusalLargeJournal(t *testing.T, header bool) {
 		}
 		srv.SetPeerClients(map[int]transport.HostPeerClient{1: exec})
 		resp, err := srv.ServeVerifyTimeout(context.Background(), req)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Nil(t, resp)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.Accept)
 	})
 	t.Run("down", func(t *testing.T) {
 		srv.Host().ForgetTimeoutVote(1, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
