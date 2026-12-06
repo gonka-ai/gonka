@@ -62,6 +62,10 @@ const (
 
 	messagesMaxEntries = 2048
 
+	// GLM-5.3's chat template is quadratic in calls per message and in a run of tool replies.
+	messageToolCallsMaxEntries = 64
+	toolRunMaxEntries          = 64
+
 	stopMaxEntries  = 16
 	stopMaxEntryLen = 256
 
