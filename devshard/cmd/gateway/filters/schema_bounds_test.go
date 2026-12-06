@@ -419,3 +419,32 @@ func TestObjectBoundsCheckHasNoSchemaSemantics(t *testing.T) {
 		t.Fatalf("Check() = %v, want nil (ObjectBounds must not apply schema semantics)", err)
 	}
 }
+
+// Test flow:
+//  1. Reject patternProperties at the root, in a nested object, as a property name and inside const data,
+//     the four places vLLM's has_guidance_unsupported_json_features finds it, in grammar schemas only.
+//  2. Accept the same schemas in plain Check, and a grammar schema without the key.
+func TestSchemaBoundsCheckGrammarSchemaPatternProperties(t *testing.T) {
+	bounds := testResponseFormatBounds()
+	pattern := map[string]any{"^x": map[string]any{"type": "string"}}
+	nested := func(inner map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": map[string]any{"a": inner, "b": map[string]any{"type": "integer"}}}
+	}
+	rejected := map[string]map[string]any{
+		"root":          {"type": "object", "properties": map[string]any{"a": map[string]any{"type": "string"}}, "patternProperties": pattern},
+		"nested":        nested(map[string]any{"type": "object", "patternProperties": pattern}),
+		"property name": nested(map[string]any{"type": "object", "properties": map[string]any{"patternProperties": map[string]any{"type": "string"}}}),
+		"const data":    nested(map[string]any{"const": map[string]any{"patternProperties": 1.0}}),
+	}
+	for name, schema := range rejected {
+		if err := bounds.checkGrammarSchema(schema); err == nil || !strings.Contains(err.Error(), "patternProperties is not supported") {
+			t.Fatalf("%s: want patternProperties error, got %v", name, err)
+		}
+		if err := bounds.Check(schema); err != nil {
+			t.Fatalf("%s: Check: unexpected error %v", name, err)
+		}
+	}
+	if err := bounds.checkGrammarSchema(nested(map[string]any{"type": "object", "properties": map[string]any{"c": map[string]any{"type": "string", "maxLength": 2000.0}}})); err != nil {
+		t.Fatalf("schema without patternProperties: unexpected error %v", err)
+	}
+}

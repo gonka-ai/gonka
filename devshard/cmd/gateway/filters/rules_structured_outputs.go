@@ -34,7 +34,7 @@ func structuredOutputsConstraintValidators(bounds structuredOutputsBounds) map[s
 			if !ok {
 				return Reject("structured_outputs.json: must be an object (string-encoded schemas are not accepted)")
 			}
-			if err := bounds.Check(schema); err != nil {
+			if err := bounds.checkGrammarSchema(schema); err != nil {
 				return Reject("structured_outputs.json: %v", err)
 			}
 			return nil

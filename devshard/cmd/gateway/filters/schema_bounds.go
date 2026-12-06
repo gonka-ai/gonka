@@ -84,6 +84,40 @@ func (b SchemaBounds) Check(schema map[string]any) error {
 	return checkSize(schema, b.MaxSizeBytes)
 }
 
+// checkGrammarSchema is Check for a schema vLLM compiles into a grammar; tools under auto/none are not compiled.
+func (b SchemaBounds) checkGrammarSchema(schema map[string]any) error {
+	if err := b.Check(schema); err != nil {
+		return err
+	}
+	if hasPatternProperties(schema) {
+		return fmt.Errorf("patternProperties is not supported: vLLM compiles it only with outlines, which has no regex or state limit")
+	}
+	return nil
+}
+
+// hasPatternProperties mirrors vLLM's has_guidance_unsupported_json_features: the key in any nested object
+// sends the schema to outlines, whose regex grows ~3x per nested optional object and whose DFA has no state cap.
+func hasPatternProperties(value any) bool {
+	switch typed := value.(type) {
+	case map[string]any:
+		if _, ok := typed["patternProperties"]; ok {
+			return true
+		}
+		for _, child := range typed {
+			if hasPatternProperties(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if hasPatternProperties(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (b SchemaBounds) walk(schema any, depth int, nodes *int) error {
 	if depth > b.MaxDepth {
 		return depthExceededError(b.MaxDepth)

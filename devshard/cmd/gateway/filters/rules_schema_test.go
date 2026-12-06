@@ -1132,3 +1132,30 @@ func TestStructuredOutputsRejectsAFieldThatIsNeitherConstraintNorAuxiliary(t *te
 		t.Fatalf("validStructuredOutputs() = %v, want %q", err, want)
 	}
 }
+
+// Test flow:
+//  1. Send a tool whose parameters use patternProperties with tool_choice absent, "auto", "required" and naming another tool.
+//  2. Assert those pass (vLLM compiles no grammar from them) and that naming the tool itself is rejected,
+//     as are response_format and structured_outputs.json with the same schema.
+func TestPatternPropertiesOnlyInGrammarSchemas(t *testing.T) {
+	schema := map[string]any{"type": "object", "patternProperties": map[string]any{"^x": map[string]any{"type": "string"}}}
+	tools := `"tools":[` + toolWithParams(t, schema) + `,{"type":"function","function":{"name":"y"}}]`
+	rule := validTools(testToolsBounds(), "auto")
+	for _, choice := range []string{``, `,"tool_choice":"auto"`, `,"tool_choice":"required"`, `,"tool_choice":{"type":"function","function":{"name":"y"}}`} {
+		if err := runRule(t, parseTestDocument(t, `{`+tools+choice+`}`), "tools", rule); err != nil {
+			t.Fatalf("tool_choice %q: validTools() = %v, want nil", choice, err)
+		}
+	}
+	named := `{` + tools + `,"tool_choice":{"type":"function","function":{"name":"x"}}}`
+	if err := runRule(t, parseTestDocument(t, named), "tools", rule); err == nil || !strings.Contains(err.Error(), "patternProperties is not supported") {
+		t.Fatalf("named tool: validTools() = %v, want patternProperties rejection", err)
+	}
+	formatRule := validResponseFormat(testResponseFormatBounds(), responseFormatMaxNameLen)
+	if err := runRule(t, parseTestDocument(t, jsonSchemaResponseFormatBody(t, schema)), "response_format", formatRule); err == nil {
+		t.Fatal("response_format: want patternProperties rejection")
+	}
+	outputs := `{"structured_outputs":{"json":` + mustMarshalJSON(t, schema) + `}}`
+	if err := runRule(t, parseTestDocument(t, outputs), "structured_outputs", validStructuredOutputs(testStructuredOutputsBounds())); err == nil {
+		t.Fatal("structured_outputs.json: want patternProperties rejection")
+	}
+}

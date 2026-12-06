@@ -81,12 +81,25 @@ func validTools(bounds SchemaBounds, defaultToolChoice string) RuleFunc {
 			if !ok {
 				continue
 			}
-			if err := bounds.Check(parameters); err != nil {
+			check := bounds.Check
+			if name == namedToolChoice(ctx.Document) {
+				check = bounds.checkGrammarSchema
+			}
+			if err := check(parameters); err != nil {
 				return Reject("tools[%d].function.parameters: %v", index, err)
 			}
 		}
 		return nil
 	}
+}
+
+// namedToolChoice is the function a tool_choice object forces, the only tool vLLM compiles into a grammar.
+func namedToolChoice(document *Document) string {
+	choice, _ := document.Get("tool_choice")
+	object, _ := choice.(map[string]any)
+	function, _ := object["function"].(map[string]any)
+	name, _ := function["name"].(string)
+	return name
 }
 
 // validToolChoice accepts "auto" | "none" | {type:"function", function:{name}}; "required" is coerced by validTools first.
@@ -185,7 +198,7 @@ func validResponseFormatJSONSchema(responseFormat map[string]any, bounds SchemaB
 	if !ok {
 		return Reject("response_format.json_schema.schema: invalid shape: must be an object")
 	}
-	if err := bounds.Check(schema); err != nil {
+	if err := bounds.checkGrammarSchema(schema); err != nil {
 		return Reject("response_format.json_schema.schema: %v", err)
 	}
 	return nil
