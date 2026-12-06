@@ -178,7 +178,12 @@ func Mount(g *echo.Group, mounted Config) {
 				participant.Preserved = slices.Contains(step.PreservedParticipants, participant.Address)
 				participant.PoCWeight = participantPoCWeight
 			}
-			participants = append(participants, participant.render())
+			rendered := participant.render()
+			if mounted.Source != nil && mounted.Live == nil && len(participant.Models) == 0 {
+				// A fabricated model would make the gateway reject the scenario model with zero capacity.
+				delete(rendered, "models")
+			}
+			participants = append(participants, rendered)
 		}
 		return c.JSON(http.StatusOK, map[string]any{
 			"active_participants": map[string]any{

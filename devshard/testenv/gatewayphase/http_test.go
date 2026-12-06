@@ -49,7 +49,7 @@ func TestMount_CurrentParticipantsEmpty(t *testing.T) {
 
 func TestPreservedModelsFollowPhaseAndReset(t *testing.T) {
 	e := echo.New()
-	schedule := gatewayphase.NewSchedule([]gatewayphase.Step{{Phase: gatewayphase.PhasePoCGenerate, Models: []string{"m"}, PreservedParticipants: []string{"p0"}}})
+	schedule := gatewayphase.NewSchedule(nil)
 	gatewayphase.Mount(e.Group(""), gatewayphase.Config{Schedule: schedule, Source: func(context.Context) (gatewayphase.State, error) {
 		return gatewayphase.State{Participants: []gatewayphase.Participant{{Address: "p0"}, {Address: "p1"}}}, nil
 	}})
@@ -59,10 +59,14 @@ func TestPreservedModelsFollowPhaseAndReset(t *testing.T) {
 		require.Equal(t, http.StatusOK, r.Code)
 		return r.Body.String()
 	}
+	require.NotContains(t, read(), `"models"`)
+	schedule.Set([]gatewayphase.Step{{Phase: gatewayphase.PhasePoCGenerate, Models: []string{"m"}, PreservedParticipants: []string{"p0"}}})
 	body := read()
 	require.Contains(t, body, `"models":["m"]`)
 	require.Equal(t, 1, strings.Count(body, `"timeslot_allocation":[true,true]`))
 	require.Equal(t, 1, strings.Count(body, `"timeslot_allocation":[true,false]`))
 	schedule.Set(nil)
-	require.NotContains(t, read(), `"timeslot_allocation":[true,true]`)
+	body = read()
+	require.NotContains(t, body, `"timeslot_allocation":[true,true]`)
+	require.NotContains(t, body, `"models"`)
 }
