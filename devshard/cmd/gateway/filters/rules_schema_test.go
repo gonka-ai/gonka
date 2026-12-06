@@ -858,6 +858,22 @@ func TestValidStructuredOutputsChoice(t *testing.T) {
 			t.Fatalf("validStructuredOutputs() = %v, want nil", err)
 		}
 	})
+	t.Run("rejects an entry xgrammar cannot quote", func(t *testing.T) {
+		for _, entry := range []string{`"Yes\n"`, `"a\rb"`, `"a\u0000"`} {
+			document := parseTestDocument(t, `{"structured_outputs":{"choice":["ok",`+entry+`]}}`)
+			err := runRule(t, document, "structured_outputs", rule)
+			want := "structured_outputs.choice: not supported by xgrammar: choice[1] contains NUL, LF or CR"
+			if err == nil || err.Error() != want {
+				t.Fatalf("choice %s: validStructuredOutputs() = %v, want %q", entry, err, want)
+			}
+		}
+	})
+	t.Run("accepts tabs, quotes and backslashes", func(t *testing.T) {
+		document := parseTestDocument(t, `{"structured_outputs":{"choice":["a\tb","\"q\"","c:\\d"]}}`)
+		if err := runRule(t, document, "structured_outputs", rule); err != nil {
+			t.Fatalf("validStructuredOutputs() = %v, want nil", err)
+		}
+	})
 	t.Run("rejects when total length exceeds the shared size cap", func(t *testing.T) {
 		entry := `"` + strings.Repeat("a", 1024) + `"`
 		entries := make([]string, 20)

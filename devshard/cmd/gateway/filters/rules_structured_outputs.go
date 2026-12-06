@@ -163,6 +163,10 @@ func validStructuredOutputsChoice(value any, maxEntries, maxEntryLen, maxTotalBy
 		if len(entry) > maxEntryLen {
 			return Reject("structured_outputs.choice: exceeded size limits: choice[%d] length %d > %d", index, len(entry), maxEntryLen)
 		}
+		// vLLM quotes each choice into an EBNF literal; xgrammar's lexer fails on a raw NUL, LF or CR.
+		if strings.ContainsAny(entry, "\x00\n\r") {
+			return Reject("structured_outputs.choice: not supported by xgrammar: choice[%d] contains NUL, LF or CR", index)
+		}
 		total += len(entry)
 		if total > maxTotalBytes {
 			return Reject("structured_outputs.choice: exceeded size limits: total length %d > %d", total, maxTotalBytes)
