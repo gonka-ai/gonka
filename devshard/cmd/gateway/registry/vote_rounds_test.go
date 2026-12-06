@@ -109,7 +109,6 @@ func TestARefusalVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
 //  3. Assert the wall clock gives the short vote up at once, and the header clock retries it until its last round.
 func TestAShortRefusalIsFinalOnTheWallClockAndRetriedOnTheHeaderClock(t *testing.T) {
 	for _, header := range []bool{false, true} {
-		header := header
 		name := "legacy"
 		if header {
 			name = "header"

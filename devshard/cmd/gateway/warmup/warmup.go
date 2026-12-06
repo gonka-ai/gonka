@@ -112,11 +112,9 @@ func (w *Prober) EscrowPublished(escrowID, model string) {
 	if w.stopped {
 		return
 	}
-	w.running.Add(1)
-	go func() {
-		defer w.running.Done()
+	w.running.Go(func() {
 		w.warm(escrowID, model)
-	}()
+	})
 }
 
 func (w *Prober) warm(escrowID, model string) {

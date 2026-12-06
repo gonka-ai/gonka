@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"common/chainoracle/blocks"
+	"common/chainoracle/blocks/observer"
+	"common/nodemanager/gen"
 	abci "github.com/cometbft/cometbft/abci/types"
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	cmttypes "github.com/cometbft/cometbft/types"
@@ -15,10 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-
-	"common/chainoracle/blocks"
-	"common/chainoracle/blocks/observer"
-	"common/nodemanager/gen"
 
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"

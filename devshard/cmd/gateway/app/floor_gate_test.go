@@ -44,7 +44,7 @@ func TestAServingHandleHoldsAFreshV7SessionOnlyWhereHeightSyncIsOn(t *testing.T)
 			gate, gated := handle.(interface{ ChatFloorOpen() bool })
 			require.True(t, gated)
 			require.Equal(t, testCase.open, gate.ChatFloorOpen())
-			require.Equal(t, types.SessionPhase(types.PhaseActive), handle.Phase())
+			require.Equal(t, types.PhaseActive, handle.Phase())
 		})
 	}
 }
