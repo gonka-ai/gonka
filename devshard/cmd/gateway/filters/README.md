@@ -263,6 +263,7 @@ Each constraint pairs with its own validator in a map, so a new constraint field
 - `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, and must compile. `regex` also gets the xgrammar check from Schema bounds, and as a whole regex no `|` branch may be empty or anchors only.
 - `choice` is a non-empty string array, at most 256 entries, each under 1024 bytes, with a total under the shared size cap; no entry may contain NUL, LF or CR, which xgrammar cannot quote into its choice grammar (same engine crash as above).
 - `grammar` is capped at 8 KiB and 200 levels of nesting. The check tracks *active* bracket depth: unmatched opens, the CVE-2026-25048 proof-of-concept shape, drive the depth up without a close ever bringing it down. The grammar must then parse as an EBNF subset xgrammar compiles (a `root` rule, no repeated rule names, no empty alternatives, no undefined references); a Lark grammar is checked after the same conversion vLLM applies before xgrammar sees it. Same engine crash as above.
+- `json_object` must be `true`; `false` counts as set but names no grammar, and vLLM 0.20 (mlnode 3.0.14) fails it inside EngineCore.
 - `structural_tag` accepts only the object form (vLLM's `StructuralTagResponseFormat`) under 4 KiB; a JSON-encoded string form crashes the engine with an HTTP 500. The schemas of the legacy `structures` form clear `SchemaBounds`.
 
 ### `chat_template_kwargs`

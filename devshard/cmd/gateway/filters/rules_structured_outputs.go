@@ -58,8 +58,9 @@ func structuredOutputsConstraintValidators(bounds structuredOutputsBounds) map[s
 			return validStructuredOutputsGrammar(value, bounds.MaxGrammarLen, bounds.MaxGrammarNesting)
 		},
 		"json_object": func(value any) error {
-			if _, ok := value.(bool); !ok {
-				return Reject("structured_outputs.json_object: must be a boolean")
+			// false resolves to no grammar key in vLLM 0.20 and kills EngineCore (vLLM #45346).
+			if flag, ok := value.(bool); !ok || !flag {
+				return Reject("structured_outputs.json_object: must be true")
 			}
 			return nil
 		},

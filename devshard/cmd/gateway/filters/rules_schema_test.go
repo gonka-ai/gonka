@@ -923,24 +923,24 @@ func TestValidStructuredOutputsGrammar(t *testing.T) {
 }
 
 // Test flow:
-//  1. Run `validStructuredOutputs(bounds)` against `json_object` set to true and to false, and against a non-boolean value.
-//  2. Assert the boolean cases are accepted and the non-boolean case fails with the must-be-a-boolean error.
+//  1. Run `validStructuredOutputs(bounds)` against `json_object` set to true, to false and to a non-boolean value.
+//  2. Assert true is accepted and false and the non-boolean both fail with the must-be-true error.
 func TestValidStructuredOutputsJSONObject(t *testing.T) {
 	rule := validStructuredOutputs(testStructuredOutputsBounds())
-	t.Run("accepts true and false", func(t *testing.T) {
-		for _, body := range []string{`{"structured_outputs":{"json_object":true}}`, `{"structured_outputs":{"json_object":false}}`} {
-			document := parseTestDocument(t, body)
-			if err := runRule(t, document, "structured_outputs", rule); err != nil {
-				t.Fatalf("validStructuredOutputs() = %v, want nil", err)
-			}
+	t.Run("accepts true", func(t *testing.T) {
+		document := parseTestDocument(t, `{"structured_outputs":{"json_object":true}}`)
+		if err := runRule(t, document, "structured_outputs", rule); err != nil {
+			t.Fatalf("validStructuredOutputs() = %v, want nil", err)
 		}
 	})
-	t.Run("rejects non-bool", func(t *testing.T) {
-		document := parseTestDocument(t, `{"structured_outputs":{"json_object":"true"}}`)
-		err := runRule(t, document, "structured_outputs", rule)
-		want := "structured_outputs.json_object: must be a boolean"
-		if err == nil || err.Error() != want {
-			t.Fatalf("validStructuredOutputs() = %v, want %q", err, want)
+	t.Run("rejects false and non-bool", func(t *testing.T) {
+		for _, body := range []string{`{"structured_outputs":{"json_object":false}}`, `{"structured_outputs":{"json_object":"true"}}`} {
+			document := parseTestDocument(t, body)
+			err := runRule(t, document, "structured_outputs", rule)
+			want := "structured_outputs.json_object: must be true"
+			if err == nil || err.Error() != want {
+				t.Fatalf("validStructuredOutputs(%s) = %v, want %q", body, err, want)
+			}
 		}
 	})
 }
