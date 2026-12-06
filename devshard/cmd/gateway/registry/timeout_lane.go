@@ -8,6 +8,7 @@ import (
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/timeouts"
 	"devshard/gatewayprotocol/timeoutclaim"
+	"devshard/state"
 	"devshard/types"
 	"devshard/user"
 )
@@ -115,7 +116,7 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 	}
 }
 
-// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up.
+// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up. A run whose verifiers returned errors, while the floor is still below the proof-close mark, chains a successor at that mark instead of giving up. Past the proof window the verifier votes yes without contacting the executor.
 func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool) func(context.Context) timeouts.Result {
 	var failures int
 	var started bool
@@ -160,11 +161,39 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		}
 		failures++
 		if failures >= voteRoundLimit {
+			if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+				if next := r.refusalProofSuccessor(session, live, escrowID, nonce, prompt, escrowMissing); next != nil {
+					return timeouts.Result{Outcome: timeouts.Done, Next: next}
+				}
+			}
 			report(VoteGaveUp, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		delay := refusalRetryDelay << (failures - 1)
 		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
+	}
+}
+
+// refusalProofSuccessor is the vote that runs once the proof window closes. It is absent when the record has no proof mark, or the floor is already there: those rounds give up.
+func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Session, escrowID string, nonce uint64, prompt []byte, escrowMissing bool) *timeouts.Action {
+	if r.schedule == nil || live == nil || live.StateMachine() == nil {
+		return nil
+	}
+	record, tracked := session.Inference(nonce)
+	if !tracked {
+		return nil
+	}
+	proofMark, err := state.RefusalProofMarkMs(&record, live.StateMachine().Config())
+	if err != nil || proofMark <= 0 || r.schedule.FloorMs(escrowID) >= proofMark {
+		return nil
+	}
+	return &timeouts.Action{
+		EscrowID:    escrowID,
+		Nonce:       nonce,
+		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		MarkMs:      proofMark,
+		HoldRetries: true,
+		Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing),
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/timeouts"
+	"devshard/state"
 	"devshard/types"
 	"devshard/user"
 )
@@ -79,13 +80,18 @@ func TestAnExecutionVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
 }
 
 // Test flow:
-//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce whose refusal is due while the floor is still below its proof-close mark.
+//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce whose refusal is due while the schedule floor is still below its proof-close mark.
 //  2. Run the refusal vote voteRoundLimit times.
-//  3. Assert the last round gives up with nothing chained, and the run reports its start and one exhausted give-up, so the failed rounds reach the ledger and the log.
-func TestARefusalVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
-	escrow, _, log := failingVoteEscrow(t)
+//  3. Assert the last round chains a successor at the proof-close mark and does not report a give-up. The vote is still open, so the failed rounds do not settle the book.
+func TestARefusalVoteChainsTheProofCloseWhenRoundsCollectNoVotes(t *testing.T) {
+	escrow, schedule, log := failingVoteEscrow(t)
 	nonce := pendingNonce(t, escrow)
 	raisePastRefusalMark(t, escrow)
+	record, tracked := escrow.machine.GetInference(nonce)
+	require.True(t, tracked)
+	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
+	require.NoError(t, err)
+	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark)
 	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
 
 	for range voteRoundLimit - 1 {
@@ -94,7 +100,33 @@ func TestARefusalVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
 	last := run(context.Background())
 
 	require.Equal(t, timeouts.Done, last.Outcome)
-	require.Nil(t, last.Next, "no successor waits for the proof window")
+	require.NotNil(t, last.Next, "a collection failure below the proof mark waits for the window")
+	require.Equal(t, proofMark, last.Next.MarkMs)
+	require.Equal(t, []VoteStage{VoteStarted}, log.stages())
+}
+
+// Test flow:
+//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce whose refusal is due.
+//  2. Move the schedule floor to the proof-close mark and run the refusal vote voteRoundLimit times.
+//  3. Assert the last round gives up with nothing chained, and the run reports its start and one exhausted give-up.
+func TestARefusalVoteGivesUpAndReportsItWhenTheFloorIsAtTheProofCloseMark(t *testing.T) {
+	escrow, schedule, log := failingVoteEscrow(t)
+	nonce := pendingNonce(t, escrow)
+	raisePastRefusalMark(t, escrow)
+	record, tracked := escrow.machine.GetInference(nonce)
+	require.True(t, tracked)
+	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
+	require.NoError(t, err)
+	schedule.FloorMoved(longResponseEscrowID, proofMark)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+
+	for range voteRoundLimit - 1 {
+		require.Equal(t, timeouts.Retry, run(context.Background()).Outcome)
+	}
+	last := run(context.Background())
+
+	require.Equal(t, timeouts.Done, last.Outcome)
+	require.Nil(t, last.Next, "the floor is already at the proof mark, so nothing is chained")
 	require.Equal(t, []VoteStage{VoteStarted, VoteGaveUp}, log.stages())
 	ended := log.last()
 	require.Equal(t, nonce, ended.Nonce)

@@ -16,7 +16,7 @@ const (
 	// the chain default: inference-chain DefaultDevshardValidationRate is 1000.
 	DefaultValidationRate uint32 = 5000
 	// DefaultRefusalTimeoutSeconds is how long a host may hold an inference before verifiers vote to refuse it.
-	DefaultRefusalTimeoutSeconds = 60
+	DefaultRefusalTimeoutSeconds = 10
 	// DefaultExecutionTimeoutSeconds is how long the chain still settles an inference. Work held past it
 	// can no longer be paid for, so callers bound their own waits by it.
 	DefaultExecutionTimeoutSeconds = 32 * 60

@@ -10,7 +10,6 @@ import (
 	"common/completionapi"
 
 	"devshard/state"
-	"devshard/storage"
 	"devshard/types"
 )
 
@@ -393,37 +392,15 @@ func verifyRefusedTimeout(
 		return true, nil
 	}
 	outcome, callErr := challengeRefused(ctx, st.EscrowID, inferenceID, rec, payload, diffs, executorClient, ingest, ev)
-	return finishRefusedChallenge(ctx, outcome, callErr)
+	return finishRefusedChallenge(outcome, callErr)
 }
 
-// finishRefusedChallenge votes yes on every challenge error but storage busy: an executor that answers without a receipt, or does not answer, has shown no start. A busy answer casts no vote and is returned, so the gateway asks again.
-func finishRefusedChallenge(ctx context.Context, outcome refusedChallenge, callErr error) (bool, error) {
+// finishRefusedChallenge votes yes on every challenge error. An executor that answers without a receipt, or does not answer, has shown no start. Storage busy is that answer.
+func finishRefusedChallenge(outcome refusedChallenge, callErr error) (bool, error) {
 	if callErr != nil {
-		if executorBusy(ctx, callErr) {
-			return false, callErr
-		}
 		return true, nil
 	}
 	return outcome != refusedReceipt, nil
-}
-
-type executorBusyKey struct{}
-
-// WithExecutorBusy sets which executor answers a refusal check reads as storage busy, besides storage.ErrStorageBusy.
-func WithExecutorBusy(ctx context.Context, busy func(error) bool) context.Context {
-	return context.WithValue(ctx, executorBusyKey{}, busy)
-}
-
-// executorBusy reports that the executor received the request but its store applied none of it.
-func executorBusy(ctx context.Context, err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, storage.ErrStorageBusy) {
-		return true
-	}
-	busy, _ := ctx.Value(executorBusyKey{}).(func(error) bool)
-	return busy != nil && busy(err)
 }
 
 func challengeRefused(

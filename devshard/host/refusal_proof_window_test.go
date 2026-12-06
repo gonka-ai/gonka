@@ -54,13 +54,12 @@ func runHeld(t *testing.T, closed bool, mempool []*types.DevshardTx, g evidenceG
 	return peer, accept, err
 }
 
-// While the proof window is open, an executor that holds its answer still
-// keeps the verifier from voting.
-func TestRefusalProofWindowOpenHeldExecutorDoesNotAccept(t *testing.T) {
+// While the proof window is open, an executor that accepts SessionHead and never answers is absent, so the verifier votes yes on that read.
+func TestRefusalProofWindowOpenSilentExecutorVotesYes(t *testing.T) {
 	peer, accept, err := runHeld(t, false, nil, newEvidenceGroup(t))
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.False(t, accept)
-	require.NotZero(t, peer.calls.Load())
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Equal(t, int32(1), peer.calls.Load())
 }
 
 // Past the proof window the verifier votes without calling the executor.

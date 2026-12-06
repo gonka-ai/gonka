@@ -686,7 +686,7 @@ func TestRefusalWalkStops(t *testing.T) {
 		require.NotContains(t, sentNonces(peer.pages), latest)
 	})
 
-	t.Run("deadline does not accept", func(t *testing.T) {
+	t.Run("catch-up deadline votes yes", func(t *testing.T) {
 		peer := &scriptedPeer{
 			progressPeer: progressPeer{
 				heads: []struct {
@@ -704,8 +704,8 @@ func TestRefusalWalkStops(t *testing.T) {
 			peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
 			50*time.Millisecond, 400*time.Millisecond, progressUnreachable,
 		)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.False(t, accept)
+		require.NoError(t, err)
+		require.True(t, accept)
 	})
 
 	t.Run("oversized diff is sent alone", func(t *testing.T) {
@@ -906,43 +906,54 @@ func (p *blockingHeadPeer) SessionHead(ctx context.Context) (uint64, []byte, err
 	return h.nonce, h.root, h.err
 }
 
-func TestRefusalProbeTimeoutDoesNotAccept(t *testing.T) {
+// Test flow:
+//  1. Hold a pending nonce and a journal.
+//  2. Leave SessionHead silent until its query deadline, then answer it with a connection deadline and with a closed connection.
+//  3. Assert each probe votes yes on that read and sends no catch-up page. Silence and a connection or response timeout are the executor's absence.
+func TestASilentOrTimedOutSessionHeadVotesYesOnTheFirstRead(t *testing.T) {
 	root := bytes.Repeat([]byte{1}, 32)
 	st := progressState(2)
 	journal := &progressJournal{diffs: progressDiffs(2, root)}
 
-	t.Run("initial head", func(t *testing.T) {
+	t.Run("silent", func(t *testing.T) {
 		peer := &blockingHeadPeer{blockFrom: 0}
 		accept, err := VerifyRefusedProgress(
 			context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
 			peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
 			50*time.Millisecond, time.Second, progressUnreachable,
 		)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.False(t, accept)
+		require.NoError(t, err)
+		require.True(t, accept)
 		require.Empty(t, peer.pages)
+		require.Equal(t, 1, peer.headN)
 	})
 
-	t.Run("retry head", func(t *testing.T) {
-		peer := &blockingHeadPeer{
-			progressPeer: progressPeer{
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "response timeout", err: context.DeadlineExceeded},
+		{name: "connection closed", err: net.ErrClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := &progressPeer{
 				heads: []struct {
 					nonce uint64
 					root  []byte
 					err   error
-				}{{nonce: 1, root: root}},
-				steps: answeredStep(),
-			},
-			blockFrom: 1,
-		}
-		accept, err := VerifyRefusedProgress(
-			context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
-			peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
-			50*time.Millisecond, time.Second, progressUnreachable,
-		)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.False(t, accept)
-	})
+				}{{err: tc.err}},
+			}
+			accept, err := VerifyRefusedProgress(
+				context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
+				peer, nil, due(newEvidenceGroup(t).sm), peer, journal,
+				time.Second, 2*time.Second, progressUnreachable,
+			)
+			require.NoError(t, err)
+			require.True(t, accept)
+			require.Empty(t, peer.pages)
+			require.Equal(t, 1, peer.headN)
+		})
+	}
 }
 
 type wireListJournal struct {
@@ -1204,12 +1215,12 @@ func TestClassifyChallenge_PlainHeaderPendingIsNotYes(t *testing.T) {
 		}
 		return progressUnreachable(err)
 	}
-	accept, done, err := classifyChallenge(context.Background(), 0, &executorCallError{err: types.ErrHeaderPending}, unreachable)
+	accept, done, err := classifyChallenge(0, &executorCallError{err: types.ErrHeaderPending}, unreachable)
 	require.NoError(t, err)
 	require.False(t, accept)
 	require.False(t, done, "map-lag header_pending must not finish as a refusal yes")
 
-	accept, done, err = classifyChallenge(context.Background(), 0, &executorCallError{err: net.ErrClosed}, unreachable)
+	accept, done, err = classifyChallenge(0, &executorCallError{err: net.ErrClosed}, unreachable)
 	require.NoError(t, err)
 	require.True(t, accept)
 	require.True(t, done)

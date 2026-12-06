@@ -31,7 +31,7 @@ func Defaults() *store.Store {
 		DevshardEscrowParams: &inferencetypes.DevshardEscrowParams{
 			DevshardRequestsEnabled: true,
 			MaxNonce:                500,
-			RefusalTimeout:          60,
+			RefusalTimeout:          inferencetypes.DefaultDevshardRefusalTimeout,
 			ExecutionTimeout:        1200,
 			ValidationRate:          6000,
 			VoteThresholdFactor:     50,
@@ -61,7 +61,7 @@ func Defaults() *store.Store {
 		AutoSealEveryNNonces:      100,
 		ValidationRate:            6000,
 		VoteThresholdFactor:       50,
-		RefusalTimeout:            60,
+		RefusalTimeout:            inferencetypes.DefaultDevshardRefusalTimeout,
 		ExecutionTimeout:          1200,
 	}
 	s.Grantees[store.GranteeKey{

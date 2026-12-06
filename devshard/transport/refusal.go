@@ -31,7 +31,7 @@ func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState,
 	if sh, ok := executor.(host.SessionTip); ok {
 		tip = sh
 	}
-	query, verify := 30*time.Second, host.RefusalVerifyBudget
+	query, verify := host.RefusalQueryTimeout, host.RefusalVerifyBudget
 	if budgets, ok := executor.(refusalBudgetClient); ok {
 		if d := budgets.RefusalQueryBudget(); d > 0 && d < query {
 			query = d
@@ -45,7 +45,6 @@ func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState,
 		journal = refusalJournal{store: s.store, escrowID: s.host.EscrowID()}
 	}
 	ctx = host.WithColdWalk(ctx, s.coldWalks, executorAddr)
-	ctx = host.WithExecutorBusy(ctx, IsStorageBusy)
 	return host.VerifyRefusedProgress(ctx, st, inferenceID, rec, payload, mempool, executor, s.host, s.host, tip, journal, query, verify, executorUnreachable)
 }
 
