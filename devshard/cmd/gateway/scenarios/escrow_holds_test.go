@@ -87,7 +87,7 @@ func TestAnEscrowSettledRightAfterAnAnswerIsBusyUntilItsRefusalDeadlineOpens(t *
 		expectThat{label: "the settle before the refusal deadline is busy", verify: func(harness *gatewayHarness) error {
 			escrowID := harness.seededIDs[0]
 			if _, err := harness.currentGateway().Settle(context.Background(), escrowID, false); !errors.Is(err, chain.ErrDevshardBusy) {
-				return fmt.Errorf("Settle(%s, force false) = %w, want %v", escrowID, err, chain.ErrDevshardBusy)
+				return fmt.Errorf("Settle(%s, force false) = %w, want %w", escrowID, err, chain.ErrDevshardBusy)
 			}
 			return nil
 		}},
