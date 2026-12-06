@@ -15,7 +15,7 @@ go test ./cmd/gateway/scenarios/ -count=1 -timeout 30m                          
 go test -race ./cmd/gateway/scenarios/ -count=1 -timeout 30m                             # the same under the race detector
 go test ./cmd/gateway/scenarios/ -run '^TestAHedgeDoesNotRetireAnEscrowThatCanStillPay$' -count=1 -v   # one test, with the gateway's log tail on failure
 go test ./cmd/gateway/scenarios/ -run '^TestFakeChain' -count=1                          # the fake chain's own tests
-go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -v  # sixteen seeds under a sixty-second wall budget
+go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -v  # sixteen seeds under a ninety-second wall budget
 go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -short -count=1   # four seeds
 GATEWAY_SCENARIO_SEEDS=64 go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -timeout 60m   # more seeds, by hand
 go test ./cmd/gateway/scenarios/ -run '^$' -fuzz '^FuzzEscrowLifecycle$' -fuzztime=60s -parallel=1   # fuzzing, by hand only
