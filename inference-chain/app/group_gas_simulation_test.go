@@ -219,3 +219,27 @@ func TestSimulationGroupGas_GasPastTheLimitIsOutOfGas(t *testing.T) {
 		meter.ConsumeGas(1, "past the limit")
 	})
 }
+
+// In the ante order the params cache comes after this decorator, so its
+// off-meter read leaves the handler's first params read charged in Simulate,
+// as the fee checker's read is in the block.
+func TestSimulationGroupGas_HandlerParamsReadStaysChargedBehindTheCache(t *testing.T) {
+	k, ctx := simulationKeeper(t, cappedFeeParams(t))
+	var handlerGas storetypes.Gas
+	terminal := func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
+		start := ctx.GasMeter().GasConsumed()
+		_, err := k.GetParams(ctx)
+		handlerGas = ctx.GasMeter().GasConsumed() - start
+		return ctx, err
+	}
+	chain := sdk.ChainAnteDecorators(SimulationGroupGasDecorator{InferenceKeeper: k}, TxParamsCacheDecorator{}, terminalDecorator(terminal))
+	_, err := chain(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), testFeeTx{msgs: bankMsgs()}, true)
+	require.NoError(t, err)
+	require.NotZero(t, handlerGas, "the handler's params read must be charged in Simulate")
+}
+
+type terminalDecorator sdk.AnteHandler
+
+func (d terminalDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, _ sdk.AnteHandler) (sdk.Context, error) {
+	return d(ctx, tx, simulate)
+}

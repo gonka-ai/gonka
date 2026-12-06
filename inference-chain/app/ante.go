@@ -334,10 +334,11 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 	ak := txAuthKeeper{options.AccountKeeper}
 	anteDecorators := []sdk.AnteDecorator{
 		ante.NewSetUpContextDecorator(), // outermost AnteDecorator. SetUpContext must be called first
-		TxParamsCacheDecorator{},        // inference params, auth params and signer accounts read once per tx
 		wasmkeeper.NewLimitSimulationGasDecorator(options.NodeConfig.SimulationGasLimit), // after setup context to enforce limits early
 		// The fee checker does not run in Simulate; this applies a capped fee group's max_gas there.
 		SimulationGroupGasDecorator{InferenceKeeper: options.InferenceKeeper},
+		// After the decorator above: its off-meter params read must not fill the cache.
+		TxParamsCacheDecorator{},                       // inference params, auth params and signer accounts read once per tx
 		NewCountTXDecorator(options.TXCounterStoreKey), // wasm env.transaction.index from a transient counter
 		wasmkeeper.NewGasRegisterDecorator(options.WasmKeeper.GetGasRegister()),
 		circuitante.NewCircuitBreakerDecorator(options.CircuitKeeper),
