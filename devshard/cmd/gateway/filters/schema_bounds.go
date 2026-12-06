@@ -113,6 +113,9 @@ func (b SchemaBounds) walk(schema any, depth int, nodes *int) error {
 	if err := b.validatePatternPropertyKeys(object); err != nil {
 		return err
 	}
+	if err := validatePropertyNames(object); err != nil {
+		return err
+	}
 	if err := validateSchemaNumbers(object); err != nil {
 		return err
 	}
@@ -211,6 +214,29 @@ func (b SchemaBounds) validatePatternPropertyKeys(object map[string]any) error {
 		}
 		if problem := xgrammarRegexProblem(key); problem != "" {
 			return fmt.Errorf("patternProperties key is not supported by xgrammar: %s", problem)
+		}
+	}
+	return nil
+}
+
+// validatePropertyNames refuses property names xgrammar 0.1.x writes into its grammar unescaped.
+func validatePropertyNames(object map[string]any) error {
+	names := []string{}
+	if properties, ok := object["properties"].(map[string]any); ok {
+		for name := range properties {
+			names = append(names, name)
+		}
+	}
+	if required, ok := object["required"].([]any); ok {
+		for _, name := range required {
+			if text, ok := name.(string); ok {
+				names = append(names, text)
+			}
+		}
+	}
+	for _, name := range names {
+		if strings.ContainsAny(name, "\x00\n\r\"") {
+			return fmt.Errorf("schema property name is not supported by xgrammar: %q", name)
 		}
 	}
 	return nil

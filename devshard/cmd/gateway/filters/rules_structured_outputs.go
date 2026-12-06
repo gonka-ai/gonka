@@ -46,6 +46,9 @@ func structuredOutputsConstraintValidators(bounds structuredOutputsBounds) map[s
 			if problem := xgrammarRegexProblem(value.(string)); problem != "" {
 				return Reject("structured_outputs.regex: not supported by xgrammar: %s", problem)
 			}
+			if hasEmptyAlternative(value.(string), true) {
+				return Reject("structured_outputs.regex: not supported by xgrammar: empty alternative")
+			}
 			return nil
 		},
 		"choice": func(value any) error {

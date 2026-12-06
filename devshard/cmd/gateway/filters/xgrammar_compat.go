@@ -19,6 +19,9 @@ func xgrammarRegexProblem(pattern string) string {
 	if strings.IndexByte(pattern, 0) >= 0 {
 		return "NUL character"
 	}
+	if hasEmptyAlternative(pattern, false) {
+		return "empty alternative"
+	}
 	inClass := false
 	for i := 0; i < len(pattern); i++ {
 		c := pattern[i]
@@ -543,4 +546,66 @@ func convertLarkToEBNF(grammar string) (string, error) {
 		}
 	}
 	return strings.Join(out, "\n"), nil
+}
+
+// hasEmptyAlternative reports the | branches xgrammar 0.1.x (mlnode 3.0.14) fails on: inside a
+// group an empty first/middle or anchor-only branch; at the top an empty or anchor-only middle one, or any in a whole regex.
+func hasEmptyAlternative(pattern string, wholeRegex bool) bool {
+	type level struct{ content, anchor, alternated bool }
+	stack := []level{{}}
+	inClass := false
+	for i := 0; i < len(pattern); i++ {
+		top := &stack[len(stack)-1]
+		strict := wholeRegex || len(stack) > 1
+		c := pattern[i]
+		switch {
+		case c == '\\':
+			if strings.HasPrefix(pattern[i:], `\Q`) {
+				if end := strings.Index(pattern[i+2:], `\E`); end >= 0 {
+					i += 2 + end + 1
+				} else {
+					i = len(pattern)
+				}
+			} else {
+				i++
+			}
+			top.content = true
+		case inClass:
+			if c == ']' {
+				inClass = false
+			}
+		case c == '[':
+			inClass = true
+			top.content = true
+			if strings.HasPrefix(pattern[i:], "[^]") || strings.HasPrefix(pattern[i:], "[]") {
+				i += strings.IndexByte(pattern[i:], ']')
+			}
+		case c == '(':
+			top.content = true
+			if strings.HasPrefix(pattern[i:], "(?") {
+				if end := strings.IndexAny(pattern[i+2:], ":>"); end >= 0 {
+					i += 2 + end
+				}
+			}
+			stack = append(stack, level{})
+		case c == ')':
+			if top.alternated && !top.content && top.anchor {
+				return true
+			}
+			if len(stack) > 1 {
+				stack = stack[:len(stack)-1]
+			}
+		case c == '|':
+			if !top.content && (strict || top.alternated) {
+				return true
+			}
+			*top = level{alternated: true}
+		case c == '^' || c == '$':
+			top.anchor = true
+		default:
+			top.content = true
+		}
+	}
+	top := stack[len(stack)-1]
+	return wholeRegex && top.alternated && !top.content
 }

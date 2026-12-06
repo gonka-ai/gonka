@@ -6,7 +6,7 @@ import (
 )
 
 // Test flow:
-//  1. Run `validStructuredOutputs` on regex, grammar and structural_tag constraints that xgrammar 0.2.7 fails to compile while llguidance accepts them.
+//  1. Run `validStructuredOutputs` on regex, grammar and structural_tag constraints that xgrammar (0.2.7 on mlnode 3.0.16, 0.1.33 on 3.0.14) fails to compile while llguidance accepts them.
 //  2. Assert each is rejected, and that the xgrammar-compatible neighbours of each shape still pass.
 func TestStructuredOutputsRejectsXgrammarIncompatible(t *testing.T) {
 	rule := validStructuredOutputs(testStructuredOutputsBounds())
@@ -20,6 +20,10 @@ func TestStructuredOutputsRejectsXgrammarIncompatible(t *testing.T) {
 		"regex braced range start":  `{"regex":"[\\x{41}-z]"}`,
 		"regex quantified braced":   `{"regex":"\\x{41}+"}`,
 		"regex leading bracket":     `{"regex":"[]a]"}`,
+		"regex empty last branch":   `{"regex":"[a-z]+|"}`,
+		"regex empty first branch":  `{"regex":"(?:|a)+"}`,
+		"regex double bar":          `{"regex":"a||b"}`,
+		"regex anchor-only branch":  `{"regex":"a|^"}`,
 		"grammar duplicate root":    `{"grammar":"root ::= \"a\"\nroot ::= \"b\""}`,
 		"grammar duplicate rule":    `{"grammar":"root ::= x\nx ::= \"a\"\nx ::= \"b\""}`,
 		"grammar empty alternative": `{"grammar":"root ::= \"a\" | "}`,
@@ -40,6 +44,8 @@ func TestStructuredOutputsRejectsXgrammarIncompatible(t *testing.T) {
 		"regex class":               `{"regex":"[\\p{L}a-z]+\\d{2,3}?"}`,
 		"regex groups":              `{"regex":"(?:ab)+(?<n>c)\\x41\\x{42}"}`,
 		"regex literal p":           `{"regex":"\\\\p\\Q.*\\E"}`,
+		"regex alternatives":        `{"regex":"x|y|(z|[|]|a\\||\\Q|\\E)()"}`,
+		"regex empty last in group": `{"regex":"^(\\d{3}|)$|(a|b|)"}`,
 		"grammar ebnf":              `{"grammar":"root ::= item (\",\" item)*  # list\nitem ::= [a-zA-Z_] [a-z0-9-]{0,5} | \"\\u00e9\"\n  | (\"x\")\n  +"}`,
 		"grammar lark":              `{"grammar":"start: \"hello\""}`,
 		"grammar escapes":           `{"grammar":"root ::= [0-9\\.\\(\\)]+ \"\\/\\'\\a\""}`,
@@ -78,6 +84,11 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		"fractional maxItems":         {"type": "array", "maxItems": 2.5},
 		"closed object minProperties": {"type": "object", "minProperties": 1.0},
 		"nullable closed minProps":    {"type": []any{"object", "null"}, "minProperties": 1.0, "additionalProperties": false},
+		"pattern empty branch":        {"type": "string", "pattern": "^(|a)$"},
+		"pattern anchor-only middle":  {"type": "string", "pattern": "a|^|b"},
+		"property name with quote":    {"type": "object", "properties": map[string]any{`say "hi"`: map[string]any{"type": "string"}}},
+		"property name with newline":  {"type": "object", "properties": map[string]any{"a\nb": map[string]any{"type": "string"}}},
+		"required name with NUL":      {"type": "object", "required": []any{"\x00"}},
 	}
 	for name, schema := range rejected {
 		wrapped := map[string]any{"type": "object", "properties": map[string]any{"v": schema}}
@@ -95,6 +106,8 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		{"type": "string", "minLength": 1.0, "maxLength": 1e6},
 		{"type": "object", "minProperties": 1.0, "maxProperties": 2147483647.0, "additionalProperties": true},
 		{"type": "object", "properties": map[string]any{"a": map[string]any{"type": "string"}}, "minProperties": 1.0},
+		{"type": "string", "pattern": `^$|^[0-9]{5}$|(a|)`},
+		{"type": "object", "properties": map[string]any{"a\\b\t\u00e9": map[string]any{"type": "string"}}, "required": []any{"a\\b\t\u00e9"}},
 	}
 	for _, schema := range accepted {
 		if err := bounds.Check(schema); err != nil {
