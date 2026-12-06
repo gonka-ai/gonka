@@ -116,6 +116,9 @@ func (b SchemaBounds) walk(schema any, depth int, nodes *int) error {
 	if err := validateSchemaNumbers(object); err != nil {
 		return err
 	}
+	if err := validateSchemaCounts(object); err != nil {
+		return err
+	}
 	for _, branchKey := range branchSchemaKeys {
 		if arms, ok := object[branchKey].([]any); ok && len(arms) > b.MaxBranch {
 			return fmt.Errorf("schema branch arms exceeded: %s limit %d", branchKey, b.MaxBranch)
@@ -248,6 +251,35 @@ func validateSchemaNumbers(object map[string]any) error {
 	return nil
 }
 
+// maxSchemaItems caps minItems/maxItems: llguidance < 1.9 expands each bound into the grammar
+// (100 B to 1 KB per item) when vLLM falls back to guidance. maxSchemaCount is xgrammar's int32 limit.
+const (
+	maxSchemaItems = 16384
+	maxSchemaCount = math.MaxInt32
+)
+
+// validateSchemaCounts bounds the item, length and property counts of a schema node.
+func validateSchemaCounts(object map[string]any) error {
+	for _, key := range []string{"minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"} {
+		raw, present := object[key]
+		if !present {
+			continue
+		}
+		value, ok := schemaNumber(raw)
+		if !ok || value < 0 || value != math.Trunc(value) {
+			return fmt.Errorf("schema %s must be a non-negative integer", key)
+		}
+		limit := float64(maxSchemaCount)
+		if key == "minItems" || key == "maxItems" {
+			limit = maxSchemaItems
+		}
+		if value > limit {
+			return fmt.Errorf("schema %s exceeded: limit %.0f", key, limit)
+		}
+	}
+	return nil
+}
+
 // ObjectBounds bounds an arbitrary nested JSON object, with no JSON-Schema semantics.
 type ObjectBounds struct {
 	MaxDepth     int
@@ -328,7 +360,6 @@ func jsonMarshaledSize(v any) (int, error) {
 	return counter.n - 1, nil
 }
 
-// schemaNumber reads a JSON number decoded either as float64 or, under UseNumber, as json.Number.
 // withinInt64 mirrors xgrammar's integer bound check: an integer literal must fit int64 exactly,
 // any other number is compared as a double, where 2^63 is already out of range.
 func withinInt64(raw any, value float64) bool {
@@ -339,6 +370,7 @@ func withinInt64(raw any, value float64) bool {
 	return value >= -9223372036854775808.0 && value < 9223372036854775808.0
 }
 
+// schemaNumber reads a JSON number decoded either as float64 or, under UseNumber, as json.Number.
 func schemaNumber(raw any) (float64, bool) {
 	switch typed := raw.(type) {
 	case float64:

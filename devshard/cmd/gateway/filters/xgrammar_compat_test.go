@@ -70,6 +70,12 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		"negative multipleOf":        {"type": "number", "multipleOf": -1.0},
 		"integer maximum past int64": {"type": "integer", "maximum": 1e20},
 		"integer exclusiveMax 2^63":  {"type": "integer", "exclusiveMaximum": 9223372036854775808.0},
+		"array minItems 2^31":        {"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 2147483648.0},
+		"array maxItems 1e5":         {"type": "array", "items": map[string]any{"type": "integer", "multipleOf": 3.0}, "maxItems": 1e5},
+		"object maxProperties 2^31":  {"type": "object", "maxProperties": 2147483648.0},
+		"string minLength 2^31":      {"type": "string", "minLength": 2147483648.0},
+		"negative minLength":         {"type": "string", "minLength": -1.0},
+		"fractional maxItems":        {"type": "array", "maxItems": 2.5},
 	}
 	for name, schema := range rejected {
 		wrapped := map[string]any{"type": "object", "properties": map[string]any{"v": schema}}
@@ -83,6 +89,9 @@ func TestSchemaBoundsRejectsXgrammarIncompatible(t *testing.T) {
 		{"type": "number", "minimum": 1.5, "multipleOf": 0.5},
 		{"type": "number", "maximum": 1e20},
 		{"type": "integer", "minimum": -1e15, "maximum": 9.2e18},
+		{"type": "array", "items": map[string]any{"type": "integer"}, "minItems": 1.0, "maxItems": 16384.0},
+		{"type": "string", "minLength": 1.0, "maxLength": 1e6},
+		{"type": "object", "minProperties": 1.0, "maxProperties": 2147483647.0},
 	}
 	for _, schema := range accepted {
 		if err := bounds.Check(schema); err != nil {
