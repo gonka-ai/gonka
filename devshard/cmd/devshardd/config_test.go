@@ -172,3 +172,68 @@ func TestLoadRuntimeConfig_PayloadZstdDefaultAndOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadTapeSettings(t *testing.T) {
+	t.Setenv("DEVSHARD_TAPE_MODELS", "")
+	settings, err := loadTapeSettings()
+	if err != nil || settings != nil {
+		t.Fatalf("nothing set: got %+v, %v", settings, err)
+	}
+
+	t.Setenv("DEVSHARD_TAPE_MODELS", `{"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.06,"end_gap_limit":12}}`)
+	settings, err = loadTapeSettings()
+	if err != nil {
+		t.Fatalf("loadTapeSettings: %v", err)
+	}
+	if settings["Qwen/Qwen3-8B"].FlipRate != 0.05 || settings["Qwen/Qwen3-8B"].EndGapLimit != 0 ||
+		settings["Qwen/Qwen3-4B-Thinking-2507"].FlipRate != 0.06 || settings["Qwen/Qwen3-4B-Thinking-2507"].EndGapLimit != 12 {
+		t.Fatalf("settings got %+v", settings)
+	}
+
+	for name, value := range map[string]string{
+		"not JSON":             `Qwen/Qwen3-8B=0.05`,
+		"a share over one":     `{"Qwen/Qwen3-8B":{"flip_rate":5}}`,
+		"a negative limit":     `{"Qwen/Qwen3-8B":{"end_gap_limit":-1}}`,
+		"a misspelt field":     `{"Qwen/Qwen3-8B":{"fliprate":0.05}}`,
+		"a model with nothing": `{"Qwen/Qwen3-8B":{}}`,
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Setenv("DEVSHARD_TAPE_MODELS", value)
+			if _, err := loadTapeSettings(); err == nil {
+				t.Fatalf("%s accepted", value)
+			}
+		})
+	}
+}
+
+func TestLoadRuntimeConfig_TapeValidationMode(t *testing.T) {
+	for _, tt := range []struct {
+		env, want string
+		wantErr   bool
+	}{
+		{env: "", want: "vote"},
+		{env: "vote", want: "vote"},
+		{env: "shadow", want: "shadow"},
+		{env: "enforce", wantErr: true},
+		{env: "off", want: "off"},
+		{env: "on", wantErr: true},
+	} {
+		t.Run("mode "+tt.env, func(t *testing.T) {
+			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
+			t.Setenv("DEVSHARD_TAPE_VALIDATION", tt.env)
+			cfg, err := loadRuntimeConfig(nil, "v2", "dev-log")
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("mode %q accepted", tt.env)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadRuntimeConfig: %v", err)
+			}
+			if cfg.TapeValidation != tt.want {
+				t.Fatalf("TapeValidation got %q, want %q", cfg.TapeValidation, tt.want)
+			}
+		})
+	}
+}
