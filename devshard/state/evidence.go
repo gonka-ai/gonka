@@ -106,6 +106,9 @@ func (sm *StateMachine) checkEvidenceState(rec *types.InferenceRecord, txs []*ty
 			err = sm.checkReceiptLocked(rec, msg, allowed)
 			if err == nil {
 				sm.noteStampTimeRaiseLocked("challenge", "confirm", msg.ObservedHeight, msg.ObservedTimeMs)
+				err = sm.checkConfirmObservedTimeLocked("challenge", rec, msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs)
+			}
+			if err == nil {
 				err = sm.checkExecutorStampClockLocked("challenge", "confirm", msg.ObservedHeight, msg.ObservedTimeMs)
 			}
 			status = types.StatusStarted

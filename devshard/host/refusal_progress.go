@@ -110,8 +110,9 @@ func localSendError(err error) error {
 // Progress is a root-matched tip above the highest seen; it clears the memory. A
 // cancelled check does not spend an attempt. A walk that ends before the executor
 // answers a catch-up page does not spend one either.
-// The walk's own deadline is returned and does not accept the timeout.
-// A tip read that hits its own query deadline is the executor not answering, and the timeout is accepted. The receipt call has that same deadline, and a receipt that does not arrive accepts the timeout. An answered catch-up error still sends the payload
+// A deadline while reading the local journal is returned and does not accept the timeout.
+// A deadline while sending a catch-up page is the executor not answering, and the timeout is accepted.
+// A tip read that hits its own query deadline is the same absence, and so is a receipt call that does not arrive. An answered catch-up error still sends the payload
 // before that answer is classified. A per-page tip moves the cursor only when its root
 // matches the journal.
 // unreachable reports that a probe got no HTTP response. A nil classifier treats every error

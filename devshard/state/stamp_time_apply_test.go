@@ -273,22 +273,22 @@ func executorClockDriver(t *testing.T, stamp []byte, mapMs int64) *floorDriver {
 	return d
 }
 
-func TestApplyConfirm_TimeBeforeNewestStoredBlockWarns(t *testing.T) {
+func TestApplyConfirm_TimeBeforeStartRejects(t *testing.T) {
 	stamp := []byte{0xaa}
 	d := executorClockDriver(t, stamp, 50_000)
 	id := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id, 100, stamp, 50_000)))
 	logs := captureStateLogs(t)
-	require.NoError(t, d.apply(d.confirmWithTime(id, 100, stamp, 40_000)))
+	err := d.apply(d.confirmWithTime(id, 100, stamp, 40_000))
+	require.ErrorIs(t, err, types.ErrConfirmTimeBeforeStart)
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, rec.Status)
-	require.Equal(t, int64(40_000), rec.ConfirmedAtTimeMs)
-	require.Contains(t, logs.String(), "executor stamp time is before the newest stored block")
+	require.Equal(t, types.StatusPending, rec.Status)
+	require.Contains(t, logs.String(), "confirm time is before the start")
 	require.Contains(t, logs.String(), `"stage":"apply"`)
 }
 
-func TestComposeConfirm_TimeBeforeNewestStoredBlockDrops(t *testing.T) {
+func TestComposeConfirm_TimeBeforeStartDrops(t *testing.T) {
 	stamp := []byte{0xab}
 	d := executorClockDriver(t, stamp, 50_000)
 	id := d.next()
@@ -302,7 +302,7 @@ func TestComposeConfirm_TimeBeforeNewestStoredBlockDrops(t *testing.T) {
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
 	require.Equal(t, types.StatusPending, rec.Status)
-	require.Contains(t, logs.String(), "executor stamp time is before the newest stored block")
+	require.Contains(t, logs.String(), "confirm time is before the start")
 	require.Contains(t, logs.String(), `"stage":"compose"`)
 }
 
@@ -321,7 +321,7 @@ func TestApplyFinish_TimeBeforeNewestStoredBlockWarns(t *testing.T) {
 	require.Contains(t, logs.String(), `"leg":"finish"`)
 }
 
-func TestApplyConfirm_TimeBeforeFloorLogsStrongDeferred(t *testing.T) {
+func TestApplyConfirm_TimeBeforeStartRejectsBelowTheFloor(t *testing.T) {
 	src := headertime.New()
 	require.NoError(t, src.Seed(50, []byte{0x01}, 1_000))
 	d := newFloorDriver(t)
@@ -331,12 +331,12 @@ func TestApplyConfirm_TimeBeforeFloorLogsStrongDeferred(t *testing.T) {
 	id := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id, 100, stamp, 50_000)))
 	logs := captureStateLogs(t)
-	require.NoError(t, d.apply(d.confirmWithTime(id, 100, stamp, 40_000)))
+	err := d.apply(d.confirmWithTime(id, 100, stamp, 40_000))
+	require.ErrorIs(t, err, types.ErrConfirmTimeBeforeStart)
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
-	require.Equal(t, types.StatusStarted, rec.Status)
-	require.Equal(t, int64(40_000), rec.ConfirmedAtTimeMs)
-	require.Contains(t, logs.String(), "executor stamp time is before the floor; strong check deferred")
+	require.Equal(t, types.StatusPending, rec.Status)
+	require.Contains(t, logs.String(), "confirm time is before the start")
 	require.NotContains(t, logs.String(), "newest stored block")
 }
 
@@ -386,6 +386,48 @@ func TestComposeFinish_TimeBeforeFloorKeepsAndLogs(t *testing.T) {
 	require.NotContains(t, logs.String(), "newest stored block")
 }
 
+func TestApplyConfirm_TimeBeforeItsBlockIsKept(t *testing.T) {
+	src := headertime.New()
+	stamp := []byte{0xb1}
+	next := []byte{0xb2}
+	require.NoError(t, src.Seed(100, stamp, 50_000))
+	require.NoError(t, src.Seed(102, next, 52_000))
+	d := newFloorDriver(t)
+	d.sm.SetHeaderTimes(src)
+	d.raiseWithTime(100, stamp, 50_000)
+	id := d.next()
+	require.NoError(t, d.apply(startTxWithTime(id, 100, stamp, 50_000)))
+	require.NoError(t, d.apply(d.confirmWithTime(id, 102, next, 51_000)))
+	rec, ok := d.sm.GetInference(id)
+	require.True(t, ok)
+	require.Equal(t, types.StatusStarted, rec.Status)
+	require.Equal(t, int64(51_000), rec.ConfirmedAtTimeMs)
+}
+
+func TestComposeConfirm_TimeBeforeItsBlockDrops(t *testing.T) {
+	src := headertime.New()
+	stamp := []byte{0xb1}
+	next := []byte{0xb2}
+	require.NoError(t, src.Seed(100, stamp, 50_000))
+	require.NoError(t, src.Seed(102, next, 52_000))
+	d := newFloorDriver(t)
+	d.sm.SetHeaderTimes(src)
+	d.raiseWithTime(100, stamp, 50_000)
+	id := d.next()
+	require.NoError(t, d.apply(startTxWithTime(id, 100, stamp, 50_000)))
+	logs := captureStateLogs(t)
+	_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{
+		d.confirmWithTime(id, 102, next, 51_000),
+	})
+	require.NoError(t, err)
+	require.Empty(t, applied)
+	rec, ok := d.sm.GetInference(id)
+	require.True(t, ok)
+	require.Equal(t, types.StatusPending, rec.Status)
+	require.Contains(t, logs.String(), "confirm time is before the stored block")
+	require.Contains(t, logs.String(), `"stage":"compose"`)
+}
+
 func TestApplyConfirm_FloorCarryBelowNewerMapAllows(t *testing.T) {
 	src := headertime.New()
 	stamp := []byte{0xae}
@@ -418,10 +460,9 @@ func TestCheckEvidence_TimeBeforeNewestStoredBlockRejectsAndLogs(t *testing.T) {
 	tx.GetConfirmStart().ObservedTimeMs = carried
 	logs := captureStateLogs(t)
 	err := sm.CheckEvidence(rec, tx)
-	require.ErrorIs(t, err, types.ErrStampTimeBeforeChain)
-	require.Contains(t, logs.String(), "executor stamp time is before the newest stored block")
+	require.ErrorIs(t, err, types.ErrConfirmTimeBeforeBlock)
+	require.Contains(t, logs.String(), "confirm time is before the stored block")
 	require.Contains(t, logs.String(), `"stage":"challenge"`)
-	require.Contains(t, logs.String(), `"leg":"confirm"`)
 }
 
 func TestCheckEvidence_TimeBeforeFloorLogsStrongDeferred(t *testing.T) {

@@ -1549,6 +1549,9 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
 		return err
 	}
+	if err := sm.checkConfirmObservedTimeLocked("apply", rec, anchor.Height, anchor.Hash, msg.ObservedTimeMs); err != nil {
+		return err
+	}
 	if err := sm.checkExecutorStampClockLocked("apply", "confirm", msg.ObservedHeight, msg.ObservedTimeMs); err != nil {
 		return err
 	}

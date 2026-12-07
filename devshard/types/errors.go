@@ -27,6 +27,8 @@ var (
 	ErrStampNotFloor                   = errors.New("stamp is not the height-sync floor")
 	ErrStampTimeMissing                = errors.New("stamp requires a non-zero observed_time_ms")
 	ErrStampTimeBeforeChain            = errors.New("executor stamp time is before the newest stored block")
+	ErrConfirmTimeBeforeStart          = errors.New("confirm time is before the start time")
+	ErrConfirmTimeBeforeBlock          = errors.New("confirm time is before the stored block time")
 	ErrStampTimeInFuture               = errors.New("stamp time is ahead of the wall clock")
 	ErrStampHeightAboveTip             = errors.New("stamp height is above the polled tip")
 	ErrTimeoutNotArmed                 = errors.New("inference has no height anchor for this timeout")

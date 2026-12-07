@@ -226,6 +226,48 @@ func timeRaisePastDelta(prev, carried int64) bool {
 	return carried > prev && carried-prev > delta
 }
 
+// checkConfirmObservedTimeLocked rejects a confirm whose observed time is before the start. That bound is on the record, so apply rejects it too. A time before the stored block at the confirm height is rejected only while composing or checking evidence: the header map is local, and apply must not split on it. A missing map row leaves the time to the other stamp checks. Caller holds sm.mu.
+func (sm *StateMachine) checkConfirmObservedTimeLocked(stage string, rec *types.InferenceRecord, height uint64, hash []byte, observed int64) error {
+	if sm == nil || observed <= 0 {
+		return nil
+	}
+	if rec != nil && rec.StartedAtTimeMs > 0 && observed < rec.StartedAtTimeMs {
+		logging.Warn("confirm time is before the start",
+			"subsystem", "state",
+			"stage", stage,
+			"escrow_id", sm.state.EscrowID,
+			"observed_time_ms", observed,
+			"started_at_time_ms", rec.StartedAtTimeMs,
+			"started_at_height", rec.StartedAtHeight,
+			"confirmed_at_height", height,
+		)
+		return fmt.Errorf("%w: confirm=%d start=%d", types.ErrConfirmTimeBeforeStart, observed, rec.StartedAtTimeMs)
+	}
+	if stage == "apply" || height == 0 {
+		return nil
+	}
+	src, ok := sm.storedHeadersLocked()
+	if !ok {
+		return nil
+	}
+	row, found := src.StoredAt(height)
+	if !found || row.TimeMs <= 0 || !stampHashesAgree(hash, row.Hash) {
+		return nil
+	}
+	if observed >= row.TimeMs {
+		return nil
+	}
+	logging.Warn("confirm time is before the stored block",
+		"subsystem", "state",
+		"stage", stage,
+		"escrow_id", sm.state.EscrowID,
+		"observed_time_ms", observed,
+		"confirmed_at_height", height,
+		"block_time_ms", row.TimeMs,
+	)
+	return fmt.Errorf("%w: height %d confirm=%d block=%d", types.ErrConfirmTimeBeforeBlock, height, observed, row.TimeMs)
+}
+
 func (sm *StateMachine) checkTxExecutorStampClockLocked(stage string, tx *types.DevshardTx) error {
 	if tx == nil {
 		return nil
@@ -233,6 +275,13 @@ func (sm *StateMachine) checkTxExecutorStampClockLocked(stage string, tx *types.
 	switch {
 	case tx.GetConfirmStart() != nil:
 		msg := tx.GetConfirmStart()
+		var rec *types.InferenceRecord
+		if sm.state.Inferences != nil {
+			rec = sm.state.Inferences[msg.InferenceId]
+		}
+		if err := sm.checkConfirmObservedTimeLocked(stage, rec, msg.GetObservedHeight(), msg.GetObservedBlockHash(), msg.GetObservedTimeMs()); err != nil {
+			return err
+		}
 		return sm.checkExecutorStampClockLocked(stage, "confirm", msg.GetObservedHeight(), msg.GetObservedTimeMs())
 	case tx.GetFinishInference() != nil:
 		msg := tx.GetFinishInference()
