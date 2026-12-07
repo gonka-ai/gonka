@@ -184,6 +184,27 @@ jobs:
             GOOS=linux
             GOARCH=amd64
 
+      # Report-only: a finding or a scanner failure never fails the build.
+      # See docs/security-ci.md.
+      - name: Install trivy
+        if: needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        run: bash .github/scripts/install-security-tool.sh trivy
+      - name: Scan pushed image (trivy)
+        if: needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/decentralized-api
+          IMAGE_TAG: ${{ needs.classify.outputs.image_tag }}
+        run: |
+          # Registry paths are lowercase; tags are case-sensitive and stay as pushed.
+          image="${IMAGE_REPO,,}:$IMAGE_TAG"
+          rc=0
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$image" > "$RUNNER_TEMP/trivy-image.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/trivy-image.txt"
+          bash .github/scripts/security-report.sh "trivy image: $image" "$rc" "false" "$RUNNER_TEMP/trivy-image.txt"
+
   build-inference-chain:
     needs: classify
     if: needs.classify.outputs.build_inference_chain == 'true'
@@ -222,6 +243,27 @@ jobs:
           build-args: |
             GOOS=linux
             GOARCH=amd64
+
+      # Report-only: a finding or a scanner failure never fails the build.
+      # See docs/security-ci.md.
+      - name: Install trivy
+        if: needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        run: bash .github/scripts/install-security-tool.sh trivy
+      - name: Scan pushed image (trivy)
+        if: needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/gonka-node-test
+          IMAGE_TAG: ${{ needs.classify.outputs.image_tag }}
+        run: |
+          # Registry paths are lowercase; tags are case-sensitive and stay as pushed.
+          image="${IMAGE_REPO,,}:$IMAGE_TAG"
+          rc=0
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$image" > "$RUNNER_TEMP/trivy-image.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/trivy-image.txt"
+          bash .github/scripts/security-report.sh "trivy image: $image" "$rc" "false" "$RUNNER_TEMP/trivy-image.txt"
 
   build-join:
     needs: classify
@@ -318,6 +360,27 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Report-only: a finding or a scanner failure never fails the build.
+      # See docs/security-ci.md.
+      - name: Install trivy
+        if: steps.select.outputs.skip != 'true' && steps.exists.outputs.exists != 'true' && needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        run: bash .github/scripts/install-security-tool.sh trivy
+      - name: Scan pushed image (trivy)
+        if: steps.select.outputs.skip != 'true' && steps.exists.outputs.exists != 'true' && needs.classify.outputs.push == 'true'
+        continue-on-error: true
+        env:
+          IMAGE_REPO: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.package }}
+          IMAGE_TAG: ${{ needs.classify.outputs.image_tag }}
+        run: |
+          # Registry paths are lowercase; tags are case-sensitive and stay as pushed.
+          image="${IMAGE_REPO,,}:$IMAGE_TAG"
+          rc=0
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$image" > "$RUNNER_TEMP/trivy-image.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/trivy-image.txt"
+          bash .github/scripts/security-report.sh "trivy image: $image" "$rc" "false" "$RUNNER_TEMP/trivy-image.txt"
 
   upsert-release:
     needs: [classify, build-join]
