@@ -2923,6 +2923,24 @@ func TestAPausedLoserThatResumedIsNotReportedStalled(t *testing.T) {
 }
 
 // Test flow:
+//  1. Record a single error frame and no content frame on an attempt's state.
+//  2. Build a loser with a 30 second silence window that never sent content and was cut by the client a second after the epoch.
+//  3. Call `racedTerminal` on it with the recorded chunk count.
+//  4. Assert the terminal stays `TerminalClientCancelled`: a host that never sent content has no silence to report.
+func TestAnErrorOnlyAttemptCutByTheClientIsNotReportedStalled(t *testing.T) {
+	t.Parallel()
+	state := &attemptState{}
+	state.record(chunkFacts{Error: true, ErrorSource: "error"})
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	errored := &liveAttempt{completed: testEpoch.Add(time.Second)}
+	cut := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: state.contentChunks}
+
+	if got := coordinator.racedTerminal(errored, cut); got != TerminalClientCancelled {
+		t.Fatalf("racedTerminal = %v, want the cancellation: an error frame is not content", got)
+	}
+}
+
+// Test flow:
 //  1. Start a coordinator with one attempt whose goroutine never reported and one answered, crowned attempt.
 //  2. Assemble the outcome.
 //  3. Assert the unreported attempt is kept in the outcome, named and terminalled `TerminalUnclassified`.

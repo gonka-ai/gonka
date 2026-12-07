@@ -151,7 +151,7 @@ func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {
 
 // silentAtEnd is an attempt that had sent content and then said nothing for the silence window before it ended; time a held claim kept it waiting is not silence.
 func (attempt *liveAttempt) silentAtEnd(outcome AttemptOutcome, window time.Duration) bool {
-	return outcome.ContentChunks > 0 && attempt.completed.Sub(attempt.lastContent) >= window
+	return outcome.ContentChunks > 0 && !attempt.lastContent.IsZero() && attempt.completed.Sub(attempt.lastContent) >= window
 }
 
 // touchContent only moves the last content forward: a chunk offered late must not pull it behind a claim's release, since the held claim kept the host from writing and the silence window starts at the release.
