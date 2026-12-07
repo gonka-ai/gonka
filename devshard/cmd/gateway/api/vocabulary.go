@@ -129,3 +129,19 @@ const (
 	hostsOverloadedMessage     = "upstream hosts are overloaded; retry the request"
 	hostExcerptSeparator       = ": "
 )
+
+type readinessReason string
+
+// Why /readyz and the readiness gauges call a model unready, beside the chain's own block reasons, and the query parameters /readyz takes. See README.md, "Readiness".
+const (
+	readinessNone             readinessReason = ""
+	readinessDisabled         readinessReason = "disabled"
+	readinessRequestsBlocked  readinessReason = "requests_blocked"
+	readinessNoRoutableEscrow readinessReason = "no_routable_escrow"
+	readinessNoCapacity       readinessReason = "no_capacity"
+	readinessPoCNoCapacity    readinessReason = "poc_no_capacity"
+
+	readinessModelParameter = "model"
+	readinessModelAbsent    = ""
+	readinessAllParameter   = "all"
+)

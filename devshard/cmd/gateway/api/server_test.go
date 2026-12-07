@@ -166,13 +166,16 @@ func (e *fakeEngine) Run(ctx context.Context, request engine.Request, client io.
 }
 
 type countingLimiter struct {
-	acquires  atomic.Int64
-	releases  atomic.Int64
-	tokens    atomic.Int64
-	acquired  atomic.Int64
-	err       error
-	onAcquire func()
+	acquires     atomic.Int64
+	releases     atomic.Int64
+	tokens       atomic.Int64
+	acquired     atomic.Int64
+	err          error
+	onAcquire    func()
+	refusesEvery bool
 }
+
+func (l *countingLimiter) RefusesEvery(string, limits.ModelCapacity) bool { return l.refusesEvery }
 
 func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, inputTokens int64, _ limits.ModelCapacity) error {
 	if l.err != nil {
@@ -609,6 +612,9 @@ func TestEveryRouteAnswersItsDocumentedStatus(t *testing.T) {
 		{name: "healthz", method: http.MethodGet, target: "/healthz", want: http.StatusOK},
 		{name: "healthz head", method: http.MethodHead, target: "/healthz", want: http.StatusOK},
 		{name: "healthz wrong method", method: http.MethodPost, target: "/healthz", want: http.StatusMethodNotAllowed},
+		{name: "readyz", method: http.MethodGet, target: "/readyz", want: http.StatusOK},
+		{name: "readyz head", method: http.MethodHead, target: "/readyz", want: http.StatusOK},
+		{name: "readyz wrong method", method: http.MethodPost, target: "/readyz", want: http.StatusMethodNotAllowed},
 
 		{name: "devshard models", method: http.MethodGet, target: "/devshard/7/v1/models", want: http.StatusOK},
 		{name: "devshard models unknown", method: http.MethodGet, target: "/devshard/404/v1/models", want: http.StatusNotFound},
@@ -706,12 +712,12 @@ func TestMethodNotAllowedNamesTheMethodsItAccepts(t *testing.T) {
 }
 
 // Test flow:
-//  1. List the uninstrumented paths: /metrics, /healthz, and the pprof endpoints.
+//  1. List the uninstrumented paths: /metrics, /healthz, /readyz, and the pprof endpoints.
 //  2. Assert none of them appear among the telemetry's registered instrumentation labels.
 //  3. Assert the number of instrumented labels equals every registered route minus those uninstrumented ones.
-func TestMetricsHealthzAndTheProfilerAreNotInstrumented(t *testing.T) {
+func TestMetricsTheProbesAndTheProfilerAreNotInstrumented(t *testing.T) {
 	live := newHarness(t)
-	uninstrumented := []string{"/metrics", "/healthz", "/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/profile", "/debug/pprof/symbol", "/debug/pprof/trace"}
+	uninstrumented := []string{"/metrics", "/healthz", "/readyz", "/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/profile", "/debug/pprof/symbol", "/debug/pprof/trace"}
 	for _, pattern := range uninstrumented {
 		if slices.Contains(live.telemetry.labels, pattern) {
 			t.Fatalf("%s was registered with an instrumentation label: %v", pattern, live.telemetry.labels)

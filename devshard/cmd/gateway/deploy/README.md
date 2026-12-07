@@ -70,6 +70,7 @@ The container's healthcheck probes `/healthz`, which answers 200 without checkin
 | --- | --- |
 | `/v1/status` | every probe would build the status of every escrow. It also does not say whether chat is served: its `requests_blocked` reports the chain's admission gate, while a gateway that is off answers 503, or 308 with a redirect set, on the chat routes |
 | `/metrics` | every probe would be a full scrape |
+| `/readyz` | it answers 503 while no model can be served, which a restart does not cure: it is the check for a load balancer in front of several gateways ([`api/README.md`](../api/README.md), "Readiness") |
 
 ## Settings to decide before the first run
 

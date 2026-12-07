@@ -36,6 +36,7 @@ func (s *Server) routes() []route {
 	return []route{
 		{pattern: "/metrics", alwaysOn: true, handler: s.handleMetrics},
 		{pattern: "/healthz", alwaysOn: true, handler: s.handleHealthz},
+		{pattern: "/readyz", alwaysOn: true, handler: s.handleReadyz},
 		{pattern: "/v1/models", label: "/v1/models", handler: s.handleModels},
 		{pattern: "/v1/chat/completions", label: "/v1/chat/completions", handler: s.handleChat},
 		{pattern: "/v1/status", label: "/v1/status", alwaysOn: true, handler: s.handleStatus},

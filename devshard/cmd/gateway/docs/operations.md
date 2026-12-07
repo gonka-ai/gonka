@@ -20,6 +20,7 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | `/v1/status` | none, as above | yes — a gateway switched off on purpose is not unhealthy |
 | `/devshard/{id}/v1/chat/completions`, `.../models`, `.../status` | as above, pinned to one escrow | no |
 | `/metrics`, `/healthz` | none | yes — the gateway's compose healthcheck reads `/healthz`, which answers 200 without checking anything else ([`deploy/README.md`](../deploy/README.md)); at most 4 scrapes run at once and each is cut at 10 s, both answered 503 ([`metrics/README.md`](../metrics/README.md), "Scrapes") |
+| `/readyz` | none | yes — it answers 503 with the reason `disabled` while the gateway is switched off; 200 when a chat request would be served, per model with `?model=` and for every model with `?all=1` ([`api/README.md`](../api/README.md), "Readiness") |
 | `/v1/requests/{id}` | admin | yes |
 | `/devshard/{id}/v1/finalize`, `.../state`, `.../debug/*` | admin | yes |
 | `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync` | admin | yes |
@@ -86,7 +87,7 @@ An `api_key` model needs an active key. Revoking the last active key while the n
 
 ### The kill switch
 
-`modes.enabled` set to false (env `DEVSHARD_GATEWAY_ENABLED=false`, or `enabled` through the admin settings endpoint) stops serving clients while leaving `/metrics`, `/healthz`, `/v1/status`, the admin surface and the recovery surface up — so a gateway can be taken out of service and still be inspected, settled and drained.
+`modes.enabled` set to false (env `DEVSHARD_GATEWAY_ENABLED=false`, or `enabled` through the admin settings endpoint) stops serving clients while leaving `/metrics`, `/healthz`, `/readyz`, `/v1/status`, the admin surface and the recovery surface up — so a gateway can be taken out of service and still be inspected, settled and drained.
 
 With `off_redirect_url` set it answers **308** with the new URL in both the header and the body; without one, **503** with `off_message`. The distinction matters to clients: a 308 is a permanent move, a 503 is "come back later".
 

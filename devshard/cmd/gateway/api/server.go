@@ -55,6 +55,7 @@ type InferenceEngine interface {
 type GatewayLimiter interface {
 	AcquireForModel(ctx context.Context, model string, inputTokens int64, capacity limits.ModelCapacity) error
 	ReleaseForModel(model string, inputTokens int64)
+	RefusesEvery(model string, capacity limits.ModelCapacity) bool
 }
 
 // CapacityReader yields the already block- and availability-filtered capacity one Acquire needs.
