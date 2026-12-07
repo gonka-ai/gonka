@@ -327,6 +327,8 @@ This queue is over the error-miss claims a race owes for the nonces its hosts le
 
 An error-miss claim outlives its race and waits on this queue (`engine/settle_queue.go`). `time.AfterFunc` holds it until its deadline and only then spends a goroutine, and `engine_max_concurrent_timeout_votes` bounds the posting, shared with the schedule. A claim whose deadline has passed takes a place if one is free. A late claim is still accepted: the protocol refuses a vote that is too early and never one that is late. A confirm that arrives while a refusal is waiting hands that refusal to an execution vote on the schedule ("The swept vote and the retried vote"); a refused vote is retried there, not on this queue.
 
+`devshard_gateway_owed_timeout_votes` counts what this queue holds, from the moment a claim is added until its post returns (`engine/engine.go`, `Engine.OwedTimeoutVotes`). The votes waiting on the schedule are not in it.
+
 ### Votes that cannot pass
 
 A timeout is applied only when the voters' accept weight is strictly above the vote threshold, and the executor's validator address is left out of the voters with every slot it holds. A nonce whose executor address holds `groupSize − threshold` slots or more has too few voters for any round to apply it, and its record is charged in full at settlement whatever the gateway posts. `quorum.Voteable` is that arithmetic, counted by address and read from the escrow's own group and threshold.

@@ -41,6 +41,7 @@ func (n *Recorder) RecordRace(outcome engine.RaceOutcome) {
 			RequestID:         outcome.RequestID,
 			OutputTokens:      attempt.OutputTokens(),
 			FirstContentDelay: attempt.FirstContentDelay(),
+			ResponseDuration:  attempt.ResponseDuration(),
 			Sent:              !attempt.SendTime.IsZero(),
 			Acknowledged:      !attempt.ReceiptTime.IsZero(),
 			Usage:             usageOf(outcome, attempt),

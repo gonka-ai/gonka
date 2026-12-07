@@ -1554,3 +1554,45 @@ func TestSignAndTimeoutPackagesDoNotPoll(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+func TestPoller_UnimplementedAfterALiveFeedDropsBothFeedsAgain(t *testing.T) {
+	var unimplemented, served atomic.Int32
+	answerUnimplemented := func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		unimplemented.Add(1)
+		return nil, status.Error(codes.Unimplemented, "method GetHostEvents not implemented")
+	}
+	answerLive := func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		served.Add(1)
+		return &gen.GetHostEventsResponse{Unchanged: true, Generation: 1, NextCursor: 1, SupportedKinds: bothWarmKinds()}, nil
+	}
+	srv := &fakeHostEventsServer{}
+	srv.SetHandlers(answerUnimplemented, answerLive, answerUnimplemented, answerLive)
+	srv.SetSticky(answerUnimplemented)
+	sink := &recordingSink{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := hostevents.NewPoller(hostevents.PollerConfig{
+		Config: hostevents.Config{
+			Client: dialFake(t, srv), ServerMaxWait: 20 * time.Millisecond,
+			ErrorBackoffMin: time.Millisecond, ErrorBackoffMax: 2 * time.Millisecond,
+		},
+		IncludeEscrow: true, BlocksVerified: true, Escrow: sink,
+		Warm: bridge.NewWarmKeyLogCopy(nil, time.Hour),
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+
+	require.Eventually(t, func() bool { return unimplemented.Load() >= 5 }, 2*time.Second, time.Millisecond,
+		"the fifth Unimplemented call is sent only after the poller handled the fourth, inside the third episode")
+	require.Equal(t, int32(2), served.Load(), "dapi served the feed between the episodes")
+	require.False(t, p.BlockFeedLive(), "after a later Unimplemented episode dapi is no longer the block writer")
+	require.False(t, p.WarmFeedLive(), "after a later Unimplemented episode dapi is no longer the warm-key writer")
+	require.Equal(t, float64(0), liveGauge(t), "the block-feed gauge follows the feed")
+	_, _, rehydrate := sink.snapshot()
+	require.Equal(t, 4, rehydrate, "boot rehydrates once and each of the three Unimplemented episodes runs the fallbacks once")
+	cancel()
+	<-done
+}
