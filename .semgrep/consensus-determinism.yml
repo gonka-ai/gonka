@@ -1,0 +1,132 @@
+# Custom rules for bug classes found in the Gonka security audit:
+# sources of non-determinism in state-machine code.
+#
+# Scope: inference-chain/x and inference-chain/app, excluding tests,
+# simulations, generated code and CLI commands.
+rules:
+  - id: gonka-consensus-math-rand
+    languages: [go]
+    severity: WARNING
+    message: >-
+      math/rand in state-machine code. If the generator is seeded from block
+      data (block hash, height), the block proposer can influence the outcome;
+      if it is not, validators diverge. Use a randomness source that the
+      proposer cannot bias, or document why this call never reaches a state
+      transition.
+    metadata:
+      category: security
+      audit-class: predictable-or-nondeterministic-randomness
+    paths: &consensus_paths
+      include:
+        - "/inference-chain/x/**"
+        - "/inference-chain/app/**"
+      exclude:
+        - "*_test.go"
+        - "*.pb.go"
+        - "*.pb.gw.go"
+        - "*.pulsar.go"
+        - "**/simulation.go"
+        - "**/simulation/**"
+        - "**/sim/**"
+        - "**/testutil/**"
+        - "**/client/cli/**"
+    # Call sites, not the import line: Semgrep on a pull request reports only
+    # new findings, so a new call in a file that already imports math/rand
+    # would be hidden behind the existing import finding.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import "math/rand"
+                  ...
+              - pattern-inside: |
+                  import "math/rand/v2"
+                  ...
+          - pattern: rand.$FUNC(...)
+      # Aliased import: import mrand "math/rand".
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import $ALIAS "math/rand"
+                  ...
+              - pattern-inside: |
+                  import $ALIAS "math/rand/v2"
+                  ...
+          - pattern: $ALIAS.$FUNC(...)
+      # Methods of a generator: rng := rand.New(...); rng.Intn(n).
+      - pattern: '($RNG : *rand.Rand).$FUNC(...)'
+      - patterns:
+          - pattern-inside: |
+              $RNG := rand.New(...)
+              ...
+          - pattern: $RNG.$FUNC(...)
+
+  - id: gonka-consensus-wall-clock
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Wall-clock time in state-machine code. time.Now() differs between
+      validators and breaks consensus when it reaches state. Use
+      ctx.BlockTime() instead. Safe only in queries and CLI commands.
+    metadata:
+      category: security
+      audit-class: nondeterminism
+    paths: *consensus_paths
+    pattern-either:
+      - pattern: time.Now()
+      - pattern: time.Since(...)
+      - pattern: time.Until(...)
+
+  - id: gonka-consensus-goroutine
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Goroutine in state-machine code. Scheduling order is not deterministic;
+      any state write or result ordering that depends on it can split the
+      chain.
+    metadata:
+      category: security
+      audit-class: nondeterminism
+    paths: *consensus_paths
+    pattern: go $F(...)
+
+  - id: gonka-consensus-map-iteration
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Iteration over a map in state-machine code. Go randomizes map order, so
+      anything written to state, emitted as an event or accumulated in a
+      order-sensitive way inside this loop differs between validators. Collect
+      the keys, sort them, then iterate.
+    metadata:
+      category: security
+      audit-class: nondeterminism
+      confidence: LOW
+    paths: *consensus_paths
+    patterns:
+      - pattern-either:
+          - pattern: |
+              for $K, $V := range ($M : map[$KT]$VT) { ... }
+          - pattern: |
+              for $K := range ($M : map[$KT]$VT) { ... }
+      # A loop that only gathers keys for sorting is the recommended fix.
+      - pattern-not: |
+          for $K := range $M { $S = append($S, $K) }
+      - pattern-not: |
+          for $K, $V := range $M { $S = append($S, $K) }
+
+  - id: gonka-consensus-float
+    languages: [go]
+    severity: INFO
+    message: >-
+      Floating-point arithmetic in state-machine code. Results can differ
+      across CPU architectures and compiler versions. Use sdkmath.Int,
+      sdkmath.LegacyDec or integer fixed-point for anything that reaches state.
+    metadata:
+      category: security
+      audit-class: nondeterminism
+      confidence: LOW
+    paths: *consensus_paths
+    pattern-either:
+      - pattern: float64($X)
+      - pattern: float32($X)

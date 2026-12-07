@@ -1,0 +1,38 @@
+# Security-oriented linters for inference-chain.
+#
+# This config is separate from .golangci.yml on purpose. .golangci.yml is the
+# existing blocking gate (no panic / Must in consensus code) and runs on the
+# whole module. This one enables errcheck and staticcheck, which have a large
+# backlog, and is run with --new-from-rev so that only findings introduced by
+# a pull request are reported. See docs/security-ci.md.
+version: "2"
+
+run:
+  timeout: 15m
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - staticcheck
+    - ineffassign
+  settings:
+    errcheck:
+      check-type-assertions: true
+    staticcheck:
+      checks:
+        - "SA*"
+        # Deprecated API usage: maintenance, not security.
+        - "-SA1019"
+  exclusions:
+    generated: lax
+    paths:
+      - "^testutil/"
+      - "^tests?/"
+      - "^cmd/"
+      - "simulation\\.go$"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
