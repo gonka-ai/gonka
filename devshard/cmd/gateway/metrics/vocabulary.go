@@ -98,3 +98,6 @@ var (
 	syncStates  = slices.Sorted(maps.Values(types.SyncState_name))
 	anchorKinds = []string{heightsync.AnchorKindCadence, heightsync.AnchorKindHeartbeat, heightsync.AnchorKindForced, heightsync.AnchorKindResponse}
 )
+
+// What a readiness source reports for a model that is served.
+const readinessReasonNone = ""

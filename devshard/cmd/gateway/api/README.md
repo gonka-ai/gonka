@@ -50,7 +50,7 @@ The only package that speaks HTTP to a client, and the one that decides what a f
 
 `requireAdmin` is where the admin key comparison lives, on the operator routes themselves rather than in a blanket middleware. With no admin key configured the whole surface answers 404.
 
-`enabled: false` is the operator kill switch. Routes marked `alwaysOn` — `/metrics`, `/healthz`, `/v1/status` and the operator surface — stay reachable through it: a healthcheck may read `/v1/status`, and a gateway switched off on purpose is not unhealthy.
+`enabled: false` is the operator kill switch. Routes marked `alwaysOn` — `/metrics`, `/healthz`, `/readyz`, `/v1/status` and the operator surface — stay reachable through it: a healthcheck may read `/v1/status`, and a gateway switched off on purpose is not unhealthy.
 
 ## Reading a body
 
@@ -67,13 +67,48 @@ The only package that speaks HTTP to a client, and the one that decides what a f
 
 ## The route table
 
-Each `route` is one registered pattern. An empty label means the route is not instrumented, which is how `/metrics` stays out of its own counters and a container healthcheck on `/healthz` stays out of the request series; `alwaysOn` exempts a route from the operator kill switch; `otherRouteLabel` is the single label every unmatched path folds into.
+Each `route` is one registered pattern. An empty label means the route is not instrumented, which is how `/metrics` stays out of its own counters and a probe on `/healthz` or `/readyz` stays out of the request series; `alwaysOn` exempts a route from the operator kill switch; `otherRouteLabel` is the single label every unmatched path folds into.
 
 `/v1/admin/devshards/import` carries the templated `/v1/admin/devshards/{id}` label: the established series covers this path under the same name, and a label of its own would split the panel that reads it.
 
 `handleDevshardChat` pins the race to one escrow, and refuses a pin the gateway no longer routes to as an unknown devshard (`ErrUnknownDevshard`, 404).
 
 `routableModel` refuses an unroutable model before it can take a limiter slot or an input-token budget, and fails closed on an empty registry. A model the operator offers — named in `models`, via `config.Config.Offers` — answers the same `ModelUnavailableError` as an empty registry when nothing currently routes to it; a model nobody offers answers `UnsupportedModelError` instead.
+
+## Readiness
+
+`/healthz` says the process answers; `/readyz` says whether the gateway is in a state to serve chat, and for which models. It reads what the chat route reads before it takes a limiter slot — the kill switch, `admission`, `EscrowRegistry.Serves` and `GatewayLimiter.RefusesEvery` over the model's capacity — and commits nothing: no nonce, no slot, no request to a host.
+
+What it does not judge:
+
+- **The caller.** Readiness is the same for every caller: the access tier of a model, the key a request carries and the length of its prompt are the request's own, so a model that is ready still refuses a caller its tier does not admit.
+- **The hosts' answers.** A host that accepts work and answers badly is not seen here; the race and the host-health tracker are what act on it.
+- **The response cache.** With relaxed PoC mode off, a blocking PoC phase reads `poc` although the chat route still answers a request the cache holds.
+
+The models are the ones the operator offers (`config.Config.ModelNames`) together with the ones the registry routes to, sorted, so the body names an offered model that has no escrow yet. A model is ready when it has no reason, and carries one otherwise (`readiness.go`, `Server.readiness`; `vocabulary.go`, `readinessReason`):
+
+| Reason | Meaning |
+| --- | --- |
+| `disabled` | the operator kill switch is on |
+| `poc`, `confirmation_poc` | the chain phase blocks requests and relaxed PoC mode is off; `requests_blocked` when the snapshot names no reason |
+| `chain_snapshot_stale` | the chain snapshot is older than `chain_snapshot_max_age_seconds` |
+| `no_routable_escrow` | nothing routes to the model |
+| `no_capacity` | the limiter would turn away every request for the model outside a PoC phase: its weight-derived limit is zero (`limits.ErrNoLiveWeight`), or its request or input-token cap scaled to zero |
+| `poc_no_capacity` | the same, while the chain is in a PoC phase that relaxed mode serves through |
+
+The first three are the gateway's and apply to every model; they are read before a model's own, in the order `admission` and `statusBlockReason` give them, so a blocking phase is named before a stale snapshot. The chat route asks whether the model is routable first, so for a model with no escrow under a blocking phase or a stale snapshot the two name different causes for the same 503.
+
+`poc_no_capacity` is a reason of its own because it is expected: during PoC the chain keeps only the preserved hosts serving, and a model none of them carries has no capacity until the phase ends. The chain narrows the serving set two blocks before a PoC starts, while `RequestsBlocked` still reads false ([`chain/README.md`](../chain/README.md), "The serving set narrows two blocks before a PoC"), so `no_capacity` can show for those blocks and for the polls around the end of a phase; an alert on it waits longer than that before it fires.
+
+| Request | 200 when | Otherwise |
+| --- | --- | --- |
+| `GET /readyz` | at least one model is ready | 503 |
+| `GET /readyz?all=1` | every model is ready, and there is at least one | 503; 400 when `all` is not a boolean |
+| `GET /readyz?model=<id>` | that model is ready, whatever `all` says | 503; 404 for a model neither offered nor routed |
+
+The plain form is the load balancer's check: a gateway that serves one model of two still takes traffic. The body is the same in every form — `ready`, and `models[]` with `model`, `ready` and, for a model that is not, `reason` — narrowed to the one model when `model` is given; an empty `model` is read as none given. The route takes no key, as `/v1/status` and `/v1/models` take none, and it stays reachable through the kill switch so that a gateway switched off answers 503 with `disabled` rather than the kill switch's own reply.
+
+`Server.ReadinessByModel` hands each model's reason to the readiness gauges ([`docs/observability.md`](../docs/observability.md), "Metrics"), so a scrape and a probe of one model never disagree.
 
 ## What the boundary hands the engine
 

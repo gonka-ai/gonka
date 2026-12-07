@@ -621,6 +621,60 @@ func TestAcquireForModel_ZeroLiveWeightIsAnOutageNotAQueue(t *testing.T) {
 }
 
 // Test flow:
+//  1. Define a table of capacities on an idle limiter with a request and an input-token maximum: no current weight, a host window earned, live weight, a zero scale without a per-weight rate, and a zero scale under an earned host window.
+//  2. For each case, read `RefusesEvery`, then acquire the smallest request.
+//  3. Assert `RefusesEvery` matches the case, and that the acquire is refused exactly when it says so.
+func TestRefusesEveryAgreesWithWhatAnIdleLimiterAnswers(t *testing.T) {
+	t.Parallel()
+	testCases := []struct {
+		name     string
+		capacity ModelCapacity
+		want     bool
+	}{
+		{name: "no current weight", capacity: ModelCapacity{ScaleFactor: 1, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5}, want: true},
+		{name: "host window earned", capacity: ModelCapacity{ScaleFactor: 1, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5, HostWindowRequests: 2}, want: false},
+		{name: "live weight", capacity: ModelCapacity{ScaleFactor: 1, CurrentWeight: 2000, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5}, want: false},
+		{name: "zero scale without a rate", capacity: ModelCapacity{ScaleFactor: 0}, want: true},
+		{name: "zero scale under a host window", capacity: ModelCapacity{ScaleFactor: 0, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5, HostWindowRequests: 2}, want: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, MaxInputTokens: 1000, AcquireWait: time.Millisecond})
+
+			got := limiter.RefusesEvery("modelA", testCase.capacity)
+			err := limiter.AcquireForModel(t.Context(), "modelA", 1, testCase.capacity)
+
+			if got != testCase.want {
+				t.Fatalf("RefusesEvery(modelA) = %t, want %t", got, testCase.want)
+			}
+			if refused := err != nil; refused != testCase.want {
+				t.Fatalf("AcquireForModel(modelA) = %v, want refused %t", err, testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Acquire a slot under a live capacity, so the limiter holds the cap it enforced.
+//  2. Read `RefusesEvery` for the same model under a capacity with no live weight.
+//  3. Assert the enforced cap the limiter reports is unchanged.
+func TestRefusesEveryLeavesTheEnforcedCapAsAcquireSetIt(t *testing.T) {
+	t.Parallel()
+	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: time.Millisecond})
+	if err := limiter.AcquireForModel(t.Context(), "modelA", 1, ModelCapacity{ScaleFactor: 1}); err != nil {
+		t.Fatalf("AcquireForModel(modelA) = %v, want nil", err)
+	}
+	before := limiter.Snapshot().EnforcedByModel["modelA"]
+
+	limiter.RefusesEvery("modelA", ModelCapacity{BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5})
+
+	if got := limiter.Snapshot().EnforcedByModel["modelA"]; got != before {
+		t.Fatalf("EnforcedByModel[modelA] = %+v, want %+v", got, before)
+	}
+}
+
+// Test flow:
 //  1. Create a limiter with MaxConcurrent 1000 and a 1ms AcquireWait.
 //  2. Acquire modelA with a `ModelCapacity{ScaleFactor: 0}`, which carries no per-weight rate, so the zero limit comes from the scale and not from weight.
 //  3. Assert the error is a `*RateLimitError` and not `ErrNoLiveWeight`.

@@ -44,6 +44,8 @@ The concurrency cap is then derived one of three ways:
 
 The input-token cap only ever takes the last path.
 
+`GatewayLimiter.RefusesEvery` answers, without taking a slot or recording the cap it computed, whether `AcquireForModel` would turn away the smallest request with nothing in flight: the cap is zero on whichever path applies, or the input-token cap is. `/readyz` reads it ([`api/README.md`](../api/README.md), "Readiness").
+
 ## What blames which window
 
 A verdict is read once, into the tier it narrows by, the window it blames and what it does to the cut-off (`congestion.go`, `responseFor`). [`docs/capacity.md`](../docs/capacity.md), "The participant limiter: IOCW" sets the same table beside the factors and the units.

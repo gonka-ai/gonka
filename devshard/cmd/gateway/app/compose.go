@@ -441,6 +441,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	telemetry.Register(metrics.NewCaptureCollector(server))
 	telemetry.Register(metrics.NewCacheCollector(server))
 	telemetry.Register(metrics.NewStreamLogCollector(server))
+	telemetry.Register(metrics.NewReadinessCollector(server))
 	observer.Subscribe(server.ObservePhase)
 	httpServer, endRequests := server.HTTPServer(fmt.Sprintf(":%d", configuration.Server.Port))
 

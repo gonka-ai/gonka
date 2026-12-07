@@ -147,7 +147,7 @@ func TestABodyIsReadWholeWhateverLengthItDeclares(t *testing.T) {
 }
 
 // Test flow:
-//  1. Define a table of public route probes: models, status, metrics, healthz, devshard models, devshard status, and an unmatched path.
+//  1. Define a table of public route probes: models, status, metrics, healthz, readyz, devshard models, devshard status, and an unmatched path.
 //  2. For each probe, send the request with a guessed bearer token.
 //  3. Assert the admin key was never compared, so a cheap public route is not a timing oracle.
 func TestThePublicRoutesNeverReachTheKeyComparison(t *testing.T) {
@@ -160,6 +160,7 @@ func TestThePublicRoutesNeverReachTheKeyComparison(t *testing.T) {
 		{name: "status", method: http.MethodGet, target: "/v1/status"},
 		{name: "metrics", method: http.MethodGet, target: "/metrics"},
 		{name: "healthz", method: http.MethodGet, target: "/healthz"},
+		{name: "readyz", method: http.MethodGet, target: "/readyz"},
 		{name: "devshard models", method: http.MethodGet, target: "/devshard/7/v1/models"},
 		{name: "devshard status", method: http.MethodGet, target: "/devshard/7/v1/status"},
 		{name: "unmatched", method: http.MethodGet, target: "/favicon.ico"},

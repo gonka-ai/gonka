@@ -16,6 +16,8 @@ const (
 	reasonQueueTooDeep              = "queue is deeper than the wait budget can clear"
 	admissionOpen                   = ""
 
+	leastInputTokens int64 = 1
+
 	maxQueueHeadPasses       = 64
 	queueHeadPatienceDivisor = 2
 )
@@ -180,7 +182,7 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, inpu
 		return err
 	}
 	if inputTokens <= 0 {
-		inputTokens = 1
+		inputTokens = leastInputTokens
 	}
 	model = strings.TrimSpace(model)
 
@@ -334,9 +336,17 @@ func (l *GatewayLimiter) admissionFor(model string, inputTokens int64, capacity 
 	return admitted
 }
 
+// RefusesEvery reports whether AcquireForModel would turn away the smallest request with nothing in flight. See README.md, "How one model's cap is computed".
+func (l *GatewayLimiter) RefusesEvery(model string, capacity ModelCapacity) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	admitted := l.admissionFor(strings.TrimSpace(model), leastInputTokens, capacity)
+	return admitted.noLiveWeight || admitted.impossible() != admissionOpen
+}
+
 func (l *GatewayLimiter) ReleaseForModel(model string, inputTokens int64) {
 	if inputTokens <= 0 {
-		inputTokens = 1
+		inputTokens = leastInputTokens
 	}
 	model = strings.TrimSpace(model)
 

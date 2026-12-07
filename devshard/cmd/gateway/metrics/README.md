@@ -6,7 +6,7 @@ The only package that knows Prometheus exists.
 
 ## What it owns
 
-- **The registry** (`metrics.go`) and every collector: limits, capacity, perf, registry, height sync (`heightsync_collector.go`: each published escrow's cached height-sync view, rebuilt on every scrape; a draining escrow is not one), unopened escrows (`unopened_collector.go`: the active escrows the last publish could not open, read from `app`'s list, so an escrow that opens or is deactivated leaves no series), chain, funding (`funding_collector.go`: per-model escrow money, counts, planner decisions and guarantee, read from plain `FundingModel` values), cache, stream logs, capture, transport, accounting, owed votes, journal, nonce ledger.
+- **The registry** (`metrics.go`) and every collector: limits, capacity, perf, registry, height sync (`heightsync_collector.go`: each published escrow's cached height-sync view, rebuilt on every scrape; a draining escrow is not one), unopened escrows (`unopened_collector.go`: the active escrows the last publish could not open, read from `app`'s list, so an escrow that opens or is deactivated leaves no series), chain, funding (`funding_collector.go`: per-model escrow money, counts, planner decisions and guarantee, read from plain `FundingModel` values), cache, stream logs, capture, transport, accounting, owed votes, journal, nonce ledger, readiness (`readiness_collector.go`: each model's `/readyz` verdict and the reason it is not served, read from the server).
 - **Recorders** (`race.go`, `dispatch_recorder.go`, `limit_recorder.go`, `stats_tokenizer_recorder.go`, `host_rpc_recorder.go`) — the write side, called by the subsystems that produce the facts.
 - **Label discipline** (`labels.go`) — what may become a label and what may not.
 
@@ -46,7 +46,7 @@ The race recorder's own label strings live in `vocabulary.go`, beside the packag
 ## How a collector reaches its source
 
 - **Collectors are registered at construction time**, where a duplicate family is a wiring bug that must stop the process rather than silently drop a series.
-- **Some sources are typed as plain integers rather than a shared struct** (`CacheSource`, `CaptureSource`). [`api`](../api/)'s own tests read this package, so importing `api` back here would close a cycle.
+- **Some sources are typed as plain integers or strings rather than a shared struct** (`CacheSource`, `CaptureSource`, `ReadinessSource`). [`api`](../api/)'s own tests read this package, so importing `api` back here would close a cycle.
 - **`RegistrySources` takes functions rather than objects**, which is what keeps [`registry`](../registry/) free of an edge to [`limits`](../limits/).
 - **In-flight load is reported once per participant.** [`perf`](../perf/) counts it per participant while ejection is per participant *and* model, so emitting it inside the per-model loop would be a duplicate series.
 - **The limits collector folds the configured model list into the models with live traffic**, so a model with no in-flight request still reports its capacity, and no model is emitted twice.
