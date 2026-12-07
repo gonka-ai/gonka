@@ -21,6 +21,9 @@ type Book struct {
 	updatedAtUnsaved bool
 	updatedAt        time.Time
 	now              func() time.Time
+
+	limiterRejections map[limiterRejectionKey]uint64
+	rejectionsUnsaved bool
 }
 
 type escrowLedger struct {
@@ -117,7 +120,7 @@ func NewBook(now func() time.Time) *Book {
 	if now == nil {
 		now = time.Now
 	}
-	return &Book{escrows: make(map[string]*escrowLedger), unsaved: make(map[string]struct{}), now: now}
+	return &Book{escrows: make(map[string]*escrowLedger), unsaved: make(map[string]struct{}), limiterRejections: make(map[limiterRejectionKey]uint64), now: now}
 }
 
 // Re-opening keeps the counters and pins the epoch at first sighting. See README.md, "How a nonce is classified".
@@ -157,6 +160,7 @@ func (b *Book) ResetEpoch(epoch uint64) int {
 			cleared++
 		}
 	}
+	b.dropLimiterRejectionsLocked(func(rejected uint64) bool { return rejected == epoch })
 	return cleared
 }
 

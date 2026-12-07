@@ -126,8 +126,9 @@ type EpochSummary struct {
 	Participants  int       `json:"participants"`
 	nonceTotals
 	hostActivity
-	FirstContentByModel []ModelFirstContent `json:"first_content_by_model"`
-	ResponseByModel     []ModelResponse     `json:"response_by_model"`
+	FirstContentByModel []ModelFirstContent      `json:"first_content_by_model"`
+	ResponseByModel     []ModelResponse          `json:"response_by_model"`
+	LimiterRejections   []ModelLimiterRejections `json:"limiter_rejections"`
 }
 
 // A zero field constrains nothing; epoch zero is unconstrained rather than selectable.

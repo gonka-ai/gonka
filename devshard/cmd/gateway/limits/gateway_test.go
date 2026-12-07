@@ -21,10 +21,10 @@ func TestAcquireForModel_AdmitsUnderCap(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2, AcquireWait: time.Second})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 10, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, fullScale()); err != nil {
 		t.Fatalf("first AcquireForModel: %v", err)
 	}
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 10, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, fullScale()); err != nil {
 		t.Fatalf("second AcquireForModel: %v", err)
 	}
 }
@@ -39,12 +39,12 @@ func TestAcquireForModel_InputTokenBudgetEnforced(t *testing.T) {
 	wait := 60 * time.Millisecond
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 100, MaxInputTokens: 100, AcquireWait: wait})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 80, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 80}, fullScale()); err != nil {
 		t.Fatalf("first AcquireForModel: %v", err)
 	}
 
 	start := time.Now()
-	err := limiter.AcquireForModel(context.Background(), "modelA", 50, fullScale())
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 50}, fullScale())
 	elapsed := time.Since(start)
 
 	var rateLimitErr *RateLimitError
@@ -71,17 +71,17 @@ func TestAcquireForModel_BlocksThenAdmitsWhenSlotFreesWithinWait(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, AcquireWait: time.Second})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 1, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, fullScale()); err != nil {
 		t.Fatalf("initial AcquireForModel: %v", err)
 	}
 
 	go func() {
 		time.Sleep(80 * time.Millisecond)
-		limiter.ReleaseForModel("modelA", 1)
+		limiter.ReleaseForModel("modelA", TokenCost{Input: 1})
 	}()
 
 	start := time.Now()
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, fullScale())
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, fullScale())
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -97,36 +97,41 @@ func TestAcquireForModel_BlocksThenAdmitsWhenSlotFreesWithinWait(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1 and MaxInputTokens 100, and acquire modelA's only slot.
-//  2. Queue a second modelA acquire in a goroutine and wait for the queue depth to reach 1.
-//  3. Assert `Snapshot`'s ByModel and EnforcedByModel entries for modelA report the queued waiter and the configured limits.
-//  4. Release the slot, assert the queued acquire completes, and assert the queue depth returns to 0.
+//  2. Queue a second modelA acquire of 10 input and 7 output tokens in a goroutine and wait for the queue depth to reach 1.
+//  3. Assert `Snapshot`'s ByModel, Total and EnforcedByModel entries report the queued waiter, its queued input and output tokens, and the configured limits.
+//  4. Release the slot, assert the queued acquire completes, and assert the queue depth and the queued tokens return to 0.
 func TestSnapshot_CountsAWaiterAgainstItsModelsQueue(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, MaxInputTokens: 100, AcquireWait: time.Second})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 10, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, fullScale()); err != nil {
 		t.Fatalf("initial AcquireForModel: %v", err)
 	}
 	queued := make(chan error, 1)
-	go func() { queued <- limiter.AcquireForModel(context.Background(), "modelA", 10, fullScale()) }()
+	go func() {
+		queued <- limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10, Output: 7}, fullScale())
+	}()
 
 	waitFor(t, func() bool { return limiter.Snapshot().Total.QueueDepth == 1 })
 	snapshot := limiter.Snapshot()
-	if got := snapshot.ByModel["modelA"]; got.Requests != 1 || got.InputTokens != 10 || got.QueueDepth != 1 {
-		t.Fatalf("ByModel[modelA] = %+v, want 1 request, 10 tokens, 1 queued", got)
+	if got := snapshot.ByModel["modelA"]; got.Requests != 1 || got.InputTokens != 10 || got.QueueDepth != 1 || got.QueuedInputTokens != 10 || got.QueuedOutputTokens != 7 {
+		t.Fatalf("ByModel[modelA] = %+v, want 1 request, 10 tokens, 1 queued holding 10 input and 7 output tokens", got)
+	}
+	if total := snapshot.Total; total.QueuedInputTokens != 10 || total.QueuedOutputTokens != 7 {
+		t.Fatalf("Total = %+v, want the 10 input and 7 output tokens queued", total)
 	}
 	if enforced := snapshot.EnforcedByModel["modelA"]; enforced.MaxConcurrentRequests != 1 || enforced.MaxInputTokensInFlight != 100 {
 		t.Fatalf("EnforcedByModel[modelA] = %+v, want 1/100", enforced)
 	}
 
-	limiter.ReleaseForModel("modelA", 10)
+	limiter.ReleaseForModel("modelA", TokenCost{Input: 10})
 	if err := <-queued; err != nil {
 		t.Fatalf("queued AcquireForModel = %v, want nil", err)
 	}
-	if got := limiter.Snapshot().Total.QueueDepth; got != 0 {
-		t.Fatalf("queue depth after promotion = %d, want 0", got)
+	if got := limiter.Snapshot().Total; got.QueueDepth != 0 || got.QueuedInputTokens != 0 || got.QueuedOutputTokens != 0 {
+		t.Fatalf("queue after promotion = %+v, want nothing queued", got)
 	}
-	limiter.ReleaseForModel("modelA", 10)
+	limiter.ReleaseForModel("modelA", TokenCost{Input: 10, Output: 7})
 }
 
 func waitFor(t *testing.T, holds func() bool) {
@@ -149,12 +154,12 @@ func TestAcquireForModel_TimesOutWhenNoSlotFrees(t *testing.T) {
 	wait := 60 * time.Millisecond
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, AcquireWait: wait})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 1, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, fullScale()); err != nil {
 		t.Fatalf("initial AcquireForModel: %v", err)
 	}
 
 	start := time.Now()
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, fullScale())
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, fullScale())
 	elapsed := time.Since(start)
 
 	var rateLimitErr *RateLimitError
@@ -184,7 +189,7 @@ func TestAcquireForModel_CtxCancelWakesPromptly(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, AcquireWait: time.Second})
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 1, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, fullScale()); err != nil {
 		t.Fatalf("initial AcquireForModel: %v", err)
 	}
 
@@ -196,7 +201,7 @@ func TestAcquireForModel_CtxCancelWakesPromptly(t *testing.T) {
 
 	start := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- limiter.AcquireForModel(ctx, "modelA", 1, fullScale()) }()
+	go func() { done <- limiter.AcquireForModel(ctx, "modelA", TokenCost{Input: 1}, fullScale()) }()
 
 	select {
 	case err := <-done:
@@ -222,7 +227,7 @@ func TestAcquireForModel_ContextAlreadyCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := limiter.AcquireForModel(ctx, "modelA", 1, fullScale()); !errors.Is(err, context.Canceled) {
+	if err := limiter.AcquireForModel(ctx, "modelA", TokenCost{Input: 1}, fullScale()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("AcquireForModel with pre-cancelled ctx = %v, want context.Canceled", err)
 	}
 }
@@ -236,7 +241,7 @@ func TestAcquireForModel_ScaleFactorZeroBlocksImmediately(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 5, AcquireWait: time.Second})
 
 	start := time.Now()
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, ModelCapacity{ScaleFactor: 0})
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, ModelCapacity{ScaleFactor: 0})
 	elapsed := time.Since(start)
 
 	var rateLimitErr *RateLimitError
@@ -256,30 +261,30 @@ func TestAcquireForModel_ScaleFactorZeroBlocksImmediately(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1000 and a short AcquireWait.
-//  2. Build a `ModelCapacity` with CurrentWeight and BaselineWeight both 2000 and MaxConcurrentPer10000Weight 5, giving a dynamic cap of floor(2000*5/10000) = 1.
-//  3. Acquire modelA once; assert it succeeds.
-//  4. Acquire modelA again; assert it is rejected as a rate-limit error after waiting the full AcquireWait, since the dynamic cap of 1 is already used.
-func TestAcquireForModel_PerTenThousandWeightDynamicCap(t *testing.T) {
+//  2. Build a `ModelCapacity` with CurrentWeight and BaselineWeight both 2000 and OutputTokensPer10000Weight 5000, giving a dynamic output cap of 2000*5000/10000 = 1000 tokens.
+//  3. Acquire modelA once with an output reservation of 600; assert it succeeds.
+//  4. Acquire modelA again with 600; assert it is rejected as an output-token rate-limit error after waiting the full AcquireWait, since 1200 exceeds the cap of 1000.
+func TestAcquireForModel_PerTenThousandWeightDynamicOutputCap(t *testing.T) {
 	t.Parallel()
 	wait := 40 * time.Millisecond
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: wait})
 	capacity := ModelCapacity{
-		CurrentWeight:               2000,
-		BaselineWeight:              2000,
-		MaxConcurrentPer10000Weight: 5,
+		CurrentWeight:              2000,
+		BaselineWeight:             2000,
+		OutputTokensPer10000Weight: 5000,
 	}
 
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1, Output: 600}, capacity); err != nil {
 		t.Fatalf("first AcquireForModel: %v", err)
 	}
 
 	start := time.Now()
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity)
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1, Output: 600}, capacity)
 	elapsed := time.Since(start)
 
 	var rateLimitErr *RateLimitError
-	if !errors.As(err, &rateLimitErr) {
-		t.Fatalf("second AcquireForModel error = %v, want *RateLimitError (dynamic cap of 1 already used)", err)
+	if !errors.As(err, &rateLimitErr) || rateLimitErr.Label() != RejectionOutputTokens {
+		t.Fatalf("second AcquireForModel error = %v, want an %s *RateLimitError (dynamic cap of 1000 tokens already used)", err, RejectionOutputTokens)
 	}
 	if elapsed < wait {
 		t.Errorf("elapsed = %v, want >= AcquireWait %v", elapsed, wait)
@@ -288,24 +293,24 @@ func TestAcquireForModel_PerTenThousandWeightDynamicCap(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1000 and a 1ms AcquireWait.
-//  2. Build a `ModelCapacity` with CurrentWeight 5000 above BaselineWeight 1000 and MaxConcurrentPer10000Weight 100, giving a current-derived cap of 50 but a baseline-derived cap of 10.
-//  3. Acquire modelA 10 times; assert every one succeeds.
-//  4. Acquire an 11th time; assert it is rejected, since the baseline-derived cap of 10 bounds it regardless of the higher current weight.
-func TestAcquireForModel_DynamicCapClampsToBaselineWeight(t *testing.T) {
+//  2. Build a `ModelCapacity` with CurrentWeight 5000 above BaselineWeight 1000 and InputTokensPer10000Weight 1000, giving a current-derived input cap of 500 tokens but a baseline-derived cap of 100.
+//  3. Acquire modelA 10 times with 10 input tokens each; assert every one succeeds.
+//  4. Acquire an 11th time; assert it is rejected, since the baseline-derived cap of 100 bounds it regardless of the higher current weight.
+func TestAcquireForModel_DynamicInputCapClampsToBaselineWeight(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: time.Millisecond})
 	capacity := ModelCapacity{
-		CurrentWeight:               5000,
-		BaselineWeight:              1000,
-		MaxConcurrentPer10000Weight: 100,
+		CurrentWeight:             5000,
+		BaselineWeight:            1000,
+		InputTokensPer10000Weight: 1000,
 	}
 
 	for i := range 10 {
-		if err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity); err != nil {
-			t.Fatalf("acquire %d = %v, want admitted under the baseline-derived cap of 10", i, err)
+		if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, capacity); err != nil {
+			t.Fatalf("acquire %d = %v, want admitted under the baseline-derived cap of 100 tokens", i, err)
 		}
 	}
-	if err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity); err == nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 10}, capacity); err == nil {
 		t.Fatal("11th AcquireForModel = nil, want rejection: current weight must not lift the cap above the baseline-derived limit")
 	}
 }
@@ -319,7 +324,7 @@ func TestAcquireForModel_BaselineZeroIsUnlimited(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 0, AcquireWait: time.Millisecond})
 
 	for i := range 50 {
-		if err := limiter.AcquireForModel(context.Background(), "modelA", 1, ModelCapacity{ScaleFactor: 0}); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, ModelCapacity{ScaleFactor: 0}); err != nil {
 			t.Fatalf("acquire %d = %v, want nil (baseline 0 means unlimited even at scale 0)", i, err)
 		}
 	}
@@ -340,12 +345,12 @@ func TestAcquireForModel_PerModelOverride(t *testing.T) {
 		},
 	})
 
-	if err := limiter.AcquireForModel(context.Background(), "tight-model", 1, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "tight-model", TokenCost{Input: 1}, fullScale()); err != nil {
 		t.Fatalf("first AcquireForModel(tight-model): %v", err)
 	}
 
 	start := time.Now()
-	if err := limiter.AcquireForModel(context.Background(), "tight-model", 1, fullScale()); err == nil {
+	if err := limiter.AcquireForModel(context.Background(), "tight-model", TokenCost{Input: 1}, fullScale()); err == nil {
 		t.Fatal("second AcquireForModel(tight-model) = nil, want rejection under the per-model override cap of 1")
 	}
 	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
@@ -353,7 +358,7 @@ func TestAcquireForModel_PerModelOverride(t *testing.T) {
 	}
 
 	for i := range 5 {
-		if err := limiter.AcquireForModel(context.Background(), "other-model", 1, fullScale()); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), "other-model", TokenCost{Input: 1}, fullScale()); err != nil {
 			t.Fatalf("AcquireForModel(other-model) %d = %v, want nil (its own budget of 10, not the override)", i, err)
 		}
 	}
@@ -366,7 +371,7 @@ func TestAcquireForModel_PerModelOverride(t *testing.T) {
 func TestReleaseForModel_UnknownModelIsNoop(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1})
-	limiter.ReleaseForModel("never-acquired", 5)
+	limiter.ReleaseForModel("never-acquired", TokenCost{Input: 5})
 }
 
 // Test flow:
@@ -401,12 +406,12 @@ func TestGatewayLimiter_ConcurrencyRace(t *testing.T) {
 			defer wg.Done()
 			for range iterations {
 				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-				err := limiter.AcquireForModel(ctx, "modelA", 3, fullScale())
+				err := limiter.AcquireForModel(ctx, "modelA", TokenCost{Input: 3}, fullScale())
 				cancel()
 				if err != nil {
 					continue
 				}
-				limiter.ReleaseForModel("modelA", 3)
+				limiter.ReleaseForModel("modelA", TokenCost{Input: 3})
 			}
 		}()
 	}
@@ -414,10 +419,10 @@ func TestGatewayLimiter_ConcurrencyRace(t *testing.T) {
 
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
-	if counter, held := limiter.models["modelA"]; held && (counter.inFlight != 0 || counter.inputTokens != 0) {
+	if counter, held := limiter.models["modelA"]; held && (counter.inFlight != 0 || counter.tokens.Input != 0) {
 		t.Errorf("residual counter after race = %+v, want zero on both", counter)
 	}
-	if limiter.total.inFlight != 0 || limiter.total.inputTokens != 0 {
+	if limiter.total.inFlight != 0 || limiter.total.tokens.Input != 0 {
 		t.Errorf("residual total after race = %+v, want zero on both", limiter.total)
 	}
 }
@@ -432,43 +437,44 @@ func TestAcquireForModelGivesEachModelItsOwnBudget(t *testing.T) {
 	capacity := ModelCapacity{ScaleFactor: 1}
 	ctx := context.Background()
 
-	if err := limiter.AcquireForModel(ctx, "model-a", 1, capacity); err != nil {
+	if err := limiter.AcquireForModel(ctx, "model-a", TokenCost{Input: 1}, capacity); err != nil {
 		t.Fatalf("acquire on model-a: %v", err)
 	}
-	if err := limiter.AcquireForModel(ctx, "model-b", 1, capacity); err != nil {
+	if err := limiter.AcquireForModel(ctx, "model-b", TokenCost{Input: 1}, capacity); err != nil {
 		t.Fatalf("acquire on model-b = %v, want nil: model-a's traffic must not spend model-b's budget", err)
 	}
 
 	var rateLimit *RateLimitError
-	if err := limiter.AcquireForModel(ctx, "model-a", 1, capacity); !errors.As(err, &rateLimit) {
+	if err := limiter.AcquireForModel(ctx, "model-a", TokenCost{Input: 1}, capacity); !errors.As(err, &rateLimit) {
 		t.Fatalf("second acquire on model-a = %v, want a rate-limit error: its own budget of 1 is spent", err)
 	}
 }
 
 // Test flow:
-//  1. Create a limiter with MaxConcurrent 1000 and a shared `ModelCapacity` with CurrentWeight and BaselineWeight both 4000 and MaxConcurrentPer10000Weight 5, giving each model its own weight-derived cap of floor(4000*5/10000) = 2.
-//  2. Acquire "model-a" twice with that capacity; assert both succeed.
+//  1. Create a limiter with MaxConcurrent 1000 and a shared `ModelCapacity` with CurrentWeight and BaselineWeight both 4000 and OutputTokensPer10000Weight 5000, giving each model its own weight-derived output cap of 4000*5000/10000 = 2000 tokens.
+//  2. Acquire "model-a" twice with 1000 output tokens each; assert both succeed.
 //  3. Acquire "model-b" twice with the same capacity value; assert both also succeed, since the cap is tracked per model rather than shared.
-//  4. Acquire "model-b" a third time; assert it is rejected as a rate-limit error at its own cap of 2.
+//  4. Acquire "model-b" a third time; assert it is rejected as a rate-limit error at its own cap of 2000.
 func TestAcquireForModelWeightDerivedCapIsNotSpentByAnotherModel(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000})
 	ctx := context.Background()
-	perModelCapacity := ModelCapacity{CurrentWeight: 4000, BaselineWeight: 4000, MaxConcurrentPer10000Weight: 5}
+	perModelCapacity := ModelCapacity{CurrentWeight: 4000, BaselineWeight: 4000, OutputTokensPer10000Weight: 5000}
+	cost := TokenCost{Input: 1, Output: 1000}
 
 	for i := range 2 {
-		if err := limiter.AcquireForModel(ctx, "model-a", 1, perModelCapacity); err != nil {
-			t.Fatalf("acquire %d on model-a = %v, want nil under its weight-derived cap of 2", i, err)
+		if err := limiter.AcquireForModel(ctx, "model-a", cost, perModelCapacity); err != nil {
+			t.Fatalf("acquire %d on model-a = %v, want nil under its weight-derived cap of 2000 tokens", i, err)
 		}
 	}
 
 	for i := range 2 {
-		if err := limiter.AcquireForModel(ctx, "model-b", 1, perModelCapacity); err != nil {
-			t.Fatalf("acquire %d on model-b = %v, want nil: model-b's weight buys model-b two slots of its own", i, err)
+		if err := limiter.AcquireForModel(ctx, "model-b", cost, perModelCapacity); err != nil {
+			t.Fatalf("acquire %d on model-b = %v, want nil: model-b's weight buys model-b two requests' tokens of its own", i, err)
 		}
 	}
 	var rateLimit *RateLimitError
-	if err := limiter.AcquireForModel(ctx, "model-b", 1, perModelCapacity); !errors.As(err, &rateLimit) {
-		t.Fatalf("third acquire on model-b = %v, want a rate-limit error at its weight-derived cap of 2", err)
+	if err := limiter.AcquireForModel(ctx, "model-b", cost, perModelCapacity); !errors.As(err, &rateLimit) {
+		t.Fatalf("third acquire on model-b = %v, want a rate-limit error at its weight-derived cap of 2000 tokens", err)
 	}
 }
 
@@ -479,7 +485,7 @@ func TestAcquireForModelWeightDerivedCapIsNotSpentByAnotherModel(t *testing.T) {
 func TestAcquireForModelSmallCapSurvivesPartialCapacity(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1})
 
-	if err := limiter.AcquireForModel(context.Background(), "model-a", 1, ModelCapacity{ScaleFactor: 0.5}); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "model-a", TokenCost{Input: 1}, ModelCapacity{ScaleFactor: 0.5}); err != nil {
 		t.Fatalf("acquire at half capacity under a cap of 1 = %v, want nil (rounded to 1, not floored to 0)", err)
 	}
 }
@@ -513,19 +519,19 @@ func TestAcquireForModelHandsFreedSlotToTheEarlierWaiter(t *testing.T) {
 	capacity := ModelCapacity{ScaleFactor: 1}
 	ctx := context.Background()
 
-	if err := limiter.AcquireForModel(ctx, "model-a", 1, capacity); err != nil {
+	if err := limiter.AcquireForModel(ctx, "model-a", TokenCost{Input: 1}, capacity); err != nil {
 		t.Fatalf("initial acquire: %v", err)
 	}
 
 	earlier := make(chan error, 1)
-	go func() { earlier <- limiter.AcquireForModel(ctx, "model-a", 1, capacity) }()
+	go func() { earlier <- limiter.AcquireForModel(ctx, "model-a", TokenCost{Input: 1}, capacity) }()
 	waitForQueueLen(t, limiter, 1)
 
 	later := make(chan error, 1)
-	go func() { later <- limiter.AcquireForModel(ctx, "model-a", 1, capacity) }()
+	go func() { later <- limiter.AcquireForModel(ctx, "model-a", TokenCost{Input: 1}, capacity) }()
 	waitForQueueLen(t, limiter, 2)
 
-	limiter.ReleaseForModel("model-a", 1)
+	limiter.ReleaseForModel("model-a", TokenCost{Input: 1})
 
 	select {
 	case err := <-earlier:
@@ -538,11 +544,11 @@ func TestAcquireForModelHandsFreedSlotToTheEarlierWaiter(t *testing.T) {
 		t.Fatal("no waiter was admitted after a slot was freed")
 	}
 
-	limiter.ReleaseForModel("model-a", 1)
+	limiter.ReleaseForModel("model-a", TokenCost{Input: 1})
 	if err := <-later; err != nil {
 		t.Fatalf("later waiter after a second release = %v, want admission", err)
 	}
-	limiter.ReleaseForModel("model-a", 1)
+	limiter.ReleaseForModel("model-a", TokenCost{Input: 1})
 }
 
 // Test flow:
@@ -554,12 +560,14 @@ func TestAcquireForModelHandsFreedSlotToTheEarlierWaiter(t *testing.T) {
 //  6. Assert a further acquire is rejected immediately as a rate-limit error under the lowered cap.
 func TestReconfigureAppliesToTheNextAcquireAndReleasesTheQueue(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, AcquireWait: 10 * time.Second})
-	if err := limiter.AcquireForModel(context.Background(), "modelX", 1, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "modelX", TokenCost{Input: 1}, fullScale()); err != nil {
 		t.Fatalf("first AcquireForModel(): %v", err)
 	}
 
 	queued := make(chan error, 1)
-	go func() { queued <- limiter.AcquireForModel(context.Background(), "modelX", 1, fullScale()) }()
+	go func() {
+		queued <- limiter.AcquireForModel(context.Background(), "modelX", TokenCost{Input: 1}, fullScale())
+	}()
 	waitFor(t, func() bool { return limiter.Snapshot().Total.QueueDepth == 1 })
 
 	limiter.Reconfigure(GatewayConfig{MaxConcurrent: 2, AcquireWait: 10 * time.Second})
@@ -578,7 +586,7 @@ func TestReconfigureAppliesToTheNextAcquireAndReleasesTheQueue(t *testing.T) {
 
 	limiter.Reconfigure(GatewayConfig{MaxConcurrent: 1, AcquireWait: 0})
 	var rateLimited *RateLimitError
-	if err := limiter.AcquireForModel(context.Background(), "modelX", 1, fullScale()); !errors.As(err, &rateLimited) {
+	if err := limiter.AcquireForModel(context.Background(), "modelX", TokenCost{Input: 1}, fullScale()); !errors.As(err, &rateLimited) {
 		t.Fatalf("AcquireForModel() after a lowered cap = %v, want a rate-limit error", err)
 	}
 }
@@ -589,7 +597,7 @@ func TestReconfigureAppliesToTheNextAcquireAndReleasesTheQueue(t *testing.T) {
 //  3. Assert no reason returns "unnamed" or an empty label.
 func TestEveryRejectionReasonHasALabel(t *testing.T) {
 	for _, reason := range []string{
-		reasonTooManyConcurrentRequests, reasonTooManyInputTokens, reasonQueueTooDeep,
+		reasonTooManyConcurrentRequests, reasonTooManyInputTokens, reasonTooManyOutputTokens, reasonQueueTooDeep,
 	} {
 		if label := (&RateLimitError{Reason: reason}).Label(); label == "unnamed" || label == "" {
 			t.Errorf("reason %q has no label", reason)
@@ -599,14 +607,14 @@ func TestEveryRejectionReasonHasALabel(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1000 and a five-minute AcquireWait.
-//  2. Build a `ModelCapacity` with CurrentWeight 0, BaselineWeight 2000, MaxConcurrentPer10000Weight 5 and no host window, giving a weight-derived cap of 0.
+//  2. Build a `ModelCapacity` with CurrentWeight 0, BaselineWeight 2000, token rates on both sides and no host window, giving weight-derived caps of 0.
 //  3. Acquire modelA; assert the call returns at once with `ErrNoLiveWeight` and not a `*RateLimitError`, and that no waiter is queued.
 func TestAcquireForModel_ZeroLiveWeightIsAnOutageNotAQueue(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: 5 * time.Minute})
-	capacity := ModelCapacity{CurrentWeight: 0, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5}
+	capacity := ModelCapacity{CurrentWeight: 0, BaselineWeight: 2000, InputTokensPer10000Weight: 5000, OutputTokensPer10000Weight: 5000}
 
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity)
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, capacity)
 
 	if !errors.Is(err, ErrNoLiveWeight) {
 		t.Fatalf("AcquireForModel error = %v, want ErrNoLiveWeight", err)
@@ -628,7 +636,7 @@ func TestAcquireForModel_ZeroScaleWithoutWeightStaysARateLimit(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: time.Millisecond})
 
-	err := limiter.AcquireForModel(context.Background(), "modelA", 1, ModelCapacity{ScaleFactor: 0})
+	err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1}, ModelCapacity{ScaleFactor: 0})
 
 	var rateLimitErr *RateLimitError
 	if !errors.As(err, &rateLimitErr) || errors.Is(err, ErrNoLiveWeight) {
@@ -638,15 +646,15 @@ func TestAcquireForModel_ZeroScaleWithoutWeightStaysARateLimit(t *testing.T) {
 
 // Test flow:
 //  1. Create a limiter with MaxConcurrent 1000 and a 1ms AcquireWait.
-//  2. Build a `ModelCapacity` with CurrentWeight 0, BaselineWeight 2000, MaxConcurrentPer10000Weight 5 and a host window of 2 requests, so the hosts' own room lifts the cap above the weight-derived zero.
-//  3. Acquire modelA twice; assert both succeed and neither returns `ErrNoLiveWeight`.
+//  2. Build a `ModelCapacity` with CurrentWeight 0, BaselineWeight 2000, token rates on both sides and host windows of 2000 tokens each, so the hosts' own room lifts the caps above the weight-derived zero.
+//  3. Acquire modelA twice with 1000 input and 1000 output tokens; assert both succeed and neither returns `ErrNoLiveWeight`.
 func TestAcquireForModel_HostWindowRoomIsNotZeroLiveWeight(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: time.Millisecond})
-	capacity := ModelCapacity{CurrentWeight: 0, BaselineWeight: 2000, MaxConcurrentPer10000Weight: 5, HostWindowRequests: 2}
+	capacity := ModelCapacity{CurrentWeight: 0, BaselineWeight: 2000, InputTokensPer10000Weight: 5000, OutputTokensPer10000Weight: 5000, HostRoom: TokenCost{Input: 2000, Output: 2000}}
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := limiter.AcquireForModel(context.Background(), "modelA", 1, capacity); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), "modelA", TokenCost{Input: 1000, Output: 1000}, capacity); err != nil {
 			t.Fatalf("AcquireForModel attempt %d: %v, want admitted by the host window", attempt, err)
 		}
 	}
