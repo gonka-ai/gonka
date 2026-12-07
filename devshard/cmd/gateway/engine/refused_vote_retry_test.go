@@ -12,6 +12,9 @@ import (
 
 	"devshard/cmd/gateway/timeouts"
 	"devshard/host"
+	"devshard/internal/statetest"
+	"devshard/internal/testutil"
+	"devshard/signing"
 	"devshard/types"
 	"devshard/user"
 )
@@ -443,6 +446,37 @@ func TestSessionTimeoutsMarkAVoteTheGroupNeverWeighedAsUnjudged(t *testing.T) {
 			if vote.Unjudged != testCase.wantUnjudged {
 				t.Fatalf("Unjudged = %v, want %v", vote.Unjudged, testCase.wantUnjudged)
 			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Build one machine on each clock mode and settle a vote that came back weighed but short through both.
+//  2. Assert the wall-clock machine reads the short vote as the group's answer, while the header-clock
+//     machine reads it as unjudged — verifier feeds may still be behind — so the refusal is retried.
+func TestAShortVoteIsUnjudgedOnlyOnTheHeaderClock(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		headerClock  bool
+		wantUnjudged bool
+	}{
+		{"wall clock", false, false},
+		{"header clock", true, true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			signer := testutil.MustGenerateKey(t)
+			group := testutil.MakeMultiSlotGroup([]*signing.Secp256k1Signer{signer}, []int{1})
+			config := testutil.DefaultConfig(len(group))
+			config.HeightsyncTimeoutClock = testCase.headerClock
+			machine := statetest.MustStateMachine(t, "escrow-1", config, group, 1_000_000, testutil.MustGenerateKey(t).Address(), signing.NewSecp256k1Verifier())
+			timeouts := &SessionTimeouts{
+				handler: outcomeHandler{outcome: user.TimeoutOutcomeInsufficientVotes, detail: user.TimeoutDetailVoteWeightShort},
+				machine: machine,
+			}
+
+			vote, _ := timeouts.SettleTimeout(context.Background(), TimeoutStep{Nonce: 7})
+
+			require.Equal(t, testCase.wantUnjudged, vote.Unjudged)
 		})
 	}
 }

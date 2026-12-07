@@ -86,10 +86,11 @@ func newBoundsFixture(t *testing.T, feePerNonce uint64) *boundsFixture {
 	verifier := signing.NewSecp256k1Verifier()
 
 	f := &boundsFixture{hosts: hosts}
+	oracles, _ := sessionOracles(numHosts, 100)
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := statetest.MustStateMachine(t, "escrow-1", config, group, 10_000_000, user.Address(), verifier)
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10))
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10), host.WithChainOracle(oracles[i]))
 		require.NoError(t, err)
 		if i == boundsProposer {
 			f.proposer = &boundsProposingClient{InProcessClient: &InProcessClient{Host: h}}

@@ -70,6 +70,8 @@ type testSpec struct {
 	slotOwners     []int
 	violationSink  *string
 	armedFloor     bool
+
+	firstLongPromptContext uint64
 }
 
 // gatewayHarness runs one gateway, its chain and its fleet inside a bubble, and remembers what it saw for the invariants.
@@ -349,6 +351,7 @@ func newGatewayHarness(t *testing.T, spec testSpec, creator *signing.Secp256k1Si
 	})
 	fleet := newHostFleet(t, blockchain, creator, participants, spec.validationRate)
 	fleet.armedFloor = spec.armedFloor
+	fleet.firstLongPromptContext = spec.firstLongPromptContext
 	for index, behaviour := range spec.behaviours {
 		fleet.changeBehaviour([]int{index}, func(current *participantBehaviour) { *current = behaviour })
 	}

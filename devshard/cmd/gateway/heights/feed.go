@@ -9,6 +9,7 @@ import (
 	"common/chain"
 	"common/chainoracle/blocks"
 	"common/chainoracle/blocks/observer"
+	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"
@@ -16,8 +17,6 @@ import (
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/hostevents"
 	"devshard/logging"
-
-	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 )
 
 // FeedConfig is the gateway's one GetHostEvents loop and the header-time map it writes.

@@ -232,6 +232,7 @@ type statusSessionConfig struct {
 	InferenceSealGraceNonces  uint32 `json:"inference_seal_grace_nonces"`
 	InferenceSealGraceSeconds uint32 `json:"inference_seal_grace_seconds"`
 	AutoSealEveryNNonces      uint32 `json:"auto_seal_every_n_nonces"`
+	HeightsyncTimeoutClock    bool   `json:"heightsync_timeout_clock"`
 }
 
 type sessionConfigReader interface {
@@ -255,6 +256,7 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		InferenceSealGraceNonces:  frozen.InferenceSealGraceNonces,
 		InferenceSealGraceSeconds: frozen.InferenceSealGraceSeconds,
 		AutoSealEveryNNonces:      frozen.AutoSealEveryNNonces,
+		HeightsyncTimeoutClock:    frozen.HeightsyncTimeoutClock,
 	}
 }
 
