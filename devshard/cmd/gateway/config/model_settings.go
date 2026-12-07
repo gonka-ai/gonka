@@ -10,51 +10,49 @@ import (
 
 // ModelSettings is one model's overrides of the network-wide settings of the same name; a nil field inherits the network value. See README.md, "Per-model settings".
 type ModelSettings struct {
-	MaxBurnsPerRequest                     *int64                `json:"max_burns_per_request,omitempty"`
-	MaxConsecutiveBurns                    *int64                `json:"max_consecutive_burns,omitempty"`
-	MatchWaitMS                            *int64                `json:"match_wait_ms,omitempty"`
-	EngineReceiptTimeoutMS                 *int64                `json:"engine_receipt_timeout_ms,omitempty"`
-	EngineFirstTokenFloorMS                *int64                `json:"engine_first_token_floor_ms,omitempty"`
-	EngineFirstTokenCeilingMS              *int64                `json:"engine_first_token_ceiling_ms,omitempty"`
-	EngineInterChunkStallMS                *int64                `json:"engine_inter_chunk_stall_ms,omitempty"`
-	EngineLoserGraceMS                     *int64                `json:"engine_loser_grace_ms,omitempty"`
-	EngineHedgeFirstTokenFloorMS           *int64                `json:"engine_hedge_first_token_floor_ms,omitempty"`
-	EngineMaxAttemptsPerRequest            *int64                `json:"engine_max_attempts_per_request,omitempty"`
-	EngineMaxStartedAttemptsPerRequest     *int64                `json:"engine_max_started_attempts_per_request,omitempty"`
-	DrainTimeoutSeconds                    *int64                `json:"drain_timeout_seconds,omitempty"`
-	PerfEWMAHalfLifeSeconds                *int64                `json:"perf_ewma_halflife_seconds,omitempty"`
-	PerfConsecutiveFailThreshold           *int64                `json:"perf_consecutive_fail_threshold,omitempty"`
-	PerfFailureRateThreshold               *float64              `json:"perf_failure_rate_threshold,omitempty"`
-	PerfFailureRateMinVolume               *float64              `json:"perf_failure_rate_min_volume,omitempty"`
-	PerfEjectionBaseSeconds                *int64                `json:"perf_ejection_base_seconds,omitempty"`
-	PerfEjectionMaxSeconds                 *int64                `json:"perf_ejection_max_seconds,omitempty"`
-	PerfMaxEjectionFraction                *float64              `json:"perf_max_ejection_fraction,omitempty"`
-	PerfMinAvailableHosts                  *int64                `json:"perf_min_available_hosts,omitempty"`
-	HostInputWindowMinRequests             *int64                `json:"host_input_window_min_requests,omitempty"`
-	HostInputWindowInitialRequests         *int64                `json:"host_input_window_initial_requests,omitempty"`
-	HostOutputWindowMinRequests            *int64                `json:"host_output_window_min_requests,omitempty"`
-	HostOutputWindowInitialRequests        *int64                `json:"host_output_window_initial_requests,omitempty"`
-	IOAIMDBetaSoft                         *float64              `json:"io_aimd_beta_soft,omitempty"`
-	IOAIMDBetaHard                         *float64              `json:"io_aimd_beta_hard,omitempty"`
-	IOAIMDBetaSevere                       *float64              `json:"io_aimd_beta_severe,omitempty"`
-	IOAIMDBetaCross                        *float64              `json:"io_aimd_beta_cross,omitempty"`
-	HostCongestionSlack                    *float64              `json:"host_congestion_slack,omitempty"`
-	HostCutoffAfterFailures                *int64                `json:"host_cutoff_after_failures,omitempty"`
-	HostCutoffMS                           *int64                `json:"host_cutoff_ms,omitempty"`
-	HostCutoffMaxMS                        *int64                `json:"host_cutoff_max_ms,omitempty"`
-	MaxConcurrentRequestsPer10000Weight    *float64              `json:"max_concurrent_requests_per_10000_weight,omitempty"`
-	PoCMaxConcurrentRequestsPer10000Weight *float64              `json:"poc_max_concurrent_requests_per_10000_weight,omitempty"`
-	AdmissionQueuePerSlot                  *int64                `json:"admission_queue_per_slot,omitempty"`
-	AdmissionQueueWaitMS                   *int64                `json:"admission_queue_wait_ms,omitempty"`
-	LogprobsOptimization                   *bool                 `json:"logprobs_optimization,omitempty"`
-	ForceUpstreamStreaming                 *bool                 `json:"force_upstream_streaming,omitempty"`
-	MaxConcurrentRequests                  *int64                `json:"max_concurrent_requests,omitempty"`
-	MaxInputTokensInFlight                 *int64                `json:"max_input_tokens_in_flight,omitempty"`
-	DefaultMaxTokens                       *int64                `json:"default_max_tokens,omitempty"`
-	MaxTokensCap                           *int64                `json:"max_tokens_cap,omitempty"`
-	MaxModelLen                            *int64                `json:"max_model_len,omitempty"`
-	Access                                 *string               `json:"access,omitempty"`
-	Participants                           *ParticipantOverrides `json:"participants,omitempty"`
+	MaxBurnsPerRequest                 *int64                `json:"max_burns_per_request,omitempty"`
+	MaxConsecutiveBurns                *int64                `json:"max_consecutive_burns,omitempty"`
+	MatchWaitMS                        *int64                `json:"match_wait_ms,omitempty"`
+	EngineReceiptTimeoutMS             *int64                `json:"engine_receipt_timeout_ms,omitempty"`
+	EngineFirstTokenFloorMS            *int64                `json:"engine_first_token_floor_ms,omitempty"`
+	EngineFirstTokenCeilingMS          *int64                `json:"engine_first_token_ceiling_ms,omitempty"`
+	EngineInterChunkStallMS            *int64                `json:"engine_inter_chunk_stall_ms,omitempty"`
+	EngineLoserGraceMS                 *int64                `json:"engine_loser_grace_ms,omitempty"`
+	EngineHedgeFirstTokenFloorMS       *int64                `json:"engine_hedge_first_token_floor_ms,omitempty"`
+	EngineMaxAttemptsPerRequest        *int64                `json:"engine_max_attempts_per_request,omitempty"`
+	EngineMaxStartedAttemptsPerRequest *int64                `json:"engine_max_started_attempts_per_request,omitempty"`
+	DrainTimeoutSeconds                *int64                `json:"drain_timeout_seconds,omitempty"`
+	PerfEWMAHalfLifeSeconds            *int64                `json:"perf_ewma_halflife_seconds,omitempty"`
+	PerfConsecutiveFailThreshold       *int64                `json:"perf_consecutive_fail_threshold,omitempty"`
+	PerfFailureRateThreshold           *float64              `json:"perf_failure_rate_threshold,omitempty"`
+	PerfFailureRateMinVolume           *float64              `json:"perf_failure_rate_min_volume,omitempty"`
+	PerfEjectionBaseSeconds            *int64                `json:"perf_ejection_base_seconds,omitempty"`
+	PerfEjectionMaxSeconds             *int64                `json:"perf_ejection_max_seconds,omitempty"`
+	PerfMaxEjectionFraction            *float64              `json:"perf_max_ejection_fraction,omitempty"`
+	PerfMinAvailableHosts              *int64                `json:"perf_min_available_hosts,omitempty"`
+	IOAIMDBetaSoft                     *float64              `json:"io_aimd_beta_soft,omitempty"`
+	IOAIMDBetaHard                     *float64              `json:"io_aimd_beta_hard,omitempty"`
+	IOAIMDBetaSevere                   *float64              `json:"io_aimd_beta_severe,omitempty"`
+	IOAIMDBetaCross                    *float64              `json:"io_aimd_beta_cross,omitempty"`
+	HostCongestionSlack                *float64              `json:"host_congestion_slack,omitempty"`
+	HostCutoffAfterFailures            *int64                `json:"host_cutoff_after_failures,omitempty"`
+	HostCutoffMS                       *int64                `json:"host_cutoff_ms,omitempty"`
+	HostCutoffMaxMS                    *int64                `json:"host_cutoff_max_ms,omitempty"`
+	InputTokensPer10000Weight          *float64              `json:"input_tokens_per_10000_weight,omitempty"`
+	OutputTokensPer10000Weight         *float64              `json:"output_tokens_per_10000_weight,omitempty"`
+	PoCInputTokensPer10000Weight       *float64              `json:"poc_input_tokens_per_10000_weight,omitempty"`
+	PoCOutputTokensPer10000Weight      *float64              `json:"poc_output_tokens_per_10000_weight,omitempty"`
+	AdmissionQueuePerSlot              *int64                `json:"admission_queue_per_slot,omitempty"`
+	AdmissionQueueWaitMS               *int64                `json:"admission_queue_wait_ms,omitempty"`
+	LogprobsOptimization               *bool                 `json:"logprobs_optimization,omitempty"`
+	ForceUpstreamStreaming             *bool                 `json:"force_upstream_streaming,omitempty"`
+	MaxConcurrentRequests              *int64                `json:"max_concurrent_requests,omitempty"`
+	MaxInputTokensInFlight             *int64                `json:"max_input_tokens_in_flight,omitempty"`
+	DefaultMaxTokens                   *int64                `json:"default_max_tokens,omitempty"`
+	MaxTokensCap                       *int64                `json:"max_tokens_cap,omitempty"`
+	MaxModelLen                        *int64                `json:"max_model_len,omitempty"`
+	Access                             *string               `json:"access,omitempty"`
+	Participants                       *ParticipantOverrides `json:"participants,omitempty"`
 }
 
 // For is the configuration a decision about model runs under: the model's own effective configuration, else the network one.
@@ -89,6 +87,24 @@ func (c *Config) CheckStoredModels() error {
 	return fmt.Errorf("%w: models[%s]: no model of that id in rotation_models_json, clear it with a null", ErrInvalid, strings.Join(c.staleModels, ", "))
 }
 
+func applyModelLayers(configuration *Config, layers ...ModelSettings) {
+	var budgetsSet ModelSettings
+	for _, layer := range layers {
+		applyModelSettings(configuration, layer)
+		budgetsSet.InputTokensPer10000Weight = cmp.Or(layer.InputTokensPer10000Weight, budgetsSet.InputTokensPer10000Weight)
+		budgetsSet.OutputTokensPer10000Weight = cmp.Or(layer.OutputTokensPer10000Weight, budgetsSet.OutputTokensPer10000Weight)
+		budgetsSet.PoCInputTokensPer10000Weight = cmp.Or(layer.PoCInputTokensPer10000Weight, budgetsSet.PoCInputTokensPer10000Weight)
+		budgetsSet.PoCOutputTokensPer10000Weight = cmp.Or(layer.PoCOutputTokensPer10000Weight, budgetsSet.PoCOutputTokensPer10000Weight)
+	}
+	concurrency := &configuration.Limits.Concurrency
+	if budgetsSet.PoCInputTokensPer10000Weight == nil && budgetsSet.InputTokensPer10000Weight != nil {
+		concurrency.PoCBudget.InputTokensPer10000Weight = concurrency.Budget.InputTokensPer10000Weight
+	}
+	if budgetsSet.PoCOutputTokensPer10000Weight == nil && budgetsSet.OutputTokensPer10000Weight != nil {
+		concurrency.PoCBudget.OutputTokensPer10000Weight = concurrency.Budget.OutputTokensPer10000Weight
+	}
+}
+
 func applyModelSettings(configuration *Config, settings ModelSettings) {
 	overrideIfSet(&configuration.Scheduler.MaxBurnsPerRequest, settings.MaxBurnsPerRequest)
 	overrideIfSet(&configuration.Scheduler.MaxConsecutiveBurns, settings.MaxConsecutiveBurns)
@@ -110,10 +126,6 @@ func applyModelSettings(configuration *Config, settings ModelSettings) {
 	overrideIfSet(&configuration.Perf.EjectionMaxSeconds, settings.PerfEjectionMaxSeconds)
 	overrideIfSet(&configuration.Perf.MaxEjectionFraction, settings.PerfMaxEjectionFraction)
 	overrideIfSet(&configuration.Perf.MinAvailableHosts, settings.PerfMinAvailableHosts)
-	overrideIfSet(&configuration.Limits.HostWindows.Input.MinRequests, settings.HostInputWindowMinRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Input.InitialRequests, settings.HostInputWindowInitialRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Output.MinRequests, settings.HostOutputWindowMinRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Output.InitialRequests, settings.HostOutputWindowInitialRequests)
 	overrideIfSet(&configuration.Limits.Congestion.BetaSoft, settings.IOAIMDBetaSoft)
 	overrideIfSet(&configuration.Limits.Congestion.BetaHard, settings.IOAIMDBetaHard)
 	overrideIfSet(&configuration.Limits.Congestion.BetaSevere, settings.IOAIMDBetaSevere)
@@ -122,8 +134,10 @@ func applyModelSettings(configuration *Config, settings ModelSettings) {
 	overrideIfSet(&configuration.Limits.HostCutoff.AfterFailures, settings.HostCutoffAfterFailures)
 	overrideIfSet(&configuration.Limits.HostCutoff.BaseMS, settings.HostCutoffMS)
 	overrideIfSet(&configuration.Limits.HostCutoff.MaxMS, settings.HostCutoffMaxMS)
-	overrideIfSet(&configuration.Limits.Concurrency.RequestsPer10000Weight, settings.MaxConcurrentRequestsPer10000Weight)
-	overrideIfSet(&configuration.Limits.Concurrency.PoCRequestsPer10000Weight, settings.PoCMaxConcurrentRequestsPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.Budget.InputTokensPer10000Weight, settings.InputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.Budget.OutputTokensPer10000Weight, settings.OutputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight, settings.PoCInputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight, settings.PoCOutputTokensPer10000Weight)
 	overrideIfSet(&configuration.Limits.AdmissionQueuePerSlot, settings.AdmissionQueuePerSlot)
 	overrideIfSet(&configuration.Limits.AdmissionQueueWaitMS, settings.AdmissionQueueWaitMS)
 	configuration.Limits.LogprobsOptimization = cmp.Or(settings.LogprobsOptimization, configuration.Limits.LogprobsOptimization)

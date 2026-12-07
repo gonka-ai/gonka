@@ -16,7 +16,7 @@ import (
 	"common/observability"
 
 	devshardpkg "devshard"
-	"devshard/cmd/gateway/accounting"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
@@ -149,6 +149,7 @@ type gateway struct {
 	nonces       *nonces.Recorder
 	events       *journal.Journal
 	warmup       *warmup.Prober
+	shadow       *shadow.Runner
 	hostPings    *hostping.Pinger
 	hostRPCStats *hostrpc.Poller
 	heights      *heights.Oracle
@@ -177,6 +178,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	}
 
 	telemetry := metrics.New()
+	headertime.RegisterTimeoutClockMismatch(telemetry.Registry())
 	adoption := transport.NewPeerRPCAdoption(metrics.NewPeerRPCRecorder(telemetry))
 	steps := metrics.NewStepRecorder(telemetry)
 	sources, err := openSessions(configuration.Chain, configuration.HeightSync, routePrefix, adoption, steps.SessionStep)
@@ -281,6 +283,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		return nil, err
 	}
 	hosts.SetUnvoteableSource(escrows)
+	escrows.SetVoteReport(func(progress registry.VoteProgress) { raceObserver.RecordTimeout(scheduledVoteEvent(progress)) })
 	retention := newSessionRetention(storageDir, configuration.Server.SessionRetentionEpochs, gatewayStore, escrows)
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { retention.observe(ctx, snapshot) })
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { escrows.ShareChainMaxNonce(snapshot.MaxNonce) })
@@ -331,7 +334,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 
 	sessions := api.NewSessions(escrows)
 	probeTimeouts := probeVotes{recorder: raceRecorder, events: events}
-	prober.Settle(sessions.Poster, probeTimeouts, events)
+	prober.Settle(sessions.Poster, probeTimeouts, events, owedVotes)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
 	shadowProbes.Bind(shadow.Binding{
@@ -340,6 +343,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Voter:    warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)},
 		Probes:   events,
 		Outcomes: shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events},
+		Owed:     owedVotes,
 		HardTimeout: func() time.Duration {
 			return engine.PolicyFor(configHolder.Load().Engine, engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout}).HardTimeoutOrDefault()
 		},
@@ -422,6 +426,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Telemetry:    telemetry,
 		Buffers:      buffers,
 		Rejections:   metrics.NewLimitRecorder(telemetry),
+		LimiterBook:  recorder.Book(),
 		CacheResults: metrics.NewCacheResultRecorder(telemetry),
 		Journal:      events,
 		StorageDir:   storageDir,
@@ -465,6 +470,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		nonces:       recorder,
 		events:       events,
 		warmup:       prober,
+		shadow:       shadowProbes,
 		hostPings:    hostping.New(configuration.HostPing, escrows, metrics.NewHostPingRecorder(telemetry)),
 		hostRPCStats: hostrpc.New(configuration.HostRPCStats, escrows, metrics.NewHostRPCRecorder(telemetry)),
 		heights:      sources.Heights,
@@ -475,30 +481,6 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
-}
-
-func hostCapabilities(hosts *perf.Tracker, participants *limits.ParticipantLimiter, capacity *limits.Capacity) accounting.CapabilityFunc {
-	return func(participant, model string) accounting.HostCapability {
-		contextLimit, versionRefusals, toolRefusals, contextRefusals := hosts.Capability(participant, model)
-		capability := accounting.HostCapability{
-			ProtocolVersionUnsupported: versionRefusals > 0,
-			ToolChoiceUnsupported:      toolRefusals > 0,
-			ContextLimit:               contextLimit,
-			VersionRefusals:            versionRefusals,
-			ToolRefusals:               toolRefusals,
-			ContextRefusals:            contextRefusals,
-			OutputOverruns:             hosts.OutputOverruns(participant, model),
-		}
-		if window, tracked := participants.WindowFor(participant, model); tracked {
-			capability.InputWindowTokens = uint64(max(window.InputWindowTokens, 0))
-			capability.OutputWindowTokens = uint64(max(window.OutputWindowTokens, 0))
-			capability.InflightInputTokens = uint64(max(window.InflightInputTokens, 0))
-			capability.InflightOutputTokens = uint64(max(window.InflightOutputTokens, 0))
-			capability.WindowCutoff = string(window.Cutoff)
-			capability.WindowWeight = uint64(max(capacity.ParticipantWeight(participant, model), 0))
-		}
-		return capability
-	}
 }
 
 type environmentSigner struct{}

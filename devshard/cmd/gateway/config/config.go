@@ -41,23 +41,17 @@ type Tx struct {
 	CallTimeoutMS  int64
 }
 
-// Concurrency caps requests in flight; a zero MaxRequests leaves only the per-weight limit.
+// TokenBudget is the tokens a host may hold in flight for every 10,000 of its weight, input and output priced apart.
+type TokenBudget struct {
+	InputTokensPer10000Weight  float64
+	OutputTokensPer10000Weight float64
+}
+
+// Concurrency caps requests in flight and prices the token budgets by weight; PoCBudget replaces Budget for the gateway-wide limits while the chain blocks requests.
 type Concurrency struct {
-	MaxRequests               int64
-	RequestsPer10000Weight    float64
-	PoCRequestsPer10000Weight float64
-}
-
-// RequestWindow is one congestion window's floor and starting size, counted in requests. See capacity.md, "The participant limiter: IOCW".
-type RequestWindow struct {
-	MinRequests     int64
-	InitialRequests int64
-}
-
-// HostWindows caps what one host may hold in flight: the input tokens it must prefill and the output tokens it may still produce.
-type HostWindows struct {
-	Input  RequestWindow
-	Output RequestWindow
+	MaxRequests int64
+	Budget      TokenBudget
+	PoCBudget   TokenBudget
 }
 
 // Congestion is the narrowing ladder and the latency slack a host is judged against.
@@ -93,7 +87,6 @@ type Limits struct {
 	MaxInputTokensInFlight           int64
 	AdmissionQueueWaitMS             int64
 	AdmissionQueuePerSlot            int64
-	HostWindows                      HostWindows
 	Congestion                       Congestion
 	HostCutoff                       HostCutoff
 	Access                           string
@@ -167,7 +160,6 @@ type HeightSync struct {
 	Enabled            bool
 	RequireSeed        bool
 	ChainOracle        bool
-	Heartbeat          bool
 	AnchorK            int64
 	AnchorSlots        int64
 	QuietSettleDelayMS int64

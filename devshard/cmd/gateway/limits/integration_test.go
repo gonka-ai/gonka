@@ -65,29 +65,14 @@ func TestGatewayConfigFromConfig_MapsPerModelCaps(t *testing.T) {
 
 // Test flow:
 //  1. Map `config.Defaults().Limits` through `ParticipantConfigFromLimits`.
-//  2. Assert the input and output pricing bounds match the configured host windows.
-//  3. Assert the fallback context and output token counts match the model length and token cap defaults.
-//  4. Assert the congestion factors, slack, failure threshold and breaker open durations all match the defaults.
+//  2. Assert the fallback context and output token counts match the model length and token cap defaults.
+//  3. Assert the congestion factors, slack, failure threshold and breaker open durations all match the defaults.
 func TestParticipantConfigFromLimits_MapsFieldsFromDefaults(t *testing.T) {
 	t.Parallel()
 	limits := config.Defaults().Limits
 
 	got := ParticipantConfigFromLimits(limits)
 
-	wantInput := RequestBounds{
-		Min:     limits.HostWindows.Input.MinRequests,
-		Initial: limits.HostWindows.Input.InitialRequests,
-	}
-	if got.Pricing.Input != wantInput {
-		t.Errorf("Pricing.Input = %+v, want %+v", got.Pricing.Input, wantInput)
-	}
-	wantOutput := RequestBounds{
-		Min:     limits.HostWindows.Output.MinRequests,
-		Initial: limits.HostWindows.Output.InitialRequests,
-	}
-	if got.Pricing.Output != wantOutput {
-		t.Errorf("Pricing.Output = %+v, want %+v", got.Pricing.Output, wantOutput)
-	}
 	if got.Pricing.FallbackContextTokens != limits.FallbackMaxModelLen {
 		t.Errorf("FallbackContextTokens = %d, want %d: prefill is counted in the tokens of the model's own context length",
 			got.Pricing.FallbackContextTokens, limits.FallbackMaxModelLen)
@@ -120,27 +105,21 @@ func TestParticipantConfigFromLimits_MapsFieldsFromDefaults(t *testing.T) {
 }
 
 // Test flow:
-//  1. Configure distinct input and output host windows, and a named model with its own context length, token cap and input window.
+//  1. Configure a named model with its own context length and token cap.
 //  2. Map the configuration through `ParticipantConfigFromConfig`.
-//  3. Assert the network pricing keeps the input and output bounds, not shared.
-//  4. Assert the model's own pricing carries its pinned context length, its own output cap as the fallback, and its own window.
+//  3. Assert the model's own pricing carries its pinned context length and its own output cap as the fallback.
 func TestParticipantConfigFromConfig_PricesEachModelFromItsOwnSettings(t *testing.T) {
 	t.Parallel()
-	namedContext, namedCap, namedInitial := int64(32_768), int64(1_024), int64(4)
+	namedContext, namedCap, namedDefault := int64(32_768), int64(1_024), int64(512)
 	configuration := config.Defaults()
-	configuration.Limits.HostWindows.Input = config.RequestWindow{MinRequests: 1, InitialRequests: 2}
-	configuration.Limits.HostWindows.Output = config.RequestWindow{MinRequests: 3, InitialRequests: 6}
 	if err := configuration.ResolveModels(map[string]config.ModelSettings{
-		"model-a": {MaxModelLen: &namedContext, MaxTokensCap: &namedCap, HostInputWindowInitialRequests: &namedInitial},
+		"model-a": {MaxModelLen: &namedContext, MaxTokensCap: &namedCap, DefaultMaxTokens: &namedDefault},
 	}); err != nil {
 		t.Fatalf("ResolveModels() = %v", err)
 	}
 
 	got := ParticipantConfigFromConfig(&configuration)
 
-	if got.Pricing.Input != (RequestBounds{Min: 1, Initial: 2}) || got.Pricing.Output != (RequestBounds{Min: 3, Initial: 6}) {
-		t.Errorf("network pricing = %+v / %+v, want {1 2} and {3 6}: prefill and decode have their own request counts", got.Pricing.Input, got.Pricing.Output)
-	}
 	own := got.ByModel["model-a"].Pricing
 	if own.ContextTokensByModel["model-a"] != namedContext {
 		t.Errorf("ByModel[model-a] context = %d, want %d: a model's own context length is what its prefill window counts in", own.ContextTokensByModel["model-a"], namedContext)
@@ -148,8 +127,28 @@ func TestParticipantConfigFromConfig_PricesEachModelFromItsOwnSettings(t *testin
 	if own.FallbackOutputTokens != namedCap {
 		t.Errorf("ByModel[model-a] output tokens = %d, want %d: a model's own output cap is what its decode window counts in", own.FallbackOutputTokens, namedCap)
 	}
-	if own.Input != (RequestBounds{Min: 1, Initial: namedInitial}) {
-		t.Errorf("ByModel[model-a].Input = %+v, want {Min:1 Initial:%d}", own.Input, namedInitial)
+}
+
+// Test flow:
+//  1. Configure a named model whose default `max_tokens` of 8192 is above its own token cap of 1024, and a gateway-wide default of 2048 above a cap of 512.
+//  2. Map the gateway-wide limits through `ParticipantConfigFromLimits` and the configuration through `ParticipantConfigFromConfig`.
+//  3. Assert the output fallback is the default on both, the larger of the two, because a request naming no budget is reserved at the default and the cap does not clamp it.
+func TestParticipantConfigPricesOutputAtTheDefaultWhenItIsAboveTheCap(t *testing.T) {
+	t.Parallel()
+	namedDefault, namedCap := int64(8_192), int64(1_024)
+	configuration := config.Defaults()
+	configuration.Limits.DefaultMaxTokens, configuration.Limits.MaxTokensCap = 2_048, 512
+	if err := configuration.ResolveModels(map[string]config.ModelSettings{
+		"model-a": {DefaultMaxTokens: &namedDefault, MaxTokensCap: &namedCap},
+	}); err != nil {
+		t.Fatalf("ResolveModels() = %v", err)
+	}
+
+	global := ParticipantConfigFromLimits(configuration.Limits).Pricing.FallbackOutputTokens
+	own := ParticipantConfigFromConfig(&configuration).ByModel["model-a"].Pricing.FallbackOutputTokens
+
+	if global != 2_048 || own != namedDefault {
+		t.Fatalf("output fallback = (%d, %d), want (2048, %d): the default a request without max_tokens is reserved at", global, own, namedDefault)
 	}
 }
 
@@ -168,7 +167,7 @@ func TestParticipantConfigFromConfig_ForgetsIdlePairsOnThePerfStalenessWindow(t 
 	if got.IdleEviction != 90*time.Second {
 		t.Fatalf("IdleEviction = %v, want 90s from perf_host_staleness_seconds", got.IdleEviction)
 	}
-	if got.Pricing.Input != ParticipantConfigFromLimits(configuration.Limits).Pricing.Input {
+	if got.Pricing.FallbackContextTokens != ParticipantConfigFromLimits(configuration.Limits).Pricing.FallbackContextTokens {
 		t.Fatal("ParticipantConfigFromConfig changed the windows it was only meant to add an eviction window to")
 	}
 }
@@ -177,10 +176,11 @@ func TestParticipantConfigFromConfig_ForgetsIdlePairsOnThePerfStalenessWindow(t 
 //  1. Build a `GatewayLimiter`, a `ParticipantLimiter` and a `Capacity`, all from the same default limits.
 //  2. Update `Capacity` with current and full chain weights for "modelA" and assert its scale factor is 0.8.
 //  3. Acquire and release one request on the gateway limiter under that scale factor.
-//  4. Acquire on the participant limiter up to its initial window size and assert every one is admitted.
+//  4. Acquire on the participant limiter requests of a 32nd of the fallback context and output cap, up to the window of a host without weight, and assert every one is admitted.
 //  5. Assert one more acquire beyond the window is refused.
 func TestCapacityGatewayParticipantLimiterComposeEndToEnd(t *testing.T) {
 	t.Parallel()
+	const admitted = 32
 	limits := config.Defaults().Limits
 	gatewayLimiter := NewGatewayLimiter(GatewayConfigFromLimits(limits))
 	participantLimiter := NewParticipantLimiter(ParticipantConfigFromLimits(limits), fixedNow(testEpoch))
@@ -202,13 +202,12 @@ func TestCapacityGatewayParticipantLimiterComposeEndToEnd(t *testing.T) {
 	modelCapacity := ModelCapacity{ScaleFactor: scale}
 
 	ctx := context.Background()
-	if err := gatewayLimiter.AcquireForModel(ctx, "modelA", 128, 0, modelCapacity); err != nil {
+	if err := gatewayLimiter.AcquireForModel(ctx, "modelA", TokenCost{Input: 128}, 0, modelCapacity); err != nil {
 		t.Fatalf("GatewayLimiter.AcquireForModel under cap = %v, want nil", err)
 	}
-	gatewayLimiter.ReleaseForModel("modelA", 128)
+	gatewayLimiter.ReleaseForModel("modelA", TokenCost{Input: 128})
 
-	request := TokenCost{Input: limits.FallbackMaxModelLen, Output: limits.MaxTokensCap}
-	admitted := limits.HostWindows.Input.InitialRequests
+	request := TokenCost{Input: limits.FallbackMaxModelLen / admitted, Output: limits.MaxTokensCap / admitted}
 	for i := range admitted {
 		if _, ok := participantLimiter.Acquire("hostA", "modelA", request); ok != AdmissionOpen {
 			t.Fatalf("ParticipantLimiter.Acquire call %d = %s, want open (the initial window fits %d of them)", i+1, ok, admitted)

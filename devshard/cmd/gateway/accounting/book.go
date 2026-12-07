@@ -21,6 +21,9 @@ type Book struct {
 	updatedAtUnsaved bool
 	updatedAt        time.Time
 	now              func() time.Time
+
+	limiterRejections map[limiterRejectionKey]uint64
+	rejectionsUnsaved bool
 }
 
 type escrowLedger struct {
@@ -42,6 +45,8 @@ type escrowLedger struct {
 	produced              map[uint32]uint64
 	firstContent          map[uint32]FirstContentTiming
 	firstContentBuckets   FirstContentBuckets
+	response              map[uint32]ResponseTiming
+	responseBuckets       ResponseBuckets
 	events                []protocolEvent
 	retired               bool
 
@@ -50,8 +55,8 @@ type escrowLedger struct {
 	inFlightReserved uint64
 	challengedCost   uint64
 
-	restoredLatest     uint64
-	restoredUnreplayed bool
+	replayAbove   uint64
+	replayPending bool
 }
 
 type serviceKey struct {
@@ -77,6 +82,8 @@ func newEscrowLedger(metadata EscrowMetadata) *escrowLedger {
 		produced:            make(map[uint32]uint64),
 		firstContent:        make(map[uint32]FirstContentTiming),
 		firstContentBuckets: make(FirstContentBuckets),
+		response:            make(map[uint32]ResponseTiming),
+		responseBuckets:     make(ResponseBuckets),
 	}
 }
 
@@ -88,6 +95,7 @@ type nonceRecord struct {
 	isCounted         bool
 	outputAdded       bool
 	firstContentTimed bool
+	responseTimed     bool
 	raced             bool
 	sealed            bool
 	usage             Usage
@@ -112,7 +120,7 @@ func NewBook(now func() time.Time) *Book {
 	if now == nil {
 		now = time.Now
 	}
-	return &Book{escrows: make(map[string]*escrowLedger), unsaved: make(map[string]struct{}), now: now}
+	return &Book{escrows: make(map[string]*escrowLedger), unsaved: make(map[string]struct{}), limiterRejections: make(map[limiterRejectionKey]uint64), now: now}
 }
 
 // Re-opening keeps the counters and pins the epoch at first sighting. See README.md, "How a nonce is classified".
@@ -133,7 +141,9 @@ func (b *Book) OpenEscrow(metadata EscrowMetadata) error {
 		b.touchLocked(metadata.EscrowID)
 		return nil
 	}
-	b.escrows[metadata.EscrowID] = newEscrowLedger(metadata)
+	opened := newEscrowLedger(metadata)
+	opened.replayPending = true
+	b.escrows[metadata.EscrowID] = opened
 	b.touchLocked(metadata.EscrowID)
 	return nil
 }
@@ -150,6 +160,7 @@ func (b *Book) ResetEpoch(epoch uint64) int {
 			cleared++
 		}
 	}
+	b.dropLimiterRejectionsLocked(func(rejected uint64) bool { return rejected == epoch })
 	return cleared
 }
 
@@ -191,16 +202,28 @@ func (b *Book) MoneyTotals(escrowID string) (MoneyTotals, bool) {
 	return totals, true
 }
 
-// TakeRestoredWatermark answers once per escrow restored at start-up the latest nonce its saved ledger held. See docs/accounting.md, "Storage".
-func (b *Book) TakeRestoredWatermark(escrowID string) (latestNonce uint64, restored bool) {
+// TakeReplayWatermark answers once per escrow the nonce above which its ledger lacks the composed diffs. See docs/accounting.md, "Storage".
+func (b *Book) TakeReplayWatermark(escrowID string) (above uint64, pending bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	escrow, known := b.escrows[escrowID]
-	if !known || !escrow.restoredUnreplayed {
+	if !known || !escrow.replayPending {
 		return 0, false
 	}
-	escrow.restoredUnreplayed = false
-	return escrow.restoredLatest, true
+	escrow.replayPending = false
+	return escrow.replayAbove, true
+}
+
+// RestoreReplayWatermark puts back a watermark a failed replay took, so the next sweep reads it again.
+func (b *Book) RestoreReplayWatermark(escrowID string, above uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	escrow, known := b.escrows[escrowID]
+	if !known || escrow.replayPending {
+		return
+	}
+	escrow.replayAbove = above
+	escrow.replayPending = true
 }
 
 func (b *Book) RecordValidation(escrowID string, validatorSlot uint32) error {
@@ -228,12 +251,26 @@ func (b *Book) RecordServiceNonce(escrowID string, nonce uint64, purpose Service
 	})
 }
 
-func (b *Book) RecordAppliedTimeout(escrowID string, nonce uint64) error {
+func (b *Book) RecordAppliedTimeout(escrowID string, nonce uint64, kind engine.TimeoutKind) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		escrow.timeouts[escrow.slotOf(nonce)]++
 		escrow.appendEvent(nonce, ProtocolTimeoutApplied, b.now())
+		escrow.settleAppliedTimeout(nonce, kind)
 		return nil
 	})
+}
+
+func (e *escrowLedger) settleAppliedTimeout(nonce uint64, kind engine.TimeoutKind) {
+	record, tracked := e.nonces[nonce]
+	if !tracked || record.timeoutAction == engine.TimeoutActionCompleted {
+		return
+	}
+	if kind != engine.TimeoutKindUnset {
+		record.timeoutKind = kind
+	}
+	record.timeoutAction = engine.TimeoutActionCompleted
+	record.timeoutReason = engine.TimeoutReasonNone
+	e.reclassify(nonce, record)
 }
 
 func (b *Book) RecordInvalidVerdict(escrowID string, nonce uint64) error {
@@ -284,6 +321,7 @@ func (b *Book) RecordRace(escrowID string, attempts []Attempt) error {
 			escrow.recordInputCount(attempt.Nonce, attempt.InputTokens, attempt.InputTokensSource)
 			escrow.addProduced(attempt.Nonce, record, attempt.OutputTokens)
 			escrow.addFirstContent(attempt.Nonce, record, attempt.FirstContentDelay)
+			escrow.addResponse(attempt.Nonce, record, attempt.ResponseDuration, attempt.OutputTokens)
 			escrow.reclassify(attempt.Nonce, record)
 			if record.sealed {
 				escrow.forgetSealed(attempt.Nonce)
@@ -296,6 +334,9 @@ func (b *Book) RecordRace(escrowID string, attempts []Attempt) error {
 func (b *Book) RecordTimeout(escrowID string, nonce uint64, kind engine.TimeoutKind, action engine.TimeoutAction, reason engine.TimeoutReason) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		record := escrow.record(nonce)
+		if record.timeoutAction == engine.TimeoutActionCompleted && action != engine.TimeoutActionCompleted {
+			return nil
+		}
 		if kind != engine.TimeoutKindUnset {
 			record.timeoutKind = kind
 		}

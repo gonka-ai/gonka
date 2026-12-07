@@ -6,13 +6,13 @@ Three limiters, each answering a different question.
 
 ## What it owns
 
-- **The gateway limiter** (`gateway.go`) — an admission queue in arrival order over concurrent requests and in-flight input tokens, per model, which a request that fits passes. Refuses with a typed rejection that names which cap turned the request away, so an operator is not left a wall of identical statuses.
+- **The gateway limiter** (`gateway.go`, `admission.go`) — an admission queue in arrival order over concurrent requests and in-flight input and output tokens, per model, which a request that fits passes. Refuses with a typed rejection that names which cap turned the request away, so an operator is not left a wall of identical statuses.
 - **The participant limiter** (`participant.go`, `pricing.go`, `window.go`, `host_state.go`, `reaction.go`, `report.go`, `congestion.go`) — two congestion windows per `{participant, model}` and a cut-off over them: one window over the input tokens an attempt must prefill, one over the output tokens it reserved. It narrows on host-attributable failures, missed deadlines and latency past the host's own best, widens on answers that arrive in time, and half-opens after a cut-off to admit one real request rather than waiting for a probe. `Acquire` hands back a lease that releases exactly what it took, exactly once.
 - **The capacity model** (`capacity.go`, `weights.go`) — scales the caps by the host weight the chain reports for each model, so a shard that has lost half its hosts admits proportionally less.
 
 ## Boundaries
 
-- **Zero means unlimited**, for both the concurrency cap and the token budget. With `max_concurrent_requests` at 0 (unset, it is 2 048), the effective cap comes from the per-10 000-weight rate instead.
+- **Zero means unlimited**, for both the request cap and the configured input-token budget. The weight-derived token bounds do not depend on either: they come from the per-10 000-weight budgets whatever `max_concurrent_requests` says.
 - **Only host-attributable verdicts move a window.** A model refusal or a burn-empty is what the model produced, not what the host failed to carry, and narrowing for it would penalise the wrong party. An empty answer is the host's: it narrows both windows, and one that left its nonce open narrows them harder and counts towards the cut-off.
 - **A busy host and a broken one are different answers.** Congestion narrows a window; a transport fault moves no window at all and counts towards the cut-off instead, because a host that cannot be reached is not a host with no room.
 - **A lease is the only way tokens come back.** `Acquire` returns the closure that releases exactly what it took and does so once; the package exposes no release keyed by participant, so nothing can give back what it never took.
@@ -20,15 +20,15 @@ Three limiters, each answering a different question.
 
 ## The gateway limiter's queue
 
-A request that no cap can ever admit — one asking for more input tokens than the model's whole budget — is refused immediately rather than queued, because waiting could not help it.
+A request that no cap can ever admit — one asking for more input tokens than the configured input ceiling — is refused immediately rather than queued, because waiting could not help it.
 
 Everything else queues in arrival order, and the queue is not a delay: a waiter is appended and the queue is swept in the same lock acquisition, so capacity that is already free is handed over at once. Sweeping **skips** a waiter its own model still cannot serve rather than stopping at it, so one saturated model does not block a different one behind it. A freed slot is given to the queue directly under the release's own lock, which is why an arriving request never overtakes a waiter the freed capacity serves.
 
-It is not first in, first out within a model, though: a waiter whose input tokens do not fit the model's token budget is passed by a smaller request of the same model, arriving or queued behind it, that does. Passing is what keeps the model's throughput up, so it stays, under a ceiling: once the model's head has been passed 64 times (`maxQueueHeadPasses`) or has waited half its admission wait (`queueHeadPatienceDivisor`), no request of that model passes it until it is admitted, so the head is blocked behind its own tokens only past that point and a large request is never starved by a stream of small ones (`gateway.go`, `passQueueHeadLocked` and `starvingLocked`).
+It is not first in, first out within a model, though: a waiter whose tokens do not fit the model's token budgets is passed by a smaller request of the same model, arriving or queued behind it, that does. Passing is what keeps the model's throughput up, so it stays, under a ceiling: once the model's head has been passed 64 times (`maxQueueHeadPasses`) or has waited half its admission wait (`queueHeadPatienceDivisor`), no request of that model passes it until it is admitted, so the head is blocked behind its own tokens only past that point and a large request is never starved by a stream of small ones (`gateway.go`, `passQueueHeadLocked` and `starvingLocked`).
 
 Two races at the end of a wait are resolved by whether the waiter is still in the queue. If it was promoted just as its deadline fired, the slot is already its own and it proceeds; if it was promoted for a caller whose context had already been cancelled, the slot is released again rather than leaked.
 
-`AdmissionQueuePerSlot` bounds the queue at that multiple of the model's own concurrency cap; past it the request is refused with `queue_depth` rather than joining a queue it cannot reach the front of within the wait budget.
+`AdmissionQueuePerSlot` bounds the queue at that multiple of each bound in force for the model: the request cap counted in queued requests, and each weight-derived token bound counted in the queued waiters' input or output tokens; past it the request is refused with `queue_depth` rather than joining a queue it cannot reach the front of within the wait budget.
 
 `MaxQueuedBytes` bounds the bodies the queue holds, across all models: a request that has to wait passes its body size to `AcquireForModel`, which adds it to the queue's byte total when the waiter is appended and takes it off wherever the waiter leaves the queue (admitted, timed out, cancelled), all under the limiter's lock. A request that would take the total past the cap is refused at once with `ErrQueuedBytesFull`, not a `*RateLimitError`, counted under `queue_bytes`; a queue already too deep is refused first, and a request that does not wait is never charged. Zero means unlimited here, though `max_queued_request_bytes` is validated to at least `filters.MaxBodyBytes`. `Reconfigure` replaces the cap, so the next request that starts waiting is judged against it and the waiters already queued stay.
 
@@ -36,15 +36,13 @@ Releasing leaves an idle model's counter in the map. Deleting it would cost an a
 
 ## How one model's cap is computed
 
-The configured maxima are **each model's own** budget, not a shared pool, and a per-model override *replaces* the configured maximum rather than narrowing it further.
+Each model is judged on its own three dimensions — requests in flight, input tokens in flight and reserved output tokens in flight — and a weight-derived token bound yields to a lone request.
 
-The concurrency cap is then derived one of three ways:
+See [`docs/capacity.md`](../docs/capacity.md), "The gateway limiter".
 
-- When a per-10 000-weight rate and a baseline weight are both present, the cap is `min(limit(currentWeight), limit(baselineWeight))` — the current weight must never lift the cap **above** the baseline-derived one — raised to the concurrency the hosts' own windows have already earned where that is larger, and never above the configured maximum.
-- When only the host windows report a concurrency, that is the cap, bounded the same way.
-- Otherwise the configured maximum is scaled by the capacity scale factor, rounded to nearest rather than floored, and never above the configured maximum itself.
+## Token budgets by weight
 
-The input-token cap only ever takes the last path.
+A host is admitted by the tokens it holds, not by how many requests. See [`docs/capacity.md`](../docs/capacity.md), "What a host's weight buys".
 
 ## What blames which window
 
@@ -76,9 +74,9 @@ A verdict is read once, into the tier it narrows by, the window it blames and wh
 
 - **Growth is judged on peak in-flight since the last adjustment, not the live count.** The engine releases an attempt's lease before it announces the attempt is done and reports its verdict afterwards, so a live read would see the tokens already given back and refuse to grow a window that was genuinely saturated. The peak is set when the tokens are taken and nothing can undo it, which makes the decision independent of which of the two runs first.
 - **Each window is judged and credited on its own.** A window widens only when its own peak reached half its own size, by the tokens its own dimension carried (`window.go`, `window.growIfEarned`).
-- **A window grows by one step per answer that used it** — one request of the model's worth of tokens, whatever the answer carried. A wide window earns the same rung as a narrow one and so takes proportionally longer to widen by half (`congestion.go`, `grownBy`).
+- **A window grows by one step per answer that used it**, whatever the answer carried: the output window by the model's output cap, the input window by that cap scaled by the input rate over the output rate (`pricing.go`, `inputStep`). A wide window earns the same rung as a narrow one and so takes proportionally longer to widen by half (`congestion.go`, `grownBy`).
 - **Nothing caps a window.** Where it stops is what the host's congestion signals say; the configuration names a floor and a starting size and no ceiling.
-- **A narrowing stops at `Min`, and never below one token.** A host a run of bad answers narrowed still takes one request of that model, and a half-open cut-off still admits exactly one probe.
+- **A narrowing stops at `Min`, which is at least one full request of the model.** A host a run of bad answers narrowed still takes one request of that model, and a half-open cut-off still admits exactly one probe.
 - **A narrowing restarts the peak of the window it applies to**, and only that one: the growth that follows has to be earned against the narrower window rather than credited to the width the host has just lost (`window.go`, `window.narrow`).
 
 ## The cut-off, the peek and the sweep
@@ -104,7 +102,7 @@ The volume follows the host count and the backoff, never the request rate. The p
 
 | Quantity | Definition |
 | --- | --- |
-| `weightConcurrencyLimit` | `floor(weight * per10000 / 10000)`, and 0 when either input is non-positive or not finite |
+| `tokensForWeight` | the tokens a weight buys at `per10000`, as [`docs/capacity.md`](../docs/capacity.md), "What a host's weight buys", rounds them, and 0 when either input is non-positive or not finite |
 | `scaleFactor` | `clamp(currentAvailable / full, 0, 1)`, and 1.0 when the baseline is non-positive |
 | `escrowWeight` | `Σ currentWeight[host] * hostShare[host]` over available hosts |
 | `availableShare` | the same sum with every weight taken as one |

@@ -84,16 +84,27 @@ func TestE2E_GatewayServesAroundAHostAnswering502(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start the three-host environment with every host answering HTTP 502.
-//  2. Send three completions that nobody can serve.
-//  3. Poll accounting until no participant holds a nonce unclassified, pending classification or in flight, which lands only past the refusal deadline.
-//  4. Assert no finding reports more nonces classified than the chain assigned.
+//  1. Start the three-host environment on persistent SQLite volumes and serve one completion, so the escrow is seeded past the first-inference floor gate: a stand that is broken from the start never gets a height anchor and spends no nonce at all.
+//  2. Restart every host on its own volume answering HTTP 502, and send three completions that nobody can serve.
+//  3. Poll accounting until more nonces are assigned than before the hosts broke and no participant holds a nonce unclassified, pending classification or in flight, which lands only past the refusal deadline.
+//  4. Assert nonce accounting balances and no finding reports more nonces classified than the chain assigned.
 func TestE2E_GatewayAccountsEveryNonceWhenEveryHostFails(t *testing.T) {
-	broken := brokenHost("502", "upstream connect error")
-	env, client := startGatewayEnv(t, e2eEnvOptions{
-		hostEnvOverrides: map[int]map[string]string{0: broken, 1: broken, 2: broken},
-	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	env, client := startGatewayEnv(t, e2eEnvOptions{hostVolumeNames: sqliteHostVolumeNames(t)})
+	testutil.RequireOpenAINonStreamingCompletion(t,
+		testutil.SendCompletionRaw(t, client, env.clientURL, "seed the escrow", testutil.AdminAPIKey))
+	seeded := testutil.WaitAccountingParticipants(t, client, env.statsURL, "",
+		func(resp testutil.AccountingParticipantsResponse) bool {
+			return testutil.AccountingDispositionTotal(resp) > 0
+		})
+	assignedBeforeBreak := testutil.AccountingAssignedTotal(seeded)
 
+	broken := brokenHost("502", "upstream connect error")
+	for slot := range e2eHostCount {
+		env.stopHost(ctx, t, slot)
+		env.hostControlURLs[slot] = containerURL(ctx, t, env.startHostWithEnv(ctx, t, slot, broken), "8080/tcp")
+	}
 	for request := range 3 {
 		resp := testutil.SendCompletionRaw(t, client, env.clientURL,
 			fmt.Sprintf("nobody can serve %d", request), testutil.AdminAPIKey)
@@ -102,7 +113,7 @@ func TestE2E_GatewayAccountsEveryNonceWhenEveryHostFails(t *testing.T) {
 
 	settled := testutil.WaitAccountingParticipants(t, client, env.statsURL, "",
 		func(resp testutil.AccountingParticipantsResponse) bool {
-			if testutil.AccountingAssignedTotal(resp) == 0 || testutil.AccountingDispositionTotal(resp) == 0 {
+			if testutil.AccountingAssignedTotal(resp) <= assignedBeforeBreak {
 				return false
 			}
 			for _, participant := range resp.Participants {
@@ -118,6 +129,7 @@ func TestE2E_GatewayAccountsEveryNonceWhenEveryHostFails(t *testing.T) {
 			participant.Participant, participant.AssignedNonces, participant.Dispositions,
 			participant.ServiceNonces, participant.TimeoutPending)
 	}
+	testutil.AssertNonceAccountingBalanced(t, settled)
 	if codes := gatewayFindings(t, client, env.statsURL); slices.Contains(codes, "ledger_overcounted") {
 		t.Errorf("findings %v report more nonces classified than the chain assigned", codes)
 	}

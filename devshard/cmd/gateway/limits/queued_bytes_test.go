@@ -25,7 +25,7 @@ func limiterHoldingItsOnlySlot(t *testing.T, cfg GatewayConfig) *GatewayLimiter 
 		cfg.AcquireWait = queuedBytesWait
 	}
 	limiter := NewGatewayLimiter(cfg)
-	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, 1, 0, fullScale()); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 1}, 0, fullScale()); err != nil {
 		t.Fatalf("the acquire that holds the only slot = %v, want admitted", err)
 	}
 	return limiter
@@ -33,7 +33,9 @@ func limiterHoldingItsOnlySlot(t *testing.T, cfg GatewayConfig) *GatewayLimiter 
 
 func queueBody(ctx context.Context, limiter *GatewayLimiter, bytes int64) <-chan error {
 	verdict := make(chan error, 1)
-	go func() { verdict <- limiter.AcquireForModel(ctx, queuedBytesModel, 1, bytes, fullScale()) }()
+	go func() {
+		verdict <- limiter.AcquireForModel(ctx, queuedBytesModel, TokenCost{Input: 1}, bytes, fullScale())
+	}()
 	return verdict
 }
 
@@ -129,14 +131,14 @@ func TestQueuedBytesAreGivenBackWhenAWaiterIsAdmitted(t *testing.T) {
 	limiter := limiterHoldingItsOnlySlot(t, GatewayConfig{MaxQueuedBytes: queuedBodyLimit * queuedBodyBytes})
 	waiting := fillQueueToItsByteBudget(t, limiter, context.Background())
 
-	limiter.ReleaseForModel(queuedBytesModel, 1)
+	limiter.ReleaseForModel(queuedBytesModel, TokenCost{Input: 1})
 	if err := verdictOf(t, waiting[0], "the first waiter"); err != nil {
 		t.Fatalf("the first waiter = %v, want admitted", err)
 	}
 	waitForQueuedBytes(t, limiter, (queuedBodyLimit-1)*queuedBodyBytes)
 
 	for i := 1; i < queuedBodyLimit; i++ {
-		limiter.ReleaseForModel(queuedBytesModel, 1)
+		limiter.ReleaseForModel(queuedBytesModel, TokenCost{Input: 1})
 		if err := verdictOf(t, waiting[i], "a later waiter"); err != nil {
 			t.Fatalf("waiter %d = %v, want admitted", i, err)
 		}
@@ -260,11 +262,48 @@ func TestARequestThatDoesNotWaitIsNotCharged(t *testing.T) {
 	t.Parallel()
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2, AcquireWait: queuedBytesWait, MaxQueuedBytes: queuedLargestBody})
 	for i := range 2 {
-		if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, 1, queuedLargestBody, fullScale()); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 1}, queuedLargestBody, fullScale()); err != nil {
 			t.Fatalf("acquire %d under a free cap = %v, want admitted", i, err)
 		}
 	}
 	if held := heldQueuedBytes(limiter); held != 0 {
 		t.Fatalf("queued bytes after two admitted requests = %d, want 0", held)
 	}
+}
+
+// Test flow:
+//  1. Create a limiter with a byte budget of one body and a capacity whose weight buys 1000 input and 500 output tokens, and acquire 600 input and 300 output tokens.
+//  2. Queue a body of 300 input and 300 output tokens, which the output-token bound makes wait, and wait for its bytes to be held.
+//  3. Acquire another such body; assert the byte budget refuses it with `ErrQueuedBytesFull`, not the output-token rate limit.
+//  4. Acquire 300 input and 200 output tokens with a body; assert both token bounds admit it without charging the queue.
+//  5. Cancel the waiter and assert the held bytes return to zero.
+func TestTheByteBudgetBoundsARequestTheTokenBoundsMadeWait(t *testing.T) {
+	t.Parallel()
+	limiter := NewGatewayLimiter(GatewayConfig{AcquireWait: queuedBytesWait, MaxQueuedBytes: queuedBodyBytes})
+	capacity := tokenWeightedCapacity()
+	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 600, Output: 300}, 0, capacity); err != nil {
+		t.Fatalf("the acquire that fills the output tokens = %v, want admitted", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting := TokenCost{Input: 300, Output: 300}
+	verdict := make(chan error, 1)
+	go func() { verdict <- limiter.AcquireForModel(ctx, queuedBytesModel, waiting, queuedBodyBytes, capacity) }()
+	waitForQueuedBytes(t, limiter, queuedBodyBytes)
+
+	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, waiting, queuedBodyBytes, capacity); !errors.Is(err, ErrQueuedBytesFull) {
+		t.Fatalf("a second body past the output tokens = %v, want ErrQueuedBytesFull", err)
+	}
+	if err := limiter.AcquireForModel(context.Background(), queuedBytesModel, TokenCost{Input: 300, Output: 200}, queuedBodyBytes, capacity); err != nil {
+		t.Fatalf("a body within both token bounds = %v, want admitted", err)
+	}
+	if held := heldQueuedBytes(limiter); held != queuedBodyBytes {
+		t.Fatalf("queued bytes after the admitted body = %d, want %d", held, queuedBodyBytes)
+	}
+
+	cancel()
+	if err := verdictOf(t, verdict, "the waiter on the output tokens"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled waiter = %v, want context.Canceled", err)
+	}
+	waitForQueuedBytes(t, limiter, 0)
 }

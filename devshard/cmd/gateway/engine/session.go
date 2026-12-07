@@ -63,7 +63,7 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 		Kind:          TimeoutKind(result.Reason),
 		Detail:        result.DetailReason,
 		Skipped:       result.Outcome == user.TimeoutOutcomeSkipped,
-		Unjudged:      result.Outcome == user.TimeoutOutcomeVoteCollectionFailed,
+		Unjudged:      s.timeoutVoteUnjudged(result),
 		VerifyRejects: result.VerifyRejects,
 		Completeness:  step.Proof.completeness(),
 	}
@@ -71,6 +71,23 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 		return vote, nil
 	}
 	return vote, err
+}
+
+// timeoutVoteUnjudged reports whether the group never weighed the vote. A
+// failed collection is never the group's answer. A short vote is the group's
+// answer on the wall clock, but under the header clock
+// (HeightsyncTimeoutClock) it can also mean the verifiers' feeds were behind
+// — feed_behind or not-due rejects after AnswerWait — so the payload is kept
+// and the vote retried once the clocks can align. A diff that landed without
+// the timeout is the group's answer on either clock.
+func (s *SessionTimeouts) timeoutVoteUnjudged(result user.TimeoutResult) bool {
+	if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+		return true
+	}
+	if result.Outcome != user.TimeoutOutcomeInsufficientVotes || s.machine == nil {
+		return false
+	}
+	return s.machine.Config().HeightsyncTimeoutClock
 }
 
 func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result user.TimeoutResult, deferred, handoff bool, err error) {

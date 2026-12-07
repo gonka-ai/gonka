@@ -5,8 +5,10 @@ type Tunables struct {
 	DefaultMaxTokens                       *int64   `json:"default_max_tokens,omitempty"`
 	MaxTokensCap                           *int64   `json:"max_tokens_cap,omitempty"`
 	MaxConcurrentRequests                  *int64   `json:"max_concurrent_requests,omitempty"`
-	MaxConcurrentRequestsPer10000Weight    *float64 `json:"max_concurrent_requests_per_10000_weight,omitempty"`
-	PoCMaxConcurrentRequestsPer10000Weight *float64 `json:"poc_max_concurrent_requests_per_10000_weight,omitempty"`
+	InputTokensPer10000Weight              *float64 `json:"input_tokens_per_10000_weight,omitempty"`
+	OutputTokensPer10000Weight             *float64 `json:"output_tokens_per_10000_weight,omitempty"`
+	PoCInputTokensPer10000Weight           *float64 `json:"poc_input_tokens_per_10000_weight,omitempty"`
+	PoCOutputTokensPer10000Weight          *float64 `json:"poc_output_tokens_per_10000_weight,omitempty"`
 	MaxInputTokensInFlight                 *int64   `json:"max_input_tokens_in_flight,omitempty"`
 	AdmissionQueueWaitMS                   *int64   `json:"admission_queue_wait_ms,omitempty"`
 	AdmissionQueuePerSlot                  *int64   `json:"admission_queue_per_slot,omitempty"`

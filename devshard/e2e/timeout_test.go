@@ -110,17 +110,29 @@ func slotMisses(t *testing.T, client *http.Client, escrowURL string, slot uint64
 }
 
 // Test flow:
-//  1. Start the default three-host environment on the short-deadline chain config and stop slot 1.
+//  1. Start the default three-host environment on the short-deadline chain config, with persistent SQLite volumes so a restarted host keeps its store, and stop slot 1.
 //  2. Send non-streaming completions through the gateway and assert the remaining hosts serve them.
 //  3. Wait for the escrow-bound refusal deadline and assert an inference executed by slot 1 becomes timed out.
 //  4. Read a live host's stored diffs and assert a MsgTimeoutInference for it was applied with threshold-sufficient votes from the other slots.
 //  5. Assert the escrow state marks slot 1 as missed.
-//  6. Restart slot 1, continue the session, and finalize successfully.
+//  6. Restart slot 1 on its own volume, continue the session, and finalize successfully. A host that comes back with an empty store is host_storage_loss_test.go's case.
 func TestE2E_TimeoutProtocolEndToEnd(t *testing.T) {
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
+			runE2ETimeoutProtocol(t, header)
+		})
+	}
+}
+
+func runE2ETimeoutProtocol(t *testing.T, header bool) {
 	const unavailableSlot = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
-	env, client := startGatewayEnv(t, timeoutProtocolEnvOptions())
+	opts := withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header)
+	opts.hostVolumeNames = sqliteHostVolumeNames(t)
+	env, client := startGatewayEnv(t, opts)
+	requireHostTimeoutClock(t, client, env, header)
 	require.Equal(t, uint64(timeoutProtocolRefusalSeconds), testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "RefusalTimeout"),
 		"timeout protocol should use the escrow-bound refusal timeout")
 	env.stopHost(ctx, t, unavailableSlot)
@@ -157,15 +169,25 @@ func TestE2E_TimeoutProtocolEndToEnd(t *testing.T) {
 //  4. Assert the timeout transaction is persisted with TIMEOUT_REASON_EXECUTION and threshold-sufficient votes, and slot 1 is marked missed.
 //  5. Restart slot 1 without the hang, continue the session, and finalize.
 func TestE2E_ExecutionTimeoutProtocolEndToEnd(t *testing.T) {
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
+			runE2EExecutionTimeoutProtocol(t, header)
+		})
+	}
+}
+
+func runE2EExecutionTimeoutProtocol(t *testing.T, header bool) {
 	const executorSlot = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
-	opts := timeoutProtocolEnvOptions()
+	opts := withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header)
 	opts.hostVolumeNames = sqliteHostVolumeNames(t)
 	opts.hostEnvOverrides = map[int]map[string]string{
 		executorSlot: {stubExecutionHangEnv: "true"},
 	}
 	env, client := startGatewayEnv(t, opts)
+	requireHostTimeoutClock(t, client, env, header)
 	require.Equal(t, uint64(timeoutProtocolExecutionSeconds), testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "ExecutionTimeout"),
 		"timeout protocol should use the escrow-bound execution timeout")
 
@@ -205,18 +227,61 @@ func TestE2E_ExecutionTimeoutProtocolEndToEnd(t *testing.T) {
 //  2. Send one completion, so no host is left to fail over to.
 //  3. Assert the client sees 5xx within a minute, not a truncated 200 and not a header timeout.
 func TestE2E_AllHostsExecutionHangSurfaces5xx(t *testing.T) {
-	hang := map[string]string{stubExecutionHangEnv: "true"}
-	opts := timeoutProtocolEnvOptions()
-	opts.hostEnvOverrides = map[int]map[string]string{
-		0: hang,
-		1: hang,
-		2: hang,
-	}
-	env, client := startGatewayEnv(t, opts)
-	client.Timeout = allHostsHangAnswerWithin
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			t.Parallel()
+			hang := map[string]string{stubExecutionHangEnv: "true"}
+			opts := withHeightsyncTimeoutClock(timeoutProtocolEnvOptions(), header)
+			opts.hostEnvOverrides = map[int]map[string]string{
+				0: hang,
+				1: hang,
+				2: hang,
+			}
+			env, client := startGatewayEnv(t, opts)
+			requireHostTimeoutClock(t, client, env, header)
+			client.Timeout = allHostsHangAnswerWithin
 
-	response := testutil.SendCompletionRaw(t, client, env.clientURL, "all hosts execution hang", testutil.AdminAPIKey)
-	testutil.LogRawResponse(t, "all hosts execution hang", response)
-	require.GreaterOrEqual(t, response.StatusCode, http.StatusInternalServerError,
-		"with every slot hung the gateway must surface 5xx, not a truncated 200: %s", response.Body)
+			response := testutil.SendCompletionRaw(t, client, env.clientURL, "all hosts execution hang", testutil.AdminAPIKey)
+			testutil.LogRawResponse(t, "all hosts execution hang", response)
+			require.GreaterOrEqual(t, response.StatusCode, http.StatusInternalServerError,
+				"with every slot hung the gateway must surface 5xx, not a truncated 200: %s", response.Body)
+		})
+	}
+}
+
+func timeoutClockSubtest(header bool) string {
+	if header {
+		return "header"
+	}
+	return "legacy"
+}
+
+// withHeightsyncTimeoutClock turns the escrow and every host onto the stamp
+// clock. False leaves both on the legacy wall, which is the process default.
+func withHeightsyncTimeoutClock(opts e2eEnvOptions, header bool) e2eEnvOptions {
+	if !header {
+		return opts
+	}
+	mockChainEnv := make(map[string]string, len(opts.mockChainEnv)+1)
+	for k, v := range opts.mockChainEnv {
+		mockChainEnv[k] = v
+	}
+	mockChainEnv["MOCK_CHAIN_HEIGHTSYNC_TIMEOUT_CLOCK"] = "true"
+	hostEnv := make(map[string]string, len(opts.hostEnv)+1)
+	for k, v := range opts.hostEnv {
+		hostEnv[k] = v
+	}
+	hostEnv["DEVSHARD_HEIGHTSYNC_TIMEOUT_CLOCK"] = "true"
+	opts.mockChainEnv = mockChainEnv
+	opts.hostEnv = hostEnv
+	return opts
+}
+
+func requireHostTimeoutClock(t *testing.T, client *http.Client, env *e2eEnv, header bool) {
+	t.Helper()
+	for slotID, hostURL := range env.hostControlURLs {
+		body := testutil.GetJSON(t, client, hostURL+e2eHostRoutePrefix+"/debug/timeout-clock")
+		require.Equal(t, header, body["heightsync_timeout_clock"] == true,
+			"host slot %d clock must match the escrow", slotID)
+	}
 }

@@ -42,7 +42,13 @@ The schedule's lane holds an escrow through `holdForSweep`, on published and dra
 
 ## Votes
 
-Execution and refusal votes are posted by the process schedule (`cmd/gateway/timeouts`) at their mark. Opening a session registers every `Started` record; a confirm hands a refusal to an execution; a finish or a timeout cancels both. `SweepBeforeFinalize` flushes the due votes of an escrow about to finalize, one budget per attempt, and skips an escrow that has left the active phase. An unvoteable nonce is not retried. A tick does not select votes.
+Execution and refusal votes are posted by the process schedule (`cmd/gateway/timeouts`) once the session's deadline has passed (`user.Session.TimeoutDeadline`: the wall clock, or with `HeightsyncTimeoutClock` the wall clock against the block time of the record's stamp). They do not wait for the floor to reach a mark. Opening a session registers every `Started` record; a confirm hands a refusal to an execution; a finish or a timeout cancels both. `SweepBeforeFinalize` flushes the due votes of an escrow about to finalize, one budget per attempt, and skips an escrow that has left the active phase. An unvoteable nonce is not retried. A tick does not select votes. A run that finds its vote not due waits for that deadline (`timeout_lane.go`, `ExecutionRun`, `RefusalRun`).
+
+## The first-inference floor gate
+
+A session at `v7` or later (`types.StartRequiresFloor`) rejects a `MsgStartInference` while its height floor is empty. `WithChatFloorGate`, which the serving factory passes when height sync is on, makes the handle of such a session hold its first inference until `user.Session.HeightSeedStatus` is `ok`: the floor has a block time, half the participants have acked, and that time is within two heartbeat intervals. After the first start commits the gate stays open. An older version, a read-only session and a gateway with height sync off are never held.
+
+Routing reads the gate without blocking and ranks a closed escrow behind every open one (`scheduler/floor_gate.go`). Only a pick that lands on a closed escrow waits, in `user.Session.WaitFloorChat`, which sends one refresh span for an empty or stale floor; this is what reopens it. The gate is installed only while height sync, and so the heartbeat, is on. A wait that does not open answers the request 503 with `Retry-After` of five seconds and the gate's code in the devshard error header. The warmup waits in `user.Session.WaitFloorWarmup`, which outlasts the thirty-second bootstrap budget, and does not probe an escrow whose floor never opened.
 
 ## Reading an escrow's open records
 

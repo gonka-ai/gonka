@@ -8,6 +8,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/journal"
+	"devshard/cmd/gateway/limits"
 )
 
 type refusalWriter struct {
@@ -44,7 +45,7 @@ func (refuser refusalWriter) write(w http.ResponseWriter, err error) {
 	refuser.server.writeErrorFor(w, err)
 }
 
-func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
+func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error, cost limits.TokenCost) {
 	clientGone := errors.Is(err, context.Canceled)
 	if clientGone && errors.Is(context.Cause(refuser.request.Context()), errGatewayStopping) {
 		refuser.server.writeErrorForModel(w, err, refuser.model)
@@ -54,11 +55,10 @@ func (refuser refusalWriter) atLimiter(w http.ResponseWriter, err error) {
 	if clientGone {
 		status = statusClientClosedRequest
 	}
-	if label, limited := limiterRefusal(err); limited {
-		if refuser.server.rejections != nil {
-			refuser.server.rejections.Rejected(refuser.model, label)
-		}
-		refuser.logThrottled(label, status)
+	if _, limited := limiterRefusal(err); limited {
+		line := refuser.line(status)
+		line.InputTokens, line.OutputTokens = cost.Input, cost.Output
+		refuser.server.bookLimiterRefusal(err, line)
 	} else {
 		refuser.logRefused(err, status)
 	}
@@ -73,12 +73,6 @@ func (refuser refusalWriter) line(status int) journal.RequestLine {
 	return journal.RequestLine{
 		RequestID: refuser.requestID, TraceID: traceIDOf(refuser.request.Context()), Model: refuser.model, APIKeyID: refuser.caller, Shape: refuser.shape, NormalizeTime: refuser.normalizeTime, Status: status,
 	}
-}
-
-func (refuser refusalWriter) logThrottled(label string, status int) {
-	line := refuser.line(status)
-	line.LimiterReason = label
-	refuser.server.events.RequestThrottled(line)
 }
 
 func (refuser refusalWriter) logRefused(err error, status int) {

@@ -15,7 +15,6 @@ import (
 
 const (
 	floorChainID          = "fake-chain"
-	floorBlockTimeSecond  = 1
 	floorBlockHashMarker  = 0xaa
 	floorClockEpochSecond = 1_000_000
 	floorHeartbeatCadence = 10
@@ -27,7 +26,12 @@ const (
 type floorOracle struct{ height atomic.Int64 }
 
 func (o *floorOracle) Latest(context.Context) (*blocks.Header, error) {
-	return blocks.HashOnlyHeader(o.height.Load(), time.Unix(floorBlockTimeSecond, 0).UTC(), floorChainID, []byte{floorBlockHashMarker}), nil
+	// Block time is height*HeightClockBlockMs, matching the testutil.HeightClock
+	// map the fixtures fall back to: acks carry it, floor times advance one
+	// second per height, and raising the floor by N heights covers N seconds of
+	// timeout window. A fixed fake time would freeze the carried floor clock.
+	h := o.height.Load()
+	return blocks.HashOnlyHeader(h, time.UnixMilli(h*testutil.HeightClockBlockMs).UTC(), floorChainID, []byte{floorBlockHashMarker}), nil
 }
 
 func (o *floorOracle) At(ctx context.Context, _ int64) (*blocks.Header, error) { return o.Latest(ctx) }

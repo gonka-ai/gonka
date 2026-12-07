@@ -299,10 +299,10 @@ func TestLegacyResponsesThroughProxyRespectReceiveLimit(t *testing.T) {
 			mux := http.NewServeMux()
 			pattern, handler := rpcpbconnect.NewSessionServiceHandler(legacyMempoolRPC{count: count})
 			mux.Handle(pattern, handler)
-			mux.HandleFunc("/devshard/v6/sessions/escrow/mempool", func(w http.ResponseWriter, _ *http.Request) {
+			mux.HandleFunc(DefaultRoutePrefix()+"/sessions/escrow/mempool", func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"txs":[%s]}`, entries)
 			})
-			mux.HandleFunc("/devshard/v6/sessions/escrow/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+			mux.HandleFunc(DefaultRoutePrefix()+"/sessions/escrow/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"nonce":7,"receipt":"cmVjZWlwdA==","mempool":[%s]}`, strings.Repeat(`"GgA=",`, count-1)+`"GgA="`)
 			})

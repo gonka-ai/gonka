@@ -52,7 +52,7 @@ func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint6
 
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,

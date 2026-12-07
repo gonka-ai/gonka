@@ -115,7 +115,7 @@ func TestACacheHitWritesTheShortRecord(t *testing.T) {
 // Test flow:
 //  1. Start a harness whose limiter refuses with a "too many concurrent requests" reason.
 //  2. Send one chat completion.
-//  3. Assert the flushed line logs the refusal at warn with the reason mapped to `concurrent_requests`.
+//  3. Assert the flushed line logs the refusal at warn with the reason mapped to `concurrent_requests` and the input tokens and reserved output tokens of the request it turned away.
 func TestALimiterRefusalIsLoggedWithTheCapItHit(t *testing.T) {
 	logged := logcapture.Install(t)
 	live := newHarness(t)
@@ -125,7 +125,8 @@ func TestALimiterRefusalIsLoggedWithTheCapItHit(t *testing.T) {
 	live.events.Flush()
 
 	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "gateway limiter turned a request away", Fields: []any{
-		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "status", http.StatusTooManyRequests, "reason", "concurrent_requests", "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
+		"request", "request-1", "model", "qwen", "api_key_id", callerAnonymous, "status", http.StatusTooManyRequests, "reason", "concurrent_requests",
+		"input_tokens", int64(33), "output_tokens", int64(4096), "messages", 1, "nodes", 5, "max_members", 2, "tools", 0, "normalize_us", int64(0),
 	}})
 }
 

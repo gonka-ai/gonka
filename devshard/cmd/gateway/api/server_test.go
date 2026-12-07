@@ -166,16 +166,17 @@ func (e *fakeEngine) Run(ctx context.Context, request engine.Request, client io.
 }
 
 type countingLimiter struct {
-	acquires  atomic.Int64
-	releases  atomic.Int64
-	tokens    atomic.Int64
-	acquired  atomic.Int64
-	bodies    atomic.Int64
-	err       error
-	onAcquire func()
+	acquires         atomic.Int64
+	releases         atomic.Int64
+	tokens           atomic.Int64
+	acquired         atomic.Int64
+	lastOutputTokens atomic.Int64
+	bodies           atomic.Int64
+	err              error
+	onAcquire        func()
 }
 
-func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, inputTokens, bodyBytes int64, _ limits.ModelCapacity) error {
+func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, cost limits.TokenCost, bodyBytes int64, _ limits.ModelCapacity) error {
 	l.bodies.Store(bodyBytes)
 	if l.err != nil {
 		return l.err
@@ -184,15 +185,20 @@ func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, inputToke
 		l.onAcquire()
 	}
 	l.acquires.Add(1)
-	l.tokens.Add(inputTokens)
-	l.acquired.Add(inputTokens)
+	l.tokens.Add(cost.Input)
+	l.acquired.Add(cost.Input)
+	l.lastOutputTokens.Store(cost.Output)
 	return nil
 }
 
-func (l *countingLimiter) ReleaseForModel(_ string, inputTokens int64) {
+func (l *countingLimiter) ReleaseForModel(_ string, cost limits.TokenCost) {
 	l.releases.Add(1)
-	l.tokens.Add(-inputTokens)
+	l.tokens.Add(-cost.Input)
 }
+
+func (l *countingLimiter) Snapshot() limits.LimiterSnapshot { return limits.LimiterSnapshot{} }
+
+func (l *countingLimiter) Caps(string, limits.ModelCapacity) limits.Caps { return limits.Caps{} }
 
 type fakeCapacity struct{ capacity limits.ModelCapacity }
 
@@ -465,6 +471,7 @@ type harness struct {
 	filters     *fakeModelFilters
 	telemetry   *fakeTelemetry
 	rejections  *spyRejections
+	limiterBook *spyLimiterBook
 	hosts       *fakeHosts
 	events      *journal.Journal
 	comparisons atomic.Int64
@@ -484,14 +491,15 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 	}
 
 	live := &harness{
-		config:     config.NewHolder(&configuration),
-		escrows:    &fakeRegistry{models: []string{"qwen"}, sessions: map[string]registry.EscrowSession{}, busy: map[string]bool{}},
-		inference:  &fakeEngine{reply: `{"id":"resp","choices":[]}`, outcome: engine.RaceOutcome{EscrowID: "7", Succeeded: true}},
-		limiter:    &countingLimiter{},
-		rejections: &spyRejections{},
-		cached:     &spyCacheResults{},
-		capacity:   &fakeCapacity{capacity: limits.ModelCapacity{ScaleFactor: 1}},
-		snapshots:  &fixedSnapshots{},
+		config:      config.NewHolder(&configuration),
+		escrows:     &fakeRegistry{models: []string{"qwen"}, sessions: map[string]registry.EscrowSession{}, busy: map[string]bool{}},
+		inference:   &fakeEngine{reply: `{"id":"resp","choices":[]}`, outcome: engine.RaceOutcome{EscrowID: "7", Succeeded: true}},
+		limiter:     &countingLimiter{},
+		rejections:  &spyRejections{},
+		limiterBook: &spyLimiterBook{},
+		cached:      &spyCacheResults{},
+		capacity:    &fakeCapacity{capacity: limits.ModelCapacity{ScaleFactor: 1}},
+		snapshots:   &fixedSnapshots{},
 		control: &fakeControl{devshards: []store.DevshardRecord{
 			{EscrowID: "7", Model: "qwen", Active: false},
 			{EscrowID: "9", Model: "qwen", Active: true},
@@ -524,6 +532,7 @@ func newHarness(t *testing.T, tune ...func(*config.Config)) *harness {
 		HostWindows:  fakeHostWindows{hosts: live.hosts},
 		Telemetry:    live.telemetry,
 		Rejections:   live.rejections,
+		LimiterBook:  live.limiterBook,
 		CacheResults: live.cached,
 		Journal:      live.events,
 		StorageDir:   storageDir,
@@ -678,6 +687,9 @@ func TestEveryRouteAnswersItsDocumentedStatus(t *testing.T) {
 		{name: "debug heightsync", method: http.MethodGet, target: "/v1/debug/heightsync", headers: adminHeaders(), want: http.StatusOK},
 		{name: "debug heightsync wrong method", method: http.MethodPost, target: "/v1/debug/heightsync", headers: adminHeaders(), want: http.StatusMethodNotAllowed},
 		{name: "debug heightsync without the admin key", method: http.MethodGet, target: "/v1/debug/heightsync", want: http.StatusUnauthorized},
+		{name: "debug timeout clock", method: http.MethodGet, target: "/v1/debug/timeout-clock", headers: adminHeaders(), want: http.StatusOK},
+		{name: "debug timeout clock wrong method", method: http.MethodPost, target: "/v1/debug/timeout-clock", headers: adminHeaders(), want: http.StatusMethodNotAllowed},
+		{name: "debug timeout clock without the admin key", method: http.MethodGet, target: "/v1/debug/timeout-clock", want: http.StatusUnauthorized},
 
 		{name: "unmatched path", method: http.MethodGet, target: "/favicon.ico", want: http.StatusNotFound},
 	}
@@ -834,6 +846,25 @@ func (s *spyRejections) reasons() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.seen...)
+}
+
+type spyLimiterBook struct {
+	mu     sync.Mutex
+	booked []string
+}
+
+func (s *spyLimiterBook) RecordLimiterRejection(epoch uint64, model, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.booked = append(s.booked, fmt.Sprintf("%d/%s/%s", epoch, model, reason))
+}
+
+func (s *spyLimiterBook) LimiterRejectionsFor(uint64, string) map[string]uint64 { return nil }
+
+func (s *spyLimiterBook) entries() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.booked...)
 }
 
 // fakeHosts stands in for the performance tracker and the participant limiter at once.

@@ -145,3 +145,11 @@ const (
 	refusalChainStale         = "chain_stale"
 	refusalOther              = "other"
 )
+
+// Which side of /v1/admin/capacity sets a model's headroom.
+type headroomSource string
+
+const (
+	headroomBoundByGateway headroomSource = "gateway"
+	headroomBoundByHosts   headroomSource = "hosts"
+)

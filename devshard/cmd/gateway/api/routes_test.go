@@ -23,7 +23,6 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/transport"
-	"devshard/types"
 )
 
 // Test flow:
@@ -576,7 +575,8 @@ func TestTheStatusReportsTheSessionVersion(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status: got %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), `"session_version":"`+types.EffectiveStateRootAndProtocolVersion+`"`) {
+	sessionVersion := machine.SnapshotStateNoInferences().StateRootAndProtocolVersion
+	if !strings.Contains(recorder.Body.String(), `"session_version":"`+sessionVersion+`"`) {
 		t.Fatalf("the status carries no session version: %s", recorder.Body.String())
 	}
 }
@@ -599,7 +599,7 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		Mode      string `json:"mode"`
 		PoCMode   string `json:"poc_mode"`
 		Devshards []struct {
-			Config map[string]uint64 `json:"config"`
+			Config map[string]any `json:"config"`
 		} `json:"devshards"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &reported); err != nil {
@@ -609,17 +609,18 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		t.Fatalf("mode = %q, poc_mode = %q, want gateway, relaxed", reported.Mode, reported.PoCMode)
 	}
 	sessionConfig := machine.Config()
-	want := map[string]uint64{
-		"refusal_timeout":              uint64(sessionConfig.RefusalTimeout),
-		"execution_timeout":            uint64(sessionConfig.ExecutionTimeout),
-		"token_price":                  sessionConfig.TokenPrice,
-		"create_devshard_fee":          sessionConfig.CreateDevshardFee,
-		"fee_per_nonce":                sessionConfig.FeePerNonce,
-		"vote_threshold":               uint64(sessionConfig.VoteThreshold),
-		"validation_rate":              uint64(sessionConfig.ValidationRate),
-		"inference_seal_grace_nonces":  uint64(sessionConfig.InferenceSealGraceNonces),
-		"inference_seal_grace_seconds": uint64(sessionConfig.InferenceSealGraceSeconds),
-		"auto_seal_every_n_nonces":     uint64(sessionConfig.AutoSealEveryNNonces),
+	want := map[string]any{
+		"refusal_timeout":              float64(sessionConfig.RefusalTimeout),
+		"execution_timeout":            float64(sessionConfig.ExecutionTimeout),
+		"token_price":                  float64(sessionConfig.TokenPrice),
+		"create_devshard_fee":          float64(sessionConfig.CreateDevshardFee),
+		"fee_per_nonce":                float64(sessionConfig.FeePerNonce),
+		"vote_threshold":               float64(sessionConfig.VoteThreshold),
+		"validation_rate":              float64(sessionConfig.ValidationRate),
+		"inference_seal_grace_nonces":  float64(sessionConfig.InferenceSealGraceNonces),
+		"inference_seal_grace_seconds": float64(sessionConfig.InferenceSealGraceSeconds),
+		"auto_seal_every_n_nonces":     float64(sessionConfig.AutoSealEveryNNonces),
+		"heightsync_timeout_clock":     sessionConfig.HeightsyncTimeoutClock,
 	}
 	if len(reported.Devshards) != 1 || !maps.Equal(reported.Devshards[0].Config, want) {
 		t.Fatalf("devshards = %+v, want one escrow with config %v", reported.Devshards, want)
@@ -695,6 +696,38 @@ func TestALimiterRejectionNamesTheCapItHit(t *testing.T) {
 	}
 	if live.rejections.model != "qwen" {
 		t.Errorf("model = %q, want the model that was turned away", live.rejections.model)
+	}
+}
+
+// Test flow:
+//  1. Give the snapshot an effective epoch of 12 and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of exactly one rejection in epoch 12, for the model and with the reason that turned the request away.
+func TestALimiterRejectionIsBookedAgainstTheEpochItHappenedIn(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EffectiveEpochIndex = 12
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "12/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 12", booked)
+	}
+}
+
+// Test flow:
+//  1. Give the snapshot a chain epoch of 7 and no effective epoch, and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of the rejection in epoch 7.
+func TestALimiterRejectionWithoutAnEffectiveEpochIsBookedAgainstTheChainEpoch(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EpochIndex = 7
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "7/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 7", booked)
 	}
 }
 

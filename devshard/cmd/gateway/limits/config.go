@@ -44,16 +44,11 @@ func ParticipantConfigFromLimits(l config.Limits) ParticipantConfig {
 
 func windowPricingOf(limitsConfig config.Limits) WindowPricing {
 	return WindowPricing{
-		Input:                     requestBoundsOf(limitsConfig.HostWindows.Input),
-		Output:                    requestBoundsOf(limitsConfig.HostWindows.Output),
-		ConcurrencyPer10000Weight: limitsConfig.Concurrency.RequestsPer10000Weight,
-		FallbackContextTokens:     limitsConfig.FallbackMaxModelLen,
-		FallbackOutputTokens:      limitsConfig.MaxTokensCap,
+		InputTokensPer10000Weight:  limitsConfig.Concurrency.Budget.InputTokensPer10000Weight,
+		OutputTokensPer10000Weight: limitsConfig.Concurrency.Budget.OutputTokensPer10000Weight,
+		FallbackContextTokens:      limitsConfig.FallbackMaxModelLen,
+		FallbackOutputTokens:       max(limitsConfig.MaxTokensCap, limitsConfig.DefaultMaxTokens),
 	}
-}
-
-func requestBoundsOf(window config.RequestWindow) RequestBounds {
-	return RequestBounds{Min: window.MinRequests, Initial: window.InitialRequests}
 }
 
 // ParticipantConfigFromConfig takes the idle window from perf_host_staleness_seconds and gives every named model the configuration its own settings resolve to. See capacity.md, "Nothing here is persisted".
