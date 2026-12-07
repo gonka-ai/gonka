@@ -12,6 +12,10 @@ import (
 	"golang.org/x/crypto/sha3"
 )
 
+// aggregatedSignatureLen is the length of the final group key validation
+// signature, a compressed G1 point.
+const aggregatedSignatureLen = 48
+
 func (k Keeper) LogInfo(msg string, keyvals ...interface{}) {
 	k.Logger().Info(msg, append(keyvals, "subsystem", "BLS")...)
 }
@@ -41,8 +45,11 @@ func (ms msgServer) SubmitGroupKeyValidationSignature(goCtx context.Context, msg
 
 	previousEpochId := msg.NewEpochId - 1
 
-	// Get the new epoch's BLS data to get the group public key being validated
-	newEpochBLSData, err := ms.GetEpochBLSData(ctx, msg.NewEpochId)
+	// Get the new epoch's BLS data to get the group public key being validated.
+	// This handler uses the phase, the participants, the slot public keys, and
+	// the group public keys. All of them are on the base record, so neither
+	// epoch's dealer parts, submissions, or complaints are read.
+	newEpochBLSData, err := ms.GetEpochBLSDataBase(ctx, msg.NewEpochId)
 	if err != nil {
 		ms.Keeper.LogError("Failed to get new epoch BLS data", "new_epoch_id", msg.NewEpochId, "error", err.Error())
 		return nil, fmt.Errorf("failed to get new epoch %d BLS data: %w", msg.NewEpochId, err)
@@ -61,7 +68,7 @@ func (ms msgServer) SubmitGroupKeyValidationSignature(goCtx context.Context, msg
 	}
 
 	// Get the previous epoch's BLS data for slot validation and signature verification
-	previousEpochBLSData, err := ms.GetEpochBLSData(ctx, previousEpochId)
+	previousEpochBLSData, err := ms.GetEpochBLSDataBase(ctx, previousEpochId)
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
 			// Emit a searchable event and continue using current epoch data as fallback
@@ -238,6 +245,23 @@ func (ms msgServer) SubmitGroupKeyValidationSignature(goCtx context.Context, msg
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to emit EventGroupKeyValidated: %w", err)
+		}
+	} else if ctx.ExecMode() == sdk.ExecModeSimulate {
+		// A sender takes its gas limit from a simulation on the state before
+		// the block. All signers act on the same event, so every simulation
+		// sees no earlier partial and stays below the threshold. In the block
+		// one of them crosses it and also pays for the writes above. Do the
+		// same writes here with a placeholder signature, so the simulated gas
+		// covers that case. Aggregation and verification use no gas. A
+		// simulation's state is discarded, and block execution never runs in
+		// this mode.
+		placeholderSignature := make([]byte, aggregatedSignatureLen)
+		validationState.FinalSignature = placeholderSignature
+		validationState.Status = types.GroupKeyValidationStatus_GROUP_KEY_VALIDATION_STATUS_VALIDATED
+		newEpochBLSData.ValidationSignature = placeholderSignature
+		newEpochBLSData.DkgPhase = types.DKGPhase_DKG_PHASE_SIGNED
+		if err := ms.SetEpochBLSDataBaseOnly(ctx, newEpochBLSData); err != nil {
+			return nil, fmt.Errorf("failed to meter the epoch %d BLS data write: %w", msg.NewEpochId, err)
 		}
 	}
 
