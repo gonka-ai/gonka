@@ -13,6 +13,7 @@ func TestDefaultDevshardEscrowParams_FeeDefaults(t *testing.T) {
 	require.Equal(t, types.DefaultDevshardCreateDevshardFee, p.CreateDevshardFee)
 	require.Equal(t, types.DefaultDevshardFeePerNonce, p.FeePerNonce)
 	require.Equal(t, types.DefaultDevshardRefusalTimeout, p.RefusalTimeout)
+	require.Equal(t, int64(10), p.RefusalTimeout)
 	require.Equal(t, types.DefaultDevshardExecutionTimeout, p.ExecutionTimeout)
 	require.Equal(t, int64(32*60), p.ExecutionTimeout)
 	require.Equal(t, types.DefaultDevshardValidationRate, p.ValidationRate)

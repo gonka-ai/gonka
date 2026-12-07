@@ -10,6 +10,9 @@ import (
 	"devshard/e2e/testutil"
 )
 
+// drainAfterRefusalDeadline is how long the drain may take once the last answer's refusal deadline has passed and its vote has run.
+const drainAfterRefusalDeadline = 30 * time.Second
+
 func gatewayPost(t *testing.T, client *http.Client, url string) testutil.RawResponse {
 	t.Helper()
 	return testutil.PostRaw(t, client, url, "application/json", nil, testutil.AdminAPIKey)
@@ -18,7 +21,7 @@ func gatewayPost(t *testing.T, client *http.Client, url string) testutil.RawResp
 // Test flow:
 //  1. Start the default three-host gateway environment.
 //  2. Deactivate the escrow and assert a request is no longer served.
-//  3. Activate it again, waiting out the drain while it answers "still draining".
+//  3. Activate it again, waiting out the drain while it answers "still draining": the last answer's refusal vote holds the escrow until the escrow's refusal timeout has passed, because a vote does not run before its deadline.
 //  4. Poll until the escrow is back in service.
 func TestE2E_GatewayDeactivatesAnEscrowAndBringsItBack(t *testing.T) {
 	env, client := startGatewayEnv(t, e2eEnvOptions{})
@@ -34,7 +37,8 @@ func TestE2E_GatewayDeactivatesAnEscrowAndBringsItBack(t *testing.T) {
 		t.Errorf("a deactivated escrow still served a request: %s", drained.Body)
 	}
 
-	awaitActivated(t, client, admin, 10*time.Second)
+	refusalTimeout := time.Duration(testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "RefusalTimeout")) * time.Second
+	awaitActivated(t, client, admin, refusalTimeout+drainAfterRefusalDeadline)
 	awaitServed(t, client, env.clientURL, 30*time.Second)
 }
 

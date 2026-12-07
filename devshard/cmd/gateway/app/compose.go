@@ -16,6 +16,7 @@ import (
 	"common/observability"
 
 	devshardpkg "devshard"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
@@ -148,6 +149,7 @@ type gateway struct {
 	nonces       *nonces.Recorder
 	events       *journal.Journal
 	warmup       *warmup.Prober
+	shadow       *shadow.Runner
 	hostPings    *hostping.Pinger
 	hostRPCStats *hostrpc.Poller
 	heights      *heights.Oracle
@@ -176,6 +178,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	}
 
 	telemetry := metrics.New()
+	headertime.RegisterTimeoutClockMismatch(telemetry.Registry())
 	adoption := transport.NewPeerRPCAdoption(metrics.NewPeerRPCRecorder(telemetry))
 	steps := metrics.NewStepRecorder(telemetry)
 	sources, err := openSessions(configuration.Chain, configuration.HeightSync, routePrefix, adoption, steps.SessionStep)
@@ -280,6 +283,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		return nil, err
 	}
 	hosts.SetUnvoteableSource(escrows)
+	escrows.SetVoteReport(func(progress registry.VoteProgress) { raceObserver.RecordTimeout(scheduledVoteEvent(progress)) })
 	retention := newSessionRetention(storageDir, configuration.Server.SessionRetentionEpochs, gatewayStore, escrows)
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { retention.observe(ctx, snapshot) })
 	observer.Subscribe(func(snapshot chain.PhaseSnapshot) { escrows.ShareChainMaxNonce(snapshot.MaxNonce) })
@@ -330,7 +334,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 
 	sessions := api.NewSessions(escrows)
 	probeTimeouts := probeVotes{recorder: raceRecorder, events: events}
-	prober.Settle(sessions.Poster, probeTimeouts, events)
+	prober.Settle(sessions.Poster, probeTimeouts, events, owedVotes)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
 	shadowProbes.Bind(shadow.Binding{
@@ -339,6 +343,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Voter:    warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)},
 		Probes:   events,
 		Outcomes: shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events},
+		Owed:     owedVotes,
 		HardTimeout: func() time.Duration {
 			return engine.PolicyFor(configHolder.Load().Engine, engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout}).HardTimeoutOrDefault()
 		},
@@ -465,6 +470,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		nonces:       recorder,
 		events:       events,
 		warmup:       prober,
+		shadow:       shadowProbes,
 		hostPings:    hostping.New(configuration.HostPing, escrows, metrics.NewHostPingRecorder(telemetry)),
 		hostRPCStats: hostrpc.New(configuration.HostRPCStats, escrows, metrics.NewHostRPCRecorder(telemetry)),
 		heights:      sources.Heights,

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/e2e/testutil"
+	"devshard/internal/e2econfig"
 )
 
 // Test flow:
@@ -106,12 +107,30 @@ func TestE2E_PostgresHostRestartRecovery(t *testing.T) {
 //  6. Assert the session nonce did not regress.
 //  7. Finalize the escrow and assert it left the active phase at a finalize nonce with signature quorum.
 func TestE2E_PostgresAllHostsRestartRecovery(t *testing.T) {
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			runPostgresAllHostsRestartRecovery(t, header)
+		})
+	}
+}
+
+func runPostgresAllHostsRestartRecovery(t *testing.T, header bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	t.Cleanup(cancel)
 
-	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{
+	const shortProtocolTimeoutSeconds = "5"
+	env, client := startFinalizingGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{
 		usePostgresStorage: true,
-	})
+		hostEnv: map[string]string{
+			e2econfig.RefusalTimeoutSecondsEnv:   shortProtocolTimeoutSeconds,
+			e2econfig.ExecutionTimeoutSecondsEnv: shortProtocolTimeoutSeconds,
+		},
+		gatewayEnvOverrides: map[string]string{
+			e2econfig.RefusalTimeoutSecondsEnv:   shortProtocolTimeoutSeconds,
+			e2econfig.ExecutionTimeoutSecondsEnv: shortProtocolTimeoutSeconds,
+		},
+	}, header))
+	requireHostTimeoutClock(t, client, env, header)
 
 	testutil.SendCompletions(t, client, env.clientURL, "postgres all-host restart before", 3)
 	beforeRestart := gatewaySessionNonce(t, client, env.clientURL)

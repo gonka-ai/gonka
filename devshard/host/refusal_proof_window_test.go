@@ -54,13 +54,12 @@ func runHeld(t *testing.T, closed bool, mempool []*types.DevshardTx, g evidenceG
 	return peer, accept, err
 }
 
-// While the proof window is open, an executor that holds its answer still
-// keeps the verifier from voting.
-func TestRefusalProofWindowOpenHeldExecutorDoesNotAccept(t *testing.T) {
+// While the proof window is open, an executor that accepts SessionHead and never answers is absent, so the verifier votes yes on that read.
+func TestRefusalProofWindowOpenSilentExecutorVotesYes(t *testing.T) {
 	peer, accept, err := runHeld(t, false, nil, newEvidenceGroup(t))
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.False(t, accept)
-	require.NotZero(t, peer.calls.Load())
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Equal(t, int32(1), peer.calls.Load())
 }
 
 // Past the proof window the verifier votes without calling the executor.
@@ -103,6 +102,7 @@ func TestStateRefusalProofClosesOnFloorTime(t *testing.T) {
 	config.RefusalTimeout = 1
 	anchorAt := time.Unix(1_800_000_000, 0)
 	window := time.Second + types.RefusalProofWindowSeconds*time.Second
+	stampedAt := map[uint64]time.Time{100: anchorAt, 200: anchorAt.Add(window - time.Second), 300: anchorAt.Add(window)}
 	chain := newHeaderChain()
 	chain.add(100, []byte{0xaa}, anchorAt)
 	chain.add(200, []byte{0xbb}, anchorAt.Add(window-time.Second))
@@ -119,7 +119,8 @@ func TestStateRefusalProofClosesOnFloorTime(t *testing.T) {
 	}}}
 	ack := func(ref, height uint64, blockHash []byte) *types.DevshardTx {
 		msg := &types.MsgHeightAck{RefNonce: ref, SlotId: 2, ObservedHeight: height, ObservedBlockHash: blockHash,
-			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff},
+			ObservedTimeMs: stampedAt[height].UnixMilli()}
 		require.NoError(t, heightsync.SignAck(hosts[2], msg))
 		return &types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: msg}}
 	}
@@ -127,6 +128,7 @@ func TestStateRefusalProofClosesOnFloorTime(t *testing.T) {
 	start := testutil.StartTx(id)
 	start.GetStartInference().ObservedHeight = 100
 	start.GetStartInference().ObservedBlockHash = []byte{0xaa}
+	start.GetStartInference().ObservedTimeMs = anchorAt.UnixMilli()
 	apply := func(nonce uint64, txs ...*types.DevshardTx) {
 		_, err := sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", nonce, txs))
 		require.NoError(t, err)

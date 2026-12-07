@@ -68,7 +68,6 @@ type Values struct {
 	HeightSyncEnabled            *bool
 	HeightSyncRequireSeed        *bool
 	HeightSyncChainOracle        *bool
-	HeightSyncHeartbeat          *bool
 	HeightSyncAnchorK            *int64
 	HeightSyncAnchorSlots        *int64
 	HeightSyncQuietSettleDelayMS *int64
@@ -335,7 +334,6 @@ func Load() (Values, error) {
 		}
 	}
 	readOnOnlySwitch("DEVSHARD_GATEWAY_CHAIN_ORACLE", &values.HeightSyncChainOracle)
-	readOnOnlySwitch("DEVSHARD_HEIGHTSYNC_HEARTBEAT", &values.HeightSyncHeartbeat)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_K", 0, &values.HeightSyncAnchorK)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_SLOTS", 0, &values.HeightSyncAnchorSlots)
 	readDurationAsMilliseconds("DEVSHARD_QUIET_SETTLE_DELAY", &values.HeightSyncQuietSettleDelayMS)

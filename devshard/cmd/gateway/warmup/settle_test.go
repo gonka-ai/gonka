@@ -54,8 +54,8 @@ func unfinishedWarmup(poster *stubPoster, timeouts *spyTimeouts, resolved, ackno
 		posters: func(string, any) (engine.TimeoutPoster, bool) {
 			return poster, resolved
 		},
-		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
-			nonceCommitted()
+		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+			nonceCommitted(1)
 			return 7, acknowledged, errors.New("host stopped answering")
 		},
 		catchUp: func(context.Context, registry.EscrowSession) error { return nil },
@@ -175,8 +175,8 @@ func TestAServedWarmupProbeIsNotVotedOn(t *testing.T) {
 	poster := &stubPoster{}
 	timeouts := &spyTimeouts{}
 	warmup := refusedWarmup(poster, timeouts, true)
-	warmup.probe = func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
-		nonceCommitted()
+	warmup.probe = func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+		nonceCommitted(1)
 		return 7, true, nil
 	}
 

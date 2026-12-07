@@ -315,14 +315,7 @@ func EnableHeightSyncCompose(t *testing.T, composePath string) {
 	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API",
 		"DEVSHARD_CHAINORACLE_URL: "+origin,
 		"DEVSHARD_LOG_LEVEL: debug",
-		`DEVSHARD_HEIGHTSYNC_HEARTBEAT: "1"`,
 	)
-}
-
-// EnableHeartbeatCompose turns the gateway's quiet-escrow heartbeat on, so the height floor advances with chain time and block-time timeouts fall due without traffic.
-func EnableHeartbeatCompose(t *testing.T, composePath string) {
-	t.Helper()
-	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API", `DEVSHARD_HEIGHTSYNC_HEARTBEAT: "1"`)
 }
 
 // DisableHostRPCStatsCompose turns the gateway's host RPC stats poll off, so its HTTP/1.1 reads of /devshard/stats/rpc leave no keep-alive connection to the host's child in a test that counts them.

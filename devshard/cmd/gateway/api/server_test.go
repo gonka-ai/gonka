@@ -685,6 +685,9 @@ func TestEveryRouteAnswersItsDocumentedStatus(t *testing.T) {
 		{name: "debug heightsync", method: http.MethodGet, target: "/v1/debug/heightsync", headers: adminHeaders(), want: http.StatusOK},
 		{name: "debug heightsync wrong method", method: http.MethodPost, target: "/v1/debug/heightsync", headers: adminHeaders(), want: http.StatusMethodNotAllowed},
 		{name: "debug heightsync without the admin key", method: http.MethodGet, target: "/v1/debug/heightsync", want: http.StatusUnauthorized},
+		{name: "debug timeout clock", method: http.MethodGet, target: "/v1/debug/timeout-clock", headers: adminHeaders(), want: http.StatusOK},
+		{name: "debug timeout clock wrong method", method: http.MethodPost, target: "/v1/debug/timeout-clock", headers: adminHeaders(), want: http.StatusMethodNotAllowed},
+		{name: "debug timeout clock without the admin key", method: http.MethodGet, target: "/v1/debug/timeout-clock", want: http.StatusUnauthorized},
 
 		{name: "unmatched path", method: http.MethodGet, target: "/favicon.ico", want: http.StatusNotFound},
 	}

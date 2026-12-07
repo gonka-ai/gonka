@@ -82,6 +82,7 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/accounting/reset/{epoch}", label: "/v1/admin/accounting/reset/{epoch}", admin: true, alwaysOn: true, handler: s.handleAdminResetAccountingEpoch},
 		{pattern: "/v1/debug/rotation", label: "/v1/debug/rotation", admin: true, alwaysOn: true, handler: s.handleDebugRotation},
 		{pattern: "/v1/debug/heightsync", label: "/v1/debug/heightsync", admin: true, alwaysOn: true, handler: s.handleDebugHeightSync},
+		{pattern: "/v1/debug/timeout-clock", label: "/v1/debug/timeout-clock", admin: true, alwaysOn: true, handler: s.handleDebugTimeoutClock},
 		{pattern: "/v1/debug/memstats", label: "/v1/debug/memstats", admin: true, alwaysOn: true, handler: s.handleDebugMemstats},
 		{pattern: "/debug/pprof/", admin: true, alwaysOn: true, handler: pprof.Index},
 		{pattern: "/debug/pprof/cmdline", admin: true, alwaysOn: true, handler: pprof.Cmdline},

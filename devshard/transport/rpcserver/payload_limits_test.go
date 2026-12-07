@@ -13,7 +13,7 @@ import (
 )
 
 func TestSessionHandler_RefusesOverCountDiffsBeforeDecode(t *testing.T) {
-	env := newSessionEnv(t, stubLookup{core: stubCore{member: true}}, "escrow-1")
+	env := newSessionEnv(t, stubLookup{core: stubCore{member: true, owner: true}}, "escrow-1")
 	call := func(diffs []*rpcpb.Diff) error {
 		_, err := env.session.VerifyTimeout(context.Background(), withSession(
 			connect.NewRequest(env.signedEnvelope(t, "escrow-1", &rpcpb.VerifyTimeoutRequest{Diffs: diffs})), env.token))

@@ -5,14 +5,18 @@ import (
 	"testing"
 	"time"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/stub"
+	"devshard/testenv/mockdapi"
 	"devshard/types"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // verifyingClient is a host that both serves and votes, which is what a deployed one is. The
@@ -31,11 +35,20 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 	userKey := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	configuration := testutil.DefaultConfig(len(hosts))
+	configuration.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 
 	rig := &floorRig{}
 	rig.height.Store(sweepStartHeight)
 	rig.clock.Store(time.Now().UnixNano())
+	rig.feed = mockdapi.NewHeightFeed()
+	rig.gateway = headertime.New()
+	rig.feed.ServeChain(rig.gateway)
+	startHeaderPolls(t, rig)
+	_, fresh := rig.feed.Progress(sweepStartHeight)
+	require.True(t, fresh)
+	rig.waitHeight(sweepStartHeight)
+	require.True(t, rig.heightSynced(sweepStartHeight), "pollers store the starting height")
 	oracles, own := sessionOracles(len(hosts), sweepStartHeight)
 	rig.oracles = own
 	clients := make([]HostClient, len(hosts))
@@ -48,7 +61,7 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 			TimeoutVerifier: &mockTimeoutVerifier{accept: accept, signer: hosts[index], group: group, slotIdx: index},
 		}
 	}
-	userMachine := statetest.MustStateMachine(t, "escrow-1", configuration, group, 1_000_000, userKey.Address(), verifier)
+	userMachine := statetest.MustStateMachine(t, "escrow-1", configuration, group, 1_000_000, userKey.Address(), verifier, state.WithHeaderTimes(rig.gateway))
 	session, err := NewSession(userMachine, userKey, "escrow-1", group, clients, verifier,
 		WithHeightSyncCadence(10, uint64(len(group))),
 		WithHeartbeatClock(func() time.Time { return time.Unix(0, rig.clock.Load()) }),
@@ -61,9 +74,42 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 
 const sweepStartHeight = 100
 
+// startedNonceAged confirms a nonce with a stamp-only receipt whose carried
+// time is the map time of the stamp height, the way a host signs it. The
+// carried time is the record's timeout anchor.
 func startedNonceAged(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, rig *floorRig, age time.Duration) uint64 {
 	t.Helper()
-	nonce := startedNonce(t, session, hosts, 0)
+	nonce := prepareNonce(t, session)
+	record, tracked := session.sm.GetInference(nonce)
+	require.True(t, tracked)
+	stamp := floorStampOf(&record)
+	stamp.TimeMs = headerStampMs(t, session.StateMachine(), stamp.Height, stamp.Hash)
+	receipt, err := proto.MarshalOptions{Deterministic: true}.Marshal(&types.ExecutorReceiptContent{
+		InferenceId:       nonce,
+		PromptHash:        record.PromptHash,
+		Model:             record.Model,
+		InputLength:       record.InputLength,
+		MaxTokens:         record.MaxTokens,
+		EscrowId:          session.escrowID,
+		ObservedHeight:    stamp.Height,
+		ObservedBlockHash: stamp.Hash,
+		ObservedTimeMs:    stamp.TimeMs,
+		StartedAt:         record.StartedAt,
+	})
+	require.NoError(t, err)
+	signature, err := hosts[record.ExecutorSlot].Sign(receipt)
+	require.NoError(t, err)
+
+	require.NoError(t, session.ProcessResponse(int(nonce%3), &host.HostResponse{
+		Nonce: nonce, Receipt: signature,
+		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
+	}, nonce))
+	_, err = session.sendPendingDiff(context.Background(), nil, nil)
+	require.NoError(t, err)
+
+	started, tracked := session.sm.GetInference(nonce)
+	require.True(t, tracked)
+	require.Equal(t, types.StatusStarted, started.Status, "the fixture must reach the status it is named for")
 	if age > 0 {
 		rig.raise(t, session, sweepStartHeight+uint64(age/(testutil.HeightClockBlockMs*time.Millisecond)))
 	}
@@ -73,8 +119,8 @@ func startedNonceAged(t *testing.T, session *Session, hosts []*signing.Secp256k1
 // Test flow:
 //  1. Attach a sink, then confirm a nonce at the current floor.
 //  2. Assert the confirm handed the nonce to the sink.
-//  3. Assert an execution vote is not ready: the floor has not reached the mark.
-func TestAConfirmRegistersTheNonceAndAVoteInsideItsMarkIsNotReady(t *testing.T) {
+//  3. Assert the record is open and the execution deadline is still ahead.
+func TestAConfirmRegistersTheNonceAndAVoteInsideItsWindowIsNotDue(t *testing.T) {
 	session, hosts, rig := setupSweepSession(t, true)
 	sink := &recordingSink{}
 	session.AttachTimeoutSink(sink)
@@ -89,8 +135,9 @@ func TestAConfirmRegistersTheNonceAndAVoteInsideItsMarkIsNotReady(t *testing.T) 
 	}
 	require.True(t, handed, "a confirm registers the nonce with the schedule")
 	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-	require.True(t, check.AwaitFloor, "a vote inside its mark is not posted")
-	require.False(t, check.Ready)
+	require.True(t, check.Ready)
+	_, deadline := session.TimeoutDeadline(nonce, time.Now())
+	require.True(t, deadline.After(time.Now()), "a vote inside its window is not due")
 	record, tracked := session.sm.GetInference(nonce)
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, record.Status)
