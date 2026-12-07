@@ -62,6 +62,12 @@ func makeDevshardAddrs(start byte, count int) []string {
 
 func TestCreateDevshardEscrow_HappyPath(t *testing.T) {
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
+	const anchorHeight int64 = 123
+	anchorHash := bytes.Repeat([]byte{42}, 32)
+	info := ctx.HeaderInfo()
+	info.Height = anchorHeight
+	info.Hash = anchorHash
+	ctx = ctx.WithBlockHeight(anchorHeight).WithHeaderInfo(info).WithExecMode(sdk.ExecModeFinalize)
 
 	rootAddrs := makeDevshardAddrs(1, 20)
 	subgroupAddrs := rootAddrs[:3]
@@ -114,6 +120,8 @@ func TestCreateDevshardEscrow_HappyPath(t *testing.T) {
 		types.DefaultDevshardEscrowParams(),
 	), escrow.ExecutionTimeout)
 	require.False(t, escrow.HeightsyncTimeoutClock)
+	require.Equal(t, anchorHeight, escrow.MainnetAnchorHeight)
+	require.Equal(t, anchorHash, escrow.MainnetAnchorHash)
 	for _, slotAddr := range escrow.Slots {
 		require.Contains(t, subgroupAddrs, slotAddr)
 	}

@@ -120,6 +120,8 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 		RefusalTimeout:            types.DevshardRefusalTimeoutForCreate(ep),
 		ExecutionTimeout:          types.DevshardExecutionTimeoutForCreate(ep),
 		HeightsyncTimeoutClock:    types.DevshardHeightsyncTimeoutClockForCreate(ep),
+		MainnetAnchorHeight:       ctx.BlockHeight(),
+		MainnetAnchorHash:         append([]byte(nil), seed...),
 	}
 
 	id, err := k.StoreDevshardEscrow(goCtx, escrow, nextID)
