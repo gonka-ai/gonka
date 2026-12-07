@@ -9,7 +9,7 @@ Use this document to bring up a new host from scratch and join **gonka-testnet**
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Validator dashboard (seed) | [http://xj7-5.s.filfox.io:19242/](http://xj7-5.s.filfox.io:19242/)                                                      |
 | Chain binary (on-chain)    | [inferenced v0.2.17-testnet-6](https://github.com/product-science/race-releases/releases/tag/release%2Fv0.2.17-testnet-6) |
-| CLI for keygen (off-chain) | [inferenced v0.2.16](https://github.com/gonka-ai/gonka/releases/tag/release/v0.2.16)                                    |
+| CLI for keygen (off-chain) | [inferenced v0.2.16-post1](https://github.com/gonka-ai/gonka/releases/tag/release%2Fv0.2.16-post1)                      |
 | Official quickstart        | [https://gonka.ai/docs/host/quickstart/](https://gonka.ai/docs/host/quickstart/)                                        |
 
 
@@ -19,7 +19,7 @@ Use this document to bring up a new host from scratch and join **gonka-testnet**
 
 - Linux host with **Docker** (and NVIDIA stack if you run `mlnode`)
 - Public **P2P** and **API** endpoints reachable from the internet
-- Ports mapped per your `PUBLIC_URL` / `P2P_EXTERNAL_ADDRESS` (example below uses `19234` / `19233`)
+- Ports mapped per your `PUBLIC_URL` / `P2P_EXTERNAL_ADDRESS` (example below uses `19250` / `19249`)
 
 Set these shell variables when querying the seed:
 
@@ -57,7 +57,7 @@ Example models (VRAM is approximate minimum; confirm live list with the curl abo
 | `moonshotai/Kimi-K2.6`        | 720       | large context                |
 
 
-Pick a model that fits your GPU memory and configure it in `node-config.json` (see step 5).
+Pick a model that fits your GPU memory and configure it in `node-config.json` (see step 4).
 
 ---
 
@@ -77,10 +77,10 @@ On your host where you generate keys (local machine or our linux host), download
 Follow [Create account key](https://gonka.ai/docs/host/quickstart/#local-machine-create-account-key) to create your **cold account key** (pick any keyring name, e.g. `my-account`). Save:
 
 - `ACCOUNT_PUBKEY` (base64 public key from `inferenced keys show <cold-key-name> --pubkey`)
-- `KEYRING_PASSWORD` (for the cold key — you will reuse this on the server for the warm key in step 14)
-- The cold key address (`gonka1…`) — fund before starting `api` (HardwareDiff fees) / PoC if you run as a host; not required for HTTP registration alone
+- `KEYRING_PASSWORD` (for the cold key — you will reuse this on the server for the warm key in step 13)
+- The cold key address (`gonka1…`) — **must be funded before registration** (step 13). HTTP registration (`POST /v1/participants`) is deprecated; the participant is registered on-chain by a tx signed with this key, and the same balance later pays DAPI fees via feegrant
 
-**Keep the cold key offline.** Do **not** import it into the API container. Step 14 creates a **separate warm ML operational key** (`KEY_NAME` in `config.env`); its pubkey will **not** match `ACCOUNT_PUBKEY` — that is expected.
+**Keep the cold key offline.** Do **not** import it into the API container. Step 13 creates a **separate warm ML operational key** (`KEY_NAME` in `config.env`); its pubkey will **not** match `ACCOUNT_PUBKEY` — that is expected.
 
 ### 2. Clone the deploy branch
 
@@ -109,12 +109,12 @@ You can use a template from [quickstart](https://gonka.ai/docs/host/quickstart/#
 For the testnet variables use the information below (seed host `xj7-5.s.filfox.io`, API/RPC published as `:19242`, P2P as `:19241`):
 
 ```bash
-# Warm ML operational key name (created on the server in step 14 — not the offline cold key).
+# Warm ML operational key name (created on the server in step 13 — not the offline cold key).
 export KEY_NAME="new-joiner-18215"
 export KEYRING_PASSWORD="12345678"
 export API_PORT="8000"
 # Must be unique on chain — query the seed before choosing a port:
-# curl -sS "$NODE/v1/participants" | jq '.[] | select(.inferenceUrl | contains("<your-domain-url>"))'
+# curl -sS "${NODE}v1/participants" | jq '.participants[] | select(.url | contains("<your-domain-url>"))'
 export PUBLIC_URL="http://xj7-5.s.filfox.io:19250"
 export P2P_EXTERNAL_ADDRESS="tcp://xj7-5.s.filfox.io:19249"
 export ACCOUNT_PUBKEY="<your-account-pub-key-from-previous-step>"
@@ -189,28 +189,35 @@ export BOUNTY_POOL_AMOUNT="1500000000000"
 export BOUNTY_POOL_COMMUNITY_SALE_LABEL="community-sale-testnet-v1"
 export BOUNTY_POOL_GOV_AUTHORITY="gonka10d07y265gmmuvt4z0w9aw880jnsr700j2h5m33"
 export WRAPPED_TOKEN_SETUP_ENABLED="true"
+
+# Chain API / RPC / gRPC on your own API port are served by the proxy-policy workers
+# (not by proxy-router), which default these to true. Without this your dashboard is empty
+# ("404 Chain API Disabled" on every /chain-api/... call).
+export DISABLE_CHAIN_API="false"
+export DISABLE_CHAIN_RPC="false"
+export DISABLE_CHAIN_GRPC="false"
 ```
 
 
 **Important**
 
-- Use the seed **proxy** RPC path `.../chain-rpc/` on port **8000**, not `:26657` on the seed host.
+- Use the seed **proxy** RPC path `.../chain-rpc/` on its published API port (**19242**), not `:26657` on the seed host.
 - `DAPI_API__POC_CALLBACK_URL` must be reachable from your node (often the host LAN IP and port `9100`).
 - Trailing slash on `SEED_NODE_RPC_URL` and `RPC_SERVER_URL_*` is required.
-- Since **v0.2.16** the chain enforces fees via `fee_params.enabled_fee_groups` even when top-level `min_gas_price_ngonka` is `0`. On **gonka-testnet (v0.2.17-testnet-1)** the enabled groups are `epoch`, `cosmos` and `wasm`, each at `min_gas_price=1` ngonka/gas (`wasm` is enabled by the v0.2.17 upgrade handler). Check before going live:
+- Since **v0.2.16** the chain enforces fees via `fee_params.enabled_fee_groups` even when top-level `min_gas_price_ngonka` is `0`. On **gonka-testnet (v0.2.17-testnet-6)** the enabled groups are `epoch`, `cosmos`, `wasm`, `ibc`, `onboarding` and `devshard`. Check before going live:
 
 ```bash
 curl -sS "$NODE/chain-api/productscience/inference/inference/params" \
   | jq '.params.fee_params | {min_gas_price_ngonka, enabled_fee_groups, groups: [.groups[]? | {name, min_gas_price}]}'
-# expect enabled_fee_groups: ["epoch","cosmos","wasm"]
+# expect enabled_fee_groups: ["epoch","cosmos","wasm","ibc","onboarding","devshard"]
 ```
 
 What this means for the join flow:
 
 | Group | Messages you will send | Fee |
 | --- | --- | --- |
-| `onboarding` (disabled) | `MsgSubmitNewParticipant` (step 14.3) | free — but the cold account must already exist (be funded) to sign |
-| `cosmos` | `MsgGrant`, `MsgGrantAllowance` (`grant-ml-ops-permissions`, step 15), `tx bank send`, feegrant revoke | **paid** — pass `--gas-prices 1ngonka` or the tx is rejected with `insufficient fee` |
+| `onboarding` | `MsgSubmitNewParticipant` (step 13) | **paid** — `--gas-prices 1ngonka`; ~0.9M gas (`--gas auto --gas-adjustment 1.5`), the default 200000 is not enough |
+| `cosmos` | `MsgGrant`, `MsgGrantAllowance` (`grant-ml-ops-permissions`, step 14), `tx bank send`, feegrant revoke | **paid** — pass `--gas-prices 1ngonka` or the tx is rejected with `insufficient fee` |
 | `epoch` | `MsgSubmitHardwareDiff`, `MsgPoCV2StoreCommit`, collateral, delegation (sent by DAPI with the warm key / by you from cold) | paid — DAPI pays via the cold→warm feegrant |
 | `wasm` | any `tx wasm …` (bridge wrap/unwrap, community sale) | paid — except the liquidity-pool `purchase_with_native` swap with an approved IBC token, which is fee-bypassed (gas ≤ 500000) |
 
@@ -269,10 +276,6 @@ services:
   proxy:
     environment:
       - IS_TEST_NET=true
-      - DISABLE_GONKA_API=false
-      - DISABLE_CHAIN_API=false
-      - DISABLE_CHAIN_RPC=false
-      - DISABLE_CHAIN_GRPC=false
   proxy-ssl:
     environment:
       - IS_TEST_NET=true
@@ -288,14 +291,16 @@ EOF
 
 Adjust `ENFORCED_MODEL_*` only if you intentionally force a specific model in API; otherwise align with your `node-config.json`.
 
+`DISABLE_CHAIN_*` are **not** set here: `proxy` is `proxy-router` (routing only) and ignores them. They are read by `proxy-policy` / `proxy-policy2` from `config.env` (step 3).
+
 ### 6. Pull images
 
 ```bash
 set -a && source ./config.env && set +a
 
-# Pulls node/api/proxy plus the pinned MLNODE_IMAGE 
+# Pulls node/api/proxy/postgres plus the pinned MLNODE_IMAGE
 docker compose -f docker-compose.yml -f docker-compose.mlnode.yml \
-  -f docker-compose.env-override.yml pull
+  -f docker-compose.postgres.yml -f docker-compose.env-override.yml pull
 ```
 
 
@@ -308,8 +313,10 @@ export NODE_RPC=http://xj7-5.s.filfox.io:19242/chain-rpc/
 export NODE=http://xj7-5.s.filfox.io:19242/
 
 curl -sS "$NODE_RPC/status" | jq '.result.sync_info.latest_block_height'
-curl -sS "${NODE}chain-api/cosmos/upgrade/v1beta1/applied_plan/v0.2.16" | jq
+curl -sS "${NODE}chain-api/cosmos/upgrade/v1beta1/applied_plan/v0.2.17" | jq
+# expect a non-zero height (gonka-testnet-4: "4612"); "0" means the upgrade name is wrong
 curl -sS "${NODE}chain-api/cosmos/upgrade/v1beta1/current_plan" | jq
+# expect "plan": null (no pending upgrade)
 ```
 
 
@@ -334,7 +341,7 @@ unzip -o inferenced-amd64.zip
 # (keep decentralized-api-amd64.zip for step 9 — do not unzip on the host)
 ```
 
-**When:** install **both** binaries before the matching container’s first start (node → step 11, api → step 14/16). The Docker images (`inferenced:0.2.16`, `api:0.2.16-post1`) are only bootstrap shells; cosmovisor runs the zips from the host volumes.
+**When:** install **both** binaries before the matching container’s first start (node → step 10, api → step 13/15). The Docker images (`inferenced:0.2.16`, `api:0.2.16-post1`) are only bootstrap shells; cosmovisor runs the zips from the host volumes.
 
 
 
@@ -375,7 +382,7 @@ docker run --rm --entrypoint /bin/sh \
 # (--home /tmp avoids mkdir under the read-only mount)
 ```
 
-**Do not** run step 11 until both node checks pass.
+**Do not** run step 10 until both node checks pass.
 
 #### DAPI cosmovisor (before first `api` start)
 
@@ -406,7 +413,7 @@ After `api` is running, prefer:
 
 ```bash
 curl -sS http://127.0.0.1:8000/v1/versions | jq '{node:.node_version.version, api:.api_version.version}'
-# expect both v0.2.16-testnet-6
+# expect both v0.2.17-testnet-6
 ```
 
 
@@ -420,6 +427,7 @@ sudo readlink .inference/cosmovisor/current
 
 docker compose -f docker-compose.yml \
   -f docker-compose.mlnode.yml \
+  -f docker-compose.postgres.yml \
   -f docker-compose.env-override.yml \
   up -d tmkms node
 ```
@@ -496,9 +504,28 @@ Follow the official quickstart end-to-end for warm key + registration + grant:
 
 | Quickstart                               | What to do on testnet                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **3.1** Create ML operational (warm) key | Same commands inside `api`. Prefer the quickstart’s short form `docker compose run --rm --no-deps -it api /bin/sh` after `source ./config.env`. If compose needs the testnet overrides, use the same three `-f` files as elsewhere in this guide.                                                      |
-| **3.2** `register-new-participant`       | Same; uses `$ACCOUNT_PUBKEY` (cold) and auto-fetches consensus key from `node`. Seed is already in `config.env` (`SEED_API_URL` → `DAPI_CHAIN_NODE__SEED_API_URL`). Use `--chain-id gonka-testnet-4` only if you hit the **manual** `submit-new-participant` fallback (funded cold, sequence still `0`). |
+| **3.1** Create ML operational (warm) key | Same commands inside `api`. Prefer the quickstart’s short form `docker compose run --rm --no-deps -it api /bin/sh` after `source ./config.env`. If compose needs the testnet overrides, use the same four `-f` files as elsewhere in this guide.                                                      |
+| **3.2** `register-new-participant`       | **Does not work on testnet** — the seed answers `410 {"error":"deprecated","message":"POST /v1/participants is deprecated; fund your account and register on-chain with MsgSubmitNewParticipant"}`. Use the on-chain registration in 13.2 below instead. |
 | **3.3** Grant ML ops permissions         | Same as step 14 below — cold key on your **local** machine → warm address from 3.1.                                                                                                                                                                                                                    |
+
+#### 13.2 Register on-chain (replaces quickstart 3.2)
+
+Requires a **funded** cold account (step 1). Get your node's consensus public key on the server:
+
+```bash
+docker exec node wget -qO- http://127.0.0.1:26657/status | jq -r '.result.validator_info.pub_key.value'
+```
+
+Then on your **local** machine, with the cold key:
+
+```bash
+inferenced tx inference submit-new-participant "$PUBLIC_URL" \
+  --validator-key <consensus-pubkey-from-above> \
+  --from <cold-key-name> --keyring-backend file \
+  --chain-id gonka-testnet-4 \
+  --node http://xj7-5.s.filfox.io:19242/chain-rpc/ \
+  --gas-prices 1ngonka --gas auto --gas-adjustment 1.5 -y
+```
 
 
 **Testnet reminders** (not in the mainnet-oriented quickstart wording):
@@ -510,13 +537,13 @@ Follow the official quickstart end-to-end for warm key + registration + grant:
 | **Warm ML key**      | Server (`keys add "$KEY_NAME"`) | Day-to-day signing after grant; pubkey **≠** `ACCOUNT_PUBKEY` (expected) |
 
 
-- Confirm `PUBLIC_URL` is unique before registration (query the seed).
+- Confirm `PUBLIC_URL` is unique before registration (query the seed). The chain does **not** reject a duplicate URL: `submit-new-participant` succeeds and two participants end up with the same `inference_url`, so this check is on you.
 - **Fund the cold account before starting the full** `api` **stack** if you will run DAPI. Post-v0.2.16 DAPI attaches fees to routine msgs such as `MsgSubmitHardwareDiff` (fee group `epoch`, `min_gas_price=1`) even though some duties are ante-bypass-eligible for *zero-fee* txs. With feegrant, those fees come from **cold**. A few million `ngonka` is enough for early diffs; keep ≥ `GRANT_MIN_SPENDABLE_NGONKA` if you also want headroom for PoC `StoreCommit`.
-- After 3.2, confirm on the **testnet** seed:
+- After 13.2, confirm on the **testnet** seed (expect `"status": "ACTIVE"` and your `PUBLIC_URL`):
 
 ```bash
-curl -sS "http://xj7-5.s.filfox.io:19242/v1/participants" \
-  | jq '.[] | select(.inferenceUrl == "http://<your-domain-url>:19242")'
+curl -sS "http://xj7-5.s.filfox.io:19242/chain-api/productscience/inference/inference/participant/<cold-gonka1-address>" \
+  | jq '.participant | {address, inference_url, status}'
 ```
 
 
@@ -525,7 +552,7 @@ curl -sS "http://xj7-5.s.filfox.io:19242/v1/participants" \
 
 Same as quickstart **[3.3](https://gonka.ai/docs/host/quickstart/#33-local-machine-grant-permissions-to-ml-operational-key)** — run on your **local** machine with the cold key; grantee is the warm `gonka1…` address from 3.1.
 
-That tx grants authz **and** feegrant (cold → warm). Required before the API can sign host duties; with current testnet fee params the grant itself is typically zero-fee.
+That tx grants authz **and** feegrant (cold → warm). Required before the API can sign host duties. It is in the paid `cosmos` fee group — pass `--gas-prices 1ngonka` (and a gas limit such as `--gas 2000000`) together with `--chain-id gonka-testnet-4 --node http://xj7-5.s.filfox.io:19242/chain-rpc/`.
 
 ### 15. Start the full stack
 
@@ -534,6 +561,7 @@ set -a && source ./config.env && set +a
 
 docker compose -f docker-compose.yml \
   -f docker-compose.mlnode.yml \
+  -f docker-compose.postgres.yml \
   -f docker-compose.env-override.yml \
   up -d
 ```
@@ -548,17 +576,29 @@ Omit `docker-compose.mlnode.yml` if GPUs or drivers are not ready (CUDA 12.9+ fo
 4. Confirm API startup log does not show repeating `insufficient fee` (fee mismatch between API image and chain `fee_params`).
 5. Confirm vLLM is loading the model(s) from `node-config.json` (match the [supported models](#supported-models-on-testnet) list).
 
+#### What to expect over the first two epochs
+
+Stage heights for the next epoch: `curl -sS "${NODE}v1/epochs/latest" | jq '.next_epoch_stages'`.
+
+| When | What happens | How to check |
+| --- | --- | --- |
+| Next PoC after registration | mlnode generates, DAPI stores a commit, other hosts validate it | `docker logs api 2>&1 \| grep -E "CommitWorker\|ValidatedArtifactsV2"` |
+| Same epoch, after PoC validation | You get a **weight** in the new epoch group | `curl -sS "${NODE}v1/epochs/<epoch>/participants" \| jq '.active_participants.participants[] \| {index, weight}'` (use the explicit epoch number — `/v1/epochs/current/participants` can lag one epoch right after the switch) |
+| First epoch | **Voting power is 0 by design**: validator power is capped at the previous epoch's confirmed weight, and a new joiner has none (`newParticipantsZeroed=1` in node logs). You are **not** in the CometBFT set and do not sign blocks yet. DAPI may log `code=1137 signer has no voting power for any submitted model in stage snapshot` — expected in this epoch | `curl -sS "${NODE}chain-rpc/validators" \| jq '.result.validators[] \| {address, voting_power}'` |
+| Second epoch, at `set_new_validators` (+2 blocks) | You enter the validator set and start signing | your consensus address (`.result.validator_info.address` from local `/status`) appears in `/validators` and in `commit?height=<h>` signatures |
+
 ---
 
 
 
 ## Compose file reference
 
-Always pass the same three files:
+Always pass the same four files (`docker-compose.postgres.yml` is required: `config.env` points DAPI payload storage at `POSTGRES_HOST=postgres`):
 
 ```bash
 docker compose -f docker-compose.yml \
   -f docker-compose.mlnode.yml \
+  -f docker-compose.postgres.yml \
   -f docker-compose.env-override.yml \
   <command>
 ```
@@ -575,18 +615,20 @@ set -a && source ./config.env && set +a
 
 ## Checklist
 
-- [ ] v0.2.16 CLI used for **cold account** key; `ACCOUNT_PUBKEY` in `config.env` matches local `keys show` output
-- [ ] Cold account address funded; `PUBLIC_URL` unique on chain
-- [ ] Warm ML key created in step 14 (`KEY_NAME`); pubkey **differs** from `ACCOUNT_PUBKEY` (expected)
-- [ ] v0.2.16-testnet-5 installed under `.inference/cosmovisor/upgrades/v0.2.16/bin/inferenced`
-- [ ] v0.2.16-testnet-5 DAPI under `.dapi/cosmovisor/upgrades/v0.2.16/bin/decentralized-api`
-- [ ] `/v1/versions` shows **node and api** both `v0.2.16-testnet-5`
-- [ ] `cosmovisor/current` → `upgrades/v0.2.16` **before** first `node` start
+- [ ] v0.2.16-post1 CLI used for **cold account** key; `ACCOUNT_PUBKEY` in `config.env` matches local `keys show` output
+- [ ] Cold account address funded **before** registration; `PUBLIC_URL` unique on chain
+- [ ] Warm ML key created in step 13 (`KEY_NAME`); pubkey **differs** from `ACCOUNT_PUBKEY` (expected)
+- [ ] v0.2.17-testnet-6 installed under `.inference/cosmovisor/upgrades/v0.2.17/bin/inferenced`
+- [ ] v0.2.17-testnet-6 DAPI under `.dapi/cosmovisor/upgrades/v0.2.17/bin/decentralized-api`
+- [ ] `/v1/versions` shows **node and api** both `v0.2.17-testnet-6`
+- [ ] `cosmovisor/current` → `upgrades/v0.2.17` **before** first `node` start
+- [ ] `DISABLE_CHAIN_API/RPC/GRPC=false` in `config.env`; `docker-compose.postgres.yml` in the compose file set
 - [ ] `CHAIN_ID=gonka-testnet-4`, `COIN_DENOM=ngonka`, `TRUSTED_BLOCK_PERIOD=2000`
 - [ ] Seed RPC URLs use `http://xj7-5.s.filfox.io:19242/chain-rpc/`
 - [ ] `SEED_NODE_P2P_URL` uses `tcp://xj7-5.s.filfox.io:19241` (not `:5000`)
 - [ ] `catching_up: false` on local node
-- [ ] Participant registered (cold key); ML ops permissions granted cold → warm (step 15)
+- [ ] Participant registered on-chain (step 13.2, cold key); ML ops permissions granted cold → warm (step 14)
+- [ ] Weight in the epoch after your first PoC; in the CometBFT validator set one epoch later
 - [ ] No repeating `insufficient fee` in `docker logs api` (API binary matches chain fee rules)
 - [ ] Weights in `HF_HOME`; vLLM serves chosen model
 - [ ] `MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma2` (Ampere/CUDA 12.9 hosts)
