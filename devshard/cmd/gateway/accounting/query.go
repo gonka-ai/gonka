@@ -120,7 +120,7 @@ func (f QueryFilter) admitsEscrow(escrowID string, metadata EscrowMetadata) bool
 }
 
 func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
-	records, firstContentByModel := b.readEpochs(filter)
+	records, firstContentByModel, responseByModel := b.readEpochs(filter)
 	summaries := make(map[uint64]*EpochSummary)
 	for _, record := range records {
 		summary, known := summaries[record.EpochIndex]
@@ -131,6 +131,7 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 				EpochIndex:          record.EpochIndex,
 				nonceTotals:         nonceTotals{Dispositions: make(map[Disposition]uint64), ServiceNonces: make(map[ServicePurpose]uint64)},
 				FirstContentByModel: firstContentByModel[record.EpochIndex],
+				ResponseByModel:     responseByModel[record.EpochIndex],
 			}
 			summaries[record.EpochIndex] = summary
 		}
@@ -144,11 +145,24 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 	return ordered
 }
 
-func (b *Book) readEpochs(filter QueryFilter) ([]ParticipantRecord, map[uint64][]ModelFirstContent) {
+func (b *Book) readEpochs(filter QueryFilter) ([]ParticipantRecord, map[uint64][]ModelFirstContent, map[uint64][]ModelResponse) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	admitted := b.admittedEscrows(filter)
-	return b.query(admitted, filter, false), b.firstContentByModel(admitted)
+	return b.query(admitted, filter, false), b.firstContentByModel(admitted), b.responseByModel(admitted)
+}
+
+func (b *Book) escrowsByEpochAndModel(admitted []string) map[uint64]map[string][]*escrowLedger {
+	grouped := make(map[uint64]map[string][]*escrowLedger)
+	for _, escrowID := range admitted {
+		escrow := b.escrows[escrowID]
+		epoch, model := escrow.metadata.CreationEpoch, escrow.metadata.Model
+		if grouped[epoch] == nil {
+			grouped[epoch] = make(map[string][]*escrowLedger)
+		}
+		grouped[epoch][model] = append(grouped[epoch][model], escrow)
+	}
+	return grouped
 }
 
 func (s *EpochSummary) absorb(record ParticipantRecord) {
@@ -295,6 +309,7 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 				ServiceNonces:      serviceBySlot[slotID],
 				ServiceFee:         serviceBySlot[slotID].fee(e.feePerNonce),
 				FirstContentTiming: e.firstContent[slotID],
+				ResponseTiming:     e.response[slotID],
 			},
 			hostActivity: hostActivity{
 				InFlight:             aggregate.inFlight,
