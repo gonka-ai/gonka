@@ -107,6 +107,8 @@ data class DevshardHostStatsEntry(
     val validated: Int? = null,
     val finished: Int? = null,
     val assigned: Long? = null,
+    val cancelled: Long? = null,
+    val failed: Long? = null,
 )
 
 data class DevshardSlotSignatureEntry(
