@@ -90,6 +90,20 @@ CREATE TABLE IF NOT EXISTS accounting_first_content_distribution (
 	attempts  INTEGER NOT NULL,
 	PRIMARY KEY (escrow_id, bucket)
 );
+CREATE TABLE IF NOT EXISTS accounting_response (
+	escrow_id          TEXT    NOT NULL,
+	slot_id            INTEGER NOT NULL,
+	total_milliseconds INTEGER NOT NULL,
+	attempts           INTEGER NOT NULL,
+	output_tokens      INTEGER NOT NULL,
+	PRIMARY KEY (escrow_id, slot_id)
+);
+CREATE TABLE IF NOT EXISTS accounting_response_distribution (
+	escrow_id TEXT    NOT NULL,
+	bucket    INTEGER NOT NULL,
+	attempts  INTEGER NOT NULL,
+	PRIMARY KEY (escrow_id, bucket)
+);
 CREATE TABLE IF NOT EXISTS accounting_counters (
 	escrow_id      TEXT    NOT NULL,
 	slot_id        INTEGER NOT NULL,
@@ -164,20 +178,26 @@ var (
 		"accounting_money",
 		firstContentTable,
 		firstContentDistributionTable,
+		responseTable,
+		responseDistributionTable,
 		"accounting_slots",
 		"accounting_escrows",
 	}
 	clearedTables      = append(slices.Clone(escrowTables), limiterRejectionsTable, "accounting_meta")
 	firstContentTables = []string{firstContentTable, firstContentDistributionTable}
+	responseTables     = []string{responseTable, responseDistributionTable}
 )
 
 const (
 	firstContentTable                     = "accounting_first_content"
 	firstContentDistributionTable         = "accounting_first_content_distribution"
 	limiterRejectionsTable                = "accounting_limiter_rejections"
+	responseTable                         = "accounting_response"
+	responseDistributionTable             = "accounting_response_distribution"
 	metaSchemaVersion                     = "schema_version"
 	metaUpdatedAt                         = "updated_at"
 	metaFirstContentDistributionWrittenAt = "first_content_distribution_written_at"
+	metaResponseDistributionWrittenAt     = "response_distribution_written_at"
 	selectMeta                            = `SELECT value FROM accounting_meta WHERE key = ?`
 )
 
@@ -240,8 +260,16 @@ func addMissingColumns(db *sql.DB) error {
 }
 
 func discardUntrustedFirstContent(db *sql.DB) error {
-	trusted := firstContentWrittenWithLastSave(db)
-	for _, table := range firstContentTables {
+	return discardUntrusted(db, firstContentTables, metaFirstContentDistributionWrittenAt)
+}
+
+func discardUntrustedResponse(db *sql.DB) error {
+	return discardUntrusted(db, responseTables, metaResponseDistributionWrittenAt)
+}
+
+func discardUntrusted(db *sql.DB, tables []string, writtenAtKey string) error {
+	trusted := writtenWithLastSave(db, writtenAtKey)
+	for _, table := range tables {
 		statement := `DELETE FROM ` + table
 		if trusted {
 			statement += ` WHERE escrow_id NOT IN (SELECT escrow_id FROM accounting_escrows)`
@@ -253,11 +281,11 @@ func discardUntrustedFirstContent(db *sql.DB) error {
 	return nil
 }
 
-func firstContentWrittenWithLastSave(db *sql.DB) bool {
-	var updatedAt, distributionWrittenAt string
+func writtenWithLastSave(db *sql.DB, writtenAtKey string) bool {
+	var updatedAt, writtenAt string
 	if db.QueryRow(selectMeta, metaUpdatedAt).Scan(&updatedAt) != nil ||
-		db.QueryRow(selectMeta, metaFirstContentDistributionWrittenAt).Scan(&distributionWrittenAt) != nil {
+		db.QueryRow(selectMeta, writtenAtKey).Scan(&writtenAt) != nil {
 		return false
 	}
-	return updatedAt == distributionWrittenAt
+	return updatedAt == writtenAt
 }

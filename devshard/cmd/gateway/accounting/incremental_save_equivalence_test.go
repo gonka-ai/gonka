@@ -106,6 +106,7 @@ func recordWonRace(book *Book, escrowID string, nonce uint64) {
 		Usage: UsageWinner, Terminal: engine.TerminalWon.String(), Phase: PhaseNormal,
 		InputTokens: 37 + nonce, InputTokensSource: filters.InputTokensTokenizerExact,
 		FirstContentDelay: time.Duration(nonce) * 100 * time.Millisecond,
+		ResponseDuration:  time.Duration(nonce) * time.Second,
 	}})
 }
 
@@ -240,7 +241,7 @@ func newScriptBook(t *testing.T) *Book {
 }
 
 // Test flow:
-//  1. Drive two books through the same script of facts carrying tokenizer counts and first-content delays, sweeps, sweeps that change nothing, a retirement alone after a sweep that changed nothing, late facts, counts filed above the watermark, a sweep whose only change is dropping a count, and a ghost that drops one.
+//  1. Drive two books through the same script of facts carrying tokenizer counts, first-content delays and response durations, sweeps, sweeps that change nothing, a retirement alone after a sweep that changed nothing, late facts, counts filed above the watermark, a sweep whose only change is dropping a count, and a ghost that drops one.
 //  2. After each step, save the first book as it marks itself and the second with every escrow marked, each into its own store.
 //  3. Assert both stores hold the same rows after every step, the stored updated_at included.
 func TestASaveOfTheEscrowsMarkedChangedStoresWhatAWholeWriteStores(t *testing.T) {

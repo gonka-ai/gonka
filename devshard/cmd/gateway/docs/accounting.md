@@ -74,7 +74,7 @@ The `DEVSHARD_STATS_*` variables configure this ledger. A retention of `0` keeps
 
 | Route | Answers |
 | --- | --- |
-| `GET /api/v1/epochs` | every epoch the ledger holds, summed across participants, with each model's time to first content and the requests the gateway's own limiter turned away |
+| `GET /api/v1/epochs` | every epoch the ledger holds, summed across participants, with each model's time to first content and response time and the requests the gateway's own limiter turned away |
 | `GET /api/v1/epochs/{epoch}/participants` | every participant of one epoch |
 | `GET /api/v1/epochs/{epoch}/participants/{address}` | one participant, by its own chain address |
 | `GET /api/v1/epochs/{epoch}/events` | the applied timeouts and invalid verdicts of one epoch, newest first |
@@ -187,7 +187,7 @@ Every rate that names a host fault counts only what happened outside proof-of-co
 
 ### What the ledger cannot say
 
-It holds nonce dispositions and one timing, the hosts' time to first content (see "Time to first content"), so no finding speaks to prefill or decode rate directly. The nearest thing it offers is `answers_unused`, where losing races consistently points at throughput.
+It holds nonce dispositions and two timings, the hosts' time to first content and their response time with the tokens of those responses (see "Time to first content" and "Response time and output rate"), so no finding speaks to prefill or decode rate directly. The nearest thing it offers is `response_output_tokens ÷ response_ms_total`, an output rate that includes the host's queueing and prefill.
 
 ## Storage
 
@@ -292,6 +292,20 @@ The bucket bounds start at 10 ms and each is 1.25 times the one before, rounded 
 `first_content_p50_ms`, `first_content_p95_ms` and `first_content_p99_ms` are computed by the gateway from the model's merged buckets: the upper bound of the bucket holding the nearest-rank attempt, rank ⌈p × attempts ÷ 100⌉ in ascending order. The upper bound is read rather than interpolated, so a percentile never understates; it lies at most one bucket step above the true value, 26% from 100 ms up and up to 30% at the smallest bounds, where rounding to whole milliseconds widens the step; anything under 10 ms reads as 10. A percentile that falls in the overflow bucket reads as the largest bound and means at least that. All three are 0 when `first_content_attempts` is 0.
 
 The ledger keeps the sum and the count per slot and the buckets per escrow. The sum and the count roll up exactly from slot to participant to epoch, the buckets into their escrow's model, and both survive a restart like `output_tokens` (see [accounting/README.md](../accounting/README.md), "Storage"). On an epoch of 20 escrows with 16 slots and 2000 timed nonces each, spread over three models, a model's entry fills about 25 buckets and adds about 480 bytes to the epoch in `/api/v1/epochs`, and the two fields add about 60 bytes to each participant and each slot of `/api/v1/epochs/{epoch}/participants`. The Prometheus histogram `devshard_gateway_participant_first_content_seconds{participant_key,model}` on `/metrics` is observed from the same interval once for each race the engine reports; it starts empty with the process, where the ledger's buckets survive a restart.
+
+## Response time and output rate
+
+Three fields ride on all three levels beside the tokens: `response_ms_total`, `response_attempts` and `response_output_tokens`. An attempt that finished adds the milliseconds from its own send to its last stream chunk to the total, one to the count, and its output tokens to the token sum on the slot that owns its nonce, and one to its bucket in its escrow's distribution (`accounting/response.go`, `addResponse`). `response_output_tokens ÷ response_ms_total × 1000` is a slot's, a participant's or an epoch's output tokens per second over the attempts that were timed, and `response_ms_total ÷ response_attempts` is their mean response time.
+
+An attempt is timed when it ended as the race's winner or as a loser that ran to the end of its answer (`Won` or `Lost` in `engine/outcome.go`, read by `AttemptOutcome.ResponseDuration`): the host closed the answer with `[DONE]` or finished its nonce. A loser the gateway cancelled, an answer cut short, a stall, a timeout, a refusal, an error stream, a burn and the gateway's own probes add nothing; the disposition counters already count them. A winner whose client left is timed all the same, although the ledger files it under `client_gone_before_delivery`. Both stamps are the gateway's own clock, so a host's clock offset does not enter the interval, and it starts at the attempt's send, so the limiter wait and the escrow pick are never in it. The last chunk is the last the host wrote, which can be the closing usage chunk or `[DONE]` just after the last token. The interval therefore includes the host's wait in its own queue, its prefill and its decode. A winner's chunks are forwarded to its client as they arrive, and the next chunk is read once that write returns, so a client slow to read can stretch a winner's interval; a loser writes nowhere and is not stretched by it. A suspicious or crown-denied host's crown claim can be held, and the gateway reads nothing from that host until the hold ends while the host keeps writing: for such an attempt the interval is exact when the host was still streaming when the hold ended, and an upper bound otherwise.
+
+The tokens are the count `output_tokens` takes from the same attempt: the completion tokens the host reported, or the tokens read off the stream's logprobs when it reported none. An attempt without a duration, or whose token count is zero or missing, adds to none of the three fields and to no bucket, so the token sum and the millisecond sum always cover one set of attempts and a missing count never lowers the rate; its tokens, when it has any, still count in `output_tokens`. An attempt reported twice is timed once. The fields measure what the gateway observes of a host from send to last chunk and say nothing of how the host produces it.
+
+The distribution is kept per model. Each epoch of `/api/v1/epochs` carries `response_by_model`, one entry for each model its escrows serve, in model order: `model`, `response_ms_total`, `response_attempts`, `response_output_tokens`, `response_p50_ms`, `response_p95_ms`, `response_p99_ms` and `response_buckets`. The list is narrowed, summed from escrows and rolled up as `first_content_by_model` is (see "Time to first content").
+
+The bucket bounds start at 100 ms and each is 1.25 times the one before, rounded to a whole millisecond: forty-four bounds, the largest 1469368 ms (about 24.5 minutes), defined once in `accounting/response_buckets.go`. That covers the 20-minute hard timeout an attempt lives under by default; a gateway configured with a longer hard timeout has its slower responses counted in the overflow bucket. The keys, the overflow bucket under `+Inf`, the merge by key and the percentiles work as for `first_content_buckets` (see "Time to first content"), over these bounds, and all three percentiles are 0 when `response_attempts` is 0.
+
+The ledger keeps the sums per slot and the buckets per escrow. The sums roll up exactly from slot to participant to epoch, the buckets into their escrow's model, and both survive a restart like `output_tokens` (see [accounting/README.md](../accounting/README.md), "Storage").
 
 ## Limiter rejections
 

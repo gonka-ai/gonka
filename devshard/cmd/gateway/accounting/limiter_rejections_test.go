@@ -231,3 +231,43 @@ func TestLimiterRejectionsForOnANilBookIsNil(t *testing.T) {
 		t.Fatalf("LimiterRejectionsFor() on a nil book = %v, want nil", counts)
 	}
 }
+
+// Test flow:
+//  1. Save a book with timed responses, then drop `accounting_limiter_rejections` as a store written by a build with the response tables and without that table.
+//  2. Reopen and load the store.
+//  3. Assert the response is kept and the epoch serves an empty rejection list.
+//  4. Book a rejection, save and reload, and assert the rejection and the response are both served.
+func TestAStoreWrittenBeforeTheLimiterRejectionsTableKeepsItsResponseAndGainsTheTable(t *testing.T) {
+	path := saveStore(t, respondedBook(t))
+	rewriteStore(t, path, `DROP TABLE accounting_limiter_rejections`)
+
+	store, restored := reopenStore(t, path)
+
+	assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+	if held := onlyEpoch(t, restored).LimiterRejections; len(held) != 0 {
+		t.Fatalf("the upgraded store serves %+v, want no limiter rejections", held)
+	}
+	restored.RecordLimiterRejection(testEpoch, testModel, rejectedInputTokens)
+	again := saveAndReload(t, restored, store)
+	if got := rejectionsOf(t, onlyEpoch(t, again), testModel)[rejectedInputTokens]; got != 1 {
+		t.Fatalf("input_tokens after the upgrade = %d, want 1", got)
+	}
+	assertResponse(t, "participant", recordOf(t, again, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+}
+
+// Test flow:
+//  1. Book timed responses and a limiter rejection in one epoch of a fresh store.
+//  2. Save and reload the book.
+//  3. Assert the epoch serves both the response and the rejection.
+func TestAFreshStoreKeepsTheResponseAndTheLimiterRejectionsOfAnEpoch(t *testing.T) {
+	book := respondedBook(t)
+	book.RecordLimiterRejection(testEpoch, testModel, rejectedQueueDepth)
+
+	restored := saveAndReload(t, book, openTestStore(t))
+
+	epoch := onlyEpoch(t, restored)
+	assertResponseModel(t, responseModelOf(t, epoch, testModel), responseOf(32000, 2, 700), `{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
+	if got := rejectionsOf(t, epoch, testModel)[rejectedQueueDepth]; got != 1 {
+		t.Fatalf("queue_depth after a restart = %d, want 1", got)
+	}
+}
