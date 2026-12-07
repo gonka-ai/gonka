@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 	"devshard/internal/boolvalue"
 	"devshard/signing"
@@ -46,6 +48,8 @@ type runtimeConfig struct {
 	ValidationRetryInterval time.Duration
 	ValidationLeaseTTL      time.Duration
 	VoteFalseOnFetchFailure bool
+	TapeValidation          string
+	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
 	Node                    ChainNodeConfig
 }
@@ -147,6 +151,17 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, fmt.Errorf("DEVSHARD_SHUTDOWN_GRACE: %w", err)
 	}
 
+	tapeMode := envOr("DEVSHARD_TAPE_VALIDATION", inference.TapeVote)
+	switch tapeMode {
+	case inference.TapeVote, inference.TapeShadow, inference.TapeOff:
+	default:
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_TAPE_VALIDATION: unknown mode %q (vote, shadow, off)", tapeMode)
+	}
+	tapeSettings, err := loadTapeSettings()
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+
 	return runtimeConfig{
 		Port:                        *port,
 		AdminAddr:                   strings.TrimSpace(os.Getenv("DEVSHARD_ADMIN_ADDR")),
@@ -162,6 +177,8 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		ValidationRetryInterval:     retryInterval,
 		ValidationLeaseTTL:          leaseTTL,
 		VoteFalseOnFetchFailure:     envBoolOr("DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE", true),
+		TapeValidation:              tapeMode,
+		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
@@ -274,6 +291,34 @@ func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 		return nil, fmt.Errorf("keyring: %w", err)
 	}
 	return kr, nil
+}
+
+// loadTapeSettings reads the operator's settings of the tape by model, a JSON
+// object in DEVSHARD_TAPE_MODELS. Nothing set is the built-in table.
+//
+//	DEVSHARD_TAPE_MODELS={"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.05,"end_gap_limit":12}}
+func loadTapeSettings() (inference.TapeSettings, error) {
+	value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_MODELS"))
+	if value == "" {
+		return nil, nil
+	}
+	var settings inference.TapeSettings
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&settings); err != nil {
+		return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %w", err)
+	}
+	for model, m := range settings {
+		switch {
+		case m.FlipRate < 0 || m.FlipRate >= 1:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s: flip_rate %v is not a share between 0 and 1", model, m.FlipRate)
+		case m.EndGapLimit < 0:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s: end_gap_limit %v is not a positive number of logits", model, m.EndGapLimit)
+		case m.FlipRate == 0 && m.EndGapLimit == 0:
+			return nil, fmt.Errorf("DEVSHARD_TAPE_MODELS: %s sets neither flip_rate nor end_gap_limit", model)
+		}
+	}
+	return settings, nil
 }
 
 func envOr(key, fallback string) string {
