@@ -108,3 +108,29 @@ func TestEpochTimingChange_ShorterDeployWindowPastSnapshotRejected(t *testing.T)
 	// The snapshot height moves from next PoC -500 to -300 after the chain passed -400.
 	require.ErrorContains(t, updateAt(ms, k, ctx, pocStart+15_391-400, p), "epoch timing params")
 }
+
+func TestEpochTimingChange_ValidationWindowOfNextPoCRejected(t *testing.T) {
+	// Epoch 8's PoC started at P, epoch 7 is still effective until set-new-validators.
+	P := pocStart + 15_391
+	cases := []struct {
+		name       string
+		height     int64
+		validation int64
+	}{
+		{"shorter after new set-new-validators height", P + 300, 120},   // SNV moves to P+280, behind: epoch machine freezes
+		{"shorter between new end of validation and SNV", P + 200, 120}, // end of validation skipped, empty effective epoch
+		{"longer after old end of validation", P + 300, 360},            // end of validation (P+280) fires again at P+400, second settle
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ms, ctx := setupEpochTiming(t)
+			require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 8, PocStartBlockHeight: P}))
+			p := mainnetTimingParams()
+			p.EpochParams.PocValidationDuration = tc.validation
+			require.ErrorContains(t, updateAt(ms, k, ctx, tc.height, p), "epoch timing params")
+			got, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			require.Equal(t, int64(240), got.EpochParams.PocValidationDuration)
+		})
+	}
+}
