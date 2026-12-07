@@ -10,6 +10,7 @@ The Go tests own the service topology through `testcontainers-go`. The
 Each test starts an isolated Docker network with:
 
 - `mock-chain`: testenv gRPC mock chain (`testenv/cmd/mockchain`) seeded from `e2e/mock-chain-config.yaml`; serves escrow/participant queries on `:9090` and the gateway's phase-gate stubs on `:9191` (`/v1/epochs/*`). With `MOCK_CHAIN_HUB_ADDR` set it also answers as the Hugging Face hub over TLS (`MOCK_CHAIN_HUB_DIR`, `MOCK_CHAIN_HUB_CERT`, `MOCK_CHAIN_HUB_KEY`); a scenario that aliases it `huggingface.co`, pins `hf_repo`/`hf_commit` on its epoch group and hands the gateway the certificate through `SSL_CERT_FILE` gets the pinned tokenizer without leaving the network.
+- `mock-dapi`: testenv mock dapi (`testenv/cmd/mockdapi`, image `DEVSHARD_E2E_MOCK_DAPI_IMAGE`), the gateway's `NODE_MANAGER_ADDR` on `:9400`. It follows the mock chain's blocks over CometBFT and serves them as the dapi block feed, so the gateway's header-time map keeps a live tip; governance still comes from the mock chain (`DEVSHARD_PARAMS_SOURCE=chain`).
 - `postgres`: smoke CI storage dependency.
 - `devshard-host-0..2`: three participant hosts with stub inference.
 - `devshard-gateway`: the OpenAI-compatible HTTP entry point for the test client, served by `cmd/gateway` with the stand's escrow registered through `DEVSHARDS_JSON`. Its own escrow routes live under `/devshard/{id}/v1/...` and are admin-gated. Its image comes from `DEVSHARD_E2E_GATEWAY_IMAGE` and is built by `make -C cmd/gateway image`, which `make e2e-images` calls.
@@ -31,6 +32,10 @@ Run only the test suite using already-built images:
 make -C devshard e2e-test
 ```
 
+The runner compiles the test binary once, then runs three shards at the same
+time. Each shard's clock is 25 minutes. The short shard is every test that is
+not listed as a long accounting test or a timeout-protocol test.
+
 Run one focused test:
 
 ```sh
@@ -50,7 +55,7 @@ Debug mode prints E2E request/response details. The testcontainers Docker lifecy
 
 ## Reports
 
-The Compose runner uses `gotestsum` and writes a JUnit report to:
+The Compose runner uses `gotestsum` and writes one JUnit report:
 
 ```text
 devshard/build/test-results/e2e/junit.xml
@@ -70,6 +75,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
 - `timeout_test.go`: refused-executor timeout votes, timeout transaction
   application, recovery, and finalization.
+- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
 - `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.

@@ -19,7 +19,6 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/transport"
-	"devshard/types"
 )
 
 // Test flow:
@@ -572,7 +571,8 @@ func TestTheStatusReportsTheSessionVersion(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status: got %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), `"session_version":"`+types.EffectiveStateRootAndProtocolVersion+`"`) {
+	sessionVersion := machine.SnapshotStateNoInferences().StateRootAndProtocolVersion
+	if !strings.Contains(recorder.Body.String(), `"session_version":"`+sessionVersion+`"`) {
 		t.Fatalf("the status carries no session version: %s", recorder.Body.String())
 	}
 }
@@ -595,7 +595,7 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		Mode      string `json:"mode"`
 		PoCMode   string `json:"poc_mode"`
 		Devshards []struct {
-			Config map[string]uint64 `json:"config"`
+			Config map[string]any `json:"config"`
 		} `json:"devshards"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &reported); err != nil {
@@ -605,17 +605,18 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		t.Fatalf("mode = %q, poc_mode = %q, want gateway, relaxed", reported.Mode, reported.PoCMode)
 	}
 	sessionConfig := machine.Config()
-	want := map[string]uint64{
-		"refusal_timeout":              uint64(sessionConfig.RefusalTimeout),
-		"execution_timeout":            uint64(sessionConfig.ExecutionTimeout),
-		"token_price":                  sessionConfig.TokenPrice,
-		"create_devshard_fee":          sessionConfig.CreateDevshardFee,
-		"fee_per_nonce":                sessionConfig.FeePerNonce,
-		"vote_threshold":               uint64(sessionConfig.VoteThreshold),
-		"validation_rate":              uint64(sessionConfig.ValidationRate),
-		"inference_seal_grace_nonces":  uint64(sessionConfig.InferenceSealGraceNonces),
-		"inference_seal_grace_seconds": uint64(sessionConfig.InferenceSealGraceSeconds),
-		"auto_seal_every_n_nonces":     uint64(sessionConfig.AutoSealEveryNNonces),
+	want := map[string]any{
+		"refusal_timeout":              float64(sessionConfig.RefusalTimeout),
+		"execution_timeout":            float64(sessionConfig.ExecutionTimeout),
+		"token_price":                  float64(sessionConfig.TokenPrice),
+		"create_devshard_fee":          float64(sessionConfig.CreateDevshardFee),
+		"fee_per_nonce":                float64(sessionConfig.FeePerNonce),
+		"vote_threshold":               float64(sessionConfig.VoteThreshold),
+		"validation_rate":              float64(sessionConfig.ValidationRate),
+		"inference_seal_grace_nonces":  float64(sessionConfig.InferenceSealGraceNonces),
+		"inference_seal_grace_seconds": float64(sessionConfig.InferenceSealGraceSeconds),
+		"auto_seal_every_n_nonces":     float64(sessionConfig.AutoSealEveryNNonces),
+		"heightsync_timeout_clock":     sessionConfig.HeightsyncTimeoutClock,
 	}
 	if len(reported.Devshards) != 1 || !maps.Equal(reported.Devshards[0].Config, want) {
 		t.Fatalf("devshards = %+v, want one escrow with config %v", reported.Devshards, want)

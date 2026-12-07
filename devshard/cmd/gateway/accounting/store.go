@@ -28,6 +28,8 @@ type EscrowSnapshot struct {
 	Produced            map[uint32]uint64             `json:"produced_tokens,omitempty"`
 	FirstContent        map[uint32]FirstContentTiming `json:"first_content,omitempty"`
 	FirstContentBuckets FirstContentBuckets           `json:"first_content_buckets,omitempty"`
+	Response            map[uint32]ResponseTiming     `json:"response,omitempty"`
+	ResponseBuckets     ResponseBuckets               `json:"response_buckets,omitempty"`
 	Counters            []PersistedCounter            `json:"counters,omitempty"`
 	Nonces              []PersistedNonce              `json:"nonces,omitempty"`
 	ServiceNonces       []PersistedServiceCount       `json:"service_nonces,omitempty"`
@@ -185,6 +187,8 @@ func snapshotEscrow(escrow *escrowLedger) EscrowSnapshot {
 	stored.Produced = maps.Clone(escrow.produced)
 	stored.FirstContent = maps.Clone(escrow.firstContent)
 	stored.FirstContentBuckets = maps.Clone(escrow.firstContentBuckets)
+	stored.Response = maps.Clone(escrow.response)
+	stored.ResponseBuckets = maps.Clone(escrow.responseBuckets)
 	for key, count := range escrow.serviceNonces {
 		stored.ServiceNonces = append(stored.ServiceNonces, PersistedServiceCount{SlotID: key.slotID, Purpose: key.purpose, Count: count})
 	}
@@ -236,7 +240,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		}
 		escrow := newEscrowLedger(stored.Metadata)
 		escrow.latest = stored.LatestNonce
-		escrow.restoredLatest, escrow.restoredUnreplayed = stored.LatestNonce, true
+		escrow.replayAbove, escrow.replayPending = stored.LatestNonce, true
 		escrow.feePerNonce = stored.FeePerNonce
 		for _, service := range stored.ServiceNonces {
 			escrow.serviceNonces[serviceKey{slotID: service.SlotID, purpose: service.Purpose}] += service.Count
@@ -254,6 +258,8 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		maps.Copy(escrow.produced, stored.Produced)
 		maps.Copy(escrow.firstContent, stored.FirstContent)
 		maps.Copy(escrow.firstContentBuckets, stored.FirstContentBuckets)
+		maps.Copy(escrow.response, stored.Response)
+		maps.Copy(escrow.responseBuckets, stored.ResponseBuckets)
 		for slotID, activity := range stored.SlotActivity {
 			escrow.challenged[slotID] = activity.Challenged
 			escrow.validations[slotID] = activity.Validations

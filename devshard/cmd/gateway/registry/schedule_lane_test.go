@@ -48,7 +48,12 @@ func (v rejectingVoter) VerifyErrorMiss(context.Context, uint64, []types.Diff, h
 
 func scheduledVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient) (longResponseEscrow, *timeouts.Schedule) {
 	t.Helper()
-	escrow := newVotingEscrow(t, client)
+	return scheduledVotingEscrowConfigured(t, client, nil)
+}
+
+func scheduledVotingEscrowConfigured(t *testing.T, client func(acceptingVoter) user.HostClient, configure func(*types.SessionConfig)) (longResponseEscrow, *timeouts.Schedule) {
+	t.Helper()
+	escrow := buildVotingEscrow(t, client, configure)
 	clock := fixedClock()
 	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 4 }, DriveEvery: time.Second, Now: clock})
 	t.Cleanup(func() {
@@ -82,22 +87,31 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 }
 
 // Test flow:
-//  1. Confirm a nonce on a session whose sink is the schedule, while the floor is still inside the execution mark.
-//  2. Assert the record stays started.
-//  3. Raise the floor past the mark and assert the schedule posts the vote.
-func TestAConfirmedNonceWaitsForItsMarkThenPosts(t *testing.T) {
+//  1. On the wall clock, confirm a nonce now and raise the floor past its execution mark.
+//  2. Assert the schedule posts nothing while the wall deadline is ahead.
+func TestAFloorPastTheMarkDoesNotPostAVoteInsideItsWallDeadline(t *testing.T) {
 	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient { return voter })
 	nonce := startedConfirmedAt(t, escrow, time.Now().Unix(), false)
 
-	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
-	check := escrow.session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-	require.True(t, check.AwaitFloor, "a vote inside its mark is not posted")
-	require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
-
 	raisePastExecutionMark(t, escrow)
+
+	require.Never(t, func() bool {
+		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
+	}, 2*time.Second, 50*time.Millisecond, "the wall deadline is ahead")
+}
+
+// Test flow:
+//  1. On the wall clock, confirm a nonce two hours ago and leave the floor inside its execution mark.
+//  2. Assert the schedule posts the vote without waiting for the floor.
+func TestAVotePastItsWallDeadlineIsPostedWithoutWaitingForTheFloor(t *testing.T) {
+	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient { return voter })
+
+	nonce := confirmOnTheCurrentFloor(t, escrow, time.Now().Add(-2*time.Hour).Unix(), false)
+	require.Error(t, escrow.machine.TimeoutDue(nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION), "the floor is inside the mark")
+
 	require.Eventually(t, func() bool {
 		return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
-	}, 20*time.Second, 10*time.Millisecond, "the vote posts when the floor reaches its mark")
+	}, 20*time.Second, 10*time.Millisecond, "the vote posts on the wall deadline")
 }
 
 // Test flow:
@@ -213,10 +227,10 @@ func TestAClaimedNonceIsNotPostedUntilItsRaceReleasesIt(t *testing.T) {
 	record, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
 	confirmedAt := time.Now().Add(-2 * time.Hour).Unix()
-	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{0xaa}}
+	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{0xaa}, TimeMs: int64(record.StartedAtHeight) * testutil.HeightClockBlockMs, StartedAt: record.StartedAt, ConfirmedAt: confirmedAt}
 	signature := testutil.SignExecutorReceipt(t, escrow.signers[record.ExecutorSlot], longResponseEscrowID, nonce, record.PromptHash, record.Model, record.InputLength, record.MaxTokens, stamp)
 	require.NoError(t, escrow.session.ProcessResponse(prepared.HostIdx(), &host.HostResponse{
-		Nonce: nonce, Receipt: signature, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash,
+		Nonce: nonce, Receipt: signature, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
 	}, nonce))
 	require.NoError(t, escrow.session.SendPendingDiff(context.Background()))
 	raiseFloor(t, escrow, baseHeight+uint64(time.Now().Unix()-confirmedAt))
@@ -356,7 +370,7 @@ func TestARehydratedSessionsStartedRecordIsFlushedBeforeFinalize(t *testing.T) {
 func TestAVoteWaitsWhileItsSessionIsNotPublished(t *testing.T) {
 	registry := New(Deps{Now: fixedClock(), DriveEvery: time.Second})
 	execution := registry.ExecutionRun("not-published", 7, nil)
-	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false, unknownMarkMs)
+	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false)
 
 	for _, run := range []func(context.Context) timeouts.Result{execution, refusal} {
 		result := run(context.Background())
@@ -395,11 +409,10 @@ func raisePastRefusalMark(t *testing.T, escrow longResponseEscrow) {
 }
 
 // Test flow:
-//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
-//  2. Raise the floor past the refusal deadline so the vote is due, and run the refusal vote
-//     refusalGiveUpAfter times so the ladder exhausts below the proof mark.
-//  3. Assert the last run chains a successor at the proof-close mark instead of giving up.
-func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t *testing.T) {
+//  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce. A SessionHead that accepts the connection and never answers is one of these rounds: the verifier returns its query deadline and collects no vote.
+//  2. Raise the floor past the refusal deadline so the vote is due, leave the schedule floor below the proof-close mark, and run the refusal vote voteRoundLimit times.
+//  3. Assert the last run chains a successor at the proof-close mark. Past that mark the verifier votes yes without contacting the executor.
+func TestARefusalChainsAProofCloseSuccessorWhenRoundsCollectNoVotes(t *testing.T) {
 	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
 		return erroringVoter{HostClient: voter.HostClient, slot: voter.slot}
 	})
@@ -409,28 +422,28 @@ func TestARefusalChainsAProofCloseSuccessorWhenTheLadderRunsOutBeforeTheFloor(t 
 	require.True(t, tracked)
 	proofMark, err := state.RefusalProofMarkMs(&record, escrow.machine.Config())
 	require.NoError(t, err)
-	require.Greater(t, proofMark, unknownMarkMs)
+	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark, "the floor is still below the proof-close mark")
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
-	for range refusalGiveUpAfter - 1 {
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome, "the ladder retries while failures accumulate")
 	}
 	last := run(context.Background())
-	require.Equal(t, timeouts.Done, last.Outcome, "the ladder gives up after refusalGiveUpAfter failures")
+
+	require.Equal(t, timeouts.Done, last.Outcome, "the ladder stops after voteRoundLimit failures")
 	require.NotNil(t, last.Next, "the run chains a successor at the proof-close mark")
-	require.Equal(t, proofMark, last.Next.MarkMs, "the successor waits at the proof-close mark")
+	require.Equal(t, proofMark, last.Next.MarkMs)
 	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, last.Next.Kind)
 	require.True(t, last.Next.HoldRetries, "the successor keeps the hold")
-	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark, "the floor is still below the proof-close mark")
 }
 
 // Test flow:
 //  1. Publish an escrow whose verifiers error on every timeout, and start a pending nonce.
-//  2. Raise the floor past the refusal deadline, and move the schedule floor past the proof-close mark.
-//  3. Run the refusal vote refusalGiveUpAfter times.
-//  4. Assert the last run gives up without chaining, because the floor is already past the proof mark.
-func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T) {
+//  2. Raise the floor past the refusal deadline, and move the schedule floor to the proof-close mark.
+//  3. Run the refusal vote voteRoundLimit times.
+//  4. Assert the last run gives up without chaining, because the floor is already at the proof mark.
+func TestARefusalGivesUpWhenTheFloorIsAlreadyAtTheProofCloseMark(t *testing.T) {
 	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
 		return erroringVoter{HostClient: voter.HostClient, slot: voter.slot}
 	})
@@ -442,12 +455,13 @@ func TestARefusalGivesUpWhenTheFloorIsAlreadyPastTheProofCloseMark(t *testing.T)
 	require.NoError(t, err)
 	schedule.FloorMoved(longResponseEscrowID, proofMark)
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, proofMark)
-	for range refusalGiveUpAfter - 1 {
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome)
 	}
 	last := run(context.Background())
+
 	require.Equal(t, timeouts.Done, last.Outcome)
-	require.Nil(t, last.Next, "the run gives up when the floor is already past the proof-close mark")
+	require.Nil(t, last.Next, "the run gives up when the floor is already at the proof-close mark")
 }

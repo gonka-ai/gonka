@@ -428,3 +428,27 @@ func TestARefusalVoteOwedAtARestartIsPostedByTheNextGateway(t *testing.T) {
 	}
 	runSteps(t, spec)
 }
+
+// Test flow:
+//  1. Boot with the warm-up probe armed, every host answering an hour late and taking a second to notice a cancel, so the probe is still being sent and slow to unwind.
+//  2. Restart the gateway, then let the hosts answer again and advance two minutes.
+//  3. Assert the escrow holds no Pending record; the invariants assert the ledger classifies every nonce, the probe's included.
+func TestARestartDuringTheWarmupProbeLeavesItsNonceInTheLedger(t *testing.T) {
+	spec := plannerSpec()
+	spec.model.fullContextSlots = 1
+	spec.armedFloor = true
+	spec.behaviours = everyParticipant(4, participantBehaviour{delay: time.Hour, cancelLag: time.Second})
+	spec.steps = []harnessStep{
+		advance{by: 10 * time.Second},
+		restartGateway{},
+		changeParticipants{change: func(behaviour *participantBehaviour) { behaviour.delay, behaviour.cancelLag = 0, 0 }},
+		advance{by: 2 * time.Minute},
+		expectThat{label: "no record is left Pending", verify: func(harness *gatewayHarness) error {
+			if hasRecord(harness, harness.seededIDs[0], types.StatusPending) {
+				return fmt.Errorf("hasRecord(%s, Pending) = true, want false", harness.seededIDs[0])
+			}
+			return nil
+		}},
+	}
+	runSteps(t, spec)
+}

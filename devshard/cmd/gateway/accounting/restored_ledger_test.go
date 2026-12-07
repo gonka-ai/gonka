@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"devshard/cmd/gateway/engine"
 	"devshard/types"
 )
 
@@ -22,7 +23,7 @@ func TestARestoredEscrowAcceptsEveryRecordingPath(t *testing.T) {
 	if err := restored.RecordValidation(testEscrow, 1); err != nil {
 		t.Fatalf("RecordValidation(): %v", err)
 	}
-	if err := restored.RecordAppliedTimeout(testEscrow, 2); err != nil {
+	if err := restored.RecordAppliedTimeout(testEscrow, 2, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout(): %v", err)
 	}
 	if err := restored.ObserveInferences(testEscrow, challengedNonces(1, 3)); err != nil {
@@ -55,7 +56,7 @@ func TestARestartDoesNotInventADisagreementWithTheChain(t *testing.T) {
 		t.Fatalf("ObserveLatestNonce(): %v", err)
 	}
 	for nonce := uint64(1); nonce <= 30; nonce++ {
-		if err := book.RecordAppliedTimeout(testEscrow, nonce); err != nil {
+		if err := book.RecordAppliedTimeout(testEscrow, nonce, engine.TimeoutKindExecution); err != nil {
 			t.Fatalf("RecordAppliedTimeout(%d): %v", nonce, err)
 		}
 	}

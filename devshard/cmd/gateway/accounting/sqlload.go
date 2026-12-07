@@ -33,7 +33,7 @@ func (s *Store) Load(ctx context.Context) (Snapshot, error) {
 	}
 	for _, read := range []func(context.Context, map[string]*EscrowSnapshot) error{
 		s.readSlots, s.readHostStats, s.readSlotActivity, s.readServiceNonces, s.readMoney, s.readFirstContent,
-		s.readFirstContentBuckets, s.readCounters, s.readNonces, s.readCosts, s.readInputCounts,
+		s.readFirstContentBuckets, s.readResponse, s.readResponseBuckets, s.readCounters, s.readNonces, s.readCosts, s.readInputCounts,
 	} {
 		if err := read(ctx, escrows); err != nil {
 			return Snapshot{}, err
@@ -87,6 +87,8 @@ func (s *Store) readEscrows(ctx context.Context) (map[string]*EscrowSnapshot, []
 			stored.Produced = make(map[uint32]uint64)
 			stored.FirstContent = make(map[uint32]FirstContentTiming)
 			stored.FirstContentBuckets = make(FirstContentBuckets)
+			stored.Response = make(map[uint32]ResponseTiming)
+			stored.ResponseBuckets = make(ResponseBuckets)
 			escrows[stored.Metadata.EscrowID] = &stored
 			order = append(order, stored.Metadata.EscrowID)
 			return nil
@@ -214,16 +216,42 @@ func (s *Store) readFirstContent(ctx context.Context, escrows map[string]*Escrow
 }
 
 func (s *Store) readFirstContentBuckets(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
+	return readBuckets(ctx, s, escrows, firstContentDistributionTable, firstContentScale,
+		func(escrow *EscrowSnapshot) map[FirstContentBucket]uint64 { return escrow.FirstContentBuckets })
+}
+
+func (s *Store) readResponse(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return s.eachRow(ctx,
-		`SELECT escrow_id, bucket, attempts FROM accounting_first_content_distribution`, "first-content buckets",
+		`SELECT escrow_id, slot_id, total_milliseconds, attempts, output_tokens FROM accounting_response`, "response timing",
+		func(rows *sql.Rows) error {
+			var escrowID string
+			var slotID uint32
+			var timing ResponseTiming
+			if err := rows.Scan(&escrowID, &slotID, &timing.ResponseMillisecondsTotal, &timing.ResponseAttempts, &timing.ResponseOutputTokens); err != nil {
+				return err
+			}
+			if escrow, known := escrows[escrowID]; known {
+				escrow.Response[slotID] = timing
+			}
+			return nil
+		})
+}
+
+func (s *Store) readResponseBuckets(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
+	return readBuckets(ctx, s, escrows, responseDistributionTable, responseScale,
+		func(escrow *EscrowSnapshot) map[ResponseBucket]uint64 { return escrow.ResponseBuckets })
+}
+
+func readBuckets[Bucket ~uint8](ctx context.Context, s *Store, escrows map[string]*EscrowSnapshot, table string, scale bucketScale, target func(*EscrowSnapshot) map[Bucket]uint64) error {
+	return s.eachRow(ctx, `SELECT escrow_id, bucket, attempts FROM `+table, scale.name+" buckets",
 		func(rows *sql.Rows) error {
 			var escrowID string
 			var bucket, attempts uint64
 			if err := rows.Scan(&escrowID, &bucket, &attempts); err != nil {
 				return err
 			}
-			if escrow, known := escrows[escrowID]; known && bucket <= uint64(firstContentOverflow) {
-				escrow.FirstContentBuckets[FirstContentBucket(bucket)] = attempts
+			if escrow, known := escrows[escrowID]; known && bucket <= uint64(scale.overflow()) {
+				target(escrow)[Bucket(bucket)] = attempts
 			}
 			return nil
 		})

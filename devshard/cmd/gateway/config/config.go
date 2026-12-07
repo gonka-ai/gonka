@@ -163,7 +163,6 @@ type HeightSync struct {
 	Enabled            bool
 	RequireSeed        bool
 	ChainOracle        bool
-	Heartbeat          bool
 	AnchorK            int64
 	AnchorSlots        int64
 	QuietSettleDelayMS int64
