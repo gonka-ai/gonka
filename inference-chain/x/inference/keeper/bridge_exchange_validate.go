@@ -122,6 +122,14 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 			return nil, types.ErrBridgeContentMismatch
 		}
 
+		// A voided record is closed for good. Refuse the vote before any
+		// write, so no confirmation sub-key or power is added to it.
+		if existingTx.Status == types.BridgeTransactionStatus_BRIDGE_VOIDED {
+			k.LogInfo("Bridge exchange: vote on a voided transaction refused", types.Messages,
+				"id", existingTx.Id, "validator", msg.Validator)
+			return nil, types.ErrBridgeTransactionVoided
+		}
+
 		epochGroup, err := k.GetEpochGroup(ctx, existingTx.EpochIndex, "")
 		if err != nil {
 			k.LogError("Bridge exchange: unable to get epoch group for existing transaction", types.Messages,

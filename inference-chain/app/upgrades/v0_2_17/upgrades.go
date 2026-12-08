@@ -93,6 +93,13 @@ func CreateUpgradeHandler(
 			return fromVM, err
 		}
 
+		// Void the inbound records that must never pay out, before the backfill
+		// below can index them for the re-check. Any error stops the upgrade:
+		// a partial void followed by the re-check would pay untrusted claims.
+		if err := voidUntrustedBridgeTransactions(ctx, k); err != nil {
+			return fromVM, err
+		}
+
 		// Index records left pending before the recheck existed; EndBlock re-evaluates them.
 		if n, err := k.BackfillBridgePendingIndex(ctx); err != nil {
 			k.LogError("bridge pending backfill failed", types.Upgrades, "error", err)
