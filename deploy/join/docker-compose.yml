@@ -1,6 +1,6 @@
 x-proxy-policy: &proxy-policy
   image: >-
-    ${PROXY_POLICY_IMAGE:-ghcr.io/product-science/proxy:0.2.16}
+    ${PROXY_POLICY_IMAGE:-ghcr.io/gonka-ai/proxy:0.2.16-devshard-v6}
   environment:
     - NGINX_MODE=${NGINX_MODE:-http}
     - DEVSHARD_RPC_POLICY_HOST=proxy-policy-ingress
@@ -177,7 +177,7 @@ services:
   versiond:
     container_name: versiond
     image: >-
-      ${VERSIOND_IMAGE:-ghcr.io/product-science/versiond:0.2.16}
+      ${VERSIOND_IMAGE:-ghcr.io/gonka-ai/versiond:0.2.16-devshard-v6}
     environment:
       - VERSIOND_ORACLE_URL=http://api:9100/versions
       - VERSIOND_BINARY_NAME=devshardd
@@ -190,6 +190,9 @@ services:
       - KEYRING_PASSWORD=${KEYRING_PASSWORD}
       - KEYRING_DIR=/root/.inference
       # Open Telemetry
+      # Inference validation on the tape: devshard/docs/proposals/tape-validation.md
+      - DEVSHARD_TAPE_VALIDATION=${DEVSHARD_TAPE_VALIDATION:-}
+      - DEVSHARD_TAPE_MODELS=${DEVSHARD_TAPE_MODELS:-}
       - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}
       - OTEL_ENDPOINT=${OTEL_ENDPOINT:-}
       - OTEL_HEADERS=${OTEL_HEADERS:-}
@@ -265,7 +268,7 @@ services:
   proxy:
     container_name: proxy
     image: >-
-      ${PROXY_ROUTER_IMAGE:-ghcr.io/product-science/proxy-router:0.2.16}
+      ${PROXY_ROUTER_IMAGE:-ghcr.io/gonka-ai/proxy-router:0.2.16-devshard-v6}
     ports:
       # Peer RPC between hosts shares these two ports with the JSON API;
       # proxy-router tells them apart by the first bytes of a connection.

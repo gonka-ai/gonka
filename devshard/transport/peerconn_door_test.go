@@ -190,7 +190,9 @@ func TestRPCClient_WaitReadyFailsWhenDoorsExhausted(t *testing.T) {
 	defer cancel()
 	err = rpc99.WaitReady(ctx)
 	require.ErrorIs(t, err, ErrPeerNotReady)
-	require.GreaterOrEqual(t, time.Since(start), 80*time.Millisecond, "a live door must wait on Attach, not fail immediately")
+	// The context timer can fire a few milliseconds before the wall-clock
+	// timeout. DeadlineExceeded is the wait; "no attach door" is the immediate fail.
+	require.Contains(t, err.Error(), context.DeadlineExceeded.Error(), "a live door must wait on Attach, not fail immediately")
 }
 
 func TestRPCClient_WaitReadyWakesOnPublishToken(t *testing.T) {

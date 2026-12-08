@@ -24,7 +24,7 @@
 services:
   versiond:
     container_name: versiond
-    image: ${VERSIOND_IMAGE:-ghcr.io/product-science/versiond:0.2.16}
+    image: ${VERSIOND_IMAGE:-ghcr.io/gonka-ai/versiond:0.2.16-devshard-v6}
     environment:
       - VERSIOND_ORACLE_URL=http://${NETWORK_NODE_PRIVATE_IP:?set NETWORK_NODE_PRIVATE_IP in config.env}:9100/versions
       - VERSIOND_BINARY_NAME=devshardd
@@ -43,6 +43,9 @@ services:
       - KEYRING_BACKEND=${KEYRING_BACKEND:-file}
       - KEYRING_PASSWORD=${KEYRING_PASSWORD}
       - KEYRING_DIR=/root/.inference
+      # Inference validation on the tape: devshard/docs/proposals/tape-validation.md
+      - DEVSHARD_TAPE_VALIDATION=${DEVSHARD_TAPE_VALIDATION:-}
+      - DEVSHARD_TAPE_MODELS=${DEVSHARD_TAPE_MODELS:-}
       - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}
       - OTEL_ENDPOINT=${OTEL_ENDPOINT:-}
       - OTEL_HEADERS=${OTEL_HEADERS:-}
