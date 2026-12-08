@@ -51,6 +51,12 @@ message EpochValidationParams {
   uint32 max_positive_distribution_rows = 1;
   // max_validations_per_message rejects one fee-exempt validation batch.
   uint32 max_validations_per_message = 2;
+  // min_epoch_acceptance_weight is the minimum raw claimed PoC weight for one
+  // participant and one model to enter the next epoch. Raw weight is the
+  // store-commit count times the time-normalization factor. Dynamic model
+  // coefficients are applied after this gate and do not change it. The value
+  // must be at least 1. That is the historical gate and the upgrade default.
+  int64 min_epoch_acceptance_weight = 3;
 }
 
 // PoCChallengeParams defines governance-controlled parameters for PoCChallenge.
@@ -550,6 +556,10 @@ message FeeGroup {
   PeriodBase base = 3;
   // Extra-gas rules only. Coin price comes from compiled group membership and min_gas_price.
   repeated MsgGasRule msgs = 4;
+  // Maximum declared gas for one transaction containing a message in this
+  // group, and the per-block declared-gas budget for the group.
+  // 0 means this group has no additional ceiling.
+  uint64 max_gas = 5;
 }
 
 message MsgGasRule {
