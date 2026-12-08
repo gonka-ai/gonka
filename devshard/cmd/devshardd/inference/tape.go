@@ -38,19 +38,27 @@ type TapeChain interface {
 func (v *Validator) SetTapeChain(chain TapeChain) { v.tapeChain = chain }
 
 // tapeSettingsOf layers the operator's settings of the model over the chain's.
-// The chain's record of an epoch does not change, so it is read once.
-func (v *Validator) tapeSettingsOf(epochID uint64, model string) TapeSettings {
+// The chain's record of an epoch does not change, so it is read once. A failed
+// read is retried once. In TapeVote a second failure is returned: the
+// validation is deferred, not voted on other values than the chain's.
+func (v *Validator) tapeSettingsOf(epochID uint64, model string) (TapeSettings, error) {
 	own := v.tapeSettings[model]
-	if v.tapeChain == nil || (own.FlipRate > 0 && own.EndGapLimit > 0) {
-		return v.tapeSettings
+	if v.tapeChain == nil || (v.tapeMode != TapeVote && v.tapeMode != TapeShadow) || (own.FlipRate > 0 && own.EndGapLimit > 0) {
+		return v.tapeSettings, nil
 	}
 	key := thresholdCacheKey{epochID: epochID, model: model}
 	chain, ok := v.tapeChainModels.Load(key)
 	if !ok {
 		flipRate, endGapLimit, err := v.tapeChain.GetTapeModel(epochID, model)
 		if err != nil {
-			logging.Warn("tape thresholds not read from the chain", "subsystem", "validation", "model", model, "epoch", epochID, "error", err)
-			return v.tapeSettings
+			flipRate, endGapLimit, err = v.tapeChain.GetTapeModel(epochID, model)
+		}
+		if err != nil {
+			logging.Warn("tape thresholds not read from the chain", "subsystem", "validation", "model", model, "epoch", epochID, "mode", v.tapeMode, "error", err)
+			if v.tapeMode == TapeVote {
+				return nil, err
+			}
+			return v.tapeSettings, nil
 		}
 		if flipRate >= 1 {
 			flipRate = 0
@@ -71,7 +79,7 @@ func (v *Validator) tapeSettingsOf(epochID uint64, model string) TapeSettings {
 			settings[name] = other
 		}
 	}
-	return settings
+	return settings, nil
 }
 
 // judgeTape scores the answer on its tape from the replay the logprob
@@ -79,7 +87,7 @@ func (v *Validator) tapeSettingsOf(epochID uint64, model string) TapeSettings {
 // beside the comparison's verdict. In TapeVote the tape's verdict replaces the
 // logprob distance verdict. An answer the tape cannot judge keeps the
 // comparison's vote.
-func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID string, promptPayload, responsePayload []byte,
+func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, settings TapeSettings, inferenceID string, promptPayload, responsePayload []byte,
 	logprobsMode string, result commonvalidation.ValidationResult, verdict *devshardpkg.ValidateResult) {
 	if v.tapeMode != TapeVote && v.tapeMode != TapeShadow {
 		return
@@ -93,7 +101,6 @@ func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID strin
 		logging.Info("tape validation", append(fields, "voted", verdict.Valid)...)
 	}()
 
-	settings := v.tapeSettingsOf(resolveValidationEpoch(v.phase, req.EpochID), req.Model)
 	tape, err := commonvalidation.TapeOfReplay(settings, inferenceID, promptPayload, responsePayload,
 		result.GetValidationResponseBytes(), logprobsMode)
 	if err != nil {

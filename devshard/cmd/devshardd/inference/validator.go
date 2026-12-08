@@ -117,6 +117,12 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
+	// Before any work: without the chain's thresholds a TapeVote validation
+	// waits for the retry.
+	tapeSettings, err := v.tapeSettingsOf(epochID, req.Model)
+	if err != nil {
+		return nil, devshardpkg.ErrValidationDeferred
+	}
 	promptPayload, responsePayload, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
 	if err != nil {
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
@@ -176,7 +182,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			fmt.Errorf("evaluate validation result: %w", err))
 	}
 	verdict := &devshardpkg.ValidateResult{Valid: valid}
-	v.judgeTape(req, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
+	v.judgeTape(req, tapeSettings, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
 	return verdict, nil
 }
 
