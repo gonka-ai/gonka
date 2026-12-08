@@ -83,10 +83,11 @@ type Registry struct {
 
 	closing sync.WaitGroup
 
-	mu       sync.Mutex
-	draining map[*escrowEntry]struct{}
-	listings map[*Listing]struct{}
-	closed   bool
+	mu         sync.Mutex
+	draining   map[*escrowEntry]struct{}
+	listings   map[*Listing]struct{}
+	closed     bool
+	voteReport func(VoteProgress)
 }
 
 func New(deps Deps) *Registry {

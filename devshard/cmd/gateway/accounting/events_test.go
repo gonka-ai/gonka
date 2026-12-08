@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"devshard/cmd/gateway/engine"
 )
 
 // tickingBook builds a Book whose clock advances one second per reading.
@@ -41,7 +43,7 @@ func TestAVerdictNamesTheNonceAndTheRequestThatSpentIt(t *testing.T) {
 	if err := book.RecordRace(testEscrow, []Attempt{{Nonce: 3, RequestID: "req-a", Sent: true}}); err != nil {
 		t.Fatalf("RecordRace(): %v", err)
 	}
-	if err := book.RecordAppliedTimeout(testEscrow, 3); err != nil {
+	if err := book.RecordAppliedTimeout(testEscrow, 3, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout(): %v", err)
 	}
 
@@ -90,7 +92,7 @@ func TestAnInvalidVerdictReachesTheFeedUnderItsOwnKind(t *testing.T) {
 func TestTheFeedReadsNewestFirst(t *testing.T) {
 	book := tickingBook(t, 2)
 	for _, nonce := range []uint64{2, 4, 6} {
-		if err := book.RecordAppliedTimeout(testEscrow, nonce); err != nil {
+		if err := book.RecordAppliedTimeout(testEscrow, nonce, engine.TimeoutKindExecution); err != nil {
 			t.Fatalf("RecordAppliedTimeout(%d): %v", nonce, err)
 		}
 	}
@@ -111,7 +113,7 @@ func TestTheFeedReadsNewestFirst(t *testing.T) {
 func TestTheRingKeepsTheNewestVerdictsOnly(t *testing.T) {
 	book := tickingBook(t, 2)
 	for nonce := range uint64(maxEventsPerEscrow + 10) {
-		if err := book.RecordAppliedTimeout(testEscrow, nonce); err != nil {
+		if err := book.RecordAppliedTimeout(testEscrow, nonce, engine.TimeoutKindExecution); err != nil {
 			t.Fatalf("RecordAppliedTimeout(%d): %v", nonce, err)
 		}
 	}
@@ -135,10 +137,10 @@ func TestTheRingKeepsTheNewestVerdictsOnly(t *testing.T) {
 //  3. Assert it holds exactly the one event for nonce 3.
 func TestTheFeedAnswersOnlyAboutTheHostAsked(t *testing.T) {
 	book := tickingBook(t, 2)
-	if err := book.RecordAppliedTimeout(testEscrow, 2); err != nil {
+	if err := book.RecordAppliedTimeout(testEscrow, 2, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout(): %v", err)
 	}
-	if err := book.RecordAppliedTimeout(testEscrow, 3); err != nil {
+	if err := book.RecordAppliedTimeout(testEscrow, 3, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout(): %v", err)
 	}
 
@@ -155,7 +157,7 @@ func TestTheFeedAnswersOnlyAboutTheHostAsked(t *testing.T) {
 //  3. Assert each route answers 200 with exactly the one event for nonce 3.
 func TestBothEventRoutesAnswerTheSameFeed(t *testing.T) {
 	book := tickingBook(t, 2)
-	if err := book.RecordAppliedTimeout(testEscrow, 3); err != nil {
+	if err := book.RecordAppliedTimeout(testEscrow, 3, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout(): %v", err)
 	}
 

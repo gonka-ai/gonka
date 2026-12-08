@@ -220,6 +220,15 @@ func AccountingCrossCheckHostMissedTotal(resp AccountingParticipantsResponse) ui
 	return total
 }
 
+// AccountingParticipantServiceNonceTotal counts the slot's nonces a diff with no inference spent, such as a floor heartbeat; the ledger counts them as accounted.
+func AccountingParticipantServiceNonceTotal(participant AccountingParticipant) uint64 {
+	var total uint64
+	for _, count := range participant.ServiceNonces {
+		total += count
+	}
+	return total
+}
+
 func AccountingParticipantDispositionTotal(participant AccountingParticipant) uint64 {
 	var total uint64
 	for _, count := range participant.Dispositions {
@@ -263,16 +272,19 @@ func AssertNonceAccountingBalanced(t *testing.T, resp AccountingParticipantsResp
 	t.Helper()
 	for _, participant := range resp.Participants {
 		dispositionTotal := AccountingParticipantDispositionTotal(participant)
+		serviceTotal := AccountingParticipantServiceNonceTotal(participant)
 		accounted := dispositionTotal +
+			serviceTotal +
 			participant.InFlight +
 			participant.PendingClassification +
 			participant.Unclassified
 
 		assert.Equal(t, participant.AssignedNonces, accounted,
-			"participant %s model %s should account every assigned nonce exactly once: dispositions=%d in_flight=%d pending_classification=%d unclassified=%d assigned=%d",
+			"participant %s model %s should account every assigned nonce exactly once: dispositions=%d service_nonces=%d in_flight=%d pending_classification=%d unclassified=%d assigned=%d",
 			participant.Participant,
 			participant.Model,
 			dispositionTotal,
+			serviceTotal,
 			participant.InFlight,
 			participant.PendingClassification,
 			participant.Unclassified,

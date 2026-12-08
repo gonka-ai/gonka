@@ -62,6 +62,56 @@ func gatewayLedger(t *testing.T, client *http.Client, statsURL string) testutil.
 		func(testutil.AccountingParticipantsResponse) bool { return true })
 }
 
+// gatewayLedgerSettled waits until the ledger has classified every nonce the session has committed and none is still in flight.
+// A refusal samples this twice. A heartbeat may commit between the samples; a request nonce may not.
+func gatewayLedgerSettled(t *testing.T, client *http.Client, env *e2eEnv) testutil.AccountingParticipantsResponse {
+	t.Helper()
+	return testutil.WaitAccountingParticipants(t, client, env.statsURL, "",
+		func(resp testutil.AccountingParticipantsResponse) bool {
+			if testutil.AccountingAssignedTotal(resp) != gatewaySessionNonce(t, client, env.clientURL) {
+				return false
+			}
+			for _, participant := range resp.Participants {
+				if participant.Unclassified != 0 || participant.PendingClassification != 0 || participant.InFlight != 0 {
+					return false
+				}
+			}
+			return true
+		})
+}
+
+// assertNoNewRequestNonce reports a refusal that reserved a nonce. Service diffs may move the session log between the two settled readings.
+func assertNoNewRequestNonce(t *testing.T, before, after testutil.AccountingParticipantsResponse) {
+	t.Helper()
+	testutil.AssertNonceAccountingBalanced(t, before)
+	testutil.AssertNonceAccountingBalanced(t, after)
+	beforeRequests := requestNonceTotal(before)
+	afterRequests := requestNonceTotal(after)
+	if afterRequests != beforeRequests {
+		t.Errorf("request nonces moved %d -> %d on a refusal (assigned %d -> %d, service %d -> %d)",
+			beforeRequests, afterRequests,
+			testutil.AccountingAssignedTotal(before), testutil.AccountingAssignedTotal(after),
+			serviceNonceTotal(before), serviceNonceTotal(after))
+	}
+}
+
+func requestNonceTotal(resp testutil.AccountingParticipantsResponse) uint64 {
+	assigned := testutil.AccountingAssignedTotal(resp)
+	service := serviceNonceTotal(resp)
+	if assigned < service {
+		return 0
+	}
+	return assigned - service
+}
+
+func serviceNonceTotal(resp testutil.AccountingParticipantsResponse) uint64 {
+	var total uint64
+	for _, participant := range resp.Participants {
+		total += testutil.AccountingParticipantServiceNonceTotal(participant)
+	}
+	return total
+}
+
 func gatewayLedgerOnceFinishesLand(t *testing.T, client *http.Client, env *e2eEnv,
 	ready func(testutil.AccountingParticipantsResponse) bool,
 ) testutil.AccountingParticipantsResponse {

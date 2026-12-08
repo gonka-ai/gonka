@@ -22,7 +22,7 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | `/metrics`, `/healthz` | none | yes — the gateway's compose healthcheck reads `/healthz`, which answers 200 without checking anything else ([`deploy/README.md`](../deploy/README.md)); at most 4 scrapes run at once and each is cut at 10 s, both answered 503 ([`metrics/README.md`](../metrics/README.md), "Scrapes") |
 | `/v1/requests/{id}` | admin | yes |
 | `/devshard/{id}/v1/finalize`, `.../state`, `.../debug/*` | admin | yes |
-| `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync` | admin | yes |
+| `/v1/admin/*`, `/v1/debug/rotation`, `/v1/debug/memstats`, `/v1/debug/heightsync`, `/v1/debug/timeout-clock` | admin | yes |
 | `/debug/pprof/*` | admin | yes |
 
 The `/devshard/{id}/…` prefix pins a request to one escrow instead of letting the scheduler choose — the recovery surface for an escrow that needs attention on its own. A pinned chat to an escrow the gateway no longer routes answers 404, as an unknown devshard.
@@ -116,11 +116,11 @@ With `off_redirect_url` set it answers **308** with the new URL in both the head
 | 1 | http server | stop taking new work first; open requests get the grace period less the reserve the steps below keep (`laterStepsReserve`, 5 s) and less the cancelled wait to finish uncancelled (`httpGracefulShare`, 4 s of the 10 s), so a short answer or an operator call still running completes; only if the server is not idle by then is every request still open cancelled, and the step waits at most 1 s more for those handlers (`httpCancelledWait`), so a stream that would never end holds the step for 5 s at most and the steps below keep their reserve; a race whose client is cancelled this way drains in step 2 like any client departure |
 | 2 | races | in-flight requests finish, and the losers post the votes they owe that are already due when the engine stops, within the grace period (10 s); a vote not yet due is not waited for, and a refused nonce's vote falls due about 65 s after its refusal, so one refused in the last minute before a restart is left in the store and posted by the next boot (step 7 of "Boot"), unless its prompt was over 1 MiB or the store's queue was full, in which case finalize pays it in full |
 | 3 | dispatchers | nothing new reaches a host |
-| 4 | escrow lifecycle | no rotation starts mid-drain |
+| 4 | escrow lifecycle | no rotation starts mid-drain; then the warmup and shadow probes in flight are cancelled and waited for, so their ledger lines and owed votes are written before the sessions, the journal and the store close |
 | 5 | chain observer | nothing above still needs a snapshot |
 | 6 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
 | 7 | escrow sessions | **destroys state** the steps above may still use; the nonce ledger takes its last reading of each escrow just before its session closes |
-| 8 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as a line from the warmup, which is only cancelled, or from the republish after a devshard write |
+| 8 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as one from the republish after a devshard write |
 | 9 | nonce accounting | after every emitter, so the final snapshot holds the counters the run ended with |
 | 10 | runtime params | after the sessions whose schedule it answers for. It cancels the feed and closes the node-manager connection without waiting for an in-flight poll; nothing above it still reads a schedule by then |
 | 11 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |

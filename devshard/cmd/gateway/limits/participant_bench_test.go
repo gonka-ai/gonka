@@ -48,10 +48,8 @@ func benchLimiter(hosts []string) *ParticipantLimiter {
 	limiter := NewParticipantLimiter(
 		ParticipantConfig{
 			Pricing: WindowPricing{
-				Input:                 RequestBounds{Min: 1, Initial: 8},
-				Output:                RequestBounds{Min: 1, Initial: 8},
-				FallbackContextTokens: 1,
-				FallbackOutputTokens:  1,
+				FallbackContextTokens: 8,
+				FallbackOutputTokens:  8,
 			},
 			Factors: CongestionFactors{Soft: 0.85, Hard: 0.70, Severe: 0.50, Cross: 0.90},
 			Slack:   0.30, AfterFailures: 3, BaseOpen: time.Second, MaxOpen: time.Minute,

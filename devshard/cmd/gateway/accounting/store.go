@@ -15,6 +15,8 @@ type Snapshot struct {
 	SchemaVersion int              `json:"schema_version"`
 	UpdatedAt     time.Time        `json:"updated_at"`
 	Escrows       []EscrowSnapshot `json:"escrows"`
+
+	LimiterRejections []PersistedLimiterRejection `json:"limiter_rejections,omitempty"`
 }
 
 type EscrowSnapshot struct {
@@ -28,6 +30,8 @@ type EscrowSnapshot struct {
 	Produced            map[uint32]uint64             `json:"produced_tokens,omitempty"`
 	FirstContent        map[uint32]FirstContentTiming `json:"first_content,omitempty"`
 	FirstContentBuckets FirstContentBuckets           `json:"first_content_buckets,omitempty"`
+	Response            map[uint32]ResponseTiming     `json:"response,omitempty"`
+	ResponseBuckets     ResponseBuckets               `json:"response_buckets,omitempty"`
 	Counters            []PersistedCounter            `json:"counters,omitempty"`
 	Nonces              []PersistedNonce              `json:"nonces,omitempty"`
 	ServiceNonces       []PersistedServiceCount       `json:"service_nonces,omitempty"`
@@ -91,6 +95,8 @@ func (b *Book) Snapshot() Snapshot {
 		SchemaVersion: SchemaVersion,
 		UpdatedAt:     b.updatedAt,
 		Escrows:       make([]EscrowSnapshot, 0, len(b.escrows)),
+
+		LimiterRejections: b.persistedLimiterRejectionsLocked(),
 	}
 	for _, escrowID := range slices.Sorted(maps.Keys(b.escrows)) {
 		snapshot.Escrows = append(snapshot.Escrows, snapshotEscrow(b.escrows[escrowID]))
@@ -103,10 +109,12 @@ type unsavedChanges struct {
 	escrowIDs        []string
 	replaceStored    bool
 	updatedAtUnsaved bool
+
+	rejectionsUnsaved bool
 }
 
 func (changes unsavedChanges) empty() bool {
-	return len(changes.escrowIDs) == 0 && !changes.replaceStored && !changes.updatedAtUnsaved
+	return len(changes.escrowIDs) == 0 && !changes.replaceStored && !changes.updatedAtUnsaved && !changes.rejectionsUnsaved
 }
 
 func (b *Book) takeUnsaved() unsavedChanges {
@@ -130,9 +138,14 @@ func (b *Book) takeUnsavedEscrowIDs() unsavedChanges {
 		escrowIDs:        slices.Sorted(maps.Keys(b.unsaved)),
 		replaceStored:    b.replaceStored,
 		updatedAtUnsaved: b.updatedAtUnsaved,
+
+		rejectionsUnsaved: b.rejectionsUnsaved || b.replaceStored,
+	}
+	if changes.rejectionsUnsaved {
+		changes.snapshot.LimiterRejections = b.persistedLimiterRejectionsLocked()
 	}
 	clear(b.unsaved)
-	b.replaceStored, b.updatedAtUnsaved = false, false
+	b.replaceStored, b.updatedAtUnsaved, b.rejectionsUnsaved = false, false, false
 	return changes
 }
 
@@ -153,6 +166,7 @@ func (b *Book) requeueUnsaved(changes unsavedChanges) {
 	}
 	b.replaceStored = b.replaceStored || changes.replaceStored
 	b.updatedAtUnsaved = b.updatedAtUnsaved || changes.updatedAtUnsaved
+	b.rejectionsUnsaved = b.rejectionsUnsaved || changes.rejectionsUnsaved
 }
 
 func (b *Book) replaceStoredOnNextSave() {
@@ -185,6 +199,8 @@ func snapshotEscrow(escrow *escrowLedger) EscrowSnapshot {
 	stored.Produced = maps.Clone(escrow.produced)
 	stored.FirstContent = maps.Clone(escrow.firstContent)
 	stored.FirstContentBuckets = maps.Clone(escrow.firstContentBuckets)
+	stored.Response = maps.Clone(escrow.response)
+	stored.ResponseBuckets = maps.Clone(escrow.responseBuckets)
 	for key, count := range escrow.serviceNonces {
 		stored.ServiceNonces = append(stored.ServiceNonces, PersistedServiceCount{SlotID: key.slotID, Purpose: key.purpose, Count: count})
 	}
@@ -236,7 +252,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		}
 		escrow := newEscrowLedger(stored.Metadata)
 		escrow.latest = stored.LatestNonce
-		escrow.restoredLatest, escrow.restoredUnreplayed = stored.LatestNonce, true
+		escrow.replayAbove, escrow.replayPending = stored.LatestNonce, true
 		escrow.feePerNonce = stored.FeePerNonce
 		for _, service := range stored.ServiceNonces {
 			escrow.serviceNonces[serviceKey{slotID: service.SlotID, purpose: service.Purpose}] += service.Count
@@ -254,6 +270,8 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		maps.Copy(escrow.produced, stored.Produced)
 		maps.Copy(escrow.firstContent, stored.FirstContent)
 		maps.Copy(escrow.firstContentBuckets, stored.FirstContentBuckets)
+		maps.Copy(escrow.response, stored.Response)
+		maps.Copy(escrow.responseBuckets, stored.ResponseBuckets)
 		for slotID, activity := range stored.SlotActivity {
 			escrow.challenged[slotID] = activity.Challenged
 			escrow.validations[slotID] = activity.Validations
@@ -295,6 +313,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.escrows = restored
+	b.restoreLimiterRejectionsLocked(snapshot.LimiterRejections)
 	b.unsaved = make(map[string]struct{}, len(restored))
 	for escrowID := range restored {
 		b.unsaved[escrowID] = struct{}{}

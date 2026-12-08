@@ -34,6 +34,8 @@ func renderTimeoutVote(lines logSink, vote *engine.TimeoutEvent) {
 	switch {
 	case vote.Action == engine.TimeoutActionSkipped && vote.Reason == engine.TimeoutReasonUnvoteable:
 		lines.Info("timeout vote cannot pass", timeoutVoteFields(vote)...)
+	case vote.Action == engine.TimeoutActionFailed && vote.Exhausted:
+		lines.Error("timeout vote gave up after its last round", append(timeoutVoteFields(vote), logkey.Rounds, vote.Rounds)...)
 	case vote.Action == engine.TimeoutActionFailed && vote.Reason != engine.TimeoutReasonEscrowGone:
 		lines.Warn("timeout vote failed", timeoutVoteFields(vote)...)
 	}

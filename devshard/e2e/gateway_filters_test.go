@@ -24,14 +24,14 @@ const (
 
 // Test flow:
 //  1. Start the default three-host gateway environment.
-//  2. Read the session nonce before any traffic.
+//  2. Wait until the ledger has classified every committed nonce, so a heartbeat already in flight is in the baseline.
 //  3. Send one completion carrying a parameter the table does not know.
 //  4. Assert the gateway answers 400 and names the offending parameter.
-//  5. Assert the session nonce did not move, so the refusal reserved nothing.
+//  5. Wait until the ledger is settled again and assert no new request nonce. A heartbeat may add a service nonce; the refusal may not.
 func TestE2E_GatewayRejectsAnUnsupportedParameterWithoutSpendingANonce(t *testing.T) {
 	env, client := startGatewayEnv(t, e2eEnvOptions{})
 
-	before := gatewaySessionNonce(t, client, env.clientURL)
+	before := gatewayLedgerSettled(t, client, env)
 	body := testutil.ChatCompletionBody("unsupported parameter", false)
 	body["audio"] = map[string]any{"voice": "alloy", "format": "wav"}
 	rejected := testutil.PostJSONRaw(t, client, env.clientURL+"/v1/chat/completions", body, testutil.AdminAPIKey)
@@ -42,9 +42,7 @@ func TestE2E_GatewayRejectsAnUnsupportedParameterWithoutSpendingANonce(t *testin
 	if !strings.Contains(rejected.Body, "audio") {
 		t.Errorf("rejection = %s, want it to name the parameter the client has to remove", rejected.Body)
 	}
-	if after := gatewaySessionNonce(t, client, env.clientURL); after != before {
-		t.Errorf("nonce moved %d -> %d on a request the filters refused", before, after)
-	}
+	assertNoNewRequestNonce(t, before, gatewayLedgerSettled(t, client, env))
 }
 
 // Test flow:

@@ -1388,12 +1388,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 			err = storage.ReadDiffPages(m.store, escrowID, replayFrom, meta.LatestNonce, func(page []types.DiffRecord) error {
 				for _, rec := range page {
 					sm.InjectWarmKeys(rec.WarmKeyDelta)
-					var root []byte
-					applyErr := state.RetryWhileHeaderPending(context.Background(), state.ReplayHeaderWait, func() error {
-						var err error
-						root, err = sm.ApplyLocalPersisted(rec.Nonce, rec.Txs)
-						return err
-					})
+					root, applyErr := sm.ApplyLocalPersistedRecord(rec)
 					if applyErr != nil {
 						return fmt.Errorf("replay nonce %d: %w", rec.Nonce, applyErr)
 					}
@@ -1468,6 +1463,11 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 			}
 		}
 	}
+
+	// Replay does not wait on the header map. Catch up from the lowest
+	// unfinished start height so later timeout checks can read those rows
+	// without blocking restart.
+	sm.WarmUnfinishedHeaders()
 
 	h, err := host.NewHost(sm, m.signer, m.engine, escrowID, meta.Group, nil, m.hostOpts(meta.EpochID)...)
 	if err != nil {
@@ -1712,6 +1712,10 @@ func (m *HostManager) serveGetPayload(ctx context.Context, escrowID string, grou
 		emit(observability.LevelWarn, "payload request failed", observability.MetricStatusError, observability.ReasonMissingInferenceID, nil)
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "inference_id required")
 	}
+	if !validPayloadInferenceID(in.InferenceID) {
+		emit(observability.LevelWarn, "payload request failed", observability.MetricStatusError, observability.ReasonInvalidInferenceID, nil)
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid inference_id")
+	}
 
 	if payloadFaultMatches(m.payloadFaultStatus, m.payloadFaultAddr, in.ValidatorAddress) {
 		emit(observability.LevelWarn, "testenv payload fault", observability.MetricStatusError, observability.ReasonPayloadRetrieveErr, nil,
@@ -1895,6 +1899,13 @@ func (m *HostManager) authenticatePayloadAuth(ctx context.Context, group []types
 	}
 	if requestAge < -maxFuture {
 		return 0, observability.ReasonTimestampInFuture, echo.NewHTTPError(http.StatusBadRequest, "request timestamp in the future")
+	}
+
+	if !validPayloadAddress(in.ValidatorAddress) {
+		return 0, observability.ReasonNotGroupMember, echo.NewHTTPError(http.StatusUnauthorized, "not a group member")
+	}
+	if !validPayloadSignature(in.Signature) {
+		return 0, observability.ReasonInvalidSignature, echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
 	}
 
 	granterAddress, err := m.findGranterInGroup(in.ValidatorAddress, group)
@@ -2272,6 +2283,7 @@ func (m *HostManager) sessionSMOpts(extra ...state.SMOption) []state.SMOption {
 	if m.headerTimes != nil {
 		extra = append(extra, state.WithHeaderTimes(m.headerTimes))
 	}
+	extra = append(extra, state.WithStampWallClock(time.Now))
 	return extra
 }
 

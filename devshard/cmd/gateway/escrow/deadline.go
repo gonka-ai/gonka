@@ -52,7 +52,7 @@ func deadlineOfEpoch(epoch uint64, snapshot chain.PhaseSnapshot, marginBlocks in
 	if snapshotHasNoEpochYet(snapshot) {
 		return settleDeadline{}
 	}
-	effective := effectiveEpoch(snapshot)
+	effective := EffectiveEpoch(snapshot)
 	switch {
 	case effective >= epoch+2:
 		return settleDeadline{known: true, passed: true, inMargin: true}
