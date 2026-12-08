@@ -51,7 +51,6 @@ func TestNetworkDutyBypass_AllExemptMessages(t *testing.T) {
 		"MsgMLNodeWeightDistribution":          &inferencetypes.MsgMLNodeWeightDistribution{},
 		"MsgSubmitPocValidationsV2":            &inferencetypes.MsgSubmitPocValidationsV2{},
 		"MsgClaimRewards":                      &inferencetypes.MsgClaimRewards{},
-		"MsgSettleDevshardEscrow":              &inferencetypes.MsgSettleDevshardEscrow{},
 		"MsgSubmitDealerPart":                  &blstypes.MsgSubmitDealerPart{},
 		"MsgSubmitVerificationVector":          &blstypes.MsgSubmitVerificationVector{},
 		"MsgSubmitGroupKeyValidationSignature": &blstypes.MsgSubmitGroupKeyValidationSignature{},
@@ -178,12 +177,12 @@ func TestIsExemptMessageType(t *testing.T) {
 	require.True(t, inferencetypes.IsNetworkDuty(&blstypes.MsgSubmitPartialSignature{}))
 	require.True(t, inferencetypes.IsNetworkDuty(&blstypes.MsgRespondDealerComplaints{}))
 	require.True(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgClaimRewards{}))
-	require.True(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSettleDevshardEscrow{}))
 
 	// Not exempt
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSubmitHardwareDiff{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgPoCV2StoreCommit{}))     // intentional sybil-defense fee via chargePoCV2StoreCommitGas
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgCreateDevshardEscrow{})) // user-driven, paid
+	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSettleDevshardEscrow{})) // signed by the escrow creator, priced by the devshard group
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSubmitNewParticipant{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&banktypes.MsgSend{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&stakingtypes.MsgDelegate{}))

@@ -222,10 +222,30 @@ func IsKnownFeeGroup(name string) bool {
 	return ok
 }
 
+// IsRequiredCappedFeeGroup reports whether name must carry a non-zero max_gas.
+// Pricing enablement is separate: a required group can be absent from
+// enabled_fee_groups and still reject declared gas above its ceiling.
+// The v0.2.17 upgrade prices both, because a block budget on a free group
+// can be taken by one zero-fee transaction every block.
+func IsRequiredCappedFeeGroup(name string) bool {
+	switch name {
+	case FeeGroupWasm, FeeGroupIBC:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsNetworkDuty reports whether msg is a protocol obligation that ante
 // exempts from fees. This set is compiled, not a gov param: enabling a fee
 // group does not charge these types until a later upgrade removes them here.
 // MsgPoCV2StoreCommit and HardwareDiff are intentionally excluded.
+// MsgSettleDevshardEscrow is not here either: the escrow creator signs it, a
+// customer and not a host, so it is priced by the devshard fee group like
+// MsgCreateDevshardEscrow.
+//
+// The same set is what a contract may not send (app/wasm_network_duty_filter.go).
+// Adding a type here also blocks it for contracts.
 func IsNetworkDuty(msg sdk.Msg) bool {
 	switch msg.(type) {
 	case *MsgSubmitPocBatch,
@@ -234,7 +254,6 @@ func IsNetworkDuty(msg sdk.Msg) bool {
 		*MsgMLNodeWeightDistribution,
 		*MsgSubmitSeed,
 		*MsgClaimRewards,
-		*MsgSettleDevshardEscrow,
 		*blstypes.MsgSubmitDealerPart,
 		*blstypes.MsgSubmitVerificationVector,
 		*blstypes.MsgRespondDealerComplaints,

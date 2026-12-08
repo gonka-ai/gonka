@@ -17,12 +17,13 @@ message DevshardHostStatsProto {
   uint64 cost = 4;
   uint32 required_validations = 5;
   uint32 completed_validations = 6;
-  // Fields 7-10 are additive proto3 (zero omitted). Pre-upgrade binaries that
+  // Fields 7-11 are additive proto3 (zero omitted). Pre-upgrade binaries that
   // omit them hash-identical with zeros on the chain.
   uint32 validated = 7;
   uint32 finished = 8;
   uint32 cancelled = 9;
   uint32 failed = 10;
+  uint64 assigned = 11;
 }
 
 message DevshardHostStatsMapProto {
