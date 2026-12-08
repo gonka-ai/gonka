@@ -165,6 +165,7 @@ type EscrowCacheInfo struct {
 	VoteThresholdFactor       uint32   `json:"vote_threshold_factor"`
 	RefusalTimeout            int64    `json:"refusal_timeout,omitempty"`
 	ExecutionTimeout          int64    `json:"execution_timeout,omitempty"`
+	HeightsyncTimeoutClock    bool     `json:"heightsync_timeout_clock,omitempty"`
 	ChatFrameJoin             uint32   `json:"chat_frame_join,omitempty"`
 	ChatFrameSignEvery        uint32   `json:"chat_frame_sign_every,omitempty"`
 	EpochID                   uint64   `json:"epoch_id"`

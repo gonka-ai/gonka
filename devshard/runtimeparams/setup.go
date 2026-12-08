@@ -20,7 +20,7 @@ type RuntimeProvider interface {
 }
 
 // Managed owns a background runtime-params provider shared by devshardd and
-// devshardctl. Prefer dAPI GetRuntimeConfig long-poll; fall back to chain.
+// the gateway. Prefer dAPI GetRuntimeConfig long-poll; fall back to chain.
 type Managed struct {
 	Provider     RuntimeProvider
 	Source       string
@@ -48,11 +48,11 @@ func (m *Managed) Close() {
 
 // SetupConfig configures NewManaged.
 type SetupConfig struct {
-	Chain       runtimeconfig.ChainParamsFetcher
-	GRPCClient  gen.NodeManagerClient
+	Chain        runtimeconfig.ChainParamsFetcher
+	GRPCClient   gen.NodeManagerClient
 	Availability *devshardpkg.AvailabilityTracker
-	Logger      *slog.Logger
-	Env         EnvSettings
+	Logger       *slog.Logger
+	Env          EnvSettings
 }
 
 // NewManaged starts the adaptive (default) or chain-only runtime params provider.

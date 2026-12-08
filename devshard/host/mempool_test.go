@@ -30,6 +30,29 @@ func TestMempool_AddAndTxs(t *testing.T) {
 	require.Len(t, txs, 2)
 }
 
+func TestMempool_InferenceTxsKeepsLocalFinishFirst(t *testing.T) {
+	m := NewMempool()
+	const inferenceID = 5
+	imported := finishTx(inferenceID)
+	imported.GetFinishInference().ProposerSig = []byte("imported")
+	local := finishTx(inferenceID)
+	local.GetFinishInference().ProposerSig = []byte("local")
+	m.AddTx(imported)
+	m.Add(MempoolEntry{Tx: local, ProposedAt: inferenceID})
+	m.Add(MempoolEntry{Tx: finishTx(6), ProposedAt: 6})
+	m.Add(MempoolEntry{Tx: finishTx(7), ProposedAt: 7})
+	oversized := finishTx(8)
+	oversized.GetFinishInference().ResponseHash = make([]byte, types.MaxHostTxBytes)
+	m.AddTx(oversized)
+
+	got := m.inferenceTxs(inferenceID, 2)
+	require.Len(t, got, 2)
+	require.Same(t, local, got[0])
+	require.NotSame(t, local, got[1])
+	require.NotContains(t, m.inferenceTxs(inferenceID, 5), oversized)
+	require.Len(t, m.Txs(), 5)
+}
+
 func validationTx(inferenceID uint64, slot uint32) *types.DevshardTx {
 	return &types.DevshardTx{Tx: &types.DevshardTx_Validation{
 		Validation: &types.MsgValidation{InferenceId: inferenceID, ValidatorSlot: slot},
@@ -53,6 +76,10 @@ func TestMempool_QueuedConfirmStart(t *testing.T) {
 	m.Add(MempoolEntry{Tx: confirmTx(1, 100), ProposedAt: 4})
 	m.Add(MempoolEntry{Tx: confirmTx(2, 10), ProposedAt: 4})
 	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 4})
+
+	laterWithEarlierWall := confirmTx(1, 1)
+	laterWithEarlierWall.GetConfirmStart().ConfirmedAt = 1
+	m.Add(MempoolEntry{Tx: laterWithEarlierWall, ProposedAt: 9})
 
 	got := m.QueuedConfirmStart(1)
 	require.NotNil(t, got)

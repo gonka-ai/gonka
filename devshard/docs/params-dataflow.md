@@ -43,7 +43,7 @@ The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does 
 
 | Field | Consumer | Notes |
 |-------|----------|--------|
-| `refusal_timeout`, `execution_timeout` (governance params) | devshardctl proxy (`InferenceTimeouts` when wired) | Per inference attempt for the live proxy deadline; the consensus copies are the per-escrow lane A fields above |
+| `refusal_timeout`, `execution_timeout` (governance params) | gateway | Per inference attempt for the live deadline; the consensus copies are the per-escrow lane A fields above |
 | `max_nonce` | `MaxNonceProvider` | Host accept/reject gate |
 | `devshard_requests_enabled` | `AvailabilityTracker` | 503 when disabled |
 | `logprobs_mode` | Validation path | |
@@ -66,6 +66,23 @@ The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does 
 | `QueryAccountByAddress` | Per address pubkey |
 
 `bindGraceDefaults`, `DevshardDefaults`, and nested `QueryParams` on `GetEscrow` are **removed** — all session consensus fields come from lane A on the escrow row.
+
+### Chain settlement only (not on `RuntimeConfig`)
+
+`DevshardEscrowParams.apply_sampled_pass_count` is consumed at
+`MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
+`false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
+Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams`
+(full params replace — keep every existing escrow field):
+
+```json
+"devshard_escrow_params": {
+  "...all existing escrow fields...": "...",
+  "apply_sampled_pass_count": true
+}
+```
+
+See [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
 ---
 
@@ -211,13 +228,14 @@ Implementation details: [params-provider-adaptive-plan.md](./params-provider-ada
 | `max_nonce` | **Moved** | `MaxNonceProvider` |
 | `refusal_timeout`, `execution_timeout` | **Moved** | Live proxy + long-poll snapshot |
 | Escrow fees (`create_devshard_fee`, `fee_per_nonce`) | On-chain escrow | Lane A — not on `RuntimeConfig` |
+| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. See [upgrade.md](./upgrade.md#settlement-pass_count) |
 
 | Still direct chain | Why |
 |--------------------|-----|
 | `QueryGetDevshardEscrow` | Per-escrow authoritative state |
 | `QueryGetParticipant`, `QueryGetEpochGroupData` | Per executor / epoch+model |
 | `QueryGranteesByMessageType`, `QueryAccountByAddress` | Per validator / address |
-| REST `GetEscrow` (devshardctl) | Escrow REST only — no `/params` for grace |
+| REST `GetEscrow` (gateway) | Escrow REST only — no `/params` for grace |
 
 ---
 

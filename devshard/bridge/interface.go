@@ -37,6 +37,7 @@ type EscrowInfo struct {
 	VoteThresholdFactor       uint32
 	RefusalTimeout            int64
 	ExecutionTimeout          int64
+	HeightsyncTimeoutClock    bool
 	ChatFrameJoin             uint32
 	ChatFrameSignEvery        uint32
 	// EpochID is the chain epoch_index recorded on the on-chain DevshardEscrow.

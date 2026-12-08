@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -9,10 +10,20 @@ import (
 // link-time stamp is set (plain `go test` / local builds). Release binaries set
 // the protocol name via `make devshardd-build DEVSHARD_VERSION=<name>` — same
 // as approved_versions.name. See devshard/docs/upgrade.md.
-const DevshardStateRootAndProtocolVersion = "v6"
+const DevshardStateRootAndProtocolVersion = "v7"
 
 // DefaultStateRootVersion is the tag used when no explicit bind version is provided.
 const DefaultStateRootVersion = DevshardStateRootAndProtocolVersion
+
+func EnforcesPromptShape(version string) bool {
+	version = strings.TrimSpace(version)
+	if len(version) != 0 && (version[0] == 'v' || version[0] == 'V') {
+		version = version[1:]
+	}
+	suffix := strings.TrimLeft(version, "0123456789")
+	number, err := strconv.Atoi(version[:len(version)-len(suffix)])
+	return err == nil && number >= 7
+}
 
 // NormalizeVersion returns the state-root / settlement protocol tag, defaulting when empty.
 func NormalizeVersion(version string) string {
@@ -20,6 +31,47 @@ func NormalizeVersion(version string) string {
 		return DefaultStateRootVersion
 	}
 	return version
+}
+
+// StartRequiresFloorProtocolVersion is the first state-root tag on which an
+// empty floor rejects MsgStartInference. A session stored under an earlier
+// tag still replays an empty first start. Tags that are not vN keep that
+// earlier rule.
+const StartRequiresFloorProtocolVersion = "v7"
+
+// StampRequiresTimeProtocolVersion is the first state-root tag on which a
+// stamped message (observed_height > 0) must carry observed_time_ms > 0.
+// Earlier tags still accept 0. Tags that are not vN keep the earlier rule.
+// Same floor as StartRequiresFloor: v7 ships both rules; no separate v8 bump.
+const StampRequiresTimeProtocolVersion = "v7"
+
+// StartRequiresFloor reports whether a session at version rejects a start
+// while F is empty. v7 and later do. v6 and non-numeric tags do not.
+func StartRequiresFloor(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(StartRequiresFloorProtocolVersion)
+	return ok && fok && n >= floor
+}
+
+// StampRequiresTime reports whether a session at version rejects a stamped
+// message with observed_time_ms <= 0. v7 and later do. v6 and non-numeric
+// tags do not.
+func StampRequiresTime(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(StampRequiresTimeProtocolVersion)
+	return ok && fok && n >= floor
+}
+
+func stateRootVersionOrdinal(version string) (int, bool) {
+	version = strings.TrimSpace(version)
+	if len(version) < 2 || (version[0] != 'v' && version[0] != 'V') {
+		return 0, false
+	}
+	n, err := strconv.Atoi(version[1:])
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // SessionPhase represents the phase of a devshard session.
@@ -58,14 +110,24 @@ type InferenceRecord struct {
 	OutputTokens       uint64          `json:"output_tokens,omitempty"`
 	ReservedCost       uint64          `json:"reserved_cost"`
 	ActualCost         uint64          `json:"actual_cost,omitempty"`
+	StartedAt          int64           `json:"started_at,omitempty"`
+	ConfirmedAt        int64           `json:"confirmed_at,omitempty"`
 	StartedAtHeight    uint64          `json:"started_at_height,omitempty"`
 	StartedAtBlockHash []byte          `json:"started_at_block_hash,omitempty"`
 	ConfirmedAtHeight  uint64          `json:"confirmed_at_height,omitempty"`
-	StartedAtTimeMs    int64           `json:"started_at_time_ms,omitempty"`
-	ConfirmedAtTimeMs  int64           `json:"confirmed_at_time_ms,omitempty"`
-	VotesValid         uint32          `json:"votes_valid,omitempty"`
-	VotesInvalid       uint32          `json:"votes_invalid,omitempty"`
-	ValidatedBy        Bitmap128       `json:"validated_by,omitempty"`
+	// ConfirmedAtBlockHash is the confirm stamp's observed_block_hash when the
+	// confirm carried one. Empty for legacy / unstamped confirms. Bound into
+	// the state root like StartedAtBlockHash.
+	ConfirmedAtBlockHash []byte `json:"confirmed_at_block_hash,omitempty"`
+	// StartedAtTimeMs / ConfirmedAtTimeMs hold carried stamp times
+	// (MsgStartInference / MsgConfirmStart observed_time_ms) when non-zero.
+	// Omitted from the state-root hash: seal/drain read them from the live
+	// record / floor; the root still commits to stamp heights and hashes only.
+	StartedAtTimeMs   int64     `json:"started_at_time_ms,omitempty"`
+	ConfirmedAtTimeMs int64     `json:"confirmed_at_time_ms,omitempty"`
+	VotesValid        uint32    `json:"votes_valid,omitempty"`
+	VotesInvalid      uint32    `json:"votes_invalid,omitempty"`
+	ValidatedBy       Bitmap128 `json:"validated_by,omitempty"`
 }
 
 // HostStats tracks per-host performance metrics within a session.
@@ -94,50 +156,6 @@ const (
 	DefaultProtocolVersion                 = ProtocolV6
 )
 
-// ParseProtocolVersion parses a string into a ProtocolVersion.
-// Empty string defaults to ProtocolV1. A leading "v"/"V" is stripped so
-// route segments like "v5" stamp as "5". Numeric tokens stamp as N or N.x
-// (v4.1 and v4.1r5 -> 4.1, v4.2 -> 4.2, v2.1.0 -> 2.1). Named runtimes such as
-// mainnet-canary are stamped as-is. This is a local registry stamp, not the
-// session/settlement protocol tag.
-func ParseProtocolVersion(s string) (ProtocolVersion, error) {
-	raw := strings.TrimSpace(s)
-	if raw == "" {
-		return ProtocolV1, nil
-	}
-	out := raw
-	if out[0] == 'v' || out[0] == 'V' {
-		out = out[1:]
-	}
-	if out == "" {
-		return "", fmt.Errorf("unknown protocol version %q", raw)
-	}
-	if slot := numericProtocolSlot(out); slot != "" {
-		return ProtocolVersion(slot), nil
-	}
-	return ProtocolVersion(out), nil
-}
-
-// numericProtocolSlot is N or N.x from a v-stripped token. Patch (.0) and
-// suffixes (r5) are dropped so /devshard/v4.1r5 and /devshard/v2.1.0 keep
-// distinct minor slots instead of collapsing to major 4 / 2.
-func numericProtocolSlot(s string) string {
-	if s == "" || s[0] < '0' || s[0] > '9' {
-		return ""
-	}
-	i := 0
-	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		i++
-	}
-	if i < len(s) && s[i] == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
-		i++
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	}
-	return s[:i]
-}
-
 // SessionConfig holds session-level parameters.
 type SessionConfig struct {
 	RefusalTimeout    int64  // seconds before reason=refused timeout
@@ -155,6 +173,10 @@ type SessionConfig struct {
 	// before a still-Finished inference may auto-seal.
 	InferenceSealGraceSeconds uint32
 	AutoSealEveryNNonces      uint32
+	// HeightsyncTimeoutClock selects the active timeout clock for this session.
+	// False (default / missing on-chain field) = legacy wall started_at /
+	// confirmed_at. True = stamp / header-time. Frozen from the escrow at bind.
+	HeightsyncTimeoutClock bool
 	// ChatFrameJoin is how many content tokens share one gzip chunk after the
 	// first chunk. Frozen from the escrow at bind.
 	ChatFrameJoin uint32
@@ -234,6 +256,14 @@ type Diff struct {
 	PostStateRoot []byte
 }
 
+// HeaderTimeRow is a legacy journal row (height, hash, time). Deprecated: kept
+// only so old diffs.header_times_json can decode; apply never seeds from it.
+type HeaderTimeRow struct {
+	Height uint64 `json:"height"`
+	Hash   []byte `json:"hash,omitempty"`
+	TimeMs int64  `json:"time_ms"`
+}
+
 // DiffRecord is the storage representation: Diff + computed metadata.
 type DiffRecord struct {
 	Diff
@@ -241,6 +271,10 @@ type DiffRecord struct {
 	Signatures   map[uint32][]byte
 	WarmKeyDelta map[uint32]string // warm key bindings introduced at this nonce
 	CreatedAt    int64
+	// Deprecated: legacy local-journal snapshot. Decode-only for old rows;
+	// storage never writes these; apply ignores them. Not covered by UserSig.
+	HeaderTimes      []HeaderTimeRow
+	HeaderTimesKnown bool
 }
 
 // ComputeWarmKeyDelta returns entries in after that are not in before.

@@ -1247,6 +1247,7 @@ func (*GetMempoolRequest) Descriptor() ([]byte, []int) {
 type GetMempoolResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Txs           [][]byte               `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"` // proto bytes of types.DevshardTx
+	NextAfter     string                 `protobuf:"bytes,2,opt,name=next_after,json=nextAfter,proto3" json:"next_after,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1286,6 +1287,13 @@ func (x *GetMempoolResponse) GetTxs() [][]byte {
 		return x.Txs
 	}
 	return nil
+}
+
+func (x *GetMempoolResponse) GetNextAfter() string {
+	if x != nil {
+		return x.NextAfter
+	}
+	return ""
 }
 
 type GetStateRequest struct {
@@ -1568,9 +1576,11 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"state_hash\x18\x02 \x01(\fR\tstateHash\"O\n" +
 	"\x10GetDiffsResponse\x12;\n" +
 	"\arecords\x18\x01 \x03(\v2!.devshard.transport.v1.DiffRecordR\arecords\"\x13\n" +
-	"\x11GetMempoolRequest\"&\n" +
+	"\x11GetMempoolRequest\"E\n" +
 	"\x12GetMempoolResponse\x12\x10\n" +
-	"\x03txs\x18\x01 \x03(\fR\x03txs\"\x11\n" +
+	"\x03txs\x18\x01 \x03(\fR\x03txs\x12\x1d\n" +
+	"\n" +
+	"next_after\x18\x02 \x01(\tR\tnextAfter\"\x11\n" +
 	"\x0fGetStateRequest\"G\n" +
 	"\x10GetStateResponse\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\x04R\x05nonce\x12\x1d\n" +

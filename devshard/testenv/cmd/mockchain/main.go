@@ -7,11 +7,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"devshard/testenv/mockchain/adminface"
 	"devshard/testenv/mockchain/grpcface"
+	"devshard/testenv/mockchain/ledgerface"
 	"devshard/testenv/mockchain/rpcface"
 	"devshard/testenv/mockchain/seed"
 	"devshard/testenv/mockchain/txledger"
@@ -32,6 +34,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("mock-chain seed: %v", err)
 	}
+	if raw := os.Getenv("MOCK_CHAIN_HEIGHTSYNC_TIMEOUT_CLOCK"); raw != "" {
+		on, err := strconv.ParseBool(raw)
+		if err != nil {
+			log.Fatalf("MOCK_CHAIN_HEIGHTSYNC_TIMEOUT_CLOCK: %v", err)
+		}
+		seed.ApplyHeightsyncTimeoutClock(st, on)
+		log.Printf("mock-chain heightsync_timeout_clock=%v", on)
+	}
 
 	rpcSvc, err := rpcface.NewService(st, rpcface.Config{
 		BlockInterval:      blockInterval,
@@ -47,6 +57,7 @@ func main() {
 
 	adminAddr := envOr("MOCK_CHAIN_TESTENV_ADDR", ":9191")
 	adminSrv := adminface.NewServer(st, rpcSvc, rpcSvc)
+	ledgerface.Mount(adminSrv.Group(), st, ledger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -57,7 +68,9 @@ func main() {
 		rpcAddr, blockInterval, blockIntervalDelta, blockSeed)
 	log.Printf("mock-chain testenv admin on %s", adminAddr)
 
-	errCh := make(chan error, 3)
+	hubAddr := os.Getenv("MOCK_CHAIN_HUB_ADDR")
+
+	errCh := make(chan error, 4)
 	go func() {
 		errCh <- grpcface.Serve(ctx, grpcAddr, grpcDeps)
 	}()
@@ -67,6 +80,13 @@ func main() {
 	go func() {
 		errCh <- adminSrv.Serve(ctx, adminAddr)
 	}()
+	if hubAddr != "" {
+		log.Printf("mock-chain hub listening on %s", hubAddr)
+		go func() {
+			errCh <- serveHub(ctx, hubAddr, envOr("MOCK_CHAIN_HUB_DIR", "/hub"),
+				os.Getenv("MOCK_CHAIN_HUB_CERT"), os.Getenv("MOCK_CHAIN_HUB_KEY"))
+		}()
+	}
 
 	if err := waitServe(ctx, errCh); err != nil {
 		log.Fatalf("mock-chain: %v", err)

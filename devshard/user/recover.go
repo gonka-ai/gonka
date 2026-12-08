@@ -2,11 +2,11 @@ package user
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"devshard/heightsync"
 	"devshard/signing"
@@ -169,7 +169,7 @@ func RecoverSession(
 		return nil, nil, fmt.Errorf("session version required for escrow %s", escrowID)
 	}
 
-	stateOpts := append(smOpts, state.WithVersion(recoveredVersion))
+	stateOpts := append(smOpts, state.WithVersion(recoveredVersion), state.WithStampWallClock(time.Now))
 
 	sm, err := state.NewStateMachine(
 		escrowID, meta.Config, meta.Group, meta.InitialBalance,
@@ -243,7 +243,7 @@ func RecoverSession(
 			} else {
 				sm.RestoreSealedNonces(sealedNonces)
 				replayFrom = snapNonce + 1
-				sess.nonce = snapNonce
+				sess.setNonceLocked(snapNonce)
 				snapshotCursor = restoredHostCursor(cursor, len(group), snapNonce)
 				snapshotRestored = true
 				log.Printf("recover_session escrow=%s snapshot_restored nonce=%d replay_from=%d total=%d skipped=%d host_cursors=%d",
@@ -278,10 +278,7 @@ func RecoverSession(
 				for _, rec := range page {
 					sess.diffs = append(sess.diffs, rec.Diff)
 					for slotID, sig := range rec.Signatures {
-						if _, ok := sess.signatures[rec.Nonce]; !ok {
-							sess.signatures[rec.Nonce] = make(map[uint32][]byte)
-						}
-						sess.signatures[rec.Nonce][slotID] = sig
+						sess.recordSignatureLocked(rec.Nonce, slotID, sig)
 					}
 				}
 				sess.dropDiffPrefixLocked()
@@ -316,12 +313,7 @@ func RecoverSession(
 	err = storage.ReadDiffPages(store, escrowID, replayFrom, meta.LatestNonce, func(page []types.DiffRecord) error {
 		for _, rec := range page {
 			sm.InjectWarmKeys(rec.WarmKeyDelta)
-			var root []byte
-			applyErr := state.RetryWhileHeaderPending(context.Background(), state.ReplayHeaderWait, func() error {
-				var err error
-				root, err = sm.ApplyLocalPersisted(rec.Nonce, rec.Txs)
-				return err
-			})
+			root, applyErr := sm.ApplyLocalPersistedRecord(rec)
 			if applyErr != nil {
 				if errors.Is(applyErr, types.ErrInvalidNonce) {
 					return fmt.Errorf("%w: replay nonce %d: %w",
@@ -337,13 +329,10 @@ func RecoverSession(
 			}
 
 			sess.diffs = append(sess.diffs, rec.Diff)
-			sess.nonce = rec.Nonce
+			sess.setNonceLocked(rec.Nonce)
 
 			for slotID, sig := range rec.Signatures {
-				if _, ok := sess.signatures[rec.Nonce]; !ok {
-					sess.signatures[rec.Nonce] = make(map[uint32][]byte)
-				}
-				sess.signatures[rec.Nonce][slotID] = sig
+				sess.recordSignatureLocked(rec.Nonce, slotID, sig)
 			}
 		}
 		sess.dropDiffPrefixLocked()
@@ -381,11 +370,8 @@ func restoreSignaturesFromStore(sess *Session, store storage.Storage, escrowID s
 	if len(sigs) == 0 {
 		return nil
 	}
-	if _, ok := sess.signatures[nonce]; !ok {
-		sess.signatures[nonce] = make(map[uint32][]byte)
-	}
 	for slotID, sig := range sigs {
-		sess.signatures[nonce][slotID] = sig
+		sess.recordSignatureLocked(nonce, slotID, sig)
 	}
 	log.Printf("recover_session escrow=%s signatures_restored nonce=%d slots=%d", escrowID, nonce, len(sigs))
 	return nil
@@ -395,6 +381,10 @@ func finishRecover(sess *Session, sm *state.StateMachine, replayFrom uint64) (*S
 	if err := sm.RebuildSealedInferenceIndex(); err != nil {
 		return nil, nil, fmt.Errorf("rebuild sealed inference index: %w", err)
 	}
+	// A diff that stored its header rows replayed from those rows. Catch up
+	// from the lowest unfinished start so later timeout checks and the chat
+	// gate can read heights that were not on a diff record.
+	sm.WarmUnfinishedHeaders()
 	restoreHeartbeatProducer(sess, sm)
 	// Signatures are loaded only from the slowest cursor on; the trim marks
 	// the nonces below it as read-from-store.
@@ -504,6 +494,7 @@ func restoreHeartbeatProducer(sess *Session, sm *state.StateMachine) {
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
+	defer sess.publishFloorGateLocked()
 	if clone := sm.HeightSyncCloneTurnTracker(); clone != nil {
 		sess.turnTracker = clone
 	}
