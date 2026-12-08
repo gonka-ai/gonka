@@ -122,8 +122,8 @@ key_name = 'gonka-relayer'
 store_prefix = 'ibc'
 default_gas = 100000
 max_gas = 10000000
-gas_price = { price = 0.025, denom = 'ngonka' }
-gas_multiplier = 1.1
+gas_price = { price = 1000, denom = 'ngonka' }
+gas_multiplier = 1.5
 clock_drift = '5s'
 max_block_time = '30s'
 trusting_period = '14days'
