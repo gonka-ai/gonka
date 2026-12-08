@@ -635,7 +635,7 @@ func TestParseSSE_PartialResult(t *testing.T) {
 	// Use a reader that returns the data then an error (simulating connection drop).
 	r := &truncatedReader{data: []byte(sseData)}
 
-	result, err := client.parseSSEResponse(context.Background(), r, nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, r, nil, nil)
 	require.Error(t, err, "should return error from broken stream")
 	require.NotNil(t, result, "should return partial result")
 	require.Equal(t, uint64(1), result.Nonce)
@@ -817,7 +817,7 @@ func TestParseSSE_ReadsMetaAfterErrorAndDone(t *testing.T) {
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n" + sseMetaWithFinish(t, 1)
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), failAllWrites{err: errors.New("client gone")}, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), failAllWrites{err: errors.New("client gone")}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt)
@@ -830,7 +830,7 @@ func TestParseSSE_ErrorDoneEOFWithoutMetaHasNoFinish(t *testing.T) {
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n"
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt)
@@ -848,7 +848,7 @@ func TestParseSSE_CancelledContextKeepsMetaTail(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := client.parseSSEResponse(ctx, strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(ctx, 0, strings.NewReader(body), nil, nil)
 	require.NoError(t, err)
 	require.True(t, userHasFinish(result.Mempool, 1))
 }
@@ -876,7 +876,7 @@ func TestParseSSE_CancelledContextReportsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := client.parseSSEResponse(ctx, strings.NewReader(receiptOnlySSE), nil, nil)
+	result, err := client.parseSSEResponse(ctx, 0, strings.NewReader(receiptOnlySSE), nil, nil)
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotNil(t, result)
@@ -889,7 +889,7 @@ func TestParseSSE_ReceiptThenCleanEOFSucceeds(t *testing.T) {
 	// the context check regressing the normal empty-but-complete path.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(receiptOnlySSE), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(receiptOnlySSE), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, uint64(1), result.Nonce)
@@ -914,7 +914,7 @@ func TestParseSSE_ContentWithoutDoneLogsButDoesNotMiss(t *testing.T) {
 	logging.SetLogger(log)
 	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), nil, nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -923,7 +923,7 @@ func TestParseSSE_ContentWithoutDoneLogsButDoesNotMiss(t *testing.T) {
 
 	log.errs = nil
 	withDone := body + "data: [DONE]\n\n"
-	result, err = client.parseSSEResponse(context.Background(), strings.NewReader(withDone), nil, nil)
+	result, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(withDone), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result.Receipt)
 	require.NotContains(t, log.errs, "sse_content_without_done")
@@ -986,7 +986,7 @@ func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
 	client.config.MaxSSEEventBytes = 128 << 10
 
 	endless := &endlessReader{fill: 'x'}
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		newInfiniteDataLineReader(endless), nil, nil)
 
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
@@ -1004,7 +1004,7 @@ func TestParseSSE_OversizeAfterReceiptStillFailsTheSend(t *testing.T) {
 	endless := &endlessReader{fill: 'z'}
 	r := io.MultiReader(strings.NewReader(receiptOnlySSE), newInfiniteDataLineReader(endless))
 
-	result, err := client.parseSSEResponse(context.Background(), r, nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, r, nil, nil)
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt, "receipt observed before the oversize event is still reported")
@@ -1027,7 +1027,7 @@ func TestParseSSE_EventAtTheLimitStillParses(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader(event+"\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err)
@@ -1058,7 +1058,7 @@ func TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader(chunk+"\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err)
@@ -1078,7 +1078,7 @@ func TestParseSSE_WholeResponseWithLogprobsParsesAsOneEvent(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader("data: "+response+"\n\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err, "a whole response with forced logprobs was rejected as an oversize event")

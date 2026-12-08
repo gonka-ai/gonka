@@ -386,15 +386,9 @@ func checkNextMempoolCursor(after, next string, count int) error {
 }
 
 func decodeTxListJSON(data []byte, target any) error {
-	var field string
 	switch target.(type) {
 	case *GossipTxsRequest, *mempoolJSONResponse:
-		field = "txs"
-	case *DevshardMetaEvent:
-		field = "mempool"
-	}
-	if field != "" {
-		if err := checkJSONTxList(data, field); err != nil {
+		if err := checkJSONTxList(data, "txs"); err != nil {
 			if _, mempool := target.(*mempoolJSONResponse); mempool && errors.Is(err, types.ErrDecodeLimit) {
 				return ErrMempoolCountLimit
 			}
@@ -402,6 +396,16 @@ func decodeTxListJSON(data []byte, target any) error {
 		}
 	}
 	return json.Unmarshal(data, target)
+}
+
+// UnmarshalJSON enforces the transaction count before decoding any mempool
+// entries, including when a caller unmarshals an SSE event directly.
+func (m *DevshardMetaEvent) UnmarshalJSON(data []byte) error {
+	if err := checkJSONTxList(data, "mempool"); err != nil {
+		return err
+	}
+	type metaEvent DevshardMetaEvent
+	return json.Unmarshal(data, (*metaEvent)(m))
 }
 
 func checkJSONTxList(data []byte, field string) error {

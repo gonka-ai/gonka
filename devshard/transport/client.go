@@ -26,6 +26,7 @@ import (
 	"devshard/bridge"
 	"devshard/heightsync"
 	"devshard/host"
+	"devshard/internal/jsonshape"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/signing"
@@ -98,6 +99,12 @@ const DefaultMaxSSEStreamBytes int64 = 256 << 20
 // Oversize aborts after at most DefaultMaxSSEEventBytes + this much unread
 // data in the reader buffer (not the full attacker payload).
 const sseReaderBufferSize = 64 << 10
+
+const (
+	sseReceiptField    = "devshard_receipt"
+	sseMetaField       = "devshard_meta"
+	sseHeightSyncField = "height_sync"
+)
 
 // DefaultHeightSeedTimeout is the per-attempt bound for POST /height-sync.
 // QueryTimeout (30s) is far too long for a hung seed peer: one silent TCP
@@ -194,17 +201,16 @@ var ErrSSEEventTooLarge = errors.New("sse event exceeds size limit")
 // ErrSSEStreamTooLarge is returned when a stream decodes past MaxSSEStreamBytes.
 var ErrSSEStreamTooLarge = errors.New("sse stream exceeds size limit")
 
-// MaxJSONResponseBytes bounds the legacy non-stream JSON inference body. It
-// matches the gateway's own per-request wire-body ceiling, so a body above it
-// could not be served downstream anyway.
+// MaxJSONResponseBytes bounds non-streaming POST responses and mempool pages.
+// It matches the gateway's per-request wire-body ceiling.
 const MaxJSONResponseBytes = 16 << 20
 
 // ErrResponseBodyTooLarge is returned when a non-stream response body exceeds
 // MaxJSONResponseBytes.
 var ErrResponseBodyTooLarge = errors.New("response body exceeds size limit")
 
-// readBoundedResponseBody reads at most max bytes, failing rather than
-// truncating when the peer keeps writing past the limit.
+// readBoundedResponseBody returns at most max bytes. It reads one extra byte
+// to detect an oversized response and returns an error instead of truncating.
 func readBoundedResponseBody(body io.Reader, max int64) ([]byte, error) {
 	if body == nil {
 		return nil, nil
@@ -512,16 +518,16 @@ func (c *HTTPClient) cloneWithSigner(signer signing.Signer, timeout time.Duratio
 // post sends a signed POST request, marshaling req to JSON and unmarshaling into resp.
 // If resp is nil, the response body is discarded.
 func (c *HTTPClient) post(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
-	return c.postJSON(ctx, path, timeout, req, resp, false, 0)
+	return c.postJSON(ctx, path, timeout, req, resp, false)
 }
 
 // postOnce is post without the non-inference 429/503 retry. SeedHeightSync
 // owns its own retry loop and must not nest inside doPostRaw's 5s budget.
 func (c *HTTPClient) postOnce(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
-	return c.postJSON(ctx, path, timeout, req, resp, true, 0)
+	return c.postJSON(ctx, path, timeout, req, resp, true)
 }
 
-func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Duration, req, resp any, once bool, maxResponseBytes int64) error {
+func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Duration, req, resp any, once bool) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(req)
@@ -530,9 +536,9 @@ func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Dur
 	}
 	var respBody []byte
 	if once {
-		respBody, err = c.doPostOnce(ctx, path, body)
+		respBody, err = c.doPostOnce(ctx, path, body, resp == nil)
 	} else {
-		respBody, err = c.doPostBounded(ctx, path, body, maxResponseBytes)
+		respBody, err = c.doPost(ctx, path, body, resp == nil)
 	}
 	if err != nil {
 		return err
@@ -611,7 +617,7 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 	respContentType := resp.Header.Get("Content-Type")
 	if strings.HasPrefix(respContentType, "text/event-stream") {
 		cr := &countingReader{r: resp.Body}
-		result, err := c.parseSSEResponse(ctx, cr, stream, receiptHandler)
+		result, err := c.parseSSEResponse(ctx, req.Nonce, cr, stream, receiptHandler)
 		if result != nil {
 			result.StreamBytesRead = cr.n
 		}
@@ -668,7 +674,7 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 // whole inference deadline. Oversize aborts with ErrSSEEventTooLarge instead of
 // growing unbounded or silently truncating the way Scanner would (truncating
 // would mis-parse protocol events).
-func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
+func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r io.Reader, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	br := bufio.NewReaderSize(r, sseReaderBufferSize)
 	maxLine := c.maxSSEEventBytes()
 	maxStream := c.maxSSEStreamBytes()
@@ -682,6 +688,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 	var sawMeta bool // true once we observe a devshard_meta tail
 	var pendingMeta bool
 	var chunkedMeta bool
+	mempool := sseMempoolRetention{escrowID: c.escrowID, inferenceID: inferenceID, replaceFrom: maxSSEMempoolEntries - 1}
 	received := completionapi.NewReceivedResponseHasher()
 	defer func() { result.ReceivedResponseHashes = received.Sums() }()
 
@@ -691,7 +698,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, r io.Reader, stream i
 			streamBytes += int64(len(raw))
 			line := string(bytes.TrimRight(raw, "\r\n"))
 			// Handled before the bound: the line arrived whole.
-			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta); err != nil {
+			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
 				return &result, err
 			}
 			if streamBytes > maxStream {
@@ -802,10 +809,9 @@ func readBoundedSSELine(br *bufio.Reader, max int) ([]byte, error) {
 }
 
 // handleSSELine processes a single SSE line (terminator already stripped).
-// Mutates result / flags in place; never returns an error -- read errors are
-// the caller's job to detect via the underlying reader. A stream-write failure
-// (race loser, client gone) is logged and ignored so the body is still drained
-// through devshard_meta.
+// It updates the result and flags in place and returns protocol errors in
+// devshard_meta. A stream-write failure (race loser, client gone) is logged
+// and ignored so the body is still drained through devshard_meta.
 func (c *HTTPClient) handleSSELine(
 	line string,
 	stream io.Writer,
@@ -813,6 +819,7 @@ func (c *HTTPClient) handleSSELine(
 	receiptHandler func(*host.HostResponse),
 	result *host.HostResponse,
 	writeErrLogged, unexpectedLineLogged, sawTerminator, sawDone, forwardedInference, sawMeta, pendingMeta, chunkedMeta *bool,
+	mempool *sseMempoolRetention,
 ) error {
 	forward := func(event string) {
 		if event == "data" && forwardedInference != nil {
@@ -854,17 +861,29 @@ func (c *HTTPClient) handleSSELine(
 		forward("data")
 		return nil
 	}
-	var envelope map[string]json.RawMessage
-	if !stdjson.Valid([]byte(data)) || json.Unmarshal([]byte(data), &envelope) != nil {
-		// Not JSON -- forward as-is.
+	raw := []byte(data)
+	if !stdjson.Valid(raw) {
 		forward("data")
 		return nil
 	}
+	var receiptRaw, heightSyncRaw, metaRaw []byte
+	jsonshape.Object(raw, func(key, value []byte) bool {
+		switch {
+		case jsonshape.KeyEqual(key, sseReceiptField):
+			receiptRaw = value
+		case jsonshape.KeyEqual(key, sseHeightSyncField):
+			heightSyncRaw = value
+		case jsonshape.KeyEqual(key, sseMetaField):
+			metaRaw = value
+		}
+		return true
+	})
 
-	if raw, key, ok := c.protocolEnvelope(envelope, "receipt"); ok {
+	if receiptRaw != nil {
+		const key = sseReceiptField
 		*sawTerminator = true
 		var receipt DevshardReceiptEvent
-		if err := json.Unmarshal(raw, &receipt); err != nil {
+		if err := json.Unmarshal(receiptRaw, &receipt); err != nil {
 			logging.Warn("sse_receipt_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
 		} else {
 			if receipt.MempoolChunks {
@@ -898,9 +917,9 @@ func (c *HTTPClient) handleSSELine(
 			result.ObservedBlockHash = receipt.ObservedBlockHash
 			result.ObservedTimeMs = receipt.ObservedTimeMs
 		}
-		if rawHS, ok := envelope["height_sync"]; ok && string(rawHS) != "null" {
+		if heightSyncRaw != nil && !bytes.Equal(heightSyncRaw, []byte("null")) {
 			var hs heightsync.HeightSyncSection
-			if err := json.Unmarshal(rawHS, &hs); err == nil {
+			if err := json.Unmarshal(heightSyncRaw, &hs); err == nil {
 				hs.Direction = "response"
 				c.ingestResponseHeightSync(&hs, result.Nonce, "SSE devshard_receipt line")
 				result.HasEnvelope = true
@@ -915,29 +934,31 @@ func (c *HTTPClient) handleSSELine(
 		return nil
 	}
 
-	if raw, key, ok := c.protocolEnvelope(envelope, "meta"); ok {
+	if metaRaw != nil {
 		if *chunkedMeta && *sawMeta {
 			return errors.New("SSE mempool metadata after final chunk")
 		}
 		var meta DevshardMetaEvent
 		if *chunkedMeta {
-			trimmed := bytes.TrimSpace(raw)
+			trimmed := bytes.TrimSpace(metaRaw)
 			if len(trimmed) == 0 || trimmed[0] != '{' {
 				return errors.New("invalid SSE mempool metadata")
 			}
 		}
-		if err := decodeTxListJSON(raw, &meta); err != nil {
+		// metaRaw is already an isolated JSON value. Calling the hook directly
+		// avoids copying the body before the count check.
+		if err := meta.UnmarshalJSON(metaRaw); err != nil {
 			if *chunkedMeta || (errors.Is(err, types.ErrDecodeLimit) && len(result.Receipt) == 0) {
 				return fmt.Errorf("decode SSE mempool: %w", err)
 			}
-			logging.Warn("sse_meta_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
+			logging.Warn("sse_meta_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", sseMetaField, "error", err)
 		} else if *chunkedMeta {
 			for i, tx := range meta.Mempool {
 				if err := types.CheckDevshardTx(tx); err != nil {
 					return fmt.Errorf("decode SSE mempool transaction %d: %w", i, err)
 				}
 			}
-			result.Mempool = append(result.Mempool, decodeHostMempool(meta.Mempool)...)
+			result.Mempool = mempool.append(result.Mempool, decodeHostMempool(meta.Mempool))
 		} else {
 			result.Mempool = decodeHostMempool(meta.Mempool)
 		}
@@ -954,16 +975,6 @@ func (c *HTTPClient) handleSSELine(
 	// Inference data line -- forward to callback.
 	forward("data")
 	return nil
-}
-
-func (c *HTTPClient) protocolEnvelope(envelope map[string]json.RawMessage, suffix string) (json.RawMessage, string, bool) {
-	keys := []string{"devshard_" + suffix}
-	for _, key := range keys {
-		if raw, ok := envelope[key]; ok {
-			return raw, key, true
-		}
-	}
-	return nil, "", false
 }
 
 func writeSSELine(w io.Writer, line string) error {
@@ -1030,7 +1041,7 @@ func (c *HTTPClient) SendVerifyTimeout(ctx context.Context, req VerifyTimeoutReq
 		return nil, err
 	}
 	var resp VerifyTimeoutResponse
-	if err := c.postJSON(ctx, "/sessions/"+c.escrowID+"/verify-timeout", c.config.VerifyTimeout, req, &resp, false, MaxJSONResponseBytes); err != nil {
+	if err := c.post(ctx, "/sessions/"+c.escrowID+"/verify-timeout", c.config.VerifyTimeout, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -1041,7 +1052,7 @@ func (c *HTTPClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMis
 		return nil, err
 	}
 	var resp VerifyErrorMissResponse
-	if err := c.postJSON(ctx, "/sessions/"+c.escrowID+"/verify-error-miss", c.config.VerifyTimeout, req, &resp, false, MaxJSONResponseBytes); err != nil {
+	if err := c.post(ctx, "/sessions/"+c.escrowID+"/verify-error-miss", c.config.VerifyTimeout, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -1080,7 +1091,7 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 	if err != nil {
 		return nil, nil, err
 	}
-	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1125,7 +1136,7 @@ func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint
 	if err != nil {
 		return nil, nil, err
 	}
-	respBody, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1180,7 +1191,7 @@ func (c *HTTPClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.D
 	return func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 		defer cancel()
-		_, err := c.doPostBounded(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, MaxJSONResponseBytes)
+		_, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body, true)
 		return err
 	}, nil
 }
@@ -1573,30 +1584,33 @@ func (c *HTTPClient) observeNonInferenceFinal(path string, err error) {
 	c.observeTransportFailure(path, err)
 }
 
-// doPost sends a signed POST request and returns the response body.
-func (c *HTTPClient) doPost(ctx context.Context, path string, body []byte) ([]byte, error) {
-	return c.doPostBounded(ctx, path, body, 0)
-}
-
-func (c *HTTPClient) doPostBounded(ctx context.Context, path string, body []byte, maxResponseBytes int64) ([]byte, error) {
+// doPost sends a signed POST request and reads or discards its bounded response body.
+func (c *HTTPClient) doPost(ctx context.Context, path string, body []byte, discardBody bool) ([]byte, error) {
 	resp, err := c.doPostRaw(ctx, path, body)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	if maxResponseBytes > 0 {
-		return readBoundedResponseBody(resp.Body, maxResponseBytes)
-	}
-	return io.ReadAll(resp.Body)
+	return readPostResponseBody(resp.Body, discardBody)
 }
 
-func (c *HTTPClient) doPostOnce(ctx context.Context, path string, body []byte) ([]byte, error) {
+func (c *HTTPClient) doPostOnce(ctx context.Context, path string, body []byte, discardBody bool) ([]byte, error) {
 	resp, err := c.doPostRawOnce(ctx, path, body, "application/json", true)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	return readPostResponseBody(resp.Body, discardBody)
+}
+
+func readPostResponseBody(body io.ReadCloser, discardBody bool) ([]byte, error) {
+	defer body.Close()
+	if !discardBody {
+		return readBoundedResponseBody(body, MaxJSONResponseBytes)
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(body, MaxJSONResponseBytes+1))
+	if n > MaxJSONResponseBytes {
+		return nil, fmt.Errorf("%w: %d byte limit", ErrResponseBodyTooLarge, MaxJSONResponseBytes)
+	}
+	return nil, err
 }
 
 // doGet sends a GET request and returns the response body.

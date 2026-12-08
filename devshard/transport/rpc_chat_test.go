@@ -156,7 +156,7 @@ func TestParseSSE_ChatGzipOversizeEvent(t *testing.T) {
 	reader, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
 	require.NoError(t, err)
 	defer reader.Close()
-	_, err = client.parseSSEResponse(context.Background(), reader, nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, reader, nil, nil)
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
 }
 
@@ -171,7 +171,7 @@ func TestParseSSE_ChatGzipOversizeStream(t *testing.T) {
 	reader, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
 	require.NoError(t, err)
 	defer reader.Close()
-	_, err = client.parseSSEResponse(context.Background(), reader, nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, reader, nil, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 }
 
@@ -374,6 +374,6 @@ func TestRPCClient_SendWaitReadyDoesNotTakeBudget(t *testing.T) {
 
 func TestParseChatStream_ZeroFramesTruncated(t *testing.T) {
 	c := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
-	_, err := c.parseChatStream(context.Background(), nil, io.Discard, nil)
+	_, err := c.parseChatStream(context.Background(), 0, nil, io.Discard, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 }

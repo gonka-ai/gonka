@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -33,7 +34,7 @@ func TestTxListPreflightBoundaries(t *testing.T) {
 			protoBody, err := proto.Marshal(&rpcpb.GetMempoolResponse{Txs: raw})
 			require.NoError(t, err)
 			var protoResp rpcpb.GetMempoolResponse
-			jsonErr := decodeTxListJSON(body, &jsonResp)
+			jsonErr := json.Unmarshal(body, &jsonResp)
 			protoErr := txListCodec{}.Unmarshal(protoBody, &protoResp)
 			txs, txErr := DevshardTxsFromBytes(raw)
 			if count > types.MaxTxListSize {
@@ -111,30 +112,99 @@ func TestSSEMempoolChunks(t *testing.T) {
 	const receipt = "data: {\"devshard_receipt\":{\"mempool_chunks\":true}}\n\ndata: [DONE]\n\n"
 	const first = receipt + "data: {\"devshard_meta\":{\"mempool\":[\"GgA=\"],\"more\":true}}\n\n"
 	const last = "data: {\"devshard_meta\":{\"mempool\":[\"GgA=\"]}}\n\n"
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(first+last), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(first+last), nil, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Mempool, 2)
 
-	_, err = client.parseSSEResponse(context.Background(), strings.NewReader(first), nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(first), nil, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 
-	_, err = client.parseSSEResponse(context.Background(), strings.NewReader(receipt), nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(receipt), nil, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 
 	for _, malformed := range []string{"!", "Cg=="} {
 		end := fmt.Sprintf("data: {\"devshard_meta\":{\"mempool\":[%q]}}\n\n", malformed)
-		result, err = client.parseSSEResponse(context.Background(), strings.NewReader(first+end), nil, nil)
+		result, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(first+end), nil, nil)
 		require.Error(t, err)
 		require.Len(t, result.Mempool, 1)
 	}
 
 	oversized := "data: {\"devshard_meta\":{\"mempool\":[" + strings.Repeat(`"",`, types.MaxTxListSize) + `""]}}` + "\n\n"
-	_, err = client.parseSSEResponse(context.Background(), strings.NewReader(first+oversized), nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(first+oversized), nil, nil)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 
-	result, err = client.parseSSEResponse(context.Background(), strings.NewReader("data: [DONE]\n\n"+oversized), nil, nil)
+	result, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader("data: [DONE]\n\n"+oversized), nil, nil)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
 	require.Empty(t, result.Mempool)
+}
+
+func TestHTTPClient_SSEMempoolFinish(t *testing.T) {
+	signer := testutil.MustGenerateKey(t)
+	finish := &types.MsgFinishInference{EscrowId: "escrow-1", InferenceId: 7, ServedHash: testutil.TestServedHash}
+	finish.ProposerSig = testutil.SignProposerTx(t, signer, finish)
+	finishTx := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}}
+
+	for _, tc := range []struct {
+		name      string
+		count     int
+		chunks    bool
+		cutStream bool
+		want      int
+	}{
+		{"legacy at count limit", types.MaxTxListSize, false, false, types.MaxTxListSize},
+		{"legacy drops over-limit mempool", types.MaxTxListSize + 1, false, false, 0},
+		{"chunked keeps finish in final chunk", types.MaxTxListSize + 1, true, false, types.MaxTxListSize + 1},
+		{"older chunked host sends finish past retention limit", maxSSEMempoolEntries + 1, true, false, maxSSEMempoolEntries},
+		{"chunked respects total stream budget", types.MaxTxListSize + 1, true, true, types.MaxTxListSize},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			txs := make([]*types.DevshardTx, tc.count)
+			for i := range txs[:len(txs)-1] {
+				txs[i] = &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{
+					ConfirmStart: &types.MsgConfirmStart{InferenceId: uint64(i + 8)},
+				}}
+			}
+			txs[len(txs)-1] = finishTx
+
+			envelope := httptest.NewRecorder()
+			// A replay can report a state nonce ahead of the requested inference.
+			require.NoError(t, writeSSEEvent(envelope, map[string]DevshardReceiptEvent{
+				"devshard_receipt": {Receipt: []byte("receipt"), Nonce: 8, MempoolChunks: tc.chunks},
+			}))
+			_, err := envelope.WriteString(sseTerminator)
+			require.NoError(t, err)
+			tail := httptest.NewRecorder()
+			require.NoError(t, writeMempoolTail(tail, txs, tc.chunks))
+			body := envelope.Body.String() + tail.Body.String()
+
+			cfg := allowRetiredHTTP(DefaultClientConfig())
+			cfg.MaxSSEStreamBytes = int64(len(body))
+			if tc.cutStream {
+				firstEventEnd := strings.Index(tail.Body.String(), "\n\n")
+				require.GreaterOrEqual(t, firstEventEnd, 0)
+				// Stop after the first chunk, whose complete event fits the budget.
+				cfg.MaxSSEStreamBytes = int64(envelope.Body.Len() + firstEventEnd + 1)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+
+			client := NewHTTPClient(server.URL, "escrow-1", signer, cfg)
+			response, err := client.Send(t.Context(), host.HostRequest{Nonce: 7}, nil, nil)
+			if tc.cutStream {
+				require.ErrorIs(t, err, ErrSSEStreamTooLarge)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, []byte("receipt"), response.Receipt)
+			require.Len(t, response.Mempool, tc.want)
+			if tc.want > 0 && !tc.cutStream {
+				require.True(t, proto.Equal(finishTx, response.Mempool[tc.want-1]))
+			}
+		})
+	}
 }
 
 func TestSSEMempoolWriterPreservesLegacyTail(t *testing.T) {
@@ -155,7 +225,7 @@ func TestSSEMempoolWriterPreservesLegacyTail(t *testing.T) {
 		}
 		require.Equal(t, want, strings.Count(rec.Body.String(), "devshard_meta"))
 		c := &HTTPClient{config: DefaultClientConfig()}
-		res, err := c.parseSSEResponse(context.Background(), strings.NewReader(receipt+rec.Body.String()), nil, nil)
+		res, err := c.parseSSEResponse(context.Background(), 0, strings.NewReader(receipt+rec.Body.String()), nil, nil)
 		if !chunks {
 			require.ErrorIs(t, err, types.ErrDecodeLimit)
 			continue
@@ -201,7 +271,7 @@ func TestMempoolPagesAndSSETailFitByteLimits(t *testing.T) {
 	}
 	const receipt = "data: {\"devshard_receipt\":{\"mempool_chunks\":true}}\n\n"
 	client := &HTTPClient{config: DefaultClientConfig()}
-	got, err := client.parseSSEResponse(context.Background(), strings.NewReader(receipt+rec.Body.String()), nil, nil)
+	got, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(receipt+rec.Body.String()), nil, nil)
 	require.NoError(t, err)
 	require.Len(t, got.Mempool, 1, "inline proposals still obey the per-transaction limit")
 	require.Equal(t, uint64(4), got.Mempool[0].GetFinishInference().GetInferenceId())

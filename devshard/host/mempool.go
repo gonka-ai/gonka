@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"devshard/types"
 )
 
@@ -186,6 +188,41 @@ func (m *Mempool) Txs() []*types.DevshardTx {
 	txs := make([]*types.DevshardTx, 0, len(m.entries))
 	for _, e := range m.entries {
 		txs = append(txs, e.Tx)
+	}
+	return txs
+}
+
+func (m *Mempool) inferenceTxs(inferenceID uint64, limit int) []*types.DevshardTx {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	limit = min(limit, len(m.entries))
+	if limit <= 0 {
+		return nil
+	}
+
+	var finish *types.DevshardTx
+	if inferenceID != 0 {
+		for _, entry := range m.entries {
+			msg := entry.Tx.GetFinishInference()
+			if entry.ProposedAt != 0 && msg != nil && msg.InferenceId == inferenceID &&
+				proto.Size(entry.Tx) <= types.MaxHostTxBytes {
+				finish = entry.Tx
+				break
+			}
+		}
+	}
+
+	txs := make([]*types.DevshardTx, 0, limit)
+	if finish != nil {
+		txs = append(txs, finish)
+	}
+	for _, entry := range m.entries {
+		if len(txs) == limit {
+			break
+		}
+		if entry.Tx != finish && proto.Size(entry.Tx) <= types.MaxHostTxBytes {
+			txs = append(txs, entry.Tx)
+		}
 	}
 	return txs
 }

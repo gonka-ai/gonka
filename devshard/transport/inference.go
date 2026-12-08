@@ -248,7 +248,13 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		}
 	}
 
-	tailErr := writeMempoolTail(w, s.host.MempoolTxs(), call.MempoolChunks)
+	var mempool []*types.DevshardTx
+	if call.MempoolChunks {
+		mempool = s.host.InferenceMempoolTxs(resp.InferenceID, maxSSEMempoolEntries)
+	} else {
+		mempool = s.host.MempoolTxs()
+	}
+	tailErr := writeMempoolTail(w, mempool, call.MempoolChunks)
 
 	if s.gossip != nil && resp.StateSig != nil {
 		go s.gossip.AfterRequest(context.Background(), resp.Nonce, resp.StateHash, resp.StateSig)

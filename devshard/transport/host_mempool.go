@@ -13,6 +13,45 @@ import (
 
 var ErrMempoolCountLimit = txListLimit()
 
+// maxSSEMempoolEntries bounds retained transactions across chunks. At
+// types.MaxHostTxBytes per transaction, 4096 entries carry at most 8 MiB of
+// protobuf payload, including when many small entries fit the SSE byte limit.
+const maxSSEMempoolEntries = 4096
+
+type sseMempoolRetention struct {
+	escrowID    string
+	inferenceID uint64
+	replaceFrom int
+}
+
+func (m *sseMempoolRetention) isCurrentFinish(tx *types.DevshardTx) bool {
+	finish := tx.GetFinishInference()
+	return m.inferenceID != 0 && finish != nil && finish.InferenceId == m.inferenceID &&
+		finish.EscrowId == m.escrowID && len(finish.ProposerSig) != 0
+}
+
+func (m *sseMempoolRetention) append(txs, chunk []*types.DevshardTx) []*types.DevshardTx {
+	count := min(len(chunk), maxSSEMempoolEntries-len(txs))
+	txs = append(txs, chunk[:count]...)
+
+	// Older hosts can still send the full pool in arbitrary order. Keep
+	// reading their chunks and retain the current Finish if it arrives late.
+	for _, tx := range chunk[count:] {
+		if !m.isCurrentFinish(tx) {
+			continue
+		}
+		for m.replaceFrom >= 0 && m.isCurrentFinish(txs[m.replaceFrom]) {
+			m.replaceFrom--
+		}
+		if m.replaceFrom < 0 {
+			break
+		}
+		txs[m.replaceFrom] = tx
+		m.replaceFrom--
+	}
+	return txs
+}
+
 func decodeHostMempool(data [][]byte) []*types.DevshardTx {
 	if len(data) == 0 || len(data) > types.MaxTxListSize {
 		return nil

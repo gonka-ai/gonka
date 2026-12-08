@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -246,6 +247,66 @@ func TestServer_Inference_ValidAuth(t *testing.T) {
 	require.NotNil(t, receipt.StateSig)
 	require.NotNil(t, receipt.Receipt) // single host is always executor
 	require.NotEmpty(t, meta.Mempool)
+}
+
+func TestServer_ChunkedMempoolCapsTailAndSendsFinishFirst(t *testing.T) {
+	env := setupServerEnv(t)
+	for i := range maxSSEMempoolEntries + 1 {
+		env.server.host.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{
+			ConfirmStart: &types.MsgConfirmStart{InferenceId: uint64(i + 2)},
+		}})
+	}
+
+	diff := testutil.SignDiff(t, env.userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
+	dj, err := DiffToJSON(diff)
+	require.NoError(t, err)
+	body, err := json.Marshal(InferenceRequest{
+		Diffs: []DiffJSON{dj},
+		Nonce: 1,
+		Payload: &PayloadJSON{
+			Prompt: testutil.TestPrompt, Model: "llama", InputLength: 100,
+			MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+		},
+	})
+	require.NoError(t, err)
+
+	server := httptest.NewServer(env.echo)
+	t.Cleanup(server.Close)
+	cfg := allowRetiredHTTP(DefaultClientConfig())
+	cfg.RoutePrefix = testRoutePrefix
+	client := NewHTTPClient(server.URL, "escrow-1", env.userSigner, cfg)
+	resp, err := client.doPostRaw(t.Context(), "/sessions/escrow-1/chat/completions", body)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	// Count the wire tail before the client can apply its own retention limit.
+	var count int
+	var last *DevshardMetaEvent
+	lines := bufio.NewScanner(resp.Body)
+	for lines.Scan() {
+		const metaPrefix = `data: {"devshard_meta":`
+		value, ok := strings.CutPrefix(lines.Text(), metaPrefix)
+		if !ok {
+			continue
+		}
+		meta := new(DevshardMetaEvent)
+		require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(value, "}")), meta))
+		if count == 0 {
+			txs, err := DevshardTxsFromBytes(meta.Mempool)
+			require.NoError(t, err)
+			require.NotEmpty(t, txs)
+			finish := txs[0].GetFinishInference()
+			require.NotNil(t, finish)
+			require.EqualValues(t, 1, finish.InferenceId)
+			require.NotEmpty(t, finish.ProposerSig)
+		}
+		count += len(meta.Mempool)
+		last = meta
+	}
+	require.NoError(t, lines.Err())
+	require.Equal(t, maxSSEMempoolEntries, count)
+	require.NotNil(t, last)
+	require.False(t, last.More)
 }
 
 func TestServer_Inference_NoAuth(t *testing.T) {
