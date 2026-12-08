@@ -129,6 +129,7 @@ type settlementHostStatsJSON struct {
 	Finished             uint32 `json:"finished,omitempty"`
 	Cancelled            uint32 `json:"cancelled,omitempty"`
 	Failed               uint32 `json:"failed,omitempty"`
+	Assigned             uint64 `json:"assigned,omitempty"`
 }
 
 type slotSignatureJSON struct {
@@ -188,6 +189,7 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 					Finished:             hs.Finished,
 					Cancelled:            hs.Cancelled,
 					Failed:               hs.Failed,
+					Assigned:             hs.Assigned,
 				}
 			}
 
