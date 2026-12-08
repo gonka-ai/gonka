@@ -134,17 +134,29 @@ var (
 	PoCChallengePrefix             = collections.NewPrefix(111)
 	PoCChallengeCommitPrefix       = collections.NewPrefix(112)
 	PoCChallengeValidationPrefix   = collections.NewPrefix(113)
-	// ConfirmationPoCCleanupCursorPrefix is the durable position of the
-	// bounded confirmation-prefix cleanup. It is not one of the regular
-	// pruner epoch fields.
+	// 114 stays unused. v0.2.17 reserved it and this branch does not fill it.
+	// ConfirmationPoCCleanupCursorPrefix is one key: the position of the
+	// bounded confirmation-prefix cleanup. 115 is ASCII 's', the first byte of
+	// the "stats/" keys, so a collection that walks this prefix decodes those
+	// records. The cursor does not walk. A map or a counter must not live here.
 	ConfirmationPoCCleanupCursorPrefix = collections.NewPrefix(115)
+	// 116 stays unused. The warm-key log used it before v0.2.17's prefixes
+	// were merged, and nothing on this upgrade has written it.
 	// Pending inbound bridge records by (epoch, id), and the epochs to re-check
-	// after a member is removed. 114 is reserved and 115 is the cleanup cursor.
-	// Not 115: 's' is the first byte of the "stats/" keys in this store.
+	// after a member is removed. 117-119 belong to v0.2.17.
 	BridgePendingByEpochPrefix = collections.NewPrefix(117)
 	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
-	// 114, 115, and 117-119 are taken by v0.2.17.
+	// This branch continues after that block. Version policies are append-only
+	// pass_count records keyed by version name. Moving the prefix hides rows
+	// an older binary already wrote.
+	DevshardVersionPoliciesPrefix = collections.NewPrefix(120)
+	// Warm-key log: entries by (granter, id), and the live entry id per
+	// (granter, grantee). The next-id counter is a string key, not prefix 115.
+	WarmKeyLogPrefix       = collections.NewPrefix(121)
+	WarmKeyLivePrefix      = collections.NewPrefix(122)
+	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
+	// Key links stay at 144, where v0.2.17 put them.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	ParamsKey            = []byte("p_inference")
 )

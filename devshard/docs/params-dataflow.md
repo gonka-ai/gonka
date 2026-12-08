@@ -14,6 +14,9 @@ See also: [session-config-flow-plan.md](./session-config-flow-plan.md) (implemen
 |------------|------------------------|
 | `creator`, `amount`, `model_id` | `id`, `slots`, `epoch_index`, `app_hash`, `token_price`, **`create_devshard_fee`**, **`fee_per_nonce`**, **`validation_rate`**, **`vote_threshold_factor`**, seal-grace snapshots, `settled`, … |
 
+Escrow slots are assigned in the create transaction from the current block hash. The existing `app_hash` field stores this sampling seed; older escrows retain their original app-hash seed. The escrow and its slots are queryable as soon as the create transaction commits. Settlement is rejected in the creation block, so an atomic create-and-settle transaction cannot selectively roll back unfavorable draws. Settlement from the next block and its gas simulation remain available. Block proposers can still bias the seed through block contents or transaction ordering.
+
+
 Governance defaults for fees, consensus params, and seal grace (`DevshardEscrowParams`) are **copied onto the escrow row** at create. Zero on the row means “use compiled default” when building `SessionConfig` (except `vote_threshold_factor == 0`, which keeps legacy `groupSize/2` at bind).
 
 Tx response: **`escrow_id` only** — not the full record.
@@ -65,6 +68,23 @@ The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does 
 | `QueryAccountByAddress` | Per address pubkey |
 
 `bindGraceDefaults`, `DevshardDefaults`, and nested `QueryParams` on `GetEscrow` are **removed** — all session consensus fields come from lane A on the escrow row.
+
+### Chain settlement only (not on `RuntimeConfig`)
+
+`DevshardEscrowParams.apply_sampled_pass_count` is consumed at
+`MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
+`false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
+Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams`
+(full params replace — keep every existing escrow field):
+
+```json
+"devshard_escrow_params": {
+  "...all existing escrow fields...": "...",
+  "apply_sampled_pass_count": true
+}
+```
+
+See [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
 ---
 
@@ -210,6 +230,7 @@ Implementation details: [params-provider-adaptive-plan.md](./params-provider-ada
 | `max_nonce` | **Moved** | `MaxNonceProvider` |
 | `refusal_timeout`, `execution_timeout` | **Moved** | Live proxy + long-poll snapshot |
 | Escrow fees (`create_devshard_fee`, `fee_per_nonce`) | On-chain escrow | Lane A — not on `RuntimeConfig` |
+| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. See [upgrade.md](./upgrade.md#settlement-pass_count) |
 
 | Still direct chain | Why |
 |--------------------|-----|

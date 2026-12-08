@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/bits"
@@ -24,7 +25,17 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		return nil, fmt.Errorf("escrow %d not found", msg.EscrowId)
 	}
 
-	warmKeyChecker := func(granter, grantee string) bool {
+	// A new escrow stores its creation block hash as its sampling seed. Require
+	// that block to commit before settlement can inspect the sampled committee;
+	// otherwise create+settle can atomically roll back every unfavorable draw.
+	// Simulation can carry the last committed header, so enforce this only when
+	// finalizing a block. Existing escrows keep their original stored seeds.
+	blockHash := ctx.HeaderInfo().Hash
+	if ctx.ExecMode() == sdk.ExecModeFinalize && len(blockHash) > 0 && escrow.AppHash == hex.EncodeToString(blockHash) {
+		return nil, fmt.Errorf("escrow %d cannot settle in its creation block", msg.EscrowId)
+	}
+
+	warmKeyChecker := func(granter, grantee string) (bool, error) {
 		return k.HasWarmKeyGrant(goCtx, granter, grantee)
 	}
 	params, err := k.GetParams(goCtx)
@@ -43,7 +54,15 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	for i := range stored {
 		approved[i] = &stored[i]
 	}
-	if err := VerifyDevshardSettlement(escrow, msg, devshardParams, approved, warmKeyChecker); err != nil {
+	// Policy store selects verification. DERIVED names always credit
+	// assigned-missed-invalid and never log sampled, even when
+	// apply_sampled_pass_count is true. The flag only affects SAMPLED names:
+	// false keeps derived punishment and logs sampled; true applies sampled.
+	passCount, err := k.PassCountFor(goCtx, msg.StateRootAndProtocolVersion)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get pass_count for version %q: %w", msg.StateRootAndProtocolVersion, err)
+	}
+	if err := VerifyDevshardSettlement(escrow, msg, devshardParams, approved, warmKeyChecker, passCount); err != nil {
 		return nil, err
 	}
 
@@ -98,6 +117,9 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	touchedParticipants := make(map[string]bool)
 
 	totalSlots := uint64(len(escrow.Slots))
+	passPolicy := DevshardPassPolicyFor(passCount, escrow.ValidationRate)
+	passPolicy.ApplySampled = devshardParams.GetApplySampledPassCount()
+	passPolicy.Logger = k
 	// How much of the total fees will be assigned to each slot
 	feePerSlot := msg.Fees / totalSlots
 	// Leftover fees; will be distributed 1 per slot
@@ -219,9 +241,9 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		assignedToSlot := uint64(0)
 		if treatAsCurrentEpochSettle[addr] {
 			var err error
-			assignedToSlot, err = devshardAssignedUpperBoundForSlot(msg.Nonce, totalSlots, hs.SlotId)
+			assignedToSlot, err = devshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, totalSlots, hs)
 			if err != nil {
-				return nil, fmt.Errorf("failed to derive assigned upper bound for slot %d: %w", hs.SlotId, err)
+				return nil, fmt.Errorf("failed to resolve assigned count for slot %d: %w", hs.SlotId, err)
 			}
 		}
 		// TODO: waive only challenge-window misses. Host stats are epoch totals, so all misses are waived for now.
@@ -234,7 +256,7 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 			if !found {
 				return nil, fmt.Errorf("participant %s not found", addr)
 			}
-			if err := AggregateDevshardHostStatsIntoCurrentEpochStats(participant, adjusted, assignedToSlot); err != nil {
+			if err := AggregateDevshardHostStatsIntoCurrentEpochStats(participant, adjusted, assignedToSlot, totalSlots, passPolicy); err != nil {
 				return nil, fmt.Errorf("failed to aggregate host stats into participant epoch stats: %w", err)
 			}
 			touchedParticipants[addr] = true

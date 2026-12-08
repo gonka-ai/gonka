@@ -76,6 +76,8 @@ var MessageFeeGroups = map[reflect.Type]string{
 	reflect.TypeOf((*MsgCreateDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSettleDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSetDevshardRequestsEnabled)(nil)): FeeGroupDevshard,
+	reflect.TypeOf((*MsgSetApplySampledPassCount)(nil)):   FeeGroupDevshard,
+	reflect.TypeOf((*MsgSetHeightsyncTimeoutClock)(nil)):  FeeGroupDevshard,
 
 	// bridge (authority-only siblings are in the governance group)
 	reflect.TypeOf((*MsgBridgeExchange)(nil)):               FeeGroupBridge,
