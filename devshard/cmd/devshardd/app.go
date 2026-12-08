@@ -417,7 +417,7 @@ func buildHostManager(
 		store.Start()
 	}
 
-	poller, startPoller := startHostEventsWarm(ctx, cfg, chainBridge, hostInfoCached, mlClient, store, manager.HandleSettlementFinalized, instanceAddr, manager.HeaderTimes(), manager.SetHostEventPoller, closers)
+	poller, startPoller := startHostEventsWarm(ctx, cfg, chainBridge, hostInfoCached, mlClient, store, manager.HandleSettlementFinalized, manager.NoteEscrowCreator, instanceAddr, manager.HeaderTimes(), manager.SetHostEventPoller, closers)
 	chainRuntime.chainEvents.ListenWarmKeys(poller)
 
 	// Recovery used to run inline here, so a host with a large backlog kept the
@@ -470,6 +470,7 @@ func startHostEventsWarm(
 	mlClient *mlnodeclient.Client,
 	store devshardstorage.Storage,
 	onSettled func(escrowID string) error,
+	onWarm func(*shardbridge.EscrowInfo),
 	localAddr string,
 	headers *headertime.Source,
 	attachPoller func(*hostevents.Poller),
@@ -478,7 +479,7 @@ func startHostEventsWarm(
 	if queryBridge == nil {
 		queryBridge = chainBridge
 	}
-	sink := newEscrowWarmSink(queryBridge, store, slog.Default(), onSettled, localAddr).withWarmKeys(chainBridge.WarmKeys())
+	sink := newEscrowWarmSink(queryBridge, store, slog.Default(), onSettled, localAddr).withWarmKeys(chainBridge.WarmKeys()).withOnWarm(onWarm)
 	chainBridge.OnEscrowCreatedHandler(func(info shardbridge.EscrowInfo) error {
 		return sink.WarmFromInfo(&info)
 	})
