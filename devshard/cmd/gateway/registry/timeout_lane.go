@@ -116,12 +116,12 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 	}
 }
 
-// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up. A run whose verifiers returned errors, while the floor is still below the proof-close mark, chains a successor at that mark instead of giving up. Past the proof window the verifier votes yes without contacting the executor.
-func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool) func(context.Context) timeouts.Result {
+// RefusalRun posts one refusal timeout for escrowID, retries it with a growing delay and gives up after voteRoundLimit failures, reporting the give-up. A run whose verifiers returned errors, while the floor is still below the proof-close mark, chains a successor at that mark instead of giving up. Past the proof window the verifier votes yes without contacting the executor. done is called once, when a run of its chain returns Done with no Next under a live context.
+func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escrowMissing bool, done func()) func(context.Context) timeouts.Result {
 	var failures int
 	var started bool
 	every := r.retryEvery()
-	return func(ctx context.Context) timeouts.Result {
+	return notifyWhenDone(func(ctx context.Context) timeouts.Result {
 		session, live, finish, stop, ready := r.beginVote(ctx, escrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, every)
 		if !ready {
 			return stop
@@ -162,7 +162,7 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		failures++
 		if failures >= voteRoundLimit {
 			if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
-				if next := r.refusalProofSuccessor(session, live, escrowID, nonce, prompt, escrowMissing); next != nil {
+				if next := r.refusalProofSuccessor(session, live, escrowID, nonce, prompt, escrowMissing, done); next != nil {
 					return timeouts.Result{Outcome: timeouts.Done, Next: next}
 				}
 			}
@@ -171,11 +171,11 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		}
 		delay := refusalRetryDelay << (failures - 1)
 		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(delay)}
-	}
+	}, done)
 }
 
 // refusalProofSuccessor is the vote that runs once the proof window closes. It is absent when the record has no proof mark, or the floor is already there: those rounds give up.
-func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Session, escrowID string, nonce uint64, prompt []byte, escrowMissing bool) *timeouts.Action {
+func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Session, escrowID string, nonce uint64, prompt []byte, escrowMissing bool, done func()) *timeouts.Action {
 	if r.schedule == nil || live == nil || live.StateMachine() == nil {
 		return nil
 	}
@@ -193,7 +193,7 @@ func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Sessi
 		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
 		MarkMs:      proofMark,
 		HoldRetries: true,
-		Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing),
+		Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing, done),
 	}
 }
 
@@ -306,4 +306,17 @@ func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool)
 	}
 	r.mu.Unlock()
 	return r.holdForSweep(escrowID)
+}
+
+func notifyWhenDone(run func(context.Context) timeouts.Result, done func()) func(context.Context) timeouts.Result {
+	if done == nil {
+		return run
+	}
+	return func(ctx context.Context) timeouts.Result {
+		result := run(ctx)
+		if result.Outcome == timeouts.Done && result.Next == nil && ctx.Err() == nil {
+			done()
+		}
+		return result
+	}
 }
