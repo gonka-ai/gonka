@@ -323,6 +323,7 @@ require (
 
 replace (
 	common => ../common
+	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.38.27-gonka.1
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps22
 	github.com/gogo/protobuf => github.com/regen-network/protobuf v1.3.3-alpha.regen.1
 	github.com/productscience/inference => ../inference-chain
