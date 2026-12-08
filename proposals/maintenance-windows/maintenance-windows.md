@@ -138,7 +138,7 @@ Maintenance windows:
 4. Are bounded by a governance-controlled maximum duration.
 5. Must not overlap the epoch-critical PoC commit / exchange phase.
 6. Must not overlap the epoch-critical DKG phase.
-7. A participant may have at most one future scheduled maintenance window at a time.
+7. A participant can book again after the current reservation and its confirmation PoC obligations have settled, as described below.
 
 If a participant is already down, marked down, or jailed before the window begins, scheduling maintenance does not repair or alter that status. The maintenance reservation exists, but it does not undo existing protocol state.
 
@@ -277,6 +277,27 @@ block is 37 blocks before maintenance begins. Reservations captured for an
 in-flight event stay locked even if governance later shortens generation or
 disables new confirmation triggers.
 
+A successful booking reserves the participant's eligibility for the next
+window. A valid cancellation returns it. When a window ends without excusing
+a confirmation duty, the participant can book again as soon as any overlapping
+round has settled. If maintenance excused a duty, booking opens only after a
+later enforced round measures the participant outside that window and meets
+the confirmation threshold on the assigned work. With no positive threshold
+configured, recovery requires a full normalized measurement of that work.
+Preserved weight and tracking-only rounds cannot restore eligibility. This
+applies across epochs, even with maintenance credit available. Pausing
+confirmation pauses outstanding assessments and the opportunity to earn back
+eligibility. Operators can check their booking status with the existing
+maintenance schedulability query.
+
+When confirmation draws are enabled, the maximum bookable duration also
+depends on the confirmation timing. With 35 generation blocks, zero exchange
+blocks, a five-block validation delay, 240 validation blocks, 120 blocks of
+retention and two grace blocks, the shortest window touching two generation
+periods lasts 368 blocks. Under a configured cap of 200, all durations through
+200 remain available. Parameter changes that would invalidate an outstanding
+booking must wait until the affected window or round clears.
+
 The current confirmation trigger uses the proposed block's hash. Its proposer
 can influence whether a draw falls inside an existing maintenance window.
 Keep `maintenance_enabled=false` on mainnet until the draw resists proposer
@@ -288,6 +309,10 @@ without a recorded scheduling height and events without a candidate snapshot
 do not establish an exemption. Networks that previously enabled maintenance
 must finish existing windows and confirmation events before upgrading, or use
 an explicit migration; the scheduling height must not be guessed.
+When upgrading from a version that already records scheduling heights, honor
+its pending reservations. In particular, drain any previously approved
+multi-round window or sequence of protected bookings before making the
+single-round guarantee effective. Already settled events are not reassessed.
 
 ### Epoch Group Membership
 
@@ -363,11 +388,11 @@ Validation should include:
 
 1. Caller is the participant or an authorized delegate via AuthZ.
 2. Duration is positive.
-3. Duration does not exceed the configured maximum.
+3. Duration satisfies the configured maximum and the single-round bound when confirmation draws are enabled.
 4. Start height satisfies the minimum scheduling lead time.
 5. Participant has enough maintenance credit.
 6. Concurrent-count and concurrent-power caps are satisfied.
-7. Reservation does not overlap another active or scheduled reservation for the same participant.
+7. The participant has completed or validly canceled the prior window and is eligible to book again.
 8. Reservation does not overlap the restricted PoC commit / exchange window.
 9. Reservation does not overlap the restricted DKG window.
 

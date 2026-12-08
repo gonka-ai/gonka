@@ -65,10 +65,9 @@ func (k msgServer) ScheduleMaintenance(goCtx context.Context, msg *types.MsgSche
 		return nil, types.ErrMaintenanceInsufficientLeadTime
 	}
 
-	// Check participant does not already have a scheduled reservation
-	state := k.GetOrCreateMaintenanceState(goCtx, participantAddr)
-	if state.ScheduledReservationId != 0 {
-		return nil, types.ErrMaintenanceAlreadyScheduled
+	state, err := k.checkMaintenanceBookingEligibility(goCtx, participantAddr, msg.StartHeight, msg.DurationBlocks)
+	if err != nil {
+		return nil, err
 	}
 
 	// Check sufficient credit

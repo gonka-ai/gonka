@@ -2,7 +2,9 @@ package keeper
 
 import (
 	"context"
+	"errors"
 
+	"cosmossdk.io/collections"
 	cosmossdk_math "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
@@ -69,7 +71,7 @@ func (k Keeper) MaintenanceActive(ctx context.Context, req *types.QueryMaintenan
 	// reservations (bounded by MaintenanceMaxConcurrentValidators) and
 	// further capped by maxMaintenanceIterationLimit as a DoS safeguard.
 	if err := k.iterateIndexedReservations(ctx, k.MaintenanceActiveIndex, func(r types.MaintenanceReservation) {
-		if r.Status == types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_ACTIVE {
+		if r.Status == types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_ACTIVE && maintenanceWindowUnexpired(ctx, r) {
 			r := r
 			activeReservations = append(activeReservations, &r)
 		}
@@ -92,9 +94,15 @@ func (k Keeper) MaintenanceStatus(ctx context.Context, req *types.QueryMaintenan
 		return nil, status.Error(codes.InvalidArgument, "invalid participant address")
 	}
 
-	state, found := k.GetMaintenanceState(ctx, participantAddr)
-	if !found {
+	state, err := k.MaintenanceStates.Get(ctx, participantAddr)
+	if errors.Is(err, collections.ErrNotFound) {
 		return &types.QueryMaintenanceStatusResponse{Found: false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := k.reconcilePastMaintenanceHold(ctx, &state, sdk.UnwrapSDKContext(ctx).BlockHeight()); err != nil {
+		return nil, err
 	}
 
 	resp := &types.QueryMaintenanceStatusResponse{
@@ -104,7 +112,7 @@ func (k Keeper) MaintenanceStatus(ctx context.Context, req *types.QueryMaintenan
 
 	if state.ActiveReservationId != 0 {
 		r, found := k.GetMaintenanceReservation(ctx, state.ActiveReservationId)
-		if found {
+		if found && maintenanceWindowUnexpired(ctx, r) {
 			resp.ActiveReservation = &r
 		}
 	}
@@ -237,9 +245,9 @@ func (k Keeper) MaintenanceSchedulability(ctx context.Context, req *types.QueryM
 		return reject("start height does not satisfy minimum scheduling lead time")
 	}
 
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
-	if state.ScheduledReservationId != 0 {
-		return reject("participant already has a scheduled maintenance window")
+	state, err := k.checkMaintenanceBookingEligibility(ctx, participantAddr, req.StartHeight, req.DurationBlocks)
+	if err != nil {
+		return reject(err.Error())
 	}
 
 	if state.CreditBlocks < req.DurationBlocks {

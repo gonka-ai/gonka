@@ -56,7 +56,13 @@ func (k msgServer) CancelMaintenance(goCtx context.Context, msg *types.MsgCancel
 	if err != nil {
 		return nil, err
 	}
-	state := k.GetOrCreateMaintenanceState(goCtx, participantAddr)
+	state, err := k.maintenanceStateForUpdate(goCtx, participantAddr)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.releaseCanceledMaintenanceConfirmation(goCtx, &state); err != nil {
+		return nil, err
+	}
 	state.CreditBlocks += r.DurationBlocks
 	// Cap credit at max
 	mp := k.GetMaintenanceParams(goCtx)

@@ -275,7 +275,7 @@ func TestConfirmationMaintenance_ShorterGenerationDoesNotReopenCancellation(t *t
 	params, err := k.GetParams(ctx)
 	require.NoError(t, err)
 	params.EpochParams.PocStageDuration = 34
-	require.NoError(t, k.SetParams(ctx, params))
+	require.ErrorContains(t, k.SetParams(ctx, params), "round with approved maintenance")
 	_, err = keeper.NewMsgServerImpl(k).CancelMaintenance(ctx.WithBlockHeight(2000), &types.MsgCancelMaintenance{
 		Creator: testutil.Executor, ReservationId: id,
 	})

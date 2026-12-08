@@ -29,6 +29,14 @@ message ConfirmationPoCEvent {
   // Evaluation checks generation overlap
   // and actual activation, including windows completed before evaluation.
   repeated uint64 maintenance_reservation_ids = 11;
+  // The evaluation could not be completed before its inputs expired. This
+  // round furnished neither a maintenance exemption nor a qualifying pass.
+  bool evaluation_voided = 12;
+  // Unique, sorted participants whose eligibility is held for this event.
+  // This bounded index lets an explicitly voided round release its holds
+  // even if evaluation cannot read one of the snapshotted reservations.
+  // Older events contain only maintenance_reservation_ids.
+  repeated string maintenance_confirmation_participants = 13;
 }
 
 // ConfirmationPoCPhase defines the phases of a confirmation PoC event.

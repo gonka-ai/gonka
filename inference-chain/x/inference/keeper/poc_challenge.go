@@ -319,7 +319,10 @@ func blockingMaintenance(ctx context.Context, k Keeper, target string, beforeHei
 		return false
 	}
 	if state.ActiveReservationId != 0 {
-		return true
+		r, ok := k.GetMaintenanceReservation(ctx, state.ActiveReservationId)
+		if !ok || maintenanceWindowUnexpired(ctx, r) {
+			return true
+		}
 	}
 	if state.ScheduledReservationId == 0 {
 		return false
@@ -328,7 +331,7 @@ func blockingMaintenance(ctx context.Context, k Keeper, target string, beforeHei
 	if !ok {
 		return false
 	}
-	return res.StartHeight < beforeHeight
+	return res.StartHeight < beforeHeight && maintenanceWindowUnexpired(ctx, res)
 }
 
 func (k Keeper) CreatePoCChallenge(ctx context.Context, msg *types.MsgCreatePoCChallenge) (*types.MsgCreatePoCChallengeResponse, error) {

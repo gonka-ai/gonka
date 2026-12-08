@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 
+	"cosmossdk.io/collections"
 	mathsdk "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/calculations"
@@ -218,6 +220,13 @@ func (am AppModule) checkConfirmationPoCTrigger(
 		return fmt.Errorf("failed to snapshot confirmation maintenance reservations: %w", err)
 	}
 
+	// Persist the event and its reservation holds together.
+	cacheCtx, commit := sdkCtx.CacheContext()
+	if err := am.keeper.TrackMaintenanceConfirmation(cacheCtx, &event); err != nil {
+		return err
+	}
+	ctx = cacheCtx
+
 	// Store the event
 	err = am.keeper.SetConfirmationPoCEvent(ctx, event)
 	if err != nil {
@@ -230,6 +239,7 @@ func (am AppModule) checkConfirmationPoCTrigger(
 		return fmt.Errorf("failed to set active confirmation PoC event: %w", err)
 	}
 
+	commit()
 	am.LogInfo("Created confirmation PoC event", types.PoC,
 		"epochIndex", event.EpochIndex,
 		"eventSequence", event.EventSequence,
@@ -264,6 +274,10 @@ func (am AppModule) handleConfirmationPoCPhaseTransitions(
 		return nil
 	}
 
+	// Commit phase, assessment and eligibility together, including when clearance
+	// and evaluation happen on the same block.
+	sdkCtx, commit := sdkCtx.CacheContext()
+	ctx = sdkCtx
 	event := *activeEvent
 	updated := false
 	transitionCount := 0
@@ -326,53 +340,41 @@ func (am AppModule) handleConfirmationPoCPhaseTransitions(
 			"validationStartHeight", event.GetValidationStart(epochParams))
 	}
 
-	// VALIDATION -> COMPLETED transition
+	// Retry a failed assessment during the event's retention period. Submission
+	// handlers continue to enforce the original phase heights.
+	clearance := event.GetValidationEnd(epochParams) + 1 + epochParams.SetNewValidatorsDelay
 	if event.ShouldTransitionToCompleted(blockHeight, epochParams) {
+		if err := am.updateConfirmationWeights(ctx, &event); err != nil {
+			if blockHeight < clearance {
+				return fmt.Errorf("confirmation %d evaluation pending: %w", event.TriggerHeight, err)
+			}
+			// All failed evaluations rolled back. Nobody received a penalty or
+			// exemption, and no previously spent exemption can be restored.
+			am.LogError("Voiding confirmation after its evaluation retries expired", types.PoC,
+				"triggerHeight", event.TriggerHeight, "error", err)
+			event.EvaluationVoided = true
+			// A damaged allowance row must not occupy the global draw slot.
+			// The terminal void is authoritative; any uncommitted pending
+			// releases can be reconciled on the next use of those accounts.
+			cleanupCtx, finishCleanup := sdkCtx.CacheContext()
+			if err := am.keeper.SettleMaintenanceConfirmation(cleanupCtx, &event, nil, nil); err != nil {
+				am.LogError("Deferring booking cleanup for voided confirmation", types.Maintenance,
+					"triggerHeight", event.TriggerHeight, "error", err)
+			} else {
+				finishCleanup()
+			}
+		}
 		event.Phase = types.ConfirmationPoCPhase_CONFIRMATION_POC_COMPLETED
 		updated = true
 		transitionCount++
 		transitions = append(transitions, "VALIDATION->COMPLETED")
-
-		err := am.updateConfirmationWeights(ctx, &event)
-		if err != nil {
-			am.LogError("Confirmation PoC: Failed to update confirmation weights", types.PoC,
-				"epochIndex", event.EpochIndex,
-				"eventSequence", event.EventSequence,
-				"error", err)
-		}
 		if err := am.decideCurrentChallengeSegments(ctx, event.EpochIndex, event.GetExchangeEnd(epochParams)+1, event.TriggerHeight, true); err != nil {
 			am.LogError("Confirmation PoC: Failed to decide challenge segments", types.PoC,
-				"epochIndex", event.EpochIndex,
-				"eventSequence", event.EventSequence,
-				"error", err)
+				"epochIndex", event.EpochIndex, "eventSequence", event.EventSequence, "error", err)
 		}
-
 		am.LogInfo("Confirmation PoC: VALIDATION -> COMPLETED", types.PoC,
-			"epochIndex", event.EpochIndex,
-			"eventSequence", event.EventSequence,
-			"blockHeight", blockHeight,
-			"validationEndHeight", event.GetValidationEnd(epochParams))
-	}
-
-	// Clear active event after transition delay
-	if event.Phase == types.ConfirmationPoCPhase_CONFIRMATION_POC_COMPLETED {
-		completionHeight := event.GetValidationEnd(epochParams) + 1
-		if blockHeight >= completionHeight+epochParams.SetNewValidatorsDelay {
-			// Clean up validation snapshot. Validation rows, commits,
-			// distributions, and signer counters stay until the bounded
-			// confirmation cleanup walks this trigger.
-			am.keeper.DeletePoCValidationSnapshot(ctx, event.TriggerHeight)
-
-			err := am.keeper.ClearActiveConfirmationPoCEvent(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to clear active confirmation PoC event: %w", err)
-			}
-			updated = false
-			am.LogInfo("Confirmation PoC: Cleared active event", types.PoC,
-				"epochIndex", event.EpochIndex,
-				"eventSequence", event.EventSequence,
-				"blockHeight", blockHeight)
-		}
+			"epochIndex", event.EpochIndex, "eventSequence", event.EventSequence,
+			"blockHeight", blockHeight, "validationEndHeight", event.GetValidationEnd(epochParams))
 	}
 
 	// Warn if multiple transitions occurred (catch-up scenario)
@@ -385,20 +387,26 @@ func (am AppModule) handleConfirmationPoCPhaseTransitions(
 			"transitions", transitions)
 	}
 
-	// Update the event if phase changed
 	if updated {
-		// Update stored event
-		err = am.keeper.SetConfirmationPoCEvent(ctx, event)
-		if err != nil {
+		if err := am.keeper.SetConfirmationPoCEvent(ctx, event); err != nil {
 			return fmt.Errorf("failed to update confirmation PoC event: %w", err)
 		}
-
-		// Update active event (keep during COMPLETED transition period)
-		err = am.keeper.SetActiveConfirmationPoCEvent(ctx, event)
-		if err != nil {
+	}
+	if event.Phase == types.ConfirmationPoCPhase_CONFIRMATION_POC_COMPLETED && blockHeight >= clearance {
+		if err := am.keeper.DeletePoCValidationSnapshot(ctx, event.TriggerHeight); err != nil {
+			return fmt.Errorf("failed to clear confirmation validation snapshot: %w", err)
+		}
+		if err := am.keeper.ClearActiveConfirmationPoCEvent(ctx); err != nil {
+			return fmt.Errorf("failed to clear active confirmation PoC event: %w", err)
+		}
+		am.LogInfo("Confirmation PoC: Cleared active event", types.PoC,
+			"epochIndex", event.EpochIndex, "eventSequence", event.EventSequence, "blockHeight", blockHeight)
+	} else if updated {
+		if err := am.keeper.SetActiveConfirmationPoCEvent(ctx, event); err != nil {
 			return fmt.Errorf("failed to update active confirmation PoC event: %w", err)
 		}
 	}
+	commit()
 
 	return nil
 }
@@ -411,13 +419,29 @@ func (am AppModule) updateConfirmationWeights(ctx context.Context, event *types.
 		"eventSequence", event.EventSequence,
 		"triggerHeight", event.TriggerHeight)
 
-	// Get current epoch's EpochGroupData
-	epochGroupData, found := am.keeper.GetEpochGroupData(ctx, event.EpochIndex, "")
+	// Keep ordinary assessment and maintenance accounting atomic. An error is
+	// retryable without replaying sanctions from a partial attempt.
+	cacheCtx, commit := sdk.UnwrapSDKContext(ctx).CacheContext()
+	if event.GetRecipe().GetTracking() {
+		if err := am.keeper.SettleMaintenanceConfirmation(cacheCtx, event, nil, nil); err != nil {
+			return err
+		}
+		commit()
+		return nil
+	}
+	epochGroupData, found, err := am.keeper.GetEpochGroupDataWithError(cacheCtx, event.EpochIndex, "")
+	if err != nil {
+		return err
+	}
 	if !found {
 		return fmt.Errorf("epoch group data not found for epoch %d", event.EpochIndex)
 	}
 
-	return am.evaluateConfirmation(ctx, event, &epochGroupData)
+	if err := am.evaluateConfirmation(cacheCtx, event, &epochGroupData); err != nil {
+		return err
+	}
+	commit()
+	return nil
 }
 
 // evaluateConfirmation lowers each participant's ConfirmationWeight to
@@ -428,20 +452,12 @@ func (am AppModule) evaluateConfirmation(
 	event *types.ConfirmationPoCEvent,
 	epochGroupData *types.EpochGroupData,
 ) error {
-	if event.GetRecipe().GetTracking() {
-		am.LogInfo("evaluateConfirmation: tracking recipe, skip haircut", types.PoC,
-			"epochIndex", event.EpochIndex,
-			"triggerHeight", event.TriggerHeight,
-			"scheme", event.Recipe.Scheme.String())
-		return nil
-	}
-
 	scales := epochGroupData.GetConfirmationWeightScales()
 	if len(scales) == 0 {
 		am.LogWarn("evaluateConfirmation: no confirmation weight scales, skipping event", types.PoC,
 			"epochIndex", event.EpochIndex,
 			"triggerHeight", event.TriggerHeight)
-		return nil
+		return am.keeper.SettleMaintenanceConfirmation(ctx, event, nil, nil)
 	}
 	snapshot, found, err := am.keeper.GetPoCValidationSnapshot(ctx, event.TriggerHeight)
 	if err != nil {
@@ -451,21 +467,19 @@ func (am AppModule) evaluateConfirmation(
 		am.LogWarn("evaluateConfirmation: validation snapshot missing, skipping event", types.PoC,
 			"epochIndex", event.EpochIndex,
 			"triggerHeight", event.TriggerHeight)
-		return nil
+		return am.keeper.SettleMaintenanceConfirmation(ctx, event, nil, nil)
 	}
 	presentScales := confirmationScalesInSnapshot(scales, snapshot.ModelVotingPowers)
 	if len(presentScales) == 0 {
 		am.LogWarn("evaluateConfirmation: validation snapshot has no confirmation models, skipping event", types.PoC,
 			"epochIndex", event.EpochIndex,
 			"triggerHeight", event.TriggerHeight)
-		return nil
+		return am.keeper.SettleMaintenanceConfirmation(ctx, event, nil, nil)
 	}
 
 	skip, err := loadChallengeSkipTargets(am.keeper, ctx, event.EpochIndex)
 	if err != nil {
-		am.LogError("evaluateConfirmation: failed to load challenge skip set", types.PoC,
-			"epochIndex", event.EpochIndex, "error", err)
-		return nil
+		return fmt.Errorf("failed to load confirmation challenge exclusions: %w", err)
 	}
 
 	participants, found := am.keeper.GetActiveParticipants(ctx, event.EpochIndex)
@@ -474,20 +488,29 @@ func (am AppModule) evaluateConfirmation(
 	}
 	activeParticipants := participants.Participants
 
-	confirmationParticipants := am.updateConfirmationWeightsV2(ctx, event, snapshot)
-	measured := weightByParticipant(restrictToEpochModels(confirmationParticipants, activeParticipants), presentScales)
+	params, err := am.keeper.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	confirmationParticipants, err := am.updateConfirmationWeightsV2(ctx, event, snapshot, params)
+	if err != nil {
+		return err
+	}
+	eligibleMeasurements := restrictToEpochModels(confirmationParticipants, activeParticipants)
+	measured := weightByParticipant(eligibleMeasurements, presentScales)
 
 	preservedSnapshot, snapshotFound, err := am.keeper.GetPreservedNodesSnapshot(ctx)
 	if err != nil {
-		am.LogWarn("evaluateConfirmation: failed to read preserved snapshot, using empty set",
-			types.PoC, "triggerHeight", event.TriggerHeight, "error", err)
+		return fmt.Errorf("failed to read preserved confirmation snapshot: %w", err)
 	}
-	if !snapshotFound || preservedSnapshot.EpisodeAnchorHeight != event.TriggerHeight {
-		preservedSnapshot = types.PreservedNodesSnapshot{}
-	}
-
-	preserved := preservedWeightByParticipant(activeParticipants, &preservedSnapshot, presentScales)
+	hasAssignments := snapshotFound && preservedSnapshot.EpisodeAnchorHeight == event.TriggerHeight
 	totalExpected := weightByParticipant(activeParticipants, presentScales)
+	var preserved map[string]int64
+	expectedGeneration, measuredGeneration := totalExpected, measured
+	if hasAssignments && len(preservedSnapshot.ModelPreservedNodes) > 0 {
+		preserved, expectedGeneration = confirmationWeightsByAssignment(activeParticipants, &preservedSnapshot, presentScales)
+		_, measuredGeneration = confirmationWeightsByAssignment(eligibleMeasurements, &preservedSnapshot, presentScales)
+	}
 
 	// Honor pre-trigger maintenance that covered this event, even if the
 	// window completed before evaluation. A window on the evaluation block
@@ -495,6 +518,16 @@ func (am AppModule) evaluateConfirmation(
 	skipAddrs, err := am.keeper.MaintenanceAddressesForConfirmation(ctx, event)
 	if err != nil {
 		return fmt.Errorf("evaluateConfirmation: failed to read maintenance snapshot: %w", err)
+	}
+	excused := make(map[string]struct{})
+	for _, vw := range epochGroupData.ValidationWeights {
+		addr := vw.MemberAddress
+		_, maintenance := skipAddrs[addr]
+		_, challenge := skip[addr]
+		// Use the same rounded weights as the assessment that maintenance skipped.
+		if maintenance && !challenge && totalExpected[addr] > preserved[addr] {
+			excused[addr] = struct{}{}
+		}
 	}
 	for addr := range skip {
 		skipAddrs[addr] = struct{}{}
@@ -507,29 +540,68 @@ func (am AppModule) evaluateConfirmation(
 			"triggerHeight", event.TriggerHeight)
 	}
 
+	measuredPass := make(map[string]struct{})
 	for _, vw := range epochGroupData.ValidationWeights {
 		addr := vw.MemberAddress
 		ratio, ok := ratios[addr]
 		if !ok {
 			continue
 		}
-		participant, found := am.keeper.GetParticipant(ctx, addr)
-		if !found {
+		accAddr, err := sdk.AccAddressFromBech32(addr)
+		if err != nil {
+			return err
+		}
+		participant, err := am.keeper.Participants.Get(ctx, accAddr)
+		if errors.Is(err, collections.ErrNotFound) {
 			am.LogWarn("evaluateConfirmation: participant not found for slashing record", types.PoC,
 				"address", addr)
 			continue
 		}
+		if err != nil {
+			return err
+		}
+		if participant.CurrentEpochStats == nil {
+			participant.CurrentEpochStats = types.NewCurrentEpochStats()
+		}
 		participant.CurrentEpochStats.ConfirmationPoCRatio = ratio
-		am.keeper.SetParticipant(ctx, participant)
+		if err := am.keeper.SetParticipant(ctx, participant); err != nil {
+			return fmt.Errorf("failed to record confirmation for %s: %w", addr, err)
+		}
+		if hasAssignments && event.Recipe != nil && qualifiesForMaintenanceRecovery(measuredGeneration[addr], expectedGeneration[addr], params.ConfirmationPocParams) {
+			measuredPass[addr] = struct{}{}
+		}
 	}
 
 	if updated {
-		am.keeper.SetEpochGroupData(ctx, *epochGroupData)
+		key := collections.Join(epochGroupData.EpochIndex, epochGroupData.ModelId)
+		if err := am.keeper.EpochGroupDataMap.Set(ctx, key, *epochGroupData); err != nil {
+			return err
+		}
 		am.LogInfo("evaluateConfirmation: saved updated EpochGroupData", types.PoC,
 			"epochIndex", event.EpochIndex)
 	}
 
-	return nil
+	return am.keeper.SettleMaintenanceConfirmation(ctx, event, excused, measuredPass)
+}
+
+// Preserved nodes had no generation duty. Only measured weight counts toward
+// the alpha threshold applied to the share actually assigned to generation.
+func qualifiesForMaintenanceRecovery(measured, expected int64, params *types.ConfirmationPoCParams) bool {
+	if measured <= 0 || expected <= 0 {
+		return false
+	}
+	ratio := computeRatio(measured, expected)
+	alpha := params.GetAlphaThreshold()
+	if alpha == nil || alpha.ToDecimal().IsZero() {
+		// With no penalty threshold configured, require the full normalized
+		// measurement. The normal status fallback also passes empty readings.
+		return ratio.ToDecimal().Equal(decimal.NewFromInt(1))
+	}
+	if alpha.ToDecimal().IsNegative() {
+		return false
+	}
+	stats := types.CurrentEpochStats{ConfirmationPoCRatio: ratio}
+	return calculations.ConfirmationPoCStatus(&stats, params) == calculations.Pass
 }
 
 // foldEventReadings applies this event's reading (preserved + measured) to every
@@ -575,18 +647,17 @@ func (am AppModule) updateConfirmationWeightsV2(
 	ctx context.Context,
 	event *types.ConfirmationPoCEvent,
 	snapshot types.PoCValidationSnapshot,
-) []*types.ActiveParticipant {
+	params types.Params,
+) ([]*types.ActiveParticipant, error) {
 	// Get off-chain store commits using trigger_height as key
 	storeCommits, err := am.keeper.GetAllPoCV2StoreCommitsForStage(ctx, event.TriggerHeight)
 	if err != nil {
-		am.LogError("updateConfirmationWeightsV2: failed to get store commits for confirmation", types.PoC, "error", err)
-		return nil
+		return nil, fmt.Errorf("failed to get confirmation store commits: %w", err)
 	}
 
 	validationsV2, err := am.keeper.GetPoCValidationsV2ByStage(ctx, event.TriggerHeight)
 	if err != nil {
-		am.LogError("updateConfirmationWeightsV2: failed to get PoC v2 validations for confirmation", types.PoC, "error", err)
-		return nil
+		return nil, fmt.Errorf("failed to get confirmation validations: %w", err)
 	}
 
 	// Collect participants and seeds. This path has no allowlist check.
@@ -598,18 +669,27 @@ func (am AppModule) updateConfirmationWeightsV2(
 
 	for _, key := range sortedStoreCommitKeys(storeCommits) {
 		participantAddress := key.ParticipantAddress
-		participant, ok := am.keeper.GetParticipant(ctx, participantAddress)
-		if !ok {
+		addr, err := sdk.AccAddressFromBech32(participantAddress)
+		if err != nil {
+			return nil, err
+		}
+		participant, err := am.keeper.Participants.Get(ctx, addr)
+		if errors.Is(err, collections.ErrNotFound) {
 			am.LogWarn("updateConfirmationWeightsV2: Participant not found", types.PoC,
 				"address", participantAddress,
 				"modelId", key.ModelID)
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
 		participants[participantAddress] = participant
-
-		seed, found := am.keeper.GetRandomSeed(ctx, event.EpochIndex, participantAddress)
-		if !found {
+		seed, err := am.keeper.RandomSeeds.Get(ctx, collections.Join(event.EpochIndex, addr))
+		if errors.Is(err, collections.ErrNotFound) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		seeds[participantAddress] = seed
 		admittedKeys = append(admittedKeys, key)
@@ -617,8 +697,7 @@ func (am AppModule) updateConfirmationWeightsV2(
 
 	weightDistributions, err := am.distributionsForAdmittedKeys(ctx, event.TriggerHeight, admittedKeys)
 	if err != nil {
-		am.LogError("updateConfirmationWeightsV2: failed to get weight distributions for confirmation", types.PoC, "error", err)
-		weightDistributions = nil
+		return nil, fmt.Errorf("failed to get confirmation weight distributions: %w", err)
 	}
 
 	guardianEnabled := am.keeper.GetGenesisGuardianEnabled(ctx)
@@ -642,10 +721,8 @@ func (am AppModule) updateConfirmationWeightsV2(
 		"guardianEnabled", guardianEnabled,
 		"guardianAccAddrs", guardianAccAddrs)
 
-	params, err := am.keeper.GetParams(ctx)
-	if err != nil {
-		am.LogError("updateConfirmationWeightsV2: failed to get params", types.PoC, "error", err)
-		return nil
+	if params.PocParams == nil || params.EpochParams == nil {
+		return nil, fmt.Errorf("missing confirmation measurement parameters")
 	}
 
 	var appHash string
@@ -699,7 +776,7 @@ func (am AppModule) updateConfirmationWeightsV2(
 	)
 
 	// Calculate confirmation weights
-	return calculator.Calculate()
+	return calculator.Calculate(), nil
 }
 
 func confirmationScalesInSnapshot(
@@ -735,18 +812,23 @@ func weightByParticipant(
 	return weights
 }
 
-func preservedWeightByParticipant(
+// Split nodes before applying model coefficients. Subtracting rounded weights
+// can turn a fraction from a preserved node into a unit of measured work.
+func confirmationWeightsByAssignment(
 	participants []*types.ActiveParticipant,
 	preservedSnapshot *types.PreservedNodesSnapshot,
 	scales []*types.ConfirmationWeightScale,
-) map[string]int64 {
-	preserved := make(map[string]int64, len(participants))
+) (preserved, generation map[string]int64) {
+	preserved = make(map[string]int64, len(participants))
+	generation = make(map[string]int64, len(participants))
+	nodesByModel := make(map[string]map[string]map[string]struct{})
 	coefficients := types.ConfirmationWeightCoefficients(scales)
 	for _, p := range participants {
 		if p == nil {
 			continue
 		}
-		modelNodes := make(map[string][]*types.MLNodeInfo)
+		preservedNodes := make(map[string][]*types.MLNodeInfo)
+		generationNodes := make(map[string][]*types.MLNodeInfo)
 		for i, nodeArray := range p.MlNodes {
 			if nodeArray == nil {
 				continue
@@ -755,19 +837,26 @@ func preservedWeightByParticipant(
 				continue
 			}
 			modelId := p.Models[i]
-			preservedNodeSet := keeper.PreservedNodeSetByModel(preservedSnapshot, modelId)
+			preservedNodeSet, ok := nodesByModel[modelId]
+			if !ok {
+				preservedNodeSet = keeper.PreservedNodeSetByModel(preservedSnapshot, modelId)
+				nodesByModel[modelId] = preservedNodeSet
+			}
 			for _, mlNode := range nodeArray.MlNodes {
 				if mlNode == nil {
 					continue
 				}
 				if keeper.IsPreservedNode(preservedNodeSet, p.Index, mlNode.NodeId) {
-					modelNodes[modelId] = append(modelNodes[modelId], mlNode)
+					preservedNodes[modelId] = append(preservedNodes[modelId], mlNode)
+				} else {
+					generationNodes[modelId] = append(generationNodes[modelId], mlNode)
 				}
 			}
 		}
-		preserved[p.Index] = types.ConfirmationWeightOfModelNodesWithCoefficients(modelNodes, coefficients)
+		preserved[p.Index] = types.ConfirmationWeightOfModelNodesWithCoefficients(preservedNodes, coefficients)
+		generation[p.Index] = types.ConfirmationWeightOfModelNodesWithCoefficients(generationNodes, coefficients)
 	}
-	return preserved
+	return preserved, generation
 }
 
 func restrictToEpochModels(
