@@ -41,13 +41,12 @@ type EscrowQueryFaultRequest struct {
 	Absent  bool `json:"absent"`
 }
 
-// Mount registers POST /testenv/params, POST /testenv/epoch, POST /testenv/escrow,
-// POST /testenv/grantees, POST /testenv/participant, GET /testenv/participants,
-// and GET /testenv/revision on g.
+// Mount registers mock-chain admin routes for parameter overrides, epoch control, fault injection, and preserved snapshots.
 func Mount(g *echo.Group, st *store.Store, advancer EpochAdvancer, escrowPub EscrowPublisher) {
 	if g == nil || st == nil {
 		panic("adminface: nil group or store")
 	}
+	g.POST("/testenv/preserved-snapshot", handlePreservedSnapshot(st))
 	g.POST("/testenv/params", handleParams(st))
 	g.POST("/testenv/epoch", handleEpoch(st, advancer))
 	g.POST("/testenv/escrow", handleEscrow(st, escrowPub))
@@ -86,9 +85,10 @@ func handleParticipant(st *store.Store) echo.HandlerFunc {
 
 // ParticipantInfo is one entry of GET /testenv/participants.
 type ParticipantInfo struct {
-	Address      string `json:"address"`
-	InferenceURL string `json:"inference_url"`
-	Mode         string `json:"mode"`
+	Models       []string `json:"models,omitempty"`
+	Address      string   `json:"address"`
+	InferenceURL string   `json:"inference_url"`
+	Mode         string   `json:"mode"`
 }
 
 // handleListParticipants lists every seeded participant whatever its query
@@ -96,9 +96,11 @@ type ParticipantInfo struct {
 func handleListParticipants(st *store.Store) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		participants := st.ListParticipants()
+		models := st.EpochModelIDs()
 		out := make([]ParticipantInfo, 0, len(participants))
 		for _, p := range participants {
 			out = append(out, ParticipantInfo{
+				Models:       models,
 				Address:      p.Address,
 				InferenceURL: p.InferenceUrl,
 				Mode:         string(st.GetParticipantMode(p.Address)),

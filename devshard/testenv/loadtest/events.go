@@ -21,6 +21,7 @@ import (
 
 	"devshard/testenv/config"
 	"devshard/testenv/gatewayphase"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
 // HostFault freezes a whole versiond container, including its devshardd child.
@@ -30,28 +31,31 @@ type HostFault struct {
 	Mode       string `yaml:"mode" json:"mode"`
 	StartAfter string `yaml:"start_after" json:"start_after"`
 	Duration   string `yaml:"duration" json:"duration"`
+	Recovery   string `yaml:"recovery,omitempty" json:"recovery,omitempty"`
 }
 
 // Event is one entry of workload.events. At and Until are offsets from the
 // workload start; Until is the planned revert time for windowed actions.
 type Event struct {
-	ID     string         `yaml:"id"`
-	Case   string         `yaml:"case"`
-	Action string         `yaml:"action"`
-	Target string         `yaml:"target"`
-	At     string         `yaml:"at"`
-	Until  string         `yaml:"until"`
-	Params map[string]any `yaml:"params"`
+	ID       string         `yaml:"id"`
+	Case     string         `yaml:"case"`
+	Action   string         `yaml:"action"`
+	Target   string         `yaml:"target"`
+	At       string         `yaml:"at"`
+	Until    string         `yaml:"until"`
+	Recovery string         `yaml:"recovery,omitempty"`
+	Params   map[string]any `yaml:"params"`
 }
 
 // EventRecord is one events.json entry. The schema is shared with the
-// invariant evaluators, so every key is always present.
+// invariant evaluators. Recovery is optional for compatibility with older run artifacts.
 type EventRecord struct {
 	ID           string         `json:"id"`
 	Case         string         `json:"case"`
 	Action       string         `json:"action"`
 	Target       string         `json:"target"`
 	Params       map[string]any `json:"params"`
+	Recovery     string         `json:"recovery,omitempty"`
 	PlannedStart time.Time      `json:"planned_start"`
 	PlannedEnd   time.Time      `json:"planned_end"`
 	StartedAt    *time.Time     `json:"started_at"`
@@ -86,6 +90,7 @@ var eventActions = map[string]eventActionSpec{
 	"tripfile":          {targetHost, windowRequired},
 	"chain_participant": {targetHost, windowRequired},
 	"epoch_advance":     {targetGlobal, windowOptional},
+	"poc_window":        {targetGlobal, windowRequired},
 	"dapi_challenge":    {targetHost, windowRequired},
 	"marker":            {targetHost, windowRequired},
 }
@@ -93,6 +98,7 @@ var eventActions = map[string]eventActionSpec{
 var globalEventTargets = map[string]string{
 	"gateway_restart": "gateway",
 	"epoch_advance":   "mock-chain",
+	"poc_window":      "mock-dapi",
 }
 
 var signalPattern = regexp.MustCompile(`^(SIG)?[A-Z0-9]+$`)
@@ -103,6 +109,7 @@ func (s Scenario) TimelineEvents() []Event {
 	events := make([]Event, 0, len(s.Workload.HostFaults)+len(s.Workload.Events))
 	for i, fault := range s.Workload.HostFaults {
 		event := Event{ID: fmt.Sprintf("host_faults-%d", i+1), Action: "pause", Target: fault.Host, At: fault.StartAfter, Until: fault.Duration}
+		event.Recovery = fault.Recovery
 		start, e1 := time.ParseDuration(fault.StartAfter)
 		duration, e2 := time.ParseDuration(fault.Duration)
 		if e1 == nil && e2 == nil {
@@ -239,6 +246,24 @@ func validateEvents(s Scenario, workload time.Duration) error {
 			return fmt.Errorf("%s: %w", prefix, err)
 		}
 		windows[i] = window
+		if event.Action == "poc_window" {
+			preserved, _ := event.Params["preserved"].(string)
+			if s.Gateway.PoCRequestMode != "relaxed" || s.Topology.Participants < 2 || !validTopologyHost(preserved, s.Topology.Participants) {
+				return fmt.Errorf("%s: poc_window requires relaxed gateway mode and a preserved host in the explicit topology", prefix)
+			}
+			for host := 0; host <= s.Topology.Participants; host++ {
+				name := fmt.Sprintf("versiond-%d", host)
+				bound := false
+				for _, node := range s.Topology.MockML.Nodes {
+					if node.Host == name {
+						bound = true
+					}
+				}
+				if !bound {
+					return fmt.Errorf("%s: poc_window requires a bound mock ML node for %s", prefix, name)
+				}
+			}
+		}
 		if err := validateEventParams(event); err != nil {
 			return fmt.Errorf("%s: %w", prefix, err)
 		}
@@ -248,7 +273,7 @@ func validateEvents(s Scenario, workload time.Duration) error {
 			if isBackground(events[i].Params) || isBackground(events[j].Params) {
 				continue
 			}
-			if eventLane(events[i], nodeHosts) == eventLane(events[j], nodeHosts) && windows[i].overlaps(windows[j]) {
+			if (eventLane(events[i], nodeHosts) == eventLane(events[j], nodeHosts) || events[i].Action == "poc_window" || events[j].Action == "poc_window") && windows[i].overlaps(windows[j]) {
 				return fmt.Errorf("workload.events %q and %q overlap on %s", events[j].ID, events[i].ID, eventLane(events[i], nodeHosts))
 			}
 		}
@@ -267,11 +292,32 @@ func isBackground(params map[string]any) bool {
 // markerObservations are the faults-fired-and-ml-nodes-bound signals a marker can name in params.observe.
 var markerObservations = map[string]bool{"host_rate_limited": true}
 
+// defaultPauseRecovery bounds expected catch-up burns after unpause independently of timeout
+// sweeping. It matches user.catchUpChunkTimeout; scenarios can choose a different bound.
+const defaultPauseRecovery = 60 * time.Second
+
+func parsePauseRecovery(raw string) (time.Duration, error) {
+	if raw == "" {
+		return defaultPauseRecovery, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("recovery must be a non-negative duration")
+	}
+	return d, nil
+}
+
 func validateEventParams(event Event) error {
+	if event.Recovery != "" && event.Action != "pause" {
+		return fmt.Errorf("recovery is only for pause events")
+	}
 	if isBackground(event.Params) && event.Action != "marker" {
 		return fmt.Errorf("params.background is only for marker events")
 	}
 	switch event.Action {
+	case "pause":
+		_, err := parsePauseRecovery(event.Recovery)
+		return err
 	case "marker":
 		if raw, ok := event.Params["observe"]; ok {
 			if observe, _ := raw.(string); !markerObservations[observe] {
@@ -301,6 +347,16 @@ func validateEventParams(event Event) error {
 		file, _ := event.Params["file"].(string)
 		if file == "" || strings.ContainsAny(file, `/\`) || file == "." || file == ".." {
 			return fmt.Errorf("tripfile requires params.file as a bare file name")
+		}
+	case "poc_window":
+		if preserved, _ := event.Params["preserved"].(string); preserved == "" {
+			return fmt.Errorf("poc_window requires params.preserved as a versiond host")
+		}
+		if raw, ok := event.Params["kind"]; ok {
+			kind, isString := raw.(string)
+			if !isString || (kind != "poc" && kind != "cpoc") {
+				return fmt.Errorf("poc_window params.kind must be poc or cpoc")
+			}
 		}
 	case "epoch_advance":
 		if raw, ok := event.Params["phases"]; ok {
@@ -386,22 +442,27 @@ type eventOps interface {
 	Tripfile(ctx context.Context, host, path string, present bool) error
 }
 
-// mockControl drives the mock admin routes: ml_fault on mock-openai,
-// participant and epoch on mock-chain, challenge and phase on mock-dapi.
+// mockControl drives fault injection, phase schedules, and preserved snapshots through the mock admin routes.
 type mockControl interface {
 	MLFault(ctx context.Context, node string, patch map[string]any) error
 	ChainParticipant(ctx context.Context, address, mode string) error
 	EpochAdvance(ctx context.Context) error
 	DAPIChallenge(ctx context.Context, host string, challenged bool) error
 	GatewayPhase(ctx context.Context, steps []gatewayphase.StepJSON) error
+	ChainBlockHeight(ctx context.Context) (int64, error)
+	ChainPreservedSnapshot(ctx context.Context, snapshot *inferencetypes.PreservedNodesSnapshot) error
 }
 
 // plannedEvent is an event resolved against the generated topology.
 type plannedEvent struct {
 	Event
-	window   eventWindow
-	address  string
-	tripPath string
+	window       eventWindow
+	address      string
+	tripPath     string
+	pocPreserved []string
+	pocHosts     []string
+	pocNodes     []string
+	pocModels    []string
 }
 
 type eventStep func(context.Context) error
@@ -464,6 +525,8 @@ func eventSteps(event plannedEvent, ops eventOps, mocks mockControl) (apply, rev
 				}
 				return mocks.GatewayPhase(ctx, nil)
 			}
+	case "poc_window":
+		return pocWindowSteps(event, mocks)
 	case "dapi_challenge":
 		return func(ctx context.Context) error { return mocks.DAPIChallenge(ctx, target, true) },
 			func(ctx context.Context) error { return mocks.DAPIChallenge(ctx, target, false) }
@@ -497,6 +560,7 @@ func logEventError(event plannedEvent, step string, began time.Time, err error) 
 func executeEvent(ctx context.Context, started time.Time, event plannedEvent, ops eventOps, mocks mockControl) (record EventRecord) {
 	record = EventRecord{
 		ID: event.ID, Case: event.Case, Action: event.Action, Target: event.Target, Params: event.Params,
+		Recovery:     event.Recovery,
 		PlannedStart: started.Add(event.window.start).UTC(), PlannedEnd: started.Add(event.window.end).UTC(),
 	}
 	var runErr error
@@ -614,6 +678,42 @@ func planEvents(scenario Scenario, cfg *config.File) ([]plannedEvent, map[string
 			return nil, nil, fmt.Errorf("event %s: %w", event.ID, err)
 		}
 		p := plannedEvent{Event: event, window: window}
+		if event.Action == "poc_window" {
+			preserved, _ := event.Params["preserved"].(string)
+			host, ok := hosts[preserved]
+			if !ok {
+				return nil, nil, fmt.Errorf("event %s: preserved host %s absent", event.ID, preserved)
+			}
+			address := participantAddress(cfg, host)
+			if address == "" {
+				return nil, nil, fmt.Errorf("event %s: preserved host has no participant address", event.ID)
+			}
+			p.pocPreserved = []string{address}
+			// Replay may replace scenario model IDs with dataset model IDs.
+			models := map[string]bool{}
+			for _, escrow := range cfg.Escrows {
+				if escrow.ModelID != "" && !models[escrow.ModelID] {
+					models[escrow.ModelID] = true
+					p.pocModels = append(p.pocModels, escrow.ModelID)
+				}
+			}
+			if len(p.pocModels) == 0 {
+				p.pocModels = scenario.RequestModels()
+			}
+			sort.Strings(p.pocModels)
+			for _, h := range cfg.Hosts {
+				if participantAddress(cfg, h) != address {
+					p.pocHosts = append(p.pocHosts, h.ID)
+				}
+			}
+			for _, node := range scenario.Topology.MockML.Nodes {
+				for _, h := range p.pocHosts {
+					if node.Host == h {
+						p.pocNodes = append(p.pocNodes, node.Name)
+					}
+				}
+			}
+		}
 		if spec.target == targetHost {
 			host, ok := hosts[event.Target]
 			if !ok {
@@ -779,6 +879,27 @@ func (c httpMockControl) GatewayPhase(ctx context.Context, steps []gatewayphase.
 		steps = []gatewayphase.StepJSON{}
 	}
 	return c.post(ctx, c.dapiURL+"/testenv/phase", map[string]any{"steps": steps})
+}
+
+func (c httpMockControl) ChainBlockHeight(ctx context.Context) (int64, error) {
+	var state struct {
+		BlockHeight string `json:"block_height"`
+	}
+	if err := getJSON(ctx, c.chainURL+"/v1/epochs/latest", "", &state); err != nil {
+		return 0, err
+	}
+	height, err := strconv.ParseInt(state.BlockHeight, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("mock-chain block height: %w", err)
+	}
+	if height <= 0 {
+		return 0, fmt.Errorf("mock-chain block height must be positive")
+	}
+	return height, nil
+}
+
+func (c httpMockControl) ChainPreservedSnapshot(ctx context.Context, snapshot *inferencetypes.PreservedNodesSnapshot) error {
+	return c.post(ctx, c.chainURL+"/testenv/preserved-snapshot", map[string]any{"snapshot": snapshot})
 }
 
 func (c httpMockControl) post(ctx context.Context, url string, payload any) error {

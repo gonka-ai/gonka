@@ -25,8 +25,8 @@ func TestWriteComposeLogsTail(t *testing.T) {
 	for _, tail := range []string{"5000", "100", "all"} {
 		t.Run(tail, func(t *testing.T) {
 			outputDir := t.TempDir()
-			require.NoError(t, writeComposeLogs(outputDir, outputDir, "project", "compose.yaml", tail))
-			require.NoError(t, writeComposeLogsTo(outputDir, outputDir, "project", "compose.yaml", "compose-pre-drain.log", tail))
+			require.NoError(t, writeComposeLogs(context.Background(), outputDir, outputDir, "project", "compose.yaml", tail))
+			require.NoError(t, writeComposeLogsTo(context.Background(), outputDir, outputDir, "project", "compose.yaml", "compose-pre-drain.log", tail))
 			for _, filename := range []string{"compose.log", "compose-pre-drain.log"} {
 				body, err := os.ReadFile(filepath.Join(outputDir, filename))
 				require.NoError(t, err)
@@ -591,7 +591,7 @@ func TestWriteRunnerConfigThreadsChunkAFields(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(testenvDir, "config"), 0o755))
 	require.NoError(t, base.Save(filepath.Join(testenvDir, "config", "config.yaml")))
 	workDir := t.TempDir()
-	require.NoError(t, writeRunnerConfig(testenvDir, workDir, scenario, profiles, false, nil))
+	require.NoError(t, writeRunnerConfig(testenvDir, workDir, scenario, profiles, false, nil, nil))
 	cfg, err := config.Load(filepath.Join(workDir, "config.yaml"))
 	require.NoError(t, err)
 	require.Len(t, cfg.Hosts, 4)
@@ -640,7 +640,7 @@ func TestWriteRunnerConfigWithoutBaseConfig(t *testing.T) {
 	require.NoError(t, scenario.Validate())
 	profiles := map[string]Profile{"fast": {TTFT: "1ms", TokenInterval: "1ms", Workers: 1}}
 	workDir := t.TempDir()
-	require.NoError(t, writeRunnerConfig(t.TempDir(), workDir, scenario, profiles, false, nil))
+	require.NoError(t, writeRunnerConfig(t.TempDir(), workDir, scenario, profiles, false, nil, nil))
 	cfg, err := config.Load(filepath.Join(workDir, "config.yaml"))
 	require.NoError(t, err)
 	require.Len(t, cfg.Hosts, 6)

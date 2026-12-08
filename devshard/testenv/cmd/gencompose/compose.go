@@ -81,7 +81,10 @@ services:
       MOCK_DAPI_HOST_ADDRS: "{{ mockDapiHostAddrsEnv . }}"
       CHAIN_ID: "{{ .ChainID }}"
       MOCK_DAPI_BINARY_DIR: /testenv-binaries
-      DEVSHARD_OTEL_ENABLED: ${TESTENV_OTEL_ENABLED:-false}
+{{ if .MockDapi.AnnounceVersion }}      MOCK_DAPI_VERSION_NAME: "{{ .Versiond.VersionName }}"
+      MOCK_DAPI_VERSION_BINARY: "file://{{ .Versiond.OverridePath }}"
+      MOCK_DAPI_VERSION_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+{{ end }}      DEVSHARD_OTEL_ENABLED: ${TESTENV_OTEL_ENABLED:-false}
       OTEL_ENDPOINT: ${TESTENV_OTEL_ENDPOINT:-}
       LOG_FORMAT: ${LOG_FORMAT:-json}
     volumes:
@@ -171,11 +174,12 @@ services:
 {{ range .Hosts }}
 
   {{ .ID }}:
-    build:
+{{ if $.Versiond.Image }}    image: {{ $.Versiond.Image }}
+{{ else }}    build:
       context: ../../versioned
       dockerfile: Dockerfile
     image: devshard-versiond:latest
-    environment:
+{{ end }}    environment:
       VERSIOND_ORACLE_URL: http://{{ $.MockDapi.Host }}:{{ $.MockDapi.HTTPPort }}/versions
       VERSIOND_POLL_INTERVAL: "{{ $.Versiond.PollInterval }}"
       VERSIOND_HOST_SHUTDOWN_BUDGET: "25m"
@@ -289,11 +293,12 @@ services:
 {{ end }}
 
   versiond-router:
-    build:
+{{ if .VersiondRouter.Image }}    image: {{ .VersiondRouter.Image }}
+{{ else }}    build:
       context: ../..
       dockerfile: versiond-router/Dockerfile
     image: devshard-versiond-router:latest
-    environment:
+{{ end }}    environment:
       VERSIOND_POOL_HOST: "versiond-pool"
       VERSIOND_HOSTS: "{{ versiondHosts . }}"
       VERSIOND_PORT: "8080"
@@ -334,14 +339,16 @@ services:
     restart: unless-stopped
 
   gateway:
-    build:
+{{ if .Gateway.Image }}    image: {{ .Gateway.Image }}
+    pull_policy: never
+{{ else }}    build:
       context: ../..
       dockerfile: devshard/Dockerfile
       target: gateway-runtime
       args:
         DEVSHARD_VERSION: "{{ .Versiond.VersionName }}"
     image: devshard-gateway:latest
-    entrypoint: ["gateway"]
+{{ end }}    entrypoint: ["gateway"]
     environment:
       DEVSHARD_PORT: "{{ .Gateway.Port }}"
       DEVSHARD_STATS_ENABLED: "true"
@@ -355,7 +362,8 @@ services:
       DEVSHARD_NODE_MANAGER_ADDR: {{ .MockDapi.Host }}:{{ .MockDapi.GRPCPort }}
       DEVSHARDS_JSON: {{ gatewayDevshardsJSON . }}
       GATEWAY_ESCROW_KEY: ${TESTENV_USER_PRIVATE_KEY}
-      # Rotation scenarios name this key in their private_key_env.
+{{ if .Gateway.PoCRequestMode }}      DEVSHARD_POC_REQUEST_MODE: "{{ .Gateway.PoCRequestMode }}"
+{{ end }}      # Rotation scenarios name this key in their private_key_env.
       DEVSHARD_PRIVATE_KEY: ${TESTENV_USER_PRIVATE_KEY}
       DEVSHARD_ADMIN_API_KEY: ${TESTENV_ADMIN_API_KEY}
       DEVSHARD_STORAGE_DIR: /var/lib/gateway

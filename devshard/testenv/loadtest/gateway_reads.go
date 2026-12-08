@@ -47,7 +47,11 @@ func decodeInferenceRecords(raw json.RawMessage) (map[string]DebugInference, err
 	}
 	inferences := make(map[string]DebugInference, len(entries))
 	for _, entry := range entries {
-		inferences[strconv.FormatUint(entry.Nonce, 10)] = DebugInference{
+		key := strconv.FormatUint(entry.Nonce, 10)
+		if _, exists := inferences[key]; exists {
+			return nil, fmt.Errorf("duplicate inference nonce %s", key)
+		}
+		inferences[key] = DebugInference{
 			Status:       entry.Status,
 			ExecutorSlot: entry.Record.ExecutorSlot,
 			Model:        entry.Record.Model,
@@ -92,6 +96,10 @@ func applyGatewayScenarioSettings(ctx context.Context, gatewayURL, apiKey string
 	overrides := map[string]any{}
 	if value := scenario.Gateway.Redundancy.SecondaryWaitAfterWinner; value != "" {
 		overrides["engine_loser_grace_ms"] = scenario.SecondaryWaitAfterWinner().Milliseconds()
+	}
+	if value := scenario.Gateway.EngineLoserGrace; value != "" {
+		grace, _ := time.ParseDuration(value)
+		overrides["engine_loser_grace_ms"] = grace.Milliseconds()
 	}
 	rotation := scenario.Gateway.EscrowRotation
 	overrides["rotation_enabled"] = rotation.Enabled

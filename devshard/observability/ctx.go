@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync/atomic"
+	"unicode/utf8"
 
 	commonobs "common/observability"
 
@@ -413,8 +414,11 @@ func clipPayloadFields(kv []any) []any {
 		if out == nil {
 			out = append([]any(nil), kv...)
 		}
-		clipped, _ := truncateBytes(s, payloadLogFieldMaxBytes)
-		out[i] = clipped
+		end := payloadLogFieldMaxBytes
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		out[i] = s[:end]
 	}
 	if out == nil {
 		return kv

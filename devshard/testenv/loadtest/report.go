@@ -22,11 +22,20 @@ var reportStatusOrder = []string{statusFix, "XPASS", statusInvalid, "XFAIL", sta
 var endStatePrefixes = []string{"devshard.", "escrow_rotation.", "invariants.escrow-accounting-reconciles.", "invariants.no-nonce-left-pending.", "invariants.no-runtime-for-deactivated-escrow."}
 
 type runReport struct {
+	build          *BuildRecord
+	runError       string
+	invariantScope []string
+	gatewayImage   *struct {
+		Image    string `json:"image"`
+		ID       string `json:"id"`
+		Protocol string `json:"protocol"`
+	}
 	summary Summary
 	passed  bool
 	checks  []AssertionResult
 	events  []EventRecord
 	windows []requestWindowStats
+	poc     []pocWindowReport
 	ladder  ladderReport
 	latency runLatency
 	health  *harnessHealth
@@ -38,6 +47,16 @@ type runReport struct {
 // WriteReport renders the run's fixed-template report from its artifacts
 // into report.md and returns it; it reads only files the run wrote.
 func WriteReport(outputDir string) (string, error) {
+	return writeReport(outputDir, false)
+}
+
+// WriteReportForTerminal saves the Markdown report but returns its model summary
+// as aligned plain text for terminal display.
+func WriteReportForTerminal(outputDir string) (string, error) {
+	return writeReport(outputDir, true)
+}
+
+func writeReport(outputDir string, terminal bool) (string, error) {
 	run, err := loadRunReport(outputDir)
 	if err != nil {
 		return "", err
@@ -49,6 +68,9 @@ func WriteReport(outputDir string) (string, error) {
 	if _, err := writeRunSummary(outputDir, run); err != nil {
 		return report, fmt.Errorf("write %s: %w", runSummaryFileName, err)
 	}
+	if terminal {
+		report = strings.TrimSuffix(report, RenderModelBreakdown(run.summary.ModelBreakdown)) + RenderModelBreakdownText(run.summary.ModelBreakdown)
+	}
 	return report, nil
 }
 
@@ -56,13 +78,21 @@ func loadRunReport(outputDir string) (runReport, error) {
 	var run runReport
 	var assertions struct {
 		Passed bool              `json:"passed"`
+		Error  string            `json:"error"`
 		Checks []AssertionResult `json:"checks"`
 	}
 	if err := readReportArtifact(outputDir, "assertions.json", true, &assertions); err != nil {
 		return run, err
 	}
 	run.passed, run.checks = assertions.Passed, assertions.Checks
+	run.runError = assertions.Error
 	if err := readReportArtifact(outputDir, "summary.json", false, &run.summary); err != nil {
+		return run, err
+	}
+	if err := readReportArtifact(outputDir, "gateway-image.json", false, &run.gatewayImage); err != nil {
+		return run, err
+	}
+	if err := readReportArtifact(outputDir, buildFileName, false, &run.build); err != nil {
 		return run, err
 	}
 	if err := readReportArtifact(outputDir, "events.json", false, &run.events); err != nil {
@@ -70,7 +100,11 @@ func loadRunReport(outputDir string) (runReport, error) {
 	}
 	var invariants struct {
 		Tables struct {
+			Scope struct {
+				Selected []string `json:"selected"`
+			} `json:"scope"`
 			ErrorRateAndLatency []requestWindowStats `json:"error-rate-and-latency"`
+			PoC                 []pocWindowReport    `json:"poc-load"`
 		} `json:"tables"`
 		Health *harnessHealth `json:"harness_health"`
 	}
@@ -78,6 +112,8 @@ func loadRunReport(outputDir string) (runReport, error) {
 		return run, err
 	}
 	run.windows, run.health = invariants.Tables.ErrorRateAndLatency, invariants.Health
+	run.poc = invariants.Tables.PoC
+	run.invariantScope = invariants.Tables.Scope.Selected
 	if err := readReportArtifact(outputDir, runInputsFile, false, &run.inputs); err != nil {
 		return run, err
 	}
@@ -160,16 +196,30 @@ func (r runReport) render(runName string) string {
 		countCells = append(countCells, fmt.Sprintf("%s: %d", status, counts[status]))
 	}
 	fmt.Fprintf(&out, "# Load test report: %s, seed %d, %s\n\n", r.summary.Scenario, r.summary.Seed, runName)
+	if r.build != nil {
+		fmt.Fprintf(&out, "Build: %s, protocol %s, binary %s, devshardd sha256 %s.\n\n", r.build.Name, r.build.Protocol, r.build.BinaryVersion, r.build.DevsharddSHA256)
+	}
+	if r.gatewayImage != nil {
+		fmt.Fprintf(&out, "Gateway: %s, protocol %s, image ID %s.\n\n", r.gatewayImage.Image, r.gatewayImage.Protocol, r.gatewayImage.ID)
+	}
+	if len(r.invariantScope) > 0 {
+		fmt.Fprintf(&out, "Invariant scope: %s. Other invariant groups were not evaluated.\n\n", strings.Join(r.invariantScope, ", "))
+	}
 	fmt.Fprintf(&out, "Machine-readable summary: %s.\n\n", runSummaryFileName)
 	fmt.Fprintf(&out, "Verdict: %s. %s\n\n", verdict, strings.Join(countCells, " · "))
+	if r.runError != "" {
+		fmt.Fprintf(&out, "Run error: %s\n\n", r.runError)
+	}
 	r.renderStalledShare(&out)
 	out.WriteString("FIX: a bound was broken and needs a fix. XPASS: a known bug did not reproduce in this run; drop its marker once it passes 5 runs in a row (its details count them). INVALID: a harness stall covers the check. XFAIL: a known bug failed as expected. NOT_JUDGED: the run left no data for the check. PASS: the bound held.\n")
 	r.renderTraffic(&out)
 	r.renderLadder(&out)
+	r.renderPoC(&out)
 	r.renderFaultWindows(&out)
 	r.renderOverlaps(&out)
 	r.renderEndState(&out)
 	r.renderEveryCheck(&out)
+	out.WriteString(RenderModelBreakdown(r.summary.ModelBreakdown))
 	return out.String()
 }
 
