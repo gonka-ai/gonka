@@ -13,6 +13,7 @@ import (
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/journal"
+	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/logging"
 	"devshard/observability"
@@ -76,10 +77,12 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/filters/presets", label: "/v1/admin/filters/presets", admin: true, alwaysOn: true, handler: s.handleAdminFilterPresets},
 		{pattern: "/v1/admin/filters/{model...}", label: "/v1/admin/filters/{model}", admin: true, alwaysOn: true, handler: s.handleAdminModelFilter},
 		{pattern: "/v1/admin/hosts", label: "/v1/admin/hosts", admin: true, alwaysOn: true, handler: s.handleAdminHosts},
+		{pattern: "/v1/admin/capacity", label: "/v1/admin/capacity", admin: true, alwaysOn: true, handler: s.handleAdminCapacity},
 		{pattern: "/v1/admin/participants/unquarantine", label: "/v1/admin/participants/unquarantine", admin: true, alwaysOn: true, handler: s.handleAdminUnquarantine},
 		{pattern: "/v1/admin/accounting/reset/{epoch}", label: "/v1/admin/accounting/reset/{epoch}", admin: true, alwaysOn: true, handler: s.handleAdminResetAccountingEpoch},
 		{pattern: "/v1/debug/rotation", label: "/v1/debug/rotation", admin: true, alwaysOn: true, handler: s.handleDebugRotation},
 		{pattern: "/v1/debug/heightsync", label: "/v1/debug/heightsync", admin: true, alwaysOn: true, handler: s.handleDebugHeightSync},
+		{pattern: "/v1/debug/timeout-clock", label: "/v1/debug/timeout-clock", admin: true, alwaysOn: true, handler: s.handleDebugTimeoutClock},
 		{pattern: "/v1/debug/memstats", label: "/v1/debug/memstats", admin: true, alwaysOn: true, handler: s.handleDebugMemstats},
 		{pattern: "/debug/pprof/", admin: true, alwaysOn: true, handler: pprof.Index},
 		{pattern: "/debug/pprof/cmdline", admin: true, alwaysOn: true, handler: pprof.Cmdline},
@@ -267,17 +270,17 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	}
 
 	counted := s.countPrompt(normalized.Model, prompt)
-	if err := s.limiter.AcquireForModel(r.Context(), normalized.Model, int64(counted.tokens), s.capacity.ForModel(normalized.Model)); err != nil {
+	outputTokens := outputTokenBudget(normalized)
+	cost := limits.TokenCost{Input: int64(counted.tokens), Output: int64(outputTokens)}
+	if err := s.limiter.AcquireForModel(r.Context(), normalized.Model, cost, s.capacity.ForModel(normalized.Model)); err != nil {
 		if errors.Is(err, context.Canceled) && errors.Is(context.Cause(r.Context()), errGatewayStopping) {
 			s.writeErrorForModel(w, err, normalized.Model)
 			return
 		}
-		if label, refused := limiterRefusal(err); refused && s.rejections != nil {
-			s.rejections.Rejected(normalized.Model, label)
-			s.events.RequestThrottled(journal.RequestLine{
-				RequestID: requestID, TraceID: traceIDOf(r.Context()), Model: normalized.Model, APIKeyID: identity.caller(), LimiterReason: label,
-			})
-		}
+		s.bookLimiterRefusal(err, journal.RequestLine{
+			RequestID: requestID, TraceID: traceIDOf(r.Context()), Model: normalized.Model, APIKeyID: identity.caller(),
+			InputTokens: cost.Input, OutputTokens: cost.Output,
+		})
 		if errors.Is(err, context.Canceled) {
 			writeError(w, statusClientClosedRequest, "client closed the request")
 			return
@@ -285,7 +288,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 		s.writeErrorForModel(w, err, normalized.Model)
 		return
 	}
-	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, int64(counted.tokens)) })
+	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, cost) })
 	defer slot.done()
 	// The limiter can hold a request for minutes: a block that began meanwhile refuses it before any nonce is spent.
 	afterWait := s.config.Load()
@@ -296,18 +299,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 
 	if s.cache == nil || !directive.stores() {
 		// Nothing to store, so the outcome and the hidden failure the cache path reads are both moot.
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 		return
 	}
 	if normalized.ClientStream {
 		log := newStreamLog(key, s.cache.currentGeneration(), s.cache.entryLimit(), s.buffers, s.streams)
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
 		return
 	}
 	generation := s.cache.currentGeneration()
 	recorder := newCacheRecorder(w, s.cache.entryLimit(), normalized.ClientStream, s.buffers)
 	defer recorder.releaseBudget()
-	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, counted, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
 	unstorable := cmp.Or(r.Context().Err(), hiddenFailure)
 	entry, storable := recorder.entry(outcome.EscrowID, normalized.ClientStream, unstorable)
 	if !storable {
@@ -413,7 +416,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 }
 
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
-func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, prompt promptCount, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
+func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, prompt promptCount, outputTokens uint64, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
 	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
 	client.recordTo(log)
@@ -428,7 +431,6 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			s.concludeStream(r.Context(), log, requestID, normalized.Model, outcome, hidden)
 		}
 	}()
-	outputTokens := outputTokenBudget(normalized)
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
 		Model:                   normalized.Model,

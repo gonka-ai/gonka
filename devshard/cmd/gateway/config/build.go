@@ -38,7 +38,9 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Tx.PollTimeoutMS, values.TxPollTimeoutMS)
 	overrideIfSet(&configuration.Tx.CallTimeoutMS, values.TxCallTimeoutMS)
 
-	overrideIfSet(&configuration.Limits.Concurrency.PoCRequestsPer10000Weight, pocWeightLimit(values, Defaults().Limits.Concurrency.RequestsPer10000Weight))
+	defaultBudget := Defaults().Limits.Concurrency.Budget
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight, pocWeightLimit(values.PoCInputTokensPer10000Weight, values.InputTokensPer10000Weight, defaultBudget.InputTokensPer10000Weight))
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight, pocWeightLimit(values.PoCOutputTokensPer10000Weight, values.OutputTokensPer10000Weight, defaultBudget.OutputTokensPer10000Weight))
 	overrideIfSet(&configuration.Scheduler.DispatchQueueDepth, values.DispatchQueueDepth)
 
 	overrideIfSet(&configuration.Modes.PoCMode, values.PoCMode)
@@ -63,7 +65,6 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.HeightSync.Enabled, values.HeightSyncEnabled)
 	overrideIfSet(&configuration.HeightSync.RequireSeed, values.HeightSyncRequireSeed)
 	overrideIfSet(&configuration.HeightSync.ChainOracle, values.HeightSyncChainOracle)
-	overrideIfSet(&configuration.HeightSync.Heartbeat, values.HeightSyncHeartbeat)
 	overrideIfSet(&configuration.HeightSync.AnchorK, values.HeightSyncAnchorK)
 	overrideIfSet(&configuration.HeightSync.AnchorSlots, values.HeightSyncAnchorSlots)
 	overrideIfSet(&configuration.HeightSync.QuietSettleDelayMS, values.HeightSyncQuietSettleDelayMS)
@@ -82,10 +83,6 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 		applyParticipants(&configuration.Scheduler.Participants, *overrides.Participants)
 	}
 	overrideIfSet(&configuration.Limits.FallbackMaxModelLen, overrides.FallbackMaxModelLen)
-	overrideIfSet(&configuration.Limits.HostWindows.Input.MinRequests, overrides.HostInputWindowMinRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Input.InitialRequests, overrides.HostInputWindowInitialRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Output.MinRequests, overrides.HostOutputWindowMinRequests)
-	overrideIfSet(&configuration.Limits.HostWindows.Output.InitialRequests, overrides.HostOutputWindowInitialRequests)
 	overrideIfSet(&configuration.Limits.Congestion.BetaSoft, overrides.IOAIMDBetaSoft)
 	overrideIfSet(&configuration.Limits.Congestion.BetaHard, overrides.IOAIMDBetaHard)
 	overrideIfSet(&configuration.Limits.Congestion.BetaSevere, overrides.IOAIMDBetaSevere)
@@ -130,8 +127,10 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Limits.DefaultMaxTokens, tunables.DefaultMaxTokens)
 	overrideIfSet(&configuration.Limits.MaxTokensCap, tunables.MaxTokensCap)
 	overrideIfSet(&configuration.Limits.Concurrency.MaxRequests, tunables.MaxConcurrentRequests)
-	overrideIfSet(&configuration.Limits.Concurrency.RequestsPer10000Weight, tunables.MaxConcurrentRequestsPer10000Weight)
-	overrideIfSet(&configuration.Limits.Concurrency.PoCRequestsPer10000Weight, tunables.PoCMaxConcurrentRequestsPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.Budget.InputTokensPer10000Weight, tunables.InputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.Budget.OutputTokensPer10000Weight, tunables.OutputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight, tunables.PoCInputTokensPer10000Weight)
+	overrideIfSet(&configuration.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight, tunables.PoCOutputTokensPer10000Weight)
 	overrideIfSet(&configuration.Limits.MaxInputTokensInFlight, tunables.MaxInputTokensInFlight)
 	overrideIfSet(&configuration.Limits.AdmissionQueueWaitMS, tunables.AdmissionQueueWaitMS)
 	overrideIfSet(&configuration.Limits.AdmissionQueuePerSlot, tunables.AdmissionQueuePerSlot)
@@ -175,10 +174,9 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Rotation.SettleMarginBlocks, tunables.RotationSettleMarginBlocks)
 }
 
-func pocWeightLimit(values env.Values, plainDefault float64) *float64 {
-	if values.PoCMaxConcurrentRequestsPer10000Weight != nil || values.MaxConcurrentRequestsPer10000Weight == nil ||
-		*values.MaxConcurrentRequestsPer10000Weight == plainDefault {
-		return values.PoCMaxConcurrentRequestsPer10000Weight
+func pocWeightLimit(poc, plain *float64, plainDefault float64) *float64 {
+	if poc != nil || plain == nil || *plain == plainDefault {
+		return poc
 	}
-	return values.MaxConcurrentRequestsPer10000Weight
+	return plain
 }

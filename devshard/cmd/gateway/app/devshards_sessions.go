@@ -42,6 +42,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			NodeManagerAddr: governanceSettings.NodeManagerAddr,
 			CometRPC:        endpoints.RPCEndpoint,
 			Chain:           chainClient,
+			DeferComet:      true,
 		})
 		if err != nil {
 			return chainSources{}, err
@@ -51,13 +52,24 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			return chainSources{}, errors.Join(err, follower.Close())
 		}
 		escrowBridge := bridge.NewGRPCBridge(chainClient)
-		headerTimes := heights.NewHeaderTimes(follower, chainClient, heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint))
+		verified := heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint)
+		headerTimes := heights.NewHeaderTimes(follower, chainClient, verified)
+		feed, err := heights.StartFeed(follower, heights.FeedConfig{
+			Source:          headerTimes,
+			Verified:        verified,
+			Chain:           chainClient,
+			NodeManagerAddr: governanceSettings.NodeManagerAddr,
+			StorageDir:      storageDir,
+		})
+		if err != nil {
+			return chainSources{}, errors.Join(err, follower.Close(), feed.Close())
+		}
 		return chainSources{
 			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, headerTimes, governance, routePrefix, adoption, steps),
 			ReadOnly:   readOnlySessions(records, storageDir, headerTimes),
 			Reader:     grpcChain,
 			Transport:  grpcChain,
-			Heights:    follower,
+			Heights:    feed,
 			Governance: governance,
 
 			ModelSnapshots: grpcChain,
@@ -150,7 +162,6 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 			RefusalTimeoutSeconds:      sessionTimeouts.RefusalTimeoutSeconds,
 			ExecutionTimeoutSeconds:    sessionTimeouts.ExecutionTimeoutSeconds,
 			RequireHeightSeed:          heightSettings.Enabled && heightSettings.RequireSeed,
-			DisableHeightSyncHeartbeat: !heightSettings.Heartbeat,
 			ExtraClientConfig:          peerRPCClientConfig(heights.BuildCourier(heightSettings, follower), adoption),
 			Heartbeat:                  governance.Heartbeat(),
 			QuietSettleDelay:           time.Duration(heightSettings.QuietSettleDelayMS) * time.Millisecond,
@@ -160,9 +171,16 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 		if err != nil {
 			return nil, err
 		}
-		heights.StartCadence(session, heightSettings)
-		return registry.NewSessionHandle(session, machine), nil
+		return servingHandle(session, machine, heightSettings), nil
 	}
+}
+
+func servingHandle(session *user.Session, machine *state.StateMachine, settings config.HeightSync) registry.EscrowSession {
+	heights.StartCadence(session, settings)
+	if !settings.Enabled {
+		return registry.NewSessionHandle(session, machine)
+	}
+	return registry.NewSessionHandle(session, machine, registry.WithChatFloorGate())
 }
 
 func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string {

@@ -79,7 +79,9 @@ func buildSettlementTestDataWithNonce(
 			SlotId: hs.SlotId, Missed: hs.Missed, Invalid: hs.Invalid,
 			Cost: hs.Cost, RequiredValidations: hs.RequiredValidations,
 			CompletedValidations: hs.CompletedValidations,
-			Validated:            hs.Validated, Finished: hs.Finished, Assigned: hs.Assigned,
+			Validated:            hs.Validated,
+			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -156,7 +158,9 @@ func buildSettlementTestDataWithVersion(
 			SlotId: hs.SlotId, Missed: hs.Missed, Invalid: hs.Invalid,
 			Cost: hs.Cost, RequiredValidations: hs.RequiredValidations,
 			CompletedValidations: hs.CompletedValidations,
-			Validated:            hs.Validated, Finished: hs.Finished, Assigned: hs.Assigned,
+			Validated:            hs.Validated,
+			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -522,7 +526,9 @@ func TestComputeDevshardHostStatsHash_Deterministic(t *testing.T) {
 			SlotId: hs.SlotId, Missed: hs.Missed, Invalid: hs.Invalid,
 			Cost: hs.Cost, RequiredValidations: hs.RequiredValidations,
 			CompletedValidations: hs.CompletedValidations,
-			Validated:            hs.Validated, Finished: hs.Finished, Assigned: hs.Assigned,
+			Validated:            hs.Validated,
+			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	mapProto := &types.DevshardHostStatsMapProto{Entries: entries}
@@ -848,6 +854,108 @@ func TestSignatureFormatConversion(t *testing.T) {
 	require.True(t, s.Sign() > 0)
 }
 
+func TestComputeDevshardHostStatsHash_ValidatedFinishedChangeHash(t *testing.T) {
+	base := []*types.DevshardSettlementHostStats{
+		{SlotId: 0, Missed: 1, Invalid: 0, Cost: 100, RequiredValidations: 10, CompletedValidations: 9},
+	}
+	withCounts := []*types.DevshardSettlementHostStats{
+		{SlotId: 0, Missed: 1, Invalid: 0, Cost: 100, RequiredValidations: 10, CompletedValidations: 9, Validated: 4, Finished: 5},
+	}
+	zeroHash, err := keeper.ComputeDevshardHostStatsHash(base)
+	require.NoError(t, err)
+	countedHash, err := keeper.ComputeDevshardHostStatsHash(withCounts)
+	require.NoError(t, err)
+	require.NotEqual(t, hex.EncodeToString(zeroHash), hex.EncodeToString(countedHash))
+}
+
+func TestVerifyDevshardSettlement_SampledAcceptsLegacyInvalidWithoutFinished(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	escrow := types.DevshardEscrow{
+		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
+	}
+	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats[0].Invalid = 1
+	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
+
+	approved := []*types.DevshardApprovedVersion{{
+		Name:      settlementVersion,
+		Binary:    "https://example.com/dev.zip",
+		Sha256:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED,
+	}}
+	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), approved, nil)
+	require.NoError(t, err, "older SAMPLED payloads omit finished and must still settle")
+
+	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+	require.NoError(t, err, "empty allowlist defaults to DERIVED and still accepts omitted finished")
+
+	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED)
+	require.NoError(t, err)
+
+	unspecified := []*types.DevshardApprovedVersion{{
+		Name:   settlementVersion,
+		Binary: "https://example.com/dev.zip",
+		Sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}}
+	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), unspecified, nil)
+	require.NoError(t, err, "omitted pass_count on the allowlist is DERIVED")
+}
+
+func TestVerifyDevshardSettlement_SampledChecksValidated(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	escrow := types.DevshardEscrow{
+		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
+	}
+	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	// nonce 42, 16 slots: slot 0 assigned = 2, so validated may not exceed 2*16.
+	hostStats[0].Validated = 33
+	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
+
+	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED)
+	require.ErrorContains(t, err, "validated count", "SAMPLED extra-checks validated")
+
+	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_UNSPECIFIED)
+	require.NoError(t, err, "UNSPECIFIED is the old derived path")
+
+	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED)
+	require.NoError(t, err, "DERIVED does not extra-check validated")
+}
+
+func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	escrow := types.DevshardEscrow{
+		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
+	}
+	// nonce 42, 16 slots: slot 0 assigned = 2. missed = 0, so completed = 2.
+	atBound := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	atBound[0].Finished = 2
+	msg := buildSettlementTestData(t, escrow, keys, atBound, 0)
+	for _, passCount := range []types.DevshardPassCount{
+		types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED,
+		types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
+	} {
+		err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, passCount)
+		require.NoError(t, err, "finished equal to completed settles for %s", passCount)
+	}
+
+	over := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	over[0].Finished = 3
+	msg = buildSettlementTestData(t, escrow, keys, over, 0)
+	for _, passCount := range []types.DevshardPassCount{
+		types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED,
+		types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
+	} {
+		err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, passCount)
+		require.ErrorContains(t, err, "finished count", "finished above completed is rejected for %s", passCount)
+	}
+}
+
 // Sign every case, including invalid accounting, to exercise bounds separately
 // from root/signature verification. Service nonces must not inflate v7 work.
 func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
@@ -867,7 +975,7 @@ func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 		{"finished without assigned", "v7", 0, 0, 0, 1, "finished count"},
 		{"finished exceeds non-missed assignments", "v7", 2, 1, 0, 2, "finished count"},
 		{"exceeds routing bound", "v7", 5, 0, 0, 0, "routing upper bound"},
-		{"legacy nonce semantics", "v6", 0, 3, 0, 2, ""},
+		{"legacy nonce semantics", "v6", 0, 3, 0, 1, ""},
 		{"legacy rejects new counter", "v6", 1, 0, 0, 0, "requires devshard v7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -173,7 +173,7 @@ func (tier *scoreTier) offer(index int, rank pickRank) {
 
 // rankCandidates scores one tier, regulars or reserves, and counts the ones it passed over for their hosts. See routing.md, "A reserve escrow".
 func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, reserveTier bool) rankedPick {
-	residue, funded, thin := newScoreTier(), newScoreTier(), newScoreTier()
+	residue, funded, thin, unopened := newScoreTier(), newScoreTier(), newScoreTier(), newScoreTier()
 	result := rankedPick{picked: -1}
 	for index, candidate := range candidates {
 		if candidate.IsReserve != reserveTier {
@@ -219,6 +219,8 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 			rank.burns = unusableBurns
 		}
 		switch {
+		case !chatFloorOpen(candidate):
+			unopened.offer(index, rank)
 		case !reserveTier && !affordsAttempts(candidate, ranking.request, ranking.attempts):
 			thin.offer(index, rank)
 		case !reserveTier && !affordsAttempts(candidate, ranking.retirement, ranking.attempts):
@@ -234,6 +236,9 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 	}
 	if len(tied) == 0 {
 		tied = thin.tied
+	}
+	if len(tied) == 0 {
+		tied = unopened.tied
 	}
 	switch len(tied) {
 	case 0:

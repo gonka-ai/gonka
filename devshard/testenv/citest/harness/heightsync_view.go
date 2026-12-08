@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"devshard/heightsync"
+	"devshard/hostevents"
 
 	"github.com/stretchr/testify/require"
 )
@@ -106,5 +107,36 @@ func WaitHeightSyncView(t *testing.T, client *http.Client, gatewayURL, escrowID 
 		return listed && accept(last)
 	})
 	require.True(t, ok, "height-sync view of escrow %s not accepted within %s (listed=%t): %+v", escrowID, timeout, listed, last)
+	return last
+}
+
+type gatewayDebugHeaderTime struct {
+	HeaderTime hostevents.HeaderTimeView `json:"header_time"`
+}
+
+// GetGatewayHeaderTime is GET /v1/debug/heightsync header_time.
+func GetGatewayHeaderTime(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string) hostevents.HeaderTimeView {
+	t.Helper()
+	if client == nil {
+		client = HTTPClient()
+	}
+	var body gatewayDebugHeaderTime
+	require.NoError(t, getGatewayJSONWithKey(client, strings.TrimRight(gatewayURL, "/")+debugHeightSyncRoute, adminAPIKey, &body))
+	return body.HeaderTime
+}
+
+// WaitGatewayHeaderTime polls until pred returns true.
+func WaitGatewayHeaderTime(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, timeout time.Duration, pred func(hostevents.HeaderTimeView) bool) hostevents.HeaderTimeView {
+	t.Helper()
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	var last hostevents.HeaderTimeView
+	ok := AssertEventually(t, timeout, 500*time.Millisecond, func() bool {
+		last = GetGatewayHeaderTime(t, client, gatewayURL, adminAPIKey)
+		return pred(last)
+	})
+	require.True(t, ok, "gateway header_time predicate not met within %s: high_water=%d tip_height=%d tip_origin=%s tip_verified=%v block_feed_live=%v",
+		timeout, last.HighWater, last.TipHeight, last.TipOrigin, last.TipVerified, last.BlockFeedLive)
 	return last
 }

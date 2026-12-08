@@ -16,6 +16,7 @@ const (
 	Slot                = "slot"
 	Role                = "role"
 	Reason              = "reason"
+	Rounds              = "rounds"
 	Kind                = "kind"
 	Outcome             = "outcome"
 	Action              = "action"
@@ -39,6 +40,7 @@ const (
 	SweptDue     = "swept_due"
 	SweptApplied = "swept_applied"
 	SweptFailed  = "swept_failed"
+	GraceSeconds = "grace_seconds"
 
 	ContextLimit         = "context_limit"
 	PreviousContextLimit = "previous_context_limit"
@@ -77,6 +79,7 @@ func ShortHost(address string) string {
 // What an attempt delivered and how long each stage took.
 const (
 	Terminal          = "terminal"
+	AboveNonce        = "above_nonce"
 	NonceFinished     = "nonce_finished"
 	StateDivergent    = "state_divergent"
 	LocalFault        = "local_fault"

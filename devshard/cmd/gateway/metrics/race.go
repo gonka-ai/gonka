@@ -105,7 +105,7 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 		}, []string{"model", "reason"}),
 		sweeps: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_timeout_sweep_total",
-			Help: "Total execution-timeout votes the escrow tick's sweep applied and failed to apply.",
+			Help: "Total execution-timeout votes the pre-finalize flush applied and failed to apply.",
 		}, []string{"outcome"}),
 		timeoutActions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_timeout_actions_total",
@@ -326,7 +326,7 @@ func (r *RaceRecorder) RecordTimeout(event engine.TimeoutEvent) {
 	).Inc()
 	completeness := metricLabel(string(event.Completeness), labelUnknown)
 	for _, cause := range event.VerifyRejects {
-		r.missRejects.WithLabelValues(metricLabel(cause, labelUnknown), completeness).Inc()
+		r.missRejects.WithLabelValues(missRejectCauseLabel(cause), completeness).Inc()
 	}
 }
 

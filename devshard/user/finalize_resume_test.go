@@ -115,7 +115,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -125,7 +125,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100))
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}
@@ -152,7 +152,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	finalizeNonce := session.StateMachine().FinalizeNonce()
 	require.NoError(t, session.FlushSnapshot())
 
-	recovered, _, err := RecoverSession(store, user, verifier, "escrow-1", testutil.RuntimeTestVersion, group, clients)
+	recovered, _, err := recoverForTest(t, store, user, verifier, "escrow-1", testutil.SessionVersion(), group, clients)
 	require.NoError(t, err)
 	require.Equal(t, types.PhaseFinalizing, recovered.StateMachine().Phase())
 	require.Equal(t, finalizeNonce, recovered.StateMachine().FinalizeNonce())
@@ -190,7 +190,7 @@ type storedFinalizeFixture struct {
 
 func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c HostClient) HostClient, protocols ...string) *storedFinalizeFixture {
 	t.Helper()
-	protocol := testutil.RuntimeTestVersion
+	protocol := testutil.SessionVersion()
 	if len(protocols) != 0 {
 		protocol = protocols[0]
 	}
@@ -218,7 +218,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, state.WithStateRootAndProtocolVersion(protocol))
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100))
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 		if wrap != nil {
@@ -231,6 +231,10 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 	require.NoError(t, err)
 
 	ctx := context.Background()
+	if types.StartRequiresFloor(protocol) {
+		require.NoError(t, session.sendBootstrapSpan(ctx))
+		require.NotZero(t, bootstrapFloor(t, session))
+	}
 	for i := 0; i < numHosts; i++ {
 		_, err := session.SendInference(ctx, finalizeTestParams())
 		require.NoError(t, err)
@@ -240,7 +244,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 
 func (f *storedFinalizeFixture) recover(t *testing.T) *Session {
 	t.Helper()
-	recovered, _, err := RecoverSession(f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", f.protocol, f.group, f.clients, state.WithStateRootAndProtocolVersion(f.protocol))
+	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", f.protocol, f.group, f.clients, state.WithStateRootAndProtocolVersion(f.protocol))
 	require.NoError(t, err)
 	return recovered
 }
@@ -640,7 +644,7 @@ func TestAssignedRecoveryFromSnapshotAndJournalTail(t *testing.T) {
 	want := f.session.StateMachine().SnapshotState()
 	recovered := f.recover(t)
 	require.Equal(t, want, recovered.StateMachine().SnapshotState())
-	journalOnly, _, err := RecoverSession(assignedJournalOnlyStorage{f.store}, f.user, signing.NewSecp256k1Verifier(),
+	journalOnly, _, err := recoverForTest(t, assignedJournalOnlyStorage{f.store}, f.user, signing.NewSecp256k1Verifier(),
 		"escrow-1", "v7", f.group, f.clients)
 	require.NoError(t, err)
 	require.Equal(t, want, journalOnly.StateMachine().SnapshotState(), "full replay also reconstructs Assigned")

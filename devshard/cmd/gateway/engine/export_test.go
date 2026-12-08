@@ -154,13 +154,11 @@ func RunServedWinnerUnfinishedAtItsVote(t *testing.T, recorder raceMetrics, atRa
 	t.Helper()
 	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
 	sim.recordInto(recorder)
-	harness := newQueueHarness()
-	sim.engine.settles = harness.queue
-	fireVote := fireVoteOnCleanup(t, harness)
+	releaseVotes := sim.parkVotes(t)
 	runServedWinnerWithOpenNonce(t, sim)
-	awaitScheduled(t, harness, 1)
+	awaitVoteEntered(t, sim)
 	atRaceEnd(sim.perf.recorded())
-	fireVote()
+	releaseVotes()
 	sim.settleAll()
 	return sim.perf.recorded()
 }

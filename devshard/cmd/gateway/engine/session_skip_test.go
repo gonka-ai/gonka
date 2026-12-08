@@ -18,16 +18,16 @@ func TestASessionSkipIsRecordedAsSkippedNotCompleted(t *testing.T) {
 		detail     string
 		wantReason TimeoutReason
 	}{
-		{detail: "nonce_closed", wantReason: TimeoutReasonNonceFinished},
-		{detail: "nonce_cap_reached", wantReason: "nonce_cap_reached"},
-		{detail: "timeout_not_armed", wantReason: "timeout_not_armed"},
+		{detail: user.TimeoutDetailNonceClosed, wantReason: TimeoutReasonNonceFinished},
+		{detail: user.TimeoutDetailNonceCapReached, wantReason: TimeoutReason(user.TimeoutDetailNonceCapReached)},
+		{detail: user.TimeoutDetailNotArmed, wantReason: TimeoutReason(user.TimeoutDetailNotArmed)},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.detail, func(t *testing.T) {
 			winner := cleanAttempt()
 			winner.NonceFinished, winner.FinishApplied = true, false
 			outcome := race(winner)
-			handler := &scriptedTimeoutHandler{result: user.TimeoutResult{Outcome: "skipped", DetailReason: testCase.detail}}
+			handler := &scriptedTimeoutHandler{result: user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: testCase.detail}}
 			var events []TimeoutEvent
 
 			retries := settleSteps(t.Context(), &SessionTimeouts{handler: handler}, outcome.TimeoutPlan(), false, func(event TimeoutEvent) { events = append(events, event) })
@@ -47,7 +47,7 @@ func TestASessionSkipIsRecordedAsSkippedNotCompleted(t *testing.T) {
 //  2. Assert the outcome stays a failure carrying the handler's detail, so only a skip with a nil error changed.
 func TestASessionSkipThatCarriesAnErrorStaysAFailure(t *testing.T) {
 	handler := &scriptedTimeoutHandler{
-		result: user.TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"},
+		result: user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: user.TimeoutDetailContextCanceled},
 		err:    errVoteCause,
 	}
 
@@ -55,5 +55,5 @@ func TestASessionSkipThatCarriesAnErrorStaysAFailure(t *testing.T) {
 	action, reason := TimeoutOutcome(vote, err, false)
 
 	require.Equal(t, TimeoutActionFailed, action)
-	require.Equal(t, TimeoutReason("context_canceled"), reason)
+	require.Equal(t, TimeoutReason(user.TimeoutDetailContextCanceled), reason)
 }

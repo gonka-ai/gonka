@@ -37,31 +37,21 @@ func (m *ModelFirstContent) absorb(escrow *escrowLedger) {
 }
 
 func (m *ModelFirstContent) setPercentiles() {
-	m.FirstContentP50Milliseconds = m.FirstContentBuckets.percentile(firstContentMedianPercent)
-	m.FirstContentP95Milliseconds = m.FirstContentBuckets.percentile(firstContentTailPercent)
-	m.FirstContentP99Milliseconds = m.FirstContentBuckets.percentile(firstContentFarTailPercent)
+	m.FirstContentP50Milliseconds = m.FirstContentBuckets.percentile(medianPercent)
+	m.FirstContentP95Milliseconds = m.FirstContentBuckets.percentile(tailPercent)
+	m.FirstContentP99Milliseconds = m.FirstContentBuckets.percentile(farTailPercent)
 }
 
 func (b *Book) firstContentByModel(admitted []string) map[uint64][]ModelFirstContent {
-	entries := make(map[uint64]map[string]*ModelFirstContent)
-	for _, escrowID := range admitted {
-		escrow := b.escrows[escrowID]
-		epoch, model := escrow.metadata.CreationEpoch, escrow.metadata.Model
-		if entries[epoch] == nil {
-			entries[epoch] = make(map[string]*ModelFirstContent)
-		}
-		entry, known := entries[epoch][model]
-		if !known {
-			entry = &ModelFirstContent{Model: model}
-			entries[epoch][model] = entry
-		}
-		entry.absorb(escrow)
-	}
-	byEpoch := make(map[uint64][]ModelFirstContent, len(entries))
-	for epoch, models := range entries {
-		for _, entry := range models {
+	byEpoch := make(map[uint64][]ModelFirstContent)
+	for epoch, models := range b.escrowsByEpochAndModel(admitted) {
+		for model, escrows := range models {
+			entry := ModelFirstContent{Model: model}
+			for _, escrow := range escrows {
+				entry.absorb(escrow)
+			}
 			entry.setPercentiles()
-			byEpoch[epoch] = append(byEpoch[epoch], *entry)
+			byEpoch[epoch] = append(byEpoch[epoch], entry)
 		}
 		slices.SortFunc(byEpoch[epoch], func(left, right ModelFirstContent) int { return strings.Compare(left.Model, right.Model) })
 	}

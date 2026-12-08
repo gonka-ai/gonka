@@ -65,7 +65,7 @@ func TestE2E_NonStreamingRejectsMalformedJSON(t *testing.T) {
 //  4. Send another non-streaming completion.
 //  5. Assert the gateway answers 503 naming the model with no routable devshard: the finalized escrow serves no new inference request.
 func TestE2E_NonStreamingRejectsAfterFinalize(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
+	env, client := startFinalizingGatewayEnv(t, e2eEnvOptions{})
 
 	testutil.SendCompletions(t, client, env.clientURL, "non-streaming before finalize", 3)
 	testutil.DriveUntilValidationObserved(t, client, env.clientURL, env.escrowURL())

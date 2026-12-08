@@ -17,7 +17,8 @@ message DevshardHostStatsProto {
   uint64 cost = 4;
   uint32 required_validations = 5;
   uint32 completed_validations = 6;
-  // Match the existing runtime fields; zero preserves legacy hash bytes.
+  // Fields 7, 8, and 11 are additive proto3 (zero omitted). Pre-upgrade binaries that
+  // omit them hash-identical with zeros on the chain.
   uint32 validated = 7;
   uint32 finished = 8;
   uint64 assigned = 11;

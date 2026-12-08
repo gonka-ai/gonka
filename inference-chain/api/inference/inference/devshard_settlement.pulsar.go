@@ -1852,7 +1852,8 @@ type DevshardHostStatsProto struct {
 	Cost                 uint64 `protobuf:"varint,4,opt,name=cost,proto3" json:"cost,omitempty"`
 	RequiredValidations  uint32 `protobuf:"varint,5,opt,name=required_validations,json=requiredValidations,proto3" json:"required_validations,omitempty"`
 	CompletedValidations uint32 `protobuf:"varint,6,opt,name=completed_validations,json=completedValidations,proto3" json:"completed_validations,omitempty"`
-	// Match the existing runtime fields; zero preserves legacy hash bytes.
+	// Fields 7, 8, and 11 are additive proto3 (zero omitted). Pre-upgrade binaries that
+	// omit them hash-identical with zeros on the chain.
 	Validated uint32 `protobuf:"varint,7,opt,name=validated,proto3" json:"validated,omitempty"`
 	Finished  uint32 `protobuf:"varint,8,opt,name=finished,proto3" json:"finished,omitempty"`
 	Assigned  uint64 `protobuf:"varint,11,opt,name=assigned,proto3" json:"assigned,omitempty"`

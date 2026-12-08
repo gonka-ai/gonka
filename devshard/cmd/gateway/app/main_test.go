@@ -19,6 +19,7 @@ import (
 	"go.uber.org/goleak"
 
 	"devshard/bridge"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
@@ -36,6 +37,7 @@ import (
 	"devshard/cmd/gateway/store"
 	"devshard/cmd/gateway/store/sqlite"
 	"devshard/heightsync"
+	"devshard/state"
 	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
@@ -51,6 +53,10 @@ var errNoChainDialed = errors.New("the composed test gateway dials no chain")
 
 // TestMain ignores the goroutines that live for the process: database/sql's cleaner, the sqlite finalizer, the unclosable chain client and the commit-verifying header source.
 func TestMain(m *testing.M) {
+	// Fixtures apply unstamped starts on an empty floor, which v7's floor rule
+	// rejects; the v6 fixture tag keeps them legal. Tests that exercise the
+	// floor pass an explicit version. See state/machine.go, SetFixtureProtocolVersion.
+	state.SetFixtureProtocolVersion("v6")
 	goleak.VerifyTestMain(m,
 		goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"),
 		goleak.IgnoreTopFunction("modernc.org/sqlite.(*conn).interruptOnDone.func1"),
@@ -285,6 +291,9 @@ func TestRunServesMetricsAndShutsDownGracefully(t *testing.T) {
 	}
 }
 
+// composedServerStartWithin bounds the wait for run() to listen; startup dials absent chain endpoints, which takes seconds under a loaded test run.
+const composedServerStartWithin = 30 * time.Second
+
 // Test flow:
 //  1. Start run() in the background against a free port with a fake chain environment and an admin key.
 //  2. Poll POST /v1/chat/completions, as the admin, with a model no escrow serves until it responds.
@@ -302,8 +311,13 @@ func TestRunServesTheChatCompletionsRouteFromTheComposedServer(t *testing.T) {
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	var status int
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(composedServerStartWithin)
 	for {
+		select {
+		case err := <-runResult:
+			t.Fatalf("run() returned before serving: %v", err)
+		default:
+		}
 		request, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions",
 			strings.NewReader(`{"model":"nobody-serves-this","messages":[{"role":"user","content":"hi"}]}`))
 		if err != nil {
@@ -317,7 +331,7 @@ func TestRunServesTheChatCompletionsRouteFromTheComposedServer(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("gateway did not serve /v1/chat/completions within 5s (last error: %v)", err)
+			t.Fatalf("gateway did not serve /v1/chat/completions within %s (last error: %v)", composedServerStartWithin, err)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -479,6 +493,43 @@ func TestEveryOwnerCollectorIsRegisteredOnTheGatewaysRegistry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test flow:
+//  1. Compose a gateway, so the clock-mismatch counter is on its registry.
+//  2. Record one wall/stamp disagreement.
+//  3. Gather the registry and assert the counter family carries the increment with its side/kind labels.
+func TestTheClockMismatchCounterIsScrapedFromTheGatewaysRegistry(t *testing.T) {
+	gatewayEnvironment(t)
+	composed := composedGateway(t)
+
+	headertime.RecordClockMismatch("gateway", "execution", "escrow-b7", 15, headertime.DueEval{
+		Active:    headertime.DueSide{Due: true, Wall: true},
+		Shadow:    headertime.DueSide{Due: false},
+		HasShadow: true,
+		Mismatch:  true,
+	}, 1_700_000_100, 1_700_100_000_000, 77)
+
+	families, err := composed.telemetry.Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather(): %v", err)
+	}
+	for _, family := range families {
+		if family.GetName() != "devshard_timeout_clock_mismatch_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if labels["side"] == "gateway" && labels["kind"] == "execution" && metric.GetCounter().GetValue() >= 1 {
+				return
+			}
+		}
+		t.Fatalf("the clock-mismatch family has no gateway/execution series at 1: %v", family)
+	}
+	t.Fatalf("the gateway registry does not scrape devshard_timeout_clock_mismatch_total")
 }
 
 // Test flow:
@@ -1254,13 +1305,6 @@ func (s weightlessSession) Finalize(context.Context) error                  { re
 func (s weightlessSession) FlushSnapshot() error                            { return nil }
 func (s weightlessSession) Close() error                                    { return nil }
 func (s weightlessSession) UserSession() *user.Session                      { return nil }
-func (s weightlessSession) SweepExecutionTimeouts(context.Context, time.Duration, int) registry.SweepReport {
-	return registry.SweepReport{}
-}
-
-func (s weightlessSession) SweepBeforeFinalize(context.Context, int) (user.SweepReport, error) {
-	return user.SweepReport{}, nil
-}
 
 func (s weightlessSession) ProtocolVersion() string { return "" }
 
@@ -1573,14 +1617,14 @@ func TestReconfiguringTheGatewayChangesTheCapTheNextRequestIsJudgedAgainst(t *te
 	widened.Limits.AdmissionQueueWaitMS = 0
 	composed.config.Swap(&widened)
 
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
 		t.Fatalf("first AcquireForModel() under a cap of 1 = %v, want admitted", err)
 	}
 	var rateLimited *limits.RateLimitError
-	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", 1, limits.ModelCapacity{ScaleFactor: 1}); !errors.As(err, &rateLimited) {
+	if err := composed.limiter.AcquireForModel(context.Background(), "model-a", limits.TokenCost{Input: 1}, limits.ModelCapacity{ScaleFactor: 1}); !errors.As(err, &rateLimited) {
 		t.Fatalf("second AcquireForModel() under a cap of 1 = %v, want a rate-limit error; the limiter never saw the new configuration", err)
 	}
-	composed.limiter.ReleaseForModel("model-a", 1)
+	composed.limiter.ReleaseForModel("model-a", limits.TokenCost{Input: 1})
 }
 
 // Test flow:
@@ -1662,8 +1706,8 @@ func TestSuspiciousHostsAreWrittenThroughToTheStoreTheEngineReadsFrom(t *testing
 
 // Test flow:
 //  1. Compose a gateway reading a chain that serves a fixed context window for one model, and start its observer.
-//  2. Poll the participant limiter's prefill window for that model.
-//  3. Assert it converges to the initial-requests count times the governed context window.
+//  2. Poll the participant limiter's prefill window for that model after one answered request of a fresh host.
+//  3. Assert it converges to one prefill step, the governed context window.
 func TestTheComposedParticipantLimiterPricesAModelByTheContextGovernanceReports(t *testing.T) {
 	gatewayEnvironment(t)
 	const governedContext = 4_096
@@ -1672,8 +1716,7 @@ func TestTheComposedParticipantLimiterPricesAModelByTheContextGovernanceReports(
 	})
 	composed.observer.Start(context.Background())
 
-	prefill := float64(composed.config.Load().Limits.HostWindows.Input.InitialRequests * governedContext)
-	waitForPrefillWindow(t, composed, "model-a", prefill)
+	waitForPrefillWindow(t, composed, "model-a", governedContext)
 }
 
 func waitForPrefillWindow(t *testing.T, composed *gateway, model string, want float64) {
@@ -1683,6 +1726,7 @@ func waitForPrefillWindow(t *testing.T, composed *gateway, model string, want fl
 		participant := fmt.Sprintf("gonka1host%d", attempt)
 		if release, admitted := composed.participants.Acquire(participant, model, limits.TokenCost{Input: 1, Output: 1}); admitted == limits.AdmissionOpen {
 			release()
+			composed.participants.OnResult(limits.Result{Participant: participant, Model: model, Verdict: limits.Success, Carried: limits.TokenCost{Input: 1, Output: 1}})
 		}
 		observed := prefillWindowFor(composed, participant)
 		if observed == want {

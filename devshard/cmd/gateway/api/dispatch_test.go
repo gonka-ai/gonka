@@ -29,6 +29,10 @@ import (
 
 func TestMain(m *testing.M) {
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	// Fixtures apply unstamped starts on an empty floor, which v7's floor rule
+	// rejects; the v6 fixture tag keeps them legal. Tests that exercise the
+	// floor pass an explicit version. See state/machine.go, SetFixtureProtocolVersion.
+	state.SetFixtureProtocolVersion("v6")
 	leakcheck.VerifyTestMain(m)
 }
 
@@ -122,7 +126,8 @@ func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64
 	raiseFloor := func(height uint64) {
 		reference := composer.LatestNonce() + 1
 		acknowledgement := &types.MsgHeightAck{RefNonce: reference, SlotId: 0, ObservedHeight: height, ObservedBlockHash: []byte{dueFloorHash},
-			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+			ObservedTimeMs: int64(height) * testutil.HeightClockBlockMs,
+			SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 		if err := heightsync.SignAck(signers[0], acknowledgement); err != nil {
 			t.Fatalf("SignAck = %v, want nil", err)
 		}
@@ -140,11 +145,13 @@ func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64
 		Model:             params.Model,
 		InputLength:       params.InputLength,
 		MaxTokens:         params.MaxTokens,
+		StartedAt:         liveParams().StartedAt,
 		ObservedHeight:    dueFloorHeight,
 		ObservedBlockHash: []byte{dueFloorHash},
+		ObservedTimeMs:    int64(dueFloorHeight) * testutil.HeightClockBlockMs,
 	}}})
 	raiseFloor(dueFloorHeight + uint64(config.RefusalTimeout) + 1)
-	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.RuntimeTestVersion, group, make([]user.HostClient, len(group)))
+	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.SessionVersion(), group, make([]user.HostClient, len(group)))
 	if err != nil {
 		t.Fatalf("RecoverSession = %v, want nil", err)
 	}
@@ -588,7 +595,8 @@ func (h *flushingHost) executorProof(nonce uint64) ([]byte, int64, *types.MsgFin
 	executor := h.signers[record.ExecutorSlot]
 	confirmedAt := liveParams().StartedAt + 1
 	receipt := testutil.SignExecutorReceipt(h.t, executor, liveEscrowID, nonce, record.PromptHash, record.Model,
-		record.InputLength, record.MaxTokens)
+		record.InputLength, record.MaxTokens,
+		testutil.ReceiptStamp{StartedAt: record.StartedAt, ConfirmedAt: confirmedAt})
 	finish := &types.MsgFinishInference{
 		InferenceId:  nonce,
 		ResponseHash: bytes.Repeat([]byte{1}, sha256.Size),

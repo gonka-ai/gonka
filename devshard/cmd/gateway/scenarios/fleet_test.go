@@ -22,6 +22,7 @@ import (
 
 	devshardpkg "devshard"
 	"devshard/bridge"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/registry"
 	"devshard/heightsync"
@@ -51,14 +52,16 @@ const (
 
 // participantBehaviour is what one participant does, read at the moment it is asked; only the validator's verdict is fixed when an escrow is built.
 type participantBehaviour struct {
-	delay        time.Duration
-	stall        bool
-	offline      bool
-	votesOffline bool
-	votesInvalid bool
-	inputTokens  uint64
-	contextLimit uint64
-	unlisted     bool
+	delay          time.Duration
+	cancelLag      time.Duration
+	completionGate <-chan struct{}
+	stall          bool
+	offline        bool
+	votesOffline   bool
+	votesInvalid   bool
+	inputTokens    uint64
+	contextLimit   uint64
+	unlisted       bool
 }
 
 // fleetEscrow keeps the user side in its own storage, so every session recovers from it as production does.
@@ -69,6 +72,7 @@ type fleetEscrow struct {
 	open        bool
 	exited      *atomic.Bool
 	stopCadence func()
+	session     *user.Session
 	hosts       []*host.Host
 	clients     []user.HostClient
 	diffs       diffLog
@@ -78,6 +82,9 @@ type fleetEscrow struct {
 type indexedEscrowSession interface {
 	registry.EscrowSession
 	registry.OpenRecordReader
+	ChatFloorOpen() bool
+	AwaitChatFloor(ctx context.Context) error
+	AwaitWarmupFloor(ctx context.Context) error
 }
 
 // fleetSessionHandle stops the escrow's cadence and marks its session closed when the gateway closes it.
@@ -146,7 +153,18 @@ func bubbleObservedHeight() (uint64, []byte, bool) {
 type bubbleOracle struct{}
 
 func (bubbleOracle) Latest(context.Context) (*blocks.Header, error) {
-	return blocks.HashOnlyHeader(time.Now().Unix(), time.Now(), "fake-chain", []byte{0xaa}), nil
+	height := time.Now().Unix()
+	return blocks.HashOnlyHeader(height, time.Unix(height, 0), "fake-chain", []byte{0xaa}), nil
+}
+
+// bubbleHeaders is the header map of the same chain: one block a second of bubble time.
+type bubbleHeaders struct{ testutil.HeightClock }
+
+func (bubbleHeaders) StoredAt(height uint64) (headertime.Record, bool) {
+	if height > uint64(time.Now().Unix()) {
+		return headertime.Record{}, false
+	}
+	return headertime.Record{Hash: []byte{0xaa}, TimeMs: int64(height) * testutil.HeightClockBlockMs}, true
 }
 
 func (o bubbleOracle) At(ctx context.Context, _ int64) (*blocks.Header, error) { return o.Latest(ctx) }
@@ -179,6 +197,9 @@ type hostFleet struct {
 
 	released    chan struct{}
 	releaseOnce sync.Once
+
+	firstLongPromptContext uint64
+	firstLongPromptHost    string
 
 	sendsMu sync.Mutex
 	sends   map[string]int
@@ -225,6 +246,28 @@ func (f *hostFleet) changeBehaviour(indexes []int, change func(*participantBehav
 	for _, index := range indexes {
 		change(f.behaviours[f.order[index]])
 	}
+}
+
+// contextOf is the context a participant runs for one prompt: the first host sent a long prompt keeps the spec's shorter one.
+func (f *hostFleet) contextOf(address string, promptBytes int) uint64 {
+	f.behavioursMu.Lock()
+	defer f.behavioursMu.Unlock()
+	if f.firstLongPromptContext > 0 && promptBytes > longPromptBytes {
+		if f.firstLongPromptHost == "" {
+			f.firstLongPromptHost = address
+		}
+		if f.firstLongPromptHost == address {
+			return f.firstLongPromptContext
+		}
+	}
+	return f.behaviours[address].contextLimit
+}
+
+// shortenedHost is the participant that took the first long prompt, empty before one was sent.
+func (f *hostFleet) shortenedHost() string {
+	f.behavioursMu.Lock()
+	defer f.behavioursMu.Unlock()
+	return f.firstLongPromptHost
 }
 
 func (f *hostFleet) release() { f.releaseOnce.Do(func() { close(f.released) }) }
@@ -293,11 +336,9 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 	if err != nil {
 		return nil, fmt.Errorf("opening the fleet session of %s: %w", escrowID, err)
 	}
-	if f.armedFloor {
-		session.SetObservedHeight(bubbleObservedHeight)
-		session.SetHeightSyncCadence(bubbleHeightSyncK, uint64(len(built.group)))
-	}
-	built.machine, built.open, built.exited = machine, true, exited
+	session.SetObservedHeight(bubbleObservedHeight)
+	session.SetHeightSyncCadence(bubbleHeightSyncK, uint64(len(built.group)))
+	built.machine, built.open, built.exited, built.session = machine, true, exited, session
 	var closeOnce sync.Once
 	closed := func() {
 		closeOnce.Do(func() {
@@ -309,11 +350,15 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		})
 	}
 	stopCadence := func() {}
+	var gate []registry.HandleOption
 	if withCadence {
 		stopCadence = f.startDrainCadence(escrowID, session, machine)
+		gate = append(gate, registry.WithChatFloorGate())
+		session.SetDisableHeightSyncHeartbeat(true)
+		session.StartHeartbeatLoop()
 	}
 	built.stopCadence = stopCadence
-	handle, indexed := registry.NewSessionHandle(session, machine).(indexedEscrowSession)
+	handle, indexed := registry.NewSessionHandle(session, machine, gate...).(indexedEscrowSession)
 	if !indexed {
 		stopCadence()
 		built.open = false
@@ -367,6 +412,7 @@ func (f *hostFleet) startDrainCadence(escrowID string, session *user.Session, ma
 func (f *hostFleet) severOpenSessions() int {
 	f.escrowsMu.Lock()
 	var cadences []func()
+	var sessions []*user.Session
 	for _, built := range f.escrows {
 		if !built.open {
 			continue
@@ -374,10 +420,14 @@ func (f *hostFleet) severOpenSessions() int {
 		built.exited.Store(true)
 		built.open = false
 		cadences = append(cadences, built.stopCadence)
+		sessions = append(sessions, built.session)
 	}
 	f.escrowsMu.Unlock()
 	for _, stopCadence := range cadences {
 		stopCadence()
+	}
+	for _, session := range sessions {
+		session.StopHeartbeatLoop()
 	}
 	return len(cadences)
 }
@@ -425,15 +475,12 @@ func (f *hostFleet) escrowFor(escrowID string) (*fleetEscrow, error) {
 	verifier := signing.NewSecp256k1Verifier()
 	built := &fleetEscrow{group: group, store: testutil.MustMemoryStore(f.t, escrowID, f.creator.Address(), configuration, group, record.amount)}
 	for _, signer := range signers {
-		hostMachine := statetest.MustStateMachine(f.t, escrowID, configuration, group, record.amount, f.creator.Address(), verifier)
+		hostMachine := statetest.MustStateMachine(f.t, escrowID, configuration, group, record.amount, f.creator.Address(), verifier, state.WithStateRootAndProtocolVersion(testutil.SessionVersion()))
 		var validator devshardpkg.ValidationEngine = stub.NewValidationEngine()
 		if behaviour := f.behaviourOf(signer.Address()); behaviour.votesInvalid {
 			validator = invalidVerdicts{}
 		}
-		options := []host.HostOption{host.WithGrace(100), host.WithValidator(validator)}
-		if f.armedFloor {
-			options = append(options, host.WithChainOracle(bubbleOracle{}))
-		}
+		options := []host.HostOption{host.WithGrace(100), host.WithValidator(validator), host.WithChainOracle(bubbleOracle{})}
 		hostNode, err := host.NewHost(hostMachine, signer, participantEngine{fleet: f, address: signer.Address()}, escrowID, group, nil, options...)
 		if err != nil {
 			return nil, fmt.Errorf("building host %s of %s: %w", signer.Address(), escrowID, err)
@@ -476,6 +523,13 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 		<-e.fleet.released
 		return nil, errParticipantStalled
 	}
+	if behaviour.completionGate != nil {
+		select {
+		case <-behaviour.completionGate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if behaviour.delay > 0 {
 		timer := time.NewTimer(behaviour.delay)
 		defer timer.Stop()
@@ -485,8 +539,9 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 			return nil, ctx.Err()
 		}
 	}
-	if inputTokens := uint64(len(request.Prompt)) / bytesPerToken; behaviour.contextLimit > 0 && inputTokens+request.MaxTokens > behaviour.contextLimit {
-		writeContextRefusal(request, behaviour.contextLimit, inputTokens)
+	contextLimit := e.fleet.contextOf(e.address, len(request.Prompt))
+	if inputTokens := uint64(len(request.Prompt)) / bytesPerToken; contextLimit > 0 && inputTokens+request.MaxTokens > contextLimit {
+		writeContextRefusal(request, contextLimit, inputTokens)
 		return nil, errPromptOverContext
 	}
 	answer := stub.NewInferenceEngine()
@@ -577,6 +632,7 @@ func (c *fleetClient) Send(ctx context.Context, request host.HostRequest, stream
 		return result.response, result.err
 	case <-ctx.Done():
 		guarded.close()
+		time.Sleep(c.fleet.behaviourOf(c.address).cancelLag)
 		return nil, ctx.Err()
 	}
 }
@@ -792,30 +848,55 @@ func TestFleetRefusesAnEscrowTheChainDoesNotHold(t *testing.T) {
 	}
 }
 
+// openFlooredSession opens a serving session, as the registry does, and waits until its height floor is open.
+func openFlooredSession(t *testing.T, fleet *hostFleet, escrowID string) registry.EscrowSession {
+	t.Helper()
+	session, err := fleet.serving(t.Context(), escrowID)
+	if err != nil {
+		t.Fatalf("serving(%s) = %v, want nil", escrowID, err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	gate, gated := session.(indexedEscrowSession)
+	if !gated {
+		t.Fatalf("the handle %T offers no floor gate", session)
+	}
+	if err := gate.AwaitChatFloor(t.Context()); err != nil {
+		t.Fatalf("AwaitChatFloor() = %v, want nil", err)
+	}
+	return session
+}
+
+// prepareFleetInference commits one start on a floored session, ready to send to its executor.
+func prepareFleetInference(t *testing.T, session registry.EscrowSession) *user.PreparedInference {
+	t.Helper()
+	prepared, err := session.PrepareInferenceFn(func(user.HostBinding) (user.InferenceParams, bool, context.Context, error) {
+		return user.InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: time.Now().Unix()}, false, nil, nil
+	})
+	if err != nil {
+		t.Fatalf("PrepareInferenceFn() = %v, want nil", err)
+	}
+	return prepared
+}
+
 // Test flow:
 //  1. Fund escrow on the chain and make every participant stall after its receipt, inside a bubble.
-//  2. Send a request through one fleet client with a context the caller cancels after one second.
+//  2. Send a prepared request to its stalling executor with a context that ends after one second.
 //  3. Assert Send returns the cancellation within that second rather than blocking on the stalled host.
 func TestFleetClientReturnsWhenTheCallerGivesUp(t *testing.T) {
 	participants, creator := testFleetSigners(t, 4), testutil.MustGenerateKey(t)
 	synctest.Test(t, func(t *testing.T) {
 		blockchain := testFleetChain(participants, creator)
-		escrowID := blockchain.fundEscrow(creator.Address(), "scenario-model", 1_000_000)
+		escrowID := formatEscrowID(blockchain.fundEscrow(creator.Address(), "scenario-model", 1_000_000))
 		fleet := newHostFleet(t, blockchain, creator, participants, 0)
 		t.Cleanup(fleet.release)
+		session := openFlooredSession(t, fleet, escrowID)
 		fleet.changeBehaviour(nil, func(behaviour *participantBehaviour) { behaviour.stall = true })
-		built, err := fleet.escrowFor(formatEscrowID(escrowID))
-		if err != nil {
-			t.Fatalf("escrowFor() = %v, want nil", err)
-		}
+		prepared := prepareFleetInference(t, session)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		started := time.Now()
 
-		diff := testutil.SignDiff(t, creator, formatEscrowID(escrowID), 1, []*types.DevshardTx{testutil.StartTx(1)})
-		payload := &host.InferencePayload{Prompt: testutil.TestPrompt, Model: "llama", InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
-
-		_, sendErr := built.clients[1].Send(ctx, host.HostRequest{Diffs: []types.Diff{diff}, Nonce: 1, Payload: payload}, nil, nil)
+		_, sendErr := session.UserSession().SendOnly(ctx, prepared, nil, nil)
 
 		if !errors.Is(sendErr, context.DeadlineExceeded) {
 			t.Fatalf("Send() = %v, want context.DeadlineExceeded once the caller gives up", sendErr)
@@ -828,25 +909,21 @@ func TestFleetClientReturnsWhenTheCallerGivesUp(t *testing.T) {
 
 // Test flow:
 //  1. Fund an escrow on the chain and give every participant a one-token context, inside a bubble.
-//  2. Send the executor a request through its fleet client, collecting the stream.
+//  2. Send a prepared request to its executor, collecting the stream.
 //  3. Assert the stream is vLLM's 400 relayed as devshardd relays it, one data event and [DONE], and that the gateway's parser reads the host's limit and the request's total from it.
 func TestFleetHostOverItsContextRelaysVLLMsRefusal(t *testing.T) {
 	participants, creator := testFleetSigners(t, 4), testutil.MustGenerateKey(t)
 	synctest.Test(t, func(t *testing.T) {
 		blockchain := testFleetChain(participants, creator)
-		escrowID := blockchain.fundEscrow(creator.Address(), "scenario-model", 1_000_000)
+		escrowID := formatEscrowID(blockchain.fundEscrow(creator.Address(), "scenario-model", 1_000_000))
 		fleet := newHostFleet(t, blockchain, creator, participants, 0)
 		t.Cleanup(fleet.release)
+		session := openFlooredSession(t, fleet, escrowID)
 		fleet.changeBehaviour(nil, func(behaviour *participantBehaviour) { behaviour.contextLimit = 1 })
-		built, err := fleet.escrowFor(formatEscrowID(escrowID))
-		if err != nil {
-			t.Fatalf("escrowFor() = %v, want nil", err)
-		}
-		diff := testutil.SignDiff(t, creator, formatEscrowID(escrowID), 1, []*types.DevshardTx{testutil.StartTx(1)})
-		payload := &host.InferencePayload{Prompt: testutil.TestPrompt, Model: "llama", InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
+		prepared := prepareFleetInference(t, session)
 		var stream bytes.Buffer
 
-		_, sendErr := built.clients[1].Send(t.Context(), host.HostRequest{Diffs: []types.Diff{diff}, Nonce: 1, Payload: payload}, &stream, nil)
+		_, sendErr := session.UserSession().SendOnly(t.Context(), prepared, &stream, nil)
 
 		events := strings.Split(strings.TrimSuffix(stream.String(), "\n\n"), "\n\n")
 		if sendErr != nil || len(events) != 2 || events[1] != "data: [DONE]" {

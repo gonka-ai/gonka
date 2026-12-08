@@ -118,15 +118,15 @@ type settlementFileJSON struct {
 }
 
 type settlementHostStatsJSON struct {
-	Assigned             uint64 `json:"assigned,omitempty"`
-	Validated            uint32 `json:"validated,omitempty"`
-	Finished             uint32 `json:"finished,omitempty"`
 	SlotID               uint32 `json:"slot_id"`
 	Missed               uint32 `json:"missed"`
 	Invalid              uint32 `json:"invalid"`
 	Cost                 uint64 `json:"cost"`
 	RequiredValidations  uint32 `json:"required_validations,omitempty"`
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
+	Validated            uint32 `json:"validated,omitempty"`
+	Finished             uint32 `json:"finished,omitempty"`
+	Assigned             uint64 `json:"assigned,omitempty"`
 }
 
 type slotSignatureJSON struct {

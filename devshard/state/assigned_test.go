@@ -22,13 +22,16 @@ func TestAssignedCountsStartsAcrossServiceNoncesAndTrialApply(t *testing.T) {
 				sm, err := NewStateMachine("escrow-1", cfg, group, 10000, user.Address(), signing.NewSecp256k1Verifier(),
 					testutil.MustMemoryStore(t, "escrow-1", user.Address(), cfg, group, 10000), WithStateRootAndProtocolVersion(version))
 				require.NoError(t, err)
+				if types.StartRequiresFloor(version) {
+					seedFloor(t, sm, 100, []byte{0xaa})
+				}
 				return sm
 			}
 			sm, replay := newSM(), newSM()
 			for nonce := uint64(1); nonce <= 10; nonce++ {
 				var txs []*types.DevshardTx
 				if nonce == 1 || nonce == 4 {
-					txs = []*types.DevshardTx{txStart(&types.MsgStartInference{InferenceId: nonce, Model: "llama", PromptHash: []byte("prompt"), InputLength: 100, MaxTokens: testutil.TestMaxTokens})}
+					txs = restamp(t, sm, hosts, "escrow-1", nonce, []*types.DevshardTx{startTx(nonce)})
 				}
 				before := sm.SnapshotState()
 				preview, err := sm.PreviewLocalBestEffort(nonce, txs)
@@ -42,10 +45,10 @@ func TestAssignedCountsStartsAcrossServiceNoncesAndTrialApply(t *testing.T) {
 				require.Equal(t, sm.SnapshotState(), replay.SnapshotState())
 			}
 			st := sm.SnapshotState()
-			_, err := sm.ApplyLocal(11, []*types.DevshardTx{
-				txStart(&types.MsgStartInference{InferenceId: 11, Model: "llama", PromptHash: []byte("prompt"), InputLength: 100, MaxTokens: testutil.TestMaxTokens}),
+			_, err := sm.ApplyLocal(11, restamp(t, sm, hosts, "escrow-1", 11, []*types.DevshardTx{
+				startTx(11),
 				txFinish(&types.MsgFinishInference{InferenceId: 999}),
-			})
+			}))
 			require.Error(t, err)
 			require.Equal(t, st, sm.SnapshotState(), "a rejected batch rolls back the accepted start")
 			want := uint64(0)
@@ -89,6 +92,7 @@ func TestAssignedSurvivesSealingAndSettlementRestore(t *testing.T) {
 			testutil.MustMemoryStore(t, journalEscrowID, f.user.Address(), cfg, group, 1_000_000),
 			WithStateRootAndProtocolVersion("v7"))
 		require.NoError(t, err)
+		seedFloor(t, sm, 100, []byte{0xaa})
 		return sm
 	}
 	sm := runJournalPaths(t, newSM, f.signDiff, f.script(t), f.hosts, journalEscrowID)

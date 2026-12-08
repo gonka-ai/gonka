@@ -5,14 +5,18 @@ import (
 	"testing"
 	"time"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/stub"
+	"devshard/testenv/mockdapi"
 	"devshard/types"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // verifyingClient is a host that both serves and votes, which is what a deployed one is. The
@@ -31,11 +35,20 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 	userKey := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	configuration := testutil.DefaultConfig(len(hosts))
+	configuration.HeightsyncTimeoutClock = true
 	verifier := signing.NewSecp256k1Verifier()
 
 	rig := &floorRig{}
 	rig.height.Store(sweepStartHeight)
 	rig.clock.Store(time.Now().UnixNano())
+	rig.feed = mockdapi.NewHeightFeed()
+	rig.gateway = headertime.New()
+	rig.feed.ServeChain(rig.gateway)
+	startHeaderPolls(t, rig)
+	_, fresh := rig.feed.Progress(sweepStartHeight)
+	require.True(t, fresh)
+	rig.waitHeight(sweepStartHeight)
+	require.True(t, rig.heightSynced(sweepStartHeight), "pollers store the starting height")
 	oracles, own := sessionOracles(len(hosts), sweepStartHeight)
 	rig.oracles = own
 	clients := make([]HostClient, len(hosts))
@@ -48,7 +61,7 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 			TimeoutVerifier: &mockTimeoutVerifier{accept: accept, signer: hosts[index], group: group, slotIdx: index},
 		}
 	}
-	userMachine := statetest.MustStateMachine(t, "escrow-1", configuration, group, 1_000_000, userKey.Address(), verifier)
+	userMachine := statetest.MustStateMachine(t, "escrow-1", configuration, group, 1_000_000, userKey.Address(), verifier, state.WithHeaderTimes(rig.gateway))
 	session, err := NewSession(userMachine, userKey, "escrow-1", group, clients, verifier,
 		WithHeightSyncCadence(10, uint64(len(group))),
 		WithHeartbeatClock(func() time.Time { return time.Unix(0, rig.clock.Load()) }),
@@ -61,96 +74,96 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 
 const sweepStartHeight = 100
 
+// startedNonceAged confirms a nonce with a stamp-only receipt whose carried
+// time is the map time of the stamp height, the way a host signs it. The
+// carried time is the record's timeout anchor.
 func startedNonceAged(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, rig *floorRig, age time.Duration) uint64 {
 	t.Helper()
-	nonce := startedNonce(t, session, hosts, 0)
+	nonce := prepareNonce(t, session)
+	record, tracked := session.sm.GetInference(nonce)
+	require.True(t, tracked)
+	stamp := floorStampOf(&record)
+	stamp.TimeMs = headerStampMs(t, session.StateMachine(), stamp.Height, stamp.Hash)
+	receipt, err := proto.MarshalOptions{Deterministic: true}.Marshal(&types.ExecutorReceiptContent{
+		InferenceId:       nonce,
+		PromptHash:        record.PromptHash,
+		Model:             record.Model,
+		InputLength:       record.InputLength,
+		MaxTokens:         record.MaxTokens,
+		EscrowId:          session.escrowID,
+		ObservedHeight:    stamp.Height,
+		ObservedBlockHash: stamp.Hash,
+		ObservedTimeMs:    stamp.TimeMs,
+		StartedAt:         record.StartedAt,
+	})
+	require.NoError(t, err)
+	signature, err := hosts[record.ExecutorSlot].Sign(receipt)
+	require.NoError(t, err)
+
+	require.NoError(t, session.ProcessResponse(int(nonce%3), &host.HostResponse{
+		Nonce: nonce, Receipt: signature,
+		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
+	}, nonce))
+	_, err = session.sendPendingDiff(context.Background(), nil, nil)
+	require.NoError(t, err)
+
+	started, tracked := session.sm.GetInference(nonce)
+	require.True(t, tracked)
+	require.Equal(t, types.StatusStarted, started.Status, "the fixture must reach the status it is named for")
 	if age > 0 {
 		rig.raise(t, session, sweepStartHeight+uint64(age/(testutil.HeightClockBlockMs*time.Millisecond)))
 	}
 	return nonce
 }
 
-// The vote the race never posted is the whole point: without it the record settles at full reserve in
-// the executor's favour, and the host keeps none of the miss it earned.
-func TestSweepVotesAStartedNonceNoRaceIsLeftToRetry(t *testing.T) {
+// Test flow:
+//  1. Attach a sink, then confirm a nonce at the current floor.
+//  2. Assert the confirm handed the nonce to the sink.
+//  3. Assert the record is open and the execution deadline is still ahead.
+func TestAConfirmRegistersTheNonceAndAVoteInsideItsWindowIsNotDue(t *testing.T) {
 	session, hosts, rig := setupSweepSession(t, true)
-	nonce := startedNonceAged(t, session, hosts, rig, 2*time.Hour)
+	sink := &recordingSink{}
+	session.AttachTimeoutSink(sink)
+	before := len(sink.Events())
+	nonce := startedNonceAged(t, session, hosts, rig, 0)
 
-	report := session.SweepExecutionTimeouts(context.Background(), 0, 4)
-
-	require.Equal(t, SweepReport{Due: 1, Applied: 1}, report)
-	record, tracked := session.sm.GetInference(nonce)
-	require.True(t, tracked)
-	require.Equal(t, types.StatusTimedOut, record.Status)
-}
-
-// A round that collects nothing must leave the nonce where the next sweep can find it again.
-func TestSweepKeepsANonceItsVerifiersRefusedToDecide(t *testing.T) {
-	session, hosts, rig := setupSweepSession(t, false)
-	nonce := startedNonceAged(t, session, hosts, rig, 2*time.Hour)
-
-	first := session.SweepExecutionTimeouts(context.Background(), 0, 4)
-	second := session.SweepExecutionTimeouts(context.Background(), 0, 4)
-
-	require.Equal(t, SweepReport{Due: 1, Failed: 1}, first)
-	require.Equal(t, SweepReport{Due: 1, Failed: 1}, second, "an undecided nonce stays claimable")
+	var handed bool
+	for _, ev := range sink.Events()[before:] {
+		if ev.name == "handoff" && ev.nonce == nonce && ev.markMs > 0 {
+			handed = true
+		}
+	}
+	require.True(t, handed, "a confirm registers the nonce with the schedule")
+	check := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	require.True(t, check.Ready)
+	_, deadline := session.TimeoutDeadline(nonce, time.Now())
+	require.True(t, deadline.After(time.Now()), "a vote inside its window is not due")
 	record, tracked := session.sm.GetInference(nonce)
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, record.Status)
 }
 
-// A record inside its deadline belongs to the race that owns it, and a second vote is pure waste.
-func TestSweepLeavesANonceInsideItsDeadlineAlone(t *testing.T) {
+// Test flow:
+//  1. Confirm a nonce, then attach the sink the way a recovered session is opened.
+//  2. Assert the open hands that started nonce to the sink at its mark.
+func TestARecoveredStartedNonceIsRegisteredWhenTheSessionOpens(t *testing.T) {
 	session, hosts, rig := setupSweepSession(t, true)
-	startedNonceAged(t, session, hosts, rig, 0)
+	nonce := startedNonceAged(t, session, hosts, rig, 2*time.Hour)
+	sink := &recordingSink{}
 
-	report := session.SweepExecutionTimeouts(context.Background(), 0, 4)
+	session.AttachTimeoutSink(sink)
 
-	require.Equal(t, SweepReport{}, report)
-}
-
-// The grace keeps the sweep off a nonce whose own race is still due to wake and vote.
-func TestSweepHonoursTheGraceBeforeClaimingANonce(t *testing.T) {
-	session, hosts, rig := setupSweepSession(t, true)
-	executionTimeout := time.Duration(session.sm.Config().ExecutionTimeout) * time.Second
-	startedNonceAged(t, session, hosts, rig, executionTimeout+time.Minute)
-
-	report := session.SweepExecutionTimeouts(context.Background(), time.Hour, 4)
-
-	require.Equal(t, SweepReport{}, report)
-}
-
-// A nonce a previous process committed has no race left to wake in this one, so waiting out the grace only delays its vote.
-func TestSweepClaimsANonceFromBeforeTheRestartWithoutWaitingOutTheGrace(t *testing.T) {
-	session, hosts, rig := setupSweepSession(t, true)
-	executionTimeout := time.Duration(session.sm.Config().ExecutionTimeout) * time.Second
-	nonce := startedNonceAged(t, session, hosts, rig, executionTimeout+time.Minute)
-	session.adoptRecoveredNonces()
-
-	report := session.SweepExecutionTimeouts(context.Background(), time.Hour, 4)
-
-	require.Equal(t, SweepReport{Due: 1, Applied: 1}, report)
+	var handed bool
+	var mark int64
+	for _, ev := range sink.Events() {
+		if ev.name == "handoff" && ev.nonce == nonce {
+			handed = true
+			mark = ev.markMs
+		}
+	}
+	require.True(t, handed, "session open registers the recovered nonce")
+	require.NotZero(t, mark)
 	record, tracked := session.sm.GetInference(nonce)
 	require.True(t, tracked)
-	require.Equal(t, types.StatusTimedOut, record.Status)
-}
-
-// A cancelled context stops the sweep where it stands: shutdown must not wait out a vote round.
-func TestSweepStopsOnACancelledContext(t *testing.T) {
-	session, hosts, rig := setupSweepSession(t, true)
-	startedNonceAged(t, session, hosts, rig, 2*time.Hour)
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	report := session.SweepExecutionTimeouts(cancelled, 0, 4)
-
-	require.Equal(t, SweepReport{Due: 1}, report, "a sweep that never voted reports no verdict either way")
-}
-
-// A zero budget is the off switch, and it must cost nothing at all.
-func TestSweepWithoutABudgetDoesNothing(t *testing.T) {
-	session, hosts, rig := setupSweepSession(t, true)
-	startedNonceAged(t, session, hosts, rig, 2*time.Hour)
-
-	require.Equal(t, SweepReport{}, session.SweepExecutionTimeouts(context.Background(), 0, 0))
+	require.Equal(t, types.StatusStarted, record.Status, "registering the nonce does not post it; the schedule does that at the mark")
 }
