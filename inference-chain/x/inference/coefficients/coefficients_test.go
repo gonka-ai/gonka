@@ -208,9 +208,9 @@ func TestCalculateAdjustsAndDilutes(t *testing.T) {
 	require.Equal(t, "under", result.Scales[1].ModelId)
 }
 
-func TestWeightScaleFactorMultipliesEffectiveNotBase(t *testing.T) {
+func TestWeightMultiplierScalesEffectiveNotBase(t *testing.T) {
 	config := params(model("a", dec(5, -1), dec(2, 0), dec(1, 0), 10000))
-	config.DynamicCoefficientParams.WeightScaleFactor = dec(2, 0)
+	config.DynamicCoefficientParams.WeightMultiplier = dec(2, 0)
 	totals := map[string]int64{"a": 100}
 	result, err := calculateForTest(config, nil, nil, totals, []string{"a"}, false)
 	require.NoError(t, err)

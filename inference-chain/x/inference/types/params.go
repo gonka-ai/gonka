@@ -796,7 +796,7 @@ func validateParamDecimalExponents(p Params) error {
 			{"poc_params.dynamic_coefficient_params.step_min", dynamic.GetStepMin()},
 			{"poc_params.dynamic_coefficient_params.step_max", dynamic.GetStepMax()},
 			{"poc_params.dynamic_coefficient_params.bootstrap_step_max", dynamic.GetBootstrapStepMax()},
-			{"poc_params.dynamic_coefficient_params.weight_scale_factor", dynamic.GetWeightScaleFactor()},
+			{"poc_params.dynamic_coefficient_params.weight_multiplier", dynamic.GetWeightMultiplier()},
 		}
 		for _, field := range dynamicFields {
 			if err := check(field.name, field.value); err != nil {
@@ -1138,12 +1138,18 @@ func (p *PocParams) validateDynamicCoefficientParams() error {
 	if stepMax.GT(bootstrapStepMax) {
 		return fmt.Errorf("poc_params.dynamic_coefficient_params.step_max must be <= bootstrap_step_max")
 	}
-	if params.WeightScaleFactor != nil {
-		if _, err := validatePositiveDecimal(
-			"poc_params.dynamic_coefficient_params.weight_scale_factor",
-			params.WeightScaleFactor,
-		); err != nil {
+	if params.WeightMultiplier != nil {
+		multiplier, err := validatePositiveDecimal(
+			"poc_params.dynamic_coefficient_params.weight_multiplier",
+			params.WeightMultiplier,
+		)
+		if err != nil {
 			return err
+		}
+		// Below the floor every effective coefficient rounds to zero; above the
+		// ceiling a participant's weight can overflow int64 in EndBlock.
+		if multiplier.LT(sdkmath.LegacyNewDecWithPrec(1, 2)) || multiplier.GT(sdkmath.LegacyNewDec(100)) {
+			return fmt.Errorf("poc_params.dynamic_coefficient_params.weight_multiplier must be within [0.01, 100]")
 		}
 	}
 
