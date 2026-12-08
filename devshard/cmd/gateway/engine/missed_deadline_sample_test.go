@@ -30,7 +30,8 @@ func TestACancelledSilentLoserKeepsItsDeadlineFailure(t *testing.T) {
 			a.ReceiptTime = time.Time{}
 		}, true},
 		{"no missed deadline", func(_ *RaceOutcome, a *AttemptOutcome) { a.FirstTokenDeadlineMissed = false }, false},
-		{"eventually produced a token", func(_ *RaceOutcome, a *AttemptOutcome) { a.FirstToken = testEpoch.Add(7 * time.Second) }, false},
+		{"eventually produced content", func(_ *RaceOutcome, a *AttemptOutcome) { a.FirstContent = testEpoch.Add(7 * time.Second) }, false},
+		{"sent only a role chunk", func(_ *RaceOutcome, a *AttemptOutcome) { a.FirstToken = testEpoch.Add(7 * time.Second) }, true},
 		{"finished nonce", func(_ *RaceOutcome, a *AttemptOutcome) { a.NonceFinished = true }, false},
 		{"winner", func(o *RaceOutcome, a *AttemptOutcome) { o.WinnerNonce = a.Nonce }, false},
 		{"failed race", func(o *RaceOutcome, _ *AttemptOutcome) { o.Succeeded = false }, false},

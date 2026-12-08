@@ -100,7 +100,7 @@ const (
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
-	triggerStall
+	triggerWriteOff
 )
 
 const (
@@ -120,9 +120,8 @@ type liveAttempt struct {
 	catchUpFault time.Time
 	sendTime     time.Time
 	receiptTime  time.Time
-	firstToken   time.Time
 	firstContent time.Time
-	lastChunk    time.Time
+	lastContent  time.Time
 	completed    time.Time
 
 	observedFirst time.Duration
@@ -130,7 +129,6 @@ type liveAttempt struct {
 	escalated     bool
 	done          bool
 	abandoned     bool
-	stalled       bool
 	backstopped   bool
 	nonceFinished bool
 	finishApplied bool

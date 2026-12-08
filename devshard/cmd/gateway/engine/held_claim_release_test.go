@@ -17,12 +17,12 @@ func TestAHeldClaimIsReleasedOnceEveryRivalMissedItsDeadline(t *testing.T) {
 		{"a rival past its first-token deadline with nothing", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineMissed, cancel: func() {}}, true},
 		{"a rival past its receipt deadline", &liveAttempt{nonce: 501, participant: "host-1", receiptDeadline: deadlineMissed, cancel: func() {}}, true},
 		{"a rival still inside its deadlines", &liveAttempt{nonce: 501, participant: "host-1", cancel: func() {}}, false},
-		{"a rival past its deadline with only a role chunk", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineMissed, firstToken: testEpoch, cancel: func() {}}, true},
-		{"a rival past its deadline that has streamed content", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineMissed, firstToken: testEpoch, firstContent: testEpoch, cancel: func() {}}, false},
+		{"a rival past its deadline with only a role chunk", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineMissed, cancel: func() {}}, true},
+		{"a rival past its deadline that has streamed content", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineMissed, firstContent: testEpoch, cancel: func() {}}, false},
 		{"a rival whose deadline was excused", &liveAttempt{nonce: 501, participant: "host-1", firstTokenDeadline: deadlineExcused, cancel: func() {}}, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			suspicious := &liveAttempt{nonce: 500, participant: "host-0", suspicious: true, firstToken: testEpoch, cancel: func() {}}
+			suspicious := &liveAttempt{nonce: 500, participant: "host-0", suspicious: true, cancel: func() {}}
 			coordinator := pausedCoordinator(newRaceFixture(settledPolicy(), 2), 2, suspicious, testCase.rival)
 			reply := make(chan streamVerdict, 1)
 			coordinator.answer(crownRequest{Nonce: 500, Reply: reply})
