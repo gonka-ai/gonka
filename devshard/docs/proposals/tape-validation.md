@@ -107,6 +107,8 @@ The table above is built in. An operator sets other models, or other values for 
 
 A field left out keeps the built-in value. A model is judged when it has a share, built in or set. A field the check does not know is refused at start.
 
+The chain carries the same two values in a model's record: `Model.tape_flip_rate` and `Model.tape_end_gap_limit`, set by `MsgRegisterModel`. devshard reads them from the epoch's model snapshot, where it reads `validation_threshold`, once an epoch. A read that fails is retried once; if it fails again, a validation in `vote` is deferred and retried, so that the validator does not vote on other values than the chain's. The operator's variable comes first, then the chain, then the built-in table. So a model registered with a share is judged on the same value by every validator that does not set the variable, with no new binary. A validator that sets it votes on its own value.
+
 ### Log
 
 Every mode but `off` writes one `tape validation` line per validation: `mode`, `comparison` (the comparison's verdict), `tape` (`pass`, `fail`, `end`, `unjudged`, `error`), `steps`, `count`, `max_gap`, the request's `temperature` / `top_p` / `top_k` / `grammar`, `finish`, `replay_past`, `end`, `end_gap`, `voted` (the vote).
