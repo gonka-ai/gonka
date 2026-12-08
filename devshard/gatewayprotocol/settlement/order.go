@@ -21,6 +21,7 @@ func HostStatsBySlot(perSlot map[uint32]*types.HostStats) []HostStat {
 			CompletedValidations: hostStats.CompletedValidations,
 			Validated:            hostStats.Validated,
 			Finished:             hostStats.Finished,
+			Assigned:             hostStats.Assigned,
 		})
 	}
 	return stats

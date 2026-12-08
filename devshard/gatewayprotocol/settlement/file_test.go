@@ -77,6 +77,9 @@ type chainSettlementFile struct {
 		Cost                 uint64 `json:"cost"`
 		RequiredValidations  uint32 `json:"required_validations,omitempty"`
 		CompletedValidations uint32 `json:"completed_validations,omitempty"`
+		Validated            uint32 `json:"validated,omitempty"`
+		Finished             uint32 `json:"finished,omitempty"`
+		Assigned             uint64 `json:"assigned,omitempty"`
 	} `json:"host_stats"`
 	Signatures []struct {
 		SlotID    uint32 `json:"slot_id"`
@@ -130,6 +133,7 @@ func TestTheSettlementFileIsByteIdenticalToTheGoldenEncoding(t *testing.T) {
 //  3. Assert every field the command reads equals the message's, in the message's slot order.
 func TestTheChainCommandReadsEveryFieldOfTheSettlementFile(t *testing.T) {
 	message := settlementFileFixture(t)
+	message.HostStats[0].Assigned = 1 << 33
 	encoded, err := json.Marshal(NewFile(message))
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +166,8 @@ func TestTheChainCommandReadsEveryFieldOfTheSettlementFile(t *testing.T) {
 	for index, want := range message.HostStats {
 		got := parsed.HostStats[index]
 		if got.SlotID != want.SlotID || got.Missed != want.Missed || got.Invalid != want.Invalid || got.Cost != want.Cost ||
-			got.RequiredValidations != want.RequiredValidations || got.CompletedValidations != want.CompletedValidations {
+			got.RequiredValidations != want.RequiredValidations || got.CompletedValidations != want.CompletedValidations ||
+			got.Validated != want.Validated || got.Finished != want.Finished || got.Assigned != want.Assigned {
 			t.Fatalf("host stats[%d] = %+v, want %+v", index, got, want)
 		}
 	}
@@ -178,7 +183,7 @@ func TestTheChainCommandReadsEveryFieldOfTheSettlementFile(t *testing.T) {
 // Test flow:
 //  1. Encode a settlement message that carries no host stats, no signatures and zero counters.
 //  2. Inspect the JSON text.
-//  3. Assert the two lists are empty arrays rather than null, and the four optional counters are absent.
+//  3. Assert the two lists are empty arrays rather than null, and the optional counters are absent.
 func TestAnEmptySettlementFileKeepsItsListsAsArraysAndOmitsZeroCounters(t *testing.T) {
 	encoded, err := json.Marshal(NewFile(Message{EscrowID: 1, Version: "v7"}))
 	if err != nil {
@@ -192,7 +197,7 @@ func TestAnEmptySettlementFileKeepsItsListsAsArraysAndOmitsZeroCounters(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, absent := range []string{"required_validations", "completed_validations", "validated", "finished"} {
+	for _, absent := range []string{"required_validations", "completed_validations", "validated", "finished", "assigned"} {
 		if strings.Contains(string(withStat), absent) {
 			t.Fatalf("file = %s, want %s omitted while zero", withStat, absent)
 		}
