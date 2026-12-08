@@ -277,6 +277,7 @@ func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *test
 		"finished":    renderRequestFinished,
 		"cache hit":   func(lines logSink, line *RequestLine) { line.CacheHit = true; renderRequestFinished(lines, line) },
 		"throttled":   renderRequestThrottled,
+		"refused":     renderRequestRefused,
 		"body unread": renderRequestBodyUnread,
 		"not cached":  renderReplyNotCached,
 	}
@@ -299,6 +300,26 @@ func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *test
 			}
 		})
 	}
+}
+
+// Test flow:
+//  1. Render a refused request with a model, then one refused before its body named a model.
+//  2. Assert both lines carry the request, the caller's key id, the status and the reason, and that `model` is written only for the first.
+func TestARefusedRequestLineNamesTheCallerAndOmitsAModelItNeverRead(t *testing.T) {
+	recorded := &recordedLines{}
+
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-1", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-2", Model: NoModel, APIKeyID: "0a1b2c3d", Status: 401, RefusalReason: "access_denied"})
+
+	require.Len(t, recorded.fields, 2)
+	require.Equal(t, "qwen", fieldValue(recorded.fields[0], logkey.Model))
+	require.Nil(t, fieldValue(recorded.fields[1], logkey.Model))
+	for index, wantStatus := range []int{400, 401} {
+		require.Equal(t, "0a1b2c3d", fieldValue(recorded.fields[index], logkey.APIKeyID))
+		require.Equal(t, wantStatus, fieldValue(recorded.fields[index], logkey.Status))
+	}
+	require.Equal(t, "filter_rejected", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, "access_denied", fieldValue(recorded.fields[1], logkey.Reason))
 }
 
 // Test flow:

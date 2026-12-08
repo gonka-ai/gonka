@@ -12,22 +12,24 @@ import (
 )
 
 // finishRequest hands the journal what a finished request can no longer be asked. See README.md, "What a finished request records".
-func (s *Server) finishRequest(ctx context.Context, requestID, apiKeyID string, normalized filters.Result, outcome engine.RaceOutcome, verdict string, stream *clientStream, elapsed time.Duration, raceErr, deliverErr error) {
+func (s *Server) finishRequest(ctx context.Context, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, outcome engine.RaceOutcome, verdict string, stream *clientStream, elapsed time.Duration, raceErr, deliverErr error) {
 	written, terminated := stream.delivered()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID:    requestID,
-		TraceID:      traceIDOf(ctx),
-		Model:        normalized.Model,
-		APIKeyID:     apiKeyID,
-		EscrowID:     outcome.EscrowID,
-		ClientStream: normalized.ClientStream,
-		Outcome:      outcome,
-		Verdict:      verdict,
-		Bytes:        written,
-		Terminated:   terminated,
-		Elapsed:      elapsed,
-		RaceErr:      raceErr,
-		DeliverErr:   deliverErr,
+		RequestID:     requestID,
+		TraceID:       traceIDOf(ctx),
+		Model:         normalized.Model,
+		APIKeyID:      apiKeyID,
+		Shape:         normalized.Shape,
+		NormalizeTime: normalizeTime,
+		EscrowID:      outcome.EscrowID,
+		ClientStream:  normalized.ClientStream,
+		Outcome:       outcome,
+		Verdict:       verdict,
+		Bytes:         written,
+		Terminated:    terminated,
+		Elapsed:       elapsed,
+		RaceErr:       raceErr,
+		DeliverErr:    deliverErr,
 	})
 }
 

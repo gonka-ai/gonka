@@ -50,6 +50,7 @@ const (
 	RejectionInputTokens        = "input_tokens"
 	RejectionOutputTokens       = "output_tokens"
 	RejectionQueueDepth         = "queue_depth"
+	RejectionQueueBytes         = "queue_bytes"
 	RejectionNoLiveWeight       = "no_live_weight"
 	RejectionClientGone         = "client_gone"
 	RejectionUnnamed            = "unnamed"

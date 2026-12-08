@@ -113,7 +113,7 @@ func TestTheLimitsCollectorMatchesTheLimiterAfterTraffic(t *testing.T) {
 		Models: func() []string { return []string{"qwen"} },
 	}))
 
-	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 250, Output: 120}, limits.ModelCapacity{ScaleFactor: 0.5, CurrentWeight: 10_000, BaselineWeight: 10_000, OutputTokensPer10000Weight: 5_000}); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 250, Output: 120}, 0, limits.ModelCapacity{ScaleFactor: 0.5, CurrentWeight: 10_000, BaselineWeight: 10_000, OutputTokensPer10000Weight: 5_000}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestTheLimitsCollectorReportsEveryModelOnce(t *testing.T) {
 	}))
 
 	for _, model := range []string{"qwen", "mistral"} {
-		if err := limiter.AcquireForModel(context.Background(), model, limits.TokenCost{Input: 1}, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), model, limits.TokenCost{Input: 1}, 0, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
 			t.Fatalf("acquire %s: %v", model, err)
 		}
 	}
@@ -494,12 +494,12 @@ func TestTheLimitsCollectorReportsTheTokensOfTheRequestsWaitingForASlot(t *testi
 		Models: func() []string { return []string{"qwen"} },
 	}))
 	scale := limits.ModelCapacity{ScaleFactor: 1}
-	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 1}, scale); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 1}, 0, scale); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	queued := make(chan error, 1)
 	go func() {
-		queued <- limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 30, Output: 9}, scale)
+		queued <- limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 30, Output: 9}, 0, scale)
 	}()
 	for yields := 0; limiter.Snapshot().Total.QueueDepth != 1; yields++ {
 		if yields == queueWaitYields {

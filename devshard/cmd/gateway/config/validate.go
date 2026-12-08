@@ -27,6 +27,7 @@ const (
 
 	maxConcurrentRequests    = 10_000_000
 	maxAdmissionQueuePerSlot = 10_000
+	maxQueuedRequestBytes    = 1 << 40
 
 	maxTokensPer10000Weight = 1_000_000_000
 
@@ -185,6 +186,18 @@ func (c *Config) validateLimits(complain func(format string, args ...any)) {
 	}
 	if c.Limits.MaxBufferedRequestBytes < filters.MaxBodyBytes {
 		complain("max_buffered_request_bytes: %d must be >= %d, the largest body one request may send", c.Limits.MaxBufferedRequestBytes, filters.MaxBodyBytes)
+	}
+	if c.Limits.MaxBufferedRequestBytesPerCaller < filters.MaxBodyBytes {
+		complain("max_buffered_request_bytes_per_caller: %d must be >= %d, the largest body one request may send", c.Limits.MaxBufferedRequestBytesPerCaller, filters.MaxBodyBytes)
+	}
+	if c.Limits.ReservedBufferedRequestBytes < 0 {
+		complain("reserved_buffered_request_bytes: %d must be >= 0", c.Limits.ReservedBufferedRequestBytes)
+	}
+	if c.Limits.MaxConcurrentNormalizations < 0 {
+		complain("max_concurrent_normalizations: %d must be >= 0", c.Limits.MaxConcurrentNormalizations)
+	}
+	if c.Limits.MaxQueuedRequestBytes < filters.MaxBodyBytes || c.Limits.MaxQueuedRequestBytes > maxQueuedRequestBytes {
+		complain("max_queued_request_bytes: %d must be between %d (the largest body one request may send) and %d", c.Limits.MaxQueuedRequestBytes, filters.MaxBodyBytes, maxQueuedRequestBytes)
 	}
 	if c.Limits.MinClientReadBytesPerSecond < 1 || c.Limits.MinClientReadBytesPerSecond > maxMinClientReadBytesPerSecond {
 		complain("min_client_read_bytes_per_second: %d must be between 1 and %d", c.Limits.MinClientReadBytesPerSecond, maxMinClientReadBytesPerSecond)

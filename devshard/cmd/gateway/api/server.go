@@ -53,7 +53,7 @@ type InferenceEngine interface {
 
 // GatewayLimiter is the admission slot and the input and output tokens a request holds while it races, and what it holds and would be judged against now.
 type GatewayLimiter interface {
-	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, capacity limits.ModelCapacity) error
+	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, bodyBytes int64, capacity limits.ModelCapacity) error
 	ReleaseForModel(model string, cost limits.TokenCost)
 	Snapshot() limits.LimiterSnapshot
 	Caps(model string, capacity limits.ModelCapacity) limits.Caps
@@ -212,6 +212,7 @@ type RequestJournal interface {
 	RequestFinished(line journal.RequestLine)
 	RequestThrottled(line journal.RequestLine)
 	RequestBodyUnread(line journal.RequestLine)
+	RequestRefused(line journal.RequestLine)
 	ReplyNotCached(line journal.RequestLine)
 }
 
@@ -280,6 +281,7 @@ type Server struct {
 	promptTokens            PromptTokens
 	promptCounts            promptCountGate
 	requestBodies           *BufferBudget
+	normalizing             atomic.Int64
 	statsTokenizerFallbacks StatsTokenizerFallbacks
 	statsTokenizerEnabled   bool
 	headerTime              func() hostevents.HeaderTimeView

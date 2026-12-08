@@ -29,15 +29,15 @@ func TestAnIdleModelAdmitsOneRequestLargerThanItsWeightDerivedBounds(t *testing.
 	capacity := tokenWeightedCapacity()
 	large := TokenCost{Input: 5_000, Output: 4_000}
 
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, large, capacity); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, large, 0, capacity); err != nil {
 		t.Fatalf("AcquireForModel(large) on an idle model = %v, want admitted", err)
 	}
 	var refused *RateLimitError
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 1, Output: 1}, capacity); !errors.As(err, &refused) {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 1, Output: 1}, 0, capacity); !errors.As(err, &refused) {
 		t.Fatalf("AcquireForModel(small) beside the large request = %v, want a *RateLimitError", err)
 	}
 	limiter.ReleaseForModel(tokenAdmissionModel, large)
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, large, capacity); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, large, 0, capacity); err != nil {
 		t.Fatalf("AcquireForModel(large) after the release = %v, want admitted", err)
 	}
 }
@@ -50,7 +50,7 @@ func TestTheConfiguredInputCeilingRefusesALoneRequestAboveIt(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxInputTokens: 1_000})
 	capacity := ModelCapacity{ScaleFactor: 1, CurrentWeight: 10_000, BaselineWeight: 10_000, InputTokensPer10000Weight: 1_000_000}
 
-	err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 5_000}, capacity)
+	err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 5_000}, 0, capacity)
 
 	var refused *RateLimitError
 	if !errors.As(err, &refused) || refused.Label() != RejectionInputTokens {
@@ -67,15 +67,15 @@ func TestInputAndOutputTokensAreBoundedApart(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000})
 	capacity := tokenWeightedCapacity()
 
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 600, Output: 300}, capacity); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 600, Output: 300}, 0, capacity); err != nil {
 		t.Fatalf("first AcquireForModel = %v, want admitted", err)
 	}
-	err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 300, Output: 300}, capacity)
+	err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 300, Output: 300}, 0, capacity)
 	var refused *RateLimitError
 	if !errors.As(err, &refused) || refused.Label() != RejectionOutputTokens {
 		t.Fatalf("second AcquireForModel = %v, want an %s *RateLimitError", err, RejectionOutputTokens)
 	}
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 300, Output: 200}, capacity); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 300, Output: 200}, 0, capacity); err != nil {
 		t.Fatalf("third AcquireForModel = %v, want admitted: both bounds fit", err)
 	}
 }
@@ -88,7 +88,7 @@ func TestTheSnapshotCountsReservedOutputTokensAndGivesThemBack(t *testing.T) {
 	limiter := NewGatewayLimiter(GatewayConfig{})
 	cost := TokenCost{Input: 100, Output: 200}
 	for range 2 {
-		if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, cost, fullScale()); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, cost, 0, fullScale()); err != nil {
 			t.Fatalf("AcquireForModel = %v, want admitted", err)
 		}
 	}
@@ -122,16 +122,16 @@ func TestTheQueueIsBoundedByQueuedTokens(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1000, AcquireWait: tokenAdmissionWait, AdmissionQueuePerSlot: 1})
-			if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, testCase.capacity); err != nil {
+			if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, 0, testCase.capacity); err != nil {
 				t.Fatalf("first AcquireForModel = %v, want admitted", err)
 			}
 			queued := make(chan error, 1)
 			go func() {
-				queued <- limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, testCase.capacity)
+				queued <- limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, 0, testCase.capacity)
 			}()
 			waitForQueueLen(t, limiter, 1)
 
-			err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, testCase.capacity)
+			err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, testCase.cost, 0, testCase.capacity)
 
 			var refused *RateLimitError
 			if !errors.As(err, &refused) || refused.Label() != RejectionQueueDepth {
@@ -159,10 +159,10 @@ func TestTheRequestCeilingIsScaledOnlyWhileNoBaselineWeightIsKnown(t *testing.T)
 	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 100})
 	known := ModelCapacity{ScaleFactor: 0.1, CurrentWeight: 1_000, BaselineWeight: 10_000}
 	unknown := ModelCapacity{ScaleFactor: 0.1}
-	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 1}, known); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, TokenCost{Input: 1}, 0, known); err != nil {
 		t.Fatalf("AcquireForModel with a known baseline = %v, want admitted", err)
 	}
-	if err := limiter.AcquireForModel(context.Background(), otherAdmissionModel, TokenCost{Input: 1}, unknown); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), otherAdmissionModel, TokenCost{Input: 1}, 0, unknown); err != nil {
 		t.Fatalf("AcquireForModel with no baseline = %v, want admitted", err)
 	}
 
@@ -186,12 +186,12 @@ func TestASlotPromotedToACallerThatLeftIsGivenBack(t *testing.T) {
 	cost := TokenCost{Input: 7, Output: 11}
 	for round := range promotedDisconnectRounds {
 		limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 1, AcquireWait: tokenAdmissionWait})
-		if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, cost, fullScale()); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), tokenAdmissionModel, cost, 0, fullScale()); err != nil {
 			t.Fatalf("round %d: first AcquireForModel = %v, want admitted", round, err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		queued := make(chan error, 1)
-		go func() { queued <- limiter.AcquireForModel(ctx, tokenAdmissionModel, cost, fullScale()) }()
+		go func() { queued <- limiter.AcquireForModel(ctx, tokenAdmissionModel, cost, 0, fullScale()) }()
 		waitForQueueLen(t, limiter, 1)
 
 		cancel()

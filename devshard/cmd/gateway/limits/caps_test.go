@@ -121,7 +121,7 @@ func TestCapsRecordNothingInTheLimiter(t *testing.T) {
 		t.Fatalf("Snapshot() after Caps = %+v, want no model: a read must not create a counter", held)
 	}
 
-	if err := limiter.AcquireForModel(context.Background(), capsModel, TokenCost{Input: 10, Output: 10}, weightedCapsCapacity(TokenCost{Input: 400, Output: 200})); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), capsModel, TokenCost{Input: 10, Output: 10}, 0, weightedCapsCapacity(TokenCost{Input: 400, Output: 200})); err != nil {
 		t.Fatalf("AcquireForModel() = %v, want admitted", err)
 	}
 	before := limiter.Snapshot().EnforcedByModel[capsModel]

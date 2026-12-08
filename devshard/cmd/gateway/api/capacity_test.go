@@ -55,7 +55,7 @@ func capacityHarness(t *testing.T) *harness {
 		HostRoom: limits.TokenCost{Input: 4_000, Output: 2_000},
 	}
 	gateway := limits.NewGatewayLimiter(limits.GatewayConfig{MaxConcurrent: 4, MaxInputTokens: 1_000})
-	require.NoError(t, gateway.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 500, Output: 100}, live.capacity.capacity))
+	require.NoError(t, gateway.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 500, Output: 100}, 0, live.capacity.capacity))
 	live.server.limiter = gateway
 	live.server.limiterBook = &countingLedger{counts: map[string]map[string]uint64{
 		"qwen":               {"input_tokens": 3, "queue_depth": 1},
@@ -140,7 +140,7 @@ func TestAdminCapacityOfAModelWithoutCapsIsBoundByItsHosts(t *testing.T) {
 	live.capacity.capacity = limits.ModelCapacity{ScaleFactor: 1}
 	live.hosts.windows = nil
 	gateway := limits.NewGatewayLimiter(limits.GatewayConfig{})
-	require.NoError(t, gateway.AcquireForModel(context.Background(), "idle", limits.TokenCost{Input: 1}, live.capacity.capacity))
+	require.NoError(t, gateway.AcquireForModel(context.Background(), "idle", limits.TokenCost{Input: 1}, 0, live.capacity.capacity))
 	live.server.limiter = gateway
 
 	answer, body := getCapacity(t, live, "?model=idle")

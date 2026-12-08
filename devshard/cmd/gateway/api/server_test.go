@@ -171,11 +171,13 @@ type countingLimiter struct {
 	tokens           atomic.Int64
 	acquired         atomic.Int64
 	lastOutputTokens atomic.Int64
+	bodies           atomic.Int64
 	err              error
 	onAcquire        func()
 }
 
-func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, cost limits.TokenCost, _ limits.ModelCapacity) error {
+func (l *countingLimiter) AcquireForModel(_ context.Context, _ string, cost limits.TokenCost, bodyBytes int64, _ limits.ModelCapacity) error {
+	l.bodies.Store(bodyBytes)
 	if l.err != nil {
 		return l.err
 	}

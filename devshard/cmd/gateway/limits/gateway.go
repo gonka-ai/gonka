@@ -20,8 +20,11 @@ const (
 	queueHeadPatienceDivisor = 2
 )
 
-// ErrNoLiveWeight is the refusal for a model whose weight-derived token limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. See capacity.md, "The gateway limiter".
-var ErrNoLiveWeight = errors.New("the model's weight-derived token limit is zero")
+// ErrNoLiveWeight is the refusal for a model whose weight-derived token limit is zero: its hosts carry no capacity right now, which is an outage rather than a quota. ErrQueuedBytesFull is the refusal once the bodies waiting in the queue would pass MaxQueuedBytes. See capacity.md, "The gateway limiter".
+var (
+	ErrNoLiveWeight    = errors.New("the model's weight-derived token limit is zero")
+	ErrQueuedBytesFull = errors.New("the gateway is holding as many queued request bodies as it can")
+)
 
 type RateLimitError struct {
 	Reason     string
@@ -72,6 +75,7 @@ type GatewayConfig struct {
 	MaxInputTokens        int64
 	AcquireWait           time.Duration
 	AdmissionQueuePerSlot int64
+	MaxQueuedBytes        int64
 	ByModel               map[string]GatewayConfig
 }
 
@@ -117,23 +121,25 @@ type Caps struct {
 
 // waiter is one blocked Acquire; its reason is what a timed-out wait reports. See capacity.md, "The queue".
 type waiter struct {
-	model    string
-	cost     TokenCost
-	capacity ModelCapacity
-	reason   string
-	ready    chan struct{}
-	queuedAt time.Time
-	passedBy int
+	model     string
+	cost      TokenCost
+	bodyBytes int64
+	capacity  ModelCapacity
+	reason    string
+	ready     chan struct{}
+	queuedAt  time.Time
+	passedBy  int
 }
 
 // GatewayLimiter is the gateway-wide admission limiter, queued in arrival order and passed by what fits; each model records the cap it was last judged against.
 type GatewayLimiter struct {
-	mu     sync.Mutex
-	cfg    GatewayConfig
-	models map[string]*modelCounter
-	total  modelCounter
-	queue  []*waiter
-	now    func() time.Time
+	mu          sync.Mutex
+	cfg         GatewayConfig
+	models      map[string]*modelCounter
+	total       modelCounter
+	queue       []*waiter
+	queuedBytes int64
+	now         func() time.Time
 }
 
 // InFlight is what one scope of the limiter currently holds.
@@ -210,7 +216,7 @@ func (l *GatewayLimiter) Caps(model string, capacity ModelCapacity) Caps {
 }
 
 // AcquireForModel takes one request's input tokens and its reserved output tokens, the same cost a host is later charged.
-func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, cost TokenCost, capacity ModelCapacity) error {
+func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, cost TokenCost, bodyBytes int64, capacity ModelCapacity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -250,8 +256,14 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, cost
 		return &RateLimitError{Reason: reasonQueueTooDeep, RetryAfter: acquireWait}
 	}
 
-	blocked := &waiter{model: model, cost: cost, capacity: capacity, reason: reason, ready: make(chan struct{}), queuedAt: l.now()}
+	if l.queuedBytesFullLocked(bodyBytes) {
+		l.mu.Unlock()
+		return ErrQueuedBytesFull
+	}
+
+	blocked := &waiter{model: model, cost: cost, bodyBytes: bodyBytes, capacity: capacity, reason: reason, ready: make(chan struct{}), queuedAt: l.now()}
 	l.queue = append(l.queue, blocked)
+	l.queuedBytes += bodyBytes
 	l.promoteLocked() // capacity may already be free; the queue only enforces order, it is not a delay
 	l.mu.Unlock()
 
@@ -280,6 +292,7 @@ func (l *GatewayLimiter) dequeue(w *waiter) bool {
 	for i, queued := range l.queue {
 		if queued == w {
 			l.queue = append(l.queue[:i], l.queue[i+1:]...)
+			l.queuedBytes -= w.bodyBytes
 			return true
 		}
 	}
@@ -310,6 +323,7 @@ func (l *GatewayLimiter) promoteLocked() {
 			head.passedBy++
 		}
 		l.queue = append(l.queue[:i], l.queue[i+1:]...)
+		l.queuedBytes -= waiting.bodyBytes
 		l.takeLocked(counter, waiting.cost)
 		close(waiting.ready)
 	}
@@ -352,6 +366,10 @@ func (l *GatewayLimiter) queueTooDeepLocked(model string, admitted admission) bo
 		}
 	}
 	return admitted.queueTooDeep(queued, waiting, perSlot)
+}
+
+func (l *GatewayLimiter) queuedBytesFullLocked(bodyBytes int64) bool {
+	return l.cfg.MaxQueuedBytes > 0 && l.queuedBytes+bodyBytes > l.cfg.MaxQueuedBytes
 }
 
 func (l *GatewayLimiter) takeLocked(counter *modelCounter, cost TokenCost) {

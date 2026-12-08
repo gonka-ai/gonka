@@ -26,11 +26,11 @@ const (
 
 type cancellationAwareLimiter struct{ *countingLimiter }
 
-func (l cancellationAwareLimiter) AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, capacity limits.ModelCapacity) error {
+func (l cancellationAwareLimiter) AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, bodyBytes int64, capacity limits.ModelCapacity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return l.countingLimiter.AcquireForModel(ctx, model, cost, capacity)
+	return l.countingLimiter.AcquireForModel(ctx, model, cost, bodyBytes, capacity)
 }
 
 type expiringBodyConnection struct {
@@ -221,6 +221,9 @@ func TestAStalledBodyIsRefusedAsTheClientsAndTheConnectionCloses(t *testing.T) {
 	entry, _ := logged.Find("request body not received: connection closed")
 	if entry.Level != "warn" || logcapture.Field(entry, "request") != "request-1" {
 		t.Fatalf("the line about the unread body: got %+v, want a warning for request-1", entry)
+	}
+	if logcapture.Field(entry, "api_key_id") != idOfAPIKey(clientKey) || logcapture.Field(entry, "status") != http.StatusBadRequest {
+		t.Fatalf("the line about the unread body names caller %v and status %v, want %s and 400", logcapture.Field(entry, "api_key_id"), logcapture.Field(entry, "status"), idOfAPIKey(clientKey))
 	}
 	if cause, _ := logcapture.Field(entry, "error").(string); !strings.Contains(cause, "timeout") {
 		t.Fatalf("the line about the unread body names the cause %q, want the timeout", cause)

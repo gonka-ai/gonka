@@ -12,9 +12,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/escrow"
+	"devshard/cmd/gateway/internal/logcapture"
+	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -752,11 +756,60 @@ func TestAZeroLiveWeightRefusalIsCountedAndAnswered503(t *testing.T) {
 	}
 }
 
+const normalisationSlackBytes = 4096
+
+// Test flow:
+//  1. Make the limiter refuse with `limits.ErrQueuedBytesFull`.
+//  2. POST a chat completion.
+//  3. Assert the response is 503 with Retry-After 1, carrying the limiter's own text, and exactly one rejection was recorded with reason `queue_bytes` and the model that was turned away.
+func TestAFullQueueByteBudgetIsCountedAndAnswered503(t *testing.T) {
+	live := newHarness(t)
+	live.limiter.err = limits.ErrQueuedBytesFull
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	if !strings.Contains(recorder.Body.String(), limits.ErrQueuedBytesFull.Error()) {
+		t.Errorf("body = %s, want the limiter's own text %q", recorder.Body.String(), limits.ErrQueuedBytesFull.Error())
+	}
+	reasons := live.rejections.reasons()
+	if len(reasons) != 1 || reasons[0] != "queue_bytes" {
+		t.Fatalf("recorded %v, want the queue_bytes reason", reasons)
+	}
+	if live.rejections.model != "qwen" {
+		t.Errorf("model = %q, want the model that was turned away", live.rejections.model)
+	}
+}
+
+// Test flow:
+//  1. Leave qwen at the default access and build a chat completion of 1 MiB.
+//  2. POST it as the admin.
+//  3. Assert the limiter was asked to hold the normalised body's bytes: no fewer than the content and no more than the request plus the normalisation slack.
+func TestTheLimiterIsToldHowManyBytesTheNormalisedBodyHolds(t *testing.T) {
+	live := newHarness(t)
+	body := chatBodyOfBytes("qwen", shareBodyBytes)
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := live.limiter.bodies.Load(); got < shareBodyBytes-normalisationSlackBytes || got > shareBodyBytes+normalisationSlackBytes {
+		t.Errorf("limiter was told %d body bytes, want about the %d of the request", got, shareBodyBytes)
+	}
+}
+
 // Test flow:
 //  1. Make the limiter refuse with `context.Canceled`, take the base context `HTTPServer` hands every request, and end the requests through the cancel it returns.
 //  2. POST a chat completion with that context.
-//  3. Assert the response is not 499 and no `client_gone` rejection was recorded, because the gateway ended the wait, not the client.
+//  3. Assert the response is not 499, no `client_gone` rejection was recorded and no refusal line was written, because the gateway ended the wait, not the client.
 func TestARequestCancelledByTheGatewayStoppingIsNotCountedAsAClientGone(t *testing.T) {
+	lines := logcapture.Install(t)
 	live := newHarness(t)
 	live.limiter.err = context.Canceled
 	server, endRequests := live.server.HTTPServer(":0")
@@ -771,13 +824,17 @@ func TestARequestCancelledByTheGatewayStoppingIsNotCountedAsAClientGone(t *testi
 	if reasons := live.rejections.reasons(); len(reasons) != 0 {
 		t.Fatalf("recorded %v, want no rejection for a wait the gateway ended", reasons)
 	}
+	if got := len(refusalLines(t, live, lines, throttledLineMessage)) + len(refusalLines(t, live, lines, refusedLineMessage)); got != 0 {
+		t.Fatalf("%d refusal lines written for a wait the gateway ended, want none", got)
+	}
 }
 
 // Test flow:
 //  1. Make the limiter refuse with `context.Canceled`, as it does for a request whose context is already cancelled.
 //  2. POST a chat completion with an already-cancelled context.
-//  3. Assert the response is 499, and exactly one rejection was recorded with reason `client_gone` and the model that was turned away.
+//  3. Assert the response is 499, exactly one rejection was recorded with reason `client_gone` and the model that was turned away, and exactly one limiter line carries the caller, the status 499 and that reason.
 func TestARequestCancelledAtTheLimiterIsCountedAndAnswered499(t *testing.T) {
+	lines := logcapture.Install(t)
 	live := newHarness(t)
 	live.limiter.err = context.Canceled
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -795,6 +852,11 @@ func TestARequestCancelledAtTheLimiterIsCountedAndAnswered499(t *testing.T) {
 	if live.rejections.model != "qwen" {
 		t.Errorf("model = %q, want the model that was turned away", live.rejections.model)
 	}
+	throttled := refusalLines(t, live, lines, throttledLineMessage)
+	require.Len(t, throttled, 1)
+	require.Equal(t, callerAnonymous, logcapture.Field(throttled[0], logkey.APIKeyID))
+	require.Equal(t, statusClientClosedRequest, logcapture.Field(throttled[0], logkey.Status))
+	require.Equal(t, limits.RejectionClientGone, logcapture.Field(throttled[0], logkey.Reason))
 }
 
 // Test flow:

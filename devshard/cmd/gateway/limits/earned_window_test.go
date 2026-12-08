@@ -364,16 +364,16 @@ func TestAModelWhoseOnlyLiveHostsHaveNoWeightAdmitsOneFullRequestPerHost(t *test
 	cost := TokenCost{Input: 40_000, Output: 4_096}
 	gateway := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2048})
 	for range 2 {
-		if err := gateway.AcquireForModel(context.Background(), earnedModel, cost, capacity); err != nil {
+		if err := gateway.AcquireForModel(context.Background(), earnedModel, cost, 0, capacity); err != nil {
 			t.Fatalf("AcquireForModel = %v, want admitted: each of the two live hosts holds one full request", err)
 		}
 	}
 	var refused *RateLimitError
-	if err := gateway.AcquireForModel(context.Background(), earnedModel, cost, capacity); !errors.As(err, &refused) || refused.Label() != RejectionInputTokens {
+	if err := gateway.AcquireForModel(context.Background(), earnedModel, cost, 0, capacity); !errors.As(err, &refused) || refused.Label() != RejectionInputTokens {
 		t.Fatalf("third AcquireForModel = %v, want a %s *RateLimitError: only two hosts are live", err, RejectionInputTokens)
 	}
 	capacity.HostRoom = TokenCost{}
-	if err := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2048}).AcquireForModel(context.Background(), earnedModel, cost, capacity); !errors.Is(err, ErrNoLiveWeight) {
+	if err := NewGatewayLimiter(GatewayConfig{MaxConcurrent: 2048}).AcquireForModel(context.Background(), earnedModel, cost, 0, capacity); !errors.Is(err, ErrNoLiveWeight) {
 		t.Fatalf("AcquireForModel without a live host = %v, want ErrNoLiveWeight", err)
 	}
 }

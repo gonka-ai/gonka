@@ -130,6 +130,22 @@ const (
 	hostExcerptSeparator       = ": "
 )
 
+// The reason a refused request's log line carries when the limiter did not turn it away. See ../docs/observability.md, "The request record".
+const (
+	refusalAccessDenied       = "access_denied"
+	refusalBodyShareFull      = "body_share_full"
+	refusalBodyBudgetFull     = "body_budget_full"
+	refusalNormalizationsFull = "normalizations_full"
+	refusalBodyTooLarge       = "body_too_large"
+	refusalFilterRejected     = "filter_rejected"
+	refusalContextLength      = "context_length"
+	refusalUnsupportedModel   = "unsupported_model"
+	refusalModelUnavailable   = "model_unavailable"
+	refusalChainBlocked       = "chain_blocked"
+	refusalChainStale         = "chain_stale"
+	refusalOther              = "other"
+)
+
 // Which side of /v1/admin/capacity sets a model's headroom.
 type headroomSource string
 
