@@ -3,7 +3,8 @@
 #
 # Tag push uses the workflow file on the tagged commit (not main).
 # Host tags (release/devshard/vX.Y.Z[-rcN] or release/vA.B.C-devshard-vX.Y.Z[-rcN])
-# publish only the host zip. -rcN is release candidate N. Other matching tags
+# publish only the host zip. -rcN is release candidate N. The protocol stamp
+# is vX.Y (v6.1.0 and v6.1.0-rc1 are both protocol v6.1). Other matching tags
 # publish inferenced + dapi + edge-api.
 name: Build and Release to race-releases
 
@@ -210,17 +211,6 @@ jobs:
           draft: false
           prerelease: false
           files: ${{ steps.chain_files.outputs.files }}
-
-      - name: Create tag artifact
-        if: steps.skip.outputs.skip != 'true' && (steps.meta.outputs.build_inference_chain == 'true' || steps.meta.outputs.build_dapi == 'true' || steps.meta.outputs.build_edge_api == 'true')
-        run: echo "${{ steps.meta.outputs.race_releases_tag }}" > release_tag.txt
-
-      - name: Upload tag artifact
-        if: steps.skip.outputs.skip != 'true' && (steps.meta.outputs.build_inference_chain == 'true' || steps.meta.outputs.build_dapi == 'true' || steps.meta.outputs.build_edge_api == 'true')
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-tag-artifact
-          path: release_tag.txt
 
       - name: Publish devshardd release
         if: steps.skip.outputs.skip != 'true' && steps.meta.outputs.build_devshardd == 'true'

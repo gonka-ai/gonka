@@ -54,13 +54,13 @@ run_ok tag --ref-name release/v0.2.14-devshard-v4.0.0 --github-sha abc
 assert_eq "$(field mode "$got")" host "v4.0.0 mode"
 assert_eq "$(field build_inference_chain "$got")" false "v4.0.0 chain"
 assert_eq "$(field build_devshardd "$got")" true "v4.0.0 host"
-assert_eq "$(field make_devshard_version "$got")" v4 "v4.0.0 make slot"
-assert_eq "$(field devshard_protocol_version "$got")" v4 "v4.0.0 protocol"
+assert_eq "$(field make_devshard_version "$got")" v4.0 "v4.0.0 make slot"
+assert_eq "$(field devshard_protocol_version "$got")" v4.0 "v4.0.0 protocol"
 assert_eq "$(field devshard_version "$got")" v4 "v4.0.0 stripped"
 assert_eq "$(field devshard_binary_version "$got")" v4.0.0 "v4.0.0 binary"
 assert_eq "$(field release_name "$got")" "Devshard Release v4.0.0" "v4.0.0 name"
 assert_eq "$(field release_tag "$got")" "devshard/v4.0.0" "v4.0.0 tag"
-assert_eq "$(field release_body_line "$got")" "devshardd v4 protocol v4 binary stamp v4.0.0" "v4.0.0 body"
+assert_eq "$(field release_body_line "$got")" "devshardd v4 protocol v4.0 binary stamp v4.0.0" "v4.0.0 body"
 
 name_a=$(field release_name "$got")
 tag_a=$(field release_tag "$got")
@@ -70,45 +70,49 @@ assert_eq "$(field release_tag "$got")" "$tag_a" "same leftover same tag"
 
 run_ok tag --ref-name release/devshard/v4.1.0
 assert_eq "$(field mode "$got")" host "v4.1.0 mode"
-assert_eq "$(field make_devshard_version "$got")" v4 "v4.1.0 make slot"
+assert_eq "$(field make_devshard_version "$got")" v4.1 "v4.1.0 make slot"
+assert_eq "$(field devshard_protocol_version "$got")" v4.1 "v4.1.0 protocol"
 assert_eq "$(field devshard_version "$got")" v4.1 "v4.1.0 stripped"
 assert_eq "$(field devshard_binary_version "$got")" v4.1.0 "v4.1.0 binary"
-assert_eq "$(field release_body_line "$got")" "devshardd v4.1 protocol v4 binary stamp v4.1.0" "v4.1.0 body"
+assert_eq "$(field release_body_line "$got")" "devshardd v4.1 protocol v4.1 binary stamp v4.1.0" "v4.1.0 body"
 assert_eq "$(field release_name "$got")" "Devshard Release v4.1.0" "v4.1.0 name"
 assert_eq "$(field release_tag "$got")" "devshard/v4.1.0" "v4.1.0 tag"
 
 run_ok tag --ref-name release/devshard/v4.1.1
 assert_eq "$(field devshard_version "$got")" v4.1.1 "v4.1.1 stripped"
-assert_eq "$(field release_body_line "$got")" "devshardd v4.1.1 protocol v4 binary stamp v4.1.1" "v4.1.1 body"
+assert_eq "$(field make_devshard_version "$got")" v4.1 "v4.1.1 make slot drops patch"
+assert_eq "$(field release_body_line "$got")" "devshardd v4.1.1 protocol v4.1 binary stamp v4.1.1" "v4.1.1 body"
 
 run_ok tag --ref-name release/devshard/v6.0.0-rc1
 assert_eq "$(field mode "$got")" host "v6.0.0-rc1 mode"
 assert_eq "$(field build_inference_chain "$got")" false "v6.0.0-rc1 chain"
 assert_eq "$(field build_devshardd "$got")" true "v6.0.0-rc1 host"
-assert_eq "$(field make_devshard_version "$got")" v6 "v6.0.0-rc1 make slot"
-assert_eq "$(field devshard_protocol_version "$got")" v6 "v6.0.0-rc1 protocol"
+assert_eq "$(field make_devshard_version "$got")" v6.0 "v6.0.0-rc1 make slot"
+assert_eq "$(field devshard_protocol_version "$got")" v6.0 "v6.0.0-rc1 protocol"
 assert_eq "$(field devshard_version "$got")" v6 "v6.0.0-rc1 stripped"
 assert_eq "$(field devshard_binary_version "$got")" v6.0.0-rc1 "v6.0.0-rc1 binary"
 assert_eq "$(field release_name "$got")" "Devshard Release v6.0.0-rc1" "v6.0.0-rc1 name"
 assert_eq "$(field release_tag "$got")" "devshard/v6.0.0-rc1" "v6.0.0-rc1 tag"
-assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6 binary stamp v6.0.0-rc1 release candidate 1" "v6.0.0-rc1 body"
+assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6.0 binary stamp v6.0.0-rc1 release candidate 1" "v6.0.0-rc1 body"
 
 run_ok tag --ref-name release/devshard/v4.1.0-rc2
 assert_eq "$(field devshard_version "$got")" v4.1 "v4.1.0-rc2 stripped"
 assert_eq "$(field devshard_binary_version "$got")" v4.1.0-rc2 "v4.1.0-rc2 binary"
 assert_eq "$(field release_name "$got")" "Devshard Release v4.1.0-rc2" "v4.1.0-rc2 name"
 assert_eq "$(field release_tag "$got")" "devshard/v4.1.0-rc2" "v4.1.0-rc2 tag"
-assert_eq "$(field release_body_line "$got")" "devshardd v4.1 protocol v4 binary stamp v4.1.0-rc2 release candidate 2" "v4.1.0-rc2 body"
+assert_eq "$(field make_devshard_version "$got")" v4.1 "v4.1.0-rc2 protocol ignores candidate"
+assert_eq "$(field release_body_line "$got")" "devshardd v4.1 protocol v4.1 binary stamp v4.1.0-rc2 release candidate 2" "v4.1.0-rc2 body"
 
 run_ok tag --ref-name release/v0.2.16-devshard-v6.0.0-rc1
 assert_eq "$(field mode "$got")" host "chain-shaped rc mode"
 assert_eq "$(field devshard_binary_version "$got")" v6.0.0-rc1 "chain-shaped rc binary"
 assert_eq "$(field release_tag "$got")" "devshard/v6.0.0-rc1" "chain-shaped rc tag"
-assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6 binary stamp v6.0.0-rc1 release candidate 1" "chain-shaped rc body"
+assert_eq "$(field make_devshard_version "$got")" v6.0 "chain-shaped rc protocol"
+assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6.0 binary stamp v6.0.0-rc1 release candidate 1" "chain-shaped rc body"
 
 run_ok tag --ref-name release/devshard/v4.1.1-rc10
 assert_eq "$(field devshard_version "$got")" v4.1.1 "v4.1.1-rc10 keeps patch"
-assert_eq "$(field release_body_line "$got")" "devshardd v4.1.1 protocol v4 binary stamp v4.1.1-rc10 release candidate 10" "v4.1.1-rc10 body"
+assert_eq "$(field release_body_line "$got")" "devshardd v4.1.1 protocol v4.1 binary stamp v4.1.1-rc10 release candidate 10" "v4.1.1-rc10 body"
 
 run_ok leftover-from-ref --ref-name release/devshard/v4.1.0
 assert_eq "${got//$'\n'/}" v4.1.0 "leftover-from-ref short host tag"
@@ -130,14 +134,15 @@ assert_eq "$(field chain_version "$got")" v0.2.15 "docker chain"
 assert_eq "$(field image_tag "$got")" 0.2.15-devshard-v5 "docker image tag strips leftover to major"
 assert_eq "$(field release_name "$got")" "Devshard Release v5.0.0" "docker release name matches host zip"
 assert_eq "$(field release_tag "$got")" "devshard/v5.0.0" "docker release tag matches host zip"
-assert_eq "$(field release_body_line "$got")" "devshardd v5 protocol v5 binary stamp v5.0.0" "docker body line"
+assert_eq "$(field release_body_line "$got")" "devshardd v5 protocol v5.0 binary stamp v5.0.0" "docker body line"
 assert_eq "$(field image_versiond "$got")" "ghcr.io/gonka-ai/versiond:0.2.15-devshard-v5" "docker versiond image"
 assert_eq "$(field image_versiond_router "$got")" "ghcr.io/gonka-ai/versiond-router:0.2.15-devshard-v5" "docker router image"
 assert_eq "$(field image_proxy "$got")" "ghcr.io/gonka-ai/proxy:0.2.15-devshard-v5" "docker proxy image"
 assert_eq "$(field image_proxy_router "$got")" "ghcr.io/gonka-ai/proxy-router:0.2.15-devshard-v5" "docker proxy-router image"
 
 run_ok docker-tag --ref-name release/v0.2.15-devshard-v5.1.0 --owner gonka-ai
-assert_eq "$(field image_tag "$got")" 0.2.15-devshard-v5 "v5.1.0 still majors to v5"
+assert_eq "$(field image_tag "$got")" 0.2.15-devshard-v5 "v5.1.0 image tag still majors to v5"
+assert_eq "$(field release_body_line "$got")" "devshardd v5.1 protocol v5.1 binary stamp v5.1.0" "v5.1.0 protocol keeps minor"
 assert_eq "$(field release_name "$got")" "Devshard Release v5.1.0" "release name keeps full leftover"
 
 run_ok docker-tag --ref-name release/v0.2.15-rc1-devshard-v5.0.0 --owner gonka-ai --registry ghcr.io
@@ -150,13 +155,13 @@ assert_eq "$(field chain_version "$got")" v0.2.16 "docker rc chain"
 assert_eq "$(field image_tag "$got")" 0.2.16-devshard-v6-rc1 "docker image tag keeps candidate"
 assert_eq "$(field release_name "$got")" "Devshard Release v6.0.0-rc1" "docker rc release name"
 assert_eq "$(field release_tag "$got")" "devshard/v6.0.0-rc1" "docker rc release tag"
-assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6 binary stamp v6.0.0-rc1 release candidate 1" "docker rc body"
+assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6.0 binary stamp v6.0.0-rc1 release candidate 1" "docker rc body"
 assert_eq "$(field image_versiond "$got")" "ghcr.io/gonka-ai/versiond:0.2.16-devshard-v6-rc1" "docker rc versiond image"
 
 run_ok docker-tag --ref-name release/v0.2.16-rc1-devshard-v6.0.0-rc2 --owner gonka-ai
 assert_eq "$(field chain_version "$got")" v0.2.16-rc1 "docker keeps chain candidate"
 assert_eq "$(field image_tag "$got")" 0.2.16-rc1-devshard-v6-rc2 "docker keeps both candidates"
-assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6 binary stamp v6.0.0-rc2 release candidate 2" "docker host candidate body"
+assert_eq "$(field release_body_line "$got")" "devshardd v6 protocol v6.0 binary stamp v6.0.0-rc2 release candidate 2" "docker host candidate body"
 
 assert_fail "short host tag has no chain version" docker-tag --ref-name release/devshard/v5.0.0 --owner gonka-ai
 assert_fail "chain tag is not docker-tag" docker-tag --ref-name release/v0.2.15 --owner gonka-ai

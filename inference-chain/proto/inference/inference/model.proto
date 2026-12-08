@@ -19,4 +19,9 @@ message Model {
   uint64 v_ram = 11;
   uint64 throughput_per_nonce = 12;
   Decimal validation_threshold = 13;
+  // devshard's seeded-sampling validation: the honest share of positions off
+  // the winner, and how far behind it the token that ends an answer may be,
+  // in logits. Unset keeps devshard's built-in value.
+  Decimal tape_flip_rate = 14;
+  Decimal tape_end_gap_limit = 15;
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -132,6 +133,72 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)
 	require.Equal(t, "tape_fail", verdict.Reason)
+}
+
+// failures is how many reads fail before one succeeds.
+type tapeModeChain struct {
+	flipRate float64
+	failures int
+	reads    int
+}
+
+func (c *tapeModeChain) GetTapeModel(uint64, string) (float64, float64, error) {
+	c.reads++
+	if c.reads <= c.failures {
+		return 0, 0, errors.New("chain unavailable")
+	}
+	return c.flipRate, 0, nil
+}
+
+// The chain's thresholds judge a model the built-in tables do not hold, are
+// read once an epoch and yield to the operator's.
+func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	chain := &tapeModeChain{flipRate: 0.05}
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "tape_fail", verdict.Reason)
+	settings, err := v.tapeSettingsOf(resolveValidationEpoch(v.phase, req.EpochID), req.Model)
+	require.NoError(t, err)
+	require.Equal(t, 0.05, settings[req.Model].FlipRate)
+	require.Equal(t, 1, chain.reads)
+
+	v, req = tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.9}})
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
+}
+
+// A failed read of the chain's thresholds is retried once. When that fails
+// too, a vote is deferred before any work, so that the validator does not vote
+// on other values than the chain's; in shadow the comparison votes as before.
+func TestValidator_TapeChainReadFailureDefersTheVote(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 1})
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "tape_fail", verdict.Reason)
+
+	engine = newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	v, req = tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 2})
+	_, err = v.Validate(context.Background(), req)
+	require.ErrorIs(t, err, devshardpkg.ErrValidationDeferred)
+	require.Zero(t, engine.replays)
+
+	v, req = tapeModeValidator(TapeShadow, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 2})
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
 }
 
 // What the tape cannot judge keeps the vote of the logprob comparison.
