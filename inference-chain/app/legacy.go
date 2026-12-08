@@ -170,7 +170,7 @@ func (app *App) registerLegacyModules(appOpts servertypes.AppOptions, wasmOpts [
 	homePath := cast.ToString(appOpts.Get(flags.FlagHome))
 	wasmDir := filepath.Join(homePath, "wasm")
 
-	// Create default node config and VM config for wasmd v0.54.2
+	// Create default node config and VM config for wasmd v0.54.11
 	nodeConfig, err := wasm.ReadNodeConfig(appOpts)
 	if err != nil {
 		//nolint:forbidigo
@@ -197,6 +197,9 @@ func (app *App) registerLegacyModules(appOpts servertypes.AppOptions, wasmOpts [
 			Stargate: wasmkeeper.AcceptListStargateQuerier(acceptedStargate, app.GRPCQueryRouter(), app.AppCodec()),
 		})
 	wasmOpts = append(wasmOpts, querierOpts)
+	// Queries are limited by the accept lists above. Messages are limited
+	// here: a contract cannot send a network-duty message.
+	wasmOpts = append(wasmOpts, wasmkeeper.WithMessageHandlerDecorator(NewNetworkDutyMessageFilter(app.AppCodec())))
 
 	availableCapabilities := strings.Join(AllCapabilities(), ",")
 	app.WasmKeeper = wasmkeeper.NewKeeper(

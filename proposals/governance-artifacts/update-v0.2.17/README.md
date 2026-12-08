@@ -1,0 +1,116 @@
+# Upgrade Proposal: v0.2.17
+
+> **Not final.** A few more changes will land on this branch before the on-chain proposal: security fixes, a dependency update, and the final MLNode image. No new features. This document will be updated with them.
+
+The v0.2.17 upgrade adds decode-based Proof of Compute as a trial, prices contract and IBC transactions, hardens BLS key generation, and fixes validation, nonce numbering, and bridge completion. Each section links to the pull request that has the details.
+
+## Decode PoC
+
+Proof of Compute measures a prefill forward pass. A host can tune for that pass while serving chat more slowly. Decode PoC measures the path chat uses: a 256-token prompt followed by 256 decode steps through the normal engine.
+
+This upgrade does not switch PoC to decode. Regular PoC and reward weights stay on prefill. The first Confirmation PoC of each epoch runs decode as a trial: the chain records commits and votes and does not cut weight.
+
+Decode parameters installed at the upgrade:
+
+| Model | Coefficient range | Relative difficulty | Distance | Target share |
+| --- | --- | --- | --- | --- |
+| MiniMax M2.7 | Fixed at 0.3024 | 1 | 0.0395 | 33.34% |
+| DeepSeek V4 Flash 0731 | 0.2012461916454 – 0.672672 | 1.925925925925 | 0.027 | 33.33% |
+| GLM 5.3 Flash | 0.810962376237 – 1.9118046315786 | 5.473684210526 | 0.017 | 33.33% |
+
+Details: [docs/gonka_poc_decode.md](https://github.com/gonka-ai/gonka/blob/upgrade-v0.2.17/docs/gonka_poc_decode.md). [#1871](https://github.com/gonka-ai/gonka/pull/1871) by @vbgd0, from [#1743](https://github.com/gonka-ai/gonka/pull/1743). GLM presets: [#2138](https://github.com/gonka-ai/gonka/pull/2138) by @vbgd0.
+
+## Decode PoC rollout
+
+1. **This proposal.** Hosts vote on v0.2.17.
+2. **Upgrade to v0.2.17.** Weights stay on prefill. Decode runs as a trial in the first Confirmation PoC of each epoch.
+3. **Proposal to enforce decode PoC.** A separate governance proposal sets `poc_scheme` to decode.
+4. **Supported MLNode only.** From then on, PoC runs only on an MLNode image with decode support.
+
+- Latest MLNode: `ghcr.io/gonka-ai/mlnode:4.0.0-sigma2`, or `4.0.0-sigma2-cu12` for an NVIDIA driver older than 580. Decode does not run on pipeline-parallel presets; see [docs/mlnode-configs.md](https://github.com/gonka-ai/gonka/blob/upgrade-v0.2.17/docs/mlnode-configs.md).
+- To check decode compatibility, run this from the repository root against an MLNode that already serves the model and is not serving the network:
+
+  ```bash
+  python3 mlnode/packages/benchmarks/scripts/poc_validation/validate.py \
+    --mlnode-url http://<mlnode-host>:8080 --model <model-id> \
+    --scheme decode --skip-download --skip-deploy
+  ```
+
+  References are included for MiniMax-M2.7, DeepSeek-V4-Flash-0731, and GLM-5.3-Flash.
+
+## Nonce numbering
+
+The API numbered nonces across every node on a host, while porosity is checked per model. A model served by one node next to many nodes on another model could fail porosity. Nonces are now numbered per model and mapped back to node ids, so weights are unchanged. [#2196](https://github.com/gonka-ai/gonka/pull/2196) by @GLiberman, from [#1978](https://github.com/gonka-ai/gonka/pull/1978).
+
+## Validation admission
+
+Epoch validation had no bound on how much one participant could submit, and a second spelling of an account could be stored as another identity.
+
+- Validation rows and batch size are capped (256 rows per participant and model, 128 validations per message), and addresses are stored in canonical form. [#2072](https://github.com/gonka-ai/gonka/pull/2072)
+- A validation is stored only from a signer that has voting power for that model in the stage snapshot. Each new store-commit key costs 100,000 gas (0.0001 GNK). [#2148](https://github.com/gonka-ai/gonka/pull/2148)
+- `min_epoch_acceptance_weight` becomes a governance parameter, set to 1, the value the chain already uses. [#2207](https://github.com/gonka-ai/gonka/pull/2207)
+- Two epoch-formation rules change: the preserved-node cap uses one median node weight per participant, and a validator with no active participant gets power 0 unless guardian protection raises it. [#2072](https://github.com/gonka-ai/gonka/pull/2072)
+
+All by @GLiberman.
+
+## Contract and IBC fees
+
+Contract and IBC transactions paid no fee and could declare any gas limit. The upgrade enables these fee groups:
+
+| Fee group | Minimum gas price | Gas limit per transaction and per block |
+| --- | ---: | ---: |
+| `wasm` | 1,000 ngonka per gas | 10,000,000 |
+| `ibc` | 1,000 ngonka per gas | 10,000,000 |
+| `onboarding` | 1 ngonka per gas | none |
+| `devshard` | 1 ngonka per gas | none |
+
+A contract call costs about 0.3 to 0.6 GNK, and an IBC relay about 0.36 GNK. **IBC relayer operators must raise the Gonka gas price to at least 1,000 ngonka before the upgrade height**, or every relay transaction is rejected.
+
+Messages that skipped the fee checks are closed: a contract cannot send network-duty messages, x/group proposals are disabled, and the interchain account host accepts only `MsgSend`, `MsgTransfer`, and `MsgExecuteContract`. `MsgSettleDevshardEscrow` moves to the `devshard` fee group.
+
+[#2073](https://github.com/gonka-ai/gonka/pull/2073) and [#2218](https://github.com/gonka-ai/gonka/pull/2218) by @GLiberman.
+
+## Registration
+
+Unfunded registration is retired: `MsgSubmitNewUnfundedParticipant` returns `ErrDeprecated` and `POST /v1/participants` answers `410 Gone`. A funded account registers with `MsgSubmitNewParticipant`, which pays a one-time 500,000 gas surcharge. [#2073](https://github.com/gonka-ai/gonka/pull/2073), [#2148](https://github.com/gonka-ai/gonka/pull/2148) by @GLiberman.
+
+## BLS key generation
+
+A dealer could cancel other dealers' contributions to the group key, and a zero share could make an honest verifier's whole submission revert. Both were used against the DKG of mainnet epoch 462.
+
+- Every dealer commitment needs a proof of knowledge, and zero shares are rejected.
+- A verifier's complaints are kept when one dealer is broken.
+- The DKG quorum becomes a parameter, written as 1/2, the same as today.
+- A participant gets 3 dealer-part and 3 verification-vector attempts per epoch.
+- The group key validation signature declares enough gas for the signer that reaches the threshold ([#2384](https://github.com/gonka-ai/gonka/pull/2384)).
+
+The API builds the new proofs, so a host's API container has to run v0.2.17 before the first DKG after the upgrade. [#2336](https://github.com/gonka-ai/gonka/pull/2336) by @GLiberman.
+
+## Bridge
+
+**Inbound completion.** An inbound record needs a majority of the weight stored when the epoch formed, and that total never goes down. In epoch 418, removals after failed Confirmation PoC left the live group short of that majority, and two WGNK burns (4,000 and 1,000 GNK) stayed pending. Completion is now counted against members still in the group, with a floor of one third of the epoch-start weight. [#1958](https://github.com/gonka-ai/gonka/pull/1958) by @cyberdelamain.
+
+At the upgrade, pending records that are not trusted are voided: those of epochs 462 and 463, burned during the 2026-11-18 bridge incident, and those of epoch 312, which carry invalid receipts. A voided record pays nothing and accepts no further votes. It stays on chain and can still be queried. The upgrade then re-checks the 8 records left pending before the incident, in epochs 319, 418 and 461 (6,048.59 GNK), which complete under the new count. The full list of records is in [#2405](https://github.com/gonka-ai/gonka/pull/2405) by @GLiberman.
+
+**Mnemonic key link.** A mnemonic wallet derives different keys for Ethereum and Gonka, so it could not claim bridge credits sent to the Gonka address of its Ethereum key. `MsgRegisterBridgeKeyLink` lets the Gonka account claim them. [#2096](https://github.com/gonka-ai/gonka/pull/2096), [#2114](https://github.com/gonka-ai/gonka/pull/2114) by @GLiberman.
+
+## Other Changes
+
+- Reject a Confirmation PoC commit from a participant under a challenge opened in the same epoch. [#2206](https://github.com/gonka-ai/gonka/pull/2206) by @GLiberman.
+- Waive liquidity-pool fees only for an approved swap. [#2149](https://github.com/gonka-ai/gonka/pull/2149) by @GLiberman, from [#1957](https://github.com/gonka-ai/gonka/pull/1957).
+- Bound the PoC proof response at 64 MiB. [#1995](https://github.com/gonka-ai/gonka/pull/1995) by @cyberdelamain.
+- Refresh a spent or expiring cold-to-warm fee allowance when the ML-ops grant is re-run. [#2021](https://github.com/gonka-ai/gonka/pull/2021) by @cyberdelamain.
+- Wait for cosmovisor to stop the API after writing `upgrade-info.json`. Takes effect from the next upgrade. [#2147](https://github.com/gonka-ai/gonka/pull/2147) by @GLiberman.
+- Keep the updater's Docker connection open until a rollback is answered. [#2193](https://github.com/gonka-ai/gonka/pull/2193) by @a-kuprin.
+- Do not restart an MLNode that is compiling a structured-output grammar. [#2363](https://github.com/gonka-ai/gonka/pull/2363) by @vbgd0.
+- Default the join MLNode image to 4.0.0-sigma2. [#2086](https://github.com/gonka-ai/gonka/pull/2086) by @vbgd0.
+- Decode PoC documentation [#2063](https://github.com/gonka-ai/gonka/pull/2063) by @vbgd0, and binomial lookup table tests [#2084](https://github.com/gonka-ai/gonka/pull/2084) by @zpoken.
+
+## Contributors (sorted alphabetically)
+
+- @a-kuprin
+- @cyberdelamain
+- @GLiberman
+- @maria-mitina
+- @vbgd0
+- @zpoken

@@ -32,7 +32,6 @@ import (
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/cosmos/cosmos-sdk/crypto/ecies"
-	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	blst "github.com/supranational/blst/bindings/go"
 )
 
@@ -91,6 +90,15 @@ func (bm *BlsManager) ProcessKeyGenerationInitiated(event *chainevents.JSONRPCRe
 		return fmt.Errorf("failed to parse t_slots_degree: %w", err)
 	}
 
+	var chainID string
+	if chainIDStrs, ok := event.Result.Events["inference.bls.EventKeyGenerationInitiated.chain_id"]; ok && len(chainIDStrs) > 0 {
+		unquotedChainID, err := utils.UnquoteEventValue(chainIDStrs[0])
+		if err != nil {
+			return fmt.Errorf("failed to unquote chain_id: %w", err)
+		}
+		chainID = unquotedChainID
+	}
+
 	logging.Debug("Processing DKG key generation initiated", inferenceTypes.BLS,
 		"epochID", epochID, "totalSlots", totalSlots, "tDegree", tDegree, "dealer", bm.cosmosClient.GetAddress())
 
@@ -119,7 +127,7 @@ func (bm *BlsManager) ProcessKeyGenerationInitiated(event *chainevents.JSONRPCRe
 		"epochID", epochID, "participantCount", len(participants))
 
 	// Generate dealer part
-	dealerPart, err := bm.generateDealerPart(epochID, uint32(totalSlots), uint32(tDegree), participants)
+	dealerPart, err := bm.generateDealerPart(chainID, epochID, uint32(totalSlots), uint32(tDegree), participants)
 	if err != nil {
 		return fmt.Errorf("failed to generate dealer part: %w", err)
 	}
@@ -191,32 +199,53 @@ func (bm *BlsManager) parseParticipantsFromEvent(event *chainevents.JSONRPCRespo
 }
 
 // generateDealerPart generates the dealer's contribution to the DKG
-func (bm *BlsManager) generateDealerPart(epochID uint64, totalSlots, tDegree uint32, participants []ParticipantInfo) (*types.MsgSubmitDealerPart, error) {
+func (bm *BlsManager) generateDealerPart(chainID string, epochID uint64, totalSlots, tDegree uint32, participants []ParticipantInfo) (*types.MsgSubmitDealerPart, error) {
 	logging.Debug("Generating dealer part", inferenceTypes.BLS,
 		"epochID", epochID, "totalSlots", totalSlots, "tDegree", tDegree, "participantCount", len(participants))
 
-	// Generate secret BLS polynomial Poly_k(x) of degree tDegree
-	polynomial, err := generateRandomPolynomial(tDegree)
+	if len(participants) == 0 {
+		return nil, fmt.Errorf("epoch %d snapshot has no participants", epochID)
+	}
+
+	// Validate all participant primary and additional secp256k1 keys upfront before
+	// performing polynomial generation, G2 commitments, or share encryption.
+	allowedPubKeysByParticipant := make([][][]byte, len(participants))
+	for i, participant := range participants {
+		allowedPubKeys, err := participantAllowedPubKeys(participant)
+		if err != nil {
+			return nil, fmt.Errorf("epoch %d failed to build allowed public keys from snapshot for participant %s: %w",
+				epochID, participant.Address, err)
+		}
+		if len(allowedPubKeys) == 0 {
+			return nil, fmt.Errorf("epoch %d participant %s has no allowed public keys", epochID, participant.Address)
+		}
+		allowedPubKeysByParticipant[i] = allowedPubKeys
+	}
+
+	// Generate secret BLS polynomial Poly_k(x) of degree tDegree with non-zero constant term and non-zero slot shares
+	polynomial, err := generateNonZeroSlotPolynomial(tDegree, totalSlots)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate random polynomial: %w", err)
 	}
 
-	// Compute public commitments to coefficients (C_kj = g * a_kj, G2 points)
-	commitments := computeG2CommitmentsBlst(polynomial)
+	// Compute public commitments and a domain-separated Schnorr proof for every coefficient.
+	dealerAddress := bm.cosmosClient.GetAddress()
+	commitments := make([][]byte, len(polynomial))
+	commitmentProofs := make([]types.CommitmentKnowledgeProof, len(polynomial))
+	for i, coefficient := range polynomial {
+		commitment, proof, err := types.BuildCommitmentKnowledgeProof(chainID, epochID, dealerAddress, uint32(i), coefficient)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build commitment knowledge proof %d: %w", i, err)
+		}
+		commitments[i] = commitment
+		commitmentProofs[i] = proof
+	}
 
 	// Create encrypted shares for participants using deterministic array indexing.
 	encryptedSharesForParticipants := make([]types.EncryptedSharesForParticipant, len(participants))
 	openingRecords := make([]dealerOpeningPersistRecord, 0)
 	for i, participant := range participants {
-		// Build encryption key set from on-chain participant snapshot (primary + additional).
-		allowedPubKeys, err := participantAllowedPubKeys(participant)
-		if err != nil {
-			return nil, fmt.Errorf("failed to build allowed public keys from snapshot for participant %s: %w",
-				participant.Address, err)
-		}
-		if len(allowedPubKeys) == 0 {
-			return nil, fmt.Errorf("participant %s has no allowed public keys", participant.Address)
-		}
+		allowedPubKeys := allowedPubKeysByParticipant[i]
 
 		// Calculate number of slots for this participant
 		numSlots := participant.SlotEndIndex - participant.SlotStartIndex + 1
@@ -276,9 +305,10 @@ func (bm *BlsManager) generateDealerPart(epochID uint64, totalSlots, tDegree uin
 	}
 
 	dealerPart := &types.MsgSubmitDealerPart{
-		Creator:                        bm.cosmosClient.GetAddress(),
+		Creator:                        dealerAddress,
 		EpochId:                        epochID,
 		Commitments:                    commitments,
+		CommitmentProofs:               commitmentProofs,
 		EncryptedSharesForParticipants: encryptedSharesForParticipants,
 	}
 
@@ -304,6 +334,30 @@ func generateRandomPolynomial(degree uint32) ([]*fr.Element, error) {
 		coefficients[i] = coeff
 	}
 	return coefficients, nil
+}
+
+func generateNonZeroSlotPolynomial(degree, totalSlots uint32) ([]*fr.Element, error) {
+	const maxAttempts = 16
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		polynomial, err := generateRandomPolynomial(degree)
+		if err != nil {
+			return nil, err
+		}
+		if len(polynomial) == 0 || polynomial[0] == nil || polynomial[0].IsZero() {
+			continue
+		}
+		hasZeroSlot := false
+		for slotIndex := uint32(0); slotIndex < totalSlots; slotIndex++ {
+			if evaluatePolynomial(polynomial, slotIndex+1).IsZero() {
+				hasZeroSlot = true
+				break
+			}
+		}
+		if !hasZeroSlot {
+			return polynomial, nil
+		}
+	}
+	return nil, fmt.Errorf("failed to sample polynomial without zero constant or slot shares after %d attempts", maxAttempts)
 }
 
 // computeG2Commitments computes G2 commitments for polynomial coefficients
@@ -407,18 +461,7 @@ func encryptForParticipantWithReader(data []byte, secp256k1PubKeyBytes []byte, e
 }
 
 func parseECIESPublicKeyFromCompressed(secp256k1PubKeyBytes []byte) (*ecies.PublicKey, error) {
-	// Validate the compressed secp256k1 public key format
-	// (33 bytes: 0x02 or 0x03 + 32 bytes X)
-	if len(secp256k1PubKeyBytes) != 33 {
-		return nil, fmt.Errorf("invalid compressed secp256k1 public key format, expected 33 bytes, got %d bytes", len(secp256k1PubKeyBytes))
-	}
-	// Check for valid prefix (0x02 or 0x03)
-	if secp256k1PubKeyBytes[0] != 0x02 && secp256k1PubKeyBytes[0] != 0x03 {
-		return nil, fmt.Errorf("invalid compressed secp256k1 public key prefix, expected 0x02 or 0x03, got 0x%x", secp256k1PubKeyBytes[0])
-	}
-
-	// Use Decred secp256k1 to parse the compressed key bytes into a secp256k1.PublicKey
-	pubKey, err := secp256k1.ParsePubKey(secp256k1PubKeyBytes)
+	pubKey, err := types.ParseCompressedSecp256k1PubKey(secp256k1PubKeyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse secp256k1 public key: %w", err)
 	}
@@ -480,8 +523,8 @@ func (r *deterministicSeedReader) Read(p []byte) (int, error) {
 }
 
 func participantAllowedPubKeys(participant ParticipantInfo) ([][]byte, error) {
-	if len(participant.Secp256K1PublicKey) != 33 {
-		return nil, fmt.Errorf("invalid primary secp256k1 public key length for participant %s: %d", participant.Address, len(participant.Secp256K1PublicKey))
+	if err := types.ValidateCompressedSecp256k1PubKey(participant.Secp256K1PublicKey); err != nil {
+		return nil, fmt.Errorf("invalid primary secp256k1 public key for participant %s: %w", participant.Address, err)
 	}
 
 	allowedPubKeys := make([][]byte, 0, 1+len(participant.AllowedSecp256K1PublicKeys))
@@ -490,8 +533,8 @@ func participantAllowedPubKeys(participant ParticipantInfo) ([][]byte, error) {
 	allowedPubKeys = append(allowedPubKeys, primaryKey)
 
 	for idx, additionalKey := range participant.AllowedSecp256K1PublicKeys {
-		if len(additionalKey) != 33 {
-			return nil, fmt.Errorf("invalid additional secp256k1 public key length at index %d for participant %s: %d", idx, participant.Address, len(additionalKey))
+		if err := types.ValidateCompressedSecp256k1PubKey(additionalKey); err != nil {
+			return nil, fmt.Errorf("invalid additional secp256k1 public key at index %d for participant %s: %w", idx, participant.Address, err)
 		}
 
 		keyCopy := append([]byte(nil), additionalKey...)
