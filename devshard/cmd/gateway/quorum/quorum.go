@@ -8,8 +8,9 @@ func ExecutorSlot(nonce uint64, groupSize int) int {
 	return int(nonce % uint64(groupSize))
 }
 
-// Voteable reports whether a timeout vote on the nonce can gather more accept weight than the threshold.
-// An empty group has no executor to exclude, so the vote is left to the chain.
+// Voteable reports whether a timeout vote on the nonce can gather more accept weight than threshold,
+// the nonce's own threshold (state.StateMachine.VoteThresholdFor). An empty group has no executor to
+// exclude, so the vote is left to the chain.
 func Voteable(group []types.SlotAssignment, threshold uint32, nonce uint64) bool {
 	if len(group) == 0 {
 		return true

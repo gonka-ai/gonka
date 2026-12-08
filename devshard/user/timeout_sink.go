@@ -111,7 +111,7 @@ func (s *Session) handoffExecutionLocked(nonce uint64, rec *types.InferenceRecor
 	}
 	s.timeoutHanded[nonce] = struct{}{}
 	group := s.sm.SnapshotStateNoInferences().Group
-	s.timeoutSink.Handoff(s.escrowID, nonce, mark, group, s.sm.VoteThreshold())
+	s.timeoutSink.Handoff(s.escrowID, nonce, mark, group, s.sm.VoteThresholdFor(nonce))
 }
 
 func (s *Session) cancelTimeoutLocked(nonce uint64) {

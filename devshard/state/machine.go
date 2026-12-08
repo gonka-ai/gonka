@@ -1917,13 +1917,13 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
-// resolveChallengeTalliesLocked applies VoteThreshold to a Challenged record
-// after VotesValid / VotesInvalid changed. Caller holds sm.mu.
+// resolveChallengeTalliesLocked applies the executor's vote threshold to a
+// Challenged record after VotesValid / VotesInvalid changed. Caller holds sm.mu.
 func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *types.InferenceRecord) {
 	if rec == nil || rec.Status != types.StatusChallenged {
 		return
 	}
-	threshold := sm.state.Config.VoteThreshold
+	threshold := sm.executorVoteThresholdLocked(rec.ExecutorSlot)
 	if rec.VotesInvalid > threshold {
 		rec.Status = types.StatusInvalidated
 		hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
@@ -2037,7 +2037,10 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 
 	// Count accept votes, weighted by slots per address.
 	// One signature from a multi-slot validator counts for all its slots.
+	// Where the threshold is measured over the voters, the executor's own
+	// address is not one of them.
 	acceptCount := uint32(0)
+	executorAddr, skipExecutor := sm.executorVoterExclusionLocked(rec.ExecutorSlot)
 	seenAddrs := make(map[string]bool, len(msg.Votes))
 	for _, vote := range msg.Votes {
 		// Group membership check.
@@ -2073,13 +2076,14 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
 		}
 
-		if vote.Accept {
+		if vote.Accept && !(skipExecutor && voterAddr == executorAddr) {
 			acceptCount += sm.addressToSlotCount[voterAddr]
 		}
 	}
 
-	// VoteThreshold is frozen in state.Config at session creation (see VoteThreshold()).
-	threshold := sm.state.Config.VoteThreshold
+	// VoteThreshold is frozen in state.Config at session creation (see VoteThreshold());
+	// executorVoteThresholdLocked measures it over the slots that can vote.
+	threshold := sm.executorVoteThresholdLocked(rec.ExecutorSlot)
 	if acceptCount <= threshold {
 		return fmt.Errorf("%w: need >%d accept votes, got %d", types.ErrInsufficientVotes, threshold, acceptCount)
 	}
@@ -2109,6 +2113,7 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	}
 
 	acceptCount := uint32(0)
+	executorAddr, skipExecutor := sm.executorVoterExclusionLocked(rec.ExecutorSlot)
 	seenAddrs := make(map[string]bool, len(msg.Votes))
 	for _, vote := range msg.Votes {
 		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
@@ -2138,12 +2143,12 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
 				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
 		}
-		if vote.Accept {
+		if vote.Accept && !(skipExecutor && voterAddr == executorAddr) {
 			acceptCount += sm.addressToSlotCount[voterAddr]
 		}
 	}
 
-	threshold := sm.state.Config.VoteThreshold
+	threshold := sm.executorVoteThresholdLocked(rec.ExecutorSlot)
 	if acceptCount <= threshold {
 		return fmt.Errorf("%w: need >%d accept votes, got %d", types.ErrInsufficientVotes, threshold, acceptCount)
 	}
@@ -2526,6 +2531,56 @@ func (sm *StateMachine) GetInference(id uint64) (types.InferenceRecord, bool) {
 // VoteThreshold returns the session's vote threshold.
 func (sm *StateMachine) VoteThreshold() uint32 {
 	return sm.state.Config.VoteThreshold
+}
+
+// VoteThresholdFor returns the weight the accept votes on inferenceID must
+// exceed: a timeout, an error miss, or the verdict on a challenge. It is the
+// session's vote threshold measured over the slots that can vote on the work of
+// the nonce's executor (types.ExecutorVoteThreshold).
+func (sm *StateMachine) VoteThresholdFor(inferenceID uint64) uint32 {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if len(sm.state.Group) == 0 {
+		return sm.state.Config.VoteThreshold
+	}
+	return sm.executorVoteThresholdLocked(sm.state.Group[inferenceID%uint64(len(sm.state.Group))].SlotID)
+}
+
+// executorVoteThresholdLocked is the vote threshold for work done by
+// executorSlot. Caller holds sm.mu.
+func (sm *StateMachine) executorVoteThresholdLocked(executorSlot uint32) uint32 {
+	return sm.executorVoteThreshold(sm.state.StateRootAndProtocolVersion, sm.state.Config.VoteThreshold, executorSlot)
+}
+
+// executorVoteThreshold reads only the slot maps, which do not change after
+// construction, so the journal fold can call it without sm.mu.
+func (sm *StateMachine) executorVoteThreshold(version string, threshold, executorSlot uint32) uint32 {
+	executorSlots := sm.addressToSlotCount[sm.slotToAddress[executorSlot]]
+	return types.ExecutorVoteThreshold(version, threshold, sm.totalSlots, executorSlots)
+}
+
+// UncountedVoter returns the validator address whose accept votes on
+// inferenceID do not count toward VoteThresholdFor: from v7, the executor's
+// own. It is empty when every voter counts.
+func (sm *StateMachine) UncountedVoter(inferenceID uint64) string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if len(sm.state.Group) == 0 {
+		return ""
+	}
+	executorAddr, skip := sm.executorVoterExclusionLocked(sm.state.Group[inferenceID%uint64(len(sm.state.Group))].SlotID)
+	if !skip {
+		return ""
+	}
+	return executorAddr
+}
+
+// executorVoterExclusionLocked returns the executor's validator address and
+// whether the session leaves that address's own accept votes out of a timeout
+// or error-miss tally, as it does wherever the threshold is measured over the
+// voters. Caller holds sm.mu.
+func (sm *StateMachine) executorVoterExclusionLocked(executorSlot uint32) (string, bool) {
+	return sm.slotToAddress[executorSlot], types.ThresholdOverVoters(sm.state.StateRootAndProtocolVersion)
 }
 
 func SortedSlotIDs(group []types.SlotAssignment) []uint32 {

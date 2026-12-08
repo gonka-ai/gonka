@@ -235,7 +235,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
 	}
 	snapshot := session.SnapshotStateNoInferences()
-	if !quorum.Voteable(snapshot.Group, session.VoteThreshold(), nonce) {
+	if !quorum.Voteable(snapshot.Group, session.VoteThresholdFor(nonce), nonce) {
 		finish()
 		return nil, nil, func() {}, timeouts.Result{Outcome: timeouts.Done}, false
 	}
