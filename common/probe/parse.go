@@ -15,6 +15,11 @@ const (
 	unixMilliMax int64 = 10_000_000_000_000 // ~2286-11-20
 )
 
+// Unix ns for ~2001-09-09. A smaller nonzero value in an *_unix_ns / *-Ns
+// field is not a nanosecond wall clock: a negative "unset" sentinel, or
+// seconds or microseconds written into a nanosecond field.
+const unixNanoMin int64 = 1_000_000_000_000_000_000
+
 // pingJSON uses pointers so absent and null timestamps stay distinct from a
 // present number. A present 0 is still unset: see unixNsOrUnset.
 type pingJSON struct {
@@ -38,7 +43,7 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 			return 0, 0, false, false, fmt.Errorf("probe: parse %s: %w", HeaderServerRecvNs, perr)
 		}
 		if n, ok := unixNsOrUnset(n); ok {
-			if err := rejectMillisAsNanos(n); err != nil {
+			if err := rejectImplausibleNanos(n); err != nil {
 				return 0, 0, false, false, err
 			}
 			recv, hasRecv = n, true
@@ -50,7 +55,7 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 			return 0, 0, false, false, fmt.Errorf("probe: parse %s: %w", HeaderServerSendNs, perr)
 		}
 		if n, ok := unixNsOrUnset(n); ok {
-			if err := rejectMillisAsNanos(n); err != nil {
+			if err := rejectImplausibleNanos(n); err != nil {
 				return 0, 0, false, false, err
 			}
 			send, hasSend = n, true
@@ -92,10 +97,10 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 		// Partial JSON pairs are unusable for four-timestamp math.
 		return 0, 0, false, false, fmt.Errorf("probe: incomplete ping timestamp json")
 	}
-	if err := rejectMillisAsNanos(recv); err != nil {
+	if err := rejectImplausibleNanos(recv); err != nil {
 		return 0, 0, false, false, err
 	}
-	if err := rejectMillisAsNanos(send); err != nil {
+	if err := rejectImplausibleNanos(send); err != nil {
 		return 0, 0, false, false, err
 	}
 	if send < recv {
@@ -107,6 +112,16 @@ func parsePingTimestamps(h http.Header, body []byte) (recv, send int64, hasRecv,
 func rejectMillisAsNanos(v int64) error {
 	if v >= unixMilliMin && v <= unixMilliMax {
 		return fmt.Errorf("probe: timestamp %d looks like unix milliseconds in a nanosecond field", v)
+	}
+	return nil
+}
+
+func rejectImplausibleNanos(v int64) error {
+	if err := rejectMillisAsNanos(v); err != nil {
+		return err
+	}
+	if v < unixNanoMin {
+		return fmt.Errorf("probe: timestamp %d is not a unix nanosecond wall clock", v)
 	}
 	return nil
 }
