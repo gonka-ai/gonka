@@ -3,9 +3,15 @@ package v0_2_17
 import (
 	"context"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
+
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
+
+// mainnetChainID is the only chain whose epoch numbers below name the
+// untrusted records.
+const mainnetChainID = "gonka-mainnet"
 
 // Epochs whose pending inbound records are voided at this upgrade.
 //
@@ -27,8 +33,13 @@ const (
 
 // voidUntrustedBridgeTransactions must run before BackfillBridgePendingIndex.
 // Records it voids are never indexed, so the re-check that follows completes
-// only the records left pending before the incident.
+// only the records left pending before the incident. Other chains are left
+// alone: the same epoch numbers name different records there.
 func voidUntrustedBridgeTransactions(ctx context.Context, k keeper.Keeper) error {
+	if chainID := sdk.UnwrapSDKContext(ctx).ChainID(); chainID != mainnetChainID {
+		k.LogInfo("bridge void skipped off mainnet", types.Upgrades, "chain_id", chainID)
+		return nil
+	}
 	incident, err := k.VoidPendingBridgeTransactions(ctx, bridgeIncidentEpochs, bridgeIncidentVoidReason)
 	if err != nil {
 		return err

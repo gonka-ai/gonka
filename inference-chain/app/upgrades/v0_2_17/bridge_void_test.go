@@ -2,6 +2,7 @@ package v0_2_17
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"cosmossdk.io/collections"
@@ -18,6 +19,7 @@ import (
 // the backfill and the EndBlock re-check.
 func TestVoidUntrustedBridgeTransactions_BeforeBackfill(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithChainID(mainnetChainID)
 
 	type seed struct {
 		epoch  uint64
@@ -117,6 +119,73 @@ func TestVoidUntrustedBridgeTransactions_BeforeBackfill(t *testing.T) {
 	again, err := k.VoidPendingBridgeTransactions(ctx, bridgeIncidentEpochs, bridgeIncidentVoidReason)
 	require.NoError(t, err)
 	require.Zero(t, again)
+}
+
+// The epoch numbers name the untrusted records only on mainnet. On any
+// other chain the step voids nothing and the backfill queues every record.
+func TestVoidUntrustedBridgeTransactions_NoOpOffMainnet(t *testing.T) {
+	for _, chainID := range []string{"gonka-testnet", ""} {
+		k, ctx := keepertest.InferenceKeeper(t)
+		ctx = ctx.WithChainID(chainID)
+		for _, epoch := range []uint64{312, 462, 463} {
+			k.SetBridgeTransaction(ctx, pendingBridgeRecord(epoch, "2644"+strconv.FormatUint(epoch, 10)))
+		}
+
+		require.NoError(t, voidUntrustedBridgeTransactions(ctx, k))
+		for _, tx := range storedBridgeRecords(t, ctx, k) {
+			require.Equal(t, types.BridgeTransactionStatus_BRIDGE_PENDING, tx.Status, "chain %q epoch %d", chainID, tx.EpochIndex)
+		}
+		n, err := k.BackfillBridgePendingIndex(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 3, n, "chain %q", chainID)
+	}
+}
+
+// A record that keeps its voters inline in the stored value, as records
+// written before the per-validator sub-keys did, keeps them when voided.
+func TestVoidPendingBridgeTransactions_KeepsInlineVoters(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithChainID(mainnetChainID)
+	k.SetBridgeTransaction(ctx, pendingBridgeRecord(462, "26443657"))
+
+	// SetBridgeTransaction moves voters to sub-keys. Write the legacy shape directly.
+	inline := []string{"gonka1kx9mca3xm8u8ypzfuhmxey66u0ufxhs7nm6wc5", "gonka18w0ph530r2g9jr50mw2jlh88gwypdylrwllahj"}
+	it, err := k.BridgeTransactionsMap.Iterate(ctx, nil)
+	require.NoError(t, err)
+	kvs, err := it.KeyValues()
+	it.Close()
+	require.NoError(t, err)
+	require.Len(t, kvs, 1)
+	legacy := kvs[0].Value
+	legacy.Validators = inline
+	require.NoError(t, k.BridgeTransactionsMap.Set(ctx, kvs[0].Key, legacy))
+
+	require.NoError(t, voidUntrustedBridgeTransactions(ctx, k))
+
+	stored, err := k.BridgeTransactionsMap.Get(ctx, kvs[0].Key)
+	require.NoError(t, err)
+	require.Equal(t, types.BridgeTransactionStatus_BRIDGE_VOIDED, stored.Status)
+	require.Equal(t, inline, stored.Validators)
+	require.Equal(t, legacy.TotalValidationPower, stored.TotalValidationPower)
+}
+
+func pendingBridgeRecord(epoch uint64, block string) *types.BridgeTransaction {
+	return &types.BridgeTransaction{
+		ChainId: "ethereum", ContractAddress: "0x972a7a92d92796a98801a8818bcf91f1648f2f68",
+		OwnerAddress: "gonka18w0ph530r2g9jr50mw2jlh88gwypdylrwllahj", Amount: "1000000000",
+		BlockNumber: block, ReceiptIndex: "1", ReceiptsRoot: "0xroot",
+		EpochIndex: epoch, Status: types.BridgeTransactionStatus_BRIDGE_PENDING, TotalValidationPower: 100,
+	}
+}
+
+func storedBridgeRecords(t *testing.T, ctx context.Context, k keeper.Keeper) []types.BridgeTransaction {
+	t.Helper()
+	it, err := k.BridgeTransactionsMap.Iterate(ctx, nil)
+	require.NoError(t, err)
+	defer it.Close()
+	values, err := it.Values()
+	require.NoError(t, err)
+	return values
 }
 
 func pendingIndexCount(t *testing.T, ctx context.Context, k keeper.Keeper, epoch uint64) int {

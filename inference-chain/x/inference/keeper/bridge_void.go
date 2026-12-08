@@ -50,9 +50,10 @@ func (k Keeper) VoidPendingBridgeTransactions(ctx context.Context, epochs []uint
 		if err != nil {
 			return n, fmt.Errorf("bridge transaction %q: build key: %w", tx.Id, err)
 		}
+		// Only the status changes. Voters a legacy record keeps inline stay
+		// with it; sub-keyed voters are not touched.
 		tx.Id = id
 		tx.Status = types.BridgeTransactionStatus_BRIDGE_VOIDED
-		tx.Validators = nil
 		if err := k.BridgeTransactionsMap.Set(ctx, key, tx); err != nil {
 			return n, fmt.Errorf("bridge transaction %q: store voided status: %w", id, err)
 		}
