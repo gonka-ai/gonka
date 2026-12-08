@@ -24,3 +24,18 @@ func TestMsgServer_RegisterModel_Permissions(t *testing.T) {
 	err = keeper.CheckPermission(ms, wctx, ok, keeper.GovernancePermission)
 	require.NoError(t, err)
 }
+
+func TestMsgServer_RegisterModel_StoresTapeThresholds(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	flipRate, endGapLimit := &types.Decimal{Value: 5, Exponent: -2}, &types.Decimal{Value: 12, Exponent: 0}
+
+	_, err := ms.RegisterModel(ctx, &types.MsgRegisterModel{
+		Authority: k.GetAuthority(), Id: "model", TapeFlipRate: flipRate, TapeEndGapLimit: endGapLimit,
+	})
+	require.NoError(t, err)
+
+	model, found := k.GetGovernanceModel(ctx, "model")
+	require.True(t, found)
+	require.Equal(t, flipRate, model.TapeFlipRate)
+	require.Equal(t, endGapLimit, model.TapeEndGapLimit)
+}

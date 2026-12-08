@@ -26,8 +26,10 @@ func (msg *MsgRegisterModel) ValidateBasic() error {
 	if err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid proposedBy address (%s)", err)
 	}
-	if err := msg.ValidationThreshold.Validate(); err != nil {
-		return err
+	for _, d := range []*Decimal{msg.ValidationThreshold, msg.TapeFlipRate, msg.TapeEndGapLimit} {
+		if err := d.Validate(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
