@@ -107,10 +107,12 @@ func CreateUpgradeHandler(
 			k.LogInfo("bridge pending backfill", types.Upgrades, "records", n)
 		}
 
-		// This binary ships wasmd v0.54.11 and wasmvm v2.2.10, which also selects
-		// ibc-go v8.8.0. Wasm ConsensusVersion stays 4 and ibc stays 6, so
-		// RunMigrations does not touch that state. Reply call-depth limiting,
-		// pin/unpin gas, and stricter ICA ProtoJSON checks take effect here.
+		// This binary ships wasmd v0.54.12 and wasmvm v2.2.11, which also selects
+		// ibc-go v8.8.0 and CometBFT v0.38.27. Wasm ConsensusVersion stays 4 and
+		// ibc stays 6, so RunMigrations does not touch that state. Reply
+		// call-depth limiting, pin/unpin gas, stricter ICA ProtoJSON checks, and
+		// rejection of contract messages with duplicate JSON keys or unpaired
+		// surrogates take effect here.
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
 			return toVM, err

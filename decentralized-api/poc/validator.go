@@ -1162,13 +1162,15 @@ func (v *OffChainValidator) getSamplingBlockHash(epochState *chainphase.EpochSta
 		return ""
 	}
 
-	block, err := client.Block(context.Background(), &freshBlockHeight)
+	// Header, not Block: the hash comes from the header alone, and /block makes
+	// the node load and send every transaction in it.
+	res, err := client.Header(context.Background(), &freshBlockHeight)
 	if err != nil {
-		logging.Error("OffChainValidator: failed to get block", types.PoC, "height", freshBlockHeight, "error", err)
+		logging.Error("OffChainValidator: failed to get block header", types.PoC, "height", freshBlockHeight, "error", err)
 		return ""
 	}
 
-	return block.Block.Hash().String()
+	return res.Header.Hash().String()
 }
 
 func (v *OffChainValidator) PrepareValidationNodes() {
