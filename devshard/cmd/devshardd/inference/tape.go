@@ -27,6 +27,53 @@ type TapeSettings = commonvalidation.TapeSettings
 // SetTapeSettings replaces the built-in table's entries with the operator's.
 func (v *Validator) SetTapeSettings(settings TapeSettings) { v.tapeSettings = settings }
 
+// TapeChain reads the tape thresholds the chain carries in a model's record
+// for an epoch; zero where it carries none.
+type TapeChain interface {
+	GetTapeModel(epochID uint64, modelID string) (flipRate, endGapLimit float64, err error)
+}
+
+// SetTapeChain puts the chain's thresholds of a model under the operator's
+// settings and over the built-in table.
+func (v *Validator) SetTapeChain(chain TapeChain) { v.tapeChain = chain }
+
+// tapeSettingsOf layers the operator's settings of the model over the chain's.
+// The chain's record of an epoch does not change, so it is read once.
+func (v *Validator) tapeSettingsOf(epochID uint64, model string) TapeSettings {
+	own := v.tapeSettings[model]
+	if v.tapeChain == nil || (own.FlipRate > 0 && own.EndGapLimit > 0) {
+		return v.tapeSettings
+	}
+	key := thresholdCacheKey{epochID: epochID, model: model}
+	chain, ok := v.tapeChainModels.Load(key)
+	if !ok {
+		flipRate, endGapLimit, err := v.tapeChain.GetTapeModel(epochID, model)
+		if err != nil {
+			logging.Warn("tape thresholds not read from the chain", "subsystem", "validation", "model", model, "epoch", epochID, "error", err)
+			return v.tapeSettings
+		}
+		if flipRate >= 1 {
+			flipRate = 0
+		}
+		chain = commonvalidation.TapeModel{FlipRate: flipRate, EndGapLimit: endGapLimit}
+		v.tapeChainModels.Store(key, chain)
+	}
+	merged := chain.(commonvalidation.TapeModel)
+	if own.FlipRate > 0 {
+		merged.FlipRate = own.FlipRate
+	}
+	if own.EndGapLimit > 0 {
+		merged.EndGapLimit = own.EndGapLimit
+	}
+	settings := TapeSettings{model: merged}
+	for name, other := range v.tapeSettings {
+		if name != model {
+			settings[name] = other
+		}
+	}
+	return settings
+}
+
 // judgeTape scores the answer on its tape from the replay the logprob
 // comparison made, which costs the ML node nothing, and logs what it finds
 // beside the comparison's verdict. In TapeVote the tape's verdict replaces the
@@ -46,7 +93,8 @@ func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, inferenceID strin
 		logging.Info("tape validation", append(fields, "voted", verdict.Valid)...)
 	}()
 
-	tape, err := commonvalidation.TapeOfReplay(v.tapeSettings, inferenceID, promptPayload, responsePayload,
+	settings := v.tapeSettingsOf(resolveValidationEpoch(v.phase, req.EpochID), req.Model)
+	tape, err := commonvalidation.TapeOfReplay(settings, inferenceID, promptPayload, responsePayload,
 		result.GetValidationResponseBytes(), logprobsMode)
 	if err != nil {
 		fields = append(fields, "tape", "unjudged", "cause", err.Error())

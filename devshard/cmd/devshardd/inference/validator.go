@@ -55,6 +55,8 @@ type Validator struct {
 	voteFalseOnFetchFailure bool
 	tapeMode                string
 	tapeSettings            TapeSettings
+	tapeChain               TapeChain
+	tapeChainModels         sync.Map
 	payloadHTTPClient       *http.Client
 	payloadSigner           signing.Signer
 	rpcEndpoints            transport.EndpointSet

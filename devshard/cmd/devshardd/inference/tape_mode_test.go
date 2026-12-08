@@ -134,6 +134,39 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	require.Equal(t, "tape_fail", verdict.Reason)
 }
 
+type tapeModeChain struct {
+	flipRate float64
+	reads    int
+}
+
+func (c *tapeModeChain) GetTapeModel(uint64, string) (float64, float64, error) {
+	c.reads++
+	return c.flipRate, 0, nil
+}
+
+// The chain's thresholds judge a model the built-in tables do not hold, are
+// read once an epoch and yield to the operator's.
+func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	chain := &tapeModeChain{flipRate: 0.05}
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "tape_fail", verdict.Reason)
+	settings := v.tapeSettingsOf(resolveValidationEpoch(v.phase, req.EpochID), req.Model)
+	require.Equal(t, 0.05, settings[req.Model].FlipRate)
+	require.Equal(t, 1, chain.reads)
+
+	v, req = tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.9}})
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
+}
+
 // What the tape cannot judge keeps the vote of the logprob comparison.
 func TestValidator_TapeVoteKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
