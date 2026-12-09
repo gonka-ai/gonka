@@ -47,9 +47,9 @@ mismatch when its claimed margin exceeds `dist_threshold` (the decode tau).
 The throughput phase mines the decode scheme. Shipped:
 
 ```
-deepseek-ai-deepseek-v4-flash-0731-decode.json  (1xB300 tp=1 FP8; 200 nonces; tau 0.05)
-minimaxai-minimax-m2.7-decode.json              (2xH200 tp=2 triton; 200 nonces; tau 0.05)
-zai-org-glm-5.3-flash-decode.json               (2xB300 tp=2; 200 nonces; tau 0.025)
+deepseek-ai-deepseek-v4-flash-0731-decode.json  (2xB200 tp=2 FP8; 200 nonces; tau 0.05)
+minimaxai-minimax-m2.7-decode.json              (2xB200 tp=2 triton; 200 nonces; tau 0.05)
+zai-org-glm-5.3-flash-decode.json               (4xB200 tp=4; 200 nonces; tau 0.025)
 ```
 
 Each is one validation request of 200 nonces, the sample the chain
