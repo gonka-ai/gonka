@@ -2,7 +2,7 @@
 
 Status: implemented in devshard v6.1 with a novel inference validation mechanism, which exploits the math behind LLM token sampling.
 
-Original concept: Arip Asadulaev ([github.com/machinestein](https://github.com/machinestein)), Generated Computers.
+Original concept: Arip Asadulaev ([github.com/machinestein](https://github.com/machinestein)), Generated Computers. We are very grateful to him for it.
 
 ## 1. What it is
 
