@@ -17,7 +17,7 @@ func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgR
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 
 	// Phase, deadline, and the participant list live on the base record. The
-	// complaints are loaded after the sender is known to be the dealer.
+	// complaints are read per sub-key after the sender is known to be the dealer.
 	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
@@ -44,11 +44,6 @@ func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgR
 		return nil, status.Error(codes.PermissionDenied, fmt.Sprintf("address %s is not dealer index %d for epoch %d", msg.Creator, msg.DealerIndex, msg.EpochId))
 	}
 
-	epochBLSData, err = ms.loadEpochBLSDataSubKeys(sdkCtx, msg.EpochId, epochBLSData)
-	if err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
-	}
-
 	if len(msg.Responses) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "responses must be non-empty")
 	}
@@ -64,18 +59,25 @@ func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgR
 			return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("response_opening_material must be exactly %d bytes", dkgOpeningSeedLen))
 		}
 
-		complaintIndex := -1
-		for i, complaint := range epochBLSData.DealerComplaints {
-			if complaint.DealerIndex == msg.DealerIndex && complaint.ComplainerIndex == response.ComplainerIndex {
-				complaintIndex = i
-				break
+		stored, err := ms.GetDealerComplaint(sdkCtx, msg.EpochId, msg.DealerIndex, response.ComplainerIndex)
+		if err != nil {
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to read dealer complaint for dealer %d and complainer %d in epoch %d: %v", msg.DealerIndex, response.ComplainerIndex, msg.EpochId, err))
+		}
+		if stored == nil {
+			// Legacy records may still carry complaints inline in the base struct.
+			for i := range epochBLSData.DealerComplaints {
+				c := epochBLSData.DealerComplaints[i]
+				if c.DealerIndex == msg.DealerIndex && c.ComplainerIndex == response.ComplainerIndex {
+					stored = &c
+					break
+				}
 			}
 		}
-		if complaintIndex == -1 {
+		if stored == nil {
 			return nil, status.Error(codes.NotFound, fmt.Sprintf("complaint not found for dealer %d and complainer %d in epoch %d", msg.DealerIndex, response.ComplainerIndex, msg.EpochId))
 		}
 
-		complaint := epochBLSData.DealerComplaints[complaintIndex]
+		complaint := *stored
 		if complaint.ResponseSubmitted {
 			return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("response already submitted for dealer %d and complainer %d in epoch %d", msg.DealerIndex, response.ComplainerIndex, msg.EpochId))
 		}
@@ -83,7 +85,6 @@ func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgR
 		complaint.ResponseSubmitted = true
 		complaint.ResponseShareBytes = response.ResponseShareBytes
 		complaint.ResponseOpeningMaterial = response.ResponseOpeningMaterial
-		epochBLSData.DealerComplaints[complaintIndex] = complaint
 
 		// Per-complaint sub-key write; base struct has no changes to persist.
 		if err := ms.SetDealerComplaint(sdkCtx, msg.EpochId, &complaint); err != nil {

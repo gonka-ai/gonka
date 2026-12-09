@@ -147,6 +147,8 @@ var (
 	// 114, 115, and 117-119 are taken by v0.2.17.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	ParamsKey            = []byte("p_inference")
+
+	ReputationAggregatesPrefix = collections.NewPrefix(145)
 )
 
 func KeyPrefix(p string) []byte {
@@ -169,4 +171,6 @@ var (
 	// Per-block declared gas already reserved for one capped fee group.
 	// The transient store drops this at commit.
 	TransientFeeGroupGasPrefix = collections.NewPrefix(6)
+	// TransientTxCounterKey holds the app ante's tx position in the block (wasm env.transaction.index).
+	TransientTxCounterKey = collections.NewPrefix(7)
 )
