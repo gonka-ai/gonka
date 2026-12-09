@@ -1,6 +1,6 @@
 # Devshard v6.1: seeded-sampling validation (the tape)
 
-The original concept was proposed by Arip Asadulaev (github.com/machinestein), Generated Computers. We are very grateful to him for it.
+The original concept was proposed by Arip Asadulaev ([@machinestein](https://github.com/machinestein)), Generated Computers. We are very grateful to him for it.
 
 This proposal keeps v6 as the primary devshard version and adds v6.1 as an experimental version that can be used in parallel with v6. The v4 line (v4.1, v4.2) are removed from the approved versions.
 
