@@ -137,7 +137,7 @@ export KEYRING_BACKEND="file"
 
 # ML node image — pin for Ampere/CUDA 12.9 hosts (e.g. filfox RTX 3090).
 # Default compose may point at a newer CUDA 13 tag that will not run on this GPU.
-export MLNODE_IMAGE="ghcr.io/gonka-ai/mlnode:4.0.0-sigma2"
+export MLNODE_IMAGE="ghcr.io/gonka-ai/mlnode:4.0.0-sigma3@sha256:ce449de9545b55a8c55d495eaa512beebb72cd29478d4f4b672a1c231ce89d1f"
 
 # Observability (docs/observability/observability-overview.md)
 # Jaeger and Grafana UIs are disabled by default. Set credentials below first,
@@ -589,7 +589,7 @@ set -a && source ./config.env && set +a
 - [ ] Participant registered (cold key); ML ops permissions granted cold → warm (step 15)
 - [ ] No repeating `insufficient fee` in `docker logs api` (API binary matches chain fee rules)
 - [ ] Weights in `HF_HOME`; vLLM serves chosen model
-- [ ] `MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma2` (Ampere/CUDA 12.9 hosts)
+- [ ] `MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma3@sha256:ce449de9545b55a8c55d495eaa512beebb72cd29478d4f4b672a1c231ce89d1f` (Ampere/CUDA 12.9 hosts)
 ---
 
 
