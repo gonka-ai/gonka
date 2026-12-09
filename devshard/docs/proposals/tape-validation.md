@@ -2,6 +2,8 @@
 
 Status: implemented in devshard v6.1 with a novel inference validation mechanism, which exploits the math behind LLM token sampling.
 
+Original concept: Arip Asadulaev ([github.com/machinestein](https://github.com/machinestein)), Generated Computers.
+
 ## 1. What it is
 
 The tape checks whether the tokens in an answer are consistent with sampling from the expected model using the seed devshard pins for the request. In v6.1 it casts the validation vote in place of the logprob distance.
