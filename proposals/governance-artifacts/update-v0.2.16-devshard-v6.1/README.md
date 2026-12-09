@@ -1,5 +1,7 @@
 # Devshard v6.1: seeded-sampling validation (the tape)
 
+The original concept was proposed by Arip Asadulaev (github.com/machinestein), Generated Computers. We are very grateful to him for it.
+
 This proposal keeps v6 as the primary devshard version and adds v6.1 as an experimental version that can be used in parallel with v6. The v4 line (v4.1, v4.2) are removed from the approved versions.
 
 [PR #2273](https://github.com/gonka-ai/gonka/pull/2273) merged into `devshard-0.2.x-v6.1.0`. The [v6.1.0 release](https://github.com/gonka-ai/gonka/releases/tag/devshard/v6.1.0) was built from tag `release/devshard/v6.1.0` with protocol version `v6.1` and binary version `v6.1.0`.
