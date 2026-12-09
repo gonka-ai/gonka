@@ -27,6 +27,7 @@ Details: [docs/gonka_poc_decode.md](https://github.com/gonka-ai/gonka/blob/upgra
 3. **Proposal to enforce decode PoC.** A separate governance proposal sets `poc_scheme` to decode.
 4. **Supported MLNode only.** From then on, PoC runs only on an MLNode image with decode support.
 
+- Latest MLNode: `ghcr.io/gonka-ai/mlnode:4.0.0-sigma5`, or `4.0.0-sigma5-cu12` for an NVIDIA driver older than 580.
 - In-place MLNode update: [to be finalized before proposal]
 - To check decode compatibility, run this from the repository root against an MLNode that already serves the model and is not serving the network:
 
@@ -124,7 +125,7 @@ v0.2.16-post4 and v0.2.16-post5 were patch releases distributed to hosts ahead o
 - Wait for cosmovisor to stop the API after writing `upgrade-info.json`. Takes effect from the next upgrade. [#2147](https://github.com/gonka-ai/gonka/pull/2147) by @GLiberman.
 - Keep the updater's Docker connection open until a rollback is answered. [#2193](https://github.com/gonka-ai/gonka/pull/2193) by @a-kuprin.
 - Do not restart an MLNode that is compiling a structured-output grammar. [#2363](https://github.com/gonka-ai/gonka/pull/2363) by @vbgd0.
-- Default the join MLNode image to 4.0.0-sigma2. [#2086](https://github.com/gonka-ai/gonka/pull/2086) by @vbgd0.
+- Default the join MLNode image to 4.0.0-sigma5. [#2086](https://github.com/gonka-ai/gonka/pull/2086), [#2416](https://github.com/gonka-ai/gonka/pull/2416) by @vbgd0.
 - Keep only the FP8 max presets for DeepSeek-V4-Flash in the join configs. [#2337](https://github.com/gonka-ai/gonka/pull/2337) by @vbgd0.
 - Security fixes and dependency updates from v0.2.16-post4/post5 and the December 5 releases (see Security fixes). [#2414](https://github.com/gonka-ai/gonka/pull/2414) by @GLiberman.
 - Decode PoC documentation [#2063](https://github.com/gonka-ai/gonka/pull/2063) by @vbgd0, and binomial lookup table tests [#2084](https://github.com/gonka-ai/gonka/pull/2084) by @zpoken.
