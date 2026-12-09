@@ -216,8 +216,10 @@ http.server.ThreadingHTTPServer(("", 9100), Handler).serve_forever()
 PY
 # The release model runs the image as it is, so the stub is the image's
 # command; the pre-v5 files pick the same image with explicit commands.
+# The base is pinned: Alpine 3.25 has no postgresql16-client (the client of the
+# postgres:16-alpine server), and python:3.12-alpine moved to 3.25 on 2026-12-08.
 cat >"$tmpdir/stub/Dockerfile" <<'EOF'
-FROM python:3.12-alpine
+FROM python:3.12-alpine3.24
 RUN apk add --no-cache postgresql16-client
 COPY versiond.py catalog.py /stub/
 CMD ["python3", "/stub/versiond.py"]
