@@ -101,17 +101,14 @@ The comparison's verdict stands when the tape cannot judge an answer:
 Catches:
 
 - sampling under another seed, or without the seed;
-- another model: other weights, pruning;
+- another model: other weights, pruning, heavier quantization;
 - answers cut short.
 
 Does not catch:
 
 - **very short answers** — at a share of 0.08 an answer of one token always passes, and one of ten tokens passes with three flips;
-- a 4-bit quantization of DeepSeek, MiniMax or GLM at the shipped shares: 0–5 % of answers in our runs;
 - an answer cut at a position where its end token happens to be within the end limit;
 - anything in §4.6, which keeps the comparison's verdict.
-
-Speculative decoding on an executor puts its answers off the seed's sampling, so they are flagged though the weights are honest.
 
 Each answer is judged on its own, so the other hosts of a challenge recompute the vote from the answer alone.
 
@@ -225,7 +222,7 @@ Other open points:
 
 - **Card layout of the noise.** The validator keeps the full launch's layout. A card with fewer resident blocks (H20 for MiniMax-M2.7: 624 of 782) samples about 20 % of the vocabulary on other noise; in a reviewer's measurement the honest share of such hosts moves from 6.2–6.8 % to up to 8.0 % (Arabic text), which is equal to `p0` and so still inside the bound. Deriving the stride from the resident block count would fix it on the validator, but makes the stride a table of cards that every validator has to ship, and the validator cannot know which card answered — so the layout stays one and the difference is carried by the calibration. The clean fix is card-independent noise in the executor's sampler, outside this check.
 - **GLM-5.3-Flash on 8×H200**: see the table in §4.4; unexplained, about 10 % of their answers are flagged.
-- **The end limit** (10 logits) was set on Qwen3-0.6B only. An answer whose stream stopped without a finish reason is judged as one that carries no end token, and fails.
+- **The end limit** (10 logits) was set on Qwen3-0.6B only. An answer whose stream stopped without a finish reason is judged as one that carries no end token.
 - **Replay under concurrent load.** The fork's enforced replay could lose its place in the answer under load; fixed in the fork (gonka-ai/vllm#132, "index the enforced token by the request's output position"). Without it the replay returns other tokens and the tape abstains.
 - **Thresholds on chain.** devshard reads the shares from the model's record (#2409); the chain side that carries them is in review (#2408).
 - **Accumulation.** Each answer is judged on its own; accumulation over a participant's answers is left to the chain's statistics of validated and invalidated inferences.
