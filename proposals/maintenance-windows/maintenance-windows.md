@@ -138,7 +138,7 @@ Maintenance windows:
 4. Are bounded by a governance-controlled maximum duration.
 5. Must not overlap the epoch-critical PoC commit / exchange phase.
 6. Must not overlap the epoch-critical DKG phase.
-7. A participant may have at most one future scheduled maintenance window at a time.
+7. A participant can book again after the current reservation and its confirmation PoC obligations have settled, as described below.
 
 If a participant is already down, marked down, or jailed before the window begins, scheduling maintenance does not repair or alter that status. The maintenance reservation exists, but it does not undo existing protocol state.
 
@@ -250,6 +250,70 @@ During an active maintenance window:
 2. Expiry-related penalties caused by participant unavailability are waived.
 3. Participant-status degradation caused solely by maintenance-covered unavailability is suppressed.
 
+### Confirmation PoC Coverage
+
+A confirmation PoC event preserves a participant's prior confirmation weight and
+ratio when a maintenance window actually activated and overlaps any block from
+the event's generation start through its generation end, inclusive. The window
+may already be completed when the event is evaluated. Normal confirmation
+requirements still apply to windows confined to the exchange, validation or
+evaluation phases. Validator retries can tolerate temporary unavailability
+during validation, subject to the validation deadline and retry budget.
+
+The reservation must have been scheduled in a block strictly before the trigger
+block. The trigger is decided in EndBlock using randomness already available
+during that block, so reservations booked in the trigger block or later do not
+earn an exemption for that event. The trigger snapshots active and scheduled
+reservations that overlap its generation interval. Evaluation requires actual
+activation and checks generation overlap again using current epoch parameters.
+A duration change after the trigger can narrow eligibility but cannot add
+reservations to an in-flight event.
+
+When confirmation PoC triggers are enabled, cancellation is allowed only before
+`start height - (grace blocks + generation duration - 1)`. This closes
+cancellation on the earliest trigger block that can overlap the window.
+For a two-block grace period and 35 generation blocks, the last cancellable
+block is 37 blocks before maintenance begins. Reservations captured for an
+in-flight event stay locked even if governance later shortens generation or
+disables new confirmation triggers.
+
+A successful booking reserves the participant's eligibility for the next
+window. A valid cancellation returns it. When a window ends without excusing
+a confirmation duty, the participant can book again as soon as any overlapping
+round has settled. If maintenance excused a duty, booking opens only after a
+later enforced round measures the participant outside that window and meets
+the confirmation threshold on the assigned work. With no positive threshold
+configured, recovery requires a full normalized measurement of that work.
+Preserved weight and tracking-only rounds cannot restore eligibility. This
+applies across epochs, even with maintenance credit available. Pausing
+confirmation pauses outstanding assessments and the opportunity to earn back
+eligibility. Operators can check their booking status with the existing
+maintenance schedulability query.
+
+When confirmation draws are enabled, the maximum bookable duration also
+depends on the confirmation timing. With 35 generation blocks, zero exchange
+blocks, a five-block validation delay, 240 validation blocks, 120 blocks of
+retention and two grace blocks, the shortest window touching two generation
+periods lasts 368 blocks. Under a configured cap of 200, all durations through
+200 remain available. Parameter changes that would invalidate an outstanding
+booking must wait until the affected window or round clears.
+
+The current confirmation trigger uses the proposed block's hash. Its proposer
+can influence whether a draw falls inside an existing maintenance window.
+Keep `maintenance_enabled=false` on mainnet until the draw resists proposer
+bias and reservations are locked before the result becomes predictable.
+Track this activation requirement in [#2234](https://github.com/gonka-ai/gonka/issues/2234).
+
+This change must be deployed before enabling maintenance. Legacy reservations
+without a recorded scheduling height and events without a candidate snapshot
+do not establish an exemption. Networks that previously enabled maintenance
+must finish existing windows and confirmation events before upgrading, or use
+an explicit migration; the scheduling height must not be guessed.
+When upgrading from a version that already records scheduling heights, honor
+its pending reservations. In particular, drain any previously approved
+multi-round window or sequence of protected bookings before making the
+single-round guarantee effective. Already settled events are not reassessed.
+
 ### Epoch Group Membership
 
 Participants in maintenance are not removed from epoch groups and are not removed from the epoch’s structural state. The proposal intentionally keeps epoch structure stable and only changes active service expectations.
@@ -324,11 +388,11 @@ Validation should include:
 
 1. Caller is the participant or an authorized delegate via AuthZ.
 2. Duration is positive.
-3. Duration does not exceed the configured maximum.
+3. Duration satisfies the configured maximum and the single-round bound when confirmation draws are enabled.
 4. Start height satisfies the minimum scheduling lead time.
 5. Participant has enough maintenance credit.
 6. Concurrent-count and concurrent-power caps are satisfied.
-7. Reservation does not overlap another active or scheduled reservation for the same participant.
+7. The participant has completed or validly canceled the prior window and is eligible to book again.
 8. Reservation does not overlap the restricted PoC commit / exchange window.
 9. Reservation does not overlap the restricted DKG window.
 
@@ -340,7 +404,8 @@ Validation should include:
 
 1. Caller is the participant or an authorized delegate via AuthZ.
 2. Reservation is still in scheduled state.
-3. Cancellation satisfies any configured cancellation policy.
+3. Cancellation is submitted before the confirmation PoC deadline described
+   above, and the reservation is not locked by an in-flight event.
 
 Canceled windows restore the unspent maintenance credit associated with the reservation.
 

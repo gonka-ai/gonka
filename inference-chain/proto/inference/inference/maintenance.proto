@@ -18,6 +18,8 @@ enum MaintenanceTransitionType {
   MAINTENANCE_TRANSITION_TYPE_UNSPECIFIED = 0;
   MAINTENANCE_TRANSITION_TYPE_ACTIVATE   = 1;
   MAINTENANCE_TRANSITION_TYPE_COMPLETE   = 2;
+  // A disabled or expired reservation must still be refunded on retry.
+  MAINTENANCE_TRANSITION_TYPE_CANCEL     = 3;
 }
 
 // MaintenanceReservation represents a scheduled maintenance window for a participant.
@@ -29,6 +31,12 @@ message MaintenanceReservation {
   string created_by      = 5;
   MaintenanceReservationStatus status = 6;
   string activation_warning = 7;
+  // Scheduling block. A confirmation PoC only exempts reservations committed
+  // before its trigger block; zero means the scheduling height is unknown.
+  int64 created_at_block_height = 8;
+  // Set only when an on-time completion must retry. Credit suppression ends
+  // in the original completion epoch even if bookkeeping finishes later.
+  uint64 completion_retry_epoch = 9;
 }
 
 // MaintenanceState holds per-participant maintenance metadata, keyed by participant address.
@@ -47,6 +55,15 @@ message MaintenanceState {
   // fell. While the window is still active, this stays at the activation
   // epoch and the active_reservation_id check covers the in-progress epochs.
   uint64 last_maintenance_end_epoch = 6;
+  // An overlapping round still needs an authoritative settlement, even after
+  // the active reservation ends. Zero when there is no pending round.
+  int64 pending_confirmation_height = 7;
+  // Watermark for reservation settlement and restoration. Replaying a round
+  // at or before this height cannot spend or restore eligibility again.
+  int64 last_settled_confirmation_height = 8;
+  // Inclusive last block of the excused window. A nonzero value requires a
+  // later qualifying CPoC measurement outside the window before rebooking.
+  int64 excused_window_end_height = 9;
 }
 
 // MaintenanceTransition is an entry in the exact-height transition schedule for BeginBlock processing.

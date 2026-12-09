@@ -78,6 +78,16 @@ func (k Keeper) GetOrCreateMaintenanceState(ctx context.Context, participant sdk
 	return state
 }
 
+// maintenanceStateForUpdate distinguishes new participants from failed reads.
+// A failed read must never replace an existing reservation or exemption debt.
+func (k Keeper) maintenanceStateForUpdate(ctx context.Context, addr sdk.AccAddress) (types.MaintenanceState, error) {
+	state, err := k.MaintenanceStates.Get(ctx, addr)
+	if errors.Is(err, collections.ErrNotFound) {
+		return types.MaintenanceState{Participant: addr.String()}, nil
+	}
+	return state, err
+}
+
 // --- Transition Schedule ---
 
 // SetMaintenanceTransition stores a transition entry for exact block-height lookup in BeginBlock.
@@ -300,7 +310,10 @@ func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, 
 		return fmt.Errorf("invalid participant address %q: %w", participant, err)
 	}
 
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
+	state, err := k.maintenanceStateForUpdate(ctx, participantAddr)
+	if err != nil {
+		return err
+	}
 
 	// Suppress credit accrual for any epoch covered by a maintenance window.
 	// Shared with hasSignificantMissedValidations so both paths give the same
@@ -327,6 +340,14 @@ func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, 
 
 // --- Convenience: check if a participant is in active maintenance ---
 
+// A completion retry can temporarily leave the ACTIVE index and participant
+// pointer present after the booked interval. Only the booked blocks carry
+// duty exemptions. An ACTIVE record already proves activation occurred.
+func maintenanceWindowUnexpired(ctx context.Context, r types.MaintenanceReservation) bool {
+	end, err := confirmationMaintenanceEnd(r)
+	return err == nil && sdk.UnwrapSDKContext(ctx).BlockHeight() <= end
+}
+
 // IsParticipantInActiveMaintenance returns true if the participant has an active
 // maintenance window.
 //
@@ -335,7 +356,7 @@ func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, 
 // slashing exemption until its natural COMPLETE fires, even if governance
 // disables the feature mid-window. The disable flag is interpreted as
 // "no new windows" (enforced at Schedule and at ACTIVATE-on-disabled via
-// cancelScheduledReservationOnDisabled), not as a kill switch that revokes
+// cancelUnactivatedMaintenance), not as a kill switch that revokes
 // in-flight protections — that would silently punish honest validators who
 // pre-committed their downtime in good faith.
 func (k Keeper) IsParticipantInActiveMaintenance(ctx context.Context, participant sdk.AccAddress) bool {
@@ -350,7 +371,7 @@ func (k Keeper) IsParticipantInActiveMaintenance(ctx context.Context, participan
 	if !found {
 		return false
 	}
-	return r.Status == types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_ACTIVE
+	return r.Status == types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_ACTIVE && maintenanceWindowUnexpired(ctx, r)
 }
 
 // IsParticipantAddressInActiveMaintenance is a convenience wrapper that accepts
@@ -410,7 +431,9 @@ func (k Keeper) filterOutMaintenanceParticipants(ctx context.Context, members []
 func (k Keeper) CollectActiveMaintenanceAddresses(ctx context.Context) map[string]struct{} {
 	addrs := make(map[string]struct{})
 	if err := k.iterateIndexedReservations(ctx, k.MaintenanceActiveIndex, func(r types.MaintenanceReservation) {
-		addrs[r.Participant] = struct{}{}
+		if maintenanceWindowUnexpired(ctx, r) {
+			addrs[r.Participant] = struct{}{}
+		}
 	}); err != nil {
 		k.LogError("Failed to iterate active maintenance index; result may be incomplete",
 			types.Maintenance, "error", err)

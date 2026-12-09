@@ -465,11 +465,11 @@ func TestEvaluateConfirmation_SkipLoadErrorWritesNothing(t *testing.T) {
 	loadChallengeSkipTargets = func(keeper.Keeper, context.Context, uint64) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("skip store unavailable")
 	}
-	require.NoError(t, am.updateConfirmationWeights(ctx, &types.ConfirmationPoCEvent{
+	require.ErrorContains(t, am.updateConfirmationWeights(ctx, &types.ConfirmationPoCEvent{
 		EpochIndex:    2,
 		TriggerHeight: 180,
 		Phase:         types.ConfirmationPoCPhase_CONFIRMATION_POC_COMPLETED,
-	}))
+	}), "skip store unavailable")
 	requireUnchangedConfirmationWeightAndRatio(t, k, ctx)
 }
 
