@@ -125,7 +125,7 @@ v0.2.16-post4 and v0.2.16-post5 were patch releases distributed to hosts ahead o
 - Wait for cosmovisor to stop the API after writing `upgrade-info.json`. Takes effect from the next upgrade. [#2147](https://github.com/gonka-ai/gonka/pull/2147) by @GLiberman.
 - Keep the updater's Docker connection open until a rollback is answered. [#2193](https://github.com/gonka-ai/gonka/pull/2193) by @a-kuprin.
 - Do not restart an MLNode that is compiling a structured-output grammar. [#2363](https://github.com/gonka-ai/gonka/pull/2363) by @vbgd0.
-- Default the join MLNode image to 4.0.0-sigma5. [#2086](https://github.com/gonka-ai/gonka/pull/2086), [#PINPR](https://github.com/gonka-ai/gonka/pull/PINPR) by @vbgd0. Compared with 4.0.0-sigma2 it:
+- Default the join MLNode image to 4.0.0-sigma5. [#2086](https://github.com/gonka-ai/gonka/pull/2086), [#2416](https://github.com/gonka-ai/gonka/pull/2416) by @vbgd0. Compared with 4.0.0-sigma2 it:
   - counts a chat stream's reasoning tokens once at the end instead of on every chunk ([gonka-ai/vllm#125](https://github.com/gonka-ai/vllm/pull/125));
   - takes each enforced token of a validation replay by the request's output position, so a replay on a node that also serves chat no longer loses its place in the answer ([gonka-ai/vllm#132](https://github.com/gonka-ai/vllm/pull/132));
   - derives decode PoC seeds from 63-bit per-nonce bases, with routing keyed by the participant ([gonka-vllm-plugins#38](https://github.com/gonka-ai/gonka-vllm-plugins/pull/38));
