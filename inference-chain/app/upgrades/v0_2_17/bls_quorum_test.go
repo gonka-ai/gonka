@@ -66,6 +66,7 @@ func TestMigrateDKGQuorum_PartialOrInvalidUpgradeInfoRejected(t *testing.T) {
 
 	require.Error(t, MigrateDKGQuorum(ctx, k, `{"dkg_quorum_numerator":2}`))
 	require.Error(t, MigrateDKGQuorum(ctx, k, `{"dkg_quorum_numerator":1,"dkg_quorum_denominator":1}`))
+	require.Error(t, MigrateDKGQuorum(ctx, k, `{"dkg_quorum_numerator":1,"dkg_quorum_denominator":3}`))
 	require.Error(t, MigrateDKGQuorum(ctx, k, `{`))
 
 	updated, err := k.GetParams(ctx)

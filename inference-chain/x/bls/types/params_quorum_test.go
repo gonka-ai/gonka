@@ -1,6 +1,7 @@
 package types
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,12 @@ func TestDKGQuorumSlots(t *testing.T) {
 	unset.DkgQuorumDenominator = 0
 	_, err = unset.DKGQuorumSlots(100)
 	require.Error(t, err)
+
+	belowHalf := defaultParams
+	belowHalf.DkgQuorumNumerator = 1
+	belowHalf.DkgQuorumDenominator = 3
+	_, err = belowHalf.DKGQuorumSlots(100)
+	require.Error(t, err)
 }
 
 func TestDKGQuorumFractionValidation(t *testing.T) {
@@ -45,6 +52,18 @@ func TestDKGQuorumFractionValidation(t *testing.T) {
 	params.DkgQuorumNumerator = 1
 	params.DkgQuorumDenominator = 1
 	require.Error(t, params.Validate())
+
+	for _, below := range [][2]uint32{{1, 3}, {1, 100}, {49, 100}, {math.MaxUint32 / 2, math.MaxUint32}} {
+		params.DkgQuorumNumerator = below[0]
+		params.DkgQuorumDenominator = below[1]
+		require.Error(t, params.Validate(), "%d/%d is below one half", below[0], below[1])
+	}
+
+	for _, atLeastHalf := range [][2]uint32{{1, 2}, {50, 100}, {2, 3}, {math.MaxUint32/2 + 1, math.MaxUint32}} {
+		params.DkgQuorumNumerator = atLeastHalf[0]
+		params.DkgQuorumDenominator = atLeastHalf[1]
+		require.NoError(t, params.Validate(), "%d/%d is at least one half", atLeastHalf[0], atLeastHalf[1])
+	}
 }
 
 func TestMaxDealerAttemptsPerEpochValidation(t *testing.T) {

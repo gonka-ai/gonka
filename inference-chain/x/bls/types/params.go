@@ -27,7 +27,8 @@ const (
 	// DefaultDKGQuorumNumerator and DefaultDKGQuorumDenominator are the fraction
 	// written by the v0.2.17 upgrade when its info omits a quorum, and used for
 	// a new genesis. floor(slots/2)+1 is half the slots, rounded up. Governance
-	// can raise this to 2/3. A stored zero is not a quorum.
+	// can raise this to 2/3; Params.Validate refuses a lower fraction. A stored
+	// zero is not a quorum.
 	DefaultDKGQuorumNumerator   uint32 = 1
 	DefaultDKGQuorumDenominator uint32 = 2
 
@@ -303,6 +304,12 @@ func validateDKGQuorumFraction(numerator, denominator uint32) error {
 	}
 	if numerator >= denominator {
 		return fmt.Errorf("dkg_quorum_numerator (%d) must be less than dkg_quorum_denominator (%d)", numerator, denominator)
+	}
+	// Below one half, CompleteDKG can accept final dealers that own fewer slots
+	// than the t+1 needed to sign (51 of 100 at mainnet params). uint64 keeps
+	// 2*numerator from wrapping.
+	if 2*uint64(numerator) < uint64(denominator) {
+		return fmt.Errorf("dkg_quorum_numerator (%d) must be at least half of dkg_quorum_denominator (%d)", numerator, denominator)
 	}
 	return nil
 }
