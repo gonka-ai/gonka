@@ -1255,3 +1255,34 @@ func TestSourceCatchUpBatchTimeoutLetsTheNextJobRun(t *testing.T) {
 	batch.mu.Unlock()
 	require.GreaterOrEqual(t, calls, 2)
 }
+
+func TestSourceStoredEpochStarts(t *testing.T) {
+	type span struct {
+		from, to int64
+		epoch    uint64
+	}
+	cases := []struct {
+		name                        string
+		rows                        []span
+		epoch, start, previousStart uint64
+	}{
+		{name: "an earlier epoch below shows the start", rows: []span{{96, 99, 4}, {100, 104, 5}}, epoch: 5, start: 100, previousStart: 96},
+		{name: "a row without an epoch below hides the start", rows: []span{{100, 101, 0}, {102, 104, 5}}, epoch: 5},
+		{name: "no row below hides the start", rows: []span{{100, 104, 5}}, epoch: 5},
+		{name: "rows without an epoch below the previous epoch", rows: []span{{90, 94, 0}, {95, 99, 4}, {100, 104, 5}}, epoch: 5, start: 100, previousStart: 90},
+		{name: "only rows without an epoch", rows: []span{{96, 104, 0}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(WithBlockInterval(time.Second))
+			for _, r := range tc.rows {
+				for h := r.from; h <= r.to; h++ {
+					s.ObserveEpoch(hdr(h, time.UnixMilli(h*1000).UTC(), []byte{byte(h)}), OriginDAPI, true, r.epoch)
+				}
+			}
+			epoch, start, previousStart := s.StoredEpochStarts()
+			require.Equal(t, [3]uint64{tc.epoch, tc.start, tc.previousStart}, [3]uint64{epoch, start, previousStart}, "StoredEpochStarts() as (epoch, start, previousStart)")
+			require.Equal(t, EpochFloor(tc.epoch, tc.previousStart), s.StoredEpochFloor())
+		})
+	}
+}

@@ -1238,6 +1238,167 @@ func TestPoller_EpochAdvanceAfterRestartKeepsThePreviousEpoch(t *testing.T) {
 	cancel()
 }
 
+// Test flow:
+//  1. Fill the map as a restart can find it with no known start of epoch 5: heights 96..104 without an epoch, as a
+//     Comet-trusted gateway stores every row; 100..101 without an epoch (filler rows) below 102..104 of epoch 5; or
+//     96..99 of epoch 4 below 100..104 without an epoch (Comet rows that no BLOCK tagged before the stop).
+//  2. Serve BLOCK 105 of epoch 5 and BLOCK 106 of epoch 6, the first heights the poller sees after the restart.
+//  3. Assert the floor is still 0, the boot floor, and that 100..104 are still stored.
+//  4. Serve BLOCK 107 of epoch 7 and assert the floor is 106, the first height of epoch 6, and that 105 is gone.
+func TestPoller_EpochAdvanceAfterRestartWithoutAKnownStartKeepsTheBootFloor(t *testing.T) {
+	cases := []struct {
+		name string
+		fill func(src *headertime.Source)
+	}{
+		{
+			name: "comet rows",
+			fill: func(src *headertime.Source) {
+				for h := int64(96); h <= 104; h++ {
+					src.Observe(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginComet, true)
+				}
+			},
+		},
+		{
+			name: "filler rows at the start of the epoch",
+			fill: func(src *headertime.Source) {
+				for h := int64(100); h <= 101; h++ {
+					src.Observe(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginChain, false)
+				}
+				for h := int64(102); h <= 104; h++ {
+					src.ObserveEpoch(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginDAPI, true, 5)
+				}
+			},
+		},
+		{
+			name: "comet rows above the newest stored epoch",
+			fill: func(src *headertime.Source) {
+				for h := int64(96); h <= 99; h++ {
+					src.ObserveEpoch(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginDAPI, true, 4)
+				}
+				for h := int64(100); h <= 104; h++ {
+					src.Observe(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginComet, true)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := headertime.New(headertime.WithBlockInterval(time.Second))
+			tc.fill(src)
+			var nextEpoch atomic.Bool
+			srv := &fakeHostEventsServer{}
+			srv.SetHandlers(func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+				return &gen.GetHostEventsResponse{
+					Generation: 1, NextCursor: 2, SupportedKinds: blockKinds(),
+					Events: []*gen.HostEvent{
+						{
+							Seq: 1, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+							Block: &gen.BlockPayload{Height: 105, Hash: []byte{105}, HeaderTimeUnixMs: 105_000, EpochIndex: 5},
+						},
+						{
+							Seq: 2, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+							Block: &gen.BlockPayload{Height: 106, Hash: []byte{106}, HeaderTimeUnixMs: 106_000, EpochIndex: 6},
+						},
+					},
+				}, nil
+			})
+			srv.SetSticky(func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+				if !nextEpoch.Load() {
+					return &gen.GetHostEventsResponse{Unchanged: true, Generation: 1, NextCursor: 2, SupportedKinds: blockKinds()}, nil
+				}
+				return &gen.GetHostEventsResponse{
+					Generation: 1, NextCursor: 3, SupportedKinds: blockKinds(),
+					Events: []*gen.HostEvent{{
+						Seq: 3, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+						Block: &gen.BlockPayload{Height: 107, Hash: []byte{107}, HeaderTimeUnixMs: 107_000, EpochIndex: 7},
+					}},
+				}, nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go hostevents.NewPoller(hostevents.PollerConfig{
+				Config: hostevents.Config{
+					Client: dialFake(t, srv), ServerMaxWait: 20 * time.Millisecond,
+					ErrorBackoffMin: time.Millisecond, ErrorBackoffMax: 2 * time.Millisecond,
+				},
+				Source: src, BlocksVerified: true,
+			}).Run(ctx)
+			require.Eventually(t, func() bool {
+				_, ok := src.StoredAt(106)
+				return ok
+			}, 2*time.Second, 10*time.Millisecond)
+			require.Equal(t, uint64(0), src.Floor(), "Floor() = %d, want 0, the boot floor: the start of epoch 5 is not known", src.Floor())
+			for h := uint64(100); h <= 104; h++ {
+				_, stored := src.StoredAt(h)
+				require.True(t, stored, "StoredAt(%d) = false, want true: it may be in epoch current−1", h)
+			}
+			nextEpoch.Store(true)
+			require.Eventually(t, func() bool {
+				_, ok := src.StoredAt(107)
+				return ok
+			}, 2*time.Second, 10*time.Millisecond)
+			require.Equal(t, uint64(106), src.Floor(), "Floor() = %d, want 106, the first height of epoch current−1", src.Floor())
+			_, oneFive := src.StoredAt(105)
+			require.False(t, oneFive, "StoredAt(105) = true, want false: epoch 5 is older than current−1")
+			cancel()
+		})
+	}
+}
+
+// Test flow:
+//  1. Fill the map with heights 96..104 without an epoch, so the start of epoch 5 is not known after the restart.
+//  2. Serve BLOCK 105..107 of epoch 5 and BLOCK 108 of epoch 6. Assert the floor is still 0.
+//  3. Serve BLOCK 107 of epoch 5 again, as a replay would. Assert the floor is 105, the first height the window noted
+//     of epoch 5, as on devshard/v7, and that 105 and 106 are still stored.
+func TestPoller_ReplayedBlockOfThePreviousEpochStopsAtItsFirstHeight(t *testing.T) {
+	src := headertime.New(headertime.WithBlockInterval(time.Second))
+	for h := int64(96); h <= 104; h++ {
+		src.Observe(blocks.HashOnlyHeader(h, time.UnixMilli(h*1000).UTC(), "gonka-test", []byte{byte(h)}), headertime.OriginComet, true)
+	}
+	block := func(seq uint64, height int64, epoch uint64) *gen.HostEvent {
+		return &gen.HostEvent{
+			Seq: seq, Kind: gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+			Block: &gen.BlockPayload{Height: height, Hash: []byte{byte(height)}, HeaderTimeUnixMs: height * 1000, EpochIndex: epoch},
+		}
+	}
+	var replay atomic.Bool
+	srv := &fakeHostEventsServer{}
+	srv.SetHandlers(func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		return &gen.GetHostEventsResponse{
+			Generation: 1, NextCursor: 4, SupportedKinds: blockKinds(),
+			Events: []*gen.HostEvent{block(1, 105, 5), block(2, 106, 5), block(3, 107, 5), block(4, 108, 6)},
+		}, nil
+	})
+	srv.SetSticky(func(context.Context, *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		if !replay.Load() {
+			return &gen.GetHostEventsResponse{Unchanged: true, Generation: 1, NextCursor: 4, SupportedKinds: blockKinds()}, nil
+		}
+		return &gen.GetHostEventsResponse{Generation: 1, NextCursor: 5, SupportedKinds: blockKinds(), Events: []*gen.HostEvent{block(5, 107, 5)}}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hostevents.NewPoller(hostevents.PollerConfig{
+		Config: hostevents.Config{
+			Client: dialFake(t, srv), ServerMaxWait: 20 * time.Millisecond,
+			ErrorBackoffMin: time.Millisecond, ErrorBackoffMax: 2 * time.Millisecond,
+		},
+		Source: src, BlocksVerified: true,
+	}).Run(ctx)
+	require.Eventually(t, func() bool {
+		_, ok := src.StoredAt(108)
+		return ok
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, uint64(0), src.Floor(), "Floor() = %d, want 0: the start of epoch 5 is not known", src.Floor())
+	replay.Store(true)
+	require.Eventually(t, func() bool { return src.Floor() != 0 }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, uint64(105), src.Floor(), "Floor() = %d, want 105, the first height the window noted of epoch 5", src.Floor())
+	for h := uint64(105); h <= 106; h++ {
+		_, stored := src.StoredAt(h)
+		require.True(t, stored, "StoredAt(%d) = false, want true: it is in epoch current−1", h)
+	}
+	cancel()
+}
+
 func coverExactly(t *testing.T, batches [][2]int64, from, to int64) {
 	t.Helper()
 	seen := make(map[int64]bool)
