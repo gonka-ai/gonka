@@ -16,11 +16,13 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
 		process bool
+		sample  *int64
 		headers map[string]string
 		enabled bool
 		join    uint32
 	}{
 		{name: "unset header keeps the process default", process: true, enabled: true},
+		{name: "a zero sample signs no request while the process is on", process: true, sample: int64Pointer(0), enabled: false},
 		{name: "header enables a process that is off", process: false, headers: map[string]string{chatFramesHeader: "on"}, enabled: true},
 		{name: "header disables a process that is on", process: true, headers: map[string]string{chatFramesHeader: "off"}, enabled: false},
 		{name: "an unrecognized header disables this request", process: true, headers: map[string]string{chatFramesHeader: "maybe"}, enabled: false},
@@ -30,6 +32,9 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			live := newHarness(t, func(configuration *config.Config) {
 				configuration.Server.ChatFramesEnabled = testCase.process
+				if testCase.sample != nil {
+					configuration.Server.ChatFramesSamplePercent = *testCase.sample
+				}
 			})
 			if recorder := live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, testCase.headers); recorder.Code != http.StatusOK {
 				t.Fatalf("chat: got %d (%s)", recorder.Code, recorder.Body.String())
@@ -42,3 +47,38 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 		})
 	}
 }
+
+// Test flow:
+//  1. Decide frames for a process that is on, at 0%, 10%, and 100%, and for a header that turns one request off or on.
+//  2. Assert 0% keeps every request unsigned, 100% keeps every enabled request signed, and 10% follows the draw.
+//  3. Assert a header that disables is off at every draw, and a header that enables while the process is off stays on.
+//  4. Frames and the signature are the same bool, so one draw cannot sign without frames or the reverse.
+func TestChatFrameSampleKeepsFramesAndSignaturesTogether(t *testing.T) {
+	on := config.Server{ChatFramesEnabled: true, ChatFramesSamplePercent: 10}
+	for draw := 0; draw < 100; draw++ {
+		got := chatFramesForRequest(on, "", draw)
+		if got != (draw < 10) {
+			t.Fatalf("draw %d enabled=%v, want %v", draw, got, draw < 10)
+		}
+	}
+
+	none := on
+	none.ChatFramesSamplePercent = 0
+	if chatFramesForRequest(none, "", 0) {
+		t.Fatal("0% enabled a request")
+	}
+	all := on
+	all.ChatFramesSamplePercent = 100
+	if !chatFramesForRequest(all, "", 99) {
+		t.Fatal("100% dropped a request")
+	}
+	if chatFramesForRequest(on, "off", 0) {
+		t.Fatal("a disabling header was sampled back on")
+	}
+	off := config.Server{ChatFramesEnabled: false, ChatFramesSamplePercent: 0}
+	if !chatFramesForRequest(off, "on", 99) {
+		t.Fatal("a header enable while the process is off was dropped")
+	}
+}
+
+func int64Pointer(value int64) *int64 { return &value }

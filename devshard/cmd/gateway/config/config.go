@@ -22,6 +22,9 @@ type Server struct {
 	SessionRetentionEpochs     int64
 	// ChatFramesEnabled is the process default for signing chat frames. Unset environment leaves it on.
 	ChatFramesEnabled bool
+	// ChatFramesSamplePercent is how many of those enabled requests get both frames and signatures.
+	// 100 means every one. The same draw covers the frame schedule and its signature.
+	ChatFramesSamplePercent int64
 }
 
 // Chain addresses the network; a moved RPC port must be named, not derived. See README.md, "What each group holds".

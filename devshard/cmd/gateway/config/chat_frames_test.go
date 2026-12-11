@@ -26,4 +26,16 @@ func TestBuildAppliesTheChatFramesSwitch(t *testing.T) {
 	if disabled.Server.ChatFramesEnabled {
 		t.Fatal("ChatFramesEnabled = true, want the environment's false")
 	}
+	if disabled.Server.ChatFramesSamplePercent != 100 {
+		t.Fatalf("ChatFramesSamplePercent = %d, want 100 when the proportion is unset", disabled.Server.ChatFramesSamplePercent)
+	}
+
+	sample := int64(10)
+	sampled, err := Build(env.Values{ChatFramesSamplePercent: &sample}, Overrides{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if sampled.Server.ChatFramesSamplePercent != 10 {
+		t.Fatalf("ChatFramesSamplePercent = %d, want 10", sampled.Server.ChatFramesSamplePercent)
+	}
 }

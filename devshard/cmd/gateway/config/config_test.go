@@ -71,6 +71,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Server.StatsTokenizerEnabled", configuration.Server.StatsTokenizerEnabled, false},
 		{"Server.SessionRetentionEpochs", configuration.Server.SessionRetentionEpochs, int64(2)},
 		{"Server.ChatFramesEnabled", configuration.Server.ChatFramesEnabled, true},
+		{"Server.ChatFramesSamplePercent", configuration.Server.ChatFramesSamplePercent, int64(100)},
 		{"Stream.DrainTimeoutSeconds", configuration.Stream.DrainTimeoutSeconds, int64(2_400)},
 		{"Stream.ClassifyMaxAttemptBytes", configuration.Stream.ClassifyMaxAttemptBytes, int64(1_048_576)},
 		{"Stream.ClassifyMaxParticipantBytes", configuration.Stream.ClassifyMaxParticipantBytes, int64(10_485_760)},

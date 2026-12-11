@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/pprof"
 	"sync"
@@ -459,7 +460,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			MaxTokens:                    outputTokens,
 			StartedAt:                    s.now().Unix(),
 			LogprobsOptimizationOverride: logprobsOptimization,
-			ChatFramesEnabled:            chatFramesRequested(s.config.Load().Server.ChatFramesEnabled, r.Header.Get(chatFramesHeader)),
+			ChatFramesEnabled:            chatFramesForRequest(s.config.Load().Server, r.Header.Get(chatFramesHeader), rand.IntN(100)),
 			ChatFrameJoinOverride:        chatFrameJoinOverride(r.Header.Get(chatFrameJoinHeader)),
 		},
 	}, client)

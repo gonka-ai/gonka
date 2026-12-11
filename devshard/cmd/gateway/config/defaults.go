@@ -21,6 +21,7 @@ func Defaults() Config {
 			MaxConcurrentPromptCounts:  max(int64(runtime.GOMAXPROCS(0))/processorsPerPromptCount, 1),
 			SessionRetentionEpochs:     2,
 			ChatFramesEnabled:          true,
+			ChatFramesSamplePercent:    100,
 		},
 		Chain: Chain{
 			GRPCEndpoint:                "localhost:9090",
