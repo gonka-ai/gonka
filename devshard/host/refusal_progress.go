@@ -24,8 +24,12 @@ const RefusalProgressRetries = 3
 
 // RefusalVerifyBudget is one refused-timeout check. It is shorter than the
 // gateway's 3 minute VerifyTimeout, so the verifier returns before the
-// gateway gives up on the vote.
-const RefusalVerifyBudget = 2 * time.Minute
+// gateway gives up on the vote. A tip read uses RefusalQueryTimeout inside it.
+const (
+	// RefusalQueryTimeout is how long one refusal probe waits for the executor, for SessionHead and for the receipt call. Silence and a connection or response timeout are the executor's absence, and the verifier votes yes.
+	RefusalQueryTimeout = 10 * time.Second
+	RefusalVerifyBudget = 2 * time.Minute
+)
 
 // executorCallError is an executor ChallengeReceipt failure. A journal error
 // or the walk's own deadline is returned unwrapped so the caller does not
@@ -90,9 +94,12 @@ func localSendError(err error) error {
 
 // VerifyRefusedProgress is the verifier's refused-timeout check.
 // Deadline, mempool, and payload checks do not contact the executor; a rejection is final.
+// Past the refusal proof window (RefusalProofClosed) the executor is not contacted at all.
 // SessionHead nonce T selects diffs from T+1, for any root and for a tip past LatestNonce.
 // session not found starts at nonce 1. Any other answered SessionHead error sends the
-// payload and no diffs. No HTTP response accepts the timeout. An answer with no verified
+// payload and no diffs. No HTTP response accepts the timeout, and so does an answer over
+// the decode limit. Storage busy is an answered error and accepts the timeout the same
+// way: the executor showed no receipt. An answer with no verified
 // receipt rechecks the tip only when the previous root matched, and challenges from the
 // new tip, at most RefusalProgressRetries times.
 // WithColdWalk, on this verifier only, keeps one gated walk in flight per executor: a
@@ -103,8 +110,9 @@ func localSendError(err error) error {
 // Progress is a root-matched tip above the highest seen; it clears the memory. A
 // cancelled check does not spend an attempt. A walk that ends before the executor
 // answers a catch-up page does not spend one either.
-// The walk's own deadline, and a tip read that hits its own query deadline, are returned.
-// They do not accept the timeout. An answered catch-up error still sends the payload
+// A deadline while reading the local journal is returned and does not accept the timeout.
+// A deadline while sending a catch-up page is the executor not answering, and the timeout is accepted.
+// A tip read that hits its own query deadline is the same absence, and so is a receipt call that does not arrive. An answered catch-up error still sends the payload
 // before that answer is classified. A per-page tip moves the cursor only when its root
 // matches the journal.
 // unreachable reports that a probe got no HTTP response. A nil classifier treats every error
@@ -124,9 +132,17 @@ func VerifyRefusedProgress(
 	queryTimeout time.Duration,
 	verifyBudget time.Duration,
 	unreachable func(error) bool,
-) (bool, error) {
+) (accept bool, err error) {
 	requestCtx := ctx
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err != nil {
+		return false, err
+	}
+	var release func(bool)
+	ctx, release, err = beginAnswer(ctx, ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	if release != nil {
+		defer func() { finishAnswer(release, accept, err) }()
+	}
+	if err != nil {
 		return false, err
 	}
 	if unreachable == nil {
@@ -139,8 +155,14 @@ func VerifyRefusedProgress(
 		}
 		return localAccept, localErr
 	}
+	// Past the proof window the executor is not asked again: the local
+	// checks above already rejected on any receipt this verifier holds.
+	if refusalProofClosed(ev, inferenceID) {
+		logging.Info("refused timeout: proof window closed, accepting without an executor call", "inference", inferenceID)
+		return true, nil
+	}
 	if tip == nil || executorClient == nil || st.LatestNonce == 0 {
-		accept, err := verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev)
+		accept, err = verifyRefusedTimeout(ctx, st, inferenceID, rec, payload, localMempool, nil, executorClient, ingest, ev)
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -150,7 +172,7 @@ func VerifyRefusedProgress(
 		return false, errMissingRefusalJournal
 	}
 	if queryTimeout <= 0 {
-		queryTimeout = 30 * time.Second
+		queryTimeout = RefusalQueryTimeout
 	}
 	if verifyBudget <= 0 {
 		verifyBudget = RefusalVerifyBudget
@@ -183,7 +205,7 @@ func VerifyRefusedProgress(
 			return false, ctx.Err()
 		}
 		if ownProbeTimeout(ctx, probeErr, queryErr) {
-			return false, probeErr
+			return true, nil
 		}
 
 		cursor, matched, early, earlyErr := refusalCursor(st, nonce, root, queryErr, journal, unreachable)
@@ -315,7 +337,7 @@ func sessionNotFound(err error) bool {
 }
 
 // ownProbeTimeout reports that err is the deadline of a tip read whose parent
-// context is still running. That is the verifier's query budget, not a dead executor.
+// context is still running. The executor accepted the connection and did not answer.
 func ownProbeTimeout(parent context.Context, probeErr, err error) bool {
 	return err != nil && parent.Err() == nil && probeErr != nil && errors.Is(err, probeErr)
 }
@@ -342,7 +364,7 @@ func challengeAndMaybeRetry(
 		logColdUnbindable(st, inferenceID)
 		return false, nil
 	}
-	accept, done, err := classifyChallenge(outcome, err, unreachable, func() bool { return headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED) })
+	accept, done, err := classifyChallenge(outcome, err, unreachable)
 	if done {
 		return accept, err
 	}
@@ -353,20 +375,17 @@ func challengeAndMaybeRetry(
 }
 
 // classifyChallenge turns a challengeFrom result into an accept decision.
-// done is false when the caller may retry a matching root.
-func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool, deferPending func() bool) (accept bool, done bool, ret error) {
+// done is false when the caller may retry a matching root. An executor that
+// does not answer, or answers more than the decode limit, gets a yes vote at
+// once. Any other answered error, including storage busy, is judged by the
+// tip recheck, which ends in a yes unless a receipt arrives.
+func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool) (accept bool, done bool, ret error) {
 	if err != nil {
 		var call *executorCallError
 		if !errors.As(err, &call) {
 			return false, true, err
 		}
-		if errors.Is(call.err, types.ErrHeaderPending) {
-			if deferPending() {
-				return false, true, call.err
-			}
-			return true, true, nil
-		}
-		if unreachable(call.err) {
+		if errors.Is(call.err, types.ErrDecodeLimit) || unreachable(call.err) {
 			return true, true, nil
 		}
 		return false, false, nil
@@ -412,7 +431,7 @@ func refusalAfterProgress(
 			return false, ctx.Err()
 		}
 		if ownProbeTimeout(ctx, probeErr, queryErr) {
-			return false, probeErr
+			return true, nil
 		}
 		if queryErr != nil || nonce <= previous || nonce > st.LatestNonce || len(root) != 32 {
 			return true, nil
@@ -425,7 +444,7 @@ func refusalAfterProgress(
 			return true, nil
 		}
 		outcome, err := challengeOnce(ctx, st, inferenceID, rec, payload, nonce+1, executorClient, ingest, ev, tip, journal, queryTimeout, unreachable)
-		accept, done, err := classifyChallenge(outcome, err, unreachable, func() bool { return headerPendingDefers(ev, inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED) })
+		accept, done, err := classifyChallenge(outcome, err, unreachable)
 		if !done {
 			previous = nonce
 			continue
@@ -458,10 +477,10 @@ func challengeOnce(
 		return outcome, err
 	}
 	releaseColdWalk(ctx)
-	if errors.Is(catchUp.err, types.ErrHeaderPending) || unreachable(catchUp.err) {
+	if unreachable(catchUp.err) {
 		return 0, &executorCallError{err: catchUp.err}
 	}
-	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, unreachable)
+	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, queryTimeout, unreachable)
 }
 
 // challengeFrom sends [from, LatestNonce] one page at a time, then the payload.
@@ -488,7 +507,7 @@ func challengeFrom(
 ) (refusedChallenge, error) {
 	if from > st.LatestNonce {
 		releaseColdWalk(ctx)
-		return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, unreachable)
+		return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, queryTimeout, unreachable)
 	}
 	walkCtx, walkCancel := walkContext(ctx, queryTimeout)
 	defer walkCancel()
@@ -518,7 +537,7 @@ func challengeFrom(
 	if coldLeadFrom(ctx) == nil && pageFitsPayload(last, payload) {
 		page := last
 		last = nil
-		return finishPayloadWires(ctx, st.EscrowID, inferenceID, rec, payload, page, executorClient, ingest, ev, journal, unreachable)
+		return finishPayloadWires(ctx, st.EscrowID, inferenceID, rec, payload, page, executorClient, ingest, ev, journal, queryTimeout, unreachable)
 	}
 	if len(last) > 0 {
 		send, err := prepareCatchUp(walkCtx, inferenceID, &from, last, executorClient, tip, journal, st.LatestNonce, queryTimeout, unreachable)
@@ -534,7 +553,7 @@ func challengeFrom(
 		}
 	}
 	releaseColdWalk(ctx)
-	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, unreachable)
+	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, queryTimeout, unreachable)
 }
 
 // ChallengeCatchUpPreparer builds the send for one page. With a non-nil
@@ -591,6 +610,12 @@ func prepareCatchUp(
 		}
 		noteRefusalPage(err, ctx, unreachable)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return &catchUpCallError{err: err}
+			}
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return ctx.Err()
 			}
@@ -658,9 +683,10 @@ func finishPayload(
 	executor ExecutorClient,
 	ingest TxSink,
 	ev EvidenceVerifier,
+	queryTimeout time.Duration,
 	unreachable func(error) bool,
 ) (refusedChallenge, error) {
-	return finishChallengeCall(ctx, escrowID, inferenceID, rec, ingest, ev, unreachable, func(ctx context.Context) ([]byte, []*types.DevshardTx, error) {
+	return finishChallengeCall(ctx, escrowID, inferenceID, rec, ingest, ev, queryTimeout, unreachable, func(ctx context.Context) ([]byte, []*types.DevshardTx, error) {
 		return executor.ChallengeReceipt(ctx, inferenceID, payload, diffs)
 	})
 }
@@ -679,6 +705,7 @@ func finishPayloadWires(
 	ingest TxSink,
 	ev EvidenceVerifier,
 	journal RefusalJournal,
+	queryTimeout time.Duration,
 	unreachable func(error) bool,
 ) (refusedChallenge, error) {
 	sender, ok := executor.(ChallengeReceiptWireSender)
@@ -687,18 +714,35 @@ func finishPayloadWires(
 		if err != nil {
 			return 0, err
 		}
-		return finishPayload(ctx, escrowID, inferenceID, rec, payload, decoded, executor, ingest, ev, unreachable)
+		return finishPayload(ctx, escrowID, inferenceID, rec, payload, decoded, executor, ingest, ev, queryTimeout, unreachable)
 	}
 	if err := screenCatchUpPage(wires); err != nil {
 		return 0, err
 	}
 	reload := pageReload(journal, wires)
 	held := wires
-	return finishChallengeCall(ctx, escrowID, inferenceID, rec, ingest, ev, unreachable, func(ctx context.Context) ([]byte, []*types.DevshardTx, error) {
+	return finishChallengeCall(ctx, escrowID, inferenceID, rec, ingest, ev, queryTimeout, unreachable, func(ctx context.Context) ([]byte, []*types.DevshardTx, error) {
 		page := held
 		held = nil
 		return sender.ChallengeReceiptWires(ctx, inferenceID, payload, page, reload)
 	})
+}
+
+// receiptContext bounds one ChallengeReceipt. The executor has queryTimeout to return the receipt. Less time left on ctx wins.
+func receiptContext(ctx context.Context, queryTimeout time.Duration) (context.Context, context.CancelFunc) {
+	budget := queryTimeout
+	if budget <= 0 {
+		budget = RefusalQueryTimeout
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if remain := time.Until(deadline); remain < budget {
+			budget = remain
+		}
+	}
+	if budget <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 func finishChallengeCall(
@@ -708,21 +752,34 @@ func finishChallengeCall(
 	rec *types.InferenceRecord,
 	ingest TxSink,
 	ev EvidenceVerifier,
+	queryTimeout time.Duration,
 	unreachable func(error) bool,
 	call func(context.Context) ([]byte, []*types.DevshardTx, error),
 ) (refusedChallenge, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	ctx = memwatch.WithChallengeStats(ctx)
+	callCtx, cancel := receiptContext(ctx, queryTimeout)
+	defer cancel()
+	callCtx = memwatch.WithChallengeStats(callCtx)
 	outcome, err := judgeRefusedChallenge(escrowID, inferenceID, rec, ingest, ev, func() ([]byte, []*types.DevshardTx, error) {
-		return call(ctx)
+		return call(callCtx)
 	})
 	if local := localSendError(err); local != nil {
 		return 0, local
 	}
 	noteRefusalPage(err, nil, unreachable)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || (ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled)) {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return 0, err
+		}
+		// The receipt call's own deadline is the executor not answering. The parent verify budget expiring on that same call is the same absence.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, &executorCallError{err: err}
+		}
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return 0, ctx.Err()
 		}
@@ -783,7 +840,7 @@ func walkContext(ctx context.Context, queryTimeout time.Duration) (context.Conte
 	}
 	reserve := queryTimeout
 	if reserve <= 0 {
-		reserve = 30 * time.Second
+		reserve = RefusalQueryTimeout
 	}
 	if quarter := time.Until(deadline) / 4; quarter < reserve {
 		reserve = quarter
@@ -797,7 +854,7 @@ func walkContext(ctx context.Context, queryTimeout time.Duration) (context.Conte
 func readTip(ctx context.Context, tip SessionTip, queryTimeout time.Duration) (uint64, []byte, error) {
 	budget := queryTimeout
 	if budget <= 0 {
-		budget = 30 * time.Second
+		budget = RefusalQueryTimeout
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		if remain := time.Until(deadline); remain < budget {

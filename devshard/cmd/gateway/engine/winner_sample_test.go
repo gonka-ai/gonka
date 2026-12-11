@@ -2,9 +2,10 @@ package engine
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const lateFinishNonce uint64 = 10
@@ -49,17 +50,6 @@ func awaitVoteEntered(t *testing.T, sim *simulator) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the winner's execution vote never reached the poster")
 	}
-}
-
-func fireVoteOnCleanup(t *testing.T, harness *queueHarness) func() {
-	t.Helper()
-	fire := sync.OnceFunc(func() {
-		if len(harness.scheduledDelays()) > 0 {
-			harness.fire(0)
-		}
-	})
-	t.Cleanup(fire)
-	return fire
 }
 
 type teeMetrics struct {
@@ -117,15 +107,13 @@ func TestServedWinnerSampleIsDecidedWhenItsFinishApplies(t *testing.T) {
 //  5. Fire the vote's deadline so the engine can stop.
 func TestServedWinnerFinishedBeforeItsSampleIsHeldRecordsAResponsiveSample(t *testing.T) {
 	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
-	harness := newQueueHarness()
-	sim.engine.settles = harness.queue
-	fireVote := fireVoteOnCleanup(t, harness)
 	runServedWinner(t, sim, true)
 
-	awaitScheduled(t, harness, 1)
-
+	require.Eventually(t, func() bool {
+		samples := sim.perf.recorded()
+		return len(samples) == 1 && samples[0].Responsive
+	}, 2*time.Second, time.Millisecond)
 	assertOneSample(t, sim, true)
-	fireVote()
 }
 
 func winnerFinishSteps(journal *recordingJournal) []RaceStep {
@@ -168,13 +156,7 @@ func TestServedWinnerUnfinishedAtItsVoteJournalsNoFinish(t *testing.T) {
 	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
 	journal := &recordingJournal{}
 	sim.engine.deps.Journal = journal
-	harness := newQueueHarness()
-	sim.engine.settles = harness.queue
-	fireVote := fireVoteOnCleanup(t, harness)
 	runServedWinnerWithOpenNonce(t, sim)
-
-	awaitScheduled(t, harness, 1)
-	fireVote()
 	sim.settleAll()
 
 	assertOneSample(t, sim, false)

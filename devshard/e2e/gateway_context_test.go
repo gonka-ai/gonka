@@ -152,9 +152,9 @@ func contextCheckBody(content string, maxTokens int) map[string]any {
 //  2. Give the model a context length through the settings route.
 //  3. Send a request that fits, so the gateway starts loading the pinned tokenizer, and assert it is served.
 //  4. Wait for the gateway to log that the tokenizer loaded.
-//  5. Read the session nonce and the ledger's assigned total.
+//  5. Wait until the ledger has classified every committed nonce.
 //  6. Send a request whose max_tokens alone fills the context and assert a 400 context_length_exceeded in OpenAI shape.
-//  7. Assert the session nonce and the ledger's assigned total did not move.
+//  7. Wait until the ledger is settled again and assert no new request nonce. A heartbeat may add a service nonce; the refusal may not.
 //  8. Send a request that fits and assert it is served on a new nonce.
 func TestE2E_GatewayRefusesAPromptOverTheContextBeforeANonce(t *testing.T) {
 	env, client := startGatewayEnv(t, pinnedTokenizerEnvOptions(t))
@@ -172,8 +172,8 @@ func TestE2E_GatewayRefusesAPromptOverTheContextBeforeANonce(t *testing.T) {
 		testutil.PostJSONRaw(t, client, completions, contextCheckBody("starts the tokenizer load", 16), testutil.AdminAPIKey))
 	awaitTokenizerLoaded(t, env, time.Minute)
 
+	before := gatewayLedgerSettled(t, client, env)
 	nonceBefore := gatewaySessionNonce(t, client, env.clientURL)
-	assignedBefore := testutil.AccountingAssignedTotal(gatewayLedger(t, client, env.statsURL))
 
 	refused := testutil.PostJSONRaw(t, client, completions,
 		contextCheckBody("this prompt and the max_tokens it asks for do not fit the context", stubContextLength), testutil.AdminAPIKey)
@@ -196,12 +196,7 @@ func TestE2E_GatewayRefusesAPromptOverTheContextBeforeANonce(t *testing.T) {
 		t.Errorf("refusal does not name the context length: %s", payload.Error.Message)
 	}
 
-	if nonceAfter := gatewaySessionNonce(t, client, env.clientURL); nonceAfter != nonceBefore {
-		t.Errorf("session nonce moved %d -> %d on a request refused for its context", nonceBefore, nonceAfter)
-	}
-	if assignedAfter := testutil.AccountingAssignedTotal(gatewayLedger(t, client, env.statsURL)); assignedAfter != assignedBefore {
-		t.Errorf("ledger assigned total moved %d -> %d on a request refused for its context", assignedBefore, assignedAfter)
-	}
+	assertNoNewRequestNonce(t, before, gatewayLedgerSettled(t, client, env))
 
 	testutil.RequireOpenAINonStreamingCompletion(t,
 		testutil.PostJSONRaw(t, client, completions, contextCheckBody("fits the context", 16), testutil.AdminAPIKey))

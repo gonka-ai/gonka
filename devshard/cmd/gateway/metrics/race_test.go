@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -374,6 +375,23 @@ func TestAMissedDeadlineIsCountedAgainstTheHostThatMissedIt(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a race recorder and record a served race whose winner has no write-off and whose loser was written off before it ended.
+//  2. Assert the written-off counter reports the model once, for the loser alone.
+func TestAWrittenOffAttemptIsCountedOncePerModel(t *testing.T) {
+	telemetry := New()
+	recorder := newTestRaceRecorder(telemetry)
+	silent := winningAttempt()
+	silent.Nonce, silent.Terminal, silent.WrittenOffAt = 12, engine.TerminalClientCancelled, at(time.Second)
+
+	recorder.RecordRace(engine.RaceOutcome{
+		Model: "qwen", InputTokens: 100, Decision: "primary", WinnerNonce: 11,
+		Succeeded: true, Attempts: []engine.AttemptOutcome{winningAttempt(), silent},
+	})
+
+	expectCounter(t, telemetry, "devshard_gateway_attempts_written_off_total", labels{"model": "qwen"}, 1)
+}
+
+// Test flow:
 //  1. Build a race recorder and record a classify overflow for one host.
 //  2. Assert the stream-carry-overflow counter reports it against that host.
 func TestAClassifyOverflowIsAttributedToItsHost(t *testing.T) {
@@ -439,5 +457,34 @@ func TestEmittedLabelValuesMatchTheirWireStrings(t *testing.T) {
 		if label.emitted != label.want {
 			t.Errorf("label value %q no longer matches the string dashboards read, %q", label.emitted, label.want)
 		}
+	}
+}
+
+// Test flow:
+//  1. Record one error-miss timeout whose verifiers returned the five host causes, an extra padded `sig`, a whitespace-only cause, a cause that is not valid UTF-8 and 50 distinct arbitrary causes.
+//  2. Assert each host cause keeps its wire name, the whitespace-only one stays "unknown" and the 51 others share "other": seven series, not 58.
+func TestAnUnknownVerifierRejectCauseIsFoldedToOther(t *testing.T) {
+	telemetry := New()
+	hostCauses := []string{"no_finish_tx", "no_payload", "sig", "hash_mismatch", "not_error_body"}
+	rejects := append([]string{" sig ", "  ", "\xff"}, hostCauses...)
+	for i := range 50 {
+		rejects = append(rejects, fmt.Sprintf("cause-%d", i))
+	}
+	newTestRaceRecorder(telemetry).RecordTimeout(engine.TimeoutEvent{
+		Participant: "gonka1host", Model: "qwen", Kind: "error", Action: "completed", Reason: "error",
+		Completeness: engine.MissProofWhole, VerifyRejects: rejects,
+	})
+
+	for _, cause := range hostCauses {
+		want := 1.0
+		if cause == "sig" {
+			want = 2
+		}
+		expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": cause, "completeness": "whole"}, want)
+	}
+	expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": "unknown", "completeness": "whole"}, 1)
+	expectCounter(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total", labels{"cause": "other", "completeness": "whole"}, 51)
+	if series := len(family(t, telemetry, "devshard_gateway_error_miss_verify_rejects_total").GetMetric()); series != 7 {
+		t.Fatalf("reject series = %d, want 7", series)
 	}
 }

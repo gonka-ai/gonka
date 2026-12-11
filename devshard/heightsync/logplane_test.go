@@ -1177,3 +1177,28 @@ func TestLogPlane_OversizedFieldsRejected(t *testing.T) {
 	}, st)
 	require.ErrorIs(t, res.Err, heightsync.ErrBadFraming)
 }
+
+// A diff that never passed an inbound budget (replay, stored) still yields at
+// most MaxDiffLogPlaneMarks marks; the rest are counted, not kept.
+func TestCheckDiffLogPlane_MarksCapped(t *testing.T) {
+	st, _ := baseState(t, 3)
+	hash := []byte{0xaa}
+	seedFloor(st.Floor, 1, 80, hash)
+
+	n := heightsync.MaxDiffLogPlaneMarks + 7
+	txs := make([]*types.DevshardTx, n)
+	for i := range txs {
+		txs[i] = startTxAt(uint64(i+1), 81, hash)
+	}
+	res := heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{Nonce: 2, Txs: txs}, st)
+	require.NoError(t, res.Err)
+	require.Len(t, res.Marks, heightsync.MaxDiffLogPlaneMarks)
+	require.Equal(t, 7, res.Suppressed)
+	for _, m := range res.Marks {
+		require.Equal(t, heightsync.MarkHeightUnbacked, m.Kind)
+	}
+
+	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{Nonce: 2, Txs: txs[:heightsync.MaxDiffLogPlaneMarks]}, st)
+	require.Len(t, res.Marks, heightsync.MaxDiffLogPlaneMarks)
+	require.Zero(t, res.Suppressed)
+}

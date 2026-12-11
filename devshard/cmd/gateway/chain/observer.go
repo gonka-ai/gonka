@@ -51,6 +51,9 @@ type PhaseObserver struct {
 	now                  func() time.Time
 	versions             *VersionsCache
 
+	participants          participantsCache
+	publicAPIBackoffUntil time.Time
+
 	current  atomic.Pointer[PhaseSnapshot]
 	health   snapshotHealth
 	narrator healthNarrator
@@ -201,10 +204,14 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 		}
 	}
 
-	participantsPayload, err := o.fetchParticipants(ctx)
+	participantsPayload, err := o.participantsFor(ctx, participantsEpoch(epoch))
 	if err != nil {
-		o.publishWithPreviousParticipants(snapshot, previous, fmt.Sprintf("fetch participants: %v", err))
-		return
+		participantsError := fmt.Sprintf("fetch participants: %v", err)
+		if participantsPayload == nil {
+			o.publishWithPreviousParticipants(snapshot, previous, participantsError)
+			return
+		}
+		snapshot.LastError = joinSnapshotError(snapshot.LastError, participantsError)
 	}
 
 	preservedEpoch, preservedBlocked, preservedReason := preservationEpoch(epoch, blocked, reason)
@@ -214,7 +221,7 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 		snapshot.LastError = joinSnapshotError(snapshot.LastError, fmt.Sprintf("fetch preserved snapshot: %v", preservationErr))
 	}
 
-	participants := foldParticipants(participantsPayload, preservation, preservedNodes)
+	participants := foldParticipants(*participantsPayload, preservation, preservedNodes)
 
 	o.versions.SetCandidates(participants.InferenceURLs)
 
@@ -272,7 +279,7 @@ func (o *PhaseObserver) getBody(ctx context.Context, path string) ([]byte, error
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		io.Copy(io.Discard, resp.Body)
-		return nil, fmt.Errorf("%s status %d", path, resp.StatusCode)
+		return nil, &publicAPIStatusError{path: path, status: resp.StatusCode}
 	}
 	return io.ReadAll(resp.Body)
 }

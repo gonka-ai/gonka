@@ -181,6 +181,11 @@ func (j *Journal) RequestBodyUnread(line RequestLine) {
 	j.emit(queuedEvent{kind: KindRequestBodyUnread, request: &line})
 }
 
+// RequestRefused writes that the gateway refused or rejected a request with a status of its own.
+func (j *Journal) RequestRefused(line RequestLine) {
+	j.emit(queuedEvent{kind: KindRequestRefused, request: &line})
+}
+
 // ReplyNotCached writes that a served reply stopped mid-answer and was not cached.
 func (j *Journal) ReplyNotCached(line RequestLine) {
 	j.emit(queuedEvent{kind: KindReplyNotCached, request: &line})
@@ -349,6 +354,8 @@ func (j *Journal) deliver(entry *queuedEvent) {
 		renderRequestThrottled(j.lines, entry.request)
 	case KindRequestBodyUnread:
 		renderRequestBodyUnread(j.lines, entry.request)
+	case KindRequestRefused:
+		renderRequestRefused(j.lines, entry.request)
 	case KindReplyNotCached:
 		renderReplyNotCached(j.lines, entry.request)
 	case KindHostTransition, KindExcludedHostServed, KindForcedSend, KindEscrowTransition, KindChainTransition, KindFundingTransition, KindShadowProbe:

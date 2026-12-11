@@ -277,6 +277,7 @@ func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *test
 		"finished":    renderRequestFinished,
 		"cache hit":   func(lines logSink, line *RequestLine) { line.CacheHit = true; renderRequestFinished(lines, line) },
 		"throttled":   renderRequestThrottled,
+		"refused":     renderRequestRefused,
 		"body unread": renderRequestBodyUnread,
 		"not cached":  renderReplyNotCached,
 	}
@@ -299,4 +300,39 @@ func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *test
 			}
 		})
 	}
+}
+
+// Test flow:
+//  1. Render a refused request with a model, then one refused before its body named a model.
+//  2. Assert both lines carry the request, the caller's key id, the status and the reason, and that `model` is written only for the first.
+func TestARefusedRequestLineNamesTheCallerAndOmitsAModelItNeverRead(t *testing.T) {
+	recorded := &recordedLines{}
+
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-1", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-2", Model: NoModel, APIKeyID: "0a1b2c3d", Status: 401, RefusalReason: "access_denied"})
+
+	require.Len(t, recorded.fields, 2)
+	require.Equal(t, "qwen", fieldValue(recorded.fields[0], logkey.Model))
+	require.Nil(t, fieldValue(recorded.fields[1], logkey.Model))
+	for index, wantStatus := range []int{400, 401} {
+		require.Equal(t, "0a1b2c3d", fieldValue(recorded.fields[index], logkey.APIKeyID))
+		require.Equal(t, wantStatus, fieldValue(recorded.fields[index], logkey.Status))
+	}
+	require.Equal(t, "filter_rejected", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, "access_denied", fieldValue(recorded.fields[1], logkey.Reason))
+}
+
+// Test flow:
+//  1. Render the throttled line for a request whose limiter reason is `output_tokens`, with 33 input tokens and 4096 reserved output tokens.
+//  2. Assert the line carries the reason and both token counts, so a refusal on the output side shows the `max_tokens` that caused it.
+func TestTheThrottledLineCarriesTheTokensOfTheRequestTurnedAway(t *testing.T) {
+	recorded := &recordedLines{}
+	line := RequestLine{RequestID: "request-1", Model: "qwen", LimiterReason: "output_tokens", InputTokens: 33, OutputTokens: 4096}
+
+	renderRequestThrottled(recorded, &line)
+
+	require.Len(t, recorded.fields, 1)
+	require.Equal(t, "output_tokens", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, int64(33), fieldValue(recorded.fields[0], logkey.InputTokens))
+	require.Equal(t, int64(4096), fieldValue(recorded.fields[0], logkey.OutputTokens))
 }

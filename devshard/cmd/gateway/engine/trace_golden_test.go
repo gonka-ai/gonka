@@ -33,7 +33,7 @@ func TestEveryRaceTraceLineKeepsItsLevelMessageAndTypedFields(t *testing.T) {
 			drive: func(t *testing.T, events *journal.Journal) { engine.TraceEscalationUnfilled(t, events) },
 			want: []logcapture.Entry{{Level: "info", Msg: "escalation unfilled", Fields: []any{
 				"request", "request-1", "escrow", "escrow-1", "reason", "receipt_timeout",
-				"attempts", 0, "error", scheduler.ErrNoAvailableHost,
+				"attempts", 0, "contenders", 0, "error", scheduler.ErrNoAvailableHost,
 			}}},
 		},
 		{
