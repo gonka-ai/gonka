@@ -440,6 +440,7 @@ func (m *manager) putOnRetry(
 			RawTx:         bz,
 			TxHash:        txHash,
 			Timeout:       timeout,
+			Attempts:      attempts,
 			DeadlineBlock: opts.DeadlineBlock,
 			TimeoutHeight: opts.TimeoutHeight,
 		},
@@ -499,6 +500,7 @@ func (m *manager) putBatchOnRetry(
 			RawBatch:      rawBatch,
 			TxHash:        txHash,
 			Timeout:       timeout,
+			Attempts:      attempts,
 			DeadlineBlock: opts.DeadlineBlock,
 			TimeoutHeight: opts.TimeoutHeight,
 		},
@@ -535,6 +537,8 @@ func (m *manager) putInfoToObserve(info txInfo) error {
 
 func (m *manager) requeue(tx *txToSend) error {
 	tx.Attempts++
+	// sendTxs and the observer read the count from TxInfo.
+	tx.TxInfo.Attempts = tx.Attempts
 	tx.RequeueTime = time.Now()
 	if tx.Attempts >= maxAttempts {
 		logging.Warn("tx max attempts reached", types.Messages, "id", tx.TxInfo.Id)

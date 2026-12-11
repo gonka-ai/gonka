@@ -283,6 +283,58 @@ func TestRequeue_PublishesToSendStream(t *testing.T) {
 	assert.False(t, receivedTx.RequeueTime.IsZero())
 }
 
+func lastQueued(t *testing.T, js nats.JetStreamContext, stream string, out any) {
+	sub, err := js.SubscribeSync(stream, nats.DeliverLast())
+	require.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	msg, err := sub.NextMsg(time.Second)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(msg.Data, out))
+}
+
+// sendTxs broadcasts and observes with TxInfo.Attempts, so it must match Attempts.
+func TestRequeue_CarriesAttemptsIntoTxInfo(t *testing.T) {
+	_, js, _ := startTestNatsServerForTxManager(t)
+	m := createTestManager(t, js)
+
+	tx := &txToSend{TxInfo: txInfo{Id: "test-tx-attempts"}}
+	for i := 0; i < 3; i++ {
+		require.NoError(t, m.requeue(tx))
+	}
+
+	var queued txToSend
+	lastQueued(t, js, server.TxsToSendStream, &queued)
+	assert.Equal(t, 3, queued.Attempts)
+	assert.Equal(t, 3, queued.TxInfo.Attempts)
+
+	require.NoError(t, m.putInfoToObserve(queued.TxInfo))
+	var observed txInfo
+	lastQueued(t, js, server.TxsToObserveStream, &observed)
+	assert.Equal(t, 3, observed.Attempts)
+}
+
+func TestPutOnRetry_CarriesAttemptsIntoTxInfo(t *testing.T) {
+	_, js, _ := startTestNatsServerForTxManager(t)
+	client := testutil.NewMockClient(t, mocks.NewRPCClient(t), "cosmos", "cosmosaccount",
+		"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", "testpass")
+	m := createTestManager(t, js)
+	m.client = &client
+	msg := &inference.MsgClaimRewards{Creator: "some_address", Seed: 1, EpochIndex: 7}
+
+	require.NoError(t, m.putOnRetry("test-tx-single", "", time.Time{}, msg, 2, false, TxSendOptions{}))
+	var single txToSend
+	lastQueued(t, js, server.TxsToSendStream, &single)
+	assert.Equal(t, 2, single.Attempts)
+	assert.Equal(t, 2, single.TxInfo.Attempts)
+
+	require.NoError(t, m.putBatchOnRetry("test-tx-batch", []sdk.Msg{msg, msg}, "", time.Time{}, 4, false, TxSendOptions{}))
+	var batch txToSend
+	lastQueued(t, js, server.TxsToSendStream, &batch)
+	assert.Equal(t, 4, batch.Attempts)
+	assert.Equal(t, 4, batch.TxInfo.Attempts)
+}
+
 // ============================================================================
 // Unit tests for RequeueTime JSON serialization
 // ============================================================================
