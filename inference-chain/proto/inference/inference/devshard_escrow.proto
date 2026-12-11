@@ -26,10 +26,6 @@ message DevshardEscrow {
   // Snapshot of DevshardEscrowParams.heightsync_timeout_clock at create.
   // False (default) = legacy wall started_at / confirmed_at timeouts.
   bool heightsync_timeout_clock = 19;
-  // Frozen at create from DevshardEscrowParams.chat_frame_join.
-  uint32 chat_frame_join = 20;
-  // Frozen at create from DevshardEscrowParams.chat_frame_sign_every.
-  uint32 chat_frame_sign_every = 21;
 }
 
 message DevshardHostEpochStats {

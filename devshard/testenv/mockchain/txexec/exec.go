@@ -159,8 +159,6 @@ func buildEscrowFromTemplate(st *store.Store, id uint64, creator string, amount 
 			escrow.ExecutionTimeout = p.ExecutionTimeout
 		}
 		escrow.HeightsyncTimeoutClock = p.HeightsyncTimeoutClock
-		escrow.ChatFrameJoin = inferencetypes.DevshardChatFrameJoinForCreate(p)
-		escrow.ChatFrameSignEvery = inferencetypes.DevshardChatFrameSignEveryForCreate(p)
 	}
 	return escrow
 }

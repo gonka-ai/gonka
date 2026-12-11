@@ -39,8 +39,6 @@ func EscrowInfoFromQuery(id uint64, e *inferencetypes.DevshardEscrow) (*EscrowIn
 		RefusalTimeout:            e.RefusalTimeout,
 		ExecutionTimeout:          e.ExecutionTimeout,
 		HeightsyncTimeoutClock:    e.HeightsyncTimeoutClock,
-		ChatFrameJoin:             e.ChatFrameJoin,
-		ChatFrameSignEvery:        e.ChatFrameSignEvery,
 		EpochID:                   e.EpochIndex,
 		Settled:                   e.Settled,
 	}, nil

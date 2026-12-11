@@ -27,8 +27,6 @@ func TestEscrowInfoFromQuery_MapsSessionTimeouts(t *testing.T) {
 		RefusalTimeout:            5,
 		ExecutionTimeout:          17,
 		HeightsyncTimeoutClock:    true,
-		ChatFrameJoin:             7,
-		ChatFrameSignEvery:        11,
 		EpochIndex:                3,
 		Settled:                   true,
 	})
@@ -50,8 +48,6 @@ func TestEscrowInfoFromQuery_MapsSessionTimeouts(t *testing.T) {
 	require.Equal(t, int64(5), got.RefusalTimeout)
 	require.Equal(t, int64(17), got.ExecutionTimeout)
 	require.True(t, got.HeightsyncTimeoutClock)
-	require.Equal(t, uint32(7), got.ChatFrameJoin)
-	require.Equal(t, uint32(11), got.ChatFrameSignEvery)
 	require.Equal(t, uint64(3), got.EpochID)
 	require.True(t, got.Settled)
 }

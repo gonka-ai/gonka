@@ -35,8 +35,6 @@ func Defaults() *store.Store {
 			ExecutionTimeout:        1200,
 			ValidationRate:          6000,
 			VoteThresholdFactor:     50,
-			ChatFrameJoin:           5,
-			ChatFrameSignEvery:      13,
 		},
 	}
 	host := "gonka1host000000000000000000000000000000000"
@@ -65,8 +63,6 @@ func Defaults() *store.Store {
 		VoteThresholdFactor:       50,
 		RefusalTimeout:            inferencetypes.DefaultDevshardRefusalTimeout,
 		ExecutionTimeout:          1200,
-		ChatFrameJoin:             5,
-		ChatFrameSignEvery:        13,
 	}
 	s.Grantees[store.GranteeKey{
 		GranterAddress: host,
@@ -156,8 +152,6 @@ func FromFile(f *config.File) (*store.Store, error) {
 			ValidationRate:          f.Params.ValidationRate,
 			VoteThresholdFactor:     f.Params.VoteThresholdFactor,
 			HeightsyncTimeoutClock:  boolPtr(f.Params.HeightsyncTimeoutClock),
-			ChatFrameJoin:           f.Params.ChatFrameJoin,
-			ChatFrameSignEvery:      f.Params.ChatFrameSignEvery,
 		},
 	}
 
@@ -197,8 +191,6 @@ func FromFile(f *config.File) (*store.Store, error) {
 			RefusalTimeout:            timeoutOrDefault(e.RefusalTimeout, refusalTimeout),
 			ExecutionTimeout:          timeoutOrDefault(e.ExecutionTimeout, executionTimeout),
 			HeightsyncTimeoutClock:    boolPtrOr(e.HeightsyncTimeoutClock, boolPtr(f.Params.HeightsyncTimeoutClock)),
-			ChatFrameJoin:             e.ChatFrameJoin,
-			ChatFrameSignEvery:        e.ChatFrameSignEvery,
 		}
 	}
 
