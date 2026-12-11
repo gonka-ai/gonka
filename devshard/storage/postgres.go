@@ -1389,7 +1389,7 @@ func (s *Postgres) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx,
-		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at
+		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at, header_times_json
 		 FROM devshard_diffs
 		 WHERE epoch_id = $1 AND escrow_id = $2 AND nonce >= $3 AND nonce <= $4
 		 ORDER BY nonce`,
@@ -1444,16 +1444,7 @@ func (s *Postgres) GetDiffWires(escrowID string, fromNonce, toNonce uint64) ([]t
 		return nil, err
 	}
 	defer rows.Close()
-	var out []types.DiffWire
-	for rows.Next() {
-		var w types.DiffWire
-		// pgx scans bytea into a fresh slice, so the row buffer is not aliased.
-		if err := rows.Scan(&w.Nonce, &w.Txs, &w.UserSig, &w.PostStateRoot); err != nil {
-			return nil, err
-		}
-		out = append(out, w)
-	}
-	return out, rows.Err()
+	return readDiffWires(rows)
 }
 
 // DiffStateHash reads one state_hash. Transactions and signatures stay in the table.

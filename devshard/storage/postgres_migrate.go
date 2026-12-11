@@ -297,6 +297,13 @@ ALTER TABLE devshard_validation_credits
 	},
 	{
 		ID:   21,
+		Name: "devshard_diffs_header_times",
+		Statements: []string{`
+ALTER TABLE devshard_diffs
+    ADD COLUMN IF NOT EXISTS header_times_json TEXT`},
+	},
+	{
+		ID:   22,
 		Name: "devshard_own_finishes_parent",
 		Statements: []string{`
 CREATE TABLE IF NOT EXISTS devshard_own_finishes (

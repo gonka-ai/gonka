@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	config.FeePerNonce = fee
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
-		EscrowID: escrowID, Version: testutil.RuntimeTestVersion,
+		EscrowID: escrowID, Version: testutil.SessionVersion(),
 		CreatorAddr: user.Address(), Config: config, Group: group, InitialBalance: balance,
 	}))
 	oracle := &sessionOracle{hash: []byte{0xaa}}
@@ -111,8 +112,9 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	// Recover each host from the same persisted snapshot, with the chain limit
 	// enabled. Separate state machines retain independent host state.
 	var limitErrors atomic.Uint64
+	clients = slices.Clone(clients)
 	for i := range keys {
-		_, hostSM, err := RecoverSession(store, user, verifier, escrowID, testutil.RuntimeTestVersion, group, clients)
+		_, hostSM, err := recoverForTest(t, store, user, verifier, escrowID, testutil.SessionVersion(), group, clients)
 		require.NoError(t, err)
 		h, err := host.NewHost(hostSM, keys[i], stub.NewInferenceEngine(), escrowID, group, nil,
 			host.WithGrace(100), host.WithChainOracle(oracle),
@@ -120,7 +122,7 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 		require.NoError(t, err)
 		clients[i] = ackBlackholeClient{HostClient: &InProcessClient{Host: h}, limitErrors: &limitErrors}
 	}
-	session, sm, err = RecoverSession(store, user, verifier, escrowID, testutil.RuntimeTestVersion, group, clients)
+	session, sm, err = recoverForTest(t, store, user, verifier, escrowID, testutil.SessionVersion(), group, clients)
 	require.NoError(t, err)
 	session.SetHeightSyncCadence(16, numHosts)
 	session.clock = func() time.Time { return now }

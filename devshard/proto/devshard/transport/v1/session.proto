@@ -132,6 +132,7 @@ message GetMempoolRequest {}
 
 message GetMempoolResponse {
   repeated bytes txs = 1; // proto bytes of types.DevshardTx
+  string next_after = 2;
 }
 
 message GetStateRequest {}

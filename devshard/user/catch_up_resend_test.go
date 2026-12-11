@@ -2,15 +2,21 @@ package user
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"devshard/host"
 	"devshard/storage"
 	"devshard/transport"
+	"devshard/types"
 
 	"github.com/stretchr/testify/require"
 )
@@ -106,6 +112,82 @@ func TestCatchUp_FailedChunkKeepsCursorAndIsResent(t *testing.T) {
 	require.NoError(t, session.sendCatchUpThrough(context.Background(), 0, client, n))
 	require.Equal(t, uint64(n), hostCursor(session, 0))
 	require.Equal(t, [][2]uint64{{1, catchUpChunkSize}, {catchUpChunkSize + 1, n}}, client.sent()[catchUpChunkAttempts:])
+}
+
+func TestCatchUp_LargeFirstDiffMustFitTheTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		delta     int
+		wantError bool
+	}{
+		{name: "encoded body fits", delta: -256},
+		{name: "encoded body exceeds limit", delta: 16, wantError: true},
+		{name: "diff alone exceeds limit", delta: 1024, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := setupStoredSession(t, storage.NewMemory())
+			t.Cleanup(func() { _ = session.Close() })
+			composeEmptyDiffs(t, session, 2)
+
+			first := session.diffs[0]
+			encode := func(d types.Diff) []byte {
+				t.Helper()
+				wire, err := transport.HostRequestToJSON(host.HostRequest{Diffs: []types.Diff{d}, Nonce: d.Nonce})
+				require.NoError(t, err)
+				body, err := json.Marshal(wire)
+				require.NoError(t, err)
+				return body
+			}
+			// Scale the base64 field in multiples of three to place the body near the cap.
+			first.UserSig = make([]byte, 3)
+			encodedSize := transport.MaxHostRequestBytes + tc.delta
+			first.UserSig = make([]byte, 3+(encodedSize-len(encode(first)))/4*3)
+			wantBodySize := len(encode(first))
+			require.Equal(t, tc.wantError, wantBodySize > transport.MaxHostRequestBytes)
+			require.True(t, transport.DiffsExceedWireBytes([]types.Diff{first}, catchUpChunkWireBytes))
+			require.Equal(t, tc.delta == 1024, transport.DiffsExceedWireBytes([]types.Diff{first}, transport.MaxHostRequestBytes))
+			session.mu.Lock()
+			session.diffs[0] = first
+			_, inline, inlineErr := session.inlineCatchUpLocked(0, 2)
+			session.mu.Unlock()
+			require.NoError(t, inlineErr)
+			require.False(t, inline, "drain the historical diff before sending the target")
+
+			var sends atomic.Int32
+			var firstBodySize atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, err := io.Copy(io.Discard, r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				nonce := sends.Add(1)
+				if nonce == 1 {
+					firstBodySize.Store(n)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"nonce":%d}`, nonce)
+			}))
+			t.Cleanup(server.Close)
+			cfg := transport.DefaultClientConfig()
+			cfg.AllowRetiredHTTPSession = true
+			client := transport.NewHTTPClient(server.URL, session.escrowID, session.signer, cfg)
+
+			err := session.sendCatchUpThrough(t.Context(), 0, client, 2)
+			if tc.wantError {
+				require.ErrorIs(t, err, transport.ErrHostRequestTooLarge)
+				require.False(t, catchUpChunkRetryable(err))
+				require.False(t, catchUpHostUnreachable(err))
+				require.Zero(t, sends.Load())
+				require.Zero(t, hostCursor(session, 0))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(wantBodySize), firstBodySize.Load())
+			require.Equal(t, int32(2), sends.Load())
+			require.Equal(t, uint64(2), hostCursor(session, 0))
+		})
+	}
 }
 
 func TestCatchUp_StorageBusyChunkIsResentInPlace(t *testing.T) {
@@ -248,4 +330,65 @@ func TestProcessResponse_CursorRules(t *testing.T) {
 	// A wrong hash moves nothing.
 	require.Error(t, session.processResponse(2, &host.HostResponse{Nonce: 18, StateHash: []byte("not-the-root")}, 18))
 	require.Equal(t, uint64(5), session.hostSyncNonce[2])
+}
+
+// Test flow:
+//  1. Inside a synctest bubble, start a catch-up of host 0 whose first chunk fails once, so the run holds the host's catch-up lock through its resend backoff.
+//  2. Start a second catch-up of the same host while the first one waits out the backoff.
+//  3. Assert both runs finish and the host reaches the tip: a send waiting its turn for the host must not stop the bubble's clock.
+func TestCatchUp_ASecondRunWaitsOutTheFirstRunsBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		session := setupStoredSession(t, storage.NewMemory())
+		const n = catchUpChunkSize + 20
+		composeEmptyDiffs(t, session, n)
+		session.clients[0] = &faultyChunkClient{InProcessClient: session.clients[0].(*InProcessClient), errs: []error{status500()}}
+
+		first := session.startHostCatchUp(0, n)
+		synctest.Wait()
+		second := session.startHostCatchUp(0, n)
+		<-first.done
+		<-second.done
+
+		require.NoError(t, first.err)
+		require.NoError(t, second.err)
+		require.Equal(t, uint64(n), hostCursor(session, 0))
+		session.stopSendCatchUps()
+	})
+}
+
+// doorCountingClient stands for a host client whose admission-stripped copies each hold a door on the shared peer connection until closed.
+type doorCountingClient struct {
+	*InProcessClient
+	doors *atomic.Int32
+}
+
+func (c *doorCountingClient) WithoutAdmission() any {
+	c.doors.Add(1)
+	return &doorCountingCopy{InProcessClient: c.InProcessClient, doors: c.doors}
+}
+
+type doorCountingCopy struct {
+	*InProcessClient
+	doors  *atomic.Int32
+	closed sync.Once
+}
+
+func (c *doorCountingCopy) Close() { c.closed.Do(func() { c.doors.Add(-1) }) }
+
+// Test flow:
+//  1. Give every host a client whose admission-stripped copy holds a door until it is closed.
+//  2. Catch one host up, then catch every host up.
+//  3. Assert no copy is left holding a door: a copy nobody closes pins its escrow on the shared peer connection after the session closes.
+func TestCatchUp_ReleasesTheAdmissionStrippedClientsItTook(t *testing.T) {
+	session := setupStoredSession(t, storage.NewMemory())
+	composeEmptyDiffs(t, session, 10)
+	doors := new(atomic.Int32)
+	for index, client := range session.clients {
+		session.clients[index] = &doorCountingClient{InProcessClient: client.(*InProcessClient), doors: doors}
+	}
+
+	require.NoError(t, session.sendCatchUp(context.Background(), 0))
+	require.NoError(t, session.CatchUpAllHosts(context.Background()))
+
+	require.Zero(t, doors.Load(), "admission-stripped copies still holding a door")
 }

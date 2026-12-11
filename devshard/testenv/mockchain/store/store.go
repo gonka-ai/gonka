@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sort"
 	"sync"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
@@ -32,9 +33,13 @@ type Store struct {
 	Params                  inferencetypes.Params
 	Epoch                   inferencetypes.Epoch
 
-	Participants   map[string]*inferencetypes.Participant
-	Escrows        map[uint64]*inferencetypes.DevshardEscrow
-	Grantees       map[GranteeKey][]inferencetypes.Grantee
+	Participants map[string]*inferencetypes.Participant
+	Escrows      map[uint64]*inferencetypes.DevshardEscrow
+	Grantees     map[GranteeKey][]inferencetypes.Grantee
+	// WarmKeyLog mirrors the chain's append-only warm-key log per granter:
+	// SetGrantees appends an entry for every new grantee of the warm-key
+	// marker and ends the entries of grantees it drops.
+	WarmKeyLog     map[string][]*inferencetypes.WarmKeyLogEntry
 	EpochGroupData map[EpochGroupKey]*inferencetypes.EpochGroupData
 	// Pubkeys maps bech32 address → base64-encoded compressed secp256k1 pubkey
 	// for AccountByAddress (payload auth during validation).
@@ -47,7 +52,11 @@ type Store struct {
 	// lets citest simulate an unavailable request-time escrow fetch path so the
 	// devshardd escrow long-poll warm cache is exercised.
 	escrowQueryFault      bool
+	escrowQueryAbsent     bool
 	participantQueryFault bool
+	// participantModes overrides the Participant query per address; a missing
+	// entry means ParticipantModeOK.
+	participantModes map[string]ParticipantMode
 }
 
 // Account holds Cosmos auth sequence state for LCD tx signing (Phase 3c).
@@ -215,6 +224,20 @@ func (s *Store) GetParticipant(address string) *inferencetypes.Participant {
 	return &c
 }
 
+// ListParticipants returns every participant, sorted by address for a stable render order.
+func (s *Store) ListParticipants() []inferencetypes.Participant {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	listed := make([]inferencetypes.Participant, 0, len(s.Participants))
+	for _, participant := range s.Participants {
+		if participant != nil {
+			listed = append(listed, *participant)
+		}
+	}
+	sort.Slice(listed, func(i, j int) bool { return listed[i].Address < listed[j].Address })
+	return listed
+}
+
 // Escrow returns an escrow by id or nil.
 func (s *Store) GetEscrow(id uint64) *inferencetypes.DevshardEscrow {
 	s.mu.RLock()
@@ -228,6 +251,45 @@ func (s *Store) GetEscrow(id uint64) *inferencetypes.DevshardEscrow {
 		c.Slots = append([]string(nil), e.Slots...)
 	}
 	return &c
+}
+
+// SyncWarmKeyLog brings the warm-key log in step with the Grantees map for
+// every granter, for seeds that write Grantees directly.
+func (s *Store) SyncWarmKeyLog() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool)
+	for key := range s.Grantees {
+		if !seen[key.GranterAddress] {
+			seen[key.GranterAddress] = true
+			s.syncWarmKeyLogLocked(key.GranterAddress)
+		}
+	}
+}
+
+// GetWarmKeyLog returns every warm-key log entry of granter in id order.
+func (s *Store) GetWarmKeyLog(granter string) []*inferencetypes.WarmKeyLogEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]*inferencetypes.WarmKeyLogEntry, 0, len(s.WarmKeyLog[granter]))
+	for _, e := range s.WarmKeyLog[granter] {
+		cp := *e
+		out = append(out, &cp)
+	}
+	return out
+}
+
+// GetWarmKeyEntry returns warm-key log entry id of granter, or nil.
+func (s *Store) GetWarmKeyEntry(granter string, id uint64) *inferencetypes.WarmKeyLogEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.WarmKeyLog[granter] {
+		if e.Id == id {
+			cp := *e
+			return &cp
+		}
+	}
+	return nil
 }
 
 // Grantees returns grantees for a granter + message type.
@@ -276,6 +338,20 @@ func (s *Store) SetEscrowQueryFault(faulted bool) {
 	s.escrowQueryFault = faulted
 }
 
+// SetEscrowQueryAbsent toggles DevshardEscrow answering found=false (citest fault injection).
+func (s *Store) SetEscrowQueryAbsent(absent bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.escrowQueryAbsent = absent
+}
+
+// EscrowQueryAbsent reports whether DevshardEscrow should answer found=false.
+func (s *Store) EscrowQueryAbsent() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.escrowQueryAbsent
+}
+
 // EscrowQueryFaulted reports whether DevshardEscrow queries should fail.
 func (s *Store) EscrowQueryFaulted() bool {
 	s.mu.RLock()
@@ -295,6 +371,39 @@ func (s *Store) SetParticipantQueryFault(faulted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.participantQueryFault = faulted
+}
+
+// ParticipantMode is how the Participant query answers for one address.
+type ParticipantMode string
+
+const (
+	ParticipantModeOK          ParticipantMode = "ok"
+	ParticipantModeUnavailable ParticipantMode = "unavailable" // codes.DeadlineExceeded
+	ParticipantModeAbsent      ParticipantMode = "absent"      // codes.NotFound
+)
+
+// SetParticipantMode sets the Participant query mode for address. ok clears it.
+func (s *Store) SetParticipantMode(address string, mode ParticipantMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode == ParticipantModeOK {
+		delete(s.participantModes, address)
+		return
+	}
+	if s.participantModes == nil {
+		s.participantModes = make(map[string]ParticipantMode)
+	}
+	s.participantModes[address] = mode
+}
+
+// GetParticipantMode returns the Participant query mode for address.
+func (s *Store) GetParticipantMode(address string) ParticipantMode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if mode, ok := s.participantModes[address]; ok {
+		return mode
+	}
+	return ParticipantModeOK
 }
 
 // AdvanceBlock increments the latest block height and returns the new value.

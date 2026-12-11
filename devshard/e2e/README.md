@@ -1,8 +1,6 @@
 # Devshard E2E Tests
 
-This package contains Docker-backed end-to-end tests for `devshard`. The tests
-run real HTTP between `devshardctl` and `devshard-host` containers, use a local
-mock chain, and include Postgres in the smoke environment.
+This package contains Docker-backed end-to-end tests for `devshard`. The tests run real HTTP between the gateway (`cmd/gateway`) and `devshard-host` containers, use a local mock chain, and include Postgres in the smoke environment.
 
 The Go tests own the service topology through `testcontainers-go`. The
 `docker-compose.e2e.yml` file only starts the Go test runner container.
@@ -11,12 +9,11 @@ The Go tests own the service topology through `testcontainers-go`. The
 
 Each test starts an isolated Docker network with:
 
-- `mock-chain`: testenv gRPC mock chain (`testenv/cmd/mockchain`) seeded from
-  `e2e/mock-chain-config.yaml`; serves escrow/participant queries on `:9090` and
-  devshardctl phase-gate stubs on `:9191` (`/v1/epochs/*`).
+- `mock-chain`: testenv gRPC mock chain (`testenv/cmd/mockchain`) seeded from `e2e/mock-chain-config.yaml`; serves escrow/participant queries on `:9090` and the gateway's phase-gate stubs on `:9191` (`/v1/epochs/*`). With `MOCK_CHAIN_HUB_ADDR` set it also answers as the Hugging Face hub over TLS (`MOCK_CHAIN_HUB_DIR`, `MOCK_CHAIN_HUB_CERT`, `MOCK_CHAIN_HUB_KEY`); a scenario that aliases it `huggingface.co`, pins `hf_repo`/`hf_commit` on its epoch group and hands the gateway the certificate through `SSL_CERT_FILE` gets the pinned tokenizer without leaving the network.
+- `mock-dapi`: testenv mock dapi (`testenv/cmd/mockdapi`, image `DEVSHARD_E2E_MOCK_DAPI_IMAGE`), the gateway's `NODE_MANAGER_ADDR` on `:9400`. It follows the mock chain's blocks over CometBFT and serves them as the dapi block feed, so the gateway's header-time map keeps a live tip; governance still comes from the mock chain (`DEVSHARD_PARAMS_SOURCE=chain`).
 - `postgres`: smoke CI storage dependency.
 - `devshard-host-0..2`: three participant hosts with stub inference.
-- `devshardctl`: OpenAI-compatible HTTP entry point for the test client.
+- `devshard-gateway`: the OpenAI-compatible HTTP entry point for the test client, served by `cmd/gateway` with the stand's escrow registered through `DEVSHARDS_JSON`. Its own escrow routes live under `/devshard/{id}/v1/...` and are admin-gated. Its image comes from `DEVSHARD_E2E_GATEWAY_IMAGE` and is built by `make -C cmd/gateway image`, which `make e2e-images` calls.
 
 Some recovery tests also attach named Docker volumes to host containers to
 verify SQLite-backed restart behavior.
@@ -35,6 +32,10 @@ Run only the test suite using already-built images:
 make -C devshard e2e-test
 ```
 
+The runner compiles the test binary once, then runs three shards at the same
+time. Each shard's clock is 25 minutes. The short shard is every test that is
+not listed as a long accounting test or a timeout-protocol test.
+
 Run one focused test:
 
 ```sh
@@ -50,13 +51,11 @@ Enable debug logs with:
 DEVSHARD_E2E_DEBUG=1 make -C devshard e2e-test
 ```
 
-Debug mode prints E2E request/response details and settlement contracts. The
-testcontainers Docker lifecycle logger is muted so output focuses on test
-behavior rather than container create/start/stop noise.
+Debug mode prints E2E request/response details. The testcontainers Docker lifecycle logger is muted so output focuses on test behavior rather than container create/start/stop noise.
 
 ## Reports
 
-The Compose runner uses `gotestsum` and writes a JUnit report to:
+The Compose runner uses `gotestsum` and writes one JUnit report:
 
 ```text
 devshard/build/test-results/e2e/junit.xml
@@ -67,8 +66,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 
 ## Test Files
 
-- `non_streaming_test.go`: non-streaming OpenAI-style completions, cache
-  behavior, and settlement-contract validation.
+- `non_streaming_test.go`: non-streaming OpenAI-style completions, cache behavior, auth, request validation and finalization.
 - `non_streaming_corner_cases_test.go`: non-streaming error and degraded-host
   behavior.
 - `streaming_test.go`: SSE streaming shape, cache-hit streaming shape, and
@@ -77,13 +75,21 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
 - `timeout_test.go`: refused-executor timeout votes, timeout transaction
   application, recovery, and finalization.
+- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
+- `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.
+- `gateway_*_test.go`: gateway scenarios grouped by subject.
 - `testutil/`: HTTP clients, request helpers, assertions, and env defaults.
 
 ## Notes
 
 E2E tests require `DEVSHARD_E2E=1`. The Compose runner sets this automatically.
+
+The protocol deadlines a nonce is judged against are the stand's to shorten, on the gateway as well as
+on the hosts: `DEVSHARD_E2E_REFUSAL_TIMEOUT_SECONDS` and `DEVSHARD_E2E_EXECUTION_TIMEOUT_SECONDS` reach
+the gateway's own session through `gatewayEnvOverrides`, alongside `DEVSHARD_E2E=1`. Without them the
+chain's half-hour execution deadline stands, and no scenario that ends in an applied timeout can run.
 
 Each test uses a unique Docker network name so stale networks from interrupted
 runs do not break the next run. If Docker state still gets messy, prune stopped

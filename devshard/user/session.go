@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"devshard"
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/logging"
@@ -29,9 +30,14 @@ import (
 	"devshard/types"
 )
 
-// TimeoutBuffer is added to protocol deadlines so verifiers have
-// passed their own deadline before the proxy fires the timeout.
+// TimeoutBuffer is added to legacy wall deadlines so verifiers have passed
+// their own deadline before the proxy fires. Header-mode deadlines follow
+// the stamp and do not add this buffer.
 var TimeoutBuffer = 5 * time.Second
+
+// executionFeedPoll is how soon a gateway whose map has no time for the
+// confirm stamp looks again. The challenge stays closed across that wait.
+const executionFeedPoll = 250 * time.Millisecond
 
 // ErrNilHostResponse is returned when ProcessResponse is given a nil resp.
 // A successful Send never yields nil without an error; treating nil as
@@ -98,24 +104,41 @@ var VerifierQueueWaitTimeout = 120 * time.Second
 // rejected, or failed.
 var VerifyTimeoutSlowLog = 15 * time.Second
 
-// inflightSnapshotLimit caps how many occupying RPCs are spelled out on
-// timeout_vote_queue_expired. The count is still exact.
-const inflightSnapshotLimit = 8
-
-// nonceOutcomeRetention is how many nonces an outcome outlives its inference's seal.
-const nonceOutcomeRetention = 1024
+// inflightSnapshotLimit caps how many occupying RPCs are spelled out on timeout_vote_queue_expired; the count
+// is still exact. nonceOutcomeRetention is how many nonces an outcome outlives its inference's seal.
+// stateRootMismatchSide names this side in a state-root mismatch diagnostic.
+const (
+	inflightSnapshotLimit = 8
+	nonceOutcomeRetention = 1024
+	stateRootMismatchSide = "gateway"
+)
 
 // nonceOutcome tracks protocol-relevant facts observed for a single inference nonce.
 type nonceOutcome struct {
-	confirmedAt int64
-	finished    bool
+	confirmedAt               int64
+	finished                  bool
+	feedBehindLogged          bool
+	confirmTimeMismatchLogged bool
 }
+
+var (
+	// ErrNonceFinishedWhileWaiting reports a nonce the host completed during the wait for the chain's
+	// deadline. It is not a failure: the work exists, and no timeout is owed.
+	ErrNonceFinishedWhileWaiting = errors.New("nonce finished while waiting for the timeout deadline")
+
+	// ErrTimeoutNotApplied reports a timeout the group would not carry. Callers separate a settled vote
+	// from an unsettled one by unwrapping, so this has to arrive wrapped or it reads as success.
+	ErrTimeoutNotApplied = errors.New("timeout was not applied")
+
+	// ErrPreparedAfterCommit marks a PrepareInferenceFn failure that came after its nonce was committed.
+	ErrPreparedAfterCommit = errors.New("nonce committed but its request was not prepared")
+)
 
 // TimeoutResult reports what happened during timeout handling.
 type TimeoutResult struct {
 	Reason        string   // "execution", "refused", "error", or "" if deadline not reached
-	Outcome       string   // how handling ended: skipped, vote_collection_failed, insufficient_votes, diff_send_failed, applied
-	DetailReason  string   // why it ended that way, when the outcome alone is ambiguous
+	Outcome       string   // one of the TimeoutOutcome names
+	DetailReason  string   // one of the TimeoutDetail names, when the outcome alone is ambiguous
 	Applied       bool     // MsgTimeoutInference reached the escrow state
 	Votes         int      // accept votes collected
 	Accepted      bool     // true when accept weight exceeded the vote threshold
@@ -290,8 +313,7 @@ type Session struct {
 	addrToSlots map[string][]uint32 // validator address -> slot IDs
 	// participantKeys[i] is the canonical participant identifier for
 	// slot i: always the slot's gonka validator address (bech32). This
-	// matches the keying used by chain-side state in
-	// CapacityState/ParticipantRequestLimiter and by the transport
+	// matches the keying used by chain-side state and by the transport
 	// admission controller. Multi-slot validators legitimately repeat
 	// the same key here; ParticipantKeys() de-duplicates for views
 	// that want a per-host (not per-slot) list.
@@ -301,6 +323,10 @@ type Session struct {
 	diffs           []types.Diff        // append-only log
 	hostSyncNonce   map[int]uint64      // hostIdx -> last nonce sent
 	pendingTxs      []*types.DevshardTx // from host mempools, for next diff
+	diffTxByteLimit int                 // zero uses maxDiffTxBytes
+	// lastDropped is the newest diff the prefix drop removed from a session without a store. Its nonce is
+	// the slowest host cursor, which a receipt can move before that host's final response is checked.
+	lastDropped types.Diff
 	// pendingTxKeys dedups the current pendingTxs slice by tx_type:id. It is
 	// rebuilt from what compose retained, so a tx that failed to apply frees
 	// its key again -- otherwise the first host to propose a bogus tx would
@@ -323,20 +349,35 @@ type Session struct {
 	pinnedFinishIDs  map[uint64]int
 	signatures       map[uint64]map[uint32][]byte // nonce -> slotID -> sig
 	signatureSigners map[uint64]map[uint32]cachedSignatureSigner
-	store            storage.Storage          // optional persistent storage
-	nonceStates      map[uint64]*nonceOutcome // nonce -> protocol outcome
-	confirmWait      chan struct{}            // closed when a receipt is queued, so a refusal wait can stop
-	verifierQueue    *verifierHostQueue       // per-verifier RPC limiter for timeout votes
-	diffObserver     func(types.Diff)
+	signedSlots      map[uint64]types.Bitmap128 // nonce -> slots that signed it, trimmed with signatures
+	store            storage.Storage            // optional persistent storage
+	nonceStates      map[uint64]*nonceOutcome   // nonce -> protocol outcome
+	// clockMismatchOnce records one gateway wall/stamp mismatch per nonce and
+	// kind ("refused" or "execution"). Caller holds s.mu.
+	clockMismatchOnce map[clockMismatchKey]struct{}
+	confirmWait       chan struct{}      // closed when a receipt is queued, so a refusal wait can stop
+	verifierQueue     *verifierHostQueue // per-verifier RPC limiter for timeout votes
+	diffObserver      func(types.Diff)
+	timeoutSink       TimeoutSink
+	timeoutLaneOpen   bool
+	timeoutFloorMs    int64
+	timeoutHanded     map[uint64]struct{}
 
+	signatureWriter *signatureWriter
+	stepTimer       atomic.Pointer[StepTimer]
+	publishedNonce  atomic.Uint64
 	// sigsTrimmedThrough is the highest nonce whose signatures may be missing
 	// from s.signatures. signaturesAtLocked reads those nonces from the store.
 	sigsTrimmedThrough uint64
 	// hostCatchUp holds one lock per host index for chunked catch-up.
-	hostCatchUp map[int]*sync.Mutex
+	hostCatchUp map[int]catchUpTurn
 	// catchingUp counts the chunked catch-ups running per host index. It is
 	// read without s.mu (the session picker's chooser runs under s.mu).
 	catchingUp []atomic.Int32
+	// catchUpRefusals remembers each host's last catch-up refusal while its backoff runs.
+	catchUpRefusals map[int]*catchUpRefusal
+	// catchUpFaults holds each host's catch-up fault signal. See hostCatchUpFault.
+	catchUpFaults map[int]chan struct{}
 
 	chainMaxNonce          atomic.Uint32
 	composingFinalizeRound bool
@@ -374,11 +415,6 @@ type Session struct {
 	signatureCollectBaseDelay   time.Duration
 	signatureCollectHostTimeout time.Duration
 
-	// finalizeClients mirrors s.clients with admission control stripped.
-	// Built lazily on first CollectSignatures call so finalize catch-up
-	// can reach quarantined hosts.
-	finalizeClients []HostClient
-
 	heightSyncK     uint64
 	heightSyncSlots uint64
 
@@ -404,6 +440,24 @@ type Session struct {
 	heartbeatClosed   bool
 	heartbeatStop     context.CancelFunc
 	heartbeatDone     chan struct{}
+	// bootstrapOnce runs the unstamped span loop while F is empty. It starts
+	// with the seed gate, including when the quiet-session cadence is off,
+	// and StopHeartbeatLoop cancels it.
+	bootstrapOnce sync.Once
+	bootstrapStop context.CancelFunc
+	bootstrapDone chan struct{}
+	// bootstrapAckFlush limits the flush after the opening span to height
+	// acks. A confirm or finish that was already queued stays queued.
+	// ackFlushInFlight lets one flush own that flag: the cadence tick and
+	// the bootstrap span both call the flush, and the one that finds
+	// nothing to send must not clear the flag while the other is still
+	// parking confirms.
+	bootstrapAckFlush bool
+	ackFlushInFlight  atomic.Bool
+	// bootstrapSentAt is when the last bootstrap span was composed or resent.
+	// The next attempt waits one heartbeat interval after it. Zero after a
+	// restart, so a recovered session retries at once.
+	bootstrapSentAt time.Time
 	// heartbeatPoke is buffered 1. A turnover off the loop sends without
 	// blocking; the loop re-arms from lastTurnover and does not tick early.
 	heartbeatPoke chan struct{}
@@ -415,20 +469,40 @@ type Session struct {
 	heightSeedPhase           atomic.Uint32
 	heightSeedCatalogAdmitted atomic.Bool
 	heightSeedGateUntil       atomic.Int64
-	heightSeedOK              map[int]struct{}
-	heightSeedLast            map[int]seedSlotRecord
-	heightSeedSlotCount       int
-	heightSeedWaiters         chan struct{}
-	requireHeightSeed         bool
-	// disableHeightSyncHeartbeat skips the producer cadence. Zero keeps
-	// MaybeHeartbeat available for in-process sessions and tests. The gateway
-	// sets it when DEVSHARD_HEIGHTSYNC_HEARTBEAT is not explicitly on.
+	// floorGateOpened is set once F has a map time and half the participants
+	// have acked a block. That roster bar is bootstrap only. The 30s missed cutoff
+	// applies only before the latch. Afterwards a fresh floor stays open, and
+	// a stale floor stays pending so the first inference can refresh it.
+	floorGateOpened atomic.Bool
+	// floorGate is the chat-gate inputs published after a commit. Status and
+	// WaitFloorChat read it without s.mu. Waiters block on floorGateWaiters,
+	// which is closed on commit, catalog admission, and a stored header time.
+	floorGate         atomic.Pointer[floorGateSnap]
+	floorGateMu       sync.Mutex
+	floorGateWaiters  chan struct{}
+	floorGateWaiting  atomic.Int32
+	headerWatchCancel func()
+	// firstInferenceStarted is set when the first MsgStartInference commits.
+	// The floor gate applies to that inference only.
+	firstInferenceStarted atomic.Bool
+	heightSeedOK          map[int]struct{}
+	heightSeedLast        map[int]seedSlotRecord
+	heightSeedSlotCount   int
+	heightSeedWaiters     chan struct{}
+	requireHeightSeed     bool
+	// disableHeightSyncHeartbeat skips the producer cadence. The gateway
+	// leaves this false. Tests set it when one session must not tick.
 	disableHeightSyncHeartbeat bool
 	lastTimeoutFloorRound      time.Time
-	heightSeedLoopOnce         sync.Once
-	heightSeedClosed           bool
-	heightSeedStop             context.CancelFunc
-	heightSeedDoneCh           chan struct{}
+	// lastFloorSpanAt is when this session last opened a height span. Chats
+	// waiting on a stale floor share that span: another one waits until a
+	// cadence interval has passed.
+	lastFloorSpanAt    time.Time
+	heightSeedLoopOnce sync.Once
+	heightSeedClosed   bool
+	heightSeedStop     context.CancelFunc
+	heightSeedDoneCh   chan struct{}
+	heightSeedSweeps   sync.WaitGroup
 
 	lastContact   []time.Time
 	lastPeerSeen  map[uint32][]byte
@@ -624,6 +698,7 @@ func NewSession(
 		pinnedFinishIDs:  make(map[uint64]int),
 		signatures:       make(map[uint64]map[uint32][]byte),
 		signatureSigners: make(map[uint64]map[uint32]cachedSignatureSigner),
+		signedSlots:      make(map[uint64]types.Bitmap128),
 		nonceStates:      make(map[uint64]*nonceOutcome),
 		confirmWait:      make(chan struct{}),
 		verifierQueue:    SharedVerifierQueue,
@@ -661,7 +736,18 @@ func NewSession(
 	if sess.heightSyncK > 0 || sess.heightSyncSlots > 0 {
 		sess.heightSyncWired.Store(true)
 	}
+	if sm != nil {
+		sm.SetHeaderSourceHook(func(src state.HeaderTimeSource) {
+			sess.watchHeaderTimes(src)
+		})
+	}
+	sess.openTimeoutLane()
 	return sess, nil
+}
+
+// WithTimeoutSink is the gateway's schedule. Nil, the default, registers nothing.
+func WithTimeoutSink(sink TimeoutSink) SessionOption {
+	return func(s *Session) { s.timeoutSink = sink }
 }
 
 // txPriority returns a sort key for pending tx ordering.
@@ -723,8 +809,8 @@ func (s *Session) MemoryCounts() MemoryCounts {
 	return out
 }
 
-// diffsForHost returns catch-up diffs for a host (from its last sync nonce to current).
-// Caller must hold s.mu.
+// diffsForHost returns the diffs past a host's sync cursor, reading nonces below the retained suffix
+// from the store. Caller must hold s.mu.
 func (s *Session) diffsForHost(hostIdx int) ([]types.Diff, error) {
 	return s.diffRangeLocked(s.hostSyncNonce[hostIdx]+1, s.nonce)
 }
@@ -733,8 +819,16 @@ func (s *Session) diffsForHost(hostIdx int) ([]types.Diff, error) {
 // for hostIdx: at most one catchUpChunkSize chunk from the host's cursor,
 // always reaching target. ok is false when the host is further behind than
 // one chunk; catchUpForSend then teaches it the earlier nonces first, outside
-// the lock. Caller must hold s.mu.
+// the lock. A cursor already past target, moved by another request's catch-up,
+// gets target's diff alone: the host signs a receipt only for a nonce its
+// request carries, and has applied the rest. Caller must hold s.mu.
 func (s *Session) inlineCatchUpLocked(hostIdx int, target uint64) (diffs []types.Diff, ok bool, err error) {
+	if s.hostSyncNonce[hostIdx] >= target {
+		if diffs, err = s.diffRangeLocked(target, target); err != nil {
+			return nil, false, err
+		}
+		return diffs, true, nil
+	}
 	from := s.hostSyncNonce[hostIdx] + 1
 	if from+catchUpChunkSize <= target {
 		return nil, false, nil
@@ -743,22 +837,35 @@ func (s *Session) inlineCatchUpLocked(hostIdx int, target uint64) (diffs []types
 	if err != nil {
 		return nil, false, err
 	}
+	if transport.DiffsExceedWireBytes(diffs, catchUpChunkWireBytes) {
+		if target >= from && target-from < uint64(len(diffs)) {
+			diffs = diffs[:target-from+1]
+		}
+		if transport.DiffsExceedWireBytes(diffs, catchUpChunkWireBytes) {
+			if len(diffs) != 1 || diffs[0].Nonce < target {
+				return nil, false, nil
+			}
+			if transport.DiffsExceedWireBytes(diffs, transport.MaxHostRequestBytes) {
+				return nil, false, fmt.Errorf("catch-up diff at nonce %d: %w", from, transport.ErrHostRequestTooLarge)
+			}
+		}
+	}
 	return diffs, true, nil
 }
 
 // hostCatchUpLock serializes chunked catch-up to one host.
-func (s *Session) hostCatchUpLock(hostIdx int) *sync.Mutex {
+func (s *Session) hostCatchUpLock(hostIdx int) catchUpTurn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.hostCatchUp == nil {
-		s.hostCatchUp = make(map[int]*sync.Mutex)
+		s.hostCatchUp = make(map[int]catchUpTurn)
 	}
-	mu, ok := s.hostCatchUp[hostIdx]
+	turn, ok := s.hostCatchUp[hostIdx]
 	if !ok {
-		mu = &sync.Mutex{}
-		s.hostCatchUp[hostIdx] = mu
+		turn = make(catchUpTurn, 1)
+		s.hostCatchUp[hostIdx] = turn
 	}
-	return mu
+	return turn
 }
 
 // maxRetainedDiffs caps the diffs a session with a store holds in memory.
@@ -792,6 +899,11 @@ func (s *Session) diffRangeLocked(from, to uint64) ([]types.Diff, error) {
 		}
 	}
 	return s.appendRetainedLocked(out, from, to), nil
+}
+
+// DiffsAbove returns the composed diffs above nonce in order, reading the ones no longer retained from the store.
+func (s *Session) DiffsAbove(nonce uint64) ([]types.Diff, error) {
+	return s.diffRange(nonce+1, s.PublishedNonce())
 }
 
 // diffRange is diffRangeLocked with the store read done after s.mu is
@@ -870,6 +982,9 @@ func (s *Session) dropDiffPrefixLocked() {
 	if cut == 0 {
 		return
 	}
+	if s.store == nil {
+		s.lastDropped = s.diffs[cut-1]
+	}
 	if cut >= len(s.diffs) {
 		s.diffs = nil
 		return
@@ -880,17 +995,48 @@ func (s *Session) dropDiffPrefixLocked() {
 }
 
 // dropSealedOutcomesLocked drops the outcomes of inferences sealed at least nonceOutcomeRetention nonces ago,
-// so a reader between ProcessResponse and IsNonceFinished still finds a fresh one. Caller must hold s.mu.
+// so a reader between ProcessResponse and IsNonceFinished still finds a fresh one.
+// A mismatch sample for a nonce that never had an outcome, such as a sweep, is
+// dropped on the same seal window. Caller must hold s.mu.
 func (s *Session) dropSealedOutcomesLocked() {
-	if s.nonce < nonceOutcomeRetention {
+	if s.nonce < nonceOutcomeRetention || s.sm == nil {
 		return
 	}
-	for nonce := range s.sm.SealedAtOrBefore(slices.Collect(maps.Keys(s.nonceStates)), s.nonce-nonceOutcomeRetention) {
+	cutoff := s.nonce - nonceOutcomeRetention
+	for nonce := range s.sm.SealedAtOrBefore(slices.Collect(maps.Keys(s.nonceStates)), cutoff) {
 		delete(s.nonceStates, nonce)
+		s.dropClockMismatchLocked(nonce)
+	}
+	s.dropSealedClockMismatchesLocked(cutoff)
+}
+
+// dropSealedClockMismatchesLocked drops once-keys whose inference was sealed
+// at or before cutoff. The nonce does not have to be in nonceStates.
+// Caller must hold s.mu.
+func (s *Session) dropSealedClockMismatchesLocked(cutoff uint64) {
+	if len(s.clockMismatchOnce) == 0 {
+		return
+	}
+	ids := make([]uint64, 0, len(s.clockMismatchOnce))
+	seen := make(map[uint64]struct{}, len(s.clockMismatchOnce))
+	for key := range s.clockMismatchOnce {
+		if _, ok := seen[key.nonce]; ok {
+			continue
+		}
+		seen[key.nonce] = struct{}{}
+		ids = append(ids, key.nonce)
+	}
+	for nonce := range s.sm.SealedAtOrBefore(ids, cutoff) {
+		s.dropClockMismatchLocked(nonce)
 	}
 }
 
-// dropSignaturesThroughLocked drops signature entries at or below floor.
+func (s *Session) dropClockMismatchLocked(nonce uint64) {
+	delete(s.clockMismatchOnce, clockMismatchKey{nonce: nonce, kind: "refused"})
+	delete(s.clockMismatchOnce, clockMismatchKey{nonce: nonce, kind: "execution"})
+}
+
+// dropSignaturesThroughLocked drops signature entries and their signed slots at or below floor.
 // The current nonce is never dropped: settlement reads it from
 // Signatures(). A nonce that holds some validator's highest signature also
 // stays, so signatureStatusLocked, which credits a validator at every nonce
@@ -949,6 +1095,11 @@ func (s *Session) dropSignaturesThroughLocked(floor uint64) {
 			delete(s.signatureSigners, nonce)
 		}
 	}
+	for nonce := range s.signedSlots {
+		if _, ok := keep[nonce]; nonce <= floor && !ok {
+			delete(s.signedSlots, nonce)
+		}
+	}
 }
 
 func (s *Session) rememberSignatureSignerLocked(nonce uint64, slot uint32, cached cachedSignatureSigner) {
@@ -961,9 +1112,24 @@ func (s *Session) rememberSignatureSignerLocked(nonce uint64, slot uint32, cache
 	s.signatureSigners[nonce][slot] = cached
 }
 
+// persistSignatureLocked hands a signature already held in memory to the session's writer, which stores it off the
+// lock. Caller must hold s.mu.
+func (s *Session) persistSignatureLocked(nonce uint64, slot uint32, signature []byte) {
+	if s.store == nil {
+		return
+	}
+	if s.signatureWriter == nil {
+		s.signatureWriter = newSignatureWriter(s.store, s.escrowID, s.timeStep)
+	}
+	s.signatureWriter.add(nonce, slot, signature)
+}
+
 func (s *Session) signaturesAtLocked(nonce uint64) map[uint32][]byte {
 	held := s.signatures[nonce]
 	if s.store != nil && nonce != 0 && nonce <= s.sigsTrimmedThrough {
+		if s.signatureWriter != nil {
+			s.signatureWriter.flush()
+		}
 		stored, err := s.store.GetSignatures(s.escrowID, nonce)
 		if err != nil {
 			logging.Warn("read trimmed signatures from store", "subsystem", "session",
@@ -1098,6 +1264,9 @@ func (s *Session) postStateRootForNonce(nonce uint64) ([]byte, bool, error) {
 			return diff.PostStateRoot, true, nil
 		}
 	}
+	if s.store == nil && nonce > 0 && s.lastDropped.Nonce == nonce {
+		return s.lastDropped.PostStateRoot, true, nil
+	}
 	return nil, false, nil
 }
 
@@ -1149,6 +1318,7 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 	if resp == nil {
 		return ErrNilHostResponse
 	}
+	resp = admissibleHostMempool(resp)
 	// A response without a state hash is not checked against a root, so its
 	// nonce is the only bound on the host's cursor.
 	if resp.Nonce > s.nonce {
@@ -1185,14 +1355,9 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 		}
 		cached := cachedSignatureSigner{signature: bytes.Clone(resp.StateSig), address: signer}
 		for _, slot := range s.addrToSlots[expectedAddr] {
-			s.signatures[resp.Nonce][slot] = resp.StateSig
+			s.recordSignatureLocked(resp.Nonce, slot, resp.StateSig)
 			s.rememberSignatureSignerLocked(resp.Nonce, slot, cached)
-			if s.store != nil {
-				if sigErr := s.store.AddSignature(s.escrowID, resp.Nonce, slot, resp.StateSig); sigErr != nil {
-					logging.Warn("failed to persist signature",
-						"escrow_id", s.escrowID, "nonce", resp.Nonce, "slot", slot, "error", sigErr)
-				}
-			}
+			s.persistSignatureLocked(resp.Nonce, slot, resp.StateSig)
 		}
 	}
 
@@ -1216,8 +1381,10 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 		s.acceptConfirmStartLocked(hostIdx, resp, "receipt", &types.MsgConfirmStart{
 			InferenceId:       inferenceNonce,
 			ExecutorSig:       resp.Receipt,
+			ConfirmedAt:       resp.ConfirmedAt,
 			ObservedHeight:    resp.ObservedHeight,
 			ObservedBlockHash: resp.ObservedBlockHash,
+			ObservedTimeMs:    resp.ObservedTimeMs,
 		})
 	}
 	for _, tx := range resp.Mempool {
@@ -1241,10 +1408,14 @@ func (s *Session) processResponseWithSyncCap(hostIdx int, resp *host.HostRespons
 
 // ProcessResponse updates session state from a host response. Thread-safe.
 func (s *Session) ProcessResponse(hostIdx int, resp *host.HostResponse, inferenceNonce uint64) error {
+	waitStarted := time.Now()
 	s.mu.Lock()
+	s.timeStep(StepLockWaitProcess, waitStarted)
+	heldFrom := time.Now()
 	err := s.processResponse(hostIdx, resp, inferenceNonce)
+	s.timeStep(StepLockHeldProcess, heldFrom)
 	s.mu.Unlock()
-	s.publishHeightSyncView()
+	s.publishHeightSyncViewOffPath()
 	return err
 }
 
@@ -1256,11 +1427,15 @@ type PreparedInference struct {
 	// farBehind marks a host more than one catch-up chunk behind. SendOnly
 	// builds its catch-up with catchUpForSend instead of using catchUp.
 	farBehind bool
+	caughtUp  bool
 	params    InferenceParams
 	isProbe   bool
 	// onSend, when set, runs once the catch-up is done, right before the
 	// request goes out.
 	onSend func()
+	// onCatchUpFault, when set, runs at most once, when the chunked catch-up
+	// before the send finds the host unreachable.
+	onCatchUpFault func()
 }
 
 // NeedsCatchUp reports whether SendOnly must first run a chunked catch-up.
@@ -1269,6 +1444,11 @@ func (p *PreparedInference) NeedsCatchUp() bool { return p.farBehind }
 // OnSend registers fn to run once SendOnly has finished any catch-up and is
 // about to send the request. Set it before SendOnly.
 func (p *PreparedInference) OnSend(fn func()) { p.onSend = fn }
+
+// OnCatchUpFault registers fn to run, on the goroutine running
+// CatchUpBeforeSend and at most once, when a catch-up chunk that send waits on
+// goes unanswered by the host at the transport level. Set it before the send.
+func (p *PreparedInference) OnCatchUpFault(fn func()) { p.onCatchUpFault = fn }
 
 // HostBinding describes the host slot that the next nonce will be
 // dispatched to. It is supplied to ParamsForHost so the chooser can make
@@ -1310,10 +1490,13 @@ type ParamsForHost func(b HostBinding) (params InferenceParams, probe bool, pers
 // PreviewLocalBestEffort leaves the SM unchanged until AppendDiff succeeds,
 // so persist failure cannot leave sequencer nonce/diffs ahead of durable state.
 func (s *Session) composeDiffLocked(ctx context.Context, extraTxs []*types.DevshardTx) (types.Diff, int, error) {
-	return s.composeDiffLockedInclude(ctx, extraTxs, nil)
+	return s.composeDiffLockedInclude(ctx, extraTxs, nil, 0, false)
 }
 
-func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, int, error) {
+func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64, promptBytes int, pendingOnly bool) (types.Diff, int, error) {
+	if s.sm == nil {
+		return types.Diff{}, 0, fmt.Errorf("compose diff: missing state machine")
+	}
 	nonce := s.nonce + 1
 	hostIdx := int(nonce % uint64(len(s.group)))
 
@@ -1328,38 +1511,79 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		s.retainPendingLocked(append(held, pending...), nil)
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
+	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
 	sort.SliceStable(pending, func(i, j int) bool {
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
 
-	candidates := make([]*types.DevshardTx, 0, len(pending)+len(extraTxs))
-	candidates = append(candidates, pending...)
-	candidates = append(candidates, extraTxs...)
-
-	hasStart := false
-	for _, tx := range candidates {
-		if tx.GetStartInference() != nil {
-			hasStart = true
-			break
+	budget := s.diffTxByteLimit
+	if budget == 0 {
+		budget = maxDiffTxBytes
+	}
+	if pendingOnly {
+		pending = slices.DeleteFunc(pending, s.invalidPendingValidation)
+	}
+	required := requiredDiffTxs(pending, extraTxs, includePinned, budget)
+	if !pendingOnly {
+		for _, tx := range extraTxs {
+			required[tx] = struct{}{}
 		}
 	}
-	if !hasStart {
+	candidates, wireDeferred, err := fitDiffCandidates(nonce, promptBytes, slices.Concat(pending, extraTxs), required)
+	if err != nil {
+		return types.Diff{}, 0, err
+	}
+	var overflow []*types.DevshardTx
+	if !pendingOnly {
+		pending = candidates[:len(candidates)-len(extraTxs)]
+		pending, overflow, err = s.boundPendingToDiffBudgetLocked(pending, extraTxs, includePinned, budget)
+		if err != nil {
+			return types.Diff{}, 0, err
+		}
+		held = append(held, overflow...)
+		candidates = slices.Concat(pending, extraTxs)
+	}
+
+	if !pendingOnly && !slices.ContainsFunc(candidates, func(tx *types.DevshardTx) bool {
+		return tx.GetStartInference() != nil
+	}) {
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}
 	}
 
-	var diff types.Diff
+	var warmBefore map[uint32]string
 	if s.store != nil {
-		warmBefore := s.sm.WarmKeys()
-		vd, err := s.sm.PreviewLocalBestEffort(nonce, candidates)
-		if err != nil {
-			return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
+		warmBefore = s.sm.WarmKeys()
+	}
+	var vd *state.ValidatedDiff
+	if pendingOnly {
+		vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, budget, required)
+		held = append(held, overflow...)
+	} else {
+		vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates)
+	}
+	if err != nil {
+		return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
+	}
+	held = append(held, wireDeferred...)
+	if pendingOnly {
+		if len(vd.Applied) == 0 {
+			s.retainPendingLocked(append(held, vd.Deferred...), nil)
+			return types.Diff{}, 0, nil
 		}
-		diff, err = s.signDiff(nonce, vd.Applied, vd.Root)
-		if err != nil {
+		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}
+	}
+	diff, err := s.signDiff(nonce, vd.Applied, vd.Root)
+	if err != nil {
+		return types.Diff{}, 0, err
+	}
+	if !transport.InferenceRequestFits(promptBytes, []types.Diff{diff}) || transport.DiffsExceedWireBytes([]types.Diff{diff}, catchUpChunkWireBytes) {
+		return types.Diff{}, 0, fmt.Errorf("nonce %d: %w", nonce, transport.ErrHostRequestTooLarge)
+	}
+	if s.store != nil {
 		delta := types.ComputeWarmKeyDelta(warmBefore, vd.WarmAfter)
 		if err := s.persistDiffRetryLocked(ctx, types.DiffRecord{
 			Diff:         diff,
@@ -1372,37 +1596,95 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		// so a retried compose cannot fork on a new UserSig after a durable
 		// write). The gateway is the single sequencer and holds s.mu across
 		// persist, so the nonce cannot have advanced concurrently.
-		if !s.sm.CommitValidated(vd) {
-			return types.Diff{}, 0, fmt.Errorf("commit diff nonce %d: state advanced concurrently", nonce)
-		}
-		s.diffs = append(s.diffs, diff)
-		s.nonce = nonce
-		s.dropDiffPrefixLocked()
-		s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
-		s.maybeSaveSnapshotLocked()
-		s.observeTurnLocked(diff)
-		s.diffObserver(diff)
-		s.syncLaggingHostsLocked()
-		return diff, hostIdx, nil
 	}
-
-	postStateRoot, applied, deferred, err := s.sm.ApplyLocalBestEffortDeferred(nonce, candidates)
-	if err != nil {
-		return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
-	}
-	held = append(held, deferred...)
-	diff, err = s.signDiff(nonce, applied, postStateRoot)
-	if err != nil {
-		return types.Diff{}, 0, err
+	if !s.sm.CommitValidated(vd) {
+		return types.Diff{}, 0, fmt.Errorf("commit diff nonce %d: state advanced concurrently", nonce)
 	}
 	s.diffs = append(s.diffs, diff)
-	s.nonce = nonce
+	s.setNonceLocked(nonce)
 	s.dropDiffPrefixLocked()
-	s.retainPendingLocked(held, applied)
+	s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
+	s.maybeSaveSnapshotLocked()
 	s.observeTurnLocked(diff)
 	s.diffObserver(diff)
 	s.syncLaggingHostsLocked()
+	s.noteFirstInferenceLocked(diff.Txs)
+	s.publishFloorGateLocked()
+	s.noteTimeoutDiffLocked(vd.Applied)
 	return diff, hostIdx, nil
+}
+
+// MarkFirstInferenceStarted records that a start has committed, so the floor
+// chat gate is no longer consulted. A committed start sets this itself.
+func (s *Session) MarkFirstInferenceStarted() {
+	if s == nil {
+		return
+	}
+	s.firstInferenceStarted.Store(true)
+}
+
+func (s *Session) noteFirstInferenceLocked(txs []*types.DevshardTx) {
+	if s == nil || s.firstInferenceStarted.Load() {
+		return
+	}
+	for _, tx := range txs {
+		if tx != nil && tx.GetStartInference() != nil {
+			s.firstInferenceStarted.Store(true)
+			return
+		}
+	}
+}
+
+func fitDiffCandidates(nonce uint64, promptBytes int, candidates []*types.DevshardTx, required map[*types.DevshardTx]struct{}) (selected, deferred []*types.DevshardTx, err error) {
+	wireBytes := transport.DiffContentWireBudget(nonce, promptBytes)
+	standaloneBytes := transport.DiffContentWireBudget(nonce, 0)
+	budget := types.NewDiffTxBudget(wireBytes)
+	reserve := func(tx *types.DevshardTx) error {
+		wireBytes -= types.DiffTxWireBytes(tx)
+		if wireBytes < 0 {
+			return fmt.Errorf("mandatory transactions: %w", transport.ErrHostRequestTooLarge)
+		}
+		fits, err := budget.TryAdd(tx)
+		if err != nil {
+			return fmt.Errorf("preflight mandatory transaction: %w", err)
+		}
+		if !fits {
+			return fmt.Errorf("%w: mandatory transactions exceed diff budget", types.ErrDecodeLimit)
+		}
+		return nil
+	}
+	for _, tx := range candidates {
+		if _, mandatory := required[tx]; mandatory {
+			if err := reserve(tx); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	full := false
+	for _, tx := range candidates {
+		if _, mandatory := required[tx]; mandatory {
+			selected = append(selected, tx)
+			continue
+		}
+		if !full {
+			fits, err := budget.TryAdd(tx)
+			if err != nil {
+				logging.Debug("dropped pending transaction outside diff framing", "error", err)
+				continue
+			}
+			if fits {
+				selected = append(selected, tx)
+				continue
+			}
+			if types.DiffTxWireBytes(tx) > standaloneBytes {
+				logging.Warn("pending transaction cannot fit any host request", "subsystem", "session", "tx_hash", types.TxHash(tx))
+				continue
+			}
+			full = true
+		}
+		deferred = append(deferred, tx)
+	}
+	return selected, deferred, nil
 }
 
 func finishInferenceID(tx *types.DevshardTx) (uint64, bool) {
@@ -1480,12 +1762,12 @@ func (s *Session) nonceCapReached() bool {
 
 func (s *Session) pastActiveCapLocked(nonce uint64) bool {
 	maxNonce := s.chainMaxNonce.Load()
-	return maxNonce != 0 && s.sm.Phase() == types.PhaseActive && nonce > types.MaxActiveNonce(maxNonce, len(s.group))
+	return maxNonce != unknownChainMaxNonce && s.sm.Phase() == types.PhaseActive && nonce > types.MaxActiveNonce(maxNonce, len(s.group))
 }
 
 func (s *Session) reservedForFinalizationLocked(nonce uint64) bool {
 	maxNonce := s.chainMaxNonce.Load()
-	if maxNonce == 0 {
+	if maxNonce == unknownChainMaxNonce {
 		return false
 	}
 	return nonce > uint64(maxNonce) || s.sm.Phase() == types.PhaseFinalizing || s.pastActiveCapLocked(nonce)
@@ -1666,6 +1948,7 @@ func (s *Session) persistDiffRetryLocked(ctx context.Context, rec types.DiffReco
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	defer s.timeStep(StepStoreAppendDiff, time.Now())
 	return storage.AppendDiffWithRetry(context.WithoutCancel(ctx), s.store, s.escrowID, rec)
 }
 
@@ -1796,10 +2079,14 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 	if chooser == nil {
 		return nil, fmt.Errorf("PrepareInferenceFn: chooser is nil")
 	}
+	waitStarted := time.Now()
 	s.mu.Lock()
+	s.timeStep(StepLockWaitPrepare, waitStarted)
+	heldFrom := time.Now()
 	defer func() {
+		s.timeStep(StepLockHeldPrepare, heldFrom)
 		s.mu.Unlock()
-		s.publishHeightSyncView()
+		s.publishHeightSyncViewOffPath()
 	}()
 	if s.finalizeInFlight.Load() {
 		return nil, types.ErrSessionFinalizing
@@ -1821,21 +2108,31 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		return nil, err
 	}
 
-	promptHash, err := devshard.CanonicalPromptHash(params.Prompt)
+	prompt, err := devshard.InspectPromptCommitment(params.Prompt, types.EnforcesPromptShape(s.sm.ProtocolVersion()))
 	if err != nil {
 		return nil, fmt.Errorf("canonical prompt hash: %w", err)
+	}
+	startedAt := params.StartedAt
+	if startedAt <= 0 {
+		startedAt = time.Now().Unix()
 	}
 	start := &types.MsgStartInference{
 		InferenceId:     nonce,
 		Model:           params.Model,
-		PromptHash:      promptHash,
+		PromptHash:      prompt.Hash,
 		InputLength:     params.InputLength,
 		MaxTokens:       params.MaxTokens,
 		ProtocolVersion: s.sm.ProtocolVersion(),
+		StartedAt:       startedAt,
 	}
 	if h, hash, ok := s.referenceStampLocked(nonce); ok {
 		start.ObservedHeight = h
 		start.ObservedBlockHash = hash
+		ms, err := s.resolveStampTimeLocked(h, hash, s.floorStampCandidateLocked(nonce, h))
+		if err != nil {
+			return nil, err
+		}
+		start.ObservedTimeMs = ms
 	}
 	startTx := &types.DevshardTx{Tx: &types.DevshardTx_StartInference{
 		StartInference: start,
@@ -1875,7 +2172,7 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 	// Stopping the quiet settle here is what keeps that from becoming its
 	// own nonce while another inference is still arriving.
 	s.stopQuietSettleLocked()
-	diff, composedIdx, err := s.composeDiffLocked(persistCtx, txsForDiff)
+	diff, composedIdx, err := s.composeDiffLockedInclude(persistCtx, txsForDiff, nil, len(params.Prompt), false)
 	if err != nil {
 		if !probe {
 			s.removeUncommittedCompletionLocked(nonce)
@@ -1888,14 +2185,14 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		// way we do above; a mismatch would mean the lock didn't actually
 		// serialise the increment with our chooser, which would resurrect
 		// the very race this method exists to prevent.
-		return nil, fmt.Errorf("internal: hostIdx race detected (chooser=%d composed=%d)", hostIdx, composedIdx)
+		return nil, fmt.Errorf("internal: hostIdx race detected (chooser=%d composed=%d): %w", hostIdx, composedIdx, ErrPreparedAfterCommit)
 	}
 
 	s.nonceStates[nonce] = &nonceOutcome{}
 
 	catchUp, inline, err := s.inlineCatchUpLocked(hostIdx, nonce)
 	if err != nil {
-		return nil, fmt.Errorf("read catch-up for host %d nonce %d: %w", hostIdx, nonce, err)
+		return nil, fmt.Errorf("read catch-up for host %d nonce %d: %w: %w", hostIdx, nonce, ErrPreparedAfterCommit, err)
 	}
 	if inline {
 		// TODO: remove this when we are sure that there is no bug in CatchUp
@@ -1933,6 +2230,26 @@ func (p *PreparedInference) Payload() *host.InferencePayload {
 	}
 }
 
+// CatchUpBeforeSend leaves p carrying at most one chunk of catch-up, teaching
+// a far-behind host the earlier nonces first. SendOnly runs it itself; a caller
+// that times the host from its send runs it before, since the wait is the
+// session's, not the host's. Later calls on the same p send nothing.
+func (s *Session) CatchUpBeforeSend(ctx context.Context, p *PreparedInference) error {
+	if p.caughtUp {
+		return nil
+	}
+	if p.farBehind {
+		catchUp, err := s.catchUpForSendWith(ctx, p.hostIdx, p.diff.Nonce, p.onCatchUpFault)
+		if err != nil {
+			return fmt.Errorf("catch up host %d before nonce %d: %w", p.hostIdx, p.diff.Nonce, err)
+		}
+		p.catchUp = catchUp
+	}
+	p.catchUp = s.drainOversizedBacklog(ctx, p.hostIdx, p.catchUp, p.diff.Nonce, len(p.params.Prompt), p.onCatchUpFault)
+	p.farBehind, p.caughtUp = false, true
+	return nil
+}
+
 // SendOnly sends a prepared inference to the host and returns the raw response
 // without processing it. Use ProcessResponse separately to apply the response
 // to session state. This split allows parallel network I/O with ordered processing.
@@ -1949,13 +2266,12 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 		s.activeInferenceSends--
 		s.mu.Unlock()
 	}()
+	if err := s.CatchUpBeforeSend(ctx, p); err != nil {
+		return nil, err
+	}
 	catchUp := p.catchUp
-	if p.farBehind {
-		var err error
-		catchUp, err = s.catchUpForSend(ctx, p.hostIdx, p.diff.Nonce)
-		if err != nil {
-			return nil, fmt.Errorf("catch up host %d before nonce %d: %w", p.hostIdx, p.diff.Nonce, err)
-		}
+	if payload := p.Payload(); payload != nil && !transport.InferenceRequestFits(len(payload.Prompt), catchUp) {
+		return nil, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, p.diff.Nonce, transport.ErrHostRequestTooLarge)
 	}
 	if p.onSend != nil {
 		p.onSend()
@@ -1969,6 +2285,7 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 		Payload:                      p.Payload(),
 		LogprobsOptimizationOverride: p.params.LogprobsOptimizationOverride,
 	}, stream, func(partial *host.HostResponse) {
+		s.advanceCursorOnReceipt(p.hostIdx, partial)
 		if s.confirmStartOnReceipt(p.diff.Nonce, partial) && receiptHandler != nil {
 			receiptHandler()
 		}
@@ -1992,19 +2309,55 @@ func (s *Session) confirmStartOnReceipt(inferenceNonce uint64, resp *host.HostRe
 	return s.acceptConfirmStartLocked(-1, nil, "receipt", &types.MsgConfirmStart{
 		InferenceId:       inferenceNonce,
 		ExecutorSig:       resp.Receipt,
+		ConfirmedAt:       resp.ConfirmedAt,
 		ObservedHeight:    resp.ObservedHeight,
 		ObservedBlockHash: resp.ObservedBlockHash,
+		ObservedTimeMs:    resp.ObservedTimeMs,
 	})
 }
 
-// acceptConfirmStartLocked queues msg only when it is the assigned executor's receipt, stamped with
-// the height-sync floor as of the inference. That is what ends a refusal wait. An unverified confirm
-// is dropped: the chain would reject it, and the refusal is still the vote that can record the miss.
+func (s *Session) advanceCursorOnReceipt(hostIdx int, resp *host.HostResponse) {
+	if resp == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.advanceCursorOnReceiptLocked(hostIdx, resp)
+}
+
+// advanceCursorOnReceiptLocked moves a host's catch-up cursor to the nonce its receipt reports, when the
+// receipt's state root matches ours there: the host applied that far, so a stream that stays open does not
+// leave the next request to it resending diffs it holds. Caller holds s.mu.
+func (s *Session) advanceCursorOnReceiptLocked(hostIdx int, resp *host.HostResponse) {
+	if hostIdx < 0 || hostIdx >= len(s.group) || resp.Nonce == 0 || resp.Nonce > s.nonce || resp.Nonce <= s.hostSyncNonce[hostIdx] || len(resp.StateHash) == 0 {
+		return
+	}
+	expected, err := s.expectedStateRootLocked(resp.Nonce)
+	if err != nil || !bytes.Equal(expected, resp.StateHash) {
+		return
+	}
+	s.hostSyncNonce[hostIdx] = resp.Nonce
+	s.dropDiffPrefixLocked()
+}
+
+// acceptConfirmStartLocked queues msg only when it is the assigned executor's receipt.
+// The stamp is the host tip or the floor, whichever is higher. The gateway keeps it
+// only once its own header-time map has that same pair; until then the host holds
+// the signed confirm and a later delivery is accepted. That is what ends a refusal
+// wait. An unverified confirm is dropped: the chain would reject it, and the
+// refusal is still the vote that can record the miss.
 // A duplicate does not move the local receipt time, so the queued signature and the execution wait
 // stay with the same message. It reports whether msg is an authentic receipt for the inference,
 // queued now, already queued, or already applied. Caller holds s.mu.
 func (s *Session) acceptConfirmStartLocked(hostIdx int, resp *host.HostResponse, source string, msg *types.MsgConfirmStart) bool {
 	if msg == nil || len(msg.ExecutorSig) == 0 {
+		return false
+	}
+	// Legacy matches pre-v7: a receipt with no confirmed_at is
+	// dropped. Header mode still accepts a stamp-only receipt.
+	if !s.sm.Config().HeightsyncTimeoutClock && msg.ConfirmedAt <= 0 {
+		logging.Warn("rejected executor receipt", "subsystem", "session",
+			"escrow", s.escrowID, "nonce", msg.InferenceId, "error", "confirmed_at is unset")
 		return false
 	}
 	rec, ok := s.sm.GetInference(msg.InferenceId)
@@ -2036,8 +2389,19 @@ func (s *Session) acceptConfirmStartLocked(hostIdx int, resp *host.HostResponse,
 	if queued == nil || !bytes.Equal(queued.GetConfirmStart().GetExecutorSig(), msg.ExecutorSig) {
 		return true
 	}
-	if outcome, tracked := s.nonceStates[msg.InferenceId]; tracked && outcome.confirmedAt == 0 {
-		outcome.confirmedAt = time.Now().Unix()
+	if outcome, tracked := s.nonceStates[msg.InferenceId]; tracked {
+		if !s.sm.Config().HeightsyncTimeoutClock {
+			outcome.confirmedAt = queued.GetConfirmStart().GetConfirmedAt()
+		} else if outcome.confirmedAt == 0 {
+			switch {
+			case msg.ConfirmedAt > 0:
+				outcome.confirmedAt = msg.ConfirmedAt
+			case resp != nil && resp.ConfirmedAt > 0:
+				outcome.confirmedAt = resp.ConfirmedAt
+			default:
+				outcome.confirmedAt = time.Now().Unix()
+			}
+		}
 	}
 	s.wakeConfirmWaitLocked()
 	return true
@@ -2071,7 +2435,7 @@ func (s *Session) logStateRootMismatchUserDiagnostic(p *PreparedInference, err e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sm.LogStateRootMismatchDiagnostic(state.StateRootMismatchOpts{
-		Side:          "devshardctl",
+		Side:          stateRootMismatchSide,
 		Nonce:         p.diff.Nonce,
 		DiffPostState: p.diff.PostStateRoot,
 		SealClock:     s.sm.AutoSealStateClock(),
@@ -2128,9 +2492,18 @@ func (s *Session) SendInference(ctx context.Context, params InferenceParams) (*h
 	return resp, nil
 }
 
+// SendFinalizeRound sends one more round of a finalize already in progress, on the nonces the chain cap reserves for it.
+func (s *Session) SendFinalizeRound(ctx context.Context) error {
+	return s.sendDiffRound(ctx, nil, true)
+}
+
 // sendDiffRound composes a diff, sends it to the next host, processes the response.
-// Returns non-nil only on compose or processResponse errors; dead hosts are silently skipped.
+// Returns non-nil only on compose or processResponse errors or a context cancelled before the compose; dead hosts are silently skipped.
 func (s *Session) sendDiffRound(ctx context.Context, extraTxs []*types.DevshardTx, finalizeRound bool) error {
+	// A cancelled caller is not a dead host: skipping it would commit rounds no host sees.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	s.composingFinalizeRound = finalizeRound
 	diff, hostIdx, err := s.composeDiffLocked(ctx, extraTxs)
@@ -2191,7 +2564,8 @@ func (s *Session) finalizeDiffRound(ctx context.Context, extraTxs []*types.Devsh
 
 func (s *Session) refreshPendingTxsFromHosts(ctx context.Context) error {
 	hosts := s.uniquePhysicalHosts()
-	finClients := s.getFinalizeClients()
+	finClients, release := s.getFinalizeClients()
+	defer release()
 	perHost := make([]error, len(hosts))
 	var wg sync.WaitGroup
 	for i, h := range hosts {
@@ -2230,16 +2604,61 @@ func (s *Session) refreshPendingTxsFromHost(ctx context.Context, h physicalHost,
 // request. Large sessions can accumulate hundreds of diffs; sending them all
 // at once risks timeouts and oversized request bodies. Chunking lets the host
 // replay state incrementally and the proxy bail out early if any chunk fails.
-const catchUpChunkSize = 200
+const catchUpChunkSize = host.CatchUpChunkSize
+
+const (
+	catchUpChunkWireBytes    = transport.MaxHostRequestBytes - types.PeerWireFramingReserve
+	inlineCatchUpMeasureFrom = 16
+)
+
+// inlineCatchUpMaxBytes caps what one inference request may carry as catch-up. Past it the backlog is
+// sent by the chunked path first, so the request that follows carries only its own diff. Well under the
+// 10 MB a proxy in front of a host will refuse. See issue #1660.
+var inlineCatchUpMaxBytes = 4 << 20
 
 // catchUpChunkTimeout is the per-chunk timeout for sendCatchUp. Each chunk
 // of 200 diffs gets its own deadline so large catch-ups (thousands of diffs)
 // don't hit a single overall timeout.
 const catchUpChunkTimeout = 60 * time.Second
 
+// drainOversizedBacklog sends the backlog ahead of a request when it would not fit in one body, leaving
+// the request carrying its own diff. The target diff is held back: the host executes the inference when it
+// applies it, so it must arrive with the payload rather than ahead of it.
+//
+// This costs the request the drain: a host far behind delays its own next inference by however long the
+// chunks take, up to catchUpChunkTimeout each. Chosen over sending one body a proxy will refuse.
+func (s *Session) drainOversizedBacklog(ctx context.Context, hostIdx int, catchUp []types.Diff, targetNonce uint64, promptBytes int, onFault func()) []types.Diff {
+	backlog := catchUp
+	if len(backlog) > 0 && backlog[len(backlog)-1].Nonce == targetNonce {
+		backlog = backlog[:len(backlog)-1]
+	}
+	if len(backlog) == 0 || transport.InferenceRequestFits(promptBytes, catchUp) &&
+		(len(backlog) < inlineCatchUpMeasureFrom || !transport.DiffsExceedWireBytes(backlog, inlineCatchUpMaxBytes)) {
+		return catchUp
+	}
+
+	logging.Warn("catch-up too large to ride the inference, draining it first", "subsystem", "session",
+		"escrow", s.escrowID, "host", hostIdx, "nonce", targetNonce,
+		"backlog_diffs", len(backlog))
+	if err := s.awaitHostCatchUp(ctx, hostIdx, targetNonce-1, onFault); err != nil {
+		logging.Warn("draining the catch-up failed; the request carries it after all", "subsystem", "session",
+			"escrow", s.escrowID, "host", hostIdx, "error", err)
+		return catchUp
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if drained, ok, err := s.inlineCatchUpLocked(hostIdx, targetNonce); err == nil && ok {
+		return drained
+	}
+	return catchUp
+}
+
 // sendCatchUp sends existing diffs to a host, admission-free: they are already signed by the group.
 func (s *Session) sendCatchUp(ctx context.Context, hostIdx int) error {
-	return s.sendCatchUpWith(ctx, hostIdx, s.getFinalizeClients()[hostIdx])
+	client, release := s.finalizeClient(hostIdx)
+	defer release()
+	return s.sendCatchUpWith(ctx, hostIdx, client)
 }
 
 // sendCatchUpWith sends existing diffs to a host using the provided client.
@@ -2265,7 +2684,7 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 	totalDiffs := nonce - from + 1
 	totalChunks := (totalDiffs + catchUpChunkSize - 1) / catchUpChunkSize
 	hostLabel := s.HostLabel(hostIdx)
-	logging.Info("sendCatchUp starting", "subsystem", "finalize", "escrow", s.escrowID,
+	logging.Info("catch-up starting", "subsystem", "finalize", "escrow", s.escrowID,
 		"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 		"total_diffs", totalDiffs, "chunks", totalChunks)
 
@@ -2275,7 +2694,7 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 	for from <= nonce {
 		chunkNum++
 		if err := ctx.Err(); err != nil {
-			logging.Warn("sendCatchUp context cancelled", "subsystem", "finalize", "escrow", s.escrowID,
+			logging.Warn("catch-up context cancelled", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
 			return nil
@@ -2288,9 +2707,14 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 		if len(chunk) == 0 {
 			return fmt.Errorf("catch-up chunk %d to host %d: no diffs from nonce %d", chunkNum, hostIdx, from)
 		}
+		chunk = chunk[:transport.DiffsWithinWireBytes(chunk, catchUpChunkWireBytes)]
+		// If the diff alone exceeds the cap it cannot fit any request envelope.
+		if len(chunk) == 1 && transport.DiffsExceedWireBytes(chunk, transport.MaxHostRequestBytes) {
+			return fmt.Errorf("catch-up chunk %d to host %s at nonce %d: %w", chunkNum, hostLabel, chunk[0].Nonce, transport.ErrHostRequestTooLarge)
+		}
 		chunkNonce := chunk[len(chunk)-1].Nonce
 
-		logging.Info("sendCatchUp chunk", "subsystem", "finalize", "escrow", s.escrowID,
+		logging.Info("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum, "of", totalChunks,
 			"diffs_in_chunk", len(chunk),
@@ -2299,13 +2723,13 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 
 		resp, err := s.sendCatchUpChunk(ctx, hostIdx, client, chunk)
 		if err != nil {
-			logging.Warn("sendCatchUp chunk failed", "subsystem", "finalize", "escrow", s.escrowID,
+			logging.Warn("catch-up chunk failed", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
 			return fmt.Errorf("catch-up chunk %d to host %s: %w", chunkNum, hostLabel, err)
 		}
 
-		logging.Info("sendCatchUp chunk response", "subsystem", "finalize", "escrow", s.escrowID,
+		logging.Info("catch-up chunk response", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum,
 			"resp_nonce", resp.Nonce, "has_sig", resp.StateSig != nil)
@@ -2374,7 +2798,8 @@ func (s *Session) CatchUpAllHosts(ctx context.Context) error {
 	}
 	hosts := s.uniquePhysicalHosts()
 	// Hosts are independent, so the group waits for the slowest one instead of the sum of them.
-	finalizeClients := s.getFinalizeClients()
+	finalizeClients, release := s.getFinalizeClients()
+	defer release()
 	perHost := make([]error, len(hosts))
 	var wg sync.WaitGroup
 	for i, target := range hosts {
@@ -2452,16 +2877,18 @@ func (s *Session) SyncHosts(ctx context.Context) error {
 // Phase B (N iterations): Pure propagation + signature collection. No new
 // diffs created. Sends catch-up diffs so every host reaches the final
 // nonce and signs the same state.
+//
+// A finalize cut short, by a cancelled context or a restart, resumes from its finalize nonce after refreshing the hosts' pending txs; one already settled only collects signatures.
 func (s *Session) Finalize(ctx context.Context) error {
 	if !s.finalizeInFlight.CompareAndSwap(false, true) {
 		return fmt.Errorf("finalize already in progress")
 	}
 	defer s.finalizeInFlight.Store(false)
 
-	// Guard: if already settled, try to collect missing signatures instead
-	// of running the full finalize protocol again.
 	phase := s.sm.Phase()
 	threshold := s.sm.QuorumThreshold()
+	// Guard: if already settled, try to collect missing signatures instead
+	// of running the full finalize protocol again.
 	if phase == types.PhaseSettlement {
 		if s.hasQuorum(s.nonce, threshold) {
 			logging.Info("finalize: already settled with quorum", "subsystem", "finalize", "escrow", s.escrowID,
@@ -2554,6 +2981,9 @@ func (s *Session) signDiff(nonce uint64, txs []*types.DevshardTx, postStateRoot 
 	if err != nil {
 		return types.Diff{}, fmt.Errorf("marshal diff content: %w", err)
 	}
+	if err := types.CheckDiffContentFraming(data); err != nil {
+		return types.Diff{}, fmt.Errorf("preflight signed diff: %w", err)
+	}
 	sig, err := s.signer.Sign(data)
 	if err != nil {
 		return types.Diff{}, fmt.Errorf("sign diff: %w", err)
@@ -2622,8 +3052,6 @@ func hostMayProposeTx(tx *types.DevshardTx) bool {
 		return inner.Validation != nil
 	case *types.DevshardTx_ValidationVote:
 		return inner.ValidationVote != nil
-	case *types.DevshardTx_RevealSeed:
-		return inner.RevealSeed != nil
 	case *types.DevshardTx_HeightAck:
 		return inner.HeightAck != nil
 	default:
@@ -2856,6 +3284,13 @@ func (s *Session) addPendingFromHostLocked(hostIdx int, resp *host.HostResponse,
 	if tx == nil {
 		return
 	}
+	tx = canonicalHostTx(tx)
+	if size := proto.Size(tx); size > maxHostTxBytes {
+		logging.Warn("dropped oversized host-proposed tx",
+			"subsystem", "session", "escrow", s.escrowID, "host_idx", hostIdx,
+			"tx_type", fmt.Sprintf("%T", tx.GetTx()), "tx_bytes", size)
+		return
+	}
 	if !hostMayProposeTx(tx) {
 		logging.Warn("dropped user-proposed tx from host mempool",
 			"subsystem", "session", "escrow", s.escrowID, "host_idx", hostIdx,
@@ -2863,6 +3298,13 @@ func (s *Session) addPendingFromHostLocked(hostIdx int, resp *host.HostResponse,
 		return
 	}
 	if tx.GetHeightAck() != nil && s.sm != nil && s.sm.Phase() != types.PhaseActive {
+		return
+	}
+	// A hash that disagrees with the polled row, or with an ack already
+	// accepted at that height, is ignored. It is not queued, so a host that
+	// keeps offering it does not spend a nonce on every flush. A missing row
+	// is not a disagreement.
+	if ack := tx.GetHeightAck(); ack != nil && s.sm.HeightAckHashDisagrees(ack) != nil {
 		return
 	}
 	// Settle dedup before verifying: every host gossips the same Finish, and
@@ -2969,6 +3411,34 @@ func (s *Session) clearPendingTxs() {
 	}
 }
 
+func (s *Session) recordSignatureLocked(nonce uint64, slot uint32, signature []byte) {
+	signed := s.signedSlots[nonce]
+	signed.Set(slot)
+	s.signedSlots[nonce] = signed
+	if s.signatures[nonce] == nil {
+		s.signatures[nonce] = make(map[uint32][]byte)
+	}
+	s.signatures[nonce][slot] = signature
+}
+
+func (s *Session) SignedSlots() map[uint64]types.Bitmap128 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.signedSlots)
+}
+
+// SignaturesAt copies the signatures held for nonce under the session lock, checked or not.
+func (s *Session) SignaturesAt(nonce uint64) map[uint32][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := s.signaturesAtLocked(nonce)
+	copied := make(map[uint32][]byte, len(held))
+	for slot, signature := range held {
+		copied[slot] = append([]byte(nil), signature...)
+	}
+	return copied
+}
+
 // Signatures returns the in-memory signature map. Nonces at or below every
 // host cursor are trimmed; the current nonce is always held.
 func (s *Session) Signatures() map[uint64]map[uint32][]byte {
@@ -3001,6 +3471,29 @@ func (s *Session) Nonce() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.nonce
+}
+
+// PublishedNonce is the latest nonce read without the session lock, for a reader that routes or reports rather than composes.
+func (s *Session) PublishedNonce() uint64 { return s.publishedNonce.Load() }
+
+func (s *Session) setNonceLocked(nonce uint64) {
+	s.nonce = nonce
+	s.publishedNonce.Store(nonce)
+}
+
+// Balance reads the escrow balance without the deep copy SnapshotState makes.
+func (s *Session) Balance() uint64 {
+	return s.sm.Balance()
+}
+
+// TokenPrice reads the escrow's own price, which is what one request's reserve is measured in.
+func (s *Session) TokenPrice() uint64 {
+	return s.sm.Config().TokenPrice
+}
+
+// FeePerNonce reads the fee the escrow pays for every nonce it advances while active.
+func (s *Session) FeePerNonce() uint64 {
+	return s.sm.Config().FeePerNonce
 }
 
 func (s *Session) Diffs() []types.Diff {
@@ -3110,8 +3603,9 @@ func (s *Session) forgetHostState(hostIdx int, err error) {
 	s.RewindHostCatchUp(hostIdx, "host lost the escrow")
 }
 
-// RewindHostCatchUp rewinds a host to the start of the history we still hold, so the next request
+// RewindHostCatchUp rewinds a host to the start of the history we can still send, so the next request
 // carries the whole chain instead of the tail its cursor claims it needs. Reports whether it moved.
+// A stored session rewinds to 0, and closeStoredGap sends the store's part by pages and chunks.
 func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -3137,20 +3631,37 @@ func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 // getFinalizeClients mirrors s.clients with admission control stripped, for the protocol paths that must
 // reach a host the participant budget would refuse. Rebuilt per call: s.clients is small, both callers
 // are network-bound, and a cache would have to be invalidated by anything that swaps a client.
-func (s *Session) getFinalizeClients() []HostClient {
-	type admissionBypasser interface {
-		WithoutAdmission() any
-	}
-	clients := make([]HostClient, len(s.clients))
+// Each stripped copy holds its escrow's door on the shared peer connection, so the caller runs release
+// once it is done with them; a copy left open keeps a closed escrow on that connection for good.
+func (s *Session) getFinalizeClients() (clients []HostClient, release func()) {
+	clients = make([]HostClient, len(s.clients))
+	copies := make([]HostClient, 0, len(s.clients))
 	for i, c := range s.clients {
 		clients[i] = c
-		if b, ok := c.(admissionBypasser); ok {
-			if hc, ok := b.WithoutAdmission().(HostClient); ok {
-				clients[i] = hc
-			}
+		if stripped, ok := withoutAdmission(c); ok {
+			clients[i] = stripped
+			copies = append(copies, stripped)
 		}
 	}
-	return clients
+	return clients, func() { closeHostClients(copies) }
+}
+
+// finalizeClient is getFinalizeClients for one host.
+func (s *Session) finalizeClient(hostIdx int) (client HostClient, release func()) {
+	client = s.clients[hostIdx]
+	if stripped, ok := withoutAdmission(client); ok {
+		return stripped, func() { releaseHostClient(stripped) }
+	}
+	return client, func() {}
+}
+
+func withoutAdmission(client HostClient) (HostClient, bool) {
+	bypasser, ok := client.(interface{ WithoutAdmission() any })
+	if !ok {
+		return nil, false
+	}
+	stripped, ok := bypasser.WithoutAdmission().(HostClient)
+	return stripped, ok
 }
 
 // fetchSignature tries to retrieve an already-stored signature from the host
@@ -3257,6 +3768,48 @@ func (s *Session) verifyTimeoutVote(inferenceID uint64, reason types.TimeoutReas
 	return nil
 }
 
+// errorMissResponseHash is the hash applyErrorMiss binds the votes to: the
+// applied Finish if there is one, else the Finish this miss is submitted with.
+func (s *Session) errorMissResponseHash(inferenceID uint64, finishTx []byte) []byte {
+	if rec, ok := s.sm.GetInference(inferenceID); ok && rec.Status == types.StatusFinished {
+		return rec.ResponseHash
+	}
+	tx := &types.DevshardTx{}
+	if err := types.UnmarshalHostTx(finishTx, tx); err != nil {
+		return nil
+	}
+	if fi := tx.GetFinishInference(); fi != nil && fi.InferenceId == inferenceID {
+		return fi.ResponseHash
+	}
+	return nil
+}
+
+// verifyErrorMissVote is verifyTimeoutVote for MsgErrorMiss: applyErrorMiss
+// rejects the whole message on the first bad vote.
+func (s *Session) verifyErrorMissVote(inferenceID uint64, responseHash []byte, vote *types.ErrorMissVote, expectedAddr string) error {
+	voteData, err := types.CanonicalSignedBytes(&types.ErrorMissVoteContent{
+		EscrowId:     s.escrowID,
+		InferenceId:  inferenceID,
+		Accept:       vote.Accept,
+		ResponseHash: responseHash,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal error-miss vote content: %w", err)
+	}
+	recovered, err := s.verifier.RecoverAddress(voteData, vote.Signature)
+	if err != nil {
+		return fmt.Errorf("%w: %v", types.ErrInvalidVoteSig, err)
+	}
+	if recovered != expectedAddr && !s.sm.HostSignerAllowed(vote.VoterSlot, recovered) {
+		return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidVoteSig, expectedAddr, recovered)
+	}
+	if owner := s.sm.SlotAddress(vote.VoterSlot); owner != expectedAddr {
+		return fmt.Errorf("%w: slot %d is owned by %s, not by responder %s",
+			types.ErrInvalidVoteSig, vote.VoterSlot, owner, expectedAddr)
+	}
+	return nil
+}
+
 func (s *Session) fetchSignature(ctx context.Context, hostIdx int, nonce uint64, client HostClient) bool {
 	fetcher, ok := client.(SignatureFetcher)
 	if !ok {
@@ -3305,14 +3858,9 @@ func (s *Session) fetchSignature(ctx context.Context, hostIdx int, nonce uint64,
 		}
 		cached := cachedSignatureSigner{signature: bytes.Clone(sigs[slotID]), address: signer}
 		for _, slot := range s.addrToSlots[expectedAddr] {
-			s.signatures[nonce][slot] = sigs[slotID]
+			s.recordSignatureLocked(nonce, slot, sigs[slotID])
 			s.rememberSignatureSignerLocked(nonce, slot, cached)
-			if s.store != nil {
-				if sigErr := s.store.AddSignature(s.escrowID, nonce, slot, sigs[slotID]); sigErr != nil {
-					logging.Warn("failed to persist fetched signature",
-						"escrow_id", s.escrowID, "nonce", nonce, "slot", slot, "error", sigErr)
-				}
-			}
+			s.persistSignatureLocked(nonce, slot, sigs[slotID])
 		}
 		logging.Info("fetched existing signature", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostIdx, "address", expectedAddr)
@@ -3337,7 +3885,8 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 	logging.Info("collecting signatures", "subsystem", "finalize", "escrow", s.escrowID,
 		"nonce", nonce, "hosts", n, "threshold", threshold)
 
-	finClients := s.getFinalizeClients()
+	finClients, releaseFinClients := s.getFinalizeClients()
+	defer releaseFinClients()
 
 	type hostEntry struct {
 		idx  int
@@ -3418,6 +3967,9 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 				if err := s.sendCatchUpWith(collectCtx, h.idx, finClients[h.idx]); err != nil {
 					logging.Warn("collect signatures: send catch-up error", "subsystem", "finalize", "escrow", s.escrowID,
 						"nonce", nonce, "host", h.idx, "attempt", attempt, "error", err)
+					if errors.Is(err, ErrHostAbsentFromChain) {
+						return
+					}
 				}
 
 				if s.hasQuorum(nonce, threshold) {
@@ -3564,14 +4116,21 @@ func (s *Session) SendPendingDiff(ctx context.Context) error {
 
 func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.DevshardTx, includePinned []uint64) (types.Diff, error) {
 	s.mu.Lock()
-	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned)
-	if err != nil {
-		s.mu.Unlock()
-		return types.Diff{}, err
+	diff, hostIdx, err := s.composeDiffLockedInclude(ctx, extraTxs, includePinned, 0, true)
+	if err != nil && !errors.Is(err, types.ErrNonceLimitExceeded) {
+		for _, tx := range extraTxs {
+			if tx.GetTimeoutInference() != nil {
+				s.addPendingTx(tx)
+			}
+		}
 	}
 	s.mu.Unlock()
+	if err != nil || diff.Nonce == 0 {
+		return diff, err
+	}
 
-	finalizeClients := s.getFinalizeClients()
+	finalizeClients, release := s.getFinalizeClients()
+	defer release()
 	var lastErr error
 	for offset := 0; offset < len(finalizeClients); offset++ {
 		candidateIdx := (hostIdx + offset) % len(finalizeClients)
@@ -3646,20 +4205,14 @@ func (s *Session) armQuietSettleLocked() {
 		d = DefaultQuietSettleDelay
 	}
 	var timer *time.Timer
-	timer = time.AfterFunc(d, func() {
-		// armQuietSettleLocked assigns timer while holding mu. Synchronize
-		// the callback's read with that assignment before checking identity.
-		s.mu.Lock()
-		firedTimer := timer
-		s.mu.Unlock()
-		s.fireQuietSettle(firedTimer)
-	})
+	timer = time.AfterFunc(d, func() { s.fireQuietSettle(&timer) })
 	s.quietSettle = timer
 }
 
-func (s *Session) fireQuietSettle(timer *time.Timer) {
+// fireQuietSettle takes the timer by address: it may fire before AfterFunc returns, and only under s.mu is the assignment visible.
+func (s *Session) fireQuietSettle(timer **time.Timer) {
 	s.mu.Lock()
-	if s.quietSettleClosed || s.quietSettle != timer {
+	if s.quietSettleClosed || s.quietSettle != *timer {
 		s.mu.Unlock()
 		return
 	}
@@ -3746,7 +4299,8 @@ func (s *Session) dispatchDrainedDiffs(ctx context.Context, span []composedDiff)
 // way SendPendingDiff does, and it does not consult heartbeat backoff: a host
 // skipped for a quiet-session span must still accept this settlement.
 func (s *Session) sendDrainedDiff(ctx context.Context, item composedDiff) error {
-	finalizeClients := s.getFinalizeClients()
+	finalizeClients, release := s.getFinalizeClients()
+	defer release()
 	if len(finalizeClients) == 0 {
 		return fmt.Errorf("send drained diff nonce %d: no hosts", item.diff.Nonce)
 	}
@@ -3811,7 +4365,7 @@ func (s *Session) HostLabel(hostIdx int) string {
 
 // SetParticipantKeys overrides the per-slot participant identifiers
 // used by admission control, the picker's PoC/throttle checks, and
-// CapacityState lookups. The canonical contract is that each entry is
+// chain-state lookups. The canonical contract is that each entry is
 // the slot's gonka validator address (matching the chain's
 // participant Index). NewSession already initializes the slice this
 // way; callers should only override when the underlying group changes
@@ -3969,6 +4523,66 @@ func (s *Session) HandleTimeout(ctx context.Context, nonce uint64, sendTime time
 	}
 }
 
+// TimeoutCheck is one pass over a nonce, with no sleep. Ready means the record
+// is open for a vote; TimeoutDeadline says whether it is due. Handoff means a refusal's queued confirm started the
+// record, so the refusal is not voted. Otherwise Skipped says why, and Err is
+// set when the pass itself failed.
+type TimeoutCheck struct {
+	Ready   bool
+	Handoff bool
+	Skipped TimeoutResult
+	Err     error
+}
+
+// TimeoutReady reports whether nonce is still open for a timeout of kind. It
+// does not sleep and it does not push the floor. A refusal with a queued
+// confirm publishes that confirm; once the record is Started the refusal is a
+// hand-off, not a vote.
+func (s *Session) TimeoutReady(ctx context.Context, nonce uint64, kind types.TimeoutReason) TimeoutCheck {
+	return s.timeoutReady(ctx, nonce, kind, true)
+}
+
+// timeoutReady is TimeoutReady. publishConfirm is false for the sleeping wait:
+// publishing a queued confirm from there would turn today's
+// confirmed_before_vote into a send that can block on the confirm barrier.
+func (s *Session) timeoutReady(ctx context.Context, nonce uint64, kind types.TimeoutReason, publishConfirm bool) TimeoutCheck {
+	logFields := func(extra ...any) []any {
+		return append([]any{"escrow", s.escrowID, "nonce", nonce, "host", s.timeoutHostLabel(nonce)}, extra...)
+	}
+	closed := TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNonceClosed}
+	switch {
+	case s.nonceClosed(nonce):
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceClosed)...)
+		return TimeoutCheck{Skipped: closed}
+	case s.nonceCapReached():
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceCapReached)...)
+		return TimeoutCheck{Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNonceCapReached}}
+	case s.timeoutUnarmed(nonce):
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNotArmed)...)
+		return TimeoutCheck{Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNotArmed}}
+	}
+	if s.closedByPendingFinish(ctx, nonce) {
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceClosed)...)
+		return TimeoutCheck{Skipped: closed}
+	}
+	if publishConfirm && kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.queuedConfirm(nonce) {
+		if err := s.SendPendingDiff(ctx); err != nil && ctx.Err() != nil {
+			return TimeoutCheck{Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, Err: ctx.Err()}
+		}
+		if s.nonceStarted(nonce) {
+			logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailConfirmedBeforeVote)...)
+			return TimeoutCheck{Handoff: true, Skipped: TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailConfirmedBeforeVote}}
+		}
+	}
+	return TimeoutCheck{Ready: true}
+}
+
+func (s *Session) queuedConfirm(nonce uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pendingConfirmLocked(nonce) != nil
+}
+
 // WaitTimeoutDeadline waits until the protocol timeout deadline for nonce, or
 // until the nonce closes / ctx cancels. On success ready is true and reason is
 // the timeout kind to vote. It may loop internally when a refusal wait ends
@@ -3980,52 +4594,54 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 		logFields := func(extra ...any) []any {
 			return append([]any{"escrow", s.escrowID, "nonce", nonce, "host", hostID}, extra...)
 		}
-		closed := TimeoutResult{Outcome: "skipped", DetailReason: "nonce_closed"}
-		if s.nonceClosed(nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
-			return 0, false, closed, nil
-		}
-		if s.nonceCapReached() {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_cap_reached")...)
-			return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "nonce_cap_reached"}, nil
-		}
-		if s.timeoutUnarmed(nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "timeout_not_armed")...)
-			return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "timeout_not_armed"}, nil
-		}
+		closed := TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNonceClosed}
 
 		if reasonLabel == "execution" {
 			// A receipt moves the inference to Started. Publish its pending
 			// ConfirmStart before asking peers to verify an execution timeout so
 			// they evaluate the same receipt-backed state.
-			st := s.sm.SnapshotState()
-			if rec, ok := st.Inferences[nonce]; !ok {
+			if _, rec, ok := s.sm.SnapshotWithInference(nonce); !ok {
 				return 0, false, TimeoutResult{}, fmt.Errorf("execution timeout inference %d not found", nonce)
 			} else if rec.Status == types.StatusPending {
 				if err := s.SendPendingDiff(ctx); err != nil {
 					if ctx.Err() != nil {
-						return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, ctx.Err()
+						return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
 					}
 					logging.Stage(ctx, "timeout_recovery_send_failed", logFields("reason", reasonLabel, "error", err)...)
 				}
 				if !s.nonceStarted(nonce) {
 					// A dropped receipt cannot support an execution timeout. The
 					// refusal path can recover it or refund the still-pending record.
-					reasonLabel = "refused"
-					deadline = sendTime.Add(time.Duration(s.sm.Config().RefusalTimeout)*time.Second + TimeoutBuffer)
+					// Recompute from Due so a zero sendTime uses StartedAt, not the epoch.
+					reasonLabel, deadline = s.TimeoutDeadline(nonce, sendTime)
+					if reasonLabel != "refused" {
+						reasonLabel = "refused"
+						deadline = s.refusalDeadlineFor(nonce, sendTime, *rec)
+					}
 				}
 			}
 		}
-		if s.closedByPendingFinish(ctx, nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
-			return 0, false, closed, nil
+		kind := types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		if reasonLabel == "execution" {
+			kind = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+		}
+		// The sleeping wait does not publish a queued confirm. VoteTimeout still
+		// reports confirmed_before_vote for one, which is what callers see today.
+		check := s.timeoutReady(ctx, nonce, kind, false)
+		switch {
+		case check.Handoff:
+			continue
+		case check.Err != nil || !check.Ready:
+			return 0, false, check.Skipped, check.Err
+		case check.Ready && !deadlineNotReached(reasonLabel, deadline):
+			return kind, true, TimeoutResult{}, nil
 		}
 
 		// A finish can land while the deadline is still ahead. The wait rechecks
 		// the record and publishes a queued finish so the record can close before
 		// the deadline; the caller then skips the vote.
 		recordClosed := func() bool {
-			if s.nonceClosed(nonce) || s.timeoutDueAtFloor(nonce) {
+			if s.nonceClosed(nonce) {
 				return true
 			}
 			s.mu.Lock()
@@ -4034,10 +4650,16 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 			return queued && s.closedByPendingFinish(ctx, nonce)
 		}
 		if reasonLabel == "execution" {
-			if !sleepUntilDeadlineWithHeartbeat(ctx, deadline, func() {
-				logging.Stage(ctx, "timeout_waiting", logFields("reason", "execution", "remaining_ms", time.Until(deadline).Milliseconds())...)
-			}, recordClosed) {
-				return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, ctx.Err()
+			// Sleep only while the wall clock is not yet past time(ConfirmedAtHeight)
+			// by ExecutionTimeout, or while the map has no time for that height.
+			// Waking up is another pass: the challenge opens once Decide says due.
+			if deadlineNotReached(reasonLabel, deadline) {
+				if !sleepUntilDeadlineWithHeartbeat(ctx, deadline, func() {
+					logging.Stage(ctx, "timeout_waiting", logFields("reason", "execution", "remaining_ms", time.Until(deadline).Milliseconds())...)
+				}, recordClosed) {
+					return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
+				}
+				continue
 			}
 			reason = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
 		} else {
@@ -4045,31 +4667,20 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 				logging.Stage(ctx, "timeout_waiting", logFields("reason", "refused", "remaining_ms", time.Until(deadline).Milliseconds())...)
 			}, recordClosed) {
 				if ctx.Err() != nil {
-					return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, ctx.Err()
+					return 0, false, TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailContextCanceled}, ctx.Err()
 				}
 			}
 			reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
 		}
 
 		if s.nonceClosed(nonce) {
-			logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
+			logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceClosed)...)
 			return 0, false, closed, nil
 		}
 		if reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.nonceStarted(nonce) {
 			// Applied receipt: the executor now owes a finish. Keep waiting here
 			// for the execution deadline so barrier holders never see this sleep.
 			continue
-		}
-		if s.awaitingFloor(nonce, reason) {
-			if err := s.DriveTimeoutFloor(ctx); err != nil {
-				if ctx.Err() != nil {
-					return 0, false, TimeoutResult{Outcome: "skipped", DetailReason: "context_canceled"}, ctx.Err()
-				}
-				logging.Stage(ctx, "timeout_floor_round_failed", logFields("error", err)...)
-			}
-			if s.awaitingFloor(nonce, reason) {
-				continue
-			}
 		}
 		// A queued confirm (not yet Started) ends the refusal wait; VoteTimeout
 		// reports confirmed_before_vote. Do not treat that as an execution wait.
@@ -4087,32 +4698,32 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 		return append([]any{"escrow", s.escrowID, "nonce", nonce, "host", hostID}, extra...)
 	}
 	if s.nonceClosed(nonce) {
-		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_closed")...)
-		return TimeoutResult{Outcome: "skipped", DetailReason: "nonce_closed"}, false, nil
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceClosed)...)
+		return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNonceClosed}, false, nil
 	}
 	if s.nonceCapReached() {
-		logging.Stage(ctx, "timeout_skipped", logFields("reason", "nonce_cap_reached")...)
-		return TimeoutResult{Outcome: "skipped", DetailReason: "nonce_cap_reached"}, false, nil
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailNonceCapReached)...)
+		return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailNonceCapReached}, false, nil
 	}
 	if reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.nonceStarted(nonce) {
 		// Applied receipt between Wait and Vote; caller must wait for execution.
-		return TimeoutResult{Outcome: "skipped", DetailReason: "deadline_not_due", Reason: "execution"}, true, nil
+		return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailDeadlineNotDue, Reason: "execution"}, true, nil
 	}
 	// Queued confirm stamp (not yet Started): refusal must not be voted, and we
 	// must not sleep for execution here — same outcome as before the split.
 	if reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && s.inferenceConfirmed(nonce, sendTime) {
-		logging.Stage(ctx, "timeout_skipped", logFields("reason", "confirmed_before_vote")...)
-		return TimeoutResult{Outcome: "skipped", DetailReason: "confirmed_before_vote"}, false, fmt.Errorf("inference %d: confirmed before the refusal vote", nonce)
+		logging.Stage(ctx, "timeout_skipped", logFields("reason", TimeoutDetailConfirmedBeforeVote)...)
+		return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailConfirmedBeforeVote}, false, fmt.Errorf("inference %d: confirmed before the refusal vote", nonce)
 	}
-	if reasonLabel, deadline := s.TimeoutDeadline(nonce, sendTime); time.Now().Before(deadline) {
+	if reasonLabel, deadline := s.TimeoutDeadline(nonce, sendTime); deadlineNotReached(reasonLabel, deadline) {
 		// Refuse to sleep under a caller that expected a due vote (e.g. drain
 		// barrier). Gateway schedule loops wait off-barrier and retry.
 		logging.Stage(ctx, "timeout_skipped", logFields(
-			"reason", "deadline_not_due",
+			"reason", TimeoutDetailDeadlineNotDue,
 			"timeout_kind", reasonLabel,
 			"remaining_ms", time.Until(deadline).Milliseconds(),
 		)...)
-		return TimeoutResult{Outcome: "skipped", DetailReason: "deadline_not_due", Reason: reasonLabel}, true, nil
+		return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailDeadlineNotDue, Reason: reasonLabel}, true, nil
 	}
 
 	result = TimeoutResult{Reason: timeoutReasonLogLabel(reason)}
@@ -4143,9 +4754,9 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 
 	votes, recovery, _, verifierError, err := s.collectTimeoutVotes(ctx, nonce, reason, payload, verifiers, nil)
 	if err != nil {
-		result.Outcome = "vote_collection_failed"
+		result.Outcome = TimeoutOutcomeVoteCollectionFailed
 		if ctx.Err() != nil {
-			result.DetailReason = "context_canceled"
+			result.DetailReason = TimeoutDetailContextCanceled
 		}
 		return result, false, fmt.Errorf("collect timeout votes: %w", err)
 	}
@@ -4153,8 +4764,8 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 	result.Votes = len(votes)
 	result.Accepted = s.HasSufficientTimeoutVotes(votes)
 	if result.Accepted {
-		s.AddPendingTimeoutTx(nonce, reason, votes)
-		diff, err := s.sendPendingDiff(ctx, nil, nil)
+		timeout := timeoutInferenceTx(nonce, reason, votes)
+		diff, err := s.sendPendingDiff(ctx, []*types.DevshardTx{timeout}, nil)
 		result.Applied = HasMsgTimeout(diff.Txs, nonce)
 		if !result.Applied {
 			if record, found := s.sm.GetInference(nonce); found && record.Status == types.StatusTimedOut {
@@ -4163,29 +4774,35 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 		}
 		if !result.Applied && reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && ctx.Err() == nil && s.nonceStarted(nonce) {
 			logging.Stage(ctx, "timeout_skipped", logFields("reason", "confirmed_before_refusal_applied")...)
-			return TimeoutResult{Outcome: "skipped", DetailReason: "deadline_not_due", Reason: "execution"}, true, nil
+			return TimeoutResult{Outcome: TimeoutOutcomeSkipped, DetailReason: TimeoutDetailDeadlineNotDue, Reason: "execution"}, true, nil
+		}
+		if err == nil && !result.Applied && s.recoveryLanded(nonce, reason) {
+			logging.Stage(ctx, "timeout_recovery_published", logFields("reason", result.Reason)...)
+			result.Outcome = TimeoutOutcomeSkipped
+			result.DetailReason = TimeoutDetailNonceClosed
+			return result, false, nil
 		}
 		if err != nil {
-			result.DetailReason = "timeout_diff_delivery_failed"
+			result.DetailReason = TimeoutDetailDiffDeliveryFailed
 			if result.Applied {
-				result.Outcome = "applied"
+				result.Outcome = TimeoutOutcomeApplied
 			} else {
-				result.Outcome = "diff_send_failed"
+				result.Outcome = TimeoutOutcomeDiffSendFailed
 			}
 			logging.Stage(ctx, "timeout_diff_send_failed", logFields("reason", result.Reason, "error", err)...)
 			return result, false, fmt.Errorf("send timeout diff: %w", err)
 		}
 		if result.Applied {
-			result.Outcome = "applied"
+			result.Outcome = TimeoutOutcomeApplied
 		} else {
 			// The send succeeded but the transaction did not land. Report it
 			// rather than counting an applied timeout; the caller's control flow
 			// is unchanged.
-			result.Outcome = "diff_send_failed"
-			result.DetailReason = "timeout_not_applied"
+			result.Outcome = TimeoutOutcomeDiffSendFailed
+			result.DetailReason = TimeoutDetailNotApplied
 		}
 		logging.Stage(ctx, "timeout_completed", logFields("reason", result.Reason)...)
-		return result, false, fmt.Errorf("inference %d timed out: %s", nonce, reason)
+		return result, false, timeoutSettledError(nonce, reason, result.Applied)
 	}
 
 	recovery = host.RecoveryTxsFor(recovery, nonce)
@@ -4216,17 +4833,17 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 	}
 
 	if verifierError != "" {
-		result.Outcome = "vote_collection_failed"
+		result.Outcome = TimeoutOutcomeVoteCollectionFailed
 		result.DetailReason = verifierError
 		if ctx.Err() != nil {
-			result.DetailReason = "context_canceled"
+			result.DetailReason = TimeoutDetailContextCanceled
 		}
 	} else {
-		result.Outcome = "insufficient_votes"
-		result.DetailReason = "vote_weight_short"
+		result.Outcome = TimeoutOutcomeInsufficientVotes
+		result.DetailReason = TimeoutDetailVoteWeightShort
 	}
 	logging.Stage(ctx, "timeout_insufficient_votes", logFields("reason", result.Reason)...)
-	return result, false, fmt.Errorf("inference %d timed out but insufficient votes", nonce)
+	return result, false, fmt.Errorf("inference %d: %w: insufficient votes", nonce, ErrTimeoutNotApplied)
 }
 
 func (s *Session) timeoutHostLabel(nonce uint64) string {
@@ -4284,85 +4901,550 @@ func (s *Session) recoveryLanded(nonce uint64, reason types.TimeoutReason) bool 
 }
 
 func (s *Session) TimeoutDeadline(nonce uint64, sendTime time.Time) (string, time.Time) {
+	return s.timeoutDeadline(nonce, sendTime, true)
+}
+
+// timeoutDeadline is TimeoutDeadline. observeShadow is false for label checks
+// such as inferenceConfirmed, which must not read the header map or record a
+// mismatch on every receipt wake.
+func (s *Session) timeoutDeadline(nonce uint64, sendTime time.Time, observeShadow bool) (string, time.Time) {
+	label, deadline, snap := s.timeoutDeadlineLocked(nonce, sendTime)
+	// The stamp row is compared after s.mu is released. StoredAt takes the
+	// header map lock, and that lock must not nest under the session lock.
+	if observeShadow {
+		s.observeLegacyClockShadow(snap)
+	}
+	return label, deadline
+}
+
+func (s *Session) timeoutDeadlineLocked(nonce uint64, sendTime time.Time) (string, time.Time, legacyShadowSnap) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.sm.Config()
+	if !cfg.HeightsyncTimeoutClock {
+		return s.legacyTimeoutDeadlineLocked(nonce, sendTime, cfg)
+	}
 	rec, ok := s.sm.GetInference(nonce)
 	started := ok && rec.Status == types.StatusStarted
 	outcome := s.nonceStates[nonce]
 	if started && outcome != nil && outcome.confirmedAt == 0 {
 		outcome.confirmedAt = time.Now().Unix()
 	}
-	label, reason := "refused", types.TimeoutReason_TIMEOUT_REASON_REFUSED
-	deadline := sendTime.Add(time.Duration(cfg.RefusalTimeout)*time.Second + TimeoutBuffer)
+	label := "refused"
+	deadline := s.refusalDeadlineLocked(nonce, sendTime, rec, cfg.RefusalTimeout)
 	if started || outcome != nil && outcome.confirmedAt > 0 && s.pendingConfirmLocked(nonce) != nil {
-		label, reason = "execution", types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-		deadline = time.Now()
-		if outcome != nil && outcome.confirmedAt > 0 {
-			deadline = time.Unix(outcome.confirmedAt, 0).Add(time.Duration(cfg.ExecutionTimeout)*time.Second + TimeoutBuffer)
-		}
+		label = "execution"
+		deadline = s.executionDeadlineLocked(nonce, rec, outcome, time.Now())
 	}
-	if ok && (reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED && rec.Status == types.StatusPending || started) {
-		if remaining, err := s.sm.TimeoutRemaining(nonce, reason); err == nil {
-			deadline = time.Now()
-			if remaining > 0 {
-				deadline = deadline.Add(remaining).Add(TimeoutBuffer)
-			}
-		}
-	}
-	return label, deadline
+	return label, deadline, legacyShadowSnap{}
 }
 
-func (s *Session) timeoutDueAtFloor(nonce uint64) bool {
-	rec, ok := s.sm.GetInference(nonce)
-	if !ok {
-		return false
+// legacyTimeoutDeadlineLocked is the devshard-0.2.x-v6 wall deadline.
+// outcome.confirmedAt wins while that confirm is still queued or the record
+// has started, then a started record's ConfirmedAt, otherwise sendTime.
+// A zero sendTime uses StartedAt. A missing wall anchor stays ahead and is
+// not the Unix epoch.
+// A Pending record whose confirm was dropped is not a confirmation: the
+// stored time is cleared and the deadline is the refusal arm. Both arms add
+// TimeoutBuffer. It does not invent time.Now() and it does not read the
+// header map for the deadline. The returned snap is the shadow comparison,
+// resolved after the caller drops s.mu.
+// Caller holds s.mu.
+func (s *Session) legacyTimeoutDeadlineLocked(nonce uint64, sendTime time.Time, cfg types.SessionConfig) (string, time.Time, legacyShadowSnap) {
+	rec, _ := s.sm.GetInference(nonce)
+	now := time.Now()
+	if outcome := s.nonceStates[nonce]; outcome != nil && outcome.confirmedAt > 0 {
+		if rec.Status == types.StatusPending && s.pendingConfirmLocked(nonce) == nil {
+			outcome.confirmedAt = 0
+		} else {
+			return s.legacyDueLocked(nonce, headertime.KindExecution, time.Unix(outcome.confirmedAt, 0), cfg.ExecutionTimeout, rec, now)
+		}
 	}
-	reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
-	switch rec.Status {
-	case types.StatusPending:
-	case types.StatusStarted:
-		reason = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-	default:
-		return false
+	if rec.Status == types.StatusStarted {
+		wall := time.Time{}
+		if rec.ConfirmedAt > 0 {
+			wall = time.Unix(rec.ConfirmedAt, 0)
+		}
+		return s.legacyDueLocked(nonce, headertime.KindExecution, wall, cfg.ExecutionTimeout, rec, now)
 	}
-	return s.sm.TimeoutDue(nonce, reason) == nil
+	return s.legacyDueLocked(nonce, headertime.KindRefused, legacyRefusalWall(sendTime, rec.StartedAt), cfg.RefusalTimeout, rec, now)
 }
 
-func (s *Session) awaitingFloor(nonce uint64, reason types.TimeoutReason) bool {
-	rec, ok := s.sm.GetInference(nonce)
-	if !ok {
-		return false
+// legacyRefusalWall is the wall instant for a legacy refusal. A live attempt
+// passes sendTime, including the Unix epoch, which is already past. A restart
+// passes the zero Time and uses the record's StartedAt. The zero Time with
+// no StartedAt is unarmed, not the epoch.
+func legacyRefusalWall(sendTime time.Time, startedAt int64) time.Time {
+	if !sendTime.IsZero() {
+		return sendTime
 	}
-	switch {
-	case rec.Status == types.StatusPending && reason == types.TimeoutReason_TIMEOUT_REASON_REFUSED:
+	if startedAt > 0 {
+		return time.Unix(startedAt, 0)
+	}
+	return time.Time{}
+}
+
+// legacyDueLocked calls headertime.Due for the active legacy deadline.
+// Extra is TimeoutBuffer. A missing anchor does not open. Caller holds s.mu.
+// The Unix epoch is a real anchor and is already past. The zero Time is not.
+func (s *Session) legacyDueLocked(nonce uint64, kind string, wall time.Time, timeoutSeconds int64, rec types.InferenceRecord, now time.Time) (string, time.Time, legacyShadowSnap) {
+	deadline, kind, armed := headertime.Due(headertime.ClockDueInput{
+		Reason:   kind,
+		Now:      now,
+		Wall:     wall,
+		Interval: timeoutInterval(timeoutSeconds),
+		Extra:    TimeoutBuffer,
+		Caller:   headertime.CallerGateway,
+	})
+	if !armed {
+		return kind, now.Add(headertime.FeedPoll), legacyShadowSnap{}
+	}
+	// The epoch is due, and it is not a stamp comparison point.
+	return kind, deadline, s.legacyShadowSnapLocked(nonce, kind, wall, wall.Unix() <= 0, timeoutSeconds, rec)
+}
+
+// refusalDeadlineFor is the refusal deadline after a dropped receipt, using
+// the same Due rules as TimeoutDeadline. Caller does not hold s.mu.
+func (s *Session) refusalDeadlineFor(nonce uint64, sendTime time.Time, rec types.InferenceRecord) time.Time {
+	if s.sm.Config().HeightsyncTimeoutClock {
 		s.mu.Lock()
-		confirmed := s.pendingConfirmLocked(nonce) != nil
-		s.mu.Unlock()
-		if confirmed {
-			return false
-		}
-	case rec.Status == types.StatusStarted && reason == types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
-	default:
-		return false
+		defer s.mu.Unlock()
+		return s.refusalDeadlineLocked(nonce, sendTime, rec, s.sm.Config().RefusalTimeout)
 	}
-	remaining, err := s.sm.TimeoutRemaining(nonce, reason)
-	return err == nil && remaining > 0
+	now := time.Now()
+	deadline, _, armed := headertime.Due(headertime.ClockDueInput{
+		Reason:   headertime.KindRefused,
+		Now:      now,
+		Wall:     legacyRefusalWall(sendTime, rec.StartedAt),
+		Interval: timeoutInterval(s.sm.Config().RefusalTimeout),
+		Extra:    TimeoutBuffer,
+		Caller:   headertime.CallerGateway,
+	})
+	if !armed {
+		return now.Add(headertime.FeedPoll)
+	}
+	return deadline
 }
 
+// OpenVoteDeadline is when a timeout of kind may first be voted for nonce, read
+// from that vote's own clock: a queued confirm does not move a refusal to the
+// execution deadline. It publishes nothing. open is false when the record no
+// longer takes that vote.
+func (s *Session) OpenVoteDeadline(nonce uint64, kind types.TimeoutReason) (deadline time.Time, open bool) {
+	rec, tracked := s.sm.GetInference(nonce)
+	if !tracked || rec.Status != types.StatusPending && rec.Status != types.StatusStarted {
+		return time.Time{}, false
+	}
+	if kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED {
+		if rec.Status != types.StatusPending {
+			return time.Time{}, false
+		}
+		return s.refusalDeadlineFor(nonce, time.Time{}, rec), true
+	}
+	_, deadline = s.TimeoutDeadline(nonce, time.Time{})
+	return deadline, true
+}
+
+// clockMismatchKey is one gateway mismatch sample: a nonce and a timeout kind.
+type clockMismatchKey struct {
+	nonce uint64
+	kind  string
+}
+
+// legacyShadowSnap is the wall anchor and the stamp coordinates copied under
+// s.mu. compare is false when there is no wall instant, or this nonce and
+// kind were already recorded: those calls do not touch the header map.
+type legacyShadowSnap struct {
+	compare        bool
+	nonce          uint64
+	kind           string
+	anchor         time.Time
+	timeoutSeconds int64
+	height         uint64
+	hash           []byte
+	carriedMs      int64
+	store          headerAtHeight
+}
+
+// legacyShadowSnapLocked copies the shadow inputs. It does not call StoredAt.
+// A carried ConfirmedAtTimeMs is the execution stamp, so the map is not needed.
+// Caller holds s.mu.
+func (s *Session) legacyShadowSnapLocked(nonce uint64, kind string, anchor time.Time, anchorMissing bool, timeoutSeconds int64, rec types.InferenceRecord) legacyShadowSnap {
+	if anchorMissing || s.clockMismatchSeenLocked(nonce, kind) {
+		return legacyShadowSnap{}
+	}
+	snap := legacyShadowSnap{
+		compare:        true,
+		nonce:          nonce,
+		kind:           kind,
+		anchor:         anchor,
+		timeoutSeconds: timeoutSeconds,
+	}
+	if kind == "execution" {
+		snap.height = rec.ConfirmedAtHeight
+		snap.hash = append([]byte(nil), rec.ConfirmedAtBlockHash...)
+		snap.carriedMs = rec.ConfirmedAtTimeMs
+	} else {
+		snap.height = rec.StartedAtHeight
+		snap.hash = append([]byte(nil), rec.StartedAtBlockHash...)
+	}
+	if snap.carriedMs <= 0 {
+		snap.store = s.headerStore()
+	}
+	return snap
+}
+
+// observeLegacyClockShadow compares the wall deadline with the stamp deadline.
+// It reads the header map only once the wall arm is due, which is the decision
+// the vote acts on. Polls while the wall arm is still ahead, and label checks
+// such as inferenceConfirmed, do not get here. A missing stamp is remembered
+// and is not a mismatch: legacy does not need the feed to open. Caller does
+// not hold s.mu.
+func (s *Session) observeLegacyClockShadow(snap legacyShadowSnap) {
+	if !snap.compare {
+		return
+	}
+	now := time.Now()
+	d := legacyTimeoutDuration(snap.timeoutSeconds)
+	wallDeadline := snap.anchor.Add(d)
+	if now.Before(wallDeadline) {
+		return
+	}
+	stampMs, missing := legacyShadowStamp(snap)
+	shadow := headertime.CompareLegacyShadow(now, snap.anchor, wallDeadline, stampMs, missing)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !shadow.Mismatch {
+		// Remember the sample so a later poll does not read the map again.
+		if !s.claimClockMismatchLocked(snap.nonce, snap.kind) {
+			return
+		}
+		if shadow.Cause == "stamp_missing" {
+			recordTimeoutClockMismatch("gateway", snap.kind, s.escrowID, snap.nonce, headertime.DueEval{
+				Active:    headertime.DueSide{Due: true, Wall: true},
+				Shadow:    headertime.DueSide{Due: false},
+				HasShadow: true,
+				Cause:     shadow.Cause,
+			}, snap.anchor.Unix(), stampMs, snap.height)
+		}
+		return
+	}
+	s.noteTimeoutClockEvalLocked(snap.nonce, snap.kind, snap.anchor.Unix(), stampMs, snap.height, headertime.DueEval{
+		Active:    headertime.DueSide{Due: true, Wall: true},
+		Shadow:    headertime.DueSide{Due: shadow.StampDue},
+		HasShadow: true,
+		Mismatch:  true,
+		Cause:     shadow.Cause,
+	})
+}
+
+// legacyShadowStamp resolves the stamp outside s.mu. Execution prefers a
+// carried ConfirmedAtTimeMs over the map row.
+func legacyShadowStamp(snap legacyShadowSnap) (stampMs int64, missing bool) {
+	if snap.carriedMs > 0 {
+		return snap.carriedMs, false
+	}
+	ms, ok := stampHeightTime(snap.store, snap.height, snap.hash)
+	return ms, !ok
+}
+
+// refusalDeadlineLocked is the header-mode gateway refusal trigger.
+// Active is stamp Decide from time(StartedAtHeight). A live sendTime does
+// not open the challenge. TimeoutDeadline calls this only when
+// HeightsyncTimeoutClock is set. Caller holds s.mu.
+func (s *Session) refusalDeadlineLocked(nonce uint64, sendTime time.Time, rec types.InferenceRecord, refusalTimeoutSeconds int64) time.Time {
+	interval := timeoutInterval(refusalTimeoutSeconds)
+	now := time.Now()
+	wallUnix := int64(0)
+	if !sendTime.IsZero() {
+		wallUnix = sendTime.Unix()
+	} else if rec.StartedAt > 0 {
+		wallUnix = rec.StartedAt
+	}
+	startMs, ok := s.startedHeightTimeLocked(rec)
+	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
+		HeightsyncTimeoutClock: true,
+		Reason:                 headertime.KindRefused,
+		Now:                    now,
+		WallAnchor:             wallUnix,
+		StampTimeMs:            startMs,
+		StampMissing:           !ok,
+		StampHeight:            rec.StartedAtHeight,
+		Interval:               interval,
+		Caller:                 headertime.CallerGateway,
+	})
+	return deadline
+}
+
+// executionDeadlineLocked is the header-mode gateway execution trigger.
+// Active is stamp Decide. A carried ConfirmedAtTimeMs wins over the map.
+// A stamp miss wakes on the feed poll; confirmed_at is only the feed-behind
+// log, not Active due. TimeoutDeadline calls this only when
+// HeightsyncTimeoutClock is set. Caller holds s.mu.
+func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecord, outcome *nonceOutcome, now time.Time) time.Time {
+	interval := timeoutInterval(s.sm.Config().ExecutionTimeout)
+	confirmedMs, ok := s.confirmedHeightTimeLocked(rec)
+	if rec.ConfirmedAtTimeMs > 0 {
+		s.warnConfirmTimeAgainstMapLocked(nonce, rec, outcome, confirmedMs, ok)
+		confirmedMs = rec.ConfirmedAtTimeMs
+		ok = true
+	}
+	wallUnix := rec.ConfirmedAt
+	if wallUnix <= 0 && outcome != nil {
+		wallUnix = outcome.confirmedAt
+	}
+	deadline, _, _ := headertime.Due(headertime.ClockDueInput{
+		HeightsyncTimeoutClock: true,
+		Reason:                 headertime.KindExecution,
+		Now:                    now,
+		WallAnchor:             wallUnix,
+		StampTimeMs:            confirmedMs,
+		StampMissing:           !ok,
+		StampHeight:            rec.ConfirmedAtHeight,
+		Interval:               interval,
+		Caller:                 headertime.CallerGateway,
+	})
+	if ok {
+		return deadline
+	}
+	// Stamp miss: Due wakes on FeedPoll. Stretch that wake while the local
+	// confirm wall has not yet passed, and log feed-behind once it has.
+	// The wall instant does not open the challenge.
+	confirmedAt := int64(0)
+	if outcome != nil {
+		confirmedAt = outcome.confirmedAt
+	}
+	if confirmedAt <= 0 {
+		confirmedAt = wallUnix
+	}
+	if outcome != nil && confirmedWallPast(confirmedAt, interval, now) && !outcome.feedBehindLogged {
+		outcome.feedBehindLogged = true
+		logging.Stage(context.Background(), "timeout_block_feed_behind",
+			"escrow", s.escrowID,
+			"nonce", nonce,
+			"reason", "execution",
+			"detail", "gateway block feed is behind the chain",
+		)
+	}
+	wake := headertime.FeedPoll
+	if confirmedAt > 0 && !confirmedWallPast(confirmedAt, interval, now) {
+		until := time.Until(time.Unix(confirmedAt, 0).Add(interval))
+		if until > wake {
+			wake = until
+		}
+	}
+	if wake <= 0 {
+		wake = headertime.FeedPoll
+	}
+	return now.Add(wake)
+}
+
+// noteTimeoutClockEvalLocked records a legacy wall/stamp due mismatch once per
+// nonce and kind. A refusal sample does not suppress a later execution sample.
+// Caller holds s.mu.
+func (s *Session) noteTimeoutClockEvalLocked(nonce uint64, kind string, wallUnix, stampMs int64, height uint64, eval headertime.DueEval) {
+	if !eval.HasShadow || !eval.Mismatch {
+		return
+	}
+	if !s.claimClockMismatchLocked(nonce, kind) {
+		return
+	}
+	recordTimeoutClockMismatch("gateway", kind, s.escrowID, nonce, eval, wallUnix, stampMs, height)
+}
+
+// clockMismatchSeenLocked reports that this nonce and kind were already recorded.
+// Caller holds s.mu.
+func (s *Session) clockMismatchSeenLocked(nonce uint64, kind string) bool {
+	if s.clockMismatchOnce == nil {
+		return false
+	}
+	_, seen := s.clockMismatchOnce[clockMismatchKey{nonce: nonce, kind: kind}]
+	return seen
+}
+
+// claimClockMismatchLocked marks this nonce and kind on the first call.
+// Caller holds s.mu.
+func (s *Session) claimClockMismatchLocked(nonce uint64, kind string) bool {
+	if s.clockMismatchOnce == nil {
+		s.clockMismatchOnce = make(map[clockMismatchKey]struct{})
+	}
+	key := clockMismatchKey{nonce: nonce, kind: kind}
+	if _, seen := s.clockMismatchOnce[key]; seen {
+		return false
+	}
+	s.clockMismatchOnce[key] = struct{}{}
+	return true
+}
+
+// headerAtHeight is the height-keyed map read. *headertime.Source implements
+// it. A miss stays a miss: StoredAt does not ask the filler.
+type headerAtHeight interface {
+	StoredAt(height uint64) (headertime.Record, bool)
+}
+
+// floorStampCandidateLocked returns F(m).TimeMs when stamp height is exactly
+// that floor height. Used as the optimistic ResolveObservedTimeMs candidate on
+// map miss so compose carries the floor time instead of zero. Caller holds s.mu.
+func (s *Session) floorStampCandidateLocked(nonce, height uint64) int64 {
+	if s.sm == nil || height == 0 {
+		return 0
+	}
+	p, ok := s.sm.HeightSyncFloorPointAsOf(nonce)
+	if !ok || p.Height != height || p.TimeMs <= 0 {
+		return 0
+	}
+	return p.TimeMs
+}
+
+// resolveStampTimeLocked applies the optimistic map rule for a stamp the
+// gateway is about to sign. candidate is an event/floor time when the map
+// misses; 0 is allowed. Caller holds s.mu.
+func (s *Session) resolveStampTimeLocked(height uint64, hash []byte, candidate int64) (int64, error) {
+	var src heightsync.StoredStampTime
+	if s.sm != nil {
+		src, _ = s.sm.HeaderTimes().(heightsync.StoredStampTime)
+	}
+	return heightsync.ResolveObservedTimeMs(src, height, hash, candidate)
+}
+
+// warnConfirmTimeAgainstMapLocked logs when the header map has the confirm
+// height and a different time. The deadline keeps ConfirmedAtTimeMs.
+// Caller holds s.mu.
+func (s *Session) warnConfirmTimeAgainstMapLocked(nonce uint64, rec types.InferenceRecord, outcome *nonceOutcome, mapMs int64, found bool) {
+	if !found || mapMs == rec.ConfirmedAtTimeMs {
+		return
+	}
+	if outcome != nil && outcome.confirmTimeMismatchLogged {
+		return
+	}
+	if outcome != nil {
+		outcome.confirmTimeMismatchLogged = true
+	}
+	logging.Warn("claimed confirm time disagrees with the header map; a later dispute rolls back a timeout decided on this time",
+		"subsystem", "user",
+		"escrow", s.escrowID,
+		"nonce", nonce,
+		"height", rec.ConfirmedAtHeight,
+		"carried_time_ms", rec.ConfirmedAtTimeMs,
+		"map_time_ms", mapMs,
+	)
+}
+
+// confirmedHeightTimeLocked reads time(ConfirmedAtHeight) from the map.
+// The caller holds s.mu. A confirm can sit below the running floor maximum
+// and still have a row, so the floor index is not consulted. When the record
+// carries ConfirmedAtBlockHash, a map row with a different hash is a miss
+// (same rule as the verifier challenge stamp). It does not call
+// AwaitHeaderTimeMs; executionDeadlineLocked already waits and retries.
+func (s *Session) confirmedHeightTimeLocked(rec types.InferenceRecord) (int64, bool) {
+	return s.stampHeightTimeLocked(rec.ConfirmedAtHeight, rec.ConfirmedAtBlockHash)
+}
+
+// startedHeightTimeLocked reads time(StartedAtHeight) from the map for the
+// refusal restart path. Same StoredAt + hash rules as confirmedHeightTimeLocked.
+// Caller holds s.mu.
+func (s *Session) startedHeightTimeLocked(rec types.InferenceRecord) (int64, bool) {
+	return s.stampHeightTimeLocked(rec.StartedAtHeight, rec.StartedAtBlockHash)
+}
+
+func (s *Session) headerStore() headerAtHeight {
+	if s == nil || s.sm == nil {
+		return nil
+	}
+	store, ok := s.sm.HeaderTimes().(headerAtHeight)
+	if !ok {
+		return nil
+	}
+	return store
+}
+
+func (s *Session) stampHeightTimeLocked(height uint64, hash []byte) (int64, bool) {
+	return stampHeightTime(s.headerStore(), height, hash)
+}
+
+// stampHeightTime reads one stored header. It does not take the session lock.
+// A miss stays a miss: StoredAt does not ask the filler.
+func stampHeightTime(store headerAtHeight, height uint64, hash []byte) (int64, bool) {
+	if height == 0 || store == nil {
+		return 0, false
+	}
+	row, ok := store.StoredAt(height)
+	if !ok || row.TimeMs <= 0 {
+		return 0, false
+	}
+	if len(hash) > 0 && len(row.Hash) > 0 && !bytes.Equal(row.Hash, hash) {
+		return 0, false
+	}
+	return row.TimeMs, true
+}
+
+func confirmedWallPast(confirmedAt int64, interval time.Duration, now time.Time) bool {
+	if confirmedAt <= 0 {
+		return false
+	}
+	return now.After(time.Unix(confirmedAt, 0).Add(interval))
+}
+
+// legacyTimeoutDuration is the timeout plus TimeoutBuffer. A value that does
+// not fit in a Duration saturates instead of wrapping into the past.
+func legacyTimeoutDuration(timeoutSeconds int64) time.Duration {
+	d := timeoutInterval(timeoutSeconds)
+	if TimeoutBuffer > 0 && d <= time.Duration(math.MaxInt64)-TimeoutBuffer {
+		d += TimeoutBuffer
+	}
+	return d
+}
+
+// timeoutInterval converts a protocol timeout in seconds. A value that does
+// not fit in a Duration saturates instead of wrapping into the past.
+func timeoutInterval(seconds int64) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	maxSeconds := int64(math.MaxInt64 / int64(time.Second))
+	if seconds > maxSeconds {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// refusalPast reports the refusal inequality: wall clock is strictly past
+// started_at + RefusalTimeout. A clock exactly on the deadline is not past it.
+func refusalPast(now, deadline time.Time) bool {
+	return now.After(deadline)
+}
+
+// deadlineNotReached is the vote gate. The deadline instant is due, matching
+// the v6 wall check (now is not strictly before the deadline). Header mode
+// places a not-yet result in the future and a due result in the past.
+func deadlineNotReached(_ string, deadline time.Time) bool {
+	return time.Now().Before(deadline)
+}
+
+// timeoutUnarmed reports that this inference can never grow a timeout.
+// Legacy: the wall anchor for the record's status is missing. A missing
+// height does not drop it. Header: no stamp height and no carried time.
+// A missing header-map row stays armed and the completion retries.
 func (s *Session) timeoutUnarmed(nonce uint64) bool {
 	rec, ok := s.sm.GetInference(nonce)
 	if !ok {
 		return false
 	}
-	reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
-	if rec.Status == types.StatusStarted {
-		reason = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-	} else if rec.Status != types.StatusPending {
+	header := s.sm.Config().HeightsyncTimeoutClock
+	switch rec.Status {
+	case types.StatusPending:
+		if header {
+			return rec.StartedAtHeight == 0 && rec.StartedAtTimeMs <= 0
+		}
+		return rec.StartedAt <= 0
+	case types.StatusStarted:
+		if header {
+			return rec.ConfirmedAtHeight == 0 && rec.ConfirmedAtTimeMs <= 0
+		}
+		return rec.ConfirmedAt <= 0
+	default:
 		return false
 	}
-	_, err := s.sm.TimeoutRemaining(nonce, reason)
-	return errors.Is(err, types.ErrTimeoutNotArmed)
 }
 
 func (s *Session) HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, responsePayload []byte) (TimeoutResult, error) {
@@ -4384,8 +5466,7 @@ func (s *Session) HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, r
 	// VerifyErrorMiss rejects Pending as no_finish_tx (Started/Finished only),
 	// and pairwise AB can leave a second nonce in flight so no heartbeat
 	// drains the receipt first. Publish catch-up while the Finish stays pinned.
-	st := s.sm.SnapshotState()
-	if rec, ok := st.Inferences[nonce]; !ok {
+	if _, rec, ok := s.sm.SnapshotWithInference(nonce); !ok {
 		return result, fmt.Errorf("error miss inference %d not found", nonce)
 	} else if rec.Status == types.StatusPending {
 		if err := s.SendPendingDiff(ctx); err != nil {
@@ -4438,7 +5519,7 @@ func (s *Session) HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, r
 // inferenceConfirmed reports that a receipt with a confirmation stamp is known for nonce, either on
 // the record or queued for the next diff. That is the moment the inference leaves the refusal path.
 func (s *Session) inferenceConfirmed(nonce uint64, sendTime time.Time) bool {
-	reason, _ := s.TimeoutDeadline(nonce, sendTime)
+	reason, _ := s.timeoutDeadline(nonce, sendTime, false)
 	return reason != "refused"
 }
 
@@ -4464,7 +5545,8 @@ func (s *Session) sleepRefusal(ctx context.Context, nonce uint64, sendTime time.
 		if s.inferenceConfirmed(nonce, sendTime) {
 			return false
 		}
-		if !time.Now().Before(deadline) {
+		now := time.Now()
+		if !now.Before(deadline) {
 			return !s.inferenceConfirmed(nonce, sendTime)
 		}
 
@@ -4480,6 +5562,9 @@ func (s *Session) sleepRefusal(ctx context.Context, nonce uint64, sendTime time.
 		wake := deadline
 		if !nextHeartbeat.IsZero() && nextHeartbeat.Before(wake) {
 			wake = nextHeartbeat
+		}
+		if poll := time.Now().Add(timeoutClosePollInterval); closed != nil && timeoutClosePollInterval > 0 && poll.Before(wake) {
+			wake = poll
 		}
 		timer := time.NewTimer(time.Until(wake))
 		select {
@@ -4498,11 +5583,11 @@ func (s *Session) sleepRefusal(ctx context.Context, nonce uint64, sendTime time.
 }
 
 // TimeoutHeartbeatInterval controls how often timeout_waiting logs are emitted.
-var TimeoutHeartbeatInterval = time.Minute
+var TimeoutHeartbeatInterval = 10 * time.Minute
 
 // timeoutClosePollInterval is how often a deadline wait rechecks whether the
 // record has already closed. Zero disables the recheck.
-var timeoutClosePollInterval = 250 * time.Millisecond
+var timeoutClosePollInterval = 5 * time.Second
 
 // sleepUntilDeadlineWithHeartbeat waits until deadline and returns true. It
 // returns false when ctx ends first. done, when set, is polled; once it
@@ -4556,6 +5641,13 @@ func shortAddress(addr string) string {
 // (PeerConn Attach/Watch), and closes the underlying storage, if any.
 // Safe to call multiple times.
 func (s *Session) Close() error {
+	s.floorGateMu.Lock()
+	cancel := s.headerWatchCancel
+	s.headerWatchCancel = nil
+	s.floorGateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.StopHeartbeatLoop()
 	s.stopHeightSeedLoop()
 	s.stopHeightSyncFlush()
@@ -4563,6 +5655,13 @@ func (s *Session) Close() error {
 	s.stopLaggingSync()
 	s.stopSendCatchUps()
 	closeHostClients(s.clients)
+	s.mu.Lock()
+	s.closeTimeoutLaneLocked()
+	writer := s.signatureWriter
+	s.mu.Unlock()
+	if writer != nil {
+		writer.flush()
+	}
 	if s.store != nil {
 		return s.store.Close()
 	}
@@ -5037,8 +6136,9 @@ func (s *Session) CollectErrorMissVotes(
 	seenRecovery := make(map[string]struct{})
 	expected := len(deduped)
 	voteThreshold := s.sm.VoteThreshold()
+	responseHash := s.errorMissResponseHash(inferenceID, artifacts.FinishTx)
 	var accWeight uint32
-	var errors, rejects int
+	var errors, rejects, invalid int
 	for i := 0; i < expected; i++ {
 		res := <-results
 		if res.err != nil {
@@ -5065,6 +6165,14 @@ func (s *Session) CollectErrorMissVotes(
 			}
 			continue
 		}
+		if vErr := s.verifyErrorMissVote(inferenceID, responseHash, res.vote, res.verifierAddr); vErr != nil {
+			invalid++
+			logging.Warn("rejected unverified error-miss vote",
+				"subsystem", "session", "escrow_id", s.escrowID,
+				"inference_id", inferenceID, "responder", res.verifierAddr,
+				"voter_slot", res.vote.VoterSlot, "error", vErr)
+			continue
+		}
 		votes = append(votes, res.vote)
 		addr := s.sm.SlotAddress(res.vote.VoterSlot)
 		accWeight += s.sm.AddressSlotCount(addr)
@@ -5075,7 +6183,7 @@ func (s *Session) CollectErrorMissVotes(
 	}
 
 	logging.Stage(ctx, "timeout_votes_collected",
-		logFields("", "accept", len(votes), "weight", accWeight, "reject", rejects, "errors", errors, "threshold", voteThreshold, "verifiers", expected, "sufficient", accWeight > voteThreshold)...,
+		logFields("", "accept", len(votes), "weight", accWeight, "reject", rejects, "invalid", invalid, "errors", errors, "threshold", voteThreshold, "verifiers", expected, "sufficient", accWeight > voteThreshold)...,
 	)
 	return votes, recovery, rejectCauses, nil
 }

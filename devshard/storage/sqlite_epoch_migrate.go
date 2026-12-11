@@ -135,7 +135,12 @@ CREATE TABLE IF NOT EXISTS inference_validation_obs (
 		Statements: []string{`ALTER TABLE sessions ADD COLUMN obs_rebuild_pending INTEGER NOT NULL DEFAULT 0`},
 	},
 	{
-		ID:   9,
+		ID:         9,
+		Name:       "diffs_header_times",
+		Statements: []string{`ALTER TABLE diffs ADD COLUMN header_times_json TEXT`},
+	},
+	{
+		ID:   10,
 		Name: "own_finishes",
 		Statements: []string{`
 CREATE TABLE IF NOT EXISTS own_finishes (
