@@ -348,6 +348,7 @@ func (p *Poller) Run(ctx context.Context) {
 		}
 		logPoll := !afterSent || after != 0 || logResetFollowUp
 		afterSent = true
+		gaveUp = false
 		if logPoll && p.Log != nil {
 			p.Log.Info("hostevents: GetHostEvents",
 				"cursor", cursor,

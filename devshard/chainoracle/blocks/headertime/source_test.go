@@ -753,6 +753,33 @@ func TestSourceCatchUpFillsTheGapBelowTheTip(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
+func TestSourceEnsureFromFillsBelowTheTip(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	var mu sync.Mutex
+	var got []int64
+	s := New(WithFiller(fillerFunc(func(_ context.Context, height int64) (Fill, error) {
+		mu.Lock()
+		got = append(got, height)
+		mu.Unlock()
+		return Fill{Header: hdr(height, base.Add(time.Duration(height)*time.Millisecond), []byte{byte(height)}), Origin: OriginChain}, nil
+	})))
+	s.Observe(hdr(10, base.Add(10*time.Millisecond), []byte{10}), OriginComet, true)
+	s.EnsureFrom(7)
+
+	require.Eventually(t, func() bool {
+		for h := uint64(7); h <= 10; h++ {
+			if _, ok := s.StoredAt(h); !ok {
+				return false
+			}
+		}
+		return s.HighWater() == 10
+	}, 2*time.Second, 10*time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.ElementsMatch(t, []int64{7, 8, 9}, got)
+}
+
 func TestSourceCatchUpFillsAForwardGap(t *testing.T) {
 	var mu sync.Mutex
 	var got []int64
@@ -1254,6 +1281,23 @@ func TestSourceCatchUpBatchTimeoutLetsTheNextJobRun(t *testing.T) {
 	calls := batch.calls
 	batch.mu.Unlock()
 	require.GreaterOrEqual(t, calls, 2)
+}
+
+func TestPolledHashDisagreesWithAnAcceptedHostAck(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	s := New(WithGateway())
+	s.NoteHostAck(10, []byte{0xaa})
+	logs := captureLogs(t)
+	s.Observe(hdr(10, at, []byte{0xbb}), OriginDAPI, true)
+	require.Contains(t, logs.String(), "polled header hash disagrees with a host ack")
+	s.Observe(hdr(10, at.Add(time.Second), []byte{0xbb}), OriginDAPI, true)
+	require.Equal(t, 1, bytes.Count([]byte(logs.String()), []byte("polled header hash disagrees with a host ack")))
+	got, ok := s.StoredHash(10)
+	require.True(t, ok)
+	require.Equal(t, []byte{0xbb}, got)
+	host, ok := s.HostAckHash(10)
+	require.True(t, ok)
+	require.Equal(t, []byte{0xaa}, host)
 }
 
 func TestSourceStoredEpochStarts(t *testing.T) {

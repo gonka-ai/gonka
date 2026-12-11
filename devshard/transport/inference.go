@@ -109,7 +109,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 				"HandleInference: storage busy", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
 		if errors.Is(err, types.ErrHeaderPending) {
-			call.Sink.Header().Set(HeaderDevshardError, DevshardErrorHeaderPending)
+			// Ordinary 503: no header_pending tag (challenge/apply no longer need it).
 			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 				"HandleInference: header pending", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
@@ -142,6 +142,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		ConfirmedAt:       resp.ConfirmedAt,
 		ObservedHeight:    resp.ObservedHeight,
 		ObservedBlockHash: resp.ObservedBlockHash,
+		ObservedTimeMs:    resp.ObservedTimeMs,
 	}
 	if s.receiptDelay > 0 {
 		timer := time.NewTimer(s.receiptDelay)
@@ -247,7 +248,13 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		}
 	}
 
-	tailErr := writeMempoolTail(w, s.host.MempoolTxs(), call.MempoolChunks)
+	var mempool []*types.DevshardTx
+	if call.MempoolChunks {
+		mempool = s.host.InferenceMempoolTxs(resp.InferenceID, maxSSEMempoolEntries)
+	} else {
+		mempool = s.host.MempoolTxs()
+	}
+	tailErr := writeMempoolTail(w, mempool, call.MempoolChunks)
 
 	if s.gossip != nil && resp.StateSig != nil {
 		go s.gossip.AfterRequest(context.Background(), resp.Nonce, resp.StateHash, resp.StateSig)

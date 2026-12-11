@@ -10,8 +10,8 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// e2e host images are built with DEVSHARD_E2E_VERSION=dev.
-const e2eHostRoutePrefix = "/devshard/dev"
+// e2e host images are built with DEVSHARD_E2E_VERSION=v7.
+const e2eHostRoutePrefix = "/devshard/v7"
 
 // Test flow:
 //  1. Send several non-streaming chat completion requests through the gateway.

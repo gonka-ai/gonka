@@ -122,7 +122,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	if outboundHS != nil {
 		c.markHeightSyncPropagated(outboundHS)
 	}
-	result, err := c.parseChatStream(ctx, cs, stream, receiptHandler)
+	result, err := c.parseChatStream(ctx, req.Nonce, cs, stream, receiptHandler)
 	if err != nil && !errors.Is(err, ErrSSEStreamTruncated) && !errors.Is(err, ErrSSEEventTooLarge) && !errors.Is(err, ErrSSEStreamTooLarge) {
 		c.finishChatError(path, err)
 		return result, err
@@ -171,7 +171,7 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	}
 }
 
-func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
+func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	r := &chatFrameReader{stream: stream}
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err != nil {
@@ -186,7 +186,7 @@ func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerS
 	}
 	defer gz.Close()
 	cr := &countingReader{r: gz}
-	result, err := c.parseSSEResponse(ctx, cr, streamWriter, receiptHandler)
+	result, err := c.parseSSEResponse(ctx, inferenceID, cr, streamWriter, receiptHandler)
 	if result != nil {
 		result.StreamBytesRead = cr.n
 	}

@@ -1420,14 +1420,12 @@ func pendingAttempt(sendTime time.Time) EscalationAttempt {
 	return EscalationAttempt{LaunchTime: sendTime, ClockStart: sendTime}
 }
 
-func streamingAttempt(sendTime, lastChunk time.Time) EscalationAttempt {
+func streamingAttempt(sendTime time.Time) EscalationAttempt {
 	return EscalationAttempt{
 		LaunchTime:   sendTime,
 		ClockStart:   sendTime,
 		ReceiptTime:  sendTime,
-		FirstToken:   sendTime,
 		FirstContent: sendTime,
-		LastChunk:    lastChunk,
 	}
 }
 
@@ -1444,8 +1442,8 @@ func judgedPendingAttempt(sendTime time.Time) EscalationAttempt {
 
 // Test flow:
 //  1. Build a `deadlinePlan` from each case's policy timings (`receipt`, `stall`), `attempts`, `budget`, host-group `limit`, `drain` deadline, `pick` time, `cancelled` flag, and `retryRuledOut` flag.
-//  2. Call `nextDeadline` with the plan.
-//  3. Assert the returned trigger and deadline match the case's `wantTrigger` and `wantAt`, covering precedence and ties among escalation, stall, and hard-timeout triggers; budget exhaustion; a running pick; a crowned winner; a failure freeing the budget; host-group limits; a ruled-out retry; an already-stalled attempt; a missing stall knob; loser grace; the drain deadline; cancellation; and no attempts armed yet.
+//  2. Call `nextDeadline` with the plan, at the case's `now` past the start.
+//  3. Assert the returned trigger and deadline match the case's `wantTrigger` and `wantAt`, covering precedence and ties among escalation, write-off, missed-deadline and hard-timeout triggers; budget exhaustion; a running pick; a crowned winner; a failure freeing the budget; host-group limits; a ruled-out retry; an attempt with content that is never written off; a write-off that frees a seat; loser grace; the drain deadline; cancellation; and no attempts armed yet.
 //  4. Assert an escalation stage is carried only on a `triggerEscalation` arm, and is `StageReceiptTimeout` there.
 func TestNextDeadlinePrecedence(t *testing.T) {
 	base := testEpoch
@@ -1454,6 +1452,7 @@ func TestNextDeadlinePrecedence(t *testing.T) {
 
 	cases := []struct {
 		name          string
+		now           time.Duration
 		receipt       time.Duration
 		stall         time.Duration
 		loserGrace    time.Duration
@@ -1469,77 +1468,95 @@ func TestNextDeadlinePrecedence(t *testing.T) {
 	}{
 		{
 			name: "escalation earliest, winning the tie with the deadline it arms on", receipt: time.Second, stall: 2 * time.Second, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
 			wantAt:      base.Add(time.Second),
 			wantTrigger: triggerEscalation,
 		},
 		{
-			name: "stall earliest", receipt: 2 * time.Second, stall: time.Second, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(time.Second),
-			wantTrigger: triggerStall,
+			name: "write-off earliest", receipt: time.Second, stall: time.Second, budget: 2,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(2 * time.Second),
+			wantTrigger: triggerWriteOff,
 		},
 		{
 			name: "hard timeout earliest", receipt: 25 * time.Minute, stall: 30 * time.Minute, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
 			wantAt:      base.Add(hard),
 			wantTrigger: triggerHardTimeout,
 		},
 		{
 			name: "hard timeout wins a tie with escalation", receipt: hard, stall: 30 * time.Minute, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
 			wantAt:      base.Add(hard),
 			wantTrigger: triggerHardTimeout,
 		},
 		{
-			name: "hard timeout wins a tie with stall", receipt: 30 * time.Minute, stall: hard, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			name: "hard timeout wins a tie with write-off", receipt: time.Minute, stall: hard - time.Minute, budget: 2,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
 			wantAt:      base.Add(hard),
 			wantTrigger: triggerHardTimeout,
 		},
 		{
-			name: "escalation wins a tie with stall", receipt: 5 * time.Second, stall: 5 * time.Second, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(5 * time.Second),
-			wantTrigger: triggerEscalation,
-		},
-		{
-			name: "a running pick is already the escalation", receipt: time.Second, stall: 2 * time.Second, budget: 4,
-			pick:        base.Add(schedulerPickTimeout),
-			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(2 * time.Second),
-			wantTrigger: triggerStall,
-		},
-		{
-			name: "a crowned winner ends escalation", receipt: time.Second, stall: 2 * time.Second, budget: 4,
-			attempts: []EscalationAttempt{
-				judgedPendingAttempt(base),
-				func() EscalationAttempt {
-					attempt := streamingAttempt(base, base)
-					attempt.Crowned = true
-					return attempt
-				}(),
-			},
-			wantAt:      base.Add(2 * time.Second),
-			wantTrigger: triggerStall,
-		},
-		{
-			name: "an exhausted budget ends escalation", receipt: time.Second, stall: 2 * time.Second, budget: 2,
-			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(2 * time.Second),
-			wantTrigger: triggerStall,
-		},
-		{
-			name: "a missed deadline arms where escalation cannot", receipt: time.Second, stall: 2 * time.Second, budget: 2,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			name: "a missed deadline precedes the write-off of the same attempt", receipt: time.Second, stall: time.Second, budget: 1,
+			attempts:    []EscalationAttempt{pendingAttempt(base)},
 			wantAt:      base.Add(time.Second),
 			wantTrigger: triggerMissedDeadline,
 		},
 		{
-			name: "a missed deadline wins a tie with stall", receipt: 2 * time.Second, stall: 2 * time.Second, budget: 2,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(2 * time.Second),
+			name: "a free seat arms no write-off", receipt: 5 * time.Second, stall: time.Second, budget: 4,
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(5 * time.Second),
+			wantTrigger: triggerEscalation,
+		},
+		{
+			name: "a running pick is already the escalation and the seat", receipt: time.Second, stall: 2 * time.Second, budget: 2,
+			pick:        base.Add(schedulerPickTimeout),
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(schedulerPickTimeout),
+			wantTrigger: triggerPick,
+		},
+		{
+			name: "a crowned winner ends escalation and write-off", receipt: time.Second, stall: 2 * time.Second, budget: 2,
+			attempts: []EscalationAttempt{
+				judgedPendingAttempt(base),
+				func() EscalationAttempt {
+					attempt := streamingAttempt(base)
+					attempt.Crowned = true
+					return attempt
+				}(),
+			},
+			wantAt:      base.Add(hard),
+			wantTrigger: triggerHardTimeout,
+		},
+		{
+			name: "an exhausted budget ends escalation until a silent attempt is written off", receipt: time.Second, stall: 2 * time.Second, budget: 2,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(3 * time.Second),
+			wantTrigger: triggerWriteOff,
+		},
+		{
+			name: "a written-off attempt frees its seat for the escalation", now: 3 * time.Second, receipt: time.Second, stall: 2 * time.Second, budget: 2,
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(time.Second),
+			wantTrigger: triggerEscalation,
+		},
+		{
+			name: "a missed deadline arms where escalation cannot", receipt: time.Second, stall: 2 * time.Second, budget: 2,
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(time.Second),
 			wantTrigger: triggerMissedDeadline,
+		},
+		{
+			name: "a missed deadline wins a tie with write-off", receipt: 2 * time.Second, stall: 2 * time.Second, budget: 2,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), pendingAttempt(base.Add(2 * time.Second))},
+			wantAt:      base.Add(4 * time.Second),
+			wantTrigger: triggerMissedDeadline,
+		},
+		{
+			name: "no write-off at the started-attempt cap", receipt: time.Second, stall: time.Second, budget: 2, limit: 2,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), judgedPendingAttempt(base)},
+			wantAt:      base.Add(hard),
+			wantTrigger: triggerHardTimeout,
 		},
 		{
 			name: "a failed attempt frees its place in the budget", receipt: time.Second, stall: 2 * time.Second, budget: 2,
@@ -1556,27 +1573,15 @@ func TestNextDeadlinePrecedence(t *testing.T) {
 		{
 			name: "a refusal that rules out a retry ends escalation", receipt: time.Second, stall: 2 * time.Second, budget: 4,
 			retryRuledOut: true,
-			attempts:      []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:        base.Add(2 * time.Second),
-			wantTrigger:   triggerStall,
+			attempts:      []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
+			wantAt:        base.Add(hard),
+			wantTrigger:   triggerHardTimeout,
 		},
 		{
-			name: "an already stalled attempt is not re-armed", receipt: time.Hour, stall: time.Second, budget: 1,
-			attempts: []EscalationAttempt{
-				func() EscalationAttempt {
-					attempt := streamingAttempt(base, base)
-					attempt.Stalled = true
-					return attempt
-				}(),
-			},
+			name: "an attempt with content is never written off", receipt: time.Hour, stall: time.Second, budget: 1,
+			attempts:    []EscalationAttempt{streamingAttempt(base)},
 			wantAt:      base.Add(hard),
 			wantTrigger: triggerHardTimeout,
-		},
-		{
-			name: "no stall knob leaves escalation", receipt: time.Second, stall: 0, budget: 4,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(time.Second),
-			wantTrigger: triggerEscalation,
 		},
 		{
 			name:       "loser grace bounds a finished winner",
@@ -1601,21 +1606,21 @@ func TestNextDeadlinePrecedence(t *testing.T) {
 		{
 			name: "the drain deadline bounds a departed client's race", receipt: time.Second, stall: time.Hour, budget: 4,
 			drain:       base.Add(time.Minute),
-			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base, base)},
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
 			wantAt:      base.Add(time.Minute),
 			wantTrigger: triggerHardTimeout,
 		},
 		{
-			name: "a departed client is owed no escalation", receipt: time.Second, stall: time.Second, budget: 4,
+			name: "a departed client is owed no escalation and no write-off", receipt: time.Second, stall: time.Second, budget: 2,
 			drain:       base.Add(time.Hour),
-			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base, base)},
-			wantAt:      base.Add(time.Second),
-			wantTrigger: triggerStall,
+			attempts:    []EscalationAttempt{judgedPendingAttempt(base), streamingAttempt(base)},
+			wantAt:      base.Add(hard),
+			wantTrigger: triggerHardTimeout,
 		},
 		{
 			name: "cancellation disarms everything", receipt: time.Second, stall: time.Second, budget: 4,
 			cancelled:   true,
-			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base, base)},
+			attempts:    []EscalationAttempt{pendingAttempt(base), streamingAttempt(base)},
 			wantTrigger: triggerNone,
 		},
 		{
@@ -1649,7 +1654,7 @@ func TestNextDeadlinePrecedence(t *testing.T) {
 
 				RetryRuledOut: testCase.retryRuledOut,
 			}
-			arm := nextDeadline(base, plan)
+			arm := nextDeadline(base.Add(testCase.now), plan)
 			if arm.Trigger != testCase.wantTrigger {
 				t.Fatalf("trigger = %v, want %v", arm.Trigger, testCase.wantTrigger)
 			}
@@ -1834,12 +1839,12 @@ func TestATrustedContextLengthRejectionDisarmsEscalationWithoutCancellingASiblin
 }
 
 // Test flow:
-//  1. For "a delivered first token withdraws the escalation it would have confirmed", "a delivered context-length rejection withdraws the escalation it would have confirmed", and "a delivered chunk withdraws the stall it would have flagged": compute the next deadline, queue the event that already resolves it, then call `expire` on that deadline.
-//  2. Assert each queued event pre-empts its deadline: no successor pick is started and the attempt is not flagged stalled.
+//  1. For "a delivered first content withdraws the escalation it would have confirmed", "a delivered context-length rejection withdraws the escalation it would have confirmed", and "a delivered content chunk ends the write-off it would have armed": compute the next deadline, queue the event that already resolves it, then call `expire` on that deadline.
+//  2. Assert each queued event pre-empts its deadline: no successor pick is started and the attempt no longer arms a write-off.
 //  3. For "a delivered completion releases the client instead of cancelling it": queue the winner's completion event, then call `depart`.
 //  4. Assert `depart` reports the client as released rather than gone, since the winner had already completed.
 func TestADeadlineIsJudgedAgainstTheEventsAlreadyDelivered(t *testing.T) {
-	t.Run("a delivered first token withdraws the escalation it would have confirmed", func(t *testing.T) {
+	t.Run("a delivered first content withdraws the escalation it would have confirmed", func(t *testing.T) {
 		policy := settledPolicy()
 		policy.FirstTokenFloor = time.Second
 		fixture := newRaceFixture(policy, 2)
@@ -1856,7 +1861,7 @@ func TestADeadlineIsJudgedAgainstTheEventsAlreadyDelivered(t *testing.T) {
 		if arm.Trigger != triggerEscalation || arm.Escalation.Stage != StageFirstToken {
 			t.Fatalf("arm = %+v, want the first-token escalation", arm)
 		}
-		coordinator.events <- AttemptEvent{Kind: AttemptFirstToken, Nonce: 400, At: testEpoch}
+		coordinator.events <- AttemptEvent{Kind: AttemptContent, Nonce: 400, At: testEpoch}
 
 		coordinator.expire(arm)
 
@@ -1909,31 +1914,30 @@ func TestADeadlineIsJudgedAgainstTheEventsAlreadyDelivered(t *testing.T) {
 		}
 	})
 
-	t.Run("a delivered chunk withdraws the stall it would have flagged", func(t *testing.T) {
+	t.Run("a delivered content chunk ends the write-off it would have armed", func(t *testing.T) {
 		policy := settledPolicy()
-		policy.InterChunkStall = time.Minute
-		fixture := newRaceFixture(policy, 1)
-		streaming := &liveAttempt{
-			nonce:        410,
-			participant:  "host-0",
-			sendTime:     testEpoch.Add(-3 * time.Minute),
-			receiptTime:  testEpoch.Add(-3 * time.Minute),
-			firstToken:   testEpoch.Add(-3 * time.Minute),
-			firstContent: testEpoch.Add(-2 * time.Minute),
-			lastChunk:    testEpoch.Add(-2 * time.Minute),
-			cancel:       func() {},
+		policy.FirstTokenFloor = time.Second
+		policy.InterChunkStall = 5 * time.Minute
+		fixture := newRaceFixture(policy, 2)
+		silent := &liveAttempt{
+			nonce:              410,
+			participant:        "host-0",
+			sendTime:           testEpoch.Add(-3 * time.Minute),
+			receiptTime:        testEpoch.Add(-3 * time.Minute),
+			firstTokenDeadline: deadlineMissed,
+			cancel:             func() {},
 		}
-		coordinator := pausedCoordinator(fixture, 1, streaming)
+		coordinator := pausedCoordinator(fixture, 1, silent)
 		arm := nextDeadline(coordinator.deps.Now(), coordinator.plan())
-		if arm.Trigger != triggerStall {
-			t.Fatalf("arm = %+v, want the stall", arm)
+		if arm.Trigger != triggerWriteOff {
+			t.Fatalf("arm = %+v, want the write-off", arm)
 		}
-		coordinator.events <- AttemptEvent{Kind: AttemptChunk, Nonce: 410, At: testEpoch}
+		coordinator.events <- AttemptEvent{Kind: AttemptContent, Nonce: 410, At: testEpoch}
 
 		coordinator.expire(arm)
 
-		if streaming.stalled {
-			t.Fatal("a host whose chunk was already delivered was flagged as having gone silent")
+		if again := nextDeadline(coordinator.deps.Now(), coordinator.plan()); again.Trigger == triggerWriteOff {
+			t.Fatalf("arm = %+v, want no write-off for a host whose content was already delivered", again)
 		}
 	})
 
@@ -2300,52 +2304,26 @@ func TestBudgetClampsOnlyWhenTheGatewayIsNotServingThroughTheBlock(t *testing.T)
 }
 
 // Test flow:
-//  1. Start a coordinator with five attempts: one silent since its first content, one silent since a role chunk with no content, one with a recent chunk, one that never streamed, and one already done.
-//  2. Set the clock two minutes past the attempts' timestamps and call `markStalls`.
-//  3. Assert only the two silent, still-live attempts that streamed are flagged stalled: the stall runs from the first chunk, whether or not it carried content.
-func TestMarkStallsFlagsSilentStreamingAttempts(t *testing.T) {
-	base := testEpoch
-	policy := settledPolicy()
-	policy.InterChunkStall = time.Minute
-
-	silent := &liveAttempt{nonce: 1, firstToken: base, firstContent: base, lastChunk: base}
-	roleOnly := &liveAttempt{nonce: 5, firstToken: base, lastChunk: base}
-	recent := &liveAttempt{nonce: 2, firstToken: base, firstContent: base, lastChunk: base.Add(time.Hour)}
-	neverStreamed := &liveAttempt{nonce: 3}
-	finished := &liveAttempt{nonce: 4, firstToken: base, firstContent: base, lastChunk: base, done: true}
-
-	coordinator := stalledFixtureCoordinator(policy, silent, roleOnly, recent, neverStreamed, finished)
-	coordinator.deps.Now = func() time.Time { return base.Add(2 * time.Minute) }
-	coordinator.markStalls()
-
-	for _, expectation := range []struct {
-		attempt *liveAttempt
-		want    bool
-	}{{silent, true}, {roleOnly, true}, {recent, false}, {neverStreamed, false}, {finished, false}} {
-		if expectation.attempt.stalled != expectation.want {
-			t.Fatalf("attempt %d stalled = %v, want %v", expectation.attempt.nonce, expectation.attempt.stalled, expectation.want)
-		}
-	}
-}
-
-// Test flow:
-//  1. Start a coordinator with three attempts: one stalled with content, one cancelled with no content, and one crowned as the winner.
+//  1. Start a coordinator with three attempts: one cut a window after its last content, one cancelled with no content, and one crowned as the winner.
 //  2. Assemble the outcome.
 //  3. Assert the stalled content-bearing attempt is rewritten to `TerminalStalled`, the empty cancelled attempt keeps `TerminalClientCancelled`, and the winner is rewritten to `TerminalWon`.
 //  4. Assert the outcome reports nonce 3 as the winner, succeeded, with `NonceFinished` set.
 func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 	base := testEpoch
+	policy := settledPolicy()
+	policy.InterChunkStall = time.Minute
 	stalledOut := &liveAttempt{
-		nonce:   1,
-		stalled: true,
-		done:    true,
-		outcome: &AttemptOutcome{Nonce: 1, Terminal: TerminalClientCancelled, ContentChunks: 3, SendTime: base},
+		nonce:       1,
+		lastContent: base,
+		completed:   base.Add(2 * time.Minute),
+		done:        true,
+		outcome:     &AttemptOutcome{Nonce: 1, Terminal: TerminalClientCancelled, ContentChunks: 3, SendTime: base},
 	}
 	cancelledEmpty := &liveAttempt{
-		nonce:   2,
-		stalled: true,
-		done:    true,
-		outcome: &AttemptOutcome{Nonce: 2, Terminal: TerminalClientCancelled, SendTime: base},
+		nonce:     2,
+		completed: base.Add(2 * time.Minute),
+		done:      true,
+		outcome:   &AttemptOutcome{Nonce: 2, Terminal: TerminalClientCancelled, SendTime: base},
 	}
 	crowned := &liveAttempt{
 		nonce:         3,
@@ -2354,7 +2332,7 @@ func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 		outcome:       &AttemptOutcome{Nonce: 3, Terminal: TerminalLost, ContentChunks: 2, SendTime: base},
 	}
 
-	coordinator := stalledFixtureCoordinator(settledPolicy(), stalledOut, cancelledEmpty, crowned)
+	coordinator := stalledFixtureCoordinator(policy, stalledOut, cancelledEmpty, crowned)
 	coordinator.winner = crowned
 	outcome := coordinator.outcome()
 
@@ -2378,7 +2356,7 @@ func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 //  3. Release the other request, then report the outcome's verdicts to the limiter.
 //  4. Assert the participant is not cut off, since the refusal landed while the host was still carrying other work of ours.
 func TestARefusalFromAHostStillCarryingOurWorkLeavesItsCutoffCountAlone(t *testing.T) {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	otherRequest, admission := limiter.Acquire(testParticipant, testModel, limits.TokenCost{Input: 1, Output: 1})
 	if admission != limits.AdmissionOpen || otherRequest == nil {
 		t.Fatalf("Acquire() for the host's other request = %s, want open", admission)
@@ -2400,7 +2378,7 @@ func TestARefusalFromAHostStillCarryingOurWorkLeavesItsCutoffCountAlone(t *testi
 //  2. Complete the attempt as unavailable.
 //  3. Assert the participant is cut off immediately, since the refusal landed with the host carrying nothing else of ours.
 func TestARefusalFromAHostCarryingNothingElseCountsTheMomentItLands(t *testing.T) {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	refused := refusedAttempt(100)
 	coordinator := refusalCoordinator(limiter, refused)
 
@@ -2909,14 +2887,14 @@ func TestABackstopCancelAfterTheClientLeftLeavesHostsExempt(t *testing.T) {
 }
 
 // Test flow:
-//  1. Call `racedTerminal` on a stalled attempt with content chunks and a cancelled outcome.
+//  1. Call `racedTerminal` on an attempt that sent content and was cancelled a full silence window after its last content chunk.
 //  2. Assert it is rewritten to `TerminalStalled`.
-//  3. Call `racedTerminal` on a non-stalled attempt with a cancelled outcome carrying no content.
+//  3. Call `racedTerminal` on a cancelled attempt that carried no content.
 //  4. Assert the cancellation is left unchanged.
-func TestRacedTerminalPromotesAStalledHostForEveryReader(t *testing.T) {
+func TestRacedTerminalPromotesAHostSilentAtItsEndForEveryReader(t *testing.T) {
 	t.Parallel()
-	coordinator := &raceCoordinator{}
-	attempt := &liveAttempt{stalled: true}
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: time.Minute}}}
+	attempt := &liveAttempt{lastContent: testEpoch, completed: testEpoch.Add(time.Minute)}
 	hung := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 3}
 
 	if got := coordinator.racedTerminal(attempt, hung); got != TerminalStalled {
@@ -2924,8 +2902,41 @@ func TestRacedTerminalPromotesAStalledHostForEveryReader(t *testing.T) {
 	}
 
 	cancelled := AttemptOutcome{Terminal: TerminalClientCancelled}
-	if got := coordinator.racedTerminal(&liveAttempt{}, cancelled); got != TerminalClientCancelled {
+	if got := coordinator.racedTerminal(&liveAttempt{completed: testEpoch.Add(time.Hour)}, cancelled); got != TerminalClientCancelled {
 		t.Fatalf("racedTerminal = %v, want the cancellation left alone", got)
+	}
+}
+
+// Test flow:
+//  1. Build a loser that paused for the whole silence window once, resumed, kept sending content and was cut by the loser grace a second after its last chunk.
+//  2. Call `racedTerminal` on it.
+//  3. Assert the terminal stays `TerminalClientCancelled`: a silence that ended long before the cut is no longer reported.
+func TestAPausedLoserThatResumedIsNotReportedStalled(t *testing.T) {
+	t.Parallel()
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	resumed := &liveAttempt{lastContent: testEpoch.Add(10 * time.Minute), completed: testEpoch.Add(10*time.Minute + time.Second)}
+	cut := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 40}
+
+	if got := coordinator.racedTerminal(resumed, cut); got != TerminalClientCancelled {
+		t.Fatalf("racedTerminal = %v, want the cancellation: the host had resumed", got)
+	}
+}
+
+// Test flow:
+//  1. Record a single error frame and no content frame on an attempt's state.
+//  2. Build a loser with a 30 second silence window that never sent content and was cut by the client a second after the epoch.
+//  3. Call `racedTerminal` on it with the recorded chunk count.
+//  4. Assert the terminal stays `TerminalClientCancelled`: a host that never sent content has no silence to report.
+func TestAnErrorOnlyAttemptCutByTheClientIsNotReportedStalled(t *testing.T) {
+	t.Parallel()
+	state := &attemptState{}
+	state.record(chunkFacts{Error: true, ErrorSource: "error"})
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	errored := &liveAttempt{completed: testEpoch.Add(time.Second)}
+	cut := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: state.contentChunks}
+
+	if got := coordinator.racedTerminal(errored, cut); got != TerminalClientCancelled {
+		t.Fatalf("racedTerminal = %v, want the cancellation: an error frame is not content", got)
 	}
 }
 

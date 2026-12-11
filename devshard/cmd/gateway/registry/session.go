@@ -82,16 +82,21 @@ type sessionHandle struct {
 	machine         *state.StateMachine
 	finalizing      finalizeLock
 	protocolVersion string
+	chatGated       bool
 }
 
 // NewSessionHandle takes the protocol version once. See README.md, "The two session kinds".
-func NewSessionHandle(session *user.Session, machine *state.StateMachine) EscrowSession {
-	return sessionHandle{
+func NewSessionHandle(session *user.Session, machine *state.StateMachine, options ...HandleOption) EscrowSession {
+	handle := sessionHandle{
 		Session:         session,
 		machine:         machine,
 		finalizing:      newFinalizeLock(),
 		protocolVersion: machine.SnapshotStateNoInferences().StateRootAndProtocolVersion,
 	}
+	for _, option := range options {
+		option(&handle)
+	}
+	return handle
 }
 
 func (h sessionHandle) Finalize(ctx context.Context) error {

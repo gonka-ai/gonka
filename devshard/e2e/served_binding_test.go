@@ -16,10 +16,19 @@ import (
 //  4. Keep sending streaming completions, whose diffs carry the queued Finish, until the gateway judges a stream.
 //  5. Assert the gateway judged the swapped stream a mismatch against the signed Finish and bound none.
 func TestE2E_ServedBindingCatchesAStreamTheExecutorDidNotSign(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{hostEnv: map[string]string{
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			runServedBindingCatchesAStreamTheExecutorDidNotSign(t, header)
+		})
+	}
+}
+
+func runServedBindingCatchesAStreamTheExecutorDidNotSign(t *testing.T, header bool) {
+	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{hostEnv: map[string]string{
 		e2econfig.StubInferenceTamperedStreamEnv: "true",
 		"DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED": "true",
-	}})
+	}}, header))
+	requireHostTimeoutClock(t, client, env, header)
 
 	stream := testutil.SendStreamingCompletion(t, client, env.clientURL, "served binding against a swapped stream")
 	testutil.DebugLogf(t, "client stream: %v", stream.Events)

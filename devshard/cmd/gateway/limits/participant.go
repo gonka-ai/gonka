@@ -111,17 +111,21 @@ func (l *ParticipantLimiter) ObserveWeights(byModel map[string]map[string]float6
 
 	l.observedWeights = byModel
 	for tracked, state := range l.states {
-		bounds := l.windowsForLocked(tracked.participant, tracked.model)
-		previous := state.bounds
-		state.bounds = bounds
-		state.input.raiseTo(bounds.Input.Min)
-		if bounds.Input.Initial < previous.Input.Initial {
-			state.input.lowerTo(bounds.Input.Initial)
-		}
-		state.output.raiseTo(bounds.Output.Min)
-		if bounds.Output.Initial < previous.Output.Initial {
-			state.output.lowerTo(bounds.Output.Initial)
-		}
+		l.rebaseLocked(tracked, state)
+	}
+}
+
+func (l *ParticipantLimiter) rebaseLocked(tracked key, state *hostState) {
+	bounds := l.windowsForLocked(tracked.participant, tracked.model)
+	previous := state.bounds
+	state.bounds = bounds
+	state.input.raiseTo(bounds.Input.Min)
+	if bounds.Input.Initial < previous.Input.Initial {
+		state.input.lowerTo(bounds.Input.Initial)
+	}
+	state.output.raiseTo(bounds.Output.Min)
+	if bounds.Output.Initial < previous.Output.Initial {
+		state.output.lowerTo(bounds.Output.Initial)
 	}
 }
 
@@ -130,16 +134,29 @@ func (l *ParticipantLimiter) ObserveModels(contextTokens map[string]int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	onFallback := make(map[string]bool)
+	for tracked := range l.states {
+		onFallback[tracked.model] = !l.contextKnownLocked(tracked.model)
+	}
 	if l.observedContext == nil {
 		l.observedContext = make(map[string]int64, len(contextTokens))
 	}
 	maps.Copy(l.observedContext, contextTokens)
 	l.reportedContext = maps.Clone(contextTokens)
 	for tracked, state := range l.states {
+		if onFallback[tracked.model] {
+			l.rebaseLocked(tracked, state)
+			continue
+		}
 		state.bounds = l.windowsForLocked(tracked.participant, tracked.model)
 		state.input.raiseTo(state.bounds.Input.Min)
 		state.output.raiseTo(state.bounds.Output.Min)
 	}
+}
+
+func (l *ParticipantLimiter) contextKnownLocked(model string) bool {
+	pricing := l.cfg.forModel(model).Pricing
+	return namedOr(l.reportedContext, model, namedOr(pricing.ContextTokensByModel, model, namedOr(l.observedContext, model, 0))) > 0
 }
 
 func (l *ParticipantLimiter) freshState(participant, model string) *hostState {
@@ -205,6 +222,7 @@ func (l *ParticipantLimiter) take(participant, model string, cost TokenCost, ove
 	ticket := state.probeIfCutOff()
 	state.input.take(max(cost.Input, 0))
 	state.output.take(max(cost.Output, 0))
+	state.requests++
 	return l.releaseFor(tracked, cost, ticket), AdmissionOpen
 }
 
@@ -225,6 +243,7 @@ func (l *ParticipantLimiter) release(tracked key, cost TokenCost, ticket probeTi
 	}
 	state.input.give(max(cost.Input, 0))
 	state.output.give(max(cost.Output, 0))
+	state.requests = max(state.requests-1, 0)
 	state.endProbe(ticket)
 	state.lastUsed = l.now()
 }
@@ -254,7 +273,7 @@ func (l *ParticipantLimiter) forgetIdleLocked(now time.Time) {
 	}
 	l.lastSweep = now
 	for tracked, state := range l.states {
-		if state.idle() && !now.Before(state.openUntil) && now.Sub(state.lastUsed) > idleFor {
+		if state.idle() && state.requests == 0 && !now.Before(state.openUntil) && now.Sub(state.lastUsed) > idleFor {
 			delete(l.states, tracked)
 		}
 	}

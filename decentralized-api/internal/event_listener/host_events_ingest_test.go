@@ -209,6 +209,8 @@ func TestHostEvents_HandlersAndNewBlockDoNotAppend(t *testing.T) {
 			},
 		},
 	}, "test")
+
+
 	require.NoError(t, (&WarmKeyGrantedEventHandler{}).Handle(txEvent(map[string][]string{
 		"warm_key_granted.grant_id": {"x"},
 		"warm_key_granted.granter":  {"gonka1cold"},

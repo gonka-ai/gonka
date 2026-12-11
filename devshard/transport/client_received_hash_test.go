@@ -28,7 +28,7 @@ func TestParseSSE_HashesTheLinesTheExecutorStoredWithoutProtocolEvents(t *testin
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 	var forwarded bytes.Buffer
 
-	response, err := client.parseSSEResponse(context.Background(), strings.NewReader(stream), &forwarded, nil)
+	response, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(stream), &forwarded, nil)
 
 	require.NoError(t, err)
 	envelope, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: answer})
@@ -45,7 +45,7 @@ func TestParseSSE_HashesAStreamThatReachedItsMetaTailWithoutDone(t *testing.T) {
 	stream := `data: {"devshard_receipt":{"nonce":1}}` + "\n\n" + answer + "\n\n" + `data: {"devshard_meta":{}}` + "\n\n"
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 
-	response, err := client.parseSSEResponse(context.Background(), strings.NewReader(stream), nil, nil)
+	response, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(stream), nil, nil)
 
 	require.NoError(t, err)
 	envelope, err := json.Marshal(completionapi.SerializedStreamedResponse{Events: []string{answer}})

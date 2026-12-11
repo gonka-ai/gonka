@@ -16,6 +16,7 @@ services:
     environment:
       DEVSHARD_E2E: "1"
       DEVSHARD_E2E_MOCK_CHAIN_IMAGE: ${DEVSHARD_E2E_MOCK_CHAIN_IMAGE:-devshard-mock-chain:local}
+      DEVSHARD_E2E_MOCK_DAPI_IMAGE: ${DEVSHARD_E2E_MOCK_DAPI_IMAGE:-devshard-mock-dapi:local}
       DEVSHARD_E2E_HOST_IMAGE: ${DEVSHARD_E2E_HOST_IMAGE:-devshard-host:local}
       DEVSHARD_E2E_GATEWAY_IMAGE: ${DEVSHARD_E2E_GATEWAY_IMAGE:-devshard-gateway:local}
       DEVSHARD_E2E_POSTGRES_IMAGE: ${DEVSHARD_E2E_POSTGRES_IMAGE:-postgres:18.1-bookworm}

@@ -11,6 +11,7 @@ import (
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
+	"devshard/signing"
 	"devshard/types"
 )
 
@@ -33,7 +34,6 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	closed := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	require.Equal(t, TimeoutDetailNonceClosed, closed.Skipped.DetailReason)
 	require.False(t, closed.Ready)
-	require.False(t, closed.AwaitFloor)
 
 	capped, _, _, _ := setupArmedSession(t, 3, 100000, 10)
 	cappedNonce := prepareNonce(t, capped)
@@ -45,6 +45,10 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	unarmedNonce := prepareNonce(t, unarmed)
 	sm := unarmed.StateMachine()
 	st := sm.ExportState()
+	// Unarmed under either clock: no wall anchor, no stamp, no carried time.
+	st.Inferences[unarmedNonce].StartedAt = 0
+	st.Inferences[unarmedNonce].StartedAtHeight = 0
+	st.Inferences[unarmedNonce].StartedAtBlockHash = nil
 	st.Inferences[unarmedNonce].StartedAtTimeMs = 0
 	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())
 	require.NoError(t, err)
@@ -108,25 +112,32 @@ func TestTimeoutReadyPublishesAQueuedConfirmAndHandsOff(t *testing.T) {
 }
 
 // Test flow:
-//  1. Ask TimeoutReady for a pending refusal whose floor has not reached the mark.
-//  2. Move the floor to the mark and ask again.
-//  3. Assert the first answer waits for the floor without sleeping, and the second is ready to vote.
-func TestTimeoutReadyWaitsForTheFloorAndDoesNotSleep(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+//  1. On the header clock, ask TimeoutReady for a pending refusal whose start block is fresh.
+//  2. Date the start block past the refusal window and ask for the deadline again.
+//  3. Assert the record is ready without sleeping either time, and only the second deadline has passed.
+func TestTimeoutReadyLeavesTheDueQuestionToTheDeadline(t *testing.T) {
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	config := testutil.DefaultConfig(len(hosts))
+	config.HeightsyncTimeoutClock = true
+	session, _, _ := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100000, 10)
 	nonce := prepareNonce(t, session)
-	ctx := context.Background()
+	record, tracked := session.StateMachine().GetInference(nonce)
+	require.True(t, tracked)
+	headers := &countingHeaders{}
+	headers.byHeight = map[uint64]int64{record.StartedAtHeight: time.Now().UnixMilli()}
+	session.StateMachine().SetHeaderTimes(headers)
 
 	started := time.Now()
-	early := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.True(t, early.AwaitFloor)
-	require.False(t, early.Ready)
-	require.Less(t, time.Since(started), time.Second, "waiting for the floor does not sleep")
+	early := session.TimeoutReady(context.Background(), nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+	_, earlyDeadline := session.TimeoutDeadline(nonce, time.Now())
+	require.True(t, early.Ready)
+	require.True(t, earlyDeadline.After(time.Now()), "the start block is inside the window")
+	require.Less(t, time.Since(started), time.Second, "asking does not sleep")
 
-	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
-	due := session.TimeoutReady(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.True(t, due.Ready)
-	require.False(t, due.AwaitFloor)
-	require.NoError(t, due.Err)
+	window := time.Duration(config.RefusalTimeout) * time.Second
+	headers.byHeight = map[uint64]int64{record.StartedAtHeight: time.Now().Add(-window - time.Second).UnixMilli()}
+	_, dueDeadline := session.TimeoutDeadline(nonce, time.Now())
+	require.False(t, dueDeadline.After(time.Now()), "the start block is past the window")
 }
 
 // Test flow:
@@ -134,7 +145,10 @@ func TestTimeoutReadyWaitsForTheFloorAndDoesNotSleep(t *testing.T) {
 //  2. Ask the sleeping wait for each.
 //  3. Assert the early one stops, and the one already due is ready to vote.
 func TestACancelledWaitStillVotesOnceTheFloorHasReachedTheMark(t *testing.T) {
-	session, _, _, _ := setupArmedSession(t, 3, 100000, 10)
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	config := testutil.DefaultConfig(len(hosts))
+	config.HeightsyncTimeoutClock = true
+	session, _, rig := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100000, 10)
 	nonce := prepareNonce(t, session)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -144,6 +158,9 @@ func TestACancelledWaitStillVotesOnceTheFloorHasReachedTheMark(t *testing.T) {
 	require.ErrorIs(t, earlyErr, context.Canceled)
 
 	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
+	// The gateway deadline reads the map at the start height; the armed claim
+	// is height 1, hash 0x01, at HeightClockBlockMs.
+	require.NoError(t, rig.gateway.Seed(1, []byte{0x01}, testutil.HeightClockBlockMs))
 	_, dueReady, dueSkipped, dueErr := session.WaitTimeoutDeadline(ctx, nonce, time.Now())
 	require.True(t, dueReady)
 	require.NoError(t, dueErr)
