@@ -104,7 +104,7 @@ func TestOutcome_FinalizesATrailingSilentMinuteAsSlowOutput(t *testing.T) {
 	t.Parallel()
 	start := testEpoch
 	state := &attemptState{completed: start.Add(time.Minute)}
-	for i := 0; i < 9; i++ {
+	for i := range 9 {
 		state.noteOutputTokens(start.Add(time.Duration(i)*time.Second), 1)
 	}
 	outcome := state.outcome(AttemptSpec{
@@ -124,12 +124,12 @@ func TestOutcome_FinalizesATrailingSilentMinuteAsSlowOutput(t *testing.T) {
 }
 
 // Test flow:
-//  1. Rewrite a client cancel whose finalized minute is under the floor, with the last content at the end so there is no 30-second gap.
+//  1. Rewrite a client cancel whose finalized minute is under the floor.
 //  2. Assert the terminal is stalled.
-//  3. Rewrite a client cancel that sent content and then went silent for 30 seconds, with no throughput sample.
-//  4. Assert that stall is named at the gap.
+//  3. Rewrite a client cancel after a long gap with no throughput sample.
+//  4. Assert the cancel is left alone: a gap between frames is not a stall.
 //  5. Rewrite a clear sample and assert the cancel is left as a cancel.
-func TestASlowMinuteUsesTheSameStallRewriteAsAThirtySecondGap(t *testing.T) {
+func TestASlowMinuteRewritesACancelToStalledAndAGapDoesNot(t *testing.T) {
 	t.Parallel()
 	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
 
@@ -141,8 +141,8 @@ func TestASlowMinuteUsesTheSameStallRewriteAsAThirtySecondGap(t *testing.T) {
 
 	gap := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 1}
 	silent := &liveAttempt{lastContent: testEpoch, completed: testEpoch.Add(30 * time.Second)}
-	if got := coordinator.racedTerminal(silent, gap); got != TerminalStalled {
-		t.Fatalf("racedTerminal = %v, want stalled at the 30s gap", got)
+	if got := coordinator.racedTerminal(silent, gap); got != TerminalClientCancelled {
+		t.Fatalf("racedTerminal = %v, want the cancellation: a frame gap is not a stall", got)
 	}
 
 	clear := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 10}

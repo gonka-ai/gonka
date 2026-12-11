@@ -146,15 +146,13 @@ func lookup(names ...string) string {
 	return ""
 }
 
-// readChatFrames accepts the chat-frame switch: 1/true/on/yes enable, 0/false/off/no disable.
-// Empty leaves the target unset. Anything else disables signing and does not fail process start.
 func readChatFrames(name string, target **bool) {
 	raw := lookup(name)
 	if raw == "" {
 		return
 	}
-	enabled, recognized := chatFramesFlag(raw)
-	if !recognized {
+	enabled, err := boolvalue.Parse(raw)
+	if err != nil {
 		logging.Warn("environment value disables chat frames: it is not a recognized switch",
 			logkey.Subsystem, "env", logkey.Recorded, name, logkey.Used, raw)
 		enabled = false
@@ -162,20 +160,6 @@ func readChatFrames(name string, target **bool) {
 	*target = &enabled
 }
 
-// chatFramesFlag reports the switch and whether the word is one the gateway accepts.
-func chatFramesFlag(raw string) (enabled bool, recognized bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "on", "yes":
-		return true, true
-	case "0", "false", "off", "no":
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-// readChatFrameSample reads a percent in 0..100. Empty leaves the target unset.
-// Anything else is ignored and does not fail process start.
 func readChatFrameSample(name string, target **int64) {
 	raw := lookup(name)
 	if raw == "" {

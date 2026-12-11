@@ -5,14 +5,12 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/scheduler"
+	"devshard/gatewayprotocol/chatframe"
 	"devshard/host"
-	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
 )
 
-// configuredSession answers SessionConfig. fakeSession must not: indexedFakeSession embeds it
-// beside fakeRecordReader, which already has that method, and two promotions hide both.
 type configuredSession struct {
 	*fakeSession
 	config types.SessionConfig
@@ -45,13 +43,13 @@ func TestAdvanceAppliesTheSessionChatFrameSchedule(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			name: "join override is clamped", enabled: true, joinOver: uint32(transport.MaxChatFrameJoin) + 20,
+			name: "join override is clamped", enabled: true, joinOver: chatframe.MaxJoin + 20,
 			session: types.SessionConfig{ChatFrameJoin: 7, ChatFrameSignEvery: 11},
-			join:    uint32(transport.MaxChatFrameJoin), sign: 11,
+			join:    chatframe.MaxJoin, sign: 11,
 		},
 		{
 			name: "zero session fields take the defaults", enabled: true,
-			join: types.DefaultChatFrameJoin, sign: types.DefaultChatFrameSignEvery,
+			join: chatframe.DefaultJoin, sign: chatframe.DefaultSignEvery,
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

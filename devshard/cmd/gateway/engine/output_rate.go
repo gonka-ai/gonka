@@ -2,7 +2,7 @@ package engine
 
 import "time"
 
-// Content-token throughput uses a one-minute window and a floor of ten tokens in that minute.
+// Content-token throughput: one-minute window, floor of ten tokens. See README, "Content-token throughput".
 const (
 	outputTokensPerMinuteFloor = 10
 	outputRateWindow           = time.Minute
@@ -14,7 +14,6 @@ type outputSlot struct {
 	count  int
 }
 
-// The first partial minute is not a sample. A sample stays until the next boundary.
 type outputWindow struct {
 	origin  time.Time
 	slots   [outputRateWindowSeconds]outputSlot
@@ -38,7 +37,6 @@ func (s *attemptState) noteOutputTokens(at time.Time, n int) {
 	s.output.finalize(s.hostClock(at))
 }
 
-// hostClock pauses while the client holds a write, so that hold is not the host's rate.
 func (s *attemptState) hostClock(at time.Time) time.Time {
 	return at.Add(-s.clientHold)
 }
@@ -56,13 +54,12 @@ func (w *outputWindow) add(at time.Time, n int) {
 	w.slots[index].count += n
 }
 
-// finalize freezes the token count in the minute ending at the latest closed boundary.
 func (w *outputWindow) finalize(at time.Time) {
 	if w.origin.IsZero() || at.Sub(w.origin) < outputRateWindow {
 		return
 	}
-	minutes := at.Sub(w.origin) / outputRateWindow
-	boundary := w.origin.Add(minutes * outputRateWindow)
+	minutes := int(at.Sub(w.origin) / outputRateWindow)
+	boundary := w.origin.Add(time.Duration(minutes) * outputRateWindow)
 	if w.sampled && !boundary.After(w.closed) {
 		return
 	}
@@ -71,8 +68,6 @@ func (w *outputWindow) finalize(at time.Time) {
 	w.closed = boundary
 }
 
-// tokensInMinuteEnding counts tokens in the 60 seconds ending at boundary, including the token at the start of that minute.
-// A token in the boundary's own second reuses the ring slot of the token 60 seconds earlier, so that older second is dropped.
 func (w *outputWindow) tokensInMinuteEnding(boundary time.Time) int {
 	end := boundary.Unix()
 	cutoff := end - int64(outputRateWindowSeconds)

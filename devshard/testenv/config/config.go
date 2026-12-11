@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 
+	"devshard/types"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -350,11 +352,11 @@ func (c *File) ApplyDefaults() {
 	if c.Params.VoteThresholdFactor == 0 {
 		c.Params.VoteThresholdFactor = 50
 	}
-	if c.Params.ChatFrameJoin == 0 {
-		c.Params.ChatFrameJoin = 5
+	if c.Params.ChatFrameJoin == types.ChatFrameUnset {
+		c.Params.ChatFrameJoin = types.DefaultChatFrameJoin
 	}
-	if c.Params.ChatFrameSignEvery == 0 {
-		c.Params.ChatFrameSignEvery = 13
+	if c.Params.ChatFrameSignEvery == types.ChatFrameUnset {
+		c.Params.ChatFrameSignEvery = types.DefaultChatFrameSignEvery
 	}
 	if !c.Params.DevshardRequestsEnabled {
 		c.Params.DevshardRequestsEnabled = true

@@ -24,9 +24,12 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 		{name: "unset header keeps the process default", process: true, enabled: true},
 		{name: "a zero sample signs no request while the process is on", process: true, sample: int64Pointer(0), enabled: false},
 		{name: "header enables a process that is off", process: false, headers: map[string]string{ChatFramesHeader: "on"}, enabled: true},
+		{name: "header t enables a process that is off", process: false, headers: map[string]string{ChatFramesHeader: "t"}, enabled: true},
 		{name: "header disables a process that is on", process: true, headers: map[string]string{ChatFramesHeader: "off"}, enabled: false},
+		{name: "header f disables a process that is on", process: true, headers: map[string]string{ChatFramesHeader: "f"}, enabled: false},
 		{name: "an unrecognized header disables this request", process: true, headers: map[string]string{ChatFramesHeader: "maybe"}, enabled: false},
 		{name: "a positive join is stored for the session to clamp", process: true, headers: map[string]string{ChatFrameJoinHeader: "80"}, enabled: true, join: 80},
+		{name: "a zero join leaves the session value", process: true, headers: map[string]string{ChatFrameJoinHeader: "0"}, enabled: true},
 		{name: "a non-integer join leaves the session value", process: true, headers: map[string]string{ChatFrameJoinHeader: "nope"}, enabled: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -55,7 +58,7 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 //  4. Frames and the signature are the same bool, so one draw cannot sign without frames or the reverse.
 func TestChatFrameSampleKeepsFramesAndSignaturesTogether(t *testing.T) {
 	on := config.Server{ChatFramesEnabled: true, ChatFramesSamplePercent: 10}
-	for draw := 0; draw < 100; draw++ {
+	for draw := range 100 {
 		got := chatFramesForRequest(on, "", draw)
 		if got != (draw < 10) {
 			t.Fatalf("draw %d enabled=%v, want %v", draw, got, draw < 10)

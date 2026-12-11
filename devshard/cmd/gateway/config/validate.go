@@ -366,7 +366,7 @@ func (c *Config) validateEngine(complain func(format string, args ...any)) {
 	if c.Engine.InterChunkStallMS > maxEngineTimingMS {
 		complain("engine_inter_chunk_stall_ms: %d must be <= %d", c.Engine.InterChunkStallMS, maxEngineTimingMS)
 	}
-	// A grace under the stall window kills losers that are merely between chunks.
+	// A grace under the pre-content stall window kills losers that have not yet produced a first token.
 	if c.Engine.LoserGraceMS < c.Engine.InterChunkStallMS {
 		complain("engine_loser_grace_ms: %d must be >= engine_inter_chunk_stall_ms %d", c.Engine.LoserGraceMS, c.Engine.InterChunkStallMS)
 	}

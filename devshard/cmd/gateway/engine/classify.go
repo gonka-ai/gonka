@@ -188,7 +188,6 @@ func choiceSource(delta, message renderedParts, finishReason string, stopStandsI
 	return ""
 }
 
-// contentTokenSource is a renderable token, the same fields choiceSource names, except a stop that only stands in for content.
 func contentTokenSource(source string) bool {
 	switch source {
 	case sourceDeltaContent, sourceDeltaReasoning, sourceDeltaReasoningContent, sourceDeltaToolCalls,

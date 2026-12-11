@@ -16,6 +16,7 @@ const treeImportPath = "devshard/gatewayprotocol"
 
 func layerImports() map[string][]string {
 	return map[string][]string{
+		"chatframe":      {"devshard/host", "devshard/types"},
 		"probe":          {"devshard/state", "devshard/user"},
 		"settlement":     {"devshard/state", "devshard/types"},
 		"settlementwire": {"devshard/gatewayprotocol/settlement", "github.com/productscience/inference/x/inference/types", "google.golang.org/protobuf/encoding/protowire"},

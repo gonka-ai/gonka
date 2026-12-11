@@ -81,8 +81,6 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 	return fields
 }
 
-// warnChatFrameCheck logs signature failures and a [DONE] with no finish_reason on their own lines.
-// A check with no signed frame logs none of the signature lines. DoneWithoutFinish is an SSE fact and is logged either way.
 func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
 	check := step.Outcome.ChatFrames
 	head := []any{

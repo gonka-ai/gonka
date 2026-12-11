@@ -20,8 +20,8 @@ type Server struct {
 	MaxConcurrentPromptCounts  int64
 	StatsTokenizerEnabled      bool
 	SessionRetentionEpochs     int64
-	ChatFramesEnabled       bool
-	ChatFramesSamplePercent int64
+	ChatFramesEnabled          bool
+	ChatFramesSamplePercent    int64
 }
 
 // Chain addresses the network; a moved RPC port must be named, not derived. See README.md, "What each group holds".

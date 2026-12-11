@@ -8,6 +8,8 @@ import (
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
+	"devshard/gatewayprotocol/chatframe"
+	"devshard/internal/boolvalue"
 	"devshard/user"
 )
 
@@ -31,24 +33,21 @@ func chatFramesRequested(processDefault bool, header string) bool {
 	if raw == "" {
 		return processDefault
 	}
-	switch strings.ToLower(raw) {
-	case "1", "true", "on", "yes":
-		return true
-	case "0", "false", "off", "no":
-		return false
-	default:
+	enabled, err := boolvalue.Parse(raw)
+	if err != nil {
 		return false
 	}
+	return enabled
 }
 
 func chatFrameJoinOverride(header string) uint32 {
 	raw := strings.TrimSpace(header)
 	if raw == "" {
-		return 0
+		return chatframe.Unset
 	}
 	parsed, err := strconv.ParseUint(raw, 10, 32)
-	if err != nil || parsed == 0 {
-		return 0
+	if err != nil || parsed == uint64(chatframe.Unset) {
+		return chatframe.Unset
 	}
 	return uint32(parsed)
 }

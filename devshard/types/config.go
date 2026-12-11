@@ -24,6 +24,8 @@ const (
 	// inference waits for the executor to answer a verifier's refusal check.
 	// After it, verifiers vote from the evidence they already hold.
 	RefusalProofWindowSeconds = 5 * 60
+	// ChatFrameUnset means a Join or SignEvery field should take its default.
+	ChatFrameUnset uint32 = 0
 	// DefaultChatFrameJoin is how many content tokens share one gzip chunk
 	// after the first. Must match transport.DefaultChatFrameJoin and
 	// inference-chain DefaultDevshardChatFrameJoin.
@@ -32,6 +34,11 @@ const (
 	// Must match transport.DefaultChatFrameSignEvery and
 	// inference-chain DefaultDevshardChatFrameSignEvery.
 	DefaultChatFrameSignEvery uint32 = 13
+	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
+	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
+	MaxChatFrameJoin uint32 = 64
+	// MaxChatFrameSignEvery bounds how many chunks can pass between signatures.
+	MaxChatFrameSignEvery uint32 = 4096
 )
 
 // DefaultInferenceSealGraceNonces returns the canonical seal grace for a session group.
@@ -59,10 +66,10 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	if cfg.AutoSealEveryNNonces == 0 {
 		cfg.AutoSealEveryNNonces = DefaultAutoSealEveryNNonces
 	}
-	if cfg.ChatFrameJoin == 0 {
+	if cfg.ChatFrameJoin == ChatFrameUnset {
 		cfg.ChatFrameJoin = DefaultChatFrameJoin
 	}
-	if cfg.ChatFrameSignEvery == 0 {
+	if cfg.ChatFrameSignEvery == ChatFrameUnset {
 		cfg.ChatFrameSignEvery = DefaultChatFrameSignEvery
 	}
 	return cfg
@@ -149,10 +156,10 @@ func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionC
 		cfg.ExecutionTimeout = fields.ExecutionTimeout
 	}
 	cfg.HeightsyncTimeoutClock = fields.HeightsyncTimeoutClock
-	if fields.ChatFrameJoin > 0 {
+	if fields.ChatFrameJoin != ChatFrameUnset {
 		cfg.ChatFrameJoin = fields.ChatFrameJoin
 	}
-	if fields.ChatFrameSignEvery > 0 {
+	if fields.ChatFrameSignEvery != ChatFrameUnset {
 		cfg.ChatFrameSignEvery = fields.ChatFrameSignEvery
 	}
 	cfg.VoteThreshold = ComputeVoteThreshold(groupSize, fields.VoteThresholdFactor)

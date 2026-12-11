@@ -85,10 +85,9 @@ type AttemptOutcome struct {
 	Confirmed       bool
 	ConfirmedAt     int64
 	ChatFrames      host.ChatFrameCheck
-	// SlowOutput is a finalized minute under 10 content tokens. It rewrites a client cancel the same way a 30s tail gap does.
-	SlowOutput    bool
-	NonceFinished bool
-	FinishApplied bool
+	SlowOutput      bool
+	NonceFinished   bool
+	FinishApplied   bool
 
 	ReceiptDeadlineMissed    bool
 	FirstTokenDeadlineMissed bool

@@ -135,7 +135,7 @@ Thresholds are constants rather than configuration: two gateways must not report
 
 **`slow_receipts`** — the receipt is the host's first sign of life, before any token is generated, so a slow one points at admission rather than generation: the request waited to be picked up. The threshold sits just past the observed p99.
 
-**`slow_chunks`** — the host began answering and then went quiet between chunks. A client reads this as a hang rather than as slowness, and a long enough gap ends the attempt outright.
+**`slow_chunks`** — the host began answering and then left a gap longer than 5 s between delivered chunks. That is a timing finding on the ledger; after content has started, naming the attempt `stalled` for routing uses content-token throughput, not that gap.
 
 **`slow_decode`** — the host answered correctly and wrote at a fraction of its peers' rate. Measured from the first content chunk, so the prompt it had to read is not charged to how fast it writes. The threshold is absolute, so a model heavier than any yet served would flag every host running it.
 

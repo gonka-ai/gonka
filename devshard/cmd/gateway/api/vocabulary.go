@@ -16,7 +16,6 @@ const (
 	ChatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
 )
 
-// chatFramesSampleUniverse is the draw space for ChatFramesSamplePercent (0–99).
 const chatFramesSampleUniverse = 100
 
 // The content type of a streamed reply.

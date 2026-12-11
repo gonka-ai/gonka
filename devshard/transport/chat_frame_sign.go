@@ -23,51 +23,33 @@ const (
 	// DefaultChatFrameSignEvery is how many chunks share one signature.
 	// Must match types.DefaultChatFrameSignEvery.
 	DefaultChatFrameSignEvery = 13
-	// MaxChatFrameJoin bounds a gateway's request. A joined group holds tokens
-	// until it fills. The inter-chunk stall is a content-token rate and does
-	// not grow with Join.
+	// MaxChatFrameJoin bounds Join. Must match types.MaxChatFrameJoin.
 	MaxChatFrameJoin = 64
-	// MaxChatFrameSignEvery bounds how many chunks can pass between signatures.
-	// The interval does not hold tokens.
+	// MaxChatFrameSignEvery bounds SignEvery. Must match types.MaxChatFrameSignEvery.
 	MaxChatFrameSignEvery = 4096
 )
 
 func init() {
 	if DefaultChatFrameJoin != int(types.DefaultChatFrameJoin) ||
-		DefaultChatFrameSignEvery != int(types.DefaultChatFrameSignEvery) {
-		panic("transport chat-frame defaults drifted from types")
+		DefaultChatFrameSignEvery != int(types.DefaultChatFrameSignEvery) ||
+		MaxChatFrameJoin != int(types.MaxChatFrameJoin) ||
+		MaxChatFrameSignEvery != int(types.MaxChatFrameSignEvery) {
+		panic("transport chat-frame schedule bounds drifted from types")
 	}
-}
-
-// NewChatFrameSchedule applies the defaults and transport caps to join and sign-every.
-func NewChatFrameSchedule(join, signEvery uint32) *host.ChatFrameSchedule {
-	if join == 0 {
-		join = uint32(DefaultChatFrameJoin)
-	}
-	if join > uint32(MaxChatFrameJoin) {
-		join = uint32(MaxChatFrameJoin)
-	}
-	if signEvery == 0 {
-		signEvery = uint32(DefaultChatFrameSignEvery)
-	}
-	if signEvery > uint32(MaxChatFrameSignEvery) {
-		signEvery = uint32(MaxChatFrameSignEvery)
-	}
-	return &host.ChatFrameSchedule{Join: join, SignEvery: signEvery}
 }
 
 func chatFrameJoin(s *host.ChatFrameSchedule) int {
-	if s == nil {
+	if s == nil || s.Join == types.ChatFrameUnset {
 		return DefaultChatFrameJoin
 	}
-	return int(NewChatFrameSchedule(s.Join, s.SignEvery).Join)
+	return int(min(s.Join, MaxChatFrameJoin))
 }
 
 func chatFrameSignEvery(s *host.ChatFrameSchedule) int {
-	if s == nil {
+	if s == nil || s.SignEvery == types.ChatFrameUnset {
 		return DefaultChatFrameSignEvery
 	}
-	return int(NewChatFrameSchedule(s.Join, s.SignEvery).SignEvery)
+	return int(min(s.SignEvery, MaxChatFrameSignEvery))
 }
 
 // newChatStreamHash starts the running hash over a Chat stream's uncompressed

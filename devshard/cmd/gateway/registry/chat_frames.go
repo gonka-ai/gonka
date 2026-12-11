@@ -1,8 +1,8 @@
 package registry
 
 import (
+	"devshard/gatewayprotocol/chatframe"
 	"devshard/host"
-	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
 )
@@ -12,10 +12,11 @@ func chatFrameSchedule(enabled bool, cfg types.SessionConfig, joinOverride uint3
 		return nil
 	}
 	join := cfg.ChatFrameJoin
-	if joinOverride > 0 {
+	if joinOverride != chatframe.Unset {
 		join = joinOverride
 	}
-	return transport.NewChatFrameSchedule(join, cfg.ChatFrameSignEvery)
+	schedule := chatframe.Schedule(join, cfg.ChatFrameSignEvery)
+	return &schedule
 }
 
 func (s nonceStream) applyChatFrames(params user.InferenceParams) user.InferenceParams {

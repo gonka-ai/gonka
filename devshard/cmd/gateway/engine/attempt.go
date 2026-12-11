@@ -61,8 +61,7 @@ type chunkFacts struct {
 	TokensBurned          bool
 	LogprobsDecoded       bool
 	FinishReason          string
-	// ContentEvents is how many SSE events in the chunk carried a content token.
-	ContentEvents int
+	ContentEvents         int
 }
 
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.

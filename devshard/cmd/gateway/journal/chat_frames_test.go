@@ -16,8 +16,8 @@ type warningLine struct {
 	fields []any
 }
 
-func (warningLines) Info(string, ...any)  {}
-func (warningLines) Error(string, ...any) {}
+func (*warningLines) Info(string, ...any)  {}
+func (*warningLines) Error(string, ...any) {}
 
 func (c *warningLines) Warn(msg string, keyvals ...any) {
 	c.warnings = append(c.warnings, warningLine{msg: msg, fields: keyvals})

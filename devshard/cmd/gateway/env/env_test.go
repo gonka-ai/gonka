@@ -730,14 +730,14 @@ func TestConfigureChatFramesFromEnv(t *testing.T) {
 		t.Fatalf("ChatFramesEnabled = %v, want nil so signing stays on", *unset.ChatFramesEnabled)
 	}
 
-	for _, word := range []string{"1", "true", "on", "yes"} {
+	for _, word := range []string{"1", "t", "true", "on", "yes"} {
 		t.Setenv("GATEWAY_CHAT_FRAMES", word)
 		values, err := Load()
 		if err != nil || values.ChatFramesEnabled == nil || !*values.ChatFramesEnabled {
 			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES=%s = (%v, %v), want enabled", word, values.ChatFramesEnabled, err)
 		}
 	}
-	for _, word := range []string{"0", "false", "off", "no"} {
+	for _, word := range []string{"0", "f", "false", "off", "no"} {
 		t.Setenv("GATEWAY_CHAT_FRAMES", word)
 		values, err := Load()
 		if err != nil || values.ChatFramesEnabled == nil || *values.ChatFramesEnabled {

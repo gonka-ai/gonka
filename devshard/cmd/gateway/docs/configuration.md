@@ -65,8 +65,8 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_ENGINE_RECEIPT_TIMEOUT_MS` | 5 000 | receipt deadline; doubled above 100 000 input tokens |
 | `GATEWAY_ENGINE_FIRST_TOKEN_FLOOR_MS` | 6 000 | lower bound on the first-token curve |
 | `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for |
-| `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | silence window past the deadline an attempt owed content by, before it stops counting toward the attempt budget; also the gap after last content that names a cut attempt `stalled`, and is not scaled by chat-frame Join |
-| `GATEWAY_CHAT_FRAMES` | true | whether chat frames and their signatures are on by default for each request; `false` turns them off process-wide; a request header can still turn one request on or off ([race.md](./race.md), "Chat frames") |
+| `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | before the first content token: silence past the deadline an attempt owed content by, before it stops counting toward the attempt budget; after content starts, stalls are content-token throughput (ten tokens per finalized minute), not gaps between frames ([race.md](./race.md), "Liveness") |
+| `GATEWAY_CHAT_FRAMES` | true | whether chat frames and their signatures are on by default for each request; accepts the shared bool grammar (`1`/`t`/`true`/`on`/`yes`, `0`/`f`/`false`/`off`/`no`); an unrecognized word disables process-wide without failing start; a request header uses the same words for one inference ([race.md](./race.md), "Chat frames") |
 | `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` | 100 | when `GATEWAY_CHAT_FRAMES` is on, the percent of those requests that receive both frames and a signature; one draw covers both; unset means every such request; `0` means none; a value outside 0–100 is ignored |
 | `GATEWAY_ENGINE_LOSER_GRACE_MS` | 600 000 | how long a loser may keep running after the crown |
 | `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; `0` turns it off |
