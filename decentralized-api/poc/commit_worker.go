@@ -380,7 +380,7 @@ func storeCommitTimeoutHeight(height int64, deadline uint64) uint64 {
 
 // Normally, batch models and wait until confirmed or expired and missing on chain.
 // In the last 3 blocks, retry unconfirmed models separately once per block.
-// All retries expire at the exchange deadline, stop sending then.
+// Each of those can land only in the next block; stop sending at the deadline.
 func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 	if w.lastCommitted == nil {
 		w.lastCommitted = make(map[commitKey]commitState)
@@ -412,7 +412,7 @@ func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 	finalWindow := inFinalCommitWindow(height, deadline)
 	timeoutHeight := storeCommitTimeoutHeight(height, deadline)
 	if finalWindow {
-		timeoutHeight = deadline
+		timeoutHeight = finalWindowTimeoutHeight(height)
 	}
 	if w.lastAcceptedModelHeight == nil {
 		w.lastAcceptedModelHeight = make(map[commitKey]int64)
@@ -601,6 +601,11 @@ func inFinalCommitWindow(height int64, deadline uint64) bool {
 	return height > 0 && uint64(height) < deadline && deadline-uint64(height) <= 3
 }
 
+// Near the deadline a commit is valid for one block only, so a late one cannot push out the newer one.
+func finalWindowTimeoutHeight(height int64) uint64 {
+	return uint64(height + 1)
+}
+
 func commitBatches(entries []*types.PoCV2CommitEntry, finalWindow bool) [][]*types.PoCV2CommitEntry {
 	if !finalWindow {
 		return [][]*types.PoCV2CommitEntry{entries}
@@ -737,7 +742,7 @@ func (w *CommitWorker) maybeSubmitChallengeCommit(epochState *chainphase.EpochSt
 
 	timeoutHeight := challengeCommitTimeoutHeight(height, ch.Finish)
 	if finalWindow {
-		timeoutHeight = deadline
+		timeoutHeight = finalWindowTimeoutHeight(height)
 	}
 	for _, batch := range commitBatches(entries, finalWindow || modelsUnknown) {
 		msg := &types.MsgPoCChallengeStoreCommit{
