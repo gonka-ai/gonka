@@ -54,7 +54,7 @@ func (f *ownFinishFixture) openHost(t *testing.T, engine devshard.InferenceEngin
 			return nil
 		}))
 	}
-	h, err := NewHost(sm, f.hosts[1], engine, "escrow-1", f.group, nil, WithGrace(100), WithStorage(f.store))
+	h, err := NewHost(sm, f.hosts[1], engine, "escrow-1", f.group, nil, WithGrace(100), WithStorage(f.store), WithChainOracle(tipOracle()))
 	require.NoError(t, err)
 	return h
 }
