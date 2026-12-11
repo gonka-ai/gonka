@@ -19,6 +19,8 @@ func TestDefaultDevshardEscrowParams_FeeDefaults(t *testing.T) {
 	require.Equal(t, types.DefaultDevshardVoteThresholdFactor, p.VoteThresholdFactor)
 	require.False(t, p.ApplySampledPassCount)
 	require.False(t, p.HeightsyncTimeoutClock)
+	require.Equal(t, types.DefaultDevshardChatFrameJoin, p.ChatFrameJoin)
+	require.Equal(t, types.DefaultDevshardChatFrameSignEvery, p.ChatFrameSignEvery)
 	require.NoError(t, p.Validate())
 }
 
@@ -32,6 +34,8 @@ func TestDevshardEscrowParams_ProtoRoundTrip_Phase4Fields(t *testing.T) {
 	orig.FeePerNonce = 2_222
 	orig.ApplySampledPassCount = true
 	orig.HeightsyncTimeoutClock = true
+	orig.ChatFrameJoin = 7
+	orig.ChatFrameSignEvery = 11
 
 	bz, err := proto.Marshal(orig)
 	require.NoError(t, err)
@@ -83,5 +87,17 @@ func TestDevshardEscrowParams_Validate_RejectsInvalidPhase4(t *testing.T) {
 		p := base()
 		p.VoteThresholdFactor = 101
 		require.ErrorContains(t, p.Validate(), "vote_threshold_factor")
+	})
+
+	t.Run("chat_frame_join", func(t *testing.T) {
+		p := base()
+		p.ChatFrameJoin = types.MaxDevshardChatFrameJoin + 1
+		require.ErrorContains(t, p.Validate(), "chat_frame_join")
+	})
+
+	t.Run("chat_frame_sign_every", func(t *testing.T) {
+		p := base()
+		p.ChatFrameSignEvery = types.MaxDevshardChatFrameSignEvery + 1
+		require.ErrorContains(t, p.Validate(), "chat_frame_sign_every")
 	})
 }
