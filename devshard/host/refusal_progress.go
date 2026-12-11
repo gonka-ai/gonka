@@ -158,6 +158,20 @@ func VerifyRefusedProgress(
 	// Past the proof window the executor is not asked again: the local
 	// checks above already rejected on any receipt this verifier holds.
 	if refusalProofClosed(ev, inferenceID) {
+		if journal != nil && !executorProvedBound(ev, st, rec.ExecutorSlot) {
+			bindable, known := cachedColdStartProof(ctx)
+			if !known {
+				var bindErr error
+				bindable, bindErr = coldStartProofBindable(ctx, st, journal)
+				if bindErr != nil {
+					return false, bindErr
+				}
+			}
+			if !bindable {
+				logColdUnbindable(st, inferenceID)
+				return false, nil
+			}
+		}
 		logging.Info("refused timeout: proof window closed, accepting without an executor call", "inference", inferenceID)
 		return true, nil
 	}
