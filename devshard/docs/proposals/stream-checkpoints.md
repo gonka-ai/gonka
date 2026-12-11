@@ -1,6 +1,6 @@
 # Proposal: signed Chat frames and empty-stream handling
 
-**Status:** Aligned with the new `cmd/gateway` merged by #2166 into `devshard/v7`. The table below separates merged behavior from pending protocol and gateway changes. Signed SSE checkpoint events and an empty-stream `MsgErrorMiss` rule are withdrawn.
+**Status:** [#2425](https://github.com/gonka-ai/gonka/pull/2425) proposes the signed Chat frame format and its new-gateway integration for `devshard/v7`.
 **Issues:** #1808 (per-chunk stream signatures), #1841 (stream chunk signatures and empty stream detection), milestone Devshard v7
 **Base:** `devshard/v7`
 
@@ -9,11 +9,11 @@
 | Piece | PR | State |
 |---|---|---|
 | Chat gzip at level 2 | #2095 | merged into `devshard/v7` |
-| New gateway executable | #2166 | merged; `cmd/devshardctl` is deprecated |
-| Signed `ChatFrame`s and shared RPC verification | #2102 | open; host/protocol and shared-client support only |
-| New gateway schedule settings, request wiring and journal observations | #2317 | draft; depends on #2102 |
+| New gateway executable | #2166 | merged into `devshard/v7` |
+| Signed Chat frames, shared RPC verification and gateway reporting | [#2425](https://github.com/gonka-ai/gonka/pull/2425) | open on `devshard/v7`, incorporates the work from #2102 and #2317 |
+| Escrow parameters for chunk size and signature frequency | [#2424](https://github.com/gonka-ai/gonka/pull/2424) | companion PR against `devshard/v7-inference-chain` |
 | `EMPTY_STREAM` challenge reason (vitaly-andr) | #2088 | open; its gateway integration still targets `cmd/devshardctl` |
-| The gateway-local empty-stream strike waits for `EMPTY_STREAM` | #2137 | open, stacked on #2088; new gateway migration pending |
+| Verdict-gated empty-stream strike | #2137 | legacy gateway implementation on #2088. Whether the new gateway needs a port is open. |
 
 ## Summary
 
@@ -21,7 +21,7 @@ Item 3 was "sign stream chunks and detect empty streams". Three decisions came o
 
 1. **An empty body proves nothing on its own.** After #1972 dropped the always-on `min_tokens = 64` floor, an honest engine returns a complete empty stream in several ways the client controls. An empty stream is not a `MsgErrorMiss`. That revision is **withdrawn**.
 2. **#2088 detects empty streams.** Its voters judge the stored body by its generated positions, not its text. The proposed gateway-local strike waits for that verdict (#2137); this is not implemented in the merged new gateway.
-3. **The executor signs the peer RPC Chat frames**, following A K's spec from 2026-10-21: gzip level 2, a raw 64-byte signature as a `ChatFrame` protobuf field outside the gzip body, the first output in its own frame, then one signed frame per 5 events. The gateway verifies and only logs.
+3. **The executor signs prefixes of the peer RPC stream.** In #2425, a signature covers timestamped chunk hashes and a cumulative count of content events. The new gateway verifies the signatures as it reads the stream.
 
 ## Background: what was signed before
 
@@ -31,7 +31,7 @@ client ◄── SSE ── gateway(cmd/gateway) ◄── Chat frames ── ex
 
 The executor signed the receipt (`MsgConfirmStart.ExecutorSig`) and the Finish. Nothing in between was signed. Payment comes from the Finish's `InputTokens`/`OutputTokens` alone, capped at the reservation, and only a sampled GPU replay (`state.ShouldValidate`) compares them with the body.
 
-Without #2102, the gateway's binding covers the whole stream. After the stream ends, it hashes what it received and compares that with the Finish's `ServedHash` (`user/served_binding.go`). A cut stream leaves the gateway holding an unsigned prefix.
+Before signed Chat frames, the gateway's binding covers the whole stream. After the stream ends, it hashes what it received and compares that with the Finish's `ServedHash` (`user/served_binding.go`). A cut stream leaves the gateway holding an unsigned prefix.
 
 ## Empty streams
 
@@ -63,7 +63,7 @@ This branch adds nothing to the vote.
 
 ### The gateway-local strike (#2137)
 
-The legacy gateway's `recordSample` applied an empty-stream strike through `ObserveEmptyStreamForModelWithStats`; three strikes put the participant into a 30-minute shadow quarantine. #2137 changes that legacy path. Its current implementation remains in `cmd/devshardctl/empty_stream_strike.go` and must be adapted to the new gateway's own outcome, performance and crowning boundaries before it can affect `cmd/gateway`.
+The legacy gateway's `recordSample` applied an empty-stream strike through `ObserveEmptyStreamForModelWithStats`. Three strikes put the participant into a 30-minute shadow quarantine. #2137 implements a verdict-gated strike in `cmd/devshardctl/empty_stream_strike.go`. Whether this behavior needs a port to `cmd/gateway` is [open on #2425](https://github.com/gonka-ai/gonka/pull/2425#issuecomment-7621896725).
 
 At #2137 head `799e0524b`, the strike is held only when the received stream binds an applied Finish or a queued Finish the session can actually apply. Only a no-fault verdict for that same Finish clears it. A verdict for another Finish, a fault or an unsuccessful check retains the strike. Cut or unbound streams and sessions without challenge support retain the immediate path.
 
@@ -83,86 +83,36 @@ Historical observations from a legacy production gateway's `empty_stream` log st
 - **Receipt only.** No Finish, so the timeout path decides (#1823). In the new gateway, receipt and first-token deadlines, the streaming backstop and timeout votes are distinct from the inter-chunk stall; a stream with no first event has no stall anchor. No Finish-bound challenge can decide it.
 - **A body followed.** The nonce finished and the host was paid. This is the shape `EMPTY_STREAM` and #2137 address. It has two sub-shapes the logs can't explain yet. Most are 1–3 chunks with no content the gateway recognises and `usage_tokens = 0`. A handful are GLM-5.3-Flash streams of thousands of chunks with `usage_tokens` in the thousands. That second shape is why reading positions instead of text matters.
 
-## Signed Chat frames (#2102 and #2317)
+## Signed Chat frames in #2425
 
-### Wire
+The executor signs the escrow ID, inference ID, content hash and cumulative content-token count. Each chunk hash covers its uncompressed bytes and closing timestamp. The content hash combines the ordered chunk hashes with the previous signed hash. The first group starts from a seed bound to the escrow, inference and prompt. The peer RPC frame carries the 64-byte signature outside gzip. Its `stream_bytes` field tells the reader where the chunk ends in the inflated stream. [Wire format and hash construction](https://github.com/gonka-ai/gonka/blob/906419a5f30d79f7e4c0fc3ad77958850bf9c7f1/devshard/types/chat_frame_hash.go)
 
-`ChatFrame` (`proto/devshard/transport/v1/session.proto`) gets two fields. Both sit outside the gzip body, so they don't disturb the dictionary:
+### What one opened chunk proves
 
-```proto
-message ChatFrame {
-  bytes  chunk        = 1; // opaque gzip-stream bytes
-  bytes  sig          = 2; // 64-byte R||S, empty on an unsigned frame
-  uint64 stream_bytes = 3; // uncompressed bytes sig covers
-}
-```
+A verifier can recompute one chunk's hash from its bytes and timestamp, supply the other chunks as ordered 32-byte hashes, reconstruct the signed prefix hash and verify the executor's signature. Here a content token means a completed SSE event that the transport counts as content. The executor's billed output-token count in the Finish is a separate quantity.
 
-The signature is raw bytes on the protobuf frame. It is not base64 inside the SSE JSON, so a gateway that doesn't know the field never forwards it to the client and never hashes it into `ServedHash`. The 64-byte form drops the recovery id. The gateway's side of that is under "Gateway" below.
+| Evidence available | What the verifier can establish |
+|---|---|
+| The signed count is 0 and the opened chunk contains a content event. | That event alone contradicts the signed count for the prefix. |
+| The signed count is 2 and the opened chunk contains one content event. | The remaining hashes authenticate the hidden chunks but reveal no event counts. The opening verified both when the full stream contained 2 events and when it contained 3. Distinguishing those cases requires more evidence. |
+| A signed receipt has count 0. | Both a normal response and an empty response started with this receipt. When only `[DONE]` followed the receipt, the sink emitted no further signature. |
+| The opened, signed tail contains `finish_reason` and `[DONE]`, with count 0. | The executor signed a count of 0 at termination. This establishes its terminal claim. Independently recounting any hidden chunks or deciding a billing dispute requires additional evidence. |
 
-### What is signed
+The local checks used complete SSE events and opened one chunk at a time. The full-stream recount served as an independent check of the hidden-event examples. All six cases passed on `f23edceb` and again on `906419a5`. [Original test results on #2425](https://github.com/gonka-ai/gonka/pull/2425#issuecomment-7621896725)
 
-```proto
-message ChatFrameSignatureContent {   // domain "devshard.chatframe.v1"
-  string escrow_id    = 1;
-  uint64 inference_id = 2;
-  uint64 seq          = 3; // 1 for the first signed frame
-  bytes  stream_hash  = 4;
-  uint64 stream_bytes = 5; // uncompressed bytes stream_hash covers
-}
-```
+### Schedule and gateway verification
 
-`stream_hash` is a running SHA-256 over every **uncompressed** byte of the Chat stream, from its first byte up to the end of the frame. It is seeded with length-prefixed domain, escrow id, inference id and the started record's prompt hash, so a signature can't be moved to another inference or another prompt:
+The gateway in #2425 takes `Join` and `SignEvery` from the session. The defaults are 5 content events per joined chunk and a signature every 13 chunks. The receipt is flushed with a signature, the first content chunk leaves separately, and the sink signs the remaining tail. The companion chain change freezes the schedule on escrow creation. [#2424](https://github.com/gonka-ai/gonka/pull/2424)
 
-```
-h = SHA256( lp("devshard.chatframe.v1") ‖ lp(escrow_id) ‖ u64be(inference_id) ‖ lp(prompt_hash) ‖ stream bytes… )
-```
+The shared RPC reader hashes the inflated chunks and recounts the content events it actually sees. The gateway records signature failures, count mismatches and `[DONE]` without a finish reason. It accepts unsigned hosts. After the first content event, it measures content-token throughput to account for chunks containing multiple events. A warning on this path does not apply a challenge verdict or an empty-stream strike. [Gateway and transport changes in #2425](https://github.com/gonka-ai/gonka/pull/2425)
 
-Each signature covers the whole prefix and states its length, so after a cut the newest valid signature is all the gateway needs. Because the hash is over uncompressed bytes, it lines up with `ServedHash` and with what #2000 hashes, and the gzip level can change without touching the signature.
+During the read, the verifier narrows the candidate public keys recovered from the compact signatures. On close it checks the remaining key against the executor’s authorized cold or warm key. [Verifier and authorization checks](https://github.com/gonka-ai/gonka/blob/906419a5f30d79f7e4c0fc3ad77958850bf9c7f1/devshard/transport/chat_frame_sign.go)
 
-The executor signs with the same key as the Finish (`Signer()`, the warm key on joins), and only when it is the inference's executor and its payload matched the started record. Catch-up, Finalize and any other host keep unsigned per-event frames. Signing starts before the receipt is written (`startFrameSigning`, `transport/inference.go`), so the first signature covers the receipt too.
-
-### Schedule
-
-`ChatFrameSink` (`transport/chat_gzip.go`) counts finished SSE events:
-
-| Mode | Flush | Signature |
-|---|---|---|
-| joined (default, `Every = 5`) | every `Every` events | every flush |
-| separate | every event | every `Every`-th event |
-
-- Before the first output, every finished event leaves alone, and the first output is always signed. Output means content, reasoning, a tool call, an error or `[DONE]`. A role-only delta does not count. Time to first token and winner selection don't wait for a group.
-- The tail (`[DONE]`, `devshard_meta`) leaves signed on `Close`. No prefix is signed twice.
-- A 16 KiB pending-byte limit forces a flush and bounds unflushed bytes even without an SSE event boundary.
-- The host caps `Every` at 64. Joining holds events until the next flush, so it changes delivered-content timing. The new gateway does not cancel a crowned winner at the inter-chunk stall deadline; its existing escalation and hard-backstop policy is described below. The frame schedule does not add a new cancellation or punishment rule.
-
-### Two knobs on the request
-
-#2317 reads strict startup settings in `cmd/gateway/env`, validates them in `config` and passes a fresh `host.ChatFrameSchedule` through the API dispatch path. The schedule travels as `chat_frames: {every, separate}` in the host request envelope; client prompt JSON cannot override it. A schedule can be tried without a host release once the host supports #2102:
-
-- `GATEWAY_CHAT_FRAME_EVENTS`: integer from 1 through 64, default 5. An explicit 0 is rejected at gateway startup. The shared host protocol still interprets a missing schedule or `every: 0` as its default; that compatibility rule is not the gateway environment contract.
-- `GATEWAY_CHAT_FRAME_SEPARATE`: boolean, default false; true flushes each event separately while signing every `Every` events.
-
-Joining saves body bytes. Separate keeps per-token delivery.
-
-### Shared verification and gateway reporting
-
-#2102 owns the protocol and shared client code because host binaries also execute those packages. #2317 owns the executable configuration and reporting under `cmd/gateway`; neither PR adds behavior to `cmd/devshardctl`.
-
-The verifier (`ChatFrameVerifier`, `transport/chat_frame_sign.go`) sits in the Chat read path (`chatFrameReader` and `countingReader`, `transport/rpc_chat.go`). It hashes every inflated byte in order and checks each signature once the stream reaches exactly the byte count that signature names. Byte counts must strictly increase. Signatures must be exactly 64 bytes before entering the queue; at most 64 signatures can wait ahead of the inflated stream.
-
-State holds the executor's addresses, not its key, and a 64-byte signature recovers to one key per recovery id. Only the signer's key also verifies the next signature, so the two candidates narrow by themselves as signatures arrive. When the stream ends, the gateway checks the remaining key once against the slot's cold key or a bound warm key (`frameSignerAllowed`, `user/session.go`), by the same rule as state signatures. Nothing that can reach the chain runs while tokens flow, and the gateway never asks about the other recovered key. Asking would cost a bridge call and leave a permanent `warmChecks` entry on every inference. `TestChatFrameVerifier_AsksOnlyAboutTheSigner` and `_DoesNotAskWhileTheStreamIsRead` pin this.
-
-The shared client returns `HostResponse.ChatFrames`. In #2317, `api.Sessions.WithChatFrameNarrator` forwards that observation to `journal.ChatFramesChecked`, including a partial response returned beside a transport error:
-
-- Signed and unsigned peer RPC streams emit `chat frames checked` with `chat_frames` and `chat_frames_signed`; unsigned frames are compatible and do not produce a signature warning. An absent observation emits no line.
-- Signature failures emit `chat_frame_signature_invalid` with the counts and error. The journal uses its bounded progress lane; it does not alter the response, routing, participant windows or challenge voting. Using a frame signature as challenge evidence remains a separate protocol change.
-- `MaxChunkGap` remains an observation, not an input to routing or punishment. This does not disable the engine's separate stall timer over delivered content. A batch can create delivery gaps; signature verification does not establish that such a gap was an executor fault.
-
-### Relation to the stall migration (#1917)
+### Historical comparison with #1917
 
 #1917 changes only the deprecated gateway. Its cancellation algorithm is not a drop-in port: the new gateway separates deadline observations, escalation, concurrent-attempt limits and cancellation. The behavior comparison is against merged `devshard/v7` commit `b8eb22696` and legacy #1917 head `38214e068`.
 
-| Legacy #1917 concern | Merged new gateway behavior |
+| Legacy #1917 concern | Gateway behavior at `b8eb22696` |
 |---|---|
 | A role-only first event must wake and arm the timer | The first event emits `AttemptFirstToken`; the coordinator records the anchor and replans its timer. `TestARoleChunkFollowedBySilenceFallsBackOnTheStall` covers fallback. |
 | Role/empty/error drips must not keep moving the deadline | Only `facts.Content` emits later `AttemptChunk` events. Role, error and terminator-only traffic do not refresh that anchor; reasoning and tool-call content do. |
@@ -173,7 +123,7 @@ The shared client returns `HostResponse.ChatFrames`. In #2317, `api.Sessions.Wit
 | A slow downstream write must not become a failed executor | Stall alone does not cancel the winner. The stream records silence after writes/flushes return; `TestAClientHoldingAWriteIsNotBookedAsTheWinningHostsSlowChunk` covers successful completion and excludes client wait from the longest-gap observation. |
 | A stalled attempt must release capacity for a later host | **Not equivalent.** Stalled attempts stay live. The default two-live-attempt budget can prevent a healthy third host from being tried when the first two remain open. A total started-attempt cap of three does not free either occupied slot. |
 
-The last difference is material: with two role-only hosts that stay open and a healthy third host queued, both stall deadlines can pass without dispatching the third. With no client departure or host completion, the streaming backstop ends the race instead. The new gateway's production backstop is at most 20 minutes and stays inside the protocol execution deadline; it is not the legacy 60-second stall cancellation. Changing this requires a gateway policy decision about cancelling or retiring unfinished attempts and their committed nonces. #1917 must not be declared fully superseded solely because the new gateway has stall tests, and this signing proposal makes no such policy change.
+At the audited revision, two role-only hosts could occupy both live slots until the streaming backstop ended the race. The subsequently merged #2367 changed attempt accounting so a silent host can release budget for another attempt. The table records the earlier comparison. [#2367](https://github.com/gonka-ai/gonka/pull/2367)
 
 The comparison was checked with the engine/config race suites and local virtual-clock cases for repeated role/error/terminator events, DONE-tail completion, the winner's stall-versus-backstop boundary, zero policy and the occupied-budget case. The error-drip and winner-deadline checks fail when the corresponding behavior is deliberately reversed. See [the gateway race design](../../cmd/gateway/docs/race.md) and `engine/deadline.go`, `engine/attempt.go`, `engine/report.go` for the implementation boundaries.
 
@@ -181,7 +131,7 @@ The comparison was checked with the engine/config race suites and local virtual-
 
 - An old host ignores `chat_frames` and sends unsigned per-event frames.
 - An old gateway ignores `sig` and `stream_bytes`, which are unknown protobuf fields. It can still read a joined frame, because frames are opaque slices of one gzip stream.
-- `SetChatGzipCoalesce` / `ChatGzipCoalesceBytes` had no production caller, and the event schedule replaces them.
+- Unsigned streams retain gzip coalescing. The signed path groups content events according to the session schedule.
 - Only the peer RPC Chat path is signed. The HTTP inference path writes plain SSE with no frame, so it has nowhere to carry a signature and stays unsigned.
 
 ## Size and cost
@@ -199,7 +149,7 @@ An earlier revision of this proposal put the per-token cost on the sync flush it
 
 The open level-2 writer takes less heap than BestSpeed (about 794 KiB against 1,176 KiB per open Chat).
 
-### Signed frames (#2102)
+### Historical measurements from #2102
 
 Historical protocol measurement on the same completion, level 2; this is not a new gateway throughput benchmark. The bytes are the marshalled `ChatFrame` messages, so each signature costs its 64 bytes plus the field tags and the `stream_bytes` varint.
 
@@ -213,18 +163,18 @@ Historical protocol measurement on the same completion, level 2; this is not a n
 
 The production stream before #2095 was 56.4 bytes/token on this answer. With signing and level 2 together it is 26.2. Executor CPU for the whole answer, gzip and signing included, is about 0.5 ms. On the gateway, a 64-byte signature costs at most two recoveries (about 32 µs) until the key is known, and about 12 µs per verification after that.
 
-The historical `make citest-peerrpc-chat` run reported 9 signed frames out of 10, with no signature warning. New-gateway validation is in #2317: `TestE2E_GatewayVerifiesSignedChatFrames` exercises real peer-RPC hosts in joined and separate modes, with streaming and buffered requests. Each response must produce a signed observation from a newer nonce in the same escrow, and no `chat_frame_signature_invalid` warning. The old frame-count measurement is not asserted as a property of the new gateway.
+The historical `make citest-peerrpc-chat` run reported 9 signed frames out of 10, with no signature warning. The earlier #2317 gateway tests used the schedule from #2102: `TestE2E_GatewayVerifiesSignedChatFrames` exercises real peer-RPC hosts in joined and separate modes, with streaming and buffered requests. Each response must produce a signed observation from a newer nonce in the same escrow, and no `chat_frame_signature_invalid` warning. The old frame-count measurement is not asserted as a property of the new gateway.
 
 ## Out of scope
 
-- **Token throughput on the gateway, and a dynamic join window** that moves `Every` with it. A K's further proposal. It waits on the throughput measurement (@qdanik).
-- **A frame signature as challenge evidence.** One case in #2000's table needs it: a host streams a short text, cuts, then stores and signs a self-consistent long body. The newest valid frame signature proves the served prefix, so a voter could show the stored body diverges from it without a GPU. That is a protocol change on #2000's side.
-- **Receipt then silence (#1823), and #1917 cancellation-policy migration.** No Finish means no Finish-bound challenge. Receipt/first-token escalation, the streaming backstop and timeout votes remain the engine and protocol's responsibilities; the occupied-attempt-budget difference above remains separate work.
+- **Dynamic chunk sizing.** #2425 measures throughput with the configured join size. Adapting that size to the measured rate is separate work.
+- **Challenge adjudication.** #2425 provides frame evidence. Whether a challenge warrants a strike or changes payment depends on the challenge protocol and its verdict.
+- **Receipt then silence (#1823).** Without a Finish, receipt and first-token deadlines, the streaming backstop and timeout votes govern recovery.
 - **Changing `MsgFinishInference`.** Binding the final stream hash in the Finish would be a state-root change. Nothing here needs it.
 - **Gateway-side tokenization.** Per A K, the count stays on the MLNode, and the recount belongs to #2000's CPU voters.
 
 ## Open questions
 
-1. **Integration order.** #2102 supplies host/protocol and shared verification; #2317 depends on it for the new gateway. #2137 depends on #2088, and both still need their legacy gateway integration adapted before the new gateway can use the challenge verdict.
+1. **Verdict-gated strikes in the new gateway.** Does the unified challenge work cover the local strike in #2137, or should it be ported? [Discussion on #2425](https://github.com/gonka-ai/gonka/pull/2425#issuecomment-7621896725)
 2. **The two production shapes** with a body but no recognised content. Do the GLM bodies carry positions? If they do, #2137 stops striking them once #2088 votes `NONE`.
 3. **The HTTP inference path.** It stays unsigned. Is that acceptable for v7, or should a gateway that wants signatures always use peer RPC?
