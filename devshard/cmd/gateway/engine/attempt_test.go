@@ -14,6 +14,7 @@ import (
 	"devshard/cmd/gateway/internal/leakcheck"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/host"
 	"devshard/transport"
 )
 
@@ -62,11 +63,12 @@ type fakeResponse struct {
 	finishTx    []byte
 }
 
-func (r fakeResponse) Confirmed() bool    { return r.confirmed }
-func (r fakeResponse) ConfirmedAt() int64 { return r.confirmedAt }
-func (r fakeResponse) StreamBytes() int64 { return r.bytesRead }
-func (r fakeResponse) ReleaseFinish()     {}
-func (r fakeResponse) FinishTx() []byte   { return r.finishTx }
+func (r fakeResponse) Confirmed() bool                 { return r.confirmed }
+func (r fakeResponse) ConfirmedAt() int64              { return r.confirmedAt }
+func (r fakeResponse) StreamBytes() int64              { return r.bytesRead }
+func (r fakeResponse) ReleaseFinish()                  {}
+func (r fakeResponse) FinishTx() []byte                { return r.finishTx }
+func (r fakeResponse) ChatFrames() host.ChatFrameCheck { return host.ChatFrameCheck{} }
 
 // fakeDispatcher runs a script in place of a host: it writes the scripted chunks, optionally announcing a receipt first, then returns the scripted reply.
 type fakeDispatcher struct {

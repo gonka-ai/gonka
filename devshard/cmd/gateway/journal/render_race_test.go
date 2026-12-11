@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/engine"
+	"devshard/host"
 )
 
 var renderEpoch = time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
@@ -126,6 +127,7 @@ func widestFinishedStep() engine.RaceStep {
 			LogprobTokens:     5,
 
 			ReceiptDeadlineMissed: true, FirstTokenDeadlineMissed: true, WrittenOffAt: renderEpoch.Add(5 * time.Second),
+			ChatFrames: host.ChatFrameCheck{Frames: 3, Signed: 2, TokenCounts: []uint64{5, 8}},
 		},
 	}
 }

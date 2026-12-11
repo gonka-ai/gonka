@@ -106,6 +106,12 @@ const (
 	FirstContentMS    = "first_content_ms"
 	AttemptMS         = "attempt_ms"
 	FinishLagMS       = "finish_lag_ms"
+
+	ChatFrames             = "chat_frames"
+	ChatFramesSigned       = "chat_frames_signed"
+	ChatFrameTokenCounts   = "chat_frame_token_counts"
+	ChatFrameTokenCount    = "chat_frame_token_count"
+	ChatFrameContentTokens = "chat_frame_content_tokens"
 )
 
 // What the client asked for and what it got.

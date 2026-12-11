@@ -20,6 +20,8 @@ type Server struct {
 	MaxConcurrentPromptCounts  int64
 	StatsTokenizerEnabled      bool
 	SessionRetentionEpochs     int64
+	// ChatFramesEnabled is the process default for signing chat frames. Unset environment leaves it on.
+	ChatFramesEnabled bool
 }
 
 // Chain addresses the network; a moved RPC port must be named, not derived. See README.md, "What each group holds".

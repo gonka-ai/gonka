@@ -23,7 +23,9 @@ func (s *attemptState) classify(ctx context.Context, spec AttemptSpec, err error
 		s.capability = capabilityOfDispatchError(err)
 		return
 	}
-	s.record(spec.Classifier.Flush())
+	flushed := spec.Classifier.Flush()
+	s.record(flushed)
+	s.noteFlushedTokens(spec, flushed.ContentEvents)
 
 	switch {
 	case s.receiptTime.IsZero():
@@ -119,6 +121,15 @@ func classifyDispatchError(ctx context.Context, err error) Terminal {
 }
 
 func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
+	if !s.output.origin.IsZero() {
+		at := s.completed
+		if at.IsZero() && spec.Now != nil {
+			at = spec.Now()
+		}
+		if !at.IsZero() {
+			s.output.finalize(s.hostClock(at))
+		}
+	}
 	firstHead, lastHead := s.emptyChunkHeads()
 	return &AttemptOutcome{
 		Participant: spec.Participant,
@@ -152,6 +163,8 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 		Terminal:    s.terminal,
 		Confirmed:   s.confirmed,
 		ConfirmedAt: s.confirmedAt,
+		ChatFrames:  s.chatFrames,
+		SlowOutput:  s.output.slow(),
 
 		UpstreamStatus: s.upstreamStatus,
 		UpstreamBody:   s.upstreamBody,

@@ -52,6 +52,7 @@ type chunkScan struct {
 	LogprobTokens         int64
 	LogprobsDecoded       bool
 	FinishReason          string
+	ContentEvents         int
 }
 
 // streamedEvent is every field one pass over an event reads, in the one shape the decoder is asked for.
@@ -148,17 +149,25 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		if prompt > 0 {
 			scan.UsagePromptTokens = prompt
 		}
+		eventHasContent := false
 		for _, choice := range event.Choices {
 			if choice.FinishReason != "" {
 				scan.FinishReason = choice.FinishReason
 			}
+			source := choiceSource(choice.Delta, choice.Message, choice.FinishReason, emptyAnswerCountsTokens && tokens > 0)
 			if scan.ContentSource == "" {
-				scan.ContentSource = choiceSource(choice.Delta, choice.Message, choice.FinishReason, emptyAnswerCountsTokens && tokens > 0)
+				scan.ContentSource = source
+			}
+			if contentTokenSource(source) {
+				eventHasContent = true
 			}
 			if !scan.LogprobsDecoded {
 				scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
 			}
 			scan.LogprobTokens += int64(len(choice.Logprobs.Content))
+		}
+		if eventHasContent {
+			scan.ContentEvents++
 		}
 		return false
 	})
@@ -177,6 +186,17 @@ func choiceSource(delta, message renderedParts, finishReason string, stopStandsI
 		return sourceStopWithTokens
 	}
 	return ""
+}
+
+// contentTokenSource is a renderable token, the same fields choiceSource names, except a stop that only stands in for content.
+func contentTokenSource(source string) bool {
+	switch source {
+	case sourceDeltaContent, sourceDeltaReasoning, sourceDeltaReasoningContent, sourceDeltaToolCalls,
+		sourceMessageContent, sourceMessageReasoning, sourceMessageReasoningContent, sourceMessageToolCalls:
+		return true
+	default:
+		return false
+	}
 }
 
 // namesDecodedTokens reports whether one choice's logprobs name any token by its decoded text instead of its id.

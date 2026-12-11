@@ -282,8 +282,14 @@ type InferenceParams struct {
 	Stream                       bool
 	ForceHeightSyncAnchor        bool
 	LogprobsOptimizationOverride *bool
+	// ChatFramesEnabled is the process default after the request header.
+	// Advance turns it into ChatFrames once the escrow's session is known.
+	ChatFramesEnabled bool
+	// ChatFrameJoinOverride replaces the session Join when it is positive.
+	// Zero means the session value stands. The schedule clamps it.
+	ChatFrameJoinOverride uint32
 	// ChatFrames is the frame schedule the executor is asked for. Nil
-	// disables join/sign for this request.
+	// disables join/sign for this request. The API leaves it nil; Advance fills it.
 	ChatFrames *host.ChatFrameSchedule
 }
 

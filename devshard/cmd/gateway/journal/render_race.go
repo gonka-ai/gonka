@@ -8,7 +8,7 @@ import (
 )
 
 // attemptFinishFields is the widest a finish line gets: the fixed head, every delivery field, and every mark.
-const attemptFinishFields = 62
+const attemptFinishFields = 68
 
 func renderRaceStep(lines logSink, step *engine.RaceStep) {
 	switch step.Kind {
@@ -62,6 +62,7 @@ func renderAttemptFinished(lines logSink, step *engine.RaceStep) {
 	}
 	fields := appendAttemptMarks(appendAttemptDeliveryFields(attemptFinishHead(step), &step.Outcome), step)
 	lines.Info("attempt finished", fields...)
+	warnChatFrameCheck(lines, step)
 }
 
 func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
@@ -78,6 +79,34 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 		fields = append(fields, logkey.WrittenOff, true)
 	}
 	return fields
+}
+
+// warnChatFrameCheck logs signature failures and a [DONE] with no finish_reason on their own lines.
+// A check with no signed frame logs none of the signature lines. DoneWithoutFinish is an SSE fact and is logged either way.
+func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
+	check := step.Outcome.ChatFrames
+	head := []any{
+		logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
+		logkey.Host, logkey.ShortHost(step.Participant),
+	}
+	signed := check.Signed > 0 || check.Invalid != ""
+	if signed && check.Invalid != "" {
+		fields := append(append([]any{}, head...),
+			logkey.ChatFrames, check.Frames,
+			logkey.ChatFramesSigned, check.Signed,
+			logkey.ChatFrameTokenCounts, check.TokenCounts,
+			logkey.Error, check.Invalid)
+		lines.Warn("chat_frame_signature_invalid", fields...)
+	}
+	if signed && check.TokenCountMismatch {
+		fields := append(append([]any{}, head...),
+			logkey.ChatFrameTokenCount, check.TokenCount,
+			logkey.ChatFrameContentTokens, check.ContentTokens)
+		lines.Warn("chat_frame_token_count", fields...)
+	}
+	if check.DoneWithoutFinish {
+		lines.Warn("done_without_finish", head...)
+	}
 }
 
 // attemptFinishHead is what every finished attempt reports, in a line reserved for the widest one it can grow into.
@@ -123,6 +152,10 @@ func appendAttemptDeliveryFields(fields []any, outcome *engine.AttemptOutcome) [
 			logkey.MaxGapMS, outcome.MaxChunkGap.Milliseconds(),
 			logkey.MaxGapAtChunk, outcome.MaxChunkGapAt,
 			logkey.MeanGapMS, outcome.MeanChunkGap.Milliseconds())
+	}
+	fields = append(fields, logkey.ChatFrames, outcome.ChatFrames.Frames, logkey.ChatFramesSigned, outcome.ChatFrames.Signed)
+	if len(outcome.ChatFrames.TokenCounts) > 0 {
+		fields = append(fields, logkey.ChatFrameTokenCounts, outcome.ChatFrames.TokenCounts)
 	}
 	fields = appendEmptyAnswerFields(fields, outcome)
 	if outcome.UpstreamStatus != 0 {

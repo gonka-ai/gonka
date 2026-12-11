@@ -285,7 +285,7 @@ func (s nonceStream) Advance(decide func(scheduler.HostBinding) scheduler.NonceI
 		if !isInference {
 			return user.InferenceParams{}, false, nil, fmt.Errorf("dispatch params are %T, want user.InferenceParams", intent.Params)
 		}
-		return params, false, nil, nil
+		return s.applyChatFrames(params), false, nil, nil
 	})
 	switch {
 	case errors.Is(err, errNonceDeclined):

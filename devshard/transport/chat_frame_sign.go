@@ -24,9 +24,8 @@ const (
 	// Must match types.DefaultChatFrameSignEvery.
 	DefaultChatFrameSignEvery = 13
 	// MaxChatFrameJoin bounds a gateway's request. A joined group holds tokens
-	// until it fills. The gateway's inter-chunk stall allowance grows with
-	// Join, so a group of this size is the same number of token intervals as
-	// the default group is inside the base allowance.
+	// until it fills. The inter-chunk stall is a content-token rate and does
+	// not grow with Join.
 	MaxChatFrameJoin = 64
 	// MaxChatFrameSignEvery bounds how many chunks can pass between signatures.
 	// The interval does not hold tokens.

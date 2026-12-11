@@ -1,8 +1,8 @@
 # Chat-frame merge onto devshard/v7
 
-**Status:** `ak/devshard-sparse-chat-frame-signatures` is merged with `upstream/devshard/v7` at `520871645`. Protobuf field numbers, session config, and the transport wiring are resolved. The gateway port is not.
+**Status:** `ak/devshard-sparse-chat-frame-signatures` is merged with `upstream/devshard/v7` at `520871645`. Protobuf field numbers, session config, the transport wiring, and the gateway port are resolved.
 
-The chat-frame gateway code from this branch lived in `devshard/cmd/devshardctl`, which v7 deleted. It is still on the first parent of the merge (`5bee3b08f`). The transport package is that parent's package, plus `request_size.go` from v7.
+The chat-frame gateway code from this branch lived in `devshard/cmd/devshardctl`, which v7 deleted. It is still on the first parent of the merge (`5bee3b08f`). The transport package is combined, and the gateway now applies the schedule, publishes the session fields, logs the frame check, and stalls on content-token throughput.
 
 ## What the merge already resolved
 
@@ -18,54 +18,119 @@ The chat-frame gateway code from this branch lived in `devshard/cmd/devshardctl`
 
 ## Gateway
 
-v7 removed `devshard/cmd/devshardctl` (`refactor(gateway): implement a new gateway`, `#2166`, and `refactor(devshard): remove devshardctl`). This merge accepts that deletion. Git offered to drop `chat_frames.go` into `devshard/cmd/gateway/shadow/` because the directory was renamed. That package is the shadow runner, not the chat-frame config. Those files were not added there.
+v7 removed `devshard/cmd/devshardctl` (`refactor(gateway): implement a new gateway`, `#2166`, and `refactor(devshard): remove devshardctl`). This merge keeps that deletion. `devshard/cmd/gateway/shadow` is the shadow runner. Chat-frame code does not go there.
 
-The behavior to port is what `5bee3b08f:devshard/cmd/devshardctl/` did.
+The behavior to port is `5bee3b08f:devshard/cmd/devshardctl/chat_frames.go`, the `ChatFrames` field set in `proxy.go`, the status fields next to it, `logChatFrameCheck`, and the `chat_frames` / `chat_frames_signed` / `chat_frame_token_counts` fields on the completed-attempt log in `redundancy.go`.
 
-### Enable switch and per-request headers
+These pieces are already on the merged tree. The gateway only has to set the schedule and read the check:
 
-`chat_frames.go` reads `GATEWAY_CHAT_FRAMES` (unset means enabled) and two request headers:
+- `user.InferenceParams.ChatFrames`. Nil means the executor sends unsigned per-event frames.
+- `user/session.go` copies `ChatFrames`, `PromptHash`, and `FrameSignerAllowed` onto `host.HostRequest` when it sends.
+- The transport signs on the executor and fills `host.HostResponse.ChatFrames` (`host.ChatFrameCheck`) on the way back.
+- `types.SessionConfig.ChatFrameJoin` and `ChatFrameSignEvery` are the values frozen at escrow create.
 
-- `X-Devshard-Chat-Frames` overrides the process default for one inference
-- `X-Devshard-Chat-Frame-Join` overrides `Join` for one inference. `SignEvery` stays the session value
+`Join` and `SignEvery` differ per escrow. `api/routes.go` builds `InferenceParams` before the race has chosen one, so the final schedule is applied where the nonce is committed, in `registry/session.go` `nonceStream.Advance`, which has both the request params and `s.session`.
 
-Read the process switch in `devshard/cmd/gateway/env/env.go` with the other `GATEWAY_` values. Read the two headers where `devshard/cmd/gateway/api/routes.go` builds `user.InferenceParams`, next to `LogprobsOptimizationOverride`.
+### 1. Process switch and the two request headers
 
-### Put the schedule on the inference
+`GATEWAY_CHAT_FRAMES` is the process default. Unset means enabled. `1` / `true` / `on` / `yes` enable. `0` / `false` / `off` / `no` disable. Any other value disables and does not fail process start. `readStrictBool` is the wrong reader: `strconv.ParseBool` rejects `on` / `off` / `yes` / `no`, and a bad value aborts startup. Parse this variable with the same vocabulary as `parseChatFramesEnabled` in the old `chat_frames.go`, in `devshard/cmd/gateway/env/env.go`, stored on `env.Values` as a bool that defaults to true.
 
-The old `proxy.go` set
+Two headers, read in `api/routes.go` when `race` builds `InferenceParams`, next to `LogprobsOptimizationOverride`:
+
+- `X-Devshard-Chat-Frames` overrides the process default for this request. An unrecognized value disables signing for this request only.
+- `X-Devshard-Chat-Frame-Join` overrides `Join` for this request when it is a positive integer. Absent, zero, or not an integer keeps the session `Join`. `SignEvery` is never taken from a header. A value above `transport.MaxChatFrameJoin` is stored as given; the schedule clamps it.
+
+Carry those two decisions on `user.InferenceParams` until the session is known: a bool for enabled, and `uint32` for the join override (zero means none). `ChatFrames` itself stays nil at this step.
+
+### 2. Schedule on the bound session
+
+In `nonceStream.Advance`, after the intent's params are accepted as `user.InferenceParams` and before they are returned to `PrepareInferenceFn`:
 
 ```text
-ChatFrames: chatFrameScheduleForInference(...)
+params.ChatFrames = chatFrameSchedule(enabled, session.SessionConfig(), joinOverride)
 ```
 
-on the inference params. Do the same on the `Params` literal in `routes.go`. A nil schedule means the executor sends unsigned per-event frames. A set schedule is `Join` and `SignEvery` from the bound session, with `Join` replaced when the header is set.
+`chatFrameSchedule` is the old `chatFrameScheduleForInference`:
 
-### Show it on status
+- disabled returns nil
+- `Join` is the session value, replaced when the override is positive, then filled from `types.DefaultChatFrameJoin` when still zero, then clamped to `transport.MaxChatFrameJoin`
+- `SignEvery` is the session value, filled from `types.DefaultChatFrameSignEvery` when zero, then clamped to `transport.MaxChatFrameSignEvery`
 
-`statusSessionConfig` in `devshard/cmd/gateway/api/views.go` already publishes `heightsync_timeout_clock`. Add `chat_frame_join` and `chat_frame_sign_every` from `types.SessionConfig`, and extend the status JSON assertion in `routes_test.go`.
+A retry or a second attempt on the same request uses the same params, so the same schedule. A request that moves to another escrow is committed again through `Advance`, so it picks up that escrow's `Join` and `SignEvery`.
 
-### Inter-chunk stall
+`user/session.go` already copies the pointer onto the host request. No change there.
 
-The old `redundancy.go` scaled its silence budget by `Join / DefaultChatFrameJoin`. One gzip chunk now holds `Join` content tokens, so a quiet stretch is one chunk rather than one token. The base threshold was the budget for the default join of 5.
+### 3. Status
 
-v7 does not have that log threshold. `engine.EscalationPolicy.InterChunkStall` is configuration (`engine_inter_chunk_stall_ms`, default 30s) and `engine/liveness.go` `writeOffAt` adds it to the receipt and first-token deadlines. Copying the old multiplier onto `writeOffAt` would change a deadline every inference uses.
+`statusSessionConfig` in `api/views.go` already publishes `heightsync_timeout_clock` from `types.SessionConfig`. Add `chat_frame_join` and `chat_frame_sign_every` from the same frozen config. Extend the status JSON assertion in `api/routes_test.go` and the `presentKeys` list in `api/fixed_keys_test.go`, which already requires `heightsync_timeout_clock`.
 
-If a joined chunk should be allowed to take longer, scale the stall for that inference only: `InterChunkStall * Join / DefaultChatFrameJoin`, on the policy for the request, and lock it with a test next to `engine/liveness_consumers_test.go`. Leave the global 30s default alone when chat frames are off.
+The status shows the session values. It does not show one request's header override or the process switch.
 
-### Completion log
+### 4. The frame check on a finished attempt
 
-The old race log recorded `chat_frames`, `chat_frames_signed`, and `chat_frame_token_counts` from the host's frame check when the attempt completed. Add those fields where v7 logs a finished attempt (`engine/report.go`), from the same check on the host response.
+`api/dispatch.go` `escrowTarget.Send` already holds `*host.HostResponse` and wraps it in `hostReply`. `engine.Response` today exposes `Confirmed`, `ConfirmedAt`, `ReleaseFinish`, and `FinishTx`. Add the check to that interface, implemented by `hostReply` as `reply.ChatFrames`, and by the test fakes (`fakeResponse` in `engine/attempt_test.go`) as a zero check.
 
-### Tests that need a new package
+`engine/attempt.go` records `response.Confirmed()` after `Send`. Record the check beside it on `attemptState`, and copy it onto `AttemptOutcome` in `outcome`.
 
-These were `package main` under the deleted CLI. They do not belong in `gateway/shadow`.
+`journal/render_race.go` `appendAttemptDeliveryFields` is the finished-attempt line (`attempt finished`), the successor of `redundancy.go`'s `send_completed`. Add, through `internal/logkey`:
 
-| Old file | What it locks | New home |
-| --- | --- | --- |
-| `chat_frames_test.go` | env default, the two headers, schedule nil when disabled | `devshard/cmd/gateway/env` and `devshard/cmd/gateway/api` |
-| `chunk_cadence_test.go` | chunk timing follows `Join` | `devshard/cmd/gateway/engine` |
-| `redundancy_empty_stream_test.go` | an empty signed stream still completes | `devshard/cmd/gateway/engine` |
+- `chat_frames` from `Frames`
+- `chat_frames_signed` from `Signed`
+- `chat_frame_token_counts` from `TokenCounts`, only when the slice is non-empty
+
+`logChatFrameCheck` warned, and still should, as its own lines rather than fields on every finish:
+
+- `Invalid` set: `chat_frame_signature_invalid`, with frames, signed, token counts, and the error
+- `TokenCountMismatch`: `chat_frame_token_count`, with the claimed count and `ContentTokens`
+- `DoneWithoutFinish`: `done_without_finish`
+
+A check with no signed frame (executor that predates frames, or signing disabled) logs none of the signature lines. `DoneWithoutFinish` is about the SSE body, so it is logged either way. Emit these from `renderAttemptFinished` when the outcome carries the check. Probes do not reach this line.
+
+### 5. Inter-chunk stall
+
+The stall after output has started is content-token throughput. A 30-second gap between chunks, counted as one token each, is 2 tokens a minute. That rate is already too slow to treat as a live stream. The floor is 10 content tokens a minute. A finalized sample under that floor is the same signal as today's 30-second inter-chunk stall, and it takes the same path.
+
+`Join` does not scale `engine_inter_chunk_stall_ms`. One forwarded frame can hold `Join` content tokens, so a silence between frames is not one token interval. The tokens inside the frame are what the rate counts.
+
+**Before the first content token** there is no rate. `writeOffAt` in `engine/liveness.go` still adds `InterChunkStall` (30s, `engine_inter_chunk_stall_ms`) to the receipt deadline and the first-token deadline. That still frees the seat. It still does not cancel the attempt.
+
+**After content has started,** `silentAtEnd` in `engine/report.go` today asks whether `completed - lastContent` reached 30 seconds, and `racedTerminal` rewrites a client cancel to `TerminalStalled` (`limits.DecodeStalled`). A sample under 10 tokens a minute uses that rewrite. A crowned winner is still left running, and a second host is still not dispatched for the stall. The 30-second gap stays inside that path as the immediate case: 30 seconds with no content token cannot fill a 10-token minute, so a dead stream is still named at 30 seconds, at the gap, ahead of the next minute boundary.
+
+**What is counted.** Content tokens, by the same test `choiceSource` already uses (`content`, `reasoning`, `reasoning_content`, a non-empty `tool_calls`). `scanChunk` records only whether a chunk had any content, and `contentChunks` increments once per such chunk. Walk every SSE event in the forwarded bytes (`filters.EachSSEDataPayload`) and count each content event as one token, stamped when the gateway forwards the frame. A joined frame of `Join` events is `Join` tokens at that one time. `usage.completion_tokens` is the model's own total and is not this rate.
+
+**Window.** A 60-second sliding window of those timestamps. The estimate is how many content tokens fall in the last 60 seconds. It is finalized once a minute: on the minute boundary the race reads the window and keeps that sample until the next boundary. The first partial minute is not a sample. From the first full minute on, a sample below 10 is the stall signal. That includes a stream that never goes quiet for 30 seconds: one token every 7 to 29 seconds is 2 to 8 tokens in the minute. The window is the last minute, so a fast prefix does not carry a slow tail.
+
+**Tests**, beside `liveness_consumers_test.go` and the `racedTerminal` cases in `race_test.go`:
+
+| Sample | Result |
+| --- | --- |
+| 9 content tokens across a finalized minute | `TerminalStalled`, the same rewrite as a 30-second tail gap |
+| 10 content tokens in that minute | the throughput signal stays clear |
+| one joined frame of 5 content tokens every 30 seconds | 10 a minute, signal stays clear, `InterChunkStall` stays 30 seconds |
+| one token every 20 seconds across a finalized minute | stalled, with no single gap of 30 seconds |
+| 30 seconds with no content token | stalled at 30 seconds |
+| the client holds a write for 30 seconds | still the client's hold, not the host's rate (`TestAClientHoldingAWriteIsNotBookedAsTheWinningHostsSlowChunk`) |
+
+### 6. Tests
+
+`chat_frames_test.go` moves with the code it locks, split by package:
+
+| Old test | New home |
+| --- | --- |
+| `TestConfigureChatFramesFromEnv` | `devshard/cmd/gateway/env` |
+| header enable, header join, nil schedule when disabled, clamp at `MaxChatFrameJoin` | `devshard/cmd/gateway/api` for the headers, `devshard/cmd/gateway/registry` for `Advance` applying the session config |
+| `logChatFrameCheck` cases: invalid signature, token-count mismatch, `[DONE]` without `finish_reason`, probe skipped | `devshard/cmd/gateway/journal` |
+
+`chunk_cadence_test.go` does not move as a file. v7 already has the gap measurements in `engine/attempt_cadence_test.go` (`maxChunkGap`, the silence before `[DONE]`, a role-only chunk). `TestInterChunkStallDeadline_ScalesWithJoin` is the multiplier this plan drops. `TestOutputTokenThroughput_SlidingWindowWarnsOnce` only logged `output_token_throughput` and left the attempt running; the new signal is the `TerminalStalled` rewrite in the table under step 5. Rewrite that case there.
+
+`redundancy_empty_stream_test.go` has no chat-frame assertion. It is the old SSE classifier (`TestSseChunkHasContent`, empty streams, capability errors). v7's `engine/classify_test.go` already covers that. Leave the file deleted.
+
+### 7. Left as they are
+
+- `devshard/cmd/devshardctl` stays deleted.
+- `engine.EscalationPolicy.InterChunkStall` stays 30 seconds and is not multiplied by `Join`.
+- A crowned winner that goes quiet is still not rescued, and a second host is still not dispatched for this signal.
+- The transport signer, the verifier, and `FrameSignerAllowed` stay where the merged tree already has them. The gateway does not reimplement them.
 
 ## Transport
 

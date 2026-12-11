@@ -459,6 +459,8 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 			MaxTokens:                    outputTokens,
 			StartedAt:                    s.now().Unix(),
 			LogprobsOptimizationOverride: logprobsOptimization,
+			ChatFramesEnabled:            chatFramesRequested(s.config.Load().Server.ChatFramesEnabled, r.Header.Get(chatFramesHeader)),
+			ChatFrameJoinOverride:        chatFrameJoinOverride(r.Header.Get(chatFrameJoinHeader)),
 		},
 	}, client)
 	if err != nil {

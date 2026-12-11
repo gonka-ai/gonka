@@ -85,6 +85,10 @@ type Values struct {
 	ChainVersionsPollIntervalSeconds *int64
 
 	ContentionProfiles *bool
+
+	// ChatFramesEnabled is GATEWAY_CHAT_FRAMES. Nil means unset, which leaves signing on.
+	// A value the switch does not recognize is false and does not fail process start.
+	ChatFramesEnabled *bool
 }
 
 // See README.md, "The values it names".
@@ -141,6 +145,34 @@ func lookup(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// readChatFrames accepts the chat-frame switch: 1/true/on/yes enable, 0/false/off/no disable.
+// Empty leaves the target unset. Anything else disables signing and does not fail process start.
+func readChatFrames(name string, target **bool) {
+	raw := lookup(name)
+	if raw == "" {
+		return
+	}
+	enabled, recognized := chatFramesFlag(raw)
+	if !recognized {
+		logging.Warn("environment value disables chat frames: it is not a recognized switch",
+			logkey.Subsystem, "env", logkey.Recorded, name, logkey.Used, raw)
+		enabled = false
+	}
+	*target = &enabled
+}
+
+// chatFramesFlag reports the switch and whether the word is one the gateway accepts.
+func chatFramesFlag(raw string) (enabled bool, recognized bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "on", "yes":
+		return true, true
+	case "0", "false", "off", "no":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func ignoreUnusableValue(name, raw string) {
@@ -379,6 +411,7 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_DRAIN_TIMEOUT_SECONDS", &values.DrainTimeoutSeconds)
 
 	readLenientBool("DEVSHARD_ENABLE_CONTENTION_PROFILES", &values.ContentionProfiles)
+	readChatFrames("GATEWAY_CHAT_FRAMES", &values.ChatFramesEnabled)
 
 	if len(problems) > 0 {
 		return Values{}, fmt.Errorf("reading environment: %w", errors.Join(problems...))

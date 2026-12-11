@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/filters"
+	"devshard/host"
 	"devshard/types"
 )
 
@@ -83,8 +84,11 @@ type AttemptOutcome struct {
 	HostTerminated  bool
 	Confirmed       bool
 	ConfirmedAt     int64
-	NonceFinished   bool
-	FinishApplied   bool
+	ChatFrames      host.ChatFrameCheck
+	// SlowOutput is a finalized minute under 10 content tokens. It rewrites a client cancel the same way a 30s tail gap does.
+	SlowOutput    bool
+	NonceFinished bool
+	FinishApplied bool
 
 	ReceiptDeadlineMissed    bool
 	FirstTokenDeadlineMissed bool

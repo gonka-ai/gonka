@@ -136,7 +136,7 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 	if terminal == TerminalClientCancelled && attempt.backstopped {
 		terminal = TerminalHardTimeout
 	}
-	if terminal == TerminalClientCancelled && (attempt.silentAtEnd(outcome, c.deps.Policy.InterChunkStall) || c.abandonedByHosts()) {
+	if terminal == TerminalClientCancelled && (attempt.silentAtEnd(outcome, c.deps.Policy.InterChunkStall) || outcome.SlowOutput || c.abandonedByHosts()) {
 		terminal = TerminalStalled
 	}
 	if attempt == c.winner && terminal == TerminalLost {

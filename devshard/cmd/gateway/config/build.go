@@ -25,6 +25,7 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Server.MaxConcurrentPromptCounts, values.MaxConcurrentPromptCounts)
 	overrideIfSet(&configuration.Server.StatsTokenizerEnabled, values.StatsTokenizerEnabled)
 	overrideIfSet(&configuration.Server.SessionRetentionEpochs, values.SessionRetentionEpochs)
+	overrideIfSet(&configuration.Server.ChatFramesEnabled, values.ChatFramesEnabled)
 
 	overrideIfSet(&configuration.Chain.GRPCEndpoint, values.ChainGRPC)
 	overrideIfSet(&configuration.Chain.PublicAPIBaseURL, values.PublicAPI)
