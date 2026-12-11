@@ -339,6 +339,6 @@ and `devshard_inference_timeouts_total{reason="error"}` when the miss
 lands. Rejected verifier votes increment
 `devshard_gateway_error_miss_verify_rejects_total{cause,completeness}`
 (`cause` is `no_finish_tx` / `no_payload` / `sig` / `hash_mismatch` /
-`not_error_body`, `unknown` for a blank cause and `other` for any
+`not_error_body` / `client_fault`, `unknown` for a blank cause and `other` for any
 other cause a verifier returns; `completeness` is `cancelled` / `drift` /
 `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.

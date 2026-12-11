@@ -55,7 +55,7 @@ func missRejectCauseLabel(cause string) string {
 	label := metricLabel(cause, labelUnknown)
 	switch label {
 	case host.ErrorTimeoutRejectNoFinishTx, host.ErrorTimeoutRejectNoPayload, host.ErrorTimeoutRejectSig,
-		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody, labelUnknown:
+		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody, host.ErrorTimeoutRejectClientFault, labelUnknown:
 		return label
 	}
 	return missRejectOther
