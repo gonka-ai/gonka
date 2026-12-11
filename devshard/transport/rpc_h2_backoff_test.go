@@ -41,6 +41,7 @@ func TestH2DiscoveryErrorClasses(t *testing.T) {
 		{"ALPN", errors.New("http2: unexpected ALPN protocol"), h2ProtocolMiss},
 		{"TLS alert", errors.New("remote error: tls: no application protocol"), h2ProtocolMiss},
 		{"nginx H1", errors.New("http2: failed reading the frame payload: http2: frame too large, note that the frame header looked like an HTTP/1.1 header"), h2ProtocolMiss},
+		{"bare frame too large", http2.ErrFrameTooLarge, h2ProtocolMiss},
 		{"wire refusal", connect.NewWireError(connect.CodeUnavailable, errors.New("http2: unexpected ALPN protocol")), h2NotMiss},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

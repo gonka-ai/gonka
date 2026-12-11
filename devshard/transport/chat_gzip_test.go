@@ -246,12 +246,73 @@ func TestChatFrameSink_GatewayUnpacksPerTokenStream(t *testing.T) {
 	client := &HTTPClient{}
 	fromFrames := gatewayStream(t, client, &chunkReader{chunks: chunks})
 	var fromRaw bytes.Buffer
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(body.String()), &fromRaw, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body.String()), &fromRaw, nil)
 	require.NoError(t, err)
 	require.Equal(t, fromRaw.String(), fromFrames)
 	require.Contains(t, fromFrames, `"content":"Hi"`)
 	require.Contains(t, fromFrames, `"content":"Hello"`)
 	require.Contains(t, fromFrames, "data: [DONE]\n\n")
+}
+
+func TestChatFrameSink_GatewayUnpacksCoalescedStream(t *testing.T) {
+	withChatGzipCoalesce(t, ChatGzipCoalesceBytes)
+	var chunks [][]byte
+	sink := NewChatFrameSink(func(chunk []byte) error {
+		chunks = append(chunks, append([]byte(nil), chunk...))
+		return nil
+	})
+	var body strings.Builder
+	receipt := "data: {\"devshard_receipt\":{}}\n\n"
+	body.WriteString(receipt)
+	require.NoError(t, relaySSELines(receipt, sink))
+	require.Empty(t, chunks, "a short receipt stays buffered until FlushNow")
+	require.NoError(t, sink.FlushNow())
+	require.Len(t, chunks, 1, "the receipt leaves in its own frame")
+
+	first := "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
+	require.Less(t, len(first), ChatGzipCoalesceBytes, "the first token is far under the cut")
+	body.WriteString(first)
+	require.NoError(t, relaySSELines(first, sink))
+	require.Len(t, chunks, 2, "the first token leaves immediately, not with the next tokens")
+
+	words := []string{"Hello", " world", " from", " the", " model"}
+	events := 0
+	for events < 12 && len(chunks) == 2 {
+		events++
+		ev := vllmTokenEvent(events, words[(events-1)%len(words)])
+		body.WriteString(ev)
+		require.NoError(t, relaySSELines(ev, sink))
+	}
+	require.Equal(t, 5, events, "after the first token, 1024 bytes is about five vLLM events")
+	require.NotEqual(t, len(chunks[1]), len(chunks[2]), "the first token frame and the packed frame are different sizes")
+	for events < 12 {
+		events++
+		ev := vllmTokenEvent(events, words[(events-1)%len(words)])
+		body.WriteString(ev)
+		require.NoError(t, relaySSELines(ev, sink))
+	}
+	body.WriteString("data: [DONE]\n\n")
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	require.Equal(t, body.String(), gzipConcat(t, chunks))
+
+	client := &HTTPClient{}
+	fromFrames := gatewayStream(t, client, &chunkReader{chunks: chunks})
+	var fromRaw bytes.Buffer
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body.String()), &fromRaw, nil)
+	require.NoError(t, err)
+	require.Equal(t, fromRaw.String(), fromFrames)
+	require.Contains(t, fromFrames, "data: [DONE]\n\n")
+	require.Contains(t, fromFrames, `"content":"Hi"`)
+	require.Contains(t, fromFrames, `"content":"Hello"`)
+	require.Contains(t, fromFrames, `"content":" model"`)
+}
+
+func withChatGzipCoalesce(t *testing.T, n int) {
+	t.Helper()
+	prev := chatGzipCut()
+	SetChatGzipCoalesce(n)
+	t.Cleanup(func() { SetChatGzipCoalesce(prev) })
 }
 
 func vllmTokenEvent(i int, content string) string {
@@ -264,7 +325,7 @@ func gatewayStream(t *testing.T, client *HTTPClient, r io.Reader) string {
 	require.NoError(t, err)
 	defer gz.Close()
 	var forwarded bytes.Buffer
-	_, err = client.parseSSEResponse(context.Background(), gz, &forwarded, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, gz, &forwarded, nil)
 	require.NoError(t, err)
 	return forwarded.String()
 }

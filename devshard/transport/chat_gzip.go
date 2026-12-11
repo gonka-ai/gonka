@@ -6,13 +6,36 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"devshard/host"
 )
 
-// chatGzipCoalesceMax bounds pending bytes, so a stream that never sends a
-// blank line still leaves.
-const chatGzipCoalesceMax = 16 << 10
+// ChatGzipCoalesceBytes is the aggregation cut: about five vLLM token events.
+// The live cut defaults to zero, so every finished SSE event is its own frame.
+// SetChatGzipCoalesce(ChatGzipCoalesceBytes) packs later events to this size.
+// The first model token after FlushNow still leaves on its own.
+// chatGzipCoalesceMax bounds a stream that never sends a blank line.
+const (
+	ChatGzipCoalesceBytes = 1024
+	chatGzipCoalesceMax   = 16 << 10
+)
+
+// chatGzipCoalesceMin is the live cut. Zero flushes every finished SSE event.
+var chatGzipCoalesceMin atomic.Int32
+
+// SetChatGzipCoalesce sets the uncompressed cut for frames after the first
+// token. Zero is per token. ChatGzipCoalesceBytes packs about five tokens.
+func SetChatGzipCoalesce(n int) {
+	if n < 0 {
+		n = 0
+	}
+	chatGzipCoalesceMin.Store(int32(n))
+}
+
+func chatGzipCut() int {
+	return int(chatGzipCoalesceMin.Load())
+}
 
 // chatGzipLevel is the lowest level that keeps the 32 KiB window across a sync
 // flush. BestSpeed starts each flushed block with an empty window, so a token
@@ -131,7 +154,11 @@ type ChatFrameSink struct {
 	events int
 	// sawOutput is set by the first event that carries output. Unsigned path.
 	sawOutput bool
-	signNext  bool
+	// oweFirstToken is set by FlushNow on the unsigned path. The next finished
+	// event is the first model token and must not wait for the coalesce cut.
+	oweFirstToken  bool
+	sentFirstToken bool
+	signNext       bool
 	// bufPending is the unfinished tail that is not yet hashed. bufTail is its
 	// last two bytes. spilled is how much of event is already hashed: a tail
 	// that crossed the coalesce cap left early and is classified when its
@@ -354,6 +381,24 @@ func (s *ChatFrameSink) eventBoundary() bool {
 	return s.pending > 0 && s.tail[0] == '\n' && s.tail[1] == '\n'
 }
 
+// eventReady is a finished event the unsigned path may send. A cut of zero
+// sends every finished event. A positive cut holds it until that many
+// uncompressed bytes are pending.
+func (s *ChatFrameSink) eventReady() bool {
+	if !s.eventBoundary() {
+		return false
+	}
+	cut := chatGzipCut()
+	return cut <= 0 || s.pending >= cut
+}
+
+// firstTokenReady is the model event the gateway times. The receipt uses
+// FlushNow and does not count. Size does not matter: a short first token
+// leaves on its own.
+func (s *ChatFrameSink) firstTokenReady() bool {
+	return s.oweFirstToken && !s.sentFirstToken && s.eventBoundary()
+}
+
 func (s *ChatFrameSink) Flush() {
 	_ = s.FlushErr()
 }
@@ -374,23 +419,32 @@ func (s *ChatFrameSink) FlushErr() error {
 	if s.signer != nil {
 		return s.flushSigned()
 	}
-	if !s.eventBoundary() {
-		return nil
+	// Unsigned path. A cut of zero flushes every finished event. A positive
+	// cut holds later events until that many bytes, after the first token.
+	if s.firstTokenReady() {
+		s.sentFirstToken = true
+		s.oweFirstToken = false
+		s.noteUnsignedFlushed()
+		return s.flushGzip(false)
 	}
-	s.tail = [2]byte{}
-	s.events++
-	if !s.sawOutput {
-		s.sawOutput = sseEventCarriesOutput(s.event)
-		s.event = s.event[:0]
-		if s.sawOutput {
-			s.event = nil
-		}
-		return s.flushGzip(s.sawOutput || !s.signedAny() || s.events >= chatFrameJoin(s.schedule))
-	}
-	if s.events >= chatFrameJoin(s.schedule) {
-		return s.flushGzip(true)
+	if s.pending >= chatGzipCoalesceMax || s.eventReady() {
+		s.noteUnsignedFlushed()
+		return s.flushGzip(false)
 	}
 	return nil
+}
+
+// noteUnsignedFlushed drops the unsigned event buffer once a finished event
+// has left, so a long stream does not keep every byte.
+func (s *ChatFrameSink) noteUnsignedFlushed() {
+	if !s.eventBoundary() || s.sawOutput {
+		return
+	}
+	s.sawOutput = sseEventCarriesOutput(s.event)
+	s.event = s.event[:0]
+	if s.sawOutput {
+		s.event = nil
+	}
 }
 
 // flushSigned applies the content schedule to every finished SSE event in the
@@ -591,7 +645,15 @@ func (s *ChatFrameSink) FlushNow() error {
 		return s.flushChunk(true)
 	}
 	s.signTokens = s.totalTokens
-	return s.flushGzip(true)
+	if err := s.flushGzip(true); err != nil {
+		return err
+	}
+	// The receipt has left. The next finished event on an unsigned sink is
+	// the first model token, and it leaves even under the coalesce cut.
+	if s.signer == nil && !s.sentFirstToken {
+		s.oweFirstToken = true
+	}
+	return nil
 }
 
 // flushGzip ends the gzip block and sends it, signed when sign is true and a

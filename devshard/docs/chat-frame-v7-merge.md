@@ -1,6 +1,6 @@
 # Chat-frame merge onto devshard/v7
 
-**Status:** `ak/devshard-sparse-chat-frame-signatures` is merged with `upstream/devshard/v7` at `520871645`. Protobuf field numbers and session config are resolved. The gateway port and the transport wiring are not.
+**Status:** `ak/devshard-sparse-chat-frame-signatures` is merged with `upstream/devshard/v7` at `520871645`. Protobuf field numbers, session config, and the transport wiring are resolved. The gateway port is not.
 
 The chat-frame gateway code from this branch lived in `devshard/cmd/devshardctl`, which v7 deleted. It is still on the first parent of the merge (`5bee3b08f`). The transport package is that parent's package, plus `request_size.go` from v7.
 
@@ -69,7 +69,7 @@ These were `package main` under the deleted CLI. They do not belong in `gateway/
 
 ## Transport
 
-The transport package is this branch's. It was not combined with v7. Two exceptions, both so the merged callers still build:
+The transport package is the combined tree. The five conflict markers are resolved as the plan below describes, and the unsigned gzip path has the coalesce cut again. Two pieces were already on the earlier merge so the callers would build:
 
 - `request_size.go` and `request_size_test.go` from v7. The merged `user/session.go` calls `DiffsExceedWireBytes`, `InferenceRequestFits`, `MaxHostRequestBytes`, and `ErrHostRequestTooLarge`.
 - `transport/rpcpb/session.pb.go` regenerated from the merged `session.proto`. v7 added `GetMempoolResponse.next_after = 2`. The chat-frame fields on `ChatFrame` were already on this branch. No field number collided.
@@ -80,24 +80,104 @@ v7's transport edits that overlap this branch are bounds and packing, not a seco
 
 **Chunked mempool tail and chunked `devshard_meta`** (`refactor(devshard): unify transaction decoding and prompt hashing`, `#2348`). A finish can carry a mempool tail larger than one HTTP/2 frame. `writeMempoolTail` now takes a `chunks` flag and sends only the prefix `sseTailBudget` allows, then continues while `meta.More` is set. `handleSSELine` returns an error and tracks `pendingMeta` and `chunkedMeta`, so a meta event split across frames is one event. The inference id is an argument of `parseChatStream` and `parseSSEResponse` because the retained tail is keyed by that inference.
 
-**Gzip coalesce** (`perf(devshard): keep the chat gzip window across flushes`, `#2095`). The first content token is flushed at once. Later tokens stay in the gzip window until `ChatGzipCoalesceBytes`. `TestChatFrameSink_GatewayUnpacksCoalescedStream` locks that the gateway unpacks the packed frames back to the same SSE bytes. This branch's `chat_gzip.go` does not have that cut, and the test is not in the tree.
+**Gzip coalesce** (`perf(devshard): keep the chat gzip window across flushes`, `#2095`). The first content token is flushed at once. Later tokens stay in the gzip window until `ChatGzipCoalesceBytes`. That cut is in the merge base. v7 did not edit `chat_gzip.go` after the base. This branch rewrote the sink for signatures, and a clean merge of `chat_gzip.go` keeps that rewrite, so the cut is gone. v7's later edit of the test (`#2309`) only passes the inference id into `parseSSEResponse`. The conflict is the test this branch removed, `TestChatFrameSink_GatewayUnpacksCoalescedStream`.
 
 **Decode bounds** (`fix(devshard): bound SSE response decoding and folding`, `#2309`, and the host-tx bound in `#2289` and `#2356`). Page and body sizes are checked before they are folded. `request_size.go` is the piece of that already on this merge, because session catch-up calls it.
 
 **Header time** (`devshard async header time`, `#2098`) is outside these five files. It is already in the merged host, user, and session config. Transport on this branch does not yet speak `ObservedTimeMs` on the client path that v7 added beside it.
 
-### Where that still conflicts
+### Merge plan for each transport conflict
 
-These are the differences between this branch's files and `520871645`. The working tree has this branch's side.
+Five files have conflict markers. The working tree still has this branch's side of each. Resolve them in this order: `client.go`, then `rpc_chat.go`, then `rpc_chat_test.go`, then `inference.go`, then `chat_gzip_test.go`. `chat_gzip.go` itself has no marker; the clean merge is this branch's signed sink, and the last plan puts the coalesce cut back into that file so the test can compile.
 
-**`transport/client.go`, the SSE read loop.** This branch calls `handleSSELine` for its old argument list and, on a blank line, `notifier.NoteEvent(event)` so the frame verifier counts tokens with the same event the executor signed. v7's `handleSSELine` returns an error and takes `pendingMeta` and `chunkedMeta`. Keep v7's call, including the error return, and keep `NoteEvent` after a line that finishes an event.
+#### `transport/client.go`
 
-**`transport/inference.go`, end of the file.** This branch adds `frameSigningSink` and `Server.startFrameSigning`, and calls it before the receipt so the first signature covers the stream from the first byte. v7 replaced `writeMempoolTail` with the budgeted chunked tail. Both functions stay. `startFrameSigning` is not a replacement for `writeMempoolTail`.
+One marker, inside `parseSSEResponse`, on the `handleSSELine` call. The rest of the function already combines.
 
-**`transport/rpc_chat.go`.** This branch's `parseChatStream` takes a `*ChatFrameVerifier` and wraps the gzip reader in `countingReader{frames: frames}`. v7's `parseChatStream` takes `inferenceID` and passes it to `parseSSEResponse`. The merged signature takes both, and the verifier is still attached only when the request names an allowed signer.
+Already combined above the marker, and it stays:
 
-**`transport/rpc_chat_test.go`.** `TestParseChatStream_ZeroFramesTruncated` calls the old `parseChatStream`. It follows whatever signature the merge of `rpc_chat.go` lands on.
+- The signature is v7's: `parseSSEResponse(ctx, inferenceID, r, stream, receiptHandler)`. The call in `Send` already passes `req.Nonce`.
+- Locals `pendingMeta`, `chunkedMeta`, and `mempool` (`sseMempoolRetention` keyed by `inferenceID`) stay. On EOF the stream is truncated when `!sawTerminator || pendingMeta`, so a meta event that said `More` and never finished is an error.
+- This branch's `event` buffer and the `NoteEvent` lookup on the reader stay. `event = append(event, raw...)` stays above the call.
+- `handleSSELine` below the loop is already v7's: it returns `error` and takes `pendingMeta`, `chunkedMeta`, and `mempool`. `countingReader` still has `frames *ChatFrameVerifier`, `Write` into the verifier, and `NoteEvent`.
 
-**`transport/chat_gzip.go` and `chat_gzip_test.go`.** Bring v7's coalesce cut and `TestChatFrameSink_GatewayUnpacksCoalescedStream` in beside this branch's signer. The signer still has to see one event at a time. Coalesce changes frame boundaries, not the event `NoteEvent` reports.
+Replace the marker with v7's call, then this branch's recount:
 
-The merged state root is `v7`, and `StartRequiresFloor` rejects an unstamped start. `TestRPCClient_Send*` in `rpc_chat_client_test.go` still sends `StartTx` with no floor, so those tests fail with `stamp is not the height-sync floor` until the helper seeds a floor the way v7's own chat tests do. That fixture update is part of wiring this transport onto v7, not a separate signature change.
+```go
+if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
+    return &result, err
+}
+if notifier != nil && line == "" && len(event) > len(raw) {
+    notifier.NoteEvent(event)
+    event = nil
+}
+```
+
+The `}` that sits just after the marker closes v7's `if`. `NoteEvent` goes after that `if` and before the stream-size check. A blank line is one SSE event, including a chunk of a split `devshard_meta`. The recount uses that event. Reassembly of the mempool stays inside `handleSSELine`.
+
+After this file compiles, every `parseSSEResponse` call needs the inference id. The auto-merged tests that v7 edited already pass `0`. `chat_frame_sign_test.go` is only on this branch, so its call is still the old arity: add `0` there too. A real inference passes `req.Nonce`, which is the id v7 stores on the retained tail.
+
+#### `transport/rpc_chat.go`
+
+Three markers, all the chat-frame verifier against the inference id. `chatFrameVerifier` is already outside the markers and stays. It still returns nil unless the request has a payload, `FrameSignerAllowed`, and a prompt hash.
+
+1. The call. Pass the nonce and the verifier:
+
+```go
+result, err := c.parseChatStream(ctx, req.Nonce, cs, stream, receiptHandler, c.chatFrameVerifier(req))
+```
+
+2. The signature and the reader. Take both parameters, and keep the verifier on the reader:
+
+```go
+func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse), frames *ChatFrameVerifier) (*host.HostResponse, error) {
+    r := &chatFrameReader{stream: stream, frames: frames}
+```
+
+3. The gzip wrapper and the SSE parse. Keep `frames` on `countingReader`, and pass `inferenceID` through:
+
+```go
+cr := &countingReader{r: gz, frames: frames}
+result, err := c.parseSSEResponse(ctx, inferenceID, cr, streamWriter, receiptHandler)
+```
+
+The block under that call already closes the verifier and stores `frames.Check()` on the result when `frames != nil`. Leave it. `chatFrameReader.frames` stays; the reader still feeds the verifier the gzip bytes it pulls from the Connect stream.
+
+#### `transport/rpc_chat_test.go`
+
+One marker, in `TestParseChatStream_ZeroFramesTruncated`. The call follows the signature from `rpc_chat.go`. The stream is nil, so there is no verifier:
+
+```go
+_, err := c.parseChatStream(context.Background(), 0, nil, io.Discard, nil, nil)
+```
+
+`0` is the inference id. The last `nil` is `*ChatFrameVerifier`. The assertion stays `require.ErrorIs(t, err, ErrSSEStreamTruncated)`.
+
+#### `transport/inference.go`
+
+One marker, at the end of the file. The two sides added different functions in the same place. The body above the marker already calls both: `s.startFrameSigning(w, req, resp)` before the receipt, and `writeMempoolTail(w, mempool, call.MempoolChunks)` for the tail. `InferenceCall.MempoolChunks` is already on the combined struct.
+
+Keep both definitions, each closed once. Delete the extra `}` that the marker left after v7's function, or `writeMempoolTail` will have one brace too many.
+
+- `frameSigningSink` and `Server.startFrameSigning` from this branch. Nil `ChatFrames` leaves the stream unsigned. A sink that can sign gets `SignFrames` with `NewChatFrameSigner` before the receipt, so the first signature covers the stream from the first byte.
+- `writeMempoolTail(w, mempoolTxs, chunks)` from v7. When `chunks` is set it keeps `sseTailBudget.transmissible`, then writes a `devshard_meta` for each `sseTailBudget.prefix` and sets `More` until the tail is sent.
+
+`startFrameSigning` does not replace `writeMempoolTail`. Signing covers the SSE bytes. The tail function only decides how that mempool is split across meta events.
+
+#### `transport/chat_gzip_test.go`
+
+One marker. This branch's side is empty: the rewrite of the sink deleted `TestChatFrameSink_GatewayUnpacksCoalescedStream`. v7's side is that test, with `parseSSEResponse` given an inference id of `0`. The helpers it uses (`gzipConcat`, `vllmTokenEvent`, `gatewayStream`, `relaySSELines`, `withChatGzipCoalesce`) already sit outside the marker in the combined test file.
+
+The test does not compile on the combined `chat_gzip.go`. That file has no marker and the clean merge is this branch's signed sink. `ChatGzipCoalesceBytes`, `SetChatGzipCoalesce`, `chatGzipCut`, `oweFirstToken`, and `firstTokenReady` are absent. v7 did not change `chat_gzip.go` after the merge base; this branch replaced the ancestor's unsigned flush.
+
+Put the cut back on the unsigned path, and keep the test.
+
+- Restore `ChatGzipCoalesceBytes = 1024`, `SetChatGzipCoalesce`, and `chatGzipCut`. The live cut defaults to 0, which flushes every finished SSE event. v7's production code never calls `SetChatGzipCoalesce`; only this test does, via `withChatGzipCoalesce`.
+- On the unsigned `FlushErr`, keep the ancestor's rule: after `FlushNow` (the receipt), the next finished event leaves immediately; later finished events stay in the gzip window until `chatGzipCut()` uncompressed bytes, or until `chatGzipCoalesceMax`.
+- The signed path stays on `chunkTarget` and `SignEvery`. `SignFrames` still sees one finished event at a time. A larger gzip frame is several events in one chunk. It changes where the bytes are cut, and the event `NoteEvent` reports is still that one event.
+
+Then take v7's test as the body of the marker. Its `parseSSEResponse` call already passes `0`. `TestChatFrameSink_GatewayUnpacksPerTokenStream` in the same file already passes `0` as well; leave that call.
+
+### Fixture after the wiring
+
+The merged state root is `v7`, and `StartRequiresFloor` rejects an unstamped start. `TestRPCClient_Send*` in `rpc_chat_client_test.go` still sends `StartTx` with no floor. v7's transport `TestMain` (`ssrf_guard_test.go`) pins the fixture protocol to `v6` for the whole package, which is how those tests start. A test that builds the state machine at `v7` has to seed a floor first.

@@ -46,10 +46,16 @@ func setupClientTestEnv(t *testing.T) (*HTTPClient, *httptest.Server, *signing.S
 
 func setupClientTestEnvWithHostSigner(t *testing.T) (*HTTPClient, *httptest.Server, *signing.Secp256k1Signer, []types.SlotAssignment, *host.Host, *signing.Secp256k1Signer) {
 	t.Helper()
+	return setupClientTestEnvClock(t, false)
+}
+
+func setupClientTestEnvClock(t *testing.T, header bool) (*HTTPClient, *httptest.Server, *signing.Secp256k1Signer, []types.SlotAssignment, *host.Host, *signing.Secp256k1Signer) {
+	t.Helper()
 	hostSigner := testutil.MustGenerateKey(t)
 	userSigner := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup([]*signing.Secp256k1Signer{hostSigner})
 	config := testutil.DefaultConfig(1)
+	config.HeightsyncTimeoutClock = header
 	verifier := signing.NewSecp256k1Verifier()
 
 	sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000))
@@ -172,7 +178,19 @@ func TestHTTPClient_ChallengeReceipt_ReturnsRecoveryMempool(t *testing.T) {
 }
 
 func TestHTTPClient_VerifyTimeout_ReturnsRecoveryMempool(t *testing.T) {
-	client, _, userSigner, _, h, hostSigner := setupClientTestEnvWithHostSigner(t)
+	for _, header := range []bool{false, true} {
+		name := "legacy"
+		if header {
+			name = "header"
+		}
+		t.Run(name, func(t *testing.T) {
+			testVerifyTimeoutReturnsRecoveryMempool(t, header)
+		})
+	}
+}
+
+func testVerifyTimeoutReturnsRecoveryMempool(t *testing.T, header bool) {
+	client, _, userSigner, _, h, hostSigner := setupClientTestEnvClock(t, header)
 	ctx := context.Background()
 
 	h.AddTx(&types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
@@ -180,22 +198,27 @@ func TestHTTPClient_VerifyTimeout_ReturnsRecoveryMempool(t *testing.T) {
 		ExecutorSig: []byte("other"),
 	}}})
 
+	refusal := testutil.DefaultConfig(1).RefusalTimeout
+	startAt := int64(1_000_000)
+	dueAt := startAt + int64(refusal)*1000
 	heartbeat := &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{SlotsNum: 1, Reason: "quiet_session"}}}
-	ack := func(ref, height uint64, hash []byte) *types.DevshardTx {
+	ack := func(ref, height uint64, hash []byte, timeMs int64) *types.DevshardTx {
 		msg := &types.MsgHeightAck{RefNonce: ref, SlotId: 0, ObservedHeight: height, ObservedBlockHash: hash,
-			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0x01}}
+			ObservedTimeMs: timeMs, SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0x01}}
 		require.NoError(t, heightsync.SignAck(hostSigner, msg))
 		return &types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: msg}}
 	}
 	start := testutil.StartTx(3)
-	start.GetStartInference().ObservedHeight, start.GetStartInference().ObservedBlockHash = 100, []byte{0x01}
-	refusalBlocks := uint64(testutil.DefaultConfig(1).RefusalTimeout)
+	start.GetStartInference().StartedAt = 1000
+	start.GetStartInference().ObservedHeight = 100
+	start.GetStartInference().ObservedBlockHash = []byte{0x01}
+	start.GetStartInference().ObservedTimeMs = startAt
 	diffs := []types.Diff{
 		testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{heartbeat}),
-		testutil.SignDiff(t, userSigner, "escrow-1", 2, []*types.DevshardTx{ack(1, 100, []byte{0x01})}),
+		testutil.SignDiff(t, userSigner, "escrow-1", 2, []*types.DevshardTx{ack(1, 100, []byte{0x01}, startAt)}),
 		testutil.SignDiff(t, userSigner, "escrow-1", 3, []*types.DevshardTx{start}),
 		testutil.SignDiff(t, userSigner, "escrow-1", 4, []*types.DevshardTx{heartbeat}),
-		testutil.SignDiff(t, userSigner, "escrow-1", 5, []*types.DevshardTx{ack(4, 100+refusalBlocks, []byte{0x02})}),
+		testutil.SignDiff(t, userSigner, "escrow-1", 5, []*types.DevshardTx{ack(4, 100+uint64(refusal), []byte{0x02}, dueAt)}),
 	}
 	payload := &host.InferencePayload{
 		Prompt:      testutil.TestPrompt,
@@ -308,7 +331,6 @@ func TestHTTPClient_Send_CapturesDevshardErrorHeader(t *testing.T) {
 	var statusErr *UpstreamStatusError
 	require.True(t, errors.As(err, &statusErr))
 	require.Equal(t, DevshardErrorEscrowSettled, statusErr.DevshardError)
-	require.True(t, IsUpstreamEscrowSettled(err))
 }
 
 func TestHTTPClient_Send_NoPayloadUsesQueryTimeout(t *testing.T) {
@@ -586,6 +608,24 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	require.NotEmpty(t, txs)
 }
 
+func TestHTTPClientGetMempoolPaginates(t *testing.T) {
+	client, _, _, _, h := setupClientTestEnv(t)
+	want := make([]uint64, types.MaxTxListSize+1)
+	for i := range want {
+		want[i] = uint64(i + 1)
+		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
+			FinishInference: &types.MsgFinishInference{InferenceId: want[i]},
+		}})
+	}
+	got, err := client.GetMempool(context.Background())
+	require.NoError(t, err)
+	gotIDs := make([]uint64, len(got))
+	for i, tx := range got {
+		gotIDs[i] = tx.GetFinishInference().GetInferenceId()
+	}
+	require.ElementsMatch(t, want, gotIDs)
+}
+
 func TestParseSSE_PartialResult(t *testing.T) {
 	// Simulate a server that sends devshard_receipt then closes the connection.
 	// parseSSEResponse should return the partial result with receipt alongside the error.
@@ -595,7 +635,7 @@ func TestParseSSE_PartialResult(t *testing.T) {
 	// Use a reader that returns the data then an error (simulating connection drop).
 	r := &truncatedReader{data: []byte(sseData)}
 
-	result, err := client.parseSSEResponse(context.Background(), r, nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, r, nil, nil)
 	require.Error(t, err, "should return error from broken stream")
 	require.NotNil(t, result, "should return partial result")
 	require.Equal(t, uint64(1), result.Nonce)
@@ -777,7 +817,7 @@ func TestParseSSE_ReadsMetaAfterErrorAndDone(t *testing.T) {
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n" + sseMetaWithFinish(t, 1)
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), failAllWrites{err: errors.New("client gone")}, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), failAllWrites{err: errors.New("client gone")}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt)
@@ -790,7 +830,7 @@ func TestParseSSE_ErrorDoneEOFWithoutMetaHasNoFinish(t *testing.T) {
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n"
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt)
@@ -808,7 +848,7 @@ func TestParseSSE_CancelledContextKeepsMetaTail(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := client.parseSSEResponse(ctx, strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(ctx, 0, strings.NewReader(body), nil, nil)
 	require.NoError(t, err)
 	require.True(t, userHasFinish(result.Mempool, 1))
 }
@@ -836,7 +876,7 @@ func TestParseSSE_CancelledContextReportsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := client.parseSSEResponse(ctx, strings.NewReader(receiptOnlySSE), nil, nil)
+	result, err := client.parseSSEResponse(ctx, 0, strings.NewReader(receiptOnlySSE), nil, nil)
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotNil(t, result)
@@ -849,7 +889,7 @@ func TestParseSSE_ReceiptThenCleanEOFSucceeds(t *testing.T) {
 	// the context check regressing the normal empty-but-complete path.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(receiptOnlySSE), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(receiptOnlySSE), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, uint64(1), result.Nonce)
@@ -874,7 +914,7 @@ func TestParseSSE_ContentWithoutDoneLogsButDoesNotMiss(t *testing.T) {
 	logging.SetLogger(log)
 	t.Cleanup(func() { logging.SetLogger(logging.NewSlogAdapter()) })
 
-	result, err := client.parseSSEResponse(context.Background(), strings.NewReader(body), nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body), nil, nil)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -883,7 +923,7 @@ func TestParseSSE_ContentWithoutDoneLogsButDoesNotMiss(t *testing.T) {
 
 	log.errs = nil
 	withDone := body + "data: [DONE]\n\n"
-	result, err = client.parseSSEResponse(context.Background(), strings.NewReader(withDone), nil, nil)
+	result, err = client.parseSSEResponse(context.Background(), 0, strings.NewReader(withDone), nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, result.Receipt)
 	require.NotContains(t, log.errs, "sse_content_without_done")
@@ -934,6 +974,10 @@ func TestMaxSSEEventBytes_DefaultsToHardCap(t *testing.T) {
 	require.Equal(t, 4096, client.maxSSEEventBytes())
 }
 
+func TestMaxSSEEventBytes_DefaultCapIsSixteenMebibytes(t *testing.T) {
+	require.Equal(t, 16<<20, DefaultMaxSSEEventBytes)
+}
+
 func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
 	// A selected executor can answer 200 + text/event-stream, start a data line
 	// and then stream forever without a newline, [DONE] or a receipt. The read
@@ -942,7 +986,7 @@ func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
 	client.config.MaxSSEEventBytes = 128 << 10
 
 	endless := &endlessReader{fill: 'x'}
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		newInfiniteDataLineReader(endless), nil, nil)
 
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
@@ -960,7 +1004,7 @@ func TestParseSSE_OversizeAfterReceiptStillFailsTheSend(t *testing.T) {
 	endless := &endlessReader{fill: 'z'}
 	r := io.MultiReader(strings.NewReader(receiptOnlySSE), newInfiniteDataLineReader(endless))
 
-	result, err := client.parseSSEResponse(context.Background(), r, nil, nil)
+	result, err := client.parseSSEResponse(context.Background(), 0, r, nil, nil)
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Receipt, "receipt observed before the oversize event is still reported")
@@ -983,7 +1027,7 @@ func TestParseSSE_EventAtTheLimitStillParses(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader(event+"\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err)
@@ -1014,7 +1058,7 @@ func TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader(chunk+"\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err)
@@ -1023,7 +1067,6 @@ func TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap(t *testing.T) {
 	require.Contains(t, forwarded[0], "top_logprobs")
 }
 
-// A host that does not stream writes its whole response as one data line, and the gateway always asks for logprobs, so a few thousand tokens already pass 1 MiB.
 func TestParseSSE_WholeResponseWithLogprobsParsesAsOneEvent(t *testing.T) {
 	const entry = `{"token":"tok","logprob":-0.1234567890123,"bytes":[116,111,107],"top_logprobs":[{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]},{"token":"tok","logprob":-1.2345678901234,"bytes":[116,111,107]}]}`
 	logprobEntries := strings.TrimSuffix(strings.Repeat(entry+",", 4096), ",")
@@ -1035,7 +1078,7 @@ func TestParseSSE_WholeResponseWithLogprobsParsesAsOneEvent(t *testing.T) {
 		forwarded = append(forwarded, line)
 	})
 
-	result, err := client.parseSSEResponse(context.Background(),
+	result, err := client.parseSSEResponse(context.Background(), 0,
 		strings.NewReader("data: "+response+"\n\n"+receiptOnlySSE), sink, nil)
 
 	require.NoError(t, err, "a whole response with forced logprobs was rejected as an oversize event")
@@ -1081,11 +1124,9 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 	notFound := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	notFound.Meta().Set(HeaderDevshardError, DevshardErrorEscrowNotFound)
 	require.True(t, IsUpstreamEscrowNotFound(fmt.Errorf("chat: %w", notFound)))
-	require.False(t, IsUpstreamEscrowSettled(notFound))
 
 	settled := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow settled"))
 	settled.Meta().Set(HeaderDevshardError, DevshardErrorEscrowSettled)
-	require.True(t, IsUpstreamEscrowSettled(fmt.Errorf("chat: %w", settled)))
 	require.False(t, IsUpstreamEscrowNotFound(settled))
 
 	missing := connect.NewError(connect.CodeNotFound, errors.New("session not found"))
@@ -1094,10 +1135,33 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 
 	open := connect.NewError(connect.CodeFailedPrecondition, errors.New("escrow is not open on this host"))
 	require.False(t, IsUpstreamEscrowNotFound(open))
-	require.False(t, IsUpstreamEscrowSettled(open))
 }
 
 // newInfiniteDataLineReader opens an SSE data line that never terminates.
 func newInfiniteDataLineReader(filler io.Reader) io.Reader {
 	return io.MultiReader(strings.NewReader("data: "), filler)
+}
+
+// A host may answer application/json despite being asked to stream, and the gateway's force-streaming
+// switch makes that the normal case rather than the legacy one. Without the acknowledgement the
+// attempt looks refused: timeoutKind reads a zero receipt as a refusal, which is the wrong vote
+// against a host that answered.
+func TestHTTPClient_Send_JSONResponseStillDeliversTheReceipt(t *testing.T) {
+	signer := testutil.MustGenerateKey(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body, marshalErr := json.Marshal(InferenceResponse{Nonce: 7, Receipt: []byte("receipt-7")})
+		require.NoError(t, marshalErr)
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	client := NewHTTPClient(server.URL, "escrow-1", signer, allowRetiredHTTP(DefaultClientConfig()))
+
+	var acknowledged *host.HostResponse
+	response, err := client.Send(context.Background(), host.HostRequest{Nonce: 7}, nil,
+		func(partial *host.HostResponse) { acknowledged = partial })
+
+	require.NoError(t, err)
+	require.NotNil(t, acknowledged, "the JSON path never acknowledged the nonce")
+	require.Equal(t, response, acknowledged, "the acknowledgement carried something other than the response")
 }

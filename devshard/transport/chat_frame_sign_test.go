@@ -1065,7 +1065,7 @@ func TestChatFrameVerifier_NonJSONCountsAsAContentToken(t *testing.T) {
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
 	v.Frame(sig, n, 0, testChunkTime)
 	cr := &countingReader{r: strings.NewReader(body), frames: v}
-	_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), cr, io.Discard, nil)
+	_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), 0, cr, io.Discard, nil)
 	require.NoError(t, err)
 	v.Close()
 	check := v.Check()

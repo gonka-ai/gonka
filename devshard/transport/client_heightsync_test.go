@@ -210,7 +210,7 @@ func TestHTTPClient_ParseSSE_InboundHeightSyncAudit(t *testing.T) {
 	}
 	sse := `data: {"devshard_receipt":{"state_sig":"c2ln","state_hash":"aGFzaA==","nonce":1,"receipt":"cmVjZWlwdA==","confirmed_at":1000},"height_sync":{"proof_type":"height-anchor-v1","mainnet_height":99,"mainnet_block_hash_hex":"aabb","timestamp_unix_ms":1,"direction":"response"}}` + "\n\n"
 
-	res, err := client.parseSSEResponse(context.Background(), strings.NewReader(sse), nil, nil)
+	res, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(sse), nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), res.Nonce)
 

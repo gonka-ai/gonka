@@ -3,6 +3,7 @@ package transport_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/host"
 	"devshard/internal/testutil"
@@ -332,6 +334,40 @@ func TestRPCClient_SendGzipsRequestAndKeepsFramesSingleGzip(t *testing.T) {
 	require.Equal(t, "gzip", obs.requestEncoding(chat), "the prompt envelope must be gzipped on the wire")
 	require.Equal(t, "gzip", obs.responseEncoding(chat),
 		"negotiation still names gzip; ChatFrames carry the application gzip stream")
+}
+
+func TestRPCClient_CatchUpChecksTheSignedEnvelopeSize(t *testing.T) {
+	hostAddr := testutil.MustGenerateKey(t).Address()
+	peer := testutil.MustGenerateKey(t)
+	obs := newWireObserver()
+	srv, _ := startPeerRPCServerObserved(t, hostAddr, rpcserver.PeerAuthConfig{Heartbeat: time.Hour}, chatLookup{core: silentChatCore{}}, obs)
+	pc := newTestPeerConn(t, srv, hostAddr, peer, transport.PeerConnConfig{})
+	pc.Start()
+	waitPeerReady(t, pc)
+	const escrowID = "escrow-1"
+	rpc := transport.NewRPCClient(transport.NewHTTPClient(srv.URL, escrowID, peer), pc, transport.ParseRPCEndpoints(transport.EndpointChat))
+
+	req := host.HostRequest{Nonce: 1, Diffs: []types.Diff{{Nonce: 1, UserSig: make([]byte, 3)}}}
+	encode := func() []byte {
+		t.Helper()
+		wire, err := transport.HostRequestToJSON(req)
+		require.NoError(t, err)
+		body, err := json.Marshal(wire)
+		require.NoError(t, err)
+		return body
+	}
+	const limit = int(transport.DefaultMaxBodySize)
+	baseSize := len(encode())
+	req.Diffs[0].UserSig = make([]byte, 3+(limit-32-baseSize)/4*3)
+	body := encode()
+	require.Less(t, len(body), limit)
+	envelope, err := transport.SignEnvelope(peer, escrowID, body, time.Now().Unix())
+	require.NoError(t, err)
+	require.Greater(t, proto.Size(envelope), limit)
+
+	_, err = rpc.Send(t.Context(), req, nil, nil)
+	require.ErrorIs(t, err, transport.ErrHostRequestTooLarge)
+	require.Empty(t, obs.requestContentType(rpcpbconnect.SessionServiceChatProcedure))
 }
 
 func TestRPCClient_SendHonorsInferenceTimeout(t *testing.T) {

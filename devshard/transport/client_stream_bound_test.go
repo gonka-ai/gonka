@@ -36,7 +36,7 @@ func TestParseSSE_StreamPastTheTotalBoundAborts(t *testing.T) {
 	stream := sseFrames(8, 64) + sseTerminator
 	client := streamBoundClient(int64(len(stream)) - 1)
 
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(stream), nil, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(stream), nil, nil)
 
 	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 }
@@ -45,7 +45,7 @@ func TestParseSSE_StreamAtTheTotalBoundCompletes(t *testing.T) {
 	stream := sseFrames(8, 64) + sseTerminator
 	client := streamBoundClient(int64(len(stream)))
 
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(stream), nil, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(stream), nil, nil)
 
 	require.NoError(t, err, "a stream that lands exactly on the bound is within it")
 }
@@ -56,7 +56,7 @@ func TestParseSSE_StreamDeliversTheLineThatCrossesTheBound(t *testing.T) {
 	client := streamBoundClient(int64(len(frames)))
 	var forwarded bytes.Buffer
 
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(frames+sseTerminator), &forwarded, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(frames+sseTerminator), &forwarded, nil)
 
 	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 	require.Contains(t, forwarded.String(), "[DONE]",
@@ -67,7 +67,7 @@ func TestParseSSE_StreamDeliversTheLineThatCrossesTheBound(t *testing.T) {
 func TestParseSSE_UnexpectedEOFIsATruncatedStream(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 
-	_, err := client.parseSSEResponse(context.Background(),
+	_, err := client.parseSSEResponse(context.Background(), 0,
 		&truncatedReader{data: []byte("data: {\"choices\":[]}\n\n")}, nil, nil)
 
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
@@ -89,7 +89,7 @@ func (r *resetReader) Read(p []byte) (int, error) {
 func TestParseSSE_NonEOFErrorKeepsItsOwnName(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 
-	_, err := client.parseSSEResponse(context.Background(),
+	_, err := client.parseSSEResponse(context.Background(), 0,
 		&resetReader{remaining: "data: {\"choices\":[]}\n\n"}, nil, nil)
 
 	require.Error(t, err)
@@ -104,7 +104,7 @@ func TestParseSSE_CancelledStreamWithMetaBlamesTheCaller(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := client.parseSSEResponse(ctx, &truncatedReader{data: []byte(body)}, nil, nil)
+	result, err := client.parseSSEResponse(ctx, 0, &truncatedReader{data: []byte(body)}, nil, nil)
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, userHasFinish(result.Mempool, 1), "the artifact the host did send must survive")
