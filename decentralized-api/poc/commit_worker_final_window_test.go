@@ -88,7 +88,7 @@ func TestCommitWorker_FinalWindowSplitsPendingBatchAndRetriesUntilDeadline(t *te
 		for _, sub := range r.submissions[n-2:] {
 			require.Len(t, sub.entries, 1)
 			require.Equal(t, h, sub.height)
-			require.Equal(t, uint64(250), sub.timeout)
+			require.Equal(t, uint64(h+1), sub.timeout, "a late commit must not land beside the next block's commit")
 			require.Equal(t, uint32(1), sub.entries[0].Count)
 		}
 		for _, queryHeight := range q.queryHeights {
@@ -121,7 +121,7 @@ func TestCommitWorker_FinalWindowFailuresDoNotBlockOtherModels(t *testing.T) {
 			w.tick()
 			b := commitKey{100, "model-b"}
 			require.Equal(t, int64(247), w.pending[b].submittedHeight)
-			require.Equal(t, uint64(250), w.pending[b].timeoutHeight)
+			require.Equal(t, uint64(248), w.pending[b].timeoutHeight)
 			require.Equal(t, "model-b", r.submissions[len(r.submissions)-1].entries[0].ModelId)
 			before := len(r.submissions)
 			w.tick()

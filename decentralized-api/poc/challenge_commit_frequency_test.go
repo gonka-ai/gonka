@@ -127,7 +127,7 @@ func TestChallengeCommitFinalWindowRetriesPendingBatchSeparately(t *testing.T) {
 		require.Len(t, r.submissions, 1+2*int(h-1995))
 		for _, sub := range r.submissions[len(r.submissions)-2:] {
 			require.Len(t, sub.entries, 1)
-			require.Equal(t, uint64(1999), sub.timeout)
+			require.Equal(t, uint64(h+1), sub.timeout)
 			require.Equal(t, h, sub.height)
 		}
 		require.Equal(t, uint32(103), w.challengeLastCommitted[commitKey{500, "a"}].count)
