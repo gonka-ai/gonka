@@ -401,6 +401,21 @@ func TestChatCompletions_StreamLogprobTokensAreNumericIDs(t *testing.T) {
 		"streamed logprobs must be token IDs: %+v", enforced)
 }
 
+// readDataLine returns the next SSE data line, skipping the blank line between events.
+func readDataLine(t *testing.T, scanner *bufio.Scanner, which string) string {
+	t.Helper()
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		require.Truef(t, strings.HasPrefix(line, "data: "), "%s line = %q, want a data line", which, line)
+		return line
+	}
+	t.Fatalf("stream ended before the %s data line: %v", which, scanner.Err())
+	return ""
+}
+
 func requireNumericTokenID(t *testing.T, raw any) {
 	t.Helper()
 	s, ok := raw.(string)
@@ -425,8 +440,8 @@ func TestChatCompletions_StreamPauseCanBeReleased(t *testing.T) {
 	defer resp.Body.Close()
 
 	scanner := bufio.NewScanner(resp.Body)
-	require.True(t, scanner.Scan(), "stream did not publish its first chunk")
-	require.True(t, strings.HasPrefix(scanner.Text(), "data: "))
+	readDataLine(t, scanner, "first")
+	readDataLine(t, scanner, "second")
 	done := make(chan error, 1)
 	go func() {
 		for scanner.Scan() {
@@ -467,8 +482,8 @@ func TestChatCompletions_StreamPauseCanBeRearmed(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		scanner := bufio.NewScanner(resp.Body)
-		require.True(t, scanner.Scan(), "stream did not publish its first chunk")
-		require.True(t, strings.HasPrefix(scanner.Text(), "data: "))
+		readDataLine(t, scanner, "first")
+		readDataLine(t, scanner, "second")
 		done := make(chan error, 1)
 		go func() {
 			for scanner.Scan() {

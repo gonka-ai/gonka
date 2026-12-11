@@ -522,7 +522,8 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	// suffix still in ev, so the body counts as sent even when rest is the
 	// blank line alone.
 	folded := s.folded.active
-	kind := s.takeEventKind(ev)
+	class := s.takeEventClass(ev)
+	kind := class.kind
 	sent := already > 0 || folded
 	switch kind {
 	case sseContent:
@@ -544,7 +545,11 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		s.finishHeld = append(s.finishHeld, ev...)
 		return nil
 	case sseTerminal:
-		if s.pending == 0 && s.openTokens == 0 && len(s.finishHeld) == 0 && !sent {
+		// A lone terminal on a stream that has sent nothing is not a frame.
+		// [DONE] is forwarded only when that event is in the stream and a
+		// chunk has already left. An interrupted stream has no [DONE], so
+		// none is emitted.
+		if s.pending == 0 && s.openTokens == 0 && len(s.finishHeld) == 0 && !sent && (s.chunksSent == 0 || !class.done) {
 			return nil
 		}
 		if err := s.commitFinish(); err != nil {
@@ -564,22 +569,22 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	}
 }
 
-// takeEventKind classifies a finished event. Lines released past the scan cap
+// takeEventClass classifies a finished event. Lines released past the scan cap
 // are already in s.folded; ev is the suffix that was still buffered, including
 // the blank line.
-func (s *ChatFrameSink) takeEventKind(ev []byte) sseKind {
+func (s *ChatFrameSink) takeEventClass(ev []byte) sseClass {
 	f := s.folded
 	s.folded = sseFold{}
 	if !f.active {
-		return classifySSE(ev)
+		return scanSSE(ev)
 	}
 	for _, line := range strings.Split(string(ev), "\n") {
 		f = foldSSELine(f, line)
 		if f.stop {
-			return f.class.kind
+			return f.class
 		}
 	}
-	return f.resolved().kind
+	return f.resolved()
 }
 
 // commitFinish writes the held finish_reason event into the open tail.

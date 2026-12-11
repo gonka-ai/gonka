@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,9 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"common/completionapi"
+
+	"devshard/gatewayprotocol/streamevidence"
 	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/signing"
@@ -366,6 +370,42 @@ func TestChatFrameSink_DoneWithoutContentSendsNothing(t *testing.T) {
 	_, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 5, SignEvery: 13}, 0, true)
 	require.Empty(t, contentChunks(t, frames))
 	require.Zero(t, signedCount(sentOnly(frames)))
+}
+
+// The executor writes a role line, an error, and [DONE] as separate flushes.
+// The error flush seals its chunk, so [DONE] arrives against an empty buffer.
+// It is forwarded only because that event is in the stream.
+func TestChatFrameSink_DoneAfterAFlushedErrorIsForwarded(t *testing.T) {
+	for _, separate := range []bool{true, false} {
+		name := "one write"
+		if separate {
+			name = "separate flushes"
+		}
+		t.Run(name, func(t *testing.T) {
+			processor, lines := errorMissForwardedLines(t, true)
+			key, frames := driveForwardedLines(t, lines, separate)
+			assertErrorThenDone(t, key, frames)
+			assertServedHash(t, processor, frames)
+		})
+	}
+}
+
+// An interrupted refusal ends on the error. Close must not add [DONE].
+func TestChatFrameSink_InterruptedErrorDoesNotInventDone(t *testing.T) {
+	for _, separate := range []bool{true, false} {
+		name := "one write"
+		if separate {
+			name = "separate flushes"
+		}
+		t.Run(name, func(t *testing.T) {
+			processor, lines := errorMissForwardedLines(t, false)
+			_, frames := driveForwardedLines(t, lines, separate)
+			text := inflateSent(t, sentOnly(frames))
+			require.Contains(t, text, "engine core refused after the role chunk")
+			require.NotContains(t, text, "[DONE]")
+			assertServedHash(t, processor, frames)
+		})
+	}
 }
 
 // One flush may carry the answer and [DONE] together. Each finished event is
@@ -1324,6 +1364,80 @@ func driveTokens(t *testing.T, schedule *host.ChatFrameSchedule, n int, done boo
 	}
 	require.NoError(t, sink.Close())
 	return key, frames
+}
+
+func errorMissForwardedLines(t *testing.T, done bool) (*completionapi.ExecutorResponseProcessor, []string) {
+	t.Helper()
+	processor := completionapi.NewExecutorResponseProcessor("devshard-escrow-1-1", false)
+	processor.SetLogprobsOptimization(nil, true)
+	raw := []string{
+		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","prompt_token_ids":[11,22],"choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":null}],"usage":{"prompt_tokens":80,"completion_tokens":0}}`,
+		`data: {"error":{"code":500,"message":"engine core refused after the role chunk","type":"InternalServerError"},"id":"seed"}`,
+	}
+	if done {
+		raw = append(raw, "data: [DONE]")
+	}
+	lines := make([]string, 0, len(raw))
+	for _, event := range raw {
+		forwarded, err := processor.ProcessStreamedResponse(event)
+		require.NoError(t, err)
+		lines = append(lines, forwarded)
+	}
+	return processor, lines
+}
+
+func driveForwardedLines(t *testing.T, lines []string, separate bool) (*signing.Secp256k1Signer, []scheduleFrame) {
+	t.Helper()
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, key, &frames)
+	if separate {
+		for _, line := range lines {
+			require.NoError(t, relaySSELines(line+"\n\n", sink))
+		}
+	} else {
+		var body strings.Builder
+		for _, line := range lines {
+			body.WriteString(line)
+			body.WriteString("\n\n")
+		}
+		_, err := sink.Write([]byte(body.String()))
+		require.NoError(t, err)
+	}
+	require.NoError(t, sink.Close())
+	return key, frames
+}
+
+func assertErrorThenDone(t *testing.T, key *signing.Secp256k1Signer, frames []scheduleFrame) {
+	t.Helper()
+	chunks := contentChunks(t, frames)
+	require.GreaterOrEqual(t, len(chunks), 2)
+	require.Contains(t, chunks[0].text, "engine core refused after the role chunk")
+	require.NotContains(t, chunks[0].text, "[DONE]")
+	require.NotEmpty(t, chunks[0].frame.sig)
+	require.Zero(t, chunks[0].frame.tokens)
+	require.Equal(t, "data: [DONE]\n\n", chunks[1].text)
+	require.NotEmpty(t, chunks[1].frame.sig)
+	require.Zero(t, chunks[1].frame.tokens)
+	if len(frames) > chunks[1].end+1 {
+		last := frames[len(frames)-1]
+		require.Empty(t, last.sig)
+		require.Equal(t, chunks[1].frame.streamBytes, last.streamBytes)
+	}
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.Equal(t, uint64(2), check.Signed)
+	require.False(t, check.DoneWithoutFinish)
+}
+
+func assertServedHash(t *testing.T, processor *completionapi.ExecutorResponseProcessor, frames []scheduleFrame) {
+	t.Helper()
+	served, err := processor.GetServedHash()
+	require.NoError(t, err)
+	payload, err := streamevidence.Payload(streamevidence.DataLines([]byte(inflateSent(t, sentOnly(frames)))))
+	require.NoError(t, err)
+	sum := sha256.Sum256(payload)
+	require.Equal(t, served[:], sum[:], "the gateway payload must match the served hash")
 }
 
 func sentOnly(frames []scheduleFrame) []sentFrame {

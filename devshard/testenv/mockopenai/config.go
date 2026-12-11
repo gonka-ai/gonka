@@ -59,7 +59,10 @@ type FaultConfig struct {
 	PartialStream         bool   // omit final chunk + [DONE]
 	SSEErrorMessage       string // if set: HTTP 200 stream with OpenAI/vLLM error event + [DONE]
 	StreamChunkDelay      time.Duration
-	PauseStream           bool // pause after first content chunk until testenv release
+	// PauseStream holds the stream after two content tokens until testenv release.
+	// A signed host forwards the first token only when the next one arrives, so
+	// pausing after one token never produces a chunk the client can see.
+	PauseStream bool
 	// StreamErrorEnvelope returns HTTP 200 text/event-stream with an OpenAI
 	// error envelope and [DONE], matching vLLM EngineCore failures. Distinct
 	// from HTTPStatus >= 400, which is a JSON 5xx with no Finish.
