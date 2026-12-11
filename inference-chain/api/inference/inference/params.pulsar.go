@@ -36,6 +36,7 @@ var (
 	fd_Params_maintenance_params           protoreflect.FieldDescriptor
 	fd_Params_poc_challenge_params         protoreflect.FieldDescriptor
 	fd_Params_epoch_validation_params      protoreflect.FieldDescriptor
+	fd_Params_tx_admission_params          protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -60,6 +61,7 @@ func init() {
 	fd_Params_maintenance_params = md_Params.Fields().ByName("maintenance_params")
 	fd_Params_poc_challenge_params = md_Params.Fields().ByName("poc_challenge_params")
 	fd_Params_epoch_validation_params = md_Params.Fields().ByName("epoch_validation_params")
+	fd_Params_tx_admission_params = md_Params.Fields().ByName("tx_admission_params")
 }
 
 var _ protoreflect.Message = (*fastReflection_Params)(nil)
@@ -241,6 +243,12 @@ func (x *fastReflection_Params) Range(f func(protoreflect.FieldDescriptor, proto
 			return
 		}
 	}
+	if x.TxAdmissionParams != nil {
+		value := protoreflect.ValueOfMessage(x.TxAdmissionParams.ProtoReflect())
+		if !f(fd_Params_tx_admission_params, value) {
+			return
+		}
+	}
 }
 
 // Has reports whether a field is populated.
@@ -294,6 +302,8 @@ func (x *fastReflection_Params) Has(fd protoreflect.FieldDescriptor) bool {
 		return x.PocChallengeParams != nil
 	case "inference.inference.Params.epoch_validation_params":
 		return x.EpochValidationParams != nil
+	case "inference.inference.Params.tx_admission_params":
+		return x.TxAdmissionParams != nil
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Params"))
@@ -348,6 +358,8 @@ func (x *fastReflection_Params) Clear(fd protoreflect.FieldDescriptor) {
 		x.PocChallengeParams = nil
 	case "inference.inference.Params.epoch_validation_params":
 		x.EpochValidationParams = nil
+	case "inference.inference.Params.tx_admission_params":
+		x.TxAdmissionParams = nil
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Params"))
@@ -421,6 +433,9 @@ func (x *fastReflection_Params) Get(descriptor protoreflect.FieldDescriptor) pro
 	case "inference.inference.Params.epoch_validation_params":
 		value := x.EpochValidationParams
 		return protoreflect.ValueOfMessage(value.ProtoReflect())
+	case "inference.inference.Params.tx_admission_params":
+		value := x.TxAdmissionParams
+		return protoreflect.ValueOfMessage(value.ProtoReflect())
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Params"))
@@ -479,6 +494,8 @@ func (x *fastReflection_Params) Set(fd protoreflect.FieldDescriptor, value proto
 		x.PocChallengeParams = value.Message().Interface().(*PoCChallengeParams)
 	case "inference.inference.Params.epoch_validation_params":
 		x.EpochValidationParams = value.Message().Interface().(*EpochValidationParams)
+	case "inference.inference.Params.tx_admission_params":
+		x.TxAdmissionParams = value.Message().Interface().(*TxAdmissionParams)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Params"))
@@ -594,6 +611,11 @@ func (x *fastReflection_Params) Mutable(fd protoreflect.FieldDescriptor) protore
 			x.EpochValidationParams = new(EpochValidationParams)
 		}
 		return protoreflect.ValueOfMessage(x.EpochValidationParams.ProtoReflect())
+	case "inference.inference.Params.tx_admission_params":
+		if x.TxAdmissionParams == nil {
+			x.TxAdmissionParams = new(TxAdmissionParams)
+		}
+		return protoreflect.ValueOfMessage(x.TxAdmissionParams.ProtoReflect())
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Params"))
@@ -663,6 +685,9 @@ func (x *fastReflection_Params) NewField(fd protoreflect.FieldDescriptor) protor
 		return protoreflect.ValueOfMessage(m.ProtoReflect())
 	case "inference.inference.Params.epoch_validation_params":
 		m := new(EpochValidationParams)
+		return protoreflect.ValueOfMessage(m.ProtoReflect())
+	case "inference.inference.Params.tx_admission_params":
+		m := new(TxAdmissionParams)
 		return protoreflect.ValueOfMessage(m.ProtoReflect())
 	default:
 		if fd.IsExtension() {
@@ -809,6 +834,10 @@ func (x *fastReflection_Params) ProtoMethods() *protoiface.Methods {
 			l = options.Size(x.EpochValidationParams)
 			n += 2 + l + runtime.Sov(uint64(l))
 		}
+		if x.TxAdmissionParams != nil {
+			l = options.Size(x.TxAdmissionParams)
+			n += 2 + l + runtime.Sov(uint64(l))
+		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
 		}
@@ -837,6 +866,22 @@ func (x *fastReflection_Params) ProtoMethods() *protoiface.Methods {
 		if x.unknownFields != nil {
 			i -= len(x.unknownFields)
 			copy(dAtA[i:], x.unknownFields)
+		}
+		if x.TxAdmissionParams != nil {
+			encoded, err := options.Marshal(x.TxAdmissionParams)
+			if err != nil {
+				return protoiface.MarshalOutput{
+					NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+					Buf:               input.Buf,
+				}, err
+			}
+			i -= len(encoded)
+			copy(dAtA[i:], encoded)
+			i = runtime.EncodeVarint(dAtA, i, uint64(len(encoded)))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xa2
 		}
 		if x.EpochValidationParams != nil {
 			encoded, err := options.Marshal(x.EpochValidationParams)
@@ -1845,6 +1890,570 @@ func (x *fastReflection_Params) ProtoMethods() *protoiface.Methods {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
 				}
 				iNdEx = postIndex
+			case 20:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field TxAdmissionParams", wireType)
+				}
+				var msglen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					msglen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if msglen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + msglen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				if x.TxAdmissionParams == nil {
+					x.TxAdmissionParams = &TxAdmissionParams{}
+				}
+				if err := options.Unmarshal(dAtA[iNdEx:postIndex], x.TxAdmissionParams); err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				iNdEx = postIndex
+			default:
+				iNdEx = preIndex
+				skippy, err := runtime.Skip(dAtA[iNdEx:])
+				if err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				if (skippy < 0) || (iNdEx+skippy) < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if (iNdEx + skippy) > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				if !options.DiscardUnknown {
+					x.unknownFields = append(x.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
+				}
+				iNdEx += skippy
+			}
+		}
+
+		if iNdEx > l {
+			return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+		}
+		return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, nil
+	}
+	return &protoiface.Methods{
+		NoUnkeyedLiterals: struct{}{},
+		Flags:             protoiface.SupportMarshalDeterministic | protoiface.SupportUnmarshalDiscardUnknown,
+		Size:              size,
+		Marshal:           marshal,
+		Unmarshal:         unmarshal,
+		Merge:             nil,
+		CheckInitialized:  nil,
+	}
+}
+
+var _ protoreflect.List = (*_TxAdmissionParams_2_list)(nil)
+
+type _TxAdmissionParams_2_list struct {
+	list *[]string
+}
+
+func (x *_TxAdmissionParams_2_list) Len() int {
+	if x.list == nil {
+		return 0
+	}
+	return len(*x.list)
+}
+
+func (x *_TxAdmissionParams_2_list) Get(i int) protoreflect.Value {
+	return protoreflect.ValueOfString((*x.list)[i])
+}
+
+func (x *_TxAdmissionParams_2_list) Set(i int, value protoreflect.Value) {
+	valueUnwrapped := value.String()
+	concreteValue := valueUnwrapped
+	(*x.list)[i] = concreteValue
+}
+
+func (x *_TxAdmissionParams_2_list) Append(value protoreflect.Value) {
+	valueUnwrapped := value.String()
+	concreteValue := valueUnwrapped
+	*x.list = append(*x.list, concreteValue)
+}
+
+func (x *_TxAdmissionParams_2_list) AppendMutable() protoreflect.Value {
+	panic(fmt.Errorf("AppendMutable can not be called on message TxAdmissionParams at list field ContractBlockedMsgPrefixes as it is not of Message kind"))
+}
+
+func (x *_TxAdmissionParams_2_list) Truncate(n int) {
+	*x.list = (*x.list)[:n]
+}
+
+func (x *_TxAdmissionParams_2_list) NewElement() protoreflect.Value {
+	v := ""
+	return protoreflect.ValueOfString(v)
+}
+
+func (x *_TxAdmissionParams_2_list) IsValid() bool {
+	return x.list != nil
+}
+
+var (
+	md_TxAdmissionParams                               protoreflect.MessageDescriptor
+	fd_TxAdmissionParams_max_signer_account_bytes      protoreflect.FieldDescriptor
+	fd_TxAdmissionParams_contract_blocked_msg_prefixes protoreflect.FieldDescriptor
+)
+
+func init() {
+	file_inference_inference_params_proto_init()
+	md_TxAdmissionParams = File_inference_inference_params_proto.Messages().ByName("TxAdmissionParams")
+	fd_TxAdmissionParams_max_signer_account_bytes = md_TxAdmissionParams.Fields().ByName("max_signer_account_bytes")
+	fd_TxAdmissionParams_contract_blocked_msg_prefixes = md_TxAdmissionParams.Fields().ByName("contract_blocked_msg_prefixes")
+}
+
+var _ protoreflect.Message = (*fastReflection_TxAdmissionParams)(nil)
+
+type fastReflection_TxAdmissionParams TxAdmissionParams
+
+func (x *TxAdmissionParams) ProtoReflect() protoreflect.Message {
+	return (*fastReflection_TxAdmissionParams)(x)
+}
+
+func (x *TxAdmissionParams) slowProtoReflect() protoreflect.Message {
+	mi := &file_inference_inference_params_proto_msgTypes[1]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+var _fastReflection_TxAdmissionParams_messageType fastReflection_TxAdmissionParams_messageType
+var _ protoreflect.MessageType = fastReflection_TxAdmissionParams_messageType{}
+
+type fastReflection_TxAdmissionParams_messageType struct{}
+
+func (x fastReflection_TxAdmissionParams_messageType) Zero() protoreflect.Message {
+	return (*fastReflection_TxAdmissionParams)(nil)
+}
+func (x fastReflection_TxAdmissionParams_messageType) New() protoreflect.Message {
+	return new(fastReflection_TxAdmissionParams)
+}
+func (x fastReflection_TxAdmissionParams_messageType) Descriptor() protoreflect.MessageDescriptor {
+	return md_TxAdmissionParams
+}
+
+// Descriptor returns message descriptor, which contains only the protobuf
+// type information for the message.
+func (x *fastReflection_TxAdmissionParams) Descriptor() protoreflect.MessageDescriptor {
+	return md_TxAdmissionParams
+}
+
+// Type returns the message type, which encapsulates both Go and protobuf
+// type information. If the Go type information is not needed,
+// it is recommended that the message descriptor be used instead.
+func (x *fastReflection_TxAdmissionParams) Type() protoreflect.MessageType {
+	return _fastReflection_TxAdmissionParams_messageType
+}
+
+// New returns a newly allocated and mutable empty message.
+func (x *fastReflection_TxAdmissionParams) New() protoreflect.Message {
+	return new(fastReflection_TxAdmissionParams)
+}
+
+// Interface unwraps the message reflection interface and
+// returns the underlying ProtoMessage interface.
+func (x *fastReflection_TxAdmissionParams) Interface() protoreflect.ProtoMessage {
+	return (*TxAdmissionParams)(x)
+}
+
+// Range iterates over every populated field in an undefined order,
+// calling f for each field descriptor and value encountered.
+// Range returns immediately if f returns false.
+// While iterating, mutating operations may only be performed
+// on the current field descriptor.
+func (x *fastReflection_TxAdmissionParams) Range(f func(protoreflect.FieldDescriptor, protoreflect.Value) bool) {
+	if x.MaxSignerAccountBytes != uint64(0) {
+		value := protoreflect.ValueOfUint64(x.MaxSignerAccountBytes)
+		if !f(fd_TxAdmissionParams_max_signer_account_bytes, value) {
+			return
+		}
+	}
+	if len(x.ContractBlockedMsgPrefixes) != 0 {
+		value := protoreflect.ValueOfList(&_TxAdmissionParams_2_list{list: &x.ContractBlockedMsgPrefixes})
+		if !f(fd_TxAdmissionParams_contract_blocked_msg_prefixes, value) {
+			return
+		}
+	}
+}
+
+// Has reports whether a field is populated.
+//
+// Some fields have the property of nullability where it is possible to
+// distinguish between the default value of a field and whether the field
+// was explicitly populated with the default value. Singular message fields,
+// member fields of a oneof, and proto2 scalar fields are nullable. Such
+// fields are populated only if explicitly set.
+//
+// In other cases (aside from the nullable cases above),
+// a proto3 scalar field is populated if it contains a non-zero value, and
+// a repeated field is populated if it is non-empty.
+func (x *fastReflection_TxAdmissionParams) Has(fd protoreflect.FieldDescriptor) bool {
+	switch fd.FullName() {
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		return x.MaxSignerAccountBytes != uint64(0)
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		return len(x.ContractBlockedMsgPrefixes) != 0
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Clear clears the field such that a subsequent Has call reports false.
+//
+// Clearing an extension field clears both the extension type and value
+// associated with the given field number.
+//
+// Clear is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_TxAdmissionParams) Clear(fd protoreflect.FieldDescriptor) {
+	switch fd.FullName() {
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		x.MaxSignerAccountBytes = uint64(0)
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		x.ContractBlockedMsgPrefixes = nil
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Get retrieves the value for a field.
+//
+// For unpopulated scalars, it returns the default value, where
+// the default value of a bytes scalar is guaranteed to be a copy.
+// For unpopulated composite types, it returns an empty, read-only view
+// of the value; to obtain a mutable reference, use Mutable.
+func (x *fastReflection_TxAdmissionParams) Get(descriptor protoreflect.FieldDescriptor) protoreflect.Value {
+	switch descriptor.FullName() {
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		value := x.MaxSignerAccountBytes
+		return protoreflect.ValueOfUint64(value)
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		if len(x.ContractBlockedMsgPrefixes) == 0 {
+			return protoreflect.ValueOfList(&_TxAdmissionParams_2_list{})
+		}
+		listValue := &_TxAdmissionParams_2_list{list: &x.ContractBlockedMsgPrefixes}
+		return protoreflect.ValueOfList(listValue)
+	default:
+		if descriptor.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", descriptor.FullName()))
+	}
+}
+
+// Set stores the value for a field.
+//
+// For a field belonging to a oneof, it implicitly clears any other field
+// that may be currently set within the same oneof.
+// For extension fields, it implicitly stores the provided ExtensionType.
+// When setting a composite type, it is unspecified whether the stored value
+// aliases the source's memory in any way. If the composite value is an
+// empty, read-only value, then it panics.
+//
+// Set is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_TxAdmissionParams) Set(fd protoreflect.FieldDescriptor, value protoreflect.Value) {
+	switch fd.FullName() {
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		x.MaxSignerAccountBytes = value.Uint()
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		lv := value.List()
+		clv := lv.(*_TxAdmissionParams_2_list)
+		x.ContractBlockedMsgPrefixes = *clv.list
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Mutable returns a mutable reference to a composite type.
+//
+// If the field is unpopulated, it may allocate a composite value.
+// For a field belonging to a oneof, it implicitly clears any other field
+// that may be currently set within the same oneof.
+// For extension fields, it implicitly stores the provided ExtensionType
+// if not already stored.
+// It panics if the field does not contain a composite type.
+//
+// Mutable is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_TxAdmissionParams) Mutable(fd protoreflect.FieldDescriptor) protoreflect.Value {
+	switch fd.FullName() {
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		if x.ContractBlockedMsgPrefixes == nil {
+			x.ContractBlockedMsgPrefixes = []string{}
+		}
+		value := &_TxAdmissionParams_2_list{list: &x.ContractBlockedMsgPrefixes}
+		return protoreflect.ValueOfList(value)
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		panic(fmt.Errorf("field max_signer_account_bytes of message inference.inference.TxAdmissionParams is not mutable"))
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// NewField returns a new value that is assignable to the field
+// for the given descriptor. For scalars, this returns the default value.
+// For lists, maps, and messages, this returns a new, empty, mutable value.
+func (x *fastReflection_TxAdmissionParams) NewField(fd protoreflect.FieldDescriptor) protoreflect.Value {
+	switch fd.FullName() {
+	case "inference.inference.TxAdmissionParams.max_signer_account_bytes":
+		return protoreflect.ValueOfUint64(uint64(0))
+	case "inference.inference.TxAdmissionParams.contract_blocked_msg_prefixes":
+		list := []string{}
+		return protoreflect.ValueOfList(&_TxAdmissionParams_2_list{list: &list})
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.TxAdmissionParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.TxAdmissionParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// WhichOneof reports which field within the oneof is populated,
+// returning nil if none are populated.
+// It panics if the oneof descriptor does not belong to this message.
+func (x *fastReflection_TxAdmissionParams) WhichOneof(d protoreflect.OneofDescriptor) protoreflect.FieldDescriptor {
+	switch d.FullName() {
+	default:
+		panic(fmt.Errorf("%s is not a oneof field in inference.inference.TxAdmissionParams", d.FullName()))
+	}
+	panic("unreachable")
+}
+
+// GetUnknown retrieves the entire list of unknown fields.
+// The caller may only mutate the contents of the RawFields
+// if the mutated bytes are stored back into the message with SetUnknown.
+func (x *fastReflection_TxAdmissionParams) GetUnknown() protoreflect.RawFields {
+	return x.unknownFields
+}
+
+// SetUnknown stores an entire list of unknown fields.
+// The raw fields must be syntactically valid according to the wire format.
+// An implementation may panic if this is not the case.
+// Once stored, the caller must not mutate the content of the RawFields.
+// An empty RawFields may be passed to clear the fields.
+//
+// SetUnknown is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_TxAdmissionParams) SetUnknown(fields protoreflect.RawFields) {
+	x.unknownFields = fields
+}
+
+// IsValid reports whether the message is valid.
+//
+// An invalid message is an empty, read-only value.
+//
+// An invalid message often corresponds to a nil pointer of the concrete
+// message type, but the details are implementation dependent.
+// Validity is not part of the protobuf data model, and may not
+// be preserved in marshaling or other operations.
+func (x *fastReflection_TxAdmissionParams) IsValid() bool {
+	return x != nil
+}
+
+// ProtoMethods returns optional fastReflectionFeature-path implementations of various operations.
+// This method may return nil.
+//
+// The returned methods type is identical to
+// "google.golang.org/protobuf/runtime/protoiface".Methods.
+// Consult the protoiface package documentation for details.
+func (x *fastReflection_TxAdmissionParams) ProtoMethods() *protoiface.Methods {
+	size := func(input protoiface.SizeInput) protoiface.SizeOutput {
+		x := input.Message.Interface().(*TxAdmissionParams)
+		if x == nil {
+			return protoiface.SizeOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Size:              0,
+			}
+		}
+		options := runtime.SizeInputToOptions(input)
+		_ = options
+		var n int
+		var l int
+		_ = l
+		if x.MaxSignerAccountBytes != 0 {
+			n += 1 + runtime.Sov(uint64(x.MaxSignerAccountBytes))
+		}
+		if len(x.ContractBlockedMsgPrefixes) > 0 {
+			for _, s := range x.ContractBlockedMsgPrefixes {
+				l = len(s)
+				n += 1 + l + runtime.Sov(uint64(l))
+			}
+		}
+		if x.unknownFields != nil {
+			n += len(x.unknownFields)
+		}
+		return protoiface.SizeOutput{
+			NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+			Size:              n,
+		}
+	}
+
+	marshal := func(input protoiface.MarshalInput) (protoiface.MarshalOutput, error) {
+		x := input.Message.Interface().(*TxAdmissionParams)
+		if x == nil {
+			return protoiface.MarshalOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Buf:               input.Buf,
+			}, nil
+		}
+		options := runtime.MarshalInputToOptions(input)
+		_ = options
+		size := options.Size(x)
+		dAtA := make([]byte, size)
+		i := len(dAtA)
+		_ = i
+		var l int
+		_ = l
+		if x.unknownFields != nil {
+			i -= len(x.unknownFields)
+			copy(dAtA[i:], x.unknownFields)
+		}
+		if len(x.ContractBlockedMsgPrefixes) > 0 {
+			for iNdEx := len(x.ContractBlockedMsgPrefixes) - 1; iNdEx >= 0; iNdEx-- {
+				i -= len(x.ContractBlockedMsgPrefixes[iNdEx])
+				copy(dAtA[i:], x.ContractBlockedMsgPrefixes[iNdEx])
+				i = runtime.EncodeVarint(dAtA, i, uint64(len(x.ContractBlockedMsgPrefixes[iNdEx])))
+				i--
+				dAtA[i] = 0x12
+			}
+		}
+		if x.MaxSignerAccountBytes != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.MaxSignerAccountBytes))
+			i--
+			dAtA[i] = 0x8
+		}
+		if input.Buf != nil {
+			input.Buf = append(input.Buf, dAtA...)
+		} else {
+			input.Buf = dAtA
+		}
+		return protoiface.MarshalOutput{
+			NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+			Buf:               input.Buf,
+		}, nil
+	}
+	unmarshal := func(input protoiface.UnmarshalInput) (protoiface.UnmarshalOutput, error) {
+		x := input.Message.Interface().(*TxAdmissionParams)
+		if x == nil {
+			return protoiface.UnmarshalOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Flags:             input.Flags,
+			}, nil
+		}
+		options := runtime.UnmarshalInputToOptions(input)
+		_ = options
+		dAtA := input.Buf
+		l := len(dAtA)
+		iNdEx := 0
+		for iNdEx < l {
+			preIndex := iNdEx
+			var wire uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				wire |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			fieldNum := int32(wire >> 3)
+			wireType := int(wire & 0x7)
+			if wireType == 4 {
+				return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: TxAdmissionParams: wiretype end group for non-group")
+			}
+			if fieldNum <= 0 {
+				return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: TxAdmissionParams: illegal tag %d (wire type %d)", fieldNum, wire)
+			}
+			switch fieldNum {
+			case 1:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field MaxSignerAccountBytes", wireType)
+				}
+				x.MaxSignerAccountBytes = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.MaxSignerAccountBytes |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 2:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field ContractBlockedMsgPrefixes", wireType)
+				}
+				var stringLen uint64
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					stringLen |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				intStringLen := int(stringLen)
+				if intStringLen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + intStringLen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				x.ContractBlockedMsgPrefixes = append(x.ContractBlockedMsgPrefixes, string(dAtA[iNdEx:postIndex]))
+				iNdEx = postIndex
 			default:
 				iNdEx = preIndex
 				skippy, err := runtime.Skip(dAtA[iNdEx:])
@@ -1904,7 +2513,7 @@ func (x *EpochValidationParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *EpochValidationParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[1]
+	mi := &file_inference_inference_params_proto_msgTypes[2]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2404,7 +3013,7 @@ func (x *PoCChallengeParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PoCChallengeParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[2]
+	mi := &file_inference_inference_params_proto_msgTypes[3]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2943,7 +3552,7 @@ func (x *MaintenanceParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *MaintenanceParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[3]
+	mi := &file_inference_inference_params_proto_msgTypes[4]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3693,7 +4302,7 @@ func (x *GenesisOnlyParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *GenesisOnlyParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[4]
+	mi := &file_inference_inference_params_proto_msgTypes[5]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4635,7 +5244,7 @@ func (x *TokenomicsParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *TokenomicsParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[5]
+	mi := &file_inference_inference_params_proto_msgTypes[6]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5344,7 +5953,7 @@ func (x *EpochParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *EpochParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[6]
+	mi := &file_inference_inference_params_proto_msgTypes[7]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6473,7 +7082,7 @@ func (x *ValidationParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *ValidationParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[7]
+	mi := &file_inference_inference_params_proto_msgTypes[8]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8589,7 +9198,7 @@ func (x *PoCModelParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PoCModelParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[8]
+	mi := &file_inference_inference_params_proto_msgTypes[9]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9602,7 +10211,7 @@ func (x *PoCStatTestParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PoCStatTestParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[9]
+	mi := &file_inference_inference_params_proto_msgTypes[10]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10199,7 +10808,7 @@ func (x *PocSchemeParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PocSchemeParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[10]
+	mi := &file_inference_inference_params_proto_msgTypes[11]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10912,7 +11521,7 @@ func (x *PoCModelConfig) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PoCModelConfig) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[11]
+	mi := &file_inference_inference_params_proto_msgTypes[12]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11746,7 +12355,7 @@ func (x *DynamicCoefficientModelConfig) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DynamicCoefficientModelConfig) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[12]
+	mi := &file_inference_inference_params_proto_msgTypes[13]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12391,7 +13000,7 @@ func (x *DynamicCoefficientParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DynamicCoefficientParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[13]
+	mi := &file_inference_inference_params_proto_msgTypes[14]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13208,7 +13817,7 @@ func (x *PocStageRecipe) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PocStageRecipe) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[14]
+	mi := &file_inference_inference_params_proto_msgTypes[15]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13930,7 +14539,7 @@ func (x *PocParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PocParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[15]
+	mi := &file_inference_inference_params_proto_msgTypes[16]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15279,7 +15888,7 @@ func (x *Decimal) ProtoReflect() protoreflect.Message {
 }
 
 func (x *Decimal) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[16]
+	mi := &file_inference_inference_params_proto_msgTypes[17]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15739,7 +16348,7 @@ func (x *CollateralParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *CollateralParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[17]
+	mi := &file_inference_inference_params_proto_msgTypes[18]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16540,7 +17149,7 @@ func (x *BitcoinRewardParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *BitcoinRewardParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[18]
+	mi := &file_inference_inference_params_proto_msgTypes[19]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17364,7 +17973,7 @@ func (x *DynamicPricingParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DynamicPricingParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[19]
+	mi := &file_inference_inference_params_proto_msgTypes[20]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18197,7 +18806,7 @@ func (x *BandwidthLimitsParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *BandwidthLimitsParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[20]
+	mi := &file_inference_inference_params_proto_msgTypes[21]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18991,7 +19600,7 @@ func (x *ConfirmationPoCParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *ConfirmationPoCParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[21]
+	mi := &file_inference_inference_params_proto_msgTypes[22]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19645,7 +20254,7 @@ func (x *GenesisGuardianParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *GenesisGuardianParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[22]
+	mi := &file_inference_inference_params_proto_msgTypes[23]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20219,7 +20828,7 @@ func (x *DeveloperAccessParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DeveloperAccessParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[23]
+	mi := &file_inference_inference_params_proto_msgTypes[24]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20751,7 +21360,7 @@ func (x *ParticipantAccessParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *ParticipantAccessParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[24]
+	mi := &file_inference_inference_params_proto_msgTypes[25]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21375,7 +21984,7 @@ func (x *TransferAgentAccessParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *TransferAgentAccessParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[25]
+	mi := &file_inference_inference_params_proto_msgTypes[26]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21825,7 +22434,7 @@ func (x *DelegationParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DelegationParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[26]
+	mi := &file_inference_inference_params_proto_msgTypes[27]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22803,7 +23412,7 @@ func (x *DevshardApprovedVersion) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DevshardApprovedVersion) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[27]
+	mi := &file_inference_inference_params_proto_msgTypes[28]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23478,7 +24087,7 @@ func (x *DevshardEscrowParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *DevshardEscrowParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[28]
+	mi := &file_inference_inference_params_proto_msgTypes[29]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24850,7 +25459,7 @@ func (x *FeeParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *FeeParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[29]
+	mi := &file_inference_inference_params_proto_msgTypes[30]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25511,7 +26120,7 @@ func (x *PeriodBase) ProtoReflect() protoreflect.Message {
 }
 
 func (x *PeriodBase) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[30]
+	mi := &file_inference_inference_params_proto_msgTypes[31]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26082,7 +26691,7 @@ func (x *FeeGroup) ProtoReflect() protoreflect.Message {
 }
 
 func (x *FeeGroup) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[31]
+	mi := &file_inference_inference_params_proto_msgTypes[32]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26744,6 +27353,7 @@ var (
 	fd_MsgGasRule_stored_bytes protoreflect.FieldDescriptor
 	fd_MsgGasRule_repeated_len protoreflect.FieldDescriptor
 	fd_MsgGasRule_static       protoreflect.FieldDescriptor
+	fd_MsgGasRule_msg_bytes    protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -26755,6 +27365,7 @@ func init() {
 	fd_MsgGasRule_stored_bytes = md_MsgGasRule.Fields().ByName("stored_bytes")
 	fd_MsgGasRule_repeated_len = md_MsgGasRule.Fields().ByName("repeated_len")
 	fd_MsgGasRule_static = md_MsgGasRule.Fields().ByName("static")
+	fd_MsgGasRule_msg_bytes = md_MsgGasRule.Fields().ByName("msg_bytes")
 }
 
 var _ protoreflect.Message = (*fastReflection_MsgGasRule)(nil)
@@ -26766,7 +27377,7 @@ func (x *MsgGasRule) ProtoReflect() protoreflect.Message {
 }
 
 func (x *MsgGasRule) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[32]
+	mi := &file_inference_inference_params_proto_msgTypes[33]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26860,6 +27471,12 @@ func (x *fastReflection_MsgGasRule) Range(f func(protoreflect.FieldDescriptor, p
 			if !f(fd_MsgGasRule_static, value) {
 				return
 			}
+		case *MsgGasRule_MsgBytes:
+			v := o.MsgBytes
+			value := protoreflect.ValueOfMessage(v.ProtoReflect())
+			if !f(fd_MsgGasRule_msg_bytes, value) {
+				return
+			}
 		}
 	}
 }
@@ -26913,6 +27530,14 @@ func (x *fastReflection_MsgGasRule) Has(fd protoreflect.FieldDescriptor) bool {
 		} else {
 			return false
 		}
+	case "inference.inference.MsgGasRule.msg_bytes":
+		if x.Func == nil {
+			return false
+		} else if _, ok := x.Func.(*MsgGasRule_MsgBytes); ok {
+			return true
+		} else {
+			return false
+		}
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgGasRule"))
@@ -26940,6 +27565,8 @@ func (x *fastReflection_MsgGasRule) Clear(fd protoreflect.FieldDescriptor) {
 	case "inference.inference.MsgGasRule.repeated_len":
 		x.Func = nil
 	case "inference.inference.MsgGasRule.static":
+		x.Func = nil
+	case "inference.inference.MsgGasRule.msg_bytes":
 		x.Func = nil
 	default:
 		if fd.IsExtension() {
@@ -26995,6 +27622,14 @@ func (x *fastReflection_MsgGasRule) Get(descriptor protoreflect.FieldDescriptor)
 		} else {
 			return protoreflect.ValueOfMessage((*StaticParams)(nil).ProtoReflect())
 		}
+	case "inference.inference.MsgGasRule.msg_bytes":
+		if x.Func == nil {
+			return protoreflect.ValueOfMessage((*MsgBytesParams)(nil).ProtoReflect())
+		} else if v, ok := x.Func.(*MsgGasRule_MsgBytes); ok {
+			return protoreflect.ValueOfMessage(v.MsgBytes.ProtoReflect())
+		} else {
+			return protoreflect.ValueOfMessage((*MsgBytesParams)(nil).ProtoReflect())
+		}
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgGasRule"))
@@ -27031,6 +27666,9 @@ func (x *fastReflection_MsgGasRule) Set(fd protoreflect.FieldDescriptor, value p
 	case "inference.inference.MsgGasRule.static":
 		cv := value.Message().Interface().(*StaticParams)
 		x.Func = &MsgGasRule_Static{Static: cv}
+	case "inference.inference.MsgGasRule.msg_bytes":
+		cv := value.Message().Interface().(*MsgBytesParams)
+		x.Func = &MsgGasRule_MsgBytes{MsgBytes: cv}
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgGasRule"))
@@ -27120,6 +27758,22 @@ func (x *fastReflection_MsgGasRule) Mutable(fd protoreflect.FieldDescriptor) pro
 			x.Func = oneofValue
 			return protoreflect.ValueOfMessage(value.ProtoReflect())
 		}
+	case "inference.inference.MsgGasRule.msg_bytes":
+		if x.Func == nil {
+			value := &MsgBytesParams{}
+			oneofValue := &MsgGasRule_MsgBytes{MsgBytes: value}
+			x.Func = oneofValue
+			return protoreflect.ValueOfMessage(value.ProtoReflect())
+		}
+		switch m := x.Func.(type) {
+		case *MsgGasRule_MsgBytes:
+			return protoreflect.ValueOfMessage(m.MsgBytes.ProtoReflect())
+		default:
+			value := &MsgBytesParams{}
+			oneofValue := &MsgGasRule_MsgBytes{MsgBytes: value}
+			x.Func = oneofValue
+			return protoreflect.ValueOfMessage(value.ProtoReflect())
+		}
 	case "inference.inference.MsgGasRule.type_url":
 		panic(fmt.Errorf("field type_url of message inference.inference.MsgGasRule is not mutable"))
 	default:
@@ -27152,6 +27806,9 @@ func (x *fastReflection_MsgGasRule) NewField(fd protoreflect.FieldDescriptor) pr
 	case "inference.inference.MsgGasRule.static":
 		value := &StaticParams{}
 		return protoreflect.ValueOfMessage(value.ProtoReflect())
+	case "inference.inference.MsgGasRule.msg_bytes":
+		value := &MsgBytesParams{}
+		return protoreflect.ValueOfMessage(value.ProtoReflect())
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgGasRule"))
@@ -27178,6 +27835,8 @@ func (x *fastReflection_MsgGasRule) WhichOneof(d protoreflect.OneofDescriptor) p
 			return x.Descriptor().Fields().ByName("repeated_len")
 		case *MsgGasRule_Static:
 			return x.Descriptor().Fields().ByName("static")
+		case *MsgGasRule_MsgBytes:
+			return x.Descriptor().Fields().ByName("msg_bytes")
 		}
 	default:
 		panic(fmt.Errorf("%s is not a oneof field in inference.inference.MsgGasRule", d.FullName()))
@@ -27268,6 +27927,12 @@ func (x *fastReflection_MsgGasRule) ProtoMethods() *protoiface.Methods {
 			}
 			l = options.Size(x.Static)
 			n += 1 + l + runtime.Sov(uint64(l))
+		case *MsgGasRule_MsgBytes:
+			if x == nil {
+				break
+			}
+			l = options.Size(x.MsgBytes)
+			n += 1 + l + runtime.Sov(uint64(l))
 		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
@@ -27351,6 +28016,19 @@ func (x *fastReflection_MsgGasRule) ProtoMethods() *protoiface.Methods {
 			i = runtime.EncodeVarint(dAtA, i, uint64(len(encoded)))
 			i--
 			dAtA[i] = 0x32
+		case *MsgGasRule_MsgBytes:
+			encoded, err := options.Marshal(x.MsgBytes)
+			if err != nil {
+				return protoiface.MarshalOutput{
+					NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+					Buf:               input.Buf,
+				}, err
+			}
+			i -= len(encoded)
+			copy(dAtA[i:], encoded)
+			i = runtime.EncodeVarint(dAtA, i, uint64(len(encoded)))
+			i--
+			dAtA[i] = 0x3a
 		}
 		if x.Base != nil {
 			encoded, err := options.Marshal(x.Base)
@@ -27630,6 +28308,41 @@ func (x *fastReflection_MsgGasRule) ProtoMethods() *protoiface.Methods {
 				}
 				x.Func = &MsgGasRule_Static{v}
 				iNdEx = postIndex
+			case 7:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field MsgBytes", wireType)
+				}
+				var msglen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					msglen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if msglen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + msglen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				v := &MsgBytesParams{}
+				if err := options.Unmarshal(dAtA[iNdEx:postIndex], v); err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				x.Func = &MsgGasRule_MsgBytes{v}
+				iNdEx = postIndex
 			default:
 				iNdEx = preIndex
 				skippy, err := runtime.Skip(dAtA[iNdEx:])
@@ -27739,7 +28452,7 @@ func (x *StoredDeltaParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *StoredDeltaParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[33]
+	mi := &file_inference_inference_params_proto_msgTypes[34]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28407,7 +29120,7 @@ func (x *StoredBytesParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *StoredBytesParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[34]
+	mi := &file_inference_inference_params_proto_msgTypes[35]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28875,7 +29588,7 @@ func (x *RepeatedLenParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *RepeatedLenParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[35]
+	mi := &file_inference_inference_params_proto_msgTypes[36]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29341,7 +30054,7 @@ func (x *StaticParams) ProtoReflect() protoreflect.Message {
 }
 
 func (x *StaticParams) slowProtoReflect() protoreflect.Message {
-	mi := &file_inference_inference_params_proto_msgTypes[36]
+	mi := &file_inference_inference_params_proto_msgTypes[37]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29725,6 +30438,410 @@ func (x *fastReflection_StaticParams) ProtoMethods() *protoiface.Methods {
 	}
 }
 
+var (
+	md_MsgBytesParams              protoreflect.MessageDescriptor
+	fd_MsgBytesParams_gas_per_unit protoreflect.FieldDescriptor
+)
+
+func init() {
+	file_inference_inference_params_proto_init()
+	md_MsgBytesParams = File_inference_inference_params_proto.Messages().ByName("MsgBytesParams")
+	fd_MsgBytesParams_gas_per_unit = md_MsgBytesParams.Fields().ByName("gas_per_unit")
+}
+
+var _ protoreflect.Message = (*fastReflection_MsgBytesParams)(nil)
+
+type fastReflection_MsgBytesParams MsgBytesParams
+
+func (x *MsgBytesParams) ProtoReflect() protoreflect.Message {
+	return (*fastReflection_MsgBytesParams)(x)
+}
+
+func (x *MsgBytesParams) slowProtoReflect() protoreflect.Message {
+	mi := &file_inference_inference_params_proto_msgTypes[38]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+var _fastReflection_MsgBytesParams_messageType fastReflection_MsgBytesParams_messageType
+var _ protoreflect.MessageType = fastReflection_MsgBytesParams_messageType{}
+
+type fastReflection_MsgBytesParams_messageType struct{}
+
+func (x fastReflection_MsgBytesParams_messageType) Zero() protoreflect.Message {
+	return (*fastReflection_MsgBytesParams)(nil)
+}
+func (x fastReflection_MsgBytesParams_messageType) New() protoreflect.Message {
+	return new(fastReflection_MsgBytesParams)
+}
+func (x fastReflection_MsgBytesParams_messageType) Descriptor() protoreflect.MessageDescriptor {
+	return md_MsgBytesParams
+}
+
+// Descriptor returns message descriptor, which contains only the protobuf
+// type information for the message.
+func (x *fastReflection_MsgBytesParams) Descriptor() protoreflect.MessageDescriptor {
+	return md_MsgBytesParams
+}
+
+// Type returns the message type, which encapsulates both Go and protobuf
+// type information. If the Go type information is not needed,
+// it is recommended that the message descriptor be used instead.
+func (x *fastReflection_MsgBytesParams) Type() protoreflect.MessageType {
+	return _fastReflection_MsgBytesParams_messageType
+}
+
+// New returns a newly allocated and mutable empty message.
+func (x *fastReflection_MsgBytesParams) New() protoreflect.Message {
+	return new(fastReflection_MsgBytesParams)
+}
+
+// Interface unwraps the message reflection interface and
+// returns the underlying ProtoMessage interface.
+func (x *fastReflection_MsgBytesParams) Interface() protoreflect.ProtoMessage {
+	return (*MsgBytesParams)(x)
+}
+
+// Range iterates over every populated field in an undefined order,
+// calling f for each field descriptor and value encountered.
+// Range returns immediately if f returns false.
+// While iterating, mutating operations may only be performed
+// on the current field descriptor.
+func (x *fastReflection_MsgBytesParams) Range(f func(protoreflect.FieldDescriptor, protoreflect.Value) bool) {
+	if x.GasPerUnit != uint64(0) {
+		value := protoreflect.ValueOfUint64(x.GasPerUnit)
+		if !f(fd_MsgBytesParams_gas_per_unit, value) {
+			return
+		}
+	}
+}
+
+// Has reports whether a field is populated.
+//
+// Some fields have the property of nullability where it is possible to
+// distinguish between the default value of a field and whether the field
+// was explicitly populated with the default value. Singular message fields,
+// member fields of a oneof, and proto2 scalar fields are nullable. Such
+// fields are populated only if explicitly set.
+//
+// In other cases (aside from the nullable cases above),
+// a proto3 scalar field is populated if it contains a non-zero value, and
+// a repeated field is populated if it is non-empty.
+func (x *fastReflection_MsgBytesParams) Has(fd protoreflect.FieldDescriptor) bool {
+	switch fd.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		return x.GasPerUnit != uint64(0)
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Clear clears the field such that a subsequent Has call reports false.
+//
+// Clearing an extension field clears both the extension type and value
+// associated with the given field number.
+//
+// Clear is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_MsgBytesParams) Clear(fd protoreflect.FieldDescriptor) {
+	switch fd.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		x.GasPerUnit = uint64(0)
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Get retrieves the value for a field.
+//
+// For unpopulated scalars, it returns the default value, where
+// the default value of a bytes scalar is guaranteed to be a copy.
+// For unpopulated composite types, it returns an empty, read-only view
+// of the value; to obtain a mutable reference, use Mutable.
+func (x *fastReflection_MsgBytesParams) Get(descriptor protoreflect.FieldDescriptor) protoreflect.Value {
+	switch descriptor.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		value := x.GasPerUnit
+		return protoreflect.ValueOfUint64(value)
+	default:
+		if descriptor.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", descriptor.FullName()))
+	}
+}
+
+// Set stores the value for a field.
+//
+// For a field belonging to a oneof, it implicitly clears any other field
+// that may be currently set within the same oneof.
+// For extension fields, it implicitly stores the provided ExtensionType.
+// When setting a composite type, it is unspecified whether the stored value
+// aliases the source's memory in any way. If the composite value is an
+// empty, read-only value, then it panics.
+//
+// Set is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_MsgBytesParams) Set(fd protoreflect.FieldDescriptor, value protoreflect.Value) {
+	switch fd.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		x.GasPerUnit = value.Uint()
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// Mutable returns a mutable reference to a composite type.
+//
+// If the field is unpopulated, it may allocate a composite value.
+// For a field belonging to a oneof, it implicitly clears any other field
+// that may be currently set within the same oneof.
+// For extension fields, it implicitly stores the provided ExtensionType
+// if not already stored.
+// It panics if the field does not contain a composite type.
+//
+// Mutable is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_MsgBytesParams) Mutable(fd protoreflect.FieldDescriptor) protoreflect.Value {
+	switch fd.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		panic(fmt.Errorf("field gas_per_unit of message inference.inference.MsgBytesParams is not mutable"))
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// NewField returns a new value that is assignable to the field
+// for the given descriptor. For scalars, this returns the default value.
+// For lists, maps, and messages, this returns a new, empty, mutable value.
+func (x *fastReflection_MsgBytesParams) NewField(fd protoreflect.FieldDescriptor) protoreflect.Value {
+	switch fd.FullName() {
+	case "inference.inference.MsgBytesParams.gas_per_unit":
+		return protoreflect.ValueOfUint64(uint64(0))
+	default:
+		if fd.IsExtension() {
+			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.MsgBytesParams"))
+		}
+		panic(fmt.Errorf("message inference.inference.MsgBytesParams does not contain field %s", fd.FullName()))
+	}
+}
+
+// WhichOneof reports which field within the oneof is populated,
+// returning nil if none are populated.
+// It panics if the oneof descriptor does not belong to this message.
+func (x *fastReflection_MsgBytesParams) WhichOneof(d protoreflect.OneofDescriptor) protoreflect.FieldDescriptor {
+	switch d.FullName() {
+	default:
+		panic(fmt.Errorf("%s is not a oneof field in inference.inference.MsgBytesParams", d.FullName()))
+	}
+	panic("unreachable")
+}
+
+// GetUnknown retrieves the entire list of unknown fields.
+// The caller may only mutate the contents of the RawFields
+// if the mutated bytes are stored back into the message with SetUnknown.
+func (x *fastReflection_MsgBytesParams) GetUnknown() protoreflect.RawFields {
+	return x.unknownFields
+}
+
+// SetUnknown stores an entire list of unknown fields.
+// The raw fields must be syntactically valid according to the wire format.
+// An implementation may panic if this is not the case.
+// Once stored, the caller must not mutate the content of the RawFields.
+// An empty RawFields may be passed to clear the fields.
+//
+// SetUnknown is a mutating operation and unsafe for concurrent use.
+func (x *fastReflection_MsgBytesParams) SetUnknown(fields protoreflect.RawFields) {
+	x.unknownFields = fields
+}
+
+// IsValid reports whether the message is valid.
+//
+// An invalid message is an empty, read-only value.
+//
+// An invalid message often corresponds to a nil pointer of the concrete
+// message type, but the details are implementation dependent.
+// Validity is not part of the protobuf data model, and may not
+// be preserved in marshaling or other operations.
+func (x *fastReflection_MsgBytesParams) IsValid() bool {
+	return x != nil
+}
+
+// ProtoMethods returns optional fastReflectionFeature-path implementations of various operations.
+// This method may return nil.
+//
+// The returned methods type is identical to
+// "google.golang.org/protobuf/runtime/protoiface".Methods.
+// Consult the protoiface package documentation for details.
+func (x *fastReflection_MsgBytesParams) ProtoMethods() *protoiface.Methods {
+	size := func(input protoiface.SizeInput) protoiface.SizeOutput {
+		x := input.Message.Interface().(*MsgBytesParams)
+		if x == nil {
+			return protoiface.SizeOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Size:              0,
+			}
+		}
+		options := runtime.SizeInputToOptions(input)
+		_ = options
+		var n int
+		var l int
+		_ = l
+		if x.GasPerUnit != 0 {
+			n += 1 + runtime.Sov(uint64(x.GasPerUnit))
+		}
+		if x.unknownFields != nil {
+			n += len(x.unknownFields)
+		}
+		return protoiface.SizeOutput{
+			NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+			Size:              n,
+		}
+	}
+
+	marshal := func(input protoiface.MarshalInput) (protoiface.MarshalOutput, error) {
+		x := input.Message.Interface().(*MsgBytesParams)
+		if x == nil {
+			return protoiface.MarshalOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Buf:               input.Buf,
+			}, nil
+		}
+		options := runtime.MarshalInputToOptions(input)
+		_ = options
+		size := options.Size(x)
+		dAtA := make([]byte, size)
+		i := len(dAtA)
+		_ = i
+		var l int
+		_ = l
+		if x.unknownFields != nil {
+			i -= len(x.unknownFields)
+			copy(dAtA[i:], x.unknownFields)
+		}
+		if x.GasPerUnit != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.GasPerUnit))
+			i--
+			dAtA[i] = 0x8
+		}
+		if input.Buf != nil {
+			input.Buf = append(input.Buf, dAtA...)
+		} else {
+			input.Buf = dAtA
+		}
+		return protoiface.MarshalOutput{
+			NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+			Buf:               input.Buf,
+		}, nil
+	}
+	unmarshal := func(input protoiface.UnmarshalInput) (protoiface.UnmarshalOutput, error) {
+		x := input.Message.Interface().(*MsgBytesParams)
+		if x == nil {
+			return protoiface.UnmarshalOutput{
+				NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+				Flags:             input.Flags,
+			}, nil
+		}
+		options := runtime.UnmarshalInputToOptions(input)
+		_ = options
+		dAtA := input.Buf
+		l := len(dAtA)
+		iNdEx := 0
+		for iNdEx < l {
+			preIndex := iNdEx
+			var wire uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				wire |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			fieldNum := int32(wire >> 3)
+			wireType := int(wire & 0x7)
+			if wireType == 4 {
+				return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: MsgBytesParams: wiretype end group for non-group")
+			}
+			if fieldNum <= 0 {
+				return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: MsgBytesParams: illegal tag %d (wire type %d)", fieldNum, wire)
+			}
+			switch fieldNum {
+			case 1:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field GasPerUnit", wireType)
+				}
+				x.GasPerUnit = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.GasPerUnit |= uint64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			default:
+				iNdEx = preIndex
+				skippy, err := runtime.Skip(dAtA[iNdEx:])
+				if err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				if (skippy < 0) || (iNdEx+skippy) < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if (iNdEx + skippy) > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				if !options.DiscardUnknown {
+					x.unknownFields = append(x.unknownFields, dAtA[iNdEx:iNdEx+skippy]...)
+				}
+				iNdEx += skippy
+			}
+		}
+
+		if iNdEx > l {
+			return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+		}
+		return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, nil
+	}
+	return &protoiface.Methods{
+		NoUnkeyedLiterals: struct{}{},
+		Flags:             protoiface.SupportMarshalDeterministic | protoiface.SupportUnmarshalDiscardUnknown,
+		Size:              size,
+		Marshal:           marshal,
+		Unmarshal:         unmarshal,
+		Merge:             nil,
+		CheckInitialized:  nil,
+	}
+}
+
 // Code generated by protoc-gen-go. DO NOT EDIT.
 // versions:
 // 	protoc-gen-go v1.27.0
@@ -29817,6 +30934,11 @@ type Params struct {
 	// Governance changes them with MsgUpdateParams. The v0.2.17 upgrade
 	// writes the initial values onto chains that do not have this field yet.
 	EpochValidationParams *EpochValidationParams `protobuf:"bytes,19,opt,name=epoch_validation_params,json=epochValidationParams,proto3" json:"epoch_validation_params,omitempty"`
+	// tx_admission_params holds limits on what a transaction or a contract
+	// may name or send. Governance changes them with MsgUpdateParams. The
+	// v0.2.17 upgrade writes the initial values onto chains that do not have
+	// this field yet.
+	TxAdmissionParams *TxAdmissionParams `protobuf:"bytes,20,opt,name=tx_admission_params,json=txAdmissionParams,proto3" json:"tx_admission_params,omitempty"`
 }
 
 func (x *Params) Reset() {
@@ -29972,6 +31094,64 @@ func (x *Params) GetEpochValidationParams() *EpochValidationParams {
 	return nil
 }
 
+func (x *Params) GetTxAdmissionParams() *TxAdmissionParams {
+	if x != nil {
+		return x.TxAdmissionParams
+	}
+	return nil
+}
+
+// TxAdmissionParams defines governance-controlled limits that are checked
+// before a transaction's accounts are loaded, and on messages a contract
+// sends.
+type TxAdmissionParams struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// max_signer_account_bytes is the largest stored size, in bytes, of an
+	// account that a transaction may name as signer, fee payer or fee granter.
+	MaxSignerAccountBytes uint64 `protobuf:"varint,1,opt,name=max_signer_account_bytes,json=maxSignerAccountBytes,proto3" json:"max_signer_account_bytes,omitempty"`
+	// contract_blocked_msg_prefixes lists message type URL prefixes that a
+	// contract may not send, directly or inside an authz MsgExec. Fee rules
+	// run in ante and do not see a message that a contract sends.
+	ContractBlockedMsgPrefixes []string `protobuf:"bytes,2,rep,name=contract_blocked_msg_prefixes,json=contractBlockedMsgPrefixes,proto3" json:"contract_blocked_msg_prefixes,omitempty"`
+}
+
+func (x *TxAdmissionParams) Reset() {
+	*x = TxAdmissionParams{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_inference_inference_params_proto_msgTypes[1]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *TxAdmissionParams) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TxAdmissionParams) ProtoMessage() {}
+
+// Deprecated: Use TxAdmissionParams.ProtoReflect.Descriptor instead.
+func (*TxAdmissionParams) Descriptor() ([]byte, []int) {
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TxAdmissionParams) GetMaxSignerAccountBytes() uint64 {
+	if x != nil {
+		return x.MaxSignerAccountBytes
+	}
+	return 0
+}
+
+func (x *TxAdmissionParams) GetContractBlockedMsgPrefixes() []string {
+	if x != nil {
+		return x.ContractBlockedMsgPrefixes
+	}
+	return nil
+}
+
 // EpochValidationParams defines governance-controlled admission caps.
 // Each value is a per-participant limit, not a chain total. There is no
 // hardware-inventory cap here.
@@ -29996,7 +31176,7 @@ type EpochValidationParams struct {
 func (x *EpochValidationParams) Reset() {
 	*x = EpochValidationParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[1]
+		mi := &file_inference_inference_params_proto_msgTypes[2]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30010,7 +31190,7 @@ func (*EpochValidationParams) ProtoMessage() {}
 
 // Deprecated: Use EpochValidationParams.ProtoReflect.Descriptor instead.
 func (*EpochValidationParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{1}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *EpochValidationParams) GetMaxPositiveDistributionRows() uint32 {
@@ -30051,7 +31231,7 @@ type PoCChallengeParams struct {
 func (x *PoCChallengeParams) Reset() {
 	*x = PoCChallengeParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[2]
+		mi := &file_inference_inference_params_proto_msgTypes[3]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30065,7 +31245,7 @@ func (*PoCChallengeParams) ProtoMessage() {}
 
 // Deprecated: Use PoCChallengeParams.ProtoReflect.Descriptor instead.
 func (*PoCChallengeParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{2}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *PoCChallengeParams) GetPaymentRatio() *Decimal {
@@ -30114,7 +31294,7 @@ type MaintenanceParams struct {
 func (x *MaintenanceParams) Reset() {
 	*x = MaintenanceParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[3]
+		mi := &file_inference_inference_params_proto_msgTypes[4]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30128,7 +31308,7 @@ func (*MaintenanceParams) ProtoMessage() {}
 
 // Deprecated: Use MaintenanceParams.ProtoReflect.Descriptor instead.
 func (*MaintenanceParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{3}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *MaintenanceParams) GetMaintenanceEnabled() bool {
@@ -30200,7 +31380,7 @@ type GenesisOnlyParams struct {
 func (x *GenesisOnlyParams) Reset() {
 	*x = GenesisOnlyParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[4]
+		mi := &file_inference_inference_params_proto_msgTypes[5]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30214,7 +31394,7 @@ func (*GenesisOnlyParams) ProtoMessage() {}
 
 // Deprecated: Use GenesisOnlyParams.ProtoReflect.Descriptor instead.
 func (*GenesisOnlyParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{4}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GenesisOnlyParams) GetTotalSupply() int64 {
@@ -30302,7 +31482,7 @@ type TokenomicsParams struct {
 func (x *TokenomicsParams) Reset() {
 	*x = TokenomicsParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[5]
+		mi := &file_inference_inference_params_proto_msgTypes[6]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30316,7 +31496,7 @@ func (*TokenomicsParams) ProtoMessage() {}
 
 // Deprecated: Use TokenomicsParams.ProtoReflect.Descriptor instead.
 func (*TokenomicsParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{5}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TokenomicsParams) GetSubsidyReductionInterval() *Decimal {
@@ -30380,7 +31560,7 @@ type EpochParams struct {
 func (x *EpochParams) Reset() {
 	*x = EpochParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[6]
+		mi := &file_inference_inference_params_proto_msgTypes[7]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30394,7 +31574,7 @@ func (*EpochParams) ProtoMessage() {}
 
 // Deprecated: Use EpochParams.ProtoReflect.Descriptor instead.
 func (*EpochParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{6}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *EpochParams) GetEpochLength() int64 {
@@ -30539,7 +31719,7 @@ type ValidationParams struct {
 func (x *ValidationParams) Reset() {
 	*x = ValidationParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[7]
+		mi := &file_inference_inference_params_proto_msgTypes[8]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30553,7 +31733,7 @@ func (*ValidationParams) ProtoMessage() {}
 
 // Deprecated: Use ValidationParams.ProtoReflect.Descriptor instead.
 func (*ValidationParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{7}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ValidationParams) GetFalsePositiveRate() *Decimal {
@@ -30760,7 +31940,7 @@ type PoCModelParams struct {
 func (x *PoCModelParams) Reset() {
 	*x = PoCModelParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[8]
+		mi := &file_inference_inference_params_proto_msgTypes[9]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30774,7 +31954,7 @@ func (*PoCModelParams) ProtoMessage() {}
 
 // Deprecated: Use PoCModelParams.ProtoReflect.Descriptor instead.
 func (*PoCModelParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{8}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PoCModelParams) GetDim() int32 {
@@ -30875,7 +32055,7 @@ type PoCStatTestParams struct {
 func (x *PoCStatTestParams) Reset() {
 	*x = PoCStatTestParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[9]
+		mi := &file_inference_inference_params_proto_msgTypes[10]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30889,7 +32069,7 @@ func (*PoCStatTestParams) ProtoMessage() {}
 
 // Deprecated: Use PoCStatTestParams.ProtoReflect.Descriptor instead.
 func (*PoCStatTestParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{9}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PoCStatTestParams) GetDistThreshold() *Decimal {
@@ -30929,7 +32109,7 @@ type PocSchemeParams struct {
 func (x *PocSchemeParams) Reset() {
 	*x = PocSchemeParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[10]
+		mi := &file_inference_inference_params_proto_msgTypes[11]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -30943,7 +32123,7 @@ func (*PocSchemeParams) ProtoMessage() {}
 
 // Deprecated: Use PocSchemeParams.ProtoReflect.Descriptor instead.
 func (*PocSchemeParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{10}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PocSchemeParams) GetScheme() PocScheme {
@@ -31003,7 +32183,7 @@ type PoCModelConfig struct {
 func (x *PoCModelConfig) Reset() {
 	*x = PoCModelConfig{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[11]
+		mi := &file_inference_inference_params_proto_msgTypes[12]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31017,7 +32197,7 @@ func (*PoCModelConfig) ProtoMessage() {}
 
 // Deprecated: Use PoCModelConfig.ProtoReflect.Descriptor instead.
 func (*PoCModelConfig) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{11}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PoCModelConfig) GetModelId() string {
@@ -31086,7 +32266,7 @@ type DynamicCoefficientModelConfig struct {
 func (x *DynamicCoefficientModelConfig) Reset() {
 	*x = DynamicCoefficientModelConfig{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[12]
+		mi := &file_inference_inference_params_proto_msgTypes[13]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31100,7 +32280,7 @@ func (*DynamicCoefficientModelConfig) ProtoMessage() {}
 
 // Deprecated: Use DynamicCoefficientModelConfig.ProtoReflect.Descriptor instead.
 func (*DynamicCoefficientModelConfig) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{12}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *DynamicCoefficientModelConfig) GetCoeffMin() *Decimal {
@@ -31147,7 +32327,7 @@ type DynamicCoefficientParams struct {
 func (x *DynamicCoefficientParams) Reset() {
 	*x = DynamicCoefficientParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[13]
+		mi := &file_inference_inference_params_proto_msgTypes[14]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31161,7 +32341,7 @@ func (*DynamicCoefficientParams) ProtoMessage() {}
 
 // Deprecated: Use DynamicCoefficientParams.ProtoReflect.Descriptor instead.
 func (*DynamicCoefficientParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{13}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DynamicCoefficientParams) GetTargetZoneBps() uint32 {
@@ -31224,7 +32404,7 @@ type PocStageRecipe struct {
 func (x *PocStageRecipe) Reset() {
 	*x = PocStageRecipe{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[14]
+		mi := &file_inference_inference_params_proto_msgTypes[15]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31238,7 +32418,7 @@ func (*PocStageRecipe) ProtoMessage() {}
 
 // Deprecated: Use PocStageRecipe.ProtoReflect.Descriptor instead.
 func (*PocStageRecipe) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{14}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PocStageRecipe) GetStageHeight() int64 {
@@ -31310,7 +32490,7 @@ type PocParams struct {
 func (x *PocParams) Reset() {
 	*x = PocParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[15]
+		mi := &file_inference_inference_params_proto_msgTypes[16]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31324,7 +32504,7 @@ func (*PocParams) ProtoMessage() {}
 
 // Deprecated: Use PocParams.ProtoReflect.Descriptor instead.
 func (*PocParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{15}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PocParams) GetDefaultDifficulty() int32 {
@@ -31465,7 +32645,7 @@ type Decimal struct {
 func (x *Decimal) Reset() {
 	*x = Decimal{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[16]
+		mi := &file_inference_inference_params_proto_msgTypes[17]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31479,7 +32659,7 @@ func (*Decimal) ProtoMessage() {}
 
 // Deprecated: Use Decimal.ProtoReflect.Descriptor instead.
 func (*Decimal) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{16}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Decimal) GetValue() int64 {
@@ -31518,7 +32698,7 @@ type CollateralParams struct {
 func (x *CollateralParams) Reset() {
 	*x = CollateralParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[17]
+		mi := &file_inference_inference_params_proto_msgTypes[18]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31532,7 +32712,7 @@ func (*CollateralParams) ProtoMessage() {}
 
 // Deprecated: Use CollateralParams.ProtoReflect.Descriptor instead.
 func (*CollateralParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{17}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *CollateralParams) GetSlashFractionInvalid() *Decimal {
@@ -31602,7 +32782,7 @@ type BitcoinRewardParams struct {
 func (x *BitcoinRewardParams) Reset() {
 	*x = BitcoinRewardParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[18]
+		mi := &file_inference_inference_params_proto_msgTypes[19]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31616,7 +32796,7 @@ func (*BitcoinRewardParams) ProtoMessage() {}
 
 // Deprecated: Use BitcoinRewardParams.ProtoReflect.Descriptor instead.
 func (*BitcoinRewardParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{18}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *BitcoinRewardParams) GetUseBitcoinRewards() bool {
@@ -31695,7 +32875,7 @@ type DynamicPricingParams struct {
 func (x *DynamicPricingParams) Reset() {
 	*x = DynamicPricingParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[19]
+		mi := &file_inference_inference_params_proto_msgTypes[20]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31709,7 +32889,7 @@ func (*DynamicPricingParams) ProtoMessage() {}
 
 // Deprecated: Use DynamicPricingParams.ProtoReflect.Descriptor instead.
 func (*DynamicPricingParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{19}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *DynamicPricingParams) GetStabilityZoneLowerBound() *Decimal {
@@ -31796,7 +32976,7 @@ type BandwidthLimitsParams struct {
 func (x *BandwidthLimitsParams) Reset() {
 	*x = BandwidthLimitsParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[20]
+		mi := &file_inference_inference_params_proto_msgTypes[21]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31810,7 +32990,7 @@ func (*BandwidthLimitsParams) ProtoMessage() {}
 
 // Deprecated: Use BandwidthLimitsParams.ProtoReflect.Descriptor instead.
 func (*BandwidthLimitsParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{20}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *BandwidthLimitsParams) GetEstimatedLimitsPerBlockKb() uint64 {
@@ -31888,7 +33068,7 @@ type ConfirmationPoCParams struct {
 func (x *ConfirmationPoCParams) Reset() {
 	*x = ConfirmationPoCParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[21]
+		mi := &file_inference_inference_params_proto_msgTypes[22]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31902,7 +33082,7 @@ func (*ConfirmationPoCParams) ProtoMessage() {}
 
 // Deprecated: Use ConfirmationPoCParams.ProtoReflect.Descriptor instead.
 func (*ConfirmationPoCParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{21}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ConfirmationPoCParams) GetExpectedConfirmationsPerEpoch() uint64 {
@@ -31949,7 +33129,7 @@ type GenesisGuardianParams struct {
 func (x *GenesisGuardianParams) Reset() {
 	*x = GenesisGuardianParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[22]
+		mi := &file_inference_inference_params_proto_msgTypes[23]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -31963,7 +33143,7 @@ func (*GenesisGuardianParams) ProtoMessage() {}
 
 // Deprecated: Use GenesisGuardianParams.ProtoReflect.Descriptor instead.
 func (*GenesisGuardianParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{22}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GenesisGuardianParams) GetNetworkMaturityThreshold() int64 {
@@ -32002,7 +33182,7 @@ type DeveloperAccessParams struct {
 func (x *DeveloperAccessParams) Reset() {
 	*x = DeveloperAccessParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[23]
+		mi := &file_inference_inference_params_proto_msgTypes[24]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32016,7 +33196,7 @@ func (*DeveloperAccessParams) ProtoMessage() {}
 
 // Deprecated: Use DeveloperAccessParams.ProtoReflect.Descriptor instead.
 func (*DeveloperAccessParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{23}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DeveloperAccessParams) GetUntilBlockHeight() int64 {
@@ -32064,7 +33244,7 @@ type ParticipantAccessParams struct {
 func (x *ParticipantAccessParams) Reset() {
 	*x = ParticipantAccessParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[24]
+		mi := &file_inference_inference_params_proto_msgTypes[25]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32078,7 +33258,7 @@ func (*ParticipantAccessParams) ProtoMessage() {}
 
 // Deprecated: Use ParticipantAccessParams.ProtoReflect.Descriptor instead.
 func (*ParticipantAccessParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{24}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ParticipantAccessParams) GetNewParticipantRegistrationStartHeight() int64 {
@@ -32124,7 +33304,7 @@ type TransferAgentAccessParams struct {
 func (x *TransferAgentAccessParams) Reset() {
 	*x = TransferAgentAccessParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[25]
+		mi := &file_inference_inference_params_proto_msgTypes[26]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32138,7 +33318,7 @@ func (*TransferAgentAccessParams) ProtoMessage() {}
 
 // Deprecated: Use TransferAgentAccessParams.ProtoReflect.Descriptor instead.
 func (*TransferAgentAccessParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{25}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *TransferAgentAccessParams) GetAllowedTransferAddresses() []string {
@@ -32172,7 +33352,7 @@ type DelegationParams struct {
 func (x *DelegationParams) Reset() {
 	*x = DelegationParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[26]
+		mi := &file_inference_inference_params_proto_msgTypes[27]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32186,7 +33366,7 @@ func (*DelegationParams) ProtoMessage() {}
 
 // Deprecated: Use DelegationParams.ProtoReflect.Descriptor instead.
 func (*DelegationParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{26}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *DelegationParams) GetDeployWindow() int64 {
@@ -32269,7 +33449,7 @@ type DevshardApprovedVersion struct {
 func (x *DevshardApprovedVersion) Reset() {
 	*x = DevshardApprovedVersion{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[27]
+		mi := &file_inference_inference_params_proto_msgTypes[28]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32283,7 +33463,7 @@ func (*DevshardApprovedVersion) ProtoMessage() {}
 
 // Deprecated: Use DevshardApprovedVersion.ProtoReflect.Descriptor instead.
 func (*DevshardApprovedVersion) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{27}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *DevshardApprovedVersion) GetName() string {
@@ -32341,7 +33521,7 @@ type DevshardEscrowParams struct {
 func (x *DevshardEscrowParams) Reset() {
 	*x = DevshardEscrowParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[28]
+		mi := &file_inference_inference_params_proto_msgTypes[29]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32355,7 +33535,7 @@ func (*DevshardEscrowParams) ProtoMessage() {}
 
 // Deprecated: Use DevshardEscrowParams.ProtoReflect.Descriptor instead.
 func (*DevshardEscrowParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{28}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *DevshardEscrowParams) GetMinAmount() uint64 {
@@ -32509,7 +33689,7 @@ type FeeParams struct {
 func (x *FeeParams) Reset() {
 	*x = FeeParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[29]
+		mi := &file_inference_inference_params_proto_msgTypes[30]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32523,7 +33703,7 @@ func (*FeeParams) ProtoMessage() {}
 
 // Deprecated: Use FeeParams.ProtoReflect.Descriptor instead.
 func (*FeeParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{29}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *FeeParams) GetMinGasPriceNgonka() uint64 {
@@ -32576,7 +33756,7 @@ type PeriodBase struct {
 func (x *PeriodBase) Reset() {
 	*x = PeriodBase{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[30]
+		mi := &file_inference_inference_params_proto_msgTypes[31]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32590,7 +33770,7 @@ func (*PeriodBase) ProtoMessage() {}
 
 // Deprecated: Use PeriodBase.ProtoReflect.Descriptor instead.
 func (*PeriodBase) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{30}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *PeriodBase) GetGas() uint64 {
@@ -32634,7 +33814,7 @@ type FeeGroup struct {
 func (x *FeeGroup) Reset() {
 	*x = FeeGroup{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[31]
+		mi := &file_inference_inference_params_proto_msgTypes[32]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32648,7 +33828,7 @@ func (*FeeGroup) ProtoMessage() {}
 
 // Deprecated: Use FeeGroup.ProtoReflect.Descriptor instead.
 func (*FeeGroup) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{31}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *FeeGroup) GetName() string {
@@ -32700,13 +33880,14 @@ type MsgGasRule struct {
 	//	*MsgGasRule_StoredBytes
 	//	*MsgGasRule_RepeatedLen
 	//	*MsgGasRule_Static
+	//	*MsgGasRule_MsgBytes
 	Func isMsgGasRule_Func `protobuf_oneof:"func"`
 }
 
 func (x *MsgGasRule) Reset() {
 	*x = MsgGasRule{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[32]
+		mi := &file_inference_inference_params_proto_msgTypes[33]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32720,7 +33901,7 @@ func (*MsgGasRule) ProtoMessage() {}
 
 // Deprecated: Use MsgGasRule.ProtoReflect.Descriptor instead.
 func (*MsgGasRule) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{32}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *MsgGasRule) GetTypeUrl() string {
@@ -32772,6 +33953,13 @@ func (x *MsgGasRule) GetStatic() *StaticParams {
 	return nil
 }
 
+func (x *MsgGasRule) GetMsgBytes() *MsgBytesParams {
+	if x, ok := x.GetFunc().(*MsgGasRule_MsgBytes); ok {
+		return x.MsgBytes
+	}
+	return nil
+}
+
 type isMsgGasRule_Func interface {
 	isMsgGasRule_Func()
 }
@@ -32792,6 +33980,10 @@ type MsgGasRule_Static struct {
 	Static *StaticParams `protobuf:"bytes,6,opt,name=static,proto3,oneof"`
 }
 
+type MsgGasRule_MsgBytes struct {
+	MsgBytes *MsgBytesParams `protobuf:"bytes,7,opt,name=msg_bytes,json=msgBytes,proto3,oneof"`
+}
+
 func (*MsgGasRule_StoredDelta) isMsgGasRule_Func() {}
 
 func (*MsgGasRule_StoredBytes) isMsgGasRule_Func() {}
@@ -32799,6 +33991,8 @@ func (*MsgGasRule_StoredBytes) isMsgGasRule_Func() {}
 func (*MsgGasRule_RepeatedLen) isMsgGasRule_Func() {}
 
 func (*MsgGasRule_Static) isMsgGasRule_Func() {}
+
+func (*MsgGasRule_MsgBytes) isMsgGasRule_Func() {}
 
 // Prices the growth of one stored unsigned field. gas_per_unit is the only
 // rate. items, value_field, id_field, and scope_fields name that field and
@@ -32820,7 +34014,7 @@ type StoredDeltaParams struct {
 func (x *StoredDeltaParams) Reset() {
 	*x = StoredDeltaParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[33]
+		mi := &file_inference_inference_params_proto_msgTypes[34]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32834,7 +34028,7 @@ func (*StoredDeltaParams) ProtoMessage() {}
 
 // Deprecated: Use StoredDeltaParams.ProtoReflect.Descriptor instead.
 func (*StoredDeltaParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{33}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *StoredDeltaParams) GetGasPerUnit() uint64 {
@@ -32887,7 +34081,7 @@ type StoredBytesParams struct {
 func (x *StoredBytesParams) Reset() {
 	*x = StoredBytesParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[34]
+		mi := &file_inference_inference_params_proto_msgTypes[35]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32901,7 +34095,7 @@ func (*StoredBytesParams) ProtoMessage() {}
 
 // Deprecated: Use StoredBytesParams.ProtoReflect.Descriptor instead.
 func (*StoredBytesParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{34}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *StoredBytesParams) GetGasPerUnit() uint64 {
@@ -32930,7 +34124,7 @@ type RepeatedLenParams struct {
 func (x *RepeatedLenParams) Reset() {
 	*x = RepeatedLenParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[35]
+		mi := &file_inference_inference_params_proto_msgTypes[36]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32944,7 +34138,7 @@ func (*RepeatedLenParams) ProtoMessage() {}
 
 // Deprecated: Use RepeatedLenParams.ProtoReflect.Descriptor instead.
 func (*RepeatedLenParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{35}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RepeatedLenParams) GetGasPerUnit() uint64 {
@@ -32973,7 +34167,7 @@ type StaticParams struct {
 func (x *StaticParams) Reset() {
 	*x = StaticParams{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_inference_inference_params_proto_msgTypes[36]
+		mi := &file_inference_inference_params_proto_msgTypes[37]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -32987,12 +34181,51 @@ func (*StaticParams) ProtoMessage() {}
 
 // Deprecated: Use StaticParams.ProtoReflect.Descriptor instead.
 func (*StaticParams) Descriptor() ([]byte, []int) {
-	return file_inference_inference_params_proto_rawDescGZIP(), []int{36}
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *StaticParams) GetGas() uint64 {
 	if x != nil {
 		return x.Gas
+	}
+	return 0
+}
+
+// Prices the size of the message itself. The ante handler charges
+// gas_per_unit for every byte of the encoded message, for a message in the
+// transaction and for one inside an authz MsgExec.
+type MsgBytesParams struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	// Extra gas per byte of the encoded message. 0 = rule present but free.
+	GasPerUnit uint64 `protobuf:"varint,1,opt,name=gas_per_unit,json=gasPerUnit,proto3" json:"gas_per_unit,omitempty"`
+}
+
+func (x *MsgBytesParams) Reset() {
+	*x = MsgBytesParams{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_inference_inference_params_proto_msgTypes[38]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *MsgBytesParams) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgBytesParams) ProtoMessage() {}
+
+// Deprecated: Use MsgBytesParams.ProtoReflect.Descriptor instead.
+func (*MsgBytesParams) Descriptor() ([]byte, []int) {
+	return file_inference_inference_params_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *MsgBytesParams) GetGasPerUnit() uint64 {
+	if x != nil {
+		return x.GasPerUnit
 	}
 	return 0
 }
@@ -33007,7 +34240,7 @@ var file_inference_inference_params_proto_rawDesc = []byte{
 	0x6d, 0x69, 0x6e, 0x6f, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x1a, 0x14, 0x67, 0x6f, 0x67, 0x6f,
 	0x70, 0x72, 0x6f, 0x74, 0x6f, 0x2f, 0x67, 0x6f, 0x67, 0x6f, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f,
 	0x1a, 0x19, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x5f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x2f, 0x63,
-	0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x22, 0xf9, 0x0d, 0x0a, 0x06,
+	0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x22, 0xd1, 0x0e, 0x0a, 0x06,
 	0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x43, 0x0a, 0x0c, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x5f,
 	0x70, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x20, 0x2e, 0x69,
 	0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
@@ -33115,11 +34348,26 @@ var file_inference_inference_params_proto_rawDesc = []byte{
 	0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x45, 0x70,
 	0x6f, 0x63, 0x68, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72,
 	0x61, 0x6d, 0x73, 0x52, 0x15, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x3a, 0x25, 0xe8, 0xa0, 0x1f, 0x01,
-	0x8a, 0xe7, 0xb0, 0x2a, 0x1c, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x78,
-	0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x50, 0x61, 0x72, 0x61, 0x6d,
-	0x73, 0x52, 0x14, 0x73, 0x75, 0x62, 0x6e, 0x65, 0x74, 0x5f, 0x65, 0x73, 0x63, 0x72, 0x6f, 0x77,
-	0x5f, 0x70, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x22, 0xe0, 0x01, 0x0a, 0x15, 0x45, 0x70, 0x6f, 0x63,
+	0x74, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x56, 0x0a, 0x13, 0x74, 0x78,
+	0x5f, 0x61, 0x64, 0x6d, 0x69, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x5f, 0x70, 0x61, 0x72, 0x61, 0x6d,
+	0x73, 0x18, 0x14, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x26, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65,
+	0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x54, 0x78,
+	0x41, 0x64, 0x6d, 0x69, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x52,
+	0x11, 0x74, 0x78, 0x41, 0x64, 0x6d, 0x69, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72, 0x61,
+	0x6d, 0x73, 0x3a, 0x25, 0xe8, 0xa0, 0x1f, 0x01, 0x8a, 0xe7, 0xb0, 0x2a, 0x1c, 0x69, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x78, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
+	0x63, 0x65, 0x2f, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x52, 0x14, 0x73, 0x75, 0x62, 0x6e, 0x65,
+	0x74, 0x5f, 0x65, 0x73, 0x63, 0x72, 0x6f, 0x77, 0x5f, 0x70, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x22,
+	0x95, 0x01, 0x0a, 0x11, 0x54, 0x78, 0x41, 0x64, 0x6d, 0x69, 0x73, 0x73, 0x69, 0x6f, 0x6e, 0x50,
+	0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x37, 0x0a, 0x18, 0x6d, 0x61, 0x78, 0x5f, 0x73, 0x69, 0x67,
+	0x6e, 0x65, 0x72, 0x5f, 0x61, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x5f, 0x62, 0x79, 0x74, 0x65,
+	0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x15, 0x6d, 0x61, 0x78, 0x53, 0x69, 0x67, 0x6e,
+	0x65, 0x72, 0x41, 0x63, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x42, 0x79, 0x74, 0x65, 0x73, 0x12, 0x41,
+	0x0a, 0x1d, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x61, 0x63, 0x74, 0x5f, 0x62, 0x6c, 0x6f, 0x63, 0x6b,
+	0x65, 0x64, 0x5f, 0x6d, 0x73, 0x67, 0x5f, 0x70, 0x72, 0x65, 0x66, 0x69, 0x78, 0x65, 0x73, 0x18,
+	0x02, 0x20, 0x03, 0x28, 0x09, 0x52, 0x1a, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x61, 0x63, 0x74, 0x42,
+	0x6c, 0x6f, 0x63, 0x6b, 0x65, 0x64, 0x4d, 0x73, 0x67, 0x50, 0x72, 0x65, 0x66, 0x69, 0x78, 0x65,
+	0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22, 0xe0, 0x01, 0x0a, 0x15, 0x45, 0x70, 0x6f, 0x63,
 	0x68, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d,
 	0x73, 0x12, 0x43, 0x0a, 0x1e, 0x6d, 0x61, 0x78, 0x5f, 0x70, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x76,
 	0x65, 0x5f, 0x64, 0x69, 0x73, 0x74, 0x72, 0x69, 0x62, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x72,
@@ -33998,7 +35246,7 @@ var file_inference_inference_params_proto_rawDesc = []byte{
 	0x2e, 0x4d, 0x73, 0x67, 0x47, 0x61, 0x73, 0x52, 0x75, 0x6c, 0x65, 0x52, 0x04, 0x6d, 0x73, 0x67,
 	0x73, 0x12, 0x17, 0x0a, 0x07, 0x6d, 0x61, 0x78, 0x5f, 0x67, 0x61, 0x73, 0x18, 0x05, 0x20, 0x01,
 	0x28, 0x04, 0x52, 0x06, 0x6d, 0x61, 0x78, 0x47, 0x61, 0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01,
-	0x22, 0xa5, 0x04, 0x0a, 0x0a, 0x4d, 0x73, 0x67, 0x47, 0x61, 0x73, 0x52, 0x75, 0x6c, 0x65, 0x12,
+	0x22, 0x8d, 0x05, 0x0a, 0x0a, 0x4d, 0x73, 0x67, 0x47, 0x61, 0x73, 0x52, 0x75, 0x6c, 0x65, 0x12,
 	0x19, 0x0a, 0x08, 0x74, 0x79, 0x70, 0x65, 0x5f, 0x75, 0x72, 0x6c, 0x18, 0x01, 0x20, 0x01, 0x28,
 	0x09, 0x52, 0x07, 0x74, 0x79, 0x70, 0x65, 0x55, 0x72, 0x6c, 0x12, 0x33, 0x0a, 0x04, 0x62, 0x61,
 	0x73, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1f, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72,
@@ -34031,48 +35279,58 @@ var file_inference_inference_params_proto_rawDesc = []byte{
 	0x65, 0x2e, 0x53, 0x74, 0x61, 0x74, 0x69, 0x63, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x42, 0x20,
 	0xb2, 0xe7, 0xb0, 0x2a, 0x1b, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x4d,
 	0x73, 0x67, 0x47, 0x61, 0x73, 0x52, 0x75, 0x6c, 0x65, 0x2f, 0x53, 0x74, 0x61, 0x74, 0x69, 0x63,
-	0x48, 0x00, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x69, 0x63, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01,
-	0x42, 0x06, 0x0a, 0x04, 0x66, 0x75, 0x6e, 0x63, 0x22, 0xb0, 0x01, 0x0a, 0x11, 0x53, 0x74, 0x6f,
-	0x72, 0x65, 0x64, 0x44, 0x65, 0x6c, 0x74, 0x61, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x20,
-	0x0a, 0x0c, 0x67, 0x61, 0x73, 0x5f, 0x70, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01,
-	0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x61, 0x73, 0x50, 0x65, 0x72, 0x55, 0x6e, 0x69, 0x74,
-	0x12, 0x14, 0x0a, 0x05, 0x69, 0x74, 0x65, 0x6d, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x05, 0x69, 0x74, 0x65, 0x6d, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x5f,
-	0x66, 0x69, 0x65, 0x6c, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x76, 0x61, 0x6c,
-	0x75, 0x65, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x12, 0x19, 0x0a, 0x08, 0x69, 0x64, 0x5f, 0x66, 0x69,
-	0x65, 0x6c, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x69, 0x64, 0x46, 0x69, 0x65,
-	0x6c, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x73, 0x63, 0x6f, 0x70, 0x65, 0x5f, 0x66, 0x69, 0x65, 0x6c,
-	0x64, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x09, 0x52, 0x0b, 0x73, 0x63, 0x6f, 0x70, 0x65, 0x46,
-	0x69, 0x65, 0x6c, 0x64, 0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22, 0x4f, 0x0a, 0x11, 0x53,
-	0x74, 0x6f, 0x72, 0x65, 0x64, 0x42, 0x79, 0x74, 0x65, 0x73, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73,
-	0x12, 0x20, 0x0a, 0x0c, 0x67, 0x61, 0x73, 0x5f, 0x70, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69, 0x74,
-	0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x61, 0x73, 0x50, 0x65, 0x72, 0x55, 0x6e,
-	0x69, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
-	0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22, 0x51, 0x0a, 0x11,
-	0x52, 0x65, 0x70, 0x65, 0x61, 0x74, 0x65, 0x64, 0x4c, 0x65, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d,
+	0x48, 0x00, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x69, 0x63, 0x12, 0x66, 0x0a, 0x09, 0x6d, 0x73,
+	0x67, 0x5f, 0x62, 0x79, 0x74, 0x65, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x23, 0x2e,
+	0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65,
+	0x6e, 0x63, 0x65, 0x2e, 0x4d, 0x73, 0x67, 0x42, 0x79, 0x74, 0x65, 0x73, 0x50, 0x61, 0x72, 0x61,
+	0x6d, 0x73, 0x42, 0x22, 0xb2, 0xe7, 0xb0, 0x2a, 0x1d, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
+	0x63, 0x65, 0x2f, 0x4d, 0x73, 0x67, 0x47, 0x61, 0x73, 0x52, 0x75, 0x6c, 0x65, 0x2f, 0x4d, 0x73,
+	0x67, 0x42, 0x79, 0x74, 0x65, 0x73, 0x48, 0x00, 0x52, 0x08, 0x6d, 0x73, 0x67, 0x42, 0x79, 0x74,
+	0x65, 0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x42, 0x06, 0x0a, 0x04, 0x66, 0x75, 0x6e, 0x63,
+	0x22, 0xb0, 0x01, 0x0a, 0x11, 0x53, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x44, 0x65, 0x6c, 0x74, 0x61,
+	0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x20, 0x0a, 0x0c, 0x67, 0x61, 0x73, 0x5f, 0x70, 0x65,
+	0x72, 0x5f, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x61,
+	0x73, 0x50, 0x65, 0x72, 0x55, 0x6e, 0x69, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x69, 0x74, 0x65, 0x6d,
+	0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x69, 0x74, 0x65, 0x6d, 0x73, 0x12, 0x1f,
+	0x0a, 0x0b, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x5f, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x0a, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x12,
+	0x19, 0x0a, 0x08, 0x69, 0x64, 0x5f, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28,
+	0x09, 0x52, 0x07, 0x69, 0x64, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x12, 0x21, 0x0a, 0x0c, 0x73, 0x63,
+	0x6f, 0x70, 0x65, 0x5f, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x09,
+	0x52, 0x0b, 0x73, 0x63, 0x6f, 0x70, 0x65, 0x46, 0x69, 0x65, 0x6c, 0x64, 0x73, 0x3a, 0x04, 0xe8,
+	0xa0, 0x1f, 0x01, 0x22, 0x4f, 0x0a, 0x11, 0x53, 0x74, 0x6f, 0x72, 0x65, 0x64, 0x42, 0x79, 0x74,
+	0x65, 0x73, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x20, 0x0a, 0x0c, 0x67, 0x61, 0x73, 0x5f,
+	0x70, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a,
+	0x67, 0x61, 0x73, 0x50, 0x65, 0x72, 0x55, 0x6e, 0x69, 0x74, 0x12, 0x12, 0x0a, 0x04, 0x75, 0x6e,
+	0x69, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x75, 0x6e, 0x69, 0x74, 0x3a, 0x04,
+	0xe8, 0xa0, 0x1f, 0x01, 0x22, 0x51, 0x0a, 0x11, 0x52, 0x65, 0x70, 0x65, 0x61, 0x74, 0x65, 0x64,
+	0x4c, 0x65, 0x6e, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x20, 0x0a, 0x0c, 0x67, 0x61, 0x73,
+	0x5f, 0x70, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52,
+	0x0a, 0x67, 0x61, 0x73, 0x50, 0x65, 0x72, 0x55, 0x6e, 0x69, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x66,
+	0x69, 0x65, 0x6c, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x66, 0x69, 0x65, 0x6c,
+	0x64, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22, 0x26, 0x0a, 0x0c, 0x53, 0x74, 0x61, 0x74, 0x69,
+	0x63, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12, 0x10, 0x0a, 0x03, 0x67, 0x61, 0x73, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x04, 0x52, 0x03, 0x67, 0x61, 0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22,
+	0x38, 0x0a, 0x0e, 0x4d, 0x73, 0x67, 0x42, 0x79, 0x74, 0x65, 0x73, 0x50, 0x61, 0x72, 0x61, 0x6d,
 	0x73, 0x12, 0x20, 0x0a, 0x0c, 0x67, 0x61, 0x73, 0x5f, 0x70, 0x65, 0x72, 0x5f, 0x75, 0x6e, 0x69,
 	0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x67, 0x61, 0x73, 0x50, 0x65, 0x72, 0x55,
-	0x6e, 0x69, 0x74, 0x12, 0x14, 0x0a, 0x05, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x18, 0x02, 0x20, 0x01,
-	0x28, 0x09, 0x52, 0x05, 0x66, 0x69, 0x65, 0x6c, 0x64, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x22,
-	0x26, 0x0a, 0x0c, 0x53, 0x74, 0x61, 0x74, 0x69, 0x63, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x12,
-	0x10, 0x0a, 0x03, 0x67, 0x61, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52, 0x03, 0x67, 0x61,
-	0x73, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x2a, 0x3a, 0x0a, 0x09, 0x50, 0x6f, 0x63, 0x53, 0x63,
-	0x68, 0x65, 0x6d, 0x65, 0x12, 0x16, 0x0a, 0x12, 0x50, 0x4f, 0x43, 0x5f, 0x53, 0x43, 0x48, 0x45,
-	0x4d, 0x45, 0x5f, 0x50, 0x52, 0x45, 0x46, 0x49, 0x4c, 0x4c, 0x10, 0x00, 0x12, 0x15, 0x0a, 0x11,
-	0x50, 0x4f, 0x43, 0x5f, 0x53, 0x43, 0x48, 0x45, 0x4d, 0x45, 0x5f, 0x44, 0x45, 0x43, 0x4f, 0x44,
-	0x45, 0x10, 0x01, 0x42, 0xb9, 0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66, 0x65,
-	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x42,
-	0x0b, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24,
-	0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69,
-	0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72,
-	0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02, 0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66,
-	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
-	0xca, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66,
-	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
-	0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42,
-	0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72,
-	0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62,
-	0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x6e, 0x69, 0x74, 0x3a, 0x04, 0xe8, 0xa0, 0x1f, 0x01, 0x2a, 0x3a, 0x0a, 0x09, 0x50, 0x6f, 0x63,
+	0x53, 0x63, 0x68, 0x65, 0x6d, 0x65, 0x12, 0x16, 0x0a, 0x12, 0x50, 0x4f, 0x43, 0x5f, 0x53, 0x43,
+	0x48, 0x45, 0x4d, 0x45, 0x5f, 0x50, 0x52, 0x45, 0x46, 0x49, 0x4c, 0x4c, 0x10, 0x00, 0x12, 0x15,
+	0x0a, 0x11, 0x50, 0x4f, 0x43, 0x5f, 0x53, 0x43, 0x48, 0x45, 0x4d, 0x45, 0x5f, 0x44, 0x45, 0x43,
+	0x4f, 0x44, 0x45, 0x10, 0x01, 0x42, 0xb9, 0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e,
+	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
+	0x65, 0x42, 0x0b, 0x50, 0x61, 0x72, 0x61, 0x6d, 0x73, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01,
+	0x5a, 0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61,
+	0x70, 0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02, 0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49,
+	0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
+	0x63, 0x65, 0xca, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49,
+	0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72,
+	0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47,
+	0x50, 0x42, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
+	0x65, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -34088,154 +35346,158 @@ func file_inference_inference_params_proto_rawDescGZIP() []byte {
 }
 
 var file_inference_inference_params_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_inference_inference_params_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_inference_inference_params_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_inference_inference_params_proto_goTypes = []interface{}{
 	(PocScheme)(0),                        // 0: inference.inference.PocScheme
 	(*Params)(nil),                        // 1: inference.inference.Params
-	(*EpochValidationParams)(nil),         // 2: inference.inference.EpochValidationParams
-	(*PoCChallengeParams)(nil),            // 3: inference.inference.PoCChallengeParams
-	(*MaintenanceParams)(nil),             // 4: inference.inference.MaintenanceParams
-	(*GenesisOnlyParams)(nil),             // 5: inference.inference.GenesisOnlyParams
-	(*TokenomicsParams)(nil),              // 6: inference.inference.TokenomicsParams
-	(*EpochParams)(nil),                   // 7: inference.inference.EpochParams
-	(*ValidationParams)(nil),              // 8: inference.inference.ValidationParams
-	(*PoCModelParams)(nil),                // 9: inference.inference.PoCModelParams
-	(*PoCStatTestParams)(nil),             // 10: inference.inference.PoCStatTestParams
-	(*PocSchemeParams)(nil),               // 11: inference.inference.PocSchemeParams
-	(*PoCModelConfig)(nil),                // 12: inference.inference.PoCModelConfig
-	(*DynamicCoefficientModelConfig)(nil), // 13: inference.inference.DynamicCoefficientModelConfig
-	(*DynamicCoefficientParams)(nil),      // 14: inference.inference.DynamicCoefficientParams
-	(*PocStageRecipe)(nil),                // 15: inference.inference.PocStageRecipe
-	(*PocParams)(nil),                     // 16: inference.inference.PocParams
-	(*Decimal)(nil),                       // 17: inference.inference.Decimal
-	(*CollateralParams)(nil),              // 18: inference.inference.CollateralParams
-	(*BitcoinRewardParams)(nil),           // 19: inference.inference.BitcoinRewardParams
-	(*DynamicPricingParams)(nil),          // 20: inference.inference.DynamicPricingParams
-	(*BandwidthLimitsParams)(nil),         // 21: inference.inference.BandwidthLimitsParams
-	(*ConfirmationPoCParams)(nil),         // 22: inference.inference.ConfirmationPoCParams
-	(*GenesisGuardianParams)(nil),         // 23: inference.inference.GenesisGuardianParams
-	(*DeveloperAccessParams)(nil),         // 24: inference.inference.DeveloperAccessParams
-	(*ParticipantAccessParams)(nil),       // 25: inference.inference.ParticipantAccessParams
-	(*TransferAgentAccessParams)(nil),     // 26: inference.inference.TransferAgentAccessParams
-	(*DelegationParams)(nil),              // 27: inference.inference.DelegationParams
-	(*DevshardApprovedVersion)(nil),       // 28: inference.inference.DevshardApprovedVersion
-	(*DevshardEscrowParams)(nil),          // 29: inference.inference.DevshardEscrowParams
-	(*FeeParams)(nil),                     // 30: inference.inference.FeeParams
-	(*PeriodBase)(nil),                    // 31: inference.inference.PeriodBase
-	(*FeeGroup)(nil),                      // 32: inference.inference.FeeGroup
-	(*MsgGasRule)(nil),                    // 33: inference.inference.MsgGasRule
-	(*StoredDeltaParams)(nil),             // 34: inference.inference.StoredDeltaParams
-	(*StoredBytesParams)(nil),             // 35: inference.inference.StoredBytesParams
-	(*RepeatedLenParams)(nil),             // 36: inference.inference.RepeatedLenParams
-	(*StaticParams)(nil),                  // 37: inference.inference.StaticParams
+	(*TxAdmissionParams)(nil),             // 2: inference.inference.TxAdmissionParams
+	(*EpochValidationParams)(nil),         // 3: inference.inference.EpochValidationParams
+	(*PoCChallengeParams)(nil),            // 4: inference.inference.PoCChallengeParams
+	(*MaintenanceParams)(nil),             // 5: inference.inference.MaintenanceParams
+	(*GenesisOnlyParams)(nil),             // 6: inference.inference.GenesisOnlyParams
+	(*TokenomicsParams)(nil),              // 7: inference.inference.TokenomicsParams
+	(*EpochParams)(nil),                   // 8: inference.inference.EpochParams
+	(*ValidationParams)(nil),              // 9: inference.inference.ValidationParams
+	(*PoCModelParams)(nil),                // 10: inference.inference.PoCModelParams
+	(*PoCStatTestParams)(nil),             // 11: inference.inference.PoCStatTestParams
+	(*PocSchemeParams)(nil),               // 12: inference.inference.PocSchemeParams
+	(*PoCModelConfig)(nil),                // 13: inference.inference.PoCModelConfig
+	(*DynamicCoefficientModelConfig)(nil), // 14: inference.inference.DynamicCoefficientModelConfig
+	(*DynamicCoefficientParams)(nil),      // 15: inference.inference.DynamicCoefficientParams
+	(*PocStageRecipe)(nil),                // 16: inference.inference.PocStageRecipe
+	(*PocParams)(nil),                     // 17: inference.inference.PocParams
+	(*Decimal)(nil),                       // 18: inference.inference.Decimal
+	(*CollateralParams)(nil),              // 19: inference.inference.CollateralParams
+	(*BitcoinRewardParams)(nil),           // 20: inference.inference.BitcoinRewardParams
+	(*DynamicPricingParams)(nil),          // 21: inference.inference.DynamicPricingParams
+	(*BandwidthLimitsParams)(nil),         // 22: inference.inference.BandwidthLimitsParams
+	(*ConfirmationPoCParams)(nil),         // 23: inference.inference.ConfirmationPoCParams
+	(*GenesisGuardianParams)(nil),         // 24: inference.inference.GenesisGuardianParams
+	(*DeveloperAccessParams)(nil),         // 25: inference.inference.DeveloperAccessParams
+	(*ParticipantAccessParams)(nil),       // 26: inference.inference.ParticipantAccessParams
+	(*TransferAgentAccessParams)(nil),     // 27: inference.inference.TransferAgentAccessParams
+	(*DelegationParams)(nil),              // 28: inference.inference.DelegationParams
+	(*DevshardApprovedVersion)(nil),       // 29: inference.inference.DevshardApprovedVersion
+	(*DevshardEscrowParams)(nil),          // 30: inference.inference.DevshardEscrowParams
+	(*FeeParams)(nil),                     // 31: inference.inference.FeeParams
+	(*PeriodBase)(nil),                    // 32: inference.inference.PeriodBase
+	(*FeeGroup)(nil),                      // 33: inference.inference.FeeGroup
+	(*MsgGasRule)(nil),                    // 34: inference.inference.MsgGasRule
+	(*StoredDeltaParams)(nil),             // 35: inference.inference.StoredDeltaParams
+	(*StoredBytesParams)(nil),             // 36: inference.inference.StoredBytesParams
+	(*RepeatedLenParams)(nil),             // 37: inference.inference.RepeatedLenParams
+	(*StaticParams)(nil),                  // 38: inference.inference.StaticParams
+	(*MsgBytesParams)(nil),                // 39: inference.inference.MsgBytesParams
 }
 var file_inference_inference_params_proto_depIdxs = []int32{
-	7,   // 0: inference.inference.Params.epoch_params:type_name -> inference.inference.EpochParams
-	8,   // 1: inference.inference.Params.validation_params:type_name -> inference.inference.ValidationParams
-	16,  // 2: inference.inference.Params.poc_params:type_name -> inference.inference.PocParams
-	6,   // 3: inference.inference.Params.tokenomics_params:type_name -> inference.inference.TokenomicsParams
-	18,  // 4: inference.inference.Params.collateral_params:type_name -> inference.inference.CollateralParams
-	19,  // 5: inference.inference.Params.bitcoin_reward_params:type_name -> inference.inference.BitcoinRewardParams
-	20,  // 6: inference.inference.Params.dynamic_pricing_params:type_name -> inference.inference.DynamicPricingParams
-	21,  // 7: inference.inference.Params.bandwidth_limits_params:type_name -> inference.inference.BandwidthLimitsParams
-	22,  // 8: inference.inference.Params.confirmation_poc_params:type_name -> inference.inference.ConfirmationPoCParams
-	23,  // 9: inference.inference.Params.genesis_guardian_params:type_name -> inference.inference.GenesisGuardianParams
-	24,  // 10: inference.inference.Params.developer_access_params:type_name -> inference.inference.DeveloperAccessParams
-	25,  // 11: inference.inference.Params.participant_access_params:type_name -> inference.inference.ParticipantAccessParams
-	26,  // 12: inference.inference.Params.transfer_agent_access_params:type_name -> inference.inference.TransferAgentAccessParams
-	29,  // 13: inference.inference.Params.devshard_escrow_params:type_name -> inference.inference.DevshardEscrowParams
-	30,  // 14: inference.inference.Params.fee_params:type_name -> inference.inference.FeeParams
-	27,  // 15: inference.inference.Params.delegation_params:type_name -> inference.inference.DelegationParams
-	4,   // 16: inference.inference.Params.maintenance_params:type_name -> inference.inference.MaintenanceParams
-	3,   // 17: inference.inference.Params.poc_challenge_params:type_name -> inference.inference.PoCChallengeParams
-	2,   // 18: inference.inference.Params.epoch_validation_params:type_name -> inference.inference.EpochValidationParams
-	17,  // 19: inference.inference.PoCChallengeParams.payment_ratio:type_name -> inference.inference.Decimal
-	17,  // 20: inference.inference.GenesisOnlyParams.max_individual_power_percentage:type_name -> inference.inference.Decimal
-	17,  // 21: inference.inference.GenesisOnlyParams.genesis_guardian_multiplier:type_name -> inference.inference.Decimal
-	17,  // 22: inference.inference.TokenomicsParams.subsidy_reduction_interval:type_name -> inference.inference.Decimal
-	17,  // 23: inference.inference.TokenomicsParams.subsidy_reduction_amount:type_name -> inference.inference.Decimal
-	17,  // 24: inference.inference.TokenomicsParams.current_subsidy_percentage:type_name -> inference.inference.Decimal
-	17,  // 25: inference.inference.EpochParams.poc_slot_allocation:type_name -> inference.inference.Decimal
-	17,  // 26: inference.inference.ValidationParams.false_positive_rate:type_name -> inference.inference.Decimal
-	17,  // 27: inference.inference.ValidationParams.pass_value:type_name -> inference.inference.Decimal
-	17,  // 28: inference.inference.ValidationParams.min_validation_average:type_name -> inference.inference.Decimal
-	17,  // 29: inference.inference.ValidationParams.max_validation_average:type_name -> inference.inference.Decimal
-	17,  // 30: inference.inference.ValidationParams.min_validation_halfway:type_name -> inference.inference.Decimal
-	17,  // 31: inference.inference.ValidationParams.miss_percentage_cutoff:type_name -> inference.inference.Decimal
-	17,  // 32: inference.inference.ValidationParams.miss_requests_penalty:type_name -> inference.inference.Decimal
-	17,  // 33: inference.inference.ValidationParams.invalid_reputation_preserve:type_name -> inference.inference.Decimal
-	17,  // 34: inference.inference.ValidationParams.bad_participant_invalidation_rate:type_name -> inference.inference.Decimal
-	17,  // 35: inference.inference.ValidationParams.invalidation_h_threshold:type_name -> inference.inference.Decimal
-	17,  // 36: inference.inference.ValidationParams.downtime_good_percentage:type_name -> inference.inference.Decimal
-	17,  // 37: inference.inference.ValidationParams.downtime_bad_percentage:type_name -> inference.inference.Decimal
-	17,  // 38: inference.inference.ValidationParams.downtime_h_threshold:type_name -> inference.inference.Decimal
-	17,  // 39: inference.inference.ValidationParams.downtime_reputation_preserve:type_name -> inference.inference.Decimal
-	17,  // 40: inference.inference.ValidationParams.quick_failure_threshold:type_name -> inference.inference.Decimal
-	17,  // 41: inference.inference.ValidationParams.binom_test_p0:type_name -> inference.inference.Decimal
-	17,  // 42: inference.inference.PoCModelParams.ffn_dim_multiplier:type_name -> inference.inference.Decimal
-	17,  // 43: inference.inference.PoCModelParams.norm_eps:type_name -> inference.inference.Decimal
-	17,  // 44: inference.inference.PoCModelParams.r_target:type_name -> inference.inference.Decimal
-	17,  // 45: inference.inference.PoCStatTestParams.dist_threshold:type_name -> inference.inference.Decimal
-	17,  // 46: inference.inference.PoCStatTestParams.p_mismatch:type_name -> inference.inference.Decimal
-	17,  // 47: inference.inference.PoCStatTestParams.p_value_threshold:type_name -> inference.inference.Decimal
-	0,   // 48: inference.inference.PocSchemeParams.scheme:type_name -> inference.inference.PocScheme
-	10,  // 49: inference.inference.PocSchemeParams.stat_test:type_name -> inference.inference.PoCStatTestParams
-	13,  // 50: inference.inference.PocSchemeParams.dynamic_coefficient:type_name -> inference.inference.DynamicCoefficientModelConfig
-	10,  // 51: inference.inference.PoCModelConfig.stat_test:type_name -> inference.inference.PoCStatTestParams
-	17,  // 52: inference.inference.PoCModelConfig.weight_scale_factor:type_name -> inference.inference.Decimal
-	13,  // 53: inference.inference.PoCModelConfig.dynamic_coefficient:type_name -> inference.inference.DynamicCoefficientModelConfig
-	11,  // 54: inference.inference.PoCModelConfig.schemes:type_name -> inference.inference.PocSchemeParams
-	17,  // 55: inference.inference.DynamicCoefficientModelConfig.coeff_min:type_name -> inference.inference.Decimal
-	17,  // 56: inference.inference.DynamicCoefficientModelConfig.coeff_max:type_name -> inference.inference.Decimal
-	17,  // 57: inference.inference.DynamicCoefficientModelConfig.relative_difficulty:type_name -> inference.inference.Decimal
-	17,  // 58: inference.inference.DynamicCoefficientParams.step_min:type_name -> inference.inference.Decimal
-	17,  // 59: inference.inference.DynamicCoefficientParams.step_max:type_name -> inference.inference.Decimal
-	17,  // 60: inference.inference.DynamicCoefficientParams.bootstrap_step_max:type_name -> inference.inference.Decimal
-	17,  // 61: inference.inference.DynamicCoefficientParams.weight_multiplier:type_name -> inference.inference.Decimal
-	0,   // 62: inference.inference.PocStageRecipe.scheme:type_name -> inference.inference.PocScheme
-	12,  // 63: inference.inference.PocStageRecipe.models:type_name -> inference.inference.PoCModelConfig
-	17,  // 64: inference.inference.PocParams.weight_scale_factor:type_name -> inference.inference.Decimal
-	9,   // 65: inference.inference.PocParams.model_params:type_name -> inference.inference.PoCModelParams
-	10,  // 66: inference.inference.PocParams.stat_test:type_name -> inference.inference.PoCStatTestParams
-	12,  // 67: inference.inference.PocParams.models:type_name -> inference.inference.PoCModelConfig
-	14,  // 68: inference.inference.PocParams.dynamic_coefficient_params:type_name -> inference.inference.DynamicCoefficientParams
-	0,   // 69: inference.inference.PocParams.poc_scheme:type_name -> inference.inference.PocScheme
-	17,  // 70: inference.inference.CollateralParams.slash_fraction_invalid:type_name -> inference.inference.Decimal
-	17,  // 71: inference.inference.CollateralParams.slash_fraction_downtime:type_name -> inference.inference.Decimal
-	17,  // 72: inference.inference.CollateralParams.downtime_missed_percentage_threshold:type_name -> inference.inference.Decimal
-	17,  // 73: inference.inference.CollateralParams.base_weight_ratio:type_name -> inference.inference.Decimal
-	17,  // 74: inference.inference.CollateralParams.collateral_per_weight_unit:type_name -> inference.inference.Decimal
-	17,  // 75: inference.inference.BitcoinRewardParams.decay_rate:type_name -> inference.inference.Decimal
-	17,  // 76: inference.inference.BitcoinRewardParams.utilization_bonus_factor:type_name -> inference.inference.Decimal
-	17,  // 77: inference.inference.BitcoinRewardParams.full_coverage_bonus_factor:type_name -> inference.inference.Decimal
-	17,  // 78: inference.inference.BitcoinRewardParams.partial_coverage_bonus_factor:type_name -> inference.inference.Decimal
-	17,  // 79: inference.inference.DynamicPricingParams.stability_zone_lower_bound:type_name -> inference.inference.Decimal
-	17,  // 80: inference.inference.DynamicPricingParams.stability_zone_upper_bound:type_name -> inference.inference.Decimal
-	17,  // 81: inference.inference.DynamicPricingParams.price_elasticity:type_name -> inference.inference.Decimal
-	17,  // 82: inference.inference.BandwidthLimitsParams.kb_per_input_token:type_name -> inference.inference.Decimal
-	17,  // 83: inference.inference.BandwidthLimitsParams.kb_per_output_token:type_name -> inference.inference.Decimal
-	17,  // 84: inference.inference.ConfirmationPoCParams.alpha_threshold:type_name -> inference.inference.Decimal
-	17,  // 85: inference.inference.ConfirmationPoCParams.slash_fraction:type_name -> inference.inference.Decimal
-	17,  // 86: inference.inference.DelegationParams.refusal_penalty:type_name -> inference.inference.Decimal
-	17,  // 87: inference.inference.DelegationParams.no_participation_penalty:type_name -> inference.inference.Decimal
-	17,  // 88: inference.inference.DelegationParams.delegation_share:type_name -> inference.inference.Decimal
-	17,  // 89: inference.inference.DelegationParams.w_threshold:type_name -> inference.inference.Decimal
-	17,  // 90: inference.inference.DelegationParams.cap_factor:type_name -> inference.inference.Decimal
-	17,  // 91: inference.inference.DelegationParams.max_model_voting_power_percentage:type_name -> inference.inference.Decimal
-	28,  // 92: inference.inference.DevshardEscrowParams.approved_versions:type_name -> inference.inference.DevshardApprovedVersion
-	32,  // 93: inference.inference.FeeParams.groups:type_name -> inference.inference.FeeGroup
-	31,  // 94: inference.inference.FeeGroup.base:type_name -> inference.inference.PeriodBase
-	33,  // 95: inference.inference.FeeGroup.msgs:type_name -> inference.inference.MsgGasRule
-	31,  // 96: inference.inference.MsgGasRule.base:type_name -> inference.inference.PeriodBase
-	34,  // 97: inference.inference.MsgGasRule.stored_delta:type_name -> inference.inference.StoredDeltaParams
-	35,  // 98: inference.inference.MsgGasRule.stored_bytes:type_name -> inference.inference.StoredBytesParams
-	36,  // 99: inference.inference.MsgGasRule.repeated_len:type_name -> inference.inference.RepeatedLenParams
-	37,  // 100: inference.inference.MsgGasRule.static:type_name -> inference.inference.StaticParams
-	101, // [101:101] is the sub-list for method output_type
-	101, // [101:101] is the sub-list for method input_type
-	101, // [101:101] is the sub-list for extension type_name
-	101, // [101:101] is the sub-list for extension extendee
-	0,   // [0:101] is the sub-list for field type_name
+	8,   // 0: inference.inference.Params.epoch_params:type_name -> inference.inference.EpochParams
+	9,   // 1: inference.inference.Params.validation_params:type_name -> inference.inference.ValidationParams
+	17,  // 2: inference.inference.Params.poc_params:type_name -> inference.inference.PocParams
+	7,   // 3: inference.inference.Params.tokenomics_params:type_name -> inference.inference.TokenomicsParams
+	19,  // 4: inference.inference.Params.collateral_params:type_name -> inference.inference.CollateralParams
+	20,  // 5: inference.inference.Params.bitcoin_reward_params:type_name -> inference.inference.BitcoinRewardParams
+	21,  // 6: inference.inference.Params.dynamic_pricing_params:type_name -> inference.inference.DynamicPricingParams
+	22,  // 7: inference.inference.Params.bandwidth_limits_params:type_name -> inference.inference.BandwidthLimitsParams
+	23,  // 8: inference.inference.Params.confirmation_poc_params:type_name -> inference.inference.ConfirmationPoCParams
+	24,  // 9: inference.inference.Params.genesis_guardian_params:type_name -> inference.inference.GenesisGuardianParams
+	25,  // 10: inference.inference.Params.developer_access_params:type_name -> inference.inference.DeveloperAccessParams
+	26,  // 11: inference.inference.Params.participant_access_params:type_name -> inference.inference.ParticipantAccessParams
+	27,  // 12: inference.inference.Params.transfer_agent_access_params:type_name -> inference.inference.TransferAgentAccessParams
+	30,  // 13: inference.inference.Params.devshard_escrow_params:type_name -> inference.inference.DevshardEscrowParams
+	31,  // 14: inference.inference.Params.fee_params:type_name -> inference.inference.FeeParams
+	28,  // 15: inference.inference.Params.delegation_params:type_name -> inference.inference.DelegationParams
+	5,   // 16: inference.inference.Params.maintenance_params:type_name -> inference.inference.MaintenanceParams
+	4,   // 17: inference.inference.Params.poc_challenge_params:type_name -> inference.inference.PoCChallengeParams
+	3,   // 18: inference.inference.Params.epoch_validation_params:type_name -> inference.inference.EpochValidationParams
+	2,   // 19: inference.inference.Params.tx_admission_params:type_name -> inference.inference.TxAdmissionParams
+	18,  // 20: inference.inference.PoCChallengeParams.payment_ratio:type_name -> inference.inference.Decimal
+	18,  // 21: inference.inference.GenesisOnlyParams.max_individual_power_percentage:type_name -> inference.inference.Decimal
+	18,  // 22: inference.inference.GenesisOnlyParams.genesis_guardian_multiplier:type_name -> inference.inference.Decimal
+	18,  // 23: inference.inference.TokenomicsParams.subsidy_reduction_interval:type_name -> inference.inference.Decimal
+	18,  // 24: inference.inference.TokenomicsParams.subsidy_reduction_amount:type_name -> inference.inference.Decimal
+	18,  // 25: inference.inference.TokenomicsParams.current_subsidy_percentage:type_name -> inference.inference.Decimal
+	18,  // 26: inference.inference.EpochParams.poc_slot_allocation:type_name -> inference.inference.Decimal
+	18,  // 27: inference.inference.ValidationParams.false_positive_rate:type_name -> inference.inference.Decimal
+	18,  // 28: inference.inference.ValidationParams.pass_value:type_name -> inference.inference.Decimal
+	18,  // 29: inference.inference.ValidationParams.min_validation_average:type_name -> inference.inference.Decimal
+	18,  // 30: inference.inference.ValidationParams.max_validation_average:type_name -> inference.inference.Decimal
+	18,  // 31: inference.inference.ValidationParams.min_validation_halfway:type_name -> inference.inference.Decimal
+	18,  // 32: inference.inference.ValidationParams.miss_percentage_cutoff:type_name -> inference.inference.Decimal
+	18,  // 33: inference.inference.ValidationParams.miss_requests_penalty:type_name -> inference.inference.Decimal
+	18,  // 34: inference.inference.ValidationParams.invalid_reputation_preserve:type_name -> inference.inference.Decimal
+	18,  // 35: inference.inference.ValidationParams.bad_participant_invalidation_rate:type_name -> inference.inference.Decimal
+	18,  // 36: inference.inference.ValidationParams.invalidation_h_threshold:type_name -> inference.inference.Decimal
+	18,  // 37: inference.inference.ValidationParams.downtime_good_percentage:type_name -> inference.inference.Decimal
+	18,  // 38: inference.inference.ValidationParams.downtime_bad_percentage:type_name -> inference.inference.Decimal
+	18,  // 39: inference.inference.ValidationParams.downtime_h_threshold:type_name -> inference.inference.Decimal
+	18,  // 40: inference.inference.ValidationParams.downtime_reputation_preserve:type_name -> inference.inference.Decimal
+	18,  // 41: inference.inference.ValidationParams.quick_failure_threshold:type_name -> inference.inference.Decimal
+	18,  // 42: inference.inference.ValidationParams.binom_test_p0:type_name -> inference.inference.Decimal
+	18,  // 43: inference.inference.PoCModelParams.ffn_dim_multiplier:type_name -> inference.inference.Decimal
+	18,  // 44: inference.inference.PoCModelParams.norm_eps:type_name -> inference.inference.Decimal
+	18,  // 45: inference.inference.PoCModelParams.r_target:type_name -> inference.inference.Decimal
+	18,  // 46: inference.inference.PoCStatTestParams.dist_threshold:type_name -> inference.inference.Decimal
+	18,  // 47: inference.inference.PoCStatTestParams.p_mismatch:type_name -> inference.inference.Decimal
+	18,  // 48: inference.inference.PoCStatTestParams.p_value_threshold:type_name -> inference.inference.Decimal
+	0,   // 49: inference.inference.PocSchemeParams.scheme:type_name -> inference.inference.PocScheme
+	11,  // 50: inference.inference.PocSchemeParams.stat_test:type_name -> inference.inference.PoCStatTestParams
+	14,  // 51: inference.inference.PocSchemeParams.dynamic_coefficient:type_name -> inference.inference.DynamicCoefficientModelConfig
+	11,  // 52: inference.inference.PoCModelConfig.stat_test:type_name -> inference.inference.PoCStatTestParams
+	18,  // 53: inference.inference.PoCModelConfig.weight_scale_factor:type_name -> inference.inference.Decimal
+	14,  // 54: inference.inference.PoCModelConfig.dynamic_coefficient:type_name -> inference.inference.DynamicCoefficientModelConfig
+	12,  // 55: inference.inference.PoCModelConfig.schemes:type_name -> inference.inference.PocSchemeParams
+	18,  // 56: inference.inference.DynamicCoefficientModelConfig.coeff_min:type_name -> inference.inference.Decimal
+	18,  // 57: inference.inference.DynamicCoefficientModelConfig.coeff_max:type_name -> inference.inference.Decimal
+	18,  // 58: inference.inference.DynamicCoefficientModelConfig.relative_difficulty:type_name -> inference.inference.Decimal
+	18,  // 59: inference.inference.DynamicCoefficientParams.step_min:type_name -> inference.inference.Decimal
+	18,  // 60: inference.inference.DynamicCoefficientParams.step_max:type_name -> inference.inference.Decimal
+	18,  // 61: inference.inference.DynamicCoefficientParams.bootstrap_step_max:type_name -> inference.inference.Decimal
+	18,  // 62: inference.inference.DynamicCoefficientParams.weight_multiplier:type_name -> inference.inference.Decimal
+	0,   // 63: inference.inference.PocStageRecipe.scheme:type_name -> inference.inference.PocScheme
+	13,  // 64: inference.inference.PocStageRecipe.models:type_name -> inference.inference.PoCModelConfig
+	18,  // 65: inference.inference.PocParams.weight_scale_factor:type_name -> inference.inference.Decimal
+	10,  // 66: inference.inference.PocParams.model_params:type_name -> inference.inference.PoCModelParams
+	11,  // 67: inference.inference.PocParams.stat_test:type_name -> inference.inference.PoCStatTestParams
+	13,  // 68: inference.inference.PocParams.models:type_name -> inference.inference.PoCModelConfig
+	15,  // 69: inference.inference.PocParams.dynamic_coefficient_params:type_name -> inference.inference.DynamicCoefficientParams
+	0,   // 70: inference.inference.PocParams.poc_scheme:type_name -> inference.inference.PocScheme
+	18,  // 71: inference.inference.CollateralParams.slash_fraction_invalid:type_name -> inference.inference.Decimal
+	18,  // 72: inference.inference.CollateralParams.slash_fraction_downtime:type_name -> inference.inference.Decimal
+	18,  // 73: inference.inference.CollateralParams.downtime_missed_percentage_threshold:type_name -> inference.inference.Decimal
+	18,  // 74: inference.inference.CollateralParams.base_weight_ratio:type_name -> inference.inference.Decimal
+	18,  // 75: inference.inference.CollateralParams.collateral_per_weight_unit:type_name -> inference.inference.Decimal
+	18,  // 76: inference.inference.BitcoinRewardParams.decay_rate:type_name -> inference.inference.Decimal
+	18,  // 77: inference.inference.BitcoinRewardParams.utilization_bonus_factor:type_name -> inference.inference.Decimal
+	18,  // 78: inference.inference.BitcoinRewardParams.full_coverage_bonus_factor:type_name -> inference.inference.Decimal
+	18,  // 79: inference.inference.BitcoinRewardParams.partial_coverage_bonus_factor:type_name -> inference.inference.Decimal
+	18,  // 80: inference.inference.DynamicPricingParams.stability_zone_lower_bound:type_name -> inference.inference.Decimal
+	18,  // 81: inference.inference.DynamicPricingParams.stability_zone_upper_bound:type_name -> inference.inference.Decimal
+	18,  // 82: inference.inference.DynamicPricingParams.price_elasticity:type_name -> inference.inference.Decimal
+	18,  // 83: inference.inference.BandwidthLimitsParams.kb_per_input_token:type_name -> inference.inference.Decimal
+	18,  // 84: inference.inference.BandwidthLimitsParams.kb_per_output_token:type_name -> inference.inference.Decimal
+	18,  // 85: inference.inference.ConfirmationPoCParams.alpha_threshold:type_name -> inference.inference.Decimal
+	18,  // 86: inference.inference.ConfirmationPoCParams.slash_fraction:type_name -> inference.inference.Decimal
+	18,  // 87: inference.inference.DelegationParams.refusal_penalty:type_name -> inference.inference.Decimal
+	18,  // 88: inference.inference.DelegationParams.no_participation_penalty:type_name -> inference.inference.Decimal
+	18,  // 89: inference.inference.DelegationParams.delegation_share:type_name -> inference.inference.Decimal
+	18,  // 90: inference.inference.DelegationParams.w_threshold:type_name -> inference.inference.Decimal
+	18,  // 91: inference.inference.DelegationParams.cap_factor:type_name -> inference.inference.Decimal
+	18,  // 92: inference.inference.DelegationParams.max_model_voting_power_percentage:type_name -> inference.inference.Decimal
+	29,  // 93: inference.inference.DevshardEscrowParams.approved_versions:type_name -> inference.inference.DevshardApprovedVersion
+	33,  // 94: inference.inference.FeeParams.groups:type_name -> inference.inference.FeeGroup
+	32,  // 95: inference.inference.FeeGroup.base:type_name -> inference.inference.PeriodBase
+	34,  // 96: inference.inference.FeeGroup.msgs:type_name -> inference.inference.MsgGasRule
+	32,  // 97: inference.inference.MsgGasRule.base:type_name -> inference.inference.PeriodBase
+	35,  // 98: inference.inference.MsgGasRule.stored_delta:type_name -> inference.inference.StoredDeltaParams
+	36,  // 99: inference.inference.MsgGasRule.stored_bytes:type_name -> inference.inference.StoredBytesParams
+	37,  // 100: inference.inference.MsgGasRule.repeated_len:type_name -> inference.inference.RepeatedLenParams
+	38,  // 101: inference.inference.MsgGasRule.static:type_name -> inference.inference.StaticParams
+	39,  // 102: inference.inference.MsgGasRule.msg_bytes:type_name -> inference.inference.MsgBytesParams
+	103, // [103:103] is the sub-list for method output_type
+	103, // [103:103] is the sub-list for method input_type
+	103, // [103:103] is the sub-list for extension type_name
+	103, // [103:103] is the sub-list for extension extendee
+	0,   // [0:103] is the sub-list for field type_name
 }
 
 func init() { file_inference_inference_params_proto_init() }
@@ -34257,7 +35519,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[1].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*EpochValidationParams); i {
+			switch v := v.(*TxAdmissionParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34269,7 +35531,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[2].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PoCChallengeParams); i {
+			switch v := v.(*EpochValidationParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34281,7 +35543,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[3].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*MaintenanceParams); i {
+			switch v := v.(*PoCChallengeParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34293,7 +35555,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*GenesisOnlyParams); i {
+			switch v := v.(*MaintenanceParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34305,7 +35567,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*TokenomicsParams); i {
+			switch v := v.(*GenesisOnlyParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34317,7 +35579,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*EpochParams); i {
+			switch v := v.(*TokenomicsParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34329,7 +35591,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[7].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ValidationParams); i {
+			switch v := v.(*EpochParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34341,7 +35603,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PoCModelParams); i {
+			switch v := v.(*ValidationParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34353,7 +35615,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[9].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PoCStatTestParams); i {
+			switch v := v.(*PoCModelParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34365,7 +35627,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[10].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PocSchemeParams); i {
+			switch v := v.(*PoCStatTestParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34377,7 +35639,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[11].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PoCModelConfig); i {
+			switch v := v.(*PocSchemeParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34389,7 +35651,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[12].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DynamicCoefficientModelConfig); i {
+			switch v := v.(*PoCModelConfig); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34401,7 +35663,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[13].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DynamicCoefficientParams); i {
+			switch v := v.(*DynamicCoefficientModelConfig); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34413,7 +35675,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[14].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PocStageRecipe); i {
+			switch v := v.(*DynamicCoefficientParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34425,7 +35687,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[15].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PocParams); i {
+			switch v := v.(*PocStageRecipe); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34437,7 +35699,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[16].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*Decimal); i {
+			switch v := v.(*PocParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34449,7 +35711,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[17].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CollateralParams); i {
+			switch v := v.(*Decimal); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34461,7 +35723,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[18].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BitcoinRewardParams); i {
+			switch v := v.(*CollateralParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34473,7 +35735,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[19].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DynamicPricingParams); i {
+			switch v := v.(*BitcoinRewardParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34485,7 +35747,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[20].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*BandwidthLimitsParams); i {
+			switch v := v.(*DynamicPricingParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34497,7 +35759,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[21].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ConfirmationPoCParams); i {
+			switch v := v.(*BandwidthLimitsParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34509,7 +35771,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[22].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*GenesisGuardianParams); i {
+			switch v := v.(*ConfirmationPoCParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34521,7 +35783,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[23].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DeveloperAccessParams); i {
+			switch v := v.(*GenesisGuardianParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34533,7 +35795,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[24].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ParticipantAccessParams); i {
+			switch v := v.(*DeveloperAccessParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34545,7 +35807,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[25].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*TransferAgentAccessParams); i {
+			switch v := v.(*ParticipantAccessParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34557,7 +35819,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[26].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DelegationParams); i {
+			switch v := v.(*TransferAgentAccessParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34569,7 +35831,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[27].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DevshardApprovedVersion); i {
+			switch v := v.(*DelegationParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34581,7 +35843,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[28].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*DevshardEscrowParams); i {
+			switch v := v.(*DevshardApprovedVersion); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34593,7 +35855,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[29].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*FeeParams); i {
+			switch v := v.(*DevshardEscrowParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34605,7 +35867,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[30].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*PeriodBase); i {
+			switch v := v.(*FeeParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34617,7 +35879,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[31].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*FeeGroup); i {
+			switch v := v.(*PeriodBase); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34629,7 +35891,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[32].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*MsgGasRule); i {
+			switch v := v.(*FeeGroup); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34641,7 +35903,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[33].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*StoredDeltaParams); i {
+			switch v := v.(*MsgGasRule); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34653,7 +35915,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[34].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*StoredBytesParams); i {
+			switch v := v.(*StoredDeltaParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34665,7 +35927,7 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[35].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RepeatedLenParams); i {
+			switch v := v.(*StoredBytesParams); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -34677,6 +35939,18 @@ func file_inference_inference_params_proto_init() {
 			}
 		}
 		file_inference_inference_params_proto_msgTypes[36].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*RepeatedLenParams); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_inference_inference_params_proto_msgTypes[37].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*StaticParams); i {
 			case 0:
 				return &v.state
@@ -34688,12 +35962,25 @@ func file_inference_inference_params_proto_init() {
 				return nil
 			}
 		}
+		file_inference_inference_params_proto_msgTypes[38].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*MsgBytesParams); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
 	}
-	file_inference_inference_params_proto_msgTypes[32].OneofWrappers = []interface{}{
+	file_inference_inference_params_proto_msgTypes[33].OneofWrappers = []interface{}{
 		(*MsgGasRule_StoredDelta)(nil),
 		(*MsgGasRule_StoredBytes)(nil),
 		(*MsgGasRule_RepeatedLen)(nil),
 		(*MsgGasRule_Static)(nil),
+		(*MsgGasRule_MsgBytes)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -34701,7 +35988,7 @@ func file_inference_inference_params_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_inference_inference_params_proto_rawDesc,
 			NumEnums:      1,
-			NumMessages:   37,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -159,10 +159,15 @@ func TestFeeParamsValidate(t *testing.T) {
 
 	fp = types.DefaultFeeParams()
 	fp.GroupByName(types.FeeGroupEpoch).MaxGas = 1
-	require.Error(t, fp.Validate(), "epoch max_gas must stay zero")
-	fp.GroupByName(types.FeeGroupEpoch).MaxGas = 0
+	require.NoError(t, fp.Validate(), "any group may set max_gas")
 	fp.GroupByName(types.FeeGroupCosmos).MaxGas = 1
-	require.Error(t, fp.Validate(), "cosmos max_gas must stay zero")
+	require.NoError(t, fp.Validate(), "any group may set max_gas")
+	fp.GroupByName(types.FeeGroupCosmos).MaxGas = types.MaxGroupGas + 1
+	require.ErrorContains(t, fp.Validate(), `groups["cosmos"].max_gas`, "no max_gas may exceed the safety maximum")
+
+	fp = types.DefaultFeeParams()
+	fp.Groups = append(fp.Groups, &types.FeeGroup{Name: types.FeeGroupVesting, MinGasPrice: 1, MaxGas: 1_500_000})
+	require.NoError(t, fp.Validate(), "vesting may set max_gas")
 }
 
 func TestRepeatedFieldLen(t *testing.T) {
@@ -191,6 +196,9 @@ func TestFeeGroupOf(t *testing.T) {
 	require.Equal(t, types.FeeGroupEpoch, types.FeeGroupOf(&types.MsgSubmitUnitOfComputePriceProposal{}))
 	require.Equal(t, types.FeeGroupGovernance, types.CompiledFeeGroupForTypeURL("/cosmos.gov.v1.MsgVote"))
 	require.Equal(t, types.FeeGroupCosmos, types.CompiledFeeGroupForTypeURL("/cosmos.bank.v1beta1.MsgSend"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreateVestingAccount"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount"))
 	require.Equal(t, "", types.FeeGroupOf(&types.MsgSubmitPocBatch{}))
 }
 

@@ -193,6 +193,89 @@ func (p *EpochValidationParams) Validate() error {
 	return nil
 }
 
+// Transaction admission defaults. Live values are TxAdmissionParams, set by
+// genesis and by the v0.2.17 upgrade, then changed with MsgUpdateParams.
+const (
+	// DefaultMaxSignerAccountBytes is the largest stored size of an account
+	// that a transaction may name as signer, fee payer or fee granter.
+	//
+	// It has to stay above the largest account the vesting fee group lets a
+	// message create, plus what an account gains later: mainly its public
+	// key, about 530 bytes for a 7-key multisig. No code ties the two. If
+	// governance raises the vesting group's max_gas or lowers its msg_bytes
+	// rate, larger accounts can be created, and this limit must rise with
+	// them or such an account can never sign.
+	DefaultMaxSignerAccountBytes uint64 = 8192
+	// MinSignerAccountBytes is the lowest value governance may set. An
+	// ordinary account is stored in about 160 bytes and one with a 7-key
+	// multisig public key in about 700. A limit below those would reject
+	// every transaction, including the vote that raises it again.
+	MinSignerAccountBytes uint64 = 1024
+	// MaxContractBlockedMsgPrefixes and MaxContractBlockedMsgPrefixLen bound
+	// the list a contract message is matched against.
+	MaxContractBlockedMsgPrefixes   = 64
+	MaxContractBlockedMsgPrefixLen  = 256
+	defaultContractBlockedMsgPrefix = "/cosmos.vesting."
+)
+
+// DefaultTxAdmissionParams is the governance value written at genesis and by
+// the v0.2.17 upgrade. Contracts may not send vesting messages: the vesting
+// fee group's rules run in ante and do not see a message a contract sends.
+func DefaultTxAdmissionParams() *TxAdmissionParams {
+	return &TxAdmissionParams{
+		MaxSignerAccountBytes:      DefaultMaxSignerAccountBytes,
+		ContractBlockedMsgPrefixes: []string{defaultContractBlockedMsgPrefix},
+	}
+}
+
+// SignerAccountBytesLimit is the governed limit on the stored size of a
+// signer, fee payer or fee granter account. A missing or zero value uses the
+// default, so stored params from before the field existed have a limit.
+func (p *TxAdmissionParams) SignerAccountBytesLimit() uint64 {
+	if p == nil || p.MaxSignerAccountBytes == 0 {
+		return DefaultMaxSignerAccountBytes
+	}
+	return p.MaxSignerAccountBytes
+}
+
+// BlockedContractMsgPrefixes is the governed list of message type URL
+// prefixes a contract may not send. Missing params use the default list. An
+// empty list on stored params blocks nothing: that is a governance choice.
+func (p *TxAdmissionParams) BlockedContractMsgPrefixes() []string {
+	if p == nil {
+		return []string{defaultContractBlockedMsgPrefix}
+	}
+	return p.ContractBlockedMsgPrefixes
+}
+
+func (p *TxAdmissionParams) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.MaxSignerAccountBytes < MinSignerAccountBytes {
+		return fmt.Errorf("tx_admission_params.max_signer_account_bytes %d must be at least %d",
+			p.MaxSignerAccountBytes, MinSignerAccountBytes)
+	}
+	if len(p.ContractBlockedMsgPrefixes) > MaxContractBlockedMsgPrefixes {
+		return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has %d entries, more than %d",
+			len(p.ContractBlockedMsgPrefixes), MaxContractBlockedMsgPrefixes)
+	}
+	seen := make(map[string]struct{}, len(p.ContractBlockedMsgPrefixes))
+	for i, prefix := range p.ContractBlockedMsgPrefixes {
+		if len(prefix) < 2 || prefix[0] != '/' {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] %q must start with / and name a type", i, prefix)
+		}
+		if len(prefix) > MaxContractBlockedMsgPrefixLen {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] is longer than %d bytes", i, MaxContractBlockedMsgPrefixLen)
+		}
+		if _, dup := seen[prefix]; dup {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has duplicate %q", prefix)
+		}
+		seen[prefix] = struct{}{}
+	}
+	return nil
+}
+
 // DefaultMinPunishableSegmentBlocks is the voted-segment floor. A clipped
 // challenge window shorter than this rotates without evaluate.
 // Same-block / minimum clipped duration is max(cutoff,1)+stage+exchange-1.
@@ -292,9 +375,10 @@ func DefaultParams() Params {
 		DevshardEscrowParams:  DefaultDevshardEscrowParams(),
 		MaintenanceParams:     DefaultMaintenanceParams(),
 		DelegationParams:      DefaultDelegationParams(),
-		FeeParams:             DefaultFeeParams(),
+		FeeParams:             GenesisFeeParams(),
 		PocChallengeParams:    DefaultPoCChallengeParams(),
 		EpochValidationParams: DefaultEpochValidationParams(),
+		TxAdmissionParams:     DefaultTxAdmissionParams(),
 	}
 }
 
@@ -1047,6 +1131,10 @@ func (p Params) Validate() error {
 		if err := p.EpochValidationParams.Validate(); err != nil {
 			return err
 		}
+	}
+
+	if err := p.TxAdmissionParams.Validate(); err != nil {
+		return err
 	}
 
 	return nil

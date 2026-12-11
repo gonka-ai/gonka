@@ -31,6 +31,10 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 			model.StatTest = prefill.StatTest
 			model.DynamicCoefficient = prefill.DynamicCoefficient
 			model.Schemes = nil
+			// A chain before this upgrade has neither the vesting fee group
+			// nor the transaction admission params.
+			params.FeeParams = types.DefaultFeeParams()
+			params.TxAdmissionParams = nil
 			require.NoError(t, k.SetParams(ctx, params))
 			require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 5, PocStartBlockHeight: 100}))
 			require.NoError(t, k.EffectiveEpochIndex.Set(ctx, 5))
@@ -56,6 +60,9 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 			require.Len(t, disabled, len(GroupProposalMsgTypes))
 			require.Equal(t, ICAHostAllowMessages, icaHost.params.AllowMessages)
 			require.Equal(t, uint64(ibcMinGasPriceNgonka), upgraded.FeeParams.GroupByName(types.FeeGroupIBC).MinGasPrice)
+			require.Equal(t, types.VestingFeeGroup(), upgraded.FeeParams.GroupByName(types.FeeGroupVesting))
+			require.Contains(t, upgraded.FeeParams.EnabledFeeGroups, types.FeeGroupVesting)
+			require.Equal(t, types.DefaultTxAdmissionParams(), upgraded.TxAdmissionParams)
 			recipe, found, err := k.GetEpochPocRecipe(ctx, 5)
 			require.NoError(t, err)
 			require.True(t, found)
