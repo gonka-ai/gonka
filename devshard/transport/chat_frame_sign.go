@@ -606,27 +606,25 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 		v.fail("%v", err)
 		return
 	}
-	if v.candidates == nil {
-		v.candidates = signing.RecoverCompactPubKeys(preimage, p.sig)
-		if len(v.candidates) == 0 {
-			v.fail("frame %d: no key recovers from it", p.frame)
-			return
-		}
-		v.verified++
-		v.prev = append([]byte(nil), contentHash...)
-		v.group = nil
-		v.noteVerifiedCount(p.tokens, p.at, p.chunkCounts)
-		v.signedTokens = p.tokens
-		return
+	// Recover accepts high-S; VerifyCompact rejects it. Filter so the live
+	// path matches ChatFrameEvidence.Verify (and later signatures).
+	keys := v.candidates
+	first := keys == nil
+	if first {
+		keys = signing.RecoverCompactPubKeys(preimage, p.sig)
 	}
 	var kept [][]byte
-	for _, key := range v.candidates {
+	for _, key := range keys {
 		if signing.VerifyCompact(key, preimage, p.sig) {
 			kept = append(kept, key)
 		}
 	}
 	if len(kept) == 0 {
-		v.fail("frame %d: it does not match the stream", p.frame)
+		if first {
+			v.fail("frame %d: no key recovers from it", p.frame)
+		} else {
+			v.fail("frame %d: it does not match the stream", p.frame)
+		}
 		return
 	}
 	v.candidates = kept
@@ -704,7 +702,8 @@ func (f sseFold) resolved() sseClass {
 // with no content token is sseFinish: it joins [DONE] and is not a token.
 // JSON with no choices and no usage (the receipt, devshard_meta) is protocol
 // and stays in the stream. A role-only delta, an empty delta, and a comment
-// are ignored: they do not join, sign, or count.
+// are not tokens: they stay on the wire for the served hash but do not join,
+// sign, or count.
 func classifySSE(event []byte) sseKind {
 	return scanSSE(event).kind
 }

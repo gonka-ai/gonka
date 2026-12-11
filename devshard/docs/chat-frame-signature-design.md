@@ -6,7 +6,7 @@ A Chat stream is cut into chunks. Some chunks carry a signature. Each chunk is h
 
 ## Chunks
 
-One vLLM event is one token: a `data:` line ended by a blank line. The executor drops an event that has no content, no reasoning, and no tool call. A role-only delta and an empty delta are not tokens. They do not open a chunk, do not fill one, and do not add to the token count. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule.
+One vLLM event is one token: a `data:` line ended by a blank line. A role-only delta and an empty delta are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule.
 
 A chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 

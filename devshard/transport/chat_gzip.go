@@ -564,10 +564,10 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 	case sseProtocol:
 		return s.commit(rest)
 	default:
-		if sent {
-			return s.commit(rest)
-		}
-		return nil
+		// Role-only deltas, empty content deltas, and comments are not tokens
+		// and do not move Join/SignEvery, but they stay on the wire so the
+		// gateway's received hash still matches the executor's served hash.
+		return s.commit(rest)
 	}
 }
 

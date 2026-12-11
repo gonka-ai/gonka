@@ -109,10 +109,7 @@ func (v *virtualTime) waitArmed(t *testing.T, limit time.Duration) {
 // ignored so they are not mistaken for the grace.
 func (v *virtualTime) fireNear(t *testing.T, want time.Duration, what string) {
 	t.Helper()
-	min := want - want/10
-	if min < want/2 {
-		min = want / 2
-	}
+	min := max(want-want/10, want/2)
 	giveUp := time.Now().Add(30 * time.Second)
 	for {
 		v.mu.Lock()

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -53,7 +55,7 @@ var testPromptHash = bytes.Repeat([]byte{7}, 32)
 
 // executorStream runs the executor's write pattern through a signing sink:
 // the receipt with FlushNow, n content tokens, [DONE] and meta. A role-only
-// delta is not part of the pattern; the sink drops it.
+// delta is not part of this helper's pattern (see RoleOnlyBindsTheServedHash).
 func executorStream(t *testing.T, schedule *host.ChatFrameSchedule, signer signing.Signer, n int) (string, []sentFrame) {
 	t.Helper()
 	var frames []sentFrame
@@ -687,7 +689,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 	})
 }
 
-func TestChatFrameSink_EmptyContentSendsNothing(t *testing.T) {
+func TestChatFrameSink_EmptyContentStaysOnTheWireWithoutCounting(t *testing.T) {
 	empty := []string{
 		`data: {"choices":[{"delta":{"role":"assistant","content":""}}]}` + "\n\n",
 		`data: {"choices":[{"delta":{"content":""}}]}` + "\n\n",
@@ -695,6 +697,21 @@ func TestChatFrameSink_EmptyContentSendsNothing(t *testing.T) {
 		"data: [DONE]\n\n",
 	}
 	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 13}
+
+	assertEmptyStream := func(t *testing.T, frames []scheduleFrame, key *signing.Secp256k1Signer) {
+		t.Helper()
+		text := inflateSent(t, sentOnly(frames))
+		require.Contains(t, text, `"role":"assistant"`)
+		require.Contains(t, text, `"content":""`)
+		require.Contains(t, text, "data: [DONE]")
+		chunks := contentChunks(t, frames)
+		require.NotEmpty(t, chunks)
+		require.Equal(t, uint64(0), chunks[len(chunks)-1].frame.tokens)
+		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(0), check.ContentTokens)
+	}
 
 	t.Run("each event flushed", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
@@ -704,7 +721,7 @@ func TestChatFrameSink_EmptyContentSendsNothing(t *testing.T) {
 			require.NoError(t, relaySSELines(ev, sink))
 		}
 		require.NoError(t, sink.Close())
-		require.Empty(t, frames)
+		assertEmptyStream(t, frames, key)
 	})
 
 	t.Run("one flush", func(t *testing.T) {
@@ -715,7 +732,7 @@ func TestChatFrameSink_EmptyContentSendsNothing(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, sink.FlushErr())
 		require.NoError(t, sink.Close())
-		require.Empty(t, frames)
+		assertEmptyStream(t, frames, key)
 	})
 }
 
@@ -904,12 +921,21 @@ func TestChatFrameSink_EmptyEventsDoNotAdvanceJoinOrSign(t *testing.T) {
 	plainChunks := contentChunks(t, plain)
 	noisyChunks := contentChunks(t, noisy)
 	require.Len(t, noisyChunks, len(plainChunks))
+	noisyText := inflateSent(t, sentOnly(noisy))
+	require.Contains(t, noisyText, `"role":"assistant"`)
+	require.Contains(t, noisyText, `"content":""`)
+	for i := 1; i <= 5; i++ {
+		require.Contains(t, noisyText, contentMarker(fmt.Sprintf("t%d", i)))
+	}
 	for i := range plainChunks {
-		require.Equal(t, plainChunks[i].text, noisyChunks[i].text)
-		require.Equal(t, len(plainChunks[i].frame.sig) > 0, len(noisyChunks[i].frame.sig) > 0)
-		require.Equal(t, plainChunks[i].frame.tokens, noisyChunks[i].frame.tokens)
+		require.Equal(t, len(plainChunks[i].frame.sig) > 0, len(noisyChunks[i].frame.sig) > 0, "chunk %d", i)
+		require.Equal(t, plainChunks[i].frame.tokens, noisyChunks[i].frame.tokens, "chunk %d", i)
 	}
 	require.Equal(t, uint64(5), noisyChunks[len(noisyChunks)-1].frame.tokens)
+	_, check := verifyFrames(t, sentOnly(noisy), func(addr string) bool { return addr == noisyKey.Address() })
+	require.Empty(t, check.Invalid)
+	require.False(t, check.TokenCountMismatch)
+	require.Equal(t, uint64(5), check.ContentTokens)
 }
 
 func TestChatFrameSink_ErrorSignsTheOpenMessage(t *testing.T) {
@@ -1166,6 +1192,45 @@ func TestChatFrameVerifier_RejectsAWrongSizeSignatureBeforeQueueingIt(t *testing
 		require.Contains(t, v.Check().Invalid, "signature is", "size %d", size)
 		require.Empty(t, v.pending, "size %d", size)
 	}
+}
+
+// highSCompact flips S to N-S on a compact R||S signature. Recover still
+// finds keys; VerifyCompact rejects them.
+func highSCompact(t *testing.T, sig []byte) []byte {
+	t.Helper()
+	require.Len(t, sig, signing.CompactSignatureSize)
+	n := crypto.S256().Params().N
+	s := new(big.Int).SetBytes(sig[32:64])
+	out := append([]byte(nil), sig...)
+	new(big.Int).Sub(n, s).FillBytes(out[32:64])
+	return out
+}
+
+func TestChatFrameVerifier_RejectsHighSFirstSignature(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	body := contentEvent("t1") + contentEvent("t2")
+	signer.add([]byte(body))
+	sig, n, counts, err := signer.sign(2, testChunkTime)
+	require.NoError(t, err)
+	high := highSCompact(t, sig)
+
+	recovered := signing.RecoverCompactPubKeys(signer.signedPreimage, high)
+	require.NotEmpty(t, recovered, "recover still accepts high-S")
+	for _, pub := range recovered {
+		require.False(t, signing.VerifyCompact(pub, signer.signedPreimage, high))
+	}
+	require.False(t, NewChatFrameEvidence("escrow-1", 1, append([]byte(nil), signer.prev...), 2, counts, high).Verify(key.PublicKeyBytes()),
+		"evidence uses VerifyCompact")
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Frame(high, n, 2, testChunkTime, counts)
+	v.Write([]byte(body))
+	noteFinishedEvents(v, []byte(body))
+	v.Close()
+	check := v.Check()
+	require.Contains(t, check.Invalid, "no key recovers")
+	require.Zero(t, check.Signed)
 }
 
 func TestChatFrameVerifier_RejectsAnotherSigner(t *testing.T) {
@@ -1480,6 +1545,54 @@ func errorMissForwardedLines(t *testing.T, done bool) (*completionapi.ExecutorRe
 	}
 	if done {
 		raw = append(raw, "data: [DONE]")
+	}
+	lines := make([]string, 0, len(raw))
+	for _, event := range raw {
+		forwarded, err := processor.ProcessStreamedResponse(event)
+		require.NoError(t, err)
+		lines = append(lines, forwarded)
+	}
+	return processor, lines
+}
+
+// A normal vLLM stream starts with a role-only delta and no usage. That line
+// is not a content token, but ProcessStreamedResponse still hashes it into
+// the served envelope; the signed sink must forward it or the gateway's
+// received hash never binds.
+func TestChatFrameSink_RoleOnlyBindsTheServedHash(t *testing.T) {
+	for _, separate := range []bool{true, false} {
+		name := "one write"
+		if separate {
+			name = "separate flushes"
+		}
+		t.Run(name, func(t *testing.T) {
+			processor, lines := successfulRoleForwardedLines(t)
+			key, frames := driveForwardedLines(t, lines, separate)
+			text := inflateSent(t, sentOnly(frames))
+			require.Contains(t, text, `"role":"assistant"`)
+			require.Contains(t, text, contentMarker("Hi"))
+			require.Contains(t, text, `"finish_reason":"stop"`)
+			require.Contains(t, text, "data: [DONE]")
+			assertServedHash(t, processor, frames)
+			_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+			require.Empty(t, check.Invalid)
+			require.False(t, check.TokenCountMismatch)
+			require.Equal(t, uint64(1), check.ContentTokens)
+			require.False(t, check.DoneWithoutFinish)
+		})
+	}
+}
+
+func successfulRoleForwardedLines(t *testing.T) (*completionapi.ExecutorResponseProcessor, []string) {
+	t.Helper()
+	processor := completionapi.NewExecutorResponseProcessor("devshard-escrow-1-1", false)
+	processor.SetLogprobsOptimization(nil, true)
+	raw := []string{
+		// Pure role-only: no usage. classifySSE ignores it as a token.
+		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":null}]}`,
+		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":null}]}`,
+		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":1}}`,
+		"data: [DONE]",
 	}
 	lines := make([]string, 0, len(raw))
 	for _, event := range raw {
