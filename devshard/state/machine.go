@@ -115,7 +115,7 @@ type StateMachine struct {
 	// validation lives in committedEntries (and on disk in the snapshot).
 	sealedNonces   map[uint64]uint64
 	inferenceStore storage.Storage
-	// replayingPersisted is written only under mu, by ApplyLocalPersisted.
+	// replayingPersisted is written only under mu, by withResolvedDecision for persisted replays.
 	replayingPersisted bool
 
 	// Lookup maps derived from group at construction time.
@@ -580,8 +580,8 @@ func (sm *StateMachine) ApplyLocal(nonce uint64, txs []*types.DevshardTx) ([]byt
 	return root, err
 }
 
-// ApplyLocalPersisted replays a diff this node already accepted and persisted. It is the only path that
-// relaxes policy, and it relaxes it only for checks that guard the creation of new work.
+// ApplyLocalPersisted replays a diff this node already accepted and persisted. It and ApplyDiffPersisted are
+// the only paths that relax policy, and they relax it only for checks that guard the creation of new work.
 // Seal and drain use carried stamp/floor times; replay does not wait on the map.
 func (sm *StateMachine) ApplyLocalPersisted(nonce uint64, txs []*types.DevshardTx) ([]byte, error) {
 	return sm.ApplyLocalPersistedRecord(types.DiffRecord{Diff: types.Diff{Nonce: nonce, Txs: txs}})
@@ -594,6 +594,25 @@ func (sm *StateMachine) ApplyLocalPersistedRecord(rec types.DiffRecord) ([]byte,
 	err := sm.withResolvedDecision(rec.Nonce, rec.Txs, true, func() error {
 		var err error
 		root, err = sm.applyCore(rec.Nonce, rec.Txs, nil, "user")
+		return err
+	})
+	return root, err
+}
+
+func (sm *StateMachine) ExecutorParticipated(slot uint32) bool {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	return sm.state != nil && types.ExecutorParticipated(*sm.state, slot)
+}
+
+func (sm *StateMachine) ApplyDiffPersisted(diff types.Diff) ([]byte, error) {
+	if err := sm.verifyDiffUserSig(diff); err != nil {
+		return nil, err
+	}
+	var root []byte
+	err := sm.withResolvedDecision(diff.Nonce, diff.Txs, true, func() error {
+		var err error
+		root, err = sm.applyCore(diff.Nonce, diff.Txs, diff.PostStateRoot, "host")
 		return err
 	})
 	return root, err
@@ -1458,8 +1477,8 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return types.ErrSessionFinalizing
 	}
 
-	if v := strings.TrimSpace(msg.GetProtocolVersion()); v != "" && v != sm.state.StateRootAndProtocolVersion {
-		return fmt.Errorf("%w: start %s session %s", types.ErrProtocolVersionMismatch, v, sm.state.StateRootAndProtocolVersion)
+	if v := strings.TrimSpace(msg.GetProtocolVersion()); v != sm.state.StateRootAndProtocolVersion && !(sm.replayingPersisted && v == "") {
+		return fmt.Errorf("%w: start %q session %s", types.ErrProtocolVersionMismatch, v, sm.state.StateRootAndProtocolVersion)
 	}
 
 	// A sub-floor reservation is refused by the executor's payload check, so the inference would sit

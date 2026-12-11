@@ -246,7 +246,7 @@ func txsAbout500() []*types.DevshardTx {
 	var txs []*types.DevshardTx
 	for range 8 {
 		txs = []*types.DevshardTx{{
-			Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{Model: model}},
+			Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{Model: model, ProtocolVersion: testutil.SessionVersion()}},
 		}}
 		got := proto.Size(&types.DiffContent{Txs: txs})
 		if got >= 480 && got <= 520 {
@@ -272,13 +272,18 @@ func seedRefusalDiffs(t *testing.T, store *storage.SQLite, root []byte, n int) {
 	stored := proto.Size(&types.DiffContent{Txs: txs})
 	require.GreaterOrEqual(t, stored, 480)
 	require.LessOrEqual(t, stored, 520)
+	seedRefusalDiffsWith(t, store, root, n, func(int) []*types.DevshardTx { return txs })
+}
+
+func seedRefusalDiffsWith(t *testing.T, store *storage.SQLite, root []byte, n int, txsFor func(nonce int) []*types.DevshardTx) {
+	t.Helper()
 	const batch = 1000
 	recs := make([]types.DiffRecord, 0, batch)
 	for nonce := 1; nonce <= n; nonce++ {
 		recs = append(recs, types.DiffRecord{
 			Diff: types.Diff{
 				Nonce:         uint64(nonce),
-				Txs:           txs,
+				Txs:           txsFor(nonce),
 				PostStateRoot: root,
 			},
 			StateHash: root,
@@ -310,6 +315,16 @@ func refusalPayloadRequest() transport.VerifyTimeoutRequest {
 // selects the stamp clock; false keeps the legacy wall.
 func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.Server, []byte) {
 	t.Helper()
+	return newRefusalJournalServerFull(t, n, nil, nil, header)
+}
+
+func newRefusalJournalServerWith(t *testing.T, n int, txsFor func(nonce int) []*types.DevshardTx) (*transport.Server, []byte) {
+	t.Helper()
+	return newRefusalJournalServerFull(t, n, txsFor, nil, false)
+}
+
+func newRefusalJournalServerFull(t *testing.T, n int, txsFor func(nonce int) []*types.DevshardTx, extra map[uint64]*types.InferenceRecord, header bool) (*transport.Server, []byte) {
+	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -330,7 +345,11 @@ func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.
 		Group:          group,
 		InitialBalance: 100000,
 	}))
-	seedRefusalDiffs(t, store, root, n)
+	if txsFor == nil {
+		seedRefusalDiffs(t, store, root, n)
+	} else {
+		seedRefusalDiffsWith(t, store, root, n, txsFor)
+	}
 
 	sm, err := state.NewStateMachine(refusalJournalEscrow, config, group, 100000, user.Address(), verifier,
 		testutil.MustMemoryStore(t, refusalJournalEscrow, user.Address(), config, group, 100000))
@@ -349,6 +368,9 @@ func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.
 			MaxTokens:    testutil.TestMaxTokens,
 			StartedAt:    1000,
 		},
+	}
+	for id, r := range extra {
+		st.Inferences[id] = r
 	}
 	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())
 	require.NoError(t, err)
