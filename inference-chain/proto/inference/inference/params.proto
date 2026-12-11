@@ -569,6 +569,12 @@ message DevshardEscrowParams {
   // confirmed_at. Frozen onto DevshardEscrow at create. MsgUpdateParams
   // does not change this field; use MsgSetHeightsyncTimeoutClock.
   bool heightsync_timeout_clock = 20;
+  // chat_frame_join is how many content tokens share one gzip chunk after the
+  // first chunk. Snapshotted onto DevshardEscrow at create. 0 = compiled default.
+  uint32 chat_frame_join = 21;
+  // chat_frame_sign_every is how many chunks share one signature. Snapshotted
+  // onto DevshardEscrow at create. 0 = compiled default.
+  uint32 chat_frame_sign_every = 22;
 }
 
 // FeeParams defines governance-controlled parameters for consensus-level

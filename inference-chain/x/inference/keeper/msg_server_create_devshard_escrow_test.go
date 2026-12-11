@@ -114,6 +114,12 @@ func TestCreateDevshardEscrow_HappyPath(t *testing.T) {
 		types.DefaultDevshardEscrowParams(),
 	), escrow.ExecutionTimeout)
 	require.False(t, escrow.HeightsyncTimeoutClock)
+	require.Equal(t, types.DevshardChatFrameJoinForCreate(
+		types.DefaultDevshardEscrowParams(),
+	), escrow.ChatFrameJoin)
+	require.Equal(t, types.DevshardChatFrameSignEveryForCreate(
+		types.DefaultDevshardEscrowParams(),
+	), escrow.ChatFrameSignEvery)
 	for _, slotAddr := range escrow.Slots {
 		require.Contains(t, subgroupAddrs, slotAddr)
 	}
@@ -269,6 +275,9 @@ func TestCreateDevshardEscrow_ParamsOverrideDefaults(t *testing.T) {
 		RefusalTimeout:          5,
 		ExecutionTimeout:        17,
 		HeightsyncTimeoutClock:  true,
+		VoteThresholdFactor:     types.DefaultDevshardVoteThresholdFactor,
+		ChatFrameJoin:           7,
+		ChatFrameSignEvery:      11,
 	}
 	require.NoError(t, k.SetParams(ctx, params))
 
@@ -290,6 +299,8 @@ func TestCreateDevshardEscrow_ParamsOverrideDefaults(t *testing.T) {
 	require.Equal(t, int64(5), escrow.RefusalTimeout)
 	require.Equal(t, int64(17), escrow.ExecutionTimeout)
 	require.True(t, escrow.HeightsyncTimeoutClock)
+	require.Equal(t, uint32(7), escrow.ChatFrameJoin)
+	require.Equal(t, uint32(11), escrow.ChatFrameSignEvery)
 }
 
 func TestCreateDevshardEscrow_ModelIDRequired(t *testing.T) {
