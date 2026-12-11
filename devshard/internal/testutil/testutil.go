@@ -249,7 +249,7 @@ func StartTx(inferenceID uint64) *types.DevshardTx {
 		Model:           "llama",
 		InputLength:     100,
 		MaxTokens:       TestMaxTokens,
-		ProtocolVersion: RuntimeTestVersion,
+		ProtocolVersion: SessionVersion(),
 	}}}
 }
 

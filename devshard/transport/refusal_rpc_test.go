@@ -246,7 +246,7 @@ func txsAbout500() []*types.DevshardTx {
 	var txs []*types.DevshardTx
 	for range 8 {
 		txs = []*types.DevshardTx{{
-			Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{Model: model, ProtocolVersion: testutil.RuntimeTestVersion}},
+			Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{Model: model, ProtocolVersion: testutil.SessionVersion()}},
 		}}
 		got := proto.Size(&types.DiffContent{Txs: txs})
 		if got >= 480 && got <= 520 {
@@ -315,15 +315,15 @@ func refusalPayloadRequest() transport.VerifyTimeoutRequest {
 // selects the stamp clock; false keeps the legacy wall.
 func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.Server, []byte) {
 	t.Helper()
-	return newRefusalJournalServerWith(t, n, nil)
+	return newRefusalJournalServerFull(t, n, nil, nil, header)
 }
 
 func newRefusalJournalServerWith(t *testing.T, n int, txsFor func(nonce int) []*types.DevshardTx) (*transport.Server, []byte) {
 	t.Helper()
-	return newRefusalJournalServerFull(t, n, txsFor, nil)
+	return newRefusalJournalServerFull(t, n, txsFor, nil, false)
 }
 
-func newRefusalJournalServerFull(t *testing.T, n int, txsFor func(nonce int) []*types.DevshardTx, extra map[uint64]*types.InferenceRecord) (*transport.Server, []byte) {
+func newRefusalJournalServerFull(t *testing.T, n int, txsFor func(nonce int) []*types.DevshardTx, extra map[uint64]*types.InferenceRecord, header bool) (*transport.Server, []byte) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)

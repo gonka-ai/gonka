@@ -54,7 +54,7 @@ func auditStart(t *testing.T, sm *state.StateMachine, id uint64) {
 	p, _ := sm.HeightSyncFloorPointAsOf(sm.LatestNonce() + 1)
 	auditApply(t, sm, &types.DevshardTx{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 		InferenceId: id, PromptHash: testutil.TestPromptHash[:], Model: "llama", InputLength: 100, MaxTokens: testutil.TestMaxTokens,
-		ObservedHeight: p.Height, ObservedBlockHash: p.Hash, ObservedTimeMs: p.TimeMs, ProtocolVersion: testutil.RuntimeTestVersion,
+		ObservedHeight: p.Height, ObservedBlockHash: p.Hash, ObservedTimeMs: p.TimeMs, ProtocolVersion: testutil.SessionVersion(),
 	}}})
 }
 func auditConfirm(t *testing.T, sm *state.StateMachine, id uint64, signer signing.Signer, h uint64) *types.MsgConfirmStart {

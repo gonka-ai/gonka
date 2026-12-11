@@ -51,7 +51,7 @@ func TestRefusalColdExecutorStartPastFirstPageRejects(t *testing.T) {
 	last := host.ChallengePageMaxNonces + 1
 	srv, _ := newRefusalJournalServerWith(t, last, func(nonce int) []*types.DevshardTx {
 		if nonce == last {
-			return coldStartTx(testutil.RuntimeTestVersion)
+			return coldStartTx(testutil.SessionVersion())
 		}
 		return nil
 	})
@@ -63,7 +63,7 @@ func TestRefusalColdExecutorStartPastFirstPageRejects(t *testing.T) {
 func TestRefusalColdExecutorVersionedStartInFirstPageStillChallenges(t *testing.T) {
 	srv, _ := newRefusalJournalServerWith(t, 3, func(nonce int) []*types.DevshardTx {
 		if nonce == 1 {
-			return coldStartTx(testutil.RuntimeTestVersion)
+			return coldStartTx(testutil.SessionVersion())
 		}
 		return nil
 	})
@@ -78,7 +78,7 @@ func TestRefusalColdClaimFromAnExecutorThatConfirmedEarlierIsChallenged(t *testi
 		Status: types.StatusTimedOut, ExecutorSlot: 1, ReservedCost: 150, PromptHash: hash[:], Model: "llama",
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, ConfirmedAtHeight: 5,
 	}
-	srv, _ := newRefusalJournalServerFull(t, 3, func(int) []*types.DevshardTx { return nil }, map[uint64]*types.InferenceRecord{17: confirmed})
+	srv, _ := newRefusalJournalServerFull(t, 3, func(int) []*types.DevshardTx { return nil }, map[uint64]*types.InferenceRecord{17: confirmed}, false)
 	resp, exec := coldRefusal(t, srv)
 	require.True(t, resp.Accept)
 	require.NotEmpty(t, exec.calls)

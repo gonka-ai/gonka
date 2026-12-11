@@ -170,7 +170,7 @@ func startTx(inferenceID uint64) *types.DevshardTx {
 		Model:           "llama",
 		InputLength:     100,
 		MaxTokens:       testutil.TestMaxTokens,
-		ProtocolVersion: testutil.RuntimeTestVersion,
+		ProtocolVersion: testutil.SessionVersion(),
 	}}}
 }
 
@@ -258,7 +258,7 @@ func TestRecoverSessions_ReplaysADiffWrittenBeforeTheMaxTokensFloor(t *testing.T
 	txs := []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 		InferenceId: 1, Model: "llama", InputLength: 100,
 		MaxTokens:       0,
-		ProtocolVersion: testutil.RuntimeTestVersion,
+		ProtocolVersion: sm.ProtocolVersion(),
 	}}}}
 	_, err = sm.ApplyLocal(1, txs)
 	require.ErrorIs(t, err, types.ErrMaxTokensBelowFloor, "the fixture must be a diff this build refuses to author")
