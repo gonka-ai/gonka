@@ -181,7 +181,7 @@ func TestEscrowLifecycleTransitionsRenderTheLinesTheirProducersNarrate(t *testin
 		{
 			name:    "a create is refused for an underfunded wallet",
 			produce: func(events *Journal) { events.EscrowCreateUnderfunded("qwen", "reserve", 5, 101) },
-			want: logcapture.Entry{Level: "warn", Msg: "escrow create refused: wallet underfunded", Fields: []any{
+			want: logcapture.Entry{Level: "error", Msg: "escrow create refused: wallet underfunded", Fields: []any{
 				"model", "qwen", "role", "reserve", "have", uint64(5), "need", uint64(101),
 			}},
 		},
