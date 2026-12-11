@@ -62,6 +62,8 @@ type callerShare struct {
 	reservedTail int64
 	admin        bool
 	held         int64
+	tailDecided  bool
+	startedAlone bool
 }
 
 func (b *BufferBudget) forCaller(caller string, limit int64) *callerShare {
@@ -100,9 +102,15 @@ func (s *callerShare) reserve(bytes int64) error {
 	return nil
 }
 
+// withheldLocked returns the bytes of the reserved tail this body may not use.
+// Whether it may use the tail is decided on its first reserve and kept, so another body of the same caller starting later cannot cut this one off mid-read.
 func (s *callerShare) withheldLocked() int64 {
 	b := s.budget
-	if b.callers[s.caller] == s.held {
+	if !s.tailDecided {
+		s.tailDecided = true
+		s.startedAlone = b.callers[s.caller] == 0
+	}
+	if s.startedAlone {
 		return 0
 	}
 	return min(s.reservedTail, max(b.limit-s.limit, 0))
