@@ -20,10 +20,7 @@ type Server struct {
 	MaxConcurrentPromptCounts  int64
 	StatsTokenizerEnabled      bool
 	SessionRetentionEpochs     int64
-	// ChatFramesEnabled is the process default for signing chat frames. Unset environment leaves it on.
-	ChatFramesEnabled bool
-	// ChatFramesSamplePercent is how many of those enabled requests get both frames and signatures.
-	// 100 means every one. The same draw covers the frame schedule and its signature.
+	ChatFramesEnabled       bool
 	ChatFramesSamplePercent int64
 }
 

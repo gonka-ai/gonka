@@ -10,6 +10,15 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
+// Request headers that turn chat frames on or off for one inference, and set its Join.
+const (
+	ChatFramesHeader    = "X-Devshard-Chat-Frames"
+	ChatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
+)
+
+// chatFramesSampleUniverse is the draw space for ChatFramesSamplePercent (0–99).
+const chatFramesSampleUniverse = 100
+
 // The content type of a streamed reply.
 const contentTypeEventStream = "text/event-stream"
 

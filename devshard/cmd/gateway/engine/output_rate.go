@@ -2,24 +2,22 @@ package engine
 
 import "time"
 
+// Content-token throughput uses a one-minute window and a floor of ten tokens in that minute.
 const (
-	// outputTokensPerMinuteFloor is the slowest content rate that still counts as a live stream.
 	outputTokensPerMinuteFloor = 10
-	// outputRateWindow is the sliding minute the rate is read from.
-	outputRateWindow = time.Minute
+	outputRateWindow           = time.Minute
+	outputRateWindowSeconds    = 60
 )
 
-// outputSlot is the content tokens forwarded during one wall second, on the host clock.
 type outputSlot struct {
 	second int64
 	count  int
 }
 
-// outputWindow keeps content-token times for the last minute and freezes a sample on each minute boundary.
 // The first partial minute is not a sample. A sample stays until the next boundary.
 type outputWindow struct {
 	origin  time.Time
-	slots   [60]outputSlot
+	slots   [outputRateWindowSeconds]outputSlot
 	sample  int
 	sampled bool
 	closed  time.Time
@@ -50,7 +48,7 @@ func (w *outputWindow) add(at time.Time, n int) {
 		w.origin = at
 	}
 	sec := at.Unix()
-	index := int(sec % 60)
+	index := int(sec % outputRateWindowSeconds)
 	if w.slots[index].second != sec {
 		w.slots[index] = outputSlot{second: sec, count: n}
 		return
@@ -77,7 +75,7 @@ func (w *outputWindow) finalize(at time.Time) {
 // A token in the boundary's own second reuses the ring slot of the token 60 seconds earlier, so that older second is dropped.
 func (w *outputWindow) tokensInMinuteEnding(boundary time.Time) int {
 	end := boundary.Unix()
-	cutoff := end - int64(outputRateWindow/time.Second)
+	cutoff := end - int64(outputRateWindowSeconds)
 	total := 0
 	for _, slot := range w.slots {
 		if slot.second >= cutoff && slot.second <= end {

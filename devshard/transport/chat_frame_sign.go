@@ -39,18 +39,35 @@ func init() {
 	}
 }
 
+// NewChatFrameSchedule applies the defaults and transport caps to join and sign-every.
+func NewChatFrameSchedule(join, signEvery uint32) *host.ChatFrameSchedule {
+	if join == 0 {
+		join = uint32(DefaultChatFrameJoin)
+	}
+	if join > uint32(MaxChatFrameJoin) {
+		join = uint32(MaxChatFrameJoin)
+	}
+	if signEvery == 0 {
+		signEvery = uint32(DefaultChatFrameSignEvery)
+	}
+	if signEvery > uint32(MaxChatFrameSignEvery) {
+		signEvery = uint32(MaxChatFrameSignEvery)
+	}
+	return &host.ChatFrameSchedule{Join: join, SignEvery: signEvery}
+}
+
 func chatFrameJoin(s *host.ChatFrameSchedule) int {
-	if s == nil || s.Join == 0 {
+	if s == nil {
 		return DefaultChatFrameJoin
 	}
-	return int(min(s.Join, MaxChatFrameJoin))
+	return int(NewChatFrameSchedule(s.Join, s.SignEvery).Join)
 }
 
 func chatFrameSignEvery(s *host.ChatFrameSchedule) int {
-	if s == nil || s.SignEvery == 0 {
+	if s == nil {
 		return DefaultChatFrameSignEvery
 	}
-	return int(min(s.SignEvery, MaxChatFrameSignEvery))
+	return int(NewChatFrameSchedule(s.Join, s.SignEvery).SignEvery)
 }
 
 // newChatStreamHash starts the running hash over a Chat stream's uncompressed

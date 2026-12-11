@@ -756,11 +756,11 @@ func TestConfigureChatFramesFromEnv(t *testing.T) {
 }
 
 // Test flow:
-//  1. Leave CHAT_FRAMES_AND_SIGN_PROP unset, then set it to 10, 0, 100, a number outside 0–100, and a word.
+//  1. Leave GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT unset, then set it to 10, 0, 100, a number outside 0–100, and a word.
 //  2. Call Load for each.
 //  3. Assert unset stays nil, the percents are kept, and an unusable value is ignored without failing process start.
 func TestConfigureChatFrameSampleFromEnv(t *testing.T) {
-	t.Setenv("CHAT_FRAMES_AND_SIGN_PROP", "")
+	t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", "")
 	unset, err := Load()
 	if err != nil {
 		t.Fatalf("Load() unset: %v", err)
@@ -770,18 +770,18 @@ func TestConfigureChatFrameSampleFromEnv(t *testing.T) {
 	}
 
 	for _, want := range []int64{10, 0, 100} {
-		t.Setenv("CHAT_FRAMES_AND_SIGN_PROP", strconv.FormatInt(want, 10))
+		t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", strconv.FormatInt(want, 10))
 		values, err := Load()
 		if err != nil || values.ChatFramesSamplePercent == nil || *values.ChatFramesSamplePercent != want {
-			t.Fatalf("Load() with CHAT_FRAMES_AND_SIGN_PROP=%d = (%v, %v), want %d", want, values.ChatFramesSamplePercent, err, want)
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT=%d = (%v, %v), want %d", want, values.ChatFramesSamplePercent, err, want)
 		}
 	}
 
 	for _, word := range []string{"101", "-1", "nope"} {
-		t.Setenv("CHAT_FRAMES_AND_SIGN_PROP", word)
+		t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", word)
 		values, err := Load()
 		if err != nil {
-			t.Fatalf("Load() with CHAT_FRAMES_AND_SIGN_PROP=%s = %v, want nil: it must not fail process start", word, err)
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT=%s = %v, want nil: it must not fail process start", word, err)
 		}
 		if values.ChatFramesSamplePercent != nil {
 			t.Fatalf("ChatFramesSamplePercent = %d, want nil for %q", *values.ChatFramesSamplePercent, word)

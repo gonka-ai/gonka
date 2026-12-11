@@ -1,28 +1,23 @@
 package api
 
 import (
+	"math/rand/v2"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/filters"
+	"devshard/user"
 )
 
-const (
-	chatFramesHeader    = "X-Devshard-Chat-Frames"
-	chatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
-)
-
-// chatFramesForRequest decides frames and signatures together for one request.
-// The header can turn one request off, or on while the process switch is off.
-// When the process switch is on, draw (0–99) keeps the request only when it falls
-// under ChatFramesSamplePercent. That one draw covers both the frames and the signature.
 func chatFramesForRequest(server config.Server, header string, draw int) bool {
 	requested := chatFramesRequested(server.ChatFramesEnabled, header)
 	if !requested || !server.ChatFramesEnabled {
 		return requested
 	}
 	percent := server.ChatFramesSamplePercent
-	if percent >= 100 {
+	if percent >= chatFramesSampleUniverse {
 		return true
 	}
 	if percent <= 0 {
@@ -31,8 +26,6 @@ func chatFramesForRequest(server config.Server, header string, draw int) bool {
 	return draw < int(percent)
 }
 
-// chatFramesRequested is the process default, unless this request's header overrides it.
-// An unrecognized header disables signing for this request only.
 func chatFramesRequested(processDefault bool, header string) bool {
 	raw := strings.TrimSpace(header)
 	if raw == "" {
@@ -48,8 +41,6 @@ func chatFramesRequested(processDefault bool, header string) bool {
 	}
 }
 
-// chatFrameJoinOverride is the request's Join when the header is a positive integer.
-// Absent, zero, or not an integer leaves the session Join in place. The value is not clamped here.
 func chatFrameJoinOverride(header string) uint32 {
 	raw := strings.TrimSpace(header)
 	if raw == "" {
@@ -60,4 +51,18 @@ func chatFrameJoinOverride(header string) uint32 {
 		return 0
 	}
 	return uint32(parsed)
+}
+
+func (s *Server) chatInferenceParams(r *http.Request, normalized filters.Result, prompt promptCount, outputTokens uint64, logprobsOptimization *bool) user.InferenceParams {
+	server := s.config.Load().Server
+	return user.InferenceParams{
+		Model:                        normalized.Model,
+		Prompt:                       normalized.Body,
+		InputLength:                  uint64(len(normalized.Body)),
+		MaxTokens:                    outputTokens,
+		StartedAt:                    s.now().Unix(),
+		LogprobsOptimizationOverride: logprobsOptimization,
+		ChatFramesEnabled:            chatFramesForRequest(server, r.Header.Get(ChatFramesHeader), rand.IntN(chatFramesSampleUniverse)),
+		ChatFrameJoinOverride:        chatFrameJoinOverride(r.Header.Get(ChatFrameJoinHeader)),
+	}
 }

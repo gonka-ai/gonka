@@ -86,11 +86,7 @@ type Values struct {
 
 	ContentionProfiles *bool
 
-	// ChatFramesEnabled is GATEWAY_CHAT_FRAMES. Nil means unset, which leaves signing on.
-	// A value the switch does not recognize is false and does not fail process start.
-	ChatFramesEnabled *bool
-	// ChatFramesSamplePercent is CHAT_FRAMES_AND_SIGN_PROP, a percent of requests that
-	// receive both frames and signatures when signing is on. Nil means every such request.
+	ChatFramesEnabled       *bool
 	ChatFramesSamplePercent *int64
 }
 
@@ -430,7 +426,7 @@ func Load() (Values, error) {
 
 	readLenientBool("DEVSHARD_ENABLE_CONTENTION_PROFILES", &values.ContentionProfiles)
 	readChatFrames("GATEWAY_CHAT_FRAMES", &values.ChatFramesEnabled)
-	readChatFrameSample("CHAT_FRAMES_AND_SIGN_PROP", &values.ChatFramesSamplePercent)
+	readChatFrameSample("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", &values.ChatFramesSamplePercent)
 
 	if len(problems) > 0 {
 		return Values{}, fmt.Errorf("reading environment: %w", errors.Join(problems...))

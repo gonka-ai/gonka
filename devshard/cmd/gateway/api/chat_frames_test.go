@@ -23,11 +23,11 @@ func TestChatFrameHeadersReachTheRaceBeforeTheSessionIsKnown(t *testing.T) {
 	}{
 		{name: "unset header keeps the process default", process: true, enabled: true},
 		{name: "a zero sample signs no request while the process is on", process: true, sample: int64Pointer(0), enabled: false},
-		{name: "header enables a process that is off", process: false, headers: map[string]string{chatFramesHeader: "on"}, enabled: true},
-		{name: "header disables a process that is on", process: true, headers: map[string]string{chatFramesHeader: "off"}, enabled: false},
-		{name: "an unrecognized header disables this request", process: true, headers: map[string]string{chatFramesHeader: "maybe"}, enabled: false},
-		{name: "a positive join is stored for the session to clamp", process: true, headers: map[string]string{chatFrameJoinHeader: "80"}, enabled: true, join: 80},
-		{name: "a non-integer join leaves the session value", process: true, headers: map[string]string{chatFrameJoinHeader: "nope"}, enabled: true},
+		{name: "header enables a process that is off", process: false, headers: map[string]string{ChatFramesHeader: "on"}, enabled: true},
+		{name: "header disables a process that is on", process: true, headers: map[string]string{ChatFramesHeader: "off"}, enabled: false},
+		{name: "an unrecognized header disables this request", process: true, headers: map[string]string{ChatFramesHeader: "maybe"}, enabled: false},
+		{name: "a positive join is stored for the session to clamp", process: true, headers: map[string]string{ChatFrameJoinHeader: "80"}, enabled: true, join: 80},
+		{name: "a non-integer join leaves the session value", process: true, headers: map[string]string{ChatFrameJoinHeader: "nope"}, enabled: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			live := newHarness(t, func(configuration *config.Config) {

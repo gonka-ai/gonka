@@ -97,6 +97,33 @@ func TestAClientHoldDoesNotCountAsTheHostsOutputRate(t *testing.T) {
 }
 
 // Test flow:
+//  1. Feed nine content tokens across a minute that starts at the first token.
+//  2. Complete the attempt a minute later with no further tokens, through outcome().
+//  3. Assert SlowOutput is true and racedTerminal rewrites the cancel to stalled.
+func TestOutcome_FinalizesATrailingSilentMinuteAsSlowOutput(t *testing.T) {
+	t.Parallel()
+	start := testEpoch
+	state := &attemptState{completed: start.Add(time.Minute)}
+	for i := 0; i < 9; i++ {
+		state.noteOutputTokens(start.Add(time.Duration(i)*time.Second), 1)
+	}
+	outcome := state.outcome(AttemptSpec{
+		Nonce: fakePrepared{nonce: 1},
+		Now:   func() time.Time { return state.completed },
+	})
+	if !outcome.SlowOutput {
+		t.Fatal("SlowOutput = false, want the trailing silent minute under the floor")
+	}
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	attempt := &liveAttempt{lastContent: start.Add(8 * time.Second), completed: state.completed}
+	outcome.Terminal = TerminalClientCancelled
+	outcome.ContentChunks = 1
+	if got := coordinator.racedTerminal(attempt, *outcome); got != TerminalStalled {
+		t.Fatalf("racedTerminal = %v, want stalled from SlowOutput after outcome()", got)
+	}
+}
+
+// Test flow:
 //  1. Rewrite a client cancel whose finalized minute is under the floor, with the last content at the end so there is no 30-second gap.
 //  2. Assert the terminal is stalled.
 //  3. Rewrite a client cancel that sent content and then went silent for 30 seconds, with no throughput sample.
