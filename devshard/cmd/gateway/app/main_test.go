@@ -18,6 +18,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/goleak"
+	"google.golang.org/grpc"
 
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"
@@ -52,7 +53,7 @@ const (
 
 var errNoChainDialed = errors.New("the composed test gateway dials no chain")
 
-// TestMain ignores the goroutines that live for the process: database/sql's cleaner, the sqlite finalizer, the unclosable chain client and the commit-verifying header source.
+// TestMain ignores the goroutines that live for the process: database/sql's cleaner, the sqlite finalizer and the commit-verifying header source.
 func TestMain(m *testing.M) {
 	// Fixtures apply unstamped starts on an empty floor, which v7's floor rule
 	// rejects; the v6 fixture tag keeps them legal. Tests that exercise the
@@ -62,9 +63,6 @@ func TestMain(m *testing.M) {
 		goleak.IgnoreTopFunction("database/sql.(*DB).connectionOpener"),
 		goleak.IgnoreTopFunction("modernc.org/sqlite.(*conn).interruptOnDone.func1"),
 		goleak.IgnoreTopFunction("github.com/desertbit/timer.timerRoutine"),
-		goleak.IgnoreTopFunction("google.golang.org/grpc/internal/grpcsync.(*CallbackSerializer).run"),
-		goleak.IgnoreTopFunction("google.golang.org/grpc/internal/resolver/dns.(*dnsResolver).watcher"),
-		goleak.IgnoreTopFunction("google.golang.org/grpc.(*addrConn).resetTransportAndUnlock"),
 		goleak.IgnoreAnyFunction("github.com/godbus/dbus.(*Conn).inWorker"),
 		goleak.IgnoreTopFunction("common/chainoracle/blocks/observer.(*Oracle).runVerifier"),
 	)
@@ -95,7 +93,9 @@ func gatewayEnvironment(t *testing.T) {
 	t.Helper()
 	chainURL := fakeChain(t)
 	t.Setenv("DEVSHARD_STORAGE_DIR", t.TempDir())
-	t.Setenv("DEVSHARD_CHAIN_GRPC", "127.0.0.1:9090")
+	t.Setenv("DEVSHARD_CHAIN_GRPC", fmt.Sprintf("127.0.0.1:%d", freePort(t)))
+	t.Setenv("DEVSHARD_CHAIN_RPC", fmt.Sprintf("http://127.0.0.1:%d", freePort(t)))
+	t.Setenv("DEVSHARD_NODE_MANAGER_ADDR", fmt.Sprintf("127.0.0.1:%d", freePort(t)))
 	t.Setenv("DEVSHARD_PUBLIC_API", chainURL)
 }
 
@@ -289,6 +289,83 @@ func TestRunServesMetricsAndShutsDownGracefully(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run() did not return within 10s of cancellation")
+	}
+}
+
+type peerClosedConn struct {
+	net.Conn
+	peerClosed chan struct{}
+	once       sync.Once
+}
+
+func (c *peerClosedConn) Read(buffer []byte) (int, error) {
+	n, err := c.Conn.Read(buffer)
+	if err != nil {
+		c.once.Do(func() { close(c.peerClosed) })
+	}
+	return n, err
+}
+
+type peerClosedListener struct {
+	net.Listener
+	mu       sync.Mutex
+	accepted []*peerClosedConn
+	arrived  chan struct{}
+}
+
+func (l *peerClosedListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	wrapped := &peerClosedConn{Conn: conn, peerClosed: make(chan struct{})}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.accepted = append(l.accepted, wrapped)
+	if len(l.accepted) == 1 {
+		close(l.arrived)
+	}
+	return wrapped, nil
+}
+
+func (l *peerClosedListener) connections() []*peerClosedConn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]*peerClosedConn(nil), l.accepted...)
+}
+
+// Test flow:
+//  1. Serve a gRPC server on a free port behind a listener that sees when a client closes its side, and point the gateway's chain endpoint at it.
+//  2. Start run() and wait until the gateway has connected.
+//  3. Cancel the context and wait for run() to return.
+//  4. Assert every connection the gateway opened was closed by the gateway, before the server is stopped, since stopping the server would close them from its side.
+func TestShutdownClosesTheChainConnection(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening for the chain: %v", err)
+	}
+	chainListener := &peerClosedListener{Listener: inner, arrived: make(chan struct{})}
+	chainServer := grpc.NewServer()
+	go func() { _ = chainServer.Serve(chainListener) }()
+	t.Cleanup(chainServer.Stop)
+
+	gatewayEnvironment(t)
+	t.Setenv("DEVSHARD_CHAIN_GRPC", inner.Addr().String())
+	t.Setenv("DEVSHARD_PORT", fmt.Sprintf("%d", freePort(t)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runResult := make(chan error, 1)
+	go func() { runResult <- run(ctx) }()
+
+	<-chainListener.arrived
+	cancel()
+	if err := <-runResult; err != nil {
+		t.Fatalf("run() after cancel: %v, want nil", err)
+	}
+
+	for _, conn := range chainListener.connections() {
+		<-conn.peerClosed
 	}
 }
 
@@ -895,6 +972,7 @@ func recordedShutdownParts(listener *shutdownRecorder, recorder func(name string
 		heightFollower:  recorder("height follower"),
 		storage:         recorder("store"),
 		publicAPI:       recorder("public api connections"),
+		chainConnection: recorder("chain connection"),
 	}
 }
 
@@ -902,7 +980,7 @@ func recordedShutdownParts(listener *shutdownRecorder, recorder func(name string
 //  1. Build a shutdown step list from a set of recorders wired through shutdownOrder.
 //  2. Run stopAll.
 //  3. Assert it succeeds.
-//  4. Assert the recorded stop order runs from the http server through to the store and public API connections.
+//  4. Assert the recorded stop order runs from the http server through to the store, the public API connections and the chain connection.
 func TestShutdownStopsAcceptingFirstAndClosesTheStoreLast(t *testing.T) {
 	var sequence []string
 	recorder := func(name string) *shutdownRecorder {
@@ -914,7 +992,7 @@ func TestShutdownStopsAcceptingFirstAndClosesTheStoreLast(t *testing.T) {
 		t.Fatalf("stopAll(): %v", err)
 	}
 
-	want := []string{"http server", "races", "dispatchers", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections"}
+	want := []string{"http server", "races", "dispatchers", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections", "chain connection"}
 	assertSame(t, "shutdown sequence", sequence, want)
 }
 

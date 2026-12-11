@@ -45,11 +45,11 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			DeferComet:      true,
 		})
 		if err != nil {
-			return chainSources{}, err
+			return chainSources{}, errors.Join(err, chainClient.Close())
 		}
 		governance, err := openRuntimeParams(chainClient, governanceSettings)
 		if err != nil {
-			return chainSources{}, errors.Join(err, follower.Close())
+			return chainSources{}, errors.Join(err, follower.Close(), chainClient.Close())
 		}
 		escrowBridge := bridge.NewGRPCBridge(chainClient)
 		verified := heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint)
@@ -62,7 +62,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			StorageDir:      storageDir,
 		})
 		if err != nil {
-			return chainSources{}, errors.Join(err, follower.Close(), feed.Close())
+			return chainSources{}, errors.Join(err, follower.Close(), feed.Close(), chainClient.Close())
 		}
 		return chainSources{
 			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, headerTimes, governance, routePrefix, adoption, steps),
@@ -71,6 +71,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			Transport:  grpcChain,
 			Heights:    feed,
 			Governance: governance,
+			Chain:      chainClient,
 
 			ModelSnapshots: grpcChain,
 			Hosts:          escrowBridge,
@@ -112,6 +113,7 @@ type chainSources struct {
 	Transport      chain.Transport
 	Heights        *heights.Oracle
 	Governance     *runtimeParams
+	Chain          *commonchain.Client
 	PublicAPI      *http.Client
 	ModelSnapshots vocabulary.EpochGroupDataQuery
 	Hosts          HostDirectory

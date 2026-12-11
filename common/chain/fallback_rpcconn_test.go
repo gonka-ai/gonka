@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,7 +35,12 @@ const (
 // path each request asked for.
 func fakeCometRPC(t *testing.T, resp abci.ResponseQuery, paths *[]string) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(cometRPCHandler(t, resp, paths))
+}
+
+func cometRPCHandler(t *testing.T, resp abci.ResponseQuery, paths *[]string) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 
@@ -56,7 +62,7 @@ func fakeCometRPC(t *testing.T, resp abci.ResponseQuery, paths *[]string) *httpt
 		require.NoError(t, err)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(out)
-	}))
+	})
 }
 
 func TestRPCQueryConn_DecodesModuleQueryResponse(t *testing.T) {
@@ -68,7 +74,7 @@ func TestRPCQueryConn_DecodesModuleQueryResponse(t *testing.T) {
 	srv := fakeCometRPC(t, abci.ResponseQuery{Code: 0, Value: payload, Height: 42}, &paths)
 	defer srv.Close()
 
-	conn, err := newRPCQueryConn(srv.URL)
+	conn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 
 	var got inferencetypes.QueryParamsResponse
@@ -89,7 +95,7 @@ func TestRPCQueryConn_SurfacesABCIErrorAsGRPCStatus(t *testing.T) {
 	}, nil)
 	defer srv.Close()
 
-	conn, err := newRPCQueryConn(srv.URL)
+	conn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 
 	var got inferencetypes.QueryParamsResponse
@@ -114,7 +120,7 @@ func TestRPCQueryConn_CometServiceGoesThroughTheABCIRouter(t *testing.T) {
 	srv := fakeCometRPC(t, abci.ResponseQuery{Code: 0}, &paths)
 	defer srv.Close()
 
-	conn, err := newRPCQueryConn(srv.URL)
+	conn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 
 	var got cmtservice.GetNodeInfoResponse
@@ -140,7 +146,7 @@ func TestRPCQueryConn_BroadcastTxUsesCometRPCSync(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	conn, err := newRPCQueryConn(srv.URL)
+	conn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 	_, err = txtypes.NewServiceClient(conn).BroadcastTx(context.Background(), &txtypes.BroadcastTxRequest{
 		TxBytes: []byte("signed-tx"),
@@ -158,7 +164,7 @@ func TestFallbackConn_ServesQueriesOverRPCAfterGRPCDies(t *testing.T) {
 	srv := fakeCometRPC(t, abci.ResponseQuery{Code: 0, Value: payload, Height: 7}, nil)
 	defer srv.Close()
 
-	rpcConn, err := newRPCQueryConn(srv.URL)
+	rpcConn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 
 	direct := &stubConn{err: errUnavailable}
@@ -186,7 +192,7 @@ func TestFallbackConn_RPCQueriesAreStillTraced(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
 	t.Cleanup(func() { otel.SetTracerProvider(previous) })
 
-	rpcConn, err := newRPCQueryConn(srv.URL)
+	rpcConn, _, err := newRPCQueryConn(srv.URL)
 	require.NoError(t, err)
 
 	// The direct conn is unwrapped, so any span here came from the RPC side.
@@ -213,4 +219,41 @@ func spanAttr(attrs []attribute.KeyValue, key string) string {
 		}
 	}
 	return ""
+}
+
+// Test flow:
+// 1. Answer one query over the RPC fallback, which leaves a keep-alive connection idle on the node.
+// 2. Close the client.
+// 3. The node sees that connection close.
+func TestClientClose_ReleasesTheRPCFallbackConnections(t *testing.T) {
+	want := inferencetypes.QueryParamsResponse{Params: inferencetypes.DefaultParams()}
+	payload, err := want.Marshal()
+	require.NoError(t, err)
+
+	connectionClosed := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(cometRPCHandler(t, abci.ResponseQuery{Code: 0, Value: payload, Height: 7}, nil))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			select {
+			case connectionClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	client, err := NewWithRPCFallback(closedAddr, srv.URL)
+	require.NoError(t, err)
+	_, err = client.InferenceQueryClient().Params(context.Background(), &inferencetypes.QueryParamsRequest{})
+	require.NoError(t, err)
+
+	require.NoError(t, client.Close())
+
+	<-connectionClosed
 }
