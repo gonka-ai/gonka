@@ -50,6 +50,12 @@ message ChatFrame {
   // that hash through the content-hash chain. A trailer with no new bytes
   // does not enter a chunk hash.
   int64 timestamp_unix_ms = 5;
+  // chunk_token_counts is the content tokens claimed in each uncompressed
+  // chunk since the previous signature. Set only with sig, same window as
+  // content_hash. Cleartext so the verifier can rebuild the preimage; the
+  // signature binds the sequence. sum(chunk_token_counts) equals the
+  // window (token_count minus the previous signed count).
+  repeated uint64 chunk_token_counts = 6;
 }
 
 message HeightSyncSection {

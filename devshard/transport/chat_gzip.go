@@ -138,7 +138,7 @@ type ChatFrameSink struct {
 	header  http.Header
 	status  int
 	gzip    *ChatGzipEmitter
-	send    func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error
+	send    func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error
 	sendErr error
 	pending int
 	tail    [2]byte
@@ -172,13 +172,15 @@ type ChatFrameSink struct {
 	// again from an empty buffer.
 	folded sseFold
 	// openTokens is the content tokens in the chunk that has not been sent.
+	// lastChunkTokens is openTokens of the chunk flushGzip is about to emit.
 	// chunksSent is how many content chunks have been sent. totalTokens is
 	// the content tokens already hashed. signTokens is the count the next
 	// signature attests.
-	openTokens  int
-	chunksSent  int
-	totalTokens uint64
-	signTokens  uint64
+	openTokens      int
+	lastChunkTokens uint64
+	chunksSent      int
+	totalTokens     uint64
+	signTokens      uint64
 	// finishHeld is a finish_reason or usage event. It is not a content
 	// token. It stays out of the open chunk until [DONE], an error, or Close,
 	// and then it is written into that same tail.
@@ -192,12 +194,12 @@ var perEventChatFrames = &host.ChatFrameSchedule{Join: 1}
 // NewChatFrameSink emits one unsigned frame per finished event: the wire
 // shape a gateway that predates signed frames reads.
 func NewChatFrameSink(send func([]byte) error) *ChatFrameSink {
-	return NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64, _ int64) error { return send(chunk) })
+	return NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64, _ int64, _ []uint64) error { return send(chunk) })
 }
 
 // NewSignedChatFrameSink emits one unsigned frame per finished event unless
 // SignFrames sets a schedule and a signer first.
-func NewSignedChatFrameSink(send func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64) error) *ChatFrameSink {
+func NewSignedChatFrameSink(send func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error) *ChatFrameSink {
 	sink := &ChatFrameSink{header: make(http.Header), send: send, schedule: perEventChatFrames}
 	sink.gzip = NewChatGzipEmitter(sink.emit)
 	return sink
@@ -618,6 +620,7 @@ func (s *ChatFrameSink) flushChunk(force bool) error {
 	}
 	s.chunksSent++
 	sign := force || s.chunksSent%chatFrameSignEvery(s.schedule) == 0
+	s.lastChunkTokens = uint64(s.openTokens)
 	s.openTokens = 0
 	s.signTokens = s.totalTokens
 	return s.flushGzip(sign)
@@ -649,6 +652,7 @@ func (s *ChatFrameSink) FlushNow() error {
 	if s.signer != nil && s.openTokens > 0 {
 		return s.flushChunk(true)
 	}
+	s.lastChunkTokens = 0
 	s.signTokens = s.totalTokens
 	if err := s.flushGzip(true); err != nil {
 		return err
@@ -692,20 +696,22 @@ func (s *ChatFrameSink) emit(chunk []byte) error {
 	s.signNext = false
 	timestamp := chatFrameNow()
 	if s.signer == nil {
-		return s.send(chunk, nil, 0, 0, timestamp)
+		return s.send(chunk, nil, 0, 0, timestamp, nil)
 	}
 	// Every wire frame is one chunk, signed or not. The cursor lets the
 	// verifier hash that chunk on its own. The cursor is not signed. The
 	// timestamp is: it is appended to the chunk before the chunk is hashed.
-	s.signer.endChunk(timestamp)
+	chunkTokens := s.lastChunkTokens
+	s.lastChunkTokens = 0
+	s.signer.endChunk(timestamp, chunkTokens)
 	if !sign || !s.signer.hasUnsigned() {
-		return s.send(chunk, nil, s.signer.streamBytes, 0, timestamp)
+		return s.send(chunk, nil, s.signer.streamBytes, 0, timestamp, nil)
 	}
-	sig, streamBytes, err := s.signer.sign(s.signTokens, timestamp)
+	sig, streamBytes, counts, err := s.signer.sign(s.signTokens, timestamp)
 	if err != nil {
 		return err
 	}
-	return s.send(chunk, sig, streamBytes, s.signTokens, timestamp)
+	return s.send(chunk, sig, streamBytes, s.signTokens, timestamp, counts)
 }
 
 func (s *ChatFrameSink) Close() error {
@@ -729,6 +735,13 @@ func (s *ChatFrameSink) Close() error {
 				return err
 			}
 		}
+	}
+	// gzip.Close may still emit the open content chunk. Count it the same way
+	// flushChunk would; otherwise the final signature's per-chunk counts miss
+	// those tokens.
+	if s.openTokens > 0 {
+		s.lastChunkTokens = uint64(s.openTokens)
+		s.openTokens = 0
 	}
 	s.pending = 0
 	s.event = nil

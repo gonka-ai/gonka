@@ -141,14 +141,18 @@ message ErrorMissVoteContent {
 // (or the stream seed) and the hash of each uncompressed chunk since that
 // signature. The newest valid signature still covers the whole prefix. A
 // proof opens one chunk and carries the others as 32-byte hashes.
-// token_count is the content tokens in that prefix. Each chunk hash in
-// content_hash is the chunk bytes with the chunk's timestamp appended.
-// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+// token_count is the content tokens in that prefix. chunk_token_counts is
+// the content tokens claimed in each chunk since the previous signature;
+// their sum must equal the window (token_count minus the previous signed
+// count). Each chunk hash in content_hash is the chunk bytes with the
+// chunk's timestamp appended. CanonicalSignedBytes prefixes
+// "devshard.chatframe.v1".
 message ChatFrameSignatureContent {
   string escrow_id    = 1;
   uint64 inference_id = 2;
   bytes  content_hash = 3; // chain of per-chunk hashes since the previous signature
   uint64 token_count  = 4; // content tokens in that prefix
+  repeated uint64 chunk_token_counts = 5; // per-chunk content tokens since previous signature
 }
 
 // StateSignatureContent is what a host signs for state attestation.

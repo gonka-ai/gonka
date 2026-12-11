@@ -234,7 +234,7 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 		msg := r.stream.Msg()
 		r.buf = append([]byte(nil), msg.GetChunk()...)
 		if r.frames != nil {
-			r.frames.Frame(msg.GetSig(), msg.GetStreamBytes(), msg.GetTokenCount(), msg.GetTimestampUnixMs())
+			r.frames.Frame(msg.GetSig(), msg.GetStreamBytes(), msg.GetTokenCount(), msg.GetTimestampUnixMs(), msg.GetChunkTokenCounts())
 		}
 	}
 	n := copy(p, r.buf)
