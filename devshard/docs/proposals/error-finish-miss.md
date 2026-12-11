@@ -89,7 +89,7 @@ Both existing timeout reasons exist because the executor said *nothing*, so the
 only available evidence is "a deadline passed with no answer":
 
 - `VerifyRefusedTimeout` gates on `nowUnix-rec.StartedAt < config.RefusalTimeout`
-  (`host/timeout.go:83`) — 60s by default.
+  (`host/timeout.go`) — 10s by default.
 - `VerifyExecutionTimeout` gates on
   `nowUnix-rec.ConfirmedAt < config.ExecutionTimeout` (`host/timeout.go:157`) —
   **`32 * 60` seconds by default** (`types/config.go:51`).

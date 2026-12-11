@@ -47,6 +47,10 @@ type InferenceResponse struct {
 	Receipt     []byte   `json:"receipt,omitempty"`
 	ConfirmedAt int64    `json:"confirmed_at,omitempty"`
 	Mempool     [][]byte `json:"mempool,omitempty"` // each: proto bytes of DevshardTx
+	// The receipt's stamp is signed with it, so the reader must see the same values.
+	ObservedHeight    uint64 `json:"observed_height,omitempty"`
+	ObservedBlockHash []byte `json:"observed_block_hash,omitempty"`
+	ObservedTimeMs    int64  `json:"observed_time_ms,omitempty"`
 }
 
 // VerifyTimeoutRequest is the JSON body for POST /sessions/:id/verify-timeout.
@@ -162,8 +166,13 @@ func DiffFromJSON(dj DiffJSON) (types.Diff, error) {
 	})
 }
 
-// DiffsFromJSON decodes a challenge / verify diffs list.
-func DiffsFromJSON(djs []DiffJSON) ([]types.Diff, error) {
+// DiffsFromJSON decodes a challenge / verify diffs list within lim. txs are
+// encoded DevshardTxs of the same request that share the budget; they are
+// counted, not decoded.
+func DiffsFromJSON(djs []DiffJSON, lim DiffLimits, txs ...[]byte) ([]types.Diff, error) {
+	if err := countDiffsJSON(djs, lim, txs...); err != nil {
+		return nil, err
+	}
 	if len(djs) == 0 {
 		return nil, nil
 	}
@@ -201,6 +210,9 @@ func HostRequestToJSON(req host.HostRequest) (InferenceRequest, error) {
 
 // HostRequestFromJSON converts an InferenceRequest back to HostRequest.
 func HostRequestFromJSON(ir InferenceRequest) (host.HostRequest, error) {
+	if err := countDiffsJSON(ir.Diffs, CatchUpLimits); err != nil {
+		return host.HostRequest{}, err
+	}
 	diffs := make([]types.Diff, len(ir.Diffs))
 	for i, dj := range ir.Diffs {
 		d, err := DiffFromJSON(dj)
@@ -237,26 +249,26 @@ func HostResponseToJSON(resp *host.HostResponse) (InferenceResponse, error) {
 		Receipt:     resp.Receipt,
 		ConfirmedAt: resp.ConfirmedAt,
 		Mempool:     mempool,
+
+		ObservedHeight:    resp.ObservedHeight,
+		ObservedBlockHash: resp.ObservedBlockHash,
+		ObservedTimeMs:    resp.ObservedTimeMs,
 	}, nil
 }
 
 // HostResponseFromJSON converts an InferenceResponse back to HostResponse.
 func HostResponseFromJSON(ir InferenceResponse) (*host.HostResponse, error) {
-	var mempool []*types.DevshardTx
-	for i, b := range ir.Mempool {
-		tx := &types.DevshardTx{}
-		if err := proto.Unmarshal(b, tx); err != nil {
-			return nil, fmt.Errorf("unmarshal mempool tx %d: %w", i, err)
-		}
-		mempool = append(mempool, tx)
-	}
 	return &host.HostResponse{
 		StateSig:    ir.StateSig,
 		StateHash:   ir.StateHash,
 		Nonce:       ir.Nonce,
 		Receipt:     ir.Receipt,
 		ConfirmedAt: ir.ConfirmedAt,
-		Mempool:     mempool,
+		Mempool:     decodeHostMempool(ir.Mempool),
+
+		ObservedHeight:    ir.ObservedHeight,
+		ObservedBlockHash: ir.ObservedBlockHash,
+		ObservedTimeMs:    ir.ObservedTimeMs,
 	}, nil
 }
 
@@ -275,10 +287,18 @@ func DevshardTxsToBytes(txs []*types.DevshardTx) ([][]byte, error) {
 
 // DevshardTxsFromBytes deserializes proto byte slices to DevshardTx.
 func DevshardTxsFromBytes(data [][]byte) ([]*types.DevshardTx, error) {
+	if len(data) > types.MaxTxListSize {
+		return nil, txListLimit()
+	}
+	for i, b := range data {
+		if err := types.CheckDevshardTx(b); err != nil {
+			return nil, fmt.Errorf("preflight tx %d: %w", i, err)
+		}
+	}
 	result := make([]*types.DevshardTx, len(data))
 	for i, b := range data {
 		tx := &types.DevshardTx{}
-		if err := proto.Unmarshal(b, tx); err != nil {
+		if err := types.UnmarshalHostTx(b, tx); err != nil {
 			return nil, fmt.Errorf("unmarshal tx %d: %w", i, err)
 		}
 		result[i] = tx
@@ -351,6 +371,7 @@ func TimeoutReasonFromString(s string) (types.TimeoutReason, error) {
 
 // DevshardReceiptEvent is the first SSE event, sent before execution starts.
 type DevshardReceiptEvent struct {
+	MempoolChunks     bool   `json:"mempool_chunks,omitempty"`
 	StateSig          []byte `json:"state_sig,omitempty"`
 	StateHash         []byte `json:"state_hash,omitempty"`
 	Nonce             uint64 `json:"nonce"`
@@ -358,9 +379,11 @@ type DevshardReceiptEvent struct {
 	ConfirmedAt       int64  `json:"confirmed_at,omitempty"`
 	ObservedHeight    uint64 `json:"observed_height,omitempty"`
 	ObservedBlockHash []byte `json:"observed_block_hash,omitempty"`
+	ObservedTimeMs    int64  `json:"observed_time_ms,omitempty"`
 }
 
 // DevshardMetaEvent is the final SSE event, sent after execution completes.
 type DevshardMetaEvent struct {
 	Mempool [][]byte `json:"mempool,omitempty"`
+	More    bool     `json:"more,omitempty"`
 }

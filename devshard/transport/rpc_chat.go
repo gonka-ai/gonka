@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/host"
 	"devshard/transport/rpcpb"
@@ -91,6 +92,12 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	if err != nil {
 		return nil, err
 	}
+	if req.Payload == nil {
+		size := proto.Size(env)
+		if size > int(DefaultMaxBodySize) {
+			return nil, fmt.Errorf("%w: %d bytes exceeds %d", ErrHostRequestTooLarge, size, DefaultMaxBodySize)
+		}
+	}
 	if err := c.conn.takePeerBudget(ctx, rpcpbconnect.SessionServiceChatProcedure); err != nil {
 		return nil, err
 	}
@@ -105,6 +112,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 		c.conn.refundPeerBudget(rpcpbconnect.SessionServiceChatProcedure)
 		return nil, err
 	}
+	creq.Header().Set(HeaderMempoolChunks, "1")
 	cs, err := c.sessionChatClient().Chat(ctx, creq)
 	if err != nil {
 		c.finishChatError(path, err)
@@ -114,7 +122,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	if outboundHS != nil {
 		c.markHeightSyncPropagated(outboundHS)
 	}
-	result, err := c.parseChatStream(ctx, cs, stream, receiptHandler)
+	result, err := c.parseChatStream(ctx, req.Nonce, cs, stream, receiptHandler)
 	if err != nil && !errors.Is(err, ErrSSEStreamTruncated) && !errors.Is(err, ErrSSEEventTooLarge) && !errors.Is(err, ErrSSEStreamTooLarge) {
 		c.finishChatError(path, err)
 		return result, err
@@ -163,7 +171,7 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	}
 }
 
-func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
+func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	r := &chatFrameReader{stream: stream}
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err != nil {
@@ -178,7 +186,7 @@ func (c *RPCClient) parseChatStream(ctx context.Context, stream *connect.ServerS
 	}
 	defer gz.Close()
 	cr := &countingReader{r: gz}
-	result, err := c.parseSSEResponse(ctx, cr, streamWriter, receiptHandler)
+	result, err := c.parseSSEResponse(ctx, inferenceID, cr, streamWriter, receiptHandler)
 	if result != nil {
 		result.StreamBytesRead = cr.n
 	}

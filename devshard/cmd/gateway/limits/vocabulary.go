@@ -27,6 +27,17 @@ func AllCutoffStates() []CutoffState {
 	return []CutoffState{CutoffClosed, CutoffOpen, CutoffHalfOpen}
 }
 
+// CapSource is the term of the admission that sets a limit. See capacity.md, "The gateway limiter".
+type CapSource string
+
+const (
+	CapConfigured  CapSource = "configured_cap"
+	CapScaled      CapSource = "scaled_cap"
+	CapWeight      CapSource = "weight"
+	CapHostWindows CapSource = "host_windows"
+	CapUnlimited   CapSource = "unlimited"
+)
+
 // Which trigger cut a host off.
 const (
 	cutoffReasonConsecutiveFaults = "consecutive_transport_faults"
@@ -37,7 +48,9 @@ const (
 const (
 	RejectionConcurrentRequests = "concurrent_requests"
 	RejectionInputTokens        = "input_tokens"
+	RejectionOutputTokens       = "output_tokens"
 	RejectionQueueDepth         = "queue_depth"
+	RejectionQueueBytes         = "queue_bytes"
 	RejectionNoLiveWeight       = "no_live_weight"
 	RejectionClientGone         = "client_gone"
 	RejectionUnnamed            = "unnamed"

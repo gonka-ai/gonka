@@ -3,8 +3,12 @@ package filters
 import "devshard/cmd/gateway/internal/tokensource"
 
 // The request field whose keys are token ids. See README.md, "Logit bias keys".
+const logitBiasField = "logit_bias"
+
+// The response fields the shape limits read before a payload is decoded. See README.md, "Response shape limits".
 const (
-	logitBiasField = "logit_bias"
+	choicesField = "choices"
+	objectField  = "object"
 )
 
 // The strings a cacheability answer puts into the record, one per reason a reply may not be stored.

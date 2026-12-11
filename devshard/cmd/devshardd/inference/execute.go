@@ -71,7 +71,7 @@ func executeInference(
 	observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindPrompt, processed.inputTokens)
 	observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindCompletion, processed.outputTokens)
 
-	promptPayload, err := devshardpkg.CanonicalizeJSON(req.Prompt)
+	promptPayload, err := devshardpkg.CanonicalizeCommittedPrompt(req.Prompt)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
 	}

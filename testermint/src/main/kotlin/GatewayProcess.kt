@@ -38,7 +38,7 @@ private const val chainGrpcPort = 9090
 private const val chainRpcPort = 26657
 private const val publicApiPort = 9000
 private const val nodeManagerPort = 9400
-private const val testPocRequestsPerWeight = 1_000_000
+private const val testTokensPerWeight = 1_000_000_000
 private const val probeAnswered = "OK"
 internal val httpSuccessStatuses = 200..299
 internal val noGatewayAnswer = GatewayHttpResult(0, "")
@@ -259,11 +259,13 @@ private fun LocalInferencePair.restartGateway(containerId: String, state: Gatewa
             " DEVSHARD_CHAIN_RPC=http://\$NODE_HOST:$chainRpcPort" +
             " DEVSHARD_PUBLIC_API=http://localhost:$publicApiPort" +
             " NODE_MANAGER_ADDR=localhost:$nodeManagerPort" +
-            // Tiny test PoC weight rounds the weight-derived cap to 0, so the per-weight figure is set high.
+            // Tiny test PoC weight rounds the weight-derived bounds to a token or two, so the per-weight figures are set high.
             " GATEWAY_MAX_CONCURRENT_REQUESTS=0" +
             " GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT=0" +
-            " GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=$testPocRequestsPerWeight" +
-            " GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=$testPocRequestsPerWeight" +
+            " GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT=$testTokensPerWeight" +
+            " GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT=$testTokensPerWeight" +
+            " GATEWAY_POC_INPUT_TOKENS_PER_10000_WEIGHT=$testTokensPerWeight" +
+            " GATEWAY_POC_OUTPUT_TOKENS_PER_10000_WEIGHT=$testTokensPerWeight" +
             // Hosts register docker-internal names that resolve to private IPs; production leaves the guard on.
             " DEVSHARD_ALLOW_PRIVATE_ADDRESSES=true" +
             " nohup $gatewayContainerBinaryPath >>$gatewayLogPath 2>&1 &" +

@@ -128,6 +128,17 @@ func TestAnAnsweredRequestWidensTheWindowByOneWholeRequest(t *testing.T) {
 }
 
 // Test flow:
+//  1. Grow a window of 0 tokens by an answer that carried tokens, with a step of 100.
+//  2. Assert the window is now one step wide: a host that has earned nothing still grows by answering.
+func TestAWindowOfZeroGrowsByOneStepPerAnswer(t *testing.T) {
+	t.Parallel()
+
+	if got := grownBy(0, 10, 100); got != 100 {
+		t.Fatalf("window = %v, want 100: a window of nothing earns room by answering", got)
+	}
+}
+
+// Test flow:
 //  1. Grow a 1000-token window by an answer that carried zero tokens.
 //  2. Assert the window is unchanged.
 func TestAnIdleOrCostlessAnswerDoesNotGrowTheWindow(t *testing.T) {

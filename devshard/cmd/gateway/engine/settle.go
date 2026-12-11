@@ -11,12 +11,25 @@ import (
 	"devshard/user"
 )
 
-// TimeoutPoster posts one nonce's vote and says when the protocol will accept it, so the queue can hold
-// the vote without a goroutine sleeping for it. See README, "Timeout votes".
+// TimeoutPoster posts one nonce's vote and says when the protocol will accept it.
 type TimeoutPoster interface {
 	SettleTimeout(ctx context.Context, step TimeoutStep) (TimeoutVote, error)
 	VoteDeadline(nonce uint64, startedAt time.Time) time.Time
 	Voteable(nonce uint64) bool
+}
+
+// ScheduledVote is how a poster placed one step on the schedule.
+type ScheduledVote uint8
+
+const (
+	ScheduleMiss ScheduledVote = iota
+	ScheduleExecution
+	ScheduleRefusal
+)
+
+type voteScheduler interface {
+	VoteKind(step TimeoutStep) ScheduledVote
+	ScheduleVote(step TimeoutStep, escrowMissing bool, tried, release, pay func()) bool
 }
 
 type TimeoutVote struct {
@@ -27,6 +40,7 @@ type TimeoutVote struct {
 	VerifyRejects []string
 	Completeness  MissProofCompleteness
 	Deferred      bool
+	Handoff       bool
 }
 
 type TimeoutEvent struct {
@@ -40,6 +54,8 @@ type TimeoutEvent struct {
 	Reason        TimeoutReason
 	VerifyRejects []string
 	Completeness  MissProofCompleteness
+	Rounds        int
+	Exhausted     bool
 }
 
 // SettleKind is how a nonce is settled. See ../docs/race.md, "Error misses".
@@ -250,6 +266,16 @@ func postTimeout(ctx context.Context, poster TimeoutPoster, step TimeoutStep, es
 	}
 	report(step.Event)
 	vote, err := poster.SettleTimeout(ctx, step)
+	if vote.Handoff {
+		handed := step.Event
+		handed.Action = TimeoutActionSkipped
+		handed.Reason = firstNamed(vote.Detail, user.TimeoutDetailConfirmedBeforeVote)
+		report(handed)
+		if eOwns, _ := ctx.Value(scheduleOwnsExecution{}).(bool); eOwns {
+			return followUpNone
+		}
+		return followUpDeferred
+	}
 	if vote.Deferred {
 		deferred := step.Event
 		deferred.Action = TimeoutActionDeferred
@@ -290,7 +316,7 @@ func TimeoutOutcome(vote TimeoutVote, err error, escrowMissing bool) (action Tim
 }
 
 func skippedReason(detail string) TimeoutReason {
-	if detail == sessionDetailNonceClosed {
+	if detail == user.TimeoutDetailNonceClosed {
 		return TimeoutReasonNonceFinished
 	}
 	return firstNamed(detail, TimeoutReasonNonceFinished)
@@ -301,6 +327,17 @@ func firstNamed(detail string, fallback TimeoutReason) TimeoutReason {
 		return TimeoutReason(detail)
 	}
 	return fallback
+}
+
+type scheduleOwnsExecution struct{}
+
+// voteContext carries the request id and, when the schedule posts execution votes, the hand-off flag.
+func (e *Engine) voteContext(requestID string) context.Context {
+	ctx := settleContext(requestID)
+	if e.deps.Schedule != nil {
+		ctx = context.WithValue(ctx, scheduleOwnsExecution{}, true)
+	}
+	return ctx
 }
 
 // settleContext carries the race's request id into the shared session's timeout stages; an empty id adds none. See README, "Timeout votes".

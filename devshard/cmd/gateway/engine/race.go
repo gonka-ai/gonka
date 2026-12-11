@@ -82,6 +82,9 @@ type raceDeps struct {
 	ModelContextLength uint64
 
 	Hold func(release func())
+	// Claim keeps a nonce off the schedule until settle has registered its vote.
+	Claim     func(escrowID string, nonce uint64) (release func())
+	KeepClaim func(nonce uint64, release func())
 
 	Report func(RaceOutcome)
 }
@@ -97,7 +100,7 @@ const (
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
-	triggerStall
+	triggerWriteOff
 )
 
 const (
@@ -117,9 +120,8 @@ type liveAttempt struct {
 	catchUpFault time.Time
 	sendTime     time.Time
 	receiptTime  time.Time
-	firstToken   time.Time
 	firstContent time.Time
-	lastChunk    time.Time
+	lastContent  time.Time
 	completed    time.Time
 
 	observedFirst time.Duration
@@ -127,7 +129,6 @@ type liveAttempt struct {
 	escalated     bool
 	done          bool
 	abandoned     bool
-	stalled       bool
 	backstopped   bool
 	nonceFinished bool
 	finishApplied bool

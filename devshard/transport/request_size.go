@@ -12,7 +12,7 @@ import (
 
 // MaxHostRequestBytes is the largest body a host-bound request may carry: the cap the public proxy and
 // the versiond router enforce, so a body past it is refused on the way whatever a host would accept.
-const MaxHostRequestBytes = 10 << 20
+const MaxHostRequestBytes = types.PeerRequestWireLimit
 
 // envelopeBytes covers the JSON and protobuf framing around the payload and the diffs, deliberately far above what it costs.
 const envelopeBytes = 2 << 10
@@ -32,6 +32,14 @@ func base64Bytes(n int) int {
 // PromptWireBytes is what a prompt costs in a host-bound body, envelope included: raw bytes outside the JSON document.
 func PromptWireBytes(promptBytes int) int {
 	return protowire.SizeTag(promptField) + protowire.SizeBytes(promptBytes) + envelopeBytes
+}
+
+func DiffContentWireBudget(nonce uint64, promptBytes int) int {
+	room := MaxHostRequestBytes - types.PeerWireFramingReserve - PromptWireBytes(promptBytes)
+	if room <= 0 {
+		return 0
+	}
+	return max(0, room/4*3-protowire.SizeTag(1)-protowire.SizeVarint(nonce))
 }
 
 // DiffsExceedWireBytes reports whether diffs cost more than limit on the wire, stopping as soon as they

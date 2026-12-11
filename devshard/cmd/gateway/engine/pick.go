@@ -44,26 +44,13 @@ type pickedHost struct {
 
 func (c *raceCoordinator) picking() bool { return c.pickCancel != nil }
 
-func (c *raceCoordinator) budgetSpent() bool {
-	return c.heldAttempts() >= c.budget || len(c.attempts) >= c.attemptLimit
-}
 func (c *raceCoordinator) clientDeparted() bool       { return c.drain.clientErr() != nil }
 func (c *raceCoordinator) owedNoFurtherAttempt() bool { return c.retryRuledOut || c.clientDeparted() }
 func (c *raceCoordinator) nothingInFlight() bool      { return c.pending == 0 && !c.picking() }
 
-func (c *raceCoordinator) heldAttempts() int {
-	held := 0
-	for _, attempt := range c.attempts {
-		if !attempt.done {
-			held++
-		}
-	}
-	return held
-}
-
 // startPick runs at most one speculative pick beside the race, never on the coordinator's goroutine and never for a client that has left. See race.md, "Escalation" and "Client departure and the drain".
 func (c *raceCoordinator) startPick(reason StartReason, params any) {
-	if c.picking() || c.budgetSpent() || c.owedNoFurtherAttempt() {
+	if c.picking() || c.plan().budgetSpent(c.deps.Now()) || c.owedNoFurtherAttempt() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.drain.race, schedulerPickTimeout)
@@ -126,7 +113,7 @@ func (c *raceCoordinator) reportUnfilledPick(err error) {
 	}
 	c.traceStep(RaceStep{
 		Kind: RaceStepEscalationUnfilled, RequestID: c.request.RequestID, EscrowID: c.escrowID,
-		Reason: string(c.pickReason), Attempts: len(c.attempts), Err: err,
+		Reason: string(c.pickReason), Attempts: len(c.attempts), Contenders: c.plan().contenders(c.deps.Now()), Err: err,
 	})
 }
 
@@ -178,6 +165,9 @@ func (c *raceCoordinator) launch(assignment scheduler.Assignment, role AttemptRo
 	// Excluded on dispatch, not on failure: a sibling slot would cost a second nonce for one host's opinion.
 	c.exclude(attempt.participant)
 	c.deps.Perf.Acquire(attempt.participant)
+	if c.deps.Claim != nil && c.deps.KeepClaim != nil {
+		c.deps.KeepClaim(nonce, c.deps.Claim(c.escrowID, nonce))
+	}
 	c.traceStep(RaceStep{
 		Kind: RaceStepNonceCommitted, RequestID: c.request.RequestID, EscrowID: assignment.Escrow, Nonce: nonce,
 		Participant: attempt.participant, Slot: attempt.hostIdx, Role: role, Reason: string(startReason),

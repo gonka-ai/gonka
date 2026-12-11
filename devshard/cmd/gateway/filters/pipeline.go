@@ -7,6 +7,7 @@ func runPipeline(document *Document, options Options) (Result, error) {
 	profile := options.Profiles.For(routedModel)
 
 	unwrapExtraBody(document)
+	document.countMessagesAndTools()
 	if err := rejectUnknownParameters(document); err != nil {
 		return Result{}, err
 	}

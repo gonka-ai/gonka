@@ -8,205 +8,119 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/timeouts"
 )
 
-const executionWindow = 32 * time.Minute
-
-type recoveringPoster struct {
-	mu        sync.Mutex
-	harness   *queueHarness
-	recovered map[uint64]bool
-	started   map[uint64]time.Time
-	dueAt     func(nonce uint64) time.Time
-	hold      func(nonce uint64)
-}
-
-func newRecoveringPoster(harness *queueHarness, dueAt func(nonce uint64) time.Time) *recoveringPoster {
-	return &recoveringPoster{harness: harness, recovered: map[uint64]bool{}, started: map[uint64]time.Time{}, dueAt: dueAt}
-}
-
-func (p *recoveringPoster) VoteDeadline(nonce uint64, _ time.Time) time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.recovered[nonce] {
-		return time.Time{}
-	}
-	return p.dueAt(nonce)
-}
-
-func (p *recoveringPoster) Voteable(uint64) bool { return true }
-
-func (p *recoveringPoster) SettleTimeout(_ context.Context, step TimeoutStep) (TimeoutVote, error) {
-	p.mu.Lock()
-	if !p.recovered[step.Nonce] {
-		p.recovered[step.Nonce] = true
-		p.mu.Unlock()
-		return TimeoutVote{Deferred: true}, nil
-	}
-	p.started[step.Nonce] = p.harness.now()
-	hold := p.hold
-	p.mu.Unlock()
-	if hold != nil {
-		hold(step.Nonce)
-	}
-	return TimeoutVote{Kind: TimeoutKindExecution}, nil
-}
-
-func (p *recoveringPoster) startedAt(nonce uint64) (time.Time, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	at, started := p.started[nonce]
-	return at, started
-}
-
-func limitedEngine(t *testing.T, limit int64) (*Engine, *queueHarness) {
-	t.Helper()
-	settings := engineSettings(EscalationPolicy{}, config.Modes{})
-	settings.Engine.MaxConcurrentTimeoutVotes = limit
-	deps := completeEngineDeps(t)
-	deps.Config = config.NewHolder(settings)
-	races, err := NewEngine(deps)
-	require.NoError(t, err)
-	harness := newQueueHarness()
-	races.settles = harness.queue
-	return races, harness
-}
-
-func (q *settleQueue) fullAt(limit int) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.posting >= limit
-}
-
 // Test flow:
-//  1. Build an engine with one voting place and a poster whose first vote comes back deferred because a recovery receipt moved the deadline 32 minutes out; settle one unsettled attempt and fire its timer.
-//  2. Assert the vote was handed back as a new timer 32 minutes out, the race stays registered and owes one vote.
-//  3. Add a second vote due now and fire it; assert it posts at once, so the deferred vote holds no place while it waits.
-//  4. Advance the clock to the execution deadline and fire the deferred timer.
-//  5. Assert the vote posted exactly at the execution deadline, the registration was released and nothing is owed.
+//  1. Settle an execution vote whose mark the floor has not reached, on a schedule with one posting place.
+//  2. Settle a second execution vote the floor already covers, and assert it runs while the first is still waiting, so a vote inside its mark holds no place.
+//  3. Move the floor past the first mark and assert that vote runs then.
 func TestAVoteRefusedThenRecoveredFreesItsPlaceAndPostsAtTheExecutionDeadline(t *testing.T) {
-	races, harness := limitedEngine(t, 1)
-	executionDue := harness.now().Add(executionWindow)
-	poster := newRecoveringPoster(harness, func(uint64) time.Time { return executionDue })
-	races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
-	registration := races.admit()
+	poster := &schedulingPoster{marks: map[uint64]int64{7: 5_000, 8: 100}}
+	races, schedule, harness := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	races.deps.Schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
+	schedule.FloorMoved("escrow-1", 1_000)
+	waiting := races.admit()
+	races.settle(race(executionLoser(7)), nil, waiting)
+	require.Zero(t, poster.runs.Load(), "a vote inside its mark is not posted")
+	require.False(t, waiting.released.Load())
 
-	races.settle(race(unsettledAttempt()), nil, registration)
-	harness.fire(0)
-	awaitScheduled(t, harness, 2)
+	neighbour := races.admit()
+	races.settle(race(executionLoser(8)), nil, neighbour)
+	require.Eventually(t, func() bool { return poster.runs.Load() == 1 }, 2*time.Second, time.Millisecond, "the due vote took the free place")
+	require.Zero(t, races.OwedTimeoutVotes())
+	require.Empty(t, harness.scheduledDelays())
 
-	require.Equal(t, executionWindow, harness.scheduledDelays()[1], "the deferred vote waits on a timer for the execution deadline")
-	require.False(t, registration.released.Load(), "the race stays registered while its vote is deferred")
-	require.Equal(t, int64(1), races.OwedTimeoutVotes())
-	harness.add("neighbour", 0, 1)
-	harness.fire(2)
-	require.Equal(t, "neighbour", harness.nextPosted(t), "the only place was free while the vote waited")
-	harness.advance(executionWindow)
-	harness.fire(1)
-	awaitReleased(t, registration)
-	postedAt, started := poster.startedAt(7)
-	require.True(t, started, "the deferred vote was posted")
-	require.Equal(t, executionDue, postedAt)
-	require.Eventually(t, func() bool { return races.OwedTimeoutVotes() == 0 }, 2*time.Second, time.Millisecond, "the deferred vote is no longer owed once posted")
+	schedule.FloorMoved("escrow-1", 5_000)
+	require.Eventually(t, func() bool { return poster.runs.Load() == 2 }, 2*time.Second, time.Millisecond, "the waiting vote posts when the floor reaches its mark")
+	awaitReleased(t, waiting)
+	awaitReleased(t, neighbour)
 }
 
 // Test flow:
-//  1. Build an engine with 64 voting places and 200 races whose first vote is deferred, each to its own execution deadline one second after the one before; fire the 200 first timers one at a time.
-//  2. Step virtual time one second at a time, firing each deferred timer when its deadline arrives, and releasing a post a minute after it started.
-//  3. Assert every deferred vote started no later than its deadline plus one post time, since a waiting vote holds no place.
+//  1. Settle 200 execution votes due at one mark, and one whose mark is still ahead, on a schedule with 64 places. Each due run holds its place until released.
+//  2. Move the floor to the shared mark. Assert exactly 64 run, and the later mark has not.
+//  3. Release the running votes. Assert the other due votes run, and the later mark still has not: a vote inside its mark holds no place.
+//  4. Move the floor past the later mark and assert that vote runs.
 func TestTwoHundredDeferredVotesStartOnTimeThroughSixtyFourPlaces(t *testing.T) {
 	const votes, places, firstNonce = 200, 64, 100
-	const postTime, spacing = time.Minute, time.Second
-	releases := make(map[uint64]chan struct{}, votes)
+	const dueMark, laterMark int64 = 1_000, 5_000
+	release := make(chan struct{})
+	var startedMu sync.Mutex
+	started := map[uint64]bool{}
+	marks := map[uint64]int64{1: laterMark}
 	for index := range votes {
-		releases[uint64(firstNonce+index)] = make(chan struct{})
+		marks[uint64(firstNonce+index)] = dueMark
 	}
-	races, harness := limitedEngine(t, places)
-	base := harness.now()
-	poster := newRecoveringPoster(harness, func(nonce uint64) time.Time {
-		return base.Add(time.Duration(nonce-firstNonce) * spacing)
-	})
-	poster.hold = func(nonce uint64) { <-releases[nonce] }
-	races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
+	poster := &schedulingPoster{
+		marks: marks,
+		vote: func(nonce uint64, _ context.Context) timeouts.Result {
+			startedMu.Lock()
+			started[nonce] = true
+			startedMu.Unlock()
+			<-release
+			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
+		},
+	}
+	count := func() int {
+		startedMu.Lock()
+		defer startedMu.Unlock()
+		return len(started)
+	}
+	began := func(nonce uint64) bool {
+		startedMu.Lock()
+		defer startedMu.Unlock()
+		return started[nonce]
+	}
+	races, schedule, _ := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
 	for index := range votes {
-		attempt := unsettledAttempt()
-		attempt.Nonce = uint64(firstNonce + index)
-		races.settle(race(attempt), nil, races.admit())
+		races.settle(race(executionLoser(uint64(firstNonce+index))), nil, races.admit())
 	}
-	for index := range votes {
-		harness.fire(index)
-		awaitScheduled(t, harness, votes+index+1)
-	}
+	races.settle(race(executionLoser(1)), nil, races.admit())
+	var unblock sync.Once
+	letGo := func() { unblock.Do(func() { close(release) }) }
+	defer letGo()
 
-	released := map[uint64]bool{}
-	for second := range votes + int(postTime/spacing) {
-		if second > 0 {
-			harness.advance(spacing)
-		}
-		if second < votes {
-			harness.fire(votes + second)
-			nonce := uint64(firstNonce + second)
-			require.Eventually(t, func() bool {
-				_, started := poster.startedAt(nonce)
-				return started || harness.queue.fullAt(places)
-			}, 2*time.Second, time.Millisecond, "vote %d neither started nor found the places full", nonce)
-		}
-		for nonce, release := range releases {
-			if at, started := poster.startedAt(nonce); started && !released[nonce] && !at.Add(postTime).After(harness.now()) {
-				released[nonce] = true
-				close(release)
-			}
-		}
-	}
-	for nonce, release := range releases {
-		if !released[nonce] {
-			close(release)
-		}
-	}
+	schedule.FloorMoved("escrow-1", dueMark)
+	require.Eventually(t, func() bool { return count() == places }, 2*time.Second, time.Millisecond, "the posting limit starts the first due votes")
+	require.Never(t, func() bool { return count() > places }, 50*time.Millisecond, 5*time.Millisecond, "a due vote waits for a place")
+	require.False(t, began(1), "a vote inside its mark holds no place")
 
-	for index := range votes {
-		nonce := uint64(firstNonce + index)
-		require.Eventually(t, func() bool { _, started := poster.startedAt(nonce); return started }, 2*time.Second, time.Millisecond, "vote %d never started", nonce)
-		startedAt, _ := poster.startedAt(nonce)
-		require.LessOrEqual(t, startedAt.Sub(poster.dueAt(nonce)), postTime, "vote %d started later than its deadline plus one post time", nonce)
-	}
-	races.Stop()
+	letGo()
+	require.Eventually(t, func() bool { return count() == votes }, 2*time.Second, time.Millisecond, "the rest of the due votes run once a place is free")
+	require.False(t, began(1))
+
+	schedule.FloorMoved("escrow-1", laterMark)
+	require.Eventually(t, func() bool { return began(1) }, 2*time.Second, time.Millisecond, "the later vote runs when its mark is reached")
 }
 
 // Test flow:
-//  1. Build an engine and a race of two unsettled attempts whose votes are both deferred, each to a different execution deadline, and fire the race's first timer.
-//  2. Assert two deferred tasks were armed, one per deadline, and the race stays registered.
-//  3. Fire the earlier deferred task; assert the race is still registered, since the later deferred vote is not posted yet.
-//  4. Fire the later one; assert both votes posted and the registration was released exactly then.
+//  1. Settle one race of two execution votes whose marks the floor has not reached.
+//  2. Move the floor past the earlier mark. Assert that vote runs and the race stays registered.
+//  3. Move the floor past the later mark. Assert that vote runs and the registration is released then.
 func TestARaceWithTwoDeferredVotesIsSettledOnlyAfterTheLastOne(t *testing.T) {
-	races, harness := limitedEngine(t, 4)
-	first, second := harness.now().Add(executionWindow), harness.now().Add(2*executionWindow)
-	poster := newRecoveringPoster(harness, func(nonce uint64) time.Time {
-		if nonce == 11 {
-			return first
-		}
-		return second
-	})
-	races.deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
-	earlier, later := unsettledAttempt(), unsettledAttempt()
-	earlier.Nonce, later.Nonce = 11, 12
+	poster := &schedulingPoster{marks: map[uint64]int64{11: 1_000, 12: 2_000}}
+	races, schedule, harness := engineWithSchedule(t, poster)
+	poster.schedule = schedule
+	schedule.Open("escrow-1", timeouts.Lane{})
+	earlier, later := executionLoser(11), executionLoser(12)
 	outcome := race(earlier)
 	outcome.Attempts = []AttemptOutcome{earlier, later}
 	registration := races.admit()
 
 	races.settle(outcome, nil, registration)
-	harness.fire(0)
-	awaitScheduled(t, harness, 3)
 
 	require.False(t, registration.released.Load())
-	harness.advance(executionWindow)
-	harness.fire(1)
-	require.Eventually(t, func() bool { _, started := poster.startedAt(11); return started }, 2*time.Second, time.Millisecond, "the earlier deferred vote never posted")
-	require.False(t, registration.released.Load(), "the later deferred vote is still owed")
-	harness.advance(executionWindow)
-	harness.fire(2)
+	require.Zero(t, poster.runs.Load())
+	require.Empty(t, harness.scheduledDelays())
+	schedule.FloorMoved("escrow-1", 1_000)
+	require.Eventually(t, func() bool { return poster.runs.Load() == 1 }, 2*time.Second, time.Millisecond, "the earlier vote runs at its mark")
+	require.False(t, registration.released.Load(), "the later vote is still owed")
+	schedule.FloorMoved("escrow-1", 2_000)
+	require.Eventually(t, func() bool { return poster.runs.Load() == 2 }, 2*time.Second, time.Millisecond, "the later vote runs at its mark")
 	awaitReleased(t, registration)
-	_, started := poster.startedAt(12)
-	require.True(t, started, "the later deferred vote posted")
 }

@@ -22,6 +22,7 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
 	"devshard/gatewayprotocol/settlement"
+	"devshard/hostevents"
 )
 
 const (
@@ -50,10 +51,12 @@ type InferenceEngine interface {
 	Run(ctx context.Context, request engine.Request, client io.Writer) (engine.RaceOutcome, error)
 }
 
-// GatewayLimiter is the admission slot and input-token budget a request holds while it races.
+// GatewayLimiter is the admission slot and the input and output tokens a request holds while it races, and what it holds and would be judged against now.
 type GatewayLimiter interface {
-	AcquireForModel(ctx context.Context, model string, inputTokens int64, capacity limits.ModelCapacity) error
-	ReleaseForModel(model string, inputTokens int64)
+	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, bodyBytes int64, capacity limits.ModelCapacity) error
+	ReleaseForModel(model string, cost limits.TokenCost)
+	Snapshot() limits.LimiterSnapshot
+	Caps(model string, capacity limits.ModelCapacity) limits.Caps
 }
 
 // CapacityReader yields the already block- and availability-filtered capacity one Acquire needs.
@@ -174,6 +177,12 @@ type LimitRejections interface {
 	Rejected(model, reason string)
 }
 
+// LimiterRejectionLedger books a limiter refusal against the epoch it happened in and reads one epoch back; *accounting.Book satisfies it.
+type LimiterRejectionLedger interface {
+	RecordLimiterRejection(epoch uint64, model, reason string)
+	LimiterRejectionsFor(epoch uint64, model string) map[string]uint64
+}
+
 // StatsTokenizerFallbacks counts the requests that found the prompt count gate full and carried the byte estimate; *metrics.StatsTokenizerRecorder satisfies it.
 type StatsTokenizerFallbacks interface {
 	GateFull(model string)
@@ -203,6 +212,7 @@ type RequestJournal interface {
 	RequestFinished(line journal.RequestLine)
 	RequestThrottled(line journal.RequestLine)
 	RequestBodyUnread(line journal.RequestLine)
+	RequestRefused(line journal.RequestLine)
 	ReplyNotCached(line journal.RequestLine)
 }
 
@@ -225,6 +235,7 @@ type Deps struct {
 	Buffers                 *BufferBudget
 	RequestBodies           *BufferBudget
 	Rejections              LimitRejections
+	LimiterBook             LimiterRejectionLedger
 	CacheResults            CacheResults
 	StatsTokenizerFallbacks StatsTokenizerFallbacks
 	Journal                 RequestJournal
@@ -234,6 +245,8 @@ type Deps struct {
 	RequestIDs              func() string
 	StopTokenVocabulary     func(model string) int
 	PromptTokens            PromptTokens
+	// HeaderTime is GET /v1/debug/heightsync header_time. Nil reports an empty view.
+	HeaderTime func() hostevents.HeaderTimeView
 }
 
 type Server struct {
@@ -252,6 +265,7 @@ type Server struct {
 	hostWindows  HostWindows
 	telemetry    Telemetry
 	rejections   LimitRejections
+	limiterBook  LimiterRejectionLedger
 	cacheResults CacheResults
 	events       RequestJournal
 	storageDir   string
@@ -267,8 +281,10 @@ type Server struct {
 	promptTokens            PromptTokens
 	promptCounts            promptCountGate
 	requestBodies           *BufferBudget
+	normalizing             atomic.Int64
 	statsTokenizerFallbacks StatsTokenizerFallbacks
 	statsTokenizerEnabled   bool
+	headerTime              func() hostevents.HeaderTimeView
 	settingsWrites          sync.Mutex
 
 	gates   atomic.Pointer[keyGates]
@@ -326,6 +342,7 @@ func New(deps Deps) (*Server, error) {
 		hostWindows:  deps.HostWindows,
 		telemetry:    deps.Telemetry,
 		rejections:   deps.Rejections,
+		limiterBook:  deps.LimiterBook,
 		cacheResults: deps.CacheResults,
 		events:       deps.Journal,
 		storageDir:   deps.StorageDir,
@@ -336,6 +353,7 @@ func New(deps Deps) (*Server, error) {
 		stopTokenVocabulary:     deps.StopTokenVocabulary,
 		promptTokens:            deps.PromptTokens,
 		statsTokenizerFallbacks: deps.StatsTokenizerFallbacks,
+		headerTime:              deps.HeaderTime,
 	}
 	if server.requestIDs == nil {
 		server.requestIDs = randomRequestID

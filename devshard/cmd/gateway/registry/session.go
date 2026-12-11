@@ -72,8 +72,6 @@ type EscrowSession interface {
 	FlushSnapshot() error
 	Close() error
 	UserSession() *user.Session
-	SweepExecutionTimeouts(ctx context.Context, grace time.Duration, budget int) SweepReport
-	SweepBeforeFinalize(ctx context.Context, budget int) (user.SweepReport, error)
 }
 
 // SessionFactory: an escrow with no record must fail wrapping escrow.ErrUnknownEscrow. See README.md, "The two session kinds".
@@ -84,18 +82,21 @@ type sessionHandle struct {
 	machine         *state.StateMachine
 	finalizing      finalizeLock
 	protocolVersion string
-	sweep           *timeoutSweep
+	chatGated       bool
 }
 
 // NewSessionHandle takes the protocol version once. See README.md, "The two session kinds".
-func NewSessionHandle(session *user.Session, machine *state.StateMachine) EscrowSession {
-	return sessionHandle{
+func NewSessionHandle(session *user.Session, machine *state.StateMachine, options ...HandleOption) EscrowSession {
+	handle := sessionHandle{
 		Session:         session,
 		machine:         machine,
 		finalizing:      newFinalizeLock(),
 		protocolVersion: machine.SnapshotStateNoInferences().StateRootAndProtocolVersion,
-		sweep:           newTimeoutSweep(),
 	}
+	for _, option := range options {
+		option(&handle)
+	}
+	return handle
 }
 
 func (h sessionHandle) Finalize(ctx context.Context) error {
@@ -104,31 +105,6 @@ func (h sessionHandle) Finalize(ctx context.Context) error {
 	}
 	defer h.finalizing.Unlock()
 	return h.Session.Finalize(ctx)
-}
-
-// SweepExecutionTimeouts steps over an escrow a Finalize holds instead of waiting it out, and votes only while the session is active and under its nonce cap. See README.md, "The execution-timeout sweep".
-func (h sessionHandle) SweepExecutionTimeouts(ctx context.Context, grace time.Duration, budget int) SweepReport {
-	if !h.finalizing.TryLock() {
-		return SweepReport{}
-	}
-	defer h.finalizing.Unlock()
-	if h.machine.Phase() != types.PhaseActive || h.NonceCapReached() {
-		return SweepReport{}
-	}
-	return h.sweepDue(ctx, grace, budget, backoffHonoured)
-}
-
-// SweepBeforeFinalize waits out a sweep or Finalize holding the escrow, then votes with no race grace while the session is active.
-func (h sessionHandle) SweepBeforeFinalize(ctx context.Context, budget int) (user.SweepReport, error) {
-	if err := h.finalizing.LockContext(ctx); err != nil {
-		return user.SweepReport{}, err
-	}
-	defer h.finalizing.Unlock()
-	if h.machine.Phase() != types.PhaseActive {
-		return user.SweepReport{}, nil
-	}
-	swept := h.sweepDue(ctx, noRaceGrace, budget, backoffIgnored)
-	return user.SweepReport{Due: swept.Due, Applied: swept.Applied, Failed: swept.Failed}, nil
 }
 
 type finalizeLock chan struct{}

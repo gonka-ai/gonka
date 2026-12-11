@@ -8,7 +8,7 @@ import (
 )
 
 // attemptFinishFields is the widest a finish line gets: the fixed head, every delivery field, and every mark.
-const attemptFinishFields = 60
+const attemptFinishFields = 62
 
 func renderRaceStep(lines logSink, step *engine.RaceStep) {
 	switch step.Kind {
@@ -20,7 +20,7 @@ func renderRaceStep(lines logSink, step *engine.RaceStep) {
 	case engine.RaceStepEscalationUnfilled:
 		lines.Info("escalation unfilled",
 			logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Reason, step.Reason,
-			logkey.Attempts, step.Attempts, logkey.Error, step.Err)
+			logkey.Attempts, step.Attempts, logkey.Contenders, step.Contenders, logkey.Error, step.Err)
 	case engine.RaceStepAttemptCrowned:
 		lines.Info("attempt crowned",
 			logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
@@ -73,6 +73,9 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 	}
 	if step.Outcome.FirstTokenDeadlineMissed {
 		fields = append(fields, logkey.MissedFirstTokenDeadline, true)
+	}
+	if !step.Outcome.WrittenOffAt.IsZero() {
+		fields = append(fields, logkey.WrittenOff, true)
 	}
 	return fields
 }

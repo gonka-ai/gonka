@@ -614,7 +614,7 @@ func trackedHosts() *simTracker {
 //  3. Release the acquired half and read both windows back.
 //  4. Assert each window widened by exactly one request's worth of room, not by the raw prompt or answer size.
 func TestAnAnsweredRequestWidensEachWindowByOneRequest(t *testing.T) {
-	windows := limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
+	windows := earnedLimiter(1000)
 	races := engineRecordingInto(t, windows, trackedHosts())
 	release, admitted := windows.Acquire(testParticipant, testModel, limits.TokenCost{
 		Input:  probeStartingWindow / 2,
@@ -645,7 +645,7 @@ func TestAnAnsweredRequestWidensEachWindowByOneRequest(t *testing.T) {
 //  2. Record a clean outcome for that host.
 //  3. Assert the input window narrows to the congestion factor its own delay signal blames, while the output window takes the smaller cross factor.
 func TestRecordNarrowsTheWindowTheDelaySignalBlames(t *testing.T) {
-	windows := limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
+	windows := earnedLimiter(1000)
 	hosts := trackedHosts()
 	hosts.pressure = perf.Pressure{FirstContent: 2}
 	races := engineRecordingInto(t, windows, hosts)
@@ -700,7 +700,7 @@ func TestThePickCarriesBothHalvesOfWhatTheRequestIsWorth(t *testing.T) {
 //  2. Record the trusted run of escrow-lookup refusals from one host, then one more.
 //  3. Assert the trusted refusals leave the input window where it was, and the one past them narrows it like a throttle.
 func TestRecordStopsExcusingAHostThatOnlyRefusesLookups(t *testing.T) {
-	windows := limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
+	windows := earnedLimiter(1000)
 	races := engineRecordingInto(t, windows, trackedHosts())
 	release, admitted := windows.Acquire(testParticipant, testModel, limits.TokenCost{Input: 1, Output: 1})
 	if admitted != limits.AdmissionOpen {
@@ -725,7 +725,7 @@ func TestRecordStopsExcusingAHostThatOnlyRefusesLookups(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build two limiters on a clock fixed at `testEpoch`, reset both, and an engine over each reporting first-content pressure for the host.
+//  1. Build two limiters on a clock fixed at `testEpoch`, reset both, grow the second one's window for the host, and an engine over each reporting first-content pressure for the host.
 //  2. Record a clean outcome whose attempt was launched a minute before the reset on the first engine, and one launched at the reset on the second.
 //  3. Assert the first limiter tracks no host at all, since the engine hands the attempt's launch time to the limiter, and the second one narrowed its input window.
 func TestRecordHandsTheLaunchTimeToTheWindows(t *testing.T) {
@@ -737,6 +737,9 @@ func TestRecordHandsTheLaunchTimeToTheWindows(t *testing.T) {
 	for index, attempt := range []AttemptOutcome{launchedBefore, launchedAfter} {
 		limiters[index] = limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
 		limiters[index].ResetAll()
+		if index == 1 {
+			growToStartingWindow(limiters[index])
+		}
 		hosts := trackedHosts()
 		hosts.pressure = perf.Pressure{FirstContent: 2}
 		races := engineRecordingInto(t, limiters[index], hosts)

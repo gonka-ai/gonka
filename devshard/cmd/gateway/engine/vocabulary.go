@@ -41,7 +41,6 @@ const (
 	StageReceiptTimeout EscalationStage = "receipt_timeout_wait_elapsed"
 	StageFirstToken     EscalationStage = "first_token_timeout_wait_elapsed"
 	StageHedge          EscalationStage = "slow_start_wait_elapsed"
-	StageStall          EscalationStage = "stall_before_content"
 )
 
 // What carried an answer's first renderable bytes, reported on every attempt that produced content.
@@ -172,5 +171,4 @@ const (
 	EscalationReasonReceipt       StartReason = "receipt_timeout"
 	EscalationReasonFirstToken    StartReason = "first_token_timeout"
 	EscalationReasonHedge         StartReason = "slow_start"
-	EscalationReasonStall         StartReason = "stalled_before_content"
 )

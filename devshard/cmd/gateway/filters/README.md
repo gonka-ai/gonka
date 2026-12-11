@@ -26,7 +26,7 @@ Everything a client sends is normalised here before it reaches a host, and every
 - **The gateway forces `stream: true` upstream** even when the client did not ask for it, so both sides of this package are always in play.
 - **Three fields are never returned to anyone**: `token_ids`, `prompt_token_ids`, `prompt_logprobs`. Three more are returned only if asked: `logprob`, `logprobs`, `top_logprobs`.
 - **The strip list is derived, not written twice.** A field added to what is stripped cannot be left out of what is always stripped — the failure that exposes `top_logprobs`.
-- **A malformed body passes through unchanged rather than being dropped**, except where a host writes `NaN`/`Infinity` as barewords, which are normalised so the body is inspectable at all.
+- **A malformed body passes through unchanged rather than being dropped**, except where a host writes `NaN`/`Infinity` as barewords, which are normalised so the body is inspectable at all, and except a body past the response shape limits, which is replaced ("Response shape limits").
 
 ## The request pipeline
 
@@ -72,9 +72,13 @@ Rules run in `parameterTable` order, so where a row sits is behaviour rather tha
 
 ## Structural bounds before the decode
 
-Three bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw body, `MaxNestingDepth` (32), and `MaxStructuralNodes` (250,000) counting containers and elements.
+Four bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw body, `MaxNestingDepth` (32), `MaxStructuralNodes` (250,000) counting containers and elements, and `MaxContainerMembers` (65,536) on the members of any one object or array.
 
-`ensureStructuralBounds` scans the body byte by byte in a single pass, tracking string literals and escapes so that braces and commas inside a string are not counted. A closing bracket never drives the depth below zero, so an unbalanced body is bounded rather than rejected here — the decoder that follows is what rejects it.
+`ensureStructuralBounds` scans the body byte by byte in a single pass, tracking string literals and escapes so that braces and commas inside a string are not counted. Each container counts its own members, so a nested container adds nothing to its parent. A closing bracket never drives the depth below zero, so an unbalanced body is bounded rather than rejected here — the decoder that follows is what rejects it.
+
+The same pass is where the request record's `nodes` and `max_members` come from (`docs/observability.md`, "The request record"): `nodes` is the count `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest container, so an empty container has none and a bracket-less stray outside any container is not counted. `messages` and `tools` are the lengths of those two arrays as the client sent them, read after `extra_body` is unwrapped and before any message is normalised or any tool validated, so a request a later rule rejects still reports them. `NormalizeRequest` returns the four as `Result.Shape` when it rejects too: a structural bound reports the counts at the moment it fired, and a count not reached is zero.
+
+`MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
 ## Which JSON decoder, and why
 
@@ -84,9 +88,9 @@ The package uses two: `encoding/json` from the standard library, and `github.com
 | --- | --- | --- |
 | `ParseDocument` | standard library | Its error text goes to the client verbatim, and the golden corpus pins that wording. A faster library with different phrasing would change what every malformed request sees. |
 | `stripInternalFields`, `decodeStreamedEvent`, `completionAsChunks` | standard library | goccy parses a number token even into a `json.RawMessage` and errors past the float64 range. That fails the strip open — a body carrying `1e999` would keep every internal field — and fails the chunk conversion on a `created` out of range. |
-| `Document.Marshal`, `DecodeUpstreamError`, `jsonMarshaledSize` | goccy | Neither the error text nor the range behaviour is load-bearing here, and `Marshal` sorts map keys, so the normalised body is deterministic. |
+| `Document.Marshal`, `DecodeUpstreamError`, `jsonMarshaledSize` | goccy | Neither the error text nor the range behaviour is load-bearing here, and `Marshal` sorts map keys, so the normalised body is deterministic, and it passes `DisableHTMLEscape`, so a `<`, `>` or `&` stays one byte instead of growing to six in the body and in the prompt-size charge computed from it. |
 
-Every goccy decode of bytes a host or a client sent goes through `internal/strictjson`, which hands goccy only what `encoding/json.Valid` accepts; what an operator configures, such as the admin overrides and the rotation models, is decoded directly. `transport` cannot import it, so its two decodes of a chat reply, the SSE envelope (`HTTPClient.handleSSELine`) and the JSON body (`HTTPClient.Send`), run `encoding/json.Valid` themselves; both are reached only from a chat send, which host binaries never make: they reach `HTTPClient` through peer and executor clients with no `Send`. On some malformed input goccy reads past its buffer and panics, intermittently and more often under concurrency; the attempt classifier decodes every event of every attempt, so one malformed line from a host would otherwise be able to take the gateway down.
+Every goccy decode of bytes a host or a client sent goes through `internal/strictjson`, which hands goccy only what `encoding/json.Valid` accepts; what an operator configures, such as the admin overrides and the rotation models, is decoded directly. `transport` cannot import it, so its two reads of a chat reply run `encoding/json.Valid` themselves: the SSE envelope (`HTTPClient.handleSSELine`) is read field by field through `devshard/internal/jsonshape` and only the receipt, height-sync section and mempool are decoded, and the JSON body (`HTTPClient.Send`) is decoded by the standard library after its mempool is checked against `maxResponseMempoolEntries` (`decodeInferenceResponseJSON`); both are reached only from a chat send, which host binaries never make: they reach `HTTPClient` through peer and executor clients with no `Send`. On some malformed input goccy reads past its buffer and panics, intermittently and more often under concurrency; the attempt classifier decodes every event of every attempt, so one malformed line from a host would otherwise be able to take the gateway down.
 
 Every decode that matters uses `UseNumber`, so a number survives as its literal rather than as a float64.
 
@@ -104,7 +108,7 @@ Numeric rules run through `sanitizeFloatField`, which coerces the field to float
 
 Collection rules:
 
-- `validListLength` bounds an array's length and, optionally, the length of its string elements. `messages` is capped at 2048 entries, `stop` at 16 entries of 256 bytes, `bad_words` at 64 entries of 128 bytes.
+- `validListLength` bounds an array's length and, optionally, the length of its string elements. `messages` is capped at 32768 entries, `stop` at 16 entries of 256 bytes, `bad_words` at 64 entries of 128 bytes.
 - `requireStringElements` rejects the first non-string element, reported as `<param>[<index>]`.
 - `dropBlankStringListElements` removes whitespace-only strings from `bad_words` and drops the field when nothing survives.
 - `validFloatMap` rejects `logit_bias` outright past 1024 entries, counted after the keys past the vocabulary are dropped, then drops individual entries outside `[-100, 100]` or non-finite, and drops the field once none survive.
@@ -134,7 +138,7 @@ What the gateway forces, and what it strips:
 
 ## The prompt text
 
-`PromptText` reads a normalized body back into the text a host's chat template renders: each message's content, each tool call's name and arguments, and the `tools` array as its JSON, in order, without the template's own tokens. A content that was text parts is one string by then (`flattenMessageTextParts`). A field that is not a string is written as compact JSON without the HTML escapes (`\u003c`, `\u0026`) the body's own encoding adds, since the templates render `<` and `&` as themselves, and with its numbers as the client wrote them.
+`PromptText` reads a normalized body back into the text a host's chat template renders: each message's content, each tool call's name and arguments, and the `tools` array as its JSON, in order, without the template's own tokens. A content that was text parts is one string by then (`flattenMessageTextParts`). A field that is not a string is written as compact JSON without HTML escapes, so a body that carries `\u003c` or `\u0026` as a client wrote it renders `<` and `&` as themselves, as the templates do, and with its numbers as the client wrote them.
 
 Reasoning fields are left out: templates differ on whether they render a past turn's reasoning, and the check that reads this text ([`docs/request.md`](../docs/request.md), "Step 6 in detail: the context check") must not count what a host may drop, since an over-count refuses a request a host would serve while an under-count only leaves it unchecked. It decodes the body a second time, and only for a model with a loaded tokenizer; a string value is decoded straight into a string, and only a value that is not one goes through the generic decode and re-encoding.
 
@@ -169,7 +173,7 @@ A file is `{"models": [...], "filters": {...}}`. The `filters` object is the sam
 
 ### Knobs
 
-`ComposeProfile(model, ModelSetting)` turns a setting into a fresh profile: the named preset, or the model's own built-in preset when none is named, or `default`; then each `FilterKnobs` field that is set; then `validate`. A knobs-only setting is therefore a tweak of the model's preset, never a reset: Kimi keeps its budget and exemption when an operator only raises its floor. A partial `reasoning_effort` object keeps the preset's mode or allowed list for the half it leaves out. Every knob only removes, zeroes, refuses, narrows or raises what the client sent, and none can loosen a guard in the rule table.
+`ComposeProfile(model, ModelSetting)` turns a setting into a fresh profile: the named preset, or the model's own built-in preset when none is named, or `default`; then each `FilterKnobs` field that is set; then `validate`. A knobs-only setting is therefore a tweak of the model's preset, never a reset: Kimi keeps its budget and exemption when an operator only raises its floor. A partial `reasoning_effort` object keeps the preset's mode or allowed list for the half it leaves out. Every knob only removes, zeroes, refuses, narrows or raises what the client sent, and none can loosen a guard in the rule table, except that `tools_max_count` and `pattern_budget_bytes` move a request-cost limit inside a ceiling the code fixes.
 
 | Knob | Shape | Default | Rule it changes |
 | --- | --- | --- | --- |
@@ -188,12 +192,14 @@ A file is `{"models": [...], "filters": {...}}`. The `filters` object is the sam
 | `parallel_tool_calls` | `keep`, `strip` | `keep` | `parallel_tool_calls` |
 | `reject_json_schema` | bool | false | `response_format` of type `json_schema` is a 400 |
 | `output_tokens_floor` | 0 to `MaxOutputTokensFloor` | 0 | `max_tokens`, `max_completion_tokens` |
+| `tools_max_count` | 1 to `MaxToolsMaxCount` (256) | 256 | the most entries `tools` may carry; a longer array is a 400 |
+| `pattern_budget_bytes` | 1 to `MaxPatternBudgetBytes` (8192) | 4096 | the bytes of distinct pattern text one request may carry across every schema and `structured_outputs` regular expression |
 
 A budget cannot go with `thinking: force_on`, nor with its own `thinking_template_key` among the forced or denied kwargs: each would undo the silence below `force_zero_below`, and the model would then reason through a budget too small to answer in. `force_on` cannot go with its key among the forced or denied kwargs either, since the kwargs policy runs after it. The silence also applies when the gateway's own clamps (`absolute_max`, `content_headroom`) or its invented default bring the budget to 0; a client that asked for 0 itself keeps its kwargs as sent.
 
 `thinking_template_key` is the key the `thinking` field's mirror, `force_on` and the budget silence write. A top-level `enable_thinking` is always mirrored into `chat_template_kwargs.enable_thinking`, whatever the key: that field already names its kwarg.
 
-`Profile` carries no JSON of its own. `Profile.Knobs` writes it out as a fully set `FilterKnobs`, the same object a PUT carries, and that is what the admin API shows as a model's effective filters and as the preset catalog. A nil profile resolves to the `default` preset everywhere, so the default is defined once, in `presets/default.json`. `PresetCatalog` is the admin API's preset listing. Every composed profile and every catalog copy is a deep copy: no caller shares a pointer, slice or map with the catalog. Only `PresetDefault` is named in Go; the other presets are named by their files.
+`Profile` carries no JSON of its own. `Profile.Knobs` writes it out as a fully set `FilterKnobs`, the same object a PUT carries, and that is what the admin API shows as a model's effective filters and as the preset catalog. A nil profile resolves to the `default` preset everywhere, so the default is defined once, in `presets/default.json`. `PresetCatalog` is the admin API's preset listing. Profiles come from `ComposeProfile` and the preset files, which validate them: a hand-built `Profile` that leaves `ToolsMaxCount` or `PatternBudgetBytes` at zero refuses every tool and every pattern. Every composed profile and every catalog copy is a deep copy: no caller shares a pointer, slice or map with the catalog. Only `PresetDefault` is named in Go; the other presets are named by their files.
 
 Denied kwargs keys are removed, not refused: the thinking rules write keys such as `enable_thinking` into the object first, so a refusal would turn away requests whose client never sent the key. The globally forbidden keys stay a 400.
 
@@ -238,7 +244,11 @@ Four fields carry a nested payload, and each has its own bound family, kept sepa
 - depth (16), node count (128 or 256), serialised size (16 KiB, 64 KiB for `tools[].function.parameters`), branch arms per `anyOf`/`oneOf`/`allOf` (16), and `enum` size (256).
 - `$ref`, `$defs` and `definitions` are forbidden outright.
 - `type` must be a JSON-Schema primitive, or an array of them; anything else crashes xgrammar's grammar compiler (CVE-2025-48944).
-- `pattern` must be a string, under 512 bytes, and must compile (CVE-2025-48944).
+- `pattern` must be a string, under 512 bytes, and must be a valid regular expression (CVE-2025-48944). The check parses it with the Go regular-expression parser, which rejects exactly what compiling would reject and never builds the matching program, so it stays cheap for patterns whose compiled form would be huge. Every key of `patternProperties` gets the same length cap and check.
+
+Every regular expression in one request shares a single budget of the profile's `pattern_budget_bytes` (4096 bytes by default, at most 8192) of distinct pattern text: each schema `pattern` and each key of a schema's `patternProperties` in `tools[].function.parameters`, `response_format.json_schema.schema` and `structured_outputs.json`, plus `structured_outputs.regex` and `structured_outputs.whitespace_pattern`. A pattern is charged by its length after its field's length cap and before it is parsed, and a pattern already seen earlier in the request, in any of those fields, is neither charged nor parsed again. The budget is bytes because parse cost follows pattern length: measured at up to about 16 µs and 5 KB per byte for the heaviest shapes (negated, case-folded Unicode classes and long alternations of classes), so a full default budget costs under 100 ms and about 20 MB and a full 8192-byte budget twice that, while a typical id or date pattern costs a few microseconds. A `patternProperties` key is a regular expression downstream, so it is held to the same rules as a `pattern`.
+
+`validTools` also bounds `tools` as one array, on top of each tool's own limits above: at most the profile's `tools_max_count` entries (256 by default, at most 256). Only the per-tool node cap applies to nodes, and the per-tool 64 KiB serialised-size cap is not shared; the 10 MiB request body limit bounds the total. The two ceilings are code constants set from `BenchmarkRaisedKnobCeilings`: a request that pairs the largest dense tool array the structural-node bound admits (256 tools, at the default as at the ceiling) with the heaviest patterns that fill the default budget costs about 520,000 allocations and 70 MB to decode and validate, and about 500,000 and 68 MB with the ceiling budget, against about 20,000 allocations and 80 to 115 MB for a plain 10 MiB body. A body at the member and message limits (65,534 extra top-level keys, which are decoded and then refused as unknown parameters, 32,768 one-word messages or 65,536 one-character content parts) costs about 100 ms and 20 to 37 MB, the wall time of the plain body. Neither limit bounds what the host spends per tool, so a raised `tools_max_count` is a decision about the model's engine as well.
 
 The walk distinguishes two key families. `schemaDataKeys` — `enum`, `const`, `default`, `examples`, `required`, `dependentRequired` — hold literal data, not child schemas, so the walker must not recurse into them. `schemaChildMapKeys` — `properties`, `patternProperties`, `dependentSchemas` — hold name-to-schema maps: each value is walked as its own child schema, and the wrapper map itself is not counted as an extra node.
 
@@ -263,7 +273,7 @@ The six constraint fields — `json`, `regex`, `choice`, `grammar`, `json_object
 Each constraint pairs with its own validator in a map, so a new constraint field cannot be added without one — a coverage test checks the pairing. Per-constraint caps:
 
 - `json` must be an object, not a string-encoded schema, and clears `SchemaBounds`.
-- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, and must compile.
+- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, charged to the request's pattern budget, and must be a valid regular expression.
 - `choice` is a non-empty string array, at most 256 entries, each under 1024 bytes, with a total under the shared size cap.
 - `grammar` is capped at 8 KiB and 200 levels of nesting. The check tracks *active* bracket depth: unmatched opens, the CVE-2026-25048 proof-of-concept shape, drive the depth up without a close ever bringing it down.
 - `structural_tag` accepts only the object form (vLLM's `StructuralTagResponseFormat`) under 4 KiB; a JSON-encoded string form crashes the engine with an HTTP 500.
@@ -294,6 +304,20 @@ Validation then requires a non-empty `messages` array, and keys every message on
 An explicit `null` counts as present for the disallowed-field check. Inside `tool_calls` and `function_call`, though, a null value is treated as absent and silently removed — some SDKs serialise empty slots that way. `tool_calls` ids must be unique, and every entry must be `type: "function"` with a `name`.
 
 Content is accepted as a non-blank string, or as a non-empty array of `{type: "text", text}` parts. `isEmptyContent` reports a blank string or a zero-length parts array; anything else, `nil` included, is not empty — a missing field is a different failure from an empty one.
+
+## Response shape limits
+
+Every host payload the gateway decodes into a tree — a rewritten event, a folded or assembled chunk, a whole stripped body — is first scanned by `devshard/internal/jsonshape` (`response_shape.go`, `responseShapeExceeded`), which counts without allocating. The byte caps bound how much a host may send, not what decoding it costs: a few bytes per element of an array of empty objects become a map each. The scan holds the decode to a shape:
+
+| Limit | Value | Applies to |
+| --- | --- | --- |
+| nesting depth | 128 (`jsonshape.MaxDepth`) | every payload |
+| members of one object | 256 (`maxResponseObjectMembers`) | every payload |
+| elements of the root `choices` | 256 (`maxIndexedElements`, the fold's own choice limit) | every payload |
+| nodes in one payload | 65,536 (`maxStreamedChunkNodes`) | a streamed chunk |
+| nodes in one payload | the larger of 65,536 and one per 4 bytes (`minCompletionBytesPerNode`) | a whole `chat.completion`, named so under the exact key `object`, whose logprobs legitimately run to a node per token and alternative |
+
+The completion limit scales with the body because a completion's logprobs cost several bytes a node, while the payloads that amplify — arrays of empty arrays or objects — cost two or three; a key that differs only in case does not count, because the decode reads `object` exactly. A payload past a limit is refused, never forwarded on the strength of a decode that was skipped: the stream rewrite reports it malformed, the fold and the assembler answer `TruncatedResponseBody`, and `stripResponseBody` replaces the body with `TruncatedResponseBody` instead of passing it through with its internal fields. An event the byte-level strip handles without decoding (`stripWithoutDecoding`) is not decoded, so it costs no tree and is not scanned.
 
 ## Response stripping
 
