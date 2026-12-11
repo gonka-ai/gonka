@@ -110,7 +110,7 @@ Collection rules:
 
 - `validListLength` bounds an array's length and, optionally, the length of its string elements. `messages` is capped at 32768 entries, `stop` at 16 entries of 256 bytes, `bad_words` at 64 entries of 128 bytes.
 - `requireStringElements` rejects the first non-string element, reported as `<param>[<index>]`.
-- `dropBlankStringListElements` removes whitespace-only strings from `bad_words` and drops the field when nothing survives.
+- `dropBlankStringListElements` removes whitespace-only strings from `bad_words` and drops the field when nothing survives. Whitespace is Python's `str.isspace` set, which adds `\x1c`–`\x1f` to Go's `unicode.IsSpace`, so no entry reaches vLLM that its `lstrip` empties.
 - `validFloatMap` rejects `logit_bias` outright past 1024 entries, counted after the keys past the vocabulary are dropped, then drops individual entries outside `[-100, 100]` or non-finite, and drops the field once none survive.
 - `requireTokenIDKeys` rejects a `logit_bias` key that is not a non-negative 32-bit integer. The lexicographically first offender is reported, so the message is stable across map iteration order.
 - `validMetadata` enforces the OpenAI-compatible contract: an object, at most 16 keys, keys up to 64 bytes, string values up to 512 bytes.
@@ -273,7 +273,7 @@ The six constraint fields — `json`, `regex`, `choice`, `grammar`, `json_object
 Each constraint pairs with its own validator in a map, so a new constraint field cannot be added without one — a coverage test checks the pairing. Per-constraint caps:
 
 - `json` must be an object, not a string-encoded schema, and clears `SchemaBounds`.
-- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, charged to the request's pattern budget, and must be a valid regular expression.
+- `regex` and `whitespace_pattern` share one validator: string, under `MaxPatternLen`, free of NUL characters (vLLM 0.30 rejects a NUL in `regex`, older engines serve it), charged to the request's pattern budget, and must be a valid regular expression.
 - `choice` is a non-empty string array, at most 256 entries, each under 1024 bytes, with a total under the shared size cap.
 - `grammar` is capped at 8 KiB and 200 levels of nesting. The check tracks *active* bracket depth: unmatched opens, the CVE-2026-25048 proof-of-concept shape, drive the depth up without a close ever bringing it down.
 - `structural_tag` accepts only the object form (vLLM's `StructuralTagResponseFormat`) under 4 KiB; a JSON-encoded string form crashes the engine with an HTTP 500.

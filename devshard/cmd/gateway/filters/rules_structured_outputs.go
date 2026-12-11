@@ -133,6 +133,9 @@ func validStructuredOutputsPattern(value any, maxLen int, fieldName string, budg
 	if len(pattern) > maxLen {
 		return Reject("structured_outputs.%s: length exceeded: %d > %d", fieldName, len(pattern), maxLen)
 	}
+	if strings.IndexByte(pattern, 0) >= 0 {
+		return Reject("structured_outputs.%s: must not contain a NUL character", fieldName)
+	}
 	fresh, err := budget.admit(pattern)
 	if err != nil {
 		return Reject("structured_outputs.%s: %v", fieldName, err)
