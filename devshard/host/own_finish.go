@@ -67,7 +67,7 @@ func (h *Host) reloadOwnFinishes() {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	queued := queuedFinishIDs(h.mempool.Txs())
+	queued := h.mempool.ownFinishIDs()
 	added := 0
 	for id, data := range found {
 		if !h.ownFinishCandidateLocked(id, queued) {
@@ -92,7 +92,7 @@ func (h *Host) reloadOwnFinishes() {
 }
 
 func (h *Host) ownFinishCandidatesLocked() []uint64 {
-	queued := queuedFinishIDs(h.mempool.Txs())
+	queued := h.mempool.ownFinishIDs()
 	var ids []uint64
 	for id := range h.sm.LiveInferenceIDs() {
 		if h.ownFinishCandidateLocked(id, queued) {
@@ -119,10 +119,15 @@ func (h *Host) ownFinishCandidateLocked(id uint64, queued map[uint64]struct{}) b
 	return rec.Status == types.StatusPending || rec.Status == types.StatusStarted
 }
 
-func queuedFinishIDs(txs []*types.DevshardTx) map[uint64]struct{} {
+func (m *Mempool) ownFinishIDs() map[uint64]struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make(map[uint64]struct{})
-	for _, tx := range txs {
-		if finish := tx.GetFinishInference(); finish != nil {
+	for _, entry := range m.entries {
+		if entry.ProposedAt == 0 {
+			continue
+		}
+		if finish := entry.Tx.GetFinishInference(); finish != nil {
 			out[finish.InferenceId] = struct{}{}
 		}
 	}

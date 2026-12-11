@@ -200,3 +200,34 @@ func TestHost_ExecutingInferenceIsNotReloaded(t *testing.T) {
 	h.mu.Unlock()
 	require.Equal(t, []uint64{1}, ids)
 }
+
+func TestHost_PeerFinishDoesNotBlockOwnFinishReload(t *testing.T) {
+	f := newOwnFinishFixture(t)
+	owner := f.openHost(t, stub.NewInferenceEngine())
+	start := testutil.SignDiff(t, f.user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
+	resp, err := owner.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{start}, Nonce: 1, Payload: defaultPayload()})
+	require.NoError(t, err)
+	require.NotNil(t, resp.ExecutionJob)
+
+	standby := f.openHost(t, &recoveringEngine{})
+
+	_, err = owner.RunExecution(context.Background(), resp.ExecutionJob)
+	require.NoError(t, err)
+	owner.ownFinishWrites.Wait()
+	own := findMempoolFinish(owner.MempoolTxs())
+	require.NotNil(t, own)
+
+	forged := proto.Clone(own).(*types.DevshardTx)
+	forged.GetFinishInference().ResponseHash = []byte("forged")
+	standby.AddTx(forged)
+	require.Len(t, standby.MempoolTxs(), 1)
+
+	require.NoError(t, standby.CatchUpFromStore(context.Background()))
+	var reloaded bool
+	for _, tx := range standby.MempoolTxs() {
+		if proto.Equal(own, tx) {
+			reloaded = true
+		}
+	}
+	require.True(t, reloaded)
+}
