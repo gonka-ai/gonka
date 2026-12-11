@@ -93,7 +93,7 @@ func newRestartFixture(t *testing.T) *restartFixture {
 		testutil.MustMemoryStore(t, "escrow-1", f.user.Address(), f.config, f.group, restartBalance)), 3, nil))
 	require.NoError(t, gatewayStore.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    f.user.Address(),
 		Config:         f.config,
 		Group:          f.group,
@@ -104,7 +104,7 @@ func newRestartFixture(t *testing.T) *restartFixture {
 	f.clients = make([]HostClient, numHosts)
 	for i := 1; i < numHosts; i++ {
 		sm := newTestStateMachine(t, "escrow-1", f.config, f.group, restartBalance, f.user.Address(), verifier)
-		h, err := host.NewHost(sm, f.hosts[i], stub.NewInferenceEngine(), "escrow-1", f.group, nil, host.WithGrace(100))
+		h, err := host.NewHost(sm, f.hosts[i], stub.NewInferenceEngine(), "escrow-1", f.group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		f.clients[i] = &InProcessClient{Host: h}
 	}
@@ -129,7 +129,7 @@ func newRestartFixture(t *testing.T) *restartFixture {
 func (f *restartFixture) openExecutor(t *testing.T, engine devshard.InferenceEngine) (*host.Host, *state.StateMachine) {
 	t.Helper()
 	sm, err := state.NewStateMachine("escrow-1", f.config, f.group, restartBalance, f.user.Address(), signing.NewSecp256k1Verifier(), f.hostStore,
-		state.WithStateRootAndProtocolVersion(testutil.RuntimeTestVersion))
+		state.WithStateRootAndProtocolVersion(testutil.SessionVersion()), state.WithHeaderTimes(polledSource(t)))
 	require.NoError(t, err)
 	meta, err := f.hostStore.GetSessionMeta("escrow-1")
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func (f *restartFixture) openExecutor(t *testing.T, engine devshard.InferenceEng
 			return nil
 		}))
 	}
-	h, err := host.NewHost(sm, f.hosts[0], engine, "escrow-1", f.group, nil, host.WithGrace(100), host.WithStorage(f.hostStore))
+	h, err := host.NewHost(sm, f.hosts[0], engine, "escrow-1", f.group, nil, host.WithGrace(100), host.WithStorage(f.hostStore), host.WithChainOracle(testTip()))
 	require.NoError(t, err)
 	return h, sm
 }
@@ -204,7 +204,7 @@ func TestFinalize_ResumeWithExecutorPendingAtRestore(t *testing.T) {
 	require.Equal(t, types.PhaseFinalizing, f.session.StateMachine().Phase())
 	require.NoError(t, f.session.FlushSnapshot())
 
-	recovered, _, err := RecoverSession(f.gatewayStore, f.user, signing.NewSecp256k1Verifier(), "escrow-1", testutil.RuntimeTestVersion, f.group, f.clients)
+	recovered, _, err := recoverForTest(t, f.gatewayStore, f.user, signing.NewSecp256k1Verifier(), "escrow-1", testutil.SessionVersion(), f.group, f.clients)
 	require.NoError(t, err)
 	require.Equal(t, types.PhaseFinalizing, recovered.StateMachine().Phase())
 	require.False(t, HasMsgFinish(recovered.PendingTxs(), 4))
