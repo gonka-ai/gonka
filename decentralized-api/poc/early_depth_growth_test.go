@@ -21,14 +21,14 @@ type storedProofFetcher struct {
 	earlyDepth, finalDepth uint32
 }
 
-func verifyStoredEntries(entries []artifacts.ProofEntry, root []byte, count, depth uint32, decode int64) ([]VerifiedArtifact, error) {
+func verifyStoredEntries(entries []artifacts.ProofEntry, root []byte, count, depth uint32) ([]VerifiedArtifact, error) {
 	out := make([]VerifiedArtifact, 0, len(entries))
 	for _, e := range entries {
 		p := ProofItem{LeafIndex: e.DenseIndex, NonceValue: e.Nonce, VectorBytes: base64.StdEncoding.EncodeToString(e.Vector)}
 		for _, b := range e.Proof {
 			p.Proof = append(p.Proof, base64.StdEncoding.EncodeToString(b))
 		}
-		a, err := verifyProofItem(root, count, depth, "p", p, decode)
+		a, err := verifyProofItem(root, count, depth, "p", p)
 		if err != nil {
 			return nil, err
 		}
@@ -42,7 +42,7 @@ func (f *storedProofFetcher) FetchAndVerifyProofs(_ context.Context, _ string, r
 	if err != nil {
 		return nil, err
 	}
-	return verifyStoredEntries(entries, r.RootHash, r.Count, r.TreeDepth, r.DecodeSteps)
+	return verifyStoredEntries(entries, r.RootHash, r.Count, r.TreeDepth)
 }
 func (f *storedProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, _ string, r ProofByNonceRequest) ([]VerifiedArtifact, error) {
 	f.finalDepth = r.TreeDepth
@@ -53,7 +53,7 @@ func (f *storedProofFetcher) FetchAndVerifyProofsByNonce(_ context.Context, _ st
 	if len(entries) != len(r.Nonces) {
 		return nil, ErrNonceAbsent
 	}
-	return verifyStoredEntries(entries, r.RootHash, r.Count, r.TreeDepth, r.DecodeSteps)
+	return verifyStoredEntries(entries, r.RootHash, r.Count, r.TreeDepth)
 }
 
 func TestEarlyDepthGrowthInclusion(t *testing.T) {
@@ -65,25 +65,26 @@ func TestEarlyDepthGrowthInclusion(t *testing.T) {
 			final, err := artifacts.OpenSMST(t.TempDir())
 			require.NoError(t, err)
 			defer final.Close()
-			require.NoError(t, early.AddWithNode(1, []byte{0, 0}, ""))
+			vec := make([]byte, DefaultKDim*2)
+			require.NoError(t, early.AddWithNode(1, vec, ""))
 			require.NoError(t, early.Flush())
 			ec, er, ed, err := early.GetFlushedSnapshot()
 			require.NoError(t, err)
 			if mode != "removed" {
-				v := []byte{0, 0}
+				v := make([]byte, DefaultKDim*2)
 				if mode == "changed" {
-					v = []byte{0, 1}
+					v[0] = 1
 				}
 				require.NoError(t, final.AddWithNode(1, v, ""))
 			}
-			require.NoError(t, final.AddWithNode(1<<24, []byte{0, 0}, ""))
+			require.NoError(t, final.AddWithNode(1<<24, vec, ""))
 			require.NoError(t, final.Flush())
 			fc, fr, fd, err := final.GetFlushedSnapshot()
 			require.NoError(t, err)
 			require.Equal(t, uint32(24), ed)
 			require.Equal(t, uint32(25), fd)
 			dec := earlyDecision{earlyCount: ec, earlyRoot: er, earlyDepth: ed, finalCount: fc, requireInclusion: true}
-			work := participantWork{address: "p", modelId: "m", rootHash: fr, count: fc, treeDepth: fd, decodeSteps: 1}
+			work := participantWork{address: "p", modelId: "m", rootHash: fr, count: fc, treeDepth: fd}
 			if mode == "wrong early depth" {
 				dec.earlyDepth = 25
 			}
