@@ -14,6 +14,7 @@ func validateMessages(document *Document) error {
 		return Reject("messages must not be empty")
 	}
 	pendingToolCalls := map[string]struct{}{}
+	toolRun := 0
 	for index, rawMessage := range rawMessages {
 		message, ok := rawMessage.(map[string]any)
 		if !ok {
@@ -32,6 +33,11 @@ func validateMessages(document *Document) error {
 		}
 		if err := validateMessageRoleFields(message, index, role, policy, pendingToolCalls); err != nil {
 			return err
+		}
+		if role != roleTool {
+			toolRun = 0
+		} else if toolRun++; toolRun > toolRunMaxEntries {
+			return Reject("messages[%d]: more than %d consecutive tool messages", index, toolRunMaxEntries)
 		}
 	}
 	return nil
@@ -191,6 +197,9 @@ func validateToolCallsField(message map[string]any) ([]string, bool, error) {
 	}
 	if len(toolCalls) == 0 {
 		return nil, true, fmt.Errorf("tool_calls must not be empty")
+	}
+	if len(toolCalls) > messageToolCallsMaxEntries {
+		return nil, true, fmt.Errorf("tool_calls exceeds %d entries", messageToolCallsMaxEntries)
 	}
 	seen := map[string]struct{}{}
 	ids := make([]string, 0, len(toolCalls))
