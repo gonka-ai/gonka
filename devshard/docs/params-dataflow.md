@@ -31,7 +31,7 @@ HTTP/storage key is the id. First bind calls **`GetEscrow(escrowID)`** once per 
 | **`create_devshard_fee`**, **`fee_per_nonce`** | Snapshotted at escrow create; hashed into state root / settlement |
 | **`inference_seal_grace_nonces`**, **`inference_seal_grace_seconds`** | Snapshotted at escrow create from governance defaults (default grace seconds: **3600** / 1 hour); hashed into state root / auto-seal |
 | **`validation_rate`** | Consensus-sensitive; snapshotted at escrow create (default **5000** bps when unset) |
-| **`vote_threshold_factor`** → `VoteThreshold` | Snapshotted at escrow create; derived at bind: `floor(groupSize * factor / 100)`; `factor == 0` → `groupSize / 2` |
+| **`vote_threshold_factor`** → `VoteThreshold` | Snapshotted at escrow create; derived at bind: `floor(groupSize * factor / 100)`; `factor == 0` → `groupSize / 2`. From v7 a vote on one executor's work needs the same share of the slots that can cast it (`types.ExecutorVoteThreshold`) |
 | **`refusal_timeout`**, **`execution_timeout`** | Snapshotted at escrow create; `0` → compiled default (60 / 1920). `execution_timeout` is folded into the auto-seal Finished clock gate and both gate host timeout votes, so host and gateway must map them identically |
 | `settled`, `model_id`, `amount` | Operational / display; gateway wires `model_id` into runtime routing at bind |
 

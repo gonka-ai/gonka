@@ -1285,6 +1285,7 @@ func (s weightlessSession) Nonce() uint64                    { return 1 }
 func (s weightlessSession) PublishedNonce() uint64           { return 1 }
 func (s weightlessSession) Phase() types.SessionPhase        { return types.PhaseActive }
 func (s weightlessSession) VoteThreshold() uint32            { return 0 }
+func (s weightlessSession) VoteThresholdFor(uint64) uint32   { return 0 }
 func (s weightlessSession) SettlementSignatures(uint64) (map[uint32][]byte, error) {
 	return nil, nil
 }

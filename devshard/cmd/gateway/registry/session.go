@@ -58,6 +58,7 @@ type EscrowSession interface {
 	SnapshotState() types.EscrowState
 	SnapshotStateNoInferences() types.EscrowState
 	VoteThreshold() uint32
+	VoteThresholdFor(nonce uint64) uint32
 	AllInferences() map[uint64]types.InferenceRecord
 	Inference(id uint64) (types.InferenceRecord, bool)
 	SealedInference(id uint64) (types.InferenceRecord, bool)
@@ -147,6 +148,10 @@ func (h sessionHandle) VoteThreshold() uint32      { return h.machine.VoteThresh
 func (h sessionHandle) ProtocolVersion() string    { return h.protocolVersion }
 func (h sessionHandle) SealedInferences() int      { return len(h.machine.ExportSealedNonces()) }
 func (h sessionHandle) UserSession() *user.Session { return h.Session }
+
+func (h sessionHandle) VoteThresholdFor(nonce uint64) uint32 {
+	return h.machine.VoteThresholdFor(nonce)
+}
 
 func (h sessionHandle) LiveInferences() (types.SessionConfig, []types.InferenceRecord) {
 	ids := h.machine.LiveInferenceIDs()
@@ -238,14 +243,14 @@ func newNonceStream(session EscrowSession, model string, now func() time.Time) n
 		session: session, model: model, now: now,
 		slots: session.HostParticipantKeyList(), participants: session.ParticipantKeys(), budgets: session.ChatBudgets(),
 	}
-	stream.unvoteableHosts = stream.unvoteableParticipants(session.SnapshotStateNoInferences().Group, session.VoteThreshold())
+	stream.unvoteableHosts = stream.unvoteableParticipants(session.SnapshotStateNoInferences().Group, session.VoteThresholdFor)
 	return stream
 }
 
-func (s nonceStream) unvoteableParticipants(group []types.SlotAssignment, threshold uint32) []string {
+func (s nonceStream) unvoteableParticipants(group []types.SlotAssignment, thresholdFor func(nonce uint64) uint32) []string {
 	var hosts []string
 	for slot := range group {
-		if !quorum.Voteable(group, threshold, uint64(slot)) && !slices.Contains(hosts, s.slots[slot]) {
+		if !quorum.Voteable(group, thresholdFor(uint64(slot)), uint64(slot)) && !slices.Contains(hosts, s.slots[slot]) {
 			hosts = append(hosts, s.slots[slot])
 		}
 	}
