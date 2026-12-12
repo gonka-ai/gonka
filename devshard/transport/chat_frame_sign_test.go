@@ -1822,6 +1822,151 @@ func TestChatFrame_RejectsSumUint64Overflow(t *testing.T) {
 	})
 }
 
+func TestChatFrameVerifier_RejectsDataMissingSpaceAndEnvelopeSmuggling(t *testing.T) {
+	t.Run("missing space after data prefix", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		events := []string{
+			`data:{"choices":[{"delta":{"content":"hidden1"}}]}` + "\n\n",
+			`data:{"choices":[{"delta":{"content":"hidden2"}}]}` + "\n\n",
+			"data: [DONE]\n\n",
+		}
+		claimedCounts := []uint64{1, 1, 0}
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		var body strings.Builder
+		for i, ev := range events {
+			body.WriteString(ev)
+			signer.add([]byte(ev))
+			signer.endEvent(claimedCounts[i])
+		}
+		sig, n, counts, err := signer.sign(2)
+		require.NoError(t, err)
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		v.Frame(sig, n, 2, testChunkTime, counts)
+		cr := &countingReader{r: strings.NewReader(body.String()), frames: v}
+		var forwarded bytes.Buffer
+		_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, &forwarded, nil)
+		require.NoError(t, err)
+		v.Close()
+
+		require.Equal(t, "data: [DONE]\n\n", forwarded.String())
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.Equal(t, uint64(1), check.Signed)
+		require.True(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.TokenCount)
+		require.Zero(t, check.ContentTokens)
+		require.Zero(t, ContentTokens([]byte(body.String())))
+
+		// data:[DONE] without space must not be treated as [DONE] or trigger DoneWithoutFinish.
+		rawDoneNoSpace := []byte("data:[DONE]\n\n")
+		vDone := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(string) bool { return true })
+		vDone.Write(rawDoneNoSpace)
+		vDone.NoteEvent(rawDoneNoSpace)
+		vDone.Close()
+		require.False(t, vDone.Check().DoneWithoutFinish)
+		require.Equal(t, sseIgnore, classifySSE(rawDoneNoSpace))
+	})
+
+	t.Run("protocol envelope smuggling", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			events        []string
+			claimedCounts []uint64
+			claimedTotal  uint64
+			wantForwarded string
+		}{
+			{
+				name: "receipt meta and unicode-escaped meta",
+				events: []string{
+					`data: {"devshard_receipt":{},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n",
+					`data: {"devshard_meta":{"mempool":[]},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n",
+					`data: {"\u0064evshard_meta":{"mempool":[]},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n",
+				},
+				claimedCounts: []uint64{1, 1, 1},
+				claimedTotal:  3,
+				wantForwarded: "",
+			},
+			{
+				name: "devshard_meta before DONE",
+				events: []string{
+					`data: {"devshard_meta":{"mempool":[]},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n",
+					"data: [DONE]\n\n",
+				},
+				claimedCounts: []uint64{1, 0},
+				claimedTotal:  1,
+				wantForwarded: "data: [DONE]\n\n",
+			},
+			{
+				name: "devshard_receipt alone",
+				events: []string{
+					`data: {"devshard_receipt":{},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n",
+				},
+				claimedCounts: []uint64{1},
+				claimedTotal:  1,
+				wantForwarded: "",
+			},
+			{
+				name: "devshard_meta with malformed choices",
+				events: []string{
+					`data: {"devshard_meta":{"mempool":[]},"choices":"not-an-array"}` + "\n\n",
+					"data: [DONE]\n\n",
+				},
+				claimedCounts: []uint64{1, 0},
+				claimedTotal:  1,
+				wantForwarded: "data: [DONE]\n\n",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				key := testutil.MustGenerateKey(t)
+				signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+				var body strings.Builder
+				for i, ev := range tc.events {
+					body.WriteString(ev)
+					signer.add([]byte(ev))
+					signer.endEvent(tc.claimedCounts[i])
+				}
+				sig, n, counts, err := signer.sign(tc.claimedTotal)
+				require.NoError(t, err)
+
+				v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+				v.Frame(sig, n, tc.claimedTotal, testChunkTime, counts)
+				cr := &countingReader{r: strings.NewReader(body.String()), frames: v}
+				var forwarded bytes.Buffer
+				_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, &forwarded, nil)
+				require.NoError(t, err)
+				v.Close()
+
+				require.Equal(t, tc.wantForwarded, forwarded.String())
+				check := v.Check()
+				require.Empty(t, check.Invalid)
+				require.Equal(t, uint64(1), check.Signed)
+				require.True(t, check.TokenCountMismatch)
+				require.Equal(t, tc.claimedTotal, check.TokenCount)
+				require.Zero(t, check.ContentTokens)
+				require.Zero(t, ContentTokens([]byte(body.String())))
+			})
+		}
+
+		// Protocol envelopes must not classify smuggled error/object/usage/finish_reason fields.
+		smuggledAll := []byte(`data: {"devshard_meta":{},"error":{"message":"smuggled"},"object":"error","usage":{"completion_tokens":1},"choices":[{"finish_reason":"stop","delta":{"content":"smuggled"}}]}` + "\n\n")
+		sc := scanSSE(smuggledAll)
+		require.Equal(t, sseClass{kind: sseProtocol}, sc)
+		require.Zero(t, ContentTokens(smuggledAll))
+
+		escapedReceipt := []byte(`data: {"\u0064evshard_receipt":{},"choices":[{"delta":{"content":"smuggled"}}]}` + "\n\n")
+		require.Equal(t, sseClass{kind: sseProtocol}, scanSSE(escapedReceipt))
+		require.Zero(t, ContentTokens(escapedReceipt))
+
+		// Mentioning devshard_meta inside content text is normal content, not a protocol envelope.
+		normalMention := []byte(`data: {"choices":[{"delta":{"content":"devshard_meta"}}]}` + "\n\n")
+		require.Equal(t, sseContent, classifySSE(normalMention))
+		require.Equal(t, 1, ContentTokens(normalMention))
+	})
+}
+
 func contentEvent(token string) string {
 	return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", token)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"devshard/host"
+	"devshard/internal/jsonshape"
 	"devshard/signing"
 	"devshard/types"
 )
@@ -669,7 +670,7 @@ func foldSSELine(f sseFold, line string) sseFold {
 	if f.stop {
 		return f
 	}
-	data, ok := strings.CutPrefix(line, "data:")
+	data, ok := strings.CutPrefix(line, "data: ")
 	if !ok {
 		return f
 	}
@@ -681,6 +682,12 @@ func foldSSELine(f sseFold, line string) sseFold {
 		f.class.kind = sseTerminal
 		f.class.done = true
 		f.stop = true
+		return f
+	}
+	if isSSEProtocolEnvelope(data) {
+		if f.class.kind != sseContent && !f.sawFinish {
+			f.class.kind = sseProtocol
+		}
 		return f
 	}
 	var chunk struct {
@@ -723,6 +730,29 @@ func foldSSELine(f sseFold, line string) sseFold {
 		}
 	}
 	return f
+}
+
+// isSSEProtocolEnvelope reports whether data is a valid JSON object carrying a
+// top-level devshard_receipt or devshard_meta key (literally or unicode-escaped),
+// matching HTTPClient.handleSSELine so smuggled inference fields on protocol
+// lines are never counted as content, error, or finish.
+func isSSEProtocolEnvelope(data string) bool {
+	if !strings.Contains(data, "devshard_") && !strings.Contains(data, `\u`) {
+		return false
+	}
+	raw := []byte(data)
+	if !json.Valid(raw) {
+		return false
+	}
+	var protocol bool
+	jsonshape.Object(raw, func(key, _ []byte) bool {
+		if jsonshape.KeyEqual(key, sseReceiptField) || jsonshape.KeyEqual(key, sseMetaField) {
+			protocol = true
+			return false
+		}
+		return true
+	})
+	return protocol
 }
 
 // jsonPresent reports a JSON value that is there and is not null or "".
