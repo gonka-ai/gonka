@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"hash"
 	"math/bits"
 	"strings"
 	"time"
+
+	json "github.com/goccy/go-json"
 
 	"devshard/host"
 	"devshard/internal/jsonshape"
@@ -171,9 +172,10 @@ func (s *ChatFrameSigner) endEvent(contentTokens uint64) {
 	if s == nil || s.eventOpen == 0 {
 		return
 	}
-	s.group = append(s.group, append([]byte(nil), s.event.Sum(nil)...))
+	sum := s.event.Sum(make([]byte, 0, sha256.Size))
+	s.group = append(s.group, sum)
 	s.groupCounts = append(s.groupCounts, contentTokens)
-	s.event = sha256.New()
+	s.event.Reset()
 	s.eventOpen = 0
 }
 
@@ -717,15 +719,37 @@ func classifySSE(event []byte) sseKind {
 	return scanSSE(event).kind
 }
 
+var (
+	sseDataPrefix     = []byte("data: ")
+	sseDoneToken      = []byte("[DONE]")
+	sseDevshardPrefix = []byte("devshard_")
+	sseUnicodeEscape  = []byte(`\u`)
+	jsonNullBytes     = []byte("null")
+	jsonEmptyStrBytes = []byte(`""`)
+	jsonFalseBytes    = []byte("false")
+)
+
 func scanSSE(event []byte) sseClass {
-	var f sseFold
-	for _, line := range strings.Split(string(event), "\n") {
-		f = foldSSELine(f, line)
+	return foldSSEBytes(sseFold{}, event).resolved()
+}
+
+// foldSSEBytes folds every '\n'-delimited line of data without copying to a string.
+func foldSSEBytes(f sseFold, data []byte) sseFold {
+	for len(data) > 0 {
 		if f.stop {
-			return f.class
+			return f
 		}
+		var line []byte
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			line = data[:idx]
+			data = data[idx+1:]
+		} else {
+			line = data
+			data = nil
+		}
+		f = foldSSELineBytes(f, line)
 	}
-	return f.resolved()
+	return f
 }
 
 type sseChunk struct {
@@ -742,33 +766,37 @@ type sseChunk struct {
 // foldSSELine updates the class with one SSE line. A later line can still
 // change it: content wins over finish. The line itself is not retained.
 func foldSSELine(f sseFold, line string) sseFold {
+	return foldSSELineBytes(f, []byte(line))
+}
+
+// foldSSELineBytes updates the class with one SSE line without copying to a string.
+func foldSSELineBytes(f sseFold, line []byte) sseFold {
 	if f.stop {
 		return f
 	}
-	data, ok := strings.CutPrefix(line, "data: ")
+	data, ok := bytes.CutPrefix(line, sseDataPrefix)
 	if !ok {
 		return f
 	}
-	data = strings.TrimSpace(data)
-	if data == "" {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
 		return f
 	}
-	if data == "[DONE]" {
+	if bytes.Equal(data, sseDoneToken) {
 		f.class.kind = sseTerminal
 		f.class.done = true
 		f.stop = true
 		return f
 	}
-	if isSSEProtocolEnvelope(data) {
+	if isSSEProtocolEnvelopeBytes(data) {
 		if f.class.kind != sseContent && !f.sawFinish {
 			f.class.kind = sseProtocol
 		}
 		return f
 	}
-	raw := []byte(data)
 	var chunk sseChunk
-	if err := json.Unmarshal(raw, &chunk); err != nil {
-		normalized, replaced := replaceNonFiniteJSONNumbers(raw)
+	if err := json.Unmarshal(data, &chunk); err != nil {
+		normalized, replaced := replaceNonFiniteJSONNumbers(data)
 		if !replaced {
 			f.class.kind = sseContent
 			return f
@@ -794,7 +822,8 @@ func foldSSELine(f sseFold, line string) sseFold {
 		}
 		return f
 	}
-	for _, choice := range chunk.Choices {
+	for i := range chunk.Choices {
+		choice := &chunk.Choices[i]
 		if jsonPresent(choice.FinishReason) {
 			f.sawFinish = true
 			f.class.finish = true
@@ -877,15 +906,14 @@ func jsonStringLiteralEnd(body []byte) int {
 	return len(body)
 }
 
-// isSSEProtocolEnvelope reports whether data is a valid JSON object carrying a
+// isSSEProtocolEnvelopeBytes reports whether raw is a valid JSON object carrying a
 // top-level devshard_receipt or devshard_meta key (literally or unicode-escaped),
 // matching HTTPClient.handleSSELine so smuggled inference fields on protocol
 // lines are never counted as content, error, or finish.
-func isSSEProtocolEnvelope(data string) bool {
-	if !strings.Contains(data, "devshard_") && !strings.Contains(data, `\u`) {
+func isSSEProtocolEnvelopeBytes(raw []byte) bool {
+	if !bytes.Contains(raw, sseDevshardPrefix) && !bytes.Contains(raw, sseUnicodeEscape) {
 		return false
 	}
-	raw := []byte(data)
 	if !json.Valid(raw) {
 		return false
 	}
@@ -902,17 +930,15 @@ func isSSEProtocolEnvelope(data string) bool {
 
 // jsonPresent reports a JSON value that is there and is not null or "".
 func jsonPresent(raw json.RawMessage) bool {
-	s := strings.TrimSpace(string(raw))
-	return s != "" && s != "null" && s != `""`
+	b := bytes.TrimSpace(raw)
+	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes)
 }
 
 // isErrorFieldPresent reports a non-falsy JSON "error" field (not absent, null,
 // "", or false).
 func isErrorFieldPresent(raw json.RawMessage) bool {
-	if !jsonPresent(raw) {
-		return false
-	}
-	return strings.TrimSpace(string(raw)) != "false"
+	b := bytes.TrimSpace(raw)
+	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes) && !bytes.Equal(b, jsonFalseBytes)
 }
 
 // jsonArrayHasElements reports whether raw is a JSON array with at least one

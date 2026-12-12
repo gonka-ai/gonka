@@ -2,12 +2,14 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -193,6 +195,34 @@ const (
 	chatCompressedSlackBytes int64 = 1 << 20
 )
 
+var chatGzipReaderPool sync.Pool
+
+// emptyGzipHeader is a minimal valid RFC 1952 header used to detach the
+// underlying bufio.Reader from both gzip.Reader and its flate decompressor
+// before returning the reader to chatGzipReaderPool.
+var emptyGzipHeader = [10]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff}
+
+func acquireChatGzipReader(br *bufio.Reader) (*gzip.Reader, error) {
+	if v := chatGzipReaderPool.Get(); v != nil {
+		gz := v.(*gzip.Reader)
+		if err := gz.Reset(br); err != nil {
+			return nil, err
+		}
+		return gz, nil
+	}
+	return gzip.NewReader(br)
+}
+
+func releaseChatGzipReader(gz *gzip.Reader) {
+	if gz == nil {
+		return
+	}
+	_ = gz.Close()
+	if err := gz.Reset(bytes.NewReader(emptyGzipHeader[:])); err == nil {
+		chatGzipReaderPool.Put(gz)
+	}
+}
+
 func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse), frames *ChatFrameVerifier) (*host.HostResponse, error) {
 	cr := &countingReader{frames: frames}
 	r := &chatFrameReader{
@@ -208,14 +238,14 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 		}
 		return nil, err
 	}
-	gz, err := gzip.NewReader(br)
+	gz, err := acquireChatGzipReader(br)
 	if err != nil {
 		if errors.Is(err, ErrSSEStreamTooLarge) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w: gzip header: %v", ErrSSEStreamTruncated, err)
 	}
-	defer gz.Close()
+	defer releaseChatGzipReader(gz)
 	cr.r = gz
 	result, err := c.parseSSEResponse(ctx, inferenceID, cr, streamWriter, receiptHandler)
 	if result != nil {
@@ -298,7 +328,9 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 		if len(chunk) == 0 {
 			continue
 		}
-		r.buf = append([]byte(nil), chunk...)
+		// Receive() is only called while len(r.buf) == 0, and r.buf is cleared
+		// as soon as drained, so aliasing msg.GetChunk() is safe without copy.
+		r.buf = chunk
 	}
 	n := copy(p, r.buf)
 	r.buf = r.buf[n:]

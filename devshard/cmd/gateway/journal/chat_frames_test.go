@@ -241,3 +241,50 @@ func TestChatFrameTokenCountsLogIsCappedAt64(t *testing.T) {
 		})
 	}
 }
+
+func TestWarnChatFrameCheck_CleanCheckZeroAllocs(t *testing.T) {
+	lines := &warningLines{}
+	cases := []struct {
+		name  string
+		check host.ChatFrameCheck
+	}{
+		{
+			name: "clean_signed",
+			check: host.ChatFrameCheck{
+				Frames:        12,
+				Signed:        3,
+				TokenCounts:   []uint64{1, 6, 12},
+				TokenCount:    12,
+				ContentTokens: 12,
+			},
+		},
+		{
+			name: "clean_unsigned",
+			check: host.ChatFrameCheck{
+				Frames: 12,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			step := engine.RaceStep{
+				Kind:        engine.RaceStepAttemptFinished,
+				HasOutcome:  true,
+				RequestID:   "request-1",
+				EscrowID:    "escrow-1",
+				Nonce:       9,
+				Participant: "host-1",
+				Outcome:     engine.AttemptOutcome{ChatFrames: tc.check},
+			}
+			allocs := testing.AllocsPerRun(100, func() {
+				warnChatFrameCheck(lines, &step)
+			})
+			if len(lines.warnings) != 0 {
+				t.Fatalf("warnings = %+v, want none", lines.warnings)
+			}
+			if allocs != 0 {
+				t.Fatalf("warnChatFrameCheck(%s) allocs/op = %.1f, want 0", tc.name, allocs)
+			}
+		})
+	}
+}

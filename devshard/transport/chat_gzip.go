@@ -5,7 +5,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
-	"strings"
+	"sync"
 	"sync/atomic"
 
 	"devshard/host"
@@ -49,6 +49,25 @@ func chatGzipCut() int {
 // block, so a frame is readable the moment it is sent.
 const chatGzipLevel = 2
 
+// chatGzipWriterPool reuses level-2 gzip writers across Chat streams so each
+// stream avoids allocating the ~800 KiB deflate compressor tables.
+var chatGzipWriterPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, chatGzipLevel)
+		return gz
+	},
+}
+
+// maxChatFrameEventReuseCap caps the capacity of ChatFrameSink.event kept for
+// in-place reuse across events; larger buffers are dropped so oversized events
+// are not pinned for the lifetime of the stream.
+const maxChatFrameEventReuseCap = 64 << 10
+
+var (
+	sseBlankLF   = []byte{'\n'}
+	sseBlankCRLF = []byte{'\r', '\n'}
+)
+
 // ChatGzipEmitter is one gzip.Writer (chatGzipLevel). Concatenating chunks
 // reconstitutes the stream. Close with no Write emits nothing so a handler
 // error before the first event is zero frames, not an empty gzip member.
@@ -57,11 +76,14 @@ type ChatGzipEmitter struct {
 	gz    *gzip.Writer
 	send  func([]byte) error
 	wrote bool
+	gzErr bool
 }
 
 func NewChatGzipEmitter(send func([]byte) error) *ChatGzipEmitter {
 	e := &ChatGzipEmitter{send: send}
-	e.gz, _ = gzip.NewWriterLevel(&e.buf, chatGzipLevel)
+	gz := chatGzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(&e.buf)
+	e.gz = gz
 	return e
 }
 
@@ -72,7 +94,11 @@ func (e *ChatGzipEmitter) Write(p []byte) (int, error) {
 	if len(p) > 0 {
 		e.wrote = true
 	}
-	return e.gz.Write(p)
+	n, err := e.gz.Write(p)
+	if err != nil {
+		e.gzErr = true
+	}
+	return n, err
 }
 
 func (e *ChatGzipEmitter) Flush() error {
@@ -80,6 +106,7 @@ func (e *ChatGzipEmitter) Flush() error {
 		return io.ErrClosedPipe
 	}
 	if err := e.gz.Flush(); err != nil {
+		e.gzErr = true
 		return err
 	}
 	return e.emit()
@@ -89,14 +116,23 @@ func (e *ChatGzipEmitter) Close() error {
 	if e == nil || e.gz == nil {
 		return nil
 	}
+	gz := e.gz
+	e.gz = nil
 	if !e.wrote {
-		e.gz = nil
+		if !e.gzErr {
+			gz.Reset(io.Discard)
+			chatGzipWriterPool.Put(gz)
+		}
 		return nil
 	}
-	err := e.gz.Close()
-	e.gz = nil
+	err := gz.Close()
 	if err != nil {
+		e.gzErr = true
 		return err
+	}
+	if !e.gzErr {
+		gz.Reset(io.Discard)
+		chatGzipWriterPool.Put(gz)
 	}
 	return e.emit()
 }
@@ -392,9 +428,7 @@ func (s *ChatFrameSink) releaseFoldedLines() error {
 	if s.spilled > len(complete) {
 		spilledRest = s.spilled - len(complete)
 	}
-	for _, line := range strings.Split(string(complete), "\n") {
-		s.folded = foldSSELine(s.folded, line)
-	}
+	s.folded = foldSSEBytes(s.folded, complete)
 	s.folded.active = true
 	if last > 0 && complete[last-1] == '\r' {
 		s.folded.carryCRLF = true
@@ -581,28 +615,26 @@ func (s *ChatFrameSink) noteUnsignedFlushed() {
 // Each event is scheduled on its own. An unfinished tail stays in s.event.
 // Bytes already sent at the coalesce cap are not committed again.
 func (s *ChatFrameSink) flushSigned() error {
+	base := s.event
+	rem := base
 	peeled := false
 	for {
 		// A line past the scan cap was classified and dropped, so the blank
 		// line that ends it is a single '\n' (or "\r\n" after a CRLF line)
 		// with the class kept beside it.
-		if s.folded.carryNewline && len(s.event) > 0 {
-			if s.event[0] == '\n' {
-				ev := []byte{'\n'}
+		if s.folded.carryNewline && len(rem) > 0 {
+			if rem[0] == '\n' {
 				already := 0
 				if s.spilled > 0 {
 					already = 1
 					s.spilled--
 				}
-				s.event = s.event[1:]
-				if len(s.event) == 0 {
-					s.event = nil
-				}
+				rem = rem[1:]
 				s.scanOffset = 0
 				s.folded.carryNewline = false
 				peeled = true
-				if err := s.scheduleSignedEvent(ev, already); err != nil {
-					s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+				if err := s.scheduleSignedEvent(sseBlankLF, already); err != nil {
+					s.compactSignedEvent(base, rem)
 					s.syncSignedEventTail()
 					return err
 				}
@@ -610,25 +642,21 @@ func (s *ChatFrameSink) flushSigned() error {
 			}
 			s.folded.carryNewline = false
 		}
-		if s.folded.carryCRLF && len(s.event) > 0 {
-			if s.event[0] == '\r' {
-				if len(s.event) < 2 {
-					s.scanOffset = len(s.event)
+		if s.folded.carryCRLF && len(rem) > 0 {
+			if rem[0] == '\r' {
+				if len(rem) < 2 {
+					s.scanOffset = len(rem)
 					break
 				}
-				if s.event[1] == '\n' {
-					ev := []byte{'\r', '\n'}
+				if rem[1] == '\n' {
 					already := min(s.spilled, 2)
 					s.spilled -= already
-					s.event = s.event[2:]
-					if len(s.event) == 0 {
-						s.event = nil
-					}
+					rem = rem[2:]
 					s.scanOffset = 0
 					s.folded.carryCRLF = false
 					peeled = true
-					if err := s.scheduleSignedEvent(ev, already); err != nil {
-						s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+					if err := s.scheduleSignedEvent(sseBlankCRLF, already); err != nil {
+						s.compactSignedEvent(base, rem)
 						s.syncSignedEventTail()
 						return err
 					}
@@ -637,36 +665,52 @@ func (s *ChatFrameSink) flushSigned() error {
 			}
 			s.folded.carryCRLF = false
 		}
-		start := max(0, min(s.scanOffset, len(s.event))-3)
-		if start > 0 && s.event[start-1] == '\r' {
+		start := max(0, min(s.scanOffset, len(rem))-3)
+		if start > 0 && rem[start-1] == '\r' {
 			start--
 		}
-		idx := indexSSEEventEnd(s.event[start:])
+		idx := indexSSEEventEnd(rem[start:])
 		if idx < 0 {
-			s.scanOffset = len(s.event)
+			s.scanOffset = len(rem)
 			break
 		}
 		i := start + idx
-		ev := append([]byte(nil), s.event[:i]...)
+		ev := rem[:i]
 		already := min(s.spilled, len(ev))
 		s.spilled -= already
-		s.event = s.event[i:]
-		if len(s.event) == 0 {
-			s.event = nil
-		}
+		rem = rem[i:]
 		s.scanOffset = 0
 		peeled = true
 		if err := s.scheduleSignedEvent(ev, already); err != nil {
-			s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+			s.compactSignedEvent(base, rem)
 			s.syncSignedEventTail()
 			return err
 		}
 	}
 	if peeled {
-		s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+		s.compactSignedEvent(base, rem)
 	}
 	s.syncSignedEventTail()
 	return nil
+}
+
+// compactSignedEvent resets or compacts s.event after flushSigned peels one or
+// more finished events, reusing the backing array when cap <= maxChatFrameEventReuseCap
+// and dropping oversized buffers.
+func (s *ChatFrameSink) compactSignedEvent(base, rem []byte) {
+	if len(rem) == 0 {
+		if cap(base) <= maxChatFrameEventReuseCap {
+			s.event = base[:0]
+		} else {
+			s.event = nil
+		}
+	} else if cap(base) <= maxChatFrameEventReuseCap {
+		n := copy(base, rem)
+		s.event = base[:n]
+	} else {
+		s.event = append([]byte(nil), rem...)
+	}
+	s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
 }
 
 // syncSignedEventTail keeps the coalesce cursor aligned with the unfinished
@@ -779,13 +823,7 @@ func (s *ChatFrameSink) takeEventClass(ev []byte) sseClass {
 	if !f.active {
 		return scanSSE(ev)
 	}
-	for _, line := range strings.Split(string(ev), "\n") {
-		f = foldSSELine(f, line)
-		if f.stop {
-			return f.class
-		}
-	}
-	return f.resolved()
+	return foldSSEBytes(f, ev).resolved()
 }
 
 // chunkTarget is 1 for the first content chunk and Join for every chunk

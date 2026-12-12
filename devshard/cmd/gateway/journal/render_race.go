@@ -99,11 +99,14 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 
 func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
 	check := step.Outcome.ChatFrames
+	signed := check.Signed > 0 || check.Invalid != ""
+	if !(signed && (check.Invalid != "" || check.TokenCountMismatch)) && !check.DoneWithoutFinish {
+		return
+	}
 	head := []any{
 		logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
 		logkey.Host, logkey.ShortHost(step.Participant),
 	}
-	signed := check.Signed > 0 || check.Invalid != ""
 	if signed && check.Invalid != "" {
 		fields := append(append([]any{}, head...),
 			logkey.ChatFrames, check.Frames,

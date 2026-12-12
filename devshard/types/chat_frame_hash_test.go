@@ -35,3 +35,42 @@ func TestChatFrameCombine_OpensOneChunk(t *testing.T) {
 		t.Fatal("a different timestamp must change the chunk hash")
 	}
 }
+
+func TestChatFrameCombine_LowAllocs(t *testing.T) {
+	seed := ChatFrameSeed("escrow-1", 7, []byte("prompt"))
+	hashes := make([][]byte, 4096)
+	for i := range hashes {
+		h := make([]byte, 32)
+		h[0] = byte(i)
+		h[1] = byte(i >> 8)
+		hashes[i] = h
+	}
+	var out []byte
+	allocs := testing.AllocsPerRun(20, func() {
+		out = ChatFrameCombine(seed, hashes)
+	})
+	if len(out) != 32 {
+		t.Fatalf("digest len = %d, want 32", len(out))
+	}
+	if allocs > 5 {
+		t.Fatalf("ChatFrameCombine(4096) allocs/op = %.1f, want <= 5", allocs)
+	}
+}
+
+func BenchmarkChatFrameCombine_4096(b *testing.B) {
+	seed := ChatFrameSeed("escrow-1", 7, []byte("prompt"))
+	hashes := make([][]byte, 4096)
+	for i := range hashes {
+		h := make([]byte, 32)
+		h[0] = byte(i)
+		h[1] = byte(i >> 8)
+		hashes[i] = h
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink []byte
+	for i := 0; i < b.N; i++ {
+		sink = ChatFrameCombine(seed, hashes)
+	}
+	_ = sink
+}
