@@ -163,3 +163,111 @@ func TestAForwardedChunkCountsEachContentEvent(t *testing.T) {
 		t.Fatalf("content events = %d, want 2", signal.ContentEvents)
 	}
 }
+
+// Test flow:
+//  1. Exercise minute-boundary writes at +60s and +62s via noteOutputTokens and assert prior-minute counts are finalized before ring overwrite.
+//  2. Exercise a sub-second origin at .9s with tokens at +0s and +59.2s and assert no ring-slot collision before the 60s boundary.
+//  3. Exercise boundary double-counting and silent-minute false-negative scenarios across two minutes and assert strict half-open [start, end) accounting.
+//  4. Exercise a backward clock step before origin and a negative Unix timestamp and assert clamping with no panic.
+func TestOutputWindow_BoundaryNoOverwriteSubSecondMonotonicAndNoPanic(t *testing.T) {
+	t.Parallel()
+
+	t.Run("boundary_exact_60s_does_not_overwrite_prior_minute", func(t *testing.T) {
+		t.Parallel()
+		t0 := rateEpoch()
+		state := &attemptState{}
+		state.noteOutputTokens(t0, 10)
+		state.noteOutputTokens(t0.Add(60*time.Second), 1)
+		if !state.output.sampled || state.output.slow() || state.output.sample != 10 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=false sample=10",
+				state.output.sampled, state.output.slow(), state.output.sample)
+		}
+	})
+
+	t.Run("boundary_offset_62s_does_not_overwrite_prior_minute", func(t *testing.T) {
+		t.Parallel()
+		t0 := rateEpoch()
+		state := &attemptState{}
+		state.noteOutputTokens(t0, 1)
+		state.noteOutputTokens(t0.Add(2*time.Second), 9)
+		state.noteOutputTokens(t0.Add(62*time.Second), 1)
+		if !state.output.sampled || state.output.slow() || state.output.sample != 10 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=false sample=10",
+				state.output.sampled, state.output.slow(), state.output.sample)
+		}
+	})
+
+	t.Run("subsecond_origin_does_not_collide_at_59_2s", func(t *testing.T) {
+		t.Parallel()
+		origin := time.Unix(1_700_000_000, 900_000_000)
+		w := &outputWindow{}
+		w.add(origin, 10)
+		w.add(origin.Add(59_200*time.Millisecond), 1)
+		w.finalize(origin.Add(time.Minute))
+		if !w.sampled || w.slow() || w.sample != 11 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=false sample=11",
+				w.sampled, w.slow(), w.sample)
+		}
+	})
+
+	t.Run("no_double_count_at_minute_boundary", func(t *testing.T) {
+		t.Parallel()
+		t0 := rateEpoch()
+		state := &attemptState{}
+		state.noteOutputTokens(t0, 1)
+		state.noteOutputTokens(t0.Add(time.Second), 1)
+		state.noteOutputTokens(t0.Add(60*time.Second), 9)
+		if !state.output.sampled || !state.output.slow() || state.output.sample != 2 {
+			t.Fatalf("minute 1: sampled=%v slow=%v sample=%d, want sampled=true slow=true sample=2",
+				state.output.sampled, state.output.slow(), state.output.sample)
+		}
+		state.noteOutputTokens(t0.Add(119*time.Second), 1)
+		state.output.finalize(state.hostClock(t0.Add(120 * time.Second)))
+		if !state.output.sampled || state.output.slow() || state.output.sample != 10 {
+			t.Fatalf("minute 2: sampled=%v slow=%v sample=%d, want sampled=true slow=false sample=10",
+				state.output.sampled, state.output.slow(), state.output.sample)
+		}
+	})
+
+	t.Run("no_false_negative_after_silent_minute", func(t *testing.T) {
+		t.Parallel()
+		t0 := rateEpoch()
+		state := &attemptState{}
+		state.noteOutputTokens(t0, 1)
+		state.noteOutputTokens(t0.Add(120*time.Second), 10)
+		if !state.output.sampled || !state.output.slow() || state.output.sample != 0 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=true sample=0",
+				state.output.sampled, state.output.slow(), state.output.sample)
+		}
+	})
+
+	t.Run("backward_clock_step_clamps_to_origin_without_dropping", func(t *testing.T) {
+		t.Parallel()
+		t0 := rateEpoch()
+		w := &outputWindow{}
+		w.add(t0, 5)
+		w.add(t0.Add(-5*time.Second), 5)
+		w.finalize(t0.Add(time.Minute))
+		if !w.sampled || w.slow() || w.sample != 10 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=false sample=10",
+				w.sampled, w.slow(), w.sample)
+		}
+	})
+
+	t.Run("negative_unix_timestamp_does_not_panic", func(t *testing.T) {
+		t.Parallel()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("w.add on negative Unix timestamp panicked: %v", r)
+			}
+		}()
+		w := &outputWindow{}
+		w.add(time.Unix(-1, 0), 1)
+		w.add(time.Unix(-10, 0), 2)
+		w.finalize(time.Unix(59, 0))
+		if !w.sampled || !w.slow() || w.sample != 3 {
+			t.Fatalf("sampled=%v slow=%v sample=%d, want sampled=true slow=true sample=3",
+				w.sampled, w.slow(), w.sample)
+		}
+	})
+}

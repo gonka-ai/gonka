@@ -12,6 +12,7 @@ const (
 type outputSlot struct {
 	second int64
 	count  int
+	used   bool
 }
 
 type outputWindow struct {
@@ -33,8 +34,12 @@ func (s *attemptState) noteOutputTokens(at time.Time, n int) {
 	if n <= 0 {
 		return
 	}
-	s.output.add(s.hostClock(at), n)
-	s.output.finalize(s.hostClock(at))
+	hostAt := s.hostClock(at)
+	if s.output.origin.IsZero() {
+		s.output.origin = hostAt
+	}
+	s.output.finalize(hostAt)
+	s.output.add(hostAt, n)
 }
 
 func (s *attemptState) hostClock(at time.Time) time.Time {
@@ -42,38 +47,48 @@ func (s *attemptState) hostClock(at time.Time) time.Time {
 }
 
 func (w *outputWindow) add(at time.Time, n int) {
+	if n <= 0 {
+		return
+	}
 	if w.origin.IsZero() {
 		w.origin = at
 	}
-	sec := at.Unix()
-	index := int(sec % outputRateWindowSeconds)
-	if w.slots[index].second != sec {
-		w.slots[index] = outputSlot{second: sec, count: n}
+	rel := int64(at.Sub(w.origin) / time.Second)
+	if rel < 0 {
+		rel = 0
+	}
+	index := int(rel % outputRateWindowSeconds)
+	if !w.slots[index].used || w.slots[index].second != rel {
+		w.slots[index] = outputSlot{second: rel, count: n, used: true}
 		return
 	}
 	w.slots[index].count += n
 }
 
 func (w *outputWindow) finalize(at time.Time) {
-	if w.origin.IsZero() || at.Sub(w.origin) < outputRateWindow {
+	if w.origin.IsZero() {
 		return
 	}
-	minutes := int(at.Sub(w.origin) / outputRateWindow)
+	elapsed := at.Sub(w.origin)
+	if elapsed < outputRateWindow {
+		return
+	}
+	minutes := int64(elapsed / outputRateWindow)
 	boundary := w.origin.Add(time.Duration(minutes) * outputRateWindow)
 	if w.sampled && !boundary.After(w.closed) {
 		return
 	}
-	w.sample = w.tokensInMinuteEnding(boundary)
+	endRel := minutes * outputRateWindowSeconds
+	w.sample = w.tokensInMinuteEnding(endRel)
 	w.sampled = true
 	w.closed = boundary
 }
 
-func (w *outputWindow) tokensInMinuteEnding(boundary time.Time) int {
-	end := boundary.Unix()
-	cutoff := end - int64(outputRateWindowSeconds)
+func (w *outputWindow) tokensInMinuteEnding(endRel int64) int {
+	cutoff := endRel - int64(outputRateWindowSeconds)
 	total := 0
 	for _, slot := range w.slots {
-		if slot.second >= cutoff && slot.second <= end {
+		if slot.used && slot.second >= cutoff && slot.second < endRel {
 			total += slot.count
 		}
 	}
