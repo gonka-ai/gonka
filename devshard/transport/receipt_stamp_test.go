@@ -41,7 +41,7 @@ func TestAStreamedReceiptKeepsTheStampTimeItSigned(t *testing.T) {
 	require.NoError(t, err)
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
-	result, err := client.parseSSEResponse(t.Context(), strings.NewReader("data: "+string(event)+"\n\ndata: [DONE]\n\n"), nil, nil)
+	result, err := client.parseSSEResponse(t.Context(), 1, strings.NewReader("data: "+string(event)+"\n\ndata: [DONE]\n\n"), nil, nil)
 
 	require.NoError(t, err)
 	require.Equal(t, int64(1_700_000_260_000), result.ObservedTimeMs)
