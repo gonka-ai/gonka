@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	commonchain "common/chain"
 	"common/httpguard"
 	"common/observability"
 
@@ -154,6 +155,7 @@ type gateway struct {
 	hostRPCStats *hostrpc.Poller
 	heights      *heights.Oracle
 	governance   *runtimeParams
+	chain        *commonchain.Client
 	hosts        HostDirectory
 	unopened     *unopenedEscrows
 
@@ -206,6 +208,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	defer func() {
 		if !built {
 			_ = events.Close()
+			_ = sources.Chain.Close()
 		}
 	}()
 	txClient, err := chain.NewTxClient(chain.Config{
@@ -475,6 +478,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		hostRPCStats: hostrpc.New(configuration.HostRPCStats, escrows, metrics.NewHostRPCRecorder(telemetry)),
 		heights:      sources.Heights,
 		governance:   sources.Governance,
+		chain:        sources.Chain,
 		hosts:        sources.Hosts,
 		unopened:     registerUnopened(telemetry),
 		builders:     boot.builders,
