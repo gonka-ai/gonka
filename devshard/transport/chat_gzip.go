@@ -559,11 +559,11 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		s.finishHeld = append(s.finishHeld, ev...)
 		return nil
 	case sseTerminal:
-		// A lone terminal on a stream that has sent nothing is not a frame.
-		// [DONE] is forwarded only when that event is in the stream and a
-		// chunk has already left. An interrupted stream has no [DONE], so
-		// none is emitted.
-		if s.pending == 0 && s.openTokens == 0 && len(s.finishHeld) == 0 && !sent && (s.chunksSent == 0 || !class.done) {
+		// A lone [DONE] on a stream that has sent nothing is not a frame.
+		// An error is always forwarded and signed; [DONE] is forwarded once
+		// anything (including an error) has been committed or sent. An
+		// interrupted stream has no [DONE], so none is emitted.
+		if class.done && s.pending == 0 && s.openTokens == 0 && len(s.finishHeld) == 0 && !sent && s.chunksSent == 0 {
 			return nil
 		}
 		if err := s.commitFinish(); err != nil {

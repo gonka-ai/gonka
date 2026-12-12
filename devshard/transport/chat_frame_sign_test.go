@@ -421,6 +421,144 @@ func TestChatFrameSink_InterruptedErrorDoesNotInventDone(t *testing.T) {
 	}
 }
 
+func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 13}
+
+	t.Run("pre-content error after receipt", func(t *testing.T) {
+		for _, separate := range []bool{true, false} {
+			name := "single write"
+			if separate {
+				name = "separate flushes"
+			}
+			t.Run(name, func(t *testing.T) {
+				processor := completionapi.NewExecutorResponseProcessor("devshard-escrow-1-1", false)
+				processor.SetLogprobsOptimization(nil, true)
+				errLine, err := processor.ProcessStreamedResponse(`data: {"error":{"code":400,"message":"context length exceeded","type":"invalid_request_error"}}`)
+				require.NoError(t, err)
+				doneLine, err := processor.ProcessStreamedResponse("data: [DONE]")
+				require.NoError(t, err)
+
+				key := testutil.MustGenerateKey(t)
+				var frames []scheduleFrame
+				sink := newScheduleSink(schedule, key, &frames)
+				require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+				require.NoError(t, sink.FlushNow())
+				if separate {
+					require.NoError(t, relaySSELines(errLine+"\n\n", sink))
+					require.NoError(t, relaySSELines(doneLine+"\n\n", sink))
+				} else {
+					_, err := sink.Write([]byte(errLine + "\n\n" + doneLine + "\n\n"))
+					require.NoError(t, err)
+					require.NoError(t, sink.FlushErr())
+				}
+				require.NoError(t, sink.Close())
+
+				inflated := inflateSent(t, sentOnly(frames))
+				require.Contains(t, inflated, "context length exceeded")
+				require.Contains(t, inflated, "data: [DONE]")
+
+				chunks := contentChunks(t, frames)
+				var errChunk *textChunk
+				for i := range chunks {
+					if strings.Contains(chunks[i].text, "context length exceeded") {
+						errChunk = &chunks[i]
+						break
+					}
+				}
+				require.NotNil(t, errChunk, "error chunk must be emitted")
+				require.NotEmpty(t, errChunk.frame.sig, "error chunk must be signed")
+				require.Zero(t, errChunk.frame.tokens, "error chunk token_count must be 0")
+				requireContentHash(t, key, 0, frames, errChunk.end, errChunk.frame.sig)
+
+				v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+				gz, err := gzip.NewReader(&frameFeed{frames: sentOnly(frames), verifier: v})
+				require.NoError(t, err)
+				cr := &countingReader{r: gz, frames: v}
+				var forwarded bytes.Buffer
+				res, err := (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, &forwarded, nil)
+				require.NoError(t, err)
+				require.NoError(t, gz.Close())
+				v.Close()
+
+				check := v.Check()
+				require.Empty(t, check.Invalid)
+				require.GreaterOrEqual(t, check.Signed, uint64(2))
+				require.False(t, check.DoneWithoutFinish)
+				require.False(t, check.TokenCountMismatch)
+				require.Zero(t, check.ContentTokens)
+
+				served, err := processor.GetServedHash()
+				require.NoError(t, err)
+				require.Contains(t, res.ReceivedResponseHashes, served)
+
+				hasher := completionapi.NewReceivedResponseHasher()
+				for _, line := range strings.Split(forwarded.String(), "\n") {
+					hasher.Add(line)
+				}
+				require.Contains(t, hasher.Sums(), served)
+			})
+		}
+	})
+
+	t.Run("flat vLLM error is terminal", func(t *testing.T) {
+		flatErr := `data: {"object":"error","message":"boom","type":"BadRequestError","code":400}` + "\n\n"
+		sc := scanSSE([]byte(flatErr))
+		require.Equal(t, sseTerminal, sc.kind)
+		require.True(t, sc.failed)
+		require.False(t, sc.done)
+		require.True(t, sseEventTerminal([]byte(flatErr)))
+		require.True(t, sseEventCarriesOutput([]byte(flatErr)))
+
+		for _, separate := range []bool{true, false} {
+			name := "single write"
+			if separate {
+				name = "separate flushes"
+			}
+			t.Run(name, func(t *testing.T) {
+				key := testutil.MustGenerateKey(t)
+				var frames []scheduleFrame
+				sink := newScheduleSink(schedule, key, &frames)
+				if separate {
+					require.NoError(t, relaySSELines(flatErr, sink))
+					// Error must be flushed and signed immediately, before [DONE] arrives.
+					chunks := contentChunks(t, frames)
+					require.Len(t, chunks, 1)
+					require.Contains(t, chunks[0].text, "boom")
+					require.NotEmpty(t, chunks[0].frame.sig)
+					require.Zero(t, chunks[0].frame.tokens)
+					require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+				} else {
+					_, err := sink.Write([]byte(flatErr + "data: [DONE]\n\n"))
+					require.NoError(t, err)
+					require.NoError(t, sink.FlushErr())
+				}
+				require.NoError(t, sink.Close())
+
+				inflated := inflateSent(t, sentOnly(frames))
+				require.Contains(t, inflated, `"object":"error"`)
+				require.Contains(t, inflated, "boom")
+				require.Contains(t, inflated, "data: [DONE]")
+
+				chunks := contentChunks(t, frames)
+				require.GreaterOrEqual(t, len(chunks), 2)
+				require.Contains(t, chunks[0].text, "boom")
+				require.NotEmpty(t, chunks[0].frame.sig)
+				require.Zero(t, chunks[0].frame.tokens)
+				require.Equal(t, "data: [DONE]\n\n", chunks[1].text)
+				require.NotEmpty(t, chunks[1].frame.sig)
+				require.Zero(t, chunks[1].frame.tokens)
+
+				_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+				require.Empty(t, check.Invalid)
+				require.GreaterOrEqual(t, check.Signed, uint64(2))
+				require.False(t, check.DoneWithoutFinish)
+				require.False(t, check.TokenCountMismatch)
+				require.Zero(t, check.ContentTokens)
+			})
+		}
+	})
+}
+
 // One flush may carry the answer and [DONE] together. Each finished event is
 // scheduled on its own, so [DONE] joins the answer instead of discarding it.
 func TestChatFrameSink_OneFlushWithDoneKeepsTheAnswer(t *testing.T) {

@@ -633,6 +633,7 @@ func foldSSELine(f sseFold, line string) sseFold {
 		return f
 	}
 	var chunk struct {
+		Object  string          `json:"object"`
 		Error   json.RawMessage `json:"error"`
 		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
@@ -645,7 +646,7 @@ func foldSSELine(f sseFold, line string) sseFold {
 		f.class.kind = sseContent
 		return f
 	}
-	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+	if (len(chunk.Error) > 0 && string(chunk.Error) != "null") || strings.EqualFold(chunk.Object, "error") {
 		f.class.kind = sseTerminal
 		f.class.failed = true
 		f.stop = true
