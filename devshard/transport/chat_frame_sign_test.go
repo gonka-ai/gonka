@@ -1723,6 +1723,209 @@ func TestSSEEventCarriesOutput(t *testing.T) {
 	require.False(t, sseEventTerminal(finish))
 }
 
+func TestScanSSE_ClassifierEdgeCases(t *testing.T) {
+	t.Run("tool_calls strict JSON array", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			event       string
+			wantKind    sseKind
+			wantContent int
+		}{
+			{
+				name:        "whitespace-padded empty array",
+				event:       `data: {"choices":[{"delta":{"tool_calls":[ ]}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "boolean false",
+				event:       `data: {"choices":[{"delta":{"tool_calls":false}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "empty string",
+				event:       `data: {"choices":[{"delta":{"tool_calls":""}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "empty object",
+				event:       `data: {"choices":[{"delta":{"tool_calls":{}}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "message whitespace-padded empty array",
+				event:       `data: {"choices":[{"message":{"tool_calls":[ ]}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "non-empty array is content",
+				event:       `data: {"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}` + "\n\n",
+				wantKind:    sseContent,
+				wantContent: 1,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := []byte(tc.event)
+				sc := scanSSE(raw)
+				require.Equal(t, tc.wantKind, sc.kind)
+				require.Equal(t, tc.wantContent, ContentTokens(raw))
+			})
+		}
+	})
+
+	t.Run("multi-choice finish_reason after content choice", func(t *testing.T) {
+		ev := []byte(`data: {"choices":[{"delta":{"content":"a"}},{"delta":{},"finish_reason":"stop"}]}` + "\n\n")
+		sc := scanSSE(ev)
+		require.Equal(t, sseContent, sc.kind)
+		require.True(t, sc.finish)
+		require.Equal(t, 1, ContentTokens(ev))
+
+		key := testutil.MustGenerateKey(t)
+		var frames []scheduleFrame
+		sink := newScheduleSink(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, key, &frames)
+		body := string(ev) + "data: [DONE]\n\n"
+		_, err := sink.Write([]byte(body))
+		require.NoError(t, err)
+		require.NoError(t, sink.FlushErr())
+		require.NoError(t, sink.Close())
+		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.False(t, check.DoneWithoutFinish)
+		require.Equal(t, uint64(1), check.ContentTokens)
+	})
+
+	t.Run("falsy error values are not terminal", func(t *testing.T) {
+		falsyCases := []struct {
+			name     string
+			event    string
+			wantKind sseKind
+		}{
+			{
+				name:     "empty string error",
+				event:    `data: {"error": ""}` + "\n\n",
+				wantKind: sseProtocol,
+			},
+			{
+				name:     "boolean false error",
+				event:    `data: {"error": false}` + "\n\n",
+				wantKind: sseProtocol,
+			},
+			{
+				name:     "null error",
+				event:    `data: {"error": null}` + "\n\n",
+				wantKind: sseProtocol,
+			},
+			{
+				name:     "false error alongside content",
+				event:    `data: {"error": false, "choices":[{"delta":{"content":"ok"}}]}` + "\n\n",
+				wantKind: sseContent,
+			},
+		}
+		for _, tc := range falsyCases {
+			t.Run(tc.name, func(t *testing.T) {
+				sc := scanSSE([]byte(tc.event))
+				require.False(t, sc.failed)
+				require.NotEqual(t, sseTerminal, sc.kind)
+				require.Equal(t, tc.wantKind, sc.kind)
+			})
+		}
+
+		truthyCases := []string{
+			`data: {"error":{"message":"boom"}}` + "\n\n",
+			`data: {"error":"boom"}` + "\n\n",
+			`data: {"object":"error","message":"boom"}` + "\n\n",
+		}
+		for _, ev := range truthyCases {
+			sc := scanSSE([]byte(ev))
+			require.True(t, sc.failed, ev)
+			require.Equal(t, sseTerminal, sc.kind, ev)
+		}
+	})
+
+	t.Run("non-finite JSON numbers in logprobs", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			event       string
+			wantKind    sseKind
+			wantFinish  bool
+			wantContent int
+		}{
+			{
+				name:        "finish event with NaN logprob",
+				event:       `data: {"choices":[{"delta":{},"finish_reason":"stop","logprobs":{"content":[{"logprob":NaN}]}}]}` + "\n\n",
+				wantKind:    sseFinish,
+				wantFinish:  true,
+				wantContent: 0,
+			},
+			{
+				name:        "empty delta with -Infinity logprob",
+				event:       `data: {"choices":[{"delta":{},"logprobs":{"content":[{"logprob":-Infinity}]}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantFinish:  false,
+				wantContent: 0,
+			},
+			{
+				name:        "usage event with Infinity",
+				event:       `data: {"usage":{"completion_tokens":3},"extra":Infinity}` + "\n\n",
+				wantKind:    sseFinish,
+				wantFinish:  false,
+				wantContent: 0,
+			},
+			{
+				name:        "escaped quotes and string NaN alongside bareword NaN",
+				event:       `data: {"choices":[{"delta":{"content":"say \"NaN\" or -Infinity"},"finish_reason":"stop","logprobs":{"content":[{"logprob":NaN}]}}]}` + "\n\n",
+				wantKind:    sseContent,
+				wantFinish:  true,
+				wantContent: 1,
+			},
+			{
+				name:        "escaped trailing backslash before bareword NaN",
+				event:       `data: {"choices":[{"delta":{},"finish_reason":"stop","note":"trailing \\","logprobs":{"content":[{"logprob":NaN}]}}]}` + "\n\n",
+				wantKind:    sseFinish,
+				wantFinish:  true,
+				wantContent: 0,
+			},
+			{
+				name:        "non-JSON mentioning NaN still counts as content",
+				event:       "data: not json NaN\n\n",
+				wantKind:    sseContent,
+				wantFinish:  false,
+				wantContent: 1,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := []byte(tc.event)
+				sc := scanSSE(raw)
+				require.Equal(t, tc.wantKind, sc.kind)
+				require.Equal(t, tc.wantFinish, sc.finish)
+				require.Equal(t, tc.wantContent, ContentTokens(raw))
+			})
+		}
+
+		// End-to-end sink + verifier must recognize finish_reason and 0 content tokens when logprobs carries NaN.
+		key := testutil.MustGenerateKey(t)
+		var frames []scheduleFrame
+		sink := newScheduleSink(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, key, &frames)
+		body := `data: {"choices":[{"delta":{},"finish_reason":"stop","logprobs":{"content":[{"logprob":NaN}]}}]}` + "\n\n" + "data: [DONE]\n\n"
+		_, err := sink.Write([]byte(body))
+		require.NoError(t, err)
+		require.NoError(t, sink.FlushErr())
+		require.NoError(t, sink.Close())
+		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.False(t, check.DoneWithoutFinish)
+		require.Zero(t, check.ContentTokens)
+	})
+}
+
 // A compact signature recovers to two keys. Asking about the wrong one would
 // send the gateway to the chain about an address nobody holds, and the
 // gateway caches every answer.
