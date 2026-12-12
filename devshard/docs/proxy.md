@@ -441,9 +441,13 @@ lookup errors reject settlement so a later submission can check the grant again.
 `CollectSignatures` cancels outstanding collection once it sees local quorum.
 For a 16-slot escrow, the gateway may therefore submit exactly 11 slot votes.
 If the chain skips one, 10 votes remain and settlement fails with
-`insufficient quorum`. The gateway still sees local quorum and can resubmit
-the same bundle on retry. Letting in-flight fetches finish to collect spare
-votes is a follow-up change.
+`insufficient quorum`. The gateway still sees local quorum, so the next settle
+attempt skips Finalize. After that rejection the settle path therefore asks
+each host missing from the bundle once (`CollectSpareSignatures`: GET
+/signatures, then a catch-up) and stores what they sign, so the retry submits
+a larger bundle. This cannot help when no other host answers. Letting
+in-flight fetches finish to collect spare votes before the first submission
+is a separate change.
 
 ## Non-streaming vs streaming
 
