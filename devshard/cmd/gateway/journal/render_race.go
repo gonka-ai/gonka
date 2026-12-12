@@ -119,6 +119,12 @@ func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
 		fields := append(append([]any{}, head...),
 			logkey.ChatFrameTokenCount, check.TokenCount,
 			logkey.ChatFrameContentTokens, check.ContentTokens)
+		if check.TokenCountEvent > 0 {
+			fields = append(fields,
+				logkey.ChatFrameTokenCountEvent, check.TokenCountEvent,
+				logkey.ChatFrameTokenCountEventClaimed, check.TokenCountEventClaimed,
+				logkey.ChatFrameTokenCountEventActual, check.TokenCountEventActual)
+		}
 		lines.Warn("chat_frame_token_count", fields...)
 	}
 	if check.DoneWithoutFinish {

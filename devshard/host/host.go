@@ -133,12 +133,18 @@ type ChatFrameCheck struct {
 	// TokenCounts is the content-token count on each signature that verified,
 	// in order. TokenCount and ContentTokens are the newest pair, or the first
 	// pair that disagreed. TokenCountMismatch is set when a verified count is
-	// not the number of content tokens in the bytes it covers. The gateway logs
-	// that and still delivers the stream.
-	TokenCounts        []uint64
-	TokenCount         uint64
-	ContentTokens      uint64
-	TokenCountMismatch bool
+	// not the number of content tokens in the bytes it covers. When a specific
+	// event in the verified window disagreed, TokenCountEvent holds its 1-based
+	// index in that window (0 when none / cumulative-only mismatch) alongside
+	// TokenCountEventClaimed and TokenCountEventActual. The gateway logs that
+	// and still delivers the stream.
+	TokenCounts            []uint64
+	TokenCount             uint64
+	ContentTokens          uint64
+	TokenCountMismatch     bool
+	TokenCountEvent        int
+	TokenCountEventClaimed uint64
+	TokenCountEventActual  uint64
 	// DoneWithoutFinish is set when the stream carried [DONE] and no event
 	// carried a finish_reason. An error object is a close of its own and does
 	// not set this. The gateway logs it and still delivers the stream.

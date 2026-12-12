@@ -2772,3 +2772,83 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		require.Contains(t, res.ChatFrames.Invalid, "before the")
 	})
 }
+
+func TestChatFrameVerifier_ReportsMismatchedEventIndex(t *testing.T) {
+	t.Run("design doc 3-event window with event 2 lie", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		events := []string{contentEvent("a"), contentEvent("b"), contentEvent("c")}
+		claimed := []uint64{1, 0, 1}
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		var stream bytes.Buffer
+		for i, ev := range events {
+			stream.WriteString(ev)
+			signer.add([]byte(ev))
+			signer.endEvent(claimed[i])
+		}
+		sig, streamBytes, counts, err := signer.sign(2)
+		require.NoError(t, err)
+		require.Equal(t, claimed, counts)
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		v.Frame(sig, streamBytes, 2, testChunkTime, counts)
+		v.Write(stream.Bytes())
+		noteFinishedEvents(v, stream.Bytes())
+		v.Close()
+
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.Equal(t, uint64(1), check.Signed)
+		require.True(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.TokenCount)
+		require.Equal(t, uint64(3), check.ContentTokens)
+		require.Equal(t, 2, check.TokenCountEvent)
+		require.Equal(t, uint64(0), check.TokenCountEventClaimed)
+		require.Equal(t, uint64(1), check.TokenCountEventActual)
+	})
+
+	t.Run("matching-sum per-event lie reports first mismatched event", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		roleOnly := `data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n"
+		events := []string{contentEvent("a"), contentEvent("b"), roleOnly}
+		claimed := []uint64{1, 0, 1}
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		var stream bytes.Buffer
+		for i, ev := range events {
+			stream.WriteString(ev)
+			signer.add([]byte(ev))
+			signer.endEvent(claimed[i])
+		}
+		sig, streamBytes, counts, err := signer.sign(2)
+		require.NoError(t, err)
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		v.Frame(sig, streamBytes, 2, testChunkTime, counts)
+		v.Write(stream.Bytes())
+		noteFinishedEvents(v, stream.Bytes())
+		v.Close()
+
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.Equal(t, uint64(1), check.Signed)
+		require.True(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.TokenCount)
+		require.Equal(t, uint64(2), check.ContentTokens)
+		require.Equal(t, 2, check.TokenCountEvent)
+		require.Equal(t, uint64(0), check.TokenCountEventClaimed)
+		require.Equal(t, uint64(1), check.TokenCountEventActual)
+	})
+
+	t.Run("cumulative-only mismatch leaves TokenCountEvent zero", func(t *testing.T) {
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
+		v.settledActualTokens = 6
+		v.noteVerifiedCount(9, []uint64{1, 1}, []uint64{1, 1})
+
+		check := v.Check()
+		require.True(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(9), check.TokenCount)
+		require.Equal(t, uint64(8), check.ContentTokens)
+		require.Zero(t, check.TokenCountEvent)
+		require.Zero(t, check.TokenCountEventClaimed)
+		require.Zero(t, check.TokenCountEventActual)
+	})
+}

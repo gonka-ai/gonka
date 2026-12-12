@@ -138,7 +138,6 @@ type ChatFrameSigner struct {
 	groupCounts    []uint64
 	prev           []byte
 	streamBytes    uint64
-	signedBytes    uint64
 	signedTokens   uint64
 	signedPreimage []byte
 }
@@ -184,11 +183,6 @@ func (s *ChatFrameSigner) hasUnsignedEvents() bool {
 	return len(s.group) > 0
 }
 
-// hasUnsigned reports bytes the last signature's stream cursor does not cover.
-func (s *ChatFrameSigner) hasUnsigned() bool {
-	return s.streamBytes > s.signedBytes
-}
-
 // sign returns the compact signature over finished events since the previous
 // signature, the uncompressed byte cursor, and the per-event 0/1 counts.
 // tokenCount is the cumulative content tokens in that prefix.
@@ -227,7 +221,6 @@ func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, []uint64, err
 	s.prev = append([]byte(nil), contentHash...)
 	s.group = nil
 	s.groupCounts = nil
-	s.signedBytes = s.streamBytes
 	s.signedTokens = tokenCount
 	s.signedPreimage = preimage
 	return sig, s.streamBytes, counts, nil
@@ -449,15 +442,17 @@ func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, claimedEvents, act
 	}
 	v.check.TokenCount = claimed
 	v.check.ContentTokens = v.settledActualTokens
-	if claimed != v.settledActualTokens {
-		v.check.TokenCountMismatch = true
-		return
-	}
-	for i := range claimedEvents {
+	for i := 0; i < len(claimedEvents) && i < len(actualEvents); i++ {
 		if claimedEvents[i] != actualEvents[i] {
 			v.check.TokenCountMismatch = true
+			v.check.TokenCountEvent = i + 1
+			v.check.TokenCountEventClaimed = claimedEvents[i]
+			v.check.TokenCountEventActual = actualEvents[i]
 			return
 		}
+	}
+	if claimed != v.settledActualTokens {
+		v.check.TokenCountMismatch = true
 	}
 }
 

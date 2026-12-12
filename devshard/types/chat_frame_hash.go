@@ -31,18 +31,6 @@ func ChatFrameEventHash(event []byte) []byte {
 	return sum[:]
 }
 
-// ChatFrameChunkHash is retained for tests and older call sites that still
-// name a closed byte range. New attestation uses ChatFrameEventHash.
-func ChatFrameChunkHash(chunk []byte, timestampUnixMs int64) []byte {
-	h := sha256.New()
-	var buf [sha256.Size]byte
-	lenBuf := buf[:8:8]
-	h.Write(chunk)
-	binary.BigEndian.PutUint64(lenBuf, uint64(timestampUnixMs))
-	h.Write(lenBuf)
-	return h.Sum(buf[:0])
-}
-
 // ChatFrameCombine binds a signature to every finished SSE event since the
 // previous signature. prev is the previous content hash, or ChatFrameSeed for
 // the first signature. Each later signature chains to that content hash, so

@@ -107,11 +107,14 @@ const (
 	AttemptMS         = "attempt_ms"
 	FinishLagMS       = "finish_lag_ms"
 
-	ChatFrames             = "chat_frames"
-	ChatFramesSigned       = "chat_frames_signed"
-	ChatFrameTokenCounts   = "chat_frame_token_counts"
-	ChatFrameTokenCount    = "chat_frame_token_count"
-	ChatFrameContentTokens = "chat_frame_content_tokens"
+	ChatFrames                      = "chat_frames"
+	ChatFramesSigned                = "chat_frames_signed"
+	ChatFrameTokenCounts            = "chat_frame_token_counts"
+	ChatFrameTokenCount             = "chat_frame_token_count"
+	ChatFrameContentTokens          = "chat_frame_content_tokens"
+	ChatFrameTokenCountEvent        = "chat_frame_token_count_event"
+	ChatFrameTokenCountEventClaimed = "chat_frame_token_count_event_claimed"
+	ChatFrameTokenCountEventActual  = "chat_frame_token_count_event_actual"
 )
 
 // What the client asked for and what it got.

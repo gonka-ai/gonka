@@ -58,11 +58,50 @@ func TestChatFrameCheckWarnings(t *testing.T) {
 	if got, _ := loggedValue(invalid.fields, "error"); got != "bad signature" {
 		t.Errorf("error = %v, want bad signature", got)
 	}
-	if _, ok := lines.warned("chat_frame_token_count"); !ok {
-		t.Error("missing chat_frame_token_count")
+	tokenWarn, ok := lines.warned("chat_frame_token_count")
+	if !ok {
+		t.Fatal("missing chat_frame_token_count")
+	}
+	if _, held := loggedValue(tokenWarn.fields, "chat_frame_token_count_event"); held {
+		t.Error("unexpected chat_frame_token_count_event when TokenCountEvent == 0")
+	}
+	if _, held := loggedValue(tokenWarn.fields, "chat_frame_token_count_event_claimed"); held {
+		t.Error("unexpected chat_frame_token_count_event_claimed when TokenCountEvent == 0")
+	}
+	if _, held := loggedValue(tokenWarn.fields, "chat_frame_token_count_event_actual"); held {
+		t.Error("unexpected chat_frame_token_count_event_actual when TokenCountEvent == 0")
 	}
 	if _, ok := lines.warned("done_without_finish"); !ok {
 		t.Error("missing done_without_finish")
+	}
+
+	perEvent := &warningLines{}
+	perEventStep := step
+	perEventStep.Outcome.ChatFrames = host.ChatFrameCheck{
+		Frames: 3, Signed: 1,
+		TokenCounts: []uint64{9}, TokenCount: 9, ContentTokens: 9,
+		TokenCountMismatch: true,
+		TokenCountEvent:    2, TokenCountEventClaimed: 0, TokenCountEventActual: 1,
+	}
+	renderAttemptFinished(perEvent, &perEventStep)
+	perEventWarn, ok := perEvent.warned("chat_frame_token_count")
+	if !ok {
+		t.Fatal("missing chat_frame_token_count for per-event mismatch")
+	}
+	if got, _ := loggedValue(perEventWarn.fields, "chat_frame_token_count"); got != uint64(9) {
+		t.Errorf("chat_frame_token_count = %v, want 9", got)
+	}
+	if got, _ := loggedValue(perEventWarn.fields, "chat_frame_content_tokens"); got != uint64(9) {
+		t.Errorf("chat_frame_content_tokens = %v, want 9", got)
+	}
+	if got, ok := loggedValue(perEventWarn.fields, "chat_frame_token_count_event"); !ok || got != 2 {
+		t.Errorf("chat_frame_token_count_event = (%v, %v), want (2, true)", got, ok)
+	}
+	if got, ok := loggedValue(perEventWarn.fields, "chat_frame_token_count_event_claimed"); !ok || got != uint64(0) {
+		t.Errorf("chat_frame_token_count_event_claimed = (%v, %v), want (0, true)", got, ok)
+	}
+	if got, ok := loggedValue(perEventWarn.fields, "chat_frame_token_count_event_actual"); !ok || got != uint64(1) {
+		t.Errorf("chat_frame_token_count_event_actual = (%v, %v), want (1, true)", got, ok)
 	}
 
 	fields := appendAttemptDeliveryFields(nil, &step.Outcome)

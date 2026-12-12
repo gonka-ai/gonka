@@ -156,9 +156,12 @@ func (e *ChatGzipEmitter) emit() error {
 // the data line, then a blank line. The data-line flush is not a frame. The
 // blank line finishes that same event, and the two lines leave together.
 //
-// With no signer, every finished event leaves on its own. With a signer, an
-// event that is neither a content token nor terminal is dropped when it is an
-// empty choice, and kept when it is protocol (the receipt, devshard_meta).
+// With no signer, every finished event leaves on its own. With a signer,
+// non-content events (role-only deltas, empty deltas, comments, finish/usage,
+// and protocol envelopes such as the receipt and devshard_meta) stay on the
+// wire and are event-hashed with a 0 content-token count so the gateway's
+// received hash still matches the executor's served hash, without moving Join
+// or SignEvery.
 // The first content token is held until the next content token arrives, and
 // that next token opens the following chunk. Later chunks hold Join content
 // tokens and leave when the token after the group arrives. [DONE] and an
@@ -184,31 +187,22 @@ type ChatFrameSink struct {
 	sendErr error
 	pending int
 	tail    [2]byte
-	// event holds the bytes of the event being written. With a signer that is
-	// the whole event, and it is not hashed until the event is classified.
-	// Without one it is kept only until the first output.
+	// event holds the bytes of the event being written on the signed path.
+	// It is not hashed until the event is classified or spilled at the cap.
 	event    []byte
 	wrote    bool
 	schedule *host.ChatFrameSchedule
 	signer   *ChatFrameSigner
-	// events counts finished events since the last signed frame. The unsigned
-	// path uses it. The signed path counts content tokens instead.
-	events int
-	// sawOutput is set by the first event that carries output. Unsigned path.
-	sawOutput bool
 	// oweFirstToken is set by FlushNow on the unsigned path. The next finished
 	// event is the first model token and must not wait for the coalesce cut.
 	oweFirstToken  bool
 	sentFirstToken bool
 	signNext       bool
-	// bufPending is the unfinished tail that is not yet hashed. bufTail is its
-	// last two bytes. spilled is how much of event is already hashed: a tail
-	// that crossed the coalesce cap left early and is classified when its
-	// blank line arrives. scanOffset is how far flushSigned has already scanned
-	// s.event without finding an event terminator. hasNewline reports whether
-	// s.event currently contains any '\n' byte.
-	bufPending int
-	bufTail    [2]byte
+	// spilled is how much of event is already hashed: a tail that crossed the
+	// coalesce cap left early and is classified when its blank line arrives.
+	// scanOffset is how far flushSigned has already scanned s.event without
+	// finding an event terminator. hasNewline reports whether s.event currently
+	// contains any '\n' byte.
 	spilled    int
 	scanOffset int
 	hasNewline bool
@@ -218,15 +212,13 @@ type ChatFrameSink struct {
 	// again from an empty buffer.
 	folded sseFold
 	// openTokens is the content tokens in the chunk that has not been sent.
-	// lastChunkTokens is openTokens of the chunk flushGzip is about to emit.
 	// chunksSent is how many content chunks have been sent. totalTokens is
 	// the content tokens already hashed. signTokens is the count the next
 	// signature attests.
-	openTokens      int
-	lastChunkTokens uint64
-	chunksSent      int
-	totalTokens     uint64
-	signTokens      uint64
+	openTokens  int
+	chunksSent  int
+	totalTokens uint64
+	signTokens  uint64
 }
 
 // perEventChatFrames is one frame per finished event, the schedule a stream
@@ -284,9 +276,6 @@ func (s *ChatFrameSink) Write(p []byte) (int, error) {
 	if n > 0 {
 		s.wrote = true
 		s.note(p[:n])
-		if !s.sawOutput && len(s.event) < chatGzipCoalesceMax {
-			s.event = append(s.event, p[:n]...)
-		}
 	}
 	if err != nil {
 		return n, err
@@ -341,7 +330,6 @@ func (s *ChatFrameSink) writeSigned(p []byte) (int, error) {
 		}
 		p = p[nl+1:]
 		if len(p) == 0 {
-			s.syncSignedEventTail()
 			return written, nil
 		}
 	}
@@ -445,8 +433,6 @@ func (s *ChatFrameSink) releaseFoldedLines() error {
 	s.spilled = spilledRest
 	s.scanOffset = 0
 	s.hasNewline = false
-	s.bufPending = 0
-	s.bufTail = [2]byte{}
 	return s.flushGzip(false)
 }
 
@@ -483,8 +469,6 @@ func (s *ChatFrameSink) releaseOversizeLine(extra []byte) error {
 	s.spilled = 0
 	s.scanOffset = 0
 	s.hasNewline = false
-	s.bufPending = 0
-	s.bufTail = [2]byte{}
 	return s.flushGzip(false)
 }
 
@@ -586,27 +570,12 @@ func (s *ChatFrameSink) FlushErr() error {
 	if s.firstTokenReady() {
 		s.sentFirstToken = true
 		s.oweFirstToken = false
-		s.noteUnsignedFlushed()
 		return s.flushGzip(false)
 	}
 	if s.pending >= chatGzipCoalesceMax || s.eventReady() {
-		s.noteUnsignedFlushed()
 		return s.flushGzip(false)
 	}
 	return nil
-}
-
-// noteUnsignedFlushed drops the unsigned event buffer once a finished event
-// has left, so a long stream does not keep every byte.
-func (s *ChatFrameSink) noteUnsignedFlushed() {
-	if !s.eventBoundary() || s.sawOutput {
-		return
-	}
-	s.sawOutput = sseEventCarriesOutput(s.event)
-	s.event = s.event[:0]
-	if s.sawOutput {
-		s.event = nil
-	}
 }
 
 // flushSigned applies the content schedule to every finished SSE event in the
@@ -635,7 +604,6 @@ func (s *ChatFrameSink) flushSigned() error {
 				peeled = true
 				if err := s.scheduleSignedEvent(sseBlankLF, already); err != nil {
 					s.compactSignedEvent(base, rem)
-					s.syncSignedEventTail()
 					return err
 				}
 				continue
@@ -657,7 +625,6 @@ func (s *ChatFrameSink) flushSigned() error {
 					peeled = true
 					if err := s.scheduleSignedEvent(sseBlankCRLF, already); err != nil {
 						s.compactSignedEvent(base, rem)
-						s.syncSignedEventTail()
 						return err
 					}
 					continue
@@ -683,14 +650,12 @@ func (s *ChatFrameSink) flushSigned() error {
 		peeled = true
 		if err := s.scheduleSignedEvent(ev, already); err != nil {
 			s.compactSignedEvent(base, rem)
-			s.syncSignedEventTail()
 			return err
 		}
 	}
 	if peeled {
 		s.compactSignedEvent(base, rem)
 	}
-	s.syncSignedEventTail()
 	return nil
 }
 
@@ -711,23 +676,6 @@ func (s *ChatFrameSink) compactSignedEvent(base, rem []byte) {
 		s.event = append([]byte(nil), rem...)
 	}
 	s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
-}
-
-// syncSignedEventTail keeps the coalesce cursor aligned with the unfinished
-// tail flushSigned left behind.
-func (s *ChatFrameSink) syncSignedEventTail() {
-	s.bufPending = len(s.event) - s.spilled
-	if s.bufPending < 0 {
-		s.bufPending = 0
-	}
-	s.bufTail = [2]byte{}
-	switch n := len(s.event); {
-	case n >= 2:
-		s.bufTail[0] = s.event[n-2]
-		s.bufTail[1] = s.event[n-1]
-	case n == 1:
-		s.bufTail[1] = s.event[0]
-	}
 }
 
 // scheduleSignedEvent classifies one finished event. already is how many
@@ -846,7 +794,6 @@ func (s *ChatFrameSink) flushChunk(force bool) error {
 	}
 	s.chunksSent++
 	sign := force || s.shouldSignByTokens()
-	s.lastChunkTokens = uint64(s.openTokens)
 	s.openTokens = 0
 	s.signTokens = s.totalTokens
 	return s.flushGzip(sign)
@@ -875,15 +822,12 @@ func (s *ChatFrameSink) FlushNow() error {
 		s.scanOffset = 0
 		s.hasNewline = false
 		s.folded = sseFold{}
-		s.bufPending = 0
-		s.bufTail = [2]byte{}
 	}
 	// A content chunk released here is the tail of what is held. The receipt
 	// has no content token, so it is signed without taking a chunk number.
 	if s.signer != nil && s.openTokens > 0 {
 		return s.flushChunk(true)
 	}
-	s.lastChunkTokens = 0
 	s.signTokens = s.totalTokens
 	if err := s.flushGzip(true); err != nil {
 		return err
@@ -897,7 +841,7 @@ func (s *ChatFrameSink) FlushNow() error {
 }
 
 // flushGzip ends the gzip block and sends it, signed when sign is true and a
-// signer is set. A signed frame starts the next group.
+// signer is set.
 func (s *ChatFrameSink) flushGzip(sign bool) error {
 	if s.pending == 0 {
 		return nil
@@ -909,14 +853,7 @@ func (s *ChatFrameSink) flushGzip(sign bool) error {
 		s.sendErr = err
 		return err
 	}
-	if sign {
-		s.events = 0
-	}
 	return nil
-}
-
-func (s *ChatFrameSink) signedAny() bool {
-	return s.signer != nil && s.signer.signedBytes > 0
 }
 
 // emit is the ChatGzipEmitter send hook. It attaches the frame's signature
@@ -929,7 +866,6 @@ func (s *ChatFrameSink) emit(chunk []byte) error {
 	if s.signer == nil {
 		return s.send(chunk, nil, 0, 0, timestamp, nil)
 	}
-	s.lastChunkTokens = 0
 	// Frames are transport. Signatures cover finished SSE events already
 	// recorded via endEvent; unsigned mid-event spills send no sig.
 	if !sign || !s.signer.hasUnsignedEvents() {
@@ -984,13 +920,7 @@ func (s *ChatFrameSink) Close() error {
 			}
 		}
 	}
-	// gzip.Close may still emit the open content chunk. Count it the same way
-	// flushChunk would; otherwise the final signature's per-chunk counts miss
-	// those tokens.
-	if s.openTokens > 0 {
-		s.lastChunkTokens = uint64(s.openTokens)
-		s.openTokens = 0
-	}
+	s.openTokens = 0
 	s.pending = 0
 	s.event = nil
 	s.signTokens = s.totalTokens
