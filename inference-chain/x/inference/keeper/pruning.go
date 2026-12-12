@@ -383,7 +383,6 @@ func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[u
 			state.DevshardPrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[uint64, uint64]) error {
-			epochIndex := key.K1()
 			escrowID := key.K2()
 
 			escrow, found := k.GetDevshardEscrow(ctx, escrowID)
@@ -398,25 +397,17 @@ func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[u
 			if err := k.DevshardEscrows.Remove(ctx, escrowID); err != nil {
 				k.LogError("failed to remove devshard escrow", types.Pruning, "escrow_id", escrowID, "error", err)
 			}
-			if err := k.DevshardEscrowsByEpoch.Remove(ctx, collections.Join(epochIndex, escrowID)); err != nil {
-				k.LogError("failed to remove devshard escrow index", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			return nil
+			return k.DevshardEscrowsByEpoch.Remove(ctx, key)
 		},
 		PostPruneEpoch: func(ctx context.Context, epoch int64) error {
 			epochIndex := uint64(epoch)
 			// Clear DevshardHostEpochStats for this epoch
 			statsRng := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epochIndex)
-			err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng)
-			if err != nil {
-				k.LogError("failed to clear devshard host epoch stats", types.Pruning, "epoch", epochIndex, "error", err)
+			if err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng); err != nil {
+				return fmt.Errorf("clear devshard host epoch stats: %w", err)
 			}
 			// Delete epoch count
-			err = k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
-			if err != nil {
-				k.LogError("failed to remove devshard escrow epoch count", types.Pruning, "epoch", epochIndex, "error", err)
-			}
-			return nil
+			return k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
 		},
 		Logger: k,
 	}
@@ -581,7 +572,9 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 			)
 			return nil
 		}
-		if prunedForEpoch == 0 {
+		// With budget left, PruneEpoch reached the end of the range. Run any
+		// cleanup hook now, before a later empty epoch can advance the marker.
+		if prunedForEpoch == 0 || p.PostPruneEpoch != nil {
 			p.Logger.LogInfo("Pruning epoch complete", types.Pruning, "epoch", epoch, "list", p.List.GetName())
 
 			if p.PostPruneEpoch != nil {
@@ -590,6 +583,7 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 						"epoch", epoch,
 						"error", err,
 					)
+					return err
 				}
 			}
 
@@ -611,6 +605,7 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 						"error", err,
 						"list", p.List.GetName(),
 					)
+					return err
 				}
 			}
 		} else {

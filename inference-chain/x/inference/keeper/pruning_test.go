@@ -575,31 +575,16 @@ func TestDevshardPruningPostPruneHook(t *testing.T) {
 	err = k.DevshardEscrowsByEpoch.Set(ctx, collections.Join(prunedEpoch, escrowID), collections.NoValue{})
 	require.NoError(t, err)
 
-	// 2. Configure pruning
-	// DevshardPruningThreshold is 2. currentEpoch = 3 => endEpoch = 3 - 2 = 1.
-	currentEpoch := int64(3)
-	// InferencePruningMax is used for DevshardPruning too
-	setPruningConfig(ctx, k, PruningSettings{InferenceMaxPrune: 100})
+	// Epochs 1 and 2 are both eligible. Empty epoch 2 must not advance the
+	// marker past epoch 1 before its host stats and escrow count are cleared.
+	currentEpoch := int64(4)
 
-	// 3. Run first prune call - this should prune the escrow
 	require.NoError(t, k.Prune(ctx, currentEpoch))
-
-	// Verify escrow is pruned but epoch is not yet marked complete in PruningState (generic Pruner behavior)
 	_, err = k.DevshardEscrows.Get(ctx, escrowID)
 	require.ErrorIs(t, err, collections.ErrNotFound)
-	st, _ := k.PruningState.Get(ctx)
-	require.Equal(t, int64(0), st.DevshardPrunedEpoch)
-
-	// Verify PostPruneEpoch NOT yet called (it's called when prunedForEpoch == 0)
-	count, _ := k.DevshardEscrowEpochCount.Get(ctx, prunedEpoch)
-	require.Equal(t, uint64(10), count)
-
-	// 4. Run second prune call - this should verify epoch is empty and call PostPruneEpoch
-	require.NoError(t, k.Prune(ctx, currentEpoch))
-
-	// Verify markers advanced
-	st, _ = k.PruningState.Get(ctx)
-	require.Equal(t, int64(1), st.DevshardPrunedEpoch)
+	st, err := k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), st.DevshardPrunedEpoch)
 
 	// Verify PostPruneEpoch cleared the data
 	_, err = k.DevshardEscrowEpochCount.Get(ctx, prunedEpoch)
@@ -612,6 +597,40 @@ func TestDevshardPruningPostPruneHook(t *testing.T) {
 	}
 	iter.Close()
 	require.False(t, statsFound, "DevshardHostEpochStats should be cleared")
+}
+
+func TestPrunerRetriesFailedPostPruneEpoch(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	pruner := k.GetDevshardPruner(params)
+	pruner.PruningMax = 1
+	require.NoError(t, k.DevshardEscrowsByEpoch.Set(ctx, collections.Join(uint64(1), uint64(1)), collections.NoValue{}))
+	postPrune := pruner.PostPruneEpoch
+	injected := errors.New("post-prune failure")
+	var calls []int64
+	pruner.PostPruneEpoch = func(ctx context.Context, epoch int64) error {
+		calls = append(calls, epoch)
+		if len(calls) == 1 {
+			return injected
+		}
+		return postPrune(ctx, epoch)
+	}
+
+	require.NoError(t, pruner.Prune(ctx, k, 4))
+	require.Empty(t, calls, "the epoch cannot be finalized at the deletion limit")
+	require.ErrorIs(t, pruner.Prune(ctx, k, 4), injected)
+	state, err := k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), state.DevshardPrunedEpoch)
+	require.Equal(t, []int64{1}, calls)
+
+	require.NoError(t, pruner.Prune(ctx, k, 4))
+	state, err = k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), state.DevshardPrunedEpoch)
+	require.Equal(t, []int64{1, 1, 2}, calls)
 }
 
 // TestPrunerMultiEpochBacklogBudget tests that prunedCount accumulates across epochs
