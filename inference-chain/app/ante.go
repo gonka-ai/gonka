@@ -42,6 +42,7 @@ type HandlerOptions struct {
 	TXCounterStoreService corestoretypes.KVStoreService
 	CircuitKeeper         *circuitkeeper.Keeper
 	InferenceKeeper       *inferencemodulekeeper.Keeper
+	BlsKeeper             BlsDealerAttemptKeeper
 	Codec                 codec.Codec
 	AuthzKeeper           AuthzAuthorizationKeeper
 }
@@ -328,6 +329,8 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 	anteDecorators := []sdk.AnteDecorator{
 		ante.NewSetUpContextDecorator(), // outermost AnteDecorator. SetUpContext must be called first
 		wasmkeeper.NewLimitSimulationGasDecorator(options.NodeConfig.SimulationGasLimit), // after setup context to enforce limits early
+		// The fee checker does not run in Simulate; this applies a capped fee group's max_gas there.
+		SimulationGroupGasDecorator{InferenceKeeper: options.InferenceKeeper},
 		// wasmd CountTX skips KV in Simulate; this wrapper meters it. Remove when wasmd does.
 		NewCountTXSimulateGasDecorator(options.TXCounterStoreService),
 		wasmkeeper.NewGasRegisterDecorator(options.WasmKeeper.GetGasRegister()),
@@ -382,6 +385,9 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		// Bridge early-reject after sig verification: group membership / bridge-state
 		// reads must not run on unauthenticated txs.
 		NewBridgeExchangeEarlyRejectDecorator(options.InferenceKeeper),
+		// Per-(epoch, participant) attempt ceiling on MsgSubmitDealerPart before
+		// handler crypto runs; ante state commits even if SubmitDealerPart rejects.
+		NewBlsDealerAttemptDecorator(options.BlsKeeper, options.Codec, options.AuthzKeeper),
 		ante.NewIncrementSequenceDecorator(options.AccountKeeper),
 		ibcante.NewRedundantRelayDecorator(options.IBCKeeper),
 	}
@@ -406,6 +412,7 @@ func (app *App) setAnteHandler(txConfig client.TxConfig, nodeConfig wasmtypes.No
 			NodeConfig:            &nodeConfig,
 			WasmKeeper:            &app.WasmKeeper,
 			InferenceKeeper:       &app.InferenceKeeper,
+			BlsKeeper:             &app.BlsKeeper,
 			Codec:                 app.appCodec,
 			AuthzKeeper:           &app.AuthzKeeper,
 			TXCounterStoreService: runtime.NewKVStoreService(txCounterStoreKey),
