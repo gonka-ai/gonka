@@ -336,7 +336,7 @@ func (l *peerClosedListener) connections() []*peerClosedConn {
 
 // Test flow:
 //  1. Serve a gRPC server on a free port behind a listener that sees when a client closes its side, and point the gateway's chain endpoint at it.
-//  2. Start run() and wait until the gateway has connected.
+//  2. Start run() and wait until the gateway has connected and serves HTTP, the last boot step, so the cancel cannot land mid-boot.
 //  3. Cancel the context and wait for run() to return.
 //  4. Assert every connection the gateway opened was closed by the gateway, before the server is stopped, since stopping the server would close them from its side.
 func TestShutdownClosesTheChainConnection(t *testing.T) {
@@ -351,7 +351,8 @@ func TestShutdownClosesTheChainConnection(t *testing.T) {
 
 	gatewayEnvironment(t)
 	t.Setenv("DEVSHARD_CHAIN_GRPC", inner.Addr().String())
-	t.Setenv("DEVSHARD_PORT", fmt.Sprintf("%d", freePort(t)))
+	port := freePort(t)
+	t.Setenv("DEVSHARD_PORT", fmt.Sprintf("%d", port))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -359,6 +360,7 @@ func TestShutdownClosesTheChainConnection(t *testing.T) {
 	go func() { runResult <- run(ctx) }()
 
 	<-chainListener.arrived
+	waitUntilServing(t, port)
 	cancel()
 	if err := <-runResult; err != nil {
 		t.Fatalf("run() after cancel: %v, want nil", err)
@@ -366,6 +368,24 @@ func TestShutdownClosesTheChainConnection(t *testing.T) {
 
 	for _, conn := range chainListener.connections() {
 		<-conn.peerClosed
+	}
+}
+
+// waitUntilServing returns once the gateway answers HTTP on port, which it does only after every boot step has run.
+func waitUntilServing(t *testing.T, port int) {
+	t.Helper()
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	deadline := time.Now().Add(composedServerStartWithin)
+	for {
+		response, err := http.Get(url)
+		if err == nil {
+			response.Body.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway did not serve HTTP within %s (last error: %v)", composedServerStartWithin, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
