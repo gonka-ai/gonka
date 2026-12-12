@@ -6,11 +6,11 @@
 
 ## How the gateway uses it
 
-When a request enables chat frames, the registry fills join from the session (or a request override other than `Unset`) and sign-every from the session, then stores `Schedule` on the inference params. Disabled requests carry no schedule.
+When a request enables chat frames, the registry fills join and sign-every from the frozen session (client request headers are ignored; D2, 2026-12-12), then stores `Schedule` on the inference params. Disabled requests carry no schedule.
 
 ## What it does not own
 
-Whether a request enables frames or signatures. The request header and process sample. The signed message, the chunk-hash chain, and the token count — those stay on the host transport.
+Whether a request enables frames or signatures. The process switch and sample (client chat-frame headers are ignored; D2, 2026-12-12). The signed message, the event-hash chain, and the token count — those stay on the host transport (D1, 2026-12-12).
 
 ## Imports
 

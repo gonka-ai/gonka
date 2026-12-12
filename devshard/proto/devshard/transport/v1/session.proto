@@ -45,17 +45,16 @@ message ChatFrame {
   // with sig. The signature binds it; changing it without re-signing fails
   // verification.
   uint64 token_count = 4;
-  // timestamp_unix_ms is when this chunk was closed, unix milliseconds.
-  // The chunk hash is SHA-256(chunk || timestamp_be8). The signature covers
-  // that hash through the content-hash chain. A trailer with no new bytes
-  // does not enter a chunk hash.
+  // timestamp_unix_ms is when this frame was emitted, unix milliseconds.
+  // It is transport metadata. Event attestation hashes finished SSE event
+  // bytes only; this field is not part of the signed preimage.
   int64 timestamp_unix_ms = 5;
-  // chunk_token_counts is the content tokens claimed in each uncompressed
-  // chunk since the previous signature. Set only with sig, same window as
-  // content_hash. Cleartext so the verifier can rebuild the preimage; the
-  // signature binds the sequence. sum(chunk_token_counts) equals the
+  // event_token_counts is the 0/1 content-token claim for each finished
+  // SSE event since the previous signature. Set only with sig, same window
+  // as content_hash. Cleartext so the verifier can rebuild the preimage;
+  // the signature binds the sequence. sum(event_token_counts) equals the
   // window (token_count minus the previous signed count).
-  repeated uint64 chunk_token_counts = 6;
+  repeated uint64 event_token_counts = 6;
 }
 
 message HeightSyncSection {

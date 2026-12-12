@@ -1055,22 +1055,22 @@ func (x *ErrorMissVoteContent) GetResponseHash() []byte {
 
 // ChatFrameSignatureContent is what the executor signs on a peer RPC
 // ChatFrame. content_hash is ChatFrameCombine of the previous content hash
-// (or the stream seed) and the hash of each uncompressed chunk since that
-// signature. The newest valid signature still covers the whole prefix. A
-// proof opens one chunk and carries the others as 32-byte hashes.
-// token_count is the content tokens in that prefix. chunk_token_counts is
-// the content tokens claimed in each chunk since the previous signature;
-// their sum must equal the window (token_count minus the previous signed
-// count). Each chunk hash in content_hash is the chunk bytes with the
-// chunk's timestamp appended. CanonicalSignedBytes prefixes
-// "devshard.chatframe.v1".
+// (or the stream seed) and the hash of each finished SSE event since that
+// signature. Gzip frames are transport only; attestation is per finished
+// event. The newest valid signature still covers the whole prefix. A proof
+// opens one event and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. event_token_counts is
+// 1 for each content-token event and 0 for every other finished SSE event
+// in the window; their sum must equal the window (token_count minus the
+// previous signed count). Each event hash is SHA-256 of the event bytes.
+// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
 type ChatFrameSignatureContent struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	EscrowId         string                 `protobuf:"bytes,1,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
 	InferenceId      uint64                 `protobuf:"varint,2,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
-	ContentHash      []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`                          // chain of per-chunk hashes since the previous signature
+	ContentHash      []byte                 `protobuf:"bytes,3,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`                          // chain of per-event hashes since the previous signature
 	TokenCount       uint64                 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`                            // content tokens in that prefix
-	ChunkTokenCounts []uint64               `protobuf:"varint,5,rep,packed,name=chunk_token_counts,json=chunkTokenCounts,proto3" json:"chunk_token_counts,omitempty"` // per-chunk content tokens since previous signature
+	EventTokenCounts []uint64               `protobuf:"varint,5,rep,packed,name=event_token_counts,json=eventTokenCounts,proto3" json:"event_token_counts,omitempty"` // per-event 0/1 counts since previous signature
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1133,9 +1133,9 @@ func (x *ChatFrameSignatureContent) GetTokenCount() uint64 {
 	return 0
 }
 
-func (x *ChatFrameSignatureContent) GetChunkTokenCounts() []uint64 {
+func (x *ChatFrameSignatureContent) GetEventTokenCounts() []uint64 {
 	if x != nil {
-		return x.ChunkTokenCounts
+		return x.EventTokenCounts
 	}
 	return nil
 }
@@ -1293,7 +1293,7 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12,\n" +
-	"\x12chunk_token_counts\x18\x05 \x03(\x04R\x10chunkTokenCounts\"i\n" +
+	"\x12event_token_counts\x18\x05 \x03(\x04R\x10eventTokenCounts\"i\n" +
 	"\x15StateSignatureContent\x12\x1d\n" +
 	"\n" +
 	"state_root\x18\x01 \x01(\fR\tstateRoot\x12\x1b\n" +

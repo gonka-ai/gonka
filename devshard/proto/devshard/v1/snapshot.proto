@@ -20,8 +20,8 @@ message SessionConfigProto {
   // chat_frame_join is how many content tokens share one gzip chunk after the
   // first chunk. Zero at bind means the compiled default (5).
   uint32 chat_frame_join = 12;
-  // chat_frame_sign_every is how many chunks share one signature. Zero at bind
-  // means the compiled default (13).
+  // chat_frame_sign_every is how many content tokens share one signature.
+  // Zero at bind means the compiled default (61).
   uint32 chat_frame_sign_every = 13;
 }
 

@@ -389,7 +389,7 @@ A panicking race still releases its registration and then re-panics with the sam
 
 ## Chat frames
 
-`GATEWAY_CHAT_FRAMES` is the process default for signed chat frames. `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` draws once per request while that switch is on, so frames and the signature stay on or off together. Request headers `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` override one inference: the first uses the shared bool grammar (`boolvalue.Parse`) to turn frames on or off for that request (empty keeps the process default; an unrecognized value turns them off), and the second replaces the session Join when it is not unset. Join does not change how a post-content stall is judged: that stall is content-token throughput, not silence between frames.
+`GATEWAY_CHAT_FRAMES` is the process switch for signed chat frames. `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` draws once per request while that switch is on, so frames and the signature stay on or off together. Client request headers `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are ignored for all callers (D2, 2026-12-12): enablement is process switch + sample only, and `Join` / `SignEvery` come from the frozen session config. Join does not change how a post-content stall is judged: that stall is content-token throughput, not silence between frames.
 
 ## Tunables and backstops
 

@@ -144,7 +144,7 @@ func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.Si
 			if len(sig) > 0 {
 				frame.Sig = sig
 				frame.TokenCount = tokenCount
-				frame.ChunkTokenCounts = chunkTokenCounts
+				frame.EventTokenCounts = chunkTokenCounts
 			}
 			return stream.Send(frame)
 		})

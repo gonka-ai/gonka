@@ -122,9 +122,10 @@ func (e *ChatGzipEmitter) emit() error {
 // that next token opens the following chunk. Later chunks hold Join content
 // tokens and leave when the token after the group arrives. [DONE] and an
 // error are appended to the open chunk, which is sent immediately and signed.
-// A signature lands on chunk SignEvery, 2×SignEvery, and so on, and on the
-// tail. Bytes of the held-back token are not hashed until that token is
-// placed into a chunk that is being sent.
+// A signature lands when content tokens since the last signature reach
+// SignEvery, and on the tail. Attestation hashes finished SSE events, not
+// gzip frames; mid-event spills stay unsigned transport. Bytes of a
+// held-back token are not event-hashed until that event is finished.
 //
 // An unfinished tail also leaves at chatGzipCoalesceMax, so a stream that
 // never sends a blank line cannot stall. That flush is not a content chunk.
@@ -476,17 +477,17 @@ func (s *ChatFrameSink) flushSigned() error {
 			}
 			continue
 		}
-		i := bytes.Index(s.event, []byte("\n\n"))
+		i := indexSSEEventEnd(s.event)
 		if i < 0 {
 			break
 		}
-		ev := append([]byte(nil), s.event[:i+2]...)
+		ev := append([]byte(nil), s.event[:i]...)
 		already := s.spilled
 		if already > len(ev) {
 			already = len(ev)
 		}
 		s.spilled -= already
-		s.event = s.event[i+2:]
+		s.event = s.event[i:]
 		if len(s.event) == 0 {
 			s.event = nil
 		}
@@ -539,10 +540,21 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		}
 		s.openTokens++
 		s.totalTokens++
+		s.noteFinishedEvent(1)
+		// After the first content chunk has left, SignEvery may flush early
+		// without waiting for Join. The first chunk still waits for the next
+		// content token (openTokens >= chunkTarget on the following event).
+		if s.chunksSent > 0 && s.shouldSignByTokens() && s.pending > 0 {
+			return s.flushChunk(true)
+		}
 		return nil
 	case sseFinish:
 		if sent {
-			return s.commit(rest)
+			if err := s.commit(rest); err != nil {
+				return err
+			}
+			s.noteFinishedEvent(0)
+			return nil
 		}
 		s.finishHeld = append(s.finishHeld, ev...)
 		return nil
@@ -560,15 +572,40 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		if err := s.commit(rest); err != nil {
 			return err
 		}
+		s.noteFinishedEvent(0)
 		return s.flushChunk(true)
 	case sseProtocol:
-		return s.commit(rest)
+		if err := s.commit(rest); err != nil {
+			return err
+		}
+		s.noteFinishedEvent(0)
+		return nil
 	default:
 		// Role-only deltas, empty content deltas, and comments are not tokens
 		// and do not move Join/SignEvery, but they stay on the wire so the
 		// gateway's received hash still matches the executor's served hash.
-		return s.commit(rest)
+		if err := s.commit(rest); err != nil {
+			return err
+		}
+		s.noteFinishedEvent(0)
+		return nil
 	}
+}
+
+// noteFinishedEvent finalizes the open event digest on the attestation chain.
+func (s *ChatFrameSink) noteFinishedEvent(contentTokens uint64) {
+	if s.signer != nil {
+		s.signer.endEvent(contentTokens)
+	}
+}
+
+// shouldSignByTokens reports whether content tokens since the last signature
+// have reached SignEvery.
+func (s *ChatFrameSink) shouldSignByTokens() bool {
+	if s.signer == nil || !s.signer.hasUnsignedEvents() {
+		return false
+	}
+	return s.totalTokens >= s.signer.signedTokens+uint64(chatFrameSignEvery(s.schedule))
 }
 
 // takeEventClass classifies a finished event. Lines released past the scan cap
@@ -597,7 +634,11 @@ func (s *ChatFrameSink) commitFinish() error {
 	}
 	ev := s.finishHeld
 	s.finishHeld = nil
-	return s.commit(ev)
+	if err := s.commit(ev); err != nil {
+		return err
+	}
+	s.noteFinishedEvent(0)
+	return nil
 }
 
 // chunkTarget is 1 for the first content chunk and Join for every chunk
@@ -610,16 +651,16 @@ func (s *ChatFrameSink) chunkTarget() int {
 	return chatFrameJoin(s.schedule)
 }
 
-// flushChunk sends the open content chunk. The chunk counter advances for
-// every send. The chunk is signed when that counter is a multiple of
-// SignEvery, or when force is set because the chunk is the tail.
+// flushChunk sends the open content chunk. Join still sizes wire frames.
+// The frame is signed when force is set (tail/FlushNow) or when content
+// tokens since the last signature have reached SignEvery.
 func (s *ChatFrameSink) flushChunk(force bool) error {
 	if s.pending == 0 {
 		s.openTokens = 0
 		return nil
 	}
 	s.chunksSent++
-	sign := force || s.chunksSent%chatFrameSignEvery(s.schedule) == 0
+	sign := force || s.shouldSignByTokens()
 	s.lastChunkTokens = uint64(s.openTokens)
 	s.openTokens = 0
 	s.signTokens = s.totalTokens
@@ -698,16 +739,13 @@ func (s *ChatFrameSink) emit(chunk []byte) error {
 	if s.signer == nil {
 		return s.send(chunk, nil, 0, 0, timestamp, nil)
 	}
-	// Every wire frame is one chunk, signed or not. The cursor lets the
-	// verifier hash that chunk on its own. The cursor is not signed. The
-	// timestamp is: it is appended to the chunk before the chunk is hashed.
-	chunkTokens := s.lastChunkTokens
 	s.lastChunkTokens = 0
-	s.signer.endChunk(timestamp, chunkTokens)
-	if !sign || !s.signer.hasUnsigned() {
+	// Frames are transport. Signatures cover finished SSE events already
+	// recorded via endEvent; unsigned mid-event spills send no sig.
+	if !sign || !s.signer.hasUnsignedEvents() {
 		return s.send(chunk, nil, s.signer.streamBytes, 0, timestamp, nil)
 	}
-	sig, streamBytes, counts, err := s.signer.sign(s.signTokens, timestamp)
+	sig, streamBytes, counts, err := s.signer.sign(s.signTokens)
 	if err != nil {
 		return err
 	}

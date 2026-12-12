@@ -30,14 +30,14 @@ const (
 	// after the first. Must match transport.DefaultChatFrameJoin and
 	// inference-chain DefaultDevshardChatFrameJoin.
 	DefaultChatFrameJoin uint32 = 5
-	// DefaultChatFrameSignEvery is how many chunks share one signature.
-	// Must match transport.DefaultChatFrameSignEvery and
-	// inference-chain DefaultDevshardChatFrameSignEvery.
-	DefaultChatFrameSignEvery uint32 = 13
+	// DefaultChatFrameSignEvery is how many content tokens share one signature.
+	// Must match transport.DefaultChatFrameSignEvery. 61 preserves the old
+	// ~13-chunk cadence under Join=5 (1 + 12×5).
+	DefaultChatFrameSignEvery uint32 = 61
 	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
 	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
 	MaxChatFrameJoin uint32 = 64
-	// MaxChatFrameSignEvery bounds how many chunks can pass between signatures.
+	// MaxChatFrameSignEvery bounds how many content tokens can pass between signatures.
 	MaxChatFrameSignEvery uint32 = 4096
 )
 

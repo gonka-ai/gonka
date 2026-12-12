@@ -10,7 +10,8 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-// Request headers that turn chat frames on or off for one inference, and set its Join.
+// Legacy request header names. The gateway ignores these for all callers (D2);
+// enablement and Join come from GATEWAY_CHAT_FRAMES* and the frozen session.
 const (
 	ChatFramesHeader    = "X-Devshard-Chat-Frames"
 	ChatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"

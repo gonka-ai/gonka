@@ -258,17 +258,16 @@ type ChatFrame struct {
 	// with sig. The signature binds it; changing it without re-signing fails
 	// verification.
 	TokenCount uint64 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
-	// timestamp_unix_ms is when this chunk was closed, unix milliseconds.
-	// The chunk hash is SHA-256(chunk || timestamp_be8). The signature covers
-	// that hash through the content-hash chain. A trailer with no new bytes
-	// does not enter a chunk hash.
+	// timestamp_unix_ms is when this frame was emitted, unix milliseconds.
+	// It is transport metadata. Event attestation hashes finished SSE event
+	// bytes only; this field is not part of the signed preimage.
 	TimestampUnixMs int64 `protobuf:"varint,5,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
-	// chunk_token_counts is the content tokens claimed in each uncompressed
-	// chunk since the previous signature. Set only with sig, same window as
-	// content_hash. Cleartext so the verifier can rebuild the preimage; the
-	// signature binds the sequence. sum(chunk_token_counts) equals the
+	// event_token_counts is the 0/1 content-token claim for each finished
+	// SSE event since the previous signature. Set only with sig, same window
+	// as content_hash. Cleartext so the verifier can rebuild the preimage;
+	// the signature binds the sequence. sum(event_token_counts) equals the
 	// window (token_count minus the previous signed count).
-	ChunkTokenCounts []uint64 `protobuf:"varint,6,rep,packed,name=chunk_token_counts,json=chunkTokenCounts,proto3" json:"chunk_token_counts,omitempty"`
+	EventTokenCounts []uint64 `protobuf:"varint,6,rep,packed,name=event_token_counts,json=eventTokenCounts,proto3" json:"event_token_counts,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -338,9 +337,9 @@ func (x *ChatFrame) GetTimestampUnixMs() int64 {
 	return 0
 }
 
-func (x *ChatFrame) GetChunkTokenCounts() []uint64 {
+func (x *ChatFrame) GetEventTokenCounts() []uint64 {
 	if x != nil {
-		return x.ChunkTokenCounts
+		return x.EventTokenCounts
 	}
 	return nil
 }
@@ -1516,7 +1515,7 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12*\n" +
 	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\x12,\n" +
-	"\x12chunk_token_counts\x18\x06 \x03(\x04R\x10chunkTokenCounts\"\xbe\x03\n" +
+	"\x12event_token_counts\x18\x06 \x03(\x04R\x10eventTokenCounts\"\xbe\x03\n" +
 	"\x11HeightSyncSection\x12\x19\n" +
 	"\bchain_id\x18\x01 \x01(\tR\achainId\x12\x1d\n" +
 	"\n" +

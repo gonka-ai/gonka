@@ -3,20 +3,19 @@ package api
 import (
 	"math/rand/v2"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/gatewayprotocol/chatframe"
-	"devshard/internal/boolvalue"
 	"devshard/user"
 )
 
-func chatFramesForRequest(server config.Server, header string, draw int) bool {
-	requested := chatFramesRequested(server.ChatFramesEnabled, header)
-	if !requested || !server.ChatFramesEnabled {
-		return requested
+// chatFramesForRequest decides enablement from process config and sampling
+// only. Client HTTP headers are ignored (D2): schedule reaches the host only
+// via HostRequest.ChatFrames from gateway env + frozen session config.
+func chatFramesForRequest(server config.Server, draw int) bool {
+	if !server.ChatFramesEnabled {
+		return false
 	}
 	percent := server.ChatFramesSamplePercent
 	if percent >= chatFramesSampleUniverse {
@@ -28,31 +27,7 @@ func chatFramesForRequest(server config.Server, header string, draw int) bool {
 	return draw < int(percent)
 }
 
-func chatFramesRequested(processDefault bool, header string) bool {
-	raw := strings.TrimSpace(header)
-	if raw == "" {
-		return processDefault
-	}
-	enabled, err := boolvalue.Parse(raw)
-	if err != nil {
-		return false
-	}
-	return enabled
-}
-
-func chatFrameJoinOverride(header string) uint32 {
-	raw := strings.TrimSpace(header)
-	if raw == "" {
-		return chatframe.Unset
-	}
-	parsed, err := strconv.ParseUint(raw, 10, 32)
-	if err != nil || parsed == uint64(chatframe.Unset) {
-		return chatframe.Unset
-	}
-	return uint32(parsed)
-}
-
-func (s *Server) chatInferenceParams(r *http.Request, normalized filters.Result, prompt promptCount, outputTokens uint64, logprobsOptimization *bool) user.InferenceParams {
+func (s *Server) chatInferenceParams(_ *http.Request, normalized filters.Result, prompt promptCount, outputTokens uint64, logprobsOptimization *bool) user.InferenceParams {
 	server := s.config.Load().Server
 	return user.InferenceParams{
 		Model:                        normalized.Model,
@@ -61,7 +36,7 @@ func (s *Server) chatInferenceParams(r *http.Request, normalized filters.Result,
 		MaxTokens:                    outputTokens,
 		StartedAt:                    s.now().Unix(),
 		LogprobsOptimizationOverride: logprobsOptimization,
-		ChatFramesEnabled:            chatFramesForRequest(server, r.Header.Get(ChatFramesHeader), rand.IntN(chatFramesSampleUniverse)),
-		ChatFrameJoinOverride:        chatFrameJoinOverride(r.Header.Get(ChatFrameJoinHeader)),
+		ChatFramesEnabled:            chatFramesForRequest(server, rand.IntN(chatFramesSampleUniverse)),
+		ChatFrameJoinOverride:        chatframe.Unset,
 	}
 }

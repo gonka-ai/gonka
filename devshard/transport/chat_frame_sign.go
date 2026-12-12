@@ -1,9 +1,7 @@
 package transport
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"hash"
@@ -20,9 +18,9 @@ const (
 	// after the first chunk, when the gateway asks for nothing else.
 	// Must match types.DefaultChatFrameJoin.
 	DefaultChatFrameJoin = 5
-	// DefaultChatFrameSignEvery is how many chunks share one signature.
+	// DefaultChatFrameSignEvery is how many content tokens share one signature.
 	// Must match types.DefaultChatFrameSignEvery.
-	DefaultChatFrameSignEvery = 13
+	DefaultChatFrameSignEvery = 61
 	// MaxChatFrameJoin bounds Join. Must match types.MaxChatFrameJoin.
 	MaxChatFrameJoin = 64
 	// MaxChatFrameSignEvery bounds SignEvery. Must match types.MaxChatFrameSignEvery.
@@ -52,30 +50,13 @@ func chatFrameSignEvery(s *host.ChatFrameSchedule) int {
 	return int(min(s.SignEvery, MaxChatFrameSignEvery))
 }
 
-// newChatStreamHash starts the running hash over a Chat stream's uncompressed
-// bytes. The domain, escrow, inference and prompt hash come first, so a
-// signature cannot be moved to another inference or another prompt.
-func newChatStreamHash(escrowID string, inferenceID uint64, promptHash []byte) hash.Hash {
-	h := sha256.New()
-	writeLengthPrefixed(h, []byte(types.DomainChatFrame))
-	writeLengthPrefixed(h, []byte(escrowID))
-	h.Write(binary.BigEndian.AppendUint64(nil, inferenceID))
-	writeLengthPrefixed(h, promptHash)
-	return h
-}
-
-func writeLengthPrefixed(h hash.Hash, b []byte) {
-	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(b))))
-	h.Write(b)
-}
-
-func chatFramePreimage(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, chunkTokenCounts []uint64) ([]byte, error) {
+func chatFramePreimage(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, eventTokenCounts []uint64) ([]byte, error) {
 	return types.CanonicalSignedBytes(&types.ChatFrameSignatureContent{
 		EscrowId:         escrowID,
 		InferenceId:      inferenceID,
 		ContentHash:      contentHash,
 		TokenCount:       tokenCount,
-		ChunkTokenCounts: chunkTokenCounts,
+		EventTokenCounts: eventTokenCounts,
 	})
 }
 
@@ -95,8 +76,8 @@ func copyUint64(vals []uint64) []uint64 {
 }
 
 // ChatFrameEvidence is the cleartext a check needs for one signed Chat frame:
-// the two ids, the running hash of the prefix, the content-token count in
-// that prefix, the per-chunk counts since the previous signature, and the
+// the two ids, the event-hash chain of the prefix, the content-token count in
+// that prefix, the per-event 0/1 counts since the previous signature, and the
 // compact signature. The gzip chunk is not one of the values, so the check
 // does not inflate it.
 type ChatFrameEvidence struct {
@@ -104,26 +85,25 @@ type ChatFrameEvidence struct {
 	InferenceID      uint64
 	ContentHash      []byte
 	TokenCount       uint64
-	ChunkTokenCounts []uint64
+	EventTokenCounts []uint64
 	Sig              []byte
 }
 
-// NewChatFrameEvidence copies the hash, per-chunk counts, and the signature.
-// The chunk stays with the caller.
-func NewChatFrameEvidence(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, chunkTokenCounts []uint64, sig []byte) ChatFrameEvidence {
+// NewChatFrameEvidence copies the hash, per-event counts, and the signature.
+func NewChatFrameEvidence(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, eventTokenCounts []uint64, sig []byte) ChatFrameEvidence {
 	return ChatFrameEvidence{
 		EscrowID:         escrowID,
 		InferenceID:      inferenceID,
 		ContentHash:      append([]byte(nil), contentHash...),
 		TokenCount:       tokenCount,
-		ChunkTokenCounts: copyUint64(chunkTokenCounts),
+		EventTokenCounts: copyUint64(eventTokenCounts),
 		Sig:              append([]byte(nil), sig...),
 	}
 }
 
 // Preimage returns the bytes the executor signs for these values.
 func (e ChatFrameEvidence) Preimage() ([]byte, error) {
-	return chatFramePreimage(e.EscrowID, e.InferenceID, e.ContentHash, e.TokenCount, e.ChunkTokenCounts)
+	return chatFramePreimage(e.EscrowID, e.InferenceID, e.ContentHash, e.TokenCount, e.EventTokenCounts)
 }
 
 // Verify reports whether pubkey signed Preimage.
@@ -135,17 +115,16 @@ func (e ChatFrameEvidence) Verify(pubkey []byte) bool {
 	return signing.VerifyCompact(pubkey, preimage, e.Sig)
 }
 
-// ChatFrameSigner signs the uncompressed prefix of one Chat stream. Each
-// chunk is hashed on its own. A signature covers the chain of those hashes
-// back to the previous signature, so the newest signature still covers the
-// whole prefix and a proof can open one chunk. Per-chunk content-token
-// counts for the same window are signed beside the cumulative token_count.
+// ChatFrameSigner signs finished SSE events of one Chat stream. Gzip frames
+// are transport only. Each finished event is hashed on its own; a signature
+// covers the chain of those hashes back to the previous signature. Per-event
+// 0/1 content-token counts for the same window are signed beside token_count.
 type ChatFrameSigner struct {
 	signer         signing.Signer
 	escrowID       string
 	inferenceID    uint64
-	chunk          hash.Hash
-	chunkOpen      uint64
+	event          hash.Hash
+	eventOpen      uint64
 	group          [][]byte
 	groupCounts    []uint64
 	prev           []byte
@@ -155,72 +134,67 @@ type ChatFrameSigner struct {
 	signedPreimage []byte
 }
 
-// NewChatFrameSigner starts the chunk-hash chain for one inference.
+// NewChatFrameSigner starts the event-hash chain for one inference.
 func NewChatFrameSigner(signer signing.Signer, escrowID string, inferenceID uint64, promptHash []byte) *ChatFrameSigner {
 	return &ChatFrameSigner{
 		signer:      signer,
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
-		chunk:       sha256.New(),
+		event:       sha256.New(),
 		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
 
+// add advances the uncompressed byte cursor and absorbs bytes into the open
+// event digest. Spilled mid-event frames call this without endEvent; the
+// event is finalized once when it finishes.
 func (s *ChatFrameSigner) add(p []byte) {
 	if len(p) == 0 {
 		return
 	}
-	s.chunk.Write(p)
-	s.chunkOpen += uint64(len(p))
+	s.event.Write(p)
+	s.eventOpen += uint64(len(p))
 	s.streamBytes += uint64(len(p))
 }
 
-// endChunk records the hash of the uncompressed bytes added since the
-// previous chunk, closed at timestampUnixMs, and the content tokens in that
-// chunk. A chunk with no new bytes is skipped, and its timestamp is not
-// hashed.
-func (s *ChatFrameSigner) endChunk(timestampUnixMs int64, contentTokens uint64) {
-	if s == nil || s.chunkOpen == 0 {
+// endEvent finalizes the open event digest (including any spilled prefix)
+// and records its 0/1 content count.
+func (s *ChatFrameSigner) endEvent(contentTokens uint64) {
+	if s == nil || s.eventOpen == 0 {
 		return
 	}
-	s.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
-	s.group = append(s.group, append([]byte(nil), s.chunk.Sum(nil)...))
+	s.group = append(s.group, append([]byte(nil), s.event.Sum(nil)...))
 	s.groupCounts = append(s.groupCounts, contentTokens)
-	s.chunk = sha256.New()
-	s.chunkOpen = 0
+	s.event = sha256.New()
+	s.eventOpen = 0
 }
 
-// hasUnsigned reports bytes the last signature does not cover.
+// hasUnsignedEvents reports finished events the last signature does not cover.
+func (s *ChatFrameSigner) hasUnsignedEvents() bool {
+	return len(s.group) > 0
+}
+
+// hasUnsigned reports bytes the last signature's stream cursor does not cover.
 func (s *ChatFrameSigner) hasUnsigned() bool {
 	return s.streamBytes > s.signedBytes
 }
 
-// sign returns the compact signature over the prefix already absorbed, the
-// number of uncompressed bytes it covers, and the per-chunk content-token
-// counts in that window. tokenCount is the content tokens in that prefix.
-// An open chunk is closed with the remaining window tokens. The token held
-// back to open the next chunk is not part of it, because its bytes are not
-// added until that chunk is sent.
-func (s *ChatFrameSigner) sign(tokenCount uint64, timestampUnixMs int64) ([]byte, uint64, []uint64, error) {
+// sign returns the compact signature over finished events since the previous
+// signature, the uncompressed byte cursor, and the per-event 0/1 counts.
+// tokenCount is the cumulative content tokens in that prefix.
+func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, []uint64, error) {
 	if tokenCount < s.signedTokens {
 		return nil, 0, nil, fmt.Errorf("sign chat frame: token count %d behind signed %d", tokenCount, s.signedTokens)
 	}
 	window := tokenCount - s.signedTokens
-	summed := sumUint64(s.groupCounts)
-	if s.chunkOpen > 0 {
-		if summed > window {
-			return nil, 0, nil, fmt.Errorf("sign chat frame: chunk counts sum to %d, above window %d", summed, window)
-		}
-		s.endChunk(timestampUnixMs, window-summed)
-	}
 	if len(s.group) == 0 {
-		return nil, 0, nil, fmt.Errorf("sign chat frame: no chunk")
+		return nil, 0, nil, fmt.Errorf("sign chat frame: no event")
 	}
 	if sumUint64(s.groupCounts) != window {
-		return nil, 0, nil, fmt.Errorf("sign chat frame: chunk counts sum to %d, not window %d", sumUint64(s.groupCounts), window)
+		return nil, 0, nil, fmt.Errorf("sign chat frame: event counts sum to %d, not window %d", sumUint64(s.groupCounts), window)
 	}
 	if len(s.groupCounts) != len(s.group) {
-		return nil, 0, nil, fmt.Errorf("sign chat frame: %d chunk counts for %d chunks", len(s.groupCounts), len(s.group))
+		return nil, 0, nil, fmt.Errorf("sign chat frame: %d event counts for %d events", len(s.groupCounts), len(s.group))
 	}
 	contentHash := types.ChatFrameCombine(s.prev, s.group)
 	counts := copyUint64(s.groupCounts)
@@ -252,18 +226,15 @@ func (s *ChatFrameSigner) sign(tokenCount uint64, timestampUnixMs int64) ([]byte
 // Close asks whether the key left may sign. Nothing that can reach the chain
 // runs while tokens are flowing, and no other key is ever asked about.
 //
-// The reader feeds every decompressed byte to Write in order. Each signature
-// names how many uncompressed bytes it covers, and is checked as soon as the
-// hash has reached exactly that many. Failures do not stop the stream; Check
-// reports the first.
+// Attestation is per finished SSE event (NoteEvent). Write only advances the
+// uncompressed cursor so a signature's stream_bytes can be matched. Failures
+// do not stop the stream; Check reports the first.
 type ChatFrameVerifier struct {
 	escrowID        string
 	inferenceID     uint64
 	authorized      func(address string) bool
-	chunk           hash.Hash
-	chunkOpen       uint64
-	chunkEnds       []chunkMark
 	group           [][]byte
+	eventCounts     []uint64
 	prev            []byte
 	streamBytes     uint64
 	candidates      [][]byte
@@ -276,43 +247,28 @@ type ChatFrameVerifier struct {
 	sawFinishReason bool
 	sawError        bool
 	// notedBytes is how much of the stream NoteEvent has classified. A
-	// signature's token count waits until the events in its prefix are noted.
-	notedBytes    uint64
-	pendingCounts []pendingTokenCount
-	// pendingActualEnds are chunk byte cursors waiting for NoteEvent to
-	// catch up so the verifier can seal that chunk's content-token count.
-	// contentEnds are the stream offsets where content events finished; a
-	// token belongs to the chunk that contains that end, so a spilled body
-	// that crosses an earlier chunk still counts in the chunk that closed
-	// the event.
-	pendingActualEnds []uint64
-	contentEnds       []uint64
-	actualCounts      []uint64
+	// signature waits until events covering its stream_bytes cursor are noted.
+	notedBytes        uint64
+	pendingCounts     []pendingTokenCount
 	signedTokens      uint64
-	pendingChunkCheck []pendingChunkCount
+	pendingEventCheck []pendingEventCount
+	windowEventStart  int // index into group/eventCounts at last verified sig
 }
 
 type pendingTokenCount struct {
 	at, claimed uint64
 }
 
-type pendingChunkCount struct {
+type pendingEventCount struct {
 	at      uint64
 	claimed []uint64
-}
-
-// chunkMark is one chunk the frame cursor closed, and the timestamp that
-// entered its hash.
-type chunkMark struct {
-	at        uint64
-	timestamp int64
 }
 
 func chatFrameNow() int64 { return time.Now().UnixMilli() }
 
 type pendingFrameSig struct {
 	frame, at, tokens uint64
-	chunkCounts       []uint64
+	eventCounts       []uint64
 	sig               []byte
 }
 
@@ -320,35 +276,29 @@ type pendingFrameSig struct {
 // frame's bytes inflate as the next frames are read, so only a few wait.
 const maxPendingFrameSigs = 64
 
-// NewChatFrameVerifier starts the prefix hash the executor keeps. authorized
-// reports whether a recovered address may sign for the executor's slot; it is
-// called at most once, from Close.
+// NewChatFrameVerifier starts the event-hash chain the executor keeps.
+// authorized reports whether a recovered address may sign for the executor's
+// slot; it is called at most once, from Close.
 func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte, authorized func(string) bool) *ChatFrameVerifier {
 	return &ChatFrameVerifier{
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
 		authorized:  authorized,
-		chunk:       sha256.New(),
 		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
 
 // Frame records one received frame. tokenCount is the content-token count
-// the signature claims for the prefix streamBytes names. chunkTokenCounts
-// is the per-chunk claim for the same window; an empty signature carries
-// neither. timestampUnixMs closes the chunk streamBytes names and is part
-// of that chunk's hash.
-func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) {
+// the signature claims for the prefix streamBytes names. eventTokenCounts
+// is the per-event 0/1 claim for the same window; an empty signature carries
+// neither. timestampUnixMs is transport metadata and is not attested.
+func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, eventTokenCounts []uint64) {
 	v.check.Frames++
 	if len(sig) != 0 && v.check.Invalid == "" {
-		// Checked before queueing, so a signature waiting for its bytes holds at
-		// most CompactSignatureSize of them.
 		if len(sig) != signing.CompactSignatureSize {
 			v.fail("frame %d: its signature is %d bytes, not %d", v.check.Frames, len(sig), signing.CompactSignatureSize)
 			return
 		}
-		// Each signature covers new bytes. This also bounds the verification work
-		// on a stream by its size.
 		if streamBytes <= v.lastAt || streamBytes < v.streamBytes {
 			v.fail("frame %d: its signature covers %d bytes, behind the stream", v.check.Frames, streamBytes)
 			return
@@ -362,83 +312,22 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 			frame:       v.check.Frames,
 			at:          streamBytes,
 			tokens:      tokenCount,
-			chunkCounts: copyUint64(chunkTokenCounts),
+			eventCounts: copyUint64(eventTokenCounts),
 			sig:         sig,
 		})
-	}
-	if streamBytes > 0 {
-		v.noteChunkEnd(streamBytes, timestampUnixMs)
-	}
-}
-
-// noteChunkEnd closes the uncompressed chunk that ends at. A frame whose
-// cursor does not move, such as a trailer with no new bytes, adds nothing.
-// The signature, when this frame has one, is queued before this runs so a
-// chunk that has already arrived is checked immediately.
-func (v *ChatFrameVerifier) noteChunkEnd(at uint64, timestampUnixMs int64) {
-	if v == nil || at == 0 || v.check.Invalid != "" {
-		return
-	}
-	last := v.streamBytes
-	if n := len(v.chunkEnds); n > 0 {
-		last = v.chunkEnds[n-1].at
-	}
-	if at < last {
-		v.fail("frame %d: its chunk ends at %d, behind the stream", v.check.Frames, at)
-		return
-	}
-	if at == last {
-		return
-	}
-	v.chunkEnds = append(v.chunkEnds, chunkMark{at: at, timestamp: timestampUnixMs})
-	if at == v.streamBytes {
-		v.finishChunk(timestampUnixMs)
-		v.chunkEnds = v.chunkEnds[:len(v.chunkEnds)-1]
 		v.checkReached()
 	}
 }
 
-func (v *ChatFrameVerifier) finishChunk(timestampUnixMs int64) {
-	if v.chunkOpen == 0 {
+// Write advances the uncompressed byte cursor. Event hashes come from
+// NoteEvent. A pending signature verifies once both the cursor and noted
+// events cover its stream_bytes.
+func (v *ChatFrameVerifier) Write(p []byte) {
+	if v == nil || len(p) == 0 || v.check.Invalid != "" {
 		return
 	}
-	v.chunk.Write(binary.BigEndian.AppendUint64(nil, uint64(timestampUnixMs)))
-	v.group = append(v.group, append([]byte(nil), v.chunk.Sum(nil)...))
-	v.pendingActualEnds = append(v.pendingActualEnds, v.streamBytes)
-	v.chunk = sha256.New()
-	v.chunkOpen = 0
-}
-
-// Write folds decompressed stream bytes into the prefix hash, stopping at
-// each byte a pending signature names. It does not parse the events. The
-// reader that already has a finished event reports it with NoteEvent, and the
-// token count is compared once those events cover the signature's prefix.
-func (v *ChatFrameVerifier) Write(p []byte) {
-	v.absorb(p)
-}
-
-func (v *ChatFrameVerifier) absorb(p []byte) {
-	for len(p) > 0 && v.check.Invalid == "" {
-		take := len(p)
-		if len(v.chunkEnds) > 0 && v.chunkEnds[0].at > v.streamBytes {
-			remain := v.chunkEnds[0].at - v.streamBytes
-			if remain < uint64(take) {
-				take = int(remain)
-			}
-		}
-		if take == 0 {
-			return
-		}
-		v.chunk.Write(p[:take])
-		v.chunkOpen += uint64(take)
-		v.streamBytes += uint64(take)
-		p = p[take:]
-		if len(v.chunkEnds) > 0 && v.streamBytes == v.chunkEnds[0].at {
-			v.finishChunk(v.chunkEnds[0].timestamp)
-			v.chunkEnds = v.chunkEnds[1:]
-			v.checkReached()
-		}
-	}
+	v.streamBytes += uint64(len(p))
+	v.checkReached()
 }
 
 // maxChatFrameEventScan is the unfinished-event size where the executor stops
@@ -449,9 +338,9 @@ func (v *ChatFrameVerifier) absorb(p []byte) {
 const maxChatFrameEventScan = 1 << 20
 
 // NoteEvent classifies one finished SSE event with the same predicate the
-// executor used to schedule it. Write has already hashed these bytes. A line
-// longer than the executor's scan cap is still classified: the reader already
-// has the finished event.
+// executor used, hashes it into the attestation chain, and records its 0/1
+// content count. A line longer than the executor's scan cap is still
+// classified: the reader already has the finished event.
 func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 	if v == nil || len(ev) == 0 {
 		return
@@ -464,43 +353,32 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 	if sc.failed {
 		v.sawError = true
 	}
+	var count uint64
 	if sc.kind == sseContent {
 		v.contentTokens++
-		v.contentEnds = append(v.contentEnds, v.notedBytes)
+		count = 1
 	}
+	v.group = append(v.group, types.ChatFrameEventHash(ev))
+	v.eventCounts = append(v.eventCounts, count)
 	// [DONE] with no finish_reason is a bad close. An error object is its
 	// own close, so that stream is not this fault.
 	if sc.done && !v.sawFinishReason && !v.sawError {
 		v.check.DoneWithoutFinish = true
 	}
-	v.settleActualCounts()
 	v.settleCounts()
-	v.settleChunkCounts()
+	v.settleEventCounts()
+	v.checkReached()
 }
 
-func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, at uint64, chunkCounts []uint64) {
+func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, at uint64, eventCounts []uint64) {
 	v.check.TokenCounts = append(v.check.TokenCounts, claimed)
 	if v.check.TokenCountMismatch {
 		return
 	}
 	v.pendingCounts = append(v.pendingCounts, pendingTokenCount{at: at, claimed: claimed})
-	v.pendingChunkCheck = append(v.pendingChunkCheck, pendingChunkCount{at: at, claimed: copyUint64(chunkCounts)})
-	v.settleActualCounts()
+	v.pendingEventCheck = append(v.pendingEventCheck, pendingEventCount{at: at, claimed: copyUint64(eventCounts)})
 	v.settleCounts()
-	v.settleChunkCounts()
-}
-
-func (v *ChatFrameVerifier) settleActualCounts() {
-	for len(v.pendingActualEnds) > 0 && v.notedBytes >= v.pendingActualEnds[0] {
-		at := v.pendingActualEnds[0]
-		v.pendingActualEnds = v.pendingActualEnds[1:]
-		var n uint64
-		for len(v.contentEnds) > 0 && v.contentEnds[0] <= at {
-			v.contentEnds = v.contentEnds[1:]
-			n++
-		}
-		v.actualCounts = append(v.actualCounts, n)
-	}
+	v.settleEventCounts()
 }
 
 func (v *ChatFrameVerifier) settleCounts() {
@@ -512,34 +390,34 @@ func (v *ChatFrameVerifier) settleCounts() {
 		v.check.TokenCountMismatch = c.claimed != v.contentTokens
 		if v.check.TokenCountMismatch {
 			v.pendingCounts = nil
-			v.pendingChunkCheck = nil
+			v.pendingEventCheck = nil
 			return
 		}
 	}
 }
 
-func (v *ChatFrameVerifier) settleChunkCounts() {
+func (v *ChatFrameVerifier) settleEventCounts() {
 	if v.check.TokenCountMismatch {
 		return
 	}
-	v.settleActualCounts()
-	for len(v.pendingChunkCheck) > 0 && v.notedBytes >= v.pendingChunkCheck[0].at {
-		c := v.pendingChunkCheck[0]
-		if len(v.actualCounts) < len(c.claimed) {
+	for len(v.pendingEventCheck) > 0 && v.notedBytes >= v.pendingEventCheck[0].at {
+		c := v.pendingEventCheck[0]
+		need := v.windowEventStart + len(c.claimed)
+		if len(v.eventCounts) < need {
 			return
 		}
-		v.pendingChunkCheck = v.pendingChunkCheck[1:]
-		actual := v.actualCounts[:len(c.claimed)]
-		v.actualCounts = v.actualCounts[len(c.claimed):]
+		v.pendingEventCheck = v.pendingEventCheck[1:]
+		actual := v.eventCounts[v.windowEventStart:need]
 		for i := range c.claimed {
 			if c.claimed[i] != actual[i] {
 				v.check.ContentTokens = v.contentTokens
 				v.check.TokenCountMismatch = true
 				v.pendingCounts = nil
-				v.pendingChunkCheck = nil
+				v.pendingEventCheck = nil
 				return
 			}
 		}
+		v.windowEventStart = need
 	}
 }
 
@@ -553,9 +431,8 @@ func (v *ChatFrameVerifier) Close() {
 	// A trailing partial event is not a content token. The events NoteEvent
 	// already classified are the whole count.
 	v.notedBytes = v.streamBytes
-	v.settleActualCounts()
 	v.settleCounts()
-	v.settleChunkCounts()
+	v.settleEventCounts()
 	if len(v.pending) > 0 {
 		v.fail("the stream ended at %d bytes, before the %d a signature covers", v.streamBytes, v.pending[0].at)
 	}
@@ -575,16 +452,22 @@ func (v *ChatFrameVerifier) Close() {
 }
 
 func (v *ChatFrameVerifier) checkReached() {
-	for len(v.pending) > 0 && v.check.Invalid == "" && v.pending[0].at == v.streamBytes {
+	for len(v.pending) > 0 && v.check.Invalid == "" {
 		p := v.pending[0]
+		if p.at > v.streamBytes || v.notedBytes < p.at {
+			return
+		}
+		if len(v.group) < v.windowEventStart+len(p.eventCounts) {
+			return
+		}
 		v.pending = v.pending[1:]
 		v.verify(p)
 	}
 }
 
 func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
-	if len(v.group) == 0 {
-		v.fail("frame %d: it covers no chunk", p.frame)
+	if len(p.eventCounts) == 0 {
+		v.fail("frame %d: it covers no event", p.frame)
 		return
 	}
 	if p.tokens < v.signedTokens {
@@ -592,16 +475,13 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 		return
 	}
 	window := p.tokens - v.signedTokens
-	if len(p.chunkCounts) != len(v.group) {
-		v.fail("frame %d: %d chunk counts for %d chunks", p.frame, len(p.chunkCounts), len(v.group))
+	events := v.group[v.windowEventStart : v.windowEventStart+len(p.eventCounts)]
+	if sumUint64(p.eventCounts) != window {
+		v.fail("frame %d: event counts sum to %d, not window %d", p.frame, sumUint64(p.eventCounts), window)
 		return
 	}
-	if sumUint64(p.chunkCounts) != window {
-		v.fail("frame %d: chunk counts sum to %d, not window %d", p.frame, sumUint64(p.chunkCounts), window)
-		return
-	}
-	contentHash := types.ChatFrameCombine(v.prev, v.group)
-	preimage, err := chatFramePreimage(v.escrowID, v.inferenceID, contentHash, p.tokens, p.chunkCounts)
+	contentHash := types.ChatFrameCombine(v.prev, events)
+	preimage, err := chatFramePreimage(v.escrowID, v.inferenceID, contentHash, p.tokens, p.eventCounts)
 	if err != nil {
 		v.fail("%v", err)
 		return
@@ -630,8 +510,7 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	v.candidates = kept
 	v.verified++
 	v.prev = append([]byte(nil), contentHash...)
-	v.group = nil
-	v.noteVerifiedCount(p.tokens, p.at, p.chunkCounts)
+	v.noteVerifiedCount(p.tokens, p.at, p.eventCounts)
 	v.signedTokens = p.tokens
 }
 
@@ -790,63 +669,85 @@ func sseEventContentToken(event []byte) bool {
 	return classifySSE(event) == sseContent
 }
 
+// indexSSEEventEnd returns the end index (exclusive) of the first SSE event
+// in p, recognizing both LF and CRLF blank-line terminators.
+func indexSSEEventEnd(p []byte) int {
+	for i := 0; i < len(p); i++ {
+		if p[i] != '\n' {
+			continue
+		}
+		if i > 0 && p[i-1] == '\r' {
+			if i+2 < len(p) && p[i+1] == '\r' && p[i+2] == '\n' {
+				return i + 3
+			}
+			continue
+		}
+		if i+1 < len(p) && p[i+1] == '\n' {
+			return i + 2
+		}
+	}
+	return -1
+}
+
 // ContentTokens counts finished SSE events in p that the signature schedule
-// counts as content tokens. A trailing partial event is not a token. One
-// joined frame can carry several events, so the count is not the chunk count.
+// counts as content tokens. A trailing partial event is not a token.
 func ContentTokens(p []byte) int {
 	n := 0
 	for len(p) > 0 {
-		i := bytes.Index(p, []byte("\n\n"))
+		i := indexSSEEventEnd(p)
 		if i < 0 {
 			return n
 		}
-		if sseEventContentToken(p[:i+2]) {
+		if sseEventContentToken(p[:i]) {
 			n++
 		}
-		p = p[i+2:]
+		p = p[i:]
 	}
 	return n
 }
 
-// ChatFrameChunkCountEvidence opens one chunk against a signed per-chunk
-// count claim. Sibling chunks stay as 32-byte hashes. A checker rebuilds
-// content_hash, confirms sum(claimed counts) matches the signed window, and
-// shows the opened chunk's recount disagrees with claimedCounts[openIndex].
-type ChatFrameChunkCountEvidence struct {
+// ChatFrameEventCountEvidence opens one finished SSE event against a signed
+// per-event count claim. Sibling events stay as 32-byte hashes. A checker
+// rebuilds content_hash, confirms sum(claimed counts) matches the signed
+// window, and shows the opened event's recount disagrees with claimedCounts[i].
+type ChatFrameEventCountEvidence struct {
 	PrevContentHash  []byte
-	ChunkHashes      [][]byte
+	EventHashes      [][]byte
 	OpenIndex        int
-	OpenChunk        []byte
-	OpenTimestampMs  int64
+	OpenEvent        []byte
 	ClaimedCounts    []uint64
 	WindowTokenCount uint64 // sum of ClaimedCounts; the signature window
 }
 
-// ContentHash rebuilds the signed content hash by hashing the opened chunk
-// in place of ChunkHashes[OpenIndex].
-func (e ChatFrameChunkCountEvidence) ContentHash() ([]byte, error) {
-	if e.OpenIndex < 0 || e.OpenIndex >= len(e.ChunkHashes) {
-		return nil, fmt.Errorf("open index %d out of range for %d chunk hashes", e.OpenIndex, len(e.ChunkHashes))
+// ChatFrameChunkCountEvidence is a deprecated alias during the event-attest
+// migration; prefer ChatFrameEventCountEvidence.
+type ChatFrameChunkCountEvidence = ChatFrameEventCountEvidence
+
+// ContentHash rebuilds the signed content hash by hashing the opened event
+// in place of EventHashes[OpenIndex].
+func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
+	if e.OpenIndex < 0 || e.OpenIndex >= len(e.EventHashes) {
+		return nil, fmt.Errorf("open index %d out of range for %d event hashes", e.OpenIndex, len(e.EventHashes))
 	}
-	if len(e.ClaimedCounts) != len(e.ChunkHashes) {
-		return nil, fmt.Errorf("%d claimed counts for %d chunk hashes", len(e.ClaimedCounts), len(e.ChunkHashes))
+	if len(e.ClaimedCounts) != len(e.EventHashes) {
+		return nil, fmt.Errorf("%d claimed counts for %d event hashes", len(e.ClaimedCounts), len(e.EventHashes))
 	}
 	if sumUint64(e.ClaimedCounts) != e.WindowTokenCount {
 		return nil, fmt.Errorf("claimed counts sum to %d, not window %d", sumUint64(e.ClaimedCounts), e.WindowTokenCount)
 	}
-	hashes := make([][]byte, len(e.ChunkHashes))
-	copy(hashes, e.ChunkHashes)
-	hashes[e.OpenIndex] = types.ChatFrameChunkHash(e.OpenChunk, e.OpenTimestampMs)
+	hashes := make([][]byte, len(e.EventHashes))
+	copy(hashes, e.EventHashes)
+	hashes[e.OpenIndex] = types.ChatFrameEventHash(e.OpenEvent)
 	return types.ChatFrameCombine(e.PrevContentHash, hashes), nil
 }
 
-// CountMismatch reports whether the opened chunk's content-token recount
-// disagrees with the claimed count for that chunk.
-func (e ChatFrameChunkCountEvidence) CountMismatch() bool {
+// CountMismatch reports whether the opened event's content-token recount
+// disagrees with the claimed count for that event.
+func (e ChatFrameEventCountEvidence) CountMismatch() bool {
 	if e.OpenIndex < 0 || e.OpenIndex >= len(e.ClaimedCounts) {
 		return false
 	}
-	return uint64(ContentTokens(e.OpenChunk)) != e.ClaimedCounts[e.OpenIndex]
+	return uint64(ContentTokens(e.OpenEvent)) != e.ClaimedCounts[e.OpenIndex]
 }
 
 func sseEventTerminal(event []byte) bool {

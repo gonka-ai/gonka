@@ -6,9 +6,9 @@ import (
 	"hash"
 )
 
-// ChatFrameSeed is the digest that starts a chunk-hash chain. It binds the
+// ChatFrameSeed is the digest that starts an event-hash chain. It binds the
 // escrow, the inference, and the prompt. The first signature's content hash
-// is ChatFrameCombine of this seed and the chunk hashes it covers.
+// is ChatFrameCombine of this seed and the event hashes it covers.
 func ChatFrameSeed(escrowID string, inferenceID uint64, promptHash []byte) []byte {
 	h := sha256.New()
 	writeChatFramePrefixed(h, []byte(DomainChatFrame))
@@ -18,9 +18,17 @@ func ChatFrameSeed(escrowID string, inferenceID uint64, promptHash []byte) []byt
 	return h.Sum(nil)
 }
 
-// ChatFrameChunkHash is the digest of one uncompressed chunk closed at
-// timestampUnixMs. The timestamp is appended as 8 big-endian bytes, so a
-// signature over the chunk-hash chain covers when each chunk was closed.
+// ChatFrameEventHash is the digest of one finished SSE event (bytes through
+// its terminating blank line). Gzip frames are transport only; spills of an
+// unfinished event do not get their own hash — the full event is hashed once
+// when it completes.
+func ChatFrameEventHash(event []byte) []byte {
+	sum := sha256.Sum256(event)
+	return sum[:]
+}
+
+// ChatFrameChunkHash is retained for tests and older call sites that still
+// name a closed byte range. New attestation uses ChatFrameEventHash.
 func ChatFrameChunkHash(chunk []byte, timestampUnixMs int64) []byte {
 	h := sha256.New()
 	h.Write(chunk)
@@ -28,17 +36,16 @@ func ChatFrameChunkHash(chunk []byte, timestampUnixMs int64) []byte {
 	return h.Sum(nil)
 }
 
-// ChatFrameCombine binds a signature to every chunk since the previous
-// signature. prev is the previous content hash, or ChatFrameSeed for the
-// first signature. Each chunk hash is ChatFrameChunkHash of that chunk and
-// its timestamp. Each later signature chains to that content hash, so the
-// newest signature still covers the whole prefix. A proof opens one chunk
-// and carries the other chunks as these 32-byte hashes.
-func ChatFrameCombine(prev []byte, chunkHashes [][]byte) []byte {
+// ChatFrameCombine binds a signature to every finished SSE event since the
+// previous signature. prev is the previous content hash, or ChatFrameSeed for
+// the first signature. Each later signature chains to that content hash, so
+// the newest signature still covers the whole prefix. A proof opens one event
+// and carries the other events as these 32-byte hashes.
+func ChatFrameCombine(prev []byte, eventHashes [][]byte) []byte {
 	h := sha256.New()
 	writeChatFramePrefixed(h, prev)
-	for _, chunkHash := range chunkHashes {
-		writeChatFramePrefixed(h, chunkHash)
+	for _, eventHash := range eventHashes {
+		writeChatFramePrefixed(h, eventHash)
 	}
 	return h.Sum(nil)
 }
