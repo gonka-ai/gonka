@@ -100,7 +100,8 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
 	check := step.Outcome.ChatFrames
 	signed := check.Signed > 0 || check.Invalid != ""
-	if !(signed && (check.Invalid != "" || check.TokenCountMismatch)) && !check.DoneWithoutFinish {
+	warnSignature := signed && (check.Invalid != "" || check.TokenCountMismatch)
+	if !warnSignature && !check.DoneWithoutFinish {
 		return
 	}
 	head := []any{

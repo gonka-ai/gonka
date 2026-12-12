@@ -53,10 +53,9 @@ func (w *outputWindow) add(at time.Time, n int) {
 	if w.origin.IsZero() {
 		w.origin = at
 	}
-	rel := int64(at.Sub(w.origin) / time.Second)
-	if rel < 0 {
-		rel = 0
-	}
+	// Relative to the origin, so a wall-clock step back cannot mis-bucket a token.
+	// A time before the origin (a clock step or a zero test clock) lands in second 0.
+	rel := max(int64(at.Sub(w.origin)/time.Second), 0)
 	index := int(rel % outputRateWindowSeconds)
 	if !w.slots[index].used || w.slots[index].second != rel {
 		w.slots[index] = outputSlot{second: rel, count: n, used: true}
