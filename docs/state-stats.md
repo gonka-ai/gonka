@@ -1,11 +1,11 @@
 # Inspecting committed state size (`inferenced state-stats`)
 
 `state-stats` is an offline analysis command that answers two questions about a
-node's on-disk state:
+node's committed state:
 
-1. Which module store consumes the most space?
-2. Within the `inference` module, which prefix (feature) consumes the most
-   space, and which of those are legacy / cleanup candidates?
+1. Which module store has the largest total key and value size?
+2. Which inference prefixes account for the most bytes, and which are legacy
+   cleanup candidates?
 
 It was added for issue #1223 ("clean up the state") so we can drive cleanup
 decisions from measured data instead of guessing.
@@ -18,8 +18,18 @@ summing key and value bytes. For the `inference` store it additionally
 attributes every key to a named prefix using
 `x/inference/types.StatePrefixCatalog`, and flags prefixes marked `legacy`.
 
-Because it opens the database exclusively, **the node must be stopped** (or run
-it against a restored snapshot copy).
+Stop the node or use a consistent copy of its complete `data/application.db`
+directory beneath the supplied home. Include the `LOCK` file in a GoLevelDB copy. Native
+Pebble checkpoints can be read directly. The command reads
+committed IAVL trees directly, including at historical heights, without
+building a fast-node index. The reported bytes measure one height's logical
+keys and values. Database files also contain indexes, retained versions,
+and storage-engine overhead.
+
+The command reads the database backend from `app-db-backend` in
+`config/app.toml`, falling back to `db_backend` in `config/config.toml` and
+then to `goleveldb`. For a data-only copy using another backend, set
+`--app-db-backend` explicitly.
 
 ## Usage
 
@@ -27,7 +37,7 @@ it against a restored snapshot copy).
 # Stop the node first, then:
 inferenced state-stats --home /path/to/node/home
 
-# Inspect a specific committed height:
+# Inspect a retained committed height:
 inferenced state-stats --home /path/to/node/home --height 1234567
 
 # Only the 20 largest inference prefixes:
@@ -56,6 +66,8 @@ The known legacy prefixes were already cleared by earlier upgrade handlers:
 the `EpochGroupValidations` aggregate map in v0.2.11, and `TopMiner`, training
 state and the legacy PoC v2 prefixes in v0.2.12. Run
 `state-stats --legacy-only` on a snapshot to confirm those prefixes stay near
-zero. Large live prefixes are pruned gradually per block rather than in an
-upgrade handler (#1499, #1793, #1929); use the full breakdown to decide whether
-any other prefix warrants its own cleanup task.
+zero. Use the full breakdown to see data targeted by the separate gradual pruning
+PRs, including the older developer statistics in #1793. The five-epoch window
+in #1499 covers reward claims. Once older validation details are pruned, they
+will also disappear from list queries and individual lookups at the latest
+height.

@@ -1,30 +1,36 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"text/tabwriter"
 
 	"cosmossdk.io/log"
+	"cosmossdk.io/store/metrics"
+	"cosmossdk.io/store/rootmulti"
 	storetypes "cosmossdk.io/store/types"
 	dbm "github.com/cosmos/cosmos-db"
-	"github.com/cosmos/cosmos-sdk/server"
+	"github.com/cosmos/cosmos-sdk/client/flags"
+	gogotypes "github.com/cosmos/gogoproto/types"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 
-	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
-	"github.com/productscience/inference/app"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
 const (
+	flagStateStatsBackend    = "app-db-backend"
 	flagStateStatsHeight     = "height"
 	flagStateStatsTop        = "top"
 	flagStateStatsLegacyOnly = "legacy-only"
 )
 
-// prefixStat accumulates on-disk size for one logical group of keys.
+// prefixStat accumulates key and value bytes for one logical group of keys.
 type prefixStat struct {
 	name      string
 	legacy    bool
@@ -36,16 +42,11 @@ type prefixStat struct {
 
 func (s prefixStat) total() int64 { return s.keyBytes + s.valBytes }
 
-// StateStatsCommand reports how much committed state each module store — and,
-// within the inference module, each prefix — consumes on disk. It is an
-// offline analysis tool: it opens the node's application database directly,
-// loads the latest (or a given) height, and iterates the committed KV stores.
-//
-// Use it to answer "why is the state so big, and what can we safely remove":
-// the inference breakdown labels every prefix (see types.StatePrefixCatalog)
-// and flags the ones marked legacy, which are the cleanup candidates handled by
-// the v0.2.16 upgrade.
+// StateStatsCommand reports logical key and value sizes at a committed height.
 func StateStatsCommand() *cobra.Command {
+	var height int64
+	var top int
+	var legacyOnly bool
 	cmd := &cobra.Command{
 		Use:   "state-stats",
 		Short: "Report per-store and per-prefix committed state size (offline analysis)",
@@ -56,64 +57,28 @@ height (or --height), and iterates every module KV store reporting key count
 and byte size. For the inference module it additionally attributes each key to
 a named prefix and flags legacy prefixes that are cleanup candidates.
 
-The node must not be running (the database is opened exclusively). Run it
-against a stopped node's home directory or a restored snapshot.`,
+Run it against a stopped node or a restored snapshot containing
+data/application.db. The command opens the database read-only.`,
 		Args: cobra.NoArgs,
+		// The normal root hook initializes missing node configuration on disk.
+		// This offline command reads an existing database and its optional config.
+		PersistentPreRun: func(*cobra.Command, []string) {},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			serverCtx := server.GetServerContextFromCmd(cmd)
-
-			height, err := cmd.Flags().GetInt64(flagStateStatsHeight)
-			if err != nil {
-				return err
-			}
 			if height < 0 {
 				return fmt.Errorf("height must not be negative")
-			}
-			top, err := cmd.Flags().GetInt(flagStateStatsTop)
-			if err != nil {
-				return err
 			}
 			if top < 0 {
 				return fmt.Errorf("top must not be negative")
 			}
-			legacyOnly, err := cmd.Flags().GetBool(flagStateStatsLegacyOnly)
+			dataDir, backend, err := stateStatsDBOptions(cmd)
 			if err != nil {
 				return err
 			}
-
-			dataDir := filepath.Join(serverCtx.Config.RootDir, "data")
-			db, err := dbm.NewDB("application", server.GetAppDBBackend(serverCtx.Viper), dataDir)
+			storeStats, inferenceStats, err := readStateStats(dataDir, backend, height)
 			if err != nil {
-				return fmt.Errorf("open application db at %s: %w", dataDir, err)
+				return err
 			}
-			defer func() { _ = db.Close() }()
-
-			a, err := app.New(
-				log.NewNopLogger(),
-				db,
-				io.Discard,
-				height <= 0, // loadLatest when no explicit height requested
-				serverCtx.Viper,
-				[]wasmkeeper.Option{},
-				// Same options as node startup, so app.toml settings such as
-				// iavl-disable-fastnode apply. Without them IAVL may build and
-				// persist the fast-node index while loading the store.
-				server.DefaultBaseappOptions(serverCtx.Viper)...,
-			)
-			if err != nil {
-				return fmt.Errorf("instantiate app: %w", err)
-			}
-			if height > 0 {
-				if err := a.LoadHeight(height); err != nil {
-					return fmt.Errorf("load height %d: %w", height, err)
-				}
-			}
-
-			cms := a.CommitMultiStore()
 			out := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-
-			storeStats, inferenceStats := collectStateStats(cms, a.GetStoreKeys())
-
 			printStoreSummary(out, storeStats)
 			fmt.Fprintln(out)
 			printInferenceBreakdown(out, inferenceStats, top, legacyOnly)
@@ -121,15 +86,108 @@ against a stopped node's home directory or a restored snapshot.`,
 		},
 	}
 
-	cmd.Flags().Int64(flagStateStatsHeight, 0, "committed height to inspect (default: latest)")
-	cmd.Flags().Int(flagStateStatsTop, 0, "limit the inference breakdown to the N largest prefixes (default: all)")
-	cmd.Flags().Bool(flagStateStatsLegacyOnly, false, "only show legacy (cleanup-candidate) prefixes in the inference breakdown")
+	cmd.Flags().String(flagStateStatsBackend, "", "application database backend (default: node configuration, or goleveldb)")
+	cmd.Flags().Int64Var(&height, flagStateStatsHeight, 0, "committed height to inspect (default: latest)")
+	cmd.Flags().IntVar(&top, flagStateStatsTop, 0, "limit the inference breakdown to the N largest prefixes (default: all)")
+	cmd.Flags().BoolVar(&legacyOnly, flagStateStatsLegacyOnly, false, "only show legacy (cleanup-candidate) prefixes in the inference breakdown")
 	return cmd
+}
+
+// stateStatsDBOptions follows the SDK backend precedence without creating its
+// default config, genesis, or snapshot store in a data-only copy.
+func stateStatsDBOptions(cmd *cobra.Command) (string, dbm.BackendType, error) {
+	cfg := viper.New()
+	cfg.SetEnvPrefix(cmd.Root().Name())
+	cfg.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+	cfg.AutomaticEnv()
+	if err := cfg.BindPFlags(cmd.Flags()); err != nil {
+		return "", "", err
+	}
+	home := cfg.GetString(flags.FlagHome)
+	for _, name := range []string{"config.toml", "app.toml"} {
+		path := filepath.Join(home, "config", name)
+		cfg.SetConfigFile(path)
+		if err := cfg.MergeInConfig(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", "", fmt.Errorf("read %s: %w", path, err)
+		}
+	}
+	cfg.SetDefault("db_backend", string(dbm.GoLevelDBBackend))
+	backend := cfg.GetString(flagStateStatsBackend)
+	if backend == "" {
+		backend = cfg.GetString("db_backend")
+	}
+	return filepath.Join(home, "data"), dbm.BackendType(backend), nil
+}
+
+// Close the database before publishing totals. Closing a checkpoint verifies
+// that a writer did not open it during the scan.
+func readStateStats(dataDir string, backend dbm.BackendType, height int64) (stores, prefixes []prefixStat, err error) {
+	db, err := openStateStatsDB(dataDir, backend)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open %s: %w", filepath.Join(dataDir, "application.db"), err)
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+
+	cms, keys, err := loadStateStatsStores(db, height)
+	if err != nil {
+		return nil, nil, err
+	}
+	return collectStateStats(cms, keys)
+}
+
+func loadStateStatsStores(db dbm.DB, height int64) (*rootmulti.Store, []storetypes.StoreKey, error) {
+	if height == 0 {
+		// rootmulti.GetLatestVersion panics on DB and decoding errors.
+		raw, err := db.Get([]byte("s/latest"))
+		if err != nil {
+			return nil, nil, fmt.Errorf("read latest committed height: %w", err)
+		}
+		if len(raw) == 0 {
+			return nil, nil, fmt.Errorf("application database has no committed height")
+		}
+		if err := gogotypes.StdInt64Unmarshal(&height, raw); err != nil {
+			return nil, nil, fmt.Errorf("decode latest committed height: %w", err)
+		}
+		if height <= 0 {
+			return nil, nil, fmt.Errorf("invalid latest committed height %d", height)
+		}
+	}
+	cms := rootmulti.NewStore(db, log.NewNopLogger(), metrics.NewNoOpMetrics())
+	info, err := cms.GetCommitInfo(height)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read commit info for height %d: %w", height, err)
+	}
+
+	if info.Version != height || len(info.StoreInfos) == 0 {
+		return nil, nil, fmt.Errorf("invalid commit info for height %d", height)
+	}
+
+	// Use the store names at the requested height. An app constructed with
+	// today's module set need not match an older snapshot.
+	keys := make([]storetypes.StoreKey, 0, len(info.StoreInfos))
+	for _, store := range info.StoreInfos {
+		if store.Name == "" || cms.StoreKeysByName()[store.Name] != nil {
+			return nil, nil, fmt.Errorf("invalid store name %q at height %d", store.Name, height)
+		}
+		key := storetypes.NewKVStoreKey(store.Name)
+		cms.MountStoreWithDB(key, storetypes.StoreTypeIAVL, nil)
+		keys = append(keys, key)
+	}
+	// Always walk the committed trees. Loading a historical version with fast
+	// nodes enabled can rebuild the latest fast index from historical values.
+	cms.SetIAVLDisableFastNode(true)
+	cms.SetIAVLSyncPruning(true)
+	// A sequential scan visits each node once.
+	cms.SetIAVLCacheSize(0)
+	if err := cms.LoadVersion(height); err != nil {
+		return nil, nil, fmt.Errorf("load height %d: %w", height, err)
+	}
+	return cms, keys, nil
 }
 
 // collectStateStats iterates every committed KV store, returning the per-store
 // totals and, for the inference module, the per-prefix breakdown.
-func collectStateStats(cms storetypes.MultiStore, keys []storetypes.StoreKey) ([]prefixStat, []prefixStat) {
+func collectStateStats(cms storetypes.MultiStore, keys []storetypes.StoreKey) ([]prefixStat, []prefixStat, error) {
 	catalog := inferencetypes.StatePrefixCatalog()
 	inferenceBuckets := map[string]*prefixStat{}
 
@@ -156,7 +214,9 @@ func collectStateStats(cms storetypes.MultiStore, keys []storetypes.StoreKey) ([
 				addInferenceKey(inferenceBuckets, catalog, k, kLen, vLen)
 			}
 		}
-		_ = it.Close()
+		if err := errors.Join(it.Error(), it.Close()); err != nil {
+			return nil, nil, fmt.Errorf("scan store %s: %w", key.Name(), err)
+		}
 		storeStats = append(storeStats, st)
 	}
 
@@ -172,7 +232,7 @@ func collectStateStats(cms storetypes.MultiStore, keys []storetypes.StoreKey) ([
 		return inferenceStats[i].total() > inferenceStats[j].total()
 	})
 
-	return storeStats, inferenceStats
+	return storeStats, inferenceStats, nil
 }
 
 func addInferenceKey(buckets map[string]*prefixStat, catalog []inferencetypes.StatePrefix, key []byte, kLen, vLen int64) {

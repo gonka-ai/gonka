@@ -121,9 +121,8 @@ func StatePrefixCatalog() []StatePrefix {
 
 		// Developer inference statistics indexes. String literals mirror the
 		// constants in keeper/developer_stats_store.go (referenced here directly
-		// to avoid a types->keeper import cycle). These indexes are written per
-		// inference and are NOT pruned, so they dominate state size on busy
-		// chains; keep them labeled so state-stats attributes them precisely.
+		// to avoid a types->keeper import cycle). Keep these historical indexes
+		// separate so the full report can track their gradual cleanup.
 		{Name: "DeveloperStatsByInference", Bytes: []byte("stats/developers/inference")},
 		{Name: "DeveloperStatsByEpoch", Bytes: []byte("stats/developers/epoch")},
 		{Name: "DeveloperStatsByTime", Bytes: []byte("stats/developers/time")},
