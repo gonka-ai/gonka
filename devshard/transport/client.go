@@ -692,13 +692,23 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 	received := completionapi.NewReceivedResponseHasher()
 	defer func() { result.ReceivedResponseHashes = received.Sums() }()
 	notifier, _ := r.(interface{ NoteEvent([]byte) })
+	if check, ok := r.(interface{ hasVerifier() bool }); ok && !check.hasVerifier() {
+		notifier = nil
+	}
 	var event []byte
 
 	for {
 		raw, readErr := readBoundedSSELine(br, maxLine)
 		if len(raw) > 0 {
 			streamBytes += int64(len(raw))
-			event = append(event, raw...)
+			if notifier != nil {
+				if len(event)+len(raw) > maxLine {
+					event = nil
+					logging.Warn("sse_event_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxLine)
+					return &result, fmt.Errorf("%w: multi-line event exceeds %d byte limit", ErrSSEEventTooLarge, maxLine)
+				}
+				event = append(event, raw...)
+			}
 			line := string(bytes.TrimRight(raw, "\r\n"))
 			// Handled before the bound: the line arrived whole.
 			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
@@ -1021,6 +1031,10 @@ func (cr *countingReader) NoteEvent(ev []byte) {
 	if cr.frames != nil {
 		cr.frames.NoteEvent(ev)
 	}
+}
+
+func (cr *countingReader) hasVerifier() bool {
+	return cr != nil && cr.frames != nil
 }
 
 func truncate(s string, n int) string {

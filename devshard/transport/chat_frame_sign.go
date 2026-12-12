@@ -259,20 +259,9 @@ type ChatFrameVerifier struct {
 	sawError        bool
 	// notedBytes is how much of the stream NoteEvent has classified. A
 	// signature waits until events covering its stream_bytes cursor are noted.
-	notedBytes        uint64
-	pendingCounts     []pendingTokenCount
-	signedTokens      uint64
-	pendingEventCheck []pendingEventCount
-	windowEventStart  int // index into group/eventCounts at last verified sig
-}
-
-type pendingTokenCount struct {
-	at, claimed uint64
-}
-
-type pendingEventCount struct {
-	at      uint64
-	claimed []uint64
+	notedBytes            uint64
+	signedTokens          uint64
+	eventWindowOverflowed bool
 }
 
 func chatFrameNow() int64 { return time.Now().UnixMilli() }
@@ -283,9 +272,16 @@ type pendingFrameSig struct {
 	sig               []byte
 }
 
-// maxPendingFrameSigs bounds signatures the reader has not reached yet. A
-// frame's bytes inflate as the next frames are read, so only a few wait.
-const maxPendingFrameSigs = 64
+const (
+	// maxPendingFrameSigs bounds signatures the reader has not reached yet. A
+	// frame's bytes inflate as the next frames are read, so only a few wait.
+	maxPendingFrameSigs = 64
+	// maxEventsPerSig bounds the per-event counts carried by one signature and
+	// the unverified event hashes retained between signatures. It accommodates
+	// MaxChatFrameSignEvery (4096) content tokens plus ample non-content role,
+	// comment, protocol, and finish events in a single window.
+	maxEventsPerSig = MaxChatFrameSignEvery * 4
+)
 
 // NewChatFrameVerifier starts the event-hash chain the executor keeps.
 // authorized reports whether a recovered address may sign for the executor's
@@ -324,6 +320,18 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 			v.fail("frame %d: its signature covers %d bytes, behind the stream", v.check.Frames, streamBytes)
 			return
 		}
+		if len(eventTokenCounts) == 0 {
+			v.fail("frame %d: it covers no event", v.check.Frames)
+			return
+		}
+		if len(eventTokenCounts) > maxEventsPerSig {
+			v.fail("frame %d: its %d event counts exceed limit %d", v.check.Frames, len(eventTokenCounts), maxEventsPerSig)
+			return
+		}
+		if v.eventWindowOverflowed {
+			v.fail("frame %d: more than %d events before signature", v.check.Frames, maxEventsPerSig)
+			return
+		}
 		v.lastAt = streamBytes
 		if len(v.pending) >= maxPendingFrameSigs {
 			v.fail("frame %d: more than %d signatures ahead of the stream", v.check.Frames, maxPendingFrameSigs)
@@ -334,7 +342,7 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 			at:          streamBytes,
 			tokens:      tokenCount,
 			eventCounts: copyUint64(eventTokenCounts),
-			sig:         sig,
+			sig:         append([]byte(nil), sig...),
 		})
 		v.checkReached()
 	}
@@ -379,67 +387,64 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 		v.contentTokens++
 		count = 1
 	}
-	v.group = append(v.group, types.ChatFrameEventHash(ev))
-	v.eventCounts = append(v.eventCounts, count)
 	// [DONE] with no finish_reason is a bad close. An error object is its
 	// own close, so that stream is not this fault.
 	if sc.done && !v.sawFinishReason && !v.sawError {
 		v.check.DoneWithoutFinish = true
 	}
-	v.settleCounts()
-	v.settleEventCounts()
+	if v.check.Invalid != "" {
+		return
+	}
+	if !v.eventWindowOverflowed {
+		if len(v.group) >= maxEventsPerSig {
+			v.eventWindowOverflowed = true
+			v.group = nil
+			v.eventCounts = nil
+			if len(v.pending) > 0 {
+				v.fail("more than %d events before pending signature", maxEventsPerSig)
+				return
+			}
+		} else {
+			v.group = append(v.group, types.ChatFrameEventHash(ev))
+			v.eventCounts = append(v.eventCounts, count)
+		}
+	}
 	v.checkReached()
 }
 
-func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, at uint64, eventCounts []uint64) {
+func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, claimedEvents, actualEvents []uint64) {
 	v.check.TokenCounts = append(v.check.TokenCounts, claimed)
 	if v.check.TokenCountMismatch {
 		return
 	}
-	v.pendingCounts = append(v.pendingCounts, pendingTokenCount{at: at, claimed: claimed})
-	v.pendingEventCheck = append(v.pendingEventCheck, pendingEventCount{at: at, claimed: copyUint64(eventCounts)})
-	v.settleCounts()
-	v.settleEventCounts()
-}
-
-func (v *ChatFrameVerifier) settleCounts() {
-	for len(v.pendingCounts) > 0 && v.notedBytes >= v.pendingCounts[0].at {
-		c := v.pendingCounts[0]
-		v.pendingCounts = v.pendingCounts[1:]
-		v.check.TokenCount = c.claimed
-		v.check.ContentTokens = v.contentTokens
-		v.check.TokenCountMismatch = c.claimed != v.contentTokens
-		if v.check.TokenCountMismatch {
-			v.pendingCounts = nil
-			v.pendingEventCheck = nil
-			return
-		}
-	}
-}
-
-func (v *ChatFrameVerifier) settleEventCounts() {
-	if v.check.TokenCountMismatch {
+	v.check.TokenCount = claimed
+	v.check.ContentTokens = v.contentTokens
+	if claimed != v.contentTokens {
+		v.check.TokenCountMismatch = true
 		return
 	}
-	for len(v.pendingEventCheck) > 0 && v.notedBytes >= v.pendingEventCheck[0].at {
-		c := v.pendingEventCheck[0]
-		need := v.windowEventStart + len(c.claimed)
-		if len(v.eventCounts) < need {
+	for i := range claimedEvents {
+		if claimedEvents[i] != actualEvents[i] {
+			v.check.TokenCountMismatch = true
 			return
 		}
-		v.pendingEventCheck = v.pendingEventCheck[1:]
-		actual := v.eventCounts[v.windowEventStart:need]
-		for i := range c.claimed {
-			if c.claimed[i] != actual[i] {
-				v.check.ContentTokens = v.contentTokens
-				v.check.TokenCountMismatch = true
-				v.pendingCounts = nil
-				v.pendingEventCheck = nil
-				return
-			}
-		}
-		v.windowEventStart = need
 	}
+}
+
+func (v *ChatFrameVerifier) discardConsumedEvents(n int) {
+	if n <= 0 {
+		return
+	}
+	if n >= len(v.group) {
+		v.group = nil
+		v.eventCounts = nil
+		return
+	}
+	rem := copy(v.group, v.group[n:])
+	clear(v.group[rem:])
+	v.group = v.group[:rem]
+	remCounts := copy(v.eventCounts, v.eventCounts[n:])
+	v.eventCounts = v.eventCounts[:remCounts]
 }
 
 // Close reports a signature whose bytes never arrived, and whether the key
@@ -461,8 +466,6 @@ func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
 	// A trailing partial event is not a content token. The events NoteEvent
 	// already classified are the whole count.
 	v.notedBytes = v.streamBytes
-	v.settleCounts()
-	v.settleEventCounts()
 	if len(v.pending) > 0 {
 		v.fail("the stream ended at %d bytes, before the %d a signature covers", v.streamBytes, v.pending[0].at)
 	}
@@ -498,14 +501,22 @@ func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
 
 func (v *ChatFrameVerifier) checkReached() {
 	for len(v.pending) > 0 && v.check.Invalid == "" {
+		if v.eventWindowOverflowed {
+			v.fail("frame %d: more than %d events before signature", v.pending[0].frame, maxEventsPerSig)
+			return
+		}
 		p := v.pending[0]
 		if p.at > v.streamBytes || v.notedBytes < p.at {
 			return
 		}
-		if len(v.group) < v.windowEventStart+len(p.eventCounts) {
+		if len(v.group) < len(p.eventCounts) {
 			return
 		}
+		v.pending[0] = pendingFrameSig{}
 		v.pending = v.pending[1:]
+		if len(v.pending) == 0 {
+			v.pending = nil
+		}
 		v.verify(p)
 	}
 }
@@ -520,7 +531,8 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 		return
 	}
 	window := p.tokens - v.signedTokens
-	events := v.group[v.windowEventStart : v.windowEventStart+len(p.eventCounts)]
+	n := len(p.eventCounts)
+	events := v.group[:n]
 	sum, ok := sumUint64Checked(p.eventCounts)
 	if !ok {
 		v.fail("frame %d: event counts overflow uint64", p.frame)
@@ -560,7 +572,8 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	v.candidates = kept
 	v.verified++
 	v.prev = append([]byte(nil), contentHash...)
-	v.noteVerifiedCount(p.tokens, p.at, p.eventCounts)
+	v.noteVerifiedCount(p.tokens, p.eventCounts, v.eventCounts[:n])
+	v.discardConsumedEvents(n)
 	v.signedTokens = p.tokens
 }
 
@@ -569,6 +582,8 @@ func (v *ChatFrameVerifier) fail(format string, args ...any) {
 		v.check.Invalid = fmt.Sprintf(format, args...)
 	}
 	v.pending = nil
+	v.group = nil
+	v.eventCounts = nil
 }
 
 // Check is the result. Signed is counted once Close has identified the
