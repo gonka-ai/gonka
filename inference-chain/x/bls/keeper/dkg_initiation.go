@@ -579,6 +579,7 @@ func (k Keeper) CheckAndRecordDealerPartAttempt(ctx sdk.Context, msg *types.MsgS
 	if participantIndex == -1 {
 		return sdkerrors.ErrUnauthorized.Wrapf("creator %s is not a participant in epoch %d", msg.Creator, msg.EpochId)
 	}
+	types.CacheEpochBase(ctx, epochBLSData)
 
 	alreadySubmitted, err := k.HasSubmittedDealerPart(ctx, msg.EpochId, &epochBLSData, participantIndex)
 	if err != nil {
@@ -707,6 +708,7 @@ func (k Keeper) CheckAndRecordVerificationVectorAttempt(ctx sdk.Context, msg *ty
 	if participantIndex == -1 {
 		return sdkerrors.ErrUnauthorized.Wrapf("creator %s is not a participant in epoch %d", msg.Creator, msg.EpochId)
 	}
+	types.CacheEpochBase(ctx, epochBLSData)
 
 	alreadySubmitted, err := k.HasSubmittedVerificationVector(ctx, msg.EpochId, &epochBLSData, participantIndex)
 	if err != nil {

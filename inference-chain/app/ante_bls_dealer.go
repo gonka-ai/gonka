@@ -51,12 +51,26 @@ func (d BlsDealerAttemptDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simula
 	}
 
 	recordAttempt := shouldRecordDealerAttempt(ctx)
+	if mayCarryDKGMsg(tx) {
+		ctx = blstypes.WithEpochBaseCache(ctx)
+	}
 	for _, msg := range tx.GetMsgs() {
 		if err := d.checkMessage(ctx, msg, recordAttempt); err != nil {
 			return ctx, err
 		}
 	}
 	return next(ctx, tx, simulate)
+}
+
+// mayCarryDKGMsg reports whether tx may hold a dealer part or verification vector.
+func mayCarryDKGMsg(tx sdk.Tx) bool {
+	for _, msg := range tx.GetMsgs() {
+		switch msg.(type) {
+		case *blstypes.MsgSubmitDealerPart, *blstypes.MsgSubmitVerificationVector, *authz.MsgExec:
+			return true
+		}
+	}
+	return false
 }
 
 func (d BlsDealerAttemptDecorator) checkMessage(ctx sdk.Context, msg sdk.Msg, recordAttempt bool) error {
