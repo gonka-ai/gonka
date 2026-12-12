@@ -22,9 +22,14 @@ func (ms msgServer) SubmitDealerPart(goCtx context.Context, msg *types.MsgSubmit
 
 	// Phase, deadline, and the participant list live on the base record.
 	// Dealer parts, verifications, and complaints stay unread.
-	epochBLSData, err := ms.GetEpochBLSDataBase(ctx, msg.EpochId)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get epoch %d BLS data: %w", msg.EpochId, err)
+	// The ante decorator already read it for this tx; reuse that read.
+	epochBLSData, cached := types.TakeEpochBase(ctx, msg.EpochId)
+	if !cached {
+		var err error
+		epochBLSData, err = ms.GetEpochBLSDataBase(ctx, msg.EpochId)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get epoch %d BLS data: %w", msg.EpochId, err)
+		}
 	}
 
 	// Check if DKG is in dealing phase
