@@ -282,7 +282,28 @@ const (
 	// MaxChatFrameSignEvery (4096) content tokens plus ample non-content role,
 	// comment, protocol, and finish events in a single window.
 	maxEventsPerSig = MaxChatFrameSignEvery * 4
+	// chatFrameSigInitialSlack allows a small initial burst of signatures
+	// (receipt, first event, error, tail) before the byte-rate cadence cap
+	// applies.
+	chatFrameSigInitialSlack = 4
+	// chatFrameSigMinBytesPerSig bounds steady-state signature cadence to at
+	// most one signature per 512 uncompressed bytes beyond the initial slack.
+	chatFrameSigMinBytesPerSig = 512
+	// maxVerifiedChatFrameSigs bounds total verified signatures per stream.
+	maxVerifiedChatFrameSigs = 4096
 )
+
+func (v *ChatFrameVerifier) checkSigBudget(frame, next, streamBytes uint64) bool {
+	if next > maxVerifiedChatFrameSigs {
+		v.fail("frame %d: more than %d signatures on stream", frame, maxVerifiedChatFrameSigs)
+		return false
+	}
+	if next > chatFrameSigInitialSlack+streamBytes/chatFrameSigMinBytesPerSig {
+		v.fail("frame %d: signature cadence exceeds budget (%d sigs for %d bytes)", frame, next, streamBytes)
+		return false
+	}
+	return true
+}
 
 // NewChatFrameVerifier starts the event-hash chain the executor keeps.
 // authorized reports whether a recovered address may sign for the executor's
@@ -331,6 +352,9 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 		}
 		if v.eventWindowOverflowed {
 			v.fail("frame %d: more than %d events before signature", v.check.Frames, maxEventsPerSig)
+			return
+		}
+		if !v.checkSigBudget(v.check.Frames, v.verified+uint64(len(v.pending))+1, streamBytes) {
 			return
 		}
 		v.lastAt = streamBytes
@@ -523,6 +547,9 @@ func (v *ChatFrameVerifier) checkReached() {
 }
 
 func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
+	if !v.checkSigBudget(p.frame, v.verified+1, p.at) {
+		return
+	}
 	if len(p.eventCounts) == 0 {
 		v.fail("frame %d: it covers no event", p.frame)
 		return

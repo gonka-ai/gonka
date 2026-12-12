@@ -10,6 +10,22 @@ import (
 // attemptFinishFields is the widest a finish line gets: the fixed head, every delivery field, and every mark.
 const attemptFinishFields = 68
 
+// maxLoggedChatFrameTokenCounts caps chat_frame_token_counts in structured logs
+// via a head/tail sample (first 32 + last 32 entries) while chat_frames_signed
+// retains the total.
+const maxLoggedChatFrameTokenCounts = 64
+
+func boundedTokenCounts(counts []uint64) []uint64 {
+	if len(counts) <= maxLoggedChatFrameTokenCounts {
+		return counts
+	}
+	half := maxLoggedChatFrameTokenCounts / 2
+	sample := make([]uint64, 0, maxLoggedChatFrameTokenCounts)
+	sample = append(sample, counts[:half]...)
+	sample = append(sample, counts[len(counts)-half:]...)
+	return sample
+}
+
 func renderRaceStep(lines logSink, step *engine.RaceStep) {
 	switch step.Kind {
 	case engine.RaceStepNonceCommitted:
@@ -92,7 +108,7 @@ func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
 		fields := append(append([]any{}, head...),
 			logkey.ChatFrames, check.Frames,
 			logkey.ChatFramesSigned, check.Signed,
-			logkey.ChatFrameTokenCounts, check.TokenCounts,
+			logkey.ChatFrameTokenCounts, boundedTokenCounts(check.TokenCounts),
 			logkey.Error, check.Invalid)
 		lines.Warn("chat_frame_signature_invalid", fields...)
 	}
@@ -153,7 +169,7 @@ func appendAttemptDeliveryFields(fields []any, outcome *engine.AttemptOutcome) [
 	}
 	fields = append(fields, logkey.ChatFrames, outcome.ChatFrames.Frames, logkey.ChatFramesSigned, outcome.ChatFrames.Signed)
 	if len(outcome.ChatFrames.TokenCounts) > 0 {
-		fields = append(fields, logkey.ChatFrameTokenCounts, outcome.ChatFrames.TokenCounts)
+		fields = append(fields, logkey.ChatFrameTokenCounts, boundedTokenCounts(outcome.ChatFrames.TokenCounts))
 	}
 	fields = appendEmptyAnswerFields(fields, outcome)
 	if outcome.UpstreamStatus != 0 {

@@ -242,14 +242,13 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 			name:   "every content token signed",
 			join:   2,
 			every:  1,
-			tokens: 4,
+			tokens: 3,
 			want: []chunkWant{
 				{tokens: []string{"t1"}, signed: true, count: 1, absent: "t2"},
 				{tokens: []string{"t2"}, signed: true, count: 2, absent: "t3"},
-				{tokens: []string{"t3"}, signed: true, count: 3, absent: "t4"},
-				{tokens: []string{"t4"}, signed: true, count: 4},
-				// SignEvery=1 already closed t4, so [DONE] is its own signed frame.
-				{tokens: []string{}, done: true, signed: true, count: 4},
+				{tokens: []string{"t3"}, signed: true, count: 3},
+				// SignEvery=1 already closed t3, so [DONE] is its own signed frame.
+				{tokens: []string{}, done: true, signed: true, count: 3},
 			},
 		},
 		{
@@ -1653,7 +1652,7 @@ func TestChatFrameVerifier_AcceptsAWarmKey(t *testing.T) {
 
 func TestChatFrameVerifier_DetectsChangedBytes(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
-	body, frames := executorStream(t, &host.ChatFrameSchedule{SignEvery: 1}, signer, 12)
+	body, frames := executorStream(t, &host.ChatFrameSchedule{SignEvery: 5}, signer, 12)
 
 	// The same signatures over a stream that differs in one token.
 	tampered := strings.Replace(body, "tok7", "tok8", 1)

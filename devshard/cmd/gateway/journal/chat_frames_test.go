@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"reflect"
 	"testing"
 
 	"devshard/cmd/gateway/engine"
@@ -97,5 +98,146 @@ func TestChatFrameCheckWarnings(t *testing.T) {
 	renderAttemptFinished(noOutcome, &engine.RaceStep{HasOutcome: false})
 	if len(noOutcome.warnings) != 0 {
 		t.Fatalf("warnings = %+v, want none when the attempt has no outcome", noOutcome.warnings)
+	}
+}
+
+type chatFrameLines struct {
+	infos    []warningLine
+	warnings []warningLine
+}
+
+func (r *chatFrameLines) Info(msg string, keyvals ...any) {
+	r.infos = append(r.infos, warningLine{msg: msg, fields: keyvals})
+}
+
+func (r *chatFrameLines) Warn(msg string, keyvals ...any) {
+	r.warnings = append(r.warnings, warningLine{msg: msg, fields: keyvals})
+}
+
+func (*chatFrameLines) Error(string, ...any) {}
+
+func (r *chatFrameLines) findInfo(msg string) (warningLine, bool) {
+	for _, line := range r.infos {
+		if line.msg == msg {
+			return line, true
+		}
+	}
+	return warningLine{}, false
+}
+
+func (r *chatFrameLines) findWarn(msg string) (warningLine, bool) {
+	for _, line := range r.warnings {
+		if line.msg == msg {
+			return line, true
+		}
+	}
+	return warningLine{}, false
+}
+
+func TestChatFrameTokenCountsLogIsCappedAt64(t *testing.T) {
+	t.Run("length 200 renders 64-entry head/tail sample on finish and invalid warning", func(t *testing.T) {
+		counts := make([]uint64, 200)
+		for i := range counts {
+			counts[i] = uint64(i + 1)
+		}
+		wantSample := make([]uint64, 0, 64)
+		for i := uint64(1); i <= 32; i++ {
+			wantSample = append(wantSample, i)
+		}
+		for i := uint64(169); i <= 200; i++ {
+			wantSample = append(wantSample, i)
+		}
+
+		step := engine.RaceStep{
+			Kind: engine.RaceStepAttemptFinished, HasOutcome: true,
+			RequestID: "request-1", EscrowID: "escrow-1", Nonce: 9, Participant: "host-1",
+			Outcome: engine.AttemptOutcome{ChatFrames: host.ChatFrameCheck{
+				Frames:      200,
+				Signed:      200,
+				Invalid:     "bad",
+				TokenCounts: counts,
+			}},
+		}
+		lines := &chatFrameLines{}
+		renderAttemptFinished(lines, &step)
+
+		finished, ok := lines.findInfo("attempt finished")
+		if !ok {
+			t.Fatal("missing attempt finished info log")
+		}
+		if got, _ := loggedValue(finished.fields, "chat_frames_signed"); got != uint64(200) {
+			t.Errorf("attempt finished chat_frames_signed = %v, want 200", got)
+		}
+		gotFinishCounts, ok := loggedValue(finished.fields, "chat_frame_token_counts")
+		if !ok {
+			t.Fatal("attempt finished missing chat_frame_token_counts")
+		}
+		finishSlice, ok := gotFinishCounts.([]uint64)
+		if !ok {
+			t.Fatalf("attempt finished chat_frame_token_counts type = %T, want []uint64", gotFinishCounts)
+		}
+		if len(finishSlice) != 64 || !reflect.DeepEqual(finishSlice, wantSample) {
+			t.Errorf("attempt finished chat_frame_token_counts = len %d (%v), want len 64 (%v)", len(finishSlice), finishSlice, wantSample)
+		}
+
+		invalid, ok := lines.findWarn("chat_frame_signature_invalid")
+		if !ok {
+			t.Fatal("missing chat_frame_signature_invalid warn log")
+		}
+		if got, _ := loggedValue(invalid.fields, "chat_frames_signed"); got != uint64(200) {
+			t.Errorf("chat_frame_signature_invalid chat_frames_signed = %v, want 200", got)
+		}
+		gotWarnCounts, ok := loggedValue(invalid.fields, "chat_frame_token_counts")
+		if !ok {
+			t.Fatal("chat_frame_signature_invalid missing chat_frame_token_counts")
+		}
+		warnSlice, ok := gotWarnCounts.([]uint64)
+		if !ok {
+			t.Fatalf("chat_frame_signature_invalid chat_frame_token_counts type = %T, want []uint64", gotWarnCounts)
+		}
+		if len(warnSlice) != 64 || !reflect.DeepEqual(warnSlice, wantSample) {
+			t.Errorf("chat_frame_signature_invalid chat_frame_token_counts = len %d (%v), want len 64 (%v)", len(warnSlice), warnSlice, wantSample)
+		}
+
+		if len(step.Outcome.ChatFrames.TokenCounts) != 200 || step.Outcome.ChatFrames.TokenCounts[32] != 33 {
+			t.Errorf("input TokenCounts was mutated: len=%d", len(step.Outcome.ChatFrames.TokenCounts))
+		}
+	})
+
+	for _, n := range []int{10, 64} {
+		t.Run("length_at_or_below_64_untouched", func(t *testing.T) {
+			counts := make([]uint64, n)
+			for i := range counts {
+				counts[i] = uint64(i + 1)
+			}
+			step := engine.RaceStep{
+				Kind: engine.RaceStepAttemptFinished, HasOutcome: true,
+				RequestID: "request-1", EscrowID: "escrow-1", Nonce: 9, Participant: "host-1",
+				Outcome: engine.AttemptOutcome{ChatFrames: host.ChatFrameCheck{
+					Frames:      uint64(n),
+					Signed:      uint64(n),
+					Invalid:     "bad",
+					TokenCounts: counts,
+				}},
+			}
+			lines := &chatFrameLines{}
+			renderAttemptFinished(lines, &step)
+
+			finished, ok := lines.findInfo("attempt finished")
+			if !ok {
+				t.Fatal("missing attempt finished info log")
+			}
+			if got, _ := loggedValue(finished.fields, "chat_frame_token_counts"); !reflect.DeepEqual(got, counts) {
+				t.Errorf("n=%d attempt finished chat_frame_token_counts = %v, want %v", n, got, counts)
+			}
+
+			invalid, ok := lines.findWarn("chat_frame_signature_invalid")
+			if !ok {
+				t.Fatal("missing chat_frame_signature_invalid warn log")
+			}
+			if got, _ := loggedValue(invalid.fields, "chat_frame_token_counts"); !reflect.DeepEqual(got, counts) {
+				t.Errorf("n=%d chat_frame_signature_invalid chat_frame_token_counts = %v, want %v", n, got, counts)
+			}
+		})
 	}
 }

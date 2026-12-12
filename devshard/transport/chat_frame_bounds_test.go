@@ -18,6 +18,7 @@ import (
 	"devshard/signing"
 	"devshard/transport/rpcpb"
 	"devshard/transport/rpcpb/rpcpbconnect"
+	"devshard/types"
 )
 
 func TestChatFrameVerifier_RejectsOversizedEventTokenCountsBeforeQueueing(t *testing.T) {
@@ -246,4 +247,166 @@ func TestParseSSEResponse_RejectsOversizedMultiLineEvent(t *testing.T) {
 	_, err := client.parseSSEResponse(context.Background(), 1, cr, io.Discard, nil)
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
 	require.Less(t, cr.n, int64(len(payload)), "must abort near MaxSSEEventBytes rather than reading the whole payload")
+}
+
+func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
+	t.Run("tiny signed events hit cadence ceiling early", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		ev := []byte(contentEvent("tok"))
+		require.Less(t, len(ev), 64)
+
+		type signedEv struct {
+			sig         []byte
+			streamBytes uint64
+			tokens      uint64
+			counts      []uint64
+		}
+		const total = 50
+		items := make([]signedEv, 0, total)
+		for i := 1; i <= total; i++ {
+			signer.add(ev)
+			signer.endEvent(1)
+			sig, streamBytes, counts, err := signer.sign(uint64(i))
+			require.NoError(t, err)
+			items = append(items, signedEv{
+				sig:         sig,
+				streamBytes: streamBytes,
+				tokens:      uint64(i),
+				counts:      counts,
+			})
+		}
+
+		// Streaming delivery: verifier verifies only within initial slack and
+		// stops verifying before spending CPU on the remaining 40+ signatures.
+		vStream := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+			return addr == key.Address()
+		})
+		for _, it := range items {
+			vStream.Frame(it.sig, it.streamBytes, it.tokens, testChunkTime, it.counts)
+			vStream.Write(ev)
+			vStream.NoteEvent(ev)
+		}
+		vStream.Close()
+		checkStream := vStream.Check()
+		require.NotEmpty(t, checkStream.Invalid)
+		require.Contains(t, checkStream.Invalid, "cadence")
+		require.LessOrEqual(t, vStream.verified, uint64(10), "secp256k1 verification must stop early")
+		require.LessOrEqual(t, checkStream.Signed, uint64(10))
+		require.LessOrEqual(t, len(checkStream.TokenCounts), 10)
+
+		// Queued-ahead delivery: cadence rejection happens in Frame before any
+		// signature is verified, leaving Signed == 0 and verified == 0.
+		vQueued := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+			return addr == key.Address()
+		})
+		for _, it := range items {
+			vQueued.Frame(it.sig, it.streamBytes, it.tokens, testChunkTime, it.counts)
+		}
+		for range items {
+			vQueued.Write(ev)
+			vQueued.NoteEvent(ev)
+		}
+		vQueued.Close()
+		checkQueued := vQueued.Check()
+		require.NotEmpty(t, checkQueued.Invalid)
+		require.Contains(t, checkQueued.Invalid, "cadence")
+		require.Zero(t, vQueued.verified)
+		require.Zero(t, checkQueued.Signed)
+	})
+
+	t.Run("four rapid signatures pass under initial slack", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+			return addr == key.Address()
+		})
+
+		steps := []struct {
+			ev    string
+			count uint64
+			total uint64
+		}{
+			{ev: "data: {\"devshard_receipt\":{}}\n\n", count: 0, total: 0},
+			{ev: contentEvent("t1"), count: 1, total: 1},
+			{ev: contentEvent("t2"), count: 1, total: 2},
+			{ev: "data: [DONE]\n\n", count: 0, total: 2},
+		}
+		for _, st := range steps {
+			raw := []byte(st.ev)
+			signer.add(raw)
+			signer.endEvent(st.count)
+			sig, streamBytes, counts, err := signer.sign(st.total)
+			require.NoError(t, err)
+			v.Frame(sig, streamBytes, st.total, testChunkTime, counts)
+			v.Write(raw)
+			v.NoteEvent(raw)
+		}
+		require.Less(t, v.streamBytes, uint64(512), "total stream stays below one 512B cadence step")
+		v.Close()
+
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.Equal(t, uint64(4), check.Signed)
+		require.Equal(t, []uint64{0, 1, 2, 2}, check.TokenCounts)
+		require.False(t, check.TokenCountMismatch)
+	})
+
+	t.Run("absolute count cap at 4096 rejects 4097th signature", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		ev := []byte(contentEvent("tok"))
+		prev := types.ChatFrameSeed("escrow-1", 1, testPromptHash)
+		contentHash := types.ChatFrameCombine(prev, [][]byte{types.ChatFrameEventHash(ev)})
+		preimage, err := chatFramePreimage("escrow-1", 1, contentHash, 1, []uint64{1})
+		require.NoError(t, err)
+		full, err := key.Sign(preimage)
+		require.NoError(t, err)
+		sig, err := signing.CompactSignature(full)
+		require.NoError(t, err)
+
+		// Byte-rate budget at 5,000,000 bytes is 4 + 5_000_000/512 = 9769 >> 4097,
+		// isolating the absolute 4096-signature stream cap.
+		const hugeStreamBytes uint64 = 5_000_000
+
+		// Frame rejects the 4097th signature before queueing or verifying.
+		vFrame := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+			return addr == key.Address()
+		})
+		vFrame.verified = 4096
+		vFrame.lastAt = hugeStreamBytes - uint64(len(ev))
+		vFrame.streamBytes = hugeStreamBytes - uint64(len(ev))
+		vFrame.notedBytes = hugeStreamBytes - uint64(len(ev))
+
+		vFrame.Frame(sig, hugeStreamBytes, 1, testChunkTime, []uint64{1})
+		vFrame.Write(ev)
+		vFrame.NoteEvent(ev)
+		vFrame.Close()
+
+		checkFrame := vFrame.Check()
+		require.NotEmpty(t, checkFrame.Invalid)
+		require.Contains(t, checkFrame.Invalid, "4096")
+		require.Equal(t, uint64(4096), vFrame.verified)
+		require.Empty(t, vFrame.pending)
+		require.Zero(t, checkFrame.Signed)
+
+		// verify also enforces the cap before running secp256k1 recovery/verify.
+		vVerify := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+			return addr == key.Address()
+		})
+		vVerify.verified = 4096
+		vVerify.group = [][]byte{types.ChatFrameEventHash(ev)}
+		vVerify.eventCounts = []uint64{1}
+
+		vVerify.verify(pendingFrameSig{
+			frame:       4097,
+			at:          hugeStreamBytes,
+			tokens:      1,
+			eventCounts: []uint64{1},
+			sig:         sig,
+		})
+		require.NotEmpty(t, vVerify.Check().Invalid)
+		require.Contains(t, vVerify.Check().Invalid, "4096")
+		require.Equal(t, uint64(4096), vVerify.verified)
+		require.Empty(t, vVerify.candidates)
+	})
 }
