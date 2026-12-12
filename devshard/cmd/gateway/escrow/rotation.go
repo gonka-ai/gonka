@@ -36,7 +36,7 @@ func (m *Manager) fillToLabel(ctx context.Context, role store.Role, label uint64
 				continue
 			}
 			if _, err := m.createFor(ctx, fill.model, role, label, createdForBridge, snapshot); err != nil {
-				if !refusedBeforeBroadcast(err) {
+				if !createDeclined(err) {
 					m.breaker.recordFailure(fill.model.ModelID, role)
 				}
 				fill.err = err
@@ -108,7 +108,7 @@ func (m *Manager) prepareBridge(ctx context.Context, snapshot chain.PhaseSnapsho
 			err = fmt.Errorf("%w: %d of %d for %s", errBridgePartialFill, funded, model.TempCount, model.ModelID)
 		}
 		if err != nil && funded >= model.TempCount {
-			if !refusedBeforeBroadcast(err) && !errors.Is(err, errCreateSuppressed) {
+			if !createDeclined(err) && !errors.Is(err, errCreateSuppressed) {
 				errs = append(errs, fmt.Errorf("topping up the bridge for %s: %w", model.ModelID, err))
 			}
 			err = nil
@@ -126,7 +126,7 @@ func (m *Manager) prepareBridge(ctx context.Context, snapshot chain.PhaseSnapsho
 			if saveErr := m.saveRotationStatus(ctx, status); saveErr != nil {
 				errs = append(errs, saveErr)
 			}
-			if !refusedBeforeBroadcast(err) && !errors.Is(err, errBridgePartialFill) {
+			if !createDeclined(err) && !errors.Is(err, errBridgePartialFill) {
 				errs = append(errs, fmt.Errorf("prepare bridge for %s: %w", model.ModelID, err))
 			}
 			continue
@@ -188,7 +188,8 @@ func deferredRetire(err error) bool {
 	return errors.Is(err, ErrDevshardBusy) || errors.Is(err, ErrSettlementInFlight)
 }
 
-func refusedBeforeBroadcast(err error) bool {
+// createDeclined reports a create the wallet or the amount floor ruled out, before broadcast or on chain; neither is a failure of the create path.
+func createDeclined(err error) bool {
 	return errors.Is(err, chain.ErrWalletUnderfunded) || errors.Is(err, ErrAmountBelowFloor)
 }
 
