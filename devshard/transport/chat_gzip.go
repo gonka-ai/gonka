@@ -229,6 +229,9 @@ func (s *ChatFrameSink) Write(p []byte) (int, error) {
 	if s.sendErr != nil {
 		return 0, s.sendErr
 	}
+	if s.gzip == nil {
+		return 0, io.ErrClosedPipe
+	}
 	if s.signer != nil {
 		return s.writeSigned(p)
 	}
@@ -644,11 +647,14 @@ func (s *ChatFrameSink) flushChunk(force bool) error {
 // FlushNow sends the held bytes with a signature. The receipt uses this so a
 // failed frame returns before RunExecution.
 func (s *ChatFrameSink) FlushNow() error {
-	if s == nil || s.gzip == nil {
+	if s == nil {
 		return io.ErrClosedPipe
 	}
 	if s.sendErr != nil {
 		return s.sendErr
+	}
+	if s.gzip == nil {
+		return io.ErrClosedPipe
 	}
 	if s.signer != nil && len(s.event) > 0 {
 		if s.spilled < len(s.event) {
@@ -730,17 +736,36 @@ func (s *ChatFrameSink) Close() error {
 	if s == nil {
 		return io.ErrClosedPipe
 	}
+	if s.sendErr != nil {
+		s.gzip = nil
+		s.event = nil
+		s.pending = 0
+		s.signNext = false
+		return s.sendErr
+	}
 	if s.gzip == nil {
 		return s.sendErr
 	}
+	defer func() {
+		s.gzip = nil
+		s.event = nil
+		s.pending = 0
+		s.signNext = false
+	}()
 	if s.signer != nil {
 		if err := s.flushSigned(); err != nil {
+			if s.sendErr == nil {
+				s.sendErr = err
+			}
 			return err
 		}
 		// An unfinished line has no blank line, so its class is not a token.
 		s.folded = sseFold{}
 		if s.spilled < len(s.event) {
 			if err := s.commit(s.event[s.spilled:]); err != nil {
+				if s.sendErr == nil {
+					s.sendErr = err
+				}
 				return err
 			}
 		}

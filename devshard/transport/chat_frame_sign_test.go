@@ -1249,6 +1249,141 @@ func TestChatFrameSink_CloseDoesNotSignTheSamePrefixTwice(t *testing.T) {
 	require.Equal(t, uint64(1), check.Signed)
 }
 
+type countingSigner struct {
+	signing.Signer
+	signCalls int
+}
+
+func (s *countingSigner) Sign(msg []byte) ([]byte, error) {
+	s.signCalls++
+	return s.Signer.Sign(msg)
+}
+
+func TestChatFrameSink_CloseShortCircuitsAfterSendErrAndIsIdempotent(t *testing.T) {
+	t.Run("close short-circuits after FlushNow send error", func(t *testing.T) {
+		key := &countingSigner{Signer: testutil.MustGenerateKey(t)}
+		sendErr := errors.New("peer stream broken")
+		sendCalls := 0
+		sink := NewSignedChatFrameSink(func(_, _ []byte, _, _ uint64, _ int64, _ []uint64) error {
+			sendCalls++
+			return sendErr
+		})
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+		require.ErrorIs(t, sink.FlushNow(), sendErr)
+		require.Equal(t, 1, sendCalls)
+		signCallsBeforeClose := key.signCalls
+		require.Equal(t, 1, signCallsBeforeClose)
+
+		require.ErrorIs(t, sink.Close(), sendErr)
+		require.ErrorIs(t, sink.Close(), sendErr)
+		require.Equal(t, 1, sendCalls, "Close must not invoke send after sendErr")
+		require.Equal(t, signCallsBeforeClose, key.signCalls, "Close must not invoke signer.Sign after sendErr")
+		require.Nil(t, sink.gzip)
+		require.Nil(t, sink.event)
+		require.Zero(t, sink.pending)
+		require.False(t, sink.signNext)
+
+		n, err := sink.Write([]byte(contentEvent("late")))
+		require.Zero(t, n)
+		require.ErrorIs(t, err, sendErr)
+		require.Nil(t, sink.event)
+		require.ErrorIs(t, sink.FlushErr(), sendErr)
+		require.ErrorIs(t, sink.FlushNow(), sendErr)
+		require.Equal(t, 1, sendCalls)
+		require.Equal(t, signCallsBeforeClose, key.signCalls)
+	})
+
+	t.Run("close does not sign pending events after unsigned frame send error", func(t *testing.T) {
+		key := &countingSigner{Signer: testutil.MustGenerateKey(t)}
+		sendErr := errors.New("peer stream broken")
+		sendCalls := 0
+		sink := NewSignedChatFrameSink(func(_, _ []byte, _, _ uint64, _ int64, _ []uint64) error {
+			sendCalls++
+			return sendErr
+		})
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+		require.Zero(t, sendCalls)
+		require.Zero(t, key.signCalls)
+
+		_, err := sink.Write([]byte(contentEvent("t2")))
+		require.ErrorIs(t, err, sendErr)
+		require.Equal(t, 1, sendCalls)
+		require.Zero(t, key.signCalls)
+
+		require.ErrorIs(t, sink.Close(), sendErr)
+		require.ErrorIs(t, sink.Close(), sendErr)
+		require.Equal(t, 1, sendCalls, "Close must not send after sendErr")
+		require.Zero(t, key.signCalls, "Close must not sign pending events after sendErr")
+	})
+
+	t.Run("clean close is idempotent and rejects later writes", func(t *testing.T) {
+		key := &countingSigner{Signer: testutil.MustGenerateKey(t)}
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+		framesAfterClose := len(frames)
+		signsAfterClose := key.signCalls
+		require.GreaterOrEqual(t, framesAfterClose, 1)
+		require.Equal(t, 1, signsAfterClose)
+		require.Nil(t, sink.gzip)
+
+		require.NoError(t, sink.Close())
+		require.Equal(t, framesAfterClose, len(frames), "second Close must not send again")
+		require.Equal(t, signsAfterClose, key.signCalls, "second Close must not sign again")
+
+		n, err := sink.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n"))
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		require.Empty(t, sink.event, "Write after Close must not buffer into s.event")
+
+		n, err = sink.Write([]byte("data: partial"))
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		require.Empty(t, sink.event, "partial Write after Close must not buffer into s.event")
+
+		require.ErrorIs(t, sink.FlushErr(), io.ErrClosedPipe)
+		require.ErrorIs(t, sink.FlushNow(), io.ErrClosedPipe)
+		require.Equal(t, framesAfterClose, len(frames))
+		require.Equal(t, signsAfterClose, key.signCalls)
+	})
+
+	t.Run("honest >16 KiB unfinished spill with early close verifies cleanly", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 1}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		head := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("z", 20<<10)
+		require.Greater(t, len(head), chatGzipCoalesceMax)
+		require.NotContains(t, head, "\n\n")
+		_, err := sink.Write([]byte(head))
+		require.NoError(t, err)
+		require.Len(t, frames, 1, "unfinished tail exceeding 16 KiB spills unsigned")
+		require.Empty(t, frames[0].sig)
+
+		tail := "partial-tail"
+		_, err = sink.Write([]byte(tail))
+		require.NoError(t, err)
+		require.NoError(t, sink.Close())
+		require.Zero(t, signedCount(frames), "unfinished spilled event must not be signed on Close")
+
+		got, check := verifyFrames(t, frames, func(addr string) bool { return addr == key.Address() })
+		require.Equal(t, head+tail, got)
+		require.Empty(t, check.Invalid)
+		require.Zero(t, check.Signed)
+		require.Zero(t, check.ContentTokens)
+		require.False(t, check.TokenCountMismatch)
+	})
+}
+
 func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
