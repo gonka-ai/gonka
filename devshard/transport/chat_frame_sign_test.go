@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"connectrpc.com/connect"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -23,6 +24,8 @@ import (
 	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/transport/rpcpb"
+	"devshard/transport/rpcpb/rpcpbconnect"
 	"devshard/types"
 )
 
@@ -2591,4 +2594,181 @@ func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) 
 		FrameSignerAllowedAny: func(context.Context, []string) bool { return true },
 	})
 	require.NotNil(t, vOnlyAny)
+}
+
+func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
+	t.Run("stray blank line at signed event 1 boundary", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		ev1 := contentEvent("a")
+		ev2 := contentEvent("b")
+		done := "data: [DONE]\n\n"
+
+		// Flush event 1 with a trailing stray "\n" so Frame 1's streamBytes
+		// advances 1 byte past event 1; parseSSEResponse holds the lone "\n"
+		// until event 2 finishes, so NoteEvent classifies event 2 before
+		// Frame 1's cursor is reached.
+		_, err := sink.Write([]byte(ev1 + "\n"))
+		require.NoError(t, err)
+		require.NoError(t, sink.FlushNow())
+		require.Len(t, frames, 1)
+		require.Equal(t, uint64(len(ev1)+1), frames[0].streamBytes)
+		require.Equal(t, uint64(1), frames[0].tokenCount)
+		require.Equal(t, []uint64{1}, frames[0].chunkTokenCounts)
+
+		_, err = sink.Write([]byte(ev2 + done))
+		require.NoError(t, err)
+		require.NoError(t, sink.Close())
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		gz, err := gzip.NewReader(&frameFeed{frames: frames, verifier: v})
+		require.NoError(t, err)
+		cr := &countingReader{r: gz, frames: v}
+		_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, io.Discard, nil)
+		require.NoError(t, err)
+		require.NoError(t, gz.Close())
+		v.CloseWithContext(context.Background())
+
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.Signed)
+		require.Equal(t, []uint64{1, 2}, check.TokenCounts)
+		require.Equal(t, uint64(2), check.TokenCount)
+		require.Equal(t, uint64(2), check.ContentTokens)
+	})
+
+	t.Run("trailing stray blank line at normal EOF", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		_, err := sink.Write([]byte("data: {\"devshard_receipt\":{}}\n\n"))
+		require.NoError(t, err)
+		require.NoError(t, sink.FlushNow())
+		_, err = sink.Write([]byte(contentEvent("a") + "\n"))
+		require.NoError(t, err)
+		require.NoError(t, sink.Close())
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		gz, err := gzip.NewReader(&frameFeed{frames: frames, verifier: v})
+		require.NoError(t, err)
+		cr := &countingReader{r: gz, frames: v}
+		_, err = (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, io.Discard, nil)
+		require.NoError(t, err)
+		require.NoError(t, gz.Close())
+		v.CloseWithContext(context.Background())
+
+		check := v.Check()
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.Signed)
+		require.Equal(t, uint64(1), check.TokenCount)
+		require.Equal(t, uint64(1), check.ContentTokens)
+	})
+
+	buildMultiSigFrames := func(t *testing.T, key signing.Signer) []sentFrame {
+		t.Helper()
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 1, SignEvery: 1}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+		require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+		require.NoError(t, sink.FlushNow())
+		for i := 1; i <= 10; i++ {
+			require.NoError(t, relaySSELines(contentEvent(fmt.Sprintf("t%d", i)), sink))
+		}
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+		require.GreaterOrEqual(t, signedCount(frames), 10)
+		return frames
+	}
+
+	runChatStream := func(t *testing.T, frames []sentFrame, cfg ClientConfig, v *ChatFrameVerifier) (*host.HostResponse, error) {
+		t.Helper()
+		srv := startScriptChatServer(t, func(ctx context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+			for _, f := range frames {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := stream.Send(&rpcpb.ChatFrame{
+					Chunk:            f.chunk,
+					Sig:              f.sig,
+					StreamBytes:      f.streamBytes,
+					TokenCount:       f.tokenCount,
+					TimestampUnixMs:  f.timestamp,
+					EventTokenCounts: f.chunkTokenCounts,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
+		cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
+		require.NoError(t, err)
+		defer cs.Close()
+
+		rpc := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1", config: cfg}}
+		return rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v)
+	}
+
+	t.Run("early abort with unread bufio.Reader bytes", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		frames := buildMultiSigFrames(t, key)
+
+		cfg := DefaultClientConfig()
+		cfg.MaxSSEStreamBytes = 200
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+
+		res, err := runChatStream(t, frames, cfg, v)
+		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
+		require.NotNil(t, res)
+		require.Greater(t, v.streamBytes, uint64(200), "bufio.Reader must read ahead past the abort point")
+
+		check := res.ChatFrames
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Positive(t, check.Signed, "signatures verified before abort must still be authorized")
+		require.Equal(t, check.TokenCount, check.ContentTokens)
+		require.Positive(t, check.ContentTokens)
+	})
+
+	t.Run("early abort still rejects unauthorized signer", func(t *testing.T) {
+		impostor := testutil.MustGenerateKey(t)
+		expected := testutil.MustGenerateKey(t)
+		frames := buildMultiSigFrames(t, impostor)
+
+		cfg := DefaultClientConfig()
+		cfg.MaxSSEStreamBytes = 200
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == expected.Address() })
+
+		res, err := runChatStream(t, frames, cfg, v)
+		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
+		require.NotNil(t, res)
+		require.Contains(t, res.ChatFrames.Invalid, "not the executor")
+		require.Zero(t, res.ChatFrames.Signed)
+	})
+
+	t.Run("normal EOF still fails signature beyond stream", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		frames := buildMultiSigFrames(t, key)
+		for i := len(frames) - 1; i >= 0; i-- {
+			if len(frames[i].sig) > 0 {
+				frames[i].streamBytes += 10
+				break
+			}
+		}
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		res, err := runChatStream(t, frames, DefaultClientConfig(), v)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Contains(t, res.ChatFrames.Invalid, "before the")
+	})
 }

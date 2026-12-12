@@ -242,23 +242,23 @@ func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, []uint64, err
 // uncompressed cursor so a signature's stream_bytes can be matched. Failures
 // do not stop the stream; Check reports the first.
 type ChatFrameVerifier struct {
-	escrowID        string
-	inferenceID     uint64
-	authorized      func(address string) bool
-	authorizedAny   func(ctx context.Context, addrs []string) bool
-	group           [][]byte
-	eventCounts     []uint64
-	prev            []byte
-	streamBytes     uint64
-	candidates      [][]byte
-	verified        uint64
-	pending         []pendingFrameSig
-	lastAt          uint64
-	check           host.ChatFrameCheck
-	closed          bool
-	contentTokens   uint64
-	sawFinishReason bool
-	sawError        bool
+	escrowID            string
+	inferenceID         uint64
+	authorized          func(address string) bool
+	authorizedAny       func(ctx context.Context, addrs []string) bool
+	group               [][]byte
+	eventCounts         []uint64
+	prev                []byte
+	streamBytes         uint64
+	candidates          [][]byte
+	verified            uint64
+	pending             []pendingFrameSig
+	lastAt              uint64
+	check               host.ChatFrameCheck
+	closed              bool
+	settledActualTokens uint64
+	sawFinishReason     bool
+	sawError            bool
 	// notedBytes is how much of the stream NoteEvent has classified. A
 	// signature waits until events covering its stream_bytes cursor are noted.
 	notedBytes            uint64
@@ -410,7 +410,6 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 	}
 	var count uint64
 	if sc.kind == sseContent {
-		v.contentTokens++
 		count = 1
 	}
 	// [DONE] with no finish_reason is a bad close. An error object is its
@@ -440,12 +439,15 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 
 func (v *ChatFrameVerifier) noteVerifiedCount(claimed uint64, claimedEvents, actualEvents []uint64) {
 	v.check.TokenCounts = append(v.check.TokenCounts, claimed)
+	for _, c := range actualEvents {
+		v.settledActualTokens += c
+	}
 	if v.check.TokenCountMismatch {
 		return
 	}
 	v.check.TokenCount = claimed
-	v.check.ContentTokens = v.contentTokens
-	if claimed != v.contentTokens {
+	v.check.ContentTokens = v.settledActualTokens
+	if claimed != v.settledActualTokens {
 		v.check.TokenCountMismatch = true
 		return
 	}
@@ -482,6 +484,19 @@ func (v *ChatFrameVerifier) Close() {
 // CloseWithContext is Close with a caller context passed to the multi-candidate
 // authorization hook when one is installed.
 func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
+	v.close(ctx, false)
+}
+
+// CloseAborted closes the verifier after an early stream abort before the SSE
+// reader drained its buffer to EOF. Signatures whose cursors lie beyond
+// notedBytes (unread in the reader buffer) are not failed as missing bytes,
+// while any signatures that already verified are still authorized against the
+// executor.
+func (v *ChatFrameVerifier) CloseAborted(ctx context.Context) {
+	v.close(ctx, true)
+}
+
+func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 	if v == nil || v.closed {
 		return
 	}
@@ -489,11 +504,26 @@ func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// A trailing partial event is not a content token. The events NoteEvent
-	// already classified are the whole count.
-	v.notedBytes = v.streamBytes
-	if len(v.pending) > 0 {
-		v.fail("the stream ended at %d bytes, before the %d a signature covers", v.streamBytes, v.pending[0].at)
+	if !aborted {
+		// A trailing partial event is not a content token. The events NoteEvent
+		// already classified are the whole count.
+		v.notedBytes = v.streamBytes
+		v.checkReached()
+		if len(v.pending) > 0 {
+			if v.pending[0].at > v.streamBytes {
+				v.fail("the stream ended at %d bytes, before the %d a signature covers", v.streamBytes, v.pending[0].at)
+			} else {
+				v.fail("frame %d: the stream ended with %d events, before the %d a signature covers", v.pending[0].frame, len(v.group), len(v.pending[0].eventCounts))
+			}
+		}
+	} else {
+		if len(v.pending) > 0 && v.pending[0].at <= v.notedBytes && v.pending[0].at <= v.streamBytes {
+			v.fail("frame %d: the stream ended with %d events, before the %d a signature covers", v.pending[0].frame, len(v.group), len(v.pending[0].eventCounts))
+		} else {
+			v.pending = nil
+			v.group = nil
+			v.eventCounts = nil
+		}
 	}
 	// Two candidates are left only after a single signature, or when the
 	// second did not verify under either; the latter already failed, and

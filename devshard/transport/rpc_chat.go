@@ -221,7 +221,11 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 	if result != nil {
 		result.StreamBytesRead = cr.n
 		if frames != nil {
-			frames.CloseWithContext(ctx)
+			if err != nil {
+				frames.CloseAborted(ctx)
+			} else {
+				frames.CloseWithContext(ctx)
+			}
 			result.ChatFrames = frames.Check()
 		}
 	}
