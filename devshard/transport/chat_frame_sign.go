@@ -645,13 +645,19 @@ type sseClass struct {
 // sseFold is the class of an event built one complete line at a time.
 // active means some of those lines were already sent and dropped. carryNewline
 // means the dropped bytes ended on '\n', so the next '\n' ends the event.
+// carryCRLF means the dropped bytes ended on "\r\n", so the next "\r\n" ends
+// the event. oversizeLine means an unfinished newline-free line exceeded the
+// retention cap and incoming bytes are streamed directly until the next '\n'.
 // stop means a terminal line ended the classification.
 type sseFold struct {
-	class        sseClass
-	sawFinish    bool
-	active       bool
-	carryNewline bool
-	stop         bool
+	class          sseClass
+	sawFinish      bool
+	active         bool
+	carryNewline   bool
+	carryCRLF      bool
+	oversizeLine   bool
+	oversizeLastCR bool
+	stop           bool
 }
 
 // resolved applies the finish-without-content rule once the event has ended.

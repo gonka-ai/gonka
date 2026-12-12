@@ -19,6 +19,11 @@ import (
 const (
 	ChatGzipCoalesceBytes = 1024
 	chatGzipCoalesceMax   = 16 << 10
+	// maxChatFrameNewlineFreeScan bounds a single unfinished line with no '\n'.
+	// The extra coalesce margin above maxChatFrameEventScan keeps a ~1 MiB JSON
+	// line split right before its trailing '\n' buffered for exact parsing
+	// while preventing unbounded memory growth on newline-free streams.
+	maxChatFrameNewlineFreeScan = maxChatFrameEventScan + chatGzipCoalesceMax
 )
 
 // chatGzipCoalesceMin is the live cut. Zero flushes every finished SSE event.
@@ -163,10 +168,14 @@ type ChatFrameSink struct {
 	// bufPending is the unfinished tail that is not yet hashed. bufTail is its
 	// last two bytes. spilled is how much of event is already hashed: a tail
 	// that crossed the coalesce cap left early and is classified when its
-	// blank line arrives.
+	// blank line arrives. scanOffset is how far flushSigned has already scanned
+	// s.event without finding an event terminator. hasNewline reports whether
+	// s.event currently contains any '\n' byte.
 	bufPending int
 	bufTail    [2]byte
 	spilled    int
+	scanOffset int
+	hasNewline bool
 	// folded is the class of complete lines whose body has already been sent.
 	// A line past the scan cap is not kept until the blank line. The class
 	// is applied when that blank line arrives, and the next event is counted
@@ -265,14 +274,61 @@ func (s *ChatFrameSink) writeSigned(p []byte) (int, error) {
 		return 0, nil
 	}
 	s.wrote = true
+	written := len(p)
+	if s.folded.oversizeLine {
+		nl := bytes.IndexByte(p, '\n')
+		if nl < 0 {
+			s.folded.oversizeLastCR = p[len(p)-1] == '\r'
+			if err := s.commit(p); err != nil {
+				return written, err
+			}
+			if s.pending >= chatGzipCoalesceMax {
+				if err := s.flushGzip(false); err != nil {
+					return written, err
+				}
+			}
+			return written, nil
+		}
+		head := p[:nl+1]
+		endedCRLF := (nl > 0 && p[nl-1] == '\r') || (nl == 0 && s.folded.oversizeLastCR)
+		if err := s.commit(head); err != nil {
+			return written, err
+		}
+		s.folded.oversizeLine = false
+		s.folded.oversizeLastCR = false
+		s.folded.carryNewline = !endedCRLF
+		s.folded.carryCRLF = endedCRLF
+		if s.pending >= chatGzipCoalesceMax {
+			if err := s.flushGzip(false); err != nil {
+				return written, err
+			}
+		}
+		p = p[nl+1:]
+		if len(p) == 0 {
+			s.syncSignedEventTail()
+			return written, nil
+		}
+	}
+
+	pHasNewline := bytes.IndexByte(p, '\n') >= 0
+	if !s.hasNewline && !pHasNewline && len(s.event)+len(p) > maxChatFrameNewlineFreeScan {
+		if err := s.releaseOversizeLine(p); err != nil {
+			return written, err
+		}
+		return written, nil
+	}
+
 	s.event = append(s.event, p...)
+	if pHasNewline {
+		s.hasNewline = true
+	}
 	if err := s.flushSigned(); err != nil {
-		return len(p), err
+		return written, err
 	}
 	if err := s.spillUnfinished(); err != nil {
-		return len(p), err
+		return written, err
 	}
-	return len(p), nil
+	return written, nil
 }
 
 // spillUnfinished sends an unfinished tail that has reached the coalesce cap.
@@ -280,14 +336,19 @@ func (s *ChatFrameSink) writeSigned(p []byte) (int, error) {
 // blank line arrives. An open content chunk leaves first, on the normal
 // schedule, so the tail is not glued onto it. Past the scan cap, a complete
 // line is classified and dropped; only its class stays until the blank line.
+// A single newline-free line past maxChatFrameNewlineFreeScan is similarly
+// dropped after recording its prefix class so memory stays bounded.
 func (s *ChatFrameSink) spillUnfinished() error {
-	if len(s.event) > maxChatFrameEventScan && bytes.LastIndexByte(s.event, '\n') >= 0 {
+	if len(s.event) > maxChatFrameEventScan && s.hasNewline {
 		if err := s.flushOpenChunk(); err != nil {
 			return err
 		}
 		if err := s.releaseFoldedLines(); err != nil {
 			return err
 		}
+	}
+	if len(s.event) > maxChatFrameNewlineFreeScan {
+		return s.releaseOversizeLine(nil)
 	}
 	if len(s.event)-s.spilled < chatGzipCoalesceMax {
 		return nil
@@ -317,6 +378,7 @@ func (s *ChatFrameSink) flushOpenChunk() error {
 func (s *ChatFrameSink) releaseFoldedLines() error {
 	last := bytes.LastIndexByte(s.event, '\n')
 	if last < 0 {
+		s.hasNewline = false
 		return nil
 	}
 	complete := s.event[:last+1]
@@ -334,16 +396,80 @@ func (s *ChatFrameSink) releaseFoldedLines() error {
 		s.folded = foldSSELine(s.folded, line)
 	}
 	s.folded.active = true
-	s.folded.carryNewline = true
+	if last > 0 && complete[last-1] == '\r' {
+		s.folded.carryCRLF = true
+		s.folded.carryNewline = false
+	} else {
+		s.folded.carryNewline = true
+		s.folded.carryCRLF = false
+	}
 	if len(rest) == 0 {
 		s.event = nil
 	} else {
 		s.event = rest
 	}
 	s.spilled = spilledRest
+	s.scanOffset = 0
+	s.hasNewline = false
 	s.bufPending = 0
 	s.bufTail = [2]byte{}
 	return s.flushGzip(false)
+}
+
+// releaseOversizeLine commits and drops an unfinished newline-free line that
+// exceeded maxChatFrameNewlineFreeScan. extra holds newly arrived bytes not
+// yet appended to s.event.
+func (s *ChatFrameSink) releaseOversizeLine(extra []byte) error {
+	if err := s.flushOpenChunk(); err != nil {
+		return err
+	}
+	if s.spilled < len(s.event) {
+		if err := s.commit(s.event[s.spilled:]); err != nil {
+			return err
+		}
+	}
+	if err := s.commit(extra); err != nil {
+		return err
+	}
+	if !s.folded.stop && hasPrefixPair(s.event, extra, "data: ") {
+		s.folded.class.kind = sseContent
+	}
+	var lastCR bool
+	if len(extra) > 0 {
+		lastCR = extra[len(extra)-1] == '\r'
+	} else if len(s.event) > 0 {
+		lastCR = s.event[len(s.event)-1] == '\r'
+	}
+	s.folded.active = true
+	s.folded.oversizeLine = true
+	s.folded.oversizeLastCR = lastCR
+	s.folded.carryNewline = false
+	s.folded.carryCRLF = false
+	s.event = nil
+	s.spilled = 0
+	s.scanOffset = 0
+	s.hasNewline = false
+	s.bufPending = 0
+	s.bufTail = [2]byte{}
+	return s.flushGzip(false)
+}
+
+func hasPrefixPair(a, b []byte, prefix string) bool {
+	if len(a)+len(b) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		var c byte
+		if i < len(a) {
+			c = a[i]
+		} else {
+			c = b[i-len(a)]
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *ChatFrameSink) commit(p []byte) error {
@@ -455,45 +581,89 @@ func (s *ChatFrameSink) noteUnsignedFlushed() {
 // Each event is scheduled on its own. An unfinished tail stays in s.event.
 // Bytes already sent at the coalesce cap are not committed again.
 func (s *ChatFrameSink) flushSigned() error {
+	peeled := false
 	for {
 		// A line past the scan cap was classified and dropped, so the blank
-		// line that ends it is a single '\n' with the class kept beside it.
-		if s.folded.carryNewline && len(s.event) > 0 && s.event[0] == '\n' {
-			ev := []byte{'\n'}
-			already := 0
-			if s.spilled > 0 {
-				already = 1
-				s.spilled--
-			}
-			s.event = s.event[1:]
-			if len(s.event) == 0 {
-				s.event = nil
+		// line that ends it is a single '\n' (or "\r\n" after a CRLF line)
+		// with the class kept beside it.
+		if s.folded.carryNewline && len(s.event) > 0 {
+			if s.event[0] == '\n' {
+				ev := []byte{'\n'}
+				already := 0
+				if s.spilled > 0 {
+					already = 1
+					s.spilled--
+				}
+				s.event = s.event[1:]
+				if len(s.event) == 0 {
+					s.event = nil
+				}
+				s.scanOffset = 0
+				s.folded.carryNewline = false
+				peeled = true
+				if err := s.scheduleSignedEvent(ev, already); err != nil {
+					s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+					s.syncSignedEventTail()
+					return err
+				}
+				continue
 			}
 			s.folded.carryNewline = false
-			if err := s.scheduleSignedEvent(ev, already); err != nil {
-				s.syncSignedEventTail()
-				return err
-			}
-			continue
 		}
-		i := indexSSEEventEnd(s.event)
-		if i < 0 {
+		if s.folded.carryCRLF && len(s.event) > 0 {
+			if s.event[0] == '\r' {
+				if len(s.event) < 2 {
+					s.scanOffset = len(s.event)
+					break
+				}
+				if s.event[1] == '\n' {
+					ev := []byte{'\r', '\n'}
+					already := min(s.spilled, 2)
+					s.spilled -= already
+					s.event = s.event[2:]
+					if len(s.event) == 0 {
+						s.event = nil
+					}
+					s.scanOffset = 0
+					s.folded.carryCRLF = false
+					peeled = true
+					if err := s.scheduleSignedEvent(ev, already); err != nil {
+						s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
+						s.syncSignedEventTail()
+						return err
+					}
+					continue
+				}
+			}
+			s.folded.carryCRLF = false
+		}
+		start := max(0, min(s.scanOffset, len(s.event))-3)
+		if start > 0 && s.event[start-1] == '\r' {
+			start--
+		}
+		idx := indexSSEEventEnd(s.event[start:])
+		if idx < 0 {
+			s.scanOffset = len(s.event)
 			break
 		}
+		i := start + idx
 		ev := append([]byte(nil), s.event[:i]...)
-		already := s.spilled
-		if already > len(ev) {
-			already = len(ev)
-		}
+		already := min(s.spilled, len(ev))
 		s.spilled -= already
 		s.event = s.event[i:]
 		if len(s.event) == 0 {
 			s.event = nil
 		}
+		s.scanOffset = 0
+		peeled = true
 		if err := s.scheduleSignedEvent(ev, already); err != nil {
+			s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
 			s.syncSignedEventTail()
 			return err
 		}
+	}
+	if peeled {
+		s.hasNewline = bytes.IndexByte(s.event, '\n') >= 0
 	}
 	s.syncSignedEventTail()
 	return nil
@@ -656,7 +826,7 @@ func (s *ChatFrameSink) FlushNow() error {
 	if s.gzip == nil {
 		return io.ErrClosedPipe
 	}
-	if s.signer != nil && len(s.event) > 0 {
+	if s.signer != nil && (len(s.event) > 0 || s.folded.active) {
 		if s.spilled < len(s.event) {
 			if err := s.commit(s.event[s.spilled:]); err != nil {
 				return err
@@ -664,6 +834,8 @@ func (s *ChatFrameSink) FlushNow() error {
 		}
 		s.event = nil
 		s.spilled = 0
+		s.scanOffset = 0
+		s.hasNewline = false
 		s.folded = sseFold{}
 		s.bufPending = 0
 		s.bufTail = [2]byte{}
@@ -739,6 +911,8 @@ func (s *ChatFrameSink) Close() error {
 	if s.sendErr != nil {
 		s.gzip = nil
 		s.event = nil
+		s.scanOffset = 0
+		s.hasNewline = false
 		s.pending = 0
 		s.signNext = false
 		return s.sendErr
@@ -749,6 +923,8 @@ func (s *ChatFrameSink) Close() error {
 	defer func() {
 		s.gzip = nil
 		s.event = nil
+		s.scanOffset = 0
+		s.hasNewline = false
 		s.pending = 0
 		s.signNext = false
 	}()

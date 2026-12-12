@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/require"
@@ -408,5 +409,250 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 		require.Contains(t, vVerify.Check().Invalid, "4096")
 		require.Equal(t, uint64(4096), vVerify.verified)
 		require.Empty(t, vVerify.candidates)
+	})
+}
+
+func verifySignedFramesViaSSE(t *testing.T, frames []sentFrame, signerAddr string) host.ChatFrameCheck {
+	t.Helper()
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+		return addr == signerAddr
+	})
+	gz, err := gzip.NewReader(&frameFeed{frames: frames, verifier: v})
+	require.NoError(t, err)
+	defer gz.Close()
+
+	cr := &countingReader{r: gz, frames: v}
+	client := &HTTPClient{config: DefaultClientConfig()}
+	_, err = client.parseSSEResponse(context.Background(), 1, cr, io.Discard, nil)
+	require.NoError(t, err)
+
+	v.Close()
+	return v.Check()
+}
+
+func TestChatFrameSink_LinearScanAndBoundedNewlineFreeLine(t *testing.T) {
+	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 1}
+
+	t.Run("multi-write 1 MiB unfinished event scans linearly", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(schedule, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		line := []byte(": " + strings.Repeat("p", 61) + "\n")
+		require.Len(t, line, 64)
+
+		start := time.Now()
+		for i := 0; i < 16_384; i++ {
+			_, err := sink.Write(line)
+			require.NoError(t, err)
+		}
+		_, err := sink.Write([]byte("\n"))
+		require.NoError(t, err)
+		elapsed := time.Since(start)
+		t.Logf("16384x64B unfinished event elapsed=%s", elapsed)
+
+		require.NoError(t, relaySSELines(contentEvent("after"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+
+		require.Less(t, elapsed, time.Second, "multi-write unfinished event must scan in linear time, not O(N^2)")
+
+		check := verifySignedFramesViaSSE(t, frames, key.Address())
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(1), check.ContentTokens)
+		require.GreaterOrEqual(t, check.Signed, uint64(1))
+	})
+
+	t.Run("2 MiB newline-free data line stays bounded and schedules subsequent events", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(schedule, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		const (
+			chunks    = 512
+			chunkSize = 4 << 10
+		)
+		prefix := `data: {"choices":[{"delta":{"content":"`
+		first := make([]byte, chunkSize)
+		copy(first, prefix)
+		for i := len(prefix); i < len(first); i++ {
+			first[i] = 'a'
+		}
+		middle := bytes.Repeat([]byte{'a'}, chunkSize)
+		suffix := `"}}]}`
+		last := bytes.Repeat([]byte{'a'}, chunkSize)
+		copy(last[len(last)-len(suffix):], suffix)
+
+		peakEventLen := 0
+		for i := 0; i < chunks; i++ {
+			var chunk []byte
+			switch i {
+			case 0:
+				chunk = first
+			case chunks - 1:
+				chunk = last
+			default:
+				chunk = middle
+			}
+			_, err := sink.Write(chunk)
+			require.NoError(t, err)
+			if len(sink.event) > peakEventLen {
+				peakEventLen = len(sink.event)
+			}
+		}
+		t.Logf("2 MiB newline-free data line peak len(sink.event)=%d final len(sink.event)=%d", peakEventLen, len(sink.event))
+		require.LessOrEqual(t, peakEventLen, maxChatFrameEventScan+chatGzipCoalesceMax, "newline-free line must stay bounded instead of growing to 2 MiB")
+		require.Empty(t, sink.event, "oversized newline-free line must drop its body once past the cap")
+
+		_, err := sink.Write([]byte("\n\n"))
+		require.NoError(t, err)
+		require.NoError(t, relaySSELines(contentEvent("after"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+
+		check := verifySignedFramesViaSSE(t, frames, key.Address())
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(2), check.ContentTokens)
+		require.GreaterOrEqual(t, check.Signed, uint64(2))
+	})
+
+	t.Run("2 MiB newline-free comment line stays bounded and does not count as a token", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(schedule, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+		const (
+			chunks    = 512
+			chunkSize = 4 << 10
+		)
+		first := make([]byte, chunkSize)
+		copy(first, ": ")
+		for i := 2; i < len(first); i++ {
+			first[i] = 'c'
+		}
+		rest := bytes.Repeat([]byte{'c'}, chunkSize)
+
+		peakEventLen := 0
+		for i := 0; i < chunks; i++ {
+			chunk := rest
+			if i == 0 {
+				chunk = first
+			}
+			_, err := sink.Write(chunk)
+			require.NoError(t, err)
+			if len(sink.event) > peakEventLen {
+				peakEventLen = len(sink.event)
+			}
+		}
+		require.LessOrEqual(t, peakEventLen, maxChatFrameEventScan+chatGzipCoalesceMax)
+		require.Empty(t, sink.event)
+
+		_, err := sink.Write([]byte("\n\n"))
+		require.NoError(t, err)
+		require.NoError(t, relaySSELines(contentEvent("after"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+
+		check := verifySignedFramesViaSSE(t, frames, key.Address())
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(1), check.ContentTokens)
+		require.GreaterOrEqual(t, check.Signed, uint64(1))
+	})
+
+	t.Run("CRLF and LF terminators split across writes peel cleanly", func(t *testing.T) {
+		tok1 := `data: {"choices":[{"delta":{"content":"t1"}}]}`
+		tok2 := `data: {"choices":[{"delta":{"content":"t2"}}]}`
+		done := `data: [DONE]`
+
+		splits := []struct {
+			name   string
+			writes []string
+			tokens uint64
+		}{
+			{
+				name: "CRLF split 2+2",
+				writes: []string{
+					tok1 + "\r\n",
+					"\r\n",
+					tok2 + "\r\n",
+					"\r\n",
+					done + "\r\n",
+					"\r\n",
+				},
+				tokens: 2,
+			},
+			{
+				name: "CRLF split 3+1 and 1+3",
+				writes: []string{
+					tok1 + "\r\n\r",
+					"\n",
+					tok2 + "\r",
+					"\n\r\n",
+					done + "\r\n\r",
+					"\n",
+				},
+				tokens: 2,
+			},
+			{
+				name: "LF split 1+1",
+				writes: []string{
+					tok1 + "\n",
+					"\n",
+					tok2 + "\n",
+					"\n",
+					done + "\n",
+					"\n",
+				},
+				tokens: 2,
+			},
+		}
+
+		for _, tc := range splits {
+			t.Run(tc.name, func(t *testing.T) {
+				key := testutil.MustGenerateKey(t)
+				var frames []sentFrame
+				sink := newRecordingSink(&frames)
+				sink.SignFrames(schedule, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+				for _, w := range tc.writes {
+					_, err := sink.Write([]byte(w))
+					require.NoError(t, err)
+				}
+				require.NoError(t, sink.Close())
+				require.Empty(t, sink.event)
+
+				check := verifySignedFramesViaSSE(t, frames, key.Address())
+				require.Empty(t, check.Invalid)
+				require.False(t, check.TokenCountMismatch)
+				require.Equal(t, tc.tokens, check.ContentTokens)
+				require.GreaterOrEqual(t, check.Signed, uint64(1))
+			})
+		}
+
+		t.Run("CR-LF-LF sequence does not false-match across scanOffset", func(t *testing.T) {
+			key := testutil.MustGenerateKey(t)
+			var frames []sentFrame
+			sink := newRecordingSink(&frames)
+			sink.SignFrames(schedule, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+			w1 := ": line1\r\n\na"
+			w2 := "b"
+			require.Equal(t, -1, indexSSEEventEnd([]byte(w1+w2)))
+
+			_, err := sink.Write([]byte(w1))
+			require.NoError(t, err)
+			require.Equal(t, w1, string(sink.event))
+
+			_, err = sink.Write([]byte(w2))
+			require.NoError(t, err)
+			require.Equal(t, w1+w2, string(sink.event), "scanOffset lookback must not slice away preceding CR and false-match LF-LF")
+			require.NoError(t, sink.Close())
+		})
 	})
 }
