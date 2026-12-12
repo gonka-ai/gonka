@@ -218,7 +218,7 @@ PY
 # command; the pre-v5 files pick the same image with explicit commands.
 cat >"$tmpdir/stub/Dockerfile" <<'EOF'
 FROM python:3.12-alpine
-RUN apk add --no-cache postgresql16-client
+RUN apk add --no-cache postgresql19-client
 COPY versiond.py catalog.py /stub/
 CMD ["python3", "/stub/versiond.py"]
 EOF
