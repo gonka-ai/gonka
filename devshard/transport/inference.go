@@ -2,12 +2,14 @@ package transport
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v4"
 
+	"common/completionapi"
 	"devshard"
 	"devshard/heightsync"
 	"devshard/host"
@@ -222,7 +224,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	var finishFailureWhere observability.Where
 
 	if resp.CachedResponseBody != nil && resp.ExecutionJob == nil {
-		if werr := replaySSEBody(w, resp.CachedResponseBody); werr != nil {
+		if werr := replaySSEBodyForRequest(w, resp.CachedResponseBody, shouldStripReplayLogprobs(req)); werr != nil {
 			observability.RecordReceiptNoExecutionInterrupted(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, observability.ReasonCachedReplayErr, observability.WhereRuntimeWriteClientResponse)
 			return werr
 		}
@@ -278,6 +280,34 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		return tailErr
 	}
 	return nil
+}
+
+// shouldStripReplayLogprobs reports whether a replayed stored response should
+// strip logprobs before forwarding to the gateway. Stored payloads retain
+// forced/compressed logprobs for validation; keep them on replay only when the
+// gateway explicitly disabled logprobs optimization or the caller requested
+// logprobs (matching completionapi.ModifyRequestBodyWithLogprobsMode).
+func shouldStripReplayLogprobs(req host.HostRequest) bool {
+	if req.LogprobsOptimizationOverride != nil && !*req.LogprobsOptimizationOverride {
+		return false
+	}
+	if req.Payload == nil || len(req.Payload.Prompt) == 0 {
+		return true
+	}
+	return !promptAsksForLogprobs(req.Payload.Prompt)
+}
+
+func promptAsksForLogprobs(prompt []byte) bool {
+	var fields struct {
+		Logprobs    any `json:"logprobs"`
+		TopLogprobs any `json:"top_logprobs"`
+	}
+	if err := stdjson.Unmarshal(prompt, &fields); err != nil {
+		return false
+	}
+	asked, isBool := fields.Logprobs.(bool)
+	width, isNumber := fields.TopLogprobs.(float64)
+	return isBool && isNumber && completionapi.LogprobsAsked(asked, width)
 }
 
 // frameSigningSink is a sink that can sign the frames it sends.

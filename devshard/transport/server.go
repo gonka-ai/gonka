@@ -1,14 +1,17 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"common/chainoracle/blocks"
+	"common/completionapi"
 	"devshard"
 	"devshard/bridge"
 	"devshard/gossip"
@@ -541,19 +545,104 @@ func inferenceHTTPError(err error) error {
 	return echo.NewHTTPError(http.StatusInternalServerError, err.Error()).SetInternal(err)
 }
 
-// replaySSEBody writes cached ML response bytes as SSE data lines.
-// The cached bytes are the raw response body (JSON). Wrap as a single SSE data event.
+var sseLineNewlineReplacer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+// replaySSEBody writes cached ML response bytes as SSE data lines, stripping
+// unrequested logprobs, unwrapping stored SerializedStreamedResponse envelopes,
+// and compacting/sanitizing single-object bodies so embedded newlines cannot
+// split SSE framing.
 func replaySSEBody(w http.ResponseWriter, body []byte) error {
-	if _, err := fmt.Fprintf(w, "data: %s\n\n", body); err != nil {
+	return replaySSEBodyForRequest(w, body, true)
+}
+
+func replaySSEBodyForRequest(w http.ResponseWriter, body []byte, stripLogprobs bool) error {
+	if stripLogprobs {
+		if stripped, err := completionapi.StripForGateway(body); err == nil {
+			body = stripped
+		}
+	}
+	if events, ok := parseSerializedStreamedEvents(body); ok {
+		done := false
+		for _, line := range events {
+			line = sanitizeSSELine(strings.TrimSpace(line))
+			if line == "" {
+				continue
+			}
+			if line == completionapi.DataPrefix+"[DONE]" {
+				done = true
+			}
+			if _, err := fmt.Fprintf(w, "%s\n\n", line); err != nil {
+				return err
+			}
+		}
+		if !done {
+			if _, err := fmt.Fprintf(w, "%s[DONE]\n\n", completionapi.DataPrefix); err != nil {
+				return err
+			}
+		}
+		return flushSSE(w)
+	}
+
+	payload := sanitizeSingleSSEBody(body)
+	if _, err := fmt.Fprintf(w, "%s%s\n\n", completionapi.DataPrefix, payload); err != nil {
 		return err
 	}
 	if err := flushSSE(w); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "data: [DONE]\n\n"); err != nil {
+	if _, err := fmt.Fprintf(w, "%s[DONE]\n\n", completionapi.DataPrefix); err != nil {
 		return err
 	}
 	return flushSSE(w)
+}
+
+// parseSerializedStreamedEvents matches completionapi.SerializedStreamedResponse
+// envelopes (a single-key {"events":[...]} object of strings) without mistaking
+// a non-streaming completion object that happens to carry an "events" field.
+func parseSerializedStreamedEvents(body []byte) ([]string, bool) {
+	var fields map[string]stdjson.RawMessage
+	if err := stdjson.Unmarshal(body, &fields); err != nil || len(fields) != 1 {
+		return nil, false
+	}
+	var rawEvents []stdjson.RawMessage
+	if err := stdjson.Unmarshal(fields["events"], &rawEvents); err != nil || rawEvents == nil {
+		return nil, false
+	}
+	events := make([]string, len(rawEvents))
+	for i, raw := range rawEvents {
+		if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) {
+			return nil, false
+		}
+		if err := stdjson.Unmarshal(raw, &events[i]); err != nil {
+			return nil, false
+		}
+	}
+	return events, true
+}
+
+func sanitizeSSELine(line string) string {
+	if !strings.ContainsAny(line, "\r\n") {
+		return line
+	}
+	if rest, ok := strings.CutPrefix(line, completionapi.DataPrefix); ok {
+		var compact bytes.Buffer
+		if err := stdjson.Compact(&compact, []byte(rest)); err == nil {
+			return completionapi.DataPrefix + compact.String()
+		}
+	}
+	return sseLineNewlineReplacer.Replace(line)
+}
+
+func sanitizeSingleSSEBody(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	var compact bytes.Buffer
+	if err := stdjson.Compact(&compact, trimmed); err == nil {
+		return compact.Bytes()
+	}
+	if !bytes.ContainsAny(body, "\r\n") {
+		return body
+	}
+	return []byte(sseLineNewlineReplacer.Replace(string(body)))
 }
 
 // writeSSEEvent writes a single SSE data line with JSON payload.
