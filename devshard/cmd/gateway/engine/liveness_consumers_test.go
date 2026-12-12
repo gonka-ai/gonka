@@ -81,7 +81,7 @@ func TestAnAttemptRecordNamesTheWriteOffOnlyOfASilentAttemptThatEndedPastIt(t *t
 // Test flow:
 //  1. Build a paused coordinator with a 30 second silence window and a suspicious host that sent content at the epoch and whose claim the coordinator holds.
 //  2. Move the clock 40 seconds on, so the claim is released only then, with no other attempt to wait for, and end the attempt a second later.
-//  3. Assert `racedTerminal` leaves the cancellation alone: the 40 seconds the host spent waiting for the gateway are not its silence.
+//  3. Assert `racedTerminal` leaves the cancellation alone: the 40 seconds the host spent waiting for the gateway are not its rate.
 func TestAHeldClaimsWaitIsNotCountedAsTheHostsSilence(t *testing.T) {
 	policy := livenessPolicy()
 	policy.InterChunkStall = 30 * time.Second

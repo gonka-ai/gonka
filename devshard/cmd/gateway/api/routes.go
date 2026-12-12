@@ -19,7 +19,6 @@ import (
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/transport"
-	"devshard/user"
 )
 
 // otherRouteLabel is the single label every unmatched path folds into. See observability.md, "Cardinality rules".
@@ -452,14 +451,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 		OnOutcome:               relay.report,
 		OnFinished:              slot.share(),
 
-		Params: user.InferenceParams{
-			Model:                        normalized.Model,
-			Prompt:                       normalized.Body,
-			InputLength:                  uint64(len(normalized.Body)),
-			MaxTokens:                    outputTokens,
-			StartedAt:                    s.now().Unix(),
-			LogprobsOptimizationOverride: logprobsOptimization,
-		},
+		Params: s.chatInferenceParams(r, normalized, prompt, outputTokens, logprobsOptimization),
 	}, client)
 	if err != nil {
 		s.capture.attemptsFailed(r, requestID, normalized, err)

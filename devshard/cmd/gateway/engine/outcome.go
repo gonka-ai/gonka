@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/filters"
+	"devshard/host"
 	"devshard/types"
 )
 
@@ -83,6 +84,8 @@ type AttemptOutcome struct {
 	HostTerminated  bool
 	Confirmed       bool
 	ConfirmedAt     int64
+	ChatFrames      host.ChatFrameCheck
+	SlowOutput      bool
 	NonceFinished   bool
 	FinishApplied   bool
 

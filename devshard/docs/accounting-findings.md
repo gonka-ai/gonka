@@ -25,7 +25,7 @@ A finding is never raised below **20** nonces in its denominator: a rate off fou
 
 **`slow_receipts`** — the receipt is the host's first sign of life, before a single token is generated, so a slow one points at admission rather than at generation: the request waited to be picked up. The threshold sits just past the observed p99, so it stays silent unless a host is genuinely out of family.
 
-**`slow_chunks`** — the host began answering and then went quiet between chunks. A client reads this as a hang rather than as slowness, and a long enough gap ends the attempt outright.
+**`slow_chunks`** — the host began answering and then left a gap longer than 5 s between delivered chunks. That is a timing finding on the ledger; after content has started, naming the attempt `stalled` for routing uses content-token throughput, not that gap.
 
 **`clock_drift`** — the chain measures the execution deadline from the timestamp the host signs into its own receipt, so a drifted clock moves that deadline. Running ahead makes the network wait past a deadline that has already passed; running behind gets a nonce voted timed out while the answer is still being written. Check NTP on the host.
 

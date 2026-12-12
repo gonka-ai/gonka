@@ -63,6 +63,33 @@ type HostRequest struct {
 	LogprobsOptimizationOverride *bool
 	// HeightSyncEscrow carries MsgForceHeightSyncTurn-derived state (not serialized on HTTP JSON).
 	HeightSyncEscrow *heightsync.EscrowHeightSyncHints
+	// ChatFrames is how the executor cuts and signs the Chat stream. Nil
+	// means the gateway disabled join/sign for this request. A non-nil value
+	// (including zero Join/SignEvery) asks the executor to sign; zero fields
+	// use the executor defaults.
+	ChatFrames *ChatFrameSchedule
+	// PromptHash, FrameSignerAllowed, and FrameSignerAllowedAny let the gateway
+	// check the executor's Chat frame signatures. None is serialized.
+	// FrameSignerAllowedAny, when set, receives all recovered candidate
+	// addresses together so local cold/bound-warm keys can be checked before
+	// any remote CheckWarmKey lookup.
+	PromptHash            []byte
+	FrameSignerAllowed    func(address string) bool
+	FrameSignerAllowedAny func(ctx context.Context, addrs []string) bool
+}
+
+// ChatFrameSchedule is the gateway's request for how Chat frames are cut and
+// signed. A nil *ChatFrameSchedule on HostRequest means signing is off. The
+// zero value of the struct (non-nil pointer) is the executor's default:
+// join 5, one signature per 61 content tokens.
+type ChatFrameSchedule struct {
+	// Join is how many content tokens share one gzip chunk after the first
+	// chunk. Zero is the default.
+	Join uint32 `json:"join,omitempty"`
+	// SignEvery is how many content tokens share one signature. Zero is the
+	// default. The tail is signed even when this many tokens have not been
+	// counted.
+	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 
 // HostResponse carries the host's reply back to the user.
@@ -85,11 +112,44 @@ type HostResponse struct {
 	CachedResponseBody []byte                   // non-nil when reconnecting to a response already stored
 	StreamBytesRead    int64                    // total bytes read from the host HTTP response body (SSE streams only)
 	InferenceID        uint64
-	ReceiptExpected    bool
-	ReceiptReason      observability.Reason
-	ExecutionExpected  bool
+	// PromptHash is the started record's prompt hash for InferenceID. The
+	// executor's Chat frame signatures start from it.
+	PromptHash        []byte
+	ReceiptExpected   bool
+	ReceiptReason     observability.Reason
+	ExecutionExpected bool
 
 	ReceivedResponseHashes [][32]byte
+	// ChatFrames is what the gateway saw of the executor's frame signatures.
+	ChatFrames ChatFrameCheck
+}
+
+// ChatFrameCheck is the gateway's view of one Chat stream's frame signatures.
+type ChatFrameCheck struct {
+	Frames uint64 // frames read
+	Signed uint64 // frames whose signature verified
+	// Invalid is the first failure: a signature that does not verify, or one
+	// from a key that is not the executor's. Empty when every signature held.
+	Invalid string
+	// TokenCounts is the content-token count on each signature that verified,
+	// in order. TokenCount and ContentTokens are the newest pair, or the first
+	// pair that disagreed. TokenCountMismatch is set when a verified count is
+	// not the number of content tokens in the bytes it covers. When a specific
+	// event in the verified window disagreed, TokenCountEvent holds its 1-based
+	// index in that window (0 when none / cumulative-only mismatch) alongside
+	// TokenCountEventClaimed and TokenCountEventActual. The gateway logs that
+	// and still delivers the stream.
+	TokenCounts            []uint64
+	TokenCount             uint64
+	ContentTokens          uint64
+	TokenCountMismatch     bool
+	TokenCountEvent        int
+	TokenCountEventClaimed uint64
+	TokenCountEventActual  uint64
+	// DoneWithoutFinish is set when the stream carried [DONE] and no event
+	// carried a finish_reason. An error object is a close of its own and does
+	// not set this. The gateway logs it and still delivers the stream.
+	DoneWithoutFinish bool
 }
 
 type receiptOutcome struct {
@@ -99,6 +159,7 @@ type receiptOutcome struct {
 	executionExpected bool
 	observedHeight    uint64
 	observedHash      []byte
+	promptHash        []byte
 	observedTimeMs    int64
 	// lookupStored means the inference already ran here and the caller loads
 	// its stored body outside the host lock. No execution claim is held.
@@ -826,6 +887,7 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		ExecutionJob:       job,
 		CachedResponseBody: cachedBody,
 		InferenceID:        receiptOutcome.inferenceID,
+		PromptHash:         receiptOutcome.promptHash,
 		ReceiptExpected:    receiptOutcome.receiptExpected,
 		ReceiptReason:      receiptOutcome.reason,
 		ExecutionExpected:  receiptOutcome.executionExpected,
@@ -1177,6 +1239,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	if err := VerifyPayloadForSession(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, h.sm.ProtocolVersion()); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
+	outcome.promptHash = append([]byte(nil), rec.PromptHash...)
 
 	_, alreadyExecuting := h.executing[inferenceID]
 	// ConfirmStart applies only while the inference is pending. Returning a

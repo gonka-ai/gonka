@@ -2,6 +2,7 @@ package env
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -712,5 +713,78 @@ func TestTheDispatchQueueDepthIsReadStrictly(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "GATEWAY_DISPATCH_QUEUE_DEPTH") {
 		t.Fatalf("Load() with GATEWAY_DISPATCH_QUEUE_DEPTH=deep = %v, want an error naming the variable", err)
+	}
+}
+
+// Test flow:
+//  1. Leave GATEWAY_CHAT_FRAMES unset, then set it to each accepted word and to a word the switch does not recognize.
+//  2. Call Load for each.
+//  3. Assert unset stays nil so the config default stays on, accepted words set the bool, and an unrecognized word disables without failing process start.
+func TestConfigureChatFramesFromEnv(t *testing.T) {
+	t.Setenv("GATEWAY_CHAT_FRAMES", "")
+	unset, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unset: %v", err)
+	}
+	if unset.ChatFramesEnabled != nil {
+		t.Fatalf("ChatFramesEnabled = %v, want nil so signing stays on", *unset.ChatFramesEnabled)
+	}
+
+	for _, word := range []string{"1", "t", "true", "on", "yes"} {
+		t.Setenv("GATEWAY_CHAT_FRAMES", word)
+		values, err := Load()
+		if err != nil || values.ChatFramesEnabled == nil || !*values.ChatFramesEnabled {
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES=%s = (%v, %v), want enabled", word, values.ChatFramesEnabled, err)
+		}
+	}
+	for _, word := range []string{"0", "f", "false", "off", "no"} {
+		t.Setenv("GATEWAY_CHAT_FRAMES", word)
+		values, err := Load()
+		if err != nil || values.ChatFramesEnabled == nil || *values.ChatFramesEnabled {
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES=%s = (%v, %v), want disabled", word, values.ChatFramesEnabled, err)
+		}
+	}
+
+	t.Setenv("GATEWAY_CHAT_FRAMES", "maybe")
+	disabled, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with an unrecognized switch = %v, want nil: it must not fail process start", err)
+	}
+	if disabled.ChatFramesEnabled == nil || *disabled.ChatFramesEnabled {
+		t.Fatalf("ChatFramesEnabled = %v, want false", disabled.ChatFramesEnabled)
+	}
+}
+
+// Test flow:
+//  1. Leave GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT unset, then set it to 10, 0, 100, a number outside 0–100, and a word.
+//  2. Call Load for each.
+//  3. Assert unset stays nil, the percents are kept, and an unusable value is ignored without failing process start.
+func TestConfigureChatFrameSampleFromEnv(t *testing.T) {
+	t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", "")
+	unset, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unset: %v", err)
+	}
+	if unset.ChatFramesSamplePercent != nil {
+		t.Fatalf("ChatFramesSamplePercent = %v, want nil so every enabled request is signed", *unset.ChatFramesSamplePercent)
+	}
+
+	for _, want := range []int64{10, 0, 100} {
+		t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", strconv.FormatInt(want, 10))
+		values, err := Load()
+		if err != nil || values.ChatFramesSamplePercent == nil || *values.ChatFramesSamplePercent != want {
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT=%d = (%v, %v), want %d", want, values.ChatFramesSamplePercent, err, want)
+		}
+	}
+
+	for _, word := range []string{"101", "-1", "nope"} {
+		t.Setenv("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", word)
+		values, err := Load()
+		if err != nil {
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT=%s = %v, want nil: it must not fail process start", word, err)
+		}
+		if values.ChatFramesSamplePercent != nil {
+			t.Fatalf("ChatFramesSamplePercent = %d, want nil for %q", *values.ChatFramesSamplePercent, word)
+		}
 	}
 }

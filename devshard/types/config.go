@@ -24,6 +24,21 @@ const (
 	// inference waits for the executor to answer a verifier's refusal check.
 	// After it, verifiers vote from the evidence they already hold.
 	RefusalProofWindowSeconds = 5 * 60
+	// ChatFrameUnset means a Join or SignEvery field should take its default.
+	ChatFrameUnset uint32 = 0
+	// DefaultChatFrameJoin is how many content tokens share one gzip chunk
+	// after the first. Must match transport.DefaultChatFrameJoin and
+	// inference-chain DefaultDevshardChatFrameJoin.
+	DefaultChatFrameJoin uint32 = 5
+	// DefaultChatFrameSignEvery is how many content tokens share one signature.
+	// Must match transport.DefaultChatFrameSignEvery. 61 preserves the old
+	// ~13-chunk cadence under Join=5 (1 + 12×5).
+	DefaultChatFrameSignEvery uint32 = 61
+	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
+	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
+	MaxChatFrameJoin uint32 = 64
+	// MaxChatFrameSignEvery bounds how many content tokens can pass between signatures.
+	MaxChatFrameSignEvery uint32 = 4096
 )
 
 // DefaultInferenceSealGraceNonces returns the canonical seal grace for a session group.
@@ -51,6 +66,18 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	if cfg.AutoSealEveryNNonces == 0 {
 		cfg.AutoSealEveryNNonces = DefaultAutoSealEveryNNonces
 	}
+	if cfg.ChatFrameJoin == ChatFrameUnset {
+		cfg.ChatFrameJoin = DefaultChatFrameJoin
+	}
+	if cfg.ChatFrameJoin > MaxChatFrameJoin {
+		cfg.ChatFrameJoin = MaxChatFrameJoin
+	}
+	if cfg.ChatFrameSignEvery == ChatFrameUnset {
+		cfg.ChatFrameSignEvery = DefaultChatFrameSignEvery
+	}
+	if cfg.ChatFrameSignEvery > MaxChatFrameSignEvery {
+		cfg.ChatFrameSignEvery = MaxChatFrameSignEvery
+	}
 	return cfg
 }
 
@@ -59,13 +86,15 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 // by config mismatches (e.g. different ValidationRate values).
 func DefaultSessionConfig(groupSize int) SessionConfig {
 	return NormalizeSessionConfig(SessionConfig{
-		RefusalTimeout:    DefaultRefusalTimeoutSeconds,
-		ExecutionTimeout:  DefaultExecutionTimeoutSeconds,
-		TokenPrice:        1,
-		CreateDevshardFee: 10_000,
-		FeePerNonce:       1_000,
-		VoteThreshold:     uint32(groupSize) / 2,
-		ValidationRate:    DefaultValidationRate,
+		RefusalTimeout:     DefaultRefusalTimeoutSeconds,
+		ExecutionTimeout:   DefaultExecutionTimeoutSeconds,
+		TokenPrice:         1,
+		CreateDevshardFee:  10_000,
+		FeePerNonce:        1_000,
+		VoteThreshold:      uint32(groupSize) / 2,
+		ValidationRate:     DefaultValidationRate,
+		ChatFrameJoin:      DefaultChatFrameJoin,
+		ChatFrameSignEvery: DefaultChatFrameSignEvery,
 	}, groupSize)
 }
 
@@ -84,6 +113,8 @@ type EscrowSessionFields struct {
 	RefusalTimeout            int64
 	ExecutionTimeout          int64
 	HeightsyncTimeoutClock    bool
+	ChatFrameJoin             uint32
+	ChatFrameSignEvery        uint32
 }
 
 // ComputeVoteThreshold derives the slot-majority vote threshold from group
@@ -131,6 +162,12 @@ func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionC
 		cfg.ExecutionTimeout = fields.ExecutionTimeout
 	}
 	cfg.HeightsyncTimeoutClock = fields.HeightsyncTimeoutClock
+	if fields.ChatFrameJoin != ChatFrameUnset {
+		cfg.ChatFrameJoin = fields.ChatFrameJoin
+	}
+	if fields.ChatFrameSignEvery != ChatFrameUnset {
+		cfg.ChatFrameSignEvery = fields.ChatFrameSignEvery
+	}
 	cfg.VoteThreshold = ComputeVoteThreshold(groupSize, fields.VoteThresholdFactor)
 	return NormalizeSessionConfig(cfg, groupSize)
 }

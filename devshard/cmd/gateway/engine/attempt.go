@@ -10,6 +10,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/host"
 )
 
 const maxUpstreamBodyLogged = 256
@@ -36,6 +37,8 @@ type Response interface {
 	ReleaseFinish()
 	// FinishTx is the host's Finish for this nonce as its reply carried it; nil when the reply carried none.
 	FinishTx() []byte
+	// ChatFrames is the gateway's view of the executor's frame signatures. The zero check means none were read.
+	ChatFrames() host.ChatFrameCheck
 }
 
 // chunkFacts is what one SSE chunk carried. See README, "Classification and reassembly".
@@ -58,6 +61,7 @@ type chunkFacts struct {
 	TokensBurned          bool
 	LogprobsDecoded       bool
 	FinishReason          string
+	ContentEvents         int
 }
 
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.
@@ -148,6 +152,9 @@ type attemptState struct {
 
 	confirmed       bool
 	confirmedAt     int64
+	chatFrames      host.ChatFrameCheck
+	output          outputWindow
+	clientHold      time.Duration
 	stateDivergent  bool
 	localFault      bool
 	hostAbsent      bool
@@ -192,6 +199,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	state.completed = spec.Now()
 	if response != nil {
 		state.confirmed, state.confirmedAt = response.Confirmed(), response.ConfirmedAt()
+		state.chatFrames = response.ChatFrames()
 	}
 	state.classify(ctx, spec, err)
 
@@ -245,11 +253,15 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 		w.state.firstContent = now
 		w.spec.emit(w.progress(AttemptContent, now))
 	}
+	w.state.noteOutputTokens(now, facts.ContentEvents)
 	if facts.Content && !w.spec.offer(w.progress(AttemptChunk, now)) {
 		w.state.droppedEvents++
 	}
 
 	written, err := w.spec.Sink.Write(chunk)
+	if held := w.spec.Now().Sub(now); held > 0 {
+		w.state.clientHold += held
+	}
 	w.state.silentSince = w.spec.Now()
 	return written, err
 }
@@ -257,7 +269,11 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 // Flush is how the transport's per-line flush reaches the client; without it a winner's bytes sit in the server's buffer.
 func (w *attemptWriter) Flush() {
 	if flusher, ok := w.spec.Sink.(http.Flusher); ok {
+		started := w.spec.Now()
 		flusher.Flush()
+		if held := w.spec.Now().Sub(started); held > 0 {
+			w.state.clientHold += held
+		}
 		w.state.silentSince = w.spec.Now()
 	}
 }

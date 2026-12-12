@@ -621,6 +621,8 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		"inference_seal_grace_seconds": float64(sessionConfig.InferenceSealGraceSeconds),
 		"auto_seal_every_n_nonces":     float64(sessionConfig.AutoSealEveryNNonces),
 		"heightsync_timeout_clock":     sessionConfig.HeightsyncTimeoutClock,
+		"chat_frame_join":              float64(sessionConfig.ChatFrameJoin),
+		"chat_frame_sign_every":        float64(sessionConfig.ChatFrameSignEvery),
 	}
 	if len(reported.Devshards) != 1 || !maps.Equal(reported.Devshards[0].Config, want) {
 		t.Fatalf("devshards = %+v, want one escrow with config %v", reported.Devshards, want)

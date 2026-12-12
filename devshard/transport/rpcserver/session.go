@@ -134,9 +134,19 @@ func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.Si
 	observability.Request.SetSender(op, peer)
 	observability.Request.SetInferenceBodyBytes(op, len(payload))
 
-	sink := transport.NewChatFrameSink(func(chunk []byte) error {
+	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error {
 		return sendChatFrame(ctx, func() error {
-			return stream.Send(&rpcpb.ChatFrame{Chunk: chunk})
+			frame := &rpcpb.ChatFrame{
+				Chunk:           chunk,
+				StreamBytes:     streamBytes,
+				TimestampUnixMs: timestampUnixMs,
+			}
+			if len(sig) > 0 {
+				frame.Sig = sig
+				frame.TokenCount = tokenCount
+				frame.EventTokenCounts = chunkTokenCounts
+			}
+			return stream.Send(frame)
 		})
 	})
 	err = mapInferenceError(core.ServeInference(ctx, transport.InferenceCall{

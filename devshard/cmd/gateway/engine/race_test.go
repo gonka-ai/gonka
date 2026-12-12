@@ -2304,9 +2304,9 @@ func TestBudgetClampsOnlyWhenTheGatewayIsNotServingThroughTheBlock(t *testing.T)
 }
 
 // Test flow:
-//  1. Start a coordinator with three attempts: one cut a window after its last content, one cancelled with no content, and one crowned as the winner.
+//  1. Start a coordinator with three attempts: one cancelled on a slow output minute, one cancelled with no content, and one crowned as the winner.
 //  2. Assemble the outcome.
-//  3. Assert the stalled content-bearing attempt is rewritten to `TerminalStalled`, the empty cancelled attempt keeps `TerminalClientCancelled`, and the winner is rewritten to `TerminalWon`.
+//  3. Assert the slow-output attempt is rewritten to `TerminalStalled`, the empty cancelled attempt keeps `TerminalClientCancelled`, and the winner is rewritten to `TerminalWon`.
 //  4. Assert the outcome reports nonce 3 as the winner, succeeded, with `NonceFinished` set.
 func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 	base := testEpoch
@@ -2317,7 +2317,7 @@ func TestOutcomeRewritesTerminalsTheCoordinatorAloneKnows(t *testing.T) {
 		lastContent: base,
 		completed:   base.Add(2 * time.Minute),
 		done:        true,
-		outcome:     &AttemptOutcome{Nonce: 1, Terminal: TerminalClientCancelled, ContentChunks: 3, SendTime: base},
+		outcome:     &AttemptOutcome{Nonce: 1, Terminal: TerminalClientCancelled, ContentChunks: 3, SlowOutput: true, SendTime: base},
 	}
 	cancelledEmpty := &liveAttempt{
 		nonce:     2,
@@ -2887,18 +2887,25 @@ func TestABackstopCancelAfterTheClientLeftLeavesHostsExempt(t *testing.T) {
 }
 
 // Test flow:
-//  1. Call `racedTerminal` on an attempt that sent content and was cancelled a full silence window after its last content chunk.
-//  2. Assert it is rewritten to `TerminalStalled`.
-//  3. Call `racedTerminal` on a cancelled attempt that carried no content.
-//  4. Assert the cancellation is left unchanged.
-func TestRacedTerminalPromotesAHostSilentAtItsEndForEveryReader(t *testing.T) {
+//  1. Call `racedTerminal` on an attempt cancelled after a long gap with no slow-output sample.
+//  2. Assert the cancellation is left unchanged: a frame gap is not a stall.
+//  3. Call `racedTerminal` on the same shape with SlowOutput set.
+//  4. Assert it is rewritten to `TerminalStalled`.
+//  5. Call `racedTerminal` on a cancelled attempt that carried no content.
+//  6. Assert the cancellation is left unchanged.
+func TestRacedTerminalPromotesSlowOutputNotAFrameGap(t *testing.T) {
 	t.Parallel()
 	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: time.Minute}}}
 	attempt := &liveAttempt{lastContent: testEpoch, completed: testEpoch.Add(time.Minute)}
-	hung := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 3}
+	gap := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 3}
 
-	if got := coordinator.racedTerminal(attempt, hung); got != TerminalStalled {
-		t.Fatalf("racedTerminal = %v, want stalled -- the log must name what the ladders name", got)
+	if got := coordinator.racedTerminal(attempt, gap); got != TerminalClientCancelled {
+		t.Fatalf("racedTerminal = %v, want the cancellation: a frame gap is not a stall", got)
+	}
+
+	slow := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 3, SlowOutput: true}
+	if got := coordinator.racedTerminal(attempt, slow); got != TerminalStalled {
+		t.Fatalf("racedTerminal = %v, want stalled from SlowOutput", got)
 	}
 
 	cancelled := AttemptOutcome{Terminal: TerminalClientCancelled}

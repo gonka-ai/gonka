@@ -211,13 +211,19 @@ func (d *dispatcher) spendBurnBudget(budget *int) (tripped bool) {
 func (d *dispatcher) burnSpentNonce(offered offer, spent *SpentNonceError) {
 	d.giveBack(offered.taken)
 	charged := offered.chargedWaiter
+	var failed *waiter
 	if served, serving := offered.decision.(serve); serving {
 		charged = served.waiter
+		failed = served.waiter
 		d.dequeue(served.waiter)
-		served.waiter.deliver(pickResult{err: fmt.Errorf("escrow %s: %w", d.escrowID, spent)})
 	}
+	// Record the burn before deliver. deliver wakes the request, and the
+	// caller can read the observer as soon as that reply arrives.
 	chargeBurn(charged)
 	d.recordGhost(Burn{Nonce: spent.Nonce, Participant: offered.taken.participant, Reason: ghostPrepareFailed.reason(), RequestID: requestIDOf(charged)})
+	if failed != nil {
+		failed.deliver(pickResult{err: fmt.Errorf("escrow %s: %w", d.escrowID, spent)})
+	}
 }
 
 // sweepExhausted drops waiters no available participant can serve, instantly and without touching the nonce.

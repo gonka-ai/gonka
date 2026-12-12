@@ -459,7 +459,7 @@ func TestAMissedFirstTokenDeadlineBlamesPrefillAndOnlyGrazesDecode(t *testing.T)
 // Test flow:
 //  1. Acquire one request and post two TransportFault verdicts.
 //  2. Post a DecodeStalled verdict.
-//  3. Assert the output window narrows at the severe factor (4 × 0.5 = 2), since a stream gone silent between chunks is decode starved.
+//  3. Assert the output window narrows at the severe factor (4 × 0.5 = 2), since a stream under the content-token floor is decode starved.
 //  4. Assert the input window only takes the cross factor (4 × 0.9 = 3.6).
 //  5. Assert a further request is still admitted, since a host that answered slowly is not one the cutoff is for.
 func TestAStalledStreamBlamesDecodeAndLeavesTheCutoffAlone(t *testing.T) {
@@ -473,7 +473,7 @@ func TestAStalledStreamBlamesDecodeAndLeavesTheCutoffAlone(t *testing.T) {
 
 	input, output := l.windowsOf(t, "p", "m")
 	if output != 2 {
-		t.Fatalf("output window after a stall = %v, want 2 (4 × 0.5): a stream that went silent between chunks is decode starved", output)
+		t.Fatalf("output window after a stall = %v, want 2 (4 × 0.5): a stream under the content-token floor is decode starved", output)
 	}
 	if input != 3.6 {
 		t.Fatalf("input window after a stall = %v, want 3.6 (4 × 0.9): the window that was not blamed takes the cross factor", input)

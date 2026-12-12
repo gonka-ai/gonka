@@ -66,7 +66,9 @@ func (m *StreamMeter) Outcome(confirmedAt int64, sendErr error) AttemptOutcome {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sendErr == nil {
-		m.state.record(m.spec.Classifier.Flush())
+		flushed := m.spec.Classifier.Flush()
+		m.state.record(flushed)
+		m.state.noteFlushedTokens(m.spec, flushed.ContentEvents)
 	}
 	m.state.completed = m.spec.Now()
 	m.state.confirmed, m.state.confirmedAt = confirmedAt > 0, confirmedAt

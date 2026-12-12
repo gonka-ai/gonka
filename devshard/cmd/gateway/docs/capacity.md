@@ -132,7 +132,7 @@ What each answer blames, and what it does to the cut-off (`limits/congestion.go`
 | an empty answer that left its nonce open | severe | severe | counts |
 | a missed receipt deadline | severe | severe | untouched |
 | a missed first-token deadline | severe | cross | untouched |
-| a stream that went silent between chunks | cross | severe | untouched |
+| a stream whose content-token minute sat under the floor | cross | severe | untouched |
 | a transport fault — a dial failure, a `403`, a clock drift | untouched | untouched | counts |
 | a model outcome — a burn-empty inside the refusal timeout, an error stream, a capability refusal | untouched | untouched | untouched |
 

@@ -136,6 +136,25 @@ message ErrorMissVoteContent {
   bytes  response_hash = 4;
 }
 
+// ChatFrameSignatureContent is what the executor signs on a peer RPC
+// ChatFrame. content_hash is ChatFrameCombine of the previous content hash
+// (or the stream seed) and the hash of each finished SSE event since that
+// signature. Gzip frames are transport only; attestation is per finished
+// event. The newest valid signature still covers the whole prefix. A proof
+// opens one event and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. event_token_counts is
+// 1 for each content-token event and 0 for every other finished SSE event
+// in the window; their sum must equal the window (token_count minus the
+// previous signed count). Each event hash is SHA-256 of the event bytes.
+// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+message ChatFrameSignatureContent {
+  string escrow_id    = 1;
+  uint64 inference_id = 2;
+  bytes  content_hash = 3; // chain of per-event hashes since the previous signature
+  uint64 token_count  = 4; // content tokens in that prefix
+  repeated uint64 event_token_counts = 5; // per-event 0/1 counts since previous signature
+}
+
 // StateSignatureContent is what a host signs for state attestation.
 message StateSignatureContent {
   bytes  state_root = 1;

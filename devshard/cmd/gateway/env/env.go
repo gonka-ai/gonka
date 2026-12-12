@@ -85,6 +85,9 @@ type Values struct {
 	ChainVersionsPollIntervalSeconds *int64
 
 	ContentionProfiles *bool
+
+	ChatFramesEnabled       *bool
+	ChatFramesSamplePercent *int64
 }
 
 // See README.md, "The values it names".
@@ -141,6 +144,33 @@ func lookup(names ...string) string {
 		}
 	}
 	return ""
+}
+
+func readChatFrames(name string, target **bool) {
+	raw := lookup(name)
+	if raw == "" {
+		return
+	}
+	enabled, err := boolvalue.Parse(raw)
+	if err != nil {
+		logging.Warn("environment value disables chat frames: it is not a recognized switch",
+			logkey.Subsystem, "env", logkey.Recorded, name, logkey.Used, raw)
+		enabled = false
+	}
+	*target = &enabled
+}
+
+func readChatFrameSample(name string, target **int64) {
+	raw := lookup(name)
+	if raw == "" {
+		return
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed < 0 || parsed > 100 {
+		ignoreUnusableValue(name, raw)
+		return
+	}
+	*target = &parsed
 }
 
 func ignoreUnusableValue(name, raw string) {
@@ -379,6 +409,8 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_DRAIN_TIMEOUT_SECONDS", &values.DrainTimeoutSeconds)
 
 	readLenientBool("DEVSHARD_ENABLE_CONTENTION_PROFILES", &values.ContentionProfiles)
+	readChatFrames("GATEWAY_CHAT_FRAMES", &values.ChatFramesEnabled)
+	readChatFrameSample("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", &values.ChatFramesSamplePercent)
 
 	if len(problems) > 0 {
 		return Values{}, fmt.Errorf("reading environment: %w", errors.Join(problems...))

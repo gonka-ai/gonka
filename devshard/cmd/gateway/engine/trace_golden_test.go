@@ -54,6 +54,7 @@ func TestEveryRaceTraceLineKeepsItsLevelMessageAndTypedFields(t *testing.T) {
 				"content_chunks", int64(412), "stream_chunks", int64(415),
 				"output_bytes", int64(61_440), "usage_tokens", int64(512), "usage_prompt_tokens", int64(2_048),
 				"max_gap_ms", int64(1200), "max_gap_at_chunk", int64(310), "mean_gap_ms", int64(21),
+				"chat_frames", uint64(0), "chat_frames_signed", uint64(0),
 				"upstream_status", 502, "upstream_body", "upstream is down",
 				"receipt_ms", int64(200), "first_token_ms", int64(900),
 				"first_content_ms", int64(950), "attempt_ms", int64(9000),

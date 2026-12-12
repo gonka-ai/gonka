@@ -60,6 +60,8 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 			InferenceSealGraceSeconds: cfg.InferenceSealGraceSeconds,
 			AutoSealEveryNNonces:      cfg.AutoSealEveryNNonces,
 			HeightsyncTimeoutClock:    cfg.HeightsyncTimeoutClock,
+			ChatFrameJoin:             cfg.ChatFrameJoin,
+			ChatFrameSignEvery:        cfg.ChatFrameSignEvery,
 		},
 		Group:                         group,
 		Balance:                       state.Balance,
@@ -139,6 +141,8 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 			InferenceSealGraceSeconds: p.InferenceSealGraceSeconds,
 			AutoSealEveryNNonces:      p.AutoSealEveryNNonces,
 			HeightsyncTimeoutClock:    p.HeightsyncTimeoutClock,
+			ChatFrameJoin:             p.ChatFrameJoin,
+			ChatFrameSignEvery:        p.ChatFrameSignEvery,
 		}
 	}
 

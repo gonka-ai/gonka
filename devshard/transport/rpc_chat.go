@@ -2,12 +2,14 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -122,7 +124,7 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	if outboundHS != nil {
 		c.markHeightSyncPropagated(outboundHS)
 	}
-	result, err := c.parseChatStream(ctx, req.Nonce, cs, stream, receiptHandler)
+	result, err := c.parseChatStream(ctx, req.Nonce, cs, stream, receiptHandler, c.chatFrameVerifier(req))
 	if err != nil && !errors.Is(err, ErrSSEStreamTruncated) && !errors.Is(err, ErrSSEEventTooLarge) && !errors.Is(err, ErrSSEStreamTooLarge) {
 		c.finishChatError(path, err)
 		return result, err
@@ -131,6 +133,19 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 		c.observeResult(path, http.StatusOK)
 	}
 	return result, err
+}
+
+// chatFrameVerifier checks the executor's frame signatures when the request
+// names who may sign them. A Finalize or catch-up send has no answer to check.
+func (c *RPCClient) chatFrameVerifier(req host.HostRequest) *ChatFrameVerifier {
+	if req.Payload == nil || (req.FrameSignerAllowed == nil && req.FrameSignerAllowedAny == nil) || len(req.PromptHash) == 0 {
+		return nil
+	}
+	v := NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
+	if req.FrameSignerAllowedAny != nil {
+		v.SetAuthorizedAny(req.FrameSignerAllowedAny)
+	}
+	return v
 }
 
 // finishChatError refunds a server quota rejection (those arrive on the first
@@ -171,8 +186,51 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	}
 }
 
-func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
-	r := &chatFrameReader{stream: stream}
+const (
+	// maxZeroProgressChatFrames caps consecutive Chat frames that yield zero
+	// decompressed bytes (for example, 5-byte empty DEFLATE stored blocks).
+	maxZeroProgressChatFrames = 64
+	// chatCompressedSlackBytes allows gzip header and framing overhead above
+	// the decoded stream size limit.
+	chatCompressedSlackBytes int64 = 1 << 20
+)
+
+var chatGzipReaderPool sync.Pool
+
+// emptyGzipHeader is a minimal valid RFC 1952 header used to detach the
+// underlying bufio.Reader from both gzip.Reader and its flate decompressor
+// before returning the reader to chatGzipReaderPool.
+var emptyGzipHeader = [10]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff}
+
+func acquireChatGzipReader(br *bufio.Reader) (*gzip.Reader, error) {
+	if v := chatGzipReaderPool.Get(); v != nil {
+		gz := v.(*gzip.Reader)
+		if err := gz.Reset(br); err != nil {
+			return nil, err
+		}
+		return gz, nil
+	}
+	return gzip.NewReader(br)
+}
+
+func releaseChatGzipReader(gz *gzip.Reader) {
+	if gz == nil {
+		return
+	}
+	_ = gz.Close()
+	if err := gz.Reset(bytes.NewReader(emptyGzipHeader[:])); err == nil {
+		chatGzipReaderPool.Put(gz)
+	}
+}
+
+func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse), frames *ChatFrameVerifier) (*host.HostResponse, error) {
+	cr := &countingReader{frames: frames}
+	r := &chatFrameReader{
+		stream:             stream,
+		frames:             frames,
+		maxCompressedBytes: c.maxSSEStreamBytes() + chatCompressedSlackBytes,
+		decompressed:       &cr.n,
+	}
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -180,15 +238,26 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 		}
 		return nil, err
 	}
-	gz, err := gzip.NewReader(br)
+	gz, err := acquireChatGzipReader(br)
 	if err != nil {
+		if errors.Is(err, ErrSSEStreamTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: gzip header: %v", ErrSSEStreamTruncated, err)
 	}
-	defer gz.Close()
-	cr := &countingReader{r: gz}
+	defer releaseChatGzipReader(gz)
+	cr.r = gz
 	result, err := c.parseSSEResponse(ctx, inferenceID, cr, streamWriter, receiptHandler)
 	if result != nil {
 		result.StreamBytesRead = cr.n
+		if frames != nil {
+			if err != nil {
+				frames.CloseAborted(ctx)
+			} else {
+				frames.CloseWithContext(ctx)
+			}
+			result.ChatFrames = frames.Check()
+		}
 	}
 	if err != nil && result != nil {
 		return result, err
@@ -197,13 +266,19 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 }
 
 type chatFrameReader struct {
-	stream *connect.ServerStreamForClient[rpcpb.ChatFrame]
-	buf    []byte
-	err    error
+	stream             *connect.ServerStreamForClient[rpcpb.ChatFrame]
+	frames             *ChatFrameVerifier
+	buf                []byte
+	err                error
+	maxCompressedBytes int64
+	compressedBytes    int64
+	decompressed       *int64
+	lastDecompressed   int64
+	zeroProgressFrames int
 }
 
 func (r *chatFrameReader) Read(p []byte) (int, error) {
-	if len(r.buf) == 0 {
+	for len(r.buf) == 0 {
 		if r.err != nil {
 			return 0, r.err
 		}
@@ -217,10 +292,51 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 			r.err = io.EOF
 			return 0, io.EOF
 		}
-		r.buf = append([]byte(nil), r.stream.Msg().GetChunk()...)
+		msg := r.stream.Msg()
+		chunk := msg.GetChunk()
+		r.compressedBytes += int64(len(chunk))
+		maxCompressed := r.maxCompressedBytes
+		if maxCompressed <= 0 {
+			maxCompressed = DefaultMaxSSEStreamBytes + chatCompressedSlackBytes
+		}
+		if r.compressedBytes > maxCompressed {
+			r.err = fmt.Errorf("%w: compressed stream exceeds %d byte limit", ErrSSEStreamTooLarge, maxCompressed)
+			return 0, r.err
+		}
+		if r.decompressed != nil {
+			cur := *r.decompressed
+			if cur > r.lastDecompressed {
+				r.lastDecompressed = cur
+				r.zeroProgressFrames = 0
+			} else {
+				r.zeroProgressFrames++
+				if r.zeroProgressFrames > maxZeroProgressChatFrames {
+					r.err = fmt.Errorf("%w: %d consecutive frames produced no output", ErrSSEStreamTooLarge, r.zeroProgressFrames)
+					return 0, r.err
+				}
+			}
+		} else if len(chunk) == 0 {
+			r.zeroProgressFrames++
+			if r.zeroProgressFrames > maxZeroProgressChatFrames {
+				r.err = fmt.Errorf("%w: %d consecutive empty frames", ErrSSEStreamTooLarge, r.zeroProgressFrames)
+				return 0, r.err
+			}
+		}
+		if r.frames != nil {
+			r.frames.Frame(msg.GetSig(), msg.GetStreamBytes(), msg.GetTokenCount(), msg.GetTimestampUnixMs(), msg.GetEventTokenCounts())
+		}
+		if len(chunk) == 0 {
+			continue
+		}
+		// Receive() is only called while len(r.buf) == 0, and r.buf is cleared
+		// as soon as drained, so aliasing msg.GetChunk() is safe without copy.
+		r.buf = chunk
 	}
 	n := copy(p, r.buf)
 	r.buf = r.buf[n:]
+	if len(r.buf) == 0 {
+		r.buf = nil
+	}
 	return n, nil
 }
 
