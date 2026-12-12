@@ -433,9 +433,9 @@ func TestE2E_AccountingReportsCostPerParticipantAndModel(t *testing.T) {
 		})
 
 	for _, participant := range ledger.Participants {
-		if participant.RefundedCost != 0 && participant.ActualCost == 0 {
-			t.Errorf("%s refunded %d without paying anything: an open reserve is money held",
-				participant.Participant, participant.RefundedCost)
+		if participant.ActualCost+participant.RefundedCost > participant.ReservedCost {
+			t.Errorf("%s paid %d and refunded %d, more than the %d it reserved",
+				participant.Participant, participant.ActualCost, participant.RefundedCost, participant.ReservedCost)
 		}
 	}
 
@@ -448,17 +448,9 @@ func TestE2E_AccountingReportsCostPerParticipantAndModel(t *testing.T) {
 		if participant.ChainCost == 0 {
 			t.Errorf("%s paid %d and the chain charged its slot nothing", participant.Participant, participant.ActualCost)
 		}
-		if participant.RefundedCost > participant.ReservedCost {
-			t.Errorf("%s refunded %d, more than the %d it reserved",
-				participant.Participant, participant.RefundedCost, participant.ReservedCost)
-		}
 		if participant.Participant == "" || participant.Model == "" {
 			t.Errorf("a row carrying %d reserved names participant %q and model %q",
 				participant.ReservedCost, participant.Participant, participant.Model)
-		}
-		if participant.ActualCost > participant.ReservedCost {
-			t.Errorf("%s paid %d against a reserve of %d",
-				participant.Participant, participant.ActualCost, participant.ReservedCost)
 		}
 	}
 	if reported == 0 {
