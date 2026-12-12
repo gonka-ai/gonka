@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"math/bits"
 	"strings"
 	"time"
 
@@ -60,12 +61,16 @@ func chatFramePreimage(escrowID string, inferenceID uint64, contentHash []byte, 
 	})
 }
 
-func sumUint64(vals []uint64) uint64 {
+func sumUint64Checked(vals []uint64) (uint64, bool) {
 	var n uint64
 	for _, v := range vals {
-		n += v
+		var carry uint64
+		n, carry = bits.Add64(n, v, 0)
+		if carry != 0 {
+			return 0, false
+		}
 	}
-	return n
+	return n, true
 }
 
 func copyUint64(vals []uint64) []uint64 {
@@ -190,8 +195,12 @@ func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, []uint64, err
 	if len(s.group) == 0 {
 		return nil, 0, nil, fmt.Errorf("sign chat frame: no event")
 	}
-	if sumUint64(s.groupCounts) != window {
-		return nil, 0, nil, fmt.Errorf("sign chat frame: event counts sum to %d, not window %d", sumUint64(s.groupCounts), window)
+	sum, ok := sumUint64Checked(s.groupCounts)
+	if !ok {
+		return nil, 0, nil, fmt.Errorf("sign chat frame: event counts overflow uint64")
+	}
+	if sum != window {
+		return nil, 0, nil, fmt.Errorf("sign chat frame: event counts sum to %d, not window %d", sum, window)
 	}
 	if len(s.groupCounts) != len(s.group) {
 		return nil, 0, nil, fmt.Errorf("sign chat frame: %d event counts for %d events", len(s.groupCounts), len(s.group))
@@ -476,8 +485,13 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	}
 	window := p.tokens - v.signedTokens
 	events := v.group[v.windowEventStart : v.windowEventStart+len(p.eventCounts)]
-	if sumUint64(p.eventCounts) != window {
-		v.fail("frame %d: event counts sum to %d, not window %d", p.frame, sumUint64(p.eventCounts), window)
+	sum, ok := sumUint64Checked(p.eventCounts)
+	if !ok {
+		v.fail("frame %d: event counts overflow uint64", p.frame)
+		return
+	}
+	if sum != window {
+		v.fail("frame %d: event counts sum to %d, not window %d", p.frame, sum, window)
 		return
 	}
 	contentHash := types.ChatFrameCombine(v.prev, events)
@@ -732,8 +746,12 @@ func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
 	if len(e.ClaimedCounts) != len(e.EventHashes) {
 		return nil, fmt.Errorf("%d claimed counts for %d event hashes", len(e.ClaimedCounts), len(e.EventHashes))
 	}
-	if sumUint64(e.ClaimedCounts) != e.WindowTokenCount {
-		return nil, fmt.Errorf("claimed counts sum to %d, not window %d", sumUint64(e.ClaimedCounts), e.WindowTokenCount)
+	sum, ok := sumUint64Checked(e.ClaimedCounts)
+	if !ok {
+		return nil, fmt.Errorf("claimed counts overflow uint64")
+	}
+	if sum != e.WindowTokenCount {
+		return nil, fmt.Errorf("claimed counts sum to %d, not window %d", sum, e.WindowTokenCount)
 	}
 	hashes := make([][]byte, len(e.EventHashes))
 	copy(hashes, e.EventHashes)

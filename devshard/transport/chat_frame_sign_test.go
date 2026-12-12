@@ -1532,6 +1532,65 @@ func TestChatFrameSigner_RejectsEventCountsThatMissTheWindow(t *testing.T) {
 	require.ErrorContains(t, err, "not window")
 }
 
+func TestChatFrame_RejectsSumUint64Overflow(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	events := [][]byte{
+		[]byte(contentEvent("a")),
+		[]byte(contentEvent("b")),
+	}
+	body := append(append([]byte(nil), events[0]...), events[1]...)
+	seed := types.ChatFrameSeed("escrow-1", 1, testPromptHash)
+	hashes := [][]byte{
+		types.ChatFrameEventHash(events[0]),
+		types.ChatFrameEventHash(events[1]),
+	}
+	overflowCounts := []uint64{1 << 63, (1 << 63) + 5}
+
+	t.Run("verifier rejects overflowing event counts", func(t *testing.T) {
+		contentHash := types.ChatFrameCombine(seed, hashes)
+		preimage, err := chatFramePreimage("escrow-1", 1, contentHash, 5, overflowCounts)
+		require.NoError(t, err)
+		full, err := key.Sign(preimage)
+		require.NoError(t, err)
+		sig, err := signing.CompactSignature(full)
+		require.NoError(t, err)
+
+		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+		v.Frame(sig, uint64(len(body)), 5, testChunkTime, overflowCounts)
+		v.Write(body)
+		v.NoteEvent(events[0])
+		v.NoteEvent(events[1])
+		v.Close()
+
+		check := v.Check()
+		require.NotEmpty(t, check.Invalid)
+		require.Zero(t, check.Signed)
+	})
+
+	t.Run("evidence ContentHash rejects overflowing claimed counts", func(t *testing.T) {
+		ev := ChatFrameEventCountEvidence{
+			PrevContentHash:  seed,
+			EventHashes:      hashes,
+			OpenIndex:        0,
+			OpenEvent:        events[0],
+			ClaimedCounts:    overflowCounts,
+			WindowTokenCount: 5,
+		}
+		_, err := ev.ContentHash()
+		require.Error(t, err)
+	})
+
+	t.Run("signer rejects overflowing event counts", func(t *testing.T) {
+		signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+		signer.add(events[0])
+		signer.endEvent(overflowCounts[0])
+		signer.add(events[1])
+		signer.endEvent(overflowCounts[1])
+		_, _, _, err := signer.sign(5)
+		require.Error(t, err)
+	})
+}
+
 func contentEvent(token string) string {
 	return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", token)
 }
