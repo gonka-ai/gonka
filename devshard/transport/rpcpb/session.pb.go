@@ -244,7 +244,7 @@ func (x *InferenceRequest) GetForceHeightSyncAnchor() bool {
 
 type ChatFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Chunk []byte                 `protobuf:"bytes,1,opt,name=chunk,proto3" json:"chunk,omitempty"` // opaque gzip-stream bytes, sync-flushed per event
+	Chunk []byte                 `protobuf:"bytes,1,opt,name=chunk,proto3" json:"chunk,omitempty"` // opaque gzip-stream bytes; one scheduled chunk (Join content tokens after the first, or an unsigned mid-event spill)
 	// sig is the executor's 64-byte R||S signature over
 	// ChatFrameSignatureContent, outside the gzip body. Empty on a frame the
 	// schedule does not sign and on hosts that predate signed frames.

@@ -95,7 +95,7 @@ Someone who already knows which inference this is can check the signature withou
 | open event_2 bytes | only failed finished event |
 | reveal `c` | claimed per-event counts |
 
-`ChatFrameEventCountEvidence` (alias `ChatFrameChunkCountEvidence`) rebuilds `H` from the opened event plus sibling hashes and reports `CountMismatch` when classifier(open event) ≠ `c_i`. Spilled mid-event transport frames are not openable units of attestation, so an honest 20 KiB spill cannot produce a false strike by opening a closing gzip fragment alone.
+`ChatFrameEventCountEvidence` (alias `ChatFrameChunkCountEvidence`) rebuilds `H` from the opened event plus sibling hashes and reports `CountMismatch` when classifier(open event) ≠ `c_i`. Spilled mid-event transport frames are not openable units of attestation, so an honest 20 KiB spill cannot produce a false strike by opening a closing gzip fragment alone. The live verifier names the first disagreeing event: `ChatFrameCheck.TokenCountEvent` is its 1-based index in the verified window, with `TokenCountEventClaimed` and `TokenCountEventActual`; the gateway's `chat_frame_token_count` warning logs them as `chat_frame_token_count_event`, `chat_frame_token_count_event_claimed`, and `chat_frame_token_count_event_actual`, so a per-event lie that keeps `sum(c) == window` is distinguishable from a cumulative mismatch (L2, 2026-12-12).
 
 Empty-content faults local to one event use the same binding. A zero at `[DONE]` still uses the signed **tail** window, not an early receipt alone.
 
@@ -138,7 +138,7 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | Domain | `devshard.chatframe.v1` in `devshard/types/signed_preimage.go` | Unchanged (wire not shipped under the old chunk preimage). |
 | Event / chain hash | `ChatFrameEventHash`, `ChatFrameCombine` in `devshard/types` | Per finished event `SHA-256(event)`; signatures chain those hashes. |
 | Schedule | `ChatFrameSchedule.Join` and `SignEvery` in `devshard/host/host.go`. Session / chain params via `HostRequest.ChatFrames`. Client HTTP headers are ignored. | The sink applies both. `sign()` takes the cumulative content-token count the preimage binds. |
-| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Empty choices are dropped. One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
+| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery` (L2, 2026-12-12). One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
 | Evidence | `ChatFrameEvidence` (sig check); `ChatFrameEventCountEvidence` | `Verify` checks `sig`. Count lies open one finished event + sibling hashes. |
 
 Gzip stays level 2, one member across flushes. The warm-key check at the end of the stream stays.

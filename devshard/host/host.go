@@ -81,13 +81,14 @@ type HostRequest struct {
 // ChatFrameSchedule is the gateway's request for how Chat frames are cut and
 // signed. A nil *ChatFrameSchedule on HostRequest means signing is off. The
 // zero value of the struct (non-nil pointer) is the executor's default:
-// join 5, sign every 13th chunk.
+// join 5, one signature per 61 content tokens.
 type ChatFrameSchedule struct {
 	// Join is how many content tokens share one gzip chunk after the first
 	// chunk. Zero is the default.
 	Join uint32 `json:"join,omitempty"`
-	// SignEvery is how many chunks share one signature. Zero is the default.
-	// The tail is signed even when this many chunks have not been sent.
+	// SignEvery is how many content tokens share one signature. Zero is the
+	// default. The tail is signed even when this many tokens have not been
+	// counted.
 	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 
