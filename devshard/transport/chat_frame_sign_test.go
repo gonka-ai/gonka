@@ -1359,8 +1359,8 @@ func TestChatFrameVerifier_RejectsAWrongSizeSignatureBeforeQueueingIt(t *testing
 	}
 }
 
-// highSCompact flips S to N-S on a compact R||S signature. Recover still
-// finds keys; VerifyCompact rejects them.
+// highSCompact flips S to N-S on a compact R||S signature. Raw Ecrecover still
+// finds keys; RecoverCompactPubKeys and VerifyCompact reject high-S.
 func highSCompact(t *testing.T, sig []byte) []byte {
 	t.Helper()
 	require.Len(t, sig, signing.CompactSignatureSize)
@@ -1384,11 +1384,21 @@ func TestChatFrameVerifier_RejectsHighSFirstSignature(t *testing.T) {
 	require.NoError(t, err)
 	high := highSCompact(t, sig)
 
-	recovered := signing.RecoverCompactPubKeys(signer.signedPreimage, high)
-	require.NotEmpty(t, recovered, "recover still accepts high-S")
-	for _, pub := range recovered {
-		require.False(t, signing.VerifyCompact(pub, signer.signedPreimage, high))
+	// Confirm raw Ecrecover still recovers keys for high-S while
+	// RecoverCompactPubKeys rejects it directly.
+	hash := sha256.Sum256(signer.signedPreimage)
+	withID := make([]byte, 65)
+	copy(withID, high)
+	rawRecovered := 0
+	for id := byte(0); id < 2; id++ {
+		withID[64] = id
+		if pub, err := crypto.Ecrecover(hash[:], withID); err == nil {
+			rawRecovered++
+			require.False(t, signing.VerifyCompact(pub, signer.signedPreimage, high))
+		}
 	}
+	require.Positive(t, rawRecovered, "raw ecrecover accepts high-S")
+	require.Empty(t, signing.RecoverCompactPubKeys(signer.signedPreimage, high), "RecoverCompactPubKeys rejects high-S")
 	require.False(t, NewChatFrameEvidence("escrow-1", 1, append([]byte(nil), signer.prev...), 2, counts, high).Verify(key.PublicKeyBytes()),
 		"evidence uses VerifyCompact")
 
@@ -1953,4 +1963,67 @@ func requireContentHash(t *testing.T, key *signing.Secp256k1Signer, tokenCount u
 	require.Equal(t, len(events), eventIdx, "signed windows cover every finished event in the prefix")
 	require.True(t, signing.VerifyCompact(key.PublicKeyBytes(), lastPreimage, sig))
 	require.Equal(t, tokenCount, frames[end].tokens)
+}
+
+func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	ev := contentEvent("hi")
+	signer.add([]byte(ev))
+	signer.endEvent(1)
+	sig, n, counts, err := signer.sign(1)
+	require.NoError(t, err)
+
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "marker")
+
+	singleCalls := 0
+	anyCalls := 0
+	var gotAddrs []string
+	var gotCtx context.Context
+
+	rpcClient := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1"}}
+	v := rpcClient.chatFrameVerifier(host.HostRequest{
+		Nonce:      1,
+		Payload:    &host.InferencePayload{},
+		PromptHash: testPromptHash,
+		FrameSignerAllowed: func(string) bool {
+			singleCalls++
+			return false
+		},
+		FrameSignerAllowedAny: func(callCtx context.Context, addrs []string) bool {
+			anyCalls++
+			gotCtx = callCtx
+			gotAddrs = append([]string(nil), addrs...)
+			for _, addr := range addrs {
+				if addr == key.Address() {
+					return true
+				}
+			}
+			return false
+		},
+	})
+	require.NotNil(t, v)
+	v.Frame(sig, n, 1, testChunkTime, counts)
+	v.Write([]byte(ev))
+	v.NoteEvent([]byte(ev))
+	v.CloseWithContext(ctx)
+
+	check := v.Check()
+	require.Empty(t, check.Invalid)
+	require.Equal(t, uint64(1), check.Signed)
+	require.Equal(t, 1, anyCalls, "authorizedAny must be called once with all recovered candidates")
+	require.Zero(t, singleCalls, "single-address callback must not be called when authorizedAny is set")
+	require.Len(t, gotAddrs, 2, "single signature recovers two candidates")
+	require.Contains(t, gotAddrs, key.Address())
+	require.Equal(t, "marker", gotCtx.Value(ctxKey{}))
+
+	// chatFrameVerifier also succeeds when only FrameSignerAllowedAny is set.
+	vOnlyAny := rpcClient.chatFrameVerifier(host.HostRequest{
+		Nonce:                 1,
+		Payload:               &host.InferencePayload{},
+		PromptHash:            testPromptHash,
+		FrameSignerAllowedAny: func(context.Context, []string) bool { return true },
+	})
+	require.NotNil(t, vOnlyAny)
 }

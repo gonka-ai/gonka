@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -242,6 +243,7 @@ type ChatFrameVerifier struct {
 	escrowID        string
 	inferenceID     uint64
 	authorized      func(address string) bool
+	authorizedAny   func(ctx context.Context, addrs []string) bool
 	group           [][]byte
 	eventCounts     []uint64
 	prev            []byte
@@ -295,6 +297,16 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 		authorized:  authorized,
 		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
+}
+
+// SetAuthorizedAny installs a multi-candidate authorization hook. When set,
+// CloseWithContext invokes it once with all recovered candidate addresses
+// instead of checking candidates one by one via authorized.
+func (v *ChatFrameVerifier) SetAuthorizedAny(fn func(ctx context.Context, addrs []string) bool) {
+	if v == nil {
+		return
+	}
+	v.authorizedAny = fn
 }
 
 // Frame records one received frame. tokenCount is the content-token count
@@ -433,10 +445,19 @@ func (v *ChatFrameVerifier) settleEventCounts() {
 // Close reports a signature whose bytes never arrived, and whether the key
 // that signed the stream may sign for the executor.
 func (v *ChatFrameVerifier) Close() {
-	if v.closed {
+	v.CloseWithContext(context.Background())
+}
+
+// CloseWithContext is Close with a caller context passed to the multi-candidate
+// authorization hook when one is installed.
+func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
+	if v == nil || v.closed {
 		return
 	}
 	v.closed = true
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// A trailing partial event is not a content token. The events NoteEvent
 	// already classified are the whole count.
 	v.notedBytes = v.streamBytes
@@ -451,10 +472,25 @@ func (v *ChatFrameVerifier) Close() {
 	if len(v.candidates) == 0 || (len(v.candidates) > 1 && v.check.Invalid != "") {
 		return
 	}
+	addrs := make([]string, 0, len(v.candidates))
 	for _, key := range v.candidates {
-		if addr, err := signing.AddressFromPubKey(key); err == nil && v.authorized != nil && v.authorized(addr) {
-			v.check.Signed = v.verified
-			return
+		if addr, err := signing.AddressFromPubKey(key); err == nil {
+			addrs = append(addrs, addr)
+		}
+	}
+	if len(addrs) > 0 {
+		if v.authorizedAny != nil {
+			if v.authorizedAny(ctx, addrs) {
+				v.check.Signed = v.verified
+				return
+			}
+		} else if v.authorized != nil {
+			for _, addr := range addrs {
+				if v.authorized(addr) {
+					v.check.Signed = v.verified
+					return
+				}
+			}
 		}
 	}
 	v.fail("the signer is not the executor")
@@ -500,17 +536,17 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 		v.fail("%v", err)
 		return
 	}
-	// Recover accepts high-S; VerifyCompact rejects it. Filter so the live
-	// path matches ChatFrameEvidence.Verify (and later signatures).
-	keys := v.candidates
-	first := keys == nil
-	if first {
-		keys = signing.RecoverCompactPubKeys(preimage, p.sig)
-	}
+	// RecoverCompactPubKeys filters through VerifySignature, so the first
+	// signature already rejects high-S just like VerifyCompact.
+	first := v.candidates == nil
 	var kept [][]byte
-	for _, key := range keys {
-		if signing.VerifyCompact(key, preimage, p.sig) {
-			kept = append(kept, key)
+	if first {
+		kept = signing.RecoverCompactPubKeys(preimage, p.sig)
+	} else {
+		for _, key := range v.candidates {
+			if signing.VerifyCompact(key, preimage, p.sig) {
+				kept = append(kept, key)
+			}
 		}
 	}
 	if len(kept) == 0 {

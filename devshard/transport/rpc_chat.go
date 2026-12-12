@@ -136,10 +136,14 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 // chatFrameVerifier checks the executor's frame signatures when the request
 // names who may sign them. A Finalize or catch-up send has no answer to check.
 func (c *RPCClient) chatFrameVerifier(req host.HostRequest) *ChatFrameVerifier {
-	if req.Payload == nil || req.FrameSignerAllowed == nil || len(req.PromptHash) == 0 {
+	if req.Payload == nil || (req.FrameSignerAllowed == nil && req.FrameSignerAllowedAny == nil) || len(req.PromptHash) == 0 {
 		return nil
 	}
-	return NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
+	v := NewChatFrameVerifier(c.escrowID, req.Nonce, req.PromptHash, req.FrameSignerAllowed)
+	if req.FrameSignerAllowedAny != nil {
+		v.SetAuthorizedAny(req.FrameSignerAllowedAny)
+	}
+	return v
 }
 
 // finishChatError refunds a server quota rejection (those arrive on the first
@@ -199,7 +203,7 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 	if result != nil {
 		result.StreamBytesRead = cr.n
 		if frames != nil {
-			frames.Close()
+			frames.CloseWithContext(ctx)
 			result.ChatFrames = frames.Check()
 		}
 	}

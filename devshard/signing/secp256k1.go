@@ -103,7 +103,7 @@ func RecoverCompactPubKeys(message, sig []byte) [][]byte {
 	var keys [][]byte
 	for id := byte(0); id < 2; id++ {
 		withID[64] = id
-		if pubkey, err := crypto.Ecrecover(hash[:], withID); err == nil {
+		if pubkey, err := crypto.Ecrecover(hash[:], withID); err == nil && crypto.VerifySignature(pubkey, hash[:], sig) {
 			keys = append(keys, pubkey)
 		}
 	}

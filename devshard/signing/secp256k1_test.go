@@ -1,9 +1,12 @@
 package signing
 
 import (
+	"crypto/sha256"
+	"math/big"
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -117,4 +120,34 @@ func TestCompactSignature_RejectsBadLengths(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, RecoverCompactPubKeys([]byte("m"), make([]byte, 65)))
 	require.False(t, VerifyCompact(nil, []byte("m"), make([]byte, 65)))
+}
+
+func TestRecoverCompactPubKeys_RejectsHighS(t *testing.T) {
+	signer, err := GenerateKey()
+	require.NoError(t, err)
+	msg := []byte("devshard high-s test")
+
+	full, err := signer.Sign(msg)
+	require.NoError(t, err)
+	sig, err := CompactSignature(full)
+	require.NoError(t, err)
+	require.NotEmpty(t, RecoverCompactPubKeys(msg, sig), "low-S signature recovers candidate keys")
+
+	// Malleate S -> N - S (high-S).
+	n := crypto.S256().Params().N
+	s := new(big.Int).SetBytes(sig[32:64])
+	highS := append([]byte(nil), sig...)
+	new(big.Int).Sub(n, s).FillBytes(highS[32:64])
+
+	// Raw Ecrecover still recovers the signer's key with the flipped recovery
+	// id, proving highS is a valid curve signature rather than malformed bytes.
+	hash := sha256.Sum256(msg)
+	withID := make([]byte, 65)
+	copy(withID, highS)
+	withID[64] = full[64] ^ 1
+	pub, err := crypto.Ecrecover(hash[:], withID)
+	require.NoError(t, err)
+	require.Equal(t, signer.PublicKeyBytes(), pub)
+
+	require.Empty(t, RecoverCompactPubKeys(msg, highS), "high-S signature must not recover any key")
 }

@@ -68,10 +68,14 @@ type HostRequest struct {
 	// (including zero Join/SignEvery) asks the executor to sign; zero fields
 	// use the executor defaults.
 	ChatFrames *ChatFrameSchedule
-	// PromptHash and FrameSignerAllowed let the gateway check the executor's
-	// Chat frame signatures. Neither is serialized.
-	PromptHash         []byte
-	FrameSignerAllowed func(address string) bool
+	// PromptHash, FrameSignerAllowed, and FrameSignerAllowedAny let the gateway
+	// check the executor's Chat frame signatures. None is serialized.
+	// FrameSignerAllowedAny, when set, receives all recovered candidate
+	// addresses together so local cold/bound-warm keys can be checked before
+	// any remote CheckWarmKey lookup.
+	PromptHash            []byte
+	FrameSignerAllowed    func(address string) bool
+	FrameSignerAllowedAny func(ctx context.Context, addrs []string) bool
 }
 
 // ChatFrameSchedule is the gateway's request for how Chat frames are cut and
