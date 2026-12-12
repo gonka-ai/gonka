@@ -2675,15 +2675,15 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		t.Helper()
 		var frames []sentFrame
 		sink := newRecordingSink(&frames)
-		sink.SignFrames(&host.ChatFrameSchedule{Join: 1, SignEvery: 1}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 2, SignEvery: 4}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
 		require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
 		require.NoError(t, sink.FlushNow())
-		for i := 1; i <= 10; i++ {
-			require.NoError(t, relaySSELines(contentEvent(fmt.Sprintf("t%d", i)), sink))
+		for i := 1; i <= 20; i++ {
+			require.NoError(t, relaySSELines(vllmTokenEvent(i, fmt.Sprintf(" tok%d", i)), sink))
 		}
 		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 		require.NoError(t, sink.Close())
-		require.GreaterOrEqual(t, signedCount(frames), 10)
+		require.GreaterOrEqual(t, signedCount(frames), 5)
 		return frames
 	}
 
@@ -2723,13 +2723,13 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		frames := buildMultiSigFrames(t, key)
 
 		cfg := DefaultClientConfig()
-		cfg.MaxSSEStreamBytes = 200
+		cfg.MaxSSEStreamBytes = 1200
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
 
 		res, err := runChatStream(t, frames, cfg, v)
 		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 		require.NotNil(t, res)
-		require.Greater(t, v.streamBytes, uint64(200), "bufio.Reader must read ahead past the abort point")
+		require.Greater(t, v.streamBytes, uint64(1200), "bufio.Reader must read ahead past the abort point")
 
 		check := res.ChatFrames
 		require.Empty(t, check.Invalid)
@@ -2745,7 +2745,7 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		frames := buildMultiSigFrames(t, impostor)
 
 		cfg := DefaultClientConfig()
-		cfg.MaxSSEStreamBytes = 200
+		cfg.MaxSSEStreamBytes = 1200
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == expected.Address() })
 
 		res, err := runChatStream(t, frames, cfg, v)
