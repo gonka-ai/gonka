@@ -182,10 +182,6 @@ type ChatFrameSink struct {
 	chunksSent      int
 	totalTokens     uint64
 	signTokens      uint64
-	// finishHeld is a finish_reason or usage event. It is not a content
-	// token. It stays out of the open chunk until [DONE], an error, or Close,
-	// and then it is written into that same tail.
-	finishHeld []byte
 }
 
 // perEventChatFrames is one frame per finished event, the schedule a stream
@@ -549,25 +545,18 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		}
 		return nil
 	case sseFinish:
-		if sent {
-			if err := s.commit(rest); err != nil {
-				return err
-			}
-			s.noteFinishedEvent(0)
-			return nil
+		if err := s.commit(rest); err != nil {
+			return err
 		}
-		s.finishHeld = append(s.finishHeld, ev...)
+		s.noteFinishedEvent(0)
 		return nil
 	case sseTerminal:
 		// A lone [DONE] on a stream that has sent nothing is not a frame.
 		// An error is always forwarded and signed; [DONE] is forwarded once
 		// anything (including an error) has been committed or sent. An
 		// interrupted stream has no [DONE], so none is emitted.
-		if class.done && s.pending == 0 && s.openTokens == 0 && len(s.finishHeld) == 0 && !sent && s.chunksSent == 0 {
+		if class.done && s.pending == 0 && s.openTokens == 0 && !sent && s.chunksSent == 0 {
 			return nil
-		}
-		if err := s.commitFinish(); err != nil {
-			return err
 		}
 		if err := s.commit(rest); err != nil {
 			return err
@@ -624,21 +613,6 @@ func (s *ChatFrameSink) takeEventClass(ev []byte) sseClass {
 		}
 	}
 	return f.resolved()
-}
-
-// commitFinish writes the held finish_reason event into the open tail.
-// It is not a content token, so the signed count does not move.
-func (s *ChatFrameSink) commitFinish() error {
-	if len(s.finishHeld) == 0 {
-		return nil
-	}
-	ev := s.finishHeld
-	s.finishHeld = nil
-	if err := s.commit(ev); err != nil {
-		return err
-	}
-	s.noteFinishedEvent(0)
-	return nil
 }
 
 // chunkTarget is 1 for the first content chunk and Join for every chunk
@@ -765,9 +739,6 @@ func (s *ChatFrameSink) Close() error {
 		}
 		// An unfinished line has no blank line, so its class is not a token.
 		s.folded = sseFold{}
-		if err := s.commitFinish(); err != nil {
-			return err
-		}
 		if s.spilled < len(s.event) {
 			if err := s.commit(s.event[s.spilled:]); err != nil {
 				return err

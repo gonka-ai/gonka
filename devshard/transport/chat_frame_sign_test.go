@@ -984,6 +984,89 @@ func TestChatFrameSink_FinishReasonJoinsDone(t *testing.T) {
 	})
 }
 
+func TestChatFrameSink_FinishReasonPreservesOrderAndServedHash(t *testing.T) {
+	t.Run("preserves arrival order and served hash across empty delta after finish_reason", func(t *testing.T) {
+		for _, separate := range []bool{true, false} {
+			name := "single write"
+			if separate {
+				name = "separate flushes"
+			}
+			t.Run(name, func(t *testing.T) {
+				processor := completionapi.NewExecutorResponseProcessor("devshard-escrow-1-1", false)
+				processor.SetLogprobsOptimization(nil, true)
+				raw := []string{
+					`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":null}]}`,
+					`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+					`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{},"logprobs":null}]}`,
+					"data: [DONE]",
+				}
+				lines := make([]string, 0, len(raw))
+				for _, line := range raw {
+					forwarded, err := processor.ProcessStreamedResponse(line)
+					require.NoError(t, err)
+					lines = append(lines, forwarded)
+				}
+
+				key, frames := driveForwardedLines(t, lines, separate)
+
+				v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+				gz, err := gzip.NewReader(&frameFeed{frames: sentOnly(frames), verifier: v})
+				require.NoError(t, err)
+				cr := &countingReader{r: gz, frames: v}
+				var forwarded bytes.Buffer
+				res, err := (&HTTPClient{}).parseSSEResponse(context.Background(), 1, cr, &forwarded, nil)
+				require.NoError(t, err)
+				require.NoError(t, gz.Close())
+				v.Close()
+
+				check := v.Check()
+				require.Empty(t, check.Invalid)
+				require.Equal(t, uint64(1), check.TokenCount)
+				require.Equal(t, uint64(1), check.ContentTokens)
+				require.False(t, check.TokenCountMismatch)
+				require.False(t, check.DoneWithoutFinish)
+
+				served, err := processor.GetServedHash()
+				require.NoError(t, err)
+				require.Contains(t, res.ReceivedResponseHashes, served)
+
+				hasher := completionapi.NewReceivedResponseHasher()
+				for _, line := range strings.Split(forwarded.String(), "\n") {
+					hasher.Add(line)
+				}
+				require.Contains(t, hasher.Sums(), served)
+			})
+		}
+	})
+
+	t.Run("finish_reason precedes devshard_meta when stream closes without done", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []scheduleFrame
+		sink := newScheduleSink(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, key, &frames)
+		finish := `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":1}}` + "\n\n"
+		require.NoError(t, relaySSELines(contentEvent("Hi"), sink))
+		require.NoError(t, relaySSELines(finish, sink))
+		require.NoError(t, writeSSEEvent(sink, map[string]DevshardMetaEvent{"devshard_meta": {}}))
+		require.NoError(t, sink.Close())
+
+		inflated := inflateSent(t, sentOnly(frames))
+		finishIdx := strings.Index(inflated, "finish_reason")
+		metaIdx := strings.Index(inflated, "devshard_meta")
+		require.NotEqual(t, -1, finishIdx)
+		require.NotEqual(t, -1, metaIdx)
+		require.Less(t, finishIdx, metaIdx, "finish_reason must appear before devshard_meta")
+
+		got, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+		require.Equal(t, inflated, got)
+		require.Empty(t, check.Invalid)
+		require.Equal(t, uint64(1), check.Signed)
+		require.Equal(t, uint64(1), check.TokenCount)
+		require.Equal(t, uint64(1), check.ContentTokens)
+		require.False(t, check.TokenCountMismatch)
+		require.False(t, check.DoneWithoutFinish)
+	})
+}
+
 func TestChatFrameVerifier_DoneWithoutFinishReason(t *testing.T) {
 	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 13}
 	finish := `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}` + "\n\n"
