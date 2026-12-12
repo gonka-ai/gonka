@@ -106,8 +106,7 @@ func TestPruneDevshardData_HostStatsDeleted(t *testing.T) {
 		EscrowCount: 1,
 	})
 
-	// Prune at epoch 5 -- two passes: first removes escrows, second marks complete and runs PostPruneEpoch
-	require.NoError(t, pruneDevshard(k, ctx, 5))
+	// Prune epoch 3 and its stats.
 	require.NoError(t, pruneDevshard(k, ctx, 5))
 
 	// Stats should be deleted
@@ -275,8 +274,6 @@ func TestPruneDevshardData_TracksProgress(t *testing.T) {
 	}
 
 	// Prune at epoch 4 -> should prune epochs 1 and 2
-	// First pass removes escrows, second pass marks epochs complete
-	require.NoError(t, pruneDevshard(k, ctx, 4))
 	require.NoError(t, pruneDevshard(k, ctx, 4))
 
 	st, err := k.PruningState.Get(ctx)
