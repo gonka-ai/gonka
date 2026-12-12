@@ -69,8 +69,14 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	if cfg.ChatFrameJoin == ChatFrameUnset {
 		cfg.ChatFrameJoin = DefaultChatFrameJoin
 	}
+	if cfg.ChatFrameJoin > MaxChatFrameJoin {
+		cfg.ChatFrameJoin = MaxChatFrameJoin
+	}
 	if cfg.ChatFrameSignEvery == ChatFrameUnset {
 		cfg.ChatFrameSignEvery = DefaultChatFrameSignEvery
+	}
+	if cfg.ChatFrameSignEvery > MaxChatFrameSignEvery {
+		cfg.ChatFrameSignEvery = MaxChatFrameSignEvery
 	}
 	return cfg
 }

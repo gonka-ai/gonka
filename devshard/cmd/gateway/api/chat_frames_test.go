@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/registry"
 	"devshard/gatewayprotocol/chatframe"
+	"devshard/types"
 	"devshard/user"
 )
 
@@ -85,3 +87,46 @@ func TestChatFrameSampleKeepsFramesAndSignaturesTogether(t *testing.T) {
 }
 
 func int64Pointer(value int64) *int64 { return &value }
+
+type staticConfigSession struct {
+	registry.EscrowSession
+	cfg types.SessionConfig
+}
+
+func (s staticConfigSession) SessionConfig() types.SessionConfig { return s.cfg }
+
+// Test flow:
+//  1. Build sessionConfigView on a zero-field legacy SessionConfig and on an
+//     unclamped SessionConfig with ChatFrameJoin=1000 and ChatFrameSignEvery=99999.
+//  2. Assert legacy zero fields report DefaultChatFrameJoin (5) and
+//     DefaultChatFrameSignEvery (61).
+//  3. Assert oversized values clamp to MaxChatFrameJoin (64) and
+//     MaxChatFrameSignEvery (4096).
+func TestSessionConfigView_NormalizesAndClampsChatFrameFields(t *testing.T) {
+	t.Run("legacy zero fields", func(t *testing.T) {
+		view := sessionConfigView(staticConfigSession{cfg: types.SessionConfig{}})
+		if view == nil {
+			t.Fatal("sessionConfigView returned nil")
+		}
+		if view.ChatFrameJoin != types.DefaultChatFrameJoin || view.ChatFrameSignEvery != types.DefaultChatFrameSignEvery {
+			t.Fatalf("chat frame fields = (%d, %d), want (%d, %d)",
+				view.ChatFrameJoin, view.ChatFrameSignEvery,
+				types.DefaultChatFrameJoin, types.DefaultChatFrameSignEvery)
+		}
+	})
+
+	t.Run("unclamped bounds", func(t *testing.T) {
+		view := sessionConfigView(staticConfigSession{cfg: types.SessionConfig{
+			ChatFrameJoin:      1000,
+			ChatFrameSignEvery: 99999,
+		}})
+		if view == nil {
+			t.Fatal("sessionConfigView returned nil")
+		}
+		if view.ChatFrameJoin != types.MaxChatFrameJoin || view.ChatFrameSignEvery != types.MaxChatFrameSignEvery {
+			t.Fatalf("chat frame fields = (%d, %d), want (%d, %d)",
+				view.ChatFrameJoin, view.ChatFrameSignEvery,
+				types.MaxChatFrameJoin, types.MaxChatFrameSignEvery)
+		}
+	})
+}

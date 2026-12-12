@@ -10,6 +10,7 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/gatewayprotocol/chatframe"
 	"devshard/types"
 )
 
@@ -247,6 +248,7 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		return nil
 	}
 	frozen := reader.SessionConfig()
+	chatFrames := chatframe.Schedule(frozen.ChatFrameJoin, frozen.ChatFrameSignEvery)
 	return &statusSessionConfig{
 		RefusalTimeout:            frozen.RefusalTimeout,
 		ExecutionTimeout:          frozen.ExecutionTimeout,
@@ -259,8 +261,8 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		InferenceSealGraceSeconds: frozen.InferenceSealGraceSeconds,
 		AutoSealEveryNNonces:      frozen.AutoSealEveryNNonces,
 		HeightsyncTimeoutClock:    frozen.HeightsyncTimeoutClock,
-		ChatFrameJoin:             frozen.ChatFrameJoin,
-		ChatFrameSignEvery:        frozen.ChatFrameSignEvery,
+		ChatFrameJoin:             chatFrames.Join,
+		ChatFrameSignEvery:        chatFrames.SignEvery,
 	}
 }
 
