@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cosmos/cosmos-sdk/client"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -14,11 +13,13 @@ import (
 )
 
 type observedQueryClientConn struct {
-	client.Context
+	inner grpc.ClientConnInterface
 }
 
-func newObservedQueryClientConn(ctx client.Context) observedQueryClientConn {
-	return observedQueryClientConn{Context: ctx}
+// newObservedQueryClientConn wraps a client.Context (RPC abci_query) or a
+// direct chain gRPC connection.
+func newObservedQueryClientConn(conn grpc.ClientConnInterface) observedQueryClientConn {
+	return observedQueryClientConn{inner: conn}
 }
 
 func (c observedQueryClientConn) Invoke(ctx context.Context, method string, args interface{}, reply interface{}, opts ...grpc.CallOption) error {
@@ -35,7 +36,7 @@ func (c observedQueryClientConn) Invoke(ctx context.Context, method string, args
 		queryOp.FinishErr(&spanErr)
 	}()
 	queryCtx = injectGRPCTraceContext(queryCtx)
-	err = c.Context.Invoke(queryCtx, method, args, reply, opts...)
+	err = c.inner.Invoke(queryCtx, method, args, reply, opts...)
 	if err != nil {
 		spanErr = fmt.Errorf("grpc query: service=%s, method=%s: %w", service, rpcMethod, err)
 	}
@@ -43,7 +44,30 @@ func (c observedQueryClientConn) Invoke(ctx context.Context, method string, args
 }
 
 func (c observedQueryClientConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-	return c.Context.NewStream(ctx, desc, method, opts...)
+	return c.inner.NewStream(ctx, desc, method, opts...)
+}
+
+// latestHeightNotReady is what a node's gRPC server answers for latest-height
+// queries until it commits its first block after start; ABCI answers them.
+const latestHeightNotReady = "context did not contain latest block height"
+
+// grpcQueryConn sends queries over chain gRPC and repeats over RPC the ones a
+// freshly started node cannot serve on gRPC yet.
+type grpcQueryConn struct {
+	grpc grpc.ClientConnInterface
+	rpc  grpc.ClientConnInterface
+}
+
+func (c grpcQueryConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	err := c.grpc.Invoke(ctx, method, args, reply, opts...)
+	if err != nil && strings.Contains(err.Error(), latestHeightNotReady) {
+		return c.rpc.Invoke(ctx, method, args, reply, opts...)
+	}
+	return err
+}
+
+func (c grpcQueryConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return c.grpc.NewStream(ctx, desc, method, opts...)
 }
 
 func splitGRPCMethod(fullMethod string) (string, string) {

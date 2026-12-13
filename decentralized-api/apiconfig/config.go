@@ -113,6 +113,10 @@ type ChainNodeConfig struct {
 	// After the chain ante wrappers meter Finalize-only KV, a host can set
 	// 1.2 to pay less: DAPI_CHAIN_NODE__TX_GAS_MULTIPLIER=1.2
 	TxGasMultiplier float64 `koanf:"tx_gas_multiplier" json:"tx_gas_multiplier"`
+	// GrpcUrl is the node's gRPC endpoint (host:port). When set, queries go
+	// over gRPC instead of RPC abci_query, which waits on the node's ABCI lock;
+	// Url stays for txs and as the query fallback.
+	GrpcUrl string `koanf:"grpc_url" json:"grpc_url"`
 }
 
 // DefaultMinGasPriceNgonka is the gas price used when the config field is unset

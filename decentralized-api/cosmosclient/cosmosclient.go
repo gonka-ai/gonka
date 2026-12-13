@@ -1,6 +1,7 @@
 package cosmosclient
 
 import (
+	"common/chain"
 	"common/logging"
 	"context"
 	"crypto/rand"
@@ -35,6 +36,7 @@ import (
 	blstypes "github.com/productscience/inference/x/bls/types"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	restrictionstypes "github.com/productscience/inference/x/restrictions/types"
+	"google.golang.org/grpc"
 )
 
 type InferenceCosmosClient struct {
@@ -44,6 +46,7 @@ type InferenceCosmosClient struct {
 	manager         tx_manager.TxManager
 	batchConsumer   *tx_manager.BatchConsumer
 	batchingEnabled bool
+	chainQuery      grpc.ClientConnInterface
 }
 
 func NewInferenceCosmosClientWithRetry(
@@ -198,6 +201,7 @@ func NewInferenceCosmosClient(ctx context.Context, addressPrefix string, config 
 		Address:    accAddress,
 		apiAccount: apiAccount,
 		manager:    mn,
+		chainQuery: newChainQueryConn(nodeConfig),
 	}
 
 	batchingCfg := config.GetTxBatchingConfig()
@@ -582,16 +586,37 @@ func (icc *InferenceCosmosClient) GetPartialUpgrades() (*inferencetypes.QueryAll
 	}, nil
 }
 
+// newChainQueryConn returns a gRPC query connection with CometBFT RPC fallback,
+// or nil (queries stay on RPC abci_query) when no gRPC URL is configured.
+func newChainQueryConn(nodeConfig apiconfig.ChainNodeConfig) grpc.ClientConnInterface {
+	if strings.TrimSpace(nodeConfig.GrpcUrl) == "" {
+		return nil
+	}
+	c, err := chain.NewWithQueryFallback(nodeConfig.GrpcUrl, nodeConfig.Url)
+	if err != nil {
+		log.Printf("Chain gRPC %s unavailable, queries stay on RPC: %s", nodeConfig.GrpcUrl, err)
+		return nil
+	}
+	return c.QueryConn()
+}
+
+func (icc *InferenceCosmosClient) queryConn() observedQueryClientConn {
+	if icc.chainQuery != nil {
+		return newObservedQueryClientConn(grpcQueryConn{grpc: icc.chainQuery, rpc: icc.manager.GetClientContext()})
+	}
+	return newObservedQueryClientConn(icc.manager.GetClientContext())
+}
+
 func (icc *InferenceCosmosClient) NewUpgradeQueryClient() upgradetypes.QueryClient {
-	return upgradetypes.NewQueryClient(newObservedQueryClientConn(icc.manager.GetClientContext()))
+	return upgradetypes.NewQueryClient(icc.queryConn())
 }
 
 func (icc *InferenceCosmosClient) NewInferenceQueryClient() inferencetypes.QueryClient {
-	return inferencetypes.NewQueryClient(newObservedQueryClientConn(icc.manager.GetClientContext()))
+	return inferencetypes.NewQueryClient(icc.queryConn())
 }
 
 func (icc *InferenceCosmosClient) NewCometQueryClient() cmtservice.ServiceClient {
-	return cmtservice.NewServiceClient(newObservedQueryClientConn(icc.manager.GetClientContext()))
+	return cmtservice.NewServiceClient(icc.queryConn())
 }
 
 func (icc *InferenceCosmosClient) SendTransactionSyncNoRetry(transaction proto.Message, dstMsg proto.Message) error {
@@ -648,9 +673,9 @@ func (icc *InferenceCosmosClient) SubmitPartialSignature(requestId []byte, slotI
 }
 
 func (icc *InferenceCosmosClient) NewBLSQueryClient() blstypes.QueryClient {
-	return blstypes.NewQueryClient(newObservedQueryClientConn(icc.manager.GetClientContext()))
+	return blstypes.NewQueryClient(icc.queryConn())
 }
 
 func (icc *InferenceCosmosClient) NewRestrictionsQueryClient() restrictionstypes.QueryClient {
-	return restrictionstypes.NewQueryClient(newObservedQueryClientConn(icc.manager.GetClientContext()))
+	return restrictionstypes.NewQueryClient(icc.queryConn())
 }
