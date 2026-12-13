@@ -45,6 +45,11 @@ const StartRequiresFloorProtocolVersion = "v7"
 // Same floor as StartRequiresFloor: v7 ships both rules; no separate v8 bump.
 const StampRequiresTimeProtocolVersion = "v7"
 
+// FirstInvalidVoteResolvesProtocolVersion is the first state-root tag on which
+// the first Phase-A invalid vote is tallied against the challenge threshold,
+// like later votes. Earlier tags and tags that are not vN wait for another vote.
+const FirstInvalidVoteResolvesProtocolVersion = "v7"
+
 // StartRequiresFloor reports whether a session at version rejects a start
 // while F is empty. v7 and later do. v6 and non-numeric tags do not.
 func StartRequiresFloor(version string) bool {
@@ -59,6 +64,15 @@ func StartRequiresFloor(version string) bool {
 func StampRequiresTime(version string) bool {
 	n, ok := stateRootVersionOrdinal(version)
 	floor, fok := stateRootVersionOrdinal(StampRequiresTimeProtocolVersion)
+	return ok && fok && n >= floor
+}
+
+// FirstInvalidVoteResolves reports whether a session at version resolves the
+// threshold on the first Phase-A invalid vote, like later votes. On v7 and
+// later, either side can resolve; v6 and non-numeric tags wait for another vote.
+func FirstInvalidVoteResolves(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(FirstInvalidVoteResolvesProtocolVersion)
 	return ok && fok && n >= floor
 }
 

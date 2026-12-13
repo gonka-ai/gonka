@@ -1157,6 +1157,9 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					} else {
 						inf.VotesInvalid += weight
 						inf.Status = types.StatusChallenged
+						if types.FirstInvalidVoteResolves(sm.state.StateRootAndProtocolVersion) {
+							resolveFoldedChallenge(inf, threshold)
+						}
 					}
 				case types.StatusChallenged:
 					// A concurrent Phase-A validation that lands after the
