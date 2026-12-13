@@ -83,7 +83,7 @@ func assembleSSEBody(body []byte) []byte {
 		return complete
 	case merged != nil:
 		return encodeCompletion(merged)
-	case framed || len(bytes.TrimSpace(body)) == 0:
+	case framed || len(bytes.TrimSpace(body)) == 0 || looksLikeSSE(body):
 		return NoResponseDataBody
 	default:
 		return body

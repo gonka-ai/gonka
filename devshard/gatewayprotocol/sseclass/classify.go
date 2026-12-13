@@ -263,13 +263,28 @@ func objectIsError(raw json.RawMessage) bool {
 	return strings.EqualFold(s, "error")
 }
 
-// JSONArrayHasElements reports a JSON array with at least one element.
+// JSONArrayHasElements reports a tool_calls (or similar) array that carries at
+// least one real call: a non-null JSON object with at least one field.
+// [] / [null] / [{}] are not content (security-audit H4; c_i = 0).
 func JSONArrayHasElements(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
 		return false
 	}
-	return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0
+	var elems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &elems); err != nil {
+		return false
+	}
+	for _, el := range elems {
+		el = bytes.TrimSpace(el)
+		if len(el) < 2 || el[0] != '{' || el[len(el)-1] != '}' {
+			continue
+		}
+		if len(bytes.TrimSpace(el[1:len(el)-1])) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 var nonFiniteJSONLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}

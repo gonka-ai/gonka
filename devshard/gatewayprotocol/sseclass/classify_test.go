@@ -2,6 +2,8 @@ package sseclass
 
 import (
 	"testing"
+
+	json "github.com/goccy/go-json"
 )
 
 func TestClassify_H3Differentials(t *testing.T) {
@@ -96,5 +98,60 @@ func TestIsExactDonePayload(t *testing.T) {
 	}
 	if IsExactDonePayload([]byte("[DONE] ")) {
 		t.Fatal("trailing space must not match")
+	}
+}
+
+func TestJSONArrayHasElements_H4EmptyToolCalls(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: ``, want: false},
+		{raw: `null`, want: false},
+		{raw: `[]`, want: false},
+		{raw: `[ ]`, want: false},
+		{raw: `[null]`, want: false},
+		{raw: `[null,null]`, want: false},
+		{raw: `[{}]`, want: false},
+		{raw: `[{},{}]`, want: false},
+		{raw: `["x"]`, want: false},
+		{raw: `[{"id":"1"}]`, want: true},
+		{raw: `[{"index":0}]`, want: true},
+		{raw: `[{"type":"function","function":{"name":"x"}}]`, want: true},
+		{raw: `[null,{"id":"1"}]`, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Parallel()
+			if got := JSONArrayHasElements(json.RawMessage(tc.raw)); got != tc.want {
+				t.Fatalf("JSONArrayHasElements(%s)=%v want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClassify_H4HybridAndEmptyToolCalls(t *testing.T) {
+	t.Parallel()
+	hybrid := []byte(`data: {"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n")
+	got := Classify(hybrid)
+	if got.Kind != Terminal {
+		t.Fatalf("hybrid kind=%v want Terminal", got.Kind)
+	}
+	if ContentToken(hybrid) {
+		t.Fatal("hybrid must be c_i=0")
+	}
+	for _, ev := range []string{
+		`data: {"choices":[{"delta":{"tool_calls":[null]}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{"tool_calls":[{}]}}]}` + "\n\n",
+		`data: {"choices":[{"delta":{"tool_calls":[]}}]}` + "\n\n",
+	} {
+		if ContentToken([]byte(ev)) {
+			t.Fatalf("empty tool_calls counted as content: %s", ev)
+		}
+	}
+	real := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}` + "\n\n")
+	if !ContentToken(real) {
+		t.Fatal("real tool_calls must be c_i=1")
 	}
 }

@@ -69,19 +69,26 @@ func TestStreamRewriter_StripsEveryFieldEvenWhenItArrivesAlone(t *testing.T) {
 func TestStreamRewriter_StripsEveryDataLineFraming(t *testing.T) {
 	payload := `{"choices":[{"delta":{"content":"ok"},"token_ids":[7]}]}`
 	cases := []struct {
-		name  string
-		event string
+		name       string
+		event      string
+		notPayload bool
 	}{
 		{name: "with_a_space", event: "data: " + payload + "\n\n"},
-		{name: "without_a_space", event: "data:" + payload + "\n\n"},
+		{name: "without_a_space", event: "data:" + payload + "\n\n", notPayload: true},
 		{name: "after_an_event_line", event: "event: message\ndata: " + payload + "\n\n"},
 		{name: "after_an_id_line", event: "id: 42\ndata: " + payload + "\n\n"},
 		{name: "after_a_comment_line", event: ": keep-alive\ndata: " + payload + "\n\n"},
-		{name: "crlf_framed_without_a_space", event: "id: 42\r\ndata:" + payload + "\r\n\r\n"},
+		{name: "crlf_framed_without_a_space", event: "id: 42\r\ndata:" + payload + "\r\n\r\n", notPayload: true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			got := feedInChunks(t, NewStreamRewriter(LogprobIntent{}, true, 0), []byte(testCase.event), len(testCase.event))
+			if testCase.notPayload {
+				if !bytes.Equal(got, []byte(testCase.event)) {
+					t.Errorf("missing-space data: must pass through unparsed, got %s", got)
+				}
+				return
+			}
 
 			assertNoInternalFields(t, got)
 			if !bytes.Contains(got, []byte(`"content":"ok"`)) {
@@ -536,9 +543,9 @@ func TestAssembleSSEBody(t *testing.T) {
 			want: `{"id":"same","object":"chat.completion"}`,
 		},
 		{
-			name: "a space-less data line",
+			name: "a space-less data line is not a payload",
 			body: "data:{\"id\":\"tight\"}\n\n",
-			want: `{"id":"tight","object":"chat.completion"}`,
+			want: `{"error":{"message":"no response data"}}`,
 		},
 		{
 			name: "crlf framing",

@@ -27,8 +27,6 @@ var (
 	sseDataPrefix         = []byte("data: ")
 	sseDoneMarker         = []byte("[DONE]")
 
-	sseDataParsePrefix = []byte("data:")
-
 	SSEDoneEvent = []byte("data: [DONE]\n\n")
 
 	NoResponseDataBody = []byte(`{"error":{"message":"no response data"}}`)

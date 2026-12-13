@@ -6,7 +6,7 @@ Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attes
 
 ## Chunks (transport)
 
-One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta and an empty delta are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar (security-audit H3).
+One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar (security-audit H3, H4).
 
 A wire chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 

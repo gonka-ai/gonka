@@ -1705,6 +1705,8 @@ func TestSSEEventCarriesOutput(t *testing.T) {
 		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n":            true,
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n":          true,
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n":                       false,
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[null]}}]}\n\n":                    false,
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n":                      false,
 		"data: {\"error\":{\"message\":\"boom\"}}\n\n":                                    true,
 		"data: [DONE]\n\n":                    true,
 		"data: {\"devshard_receipt\":{}}\n\n": false,
@@ -1761,6 +1763,18 @@ func TestScanSSE_ClassifierEdgeCases(t *testing.T) {
 			{
 				name:        "message whitespace-padded empty array",
 				event:       `data: {"choices":[{"message":{"tool_calls":[ ]}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "null element is not content",
+				event:       `data: {"choices":[{"delta":{"tool_calls":[null]}}]}` + "\n\n",
+				wantKind:    sseIgnore,
+				wantContent: 0,
+			},
+			{
+				name:        "empty object element is not content",
+				event:       `data: {"choices":[{"delta":{"tool_calls":[{}]}}]}` + "\n\n",
 				wantKind:    sseIgnore,
 				wantContent: 0,
 			},

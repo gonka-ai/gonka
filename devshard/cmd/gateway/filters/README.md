@@ -396,9 +396,9 @@ A lower bound is enough for the race: it only asks whether the request could fit
 
 ## SSE framing
 
-### Two `data:` prefixes that must not be unified
+### `data: ` prefix (space required)
 
-`sseDataPrefix` (`"data: "`, with the space) is what the gateway *emits*. `sseDataParsePrefix` (`"data:"`, without) is what it *parses*, because a host may send either. They look like a duplicate and are not.
+Parse and emit use `sseDataPrefix` (`"data: "`, with the space), matching live `handleSSELine` (security-audit H4). A missing-space `data:` line is ignored.
 
 ### Reading events
 

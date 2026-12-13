@@ -6,12 +6,13 @@ import (
 	"devshard/gatewayprotocol/sseframe"
 )
 
-// eachSSELine visits every "data:" line's trimmed payload, terminator included, stopping when visit says so.
+// eachSSELine visits every "data: " line's trimmed payload, terminator included, stopping when visit says so.
+// The space after data: is required (H4), matching live handleSSELine.
 func eachSSELine(events []byte, visit func(payload []byte) bool) {
 	for rest := events; len(rest) > 0; {
 		var line []byte
 		line, rest, _ = bytes.Cut(rest, sseLineSeparator)
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix)
 		if !isData {
 			continue
 		}
@@ -86,6 +87,17 @@ func HasSSEDone(events []byte) bool {
 	return terminated
 }
 
+// looksLikeSSE reports a buffer that is framed as SSE (including a missing-space
+// data: line) so assembleSSEBody does not treat it as a raw JSON body (H4).
+func looksLikeSSE(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("data:")) ||
+		bytes.HasPrefix(trimmed, []byte("event:")) ||
+		bytes.HasPrefix(trimmed, []byte("id:")) ||
+		bytes.HasPrefix(trimmed, []byte("retry:")) ||
+		bytes.HasPrefix(trimmed, []byte(":"))
+}
+
 // eventPayload joins the event's data lines as a client does, handing back a single-line event as a slice of it rather than a copy.
 func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 	var joined []byte
@@ -95,7 +107,7 @@ func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
 		offset = lineEnd
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix)
 		if !isData {
 			continue
 		}
@@ -126,7 +138,7 @@ func rebuildEvent(event, payload []byte) []byte {
 		if breakAt := bytes.IndexByte(line, '\n'); breakAt >= 0 {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
-		if _, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix); !isData {
+		if _, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix); !isData {
 			rewritten = append(rewritten, event[offset:lineEnd]...)
 			offset = lineEnd
 			continue
@@ -147,6 +159,11 @@ func rebuildEvent(event, payload []byte) []byte {
 		offset = lineEnd
 	}
 	return rewritten
+}
+
+// ForEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
+func ForEachSSEEvent(stream []byte, visit func(event []byte) bool) {
+	forEachSSEEvent(stream, visit)
 }
 
 // forEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.

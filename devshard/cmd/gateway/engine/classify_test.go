@@ -75,6 +75,18 @@ func TestContentSource(t *testing.T) {
 			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[]},"index":0}]}` + "\n\n",
 		},
 		{
+			name: "delta_tool_calls_null_element",
+			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[null]},"index":0}]}` + "\n\n",
+		},
+		{
+			name: "delta_tool_calls_empty_object",
+			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[{}]},"index":0}]}` + "\n\n",
+		},
+		{
+			name: "hybrid_error_and_choices_not_content",
+			body: `data: {"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n",
+		},
+		{
 			name:       "delta_content_precedence_over_reasoning",
 			body:       `data: {"choices":[{"delta":{"content":"hi","reasoning_content":"think"}}]}` + "\n\n",
 			wantSource: "delta.content",
@@ -141,21 +153,53 @@ func TestContentSource(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build one SSE chunk whose payload carries both delta content and an error object.
-//  2. Classify the chunk with `classifyChunk`.
-//  3. Assert the signal's ContentSource is non-empty.
-//  4. Assert the signal's Error.Message is the error that rode with the content.
+//  1. Classify a hybrid error+choices payload (H4) and a write that carries a
+//     content event then a later error event.
+//  2. Assert hybrid does not crown and is 0 ContentEvents; error is still seen.
+//  3. Assert separate events still crown from the content event.
 func TestAnErrorIsSeenEvenInAChunkThatAlsoCarriedContent(t *testing.T) {
 	t.Parallel()
-	chunk := []byte(`data: {"choices":[{"delta":{"content":"hi"}}],"error":{"message":"boom","type":"server_error"}}` + "\n\n")
-
-	signal := classifyChunk(chunk, false)
-
-	if signal.ContentSource == "" {
-		t.Fatal("the content in the chunk was not seen")
+	hybrid := []byte(`data: {"choices":[{"delta":{"content":"hi"}}],"error":{"message":"boom","type":"server_error","code":500}}` + "\n\n")
+	signal := classifyChunk(hybrid, false)
+	if signal.ContentSource != "" || signal.crownsWinner() || signal.ContentEvents != 0 {
+		t.Fatalf("hybrid content=%q crown=%v events=%d, want none", signal.ContentSource, signal.crownsWinner(), signal.ContentEvents)
 	}
 	if signal.Error.Message != "boom" {
-		t.Fatalf("Error.Message = %q, want the failure that rode with the content", signal.Error.Message)
+		t.Fatalf("Error.Message = %q, want boom", signal.Error.Message)
+	}
+	outcome := AttemptOutcome{Terminal: TerminalErrorStream, ContentSource: signal.ContentSource, ErrorCode: signal.Error.Code, ErrorType: signal.Error.Type}
+	if !errorBlamesHost(outcome) {
+		t.Fatal("hybrid 500 must blame the host")
+	}
+
+	split := []byte(`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" + `data: {"error":{"message":"boom"}}` + "\n\n")
+	both := classifyChunk(split, false)
+	if !both.crownsWinner() || both.ContentEvents != 1 {
+		t.Fatalf("content then error: crown=%v events=%d", both.crownsWinner(), both.ContentEvents)
+	}
+	if both.Error.Message != "boom" {
+		t.Fatalf("later error unseen: %q", both.Error.Message)
+	}
+}
+
+func TestH4PackedDataLinesAndMissingSpace(t *testing.T) {
+	t.Parallel()
+	var packed []byte
+	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")
+	for range 10 {
+		packed = append(packed, line...)
+	}
+	packed = append(packed, '\n')
+	scan := scanChunk(packed, false)
+	if scan.ContentEvents != 1 {
+		t.Fatalf("packed ContentEvents=%d want 1", scan.ContentEvents)
+	}
+	if !classifyChunk(packed, false).crownsWinner() {
+		t.Fatal("packed real content must still crown once")
+	}
+	missing := []byte(`data:{"choices":[{"delta":{"content":"x"}}]}` + "\n\n")
+	if scanChunk(missing, false).ContentEvents != 0 {
+		t.Fatal("missing-space data: must not count")
 	}
 }
 

@@ -34,7 +34,9 @@ type chunkSignal struct {
 	Error sseError
 }
 
-// crownsWinner admits content and nothing else. See race.md, "An SSE error event counts as a chunk but never crowns".
+// crownsWinner admits content and nothing else. Hybrid error+choices payloads
+// never set ContentSource (H4). A later error event in the same write does not
+// un-crown earlier content in that write. See race.md and sse-event-token-classification.md.
 func (s chunkSignal) crownsWinner() bool { return s.ContentSource != "" }
 
 func classifyChunk(events []byte, emptyAnswerCountsTokens bool) chunkSignal {
@@ -133,42 +135,50 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 	return loose.tighten(), true
 }
 
-// scanChunk decodes each event once and answers every question the classifier asks of it.
+// scanChunk decodes each finished SSE event once. Upstream-error payloads do
+// not contribute ContentSource or ContentEvents (H4). Packed data: lines in one
+// \n\n event increment ContentEvents at most once.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan
-	filters.EachSSEDataPayload(events, func(payload []byte) bool {
-		event, decoded := decodeEvent(payload)
-		if !decoded {
-			return false
-		}
-		tokens, prompt := int64(0), int64(0)
-		if event.Usage != nil {
-			tokens, prompt = event.Usage.CompletionTokens, event.Usage.PromptTokens
-		}
-		if tokens > 0 {
-			scan.UsageCompletionTokens = tokens
-		}
-		if prompt > 0 {
-			scan.UsagePromptTokens = prompt
-		}
+	filters.ForEachSSEEvent(events, func(event []byte) bool {
 		eventHasContent := false
-		for _, choice := range event.Choices {
-			finishReason := finishReasonString(choice.FinishReason)
-			if finishReason != "" {
-				scan.FinishReason = finishReason
+		filters.EachSSEDataPayload(event, func(payload []byte) bool {
+			if _, isErr := filters.DecodeUpstreamError(payload); isErr {
+				return false
 			}
-			source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
-			if scan.ContentSource == "" {
-				scan.ContentSource = source
+			decodedEvent, decoded := decodeEvent(payload)
+			if !decoded {
+				return false
 			}
-			if contentTokenSource(source) {
-				eventHasContent = true
+			tokens, prompt := int64(0), int64(0)
+			if decodedEvent.Usage != nil {
+				tokens, prompt = decodedEvent.Usage.CompletionTokens, decodedEvent.Usage.PromptTokens
 			}
-			if !scan.LogprobsDecoded {
-				scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
+			if tokens > 0 {
+				scan.UsageCompletionTokens = tokens
 			}
-			scan.LogprobTokens += int64(len(choice.Logprobs.Content))
-		}
+			if prompt > 0 {
+				scan.UsagePromptTokens = prompt
+			}
+			for _, choice := range decodedEvent.Choices {
+				finishReason := finishReasonString(choice.FinishReason)
+				if finishReason != "" {
+					scan.FinishReason = finishReason
+				}
+				source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+				if scan.ContentSource == "" {
+					scan.ContentSource = source
+				}
+				if contentTokenSource(source) {
+					eventHasContent = true
+				}
+				if !scan.LogprobsDecoded {
+					scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
+				}
+				scan.LogprobTokens += int64(len(choice.Logprobs.Content))
+			}
+			return false
+		})
 		if eventHasContent {
 			scan.ContentEvents++
 		}
