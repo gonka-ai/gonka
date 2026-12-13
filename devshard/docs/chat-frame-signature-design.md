@@ -58,7 +58,7 @@ The signed bytes are the domain string followed by the protobuf message.
 })
 ```
 
-The content token held back to open the next wire chunk is not counted for Join until its event is finished; attestation hashes it when the event finishes. `stream_bytes` stays on the frame as an unsigned cursor for gzip/chunking only; it does not close event digests.
+The content token held back to open the next wire chunk is not counted for Join until its event is finished; attestation hashes it when the event finishes. `stream_bytes` stays on the frame as an unsigned cursor for gzip/chunking only; it does not close event digests. Live verify still requires the cursor to cover the signed event prefix and not reach the end of a later finished event (H1).
 
 The signature itself is 64 bytes, `R` then `S`. Steady state: SHA per finished event, one secp256k1 sig every `SignEvery` content tokens — not 32 bytes of hash on the wire per event.
 
@@ -78,13 +78,13 @@ So the shipped live path intentionally:
 | --- | --- | --- |
 | Count lie (`TokenCountMismatch`) | log | count-open evidence |
 | Malformed signed cleartext | warn `chat_frame_evidence_invalid` | residual: [attestation challenge residual § A](./chat-frame-attestation-challenge-residuals.md) |
-| Incomplete coverage (signed early window, answer left unsigned) — security **H1** | **local classify only** (do not report the stream as fully attested) | residual: [attestation challenge residual § B](./chat-frame-attestation-challenge-residuals.md) |
+| Incomplete coverage (signed early window, answer left unsigned) — security **H1** | **local classify** (`ChatFrameCheck.Invalid`, warn `chat_frame_signature_invalid`; still serve) | residual: [attestation challenge residual § B](./chat-frame-attestation-challenge-residuals.md) |
 
 Incomplete coverage is especially asymmetric: the answer was **never signed**, so there is no bad window to open. Only this gateway saw the unsigned finished events. Until a future challenge binds “signatures were required here and absent” (e.g. expected cadence / tail vs what was signed, plus a response-wide commitment), the network must not slash on the gateway’s word alone.
 
 That is why early evidence helpers looked “weak” next to the live verifier: live delivery only needed boolean flags for logs/classification, while dispute apply was still landing. The protocol intent was never “gateway judgment is final.” It was “gateway detects and records; challenges prove.” Evidence APIs used in challenges must therefore be **sound and fail-closed** (digest lengths, `c_i ∈ {0,1}`, single finished event, window sum) so a challenger cannot false-strike an honest host and a liar cannot evade with multi-event opens. Shared SSE blank-line detection (`gatewayprotocol/sseframe`, strict `\n\n` / `\r\n\r\n`) keeps executor schedule, live `NoteEvent`, filters, and evidence recount on one predicate so a mismatch means a real count disagreement, not a framing desync.
 
-The verifier rebuilds event hashes via `NoteEvent` (event boundaries), not from `stream_bytes` chunk cuts. It still rejects a non-empty signature that is not 64 bytes before it is queued, requires each signature to cover a strictly longer prefix, bounds live secp256k1 verification to a per-stream cadence and count ceiling (initial slack of 4 signatures for receipt / first event / error / tail, then `verified <= 4 + streamBytes/512` and at most `4096` verified signatures per stream, failing verification cleanly when exceeded; D3, 2026-12-12), and checks the recovered key against the executor once at the end of the stream. An unsigned stream is not a failure. High-S signatures that Recover accepts but `VerifyCompact` rejects are filtered so live verify matches evidence verify.
+The verifier rebuilds event hashes via `NoteEvent` (event boundaries), not from `stream_bytes` chunk cuts. It still rejects a non-empty signature that is not 64 bytes before it is queued, requires each signature to cover a strictly longer prefix, binds a signed `stream_bytes` cursor to the classified event-end prefix (it may sit on stray blanks between events; it must not reach the end of a later finished event), bounds live secp256k1 verification to a per-stream cadence and count ceiling (initial slack of 4 signatures for receipt / first event / error / tail, then `verified <= 4 + streamBytes/512` and at most `4096` verified signatures per stream, failing verification cleanly when exceeded; D3, 2026-12-12), and checks the recovered key against the executor once at the end of the stream. If any signature verified and finished events remain unsigned at a clean close (or the unsigned tail overflowed the event window), the check is **incomplete coverage** (`Invalid`, `chat_frame_signature_invalid`) — local classify, not a slash (security-audit **H1**). An unsigned stream (no signatures at all) is not a failure. High-S signatures that Recover accepts but `VerifyCompact` rejects are filtered so live verify matches evidence verify.
 
 What this binds:
 
@@ -179,6 +179,7 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | SSE blank line | `gatewayprotocol/sseframe.IndexEventEnd` | Shared by sink, live `NoteEvent`, filters, and evidence recount: only `\n\n` / `\r\n\r\n`. |
 | SSE → `c_i` | `gatewayprotocol/sseclass` | Shared content-token classifier; [spec](./sse-event-token-classification.md). |
 | Evidence | `ChatFrameEvidence` (sig check); `ChatFrameEventCountEvidence` | `Verify` checks `sig`. Count lies open one finished event + sibling hashes. Live mismatch → log + challenge path; gateway does not slash alone. |
+| Live completeness | `ChatFrameVerifier.close` / `verify` in `devshard/transport/chat_frame_sign.go` | Signed stream with an unsigned finished tail is incomplete coverage (`Invalid`; H1). Cursor bound to event-end offsets. Unsigned stream is not a failure. |
 
 Gzip stays level 2, one member across flushes. The warm-key check at the end of the stream stays.
 

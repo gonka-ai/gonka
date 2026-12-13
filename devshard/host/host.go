@@ -128,8 +128,11 @@ type HostResponse struct {
 type ChatFrameCheck struct {
 	Frames uint64 // frames read
 	Signed uint64 // frames whose signature verified
-	// Invalid is the first failure: a signature that does not verify, or one
-	// from a key that is not the executor's. Empty when every signature held.
+	// Invalid is the first failure: a signature that does not verify, a key
+	// that is not the executor's, or incomplete coverage (signatures verified,
+	// then finished events left unsigned — H1). Empty when every signature
+	// held and the signed prefix covers the finished stream. The gateway
+	// still delivers the reply; Invalid is local classify/log, not a slash.
 	Invalid string
 	// TokenCounts is the content-token count on each signature that verified,
 	// in order. TokenCount and ContentTokens are the newest pair, or the first

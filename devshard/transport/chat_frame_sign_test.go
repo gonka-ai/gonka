@@ -1996,6 +1996,84 @@ func TestChatFrameVerifier_UnsignedStreamIsNotAFailure(t *testing.T) {
 	require.Equal(t, uint64(len(frames)), check.Frames)
 }
 
+func TestChatFrameVerifier_IncompleteCoverageAfterEarlySignature(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	receipt := []byte("data: {\"devshard_receipt\":{}}\n\n")
+	signer.add(receipt)
+	signer.endEvent(0)
+	sig, at, counts, err := signer.sign(0)
+	require.NoError(t, err)
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Frame(sig, at, 0, testChunkTime, counts)
+	v.Write(receipt)
+	v.NoteEvent(receipt)
+	answer := []byte(contentEvent("Hi"))
+	done := []byte("data: [DONE]\n\n")
+	v.Write(answer)
+	v.NoteEvent(answer)
+	v.Write(done)
+	v.NoteEvent(done)
+	v.Close()
+	check := v.Check()
+	require.Contains(t, check.Invalid, "unsigned events after last signature")
+	require.Equal(t, uint64(1), check.Signed, "the receipt signature still verified")
+}
+
+func TestChatFrameVerifier_IncompleteCoverageAfterOverflow(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	receipt := []byte("data: {\"devshard_receipt\":{}}\n\n")
+	signer.add(receipt)
+	signer.endEvent(0)
+	sig, at, counts, err := signer.sign(0)
+	require.NoError(t, err)
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Frame(sig, at, 0, testChunkTime, counts)
+	v.Write(receipt)
+	v.NoteEvent(receipt)
+	keepalive := []byte(": keep-alive\n\n")
+	for i := 0; i < maxEventsPerSig+1; i++ {
+		v.Write(keepalive)
+		v.NoteEvent(keepalive)
+	}
+	v.Close()
+	check := v.Check()
+	require.Contains(t, check.Invalid, "unsigned events after last signature")
+	require.Contains(t, check.Invalid, "overflowed")
+	require.Equal(t, uint64(1), check.Signed)
+}
+
+func TestChatFrameVerifier_HonestTailSignedIsComplete(t *testing.T) {
+	key, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 5, SignEvery: 13}, 4, true)
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.NotZero(t, check.Signed)
+}
+
+func TestChatFrameVerifier_SignatureCursorMustEndAtEventPrefix(t *testing.T) {
+	key := testutil.MustGenerateKey(t)
+	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
+	receipt := []byte("data: {\"devshard_receipt\":{}}\n\n")
+	answer := []byte(contentEvent("Hi"))
+	signer.add(receipt)
+	signer.endEvent(0)
+	sig, _, counts, err := signer.sign(0)
+	require.NoError(t, err)
+
+	inflated := uint64(len(receipt) + len(answer))
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
+	v.Write(receipt)
+	v.NoteEvent(receipt)
+	v.Write(answer)
+	v.NoteEvent(answer)
+	v.Frame(sig, inflated, 0, testChunkTime, counts)
+	v.Close()
+	require.Contains(t, v.Check().Invalid, "past event")
+}
+
 type scheduleFrame struct {
 	sentFrame
 	tokens uint64

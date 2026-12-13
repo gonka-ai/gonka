@@ -14,7 +14,7 @@ Live gateways only **log / classify** attestation problems (`TokenCountMismatch`
 | --- | --- | --- | --- |
 | **Count lie** | Well-formed signed window + one finished open whose classifier ≠ `c_i` | log | count-open (`Validate` then `CountMismatch`) — in flight on challenge branch |
 | **Malformed attestation** | Executor **signed** cleartext that is not a legal window shape | warn `chat_frame_evidence_invalid` | this residual (A) |
-| **Incomplete coverage (H1)** | Signatures missing where schedule / tail required them; answer left unsigned after an early sig | **local classify only** | this residual (B) |
+| **Incomplete coverage (H1)** | Signatures missing where schedule / tail required them; answer left unsigned after an early sig | **local classify** (`Invalid` / `chat_frame_signature_invalid`; landed) | this residual (B) |
 
 Challenger-supplied **opens** that fail `ChatFrameEventCountEvidence.Validate` (multi-event `OpenEvent`, short sibling hashes, …) are **not** strikes against the executor — they are invalid proofs. Warn-log and reject.
 
@@ -42,15 +42,15 @@ Malformed attestation does **not** require opening SSE. The signed bytes themsel
 
 | Horizon | Behavior |
 | --- | --- |
-| **Now** | **Gateway-local classification only.** If `verified > 0` and finished events remain after the last signed window (or overflow dropped an unsigned tail), classify / warn so the attempt is **not** treated as a fully attested signed stream. Serve the client; **do not** slash from this observation alone. Optionally bind `stream_bytes` verifies to per-event end offsets (still local). |
+| **Now (landed)** | **Gateway-local classification.** If `verified > 0` and finished events remain after the last signed window (or overflow dropped an unsigned tail), `ChatFrameCheck.Invalid` + `chat_frame_signature_invalid`. `verify()` binds `stream_bytes` to the classified event-end prefix (stray blanks allowed; cursor must not reach the end of a later finished event). Serve the client; **do not** slash from this observation alone. |
 | **Future** | **Challenge** when signatures are missing where the schedule required them (no tail sig, or fewer signed windows than expected for `SignEvery` / forced tail). Verifiers must not trust one gateway’s private wire log. |
 
 **Why local-only now.** A missing signature is an **absence**. Decentralized proof needs a public binding, e.g. Finish / response (served) hash covering the full answer plus verified chat-frame windows showing gaps, and/or a schedule commitment with signed `token_count` checkpoints. Until that exists, only the observing gateway can claim “N frames were unsigned where a signature was expected.”
 
-**Near-term (classification)**
+**Near-term (classification) — landed**
 
-1. `ChatFrameVerifier` close: incomplete coverage → `Invalid` / warn (local, not network guilt).
-2. Tests: receipt-only sig + unsigned answer → classified incomplete; honest tail-signed → clean.
+1. `ChatFrameVerifier` close: incomplete coverage → `Invalid` / `chat_frame_signature_invalid` (local, not network guilt); still sets `Signed` for verified frames.
+2. Tests: `IncompleteCoverageAfterEarlySignature`, `IncompleteCoverageAfterOverflow`, `HonestTailSignedIsComplete`, `SignatureCursorMustEndAtEventPrefix`.
 
 **Future challenge work**
 

@@ -276,6 +276,8 @@ type ChatFrameVerifier struct {
 	authorizedAny       func(ctx context.Context, addrs []string) bool
 	group               [][]byte
 	eventCounts         []uint64
+	eventEnds           []uint64
+	coverageIncomplete  bool
 	prev                []byte
 	streamBytes         uint64
 	candidates          [][]byte
@@ -287,8 +289,8 @@ type ChatFrameVerifier struct {
 	settledActualTokens uint64
 	sawFinishReason     bool
 	sawError            bool
-	// notedBytes is how much of the stream NoteEvent has classified. A
-	// signature waits until events covering its stream_bytes cursor are noted.
+	// notedBytes is how much of the stream NoteEvent has classified. CloseAborted
+	// uses it to ignore signatures whose cursors still sit in the unread buffer.
 	notedBytes            uint64
 	signedTokens          uint64
 	eventWindowOverflowed bool
@@ -403,8 +405,8 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 }
 
 // Write advances the uncompressed byte cursor. Event hashes come from
-// NoteEvent. A pending signature verifies once both the cursor and noted
-// events cover its stream_bytes.
+// NoteEvent. A pending signature verifies once the cursor has reached
+// stream_bytes and enough finished events cover the claimed window.
 func (v *ChatFrameVerifier) Write(p []byte) {
 	if v == nil || len(p) == 0 || v.check.Invalid != "" {
 		return
@@ -453,6 +455,7 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 			v.eventWindowOverflowed = true
 			v.group = nil
 			v.eventCounts = nil
+			v.eventEnds = nil
 			if len(v.pending) > 0 {
 				v.fail("more than %d events before pending signature", maxEventsPerSig)
 				return
@@ -460,6 +463,7 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 		} else {
 			v.group = append(v.group, types.ChatFrameEventHash(ev))
 			v.eventCounts = append(v.eventCounts, count)
+			v.eventEnds = append(v.eventEnds, v.notedBytes)
 		}
 	}
 	v.checkReached()
@@ -496,6 +500,7 @@ func (v *ChatFrameVerifier) discardConsumedEvents(n int) {
 	if n >= len(v.group) {
 		v.group = nil
 		v.eventCounts = nil
+		v.eventEnds = nil
 		return
 	}
 	rem := copy(v.group, v.group[n:])
@@ -503,6 +508,8 @@ func (v *ChatFrameVerifier) discardConsumedEvents(n int) {
 	v.group = v.group[:rem]
 	remCounts := copy(v.eventCounts, v.eventCounts[n:])
 	v.eventCounts = v.eventCounts[:remCounts]
+	remEnds := copy(v.eventEnds, v.eventEnds[n:])
+	v.eventEnds = v.eventEnds[:remEnds]
 }
 
 // Close reports a signature whose bytes never arrived, and whether the key
@@ -545,6 +552,16 @@ func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 			} else {
 				v.fail("frame %d: the stream ended with %d events, before the %d a signature covers", v.pending[0].frame, len(v.group), len(v.pending[0].eventCounts))
 			}
+		} else if v.check.Invalid == "" && v.verified > 0 && (len(v.group) > 0 || v.eventWindowOverflowed) {
+			// H1: a signature was accepted, then finished events arrived with
+			// no later signature (typical: sign event 1, leave the answer unsigned).
+			// Local classify only — serve the client; do not treat as a slash.
+			v.coverageIncomplete = true
+			if v.eventWindowOverflowed {
+				v.fail("unsigned events after last signature (event window overflowed)")
+			} else {
+				v.fail("unsigned events after last signature (%d finished events remain)", len(v.group))
+			}
 		}
 	} else {
 		if len(v.pending) > 0 && v.pending[0].at <= v.notedBytes && v.pending[0].at <= v.streamBytes {
@@ -553,12 +570,14 @@ func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 			v.pending = nil
 			v.group = nil
 			v.eventCounts = nil
+			v.eventEnds = nil
 		}
 	}
 	// Two candidates are left only after a single signature, or when the
 	// second did not verify under either; the latter already failed, and
-	// its candidates are keys no one signed with.
-	if len(v.candidates) == 0 || (len(v.candidates) > 1 && v.check.Invalid != "") {
+	// its candidates are keys no one signed with. Incomplete coverage (H1)
+	// still authorizes so Signed reflects the frames that did verify.
+	if len(v.candidates) == 0 || (len(v.candidates) > 1 && v.check.Invalid != "" && !v.coverageIncomplete) {
 		return
 	}
 	addrs := make([]string, 0, len(v.candidates))
@@ -592,7 +611,7 @@ func (v *ChatFrameVerifier) checkReached() {
 			return
 		}
 		p := v.pending[0]
-		if p.at > v.streamBytes || v.notedBytes < p.at {
+		if p.at > v.streamBytes {
 			return
 		}
 		if len(v.group) < len(p.eventCounts) {
@@ -621,6 +640,22 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	}
 	window := p.tokens - v.signedTokens
 	n := len(p.eventCounts)
+	if n > len(v.eventEnds) {
+		v.fail("frame %d: the stream ended with %d events, before the %d a signature covers", p.frame, len(v.eventEnds), n)
+		return
+	}
+	end := v.eventEnds[n-1]
+	if p.at < end {
+		v.fail("frame %d: signature covers %d bytes, before the %d-event prefix ending at %d", p.frame, p.at, n, end)
+		return
+	}
+	// eventEnds is classified-event bytes (no inter-event stray blanks). A
+	// cursor may sit in that gap; it must not reach the end of the next
+	// finished event (inflated stream_bytes swallowing a later window).
+	if n < len(v.eventEnds) && p.at >= v.eventEnds[n] {
+		v.fail("frame %d: signature covers %d bytes, past event %d ending at %d", p.frame, p.at, n+1, v.eventEnds[n])
+		return
+	}
 	events := v.group[:n]
 	sum, ok := sumUint64Checked(p.eventCounts)
 	if !ok {
@@ -673,6 +708,7 @@ func (v *ChatFrameVerifier) fail(format string, args ...any) {
 	v.pending = nil
 	v.group = nil
 	v.eventCounts = nil
+	v.eventEnds = nil
 }
 
 // Check is the result. Signed is counted once Close has identified the
