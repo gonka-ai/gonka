@@ -12,8 +12,10 @@ import (
 
 	json "github.com/goccy/go-json"
 
+	"devshard/gatewayprotocol/sseframe"
 	"devshard/host"
 	"devshard/internal/jsonshape"
+	"devshard/logging"
 	"devshard/signing"
 	"devshard/types"
 )
@@ -115,7 +117,40 @@ func (e ChatFrameEvidence) Preimage() ([]byte, error) {
 	return chatFramePreimage(e.EscrowID, e.InferenceID, e.ContentHash, e.TokenCount, e.EventTokenCounts)
 }
 
-// Verify reports whether pubkey signed Preimage.
+// Validate reports whether the signed cleartext is a structurally legal
+// attestation (32-byte content hash, non-empty bounded 0/1 event counts whose
+// sum does not exceed TokenCount). It does not check the signature — use
+// Verify for authenticity. Verify && !Validate is a malformed signed claim:
+// usable as a strike against the executor (see residual plan), not as a
+// CountMismatch open.
+func (e ChatFrameEvidence) Validate() error {
+	if len(e.ContentHash) != sha256.Size {
+		return fmt.Errorf("content hash is %d bytes, want %d", len(e.ContentHash), sha256.Size)
+	}
+	n := len(e.EventTokenCounts)
+	if n == 0 {
+		return fmt.Errorf("event token counts are empty")
+	}
+	if n > maxEventsPerSig {
+		return fmt.Errorf("%d event token counts exceed limit %d", n, maxEventsPerSig)
+	}
+	for i, c := range e.EventTokenCounts {
+		if c > 1 {
+			return fmt.Errorf("event token count[%d] = %d, want 0 or 1", i, c)
+		}
+	}
+	sum, ok := sumUint64Checked(e.EventTokenCounts)
+	if !ok {
+		return fmt.Errorf("event token counts overflow uint64")
+	}
+	if sum > e.TokenCount {
+		return fmt.Errorf("event token counts sum to %d, above token_count %d", sum, e.TokenCount)
+	}
+	return nil
+}
+
+// Verify reports whether pubkey signed Preimage. Authenticity only; call
+// Validate for structural soundness of the cleartext.
 func (e ChatFrameEvidence) Verify(pubkey []byte) bool {
 	preimage, err := e.Preimage()
 	if err != nil {
@@ -950,24 +985,11 @@ func sseEventContentToken(event []byte) bool {
 	return classifySSE(event) == sseContent
 }
 
-// indexSSEEventEnd returns the end index (exclusive) of the first SSE event
-// in p, recognizing both LF and CRLF blank-line terminators.
+// indexSSEEventEnd returns the end index (exclusive) of the first finished
+// SSE event in p. Shared with filters and live parse via gatewayprotocol/sseframe
+// so attestation, schedule, and recount never diverge on blank-line shape.
 func indexSSEEventEnd(p []byte) int {
-	for i := 0; i < len(p); i++ {
-		if p[i] != '\n' {
-			continue
-		}
-		if i > 0 && p[i-1] == '\r' {
-			if i+2 < len(p) && p[i+1] == '\r' && p[i+2] == '\n' {
-				return i + 3
-			}
-			continue
-		}
-		if i+1 < len(p) && p[i+1] == '\n' {
-			return i + 2
-		}
-	}
-	return -1
+	return sseframe.IndexEventEnd(p)
 }
 
 // ContentTokens counts finished SSE events in p that the signature schedule
@@ -1004,21 +1026,62 @@ type ChatFrameEventCountEvidence struct {
 // migration; prefer ChatFrameEventCountEvidence.
 type ChatFrameChunkCountEvidence = ChatFrameEventCountEvidence
 
-// ContentHash rebuilds the signed content hash by hashing the opened event
-// in place of EventHashes[OpenIndex].
-func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
-	if e.OpenIndex < 0 || e.OpenIndex >= len(e.EventHashes) {
-		return nil, fmt.Errorf("open index %d out of range for %d event hashes", e.OpenIndex, len(e.EventHashes))
+// Validate reports whether this open is a structurally legal single-event
+// count proof. It does not classify content vs claim — that is CountMismatch
+// after Validate succeeds. A Validate error means a bad challenger open or
+// illegal claimed window shape, not a count strike by itself.
+func (e ChatFrameEventCountEvidence) Validate() error {
+	n := len(e.EventHashes)
+	if n == 0 {
+		return fmt.Errorf("event hashes are empty")
 	}
-	if len(e.ClaimedCounts) != len(e.EventHashes) {
-		return nil, fmt.Errorf("%d claimed counts for %d event hashes", len(e.ClaimedCounts), len(e.EventHashes))
+	if n > maxEventsPerSig {
+		return fmt.Errorf("%d event hashes exceed limit %d", n, maxEventsPerSig)
+	}
+	if e.OpenIndex < 0 || e.OpenIndex >= n {
+		return fmt.Errorf("open index %d out of range for %d event hashes", e.OpenIndex, n)
+	}
+	if len(e.ClaimedCounts) != n {
+		return fmt.Errorf("%d claimed counts for %d event hashes", len(e.ClaimedCounts), n)
+	}
+	if len(e.PrevContentHash) != sha256.Size {
+		return fmt.Errorf("prev content hash is %d bytes, want %d", len(e.PrevContentHash), sha256.Size)
+	}
+	for i, h := range e.EventHashes {
+		if i == e.OpenIndex {
+			continue
+		}
+		if len(h) != sha256.Size {
+			return fmt.Errorf("event hash[%d] is %d bytes, want %d", i, len(h), sha256.Size)
+		}
+	}
+	for i, c := range e.ClaimedCounts {
+		if c > 1 {
+			return fmt.Errorf("claimed count[%d] = %d, want 0 or 1", i, c)
+		}
 	}
 	sum, ok := sumUint64Checked(e.ClaimedCounts)
 	if !ok {
-		return nil, fmt.Errorf("claimed counts overflow uint64")
+		return fmt.Errorf("claimed counts overflow uint64")
 	}
 	if sum != e.WindowTokenCount {
-		return nil, fmt.Errorf("claimed counts sum to %d, not window %d", sum, e.WindowTokenCount)
+		return fmt.Errorf("claimed counts sum to %d, not window %d", sum, e.WindowTokenCount)
+	}
+	if len(e.OpenEvent) == 0 {
+		return fmt.Errorf("open event is empty")
+	}
+	if end := indexSSEEventEnd(e.OpenEvent); end != len(e.OpenEvent) {
+		return fmt.Errorf("open event is not exactly one finished SSE event")
+	}
+	return nil
+}
+
+// ContentHash rebuilds the signed content hash by hashing the opened event
+// in place of EventHashes[OpenIndex].
+func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
+	if err := e.Validate(); err != nil {
+		warnInvalidChatFrameEvidence(err)
+		return nil, err
 	}
 	hashes := make([][]byte, len(e.EventHashes))
 	copy(hashes, e.EventHashes)
@@ -1027,12 +1090,22 @@ func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
 }
 
 // CountMismatch reports whether the opened event's content-token recount
-// disagrees with the claimed count for that event.
+// disagrees with the claimed count for that event. Malformed opens fail
+// closed (false) after a warn log — they are not count strikes.
 func (e ChatFrameEventCountEvidence) CountMismatch() bool {
-	if e.OpenIndex < 0 || e.OpenIndex >= len(e.ClaimedCounts) {
+	if err := e.Validate(); err != nil {
+		warnInvalidChatFrameEvidence(err)
 		return false
 	}
-	return uint64(ContentTokens(e.OpenEvent)) != e.ClaimedCounts[e.OpenIndex]
+	actual := uint64(0)
+	if sseEventContentToken(e.OpenEvent) {
+		actual = 1
+	}
+	return actual != e.ClaimedCounts[e.OpenIndex]
+}
+
+func warnInvalidChatFrameEvidence(err error) {
+	logging.Warn("chat_frame_evidence_invalid", "subsystem", "transport", "error", err)
 }
 
 func sseEventTerminal(event []byte) bool {

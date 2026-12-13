@@ -1,6 +1,10 @@
 package filters
 
-import "bytes"
+import (
+	"bytes"
+
+	"devshard/gatewayprotocol/sseframe"
+)
 
 // eachSSELine visits every "data:" line's trimmed payload, terminator included, stopping when visit says so.
 func eachSSELine(events []byte, visit func(payload []byte) bool) {
@@ -54,7 +58,7 @@ func eventFailure(event []byte) (UpstreamError, bool) {
 
 // SSEEventTerminated reports whether these bytes end an event, so a caller does not glue the next one on.
 func SSEEventTerminated(events []byte) bool {
-	return bytes.HasSuffix(events, sseEventSeparator) || bytes.HasSuffix(events, sseEventSeparatorCRLF)
+	return sseframe.EventTerminated(events)
 }
 
 // TrimSSEDone drops every [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
@@ -160,21 +164,8 @@ func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	}
 }
 
-// indexEventEnd returns the offset past the first LF or CRLF terminator, or -1; it walks line by line to stay linear.
+// indexEventEnd returns the offset past the first finished-event blank line, or -1.
+// Shared with transport attestation via gatewayprotocol/sseframe (strict `\n\n` / `\r\n\r\n` only).
 func indexEventEnd(buf []byte) int {
-	for offset := 0; offset < len(buf); {
-		lineEnd := bytes.IndexByte(buf[offset:], '\n')
-		if lineEnd < 0 {
-			return -1
-		}
-		next := offset + lineEnd + 1
-		switch {
-		case next < len(buf) && buf[next] == '\n':
-			return next + 1
-		case next+1 < len(buf) && buf[next] == '\r' && buf[next+1] == '\n':
-			return next + crlfLength
-		}
-		offset = next
-	}
-	return -1
+	return sseframe.IndexEventEnd(buf)
 }

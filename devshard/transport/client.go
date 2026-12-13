@@ -714,12 +714,14 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
 				return &result, err
 			}
-			// A blank line finishes the event. The signature recount uses that
-			// event once, here, with the same predicate the executor scheduled on.
-			// A split devshard_meta is still one event per blank line.
-			if notifier != nil && line == "" && len(event) > len(raw) {
-				notifier.NoteEvent(event)
-				event = nil
+			// A finished SSE event uses the shared blank-line predicate
+			// (strict `\n\n` / `\r\n\r\n`) so live NoteEvent matches the
+			// executor schedule and dispute evidence recount.
+			if notifier != nil {
+				if end := indexSSEEventEnd(event); end == len(event) && end > 0 {
+					notifier.NoteEvent(event)
+					event = nil
+				}
 			}
 			if streamBytes > maxStream {
 				logging.Warn("sse_stream_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxStream)

@@ -2074,6 +2074,7 @@ func TestChatFrameEventCountEvidence_OpensOneMismatchedEvent(t *testing.T) {
 		ClaimedCounts:    claimed,
 		WindowTokenCount: 2,
 	}
+	require.NoError(t, ev.Validate())
 	contentHash, err := ev.ContentHash()
 	require.NoError(t, err)
 	require.Equal(t, types.ChatFrameCombine(seed, hashes), contentHash)
@@ -2089,6 +2090,50 @@ func TestChatFrameEventCountEvidence_OpensOneMismatchedEvent(t *testing.T) {
 	got, err := tampered.ContentHash()
 	require.NoError(t, err)
 	require.NotEqual(t, contentHash, got)
+}
+
+func TestChatFrameEventCountEvidence_ValidateRejectsMalformedOpens(t *testing.T) {
+	seed := types.ChatFrameSeed("escrow-1", 7, testPromptHash)
+	ev := []byte(contentEvent("a"))
+	h := types.ChatFrameEventHash(ev)
+	base := ChatFrameEventCountEvidence{
+		PrevContentHash:  seed,
+		EventHashes:      [][]byte{h},
+		OpenIndex:        0,
+		OpenEvent:        ev,
+		ClaimedCounts:    []uint64{1},
+		WindowTokenCount: 1,
+	}
+	require.NoError(t, base.Validate())
+
+	multi := base
+	multi.OpenEvent = append(append([]byte(nil), ev...), ev...)
+	require.ErrorContains(t, multi.Validate(), "exactly one finished")
+	require.False(t, multi.CountMismatch(), "malformed open is not a count strike")
+
+	liedShape := base
+	liedShape.ClaimedCounts = []uint64{2}
+	liedShape.WindowTokenCount = 2
+	require.ErrorContains(t, liedShape.Validate(), "want 0 or 1")
+
+	shortPrev := base
+	shortPrev.PrevContentHash = []byte{1, 2, 3}
+	require.ErrorContains(t, shortPrev.Validate(), "prev content hash")
+}
+
+func TestChatFrameEvidence_ValidateRejectsIllegalCleartext(t *testing.T) {
+	hash := make([]byte, 32)
+	ok := NewChatFrameEvidence("e", 1, hash, 1, []uint64{1}, make([]byte, 64))
+	require.NoError(t, ok.Validate())
+
+	badC := NewChatFrameEvidence("e", 1, hash, 5, []uint64{2}, make([]byte, 64))
+	require.ErrorContains(t, badC.Validate(), "want 0 or 1")
+
+	short := NewChatFrameEvidence("e", 1, []byte{1}, 1, []uint64{1}, make([]byte, 64))
+	require.ErrorContains(t, short.Validate(), "content hash")
+
+	sumHigh := NewChatFrameEvidence("e", 1, hash, 0, []uint64{1}, make([]byte, 64))
+	require.ErrorContains(t, sumHigh.Validate(), "above token_count")
 }
 
 func TestChatFrameSigner_RejectsEventCountsThatMissTheWindow(t *testing.T) {
