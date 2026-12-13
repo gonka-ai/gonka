@@ -144,7 +144,7 @@ The tie-break order is itself the policy: a race that must stop gains nothing fr
 
 ### Liveness
 
-Progress is content, by the test that crowns — `content`, `reasoning`, `reasoning_content` or a non-empty `tool_calls`. A role chunk, an empty delta or a comment is noise for every decision: it does not end an owed deadline, disarm an escalation or count toward content-token throughput. A *started* attempt is a spent nonce and counts toward `engine_max_started_attempts_per_request`; a *contender* is one the race still counts on to answer, and only contenders count toward `engine_max_attempts_per_request`.
+Progress is content, by the test that crowns — `content`, `reasoning`, `reasoning_content` or a non-empty `tool_calls`. A role chunk, an empty delta or a comment is noise for every decision: it does not end an owed deadline, disarm an escalation or count toward content-token throughput. Signed chat-frame `c_i` uses the same content-token grammar as the executor (`gatewayprotocol/sseclass`; [sse-event-token-classification.md](../../../docs/sse-event-token-classification.md)). A *started* attempt is a spent nonce and counts toward `engine_max_started_attempts_per_request`; a *contender* is one the race still counts on to answer, and only contenders count toward `engine_max_attempts_per_request`.
 
 The escalation policy derives each attempt's phase at every plan from facts the coordinator already holds, and stores none of it (`engine/liveness.go`, `EscalationPolicy.Phase`):
 

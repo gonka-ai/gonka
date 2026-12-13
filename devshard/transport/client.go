@@ -24,6 +24,7 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/bridge"
+	"devshard/gatewayprotocol/sseclass"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/jsonshape"
@@ -869,7 +870,8 @@ func (c *HTTPClient) handleSSELine(
 		return nil
 	}
 	data := strings.TrimPrefix(line, "data: ")
-	if data == "[DONE]" {
+	// Exact [DONE] only — shared with sseclass / ReceivedResponseHasher (H3).
+	if sseclass.IsExactDonePayload([]byte(data)) {
 		*sawTerminator = true
 		if sawDone != nil {
 			*sawDone = true
@@ -877,14 +879,24 @@ func (c *HTTPClient) handleSSELine(
 		forward("[DONE]")
 		return nil
 	}
+	// After exact [DONE], keep draining protocol envelopes (devshard_meta /
+	// receipt tails after the OpenAI body) but do not forward further
+	// inference data: lines to the client (H3).
+	postDone := sawDone != nil && *sawDone
 
 	// Only a line that could spell a devshard_ key, literally or escaped, is decoded as an envelope.
 	if !strings.Contains(data, "devshard_") && !strings.Contains(data, `\u`) {
+		if postDone {
+			return nil
+		}
 		forward("data")
 		return nil
 	}
 	raw := []byte(data)
 	if !stdjson.Valid(raw) {
+		if postDone {
+			return nil
+		}
 		forward("data")
 		return nil
 	}
@@ -994,7 +1006,10 @@ func (c *HTTPClient) handleSSELine(
 		return nil
 	}
 
-	// Inference data line -- forward to callback.
+	// Inference data line -- forward to callback (never after [DONE]).
+	if postDone {
+		return nil
+	}
 	forward("data")
 	return nil
 }

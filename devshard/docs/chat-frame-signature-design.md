@@ -6,7 +6,7 @@ Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attes
 
 ## Chunks (transport)
 
-One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta and an empty delta are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule.
+One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta and an empty delta are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar (security-audit H3).
 
 A wire chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 
@@ -177,6 +177,7 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | Schedule | `ChatFrameSchedule.Join` and `SignEvery` in `devshard/host/host.go`. Session / chain params via `HostRequest.ChatFrames`. Client HTTP headers are ignored. | The sink applies both. `sign()` takes the cumulative content-token count the preimage binds. |
 | Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery` (L2, 2026-12-12). One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
 | SSE blank line | `gatewayprotocol/sseframe.IndexEventEnd` | Shared by sink, live `NoteEvent`, filters, and evidence recount: only `\n\n` / `\r\n\r\n`. |
+| SSE → `c_i` | `gatewayprotocol/sseclass` | Shared content-token classifier; [spec](./sse-event-token-classification.md). |
 | Evidence | `ChatFrameEvidence` (sig check); `ChatFrameEventCountEvidence` | `Verify` checks `sig`. Count lies open one finished event + sibling hashes. Live mismatch → log + challenge path; gateway does not slash alone. |
 
 Gzip stays level 2, one member across flushes. The warm-key check at the end of the stream stays.

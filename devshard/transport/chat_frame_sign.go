@@ -1,20 +1,18 @@
 package transport
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
 	"hash"
 	"math/bits"
-	"strings"
 	"time"
 
 	json "github.com/goccy/go-json"
 
+	"devshard/gatewayprotocol/sseclass"
 	"devshard/gatewayprotocol/sseframe"
 	"devshard/host"
-	"devshard/internal/jsonshape"
 	"devshard/logging"
 	"devshard/signing"
 	"devshard/types"
@@ -683,20 +681,19 @@ func (v *ChatFrameVerifier) Check() host.ChatFrameCheck {
 	return v.check
 }
 
-type sseKind int
+type sseKind = sseclass.Kind
 
 const (
-	sseIgnore sseKind = iota
-	sseContent
-	sseTerminal
-	sseProtocol
+	sseIgnore   = sseclass.Ignore
+	sseContent  = sseclass.Content
+	sseTerminal = sseclass.Terminal
+	sseProtocol = sseclass.Protocol
 	// sseFinish is a finish_reason or usage event with no content token.
 	// It is held until [DONE] and written into that same tail.
-	sseFinish
+	sseFinish = sseclass.Finish
 )
 
-// sseClass is one finished SSE event. finish is a non-empty finish_reason.
-// done is [DONE]. failed is an error object.
+// sseClass is one finished SSE event (alias of sseclass.Class field layout).
 type sseClass struct {
 	kind   sseKind
 	finish bool
@@ -704,13 +701,12 @@ type sseClass struct {
 	failed bool
 }
 
-// sseFold is the class of an event built one complete line at a time.
-// active means some of those lines were already sent and dropped. carryNewline
-// means the dropped bytes ended on '\n', so the next '\n' ends the event.
-// carryCRLF means the dropped bytes ended on "\r\n", so the next "\r\n" ends
-// the event. oversizeLine means an unfinished newline-free line exceeded the
-// retention cap and incoming bytes are streamed directly until the next '\n'.
-// stop means a terminal line ended the classification.
+func toSSEClass(c sseclass.Class) sseClass {
+	return sseClass{kind: c.Kind, finish: c.Finish, done: c.Done, failed: c.Failed}
+}
+
+// sseFold is the class of an event built one complete line at a time, plus
+// transport-only mid-event carry state for ChatFrameSink.
 type sseFold struct {
 	class          sseClass
 	sawFinish      bool
@@ -722,267 +718,52 @@ type sseFold struct {
 	stop           bool
 }
 
-// resolved applies the finish-without-content rule once the event has ended.
-func (f sseFold) resolved() sseClass {
-	if f.stop {
-		return f.class
+func (f sseFold) lineFold() sseclass.LineFold {
+	return sseclass.LineFold{
+		Class:     sseclass.Class{Kind: f.class.kind, Finish: f.class.finish, Done: f.class.done, Failed: f.class.failed},
+		SawFinish: f.sawFinish,
+		Stop:      f.stop,
 	}
-	out := f.class
-	if out.kind == sseContent {
-		return out
-	}
-	if f.sawFinish {
-		out.kind = sseFinish
-	}
-	return out
 }
 
-// classifySSE reads one finished SSE event. A content token is a non-empty
-// content, reasoning, or tool-call delta, or a data line that is not JSON.
-// [DONE] and an error object are terminal. A finish_reason or usage object
-// with no content token is sseFinish: it joins [DONE] and is not a token.
-// JSON with no choices and no usage (the receipt, devshard_meta) is protocol
-// and stays in the stream. A role-only delta, an empty delta, and a comment
-// are not tokens: they stay on the wire for the served hash but do not join,
-// sign, or count.
-func classifySSE(event []byte) sseKind {
-	return scanSSE(event).kind
-}
-
-var (
-	sseDataPrefix     = []byte("data: ")
-	sseDoneToken      = []byte("[DONE]")
-	sseDevshardPrefix = []byte("devshard_")
-	sseUnicodeEscape  = []byte(`\u`)
-	jsonNullBytes     = []byte("null")
-	jsonEmptyStrBytes = []byte(`""`)
-	jsonFalseBytes    = []byte("false")
-)
-
-func scanSSE(event []byte) sseClass {
-	return foldSSEBytes(sseFold{}, event).resolved()
-}
-
-// foldSSEBytes folds every '\n'-delimited line of data without copying to a string.
-func foldSSEBytes(f sseFold, data []byte) sseFold {
-	for len(data) > 0 {
-		if f.stop {
-			return f
-		}
-		var line []byte
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
-			line = data[:idx]
-			data = data[idx+1:]
-		} else {
-			line = data
-			data = nil
-		}
-		f = foldSSELineBytes(f, line)
-	}
+func (f sseFold) withLineFold(lf sseclass.LineFold) sseFold {
+	f.class = toSSEClass(lf.Class)
+	f.sawFinish = lf.SawFinish
+	f.stop = lf.Stop
 	return f
 }
 
-type sseChunk struct {
-	Object  string          `json:"object"`
-	Error   json.RawMessage `json:"error"`
-	Usage   json.RawMessage `json:"usage"`
-	Choices []struct {
-		FinishReason json.RawMessage `json:"finish_reason"`
-		Delta        sseDelta        `json:"delta"`
-		Message      sseDelta        `json:"message"`
-	} `json:"choices"`
+func (f sseFold) resolved() sseClass {
+	return toSSEClass(f.lineFold().Resolved())
 }
 
-// foldSSELine updates the class with one SSE line. A later line can still
-// change it: content wins over finish. The line itself is not retained.
+// classifySSE reads one finished SSE event via the shared sseclass grammar.
+func classifySSE(event []byte) sseKind {
+	return sseclass.Classify(event).Kind
+}
+
+func scanSSE(event []byte) sseClass {
+	return toSSEClass(sseclass.Classify(event))
+}
+
+func foldSSEBytes(f sseFold, data []byte) sseFold {
+	return f.withLineFold(sseclass.FoldBytes(f.lineFold(), data))
+}
+
 func foldSSELine(f sseFold, line string) sseFold {
 	return foldSSELineBytes(f, []byte(line))
 }
 
-// foldSSELineBytes updates the class with one SSE line without copying to a string.
 func foldSSELineBytes(f sseFold, line []byte) sseFold {
-	if f.stop {
-		return f
-	}
-	data, ok := bytes.CutPrefix(line, sseDataPrefix)
-	if !ok {
-		return f
-	}
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return f
-	}
-	if bytes.Equal(data, sseDoneToken) {
-		f.class.kind = sseTerminal
-		f.class.done = true
-		f.stop = true
-		return f
-	}
-	if isSSEProtocolEnvelopeBytes(data) {
-		if f.class.kind != sseContent && !f.sawFinish {
-			f.class.kind = sseProtocol
-		}
-		return f
-	}
-	var chunk sseChunk
-	if err := json.Unmarshal(data, &chunk); err != nil {
-		normalized, replaced := replaceNonFiniteJSONNumbers(data)
-		if !replaced {
-			f.class.kind = sseContent
-			return f
-		}
-		chunk = sseChunk{}
-		if err := json.Unmarshal(normalized, &chunk); err != nil {
-			f.class.kind = sseContent
-			return f
-		}
-	}
-	if isErrorFieldPresent(chunk.Error) || strings.EqualFold(chunk.Object, "error") {
-		f.class.kind = sseTerminal
-		f.class.failed = true
-		f.stop = true
-		return f
-	}
-	if jsonPresent(chunk.Usage) {
-		f.sawFinish = true
-	}
-	if len(chunk.Choices) == 0 {
-		if f.class.kind != sseContent && !f.sawFinish {
-			f.class.kind = sseProtocol
-		}
-		return f
-	}
-	for i := range chunk.Choices {
-		choice := &chunk.Choices[i]
-		if jsonPresent(choice.FinishReason) {
-			f.sawFinish = true
-			f.class.finish = true
-		}
-		if f.class.kind != sseContent && (choice.Delta.carriesOutput() || choice.Message.carriesOutput()) {
-			f.class.kind = sseContent
-		}
-	}
-	return f
+	return f.withLineFold(sseclass.FoldLine(f.lineFold(), line))
 }
 
-// nonFiniteJSONLiterals are the barewords a backend writes for non-finite
-// floats (e.g. logprobs); longest first so -Infinity is not read as Infinity.
-var nonFiniteJSONLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}
-
-// replaceNonFiniteJSONNumbers rewrites bareword -Infinity, Infinity, and NaN
-// to null outside JSON strings, matching cmd/gateway/filters.ReplaceNonFiniteNumbers.
-func replaceNonFiniteJSONNumbers(body []byte) ([]byte, bool) {
-	carries := false
-	for _, literal := range nonFiniteJSONLiterals {
-		if bytes.Contains(body, literal) {
-			carries = true
-			break
-		}
-	}
-	if !carries {
-		return nil, false
-	}
-	out := make([]byte, 0, len(body))
-	replaced := false
-	for i := 0; i < len(body); {
-		if body[i] == '"' {
-			end := i + 1 + jsonStringLiteralEnd(body[i+1:])
-			out = append(out, body[i:end]...)
-			i = end
-			continue
-		}
-		if n := matchNonFiniteJSONLiteral(body[i:]); n > 0 {
-			out = append(out, "null"...)
-			i += n
-			replaced = true
-			continue
-		}
-		out = append(out, body[i])
-		i++
-	}
-	if !replaced {
-		return nil, false
-	}
-	return out, true
-}
-
-func matchNonFiniteJSONLiteral(tail []byte) int {
-	for _, literal := range nonFiniteJSONLiterals {
-		if bytes.HasPrefix(tail, literal) {
-			return len(literal)
-		}
-	}
-	return 0
-}
-
-// jsonStringLiteralEnd returns the offset just past the closing quote of a
-// JSON string starting after its opening quote, or len(body) if unterminated.
-func jsonStringLiteralEnd(body []byte) int {
-	for offset := 0; offset < len(body); {
-		quote := bytes.IndexByte(body[offset:], '"')
-		if quote < 0 {
-			return len(body)
-		}
-		closing := offset + quote
-		backslashes := 0
-		for closing-backslashes > offset && body[closing-backslashes-1] == '\\' {
-			backslashes++
-		}
-		if backslashes%2 == 0 {
-			return closing + 1
-		}
-		offset = closing + 1
-	}
-	return len(body)
-}
-
-// isSSEProtocolEnvelopeBytes reports whether raw is a valid JSON object carrying a
-// top-level devshard_receipt or devshard_meta key (literally or unicode-escaped),
-// matching HTTPClient.handleSSELine so smuggled inference fields on protocol
-// lines are never counted as content, error, or finish.
-func isSSEProtocolEnvelopeBytes(raw []byte) bool {
-	if !bytes.Contains(raw, sseDevshardPrefix) && !bytes.Contains(raw, sseUnicodeEscape) {
-		return false
-	}
-	if !json.Valid(raw) {
-		return false
-	}
-	var protocol bool
-	jsonshape.Object(raw, func(key, _ []byte) bool {
-		if jsonshape.KeyEqual(key, sseReceiptField) || jsonshape.KeyEqual(key, sseMetaField) {
-			protocol = true
-			return false
-		}
-		return true
-	})
-	return protocol
-}
-
-// jsonPresent reports a JSON value that is there and is not null or "".
-func jsonPresent(raw json.RawMessage) bool {
-	b := bytes.TrimSpace(raw)
-	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes)
-}
-
-// isErrorFieldPresent reports a non-falsy JSON "error" field (not absent, null,
-// "", or false).
-func isErrorFieldPresent(raw json.RawMessage) bool {
-	b := bytes.TrimSpace(raw)
-	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes) && !bytes.Equal(b, jsonFalseBytes)
-}
-
-// jsonArrayHasElements reports whether raw is a JSON array with at least one
-// element, matching cmd/gateway/engine.jsonArrayHasElements.
 func jsonArrayHasElements(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
-		return false
-	}
-	return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0
+	return sseclass.JSONArrayHasElements(raw)
 }
 
 func sseEventContentToken(event []byte) bool {
-	return classifySSE(event) == sseContent
+	return sseclass.ContentToken(event)
 }
 
 // indexSSEEventEnd returns the end index (exclusive) of the first finished
@@ -1116,18 +897,4 @@ func sseEventTerminal(event []byte) bool {
 // client waits for: a content token, an error, or [DONE].
 func sseEventCarriesOutput(event []byte) bool {
 	return sseEventContentToken(event) || sseEventTerminal(event)
-}
-
-type sseDelta struct {
-	Content          string          `json:"content"`
-	Reasoning        string          `json:"reasoning"`
-	ReasoningContent string          `json:"reasoning_content"`
-	ToolCalls        json.RawMessage `json:"tool_calls"`
-}
-
-func (d sseDelta) carriesOutput() bool {
-	if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
-		return true
-	}
-	return jsonArrayHasElements(d.ToolCalls)
 }

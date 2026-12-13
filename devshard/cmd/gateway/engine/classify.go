@@ -8,6 +8,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/gatewayprotocol/sseclass"
 )
 
 // finishReasonStop is the upstream token that lets generated tokens stand in for content.
@@ -62,7 +63,8 @@ type streamedEvent struct {
 }
 
 type streamedChoice struct {
-	FinishReason string           `json:"finish_reason"`
+	// RawMessage so a non-string finish_reason does not fail the whole event (H3).
+	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
 	Message      renderedParts    `json:"message"`
 	Logprobs     streamedLogprobs `json:"logprobs"`
@@ -85,7 +87,7 @@ type streamedUsage struct {
 // looseEvent is the same event with the parts a host can type against the schema left raw, so a wrong type in one of them costs that answer alone rather than every answer the event carries.
 type looseEvent struct {
 	Choices []struct {
-		FinishReason string          `json:"finish_reason"`
+		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        renderedParts   `json:"delta"`
 		Message      renderedParts   `json:"message"`
 		Logprobs     json.RawMessage `json:"logprobs"`
@@ -151,10 +153,11 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		}
 		eventHasContent := false
 		for _, choice := range event.Choices {
-			if choice.FinishReason != "" {
-				scan.FinishReason = choice.FinishReason
+			finishReason := finishReasonString(choice.FinishReason)
+			if finishReason != "" {
+				scan.FinishReason = finishReason
 			}
-			source := choiceSource(choice.Delta, choice.Message, choice.FinishReason, emptyAnswerCountsTokens && tokens > 0)
+			source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
 			if scan.ContentSource == "" {
 				scan.ContentSource = source
 			}
@@ -196,6 +199,17 @@ func contentTokenSource(source string) bool {
 	default:
 		return false
 	}
+}
+
+func finishReasonString(raw json.RawMessage) string {
+	var s string
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
 }
 
 // namesDecodedTokens reports whether one choice's logprobs name any token by its decoded text instead of its id.
@@ -272,9 +286,5 @@ func errorPayload(events []byte) (sseError, bool) {
 }
 
 func jsonArrayHasElements(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
-		return false
-	}
-	return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0
+	return sseclass.JSONArrayHasElements(raw)
 }
