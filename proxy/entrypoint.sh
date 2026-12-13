@@ -702,6 +702,9 @@ EXEMPT_CONN_LIMIT=${EXEMPT_CONN_LIMIT:-300}
 CHAIN_RPC_CONN_LIMIT=${CHAIN_RPC_CONN_LIMIT:-20}
 CHAIN_API_CONN_LIMIT=${CHAIN_API_CONN_LIMIT:-20}
 CHAIN_GRPC_CONN_LIMIT=${CHAIN_GRPC_CONN_LIMIT:-20}
+# Total websocket upgrades through /chain-rpc/ from all clients. Keep it below the
+# node's max_subscription_clients (100) so dapi and devshardd can still subscribe.
+CHAIN_RPC_WS_CONN_LIMIT=${CHAIN_RPC_WS_CONN_LIMIT:-50}
 
 # Define Zones (Always available to prevent template errors)
 export LIMIT_CONN_ZONE_GLOBAL="limit_conn_zone \$\$whitelist_limit_key zone=conn_global:10m;"
@@ -711,13 +714,15 @@ export LIMIT_CONN_ZONE_EXEMPT="limit_conn_zone \$\$whitelist_limit_key zone=conn
 export LIMIT_CONN_ZONE_CHAIN_RPC="limit_conn_zone \$\$whitelist_limit_key zone=conn_rpc:10m;"
 export LIMIT_CONN_ZONE_CHAIN_API="limit_conn_zone \$\$whitelist_limit_key zone=conn_chain_api:10m;"
 export LIMIT_CONN_ZONE_CHAIN_GRPC="limit_conn_zone \$\$whitelist_limit_key zone=conn_grpc:10m;"
+export LIMIT_CONN_ZONE_CHAIN_RPC_WS="limit_conn_zone \$\$chain_rpc_ws_key zone=conn_rpc_ws:1m;"
 
 # Define Rules (Conditional)
 if [ "$ENABLE_CONN_LIMITS" = "true" ]; then
     export LIMIT_CONN_RULE_GLOBAL="limit_conn conn_global ${GLOBAL_CONN_LIMIT};"
     export LIMIT_CONN_RULE_GONKA_API="limit_conn conn_api ${GONKA_API_CONN_LIMIT};"
     export LIMIT_CONN_RULE_EXEMPT="limit_conn conn_exempt ${EXEMPT_CONN_LIMIT};"
-    export LIMIT_CONN_RULE_CHAIN_RPC="limit_conn conn_rpc ${CHAIN_RPC_CONN_LIMIT};"
+    export LIMIT_CONN_RULE_CHAIN_RPC="limit_conn conn_rpc ${CHAIN_RPC_CONN_LIMIT};
+            limit_conn conn_rpc_ws ${CHAIN_RPC_WS_CONN_LIMIT};"
     export LIMIT_CONN_RULE_CHAIN_API="limit_conn conn_chain_api ${CHAIN_API_CONN_LIMIT};"
     export LIMIT_CONN_RULE_CHAIN_GRPC="limit_conn conn_grpc ${CHAIN_GRPC_CONN_LIMIT};"
     echo "Concurrency Limits: Enabled"
@@ -1348,6 +1353,7 @@ ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_REQ_ZONE_CHAIN_RPC,\$LIMIT_REQ_ZONE_CHAI
 # Group 5b: Concurrency Zones and Rules
 ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_CONN_ZONE_GLOBAL,\$LIMIT_CONN_ZONE_GONKA_API,\$LIMIT_CONN_ZONE_EXEMPT"
 ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_CONN_ZONE_CHAIN_RPC,\$LIMIT_CONN_ZONE_CHAIN_API,\$LIMIT_CONN_ZONE_CHAIN_GRPC"
+ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_CONN_ZONE_CHAIN_RPC_WS"
 ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_CONN_RULE_GLOBAL,\$LIMIT_CONN_RULE_GONKA_API,\$LIMIT_CONN_RULE_CHAIN_RPC"
 ENVSUBST_VARS="${ENVSUBST_VARS},\$LIMIT_CONN_RULE_CHAIN_API,\$LIMIT_CONN_RULE_CHAIN_GRPC"
 
