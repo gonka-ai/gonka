@@ -207,8 +207,15 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		resolvedPassCount = passCount[0]
 	}
 	passPolicy := DevshardPassPolicyFor(resolvedPassCount, escrow.ValidationRate)
-	var totalCost uint64
+	usesInferenceFees := devshardversion.UsesAssignedCount(msg.StateRootAndProtocolVersion)
+	if usesInferenceFees && len(msg.HostStats) != len(escrow.Slots) {
+		return fmt.Errorf("inference settlement requires stats for every slot")
+	}
+	var totalCost, totalAssigned uint64
 	for _, hs := range msg.HostStats {
+		if hs == nil {
+			return fmt.Errorf("nil host stats")
+		}
 		if seenStatSlots[hs.SlotId] {
 			return fmt.Errorf("duplicate host_stats slot_id %d", hs.SlotId)
 		}
@@ -216,6 +223,13 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		assignedToSlot, err := devshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
 		if err != nil {
 			return err
+		}
+		if usesInferenceFees {
+			next, carry := bits.Add64(totalAssigned, assignedToSlot, 0)
+			if carry != 0 {
+				return fmt.Errorf("total assignments overflow")
+			}
+			totalAssigned = next
 		}
 		if uint64(hs.Missed) > assignedToSlot {
 			return fmt.Errorf("slot %d missed count %d exceeds assigned per slot %d", hs.SlotId, hs.Missed, assignedToSlot)
@@ -232,6 +246,13 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 			return fmt.Errorf("total cost overflow")
 		}
 		totalCost = nextTotalCost
+	}
+	if usesInferenceFees {
+		hi, fees := bits.Mul64(totalAssigned, escrow.FeePerNonce)
+		expected, carry := bits.Add64(fees, escrow.CreateDevshardFee, 0)
+		if hi != 0 || carry != 0 || msg.Fees != expected {
+			return fmt.Errorf("fees do not match assigned inferences")
+		}
 	}
 	totalDebit, carry := bits.Add64(totalCost, msg.Fees, 0)
 	if carry != 0 {

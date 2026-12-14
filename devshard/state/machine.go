@@ -887,18 +887,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	}
 	sm.observeHeightSyncLocked(nonce, applied)
 
-	// Charge per applied nonce only during the active phase.
-	// NOTE: During the finalization round, the `txs` slice will contain a [types.MsgFinalizeRound] message,
-	// the call to [StateMachine.applyTx] above will transition the state machine's phase to [types.PhaseFinalizing],
-	// and this block will be skipped.
-	if sm.state.Phase == types.PhaseActive {
-		if sm.state.Balance < sm.state.Config.FeePerNonce {
-			return nil, nil, nil, types.ErrInsufficientBalance
-		}
-		sm.state.Balance -= sm.state.Config.FeePerNonce
-		sm.state.Fees += sm.state.Config.FeePerNonce
-	}
-
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
@@ -1078,16 +1066,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	}
 	sm.observeHeightSyncLocked(nonce, txs)
 
-	// 5. Charge per applied nonce only during the active phase.
-	if sm.state.Phase == types.PhaseActive {
-		if sm.state.Balance < sm.state.Config.FeePerNonce {
-			return nil, nil, types.ErrInsufficientBalance
-		}
-		sm.state.Balance -= sm.state.Config.FeePerNonce
-		sm.state.Fees += sm.state.Config.FeePerNonce
-	}
-
-	// 6. Update nonce.
+	// 5. Update nonce.
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
@@ -1496,7 +1475,14 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return types.ErrRequestExceedsBalance
 	}
 
-	sm.state.Balance -= reservedCost
+	if sm.state.Balance-reservedCost < sm.state.Config.FeePerNonce {
+		return types.ErrInsufficientBalance
+	}
+	if sm.state.Fees > ^uint64(0)-sm.state.Config.FeePerNonce {
+		return fmt.Errorf("inference fee overflow")
+	}
+	sm.state.Balance -= reservedCost + sm.state.Config.FeePerNonce
+	sm.state.Fees += sm.state.Config.FeePerNonce
 
 	rec := &types.InferenceRecord{
 		Status:             types.StatusPending,

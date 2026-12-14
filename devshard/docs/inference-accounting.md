@@ -1,0 +1,25 @@
+# Inference accounting (issue #1992)
+
+This change builds on the Assigned accounting in #2288. It reuses `HostStats.Assigned`, protobuf field `assigned = 11`, snapshots, replay, settlement encoding and the shared chain hash. Fields 9 and 10 remain available for the separate cancellation and failure counters.
+
+## Runtime
+
+A successfully applied `StartInference` reserves its token cost and charges one `FeePerNonce`. The existing Assigned update counts that Start once. The mutation journal rolls these writes back together after rejected transactions, failed root checks and previews. A committed preview or persistence retry does not charge twice.
+
+Quiet settle, heartbeats, receipt/Finish flushes, timeout votes and finalization do not pay an inference fee. A later Start carrying a previous inference's receipt and Finish pays once for the new Start. Ghost burns that commit a Start count and pay once, following the v7 protocol decision; they are not legal host skips.
+
+The nonce remains the diff sequence and inference ID. Executor routing, creation fees and token payments keep their existing rules. Assigned survives sealing and recovery through the implementation supplied by #2288.
+
+## Chain verification
+
+The chain reuses `devshardversion.UsesAssignedCount` to select accounting rules. Numeric protocol majors below 7 retain legacy accounting; v7+, named development builds and test builds use signed assignments. The approved-version allowlist remains enforced. Existing named protocols must be checked before deploying this default.
+
+For inference accounting, settlement must contain each slot exactly once and satisfy `fees = create_devshard_fee + sum(assigned) * fee_per_nonce`, with checked arithmetic. Existing routing bounds, missed/invalid bounds, Finished checks, pass-count policies, hashes and signature verification remain in force. Host-stat hashing uses the upstream schema, including Assigned at field 11, without a separate version argument.
+
+## Gateway accounting
+
+The gateway exposes the shared Assigned value as `assigned_inferences` to distinguish it from the existing `assigned_nonces` diff count. `inference_fee` reports its fees and `service_fee` is zero. Protocol miss and invalid findings use inference counts. The gateway persists Assigned in the `accounting_host_stats.assigned` SQLite column. The accounting schema version advances to 11; opening an older accounting database follows the existing store policy and discards its cached ledger.
+
+## Rollout
+
+Deploy the matching chain support before enabling the new gateway/devshardd binaries. The initial release protocol name is `v7`; development and test labels follow the same new accounting rules. Existing sessions stay on their original binaries and protocol history. Do not relabel or resume prototype v7 history that lacks Assigned.

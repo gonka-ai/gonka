@@ -20,7 +20,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-const settlementVersion = "dev"
+const settlementVersion = "v6"
 
 // devshardSettlementRootTagV2 matches devshard's v2 state-root tag
 // (devshard v2 state-root tag). Used only

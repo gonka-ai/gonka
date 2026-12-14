@@ -617,7 +617,7 @@ func TestPendingFlush_RejectedInGroupBatchesDoNotCharge(t *testing.T) {
 
 			after := s.sm.SnapshotState()
 			require.Equal(t, before.LatestNonce+1, after.LatestNonce)
-			require.Equal(t, before.Config.FeePerNonce, after.Fees-before.Fees)
+			require.Equal(t, before.Fees, after.Fees)
 			require.Empty(t, s.PendingTxs())
 			diffs := f.sealedDiffs()
 			require.Equal(t, []*types.DevshardTx{txs[1], txs[3]}, diffs[len(diffs)-1].Txs)

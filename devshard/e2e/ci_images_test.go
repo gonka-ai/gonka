@@ -4,6 +4,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,4 +47,35 @@ func TestTheCIE2EJobBuildsEveryLocalImageTheStackStarts(t *testing.T) {
 	for _, image := range wanted {
 		require.True(t, slices.Contains(built, image), "the e2e job starts %s but builds only %v", image, built)
 	}
+}
+
+func TestE2ERunnerKeepsCompilerScratchOffTmpfs(t *testing.T) {
+	raw, err := os.ReadFile("../docker-compose.e2e.yml")
+	require.NoError(t, err)
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string `yaml:"environment"`
+			Tmpfs       []string          `yaml:"tmpfs"`
+			Volumes     []string          `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &compose))
+	runner, ok := compose.Services["e2e-test"]
+	require.True(t, ok)
+	scratch := runner.Environment["GOTMPDIR"]
+	require.True(t, strings.HasPrefix(scratch, "/"), "Go scratch must use an absolute container path")
+	within := func(path, mount string) bool {
+		return path == mount || strings.HasPrefix(path, strings.TrimRight(mount, "/")+"/")
+	}
+	for _, entry := range runner.Tmpfs {
+		mount, _, _ := strings.Cut(entry, ":")
+		require.False(t, within(scratch, mount), "cold Go builds must not exhaust tmpfs %s", mount)
+	}
+	var diskBacked bool
+	for _, volume := range runner.Volumes {
+		if index := strings.LastIndex(volume, ":"); index >= 0 && within(scratch, volume[index+1:]) {
+			diskBacked = true
+		}
+	}
+	require.True(t, diskBacked, "Go scratch must be backed by a disk volume")
 }

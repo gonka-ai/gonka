@@ -1,5 +1,4 @@
-// Package accounting answers where every committed nonce went: settlement counts nonces, so a burn and
-// an unfinished send both cost a participant's record. See docs/accounting.md.
+// Package accounting tracks committed diffs and inference attempts separately. Only applied Starts incur inference fees. See docs/accounting.md.
 package accounting
 
 import (
@@ -10,7 +9,7 @@ import (
 	"devshard/types"
 )
 
-const SchemaVersion = 10
+const SchemaVersion = 11
 
 type Disposition string
 

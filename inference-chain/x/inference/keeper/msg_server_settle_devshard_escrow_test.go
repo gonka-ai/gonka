@@ -353,13 +353,13 @@ func TestSettleDevshardEscrow_AggregatesParticipantStats(t *testing.T) {
 			}
 			if tc.setDerivedPolicy {
 				require.NoError(t, k.SetVersionPolicy(ctx, types.DevshardVersionPolicy{
-					Name:      "dev",
+					Name:      settlementVersion,
 					PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
 				}))
 			}
 			if tc.setSampledPolicy {
 				require.NoError(t, k.SetVersionPolicy(ctx, types.DevshardVersionPolicy{
-					Name:      "dev",
+					Name:      settlementVersion,
 					PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED,
 				}))
 			}
@@ -556,7 +556,7 @@ func TestSettleDevshardEscrow_AggregatesParticipantStatsWithRemainderSlots(t *te
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
 	setActiveParticipantsForDevshardTest(t, k, ctx, 5, addrH1, addrH2)
 	require.NoError(t, k.SetVersionPolicy(ctx, types.DevshardVersionPolicy{
-		Name:      "dev",
+		Name:      settlementVersion,
 		PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
 	}))
 
