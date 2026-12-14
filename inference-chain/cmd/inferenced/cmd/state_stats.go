@@ -220,19 +220,27 @@ func collectStateStats(cms storetypes.MultiStore, keys []storetypes.StoreKey) ([
 		storeStats = append(storeStats, st)
 	}
 
-	sort.SliceStable(storeStats, func(i, j int) bool {
-		return storeStats[i].total() > storeStats[j].total()
-	})
+	sortStatsBySize(storeStats)
 
 	inferenceStats := make([]prefixStat, 0, len(inferenceBuckets))
 	for _, v := range inferenceBuckets {
 		inferenceStats = append(inferenceStats, *v)
 	}
-	sort.SliceStable(inferenceStats, func(i, j int) bool {
-		return inferenceStats[i].total() > inferenceStats[j].total()
-	})
+	sortStatsBySize(inferenceStats)
 
 	return storeStats, inferenceStats, nil
+}
+
+// Map iteration order varies between scans. Break ties by name so a --top
+// cutoff through equally sized prefixes always selects the same entries.
+func sortStatsBySize(stats []prefixStat) {
+	sort.Slice(stats, func(i, j int) bool {
+		a, b := stats[i], stats[j]
+		if a.total() == b.total() {
+			return a.name < b.name
+		}
+		return a.total() > b.total()
+	})
 }
 
 func addInferenceKey(buckets map[string]*prefixStat, catalog []inferencetypes.StatePrefix, key []byte, kLen, vLen int64) {

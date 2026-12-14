@@ -170,6 +170,20 @@ func TestAddInferenceKey(t *testing.T) {
 	require.True(t, buckets["<unmatched:0xff>"].unmatched)
 }
 
+func TestStateStatsStableTopForEqualSizes(t *testing.T) {
+	first := prefixStat{name: "Inferences", keyBytes: 2, valBytes: 8}
+	second := prefixStat{name: "Models", keyBytes: 1, valBytes: 9}
+	small := prefixStat{name: "ActiveParticipants", keyBytes: 1, valBytes: 1}
+	for _, stats := range [][]prefixStat{{second, small, first}, {first, second, small}} {
+		sortStatsBySize(stats)
+		require.Equal(t, []prefixStat{first, second, small}, stats)
+		var out bytes.Buffer
+		printInferenceBreakdown(&out, stats, 1, false)
+		require.Contains(t, out.String(), first.name)
+		require.NotContains(t, out.String(), second.name)
+	}
+}
+
 func TestPrintInferenceBreakdownFiltersBeforeTopLimit(t *testing.T) {
 	stats := []prefixStat{
 		{name: "large-live", count: 1, valBytes: 100},
