@@ -1,13 +1,17 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v2/types"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
@@ -33,12 +37,81 @@ func anyCosmosMsg(t *testing.T, msg proto.Message) wasmvmtypes.CosmosMsg {
 	return wasmvmtypes.CosmosMsg{Any: &wasmvmtypes.AnyMsg{TypeURL: "/" + proto.MessageName(msg), Value: value}}
 }
 
+// dispatchThroughDutyFilter runs the filter without params, which leaves only
+// its network-duty check.
 func dispatchThroughDutyFilter(t *testing.T, msg wasmvmtypes.CosmosMsg) (dispatched bool, err error) {
 	t.Helper()
+	return dispatchThroughFilter(t, nil, msg)
+}
+
+func dispatchThroughFilter(t *testing.T, params TxAdmissionParamsKeeper, msg wasmvmtypes.CosmosMsg) (dispatched bool, err error) {
+	t.Helper()
 	next := &recordingMessenger{}
-	filter := NewNetworkDutyMessageFilter(testMsgCodec(t))(next)
+	filter := NewContractMessageFilter(testMsgCodec(t), params)(next)
 	_, _, _, err = filter.DispatchMsg(sdk.Context{}, sdk.AccAddress("contract____________"), "", msg)
 	return next.dispatched == 1, err
+}
+
+// fixedParams is the inference params the filter reads.
+type fixedParams struct {
+	params inferencetypes.Params
+	err    error
+}
+
+func (p fixedParams) GetParams(context.Context) (inferencetypes.Params, error) {
+	return p.params, p.err
+}
+
+// A message whose type URL starts with a governed prefix is refused, directly
+// and inside authz MsgExec. Other messages pass, and the list is the param:
+// an empty list blocks nothing, and missing params use the default list.
+func TestContractMessageFilter_BlocksGovernedPrefixes(t *testing.T) {
+	vesting := &vestingtypes.MsgCreatePeriodicVestingAccount{FromAddress: "from", ToAddress: "to"}
+	send := &banktypes.MsgSend{FromAddress: "from", ToAddress: "to"}
+
+	withPrefixes := func(prefixes ...string) fixedParams {
+		return fixedParams{params: inferencetypes.Params{
+			TxAdmissionParams: &inferencetypes.TxAdmissionParams{
+				MaxSignerAccountBytes:      inferencetypes.DefaultMaxSignerAccountBytes,
+				ContractBlockedMsgPrefixes: prefixes,
+			},
+		}}
+	}
+
+	testCases := []struct {
+		name    string
+		params  TxAdmissionParamsKeeper
+		msg     proto.Message
+		blocked bool
+	}{
+		{name: "blocked type", params: withPrefixes("/cosmos.vesting."), msg: vesting, blocked: true},
+		{name: "blocked type inside MsgExec", params: withPrefixes("/cosmos.vesting."), msg: wrapExec(t, "grantee", vesting), blocked: true},
+		{name: "blocked type inside nested MsgExec", params: withPrefixes("/cosmos.vesting."), msg: wrapExec(t, "grantee", wrapExec(t, "grantee", vesting)), blocked: true},
+		{name: "other type", params: withPrefixes("/cosmos.vesting."), msg: send},
+		{name: "other type inside MsgExec", params: withPrefixes("/cosmos.vesting."), msg: wrapExec(t, "grantee", send)},
+		{name: "second prefix in the list", params: withPrefixes("/cosmos.vesting.", "/cosmos.bank."), msg: send, blocked: true},
+		{name: "empty list blocks nothing", params: withPrefixes(), msg: vesting},
+		{name: "missing params use the default list", params: fixedParams{}, msg: vesting, blocked: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dispatched, err := dispatchThroughFilter(t, tc.params, anyCosmosMsg(t, tc.msg))
+			if tc.blocked {
+				require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+				require.ErrorContains(t, err, "a contract cannot send message")
+				require.False(t, dispatched)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, dispatched)
+		})
+	}
+
+	t.Run("params that cannot be read refuse the message", func(t *testing.T) {
+		dispatched, err := dispatchThroughFilter(t, fixedParams{err: errors.New("no params")}, anyCosmosMsg(t, send))
+		require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+		require.False(t, dispatched)
+	})
 }
 
 // The filter and the fee exemption read one list. This test walks every
@@ -46,7 +119,7 @@ func dispatchThroughDutyFilter(t *testing.T, msg wasmvmtypes.CosmosMsg) (dispatc
 // network duty is refused, directly and inside authz MsgExec, and everything
 // else is passed on. A message added to IsNetworkDuty later is covered here
 // without a change.
-func TestNetworkDutyMessageFilter_BlocksExactlyTheNetworkDuties(t *testing.T) {
+func TestContractMessageFilter_BlocksExactlyTheNetworkDuties(t *testing.T) {
 	registry := testMsgCodec(t).InterfaceRegistry()
 	// The test registry holds the message types but not the interface's name,
 	// which ListImplementations looks up.
@@ -83,7 +156,7 @@ func TestNetworkDutyMessageFilter_BlocksExactlyTheNetworkDuties(t *testing.T) {
 	require.NotZero(t, duties)
 }
 
-func TestNetworkDutyMessageFilter_SeesThroughNestedMsgExec(t *testing.T) {
+func TestContractMessageFilter_SeesThroughNestedMsgExec(t *testing.T) {
 	dealerPart := &blstypes.MsgSubmitDealerPart{Creator: "dealer", EpochId: 1}
 
 	// A duty under several MsgExec layers is still found.
@@ -115,7 +188,7 @@ func TestNetworkDutyMessageFilter_SeesThroughNestedMsgExec(t *testing.T) {
 	require.False(t, dispatched)
 }
 
-func TestNetworkDutyMessageFilter_PassesNonChainMessages(t *testing.T) {
+func TestContractMessageFilter_PassesNonChainMessages(t *testing.T) {
 	passes := map[string]wasmvmtypes.CosmosMsg{
 		"bank send":              {Bank: &wasmvmtypes.BankMsg{Send: &wasmvmtypes.SendMsg{ToAddress: "gonka1recipient"}}},
 		"wasm execute":           {Wasm: &wasmvmtypes.WasmMsg{Execute: &wasmvmtypes.ExecuteMsg{ContractAddr: "gonka1contract"}}},

@@ -9,6 +9,9 @@
 // the wasm and ibc fee groups are enabled at 1000 ngonka/gas, the epoch fee group
 // carries the new store-commit key price, the onboarding fee group is enabled, and
 // WASM and IBC receive a 10,000,000 declared-gas ceiling. block.max_gas stays unchanged.
+// The vesting fee group is enabled with its own price, a declared-gas ceiling
+// and a gas rate per message byte, and the transaction admission params are
+// written: the signer account limit and the message types a contract may not send.
 // x/group proposals are disabled and the interchain account host gets an
 // explicit allow list, because both run messages that skip the ante checks.
 package v0_2_17
@@ -140,6 +143,16 @@ func CreateUpgradeHandler(
 		// MsgSettleDevshardEscrow leaves the network-duty list in this binary,
 		// so its group is priced in the same upgrade.
 		if err := enableDevshardFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		// The vesting group limits the account a vesting-create message can
+		// create, and the admission params limit the account a transaction
+		// may name. The first keeps new accounts below the second, so both
+		// are written in the same upgrade.
+		if err := enableVestingFeeGroup(ctx, k); err != nil {
+			return toVM, err
+		}
+		if err := migrateTxAdmissionParams(ctx, k); err != nil {
 			return toVM, err
 		}
 
@@ -376,6 +389,81 @@ func enableDevshardFeeGroup(ctx context.Context, k keeper.Keeper) error {
 	k.LogInfo("enabled devshard fee group", types.Upgrades,
 		"min_gas_price", group.MinGasPrice,
 		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// enableVestingFeeGroup turns on the vesting fee group: the three
+// vesting-create messages, which were in the cosmos group before this
+// binary. It writes the price, the declared-gas ceiling and a msg_bytes rule
+// for each message, from types.VestingFeeGroup. A price or a msg_bytes rule
+// already stored is kept. The ceiling is always written here:
+// ensureGroupGasCeilings clears it earlier in this handler.
+//
+// It must run in the upgrade that ships the group: until the group is
+// enabled its messages pay no fee, and until it has a ceiling and the rules
+// nothing limits the account a message can create.
+func enableVestingFeeGroup(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.FeeParams == nil {
+		params.FeeParams = types.DefaultFeeParams()
+	}
+	fp := params.FeeParams
+	want := types.VestingFeeGroup()
+
+	group := fp.GroupByName(types.FeeGroupVesting)
+	if group == nil {
+		group = &types.FeeGroup{Name: types.FeeGroupVesting}
+		fp.Groups = append(fp.Groups, group)
+	}
+	if group.MinGasPrice == 0 {
+		group.MinGasPrice = want.MinGasPrice
+	}
+	group.MaxGas = want.MaxGas
+	for _, rule := range want.Msgs {
+		stored := false
+		for _, candidate := range group.Msgs {
+			if candidate != nil && candidate.TypeUrl == rule.TypeUrl && candidate.GetMsgBytes() != nil {
+				stored = true
+				break
+			}
+		}
+		if !stored {
+			group.Msgs = append(group.Msgs, rule)
+		}
+	}
+	if !slices.Contains(fp.EnabledFeeGroups, types.FeeGroupVesting) {
+		fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, types.FeeGroupVesting)
+	}
+	if err := fp.Validate(); err != nil {
+		return err
+	}
+	k.LogInfo("enabled vesting fee group", types.Upgrades,
+		"min_gas_price", group.MinGasPrice,
+		"max_gas", group.MaxGas,
+		"gas_per_msg_byte", types.VestingGasPerMsgByte,
+		"enabled_fee_groups", fp.EnabledFeeGroups)
+	return k.SetParams(ctx, params)
+}
+
+// migrateTxAdmissionParams writes the transaction admission params when the
+// stored params do not have them yet: the signer account limit, and the
+// vesting messages as types a contract may not send. A value governance
+// stored later is left in place.
+func migrateTxAdmissionParams(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.TxAdmissionParams != nil {
+		return nil
+	}
+	params.TxAdmissionParams = types.DefaultTxAdmissionParams()
+	k.LogInfo("wrote tx admission params", types.Upgrades,
+		"max_signer_account_bytes", params.TxAdmissionParams.MaxSignerAccountBytes,
+		"contract_blocked_msg_prefixes", params.TxAdmissionParams.ContractBlockedMsgPrefixes)
 	return k.SetParams(ctx, params)
 }
 

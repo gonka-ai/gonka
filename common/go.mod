@@ -3,8 +3,8 @@ module common
 go 1.25.9
 
 replace (
-	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.38.27-gonka.1
-	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps22
+	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.38.27-gonka.3
+	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps23
 	github.com/productscience/inference => ../inference-chain
 )
 
