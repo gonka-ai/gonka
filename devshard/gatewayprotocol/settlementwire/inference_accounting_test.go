@@ -1,11 +1,14 @@
 package settlementwire
 
 import (
+	"encoding/hex"
+	"slices"
 	"testing"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/keeper"
 	chain "github.com/productscience/inference/x/inference/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
@@ -82,15 +85,54 @@ func testInferenceAccountingSettlementVersion(t *testing.T, version string) {
 }
 
 func TestInferenceAccounting_HashMatchesChainIncludingAllCounters(t *testing.T) {
-	stats := map[uint32]*types.HostStats{0: {Missed: 1, Invalid: 2, Cost: 50, Validated: 3, Finished: 4, Assigned: 8}, 1: {Assigned: 1}}
-	hostHash, err := state.ComputeHostStatsHash(stats)
-	require.NoError(t, err)
-	encoded, err := Marshal("creator", settlement.Message{HostStats: settlement.HostStatsBySlot(stats)})
-	require.NoError(t, err)
-	var decoded chain.MsgSettleDevshardEscrow
-	require.NoError(t, decoded.Unmarshal(encoded))
-	chainHash, err := keeper.ComputeDevshardHostStatsHash(decoded.HostStats)
-	require.NoError(t, err)
-	require.Equal(t, hostHash, chainHash)
-	require.Equal(t, uint32(4), decoded.HostStats[0].Finished)
+	// This golden predates the additional counters and pins the encoding of fields 1–6.
+	const legacyHash = "a3231da94dd50999b9f609263ab7b666431576806437944779c10f8124579fd1"
+	cases := []struct {
+		name                string
+		validated, finished uint32
+		assigned            uint64
+	}{
+		{name: "legacy zero counters"},
+		{name: "validated", validated: 3},
+		{name: "finished", finished: 4},
+		{name: "assigned", assigned: 1 << 40},
+		{name: "all counters", validated: 3, finished: 4, assigned: 1 << 40},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := map[uint32]*types.HostStats{
+				0: {Missed: 1, Cost: 100, RequiredValidations: 10, CompletedValidations: 9,
+					Validated: tc.validated, Finished: tc.finished, Assigned: tc.assigned},
+				1: {Invalid: 1, Cost: 200, RequiredValidations: 10, CompletedValidations: 8},
+			}
+			hostHash, err := state.ComputeHostStatsHash(stats)
+			require.NoError(t, err)
+			if tc.validated == 0 && tc.finished == 0 && tc.assigned == 0 {
+				assert.Equal(t, legacyHash, hex.EncodeToString(hostHash), "zero counters must retain the legacy hash")
+			} else {
+				assert.NotEqual(t, legacyHash, hex.EncodeToString(hostHash), "each nonzero counter must enter the hash")
+			}
+
+			encoded, err := Marshal("creator", settlement.Message{HostStats: settlement.HostStatsBySlot(stats)})
+			require.NoError(t, err)
+			var decoded chain.MsgSettleDevshardEscrow
+			require.NoError(t, decoded.Unmarshal(encoded))
+			chainHash, err := keeper.ComputeDevshardHostStatsHash(decoded.HostStats)
+			require.NoError(t, err)
+			assert.Equal(t, hostHash, chainHash, "runtime and chain must hash the same counters")
+
+			slices.Reverse(decoded.HostStats)
+			reorderedChainHash, err := keeper.ComputeDevshardHostStatsHash(decoded.HostStats)
+			require.NoError(t, err)
+			assert.Equal(t, hostHash, reorderedChainHash, "chain hashing must ignore slot input order")
+
+			reordered := make(map[uint32]*types.HostStats, len(stats))
+			for _, slot := range []uint32{1, 0} {
+				reordered[slot] = stats[slot]
+			}
+			reorderedHostHash, err := state.ComputeHostStatsHash(reordered)
+			require.NoError(t, err)
+			assert.Equal(t, hostHash, reorderedHostHash, "runtime hashing must ignore map insertion order")
+		})
+	}
 }
