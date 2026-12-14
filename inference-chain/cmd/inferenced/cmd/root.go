@@ -127,10 +127,12 @@ func ProvideClientContext(
 	txConfig client.TxConfig,
 	legacyAmino *codec.LegacyAmino,
 ) client.Context {
+	// The depinject TxConfig lists SIGN_MODE_TEXTUAL, which the node does not
+	// accept. Use the node's sign modes so --sign-mode textual is refused here.
 	clientCtx := client.Context{}.
 		WithCodec(appCodec).
 		WithInterfaceRegistry(interfaceRegistry).
-		WithTxConfig(txConfig).
+		WithTxConfig(app.WithoutTextualSignMode(appCodec, txConfig)).
 		WithLegacyAmino(legacyAmino).
 		WithInput(os.Stdin).
 		WithAccountRetriever(types.AccountRetriever{}).

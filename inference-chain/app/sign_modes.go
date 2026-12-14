@@ -8,7 +8,7 @@ import (
 	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 )
 
-// withoutTextualSignMode rebuilds the depinject TxConfig with the default sign
+// WithoutTextualSignMode rebuilds the depinject TxConfig with the default sign
 // modes (DIRECT, DIRECT_AUX, LEGACY_AMINO_JSON).
 //
 // x/auth/tx/config adds SIGN_MODE_TEXTUAL whenever a bank keeper is present.
@@ -18,7 +18,9 @@ import (
 // produce the same sign bytes as before.
 //
 // This changes which txs are valid, so it must ship in a chain upgrade.
-func withoutTextualSignMode(cdc codec.Codec, txConfig client.TxConfig) client.TxConfig {
+//
+// The CLI builds its own TxConfig through depinject and applies this too.
+func WithoutTextualSignMode(cdc codec.Codec, txConfig client.TxConfig) client.TxConfig {
 	signingCtx := txConfig.SigningContext()
 	cfg, err := authtx.NewTxConfigWithOptions(cdc, authtx.ConfigOptions{
 		EnabledSignModes: authtx.DefaultSignModes,
@@ -32,6 +34,8 @@ func withoutTextualSignMode(cdc codec.Codec, txConfig client.TxConfig) client.Tx
 		},
 	})
 	if err != nil {
+		//nolint:forbidigo
+		//init code:
 		panic(err)
 	}
 	return cfg

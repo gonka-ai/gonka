@@ -288,7 +288,7 @@ func New(
 	}
 
 	// Drop SIGN_MODE_TEXTUAL before anything uses the TxConfig (ante handler, decoders, tx service).
-	app.txConfig = withoutTextualSignMode(app.appCodec, app.txConfig)
+	app.txConfig = WithoutTextualSignMode(app.appCodec, app.txConfig)
 
 	app.CollateralKeeper.SetRequiredCollateralProvider(app.InferenceKeeper)
 	app.CollateralKeeper.SetMaintenanceChecker(&app.InferenceKeeper)
