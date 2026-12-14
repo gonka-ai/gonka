@@ -14,6 +14,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/productscience/inference/devshardversion"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -248,8 +249,10 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		totalCost = nextTotalCost
 	}
 	if usesInferenceFees {
-		hi, fees := bits.Mul64(totalAssigned, escrow.FeePerNonce)
-		expected, carry := bits.Add64(fees, escrow.CreateDevshardFee, 0)
+		// Older escrows can contain zeros; resolve them exactly as runtime bind does without rewriting stored history.
+		createFee, feePerNonce := devshardfees.Resolve(escrow.CreateDevshardFee, escrow.FeePerNonce)
+		hi, fees := bits.Mul64(totalAssigned, feePerNonce)
+		expected, carry := bits.Add64(fees, createFee, 0)
 		if hi != 0 || carry != 0 || msg.Fees != expected {
 			return fmt.Errorf("fees do not match assigned inferences")
 		}

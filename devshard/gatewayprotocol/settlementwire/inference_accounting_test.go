@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"devshard/bridge"
 	"devshard/gatewayprotocol/settlement"
 	"devshard/heightsync"
 	"devshard/internal/testutil"
@@ -30,15 +31,42 @@ func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	}
 }
 
+func TestInferenceAccounting_SettlementUsesBoundEscrowFees(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	for _, version := range []string{"v7", "dev"} {
+		for _, tc := range []struct {
+			name                                 string
+			createFee, feePerStart, expectedFees uint64
+		}{
+			{name: "defaults", createFee: 10_000, feePerStart: 1_000, expectedFees: 12_000},
+			{name: "both omitted", expectedFees: 12_000},
+			{name: "start fee omitted", createFee: 10_000, expectedFees: 12_000},
+			{name: "create fee omitted", feePerStart: 1_000, expectedFees: 12_000},
+			{name: "custom fees", createFee: 12_345, feePerStart: 19, expectedFees: 12_383},
+		} {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				testInferenceAccountingSettlementFees(t, version, tc.createFee, tc.feePerStart, tc.expectedFees)
+			})
+		}
+	}
+}
+
 func testInferenceAccountingSettlementVersion(t *testing.T, version string) {
+	t.Helper()
+	testInferenceAccountingSettlementFees(t, version, 10, 7, 24)
+}
+
+func testInferenceAccountingSettlementFees(t *testing.T, version string, createFee, feePerStart, expectedFees uint64) {
 	t.Helper()
 	user := testutil.MustGenerateKey(t)
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	group := testutil.MakeGroup(hosts)
-	cfg := testutil.DefaultConfig(2)
-	cfg.CreateDevshardFee = 10
-	cfg.FeePerNonce = 7
-	const amount = 10000
+	const amount = 1_000_000
+	escrow := chain.DevshardEscrow{Id: 1, Creator: user.Address(), Amount: amount, Slots: []string{hosts[0].Address(), hosts[1].Address()}, TokenPrice: 1, CreateDevshardFee: createFee, FeePerNonce: feePerStart}
+	info, err := bridge.EscrowInfoFromQuery(escrow.Id, &escrow)
+	require.NoError(t, err)
+	cfg := bridge.SessionConfigAtBind(len(group), info)
 	sm, err := state.NewStateMachine("1", cfg, group, amount, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "1", user.Address(), cfg, group, amount), state.WithStateRootAndProtocolVersion(version))
 	require.NoError(t, err)
 	start := func(n uint64) *types.DevshardTx {
@@ -78,8 +106,7 @@ func testInferenceAccountingSettlementVersion(t *testing.T, version string) {
 	var decoded chain.MsgSettleDevshardEscrow
 	require.NoError(t, decoded.Unmarshal(encoded))
 	require.Equal(t, uint64(2), decoded.HostStats[0].Assigned)
-	require.Equal(t, uint64(24), decoded.Fees)
-	escrow := chain.DevshardEscrow{Id: 1, Creator: user.Address(), Amount: amount, Slots: []string{hosts[0].Address(), hosts[1].Address()}, CreateDevshardFee: 10, FeePerNonce: 7}
+	require.Equal(t, expectedFees, decoded.Fees)
 	approved := []*chain.DevshardApprovedVersion{{Name: version}}
 	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &decoded, &chain.DevshardEscrowParams{MaxNonce: 1000}, approved, nil))
 }

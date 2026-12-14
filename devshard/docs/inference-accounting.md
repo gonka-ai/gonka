@@ -12,6 +12,8 @@ The nonce remains the diff sequence and inference ID. Executor routing, creation
 
 ## Chain verification
 
+Escrow creation, runtime bind and settlement verification share `devshardfees.Resolve`: a zero create fee or per-Start fee means the canonical default (10,000 or 1,000), not a free operation. New escrows snapshot the effective values. Settlement resolves zeros in older escrows by the same rule, without changing stored state or signed history; later governance updates do not change an escrow's fees.
+
 The chain reuses `devshardversion.UsesAssignedCount` to select accounting rules. Numeric protocol majors below 7 retain legacy accounting; v7+, named development builds and test builds use signed assignments. The approved-version allowlist remains enforced. Existing named protocols must be checked before deploying this default.
 
 For inference accounting, settlement must contain each slot exactly once and satisfy `fees = create_devshard_fee + sum(assigned) * fee_per_nonce`, with checked arithmetic. Existing routing bounds, missed/invalid bounds, Finished checks, pass-count policies, hashes and signature verification remain in force. Host-stat hashing uses the upstream schema, including Assigned at field 11, without a separate version argument.
