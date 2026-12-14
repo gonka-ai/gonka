@@ -21,21 +21,33 @@ Gonka is a network of hosts that serve LLM inference. Three facts about it shape
   binomial test over the sample decides whether the host is honest. A host's weight in the network grows
   with the number of valid nonces it computes in the PoC window. The scheme is described in
   `docs/gonka_poc_decode.md` on the `upgrade-v0.2.17` branch.
-- **Served inference is spot-checked.** Another host replays a response with the same tokens enforced and
-  compares token log-probabilities; the similarity has to exceed the model's threshold. See
-  `mlnode/packages/benchmarks/scripts/README.md`.
+- **Served inference is spot-checked.** Another host replays a response through its own model with the
+  response's tokens enforced. Since devshard v6.1 the vote is cast by the seeded-sampling check, "the
+  tape": devshard pins the sampling seed of every request, the validator recomputes the sampling noise of
+  that seed and counts the positions where the response's token is not the winner of log-probability plus
+  noise. The share of such positions has to stay under the model's `flip_rate`, and the token that ends the
+  response is judged on its own. The earlier check, the distance between stored and replayed
+  log-probabilities against the model's `validation_threshold`, remains where the tape cannot judge. See
+  `devshard/docs/proposals/tape-validation.md` on `devshard-0.2.x-v6.1.0`.
 
 The chain does not know hardware. Thresholds are per model, not per device, and the validator of a nonce
 may run on any hardware. A device can take part when its results agree with CUDA within those thresholds,
 and it earns in proportion to how fast it computes nonces. Integration is therefore software and evidence:
 no chain parameter is added for a device.
 
+One part of this is not about the model's arithmetic. The noise of the tape is what PyTorch draws on CUDA
+for a seeded request: exponential values from a Philox4x32-10 generator in a fixed layout. A device whose
+seeded sampler draws from another generator returns tokens that are off the tape at many positions, as a
+response under another seed is, and fails the check with a correct model. On such a device the sampler has
+to compute that stream itself.
+
 ## What has to exist
 
 1. The vLLM fork serves a network model on the device with that model's release arguments.
 2. Decode PoC artifacts computed on the device are accepted by a CUDA validator, and the device accepts
    artifacts computed on CUDA, at the chain's τ for the model.
-3. Inference served on the device passes validation by a CUDA host, and the other way round.
+3. Inference served on the device passes the seeded-sampling check of devshard v6.1 on a CUDA validator,
+   and the device serves the replay that validates CUDA hosts.
 4. Measured throughput: nonces per minute and tokens per second, with the settings that produce them.
 5. An MLNode image and a node config for the device.
 
@@ -52,7 +64,8 @@ no chain parameter is added for a device.
   plugin in `GONKA_POC_REF`.
 - **A CUDA side.** Any single CUDA GPU that runs `Qwen/Qwen3-0.6B` is enough for stages 2 and 3. For the
   network model the PoC reference is committed in this repository, so stage 5 needs no CUDA server. Stage 7
-  needs a CUDA host that serves the network model; arrange it with the maintainers if you have none.
+  needs a CUDA host that serves the network model and devshard v6.1 on a test network; arrange both with the
+  maintainers if you have none.
 - **Where to ask.** Open a GitHub Discussion in this repository before investing in the port
   ([`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
@@ -104,6 +117,7 @@ device before running PoC:
 | Order returned by `torch.topk(sorted=False)` | The coordinate picks use that order. The network's order is CUDA's: the k − 1 best by ascending index, then the k-th. | A different order. |
 | Rounding of casts and of compiled arithmetic | Quantized activations must match the reference bit for bit. | The cast to FP8 rounds a tie away from zero; two graphs of one formula can differ in the last bit. |
 | Missing operations and dtypes | They surface as errors far from the call. | No bool `index_fill_`, no int64 `gather`, no uint64 tensors. |
+| Generator behind the seeded sampler | Inference validation recomputes CUDA's Philox noise from the pinned seed (stage 7). | Another stream: no token sampled under a seed matched CUDA's. |
 | Shapes the graph compiler accepts | Decides between dynamic graphs and padding. | Fixed shapes only. |
 
 Fix what the probes find inside the plugin, in separate modules that leave the reference code untouched and
@@ -163,7 +177,28 @@ Check: stage 5 passes on the final build; the rates are recorded with the settin
 
 ### Stage 7. Inference validation
 
-Serve requests on the device and replay them on a CUDA host, then the other way round:
+The check is devshard's and runs on the validator; `devshard/docs/proposals/tape-validation.md` describes
+it and lists the honest shares measured per model. A device takes part on both sides.
+
+As the executor, the device has to sample a seeded request on CUDA's noise:
+
+- vLLM samples a request that carries a `seed` as the argmax of probability over an exponential draw per
+  token. Make the sampler on the device take those draws from the Philox4x32-10 stream in the layout the
+  tape document gives, not from the device's own generator.
+- Compare first on the small model: over many requests of one token (`max_tokens` 1) with the same prompts
+  and seeds at temperature 1, the device and the CUDA GPU return the same token in almost every request.
+  Longer responses part ways at the first near tie, so they are compared by the tape, not token by token.
+
+As the validator, the device only serves the replay with enforced tokens and the processed
+log-probabilities of the response's token and of the five most likely ones; devshard computes the noise.
+
+Then measure the share of positions off the winner in both directions on the network model. Put the device
+behind devshard v6.1 on a test network with `DEVSHARD_TAPE_VALIDATION=shadow`: every validation writes a
+`tape validation` line with `steps`, `count` (the positions off the winner), `end`, `end_gap` and the
+verdict of the earlier comparison. Cover what the tape document covers: temperatures 0 to 1, top-p and
+top-k, tool calls, `json_object`, reasoning off, long answers and long prompts.
+
+The earlier comparison can be run without devshard, for the cases where the tape does not judge:
 
 ```text
 python3 mlnode/packages/benchmarks/scripts/inference_validation/inference.py \
@@ -172,10 +207,9 @@ python3 mlnode/packages/benchmarks/scripts/inference_validation/validation.py \
   --inference-artifact <experiment dir>/inference_results.jsonl --validation-url http://<cuda host>:<port>
 ```
 
-Run it with reasoning on and off, with tool calls, and with streamed and non-streamed responses.
-
-Check: in both directions the similarity is above the model's `validation_threshold` on the chain, by a
-margin comparable to that between two CUDA families.
+Check: for responses served on the device and validated on CUDA, and the other way round, the share of
+positions off the winner is in the honest range the tape document gives for the model and under its
+`flip_rate`, the end of the response passes, and the earlier comparison stays above `validation_threshold`.
 
 ### Stage 8. Serving benchmarks
 
@@ -240,7 +274,7 @@ None of these branches is merged and none has a pull request yet. They fork from
 | 4 | Done with a 16 384-token context: the reference prompt returns the reference tokens, 17 of 17. The 400 000-token context and the parser arguments of the release profile were not exercised. |
 | 5 | Done. Decode reference, 200 nonces: 0 over the reference's tolerance of 0.05; 5 over the chain's τ of 0.027 (fraud from 31). 6.8–7.0 % of the steps differ; largest margin per nonce: median 0.013, maximum 0.038–0.046. |
 | 6 | Done. 225–228 nonces per minute per instance of 4 cards. |
-| 7 | Not started. |
+| 7 | Not started. The card's generator gives another stream than CUDA's, so the seeded sampler has to compute the Philox draws itself before the check can pass. |
 | 8 | Measured before stage 6 only: 207.7 output tokens per second per card at 512 concurrent requests, 24.7–34.8 on a load with long shared prefixes. |
 | 9, 10 | Not started. |
 
