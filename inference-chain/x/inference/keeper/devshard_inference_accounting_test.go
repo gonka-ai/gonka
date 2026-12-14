@@ -14,7 +14,6 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 10000, Slots: slots, FeePerNonce: 7, CreateDevshardFee: 10}
 	cases := []struct {
 		name                            string
-		version                         string
 		assigned, missed, invalid, fees uint64
 		missing                         bool
 		want                            string
@@ -26,31 +25,27 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 		{name: "miss exceeds actual starts", assigned: 2, missed: 3, fees: 24, want: "missed count"},
 		{name: "invalid exceeds completed", assigned: 2, missed: 1, invalid: 2, fees: 24, want: "invalid count"},
 		{name: "service fee rejected", assigned: 2, fees: 150, want: "fees do not match"},
-		{name: "named build rejects service fee", version: "dev", assigned: 2, fees: 150, want: "fees do not match"},
-		{name: "test build requires every slot", version: "testapp", assigned: 2, fees: 24, missing: true, want: "every slot"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: tc.assigned, Missed: uint32(tc.missed), Invalid: uint32(tc.invalid)}, {SlotId: 2}, {SlotId: 3}}
-			if tc.missing {
-				stats = stats[:3]
-			}
-			version := tc.version
-			if version == "" {
-				version = "v7"
-			}
-			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.fees, 20, version)
-			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
-			if tc.want != "" {
-				require.ErrorContains(t, err, tc.want)
-				return
-			}
-			require.NoError(t, err)
-			if tc.assigned != 0 {
-				msg.HostStats[1].Assigned++
-				require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "state_root mismatch")
-			}
-		})
+	for _, version := range []string{"v7", "v7.0.1", "v8", "dev", "testapp"} {
+		for _, tc := range cases {
+			t.Run(version+"/"+tc.name, func(t *testing.T) {
+				stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: tc.assigned, Missed: uint32(tc.missed), Invalid: uint32(tc.invalid)}, {SlotId: 2}, {SlotId: 3}}
+				if tc.missing {
+					stats = stats[:3]
+				}
+				msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.fees, 20, version)
+				err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+				if tc.want != "" {
+					require.ErrorContains(t, err, tc.want)
+					return
+				}
+				require.NoError(t, err)
+				if tc.assigned != 0 {
+					msg.HostStats[1].Assigned++
+					require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "state_root mismatch")
+				}
+			})
+		}
 	}
 }
 
