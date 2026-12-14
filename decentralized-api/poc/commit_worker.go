@@ -365,15 +365,19 @@ func (w *CommitWorker) maybeCalibrateStoreCommitGas(pocHeight int64) {
 // after timeout_height that does not show the first tx (reconcilePending).
 const storeCommitRetryBlocks int64 = 3
 
+// finalCommitWindowBlocks is how many blocks before the deadline commits are sent every block.
+const finalCommitWindowBlocks = 3
+
 // storeCommitTimeoutHeight caps the per-broadcast timeout at
-// height+storeCommitRetryBlocks and never past the exchange deadline.
+// height+storeCommitRetryBlocks. It never passes the last block before the final window,
+// so a late mid-stage commit expires instead of landing beside the first final-window one.
 func storeCommitTimeoutHeight(height int64, deadline uint64) uint64 {
-	if height <= 0 || deadline == 0 {
+	if height <= 0 || deadline <= finalCommitWindowBlocks {
 		return deadline
 	}
 	timeout := uint64(height + storeCommitRetryBlocks)
-	if timeout > deadline {
-		return deadline
+	if last := deadline - finalCommitWindowBlocks; timeout > last {
+		return last
 	}
 	return timeout
 }
@@ -598,7 +602,7 @@ func flushBeforeCommit(stageStore artifacts.StageModelStore, pocHeight int64) {
 }
 
 func inFinalCommitWindow(height int64, deadline uint64) bool {
-	return height > 0 && uint64(height) < deadline && deadline-uint64(height) <= 3
+	return height > 0 && uint64(height) < deadline && deadline-uint64(height) <= finalCommitWindowBlocks
 }
 
 // Near the deadline a commit is valid for one block only, so a late one cannot push out the newer one.
