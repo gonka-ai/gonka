@@ -72,21 +72,15 @@ jobs:
         working-directory: ./inference-chain
 
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.25.9'
-
-      - name: Checkout code
-        uses: actions/checkout@v3
-
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
+          cache-dependency-path: |
+            inference-chain/go.sum
 
       - name: Install dependencies
         run: go mod download
@@ -141,14 +135,10 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.25.9'
-
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
+          cache-dependency-path: |
+            decentralized-api/go.sum
+            common/go.sum
+            inference-chain/go.sum
 
       - name: Install dependencies
         run: go mod download
@@ -243,14 +233,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.25.9'
-
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
+          cache-dependency-path: |
+            versioned/go.sum
 
       - name: Install dependencies
         run: go mod download
@@ -410,14 +394,10 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.25.9'
-
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('edge-api/go.sum', 'common/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
+          cache-dependency-path: |
+            edge-api/go.sum
+            common/go.sum
+            inference-chain/go.sum
 
       - name: Install dependencies
         run: |
