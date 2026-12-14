@@ -1,0 +1,254 @@
+# Builds, signs and pushes the images that `make release` produces to this
+# repo's GHCR (ghcr.io/<owner>/<image>): api, inferenced, edge-api,
+# tmkms-softsign-with-keygen, bridge, versiond, versiond-router, proxy-router,
+# proxy, proxy-ssl and edge-api-router. mlnode and devshard-gateway are
+# released separately.
+#
+# Triggers
+#   tag push           release/v0.Y.Z[-postN] publishes 0.Y.Z[-postN]. The major
+#                      is fixed because mlnode tags (release/v3.Y.Z) share the
+#                      namespace.
+#   weekly schedule    Rebuilds the latest such tag to pick up base image and
+#                      system package updates, and publishes it as
+#                      0.Y.Z[-postN]-rYYYYMMDD.
+#   workflow_dispatch  Builds any ref under an explicit image tag. A release
+#                      version is accepted only for the commit of its tag.
+#
+# Guarantees
+#   - Images are built without a shared build cache from one resolved commit,
+#     recorded in org.opencontainers.image.revision and the BuildKit provenance.
+#   - Every image is signed by digest with cosign (keyless, GitHub OIDC). The
+#     signature covers the image index, and so the provenance and SBOM
+#     attached to it.
+#   - A tag is created only after its image is signed, and this workflow never
+#     moves an existing tag. GHCR itself does not enforce tag immutability.
+#
+# Verify
+#   cosign verify ghcr.io/<owner>/<image>@sha256:<digest> \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-identity-regexp '^https://github\.com/<owner>/<repo>/\.github/workflows/release-images\.yml@refs/(heads/main|tags/release/v0\.[0-9]+\.[0-9]+(-post[0-9]+)?)$'
+name: Release images
+
+on:
+  push:
+    tags:
+      - 'release/v0.[0-9]+.[0-9]+'
+      - 'release/v0.[0-9]+.[0-9]+-post[0-9]+'
+  schedule:
+    - cron: '23 4 * * 2' # weekly, Tuesday
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag, branch or commit to build'
+        type: string
+        required: true
+      version:
+        description: 'Image tag to publish (e.g. 0.2.18-rc1)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-images-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.out.outputs.revision }}
+      version: ${{ steps.out.outputs.version }}
+      binary_version: ${{ steps.out.outputs.binary_version }}
+      registry: ${{ steps.out.outputs.registry }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve source and image tag
+        id: out
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+          IN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          release_version='0\.[0-9]+\.[0-9]+(-post[0-9]+)?'
+          fail() { echo "$1" >&2; exit 1; }
+          revision=$(git rev-parse HEAD)
+          case "$EVENT_NAME" in
+            push)
+              version=${REF_NAME#release/v}
+              binary_version=$version
+              ;;
+            schedule)
+              tag=$(git tag --list 'release/v0.*' --sort=-v:refname \
+                | grep -m 1 -E "^release/v${release_version}\$" || true)
+              [ -n "$tag" ] || fail 'no release tag to rebuild'
+              revision=$(git rev-parse "refs/tags/$tag^{commit}")
+              binary_version=${tag#release/v}
+              version="${binary_version}-r$(date -u +%Y%m%d)"
+              ;;
+            *)
+              version=$IN_VERSION
+              binary_version=$version
+              [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || fail "invalid image tag: $version"
+              if [[ "$version" =~ ^${release_version}$ ]]; then
+                tagged=$(git rev-parse --quiet --verify "refs/tags/release/v$version^{commit}" || true)
+                [ "$revision" = "$tagged" ] || fail "$version is a release version; build it from release/v$version"
+              fi
+              ;;
+          esac
+          {
+            echo "revision=$revision"
+            echo "version=$version"
+            echo "binary_version=$binary_version"
+            echo "registry=ghcr.io/${OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            file: ./decentralized-api/Dockerfile
+            context: .
+            platforms: linux/amd64
+            build_args: |
+              GOOS=linux
+              GOARCH=amd64
+              DEVSHARD_VERSION=${{ needs.resolve.outputs.binary_version }}
+              LDFLAGS=-X github.com/cosmos/cosmos-sdk/version.Name=decentralized-api -X github.com/cosmos/cosmos-sdk/version.AppName=decentralized-api -X github.com/cosmos/cosmos-sdk/version.Version=${{ needs.resolve.outputs.binary_version }} -X github.com/cosmos/cosmos-sdk/version.Commit=${{ needs.resolve.outputs.revision }}
+          - image: inferenced
+            file: ./inference-chain/Dockerfile
+            context: .
+            platforms: linux/amd64
+            build_args: |
+              GOOS=linux
+              GOARCH=amd64
+              LDFLAGS=-X github.com/cosmos/cosmos-sdk/version.Name=inference-chain -X github.com/cosmos/cosmos-sdk/version.AppName=inferenced -X github.com/cosmos/cosmos-sdk/version.Version=${{ needs.resolve.outputs.binary_version }} -X github.com/cosmos/cosmos-sdk/version.Commit=${{ needs.resolve.outputs.revision }}
+          - image: edge-api
+            file: ./edge-api/Dockerfile
+            context: .
+            platforms: linux/amd64
+            build_args: |
+              GOOS=linux
+              GOARCH=amd64
+          - image: tmkms-softsign-with-keygen
+            file: ./tmkms/docker/Dockerfile_keygen
+            context: ./tmkms
+            platforms: linux/amd64
+            build_args: |
+              TMKMS_TOML=./template/tmkms.toml
+          - image: bridge
+            file: ./bridge/Dockerfile
+            context: ./bridge
+            platforms: linux/amd64
+          - image: versiond
+            file: ./versioned/Dockerfile
+            context: ./versioned
+            platforms: linux/amd64
+          - image: versiond-router
+            file: ./versiond-router/Dockerfile
+            context: .
+            platforms: linux/amd64,linux/arm64
+          - image: proxy-router
+            file: ./proxy-router/Dockerfile
+            context: .
+            platforms: linux/amd64,linux/arm64
+          - image: proxy
+            file: ./proxy/Dockerfile
+            context: ./proxy
+            platforms: linux/amd64,linux/arm64
+          - image: proxy-ssl
+            file: ./proxy-ssl/Dockerfile
+            context: ./proxy-ssl
+            platforms: linux/amd64,linux/arm64
+          - image: edge-api-router
+            file: ./edge-api-router/Dockerfile
+            context: ./edge-api-router
+            platforms: linux/amd64,linux/arm64
+    env:
+      IMAGE: ${{ needs.resolve.outputs.registry }}/${{ matrix.image }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.revision }}
+          persist-credentials: false
+      - name: Set up QEMU
+        if: contains(matrix.platforms, 'arm64')
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to move a published tag
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            echo "$IMAGE:$VERSION already exists; published tags are immutable" >&2
+            exit 1
+          fi
+      # Pushed by digest only: the tag appears after the signature, so a tagged
+      # image is always signed and a failed run can be retried.
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platforms }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.revision }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+          build-args: ${{ matrix.build_args }}
+          provenance: mode=max
+          sbom: true
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Publish tag
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          published=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')
+          if [ "$published" != "$DIGEST" ]; then
+            echo "$IMAGE:$VERSION points to $published, signed digest is $DIGEST" >&2
+            exit 1
+          fi
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+        run: |
+          {
+            echo "### ${IMAGE##*/}"
+            echo "- image: \`$IMAGE:$VERSION@$DIGEST\`"
+            echo "- revision: \`$REVISION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
