@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"cosmossdk.io/collections"
@@ -214,6 +215,70 @@ func TestPruningStatusPreservation(t *testing.T) {
 			require.False(t, hasIndex, "stale pruning index for %q at epoch %d", id, epoch)
 		}
 	}
+}
+
+func TestInferencePruningRetriesUnreadableRecord(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	pruner := k.GetInferencePruner(params)
+	pruner.Threshold = 2
+
+	// A genuinely missing inference only needs its dangling index removed.
+	missing := collections.Join(int64(1), "a-missing")
+	require.NoError(t, k.InferencesToPrune.Set(ctx, missing, collections.NoValue{}))
+	inf := types.Inference{Index: "b-unreadable", EpochId: 1, Status: types.InferenceStatus_VOTING}
+	key := collections.Join(int64(1), inf.Index)
+	require.NoError(t, k.SetInference(ctx, inf))
+	require.NoError(t, keeper.SetInferenceRawBytesForTesting(k, ctx, inf.Index, []byte{0xff}))
+
+	require.ErrorIs(t, pruner.Prune(ctx, k, 4), collections.ErrEncoding)
+	_, err = k.InferencesToPrune.Get(ctx, missing)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	_, err = k.Inferences.Get(ctx, inf.Index)
+	require.ErrorIs(t, err, collections.ErrEncoding)
+	_, err = k.InferencesToPrune.Get(ctx, key)
+	require.NoError(t, err)
+	state, err := k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Zero(t, state.InferencePrunedEpoch)
+
+	// Repair only the value. The retained index must drive the next attempt.
+	inf.Status = types.InferenceStatus_FINISHED
+	require.NoError(t, k.SetInferenceWithoutPruning(ctx, inf))
+	require.NoError(t, pruner.Prune(ctx, k, 4))
+	_, err = k.Inferences.Get(ctx, inf.Index)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	_, err = k.InferencesToPrune.Get(ctx, key)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+}
+
+func TestPruningLargeThresholdDoesNotWrap(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.EpochParams.InferencePruningEpochThreshold = math.MaxUint64
+	params.PocParams.PocDataPruningEpochThreshold = math.MaxUint64
+	require.NoError(t, k.SetParams(ctx, params))
+	for _, inf := range []types.Inference{
+		{Index: "current", EpochId: 8, Status: types.InferenceStatus_FINISHED},
+		{Index: "orphan", EpochId: 0, Status: types.InferenceStatus_EXPIRED},
+	} {
+		require.NoError(t, k.SetInference(ctx, inf))
+	}
+
+	require.NoError(t, k.Prune(ctx, 8))
+	for _, id := range []string{"current", "orphan"} {
+		_, err := k.Inferences.Get(ctx, id)
+		require.NoError(t, err, id)
+	}
+	state, err := k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Zero(t, state.InferencePrunedEpoch)
+	require.Zero(t, state.PocBatchesPrunedEpoch)
+	require.False(t, state.EpochZeroInferencesPruned)
 }
 
 func TestPruningNonPositiveLimitDoesNotMutateState(t *testing.T) {

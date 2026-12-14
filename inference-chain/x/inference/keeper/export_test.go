@@ -32,6 +32,14 @@ func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeigh
 	return k.storeService.OpenKVStore(ctx).Set(keyBz, bz)
 }
 
+func SetInferenceRawBytesForTesting(k Keeper, ctx sdk.Context, id string, bz []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.InferencesPrefix, collections.StringKey, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
+}
+
 // PruneEpochZeroInferencesForTesting runs the epoch-0 pass alone with remove in place of
 // Inferences.Remove.
 func PruneEpochZeroInferencesForTesting(k Keeper, ctx sdk.Context, currentEpochIndex int64, remove func(ctx context.Context, id string) error) error {
