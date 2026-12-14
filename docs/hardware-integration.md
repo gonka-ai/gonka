@@ -64,8 +64,7 @@ to compute that stream itself.
   plugin in `GONKA_POC_REF`.
 - **A CUDA side.** Any single CUDA GPU that runs `Qwen/Qwen3-0.6B` is enough for stages 2 and 3. For the
   network model the PoC reference is committed in this repository, so stage 5 needs no CUDA server. Stage 7
-  needs a CUDA host that serves the network model and devshard v6.1 on a test network; arrange both with the
-  maintainers if you have none.
+  needs a CUDA host that serves the network model; arrange it with the maintainers if you have none.
 - **Where to ask.** Open a GitHub Discussion in this repository before investing in the port
   ([`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
@@ -192,11 +191,14 @@ As the executor, the device has to sample a seeded request on CUDA's noise:
 As the validator, the device only serves the replay with enforced tokens and the processed
 log-probabilities of the response's token and of the five most likely ones; devshard computes the noise.
 
-Then measure the share of positions off the winner in both directions on the network model. Put the device
-behind devshard v6.1 on a test network with `DEVSHARD_TAPE_VALIDATION=shadow`: every validation writes a
-`tape validation` line with `steps`, `count` (the positions off the winner), `end`, `end_gap` and the
-verdict of the earlier comparison. Cover what the tape document covers: temperatures 0 to 1, top-p and
-top-k, tool calls, `json_object`, reasoning off, long answers and long prompts.
+Then count flips on the network model, in both directions: answers served on the device and replayed on
+CUDA, and answers served on CUDA and replayed on the device. A position is a flip when the answer's token
+is not the winner of log-probability plus noise among the candidates the replay returns; the measure is
+flips over positions. For the end of the answer, record how far the real end token is behind the winner of
+its position. devshard computes both from a stored answer and its replay (`TapeOfReplay` in
+`common/validation/tape.go`) and writes them as `steps`, `count`, `end` and `end_gap` in its
+`tape validation` log line. Cover what the tape document covers: temperatures 0 to 1, top-p and top-k,
+tool calls, `json_object`, reasoning off, long answers and long prompts.
 
 The earlier comparison can be run without devshard, for the cases where the tape does not judge:
 
@@ -207,9 +209,9 @@ python3 mlnode/packages/benchmarks/scripts/inference_validation/validation.py \
   --inference-artifact <experiment dir>/inference_results.jsonl --validation-url http://<cuda host>:<port>
 ```
 
-Check: for responses served on the device and validated on CUDA, and the other way round, the share of
-positions off the winner is in the honest range the tape document gives for the model and under its
-`flip_rate`, the end of the response passes, and the earlier comparison stays above `validation_threshold`.
+Check: in both directions the share of flips is in the honest range the tape document gives for the model
+and under its `flip_rate`, real end tokens are inside `end_gap_limit`, and the earlier comparison stays
+above `validation_threshold`.
 
 ### Stage 8. Serving benchmarks
 
