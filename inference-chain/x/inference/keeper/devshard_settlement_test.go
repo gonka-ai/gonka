@@ -81,6 +81,7 @@ func buildSettlementTestDataWithNonce(
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -138,9 +139,8 @@ func buildSettlementTestDataWithNonce(
 
 // buildSettlementTestDataWithVersion constructs a settlement message tagged
 // with the supplied version (e.g. "v1", "v2"). The chain treats rest_hash as
-// opaque for every version: the only version-specific behavior is that the
-// version tag is folded into the state_root preimage, so signatures cover it
-// implicitly.
+// opaque for every version. The version tag is folded into the state-root
+// preimage, and v7 and later also use exact Assigned accounting.
 func buildSettlementTestDataWithVersion(
 	t *testing.T,
 	escrow types.DevshardEscrow,
@@ -160,6 +160,7 @@ func buildSettlementTestDataWithVersion(
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	slices.SortFunc(entries, func(a, b *types.DevshardHostStatsProto) int {
@@ -527,6 +528,7 @@ func TestComputeDevshardHostStatsHash_Deterministic(t *testing.T) {
 			CompletedValidations: hs.CompletedValidations,
 			Validated:            hs.Validated,
 			Finished:             hs.Finished,
+			Assigned:             hs.Assigned,
 		}
 	}
 	mapProto := &types.DevshardHostStatsMapProto{Entries: entries}
@@ -952,4 +954,47 @@ func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
 		err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, passCount)
 		require.ErrorContains(t, err, "finished count", "finished above completed is rejected for %s", passCount)
 	}
+}
+
+// Sign every case, including invalid accounting, to exercise bounds separately
+// from root/signature verification. Service nonces must not inflate v7 work.
+func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
+	keys, slots := generateDevshardKeys(t, 3)
+	escrow := types.DevshardEscrow{Id: 1, Creator: slots[0], Amount: 10000, Slots: slots}
+	for _, tc := range []struct {
+		name, version             string
+		assigned                  uint64
+		missed, invalid, finished uint32
+		wantErr                   string
+	}{
+		{"sparse v7", "v7", 2, 1, 1, 1, ""},
+		{"zero work v7", "v7", 0, 0, 0, 0, ""},
+		{"no fallback for zero", "v7", 0, 1, 0, 0, "missed count"},
+		{"misses exceed real starts", "v7", 2, 3, 0, 0, "missed count"},
+		{"invalid exceeds real completions", "v7", 2, 1, 2, 0, "invalid count"},
+		{"finished without assigned", "v7", 0, 0, 0, 1, "finished count"},
+		{"finished exceeds non-missed assignments", "v7", 2, 1, 0, 2, "finished count"},
+		{"exceeds routing bound", "v7", 5, 0, 0, 0, "routing upper bound"},
+		{"legacy nonce semantics", "v6", 0, 3, 0, 1, ""},
+		{"legacy rejects new counter", "v6", 1, 0, 0, 0, "requires devshard v7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := []*types.DevshardSettlementHostStats{
+				{SlotId: 0},
+				{SlotId: 1, Assigned: tc.assigned, Missed: tc.missed, Invalid: tc.invalid, Finished: tc.finished},
+				{SlotId: 2},
+			}
+			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, tc.version)
+			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
+	stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: 1}, {SlotId: 2}}
+	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, "v7")
+	msg.HostStats[1].Assigned = 2
+	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "state_root mismatch")
 }

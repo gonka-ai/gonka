@@ -401,7 +401,11 @@ func makeTimeoutDue(t *testing.T, sm *StateMachine, ids ...uint64) {
 	if cur, _ := sm.heightSyncFloor.Max(); cur > due {
 		due = cur
 	}
-	sm.heightSyncFloor.Observe(sm.state.LatestNonce, []heightsync.FloorClaim{{Signer: 0, Height: due + 1, Hash: []byte{0xfe}}})
+	claim := heightsync.FloorClaim{Signer: 0, Height: due + 1, Hash: []byte{0xfe}}
+	if types.StampRequiresTime(sm.state.StateRootAndProtocolVersion) {
+		claim.TimeMs = int64(claim.Height) * testutil.HeightClockBlockMs
+	}
+	sm.heightSyncFloor.Observe(sm.state.LatestNonce, []heightsync.FloorClaim{claim})
 }
 
 func restamp(t *testing.T, sm *StateMachine, hosts []*signing.Secp256k1Signer, escrowID string, nonce uint64, txs []*types.DevshardTx) []*types.DevshardTx {
