@@ -2,6 +2,10 @@ module decentralized-api
 
 go 1.26.5
 
+// Go 1.26+ ignores the rand reader in ecdsa.GenerateKey. DKG dealing and
+// dispute openings need ecies.Encrypt to be deterministic for a given seed.
+godebug cryptocustomrand=1
+
 require (
 	common v0.0.0-00010101000000-000000000000
 	cosmossdk.io/math v1.5.3

@@ -2,6 +2,10 @@ module github.com/productscience/inference
 
 go 1.26.5
 
+// Go 1.26+ ignores the rand reader in ecdsa.GenerateKey. DKG dispute
+// resolution needs ecies.Encrypt to be deterministic for a given seed.
+godebug cryptocustomrand=1
+
 replace (
 	github.com/CosmWasm/wasmd => github.com/gonka-ai/wasmd v0.70.5-gonka.1
 	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.40.0-gonka.1
