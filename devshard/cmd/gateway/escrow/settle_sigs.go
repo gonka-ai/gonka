@@ -147,6 +147,16 @@ func settlementFingerprint(input chain.SettlementInput) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// dropSetKey identifies the set of drops a screen narrated for one built payload: the payload's fingerprint plus the sorted dropped slot ids. The same built payload can drop a different set of signatures as warm-key grants change on chain, and a newly dropped signature is new news that must be logged; keying on the built payload alone would silence it.
+func dropSetKey(builtFingerprint string, dropped []droppedSig) string {
+	ids := make([]string, len(dropped))
+	for i, drop := range dropped {
+		ids[i] = strconv.FormatUint(drop.Slot, 10)
+	}
+	slices.Sort(ids)
+	return builtFingerprint + "|" + strings.Join(ids, ",")
+}
+
 // isDeterministicSignatureRejection reports whether a chain raw log describes a settlement refusal that re-broadcasting the same payload cannot fix: a slot signature that recovered to the wrong address, or a quorum the payload cannot reach. Transient refusals -- sequence mismatch, mempool full, timeout -- do not match and keep the current retry.
 func isDeterministicSignatureRejection(rawLog string) bool {
 	return strings.Contains(rawLog, "signature for slot") || strings.Contains(rawLog, "insufficient quorum")

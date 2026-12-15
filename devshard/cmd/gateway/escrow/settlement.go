@@ -241,8 +241,8 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 			// Only the signature content's proto marshal can fail here, and that is a bug in this process, not a chain state: broadcast nothing and let the tick retry.
 			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, screenErr)
 		}
-		// One log line per dropped signature, once per built payload: a parked escrow re-screens the same payload every tick, and the same drops are not new news every time.
-		if m.dropsNarrated.markChanged(record.EscrowID, builtFingerprint) {
+		// One log line per dropped signature, once per drop set: a parked escrow re-screens the same payload every tick, and the same drops are not new news every time. The key carries the dropped slot ids because the built payload can stay identical while a warm-key grant revoked on chain makes the screen drop one more signature; that new drop is new news.
+		if m.dropsNarrated.markChanged(record.EscrowID, dropSetKey(builtFingerprint, screen.dropped)) {
 			for _, drop := range screen.dropped {
 				m.narrator.SettlementSignatureDropped(record.EscrowID, drop.Slot, drop.Recovered, drop.Expected, drop.Reason)
 			}
@@ -257,8 +257,9 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 	}
 	// The fingerprint identifies the payload about to be broadcast, after filtering: the chain's refusal of an earlier, byte-identical payload is what stops the re-broadcast.
 	fingerprint := settlementFingerprint(input)
-	// A payload the signatures no longer produce must not inherit an earlier payload's refusal: clear the remembered refusal unless this exact payload is the one the chain refused.
+	// A payload the signatures no longer produce must not inherit an earlier payload's refusal or the narration of it: clear both unless this exact payload is the one the chain refused, so a refusal that returns after the signatures changed and back is narrated again instead of parking silently.
 	m.chainRefused.clearUnless(record.EscrowID, fingerprint)
+	m.chainRefusedNarrated.clearUnless(record.EscrowID, fingerprint)
 	if m.chainRefused.matches(record.EscrowID, fingerprint) {
 		// The chain already refused this exact payload with a deterministic signature error; re-broadcasting it would only burn the fee again. Narrate once that the gateway has stopped retrying it, so a parked escrow is not silent about why it is not settling.
 		if m.chainRefusedNarrated.markChanged(record.EscrowID, fingerprint) {
