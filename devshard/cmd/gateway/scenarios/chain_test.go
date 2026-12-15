@@ -223,7 +223,6 @@ func (c *fakeChain) Escrow(_ context.Context, escrowID uint64) (chain.EscrowInfo
 	return chain.EscrowInfo{EscrowID: strconv.FormatUint(escrowID, 10), Balance: record.amount, EpochIndex: record.epochIndex}, true, nil
 }
 
-// WarmKeyGranted answers the settlement pre-check's grant queries. Scenario escrows carry no warm-key grants, so the answer is false; the failure scripting still applies so a scenario can exercise a chain whose grant reads are down.
 func (c *fakeChain) WarmKeyGranted(_ context.Context, _, _ string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

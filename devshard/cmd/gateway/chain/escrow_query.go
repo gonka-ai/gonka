@@ -15,8 +15,7 @@ type EscrowInfo struct {
 	Settled    bool
 	Creator    string
 	ModelID    string
-	// Slots holds the on-chain owner address of each slot, indexed by slot id. The settlement pre-check recovers every slot signature and compares it against Slots[i] -- the same rule the chain applies when it verifies the settle.
-	Slots []string
+	Slots      []string
 }
 
 // GetEscrow reports found=false only when the chain says the escrow is absent. See README.md, "The gRPC transport".

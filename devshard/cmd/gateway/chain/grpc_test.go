@@ -2,11 +2,13 @@ package chain
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	commonchain "common/chain"
+	errorsmod "cosmossdk.io/errors"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	gogoany "github.com/cosmos/gogoproto/types/any"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
@@ -67,6 +69,7 @@ type grantDouble struct {
 	methods  []string
 	requests []*authztypes.QueryGrantsRequest
 	grants   []*authztypes.Grant
+	err      error
 }
 
 func (d *grantDouble) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
@@ -75,6 +78,9 @@ func (d *grantDouble) Invoke(_ context.Context, method string, args, reply any, 
 	d.mu.Unlock()
 	if method != "/cosmos.authz.v1beta1.Query/Grants" {
 		return status.Error(codes.Unimplemented, "the gateway asked something other than the chain's own Grants query: "+method)
+	}
+	if d.err != nil {
+		return d.err
 	}
 	request, ok := args.(*authztypes.QueryGrantsRequest)
 	if !ok {
@@ -155,5 +161,50 @@ func TestWarmKeyGrantedAsksTheChainItsOwnGrantsQuestion(t *testing.T) {
 		if request.MsgTypeUrl != inferencetypes.WarmKeyGrantMarkerTypeURL {
 			t.Errorf("grant query %d msg type = %q, want the warm-key marker %q", i, request.MsgTypeUrl, inferencetypes.WarmKeyGrantMarkerTypeURL)
 		}
+	}
+}
+
+func noGrantErr() error {
+	return errorsmod.Wrapf(authztypes.ErrNoAuthorizationFound, "authorization not found for %s type", inferencetypes.WarmKeyGrantMarkerTypeURL)
+}
+
+// Test flow:
+//  1. For each form the grant query's answer can arrive in -- the chain's own not-found as the node's gRPC server sends it, that same error once a transport has wrapped it, a NotFound carrying the authz text, an Unavailable, an Unknown with other text, and a NotFound without the text -- call WarmKeyGranted over a double answering that form.
+//  2. Assert the no-grant forms report false without an error and every other form returns an error, so the screen fails open on anything that is not the chain's own answer.
+func TestWarmKeyGrantedTreatsOnlyTheChainItsOwnNoGrantAsNoGrant(t *testing.T) {
+	cases := []struct {
+		name        string
+		err         error
+		wantNoGrant bool
+	}{
+		{name: "the chain's own not-found over direct gRPC", err: status.Convert(noGrantErr()).Err(), wantNoGrant: true},
+		{name: "the chain's own not-found once a transport wrapped it", err: fmt.Errorf("query conn: %w", status.Convert(noGrantErr()).Err()), wantNoGrant: true},
+		{name: "a NotFound carrying the authz text", err: status.Error(codes.NotFound, noGrantErr().Error()), wantNoGrant: true},
+		{name: "unavailable", err: status.Error(codes.Unavailable, "chain gRPC is down")},
+		{name: "unknown with other text", err: status.Error(codes.Unknown, nodeFailureLog)},
+		{name: "not found without the text", err: status.Error(codes.NotFound, "grant store empty")},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			grpcChain := NewGRPCChain(commonchain.NewFromConn(&grantDouble{err: testCase.err}), "test-chain")
+
+			granted, err := grpcChain.WarmKeyGranted(context.Background(), "gonka1owner", "gonka1warm")
+
+			if testCase.wantNoGrant {
+				if err != nil {
+					t.Fatalf("WarmKeyGranted error = %v, want the chain's no-grant answer without an error", err)
+				}
+				if granted {
+					t.Fatal("WarmKeyGranted = true, want the chain's no-grant answer to read as false")
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("WarmKeyGranted error = nil, want a failure to stay a failure instead of reading as no grant")
+			}
+			if granted {
+				t.Fatal("WarmKeyGranted = true, want false alongside the error")
+			}
+		})
 	}
 }

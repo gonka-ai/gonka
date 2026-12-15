@@ -164,6 +164,106 @@ func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a five-slot escrow: three slots carry owner signatures, the fourth slot carries a signature from a key whose warm grant the chain answers not-found -- the (false, nil) the chain's WarmKeyGranted now maps from its own authz answer -- and the fifth carries a signature from a key whose grant query fails with an error.
+//  2. Configure the fake chain to accept whatever the screen broadcasts.
+//  3. Call settle with a recording narrator.
+//  4. Assert the broadcast carried the three owner signatures and the signature whose grant answer was unreadable, and not the revoked one: the not-found answer drops, the failed query fails open.
+//  5. Assert the warm-key grant query happened once per stray pair, and that the gateway logged the revoked signature's drop exactly once, carrying the slot, both addresses and the reason.
+func TestSettleDropsTheNotFoundGrantSignatureAndKeepsTheUnreadableOne(t *testing.T) {
+	ownerSigners := newSlotSigners(t, 5)
+	owners := signerAddresses(ownerSigners)
+	revoked := testSigner(t)
+	unreadable := testSigner(t)
+
+	input := chain.SettlementInput{EscrowID: 44, StateRoot: []byte("state-root"), Nonce: 9}
+	input.SlotSigs = signSlotSigs(t, input, ownerSigners[0], ownerSigners[1], ownerSigners[2])
+	revokedSig, err := revoked.Sign(settlementSigData(t, input))
+	require.NoError(t, err)
+	unreadableSig, err := unreadable.Sign(settlementSigData(t, input))
+	require.NoError(t, err)
+	input.SlotSigs = append(input.SlotSigs,
+		chain.SettlementSlotSig{SlotID: 3, Signature: revokedSig},
+		chain.SettlementSlotSig{SlotID: 4, Signature: unreadableSig},
+	)
+
+	testStore := newFakeStore()
+	record := newSettleRecord(t, testStore, "44")
+	settlementSource := &fakeSettlementSource{buildInput: input}
+
+	var (
+		broadcasts   []chain.SettlementInput
+		grantQueries []string
+	)
+	txClient := &fakeTxClient{
+		settleTxHash: "SETTLE-TX",
+		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
+			return chain.EscrowInfo{EscrowID: "44", Slots: owners}, true, nil
+		},
+		warmKeyGrantedFn: func(_ context.Context, granter, grantee string) (bool, error) {
+			grantQueries = append(grantQueries, granter+"->"+grantee)
+			switch grantee {
+			case revoked.Address():
+				return false, nil
+			case unreadable.Address():
+				return false, errors.New("chain unreachable")
+			}
+			return false, nil
+		},
+		txCommittedFn: func(string) (bool, error) { return true, nil },
+		settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
+			broadcasts = append(broadcasts, in)
+			return chain.SettleEscrowResult{EscrowID: in.EscrowID, TxHash: "SETTLE-TX"}, nil
+		},
+	}
+
+	narrator := &recordingLifecycleNarrator{}
+	m := &Manager{
+		narrator:         narrator,
+		tx:               txClient,
+		store:            testStore,
+		signer:           &fakeSignerSource{signer: testSigner(t)},
+		settlementSource: settlementSource,
+	}
+
+	if _, err := m.settle(context.Background(), record, false); err != nil {
+		t.Fatalf("settle() = %v, want nil (the not-found grant answer drops one signature, the failed query keeps the other)", err)
+	}
+
+	if len(broadcasts) != 1 {
+		t.Fatalf("SettleEscrow received %d payloads, want exactly 1", len(broadcasts))
+	}
+	sent := broadcasts[0]
+	bySlot := make(map[uint64][]byte, len(sent.SlotSigs))
+	for _, sig := range sent.SlotSigs {
+		bySlot[sig.SlotID] = sig.Signature
+	}
+	if _, ok := bySlot[3]; ok {
+		t.Fatal("the broadcast carried a signature for slot 3, whose warm grant the chain answered not-found: the screen must drop it instead of failing open")
+	}
+	require.Equal(t, unreadableSig, bySlot[4], "the signature whose grant query failed is kept: a failed query is not the chain refusing the signature")
+	for _, slot := range []uint64{0, 1, 2} {
+		recovered, err := settlementSigVerifier.RecoverAddress(settlementSigData(t, sent), bySlot[slot])
+		require.NoError(t, err)
+		require.Equal(t, owners[slot], recovered, "the broadcast's signature for slot %d does not recover to the slot owner", slot)
+	}
+	if want := []string{owners[3] + "->" + revoked.Address(), owners[4] + "->" + unreadable.Address()}; !slices.Equal(grantQueries, want) {
+		t.Fatalf("warm key grant queries = %v, want exactly the two stray pairs in input order %v", grantQueries, want)
+	}
+	var dropped []string
+	for _, line := range narrator.recorded() {
+		if strings.Contains(line, "dropped slot 3 of 44") {
+			dropped = append(dropped, line)
+		}
+	}
+	if len(dropped) != 1 {
+		t.Fatalf("logged %d lines for the dropped slot 3 signature, want 1: %v", len(dropped), narrator.recorded())
+	}
+	require.Contains(t, dropped[0], revoked.Address(), "the drop line carries the recovered address")
+	require.Contains(t, dropped[0], owners[3], "the drop line carries the expected owner address")
+	require.Contains(t, dropped[0], "no live warm-key grant", "the drop line carries the reason")
+}
+
+// Test flow:
 //  1. Build a three-slot escrow whose settlement carries one owner-signed signature, one signature from an unrelated key with no live grant, and one of unrecoverable garbage bytes, so what verifies falls short of the chain's quorum.
 //  2. Configure the fake chain's settle to fail the test if it is ever called: the payload can never reach the chain.
 //  3. Call settle on two successive ticks with a recording narrator.
@@ -829,9 +929,9 @@ func TestNewlyDroppedSignatureIsLoggedWhenTheGrantIsRevoked(t *testing.T) {
 }
 
 // Test flow:
-//  1. Evaluate chainQuorum against the chain's DevshardQuorumFor rule, 2*groupSize/3 + 1 in integer arithmetic.
-//  2. Assert the quorum for every group size in the table, including the degenerate zero-slot case.
-func TestChainQuorumMatchesTheChainRule(t *testing.T) {
+//  1. Evaluate chainQuorum for every group size in the table, including the degenerate zero-slot case.
+//  2. Assert each answer against the two-thirds-plus-one arithmetic written into the table: 2*groupSize/3 + 1 in integer arithmetic, the chain's DevshardQuorumFor rule transcribed.
+func TestChainQuorumPinsTheTwoThirdsPlusOneArithmetic(t *testing.T) {
 	for _, testCase := range []struct{ slots, quorum int }{
 		{0, 1}, {1, 1}, {2, 2}, {3, 3}, {4, 3}, {5, 4}, {6, 5}, {7, 5}, {9, 7}, {10, 7},
 	} {
@@ -871,36 +971,6 @@ func TestSettlementFingerprintIsStableAndSensitive(t *testing.T) {
 		vary(&changed)
 		require.NotEqualf(t, settlementFingerprint(base), settlementFingerprint(changed), "the fingerprint did not change when the %s changed", name)
 	}
-}
-
-// Test flow:
-//  1. Feed isDeterministicSignatureRejection the chain's real signature and quorum refusals, including the mainnet's "signature for slot" wording and the duplicate-slot variant.
-//  2. Feed it transient refusals: empty, out of gas, sequence mismatch, mempool full, timeout.
-//  3. Assert the deterministic refusals match and the transient ones do not, and note the out-of-range refusal the screen already drops before broadcast.
-func TestIsDeterministicSignatureRejection(t *testing.T) {
-	deterministic := []string{
-		"signature for slot 14 recovered gonka1pxj8n6te4zjy92p07rskg2vmlmyq6uxjmwc065, expected gonka1vdmxnx8efq55un7tsqegjnmc6rh7rt7u4904vl",
-		"duplicate signature for slot 1",
-		"insufficient quorum: 2 slot votes, need 3",
-		"tx 73DBB74D failed code=5 codespace=sdk raw_log=insufficient quorum: 0 slot votes, need 3",
-	}
-	for _, rawLog := range deterministic {
-		require.Truef(t, isDeterministicSignatureRejection(rawLog), "raw log %q should be a deterministic signature refusal", rawLog)
-	}
-
-	transient := []string{
-		"",
-		"out of gas",
-		"account gonka1abc sequence mismatch: got 12, want 13",
-		"mempool is full",
-		"context deadline exceeded",
-	}
-	for _, rawLog := range transient {
-		require.Falsef(t, isDeterministicSignatureRejection(rawLog), "raw log %q should keep the current retry", rawLog)
-	}
-
-	// The out-of-range slot refusal is deterministic on chain too, but the screen drops out-of-range slots before broadcast, so the backstop never sees it; the matcher keeps the design's two phrases.
-	require.False(t, isDeterministicSignatureRejection("slot_id 9 out of range"))
 }
 
 // Test flow:
@@ -947,7 +1017,7 @@ func TestFingerprintMemoIsZeroValueSafeAndConcurrencySafe(t *testing.T) {
 }
 
 // Test flow:
-//  1. Screen a three-slot settlement of real owner signatures, then variants carrying one bad signature each: a stray key with no grant, a stray key with a live grant, garbage bytes, and a payload mixing a duplicate slot id with an out-of-range one.
+//  1. Screen a three-slot settlement of real owner signatures, then variants carrying one bad signature each: a stray key with no grant, a stray key with a live grant, garbage bytes followed by the valid one for the same slot, two valid signatures for one slot, and a payload mixing a duplicate slot id with an out-of-range one.
 //  2. Assert the kept signatures, the drop details (slot, recovered address, expected address, reason) and the quorum verdict in each case.
 //  3. Screen with a grant oracle that fails and assert the screen fails open: no error, the unreadable signature is kept, nothing is dropped.
 func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
@@ -982,7 +1052,6 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 		require.True(t, screen.belowQuorum(), "2 of 3 kept falls short of the quorum of 3")
 	})
 
-	// The oracle here answers the chain's own question (WarmKeyGranted, which asks authz Grants): a grant inference's GranteesByMessageType would have filtered out -- expired, or a grantee with no account -- comes back granted and the signature is kept. The chain side of that split is pinned by TestWarmKeyGrantedAsksTheChainItsOwnGrantsQuestion in the chain package.
 	t.Run("a stray key with a live grant is kept", func(t *testing.T) {
 		dirty := base
 		dirty.SlotSigs = slices.Clone(ownerSigs)
@@ -1003,6 +1072,35 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 2)
 		require.Equal(t, []droppedSig{{Slot: 1, Expected: owners[1], Reason: "signature does not recover"}}, screen.dropped, "an unrecoverable signature has no recovered address to report")
+	})
+
+	t.Run("a bad signature for a slot followed by a valid one keeps the valid one", func(t *testing.T) {
+		dirty := base
+		dirty.SlotSigs = []chain.SettlementSlotSig{
+			ownerSigs[0],
+			{SlotID: 1, Signature: []byte("not-a-signature")},
+			ownerSigs[1],
+			ownerSigs[2],
+		}
+		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier, noGrants)
+		require.NoError(t, err)
+		require.Len(t, screen.kept, 3, "the valid signature for slot 1 survives the bad one that preceded it")
+		require.Equal(t, []droppedSig{{Slot: 1, Expected: owners[1], Reason: "signature does not recover"}}, screen.dropped, "only the bad signature is dropped, and the slot stays open for the valid one")
+		require.False(t, screen.belowQuorum())
+	})
+
+	t.Run("two valid signatures for one slot keep only the first", func(t *testing.T) {
+		warm := testSigner(t)
+		warmSig, err := warm.Sign(settlementSigData(t, base))
+		require.NoError(t, err)
+		dirty := base
+		dirty.SlotSigs = append(slices.Clone(ownerSigs), chain.SettlementSlotSig{SlotID: 1, Signature: warmSig})
+		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier,
+			func(context.Context, string, string) (bool, error) { return true, nil })
+		require.NoError(t, err)
+		require.Len(t, screen.kept, 3, "only the first valid signature for slot 1 is kept")
+		require.Equal(t, []droppedSig{{Slot: 1, Reason: "duplicate slot id"}}, screen.dropped, "the second valid signature is dropped as the duplicate it is, before any recovery: the screen never spends a recover on a slot the chain refuses whole")
+		require.False(t, screen.belowQuorum())
 	})
 
 	t.Run("a duplicate slot and an out-of-range slot are dropped", func(t *testing.T) {

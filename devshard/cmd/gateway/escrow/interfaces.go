@@ -18,7 +18,6 @@ type escrowTxClient interface {
 	TxCommitted(ctx context.Context, txHash string) (bool, error)
 	GetTxEscrowID(ctx context.Context, txHash string) (escrowID uint64, found bool, err error)
 	GetEscrow(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
-	// WarmKeyGranted reports whether a validator holds a live warm-key grant delegating to an address, asked the same way the chain's own rule asks, so the settlement pre-check can tell a warm-key signature the chain would still accept from one it would reject. See README.md, "Settlement and retirement".
 	WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error)
 }
 
@@ -125,7 +124,6 @@ type lifecycleNarrator interface {
 	EscrowSettled(escrowID, model, txHash, settler string)
 	SettlementReconciled(escrowID, txHash string)
 	SettlementUnsignable(escrowID string, nonce uint64, reason string)
-	// SettlementSignatureDropped reports one slot signature the settlement pre-check dropped before broadcast: the chain would refuse it, and the escrow's settlement now carries one fewer signature than the devshard built. See README.md, "Settlement and retirement".
 	SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string)
 	SettledRecordDropped(escrowID string)
 	EscrowTickFailed(err error)

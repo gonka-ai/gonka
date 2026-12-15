@@ -52,13 +52,12 @@ type Manager struct {
 	checks           inFlightSet
 	settling         settlementSlots
 
-	depleted            depletionMarks
-	missing             markSet
-	underfundedNarrated markSet
-	belowFloorNarrated  markSet
-	unresolvedNarrated  markSet
-	reserveTaken        markSet
-	// unsignableNarrated remembers, per escrow, the last below-quorum settlement payload it narrated, so a payload the chain cannot be given is narrated once rather than every tick; dropsNarrated remembers the last drop set it logged for a built payload -- the payload's fingerprint plus the dropped slot ids -- for the same reason, so a signature a grant revoked between ticks newly drops is logged when it drops. chainRefused remembers the last payload the chain refused with a deterministic signature error, so the gateway does not re-broadcast it and burn a fee again; chainRefusedNarrated remembers the last refused payload whose stop-retrying it narrated, so a parked escrow says it once and stays quiet, and both forget a payload once the signatures no longer produce it. See README.md, "Settlement and retirement".
+	depleted             depletionMarks
+	missing              markSet
+	underfundedNarrated  markSet
+	belowFloorNarrated   markSet
+	unresolvedNarrated   markSet
+	reserveTaken         markSet
 	unsignableNarrated   fingerprintMemo
 	dropsNarrated        fingerprintMemo
 	chainRefused         fingerprintMemo

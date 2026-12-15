@@ -695,3 +695,50 @@ func TestRetireOnlyParksUnderPreviousEpochSettlement(t *testing.T) {
 	}
 	assertParked(t, testStore, row.EscrowID)
 }
+
+// Test flow:
+//  1. Seed a record whose chain row is gone and whose settlement was never confirmed, with all four settlement memos holding a fingerprint for it.
+//  2. Call checkPruned and assert it reports the row marked gone.
+//  3. Assert none of the four memos still matches: the mark-gone path forgets what the settled path forgets.
+func TestCheckPrunedMarkGoneForgetsTheSettleMemos(t *testing.T) {
+	testStore := newFakeStore()
+	record := store.DevshardRecord{EscrowID: "9", Model: "model-a"}
+	testStore.devshards[record.EscrowID] = record
+	txClient := &fakeTxClient{
+		getEscrowFn: func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error) {
+			return chain.EscrowInfo{}, false, nil
+		},
+	}
+	m := &Manager{
+		narrator:         silentNarrator{},
+		tx:               txClient,
+		store:            testStore,
+		settlementSource: &fakeSettlementSource{},
+		chainFacts:       txClient,
+	}
+	fingerprint := "fp-9"
+	m.unsignableNarrated.remember("9", fingerprint)
+	m.dropsNarrated.remember("9", fingerprint)
+	m.chainRefused.remember("9", fingerprint)
+	m.chainRefusedNarrated.remember("9", fingerprint)
+
+	got, err := m.checkPruned(context.Background(), record)
+	if err != nil {
+		t.Fatalf("checkPruned() = %v, want nil", err)
+	}
+	if got != prunedCheckMarkedGone {
+		t.Fatalf("checkPruned() = %v, want prunedCheckMarkedGone", got)
+	}
+	if m.unsignableNarrated.matches("9", fingerprint) {
+		t.Fatal("the unsignableNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.dropsNarrated.matches("9", fingerprint) {
+		t.Fatal("the dropsNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.chainRefused.matches("9", fingerprint) {
+		t.Fatal("the chainRefused memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.chainRefusedNarrated.matches("9", fingerprint) {
+		t.Fatal("the chainRefusedNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+}

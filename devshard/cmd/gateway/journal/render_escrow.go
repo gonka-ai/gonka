@@ -60,7 +60,7 @@ func (j *Journal) SettlementUnverifiable(escrowID string, nonce uint64, unverifi
 	})
 }
 
-// SettlementUnsignable renders a settlement the gateway will not broadcast: its valid slot signatures fall short of the chain's quorum, or the chain already refused this exact payload. The gateway keeps the escrow parked rather than spend a fee rebroadcasting what the chain rejects deterministically.
+// SettlementUnsignable renders a settlement the gateway will not broadcast: what remains falls short of the chain's quorum, or the chain already refused this exact payload.
 func (j *Journal) SettlementUnsignable(escrowID string, nonce uint64, reason string) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
 		lines.Warn("settlement not broadcast: slot signatures will not verify on chain",
@@ -68,7 +68,7 @@ func (j *Journal) SettlementUnsignable(escrowID string, nonce uint64, reason str
 	})
 }
 
-// SettlementSignatureDropped renders one slot signature the settlement pre-check dropped before broadcast: the chain would refuse it, and the escrow's settlement now carries one fewer signature than the devshard built.
+// SettlementSignatureDropped renders one slot signature the settlement pre-check dropped before broadcast because the chain would refuse it.
 func (j *Journal) SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
 		lines.Warn("slot signature dropped before broadcast: the chain would refuse it",

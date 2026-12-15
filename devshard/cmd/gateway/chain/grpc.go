@@ -242,7 +242,7 @@ func (g *GRPCChain) Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bo
 	}, true, nil
 }
 
-// WarmKeyGranted reports whether granter currently holds a warm-key grant delegating to grantee for the settlement message type. It asks authz exactly the question the chain's HasWarmKeyGrant asks -- one Grants query over the (granter, grantee, WarmKeyGrantMarkerTypeURL) triple -- so the pre-check's answer is the chain's answer, not a stricter reading of it: inference's GranteesByMessageType additionally filters out expired grants and grantees with no account, and a grant it hides is one the chain still accepts. The query is live and uncached, so a revoked grant stops matching as soon as the chain sees it gone; the settlement pre-check uses this to keep a warm-key signature the chain would still accept and drop one it would reject. See README.md, "The gRPC transport".
+// WarmKeyGranted reports whether granter currently holds a warm-key grant delegating to grantee, asked exactly as the chain's own HasWarmKeyGrant asks; the chain's not-found answer reads as no grant, any other query failure as an error. See README.md, "The gRPC transport".
 func (g *GRPCChain) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
 	response, err := authztypes.NewQueryClient(g.queryConn()).Grants(ctx, &authztypes.QueryGrantsRequest{
 		Granter:    granter,
@@ -250,9 +250,20 @@ func (g *GRPCChain) WarmKeyGranted(ctx context.Context, granter, grantee string)
 		MsgTypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL,
 	})
 	if err != nil {
+		if isNoGrantAnswer(err) {
+			return false, nil
+		}
 		return false, fmt.Errorf("query warm key grant from %s to %s: %w", granter, grantee, err)
 	}
 	return len(response.GetGrants()) > 0, nil
+}
+
+func isNoGrantAnswer(err error) bool {
+	switch status.Code(err) {
+	case codes.Unknown, codes.NotFound:
+		return strings.Contains(status.Convert(err).Message(), authztypes.ErrNoAuthorizationFound.Error())
+	}
+	return false
 }
 
 // Models reads what governance says about every model; an empty map means the chain named none.

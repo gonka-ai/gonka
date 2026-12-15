@@ -13,6 +13,7 @@ import (
 
 	commonchain "common/chain"
 	"common/observability"
+	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
@@ -353,6 +354,85 @@ func TestATxLookupOverCometRPCSeparatesAbsenceFromFailure(t *testing.T) {
 			}
 			if (err != nil) != testCase.wantError {
 				t.Fatalf("Tx error = %v, want an error: %v", err, testCase.wantError)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Serve the chain's own not-found error -- exactly what x/authz's Grants query returns when it holds no grant -- from a loopback gRPC server, so it crosses the wire the way the node sends it and reaches the client as a plain status error.
+//  2. Call WarmKeyGranted over a client dialed to that server.
+//  3. Assert it reports no grant without an error, and that the server saw exactly the chain's own Grants query.
+func TestWarmKeyGrantedReadsTheChainItsOwnNoGrantAnswerOverGRPC(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var mu sync.Mutex
+	var methods []string
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		method, _ := grpc.MethodFromServerStream(stream)
+		mu.Lock()
+		methods = append(methods, method)
+		mu.Unlock()
+		return noGrantErr()
+	}))
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	client, err := commonchain.New(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { closeDirectConnection(t, client) })
+	grpcChain := NewGRPCChain(client, rpcFixtureChainID)
+
+	granted, err := grpcChain.WarmKeyGranted(context.Background(), "gonka1owner", "gonka1warm")
+
+	if err != nil {
+		t.Fatalf("WarmKeyGranted: %v", err)
+	}
+	if granted {
+		t.Fatal("WarmKeyGranted = true, want the chain's not-found answer to read as no grant")
+	}
+
+	mu.Lock()
+	asked := slices.Clone(methods)
+	mu.Unlock()
+	if !slices.Equal(asked, []string{"/cosmos.authz.v1beta1.Query/Grants"}) {
+		t.Fatalf("server saw %v, want exactly the chain's own Grants query", asked)
+	}
+}
+
+// Test flow:
+//  1. Build a GRPCChain over an unreachable direct gRPC and a CometBFT RPC double, read the account so the client moves onto the RPC, then have the RPC answer the grant query the way the node's query router answers a missing grant: the SDK error the router wraps x/authz's not-found in, with the node's trace setting off and on.
+//  2. Call WarmKeyGranted.
+//  3. Assert both answers report no grant without an error.
+func TestWarmKeyGrantedReadsTheChainItsOwnNoGrantAnswerOverCometRPC(t *testing.T) {
+	cases := []struct {
+		name  string
+		debug bool
+	}{
+		{name: "trace off", debug: false},
+		{name: "trace on", debug: true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			rpc, rpcURL := newCometRPCDouble(t)
+			grpcChain := newChainOver(t, unreachableGRPCAddress(t), rpcURL)
+			if _, err := grpcChain.Account(context.Background(), rpcFixtureAddress); err != nil {
+				t.Fatalf("Account: %v", err)
+			}
+			nodeAnswer := errorsmod.Wrap(sdkerrors.ErrUnknownRequest, noGrantErr().Error())
+			rpc.answerQueriesWith(*sdkerrors.QueryResult(nodeAnswer, testCase.debug))
+
+			granted, err := grpcChain.WarmKeyGranted(context.Background(), "gonka1owner", "gonka1warm")
+
+			if err != nil {
+				t.Fatalf("WarmKeyGranted: %v", err)
+			}
+			if granted {
+				t.Fatal("WarmKeyGranted = true, want the chain's not-found answer to read as no grant")
 			}
 		})
 	}

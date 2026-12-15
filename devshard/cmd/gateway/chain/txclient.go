@@ -338,7 +338,7 @@ func errUnconfirmed(txHash string, within time.Duration) error {
 	return fmt.Errorf("tx %s was broadcast but not confirmed within %s; its commitment is kept and reconciled, so do not create another", txHash, within)
 }
 
-// TxFailureError is a transaction that was broadcast and committed with a non-zero code. RawLog carries the chain's reason, which the caller reads to tell a deterministic rejection (a bad settlement signature) from a transient one. See README.md, "Transaction encoding".
+// TxFailureError is a transaction the chain broadcast and committed with a non-zero code; RawLog carries the chain's reason. See README.md, "Transaction encoding".
 type TxFailureError struct {
 	TxHash    string
 	Code      uint32
@@ -348,6 +348,11 @@ type TxFailureError struct {
 
 func (e *TxFailureError) Error() string {
 	return fmt.Sprintf("tx %s failed code=%d codespace=%s raw_log=%s", e.TxHash, e.Code, e.Codespace, e.RawLog)
+}
+
+// IsDeterministicSignatureRejection reports whether a committed tx's raw log carries a settlement refusal that re-broadcasting the same payload cannot fix. See README.md, "Transaction encoding".
+func IsDeterministicSignatureRejection(rawLog string) bool {
+	return strings.Contains(rawLog, "signature for slot") || strings.Contains(rawLog, "insufficient quorum")
 }
 
 // awaitTx polls until a committed tx satisfies ready, pollTimeout elapses, or ctx is done. See README.md, "Transaction encoding".

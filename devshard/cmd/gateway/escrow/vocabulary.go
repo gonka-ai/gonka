@@ -41,6 +41,22 @@ const (
 	deadlinePassed              deadlineUnsettled = "deadline_passed"
 )
 
+const noAddress = ""
+
+type dropReason string
+
+const (
+	dropDuplicateSlot  dropReason = "duplicate slot id"
+	dropSlotOutOfRange dropReason = "slot id out of range"
+	dropUnrecoverable  dropReason = "signature does not recover"
+	dropNoLiveGrant    dropReason = "no live warm-key grant"
+)
+
+const (
+	belowQuorumReason  = "%d of %d slot signatures verify on chain; quorum needs %d"
+	chainRefusedReason = "chain refused this settlement payload; not re-broadcasting until signatures change"
+)
+
 // CountState is how the funding report counts one escrow of a model; the metrics label carries it. See README.md, "The funding planner".
 type CountState string
 

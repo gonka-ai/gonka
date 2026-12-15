@@ -183,7 +183,6 @@ func isActiveNonTemp(record store.DevshardRecord, modelID string) bool {
 	return record.Active && record.RotationRole != roleTemp && record.Model == modelID
 }
 
-// deferredRetire reports the outcomes that mean "not yet" rather than "failed"; anything else must reach the tick. ErrSettlementUnsignable belongs here: a settlement the gateway will not broadcast keeps the escrow parked and waits for a payload the chain can accept.
 func deferredRetire(err error) bool {
 	return errors.Is(err, ErrDevshardBusy) || errors.Is(err, ErrSettlementInFlight) || errors.Is(err, ErrSettlementUnsignable)
 }
