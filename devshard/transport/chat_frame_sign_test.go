@@ -318,7 +318,7 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 			}
 			got, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 			require.Equal(t, full, got)
-			require.Empty(t, check.Invalid)
+	require.Empty(t, check.Invalid)
 			require.Equal(t, uint64(signedN), check.Signed)
 		})
 	}
@@ -443,8 +443,8 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 				key := testutil.MustGenerateKey(t)
 				var frames []scheduleFrame
 				sink := newScheduleSink(schedule, key, &frames)
-				require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
-				require.NoError(t, sink.FlushNow())
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
 				if separate {
 					require.NoError(t, relaySSELines(errLine+"\n\n", sink))
 					require.NoError(t, relaySSELines(doneLine+"\n\n", sink))
@@ -453,7 +453,7 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 					require.NoError(t, err)
 					require.NoError(t, sink.FlushErr())
 				}
-				require.NoError(t, sink.Close())
+	require.NoError(t, sink.Close())
 
 				inflated := inflateSent(t, sentOnly(frames))
 				require.Contains(t, inflated, "context length exceeded")
@@ -718,16 +718,16 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 		require.NoError(t, sink.Close())
 		require.Equal(t, 1, signedCount(sentOnly(frames)))
 		var signed scheduleFrame
-		for _, f := range frames {
+	for _, f := range frames {
 			if len(f.sig) > 0 {
 				signed = f
-			}
 		}
+	}
 		require.Equal(t, uint64(1), signed.tokens)
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
-		require.Empty(t, check.Invalid)
+	require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, []uint64{1}, check.TokenCounts)
 		require.Equal(t, uint64(1), check.ContentTokens)
