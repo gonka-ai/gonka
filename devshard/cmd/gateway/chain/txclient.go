@@ -30,10 +30,10 @@ const (
 	EscrowDenom = "ngonka"
 )
 
-// ErrWalletUnderfunded marks a create refused before it was prepared, because the wallet cannot pay for it.
+// ErrWalletUnderfunded marks a create the wallet cannot pay for: refused before it was prepared, or failed on chain for lack of funds.
 var ErrWalletUnderfunded = errors.New("wallet cannot pay for the escrow")
 
-// WalletUnderfundedError names the wallet and the shortfall of a refused create.
+// WalletUnderfundedError names the wallet and the shortfall of a refused create; before broadcast, Need also counts the creates already in flight from the same wallet.
 type WalletUnderfundedError struct {
 	Address string
 	Have    uint64
@@ -61,7 +61,9 @@ type TxClient struct {
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 	now          func() time.Time
+	sleep        func(ctx context.Context, d time.Duration) error
 	narrator     settlementNarrator
+	ledger       fundsLedger
 }
 
 // Config configures a TxClient. Zero-value fee/gas/poll/call-timeout/clock fields take package defaults; Transport is required, and each of its calls runs under CallTimeout.
@@ -74,6 +76,7 @@ type Config struct {
 	PollTimeout  time.Duration
 	CallTimeout  time.Duration
 	Now          func() time.Time
+	Sleep        func(ctx context.Context, d time.Duration) error
 	Narrator     settlementNarrator
 }
 
@@ -128,6 +131,10 @@ func NewTxClient(cfg Config) (*TxClient, error) {
 	if now == nil {
 		now = time.Now
 	}
+	sleep := cfg.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
 	return &TxClient{
 		transport:    deadlineTransport{transport: cfg.Transport, timeout: callTimeout},
 		feeDenom:     feeDenom,
@@ -136,8 +143,20 @@ func NewTxClient(cfg Config) (*TxClient, error) {
 		pollInterval: pollInterval,
 		pollTimeout:  pollTimeout,
 		now:          now,
+		sleep:        sleep,
 		narrator:     cfg.Narrator,
 	}, nil
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // CreateEscrow builds, signs and broadcasts a MsgCreateDevshardEscrow tx; onPrepared records the hash before the irreversible broadcast. See README.md, "Transaction encoding".
@@ -153,30 +172,53 @@ func (c *TxClient) CreateEscrow(ctx context.Context, signer *signing.Secp256k1Si
 		return CreateEscrowResult{}, fmt.Errorf("amount is required")
 	}
 	creator := signer.Address()
-	have, err := c.transport.SpendableBalance(ctx, creator, EscrowDenom)
+	held, err := c.reserveFunds(ctx, creator, c.createCost(amount))
 	if err != nil {
 		return CreateEscrowResult{}, err
 	}
-	if need := c.createCost(amount); have < need {
-		return CreateEscrowResult{}, &WalletUnderfundedError{Address: creator, Have: have, Need: need}
-	}
 	parameters, err := c.signingFor(ctx, signer)
 	if err != nil {
+		held.release()
 		return CreateEscrowResult{}, err
 	}
 	txBytes, err := buildCreateEscrowTx(parameters, amount, modelID)
 	if err != nil {
+		held.release()
 		return CreateEscrowResult{}, err
 	}
-	txHash, err := c.broadcastPrepared(ctx, txBytes, intentEscrowCreate, onPrepared)
+	held.bind(txHashFromBytes(txBytes), parameters.ttl)
+	prepared := false
+	txHash, err := c.broadcastPrepared(ctx, txBytes, intentEscrowCreate, func(txHash string) error {
+		if onPrepared != nil {
+			if err := onPrepared(txHash); err != nil {
+				return err
+			}
+		}
+		prepared = true
+		return nil
+	})
 	if err != nil {
+		rejected := errors.Is(err, ErrTxRejected)
+		// A create the chain refused or that was never recorded cannot land; any other broadcast error is ambiguous, so its hold stays until the TTL.
+		if !prepared || rejected {
+			held.release()
+		}
+		if rejected {
+			err = c.underfundedAfterFailure(ctx, creator, held, err)
+		}
 		return CreateEscrowResult{}, err
 	}
 	escrowID, err := c.waitForCreatedEscrowID(ctx, txHash)
-	if err != nil {
-		return CreateEscrowResult{}, err
+	var failed *txFailedError
+	switch {
+	case err == nil:
+		held.release()
+		return CreateEscrowResult{EscrowID: escrowID, TxHash: txHash, Creator: creator}, nil
+	case errors.As(err, &failed):
+		held.release()
+		err = c.underfundedAfterFailure(ctx, creator, held, err)
 	}
-	return CreateEscrowResult{EscrowID: escrowID, TxHash: txHash, Creator: creator}, nil
+	return CreateEscrowResult{}, err
 }
 
 // createCost is the amount plus the fee when both are paid in the escrow denom.
@@ -268,6 +310,7 @@ func (c *TxClient) GetTxEscrowID(ctx context.Context, txHash string) (uint64, bo
 	if !found {
 		return 0, false, ErrTxNotFound
 	}
+	c.ledger.releaseCommitted(txHash)
 	if result.Code != 0 {
 		return 0, false, nil // tx committed but failed -> no escrow created
 	}
@@ -286,12 +329,23 @@ func (c *TxClient) TxCommitted(ctx context.Context, txHash string) (succeeded bo
 	if !found {
 		return false, ErrTxNotFound
 	}
+	c.ledger.releaseCommitted(txHash)
 	return result.Code == 0, nil
 }
 
 // errUnconfirmed says what the caller must not conclude. See README.md, "Transaction encoding".
 func errUnconfirmed(txHash string, within time.Duration) error {
 	return fmt.Errorf("tx %s was broadcast but not confirmed within %s; its commitment is kept and reconciled, so do not create another", txHash, within)
+}
+
+// txFailedError is a tx that committed with a non-zero code.
+type txFailedError struct {
+	hash   string
+	result TxResult
+}
+
+func (e *txFailedError) Error() string {
+	return fmt.Sprintf("tx %s failed code=%d codespace=%s raw_log=%s", e.hash, e.result.Code, e.result.Codespace, e.result.RawLog)
 }
 
 // awaitTx polls until a committed tx satisfies ready, pollTimeout elapses, or ctx is done. See README.md, "Transaction encoding".
@@ -306,7 +360,7 @@ func (c *TxClient) awaitTx(ctx context.Context, txHash string, ready func(TxResu
 		case !found:
 			lastErr = fmt.Errorf("tx %s is not visible on chain yet", txHash)
 		case result.Code != 0:
-			return TxResult{}, fmt.Errorf("tx %s failed code=%d codespace=%s raw_log=%s", txHash, result.Code, result.Codespace, result.RawLog)
+			return TxResult{}, &txFailedError{hash: txHash, result: result}
 		case ready(result):
 			return result, nil
 		default:
@@ -318,10 +372,8 @@ func (c *TxClient) awaitTx(ctx context.Context, txHash string, ready func(TxResu
 			}
 			return TxResult{}, errUnconfirmed(txHash, c.pollTimeout)
 		}
-		select {
-		case <-ctx.Done():
-			return TxResult{}, ctx.Err()
-		case <-time.After(c.pollInterval):
+		if err := c.sleep(ctx, c.pollInterval); err != nil {
+			return TxResult{}, err
 		}
 	}
 }
