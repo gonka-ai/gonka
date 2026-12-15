@@ -4,6 +4,8 @@ go 1.26.5
 
 // Go 1.26+ ignores the rand reader in ecdsa.GenerateKey. DKG dealing and
 // dispute openings need ecies.Encrypt to be deterministic for a given seed.
+// TODO: remove once ECIES takes its ephemeral key from the reader again,
+// see https://github.com/gonka-ai/cosmos-sdk/pull/29
 godebug cryptocustomrand=1
 
 require (
