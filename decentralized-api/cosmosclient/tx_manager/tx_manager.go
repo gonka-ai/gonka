@@ -196,14 +196,16 @@ type txToSend struct {
 }
 
 type txInfo struct {
-	Id            string
-	RawTx         []byte
-	RawBatch      [][]byte
-	TxHash        string
-	Timeout       time.Time
-	Attempts      int
-	DeadlineBlock int64  `json:",omitempty"` // Block after which retry/observe is stale
-	TimeoutHeight uint64 `json:",omitempty"` // SDK timeout_height, reapplied on retry
+	Id       string
+	RawTx    []byte
+	RawBatch [][]byte
+	TxHash   string
+	Timeout  time.Time
+	Attempts int
+	// Failures with out of gas; each one doubles gasWanted on the next broadcast.
+	OutOfGasRetries int    `json:",omitempty"`
+	DeadlineBlock   int64  `json:",omitempty"` // Block after which retry/observe is stale
+	TimeoutHeight   uint64 `json:",omitempty"` // SDK timeout_height, reapplied on retry
 }
 
 func (t *txInfo) IsBatch() bool {
@@ -238,7 +240,7 @@ func (m *manager) SendTransactionAsyncWithRetry(rawTx sdk.Msg, opts ...TxSendOpt
 	if halt, err := m.updateChainHalt(); err != nil || halt {
 		logging.Error("chain is slowing down or couldn't fetch actual chain status", types.Messages, "latest_block_timestamp", m.blockTimeTracker.latestBlockTime)
 
-		if err := m.putOnRetry(id, "", time.Time{}, rawTx, 0, false, sendOpts); err != nil {
+		if err := m.putOnRetry(id, "", time.Time{}, rawTx, 0, 0, false, sendOpts); err != nil {
 			logging.Error("failed to put in queue", types.Messages, "tx_id", id, "resend_err", err)
 			return nil, fmt.Errorf("%w: tx_id=%s: %w", ErrTxRetryEnqueueFailed, id, err)
 		}
@@ -249,7 +251,7 @@ func (m *manager) SendTransactionAsyncWithRetry(rawTx sdk.Msg, opts ...TxSendOpt
 	if broadcastErr != nil {
 		// Check if broadcast error is retryable
 		if isRetryableBroadcastError(broadcastErr) {
-			if err := m.putOnRetry(id, "", timeout, rawTx, 1, false, sendOpts); err != nil {
+			if err := m.putOnRetry(id, "", timeout, rawTx, 1, outOfGasCount(resp, broadcastErr), false, sendOpts); err != nil {
 				logging.Error("tx failed to broadcast, failed to put in queue", types.Messages, "tx_id", id, "broadcast_err", broadcastErr, "resend_err", err)
 				return nil, fmt.Errorf("%w: tx_id=%s: broadcast_err=%v: %w", ErrTxRetryEnqueueFailed, id, broadcastErr, err)
 			}
@@ -270,14 +272,14 @@ func (m *manager) SendTransactionAsyncWithRetry(rawTx sdk.Msg, opts ...TxSendOpt
 	case TxActionRetry:
 		logging.Warn("Retryable response error, queuing for retry", types.Messages,
 			"tx_id", id, "code", resp.Code, "rawLog", resp.RawLog)
-		if err := m.putOnRetry(id, "", timeout, rawTx, 1, false, sendOpts); err != nil {
+		if err := m.putOnRetry(id, "", timeout, rawTx, 1, outOfGasCount(resp, broadcastErr), false, sendOpts); err != nil {
 			logging.Error("tx failed, failed to put in queue for retry", types.Messages, "tx_id", id, "err", err)
 			return nil, fmt.Errorf("%w: tx_id=%s: code=%d: %w", ErrTxRetryEnqueueFailed, id, resp.Code, err)
 		}
 		return nil, ErrTxQueuedForRetry
 	case TxActionObserve:
 		// Success or tx-in-mempool - queue for observation
-		if err := m.putOnRetry(id, resp.TxHash, timeout, rawTx, 1, true, sendOpts); err != nil {
+		if err := m.putOnRetry(id, resp.TxHash, timeout, rawTx, 1, 0, true, sendOpts); err != nil {
 			logging.Error("tx broadcast, but failed to put in queue", types.Messages, "tx_id", id, "err", err)
 		}
 		return resp, nil
@@ -315,7 +317,7 @@ func (m *manager) SendBatchAsyncWithRetry(msgs []sdk.Msg, opts ...TxSendOptions)
 	if halt, err := m.updateChainHalt(); err != nil || halt {
 		logging.Error("chain is slowing down or couldn't fetch actual chain status", types.Messages, "latest_block_timestamp", m.blockTimeTracker.latestBlockTime)
 
-		if err := m.putBatchOnRetry(id, msgs, "", time.Time{}, 0, false, sendOpts); err != nil {
+		if err := m.putBatchOnRetry(id, msgs, "", time.Time{}, 0, 0, false, sendOpts); err != nil {
 			logging.Error("failed to put batch in queue", types.Messages, "tx_id", id, "resend_err", err)
 			return fmt.Errorf("%w: tx_id=%s: %w", ErrTxRetryEnqueueFailed, id, err)
 		}
@@ -326,7 +328,7 @@ func (m *manager) SendBatchAsyncWithRetry(msgs []sdk.Msg, opts ...TxSendOptions)
 	if broadcastErr != nil {
 		// Check if broadcast error is retryable
 		if isRetryableBroadcastError(broadcastErr) {
-			if err := m.putBatchOnRetry(id, msgs, "", timeout, 1, false, sendOpts); err != nil {
+			if err := m.putBatchOnRetry(id, msgs, "", timeout, 1, outOfGasCount(resp, broadcastErr), false, sendOpts); err != nil {
 				logging.Error("batch failed to broadcast, failed to put in queue", types.Messages, "tx_id", id, "broadcast_err", broadcastErr, "resend_err", err)
 				return fmt.Errorf("%w: tx_id=%s: broadcast_err=%v: %w", ErrTxRetryEnqueueFailed, id, broadcastErr, err)
 			}
@@ -347,14 +349,14 @@ func (m *manager) SendBatchAsyncWithRetry(msgs []sdk.Msg, opts ...TxSendOptions)
 	case TxActionRetry:
 		logging.Warn("Retryable response error in batch, queuing for retry", types.Messages,
 			"tx_id", id, "code", resp.Code, "rawLog", resp.RawLog)
-		if err := m.putBatchOnRetry(id, msgs, "", timeout, 1, false, sendOpts); err != nil {
+		if err := m.putBatchOnRetry(id, msgs, "", timeout, 1, outOfGasCount(resp, broadcastErr), false, sendOpts); err != nil {
 			logging.Error("batch failed, failed to put in queue for retry", types.Messages, "tx_id", id, "err", err)
 			return fmt.Errorf("%w: tx_id=%s: code=%d: %w", ErrTxRetryEnqueueFailed, id, resp.Code, err)
 		}
 		return ErrTxQueuedForRetry
 	case TxActionObserve:
 		// Success or tx-in-mempool - queue for observation
-		if err := m.putBatchOnRetry(id, msgs, resp.TxHash, timeout, 1, true, sendOpts); err != nil {
+		if err := m.putBatchOnRetry(id, msgs, resp.TxHash, timeout, 1, 0, true, sendOpts); err != nil {
 			logging.Error("batch broadcast, but failed to put in queue", types.Messages, "tx_id", id, "err", err)
 		}
 		return nil
@@ -408,6 +410,7 @@ func (m *manager) putOnRetry(
 	timeout time.Time,
 	rawTx sdk.Msg,
 	attempts int,
+	outOfGasRetries int,
 	sent bool,
 	opts TxSendOptions,
 ) error {
@@ -436,13 +439,14 @@ func (m *manager) putOnRetry(
 
 	b, err := json.Marshal(&txToSend{
 		TxInfo: txInfo{
-			Id:            id,
-			RawTx:         bz,
-			TxHash:        txHash,
-			Timeout:       timeout,
-			Attempts:      attempts,
-			DeadlineBlock: opts.DeadlineBlock,
-			TimeoutHeight: opts.TimeoutHeight,
+			Id:              id,
+			RawTx:           bz,
+			TxHash:          txHash,
+			Timeout:         timeout,
+			Attempts:        attempts,
+			OutOfGasRetries: outOfGasRetries,
+			DeadlineBlock:   opts.DeadlineBlock,
+			TimeoutHeight:   opts.TimeoutHeight,
 		},
 		Sent:     sent,
 		Attempts: attempts,
@@ -463,6 +467,7 @@ func (m *manager) putBatchOnRetry(
 	txHash string,
 	timeout time.Time,
 	attempts int,
+	outOfGasRetries int,
 	sent bool,
 	opts TxSendOptions,
 ) error {
@@ -496,13 +501,14 @@ func (m *manager) putBatchOnRetry(
 
 	b, err := json.Marshal(&txToSend{
 		TxInfo: txInfo{
-			Id:            id,
-			RawBatch:      rawBatch,
-			TxHash:        txHash,
-			Timeout:       timeout,
-			Attempts:      attempts,
-			DeadlineBlock: opts.DeadlineBlock,
-			TimeoutHeight: opts.TimeoutHeight,
+			Id:              id,
+			RawBatch:        rawBatch,
+			TxHash:          txHash,
+			Timeout:         timeout,
+			Attempts:        attempts,
+			OutOfGasRetries: outOfGasRetries,
+			DeadlineBlock:   opts.DeadlineBlock,
+			TimeoutHeight:   opts.TimeoutHeight,
 		},
 		Sent:     sent,
 		Attempts: attempts,
@@ -537,7 +543,7 @@ func (m *manager) putInfoToObserve(info txInfo) error {
 
 func (m *manager) requeue(tx *txToSend) error {
 	tx.Attempts++
-	// sendTxs and the observer read the count from TxInfo.
+	// The observer reads the count from TxInfo.
 	tx.TxInfo.Attempts = tx.Attempts
 	tx.RequeueTime = time.Now()
 	if tx.Attempts >= maxAttempts {
@@ -618,8 +624,8 @@ func (m *manager) sendTxs() error {
 			}
 
 			if !tx.Sent {
-				logging.Debug("start broadcast batch async", types.Messages, "id", tx.TxInfo.Id, "attempt", tx.TxInfo.Attempts)
-				resp, timeout, broadcastErr = m.broadcastMessagesAtAttemptWithOpts(tx.TxInfo.Id, tx.TxInfo.Attempts, msgs, tx.TxInfo.sendOpts())
+				logging.Debug("start broadcast batch async", types.Messages, "id", tx.TxInfo.Id, "attempt", tx.TxInfo.Attempts, "outOfGasRetries", tx.TxInfo.OutOfGasRetries)
+				resp, timeout, broadcastErr = m.broadcastMessagesAtAttemptWithOpts(tx.TxInfo.Id, tx.TxInfo.OutOfGasRetries, msgs, tx.TxInfo.sendOpts())
 			}
 		} else {
 			rawTx, err := m.unpackTx(tx.TxInfo.RawTx)
@@ -630,8 +636,8 @@ func (m *manager) sendTxs() error {
 			}
 
 			if !tx.Sent {
-				logging.Debug("start broadcast tx async", types.Messages, "id", tx.TxInfo.Id, "attempt", tx.TxInfo.Attempts)
-				resp, timeout, broadcastErr = m.broadcastMessagesAtAttemptWithOpts(tx.TxInfo.Id, tx.TxInfo.Attempts, []sdk.Msg{rawTx}, tx.TxInfo.sendOpts())
+				logging.Debug("start broadcast tx async", types.Messages, "id", tx.TxInfo.Id, "attempt", tx.TxInfo.Attempts, "outOfGasRetries", tx.TxInfo.OutOfGasRetries)
+				resp, timeout, broadcastErr = m.broadcastMessagesAtAttemptWithOpts(tx.TxInfo.Id, tx.TxInfo.OutOfGasRetries, []sdk.Msg{rawTx}, tx.TxInfo.sendOpts())
 			}
 		}
 
@@ -640,6 +646,7 @@ func (m *manager) sendTxs() error {
 				// Check if broadcast error is retryable
 				if isRetryableBroadcastError(broadcastErr) {
 					logging.Warn("retryable broadcast error, requeuing", types.Messages, "id", tx.TxInfo.Id, "err", broadcastErr)
+					tx.TxInfo.OutOfGasRetries += outOfGasCount(resp, broadcastErr)
 					if err := m.requeue(&tx); err != nil {
 						logging.Error("requeue failed, dropping tx", types.Messages, "id", tx.TxInfo.Id, "err", err)
 					}
@@ -663,6 +670,7 @@ func (m *manager) sendTxs() error {
 			case TxActionRetry:
 				logging.Warn("Retryable response error, requeuing", types.Messages,
 					"id", tx.TxInfo.Id, "code", resp.Code, "rawLog", resp.RawLog)
+				tx.TxInfo.OutOfGasRetries += outOfGasCount(resp, broadcastErr)
 				if err := m.requeue(&tx); err != nil {
 					logging.Error("requeue failed, dropping tx", types.Messages, "id", tx.TxInfo.Id, "err", err)
 				}
@@ -735,9 +743,9 @@ func (m *manager) observeTxs() error {
 			tx.Attempts++
 			var retryErr error
 			if tx.IsBatch() {
-				retryErr = m.putBatchOnRetry(tx.Id, msgs, "", time.Time{}, tx.Attempts, false, tx.sendOpts())
+				retryErr = m.putBatchOnRetry(tx.Id, msgs, "", time.Time{}, tx.Attempts, tx.OutOfGasRetries, false, tx.sendOpts())
 			} else {
-				retryErr = m.putOnRetry(tx.Id, "", time.Time{}, rawTx, tx.Attempts, false, tx.sendOpts())
+				retryErr = m.putOnRetry(tx.Id, "", time.Time{}, rawTx, tx.Attempts, tx.OutOfGasRetries, false, tx.sendOpts())
 			}
 
 			if retryErr != nil {
@@ -769,9 +777,9 @@ func (m *manager) observeTxs() error {
 
 				var retryErr error
 				if tx.IsBatch() {
-					retryErr = m.putBatchOnRetry(tx.Id, msgs, "", time.Time{}, tx.Attempts, false, tx.sendOpts())
+					retryErr = m.putBatchOnRetry(tx.Id, msgs, "", time.Time{}, tx.Attempts, tx.OutOfGasRetries, false, tx.sendOpts())
 				} else {
-					retryErr = m.putOnRetry(tx.Id, "", time.Time{}, rawTx, tx.Attempts, false, tx.sendOpts())
+					retryErr = m.putOnRetry(tx.Id, "", time.Time{}, rawTx, tx.Attempts, tx.OutOfGasRetries, false, tx.sendOpts())
 				}
 
 				if retryErr != nil {
@@ -892,14 +900,14 @@ func (m *manager) BroadcastMessages(id string, msgs ...sdk.Msg) (*sdk.TxResponse
 }
 
 // broadcastMessagesAtAttempt is the single broadcast path used by all
-// callers (single-msg, batch, first attempt, retry). attempt=0 sizes
-// gasWanted from the per-msg-type estimate; subsequent attempts bump
-// gasWanted to escape OOG loops. See estimateBatchGas in gas_estimate.go.
-func (m *manager) broadcastMessagesAtAttempt(id string, attempt int, msgs []sdk.Msg) (resp *sdk.TxResponse, timestamp time.Time, err error) {
-	return m.broadcastMessagesAtAttemptWithOpts(id, attempt, msgs, TxSendOptions{})
+// callers (single-msg, batch, first attempt, retry). outOfGasRetries=0
+// sizes gasWanted from the per-msg-type estimate; each out-of-gas retry
+// doubles it to escape OOG loops. See estimateBatchGas in gas_estimate.go.
+func (m *manager) broadcastMessagesAtAttempt(id string, outOfGasRetries int, msgs []sdk.Msg) (resp *sdk.TxResponse, timestamp time.Time, err error) {
+	return m.broadcastMessagesAtAttemptWithOpts(id, outOfGasRetries, msgs, TxSendOptions{})
 }
 
-func (m *manager) broadcastMessagesAtAttemptWithOpts(id string, attempt int, msgs []sdk.Msg, opts TxSendOptions) (resp *sdk.TxResponse, timestamp time.Time, err error) {
+func (m *manager) broadcastMessagesAtAttemptWithOpts(id string, outOfGasRetries int, msgs []sdk.Msg, opts TxSendOptions) (resp *sdk.TxResponse, timestamp time.Time, err error) {
 	if len(msgs) == 0 {
 		return nil, time.Time{}, nil
 	}
@@ -931,14 +939,14 @@ func (m *manager) broadcastMessagesAtAttemptWithOpts(id string, attempt int, msg
 		return nil, time.Time{}, err
 	}
 	// gasWanted is sized from the inner messages, not the authz wrapper.
-	gasWanted := estimateBatchGas(msgs, attempt, m.gasHints())
+	gasWanted := estimateBatchGas(msgs, outOfGasRetries, m.gasHints())
 	price := m.minGasPriceNgonka
 	if m.feeTree != nil {
 		if p := m.feeTree.PriceForMsgs(msgs); p > price {
 			price = p
 		}
 	}
-	if attempt == 0 && isHardwareDiffOnly(msgs) {
+	if outOfGasRetries == 0 && isHardwareDiffOnly(msgs) {
 		used, err := m.simulateMsgsGas(factory, finalMsgs, price)
 		if err != nil {
 			logging.Warn("HardwareDiff simulate failed; using static gas estimate",
@@ -961,15 +969,15 @@ func (m *manager) broadcastMessagesAtAttemptWithOpts(id string, attempt int, msg
 	}
 	if resp.Code != 0 {
 		logging.Error("Broadcast failed", types.Messages, "code", resp.Code, "rawLog", resp.RawLog,
-			"tx_id", id, "msgCount", len(msgs), "attempt", attempt, "gasWanted", gasWanted)
+			"tx_id", id, "msgCount", len(msgs), "outOfGasRetries", outOfGasRetries, "gasWanted", gasWanted)
 		logFeeRelatedHint(resp.RawLog)
 	} else {
 		// Surface OOG-retry recoveries so we can spot when the static gas
-		// table needs re-tuning. attempt > 0 means a previous broadcast
-		// hit an OOG (or other retryable error) and we doubled gas.
-		if attempt > 0 {
-			logging.Warn("Broadcast succeeded after retry; static gas estimate may be too low",
-				types.Messages, "tx_id", id, "msgCount", len(msgs), "attempt", attempt, "gasWanted", gasWanted)
+		// table needs re-tuning. outOfGasRetries > 0 means a previous
+		// broadcast hit an OOG and we doubled gas.
+		if outOfGasRetries > 0 {
+			logging.Warn("Broadcast succeeded after out-of-gas retry; static gas estimate may be too low",
+				types.Messages, "tx_id", id, "msgCount", len(msgs), "outOfGasRetries", outOfGasRetries, "gasWanted", gasWanted)
 		} else {
 			logging.Debug("Broadcast successful", types.Messages, "tx_id", id, "msgCount", len(msgs))
 		}

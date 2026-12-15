@@ -33,7 +33,7 @@ func applyGasAndFee(tx client.TxBuilder, gasWanted uint64, minGasPriceNgonka int
 //
 // Numbers are p99 of observed gasUsed × ~1.5 from a 24h mainnet sample
 // (see /tmp/gonka-gas-analysis/report.md). The headroom expects ~1% of txs
-// to OOG; estimateBatchGas doubles per attempt to escape the retry loop.
+// to OOG; estimateBatchGas doubles per OOG retry to escape the retry loop.
 //
 // Two messages have linear-scaling formulas mirroring their on-chain
 // ConsumeGas: MsgPoCV2StoreCommit (per-Count) and MsgMLNodeWeightDistribution
@@ -44,7 +44,7 @@ const (
 	// hosts almost always run in authz mode, so this absorbs the wrap cost.
 	txOverheadGas = uint64(50_000)
 
-	// Doubled per retry attempt so OOG-on-underestimate eventually fits.
+	// Doubled per out-of-gas retry so OOG-on-underestimate eventually fits.
 	gasRetryMultiplier = 2.0
 
 	// PoC duty messages.
@@ -387,8 +387,8 @@ func saturatingAdd(a, b uint64) uint64 {
 }
 
 // estimateBatchGas sums per-msg estimates + tx overhead, then doubles per
-// retry attempt (capped at BatchGasLimit) so OOG retries escape the loop.
-func estimateBatchGas(msgs []sdk.Msg, attempt int, hints ...GasHints) uint64 {
+// out-of-gas retry (capped at BatchGasLimit) so they escape the loop.
+func estimateBatchGas(msgs []sdk.Msg, outOfGasRetries int, hints ...GasHints) uint64 {
 	var h GasHints
 	if len(hints) > 0 {
 		h = hints[0]
@@ -401,7 +401,7 @@ func estimateBatchGas(msgs []sdk.Msg, attempt int, hints ...GasHints) uint64 {
 	for _, m := range msgs {
 		gas = saturatingAdd(gas, estimateMsgGasHinted(m, h))
 	}
-	for i := 0; i < attempt; i++ {
+	for i := 0; i < outOfGasRetries; i++ {
 		gas = uint64(float64(gas) * gasRetryMultiplier)
 		if gas > BatchGasLimit {
 			break

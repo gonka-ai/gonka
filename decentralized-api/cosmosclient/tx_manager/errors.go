@@ -49,6 +49,9 @@ const (
 	TxActionFail
 )
 
+// outOfGasPattern marks the only failure that should raise gasWanted on retry.
+const outOfGasPattern = "out of gas"
+
 // retryablePatterns contains error patterns that indicate transient/infrastructure errors
 // which should be retried. All other errors are treated as permanent business logic failures.
 var retryablePatterns = []string{
@@ -83,8 +86,8 @@ var retryablePatterns = []string{
 	"unordered tx ttl exceeds",
 	// Out-of-gas: the per-msg-type estimate underestimated this batch's
 	// real consumption. Retry with a bumped gasWanted (estimateBatchGas
-	// applies a multiplier per attempt, see gas_estimate.go).
-	"out of gas",
+	// applies a multiplier per out-of-gas retry, see gas_estimate.go).
+	outOfGasPattern,
 	// Stale fee-tree / gov price bump. Retry the same payload after refresh.
 	"insufficient fee",
 }
@@ -163,6 +166,20 @@ func errorFromCheckTx(resp *sdk.TxResponse, broadcastErr error) error {
 	default:
 		return fmt.Errorf("unexpected checktx classification")
 	}
+}
+
+// outOfGasCount returns 1 if the broadcast failed with out of gas, else 0.
+func outOfGasCount(resp *sdk.TxResponse, broadcastErr error) int {
+	var rawLog string
+	if broadcastErr != nil {
+		rawLog = broadcastErr.Error()
+	} else if resp != nil && resp.Code != 0 {
+		rawLog = resp.RawLog
+	}
+	if strings.Contains(strings.ToLower(rawLog), outOfGasPattern) {
+		return 1
+	}
+	return 0
 }
 
 func isInsufficientFeeRawLog(rawLog string) bool {

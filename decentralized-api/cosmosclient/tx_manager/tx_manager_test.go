@@ -293,7 +293,7 @@ func lastQueued(t *testing.T, js nats.JetStreamContext, stream string, out any) 
 	require.NoError(t, json.Unmarshal(msg.Data, out))
 }
 
-// sendTxs broadcasts and observes with TxInfo.Attempts, so it must match Attempts.
+// The observer counts on from TxInfo.Attempts, so it must match Attempts.
 func TestRequeue_CarriesAttemptsIntoTxInfo(t *testing.T) {
 	_, js, _ := startTestNatsServerForTxManager(t)
 	m := createTestManager(t, js)
@@ -322,17 +322,19 @@ func TestPutOnRetry_CarriesAttemptsIntoTxInfo(t *testing.T) {
 	m.client = &client
 	msg := &inference.MsgClaimRewards{Creator: "some_address", Seed: 1, EpochIndex: 7}
 
-	require.NoError(t, m.putOnRetry("test-tx-single", "", time.Time{}, msg, 2, false, TxSendOptions{}))
+	require.NoError(t, m.putOnRetry("test-tx-single", "", time.Time{}, msg, 2, 1, false, TxSendOptions{}))
 	var single txToSend
 	lastQueued(t, js, server.TxsToSendStream, &single)
 	assert.Equal(t, 2, single.Attempts)
 	assert.Equal(t, 2, single.TxInfo.Attempts)
+	assert.Equal(t, 1, single.TxInfo.OutOfGasRetries)
 
-	require.NoError(t, m.putBatchOnRetry("test-tx-batch", []sdk.Msg{msg, msg}, "", time.Time{}, 4, false, TxSendOptions{}))
+	require.NoError(t, m.putBatchOnRetry("test-tx-batch", []sdk.Msg{msg, msg}, "", time.Time{}, 4, 3, false, TxSendOptions{}))
 	var batch txToSend
 	lastQueued(t, js, server.TxsToSendStream, &batch)
 	assert.Equal(t, 4, batch.Attempts)
 	assert.Equal(t, 4, batch.TxInfo.Attempts)
+	assert.Equal(t, 3, batch.TxInfo.OutOfGasRetries)
 }
 
 // ============================================================================
