@@ -1,7 +1,5 @@
 # Upgrade Proposal: v0.2.17
 
-> **Not final.** The final MLNode image and the in-place MLNode update will land on this branch before the on-chain proposal. No new features. This document will be updated with them.
-
 The v0.2.17 upgrade adds decode-based Proof of Compute as a trial, prices contract and IBC transactions, hardens BLS key generation, fixes validation, nonce numbering, and bridge completion, and brings in the December 2026 security fixes for CometBFT, the Cosmos SDK, and CosmWasm. Each section links to the pull request that has the details.
 
 ## Decode PoC
@@ -28,7 +26,6 @@ Details: [docs/gonka_poc_decode.md](https://github.com/gonka-ai/gonka/blob/upgra
 4. **Supported MLNode only.** From then on, PoC runs only on an MLNode image with decode support.
 
 - Latest MLNode: `ghcr.io/gonka-ai/mlnode:4.0.0-sigma5`, or `4.0.0-sigma5-cu12` for an NVIDIA driver older than 580.
-- In-place MLNode update: [to be finalized before proposal]
 - To check decode compatibility, run this from the repository root against an MLNode that already serves the model and is not serving the network:
 
   ```bash
