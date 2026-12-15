@@ -1,6 +1,6 @@
 services:
   e2e-test:
-    image: ${DEVSHARD_E2E_GO_IMAGE:-golang:1.26.5-alpine3.23}
+    image: ${DEVSHARD_E2E_GO_IMAGE:-golang:1.26.11-alpine3.23}
     working_dir: /app
     volumes:
       - .:/app
