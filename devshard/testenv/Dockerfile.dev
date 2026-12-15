@@ -1,6 +1,6 @@
 # Shared development toolchain image (Go + air + dlv).
 # Build context is the repo root; see docker-compose.dev.yml.
-FROM golang:1.25.9-alpine3.23
+FROM golang:1.26.5-alpine3.23
 
 RUN apk add --no-cache git ca-certificates tzdata bash make curl \
  && go install github.com/air-verse/air@latest \
@@ -8,6 +8,10 @@ RUN apk add --no-cache git ca-certificates tzdata bash make curl \
 
 WORKDIR /workspace/devshard/testenv
 
+# devshard/go.mod replaces common and the inference module with ../common and
+# ../inference-chain, so go mod download needs their go.mod files too.
+COPY common/go.mod common/go.sum /workspace/common/
+COPY inference-chain/go.mod inference-chain/go.sum /workspace/inference-chain/
 COPY devshard/go.mod devshard/go.sum /workspace/devshard/
 RUN cd /workspace/devshard && go mod download
 
