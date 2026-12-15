@@ -45,6 +45,7 @@ type Transport interface {
 	Broadcast(ctx context.Context, txBytes []byte) (string, error)
 	Tx(ctx context.Context, txHash string) (TxResult, bool, error)
 	Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bool, error)
+	WarmKeyGrantees(ctx context.Context, granter string) ([]string, error)
 }
 
 // Account is the pair a signed transaction needs; an unordered tx signs the sequence as zero, so only the number reaches the wire.
@@ -236,7 +237,24 @@ func (g *GRPCChain) Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bo
 		Settled:    response.GetEscrow().GetSettled(),
 		Creator:    response.GetEscrow().GetCreator(),
 		ModelID:    response.GetEscrow().GetModelId(),
+		Slots:      append([]string(nil), response.GetEscrow().GetSlots()...),
 	}, true, nil
+}
+
+// WarmKeyGrantees lists the addresses a validator currently delegates a warm key to. It reads the grant live, uncached, so a grant that was revoked or expired stops matching as soon as the chain sees it gone; the settlement pre-check uses it to keep a warm-key signature the chain would still accept and drop one it would reject. See README.md, "The gRPC transport".
+func (g *GRPCChain) WarmKeyGrantees(ctx context.Context, granter string) ([]string, error) {
+	response, err := g.client.InferenceQueryClient().GranteesByMessageType(ctx, &inferencetypes.QueryGranteesByMessageTypeRequest{
+		GranterAddress: granter,
+		MessageTypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fetch warm key grantees for %s: %w", granter, err)
+	}
+	grantees := make([]string, 0, len(response.GetGrantees()))
+	for _, grantee := range response.GetGrantees() {
+		grantees = append(grantees, grantee.GetAddress())
+	}
+	return grantees, nil
 }
 
 // Models reads what governance says about every model; an empty map means the chain named none.

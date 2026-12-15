@@ -158,10 +158,13 @@ func everyProducer() map[string]func(events *Journal) {
 			events.DrainingEscrowClosed("7", failure)
 		},
 		"SettlementUnverifiable": func(events *Journal) { events.SettlementUnverifiable("5", 9, failure) },
-		"EscrowUnservable":       func(events *Journal) { events.EscrowUnservable("gone", failure) },
-		"EscrowUnopened":         func(events *Journal) { events.EscrowUnopened("stalled", failure) },
-		"EscrowCreated":          func(events *Journal) { events.EscrowCreated("42", "qwen", "temp", "bridge", 7, "TX") },
-		"EscrowRecovered":        func(events *Journal) { events.EscrowRecovered("55", "qwen", "temp", 3, "TX") },
+		"SettlementUnsignable": func(events *Journal) {
+			events.SettlementUnsignable("5", 9, "2 of 3 slot signatures verify on chain; quorum needs 3")
+		},
+		"EscrowUnservable": func(events *Journal) { events.EscrowUnservable("gone", failure) },
+		"EscrowUnopened":   func(events *Journal) { events.EscrowUnopened("stalled", failure) },
+		"EscrowCreated":    func(events *Journal) { events.EscrowCreated("42", "qwen", "temp", "bridge", 7, "TX") },
+		"EscrowRecovered":  func(events *Journal) { events.EscrowRecovered("55", "qwen", "temp", 3, "TX") },
 		"CommitmentCleared": func(events *Journal) {
 			events.CommitmentCleared("TX", "qwen", "temp", 3, "transaction created no escrow")
 		},

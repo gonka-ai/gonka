@@ -153,6 +153,26 @@ func TestASettleOfAnEscrowTheChainPrunedAnswersGone(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Register escrow "7" and make its settle answer ErrSettlementUnsignable, as a payload below quorum or one the chain already refused does.
+//  2. POST a single settle and a batch settle for it.
+//  3. Assert both answer 409 Conflict, not 502 as if the gateway or the chain were broken.
+func TestASettleOfAnUnsignableEscrowAnswersConflict(t *testing.T) {
+	live := newHarness(t)
+	live.control.devshards = []store.DevshardRecord{{EscrowID: "7", Model: "qwen"}}
+	live.operations.err = fmt.Errorf("settling escrow 7: %w", escrow.ErrSettlementUnsignable)
+
+	single := live.request(t, http.MethodPost, "/v1/admin/devshards/7/settle", "", adminHeaders())
+	batch := live.request(t, http.MethodPost, "/v1/admin/devshards/settle", `{"escrow_ids":["7"]}`, adminHeaders())
+
+	if single.Code != http.StatusConflict {
+		t.Fatalf("single settle: got %d (%s), want 409", single.Code, single.Body.String())
+	}
+	if answer := decodeBatchSettle(t, batch.Body.Bytes()); answer.Results[0].Status != http.StatusConflict {
+		t.Fatalf("batch settle: got %+v, want status 409", answer.Results[0])
+	}
+}
+
 // settleBarrierGrace lets a sequential run finish and be judged on its peak rather than hang.
 const settleBarrierGrace = 200 * time.Millisecond
 

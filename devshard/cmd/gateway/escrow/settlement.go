@@ -207,7 +207,8 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 		return chain.SettleEscrowResult{}, ErrDevshardBusy
 	}
 
-	if ended := m.endedOnChain(ctx, record); ended != nil {
+	onChain, chainAnswered, ended := m.endedOnChain(ctx, record)
+	if ended != nil {
 		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ended)
 	}
 
@@ -231,8 +232,36 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 	recordHash := func(txHash string) error {
 		return m.store.WithRetry(ctx, func() error { return m.store.SetDevshardSettleTxHash(ctx, record.EscrowID, txHash) })
 	}
+
+	// Screen the settlement against the chain's own signature rule before spending a fee. The chain rejects a settle deterministically when a slot signature recovers to the wrong address or the payload cannot reach quorum, and re-broadcasting that payload only burns the fee again. Drop the signatures the chain would refuse; if what remains still meets quorum, send only those; if it does not, keep the escrow parked rather than broadcast a guaranteed rejection. The slots screened against are the escrow's real ones, already read by the endedOnChain lookup above: slots never change once an escrow exists, so reusing that answer costs no extra round trip. When the chain did not answer, or answered with an escrow carrying no slots, there is nothing to screen against and the settlement goes out as built, exactly as before the pre-check existed; the chain's own quorum check still refuses a payload it cannot verify, and the TxFailureError backstop below stops re-broadcasting what it refused deterministically. See README.md, "Settlement and retirement".
+	if chainAnswered && len(onChain.Slots) > 0 {
+		screen, screenErr := screenSlotSigs(ctx, input, onChain.Slots, settlementSigVerifier, m.tx.WarmKeyGrantees)
+		if screenErr != nil {
+			// A grant lookup failed: transient. Broadcast nothing and record no fingerprint, so the next tick retries once the chain's answer is readable again.
+			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, screenErr)
+		}
+		if screen.belowQuorum() {
+			if m.unsignableNarrated.markChanged(record.EscrowID, settlementFingerprint(input)) {
+				m.narrator.SettlementUnsignable(record.EscrowID, input.Nonce, fmt.Sprintf("%d of %d slot signatures verify on chain; quorum needs %d", len(screen.kept), len(input.SlotSigs), screen.quorum))
+			}
+			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
+		}
+		input.SlotSigs = screen.kept
+	}
+	// The fingerprint identifies the payload about to be broadcast, after filtering: the chain's refusal of an earlier, byte-identical payload is what stops the re-broadcast.
+	fingerprint := settlementFingerprint(input)
+	if m.chainRefused.matches(record.EscrowID, fingerprint) {
+		// The chain already refused this exact payload with a deterministic signature error; re-broadcasting it would only burn the fee again.
+		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
+	}
+
 	result, err := m.tx.SettleEscrow(ctx, signer, input, recordHash)
 	if err != nil {
+		var txFail *chain.TxFailureError
+		if errors.As(err, &txFail) && isDeterministicSignatureRejection(txFail.RawLog) {
+			// Remember the refused payload so the next tick does not re-broadcast it; a transient refusal is not recorded and keeps retrying.
+			m.chainRefused.remember(record.EscrowID, fingerprint)
+		}
 		failure := fmt.Errorf("settling escrow %s: %w", record.EscrowID, err)
 		if errors.Is(err, chain.ErrTxRejected) {
 			return chain.SettleEscrowResult{}, errors.Join(failure, m.clearSettleTxHash(ctx, record.EscrowID))
@@ -272,17 +301,17 @@ func (m *Manager) sweepBeforeFinalize(ctx context.Context, escrowID string, forc
 	return nil
 }
 
-// endedOnChain fails open: only the chain answering that the escrow is already settled, or absent once its epoch can have been pruned, counts. See escrows.md, "An escrow the chain has pruned".
-func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) error {
+// endedOnChain fails open: only the chain answering that the escrow is already settled, or absent once its epoch can have been pruned, counts. It also hands back the chain's view of the escrow and whether the chain answered at all, so the settlement pre-check can screen slot signatures against the escrow's real slots without a second lookup. See escrows.md, "An escrow the chain has pruned".
+func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) (chain.EscrowInfo, bool, error) {
 	onChain, found, err := m.tx.GetEscrow(ctx, record.EscrowID)
 	answered := err == nil
 	switch {
 	case answered && !found && m.prunableOnChain(record):
-		return ErrEscrowPruned
+		return chain.EscrowInfo{}, false, ErrEscrowPruned
 	case answered && onChain.Settled:
-		return ErrEscrowSettledOnChain
+		return chain.EscrowInfo{}, false, ErrEscrowSettledOnChain
 	}
-	return nil
+	return onChain, answered, nil
 }
 
 func nothingLeftToSettle(err error) bool {
@@ -377,6 +406,8 @@ func (m *Manager) deleteSettled(ctx context.Context, escrowID string) error {
 		return fmt.Errorf("deleting settled escrow %s: %w", escrowID, err)
 	}
 	m.settling.sweepRetries.forget(escrowID)
+	m.unsignableNarrated.forget(escrowID)
+	m.chainRefused.forget(escrowID)
 	m.narrator.SettledRecordDropped(escrowID)
 	return nil
 }

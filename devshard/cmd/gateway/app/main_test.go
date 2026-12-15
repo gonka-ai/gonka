@@ -127,6 +127,10 @@ func (chainWithoutADial) Escrow(context.Context, uint64) (chain.EscrowInfo, bool
 	return chain.EscrowInfo{}, false, errNoChainDialed
 }
 
+func (chainWithoutADial) WarmKeyGrantees(context.Context, string) ([]string, error) {
+	return nil, errNoChainDialed
+}
+
 func sessionsReading(records devshardLookup, storageDir string, reader chain.Reader) sessionSources {
 	return func(config.Chain, config.HeightSync, string, *transport.PeerRPCAdoption, user.StepTimer) (chainSources, error) {
 		return chainSources{

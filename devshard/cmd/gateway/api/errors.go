@@ -209,7 +209,7 @@ func statusForError(err error) int {
 		return http.StatusGone
 	case errors.Is(err, chain.ErrWalletUnderfunded):
 		return http.StatusPaymentRequired
-	case errors.Is(err, escrow.ErrDevshardBusy), errors.Is(err, escrow.ErrSettlementInFlight),
+	case errors.Is(err, escrow.ErrDevshardBusy), errors.Is(err, escrow.ErrSettlementInFlight), errors.Is(err, escrow.ErrSettlementUnsignable),
 		errors.Is(err, ErrDevshardExists), errors.Is(err, registry.ErrDraining):
 		return http.StatusConflict
 	}

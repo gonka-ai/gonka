@@ -60,6 +60,14 @@ func (j *Journal) SettlementUnverifiable(escrowID string, nonce uint64, unverifi
 	})
 }
 
+// SettlementUnsignable renders a settlement the gateway will not broadcast: its valid slot signatures fall short of the chain's quorum, or the chain already refused this exact payload. The gateway keeps the escrow parked rather than spend a fee rebroadcasting what the chain rejects deterministically.
+func (j *Journal) SettlementUnsignable(escrowID string, nonce uint64, reason string) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Warn("settlement not broadcast: slot signatures will not verify on chain",
+			logkey.Escrow, escrowID, logkey.Nonce, nonce, logkey.Reason, reason)
+	})
+}
+
 // EscrowUnservable renders a stored devshard boot marks inactive because the chain or the environment cannot serve it.
 func (j *Journal) EscrowUnservable(escrowID string, err error) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {

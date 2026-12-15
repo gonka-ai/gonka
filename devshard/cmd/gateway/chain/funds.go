@@ -140,8 +140,8 @@ func (c *TxClient) underfundedAfterFailure(ctx context.Context, creator string, 
 
 // lacksFunds reports a failed create the wallet could not pay for: a committed failure with the SDK's insufficient-funds code, or any failure whose text says so. See README.md, "Funds reservation".
 func lacksFunds(failure error) bool {
-	var failed *txFailedError
-	if errors.As(failure, &failed) && failed.result.Codespace == sdkerrors.ErrInsufficientFunds.Codespace() && failed.result.Code == sdkerrors.ErrInsufficientFunds.ABCICode() {
+	var failed *TxFailureError
+	if errors.As(failure, &failed) && failed.Codespace == sdkerrors.ErrInsufficientFunds.Codespace() && failed.Code == sdkerrors.ErrInsufficientFunds.ABCICode() {
 		return true
 	}
 	return strings.Contains(strings.ToLower(failure.Error()), insufficientFundsText)

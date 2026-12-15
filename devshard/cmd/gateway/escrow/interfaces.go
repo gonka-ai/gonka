@@ -18,6 +18,8 @@ type escrowTxClient interface {
 	TxCommitted(ctx context.Context, txHash string) (bool, error)
 	GetTxEscrowID(ctx context.Context, txHash string) (escrowID uint64, found bool, err error)
 	GetEscrow(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
+	// WarmKeyGrantees reads a validator's live warm-key grantees so the settlement pre-check can tell a warm-key signature the chain would still accept from one it would reject. See README.md, "Settlement and retirement".
+	WarmKeyGrantees(ctx context.Context, granter string) ([]string, error)
 }
 
 // Satisfied by *chain.TxClient; it turns on everything that reads chain epochs. See README.md, "Chain epochs and amounts".
@@ -122,6 +124,7 @@ type lifecycleNarrator interface {
 	EscrowParked(escrowID string)
 	EscrowSettled(escrowID, model, txHash, settler string)
 	SettlementReconciled(escrowID, txHash string)
+	SettlementUnsignable(escrowID string, nonce uint64, reason string)
 	SettledRecordDropped(escrowID string)
 	EscrowTickFailed(err error)
 	TimeoutsSwept(due, applied, failed int)
