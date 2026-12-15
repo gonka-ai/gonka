@@ -48,6 +48,24 @@ func TestDecryptKeyringShortMACValidReturnsError(t *testing.T) {
 	})
 }
 
+// panickingDecryptKeyring stands in for a keyring whose ECIES decrypt panics
+// on a malformed ciphertext, as older cosmos-sdk builds did.
+type panickingDecryptKeyring struct{ keyring.Keyring }
+
+func (panickingDecryptKeyring) Decrypt(string, []byte, []byte, []byte) ([]byte, error) {
+	panic("malformed ciphertext")
+}
+
+func TestDecryptKeyringRecoversDecryptPanic(t *testing.T) {
+	var plaintext []byte
+	var decErr error
+	require.NotPanics(t, func() {
+		plaintext, decErr = decryptKeyring(panickingDecryptKeyring{}, "any", []byte{0x04})
+	})
+	require.Nil(t, plaintext)
+	require.ErrorContains(t, decErr, "ecies decrypt panic: malformed ciphertext")
+}
+
 func encryptUndersizedMACValidForTest(secp256k1PubKeyBytes []byte) ([]byte, error) {
 	return encryptUndersizedMACValidForTestWithReader(secp256k1PubKeyBytes, rand.Reader)
 }
