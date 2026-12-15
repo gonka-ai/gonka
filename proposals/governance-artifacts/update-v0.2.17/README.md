@@ -140,6 +140,17 @@ v0.2.16-post4 and v0.2.16-post5 were patch releases distributed to hosts ahead o
 - @zpoken
 - @zxc0zxc0zxc
 
-## Bounty
+## Proposed Bounties
 
-[To be published soon]
+Total: 59,322 USDT from community-sale funds.
+
+This is the list of bounties proposed alongside the v0.2.17 upgrade. The payout is not part of this upgrade and will be put to a separate governance vote. The bounties cover the review of HackerOne reports, the final stage of the Decode PoC project, and the security and design review of the inference chain changes.
+
+| Bounty | GitHub | Amount (USDT) | Explanation | Address |
+| --- | --- | ---: | --- | --- |
+| HackerOne review and fixes | @zpoken | 25,725 | Covering the work after proposal [#113](https://gonka.gg/network/proposals/113): reviewing approximately 360 HackerOne reports from September 29 to December 7, preparing fixes, and reviewing other contributors' pull requests. | `gonka1s8zggm642e3kncy48c7vxwmeclt2wxyyd8qtdt` |
+| Security audit and design review | @shd | 15,297 | Significant help in security audit and design review, and review with important issue findings of the proposals for inference chain design changes currently held in GitHub security advisories. Period: 16 September to 8 December 2026. | `gonka1p2hjjf63dqhpf5qmyaaq6u73zrzsrf3ra3qxk2` |
+| Decode PoC, final stage | @axeltec-gonka | 12,000 | Final piece of the Decode PoC project (the original proposal [#1135](https://github.com/gonka-ai/gonka/issues/1135) published in April 2026) covering the vLLM port, test suite and on-chain integration by Iliya Slavutin at Axel-T @axeltec-gonka together with @vbgd0 ([#1871](https://github.com/gonka-ai/gonka/pull/1871), [#2086](https://github.com/gonka-ai/gonka/pull/2086), [#2138](https://github.com/gonka-ai/gonka/pull/2138), [#2063](https://github.com/gonka-ai/gonka/pull/2063)). Previous parts of this project executed by Axel-T and kaitaku.ai were covered in earlier proposals. | `gonka1yhdhp4vwsvdsplv4acksntx0zxh8saueq6lj9m` |
+| Decode PoC validation and review | @fedor-konovalenko (MIL team) | 4,800 | Independent validation of decode PoC thresholds and cross-hardware noise (A100 vs H100) on four models, with reproducible scripts and raw artifacts; a seven-point review of the inference validation method on [vllm#119](https://github.com/gonka-ai/vllm/pull/119#issuecomment-7283225732) (structural-token budget, entropy dependence, prefill-side substitutions, MoE pruning, accumulation across inferences, validator honesty, undefined request parameters); and advisory input on devshard v6.1. | `gonka1m96zrcwsw0wrzw20mxala4gp8r6lju2ewtjd62` |
+| Upgrade and HackerOne review | @x0152 | 1,000 | Targeted review of individual pull requests on the v0.2.17 branch during release preparation, and review of HackerOne reports. | `gonka18enyz7h6hh5zjveee5wnhkhrcexamfz0zdxxqe` |
+| QA | @ismail-akh | 500 | Tested v0.2.17 host onboarding and IBC transfers between Gonka and Injective testnets, identified issues, and improved onboarding documentation. | `gonka1r7le8nxnfppauu7ysxcnry8ycg69hvkdhp442p` |
