@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	commonchain "common/chain"
 	"common/httpguard"
 	"common/observability"
 
@@ -152,6 +153,7 @@ type gateway struct {
 	hostPings    *hostping.Pinger
 	heights      *heights.Oracle
 	governance   *runtimeParams
+	chain        *commonchain.Client
 	hosts        HostDirectory
 
 	builders     int
@@ -202,6 +204,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	defer func() {
 		if !built {
 			_ = events.Close()
+			_ = sources.Chain.Close()
 		}
 	}()
 	txClient, err := chain.NewTxClient(chain.Config{
@@ -456,6 +459,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		hostPings:    hostping.New(configuration.HostPing, escrows, metrics.NewHostPingRecorder(telemetry)),
 		heights:      sources.Heights,
 		governance:   sources.Governance,
+		chain:        sources.Chain,
 		hosts:        sources.Hosts,
 		builders:     boot.builders,
 		devshardWork: devshardWork,

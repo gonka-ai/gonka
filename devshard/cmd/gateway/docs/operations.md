@@ -329,7 +329,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 
 ## Shutdown
 
-`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then thirteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
+`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then fourteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
 
 | # | Step | Why here |
 | --- | --- | --- |
@@ -346,6 +346,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | 11 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |
 | 12 | store | every step above may still write to it |
 | 13 | public API connections | every step above can still reach it; closing earlier just forces a re-dial |
+| 14 | chain connection | every step above can still reach the chain; it is the gRPC connection the gateway dialed for chain reads and transactions, plus the idle HTTP connections of the RPC query fallback |
 
 `stopAll` runs every step **even after one fails**, except a step marked `needsQuiesced` (step 7): if anything above it failed, work may still be running, so closing the sessions would pull storage out from under it. That step is skipped and the skip is reported. A stream cancelled in step 1 hands its race off to keep running and step 2 waits for it, so a host still generating when the grace period left to step 2 runs out makes that drain overrun and step 7 is skipped (`TestShutdownSkipsEscrowSessionsWhenADrainOverran`).
 
