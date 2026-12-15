@@ -4,6 +4,56 @@ The presets are in `deploy/join/`. Choose one for your model, GPUs, and PoC
 scheme. Changing a preset requires an MLNode restart. Set the environment
 variables below in the `.env` used by `deploy/join/docker-compose.mlnode.yml`.
 
+## Check GPU access after a host reload
+
+On some hosts with systemd-managed cgroups, a host `systemctl daemon-reload`
+can revoke GPU access for new processes inside an existing container. A running
+vLLM may keep serving until the next model switch. From `deploy/join`, check
+that a fresh process lists all expected GPUs after a reload and before a redeploy:
+
+```sh
+docker compose -f docker-compose.mlnode.yml exec -T mlnode-308 nvidia-smi -L
+```
+
+Use the same Compose project name and files as at startup. If NVML reports
+`Unknown Error` but the host still sees its GPUs, recreate the affected MLNode
+during a maintenance window and repeat the check. See
+[NVIDIA's troubleshooting guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/troubleshooting.html).
+
+### Optional CDI deployment
+
+For a single MLNode using **all GPUs**, use Docker's native CDI device support
+to make the devices part of the container configuration. Verify that
+[Docker Engine has CDI enabled](https://docs.docker.com/reference/cli/dockerd/#configure-cdi-devices),
+`nvidia-ctk cdi list` includes `nvidia.com/gpu=all`, and Compose supports
+[`!reset`](https://docs.docker.com/reference/compose-file/merge/#reset-value).
+Avoid mixing CDI with the [legacy NVIDIA hook](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html).
+Hosts sharing GPUs across nodes must select their assigned CDI devices instead of `all`.
+
+Append `-f docker-compose.mlnode-cdi.yml` **after** the MLNode file on every
+Compose invocation. For example, on a standalone MLNode host:
+
+```sh
+docker compose -f docker-compose.mlnode.yml -f docker-compose.mlnode-cdi.yml config
+```
+
+Check that `mlnode-308` has the CDI device and no `driver: nvidia` reservation.
+In a maintenance window, use the same files with `up -d --force-recreate mlnode-308`
+and then `exec -T mlnode-308 nvidia-smi -L`. To roll back, recreate with the
+original files.
+
+### GPU health
+
+MLNode images containing the GPU watcher check NVML in a fresh process every
+60 seconds. After three consecutive GPU access failures, the management
+`/health` and `/livez` endpoints return HTTP 503 with `gpu.available=false`
+(after the five-second cache expires). `/readyz` still reflects serving readiness.
+If a previous probe succeeded, the watcher exits once all services are stopped
+so Compose can restart the container. It does not interrupt active inference,
+PoC or training. A new inference start requested while a restart is pending
+returns HTTP 503. Retry after the container restarts. If access never worked, check the host and device configuration.
+The Compose override alone does not upgrade an older MLNode image.
+
 ## MiniMax PREFILL preset
 
 MiniMax-M2.7 `prefill-max` requires:
