@@ -1,17 +1,46 @@
-from fastapi import FastAPI
+import asyncio
+import os
+import subprocess
 from typing import List
 
-from common.manager import IManager
+from fastapi import FastAPI
 
-import asyncio
-import sys
-import os
-
+from api.gpu.probe import check_gpu_access
 from common.logger import create_logger
+from common.manager import IManager, ManagerState
 
 logger = create_logger(__name__)
 
 MAX_UNHEALTHY_COUNT = 3
+
+
+async def watch_gpu_access(app: FastAPI, interval: int = 60):
+    """Monitor new processes separately from the two-second manager checks."""
+    seen_access = False
+    failures = 0
+    while True:
+        try:
+            accessible = await asyncio.to_thread(check_gpu_access)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Could not run GPU access probe: %s", exc)
+            # An inconclusive probe neither confirms loss nor proves recovery.
+            failures = 0
+        else:
+            if accessible:
+                if failures or app.state.gpu_access_lost:
+                    logger.info("GPU access restored for new processes")
+                seen_access = True
+                failures = 0
+                app.state.gpu_access_lost = False
+                app.state.gpu_restart_pending = False
+            else:
+                failures += 1
+                logger.error("New process cannot access GPUs via NVML (failure %d)", failures)
+                if failures >= MAX_UNHEALTHY_COUNT:
+                    app.state.gpu_access_lost = True
+                    # Avoid a restart loop on a host that never had access.
+                    app.state.gpu_restart_pending = seen_access
+        await asyncio.sleep(interval)
 
 
 async def watch_managers(
@@ -23,6 +52,17 @@ async def watch_managers(
     
     while True:
         await asyncio.sleep(interval)
+        # A live vLLM may still serve inference and PoC with its open handles.
+        # Let Docker restore device access only once all services have stopped.
+        if (
+            app is not None
+            and app.state.gpu_restart_pending
+            and not app.state.inference_manager.is_starting()
+            and all(m.get_state() == ManagerState.STOPPED for m in managers)
+        ):
+            logger.critical("Lost GPU access while MLNode was running. Restarting idle node.")
+            os._exit(1)
+
         for manager in managers:
             if not await asyncio.to_thread(manager.is_healthy):
                 unhealthy_counts[manager] += 1
