@@ -63,8 +63,8 @@ func (u *unansweredTransport) Escrow(ctx context.Context, _ uint64) (chain.Escro
 	return chain.EscrowInfo{}, false, u.neverAnswer(ctx)
 }
 
-func (u *unansweredTransport) WarmKeyGrantees(ctx context.Context, _ string) ([]string, error) {
-	return nil, u.neverAnswer(ctx)
+func (u *unansweredTransport) WarmKeyGranted(ctx context.Context, _, _ string) (bool, error) {
+	return false, u.neverAnswer(ctx)
 }
 
 type signallingSweeper struct {

@@ -19,15 +19,15 @@ import (
 
 // fakeTxClient stubs escrowTxClient.
 type fakeTxClient struct {
-	createEscrowFn    func(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error)
-	getTxEscrowIDFn   func(ctx context.Context, txHash string) (uint64, bool, error)
-	settleEscrowFn    func(ctx context.Context, signer *signing.Secp256k1Signer, input chain.SettlementInput) (chain.SettleEscrowResult, error)
-	getEscrowFn       func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
-	warmKeyGranteesFn func(ctx context.Context, granter string) ([]string, error)
-	txCommittedFn     func(txHash string) (bool, error)
-	settleTxHash      string
-	createCalls       int
-	calls             *callLog
+	createEscrowFn   func(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error)
+	getTxEscrowIDFn  func(ctx context.Context, txHash string) (uint64, bool, error)
+	settleEscrowFn   func(ctx context.Context, signer *signing.Secp256k1Signer, input chain.SettlementInput) (chain.SettleEscrowResult, error)
+	getEscrowFn      func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
+	warmKeyGrantedFn func(ctx context.Context, granter, grantee string) (bool, error)
+	txCommittedFn    func(txHash string) (bool, error)
+	settleTxHash     string
+	createCalls      int
+	calls            *callLog
 }
 
 func (f *fakeTxClient) CreateEscrow(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error) {
@@ -75,14 +75,14 @@ func (f *fakeTxClient) GetEscrow(ctx context.Context, escrowID string) (chain.Es
 	return chain.EscrowInfo{}, false, errors.New("fakeTxClient: GetEscrow not stubbed")
 }
 
-func (f *fakeTxClient) WarmKeyGrantees(ctx context.Context, granter string) ([]string, error) {
+func (f *fakeTxClient) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
 	if f.calls != nil {
-		f.calls.record("WarmKeyGrantees")
+		f.calls.record("WarmKeyGranted")
 	}
-	if f.warmKeyGranteesFn != nil {
-		return f.warmKeyGranteesFn(ctx, granter)
+	if f.warmKeyGrantedFn != nil {
+		return f.warmKeyGrantedFn(ctx, granter, grantee)
 	}
-	return nil, errors.New("fakeTxClient: WarmKeyGrantees not stubbed")
+	return false, errors.New("fakeTxClient: WarmKeyGranted not stubbed")
 }
 
 // fakeStore stubs escrowStore in memory.

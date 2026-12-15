@@ -26,7 +26,7 @@ const (
 	operationBroadcastCreate chainOperation = "broadcast_create"
 	operationBroadcastSettle chainOperation = "broadcast_settle"
 	operationEscrowLookup    chainOperation = "escrow_lookup"
-	operationWarmKeyGrantees chainOperation = "warm_key_grantees"
+	operationWarmKeyGrant    chainOperation = "warm_key_grant"
 )
 
 const (
@@ -223,14 +223,14 @@ func (c *fakeChain) Escrow(_ context.Context, escrowID uint64) (chain.EscrowInfo
 	return chain.EscrowInfo{EscrowID: strconv.FormatUint(escrowID, 10), Balance: record.amount, EpochIndex: record.epochIndex}, true, nil
 }
 
-// WarmKeyGrantees answers the settlement pre-check's grant reads. Scenario escrows carry no warm-key grants, so the answer is empty; the failure scripting still applies so a scenario can exercise a chain whose grant reads are down.
-func (c *fakeChain) WarmKeyGrantees(_ context.Context, _ string) ([]string, error) {
+// WarmKeyGranted answers the settlement pre-check's grant queries. Scenario escrows carry no warm-key grants, so the answer is false; the failure scripting still applies so a scenario can exercise a chain whose grant reads are down.
+func (c *fakeChain) WarmKeyGranted(_ context.Context, _, _ string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lookupsDown || c.takeLocked(c.failures, operationWarmKeyGrantees) {
-		return nil, errFakeChainScripted
+	if c.lookupsDown || c.takeLocked(c.failures, operationWarmKeyGrant) {
+		return false, errFakeChainScripted
 	}
-	return nil, nil
+	return false, nil
 }
 
 func (c *fakeChain) fundEscrow(creator, model string, amount uint64) uint64 {

@@ -235,13 +235,20 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 
 	// Screen the settlement against the chain's own signature rule before spending a fee. The chain rejects a settle deterministically when a slot signature recovers to the wrong address or the payload cannot reach quorum, and re-broadcasting that payload only burns the fee again. Drop the signatures the chain would refuse; if what remains still meets quorum, send only those; if it does not, keep the escrow parked rather than broadcast a guaranteed rejection. The slots screened against are the escrow's real ones, already read by the endedOnChain lookup above: slots never change once an escrow exists, so reusing that answer costs no extra round trip. When the chain did not answer, or answered with an escrow carrying no slots, there is nothing to screen against and the settlement goes out as built, exactly as before the pre-check existed; the chain's own quorum check still refuses a payload it cannot verify, and the TxFailureError backstop below stops re-broadcasting what it refused deterministically. See README.md, "Settlement and retirement".
 	if chainAnswered && len(onChain.Slots) > 0 {
-		screen, screenErr := screenSlotSigs(ctx, input, onChain.Slots, settlementSigVerifier, m.tx.WarmKeyGrantees)
+		builtFingerprint := settlementFingerprint(input)
+		screen, screenErr := screenSlotSigs(ctx, input, onChain.Slots, settlementSigVerifier, m.tx.WarmKeyGranted)
 		if screenErr != nil {
-			// A grant lookup failed: transient. Broadcast nothing and record no fingerprint, so the next tick retries once the chain's answer is readable again.
+			// Only the signature content's proto marshal can fail here, and that is a bug in this process, not a chain state: broadcast nothing and let the tick retry.
 			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, screenErr)
 		}
+		// One log line per dropped signature, once per built payload: a parked escrow re-screens the same payload every tick, and the same drops are not new news every time.
+		if m.dropsNarrated.markChanged(record.EscrowID, builtFingerprint) {
+			for _, drop := range screen.dropped {
+				m.narrator.SettlementSignatureDropped(record.EscrowID, drop.Slot, drop.Recovered, drop.Expected, drop.Reason)
+			}
+		}
 		if screen.belowQuorum() {
-			if m.unsignableNarrated.markChanged(record.EscrowID, settlementFingerprint(input)) {
+			if m.unsignableNarrated.markChanged(record.EscrowID, builtFingerprint) {
 				m.narrator.SettlementUnsignable(record.EscrowID, input.Nonce, fmt.Sprintf("%d of %d slot signatures verify on chain; quorum needs %d", len(screen.kept), len(input.SlotSigs), screen.quorum))
 			}
 			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
@@ -250,8 +257,13 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 	}
 	// The fingerprint identifies the payload about to be broadcast, after filtering: the chain's refusal of an earlier, byte-identical payload is what stops the re-broadcast.
 	fingerprint := settlementFingerprint(input)
+	// A payload the signatures no longer produce must not inherit an earlier payload's refusal: clear the remembered refusal unless this exact payload is the one the chain refused.
+	m.chainRefused.clearUnless(record.EscrowID, fingerprint)
 	if m.chainRefused.matches(record.EscrowID, fingerprint) {
-		// The chain already refused this exact payload with a deterministic signature error; re-broadcasting it would only burn the fee again.
+		// The chain already refused this exact payload with a deterministic signature error; re-broadcasting it would only burn the fee again. Narrate once that the gateway has stopped retrying it, so a parked escrow is not silent about why it is not settling.
+		if m.chainRefusedNarrated.markChanged(record.EscrowID, fingerprint) {
+			m.narrator.SettlementUnsignable(record.EscrowID, input.Nonce, "chain refused this settlement payload; not re-broadcasting until signatures change")
+		}
 		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
 	}
 
@@ -407,7 +419,9 @@ func (m *Manager) deleteSettled(ctx context.Context, escrowID string) error {
 	}
 	m.settling.sweepRetries.forget(escrowID)
 	m.unsignableNarrated.forget(escrowID)
+	m.dropsNarrated.forget(escrowID)
 	m.chainRefused.forget(escrowID)
+	m.chainRefusedNarrated.forget(escrowID)
 	m.narrator.SettledRecordDropped(escrowID)
 	return nil
 }

@@ -130,6 +130,10 @@ func (n *recordingLifecycleNarrator) SettlementUnsignable(escrowID string, nonce
 	n.note("unsignable %s nonce %d: %s", escrowID, nonce, reason)
 }
 
+func (n *recordingLifecycleNarrator) SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string) {
+	n.note("dropped slot %d of %s: recovered %s expected %s: %s", slot, escrowID, recovered, expected, reason)
+}
+
 func (n *recordingLifecycleNarrator) SettledRecordDropped(escrowID string) {
 	n.note("record dropped %s", escrowID)
 }

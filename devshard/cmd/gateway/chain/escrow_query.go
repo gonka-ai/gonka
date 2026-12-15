@@ -28,7 +28,7 @@ func (c *TxClient) GetEscrow(ctx context.Context, escrowID string) (EscrowInfo, 
 	return c.transport.Escrow(ctx, numericID)
 }
 
-// WarmKeyGrantees reads the validator's current warm-key grantees from the chain, uncached. See README.md, "The gRPC transport".
-func (c *TxClient) WarmKeyGrantees(ctx context.Context, granter string) ([]string, error) {
-	return c.transport.WarmKeyGrantees(ctx, strings.TrimSpace(granter))
+// WarmKeyGranted reports whether the granter holds a live warm-key grant delegating to the grantee, read from the chain uncached. See README.md, "The gRPC transport".
+func (c *TxClient) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
+	return c.transport.WarmKeyGranted(ctx, strings.TrimSpace(granter), strings.TrimSpace(grantee))
 }

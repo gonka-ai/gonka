@@ -161,6 +161,9 @@ func everyProducer() map[string]func(events *Journal) {
 		"SettlementUnsignable": func(events *Journal) {
 			events.SettlementUnsignable("5", 9, "2 of 3 slot signatures verify on chain; quorum needs 3")
 		},
+		"SettlementSignatureDropped": func(events *Journal) {
+			events.SettlementSignatureDropped("5", 3, "gonka1recovered", "gonka1expected", "no live warm-key grant")
+		},
 		"EscrowUnservable": func(events *Journal) { events.EscrowUnservable("gone", failure) },
 		"EscrowUnopened":   func(events *Journal) { events.EscrowUnopened("stalled", failure) },
 		"EscrowCreated":    func(events *Journal) { events.EscrowCreated("42", "qwen", "temp", "bridge", 7, "TX") },

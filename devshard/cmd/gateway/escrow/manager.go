@@ -58,12 +58,14 @@ type Manager struct {
 	belowFloorNarrated  markSet
 	unresolvedNarrated  markSet
 	reserveTaken        markSet
-	// unsignableNarrated remembers, per escrow, the last below-quorum settlement payload it narrated, so a payload the chain cannot be given is narrated once rather than every tick. chainRefused remembers the last payload the chain refused with a deterministic signature error, so the gateway does not re-broadcast it and burn a fee again. See README.md, "Settlement and retirement".
-	unsignableNarrated fingerprintMemo
-	chainRefused       fingerprintMemo
-	moneyShort         requestMarks
-	deadlines          deadlineWatch
-	wakeup             chan struct{}
+	// unsignableNarrated remembers, per escrow, the last below-quorum settlement payload it narrated, so a payload the chain cannot be given is narrated once rather than every tick; dropsNarrated remembers the last built payload whose dropped slot signatures it logged, for the same reason. chainRefused remembers the last payload the chain refused with a deterministic signature error, so the gateway does not re-broadcast it and burn a fee again; chainRefusedNarrated remembers the last refused payload whose stop-retrying it narrated, so a parked escrow says it once and stays quiet. See README.md, "Settlement and retirement".
+	unsignableNarrated   fingerprintMemo
+	dropsNarrated        fingerprintMemo
+	chainRefused         fingerprintMemo
+	chainRefusedNarrated fingerprintMemo
+	moneyShort           requestMarks
+	deadlines            deadlineWatch
+	wakeup               chan struct{}
 
 	timeoutSweeper TimeoutSweeper
 	sweepRecorder  SweepRecorder

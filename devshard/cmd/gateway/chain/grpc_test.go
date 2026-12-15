@@ -2,7 +2,17 @@ package chain
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
+
+	commonchain "common/chain"
+	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
+	gogoany "github.com/cosmos/gogoproto/types/any"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Test flow:
@@ -48,5 +58,102 @@ func TestMaxModelLenIsReadFromTheModelsVLLMArguments(t *testing.T) {
 				t.Fatalf("maxModelLenOf(%q) = %d, want %d", testCase.args, got, testCase.want)
 			}
 		})
+	}
+}
+
+// grantDouble is a grpc.ClientConnInterface that answers exactly one RPC -- authz's Grants -- and fails any other, so a test can prove which question the gateway asked the chain and with which fields. It dials nothing and spawns nothing.
+type grantDouble struct {
+	mu       sync.Mutex
+	methods  []string
+	requests []*authztypes.QueryGrantsRequest
+	grants   []*authztypes.Grant
+}
+
+func (d *grantDouble) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	d.mu.Lock()
+	d.methods = append(d.methods, method)
+	d.mu.Unlock()
+	if method != "/cosmos.authz.v1beta1.Query/Grants" {
+		return status.Error(codes.Unimplemented, "the gateway asked something other than the chain's own Grants query: "+method)
+	}
+	request, ok := args.(*authztypes.QueryGrantsRequest)
+	if !ok {
+		return status.Errorf(codes.Internal, "Grants args are %T, want *QueryGrantsRequest", args)
+	}
+	d.mu.Lock()
+	d.requests = append(d.requests, request)
+	grants := d.grants
+	d.mu.Unlock()
+	response, ok := reply.(*authztypes.QueryGrantsResponse)
+	if !ok {
+		return status.Errorf(codes.Internal, "Grants reply is %T, want *QueryGrantsResponse", reply)
+	}
+	*response = authztypes.QueryGrantsResponse{Grants: grants}
+	return nil
+}
+
+// NewStream fails every stream: the warm key grant check is a unary query, so a stream would mean the gateway went somewhere else entirely.
+func (d *grantDouble) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, status.Error(codes.Unimplemented, "the warm key grant check is a unary query, never a stream")
+}
+
+func (d *grantDouble) recorded() ([]string, []*authztypes.QueryGrantsRequest) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	methods := make([]string, len(d.methods))
+	copy(methods, d.methods)
+	requests := make([]*authztypes.QueryGrantsRequest, len(d.requests))
+	copy(requests, d.requests)
+	return methods, requests
+}
+
+// Test flow:
+//  1. Build a GRPCChain over a connection double that answers only authz's Grants, with one grant whose expiration has passed -- the kind inference's GranteesByMessageType would filter out (it skips expired grants and grantees with no account) but the chain's own Grants query, which HasWarmKeyGrant reads, still returns.
+//  2. Call WarmKeyGranted, then empty the double's grants and call it again.
+//  3. Assert the first call reports true -- a grant the old GranteesByMessageType reading would have hidden is one the chain still accepts -- and the second reports false once the chain returns nothing.
+//  4. Assert both calls went to exactly the Grants RPC with the (granter, grantee, warm-key marker) triple the chain's HasWarmKeyGrant itself queries, and that no other RPC was asked.
+func TestWarmKeyGrantedAsksTheChainItsOwnGrantsQuestion(t *testing.T) {
+	expired := time.Now().Add(-time.Hour)
+	double := &grantDouble{grants: []*authztypes.Grant{{
+		Authorization: &gogoany.Any{TypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL},
+		Expiration:    &expired, // Expired grants are what GranteesByMessageType hides and authz Grants still returns.
+	}}}
+	grpcChain := NewGRPCChain(commonchain.NewFromConn(double), "test-chain")
+
+	granted, err := grpcChain.WarmKeyGranted(context.Background(), "gonka1owner", "gonka1warm")
+	if err != nil {
+		t.Fatalf("WarmKeyGranted: %v", err)
+	}
+	if !granted {
+		t.Fatal("WarmKeyGranted = false, want true: the chain's Grants returned a grant the old reading would have hidden")
+	}
+
+	double.mu.Lock()
+	double.grants = nil
+	double.mu.Unlock()
+	granted, err = grpcChain.WarmKeyGranted(context.Background(), "gonka1owner", "gonka1warm")
+	if err != nil {
+		t.Fatalf("WarmKeyGranted with no grants: %v", err)
+	}
+	if granted {
+		t.Fatal("WarmKeyGranted = true, want false: the chain's Grants returned nothing")
+	}
+
+	methods, requests := double.recorded()
+	if len(methods) != 2 {
+		t.Fatalf("asked %d RPCs, want 2 (one per WarmKeyGranted call), all to authz Grants: %v", len(methods), methods)
+	}
+	for i, method := range methods {
+		if method != "/cosmos.authz.v1beta1.Query/Grants" {
+			t.Fatalf("RPC %d was %s, want the chain's own Grants query: the pre-check must ask the chain's question, not a stricter reading of it", i, method)
+		}
+	}
+	for i, request := range requests {
+		if request.Granter != "gonka1owner" || request.Grantee != "gonka1warm" {
+			t.Errorf("grant query %d = (%q, %q), want (gonka1owner, gonka1warm)", i, request.Granter, request.Grantee)
+		}
+		if request.MsgTypeUrl != inferencetypes.WarmKeyGrantMarkerTypeURL {
+			t.Errorf("grant query %d msg type = %q, want the warm-key marker %q", i, request.MsgTypeUrl, inferencetypes.WarmKeyGrantMarkerTypeURL)
+		}
 	}
 }

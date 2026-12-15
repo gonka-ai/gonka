@@ -20,7 +20,7 @@ import (
 	"devshard/types"
 )
 
-// ErrSettlementUnsignable means the gateway will not broadcast this settlement: after dropping the slot signatures the chain would deterministically reject, the signatures that remain fall short of the chain's quorum, or the chain already refused this exact payload. The escrow stays parked rather than spend a fee on a rejection a retry cannot change; a freshly signed payload, or a warm-key grant restored on chain, settles it on a later tick. It is a deferred outcome, not a failure -- deferredRetire reports it as "not yet". See README.md, "Settlement and retirement".
+// ErrSettlementUnsignable means the gateway will not broadcast this settlement: after dropping the slot signatures the chain would deterministically reject, the signatures that remain fall short of the chain's quorum, or the chain already refused this exact payload. The escrow stays parked rather than spend a fee on a rejection a retry cannot change. A below-quorum payload broadcasts again on a later tick once its signatures change or a warm-key grant is restored on chain; a payload the chain already refused is not revived by a restored grant, because the rebuilt payload would be byte-for-byte the one it refused -- it waits for signatures that change it. It is a deferred outcome, not a failure -- deferredRetire reports it as "not yet". See README.md, "Settlement and retirement".
 var ErrSettlementUnsignable = errors.New("settlement not broadcast: slot signatures will not verify on chain")
 
 // settlementSigVerifier recovers the addresses behind slot signatures. Secp256k1Verifier is an empty struct, so the shared instance holds no state and is safe across concurrent settlements.
@@ -29,35 +29,47 @@ var settlementSigVerifier = signing.NewSecp256k1Verifier()
 // sigContentMarshal is the deterministic proto marshal both the chain (over DevshardStateSignatureContent) and the devshard (over StateSignatureContent) apply to an identical three-field layout, so the bytes screened here are the bytes the chain recovers when it verifies the settle.
 var sigContentMarshal = proto.MarshalOptions{Deterministic: true}
 
+// droppedSig is one slot signature the screen dropped before broadcast, with what an operator needs to see why: the chain would refuse it, and whatever is broadcast now carries one fewer signature than the devshard built.
+type droppedSig struct {
+	Slot      uint64 // The slot id the signature claimed.
+	Recovered string // The address the signature recovered to; empty when it did not recover at all.
+	Expected  string // The slot's on-chain owner; empty when the slot id was out of range and no owner exists.
+	Reason    string // Why the chain would refuse it.
+}
+
 // screenResult is the outcome of screening a settlement's slot signatures against the chain's rules before broadcast.
 type screenResult struct {
 	kept    []chain.SettlementSlotSig // The signatures that pass every per-slot check, in input order.
-	dropped int                       // Signatures dropped: duplicate or out-of-range slot, unrecoverable, or a signer the slot owner has not granted.
+	dropped []droppedSig              // The signatures dropped, one entry each in input order, with the reason.
 	quorum  int                       // The chain's minimum slot votes for the escrow's slot count: 2*len(slots)/3 + 1.
 }
 
 // belowQuorum reports whether the kept signatures fall short of the chain's quorum, so broadcasting them would be rejected deterministically.
 func (r screenResult) belowQuorum() bool { return len(r.kept) < r.quorum }
 
-// screenSlotSigs applies the chain's settlement-signature rule -- the same recover-and-compare VerifyDevshardSettlement performs -- to input.SlotSigs before the gateway broadcasts. It drops every signature the chain would reject: a duplicate slot id, a slot id out of range, a signature that fails to recover, or one that recovers to an address that is neither the slot's on-chain owner nor a warm key the owner currently delegates to under a live grant. What remains is what gets sent; the caller weighs it against the chain's quorum.
+// screenSlotSigs applies the chain's settlement-signature rule -- the same recover-and-compare VerifyDevshardSettlement performs -- to input.SlotSigs before the gateway broadcasts. It drops every signature the chain would reject: a duplicate slot id, a slot id out of range, a signature that fails to recover, or one that recovers to an address that is neither the slot's on-chain owner nor a warm key the owner currently delegates to under a live grant. What remains is what gets sent; the caller weighs it against the chain's quorum. Every dropped signature is described in the result so the caller can log why the payload it sends is smaller than the one it built.
 //
-// grantees is consulted only for a signature whose recovered address differs from the slot owner, and is memoized per owner so a validator holding several slots costs a single query. A grant-lookup failure is returned as a transient error: the caller must neither broadcast nor record a fingerprint, because it cannot yet know which signatures the chain would accept.
-func screenSlotSigs(ctx context.Context, input chain.SettlementInput, slots []string, verifier signing.Verifier, grantees func(ctx context.Context, granter string) ([]string, error)) (screenResult, error) {
+// granted is consulted only for a signature whose recovered address differs from the slot owner, with the same (granter, grantee) pair the chain's HasWarmKeyGrant asks authz about, and is memoized per pair within one screen so a warm key signing several slots costs a single query, a failing query included. A grant-lookup failure is not evidence the chain would refuse the signature, so the screen fails open: the signature is kept and the chain itself decides. A real mismatch is caught when the chain executes and remembered by the deterministic-refusal backstop, which stops the re-broadcast; a lookup that failed must not park an escrow whose signatures the chain would accept.
+func screenSlotSigs(ctx context.Context, input chain.SettlementInput, slots []string, verifier signing.Verifier, granted func(ctx context.Context, granter, grantee string) (bool, error)) (screenResult, error) {
 	sigData, err := marshalSettlementSigContent(input)
 	if err != nil {
 		return screenResult{}, err
 	}
 
 	var (
-		kept       []chain.SettlementSlotSig
-		seenSlot   = make(map[uint64]bool, len(input.SlotSigs))
-		dropped    int
-		granteeMem = make(map[string][]string)
+		kept     []chain.SettlementSlotSig
+		seenSlot = make(map[uint64]bool, len(input.SlotSigs))
+		dropped  []droppedSig
+		grantMem = make(map[[2]string]bool) // (owner, recovered) -> grant, so a pair seen once in this screen costs one query.
 	)
 	for _, sig := range input.SlotSigs {
 		// The chain rejects the whole settlement on a duplicate or out-of-range slot id, so neither is ever sent.
-		if seenSlot[sig.SlotID] || sig.SlotID >= uint64(len(slots)) {
-			dropped++
+		if seenSlot[sig.SlotID] {
+			dropped = append(dropped, droppedSig{Slot: sig.SlotID, Reason: "duplicate slot id"})
+			continue
+		}
+		if sig.SlotID >= uint64(len(slots)) {
+			dropped = append(dropped, droppedSig{Slot: sig.SlotID, Reason: "slot id out of range"})
 			continue
 		}
 		seenSlot[sig.SlotID] = true
@@ -66,7 +78,7 @@ func screenSlotSigs(ctx context.Context, input chain.SettlementInput, slots []st
 		recovered, err := verifier.RecoverAddress(sigData, sig.Signature)
 		if err != nil {
 			// The chain refuses a signature it cannot recover; dropping it spares a fee on a guaranteed rejection.
-			dropped++
+			dropped = append(dropped, droppedSig{Slot: sig.SlotID, Expected: owner, Reason: "signature does not recover"})
 			continue
 		}
 		if recovered == owner {
@@ -75,18 +87,21 @@ func screenSlotSigs(ctx context.Context, input chain.SettlementInput, slots []st
 		}
 
 		// A warm-key signature: keep it only while the slot owner still delegates to this address under a live grant -- the chain's HasWarmKeyGrant rule.
-		list, ok := granteeMem[owner]
-		if !ok {
-			if list, err = grantees(ctx, owner); err != nil {
-				return screenResult{}, fmt.Errorf("reading warm key grantees for slot owner %s: %w", owner, err)
+		pair := [2]string{owner, recovered}
+		allowed, queried := grantMem[pair]
+		if !queried {
+			var grantErr error
+			if allowed, grantErr = granted(ctx, owner, recovered); grantErr != nil {
+				// Fail open: an unreadable grant answer is not the chain refusing this signature. Record "allowed" for the pair, so a validator signing many slots costs one failing query and not one per slot; the deterministic-refusal backstop still stops a re-broadcast if the chain did refuse it.
+				allowed = true
 			}
-			granteeMem[owner] = list
+			grantMem[pair] = allowed
 		}
-		if slices.Contains(list, recovered) {
+		if allowed {
 			kept = append(kept, sig)
 			continue
 		}
-		dropped++
+		dropped = append(dropped, droppedSig{Slot: sig.SlotID, Recovered: recovered, Expected: owner, Reason: "no live warm-key grant"})
 	}
 
 	return screenResult{kept: kept, dropped: dropped, quorum: chainQuorum(len(slots))}, nil
@@ -180,4 +195,13 @@ func (m *fingerprintMemo) forget(escrowID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.seen, escrowID)
+}
+
+// clearUnless forgets escrowID's recorded fingerprint unless it is fingerprint. A memo read with matches -- the refusal that stops a re-broadcast -- must not suppress a payload the gateway has not sent yet: once the escrow's signatures change, the remembered refusal is about a payload that no longer exists, and the new one deserves its trip to the chain.
+func (m *fingerprintMemo) clearUnless(escrowID, fingerprint string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if prev, ok := m.seen[escrowID]; ok && prev != fingerprint {
+		delete(m.seen, escrowID)
+	}
 }

@@ -69,16 +69,16 @@ func (h *hangingTransport) Escrow(ctx context.Context, escrowID uint64) (EscrowI
 	return h.fakeTransport.Escrow(ctx, escrowID)
 }
 
-func (h *hangingTransport) WarmKeyGrantees(ctx context.Context, granter string) ([]string, error) {
-	if err := h.hang(ctx, "WarmKeyGrantees"); err != nil {
-		return nil, err
+func (h *hangingTransport) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
+	if err := h.hang(ctx, "WarmKeyGranted"); err != nil {
+		return false, err
 	}
-	return h.fakeTransport.WarmKeyGrantees(ctx, granter)
+	return h.fakeTransport.WarmKeyGranted(ctx, granter, grantee)
 }
 
 // Test flow:
 //  1. For each transport method, build a `TxClient` with a short call timeout over a transport that answers every method but that one, which records its context's deadline and then never answers.
-//  2. Call the `TxClient` operation that reaches the hanging method on a context with no deadline of its own: `SettleEscrow` for ChainID, Account, Broadcast and the commit wait's Tx, `CreateEscrow` for SpendableBalance, `GetTxEscrowID` and `TxCommitted` for Tx, `GetEscrow` for Escrow, `WarmKeyGrantees` for WarmKeyGrantees.
+//  2. Call the `TxClient` operation that reaches the hanging method on a context with no deadline of its own: `SettleEscrow` for ChainID, Account, Broadcast and the commit wait's Tx, `CreateEscrow` for SpendableBalance, `GetTxEscrowID` and `TxCommitted` for Tx, `GetEscrow` for Escrow, `WarmKeyGranted` for WarmKeyGranted.
 //  3. Assert the hanging call's context carried a deadline no further away than the call timeout.
 //  4. Assert the operation returns an error wrapping `context.DeadlineExceeded`.
 func TestEveryTransportCallEndsAtTheCallTimeout(t *testing.T) {
@@ -121,8 +121,8 @@ func TestEveryTransportCallEndsAtTheCallTimeout(t *testing.T) {
 			_, _, err := client.GetEscrow(ctx, "7")
 			return err
 		}},
-		{name: "reading warm key grantees", hangs: "WarmKeyGrantees", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.WarmKeyGrantees(ctx, "gonka1owner")
+		{name: "checking a warm key grant", hangs: "WarmKeyGranted", call: func(ctx context.Context, client *TxClient) error {
+			_, err := client.WarmKeyGranted(ctx, "gonka1owner", "gonka1warm")
 			return err
 		}},
 	}

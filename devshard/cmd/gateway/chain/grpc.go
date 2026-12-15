@@ -15,6 +15,7 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc"
@@ -45,7 +46,7 @@ type Transport interface {
 	Broadcast(ctx context.Context, txBytes []byte) (string, error)
 	Tx(ctx context.Context, txHash string) (TxResult, bool, error)
 	Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bool, error)
-	WarmKeyGrantees(ctx context.Context, granter string) ([]string, error)
+	WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error)
 }
 
 // Account is the pair a signed transaction needs; an unordered tx signs the sequence as zero, so only the number reaches the wire.
@@ -241,20 +242,17 @@ func (g *GRPCChain) Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bo
 	}, true, nil
 }
 
-// WarmKeyGrantees lists the addresses a validator currently delegates a warm key to. It reads the grant live, uncached, so a grant that was revoked or expired stops matching as soon as the chain sees it gone; the settlement pre-check uses it to keep a warm-key signature the chain would still accept and drop one it would reject. See README.md, "The gRPC transport".
-func (g *GRPCChain) WarmKeyGrantees(ctx context.Context, granter string) ([]string, error) {
-	response, err := g.client.InferenceQueryClient().GranteesByMessageType(ctx, &inferencetypes.QueryGranteesByMessageTypeRequest{
-		GranterAddress: granter,
-		MessageTypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL,
+// WarmKeyGranted reports whether granter currently holds a warm-key grant delegating to grantee for the settlement message type. It asks authz exactly the question the chain's HasWarmKeyGrant asks -- one Grants query over the (granter, grantee, WarmKeyGrantMarkerTypeURL) triple -- so the pre-check's answer is the chain's answer, not a stricter reading of it: inference's GranteesByMessageType additionally filters out expired grants and grantees with no account, and a grant it hides is one the chain still accepts. The query is live and uncached, so a revoked grant stops matching as soon as the chain sees it gone; the settlement pre-check uses this to keep a warm-key signature the chain would still accept and drop one it would reject. See README.md, "The gRPC transport".
+func (g *GRPCChain) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
+	response, err := authztypes.NewQueryClient(g.queryConn()).Grants(ctx, &authztypes.QueryGrantsRequest{
+		Granter:    granter,
+		Grantee:    grantee,
+		MsgTypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("fetch warm key grantees for %s: %w", granter, err)
+		return false, fmt.Errorf("query warm key grant from %s to %s: %w", granter, grantee, err)
 	}
-	grantees := make([]string, 0, len(response.GetGrantees()))
-	for _, grantee := range response.GetGrantees() {
-		grantees = append(grantees, grantee.GetAddress())
-	}
-	return grantees, nil
+	return len(response.GetGrants()) > 0, nil
 }
 
 // Models reads what governance says about every model; an empty map means the chain named none.

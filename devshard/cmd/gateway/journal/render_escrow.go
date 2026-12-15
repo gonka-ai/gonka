@@ -68,6 +68,14 @@ func (j *Journal) SettlementUnsignable(escrowID string, nonce uint64, reason str
 	})
 }
 
+// SettlementSignatureDropped renders one slot signature the settlement pre-check dropped before broadcast: the chain would refuse it, and the escrow's settlement now carries one fewer signature than the devshard built.
+func (j *Journal) SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Warn("slot signature dropped before broadcast: the chain would refuse it",
+			logkey.Escrow, escrowID, logkey.Slot, slot, logkey.Recovered, recovered, logkey.Expected, expected, logkey.Reason, reason)
+	})
+}
+
 // EscrowUnservable renders a stored devshard boot marks inactive because the chain or the environment cannot serve it.
 func (j *Journal) EscrowUnservable(escrowID string, err error) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {

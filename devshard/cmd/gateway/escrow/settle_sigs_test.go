@@ -66,10 +66,12 @@ func newSettleRecord(t *testing.T, testStore *fakeStore, escrowID string) store.
 
 // Test flow:
 //  1. Build a four-slot escrow owned by four generated keys; three slots sign the settlement's signature bytes with their own owner key and the fourth slot's signature comes from an unrelated key, the way a revoked warm key's signature would.
-//  2. Configure a fake chain that rejects, exactly as the real chain does, any payload carrying a signature that recovers to an address other than its slot's owner, and commits an otherwise valid payload.
-//  3. Call settle, then call it again as the next tick would.
+//  2. Configure a fake chain that rejects, exactly as the real chain does, any payload carrying a signature that recovers to an address other than its slot's owner, and commits an otherwise valid payload. The grant oracle answers that nothing is delegated to the wrong key.
+//  3. Call settle with a recording narrator, then call it again as the next tick would.
 //  4. Assert the first tick broadcast once, carrying the three owner-signed signatures and not the wrong-key one, and that the chain committed it.
 //  5. Assert the second tick broadcast nothing more: the escrow reconciled against the committed tx instead of spending another fee.
+//  6. Assert the warm-key grant query happened exactly once, for the (owner, wrong key) pair.
+//  7. Assert the gateway logged the dropped signature exactly once, carrying the slot, the recovered wrong-key address, the expected owner address and the reason.
 func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 	ownerSigners := newSlotSigners(t, 4)
 	wrongKey := testSigner(t)
@@ -91,9 +93,9 @@ func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
 			return chain.EscrowInfo{EscrowID: "42", Slots: owners}, true, nil
 		},
-		warmKeyGranteesFn: func(_ context.Context, granter string) ([]string, error) {
-			grantQueries = append(grantQueries, granter)
-			return nil, nil // the wrong key's warm grant is revoked: nothing is delegated.
+		warmKeyGrantedFn: func(_ context.Context, granter, grantee string) (bool, error) {
+			grantQueries = append(grantQueries, granter+"->"+grantee)
+			return false, nil // the wrong key's warm grant is revoked: nothing is delegated.
 		},
 		txCommittedFn: func(string) (bool, error) { return true, nil },
 		settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
@@ -113,8 +115,9 @@ func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 		},
 	}
 
+	narrator := &recordingLifecycleNarrator{}
 	m := &Manager{
-		narrator:         silentNarrator{},
+		narrator:         narrator,
 		tx:               txClient,
 		store:            testStore,
 		signer:           &fakeSignerSource{signer: testSigner(t)},
@@ -143,9 +146,21 @@ func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, owners[sig.SlotID], recovered, "the broadcast's signature for slot %d does not recover to the slot owner", sig.SlotID)
 	}
-	if want := []string{owners[3]}; !slices.Equal(grantQueries, want) {
-		t.Fatalf("warm key grant queries = %v, want exactly one for the dropped slot's owner %s", grantQueries, owners[3])
+	if want := []string{owners[3] + "->" + wrongKey.Address()}; !slices.Equal(grantQueries, want) {
+		t.Fatalf("warm key grant queries = %v, want exactly one for the dropped slot's (owner, recovered) pair %v", grantQueries, want)
 	}
+	var dropped []string
+	for _, line := range narrator.recorded() {
+		if strings.Contains(line, "dropped slot 3 of 42") {
+			dropped = append(dropped, line)
+		}
+	}
+	if len(dropped) != 1 {
+		t.Fatalf("logged %d lines for the dropped slot 3 signature, want 1: %v", len(dropped), narrator.recorded())
+	}
+	require.Contains(t, dropped[0], wrongKey.Address(), "the drop line carries the recovered address")
+	require.Contains(t, dropped[0], owners[3], "the drop line carries the expected owner address")
+	require.Contains(t, dropped[0], "no live warm-key grant", "the drop line carries the reason")
 }
 
 // Test flow:
@@ -154,6 +169,7 @@ func TestSettleDropsTheWrongKeySignatureAndBroadcastsOnce(t *testing.T) {
 //  3. Call settle on two successive ticks with a recording narrator.
 //  4. Assert both calls return an error wrapping ErrSettlementUnsignable and nothing was broadcast.
 //  5. Assert the escrow was narrated unsignable exactly once: the same payload is not re-narrated on every tick.
+//  6. Assert each dropped signature was narrated exactly once, carrying the slot, the recovered and expected addresses and the reason: the same payload is re-screened every tick and the same drops are not new news every time.
 func TestBelowQuorumSettlementIsRefusedAndNarratedOnce(t *testing.T) {
 	ownerSigners := newSlotSigners(t, 3)
 	owners := signerAddresses(ownerSigners)
@@ -171,7 +187,7 @@ func TestBelowQuorumSettlementIsRefusedAndNarratedOnce(t *testing.T) {
 		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
 			return chain.EscrowInfo{EscrowID: "43", Slots: owners}, true, nil
 		},
-		warmKeyGranteesFn: func(context.Context, string) ([]string, error) { return nil, nil },
+		warmKeyGrantedFn: func(context.Context, string, string) (bool, error) { return false, nil },
 		settleEscrowFn: func(context.Context, *signing.Secp256k1Signer, chain.SettlementInput) (chain.SettleEscrowResult, error) {
 			t.Fatal("SettleEscrow called for a payload short of the chain's quorum")
 			return chain.SettleEscrowResult{}, nil
@@ -203,6 +219,16 @@ func TestBelowQuorumSettlementIsRefusedAndNarratedOnce(t *testing.T) {
 		t.Fatalf("narrated %d unsignable lines, want 1 (a payload that stays unsignable is narrated once, not every tick): %v", len(unsignable), narrator.recorded())
 	}
 	require.Equal(t, "unsignable 43 nonce 11: 1 of 3 slot signatures verify on chain; quorum needs 3", unsignable[0])
+	var dropped []string
+	for _, line := range narrator.recorded() {
+		if strings.Contains(line, "dropped slot") {
+			dropped = append(dropped, line)
+		}
+	}
+	require.Equal(t, []string{
+		fmt.Sprintf("dropped slot 1 of 43: recovered %s expected %s: no live warm-key grant", stray.Address(), owners[1]),
+		"dropped slot 2 of 43: recovered  expected " + owners[2] + ": signature does not recover",
+	}, dropped, "each dropped signature is logged once with its slot, recovered address, expected address and reason; the unrecoverable signature recovered to nothing")
 }
 
 // Test flow:
@@ -229,11 +255,8 @@ func TestUnsignableSettlementBroadcastsOnceThePayloadCanVerify(t *testing.T) {
 			getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
 				return chain.EscrowInfo{EscrowID: "44", Slots: owners}, true, nil
 			},
-			warmKeyGranteesFn: func(context.Context, string) ([]string, error) {
-				if !granted {
-					return nil, nil
-				}
-				return []string{warm.Address()}, nil
+			warmKeyGrantedFn: func(_ context.Context, _, grantee string) (bool, error) {
+				return granted && grantee == warm.Address(), nil
 			},
 			settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
 				broadcasts = append(broadcasts, in)
@@ -282,7 +305,7 @@ func TestUnsignableSettlementBroadcastsOnceThePayloadCanVerify(t *testing.T) {
 			getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
 				return chain.EscrowInfo{EscrowID: "45", Slots: owners}, true, nil
 			},
-			warmKeyGranteesFn: func(context.Context, string) ([]string, error) { return nil, nil },
+			warmKeyGrantedFn: func(context.Context, string, string) (bool, error) { return false, nil },
 			settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
 				broadcasts = append(broadcasts, in)
 				return chain.SettleEscrowResult{EscrowID: in.EscrowID, TxHash: "SETTLE-TX"}, nil
@@ -318,25 +341,25 @@ func TestUnsignableSettlementBroadcastsOnceThePayloadCanVerify(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a seven-slot escrow whose slots 3 and 4 belong to the same validator; every slot but 3 and 4 signs with its owner key, and slots 3 and 4 carry signatures from that validator's warm key whose grant is revoked on chain.
-//  2. The five remaining signatures meet the chain's quorum for seven slots (2*7/3+1 = 5), so the settlement should still broadcast.
-//  3. Call settle once.
-//  4. Assert the broadcast carries exactly the five owner-signed signatures and none of the warm-key ones.
-//  5. Assert the grant oracle was consulted exactly once, for the validator that owns both bad slots: the lookup is memoized per owner within one screen.
-func TestRevokedWarmKeyDropsEverySlotOfThatValidator(t *testing.T) {
-	slotSigners := newSlotSigners(t, 6)
-	warm := testSigner(t)
-	owners := []string{
-		slotSigners[0].Address(), slotSigners[1].Address(), slotSigners[2].Address(),
-		slotSigners[3].Address(), slotSigners[3].Address(), // slots 3 and 4: one validator, two slots.
-		slotSigners[4].Address(), slotSigners[5].Address(),
-	}
+//  1. Build a twelve-slot escrow whose slots 3, 4 and 5 belong to the same validator; slots 0-2 and 6-11 sign with their own owner key, and slots 3, 4 and 5 carry signatures from that validator's two warm keys, neither of which holds a live grant.
+//  2. The nine remaining signatures meet the chain's quorum for twelve slots (2*12/3+1 = 9), so the settlement should still broadcast despite the three drops.
+//  3. Call settle once; the grant oracle answers every queried pair with "nothing delegated".
+//  4. Assert the broadcast carries exactly the nine owner-signed signatures and none of the warm-key ones.
+//  5. Assert the grant oracle was consulted once per (owner, recovered) pair, not once per owner: the one validator behind all three drops holds two distinct warm keys, so it is asked twice, and the two signatures recovering to the same warm key share a single query -- the memo keys on the pair.
+func TestWarmKeyGrantLookupHappensOncePerOwnerGranteePair(t *testing.T) {
+	slotSigners := newSlotSigners(t, 12)
+	warmA, warmB := testSigner(t), testSigner(t)
+	owners := signerAddresses(slotSigners)
+	validator := slotSigners[3].Address()
+	owners[3], owners[4], owners[5] = validator, validator, validator // slots 3, 4, 5: one validator, three slots.
 
-	input := chain.SettlementInput{EscrowID: 46, StateRoot: []byte("state-root"), Nonce: 15}
-	input.SlotSigs = signSlotSigs(t, input, slotSigners[0], slotSigners[1], slotSigners[2], warm, warm, slotSigners[4], slotSigners[5])
+	input := chain.SettlementInput{EscrowID: 51, StateRoot: []byte("state-root"), Nonce: 15}
+	input.SlotSigs = signSlotSigs(t, input,
+		slotSigners[0], slotSigners[1], slotSigners[2], warmA, warmA, warmB,
+		slotSigners[6], slotSigners[7], slotSigners[8], slotSigners[9], slotSigners[10], slotSigners[11])
 
 	testStore := newFakeStore()
-	record := newSettleRecord(t, testStore, "46")
+	record := newSettleRecord(t, testStore, "51")
 	settlementSource := &fakeSettlementSource{buildInput: input}
 	var (
 		broadcasts   []chain.SettlementInput
@@ -345,11 +368,11 @@ func TestRevokedWarmKeyDropsEverySlotOfThatValidator(t *testing.T) {
 	txClient := &fakeTxClient{
 		settleTxHash: "SETTLE-TX",
 		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
-			return chain.EscrowInfo{EscrowID: "46", Slots: owners}, true, nil
+			return chain.EscrowInfo{EscrowID: "51", Slots: owners}, true, nil
 		},
-		warmKeyGranteesFn: func(_ context.Context, granter string) ([]string, error) {
-			grantQueries = append(grantQueries, granter)
-			return nil, nil // the validator's warm grant is revoked.
+		warmKeyGrantedFn: func(_ context.Context, granter, grantee string) (bool, error) {
+			grantQueries = append(grantQueries, granter+"->"+grantee)
+			return false, nil // neither of the validator's warm keys holds a live grant.
 		},
 		settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
 			broadcasts = append(broadcasts, in)
@@ -365,7 +388,7 @@ func TestRevokedWarmKeyDropsEverySlotOfThatValidator(t *testing.T) {
 	}
 
 	if _, err := m.settle(context.Background(), record, false); err != nil {
-		t.Fatalf("settle() = %v, want nil (five valid signatures meet the quorum for seven slots)", err)
+		t.Fatalf("settle() = %v, want nil (nine valid signatures meet the quorum for twelve slots)", err)
 	}
 	if len(broadcasts) != 1 {
 		t.Fatalf("broadcast %d payloads, want exactly 1", len(broadcasts))
@@ -375,19 +398,21 @@ func TestRevokedWarmKeyDropsEverySlotOfThatValidator(t *testing.T) {
 	for i, sig := range sent.SlotSigs {
 		gotSlots[i] = sig.SlotID
 	}
-	if want := []uint64{0, 1, 2, 5, 6}; !slices.Equal(gotSlots, want) {
-		t.Fatalf("broadcast slot ids = %v, want %v (both slots of the revoked validator dropped)", gotSlots, want)
+	if want := []uint64{0, 1, 2, 6, 7, 8, 9, 10, 11}; !slices.Equal(gotSlots, want) {
+		t.Fatalf("broadcast slot ids = %v, want %v (all three warm-key signatures dropped)", gotSlots, want)
 	}
-	if want := []string{owners[3]}; !slices.Equal(grantQueries, want) {
-		t.Fatalf("warm key grant queries = %v, want exactly one for the revoked validator %s (memoized across its two slots)", grantQueries, owners[3])
+	want := []string{validator + "->" + warmA.Address(), validator + "->" + warmB.Address()}
+	if !slices.Equal(grantQueries, want) {
+		t.Fatalf("warm key grant queries = %v, want one per distinct (owner, recovered) pair %v: asked per owner would ask once, asked per signature would ask three times", grantQueries, want)
 	}
 }
 
 // Test flow:
 //  1. Build a three-slot escrow whose settlement carries three valid owner signatures, so the gateway's screen lets it through.
 //  2. Configure the chain to commit with the deterministic signature failure: the grant expired between the gateway's read and the chain's execution, the one divergence the screen cannot see.
-//  3. Call settle on two ticks.
-//  4. Assert the first tick returns the chain's *chain.TxFailureError, and the second refuses to re-broadcast with ErrSettlementUnsignable: SettleEscrow was called exactly once across both ticks.
+//  3. Call settle on three ticks.
+//  4. Assert the first tick returns the chain's *chain.TxFailureError, and the second and third refuse to re-broadcast with ErrSettlementUnsignable: SettleEscrow was called exactly once across all three ticks.
+//  5. Assert the gateway narrated exactly once that it stopped retrying the refused payload, so a parked escrow is not silent about why it is not settling.
 func TestDeterministicChainRefusalIsNotReBroadcast(t *testing.T) {
 	ownerSigners := newSlotSigners(t, 3)
 	owners := signerAddresses(ownerSigners)
@@ -415,8 +440,9 @@ func TestDeterministicChainRefusalIsNotReBroadcast(t *testing.T) {
 			}
 		},
 	}
+	narrator := &recordingLifecycleNarrator{}
 	m := &Manager{
-		narrator:         silentNarrator{},
+		narrator:         narrator,
 		tx:               txClient,
 		store:            testStore,
 		signer:           &fakeSignerSource{signer: testSigner(t)},
@@ -432,9 +458,23 @@ func TestDeterministicChainRefusalIsNotReBroadcast(t *testing.T) {
 	if !errors.Is(err, ErrSettlementUnsignable) {
 		t.Fatalf("settle() on the second tick = %v, want ErrSettlementUnsignable (the refused payload must not be re-broadcast)", err)
 	}
+	_, err = m.settle(context.Background(), record, false)
+	if !errors.Is(err, ErrSettlementUnsignable) {
+		t.Fatalf("settle() on the third tick = %v, want ErrSettlementUnsignable (the refusal persists while the payload is unchanged)", err)
+	}
 	if settleCalls != 1 {
 		t.Fatalf("SettleEscrow was called %d times, want 1: the deterministically refused payload was re-broadcast", settleCalls)
 	}
+	var refused []string
+	for _, line := range narrator.recorded() {
+		if strings.Contains(line, "chain refused this settlement payload") {
+			refused = append(refused, line)
+		}
+	}
+	if len(refused) != 1 {
+		t.Fatalf("narrated %d lines about the chain refusing the payload, want 1 (a payload the chain refused is narrated once, not every tick): %v", len(refused), narrator.recorded())
+	}
+	require.Contains(t, refused[0], "unsignable 47", "the refusal line names the escrow")
 }
 
 // Test flow:
@@ -491,35 +531,37 @@ func TestTransientChainRefusalKeepsRetrying(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a two-slot escrow whose slot 1 is signed by the owner's warm key, with the grant oracle unreachable.
-//  2. Call settle: the screen cannot know which signatures the chain would accept, so nothing is broadcast and the failure is transient.
-//  3. Restore the grant oracle and call settle again.
-//  4. Assert the first call returns the oracle's failure wrapped, broadcasts nothing and narrates nothing unsignable, and the second broadcasts exactly once with both signatures.
-func TestGrantLookupFailureIsTransientAndBroadcastsNothing(t *testing.T) {
-	ownerSigners := newSlotSigners(t, 2)
+//  1. Build a three-slot escrow whose slots 0 and 1 belong to one validator and are signed by that validator's warm key, and whose slot 2 is signed by its own owner key, with the grant oracle erroring on every query.
+//  2. The screen fails open: a failed grant query is not the chain's answer, so the warm-key signatures are kept and the payload is broadcast -- the chain decides whether the signature passes or is refused, and the deterministic-refusal backstop stops any re-broadcast of a refused payload.
+//  3. Call settle once.
+//  4. Assert the call succeeds and broadcasts exactly once carrying all three signatures, and narrates nothing unsignable.
+//  5. Assert the grant oracle was asked once and not once per warm-key slot: the fail-open answer is memoized for the (owner, recovered) pair, so one validator signing many slots does not cost a failing query each.
+func TestGrantLookupFailureFailsOpenAndTheChainDecides(t *testing.T) {
+	ownerSigners := newSlotSigners(t, 3)
 	owners := signerAddresses(ownerSigners)
 	warm := testSigner(t)
+	validator := ownerSigners[0].Address()
+	owners[0], owners[1] = validator, validator // slots 0 and 1: one validator, one warm key signing both slots.
 
 	input := chain.SettlementInput{EscrowID: 49, StateRoot: []byte("state-root"), Nonce: 13}
-	input.SlotSigs = signSlotSigs(t, input, ownerSigners[0], warm)
+	input.SlotSigs = signSlotSigs(t, input, warm, warm, ownerSigners[2])
 
 	testStore := newFakeStore()
 	record := newSettleRecord(t, testStore, "49")
 	settlementSource := &fakeSettlementSource{buildInput: input}
-	oracleErr := errors.New("chain unreachable")
-	oracleDown := true
-	var broadcasts []chain.SettlementInput
+	var (
+		broadcasts   []chain.SettlementInput
+		grantQueries []string
+	)
 	narrator := &recordingLifecycleNarrator{}
 	txClient := &fakeTxClient{
 		settleTxHash: "SETTLE-TX",
 		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
 			return chain.EscrowInfo{EscrowID: "49", Slots: owners}, true, nil
 		},
-		warmKeyGranteesFn: func(context.Context, string) ([]string, error) {
-			if oracleDown {
-				return nil, oracleErr
-			}
-			return []string{warm.Address()}, nil
+		warmKeyGrantedFn: func(_ context.Context, granter, grantee string) (bool, error) {
+			grantQueries = append(grantQueries, granter+"->"+grantee)
+			return false, errors.New("chain unreachable") // the grant oracle cannot answer.
 		},
 		settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
 			broadcasts = append(broadcasts, in)
@@ -534,25 +576,98 @@ func TestGrantLookupFailureIsTransientAndBroadcastsNothing(t *testing.T) {
 		settlementSource: settlementSource,
 	}
 
-	_, err := m.settle(context.Background(), record, false)
-	if !errors.Is(err, oracleErr) {
-		t.Fatalf("settle() with the grant oracle down = %v, want the wrapped oracle failure", err)
-	}
-	if len(broadcasts) != 0 {
-		t.Fatalf("broadcast %d payloads with the grant oracle down, want 0", len(broadcasts))
-	}
-	for _, line := range narrator.recorded() {
-		require.NotContains(t, line, "unsignable", "a grant lookup failure is transient, not an unsignable settlement")
-	}
-
-	oracleDown = false
 	if _, err := m.settle(context.Background(), record, false); err != nil {
-		t.Fatalf("settle() with the grant oracle restored = %v, want nil", err)
+		t.Fatalf("settle() with the grant oracle erroring = %v, want nil (the screen fails open and lets the chain decide)", err)
 	}
 	if len(broadcasts) != 1 {
-		t.Fatalf("broadcast %d payloads after the oracle was restored, want exactly 1", len(broadcasts))
+		t.Fatalf("broadcast %d payloads with the grant oracle erroring, want 1: an unreadable grant keeps the signature, it does not withhold the payload", len(broadcasts))
 	}
-	require.Len(t, broadcasts[0].SlotSigs, 2, "the warm-key signature verifies once the live grant is readable again")
+	require.Len(t, broadcasts[0].SlotSigs, 3, "both warm-key signatures are kept when their grant cannot be read")
+	if want := []string{validator + "->" + warm.Address()}; !slices.Equal(grantQueries, want) {
+		t.Fatalf("warm key grant queries = %v, want %v: the fail-open answer is memoized per (owner, recovered) pair, so the second slot signed by the same warm key is kept without a second failing query", grantQueries, want)
+	}
+	for _, line := range narrator.recorded() {
+		require.NotContains(t, line, "unsignable", "a grant lookup failure fails open, it is not an unsignable settlement")
+	}
+}
+
+// Test flow:
+//  1. Build a three-slot escrow whose settlement carries three valid owner signatures, so the gateway's screen lets it through.
+//  2. Configure the chain to refuse the nonce-9 payload with the deterministic signature failure and to accept anything else.
+//  3. Call settle twice on the refused payload: the first tick returns the chain's error and the refusal is remembered, the second refuses to re-broadcast.
+//  4. Replace the settlement with a freshly signed payload (a new nonce) and call settle again.
+//  5. Assert the new payload broadcasts exactly once: a refusal remembered for one payload must not suppress a different payload. The refusal of the old payload was narrated exactly once, and only for that payload.
+func TestChainRefusalDoesNotSuppressANewPayload(t *testing.T) {
+	ownerSigners := newSlotSigners(t, 3)
+	owners := signerAddresses(ownerSigners)
+
+	input := chain.SettlementInput{EscrowID: 52, StateRoot: []byte("state-root"), Nonce: 9}
+	input.SlotSigs = signSlotSigs(t, input, ownerSigners[0], ownerSigners[1], ownerSigners[2])
+
+	testStore := newFakeStore()
+	record := newSettleRecord(t, testStore, "52")
+	settlementSource := &fakeSettlementSource{buildInput: input}
+	var broadcasts []chain.SettlementInput
+	narrator := &recordingLifecycleNarrator{}
+	txClient := &fakeTxClient{
+		settleTxHash: "SETTLE-TX",
+		getEscrowFn: func(context.Context, string) (chain.EscrowInfo, bool, error) {
+			return chain.EscrowInfo{EscrowID: "52", Slots: owners}, true, nil
+		},
+		txCommittedFn: func(string) (bool, error) { return false, nil }, // committed but failed: the tx hash clears for a retry.
+		settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, in chain.SettlementInput) (chain.SettleEscrowResult, error) {
+			broadcasts = append(broadcasts, in)
+			if in.Nonce == 9 {
+				return chain.SettleEscrowResult{}, &chain.TxFailureError{
+					TxHash:    "SETTLE-TX",
+					Code:      5,
+					Codespace: "sdk",
+					RawLog:    "signature for slot 2 recovered gonka1stray, expected " + owners[2],
+				}
+			}
+			return chain.SettleEscrowResult{EscrowID: in.EscrowID, TxHash: "SETTLE-TX"}, nil
+		},
+	}
+	m := &Manager{
+		narrator:         narrator,
+		tx:               txClient,
+		store:            testStore,
+		signer:           &fakeSignerSource{signer: testSigner(t)},
+		settlementSource: settlementSource,
+	}
+
+	_, err := m.settle(context.Background(), record, false)
+	var txFail *chain.TxFailureError
+	if !errors.As(err, &txFail) {
+		t.Fatalf("settle() on the first tick = %v, want the chain's *chain.TxFailureError", err)
+	}
+	if _, err = m.settle(context.Background(), record, false); !errors.Is(err, ErrSettlementUnsignable) {
+		t.Fatalf("settle() on the second tick = %v, want ErrSettlementUnsignable (the refused payload must not be re-broadcast)", err)
+	}
+	if len(broadcasts) != 1 {
+		t.Fatalf("broadcast %d payloads before the fresh signature, want 1", len(broadcasts))
+	}
+
+	fresh := chain.SettlementInput{EscrowID: 52, StateRoot: []byte("state-root"), Nonce: 10}
+	fresh.SlotSigs = signSlotSigs(t, fresh, ownerSigners[0], ownerSigners[1], ownerSigners[2])
+	settlementSource.buildInput = fresh
+
+	if _, err = m.settle(context.Background(), record, false); err != nil {
+		t.Fatalf("settle() with the fresh payload = %v, want nil (the old payload's refusal must not suppress a new payload)", err)
+	}
+	if len(broadcasts) != 2 {
+		t.Fatalf("broadcast %d payloads after the fresh signature, want exactly 2", len(broadcasts))
+	}
+	require.Equal(t, uint64(10), broadcasts[1].Nonce, "the second broadcast carries the fresh payload")
+	var refused []string
+	for _, line := range narrator.recorded() {
+		if strings.Contains(line, "chain refused this settlement payload") {
+			refused = append(refused, line)
+		}
+	}
+	if len(refused) != 1 {
+		t.Fatalf("narrated %d lines about the chain refusing the payload, want 1 (only the refused payload is narrated, once): %v", len(refused), narrator.recorded())
+	}
 }
 
 // Test flow:
@@ -632,8 +747,9 @@ func TestIsDeterministicSignatureRejection(t *testing.T) {
 
 // Test flow:
 //  1. Use a zero-value fingerprintMemo: match before anything is recorded, mark a first fingerprint, re-mark the same and a different one, and remember across escrow ids.
-//  2. Hammer the same zero-constructed memo from several goroutines at once so the race detector sees concurrent marks, matches and remembers.
-//  3. Assert the answers stay consistent with "last fingerprint per escrow" throughout.
+//  2. Exercise clearUnless: a different fingerprint forgets the recorded one, the same fingerprint keeps it, and an unknown escrow id is a no-op.
+//  3. Hammer the same zero-constructed memo from several goroutines at once so the race detector sees concurrent marks, matches, remembers and clearUnless calls.
+//  4. Assert the answers stay consistent with "last fingerprint per escrow" throughout.
 func TestFingerprintMemoIsZeroValueSafeAndConcurrencySafe(t *testing.T) {
 	var memo fingerprintMemo
 	require.False(t, memo.matches("1", "anything"), "a zero memo matches nothing")
@@ -646,6 +762,14 @@ func TestFingerprintMemoIsZeroValueSafeAndConcurrencySafe(t *testing.T) {
 	memo.remember("2", "fp-c")
 	require.True(t, memo.matches("2", "fp-c"), "remember records the fingerprint")
 
+	memo.clearUnless("2", "fp-d")
+	require.False(t, memo.matches("2", "fp-c"), "clearUnless forgets the recorded fingerprint when the given one differs")
+	memo.remember("2", "fp-c")
+	memo.clearUnless("2", "fp-c")
+	require.True(t, memo.matches("2", "fp-c"), "clearUnless keeps the recorded fingerprint when the given one is the recorded one")
+	memo.clearUnless("3", "anything")
+	require.False(t, memo.matches("3", "anything"), "clearUnless on an unknown escrow id records nothing")
+
 	var wg sync.WaitGroup
 	for worker := range 8 {
 		wg.Add(1)
@@ -657,6 +781,7 @@ func TestFingerprintMemoIsZeroValueSafeAndConcurrencySafe(t *testing.T) {
 				memo.markChanged(id, fingerprint)
 				memo.matches(id, fingerprint)
 				memo.remember(id, fingerprint)
+				memo.clearUnless(id, fingerprint)
 			}
 		}(worker)
 	}
@@ -665,8 +790,8 @@ func TestFingerprintMemoIsZeroValueSafeAndConcurrencySafe(t *testing.T) {
 
 // Test flow:
 //  1. Screen a three-slot settlement of real owner signatures, then variants carrying one bad signature each: a stray key with no grant, a stray key with a live grant, garbage bytes, and a payload mixing a duplicate slot id with an out-of-range one.
-//  2. Assert the kept signatures, the dropped count and the quorum verdict in each case.
-//  3. Screen with a grant oracle that fails and assert the failure comes back wrapped with nothing kept.
+//  2. Assert the kept signatures, the drop details (slot, recovered address, expected address, reason) and the quorum verdict in each case.
+//  3. Screen with a grant oracle that fails and assert the screen fails open: no error, the unreadable signature is kept, nothing is dropped.
 func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 	ownerSigners := newSlotSigners(t, 3)
 	owners := signerAddresses(ownerSigners)
@@ -677,13 +802,13 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 	ownerSigs := slices.Clone(base.SlotSigs)
 	straySig, err := stray.Sign(settlementSigData(t, base))
 	require.NoError(t, err)
-	noGrants := func(context.Context, string) ([]string, error) { return nil, nil }
+	noGrants := func(context.Context, string, string) (bool, error) { return false, nil }
 
 	t.Run("owner signatures are all kept", func(t *testing.T) {
 		screen, err := screenSlotSigs(context.Background(), base, owners, settlementSigVerifier, noGrants)
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 3)
-		require.Zero(t, screen.dropped)
+		require.Empty(t, screen.dropped)
 		require.Equal(t, 3, screen.quorum)
 		require.False(t, screen.belowQuorum())
 	})
@@ -695,19 +820,20 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier, noGrants)
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 2, "only the owner-signed slots survive")
-		require.Equal(t, 1, screen.dropped)
+		require.Equal(t, []droppedSig{{Slot: 1, Recovered: stray.Address(), Expected: owners[1], Reason: "no live warm-key grant"}}, screen.dropped, "the drop describes the slot, both addresses and the reason so the log can name them")
 		require.True(t, screen.belowQuorum(), "2 of 3 kept falls short of the quorum of 3")
 	})
 
+	// The oracle here answers the chain's own question (WarmKeyGranted, which asks authz Grants): a grant inference's GranteesByMessageType would have filtered out -- expired, or a grantee with no account -- comes back granted and the signature is kept. The chain side of that split is pinned by TestWarmKeyGrantedAsksTheChainItsOwnGrantsQuestion in the chain package.
 	t.Run("a stray key with a live grant is kept", func(t *testing.T) {
 		dirty := base
 		dirty.SlotSigs = slices.Clone(ownerSigs)
 		dirty.SlotSigs[1] = chain.SettlementSlotSig{SlotID: 1, Signature: straySig}
 		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier,
-			func(context.Context, string) ([]string, error) { return []string{stray.Address()}, nil })
+			func(context.Context, string, string) (bool, error) { return true, nil })
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 3)
-		require.Zero(t, screen.dropped)
+		require.Empty(t, screen.dropped)
 		require.False(t, screen.belowQuorum())
 	})
 
@@ -718,7 +844,7 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier, noGrants)
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 2)
-		require.Equal(t, 1, screen.dropped)
+		require.Equal(t, []droppedSig{{Slot: 1, Expected: owners[1], Reason: "signature does not recover"}}, screen.dropped, "an unrecoverable signature has no recovered address to report")
 	})
 
 	t.Run("a duplicate slot and an out-of-range slot are dropped", func(t *testing.T) {
@@ -730,18 +856,21 @@ func TestScreenSlotSigsDropsWhatTheChainWouldRefuse(t *testing.T) {
 		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier, noGrants)
 		require.NoError(t, err)
 		require.Len(t, screen.kept, 3)
-		require.Equal(t, 2, screen.dropped)
+		require.Equal(t, []droppedSig{
+			{Slot: 0, Reason: "duplicate slot id"},
+			{Slot: 9, Reason: "slot id out of range"},
+		}, screen.dropped, "drops are reported in input order")
 		require.False(t, screen.belowQuorum())
 	})
 
-	t.Run("a grant oracle failure is transient", func(t *testing.T) {
+	t.Run("a grant oracle failure fails open", func(t *testing.T) {
 		dirty := base
 		dirty.SlotSigs = slices.Clone(ownerSigs)
 		dirty.SlotSigs[1] = chain.SettlementSlotSig{SlotID: 1, Signature: straySig}
-		oracleErr := errors.New("chain unreachable")
 		screen, err := screenSlotSigs(context.Background(), dirty, owners, settlementSigVerifier,
-			func(context.Context, string) ([]string, error) { return nil, oracleErr })
-		require.ErrorIs(t, err, oracleErr)
-		require.Empty(t, screen.kept, "nothing is kept when the chain's grant answer is unreadable")
+			func(context.Context, string, string) (bool, error) { return false, errors.New("chain unreachable") })
+		require.NoError(t, err, "a failed grant query is not the screen's failure: it keeps the signature and lets the chain decide")
+		require.Len(t, screen.kept, 3, "the signature with an unreadable grant is kept, not dropped")
+		require.Empty(t, screen.dropped)
 	})
 }
