@@ -30,7 +30,7 @@ from api.routes import router as api_router
 from api.metrics.routes import router as metrics_router, metrics_enabled
 from api.metrics.allowlist import SCHEMA_VERSION, VLLM_ALLOWLIST
 from api.metrics import xid_source
-from api.watcher import watch_managers
+from api.watcher import watch_gpu_access, watch_managers
 from api.proxy import ProxyMiddleware, start_vllm_proxy, stop_vllm_proxy, setup_vllm_proxy, start_backward_compatibility, stop_backward_compatibility
 
 from common.logger import create_logger
@@ -63,20 +63,20 @@ async def lifespan(app: FastAPI):
 
     await start_vllm_proxy()
 
-    monitor_task = asyncio.create_task(
-        watch_managers(
-            app,
-            [
-                app.state.pow_manager,
-                app.state.inference_manager,
-                app.state.train_manager,
-            ],
-            interval=WATCH_INTERVAL
-        )
-    )
+    app.state.gpu_access_lost = False
+    app.state.gpu_restart_pending = False
+    managers = [app.state.pow_manager, app.state.inference_manager, app.state.train_manager]
+    monitors = [asyncio.create_task(watch_managers(app, managers, interval=WATCH_INTERVAL))]
+    if app.state.gpu_manager.is_cuda_available():
+        monitors.append(asyncio.create_task(watch_gpu_access(app)))
 
-    yield
-    
+    try:
+        yield
+    finally:
+        for task in monitors:
+            task.cancel()
+        await asyncio.gather(*monitors, return_exceptions=True)
+
     if app.state.pow_manager.is_running():
         app.state.pow_manager.stop()
     if app.state.inference_manager.is_running():
@@ -90,12 +90,6 @@ async def lifespan(app: FastAPI):
 
     await stop_vllm_proxy()
     await stop_backward_compatibility()
-
-    monitor_task.cancel()
-    try:
-        await monitor_task
-    except asyncio.CancelledError:
-        pass
 
 
 app = FastAPI(lifespan=lifespan)

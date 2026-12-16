@@ -1,0 +1,10 @@
+# Apply after docker-compose.mlnode.yml on CDI-enabled hosts only.
+# This replaces the legacy NVIDIA reservation, granting access to all GPUs.
+services:
+  mlnode-308:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    devices:
+      - "nvidia.com/gpu=all"

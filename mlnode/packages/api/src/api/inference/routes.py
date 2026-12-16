@@ -16,26 +16,35 @@ logger = create_logger(__name__)
 router = APIRouter()
 
 
-@router.post("/inference/up")
-async def inference_setup(
-    request: Request,
-    init_request: InferenceInitRequest
-):
-    """Start inference and wait for it to be ready. Returns error if already running or starting."""
+def _manager_for_start(request: Request) -> InferenceManager:
     manager: InferenceManager = request.app.state.inference_manager
-    
+
     if manager.is_running():
         raise HTTPException(
             status_code=409,
             detail="VLLM is already running. Use /inference/down to stop it first."
         )
-    
+
     if manager.is_starting():
         raise HTTPException(
             status_code=409,
             detail="VLLM startup is already in progress. Use /inference/up/status to check status."
         )
 
+    # DAPI can request a new model immediately after stop, before the next
+    # watcher tick can restart the idle container.
+    if getattr(request.app.state, "gpu_restart_pending", False):
+        raise HTTPException(status_code=503, detail="GPU access lost. MLNode restart pending.")
+    return manager
+
+
+@router.post("/inference/up")
+async def inference_setup(
+    request: Request,
+    init_request: InferenceInitRequest
+):
+    """Start inference and wait for it to be ready. Returns error if already running or starting."""
+    manager = _manager_for_start(request)
     try:
         manager.start_async(init_request)
         await manager._startup_task
@@ -53,20 +62,7 @@ async def inference_setup_async(
     init_request: InferenceInitRequest
 ):
     """Start inference asynchronously in the background. Returns error if already running or starting."""
-    manager: InferenceManager = request.app.state.inference_manager
-    
-    if manager.is_running():
-        raise HTTPException(
-            status_code=409,
-            detail="VLLM is already running. Use /inference/down to stop it first."
-        )
-    
-    if manager.is_starting():
-        raise HTTPException(
-            status_code=409,
-            detail="VLLM startup is already in progress. Use /inference/up/status to check status."
-        )
-    
+    manager = _manager_for_start(request)
     try:
         manager.start_async(init_request)
         return {
