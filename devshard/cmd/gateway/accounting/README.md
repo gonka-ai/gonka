@@ -41,7 +41,7 @@ Re-opening an escrow keeps its counters and **pins the epoch at first sighting**
 
 ## Service nonces
 
-A diff with no inference still spends a nonce and, while the session is active, a fee. The journal names what each one was composed for, and the ledger counts them per slot by purpose apart from the dispositions, so `unclassified` holds only the facts the ledger lost. Their cost is the count times the escrow's fee per nonce, which the sweep reads off the session's frozen config, less the finalize nonces, which the chain does not charge. Only the first finalize round names itself, so the ledger takes the finalize start from that round or from the chain's `FinalizeNonce`, whichever it sees first. See [`docs/accounting.md`](../docs/accounting.md), "Service nonces".
+A diff with no inference still spends a nonce but pays no inference fee. The journal names what each one was composed for, and the ledger counts them per slot by purpose apart from the dispositions, so `unclassified` holds only the facts the ledger lost. `service_fee` remains zero for API compatibility. Only the first finalize round names itself, so the ledger takes the finalize start from that round or from the session snapshot's `FinalizeNonce`, whichever it sees first, and persists it to classify later rounds after restart. See [`docs/accounting.md`](../docs/accounting.md), "Service nonces".
 
 ## The ledger's check on itself
 

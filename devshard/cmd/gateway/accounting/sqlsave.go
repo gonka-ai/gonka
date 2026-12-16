@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	insertEscrow = `INSERT INTO accounting_escrows (escrow_id, model, protocol_version, creation_epoch, latest_nonce, finalize_nonce, fee_per_nonce, retired)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+	insertEscrow = `INSERT INTO accounting_escrows (escrow_id, model, creation_epoch, latest_nonce, finalize_nonce, fee_per_nonce, retired)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
 	insertSlot      = `INSERT INTO accounting_slots (escrow_id, slot_id, validator_address) VALUES (?, ?, ?)`
 	insertHostStats = `INSERT INTO accounting_host_stats
 		 (escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations, assigned)
@@ -179,7 +179,7 @@ func writeBuckets[Bucket ~uint8](ctx context.Context, statement *sql.Stmt, ident
 func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot) error {
 	identity := escrow.Metadata.EscrowID
 	if _, err := writers.escrow.ExecContext(ctx,
-		identity, escrow.Metadata.Model, escrow.Metadata.ProtocolVersion, escrow.Metadata.CreationEpoch,
+		identity, escrow.Metadata.Model, escrow.Metadata.CreationEpoch,
 		escrow.LatestNonce, escrow.FinalizeNonce, escrow.FeePerNonce, escrow.Retired,
 	); err != nil {
 		return fmt.Errorf("writing escrow %s: %w", identity, err)

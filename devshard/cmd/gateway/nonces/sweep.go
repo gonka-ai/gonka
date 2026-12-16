@@ -181,11 +181,10 @@ func (n *Recorder) takeReadingIfRoutable(escrows EscrowSource, state registry.Es
 	escrowState := session.SnapshotState()
 	if epochKnown {
 		n.report(n.service.Book.OpenEscrow(accounting.EscrowMetadata{
-			EscrowID:        state.ID,
-			Model:           state.Model,
-			ProtocolVersion: escrowState.StateRootAndProtocolVersion,
-			CreationEpoch:   epoch,
-			Slots:           escrowState.Group,
+			EscrowID:      state.ID,
+			Model:         state.Model,
+			CreationEpoch: epoch,
+			Slots:         escrowState.Group,
 		}))
 	}
 	n.takeReading(state.ID, escrowState, session)

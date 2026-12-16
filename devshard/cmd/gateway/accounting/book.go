@@ -135,9 +135,6 @@ func (b *Book) OpenEscrow(metadata EscrowMetadata) error {
 	defer b.mu.Unlock()
 	if existing, known := b.escrows[metadata.EscrowID]; known {
 		pinnedEpoch := existing.metadata.CreationEpoch
-		if metadata.ProtocolVersion == "" {
-			metadata.ProtocolVersion = existing.metadata.ProtocolVersion
-		}
 		existing.metadata = metadata
 		existing.metadata.CreationEpoch = pinnedEpoch
 		existing.retired = false

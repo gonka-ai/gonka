@@ -24,9 +24,9 @@ The pure `types.ValidateDevshardSettlementAccounting` shares slot coverage, assi
 
 ## Gateway accounting
 
-For v7+ and named protocols, the gateway exposes the shared Assigned value as `assigned_inferences` to distinguish it from the existing `assigned_nonces` diff count. `inference_fee` reports its fees and `service_fee` is zero. Numeric protocol majors below 7 retain the legacy `service_fee` calculation and use nonce assignments for protocol miss and invalid findings; their inference fields remain zero. For a participant spanning both kinds, findings sum the per-session assignment denominators. A zero Assigned counter never selects legacy rules.
+The v7 gateway serves its matching protocol and exposes the signed Assigned value as `assigned_inferences`, separately from the `assigned_nonces` diff count. `inference_fee` reports Start fees and `service_fee` remains zero for API compatibility. Protocol miss and invalid findings use signed Start counts. A zero Assigned counter means zero Starts and never falls back to nonce assignments.
 
-The gateway persists Assigned in `accounting_host_stats.assigned`, and stores the protocol tag and first finalize nonce in `accounting_escrows`. The accounting schema version is 11; opening a database with an incompatible version or missing required columns follows the existing store policy and discards its cached ledger.
+The gateway persists Assigned in `accounting_host_stats.assigned`, and stores the first finalize nonce in `accounting_escrows`. The accounting schema version is 11; opening a database with an incompatible version or missing required columns follows the existing store policy and discards its cached ledger.
 
 ## Rollout
 

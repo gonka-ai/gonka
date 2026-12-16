@@ -1,4 +1,4 @@
-// Package accounting tracks committed diffs and inference attempts using each session's frozen protocol rules. See docs/accounting.md.
+// Package accounting tracks committed diffs and signed inference assignments for this gateway's protocol. See docs/accounting.md.
 package accounting
 
 import (
@@ -25,11 +25,10 @@ const (
 )
 
 type EscrowMetadata struct {
-	EscrowID        string
-	Model           string
-	ProtocolVersion string
-	CreationEpoch   uint64
-	Slots           []types.SlotAssignment
+	EscrowID      string
+	Model         string
+	CreationEpoch uint64
+	Slots         []types.SlotAssignment
 }
 
 // One nonce's share of a race outcome. Sent is false for a stranded nonce, which is not a ghost.

@@ -52,9 +52,9 @@ The kind is read from the receipt — `engine/settle.go`, `timeoutKind` — and 
 
 ### Service nonces
 
-For v7+ and named protocols, service nonces are free. `assigned_inferences` and `inference_fee` report signed Start counts and their fees; `assigned_nonces` continues to describe the diff log. Protocol miss and invalid-rate findings use the Start count for these sessions and nonce assignments for numeric protocol majors below 7. A participant spanning both kinds uses the sum of their respective denominators. See [inference accounting](../../../docs/inference-accounting.md).
+The v7 gateway accounts for its own protocol. Service nonces are free. `assigned_inferences` and `inference_fee` report signed Start counts and their fees; `assigned_nonces` continues to describe the diff log. Protocol miss and invalid-rate findings use signed Start counts. See [inference accounting](../../../docs/inference-accounting.md).
 
-Not every nonce carries an inference. The session composes a diff with no `StartInference` to keep the height-sync cadence, to submit a timeout or an error miss, to drain pending transactions, and to finalize the escrow. Each such diff spends a nonce. It pays no inference fee; under legacy accounting, it pays the active diff's nonce fee instead. None of them has a disposition, so without a count of their own they would read as `unclassified`.
+Not every nonce carries an inference. The session composes a diff with no `StartInference` to keep the height-sync cadence, to submit a timeout or an error miss, to drain pending transactions, and to finalize the escrow. Each such diff spends a nonce. It pays no inference fee. None of them has a disposition, so without a count of their own they would read as `unclassified`.
 
 `service_nonces` counts them per slot by purpose, and they count toward the slot's accounted nonces, so `unclassified` is what is left: facts the ledger lost, not nonces it could not name. The purpose is read off the diff's transactions, not off the code that composed it, so the label says what the diff carried: the first matching row wins, and a round's pending transactions can move it between `heartbeat` and `flush` without changing the total or the fee.
 
@@ -66,7 +66,7 @@ Not every nonce carries an inference. The session composes a diff with no `Start
 | `timeout` | `TimeoutInference` | `HandleTimeout` |
 | `flush` | anything else | `SyncHosts`, the pre-finalize and retirement flushes, the drain before a heartbeat span, an ack round with no ack left to carry |
 
-`service_fee` is zero for v7+ and named protocols, where `inference_fee` reports the fee for applied Starts per slot. For numeric protocol majors below 7, `service_fee` is the observed service nonce count excluding `finalize`, times the frozen `FeePerNonce`; `assigned_inferences` and `inference_fee` remain zero because legacy sessions have no signed Start counter. The ledger stores the protocol tag and the first finalize nonce so reopening it preserves the fee rules and keeps later service rounds free, including when the original finalize event was lost.
+`service_fee` remains zero for API compatibility; `inference_fee` reports the fee for applied Starts per slot. The ledger stores the first finalize nonce so reopening it keeps later service rounds classified as `finalize`, including when the original finalize event was lost.
 
 ## The surface
 

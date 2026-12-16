@@ -15,7 +15,6 @@ func recordWith(assigned uint64, dispositions map[Disposition]uint64) Participan
 	return ParticipantRecord{nonceTotals: nonceTotals{
 		Assigned:           assigned,
 		AssignedInferences: assigned,
-		chainAssigned:      assigned,
 		Dispositions:       dispositions,
 	}}
 }
