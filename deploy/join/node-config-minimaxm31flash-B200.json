@@ -19,7 +19,6 @@
           "--gpu-memory-utilization", "0.95",
           "--compilation-config", "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"max_cudagraph_capture_size\": 1024}",
           "--disable-hybrid-kv-cache-manager",
-          "--language-model-only",
           "--enable-auto-tool-choice",
           "--tool-call-parser", "minimax_m3",
           "--reasoning-parser", "minimax_m3"
