@@ -812,7 +812,7 @@ func TestCommitWorker_ReplacesPendingOnlyAfterTimeoutHeight(t *testing.T) {
 
 func TestStoreCommitTimeoutHeight_BoundedByDeadline(t *testing.T) {
 	assert.Equal(t, uint64(113), storeCommitTimeoutHeight(110, 250))
-	assert.Equal(t, uint64(250), storeCommitTimeoutHeight(248, 250), "never past the exchange deadline")
+	assert.Equal(t, uint64(247), storeCommitTimeoutHeight(246, 250), "never past the last block before the final window")
 	assert.Equal(t, uint64(250), storeCommitTimeoutHeight(0, 250), "unknown height keeps the deadline")
 	assert.Equal(t, uint64(0), storeCommitTimeoutHeight(110, 0), "no deadline stays unset")
 }

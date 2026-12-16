@@ -181,6 +181,6 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 
 func TestChallengeCommitTimeoutHeight(t *testing.T) {
 	require.Equal(t, uint64(803), challengeCommitTimeoutHeight(800, 2000))
-	require.Equal(t, uint64(1999), challengeCommitTimeoutHeight(1997, 2000))
+	require.Equal(t, uint64(1996), challengeCommitTimeoutHeight(1995, 2000), "never past the last block before the final window")
 	require.Equal(t, uint64(0), challengeCommitTimeoutHeight(800, 1))
 }
