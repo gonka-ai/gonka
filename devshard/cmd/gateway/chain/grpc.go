@@ -15,6 +15,7 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc"
@@ -45,6 +46,7 @@ type Transport interface {
 	Broadcast(ctx context.Context, txBytes []byte) (string, error)
 	Tx(ctx context.Context, txHash string) (TxResult, bool, error)
 	Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bool, error)
+	WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error)
 }
 
 // Account is the pair a signed transaction needs; an unordered tx signs the sequence as zero, so only the number reaches the wire.
@@ -236,7 +238,32 @@ func (g *GRPCChain) Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bo
 		Settled:    response.GetEscrow().GetSettled(),
 		Creator:    response.GetEscrow().GetCreator(),
 		ModelID:    response.GetEscrow().GetModelId(),
+		Slots:      append([]string(nil), response.GetEscrow().GetSlots()...),
 	}, true, nil
+}
+
+// WarmKeyGranted reports whether granter currently holds a warm-key grant delegating to grantee, asked exactly as the chain's own HasWarmKeyGrant asks; the chain's not-found answer reads as no grant, any other query failure as an error. See README.md, "The gRPC transport".
+func (g *GRPCChain) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
+	response, err := authztypes.NewQueryClient(g.queryConn()).Grants(ctx, &authztypes.QueryGrantsRequest{
+		Granter:    granter,
+		Grantee:    grantee,
+		MsgTypeUrl: inferencetypes.WarmKeyGrantMarkerTypeURL,
+	})
+	if err != nil {
+		if isNoGrantAnswer(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("query warm key grant from %s to %s: %w", granter, grantee, err)
+	}
+	return len(response.GetGrants()) > 0, nil
+}
+
+func isNoGrantAnswer(err error) bool {
+	switch status.Code(err) {
+	case codes.Unknown, codes.NotFound:
+		return strings.Contains(status.Convert(err).Message(), authztypes.ErrNoAuthorizationFound.Error())
+	}
+	return false
 }
 
 // Models reads what governance says about every model; an empty map means the chain named none.

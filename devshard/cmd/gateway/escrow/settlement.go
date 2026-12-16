@@ -207,7 +207,8 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 		return chain.SettleEscrowResult{}, ErrDevshardBusy
 	}
 
-	if ended := m.endedOnChain(ctx, record); ended != nil {
+	onChain, chainAnswered, ended := m.endedOnChain(ctx, record)
+	if ended != nil {
 		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ended)
 	}
 
@@ -231,8 +232,42 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 	recordHash := func(txHash string) error {
 		return m.store.WithRetry(ctx, func() error { return m.store.SetDevshardSettleTxHash(ctx, record.EscrowID, txHash) })
 	}
+
+	if chainAnswered && len(onChain.Slots) > 0 {
+		builtFingerprint := settlementFingerprint(input)
+		screen, screenErr := screenSlotSigs(ctx, input, onChain.Slots, settlementSigVerifier, m.tx.WarmKeyGranted)
+		if screenErr != nil {
+			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, screenErr)
+		}
+		if m.dropsNarrated.markChanged(record.EscrowID, dropSetKey(builtFingerprint, screen.dropped)) {
+			for _, drop := range screen.dropped {
+				m.narrator.SettlementSignatureDropped(record.EscrowID, drop.Slot, drop.Recovered, drop.Expected, string(drop.Reason))
+			}
+		}
+		if screen.belowQuorum() {
+			if m.unsignableNarrated.markChanged(record.EscrowID, builtFingerprint) {
+				m.narrator.SettlementUnsignable(record.EscrowID, input.Nonce, fmt.Sprintf(belowQuorumReason, len(screen.kept), len(input.SlotSigs), screen.quorum))
+			}
+			return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
+		}
+		input.SlotSigs = screen.kept
+	}
+	fingerprint := settlementFingerprint(input)
+	m.chainRefused.clearUnless(record.EscrowID, fingerprint)
+	m.chainRefusedNarrated.clearUnless(record.EscrowID, fingerprint)
+	if m.chainRefused.matches(record.EscrowID, fingerprint) {
+		if m.chainRefusedNarrated.markChanged(record.EscrowID, fingerprint) {
+			m.narrator.SettlementUnsignable(record.EscrowID, input.Nonce, chainRefusedReason)
+		}
+		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ErrSettlementUnsignable)
+	}
+
 	result, err := m.tx.SettleEscrow(ctx, signer, input, recordHash)
 	if err != nil {
+		var txFail *chain.TxFailureError
+		if errors.As(err, &txFail) && chain.IsDeterministicSignatureRejection(txFail.RawLog) {
+			m.chainRefused.remember(record.EscrowID, fingerprint)
+		}
 		failure := fmt.Errorf("settling escrow %s: %w", record.EscrowID, err)
 		if errors.Is(err, chain.ErrTxRejected) {
 			return chain.SettleEscrowResult{}, errors.Join(failure, m.clearSettleTxHash(ctx, record.EscrowID))
@@ -272,17 +307,17 @@ func (m *Manager) sweepBeforeFinalize(ctx context.Context, escrowID string, forc
 	return nil
 }
 
-// endedOnChain fails open: only the chain answering that the escrow is already settled, or absent once its epoch can have been pruned, counts. See escrows.md, "An escrow the chain has pruned".
-func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) error {
+// endedOnChain fails open: only the chain answering that the escrow is already settled, or absent once its epoch can have been pruned, counts. It also hands back the chain's view of the escrow and whether the chain answered at all, so the settlement pre-check can screen slot signatures against the escrow's real slots without a second lookup. See escrows.md, "An escrow the chain has pruned".
+func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) (chain.EscrowInfo, bool, error) {
 	onChain, found, err := m.tx.GetEscrow(ctx, record.EscrowID)
 	answered := err == nil
 	switch {
 	case answered && !found && m.prunableOnChain(record):
-		return ErrEscrowPruned
+		return chain.EscrowInfo{}, false, ErrEscrowPruned
 	case answered && onChain.Settled:
-		return ErrEscrowSettledOnChain
+		return chain.EscrowInfo{}, false, ErrEscrowSettledOnChain
 	}
-	return nil
+	return onChain, answered, nil
 }
 
 func nothingLeftToSettle(err error) bool {
@@ -377,6 +412,14 @@ func (m *Manager) deleteSettled(ctx context.Context, escrowID string) error {
 		return fmt.Errorf("deleting settled escrow %s: %w", escrowID, err)
 	}
 	m.settling.sweepRetries.forget(escrowID)
+	m.forgetSettleMemos(escrowID)
 	m.narrator.SettledRecordDropped(escrowID)
 	return nil
+}
+
+func (m *Manager) forgetSettleMemos(escrowID string) {
+	m.unsignableNarrated.forget(escrowID)
+	m.dropsNarrated.forget(escrowID)
+	m.chainRefused.forget(escrowID)
+	m.chainRefusedNarrated.forget(escrowID)
 }

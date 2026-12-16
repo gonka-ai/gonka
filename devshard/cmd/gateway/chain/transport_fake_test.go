@@ -33,6 +33,9 @@ type fakeTransport struct {
 	escrowRaw bool
 	escrowErr error
 
+	warmKeyGranted  bool
+	warmKeyGrantErr error
+
 	onTx func(call int)
 }
 
@@ -104,6 +107,13 @@ func (f *fakeTransport) Escrow(context.Context, uint64) (EscrowInfo, bool, error
 		return EscrowInfo{}, false, f.escrowErr
 	}
 	return f.escrow, f.escrowRaw, nil
+}
+
+func (f *fakeTransport) WarmKeyGranted(context.Context, string, string) (bool, error) {
+	if f.warmKeyGrantErr != nil {
+		return false, f.warmKeyGrantErr
+	}
+	return f.warmKeyGranted, nil
 }
 
 func (f *fakeTransport) setTx(txHash string, result TxResult) {

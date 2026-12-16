@@ -183,9 +183,8 @@ func isActiveNonTemp(record store.DevshardRecord, modelID string) bool {
 	return record.Active && record.RotationRole != roleTemp && record.Model == modelID
 }
 
-// deferredRetire reports the outcomes that mean "not yet" rather than "failed"; anything else must reach the tick.
 func deferredRetire(err error) bool {
-	return errors.Is(err, ErrDevshardBusy) || errors.Is(err, ErrSettlementInFlight)
+	return errors.Is(err, ErrDevshardBusy) || errors.Is(err, ErrSettlementInFlight) || errors.Is(err, ErrSettlementUnsignable)
 }
 
 // createDeclined reports a create the wallet or the amount floor ruled out, before broadcast or on chain; neither is a failure of the create path.

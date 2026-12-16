@@ -52,15 +52,19 @@ type Manager struct {
 	checks           inFlightSet
 	settling         settlementSlots
 
-	depleted            depletionMarks
-	missing             markSet
-	underfundedNarrated markSet
-	belowFloorNarrated  markSet
-	unresolvedNarrated  markSet
-	reserveTaken        markSet
-	moneyShort          requestMarks
-	deadlines           deadlineWatch
-	wakeup              chan struct{}
+	depleted             depletionMarks
+	missing              markSet
+	underfundedNarrated  markSet
+	belowFloorNarrated   markSet
+	unresolvedNarrated   markSet
+	reserveTaken         markSet
+	unsignableNarrated   fingerprintMemo
+	dropsNarrated        fingerprintMemo
+	chainRefused         fingerprintMemo
+	chainRefusedNarrated fingerprintMemo
+	moneyShort           requestMarks
+	deadlines            deadlineWatch
+	wakeup               chan struct{}
 
 	timeoutSweeper TimeoutSweeper
 	sweepRecorder  SweepRecorder

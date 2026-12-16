@@ -18,6 +18,7 @@ type escrowTxClient interface {
 	TxCommitted(ctx context.Context, txHash string) (bool, error)
 	GetTxEscrowID(ctx context.Context, txHash string) (escrowID uint64, found bool, err error)
 	GetEscrow(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
+	WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error)
 }
 
 // Satisfied by *chain.TxClient; it turns on everything that reads chain epochs. See README.md, "Chain epochs and amounts".
@@ -122,6 +123,8 @@ type lifecycleNarrator interface {
 	EscrowParked(escrowID string)
 	EscrowSettled(escrowID, model, txHash, settler string)
 	SettlementReconciled(escrowID, txHash string)
+	SettlementUnsignable(escrowID string, nonce uint64, reason string)
+	SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string)
 	SettledRecordDropped(escrowID string)
 	EscrowTickFailed(err error)
 	TimeoutsSwept(due, applied, failed int)

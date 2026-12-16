@@ -56,6 +56,7 @@ func (m *Manager) TriggerEscrowCheck(ctx context.Context, escrowID string) error
 	}); err != nil {
 		return fmt.Errorf("marking escrow %s gone from chain: %w", escrowID, err)
 	}
+	m.forgetSettleMemos(escrowID)
 	m.narrator.EscrowGoneFromChain(escrowID)
 	return nil
 }

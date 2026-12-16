@@ -10,6 +10,8 @@ const (
 	Host                = "host"
 	Hosts               = "hosts"
 	Slot                = "slot"
+	Recovered           = "recovered"
+	Expected            = "expected"
 	Role                = "role"
 	Reason              = "reason"
 	Kind                = "kind"

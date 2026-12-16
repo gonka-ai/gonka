@@ -31,9 +31,12 @@ func (silentNarrator) BridgeFinished(model string, epoch uint64, created, retire
 func (silentNarrator) EscrowParked(escrowID string)                                             {}
 func (silentNarrator) EscrowSettled(escrowID, model, txHash, settler string)                    {}
 func (silentNarrator) SettlementReconciled(escrowID, txHash string)                             {}
-func (silentNarrator) SettledRecordDropped(escrowID string)                                     {}
-func (silentNarrator) EscrowTickFailed(err error)                                               {}
-func (silentNarrator) TimeoutsSwept(due, applied, failed int)                                   {}
+func (silentNarrator) SettlementUnsignable(escrowID string, nonce uint64, reason string)        {}
+func (silentNarrator) SettlementSignatureDropped(escrowID string, slot uint64, recovered, expected, reason string) {
+}
+func (silentNarrator) SettledRecordDropped(escrowID string)   {}
+func (silentNarrator) EscrowTickFailed(err error)             {}
+func (silentNarrator) TimeoutsSwept(due, applied, failed int) {}
 func (silentNarrator) EscrowPlanned(model string, creates, retires int, reasons string, moneyShort bool, need, liquid uint64, fullCount int) {
 }
 func (silentNarrator) EscrowStarved(escrowID string, free uint64)                  {}

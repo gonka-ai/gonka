@@ -193,6 +193,7 @@ func (m *Manager) checkPruned(ctx context.Context, record store.DevshardRecord) 
 	if err := m.store.WithRetry(ctx, func() error { return m.store.MarkDevshardGoneFromChain(ctx, record.EscrowID) }); err != nil {
 		return prunedCheckKept, fmt.Errorf("marking escrow %s gone from chain: %w", record.EscrowID, err)
 	}
+	m.forgetSettleMemos(record.EscrowID)
 	m.narrator.EscrowGoneFromChain(record.EscrowID)
 	return prunedCheckMarkedGone, nil
 }

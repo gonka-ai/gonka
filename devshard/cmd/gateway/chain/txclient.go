@@ -209,7 +209,7 @@ func (c *TxClient) CreateEscrow(ctx context.Context, signer *signing.Secp256k1Si
 		return CreateEscrowResult{}, err
 	}
 	escrowID, err := c.waitForCreatedEscrowID(ctx, txHash)
-	var failed *txFailedError
+	var failed *TxFailureError
 	switch {
 	case err == nil:
 		held.release()
@@ -338,14 +338,21 @@ func errUnconfirmed(txHash string, within time.Duration) error {
 	return fmt.Errorf("tx %s was broadcast but not confirmed within %s; its commitment is kept and reconciled, so do not create another", txHash, within)
 }
 
-// txFailedError is a tx that committed with a non-zero code.
-type txFailedError struct {
-	hash   string
-	result TxResult
+// TxFailureError is a transaction the chain broadcast and committed with a non-zero code; RawLog carries the chain's reason. See README.md, "Transaction encoding".
+type TxFailureError struct {
+	TxHash    string
+	Code      uint32
+	Codespace string
+	RawLog    string
 }
 
-func (e *txFailedError) Error() string {
-	return fmt.Sprintf("tx %s failed code=%d codespace=%s raw_log=%s", e.hash, e.result.Code, e.result.Codespace, e.result.RawLog)
+func (e *TxFailureError) Error() string {
+	return fmt.Sprintf("tx %s failed code=%d codespace=%s raw_log=%s", e.TxHash, e.Code, e.Codespace, e.RawLog)
+}
+
+// IsDeterministicSignatureRejection reports whether a committed tx's raw log carries a settlement refusal that re-broadcasting the same payload cannot fix. See README.md, "Transaction encoding".
+func IsDeterministicSignatureRejection(rawLog string) bool {
+	return strings.Contains(rawLog, "signature for slot") || strings.Contains(rawLog, "insufficient quorum")
 }
 
 // awaitTx polls until a committed tx satisfies ready, pollTimeout elapses, or ctx is done. See README.md, "Transaction encoding".
@@ -360,7 +367,7 @@ func (c *TxClient) awaitTx(ctx context.Context, txHash string, ready func(TxResu
 		case !found:
 			lastErr = fmt.Errorf("tx %s is not visible on chain yet", txHash)
 		case result.Code != 0:
-			return TxResult{}, &txFailedError{hash: txHash, result: result}
+			return TxResult{}, &TxFailureError{TxHash: txHash, Code: result.Code, Codespace: result.Codespace, RawLog: result.RawLog}
 		case ready(result):
 			return result, nil
 		default:

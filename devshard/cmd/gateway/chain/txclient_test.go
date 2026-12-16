@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"devshard/signing"
 )
 
@@ -578,4 +580,33 @@ func TestCreateEscrowStopsWhenTheBalanceCannotBeRead(t *testing.T) {
 	if len(transport.broadcasts()) != 0 {
 		t.Fatal("a create was broadcast although the wallet balance could not be read")
 	}
+}
+
+// Test flow:
+//  1. Feed IsDeterministicSignatureRejection the chain's real signature and quorum refusals, including the mainnet's "signature for slot" wording and the duplicate-slot variant.
+//  2. Feed it transient refusals: empty, out of gas, sequence mismatch, mempool full, timeout.
+//  3. Assert the deterministic refusals match and the transient ones do not, and that the out-of-range refusal -- which the settlement screen already drops before broadcast, so the backstop never sees it -- does not match.
+func TestIsDeterministicSignatureRejection(t *testing.T) {
+	deterministic := []string{
+		"signature for slot 14 recovered gonka1pxj8n6te4zjy92p07rskg2vmlmyq6uxjmwc065, expected gonka1vdmxnx8efq55un7tsqegjnmc6rh7rt7u4904vl",
+		"duplicate signature for slot 1",
+		"insufficient quorum: 2 slot votes, need 3",
+		"tx 73DBB74D failed code=5 codespace=sdk raw_log=insufficient quorum: 0 slot votes, need 3",
+	}
+	for _, rawLog := range deterministic {
+		require.Truef(t, IsDeterministicSignatureRejection(rawLog), "raw log %q should be a deterministic signature refusal", rawLog)
+	}
+
+	transient := []string{
+		"",
+		"out of gas",
+		"account gonka1abc sequence mismatch: got 12, want 13",
+		"mempool is full",
+		"context deadline exceeded",
+	}
+	for _, rawLog := range transient {
+		require.Falsef(t, IsDeterministicSignatureRejection(rawLog), "raw log %q should keep the current retry", rawLog)
+	}
+
+	require.False(t, IsDeterministicSignatureRejection("slot_id 9 out of range"))
 }

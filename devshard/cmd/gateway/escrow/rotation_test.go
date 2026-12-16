@@ -572,7 +572,7 @@ func TestPromoteRegularsToTempContinuesPastErrorReturnsFirst(t *testing.T) {
 
 // Test flow:
 //  1. Call `deferredRetire` with each case's error.
-//  2. Assert the result matches the case's expected deferred flag. The table varies the error: a draining escrow (ErrDevshardBusy), a settlement already in flight (ErrSettlementInFlight), the same busy error wrapped, a missing signing key, and an unknown escrow — the first three are retried later, the last two are terminal.
+//  2. Assert the result matches the case's expected deferred flag. The table varies the error: a draining escrow (ErrDevshardBusy), a settlement already in flight (ErrSettlementInFlight), a settlement the gateway will not broadcast (ErrSettlementUnsignable), the same busy error wrapped, a missing signing key, and an unknown escrow — the first four are retried later, the last two are terminal.
 func TestDeferredRetireSeparatesNotYetFromFailed(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -581,6 +581,7 @@ func TestDeferredRetireSeparatesNotYetFromFailed(t *testing.T) {
 	}{
 		{name: "a draining escrow is retried", err: ErrDevshardBusy, deferred: true},
 		{name: "a settlement already running is retried", err: ErrSettlementInFlight, deferred: true},
+		{name: "an unsignable settlement is retried", err: ErrSettlementUnsignable, deferred: true},
 		{name: "wrapped, still retried", err: fmt.Errorf("retiring escrow 7: %w", ErrDevshardBusy), deferred: true},
 		{name: "a missing signing key is not", err: errors.New("resolving signer for escrow 7"), deferred: false},
 		{name: "an unknown escrow is not", err: ErrUnknownEscrow, deferred: false},

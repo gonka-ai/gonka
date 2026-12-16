@@ -45,3 +45,9 @@ func (d deadlineTransport) Escrow(ctx context.Context, escrowID uint64) (EscrowI
 	defer cancel()
 	return d.transport.Escrow(ctx, escrowID)
 }
+
+func (d deadlineTransport) WarmKeyGranted(ctx context.Context, granter, grantee string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.transport.WarmKeyGranted(ctx, granter, grantee)
+}

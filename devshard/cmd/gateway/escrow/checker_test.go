@@ -249,3 +249,39 @@ func TestTriggerEscrowCheckDedupesConcurrentCallers(t *testing.T) {
 		t.Fatalf("MarkDevshardGoneFromChain called %d times, want exactly 1", deactivateCalls)
 	}
 }
+
+// Test flow:
+//  1. Store one active devshard record with all four settlement memos holding a fingerprint for it, and a tx client whose GetEscrow reports the escrow not found.
+//  2. Call TriggerEscrowCheck and assert it returns no error.
+//  3. Assert none of the four memos still matches: the mark-gone path forgets what the settled path forgets.
+func TestTriggerEscrowCheckMarkGoneForgetsTheSettleMemos(t *testing.T) {
+	testStore := newFakeStore()
+	testStore.devshards["1"] = store.DevshardRecord{EscrowID: "1", Model: "model-a", Active: true}
+	txClient := &fakeTxClient{
+		getEscrowFn: func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error) {
+			return chain.EscrowInfo{}, false, nil
+		},
+	}
+	m := &Manager{narrator: silentNarrator{}, tx: txClient, store: testStore, settlementSource: &fakeSettlementSource{}}
+	fingerprint := "fp-1"
+	m.unsignableNarrated.remember("1", fingerprint)
+	m.dropsNarrated.remember("1", fingerprint)
+	m.chainRefused.remember("1", fingerprint)
+	m.chainRefusedNarrated.remember("1", fingerprint)
+
+	if err := m.TriggerEscrowCheck(context.Background(), "1"); err != nil {
+		t.Fatalf("TriggerEscrowCheck() = %v, want nil", err)
+	}
+	if m.unsignableNarrated.matches("1", fingerprint) {
+		t.Fatal("the unsignableNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.dropsNarrated.matches("1", fingerprint) {
+		t.Fatal("the dropsNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.chainRefused.matches("1", fingerprint) {
+		t.Fatal("the chainRefused memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+	if m.chainRefusedNarrated.matches("1", fingerprint) {
+		t.Fatal("the chainRefusedNarrated memo still matches the gone escrow: the mark-gone path must forget it the way the settled path does")
+	}
+}

@@ -26,6 +26,7 @@ const (
 	operationBroadcastCreate chainOperation = "broadcast_create"
 	operationBroadcastSettle chainOperation = "broadcast_settle"
 	operationEscrowLookup    chainOperation = "escrow_lookup"
+	operationWarmKeyGrant    chainOperation = "warm_key_grant"
 )
 
 const (
@@ -220,6 +221,15 @@ func (c *fakeChain) Escrow(_ context.Context, escrowID uint64) (chain.EscrowInfo
 		return chain.EscrowInfo{}, false, nil
 	}
 	return chain.EscrowInfo{EscrowID: strconv.FormatUint(escrowID, 10), Balance: record.amount, EpochIndex: record.epochIndex}, true, nil
+}
+
+func (c *fakeChain) WarmKeyGranted(_ context.Context, _, _ string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lookupsDown || c.takeLocked(c.failures, operationWarmKeyGrant) {
+		return false, errFakeChainScripted
+	}
+	return false, nil
 }
 
 func (c *fakeChain) fundEscrow(creator, model string, amount uint64) uint64 {
