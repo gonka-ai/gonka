@@ -2,10 +2,12 @@ package inference
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
@@ -249,4 +251,55 @@ Example:
 
 	flags.AddTxFlagsToCmd(cmd)
 	return cmd
+}
+
+func RegisterBridgeKeyLinkCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "register-bridge-key-link [eth-pub-key] [gonka-pub-key] [eth-signature] [nonce]",
+		Short: "Link an Ethereum public key to this Gonka account for bridge credits",
+		Long: `Link an Ethereum public key to this Gonka account for bridge credits.
+
+Pass the 65-byte Ethereum signature (r || s || v) as 130 hex digits with an
+optional 0x prefix, standard Base64, or the path to a raw binary file.`,
+		SilenceUsage: true,
+		Args:         cobra.ExactArgs(4),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			clientCtx, err := client.GetClientTxContext(cmd)
+			if err != nil {
+				return err
+			}
+			sig, err := parseBridgeSignature(args[2])
+			if err != nil {
+				return err
+			}
+			nonce, err := strconv.ParseUint(args[3], 0, 64)
+			if err != nil {
+				return fmt.Errorf("invalid nonce: %w", err)
+			}
+			msg := types.NewMsgRegisterBridgeKeyLink(clientCtx.GetFromAddress().String(), args[0], args[1], sig, nonce)
+			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
+		},
+	}
+	flags.AddTxFlagsToCmd(cmd)
+	return cmd
+}
+
+func parseBridgeSignature(input string) ([]byte, error) {
+	// Keep AutoCLI's file, hex, Base64 precedence. Only strip a wallet
+	// prefix for hex decoding, since a Base64 signature can start with 0x.
+	sig, err := os.ReadFile(input)
+	if err != nil {
+		raw := input
+		if strings.HasPrefix(raw, "0x") || strings.HasPrefix(raw, "0X") {
+			raw = raw[2:]
+		}
+		sig, err = hex.DecodeString(raw)
+		if err != nil {
+			sig, err = base64.StdEncoding.DecodeString(input)
+		}
+	}
+	if err != nil || len(sig) != 65 {
+		return nil, fmt.Errorf("eth_signature must be 65 bytes (130 hex digits with optional 0x prefix, standard Base64, or a raw binary file)")
+	}
+	return sig, nil
 }
