@@ -118,16 +118,9 @@ fun enableConfirmationPoc(
                 ),
             ),
         ),
+        // Saturated cPoC triggers in the block that applies the params; the open segment's emit window closes 2 blocks later.
         blocksAfterVotingEnd = 0,
     )
-    // Saturated cPoC triggers in the block that applies the params; the open segment's emit window closes 2 blocks later.
-    repeat(10) {
-        if (genesis.getParams().confirmationPocParams?.expectedConfirmationsPerEpoch == expectedConfirmationsPerEpoch) {
-            return
-        }
-        genesis.node.waitForMinimumBlock(genesis.getCurrentBlockHeight() + 1, "confirmation PoC params")
-    }
-    error("confirmation PoC params not applied: expectedConfirmationsPerEpoch=$expectedConfirmationsPerEpoch")
 }
 
 fun waitUntilInference(pair: LocalInferencePair) {

@@ -384,7 +384,7 @@ data class LocalInferencePair(
     var mostRecentParams: InferenceParams? = null,
     var mostRecentEpochData: EpochResponse? = null,
 ) : HasConfig {
-    private val terminalProposalStates = setOf(ProposalStatus.PASSED, ProposalStatus.REJECTED)
+    private val terminalProposalStates = setOf(ProposalStatus.PASSED, ProposalStatus.REJECTED, ProposalStatus.FAILED)
 
     /**
      * Gets an alternative API URL using DNS alias (api.{name}.test).
@@ -1092,6 +1092,13 @@ data class LocalInferencePair(
             while (Instant.now().isBefore(votingPeriodEnd)) {
                 Thread.sleep(1000)
             }
+            this.node.waitFor(
+                check = { cli ->
+                    cli.getGovernanceProposals().proposals.first { it.id == proposalId }.status in terminalProposalStates
+                },
+                description = "proposal $proposalId final status",
+                timeout = Duration.ofSeconds(60),
+            )
             if (blocksAfterVotingEnd > 0) {
                 cluster.allPairs.first().node.waitForNextBlock(blocksAfterVotingEnd)
             }
