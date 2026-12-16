@@ -1039,7 +1039,12 @@ data class LocalInferencePair(
         deposit = 1000000
     )
 
-    fun runProposal(cluster: LocalCluster, proposal: GovernanceMessage, noVoters: List<String> = emptyList()): String =
+    fun runProposal(
+        cluster: LocalCluster,
+        proposal: GovernanceMessage,
+        noVoters: List<String> = emptyList(),
+        blocksAfterVotingEnd: Int = 2,
+    ): String =
         wrapLog("runProposal", true) {
             logSection("Submitting and funding proposal")
             val govParams = this.node.getGovParams().params
@@ -1087,7 +1092,9 @@ data class LocalInferencePair(
             while (Instant.now().isBefore(votingPeriodEnd)) {
                 Thread.sleep(1000)
             }
-            cluster.allPairs.first().node.waitForNextBlock(2)
+            if (blocksAfterVotingEnd > 0) {
+                cluster.allPairs.first().node.waitForNextBlock(blocksAfterVotingEnd)
+            }
 
             proposalId
         }
