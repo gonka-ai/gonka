@@ -29,14 +29,14 @@ type nonceTotals struct {
 	FirstContentTiming
 	ResponseTiming
 
-	// Legacy nonce assignments contribute to chain rates without becoming signed Start counts.
-	legacyAssigned uint64
+	// Resolve each escrow's miss/invalid denominator before aggregating participant totals.
+	chainAssigned uint64
 }
 
 func (t *nonceTotals) add(other nonceTotals) {
 	t.Assigned += other.Assigned
 	t.AssignedInferences += other.AssignedInferences
-	t.legacyAssigned += other.legacyAssigned
+	t.chainAssigned += other.chainAssigned
 	t.InferenceFee += other.InferenceFee
 	t.ChainCost += other.ChainCost
 	t.ReservedCost += other.ReservedCost

@@ -337,9 +337,10 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 		}
 		if devshardversion.UsesAssignedCount(e.metadata.ProtocolVersion) {
 			slot.AssignedInferences = e.hostStats[slotID].Assigned
+			slot.chainAssigned = slot.AssignedInferences
 			slot.InferenceFee = slot.AssignedInferences * e.feePerNonce
 		} else {
-			slot.legacyAssigned = slot.Assigned
+			slot.chainAssigned = slot.Assigned
 			slot.ServiceFee = serviceBySlot[slotID].fee(e.feePerNonce)
 		}
 

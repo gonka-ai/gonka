@@ -9,7 +9,7 @@ import (
 	"devshard/types"
 )
 
-const SchemaVersion = 12
+const SchemaVersion = 11
 
 type Disposition string
 

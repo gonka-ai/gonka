@@ -86,6 +86,7 @@ func TestProtocolAccounting_MixedProtocolsUseTheirOwnDenominators(t *testing.T) 
 	}{
 		{id: "legacy", version: "v6", stats: types.HostStats{Missed: 30, Invalid: 10}},
 		{id: "current", version: "v7", stats: types.HostStats{Assigned: 20, Missed: 2, Invalid: 1}},
+		{id: "service-only", version: "v7"},
 	} {
 		require.NoError(t, book.OpenEscrow(EscrowMetadata{
 			EscrowID: escrow.id, Model: testModel, CreationEpoch: testEpoch, ProtocolVersion: escrow.version,
@@ -101,8 +102,8 @@ func TestProtocolAccounting_MixedProtocolsUseTheirOwnDenominators(t *testing.T) 
 		records := book.Query(QueryFilter{})
 		require.Len(t, records, 1)
 		record := records[0]
-		require.Len(t, record.Slots, 2)
-		require.Equal(t, uint64(200), record.Assigned)
+		require.Len(t, record.Slots, 3)
+		require.Equal(t, uint64(300), record.Assigned)
 		require.Equal(t, uint64(20), record.AssignedInferences)
 		require.Equal(t, uint64(140), record.InferenceFee)
 		require.Equal(t, uint64(7), record.ServiceFee)
