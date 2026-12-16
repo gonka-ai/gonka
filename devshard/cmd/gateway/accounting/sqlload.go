@@ -91,12 +91,12 @@ func (s *Store) readEscrows(ctx context.Context) (map[string]*EscrowSnapshot, []
 	escrows := make(map[string]*EscrowSnapshot)
 	var order []string
 	err := s.eachRow(ctx,
-		`SELECT escrow_id, model, creation_epoch, latest_nonce, fee_per_nonce, retired
+		`SELECT escrow_id, model, protocol_version, creation_epoch, latest_nonce, finalize_nonce, fee_per_nonce, retired
 		 FROM accounting_escrows ORDER BY escrow_id`, "escrows",
 		func(rows *sql.Rows) error {
 			var stored EscrowSnapshot
-			if err := rows.Scan(&stored.Metadata.EscrowID, &stored.Metadata.Model,
-				&stored.Metadata.CreationEpoch, &stored.LatestNonce, &stored.FeePerNonce, &stored.Retired); err != nil {
+			if err := rows.Scan(&stored.Metadata.EscrowID, &stored.Metadata.Model, &stored.Metadata.ProtocolVersion,
+				&stored.Metadata.CreationEpoch, &stored.LatestNonce, &stored.FinalizeNonce, &stored.FeePerNonce, &stored.Retired); err != nil {
 				return err
 			}
 			stored.HostStats = make(map[uint32]types.HostStats)

@@ -15,12 +15,14 @@ CREATE TABLE IF NOT EXISTS accounting_meta (
 	value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_escrows (
-	escrow_id      TEXT PRIMARY KEY,
-	model          TEXT    NOT NULL,
-	creation_epoch INTEGER NOT NULL,
-	latest_nonce   INTEGER NOT NULL,
-	fee_per_nonce  INTEGER NOT NULL,
-	retired        INTEGER NOT NULL
+	escrow_id        TEXT PRIMARY KEY,
+	model            TEXT    NOT NULL,
+	protocol_version TEXT    NOT NULL,
+	creation_epoch   INTEGER NOT NULL,
+	latest_nonce     INTEGER NOT NULL,
+	finalize_nonce   INTEGER NOT NULL,
+	fee_per_nonce    INTEGER NOT NULL,
+	retired          INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_limiter_rejections (
 	epoch  INTEGER NOT NULL,
@@ -224,6 +226,7 @@ func currentSchema(db *sql.DB) bool {
 		return false
 	}
 	for _, probe := range []string{
+		`SELECT protocol_version, finalize_nonce FROM accounting_escrows LIMIT 0`,
 		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_counters LIMIT 0`,
 		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_nonces LIMIT 0`,
 	} {

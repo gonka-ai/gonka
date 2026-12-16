@@ -249,6 +249,7 @@ func TestTheWarmupStopsWithTheGateway(t *testing.T) {
 // stubSession implements only what the warmup reads; anything else panics.
 type stubSession struct {
 	registry.EscrowSession
+	version        string
 	nonce          uint64
 	live           []types.InferenceRecord
 	sealed         int
@@ -273,7 +274,7 @@ func (s stubSession) WaitRouterCatalog(context.Context) error   { return nil }
 func (s stubSession) WaitHeightSeedReady(context.Context) error { return nil }
 
 func (s stubSession) SnapshotState() types.EscrowState {
-	return types.EscrowState{Group: []types.SlotAssignment{{SlotID: 0, ValidatorAddress: "host-a"}}}
+	return types.EscrowState{StateRootAndProtocolVersion: s.version, Group: []types.SlotAssignment{{SlotID: 0, ValidatorAddress: "host-a"}}}
 }
 
 func newWarmupUnderTest(session registry.EscrowSession, probeErr error) (*Prober, *spyLedger, *int) {
@@ -450,10 +451,10 @@ func TestTheWarmupNonceIsSettledAsAProbe(t *testing.T) {
 
 // Test flow:
 //  1. Stamp the chain snapshot with a known epoch and warm an escrow whose probe succeeds.
-//  2. Assert the ledger opened exactly one escrow, stamped with the escrow ID, model, and the epoch it was created in.
+//  2. Assert the ledger opened exactly one escrow, stamped with the escrow ID, model, protocol version and the epoch it was created in.
 //  3. Assert the opened escrow carries the slots the session's group reports.
 func TestTheProbeOpensTheEscrowItIsAboutToRecordAgainst(t *testing.T) {
-	warmup, ledger, _ := newWarmupUnderTest(stubSession{}, nil)
+	warmup, ledger, _ := newWarmupUnderTest(stubSession{version: "v6"}, nil)
 	warmup.epochs = stubEpochs{epoch: 42}
 
 	warmup.warm("escrow-1", "test-model")
@@ -462,7 +463,7 @@ func TestTheProbeOpensTheEscrowItIsAboutToRecordAgainst(t *testing.T) {
 		t.Fatalf("opened %d escrows in the ledger, want the one it recorded against", len(ledger.opened))
 	}
 	opened := ledger.opened[0]
-	if opened.EscrowID != "escrow-1" || opened.Model != "test-model" || opened.CreationEpoch != 42 {
+	if opened.EscrowID != "escrow-1" || opened.Model != "test-model" || opened.ProtocolVersion != "v6" || opened.CreationEpoch != 42 {
 		t.Errorf("opened %+v, want escrow-1/test-model stamped with the epoch it was created in", opened)
 	}
 	if len(opened.Slots) != 1 {

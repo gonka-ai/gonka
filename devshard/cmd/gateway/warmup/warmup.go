@@ -255,11 +255,13 @@ func (w *Prober) openLedger(escrowID, model string, session registry.EscrowSessi
 	if epoch == 0 {
 		return
 	}
+	snapshot := session.SnapshotState()
 	if err := w.ledger.OpenEscrow(accounting.EscrowMetadata{
-		EscrowID:      escrowID,
-		Model:         model,
-		CreationEpoch: epoch,
-		Slots:         session.SnapshotState().Group,
+		EscrowID:        escrowID,
+		Model:           model,
+		ProtocolVersion: snapshot.StateRootAndProtocolVersion,
+		CreationEpoch:   epoch,
+		Slots:           snapshot.Group,
 	}); err != nil && w.narrator != nil {
 		w.narrator.WarmupLedgerOpenFailed(escrowID, err)
 	}

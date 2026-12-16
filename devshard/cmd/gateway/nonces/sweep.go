@@ -181,17 +181,17 @@ func (n *Recorder) takeReadingIfRoutable(escrows EscrowSource, state registry.Es
 	escrowState := session.SnapshotState()
 	if epochKnown {
 		n.report(n.service.Book.OpenEscrow(accounting.EscrowMetadata{
-			EscrowID:      state.ID,
-			Model:         state.Model,
-			CreationEpoch: epoch,
-			Slots:         escrowState.Group,
+			EscrowID:        state.ID,
+			Model:           state.Model,
+			ProtocolVersion: escrowState.StateRootAndProtocolVersion,
+			CreationEpoch:   epoch,
+			Slots:           escrowState.Group,
 		}))
 	}
 	n.takeReading(state.ID, escrowState, session)
 	return session, true
 }
 
-// What one sweep reads off an escrow: the watermark, what the chain charges per nonce, the chain's per-slot stats, and every nonce's money.
 func (n *Recorder) observeEscrowState(escrowID string, escrowState types.EscrowState) {
 	n.report(n.service.Book.ObserveLatestNonce(escrowID, escrowState.LatestNonce))
 	n.report(n.service.Book.ObserveCharging(escrowID, escrowState.Config.FeePerNonce, escrowState.FinalizeNonce))

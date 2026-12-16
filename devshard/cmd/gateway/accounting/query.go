@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/productscience/inference/devshardversion"
 )
 
 // Participant and epoch totals are aggregated on read, never stored: a stored total could only ever disagree with its own parts.
@@ -333,8 +335,13 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 			slot.ChainCost = stats.Cost
 			slot.RequiredValidations, slot.CompletedValidations = stats.RequiredValidations, stats.CompletedValidations
 		}
-		slot.AssignedInferences = e.hostStats[slotID].Assigned
-		slot.InferenceFee = slot.AssignedInferences * e.feePerNonce
+		if devshardversion.UsesAssignedCount(e.metadata.ProtocolVersion) {
+			slot.AssignedInferences = e.hostStats[slotID].Assigned
+			slot.InferenceFee = slot.AssignedInferences * e.feePerNonce
+		} else {
+			slot.legacyAssigned = slot.Assigned
+			slot.ServiceFee = serviceBySlot[slotID].fee(e.feePerNonce)
+		}
 
 		accounted := aggregate.counted + slot.Pending + slot.InFlight + serviceBySlot[slotID].total()
 		if accounted > slot.Assigned {

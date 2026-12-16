@@ -28,11 +28,15 @@ type nonceTotals struct {
 	ServiceFee            uint64                    `json:"service_fee"`
 	FirstContentTiming
 	ResponseTiming
+
+	// Legacy nonce assignments contribute to chain rates without becoming signed Start counts.
+	legacyAssigned uint64
 }
 
 func (t *nonceTotals) add(other nonceTotals) {
 	t.Assigned += other.Assigned
 	t.AssignedInferences += other.AssignedInferences
+	t.legacyAssigned += other.legacyAssigned
 	t.InferenceFee += other.InferenceFee
 	t.ChainCost += other.ChainCost
 	t.ReservedCost += other.ReservedCost
@@ -80,6 +84,10 @@ func (counts purposeCounts) total() uint64 {
 		sum += count
 	}
 	return sum
+}
+
+func (counts purposeCounts) fee(feePerNonce uint64) uint64 {
+	return (counts.total() - counts[ServiceFinalize]) * feePerNonce
 }
 
 // What the host was doing rather than how its nonces came out.

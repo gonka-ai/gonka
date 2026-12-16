@@ -1,4 +1,4 @@
-// Package accounting tracks committed diffs and inference attempts separately. Only applied Starts incur inference fees. See docs/accounting.md.
+// Package accounting tracks committed diffs and inference attempts using each session's frozen protocol rules. See docs/accounting.md.
 package accounting
 
 import (
@@ -9,7 +9,7 @@ import (
 	"devshard/types"
 )
 
-const SchemaVersion = 11
+const SchemaVersion = 12
 
 type Disposition string
 
@@ -25,10 +25,11 @@ const (
 )
 
 type EscrowMetadata struct {
-	EscrowID      string
-	Model         string
-	CreationEpoch uint64
-	Slots         []types.SlotAssignment
+	EscrowID        string
+	Model           string
+	ProtocolVersion string
+	CreationEpoch   uint64
+	Slots           []types.SlotAssignment
 }
 
 // One nonce's share of a race outcome. Sent is false for a stranded nonce, which is not a ghost.

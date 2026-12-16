@@ -63,6 +63,7 @@ func findingsFor(record ParticipantRecord) []Finding {
 	refused := without(record.Dispositions[DispositionUnfinishedRefused], counted.refusedOffRecord)
 	unfinished := without(record.Dispositions[DispositionUnfinishedExecution], counted.unfinishedOffRecord)
 	reached := delivered + refused + unfinished
+	chainAssigned := record.AssignedInferences + record.legacyAssigned
 
 	findings := make([]Finding, 0, expectedFindingsPerRecord)
 	add := func(finding Finding, flagged bool) {
@@ -80,9 +81,9 @@ func findingsFor(record ParticipantRecord) []Finding {
 		FindingGatewayThrottled))
 	add(ratio(counted.stateDivergedGhosts, record.Assigned, stateDivergedWarning, neverCritical,
 		FindingStateDiverged))
-	add(ratio(uint64(record.ChainMissed), record.AssignedInferences, chainMissWarning, chainMissCritical,
+	add(ratio(uint64(record.ChainMissed), chainAssigned, chainMissWarning, chainMissCritical,
 		FindingChainMisses))
-	add(ratio(uint64(record.ChainInvalid), record.AssignedInferences, chainInvalidWarning, chainInvalidCritical,
+	add(ratio(uint64(record.ChainInvalid), chainAssigned, chainInvalidWarning, chainInvalidCritical,
 		FindingChainInvalid))
 	add(ratio(record.UnresolvedChallenges, record.Assigned, chainInvalidWarning, chainInvalidCritical,
 		FindingUnresolvedChallenges))
