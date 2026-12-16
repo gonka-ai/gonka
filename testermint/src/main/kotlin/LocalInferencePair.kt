@@ -384,7 +384,7 @@ data class LocalInferencePair(
     var mostRecentParams: InferenceParams? = null,
     var mostRecentEpochData: EpochResponse? = null,
 ) : HasConfig {
-    private val terminalProposalStates = setOf(ProposalStatus.PASSED, ProposalStatus.REJECTED, ProposalStatus.FAILED)
+    private val terminalProposalStates = setOf(ProposalStatus.PASSED, ProposalStatus.REJECTED)
 
     /**
      * Gets an alternative API URL using DNS alias (api.{name}.test).
@@ -1092,13 +1092,11 @@ data class LocalInferencePair(
             while (Instant.now().isBefore(votingPeriodEnd)) {
                 Thread.sleep(1000)
             }
-            this.node.waitFor(
-                check = { cli ->
-                    cli.getGovernanceProposals().proposals.first { it.id == proposalId }.status in terminalProposalStates
-                },
-                description = "proposal $proposalId final status",
-                timeout = Duration.ofSeconds(60),
-            )
+            val votingEndTime = this.node.getGovernanceProposals().proposals.first { it.id == proposalId }.votingEndTime
+            // Gov tallies the proposal in the first block whose time reaches its voting end.
+            this.node.waitForState("proposal $proposalId voting end $votingEndTime") {
+                !Instant.parse(it.syncInfo.latestBlockTime).isBefore(votingEndTime)
+            }
             if (blocksAfterVotingEnd > 0) {
                 cluster.allPairs.first().node.waitForNextBlock(blocksAfterVotingEnd)
             }
