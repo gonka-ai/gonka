@@ -10,14 +10,14 @@ func TestRemovedModuleStores(t *testing.T) {
 	deleted := RemovedModuleStores().Deleted
 	require.ElementsMatch(t, []string{
 		"capability",
-		"circuit",
 		"crisis",
 		"feeibc",
 		"nft",
 		"params",
 	}, deleted)
 
-	for _, kept := range []string{"ibc", "transfer", "staking", "inference", "wasm", "auth", "bank"} {
+	// circuit holds the x/group proposal block that v0.2.17 writes.
+	for _, kept := range []string{"ibc", "transfer", "staking", "inference", "wasm", "auth", "bank", "circuit", "group"} {
 		require.NotContains(t, deleted, kept)
 	}
 }

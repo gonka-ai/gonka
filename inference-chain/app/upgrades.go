@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -79,7 +78,7 @@ func (app *App) setupUpgradeHandlers() {
 	app.setTrackedUpgradeHandler(v0_2_14.UpgradeName, v0_2_14.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.GenesistransferKeeper, app.MintKeeper))
 	app.setTrackedUpgradeHandler(v0_2_15.UpgradeName, v0_2_15.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.AuthzKeeper))
 	app.setTrackedUpgradeHandler(v0_2_16.UpgradeName, v0_2_16.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.AuthzKeeper))
-	app.setTrackedUpgradeHandler(v0_2_17.UpgradeName, v0_2_17.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.BlsKeeper, removedCircuitDisableList{}, app.ICAHostKeeper))
+	app.setTrackedUpgradeHandler(v0_2_17.UpgradeName, v0_2_17.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.BlsKeeper, app.CircuitBreakerKeeper.DisableList, app.ICAHostKeeper))
 	app.setTrackedUpgradeHandler(v0_2_18.UpgradeName, v0_2_18.CreateUpgradeHandler(
 		app.ModuleManager,
 		app.Configurator(),
@@ -88,15 +87,6 @@ func (app *App) setupUpgradeHandlers() {
 		app.BankKeeper,
 		app.DistrKeeper,
 	))
-}
-
-// removedCircuitDisableList stands in for the circuit module's disable list,
-// which this binary no longer has. The v0.2.17 handler wrote to that list. It
-// ran on the v0.2.17 binary and cannot run on this one.
-type removedCircuitDisableList struct{}
-
-func (removedCircuitDisableList) Set(context.Context, string) error {
-	return errors.New("the circuit module was removed in v0.2.18: the v0.2.17 upgrade handler cannot run on this binary")
 }
 
 func (app *App) registerMigrations() {

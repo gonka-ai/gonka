@@ -26,6 +26,8 @@ import (
 	vestingmodulev1 "cosmossdk.io/api/cosmos/vesting/module/v1"
 	"cosmossdk.io/core/appconfig"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
+	circuitmodulev1 "github.com/cosmos/cosmos-sdk/contrib/api/cosmos/circuit/module/v1"
+	circuittypes "github.com/cosmos/cosmos-sdk/contrib/x/circuit/types"
 	evidencetypes "github.com/cosmos/cosmos-sdk/x/evidence/types"
 	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	groupmodulev1 "github.com/cosmos/cosmos-sdk/x/group/api/cosmos/group/module/v1"
@@ -98,6 +100,7 @@ var (
 		vestingtypes.ModuleName,
 		group.ModuleName,
 		consensustypes.ModuleName,
+		circuittypes.ModuleName,
 		// chain modules
 		bookkeepermoduletypes.ModuleName,
 		blstypes.ModuleName,
@@ -311,6 +314,10 @@ var (
 			{
 				Name:   consensustypes.ModuleName,
 				Config: appconfig.WrapAny(&consensusmodulev1.Module{}),
+			},
+			{
+				Name:   circuittypes.ModuleName,
+				Config: appconfig.WrapAny(&circuitmodulev1.Module{}),
 			},
 			{
 				Name: bookkeepermoduletypes.ModuleName,

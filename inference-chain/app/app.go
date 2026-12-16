@@ -8,6 +8,8 @@ import (
 	_ "cosmossdk.io/api/cosmos/tx/config/v1" // import for side-effects
 	"cosmossdk.io/depinject"
 	"cosmossdk.io/log/v2"
+	_ "github.com/cosmos/cosmos-sdk/contrib/x/circuit" // import for side-effects
+	circuitkeeper "github.com/cosmos/cosmos-sdk/contrib/x/circuit/keeper"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	_ "github.com/cosmos/cosmos-sdk/x/evidence" // import for side-effects
 	evidencekeeper "github.com/cosmos/cosmos-sdk/x/evidence/keeper"
@@ -125,6 +127,10 @@ type App struct {
 	EvidenceKeeper evidencekeeper.Keeper
 	FeeGrantKeeper feegrantkeeper.Keeper
 	GroupKeeper    groupkeeper.Keeper
+	// CircuitBreakerKeeper holds the list of message types the message router
+	// refuses. SDK v0.55 ships the module as contrib/x/circuit; it is the same
+	// module, with the same store, as cosmossdk.io/x/circuit v0.1.1.
+	CircuitBreakerKeeper circuitkeeper.Keeper
 
 	// IBC
 	IBCKeeper           *ibckeeper.Keeper // IBC Keeper must be a pointer in the app, so we can SetRouter on it correctly
@@ -235,6 +241,7 @@ func New(
 		&app.EvidenceKeeper,
 		&app.FeeGrantKeeper,
 		&app.GroupKeeper,
+		&app.CircuitBreakerKeeper,
 		&app.InferenceKeeper,
 		&app.CollateralKeeper,
 		&app.StreamvestingKeeper,
