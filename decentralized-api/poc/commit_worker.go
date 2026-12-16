@@ -30,14 +30,7 @@ const (
 	distributionRetryInterval = 30 * time.Second
 	storeCommitQueryTimeout   = 2 * time.Second
 	feeTreeRefreshTimeout     = 3 * time.Second
-	// heightPollInterval is how often run() looks for a new block. The
-	// interval ticker alone (poc_commit_interval_seconds, 5 s by default) is
-	// out of phase with the chain's ~5.7 s blocks, so a commit can leave late
-	// in a block and land a block later. Near the exchange deadline that costs
-	// the stage a block: the commit sent at deadline-1 expires, or the one sent
-	// at deadline-2 lands in the deadline block ahead of the fresher commit,
-	// which then fails as a second commit in that block.
-	heightPollInterval = 250 * time.Millisecond
+	heightPollInterval        = 250 * time.Millisecond
 )
 
 type commitState struct {
@@ -180,10 +173,7 @@ func (w *CommitWorker) run() {
 			}
 			w.tick()
 		case <-heightTicker.C:
-			// Commit right after a new block is seen rather than on the next
-			// interval tick; see heightPollInterval. Two workers process block
-			// events, so the tracker can briefly go back a height: only a
-			// higher height is a new block.
+			// The tracker can briefly go back a height; only a higher one is a new block.
 			if height := w.observedHeight(); height > lastHeight {
 				lastHeight = height
 				w.tick()
@@ -368,9 +358,7 @@ const storeCommitRetryBlocks int64 = 3
 // finalCommitWindowBlocks is how many blocks before the deadline commits are sent every block.
 const finalCommitWindowBlocks = 3
 
-// storeCommitTimeoutHeight caps the per-broadcast timeout at
-// height+storeCommitRetryBlocks. It never passes the last block before the final window,
-// so a late mid-stage commit expires instead of landing beside the first final-window one.
+// storeCommitTimeoutHeight caps the timeout at height+storeCommitRetryBlocks and at the last block before the final window.
 func storeCommitTimeoutHeight(height int64, deadline uint64) uint64 {
 	if height <= 0 || deadline <= finalCommitWindowBlocks {
 		return deadline
@@ -385,6 +373,7 @@ func storeCommitTimeoutHeight(height int64, deadline uint64) uint64 {
 // Normally, batch models and wait until confirmed or expired and missing on chain.
 // In the last 3 blocks, retry unconfirmed models separately once per block.
 // Each of those can land only in the next block; stop sending at the deadline.
+// Spec: proposals/poc/dev/commit-timing.md.
 func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 	if w.lastCommitted == nil {
 		w.lastCommitted = make(map[commitKey]commitState)
@@ -586,11 +575,7 @@ func (w *CommitWorker) submitCommit(pocHeight int64, timeoutHeight uint64, entri
 		"pocHeight", pocHeight, "models", len(entries), "height", height, "timeoutHeight", timeoutHeight)
 }
 
-// flushBeforeCommit writes what the ML nodes delivered since the last
-// periodic flush. A commit reports only flushed artifacts, and the periodic
-// flush runs on its own ticker, up to one interval behind; without this the
-// stage's last commit leaves those artifacts out of the count. If the flush
-// fails, the commit carries the last flushed root, as before.
+// A commit reports only flushed artifacts, so flush before reading the root.
 func flushBeforeCommit(stageStore artifacts.StageModelStore, pocHeight int64) {
 	if stageStore.Store == nil {
 		return
