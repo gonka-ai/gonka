@@ -1,0 +1,32 @@
+[
+  {
+    "id": "node1",
+    "host": "inference",
+    "inference_port": 5000,
+    "poc_port": 8080,
+    "max_concurrent": 500,
+    "models": {
+      "MiniMaxAI/MiniMax-M3.1-Flash": {
+        "args": [
+          "--scheduling-policy", "priority",
+          "--revision", "ce7f4df87d2e05262f5775f373dac4772f134041",
+          "--tensor-parallel-size", "4",
+          "--max-model-len", "262144",
+          "--kv-cache-dtype", "fp8",
+          "--attention-config", "{\"indexer_kv_dtype\": \"fp8\"}",
+          "--moe-backend", "marlin",
+          "--block-size", "128",
+          "--max-num-seqs", "1024",
+          "--max-num-batched-tokens", "16384",
+          "--gpu-memory-utilization", "0.95",
+          "--compilation-config", "{\"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"max_cudagraph_capture_size\": 1024}",
+          "--disable-hybrid-kv-cache-manager",
+          "--language-model-only",
+          "--enable-auto-tool-choice",
+          "--tool-call-parser", "minimax_m3",
+          "--reasoning-parser", "minimax_m3"
+        ]
+      }
+    }
+  }
+]
