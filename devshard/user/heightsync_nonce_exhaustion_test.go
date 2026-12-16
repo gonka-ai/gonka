@@ -15,6 +15,7 @@ import (
 	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/storage"
 	"devshard/stub"
 	"devshard/types"
@@ -58,6 +59,7 @@ func (c ackBlackholeClient) Send(ctx context.Context, req host.HostRequest, stre
 func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	const (
 		escrowID  = "escrow-1"
+		version   = "dev"
 		numHosts  = 16
 		nearLimit = uint64(19_970)
 		maxNonce  = uint32(20_000)
@@ -75,21 +77,21 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	config.FeePerNonce = fee
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
-		EscrowID: escrowID, Version: testutil.SessionVersion(),
+		EscrowID: escrowID, Version: version,
 		CreatorAddr: user.Address(), Config: config, Group: group, InitialBalance: balance,
 	}))
 	oracle := &sessionOracle{hash: []byte{0xaa}}
 	oracle.height.Store(100)
 	clients := make([]HostClient, numHosts)
 	for i := range keys {
-		sm := newTestStateMachine(t, escrowID, config, group, balance, user.Address(), verifier)
+		sm := newTestStateMachine(t, escrowID, config, group, balance, user.Address(), verifier, state.WithVersion(version))
 		h, err := host.NewHost(sm, keys[i], stub.NewInferenceEngine(), escrowID, group, nil,
 			host.WithGrace(100), host.WithChainOracle(oracle))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}
 	now := time.Unix(1_000, 0)
-	sm := newTestStateMachine(t, escrowID, config, group, balance, user.Address(), verifier)
+	sm := newTestStateMachine(t, escrowID, config, group, balance, user.Address(), verifier, state.WithVersion(version))
 	session, err := NewSession(sm, user, escrowID, group, clients, verifier,
 		WithStorage(store), WithHeightSyncCadence(16, numHosts),
 		WithHeartbeatClock(func() time.Time { return now }))
@@ -114,7 +116,7 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	var limitErrors atomic.Uint64
 	clients = slices.Clone(clients)
 	for i := range keys {
-		_, hostSM, err := recoverForTest(t, store, user, verifier, escrowID, testutil.SessionVersion(), group, clients)
+		_, hostSM, err := recoverForTest(t, store, user, verifier, escrowID, version, group, clients)
 		require.NoError(t, err)
 		h, err := host.NewHost(hostSM, keys[i], stub.NewInferenceEngine(), escrowID, group, nil,
 			host.WithGrace(100), host.WithChainOracle(oracle),
@@ -122,7 +124,7 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 		require.NoError(t, err)
 		clients[i] = ackBlackholeClient{HostClient: &InProcessClient{Host: h}, limitErrors: &limitErrors}
 	}
-	session, sm, err = recoverForTest(t, store, user, verifier, escrowID, testutil.SessionVersion(), group, clients)
+	session, sm, err = recoverForTest(t, store, user, verifier, escrowID, version, group, clients)
 	require.NoError(t, err)
 	session.SetHeightSyncCadence(16, numHosts)
 	session.clock = func() time.Time { return now }

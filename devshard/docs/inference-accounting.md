@@ -4,9 +4,11 @@ This change builds on the Assigned accounting in #2288. It reuses `HostStats.Ass
 
 ## Runtime
 
-A successfully applied `StartInference` reserves its token cost and charges one `FeePerNonce`. The existing Assigned update counts that Start once. The mutation journal rolls these writes back together after rejected transactions, failed root checks and previews. A committed preview or persistence retry does not charge twice.
+For v7+ and named protocols, a successfully applied `StartInference` reserves its token cost and charges one `FeePerNonce`. The existing Assigned update counts that Start once. The mutation journal rolls these writes back together after rejected transactions, failed root checks and previews. A committed preview or persistence retry does not charge twice.
 
-Quiet settle, heartbeats, receipt/Finish flushes, timeout votes and finalization do not pay an inference fee. A later Start carrying a previous inference's receipt and Finish pays once for the new Start. Ghost burns that commit a Start count and pay once, following the v7 protocol decision; they are not legal host skips.
+Under inference accounting, quiet settle, heartbeats, receipt/Finish flushes, timeout votes and finalization do not pay an inference fee. A later Start carrying a previous inference's receipt and Finish pays once for the new Start. Ghost burns that commit a Start count and pay once, following the v7 protocol decision; they are not legal host skips.
+
+Numeric protocol majors below 7 retain the legacy fee: one `FeePerNonce` per active diff, charged after its transactions. The finalize diff and later rounds remain free. Strict apply, best-effort composition and journal recovery use the same version rule so existing signed roots remain reproducible.
 
 The nonce remains the diff sequence and inference ID. Executor routing, creation fees and token payments keep their existing rules. Assigned survives sealing and recovery through the implementation supplied by #2288.
 

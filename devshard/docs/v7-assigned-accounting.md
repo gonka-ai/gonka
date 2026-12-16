@@ -19,7 +19,7 @@ These rules do not change sampled pass policies. `Finished` and `Validated` rema
 
 ## Inference fees
 
-The current runtime charges one `FeePerNonce` for each successfully applied Start, for every protocol name. Quiet settle, confirmations, receipts, Finish, timeouts, heartbeats and finalization add no inference fee. Token reservations, the fee and the Assigned update roll back together when application fails. Service diffs still advance the nonce. See [Inference accounting](inference-accounting.md) for preview, persistence and gateway accounting details.
+For protocols using signed assignment accounting, the runtime charges one `FeePerNonce` for each successfully applied Start. Quiet settle, confirmations, receipts, Finish, timeouts, heartbeats and finalization add no inference fee. Token reservations, the fee and the Assigned update roll back together when application fails. Service diffs still advance the nonce. Numeric protocol majors below 7 retain a fee per active diff, charged after transactions to preserve their signed roots during replay; their finalize diff and later rounds remain free. See [Inference accounting](inference-accounting.md) for preview, persistence and gateway accounting details.
 
 For v7+ and named tags, the chain verifies `fees = create_devshard_fee + sum(assigned) * fee_per_nonce` with checked arithmetic. Numeric protocol majors below 7 retain legacy chain settlement rules.
 
