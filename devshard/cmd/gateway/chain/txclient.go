@@ -230,7 +230,7 @@ func (c *TxClient) createCost(amount uint64) uint64 {
 	return safemath.AddSaturatingUint64(amount, c.feeAmount)
 }
 
-// SettleEscrow builds, signs, broadcasts and confirms a MsgSettleDevshardEscrow tx; unlike CreateEscrow it waits for the commit. See README.md, "Transaction encoding".
+// SettleEscrow validates accounting against frozen escrow terms before signing, broadcasting and awaiting commit. See README.md, "Transaction encoding".
 func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, onPrepared func(txHash string) error) (SettleEscrowResult, error) {
 	if signer == nil {
 		return SettleEscrowResult{}, fmt.Errorf("signer is required")
@@ -239,6 +239,9 @@ func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Si
 		return SettleEscrowResult{}, fmt.Errorf("escrow_id is required")
 	}
 	settler := signer.Address()
+	if err := c.validateSettlementAccounting(ctx, settler, input); err != nil {
+		return SettleEscrowResult{}, err
+	}
 	parameters, err := c.signingFor(ctx, signer)
 	if err != nil {
 		return SettleEscrowResult{}, err

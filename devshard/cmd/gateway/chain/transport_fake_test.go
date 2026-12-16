@@ -40,6 +40,13 @@ func newFakeTransport() *fakeTransport {
 	return &fakeTransport{chainID: "gonka-test", txs: map[string]TxResult{}, balance: math.MaxUint64}
 }
 
+func newFakeSettlementTransport() *fakeTransport {
+	transport := newFakeTransport()
+	transport.escrow = EscrowInfo{EscrowID: "123", Balance: fixedAmount, Slots: make([]string, 8)}
+	transport.escrowRaw = true
+	return transport
+}
+
 type balanceCall struct{ address, denom string }
 
 func (f *fakeTransport) ChainID(context.Context) (string, error) {

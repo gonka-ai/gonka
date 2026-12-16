@@ -228,7 +228,7 @@ func TestSettleEscrowValidatesInput(t *testing.T) {
 //  4. Assert the result's escrow id and settler match the input and signer.
 func TestSettleEscrowWaitsForTheTransactionToCommit(t *testing.T) {
 	signer := fixedSigner(t)
-	transport := newFakeTransport()
+	transport := newFakeSettlementTransport()
 	transport.account = Account{Number: 9}
 	var polls atomic.Int64
 	transport.onTx = func(call int) {
@@ -262,7 +262,7 @@ func TestSettleEscrowWaitsForTheTransactionToCommit(t *testing.T) {
 //  2. Call SettleEscrow.
 //  3. Assert it returns an error containing the chain's rejection message.
 func TestSettleEscrowFailsWhenTheChainRejectsTheCommittedTransaction(t *testing.T) {
-	transport := newFakeTransport()
+	transport := newFakeSettlementTransport()
 	transport.onTx = func(int) {
 		for _, sent := range transport.broadcasts() {
 			transport.setTx(txHashFromBytes(sent), TxResult{Code: 11, Codespace: "inference", RawLog: "settlement window closed"})
@@ -436,7 +436,7 @@ func (n *recordingSettlementNarrator) SettleBroadcast(escrowID, txHash, settler 
 //  4. Assert the narrator recorded the escrow id, tx hash and settler address of that broadcast.
 func TestASettleBroadcastIsNarratedBeforeItsCommitIsAwaited(t *testing.T) {
 	signer := fixedSigner(t)
-	transport := newFakeTransport()
+	transport := newFakeSettlementTransport()
 	narrator := &recordingSettlementNarrator{}
 	narratedAtFirstPoll := -1
 	transport.onTx = func(call int) {

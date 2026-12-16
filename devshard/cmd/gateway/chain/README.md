@@ -125,6 +125,8 @@ The three lookups mean three different things, and callers depend on the distinc
 
 Reading a transport failure as absence would rebuild and rebroadcast a settlement that already moved the money, so it is always returned as an error.
 
+Before signing a settlement or recording its intent, `SettleEscrow` reads the escrow's frozen amount, slots and fees and calls the shared `types.ValidateDevshardSettlementAccounting` on the same protobuf mapping used for encoding. This checks slot coverage, routing bounds, miss/invalid counts, inference fees and total debit for both registry-built and manually loaded payloads. A failed read or validation returns before `onPrepared` and `Broadcast`. The chain additionally checks roots, signatures, approved versions and pass-count policies.
+
 Both money-moving transactions take an `onPrepared` hook that records the precomputed hash **before** the irreversible broadcast; an error from it aborts the broadcast. They differ afterwards: `CreateEscrow` returns once the transaction is accepted, because its commitment row is reconciled later, while `SettleEscrow` waits for the commit — the caller destroys the means to retry, so the result has to mean "settled" and not "sent". A broadcast that is not confirmed in time returns `errUnconfirmed`, whose message says what the caller must not do: create another.
 
 `awaitTx` is where a `DeliverTx` failure is learned at all: broadcasting in `BROADCAST_MODE_SYNC` reports `CheckTx` alone, so a transaction can be accepted and still never execute. It polls until a committed transaction satisfies the caller's readiness predicate, `pollTimeout` elapses, or the context is done, and returns a non-zero code as an error (`txFailedError`).

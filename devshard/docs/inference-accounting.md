@@ -20,6 +20,8 @@ The chain reuses `devshardversion.UsesAssignedCount` to select accounting rules.
 
 For inference accounting, settlement must contain each slot exactly once and satisfy `fees = create_devshard_fee + sum(assigned) * fee_per_nonce`, with checked arithmetic. Existing routing bounds, missed/invalid bounds, Finished checks, pass-count policies, hashes and signature verification remain in force. Host-stat hashing uses the upstream schema, including Assigned at field 11, without a separate version argument.
 
+The pure `types.ValidateDevshardSettlementAccounting` shares slot coverage, assignment bounds, missed/invalid bounds, fee identity and total-debit checks between the chain verifier and gateway. Before signing or recording a broadcast intent, the gateway reads frozen escrow terms from the chain and validates the same protobuf mapping it will encode. Invalid accounting and unavailable escrow data abort the transaction locally, including for manually loaded settlement files.
+
 ## Gateway accounting
 
 For v7+ and named protocols, the gateway exposes the shared Assigned value as `assigned_inferences` to distinguish it from the existing `assigned_nonces` diff count. `inference_fee` reports its fees and `service_fee` is zero. Numeric protocol majors below 7 retain the legacy `service_fee` calculation and use nonce assignments for protocol miss and invalid findings; their inference fields remain zero. For a participant spanning both kinds, findings sum the per-session assignment denominators. A zero Assigned counter never selects legacy rules.

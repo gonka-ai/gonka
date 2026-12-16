@@ -86,6 +86,10 @@ func TestEveryTransportCallEndsAtTheCallTimeout(t *testing.T) {
 			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
 			return err
 		}},
+		{name: "settle reading escrow terms", hangs: "Escrow", call: func(ctx context.Context, client *TxClient) error {
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			return err
+		}},
 		{name: "settle reading the account", hangs: "Account", call: func(ctx context.Context, client *TxClient) error {
 			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
 			return err
@@ -117,7 +121,7 @@ func TestEveryTransportCallEndsAtTheCallTimeout(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			transport := &hangingTransport{fakeTransport: newFakeTransport(), hangs: testCase.hangs, budgets: make(chan time.Duration, 64)}
+			transport := &hangingTransport{fakeTransport: newFakeSettlementTransport(), hangs: testCase.hangs, budgets: make(chan time.Duration, 64)}
 			client, err := NewTxClient(Config{Transport: transport, PollInterval: time.Millisecond, PollTimeout: 2 * callTimeout, CallTimeout: callTimeout})
 			if err != nil {
 				t.Fatalf("NewTxClient: %v", err)

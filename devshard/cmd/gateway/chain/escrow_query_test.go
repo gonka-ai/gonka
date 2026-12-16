@@ -3,6 +3,9 @@ package chain
 import (
 	"errors"
 	"testing"
+
+	inferencetypes "github.com/productscience/inference/x/inference/types"
+	"github.com/stretchr/testify/require"
 )
 
 // Test flow:
@@ -70,4 +73,24 @@ func TestGetEscrowRejectsANonNumericID(t *testing.T) {
 	if found {
 		t.Fatal("an unusable id reported an escrow as present")
 	}
+}
+
+func TestEscrowQueryPreservesFrozenSettlementTerms(t *testing.T) {
+	response := &inferencetypes.QueryGetDevshardEscrowResponse{Found: true, Escrow: &inferencetypes.DevshardEscrow{
+		Id: 7, Amount: 50000, Slots: []string{"host-a", "host-b"}, CreateDevshardFee: 10, FeePerNonce: 7,
+	}}
+	encoded, err := response.Marshal()
+	require.NoError(t, err)
+	rpc, rpcURL := newCometRPCDouble(t)
+	rpc.mu.Lock()
+	rpc.abciResponseBytes["/inference.inference.Query/DevshardEscrow"] = encoded
+	rpc.mu.Unlock()
+	client := newChainOver(t, unreachableGRPCAddress(t), rpcURL)
+	escrow, found, err := client.Escrow(t.Context(), 7)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, uint64(50000), escrow.Balance)
+	require.Equal(t, []string{"host-a", "host-b"}, escrow.Slots)
+	require.Equal(t, uint64(10), escrow.CreateDevshardFee)
+	require.Equal(t, uint64(7), escrow.FeePerNonce)
 }
