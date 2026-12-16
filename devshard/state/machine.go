@@ -887,10 +887,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	}
 	sm.observeHeightSyncLocked(nonce, applied)
 
-	if err := sm.chargeLegacyNonceFeeLocked(); err != nil {
-		return nil, nil, nil, err
-	}
-
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
@@ -1069,10 +1065,6 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 		}
 	}
 	sm.observeHeightSyncLocked(nonce, txs)
-
-	if err := sm.chargeLegacyNonceFeeLocked(); err != nil {
-		return nil, nil, err
-	}
 
 	// 5. Update nonce.
 	sm.state.LatestNonce = nonce
@@ -1444,23 +1436,6 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 	}
 }
 
-// Charge after transactions so finalization and same-diff refunds preserve legacy roots.
-func (sm *StateMachine) chargeLegacyNonceFeeLocked() error {
-	if sm.state.Phase != types.PhaseActive || devshardversion.UsesAssignedCount(sm.state.StateRootAndProtocolVersion) {
-		return nil
-	}
-	fee := sm.state.Config.FeePerNonce
-	if sm.state.Balance < fee {
-		return types.ErrInsufficientBalance
-	}
-	if sm.state.Fees > ^uint64(0)-fee {
-		return fmt.Errorf("nonce fee overflow")
-	}
-	sm.state.Balance -= fee
-	sm.state.Fees += fee
-	return nil
-}
-
 func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNonce uint64) error {
 	if sm.state.Phase != types.PhaseActive {
 		return types.ErrSessionFinalizing
@@ -1500,18 +1475,14 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return types.ErrRequestExceedsBalance
 	}
 
-	var inferenceFee uint64
-	if devshardversion.UsesAssignedCount(sm.state.StateRootAndProtocolVersion) {
-		inferenceFee = sm.state.Config.FeePerNonce
-	}
-	if sm.state.Balance-reservedCost < inferenceFee {
+	if sm.state.Balance-reservedCost < sm.state.Config.FeePerNonce {
 		return types.ErrInsufficientBalance
 	}
-	if sm.state.Fees > ^uint64(0)-inferenceFee {
+	if sm.state.Fees > ^uint64(0)-sm.state.Config.FeePerNonce {
 		return fmt.Errorf("inference fee overflow")
 	}
-	sm.state.Balance -= reservedCost + inferenceFee
-	sm.state.Fees += inferenceFee
+	sm.state.Balance -= reservedCost + sm.state.Config.FeePerNonce
+	sm.state.Fees += sm.state.Config.FeePerNonce
 
 	rec := &types.InferenceRecord{
 		Status:             types.StatusPending,

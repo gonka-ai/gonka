@@ -2,7 +2,7 @@
 
 A nonce identifies a diff. It can carry a start, a finish, a timeout, a heartbeat, or other service work. Counting every nonce as an inference overstates workload and changes the missed/inference ratio.
 
-The shared `devshardversion.UsesAssignedCount` rule enables signed assignment accounting for numeric protocol majors v7 and later and for named tags such as `dev`, `testapp` and `mainnet-canary`. Only numeric protocol majors below 7 retain legacy nonce accounting.
+The chain uses `devshardversion.UsesAssignedCount` to select signed assignment accounting for numeric protocol majors v7 and later and named tags such as `dev`, `testapp` and `mainnet-canary`. Older numeric protocols retain legacy chain accounting and run on their matching binaries. The v7 gateway and host runtime serve only their matching protocol.
 
 Under signed assignment accounting, each slot's cumulative `HostStats.Assigned` counts successfully applied `MsgStartInference` messages. The executor is selected by the existing `inference_id % slot_count` routing rule. Rejected transactions and speculative previews do not change the committed count. Confirmations, finishes, timeouts, heartbeats and empty drain diffs do not increment it. Sealing an inference does not subtract it.
 
@@ -19,7 +19,7 @@ These rules do not change sampled pass policies. `Finished` and `Validated` rema
 
 ## Inference fees
 
-For protocols using signed assignment accounting, the runtime charges one `FeePerNonce` for each successfully applied Start. Quiet settle, confirmations, receipts, Finish, timeouts, heartbeats and finalization add no inference fee. Token reservations, the fee and the Assigned update roll back together when application fails. Service diffs still advance the nonce. Numeric protocol majors below 7 retain a fee per active diff, charged after transactions to preserve their signed roots during replay; their finalize diff and later rounds remain free. See [Inference accounting](inference-accounting.md) for preview, persistence and gateway accounting details.
+For protocols using signed assignment accounting, the runtime charges one `FeePerNonce` for each successfully applied Start. Quiet settle, confirmations, receipts, Finish, timeouts, heartbeats and finalization add no inference fee. Token reservations, the fee and the Assigned update roll back together when application fails. Service diffs still advance the nonce. Older sessions stay on their original binaries; the v7 runtime does not replay legacy fee histories. See [Inference accounting](inference-accounting.md) for preview, persistence and gateway accounting details.
 
 For v7+ and named tags, the chain verifies `fees = create_devshard_fee + sum(assigned) * fee_per_nonce` with checked arithmetic. Numeric protocol majors below 7 retain legacy chain settlement rules.
 

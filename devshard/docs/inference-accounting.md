@@ -8,7 +8,7 @@ For v7+ and named protocols, a successfully applied `StartInference` reserves it
 
 Under inference accounting, quiet settle, heartbeats, receipt/Finish flushes, timeout votes and finalization do not pay an inference fee. A later Start carrying a previous inference's receipt and Finish pays once for the new Start. Ghost burns that commit a Start count and pay once, following the v7 protocol decision; they are not legal host skips.
 
-Numeric protocol majors below 7 retain the legacy fee: one `FeePerNonce` per active diff, charged after its transactions. The finalize diff and later rounds remain free. Strict apply, best-effort composition and journal recovery use the same version rule so existing signed roots remain reproducible.
+The v7 runtime serves only its matching protocol. Older sessions remain on their matching gateway and host binaries; this release does not replay their legacy fee rules.
 
 The nonce remains the diff sequence and inference ID. Executor routing, creation fees and token payments keep their existing rules. Assigned survives sealing and recovery through the implementation supplied by #2288.
 

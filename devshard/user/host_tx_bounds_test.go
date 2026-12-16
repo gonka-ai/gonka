@@ -72,7 +72,7 @@ func (f *boundsFixture) sealedDiffs() []types.Diff {
 	return append([]types.Diff(nil), f.diffs...)
 }
 
-func newBoundsFixture(t *testing.T, feePerNonce uint64, smOpts ...state.SMOption) *boundsFixture {
+func newBoundsFixture(t *testing.T, feePerNonce uint64) *boundsFixture {
 	t.Helper()
 	const numHosts = 16
 	hosts := make([]*signing.Secp256k1Signer, numHosts)
@@ -89,7 +89,7 @@ func newBoundsFixture(t *testing.T, feePerNonce uint64, smOpts ...state.SMOption
 	oracles, _ := sessionOracles(numHosts, 100)
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
-		sm := statetest.MustStateMachine(t, "escrow-1", config, group, 10_000_000, user.Address(), verifier, smOpts...)
+		sm := statetest.MustStateMachine(t, "escrow-1", config, group, 10_000_000, user.Address(), verifier)
 		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10), host.WithChainOracle(oracles[i]))
 		require.NoError(t, err)
 		if i == boundsProposer {
@@ -101,7 +101,7 @@ func newBoundsFixture(t *testing.T, feePerNonce uint64, smOpts ...state.SMOption
 		f.recorded = append(f.recorded, rc)
 		clients[i] = rc
 	}
-	userSM := statetest.MustStateMachine(t, "escrow-1", config, group, 10_000_000, user.Address(), verifier, smOpts...)
+	userSM := statetest.MustStateMachine(t, "escrow-1", config, group, 10_000_000, user.Address(), verifier)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier)
 	require.NoError(t, err)
 	f.session = session
@@ -577,7 +577,7 @@ func TestPendingFlush_RejectedInGroupBatchesDoNotCharge(t *testing.T) {
 		{name: "direct_stored", direct: true, stored: true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			f := newBoundsFixture(t, 7, state.WithVersion("dev"))
+			f := newBoundsFixture(t, 7)
 			s := f.session
 			t.Cleanup(func() { _ = s.Close() })
 			if mode.stored {

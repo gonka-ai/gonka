@@ -3488,7 +3488,7 @@ func (s *Session) TokenPrice() uint64 {
 	return s.sm.Config().TokenPrice
 }
 
-// FeePerNonce reads the frozen fee paid per Start, or per active diff in legacy sessions.
+// FeePerNonce reads the frozen fee paid once per applied Start.
 func (s *Session) FeePerNonce() uint64 {
 	return s.sm.Config().FeePerNonce
 }
@@ -4176,7 +4176,7 @@ const DefaultQuietSettleDelay = 5 * time.Minute
 // TestQuietSettleDelay is the citest / unit-harness quiet-settle wait.
 const TestQuietSettleDelay = 5 * time.Second
 
-// ArmQuietSettle schedules a flush of unpinned pending txs; the next Start cancels it and carries those txs instead.
+// ArmQuietSettle schedules a free flush of unpinned pending txs; the next Start cancels it and carries those txs instead.
 func (s *Session) ArmQuietSettle() {
 	if s == nil {
 		return

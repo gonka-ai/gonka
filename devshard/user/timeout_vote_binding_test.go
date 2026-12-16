@@ -80,7 +80,7 @@ func sendUnreceiptedAtSlotOne(t *testing.T, session *Session, rig *floorRig, slo
 	return id
 }
 
-func newTimeoutVoteFixture(t *testing.T, smOpts ...state.SMOption) *timeoutVoteFixture {
+func newTimeoutVoteFixture(t *testing.T) *timeoutVoteFixture {
 	t.Helper()
 
 	signers := make([]*signing.Secp256k1Signer, 4)
@@ -95,7 +95,7 @@ func newTimeoutVoteFixture(t *testing.T, smOpts ...state.SMOption) *timeoutVoteF
 		FeePerNonce:      5,
 		VoteThreshold:    uint32(len(group)) / 2, // 7/2 = 3, need >3
 	}
-	session, _, rig := armedSessionWithSM(t, group, signers, config, 100000, 100, smOpts)
+	session, _, rig := armedSessionFor(t, group, signers, config, 100000, 100)
 	id := sendUnreceiptedAtSlotOne(t, session, rig, len(group))
 	userSM := session.StateMachine()
 	require.Equal(t, types.StatusPending, userSM.SnapshotState().Inferences[id].Status)
@@ -305,7 +305,7 @@ func TestApplyTimeout_SingleSpoofedVoteRejectsWholeTx(t *testing.T) {
 	honest := []*types.TimeoutVote{signVote(signers[2], 2), signVote(signers[3], 6)}
 	spoofed := signVote(signers[0], 2) // own key, someone else's slot
 
-	clean := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier, state.WithHeaderTimes(feed.gateway), state.WithVersion("dev"))
+	clean := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier, state.WithHeaderTimes(feed.gateway))
 	seed(clean)
 	stamp, ok := feed.gateway.StoredAt(100)
 	require.True(t, ok)
@@ -320,7 +320,7 @@ func TestApplyTimeout_SingleSpoofedVoteRejectsWholeTx(t *testing.T) {
 	require.Len(t, applied, 1, "honest quorum alone applies")
 	require.Equal(t, types.StatusTimedOut, clean.SnapshotState().Inferences[id].Status)
 
-	poisoned := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier, state.WithHeaderTimes(feed.gateway), state.WithVersion("dev"))
+	poisoned := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier, state.WithHeaderTimes(feed.gateway))
 	seed(poisoned)
 	raiseRawFloor(t, poisoned, signers[0], uint64(len(group)), 101)
 	before := poisoned.SnapshotState()
@@ -382,7 +382,7 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 }
 
 func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOneFreeNonce(t *testing.T) {
-	f := newTimeoutVoteFixture(t, state.WithVersion("dev"))
+	f := newTimeoutVoteFixture(t)
 	f.dropHostReceipts()
 	s := f.session
 	verifier := &mockTimeoutVerifier{accept: true, signer: f.signers[2], group: f.group, slotIdx: 2}
