@@ -288,6 +288,13 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestTheLedgerIsComparedOnceTheSessionsStandStill` | regression from a shrunk seed: the ledger compared while sessions still moved | every invariant holds and the ledger is compared at rest |
 | `TestHarnessEndsAfterARestartThatLeftVotesOwed` | a shrunk seed: a restart's owed votes must not deadlock the bubble | the run ends clean and waits out the replaced engine's votes |
 
+### Skipped nonces — `skipped_nonces_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestAHostTakenForPoCIsNotChargedForSkippedNonces` | the gateway serves through PoC and skips the nonces of every host the chain takes for it | the escrow settles with no miss on any host, since no request failed on any of them |
+| `TestARecoveredHostIsNotChargedForSkippedNonces` | a short outage opens a host's cut-off and the gateway skips its nonces until it recovers | the escrow settles with no more misses on the host than the sends that failed on it |
+
 ### This README — `readme_test.go`
 
 | Test | Why it exists | What it checks |
