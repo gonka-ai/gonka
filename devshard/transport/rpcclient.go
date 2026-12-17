@@ -33,7 +33,7 @@ type RPCClient struct {
 	session      rpcpbconnect.SessionServiceClient
 	sessionQuery rpcpbconnect.SessionServiceClient
 	// sessionLarge is a third SessionServiceClient with the 10 MiB dispute
-	// read cap (VerifyTimeout, VerifyErrorMiss, and a decoded
+	// read cap (VerifyTimeout, VerifyErrorMiss, VerifyUsageChallenge, and a decoded
 	// ChallengeReceipt). Catch-up pages use challengeLarge with the same
 	// gzip options.
 	sessionLarge rpcpbconnect.SessionServiceClient
@@ -310,7 +310,7 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 		}
 	}
 	attempt := 0
-	err := rpcRetry(ctx, func() error {
+	send := func() error {
 		attempt++
 		// The 200ms pause already ran. If Watch cleared the token during
 		// that pause, wait for the replacement Attach instead of failing
@@ -321,7 +321,14 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 			}
 		}
 		return c.withPeerBudget(ctx, procedure, fn)
-	})
+	}
+	var err error
+	if procedure == rpcpbconnect.SessionServiceVerifyUsageChallengeProcedure {
+		// The caller schedules further polls after observing this result.
+		err = send()
+	} else {
+		err = rpcRetry(ctx, send)
+	}
 	if c != nil && c.HTTPClient != nil {
 		if err != nil {
 			c.observeConnect(path, err)
@@ -783,6 +790,48 @@ func (c *RPCClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMiss
 		return nil, fmt.Errorf("verify-error-miss: %w", err)
 	}
 	return out, nil
+}
+
+// VerifyUsageChallenge requests a signed vote in a single peer RPC.
+func (c *RPCClient) VerifyUsageChallenge(ctx context.Context, inferenceID uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+	if !c.Uses(EndpointVerifyUsageChallenge) {
+		return nil, errors.New("verify usage challenge requires peer RPC")
+	}
+	timeout := c.config.VerifyTimeout
+	if timeout <= 0 || timeout > defaultVerifyTimeout {
+		timeout = defaultVerifyTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	inner, err := VerifyUsageChallengeRequestToProto(inferenceID, diffs, failures)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := proto.Marshal(inner)
+	if err != nil {
+		return nil, err
+	}
+	var vote *types.UsageChallengeVote
+	err = c.rpcAttempt(ctx, rpcpbconnect.SessionServiceVerifyUsageChallengeProcedure, func() error {
+		env, err := c.signEnvelope(payload)
+		if err != nil {
+			return err
+		}
+		req, err := tokenRequest(ctx, c, env)
+		if err != nil {
+			return err
+		}
+		resp, err := c.sessionLargeClient().VerifyUsageChallenge(ctx, req)
+		if err != nil {
+			return err
+		}
+		vote = resp.Msg.GetVote()
+		if vote == nil {
+			return errors.New("missing usage challenge vote")
+		}
+		return nil
+	})
+	return vote, err
 }
 
 func (c *RPCClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {

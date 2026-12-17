@@ -63,7 +63,8 @@ const (
 	DefaultRPCQueryReadMaxBytes = 10 << 20
 
 	// DefaultRPCLargeReadMaxBytes is the Connect read cap for dispute
-	// unaries (VerifyTimeout, VerifyErrorMiss, ChallengeReceipt) and Gossip
+	// unaries (VerifyTimeout, VerifyErrorMiss, VerifyUsageChallenge,
+	// ChallengeReceipt) and Gossip
 	// Txs. Same floor as JSON POSTs (DefaultMaxBodySize): those bodies
 	// carry prompts, response payloads, and tx batches.
 	DefaultRPCLargeReadMaxBytes = 10 << 20
@@ -915,6 +916,10 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		resp.Mempool = mempoolBytes
 	}
 	return resp, nil
+}
+
+func (s *Server) ServeVerifyUsageChallenge(ctx context.Context, inferenceID uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+	return s.host.VerifyUsageChallenge(ctx, inferenceID, diffs, failures)
 }
 
 func (s *Server) HandleChallengeReceipt(c echo.Context) (err error) {

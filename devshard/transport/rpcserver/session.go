@@ -12,6 +12,7 @@ import (
 	"devshard"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/observability"
 	"devshard/storage"
 	"devshard/transport"
@@ -34,7 +35,7 @@ type SessionCore interface {
 // SessionForOwner CreateSession only when addr is the escrow creator (Chat, seed).
 // SessionForStartProof CreateSession when diffs carry a creator-signed
 // MsgStartInference whose protocol_version matches this child
-// (ChallengeReceipt, VerifyTimeout, VerifyErrorMiss).
+// (ChallengeReceipt, VerifyTimeout, VerifyErrorMiss, VerifyUsageChallenge).
 type SessionLookup interface {
 	SessionServerExisting(escrowID string) (SessionCore, error)
 	// SessionForParticipant returns a live session when addr is allowed.
@@ -401,6 +402,75 @@ func (h *SessionHandler) VerifyErrorMiss(ctx context.Context, req *connect.Reque
 	return connect.NewResponse(transport.VerifyErrorMissResponseToProto(resp)), nil
 }
 
+func (h *SessionHandler) VerifyUsageChallenge(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyUsageChallengeResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
+	}
+	peer, _, payload, err := h.signedPeerPayload(ctx, req.Msg)
+	if err != nil {
+		return nil, err
+	}
+	if err := transport.CheckUsageChallengePayload(payload); err != nil {
+		return nil, connect.NewError(connect.CodeResourceExhausted, err)
+	}
+	var inner rpcpb.VerifyUsageChallengeRequest
+	if err := unmarshalPayload(payload, &inner); err != nil {
+		return nil, err
+	}
+	diffs, err := transport.UsageChallengeDiffsFromProto(inner.GetDiffs())
+	if errors.Is(err, types.ErrDecodeLimit) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, err)
+	}
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	srv, err := h.bindOwnerStartProof(ctx, "rpc_verify_usage_challenge", peer, func() ([]types.Diff, error) { return diffs, nil }, types.StartProtocolVersion(diffs))
+	if err != nil {
+		if errors.Is(err, storage.ErrSessionVersionConflict) || errors.Is(err, types.ErrProtocolVersionMismatch) {
+			return nil, connect.NewError(connect.CodeUnimplemented, errors.Unwrap(err))
+		}
+		return nil, err
+	}
+	type usageChallengeCore interface {
+		ServeVerifyUsageChallenge(context.Context, uint64, []types.Diff, []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error)
+	}
+	core, ok := srv.(usageChallengeCore)
+	if !ok {
+		return nil, unimplementedCore()
+	}
+	vote, err := core.ServeVerifyUsageChallenge(ctx, inner.GetInferenceId(), diffs, inner.GetRpcFailures())
+	if err != nil {
+		return nil, mapUsageChallengeError(err)
+	}
+	if vote == nil {
+		return nil, connect.NewError(connect.CodeInternal, errors.New("missing usage challenge vote"))
+	}
+	return connect.NewResponse(&rpcpb.VerifyUsageChallengeResponse{Vote: vote}), nil
+}
+
+func mapUsageChallengeError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return connect.NewError(connect.CodeCanceled, err)
+	case errors.Is(err, context.DeadlineExceeded):
+		return connect.NewError(connect.CodeDeadlineExceeded, err)
+	case errors.Is(err, host.ErrUsageChallengeUnsupported):
+		return connect.NewError(connect.CodeUnimplemented, err)
+	case errors.Is(err, host.ErrUsageChallengeCatchUp):
+		return connect.NewError(connect.CodeUnavailable, err)
+	case errors.Is(err, types.ErrInferenceNotFound):
+		return connect.NewError(connect.CodeNotFound, err)
+	case errors.Is(err, host.ErrUsageChallengeNotAdmitted):
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, host.ErrUsageChallengeInvalidFailures):
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, host.ErrAnswerBusy):
+		return connect.NewError(connect.CodeResourceExhausted, err)
+	default:
+		return mapCoreError(err)
+	}
+}
+
 func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {
 	if req == nil || req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
@@ -491,7 +561,7 @@ func (h *SessionHandler) bindStartProof(ctx context.Context, route string, decod
 }
 
 // bindOwnerStartProof is bindStartProof restricted to the escrow owner
-// (gateway). VerifyTimeout / VerifyErrorMiss use this so a group member
+// (gateway). VerifyTimeout / VerifyErrorMiss / VerifyUsageChallenge use this so a group member
 // cannot spend the host's single answer.
 func (h *SessionHandler) bindOwnerStartProof(ctx context.Context, route, peer string, decode func() ([]types.Diff, error), claimedVersion string) (SessionCore, error) {
 	_, escrow, err := requirePeer(ctx)
@@ -656,10 +726,10 @@ func mapAllowError(err error) error {
 		)
 	}
 	if errors.Is(err, storage.ErrSessionVersionConflict) {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("session version conflict"))
+		return connect.NewError(connect.CodeFailedPrecondition, storage.ErrSessionVersionConflict)
 	}
 	if errors.Is(err, types.ErrProtocolVersionMismatch) {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("protocol version mismatch"))
+		return connect.NewError(connect.CodeFailedPrecondition, types.ErrProtocolVersionMismatch)
 	}
 	if errors.Is(err, types.ErrStartProofMissing) {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("gateway start proof required to open session"))
