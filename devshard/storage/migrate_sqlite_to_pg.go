@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,8 +37,8 @@ type diffBatchAppender interface {
 //
 // Escrows are migrated concurrently with a small worker pool
 // (DEVSHARD_MIGRATE_WORKERS, default 4). Diffs are read and written in chunks
-// (DEVSHARD_MIGRATE_DIFF_CHUNK, default 5000) to bound memory. Sealed inferences
-// and validation obs are copied after the journal.
+// (DEVSHARD_MIGRATE_DIFF_CHUNK, default 5000) to bound memory. Sealed inferences,
+// validation obs and usage challenge votes are copied after the journal.
 //
 // Returns the number of escrows successfully migrated (including ones that
 // were already fully present on dest). Boot must wait for this to finish
@@ -192,7 +194,46 @@ func migrateOneSQLiteSession(src *SQLite, dest Storage, escrowID string) error {
 	if err := migrateSealedAndObs(src, dest, escrowID); err != nil {
 		return err
 	}
-	return nil
+	return migrateUsageChallengeVotes(src, dest, escrowID, meta.EpochID)
+}
+
+func migrateUsageChallengeVotes(src *SQLite, dest Storage, escrowID string, epochID uint64) error {
+	pool, _, err := src.poolFor(escrowID)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	rows, err := pool.readDB.QueryContext(ctx,
+		`SELECT inference_id, data FROM usage_challenge_votes WHERE escrow_id = ? ORDER BY inference_id`, escrowID)
+	if err != nil {
+		return fmt.Errorf("list usage challenge votes: %w", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return rows.Err()
+	}
+	votes, ok := AsUsageChallengeVoteStore(dest)
+	if !ok {
+		return fmt.Errorf("storage %T does not support usage challenge votes", dest)
+	}
+	for {
+		var id int64
+		var data []byte
+		if err := rows.Scan(&id, &data); err != nil {
+			return err
+		}
+		inferenceID := uint64(id)
+		stored, err := votes.StoreUsageChallengeVote(ctx, escrowID, inferenceID, epochID, data)
+		if err != nil {
+			return fmt.Errorf("copy usage challenge vote %s/%d: %w", escrowID, inferenceID, err)
+		}
+		if !bytes.Equal(stored, data) {
+			return fmt.Errorf("usage challenge vote conflict for %s/%d", escrowID, inferenceID)
+		}
+		if !rows.Next() {
+			return rows.Err()
+		}
+	}
 }
 
 func migrateDiffsChunked(src *SQLite, dest Storage, escrowID string, latestNonce, copiedThrough uint64) error {

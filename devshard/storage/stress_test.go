@@ -110,6 +110,7 @@ func verifyPostgresStressPartitions(t *testing.T, pg *Postgres) {
 			pgSessionsPartition(epoch),
 			pgDiffsPartition(epoch),
 			pgSignaturesPartition(epoch),
+			pgUsageChallengeVotesPartition(epoch),
 		} {
 			_, exists := partitions[name]
 			if epoch < stressCutoff {
