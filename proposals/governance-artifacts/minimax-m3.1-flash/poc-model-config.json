@@ -1,0 +1,15 @@
+{
+  "model_id": "MiniMaxAI/MiniMax-M3.1-Flash",
+  "schemes": [
+    {
+      "scheme": "POC_SCHEME_DECODE",
+      "seq_len": "256",
+      "decode_steps": "256",
+      "stat_test": {
+        "dist_threshold": {"value": "6", "exponent": -2},
+        "p_mismatch": {"value": "1", "exponent": -1},
+        "p_value_threshold": {"value": "1", "exponent": -2}
+      }
+    }
+  ]
+}
