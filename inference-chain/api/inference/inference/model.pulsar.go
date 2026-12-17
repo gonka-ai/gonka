@@ -1368,11 +1368,8 @@ type Model struct {
 	VRam                   uint64   `protobuf:"varint,11,opt,name=v_ram,json=vRam,proto3" json:"v_ram,omitempty"`
 	ThroughputPerNonce     uint64   `protobuf:"varint,12,opt,name=throughput_per_nonce,json=throughputPerNonce,proto3" json:"throughput_per_nonce,omitempty"`
 	ValidationThreshold    *Decimal `protobuf:"bytes,13,opt,name=validation_threshold,json=validationThreshold,proto3" json:"validation_threshold,omitempty"`
-	// devshard's seeded-sampling validation: the honest share of positions off
-	// the winner, and how far behind it the token that ends an answer may be,
-	// in logits. Unset keeps devshard's built-in value.
-	TapeFlipRate    *Decimal `protobuf:"bytes,14,opt,name=tape_flip_rate,json=tapeFlipRate,proto3" json:"tape_flip_rate,omitempty"`
-	TapeEndGapLimit *Decimal `protobuf:"bytes,15,opt,name=tape_end_gap_limit,json=tapeEndGapLimit,proto3" json:"tape_end_gap_limit,omitempty"`
+	TapeFlipRate           *Decimal `protobuf:"bytes,14,opt,name=tape_flip_rate,json=tapeFlipRate,proto3" json:"tape_flip_rate,omitempty"`
+	TapeEndGapLimit        *Decimal `protobuf:"bytes,15,opt,name=tape_end_gap_limit,json=tapeEndGapLimit,proto3" json:"tape_end_gap_limit,omitempty"`
 }
 
 func (x *Model) Reset() {
