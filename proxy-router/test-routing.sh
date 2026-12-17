@@ -1013,11 +1013,23 @@ docker run -d --name gonka-pr-router-a --network "$network" \
     python:3.12-alpine python /app.py >/dev/null
 router_a_ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$network\"}}{{.IPAddress}}{{end}}" \
     gonka-pr-router-a)
-for _ in $(seq 40); do
-    proxy_backend_addr_up versiond_routers_v4 "$router_a_ip" && break
-    sleep 0.25
+# A new address stays fully-down through the resolver hold (5s), then needs
+# rise 2. A reused address does not: it stays UP until the next check
+# (inter 1s, fall 1) sees the old process is gone. That UP is not admission.
+# Accept the address only when it is still UP after one check interval.
+admitted=0
+for _ in $(seq 120); do
+    if ! proxy_backend_addr_up versiond_routers_v4 "$router_a_ip"; then
+        sleep 0.25
+        continue
+    fi
+    sleep 1.5
+    if proxy_backend_addr_up versiond_routers_v4 "$router_a_ip"; then
+        admitted=1
+        break
+    fi
 done
-proxy_backend_addr_up versiond_routers_v4 "$router_a_ip" \
+[[ $admitted -eq 1 ]] \
     || fail "parent router did not admit replacement router-a for v4"
 [[ $(probe http://proxy-router:18081/v9/sessions/dynamic/healthz) == b ]] \
     || fail "dynamically learned v9 did not reach its route-ready router"
