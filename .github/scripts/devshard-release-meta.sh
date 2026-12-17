@@ -66,7 +66,9 @@ major_version() {
 	printf '%s' "${v%%.*}"
 }
 
-# Use only the major and minor versions. Both v6.1.0 and v6.1.0-rc1 use v6.1.
+# protocol_version is vX.Y from a host stamp vX.Y.Z or vX.Y.Z-rcN.
+# Patch and the release-candidate suffix are not part of the protocol slot:
+# v6.1.0 and v6.1.0-rc1 are both protocol v6.1; v6.0.0 is v6.0.
 protocol_version() {
 	local v=$1
 	if [[ $v =~ ^(v[0-9]+)\.([0-9]+)\.[0-9]+(-rc[1-9][0-9]*)?$ ]]; then

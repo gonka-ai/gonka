@@ -75,8 +75,8 @@ type mlExecuteFunc func(ctx context.Context, model, escrowID string, body []byte
 // similarity pass threshold (long-poll snapshot first, chain fallback).
 // vocabularySizes bounds enforced token ids by the model's vocab before the replay reaches the ML node.
 // voteFalseOnFetchFailure converts executor-attributable payload failures into
-// Valid:false instead of abandoning the attempt.
-// tapeMode selects TapeVote, TapeShadow or TapeOff.
+// Valid:false instead of abandoning the attempt. tapeMode is TapeVote, TapeShadow
+// or TapeOff.
 func NewValidator(
 	br bridge.MainnetBridge,
 	recorder PayloadAuthClient,
@@ -117,7 +117,8 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
-	// Resolve thresholds before fetching payloads so a deferred vote skips the replay.
+	// Before any work: without the chain's thresholds a TapeVote validation
+	// waits for the retry.
 	tapeSettings, err := v.tapeSettingsOf(epochID, req.Model)
 	if err != nil {
 		return nil, devshardpkg.ErrValidationDeferred

@@ -293,7 +293,10 @@ func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 	return kr, nil
 }
 
-// An empty DEVSHARD_TAPE_MODELS value selects the built-in thresholds.
+// loadTapeSettings reads the operator's settings of the tape by model, a JSON
+// object in DEVSHARD_TAPE_MODELS. Nothing set is the built-in table.
+//
+//	DEVSHARD_TAPE_MODELS={"Qwen/Qwen3-8B":{"flip_rate":0.05},"Qwen/Qwen3-4B-Thinking-2507":{"flip_rate":0.05,"end_gap_limit":12}}
 func loadTapeSettings() (inference.TapeSettings, error) {
 	value := strings.TrimSpace(os.Getenv("DEVSHARD_TAPE_MODELS"))
 	if value == "" {

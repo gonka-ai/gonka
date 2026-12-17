@@ -19,7 +19,7 @@ type processedChainParams struct{ stubChainParams }
 
 func (processedChainParams) LogprobsMode() string { return "processed_logprobs" }
 
-// The replay uses the stored log probabilities unless the test supplies a replacement.
+// Each position has one competing token. Its log probability controls how often it wins.
 type tapeModeEngine struct {
 	model   string
 	stored  []byte
@@ -83,7 +83,6 @@ const (
 func TestValidator_TapeVoteCastsTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	v, req := tapeModeValidator(TapeVote, engine)
-	v.SetTapeChain(&tapeModeChain{}) // The model uses its built-in flip rate.
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)
@@ -119,7 +118,6 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
 	v, req := tapeModeValidator(TapeVote, engine)
-	v.SetTapeChain(&tapeModeChain{})
 	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.05}})
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
@@ -141,7 +139,6 @@ func (c *tapeModeChain) GetTapeModel(uint64, string) (float64, float64, error) {
 	return c.flipRate, 0, nil
 }
 
-// Check the epoch cache and operator overrides for a model without built-in defaults.
 func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
@@ -164,7 +161,6 @@ func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
 	require.True(t, verdict.Valid)
 }
 
-// Only vote mode requires a successful snapshot lookup after the retry.
 func TestValidator_TapeChainReadFailureDefersTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"

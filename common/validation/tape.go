@@ -11,36 +11,40 @@ import (
 	"common/completionapi"
 )
 
-// The tape is the sequence of sampling noise that vLLM generates from the request seed.
-// See devshard/docs/proposals/tape-validation.md for the calibration data.
+// The tape is the sampling noise that vLLM generates from the request seed.
+// See devshard/docs/proposals/tape-validation.md for the algorithm and measurements.
 
-// Replay must use the probabilities after vLLM applies sampling filters and penalties.
+// Use the log probabilities after vLLM applies temperature, filters, penalties and masks.
 const tapeLogprobsMode = "processed_logprobs"
 
-// Treat scores at or below this value as masked.
+// maskedLogprob is at or above what the engine reports for a token its
+// sampler masked out.
 const maskedLogprob = -9000.0
 
-// vLLM clamps positive temperatures to at least 0.01. Zero selects greedy decoding.
+// minTemperature: vLLM samples a temperature under 0.01 at 0.01, and only a
+// temperature of 0 greedily.
 const minTemperature = 0.01
 
-// ErrTapeUnjudged tells the caller to keep the original validation result.
+// ErrTapeUnjudged marks an answer whose tape the validator cannot judge. It is
+// not a verdict on the executor.
 var ErrTapeUnjudged = errors.New("tape not judged")
 
-// TapeSignals summarizes token mismatches in one replay.
-// Count includes masked tokens. MaxGap records the largest measurable score difference.
+// TapeSignals counts positions where the output token loses to another replay candidate.
+// MaxGap is diagnostic only. Greedy decoding compares log probabilities without noise.
 type TapeSignals struct {
 	Steps  int     `json:"steps"`
 	Count  int     `json:"count"`
 	MaxGap float64 `json:"max_gap"`
-	Masked int     `json:"masked,omitempty"`
+	// Masked tokens contribute to Count but have no measurable gap.
+	Masked int `json:"masked,omitempty"`
 }
 
-// TapeThresholds defines the expected mismatch rate for a model.
 type TapeThresholds struct {
 	FlipRate float64
 }
 
-// See the model measurements in section 4.4 of the tape validation proposal.
+// tapeThresholds: the honest share of positions off the winner by model, with
+// two points for nodes that were not measured.
 var tapeThresholds = map[string]TapeThresholds{
 	"deepseek-ai/DeepSeek-V4-Flash-0731": {FlipRate: 0.08},
 	"MiniMaxAI/MiniMax-M2.7":             {FlipRate: 0.08},
@@ -53,13 +57,14 @@ var tapeThresholds = map[string]TapeThresholds{
 	"Qwen/Qwen2.5-7B-Instruct":           {FlipRate: 0.02},
 }
 
-// TapeModel overrides the thresholds for one model. Zero keeps the default for that field.
+// TapeModel is an operator's setting of one model. A zero field keeps the
+// built-in value.
 type TapeModel struct {
 	FlipRate    float64 `json:"flip_rate"`
 	EndGapLimit float64 `json:"end_gap_limit"`
 }
 
-// TapeSettings maps model names to operator overrides. A nil map uses the defaults.
+// TapeSettings overrides the built-in thresholds by model.
 type TapeSettings map[string]TapeModel
 
 func (s TapeSettings) thresholds(model string) (TapeThresholds, bool) {
@@ -77,17 +82,19 @@ func (s TapeSettings) endLimit(model string) float64 {
 	return endGapLimit
 }
 
-// Pass compares Count with the upper bound for a binomial mismatch count.
-// The normal approximation uses 2.576 standard deviations and a half-token continuity correction.
+// Pass is the binomial bound on the positions off the winner: the honest count
+// over the answer's positions is Binomial(steps, FlipRate), and an answer
+// passes within the 99.5 % bound of it (normal quantile 2.576).
 func (t TapeThresholds) Pass(s TapeSignals) bool {
 	n := float64(s.Steps)
 	bound := t.FlipRate*n + 2.576*math.Sqrt(n*t.FlipRate*(1-t.FlipRate)) + 0.5
 	return s.Steps > 0 && float64(s.Count) <= bound
 }
 
-// ScoreTape compares out[t] with the candidate that maximizes logprob + noise in logprobs[t].
-// Include out[t] in each map of processed log probabilities. A missing token counts as masked.
-// Greedy decoding omits the noise.
+// ScoreTape scores an answer on the processed logprobs of its positions:
+// logprobs[t] maps a token to its logprob at position t and includes the
+// answer's own token out[t]. A greedy answer has no tape: its token must be
+// the most likely one.
 func ScoreTape(logprobs []map[int]float64, out []int, seed uint64, greedy bool) TapeSignals {
 	s := TapeSignals{Steps: len(out)}
 	for t, x := range out {
@@ -104,7 +111,9 @@ func ScoreTape(logprobs []map[int]float64, out []int, seed uint64, greedy bool) 
 	return s
 }
 
-// lag returns the score deficit and reports whether the replay masked the output token.
+// lag is how far token x sits behind the best other candidate of its position
+// under the seed's noise, zero when it is the winner, and whether the engine
+// masked x out of its sampler.
 func lag(candidates map[int]float64, x int, seed uint64, step uint32, greedy bool) (float64, bool) {
 	scoreX, ok := candidates[x]
 	if !ok || scoreX <= maskedLogprob {
@@ -126,42 +135,52 @@ func lag(candidates map[int]float64, x int, seed uint64, step uint32, greedy boo
 	return gap, false
 }
 
-// TapeResult records the replay scores, sampling parameters and decision thresholds.
+// TapeResult includes the sampling parameters for comparison across requests.
 type TapeResult struct {
 	Signals TapeSignals
-	// Nil means the request omitted the parameter.
+	// Temperature, TopP and TopK are the request's own, nil when it leaves
+	// them to the model's defaults.
 	Temperature, TopP, TopK *float64
-	Grammar                 bool
-	// Finish records the executor's finish_reason for diagnostics only.
-	Finish string
-	// ReplayPast counts tokens that the replay added after the stored answer.
+	// Grammar is set when the request decodes under a structured-output grammar.
+	Grammar bool
+	// Finish is the finish_reason the executor stored, ReplayPast the number
+	// of positions the replay ran past the answer: one when the answer carries
+	// no end token and the engine added its own.
+	Finish     string
 	ReplayPast int
-	// End is "token" for a stored stop token, "appended" for one the engine added,
-	// or empty at the token limit. EndGap measures the score deficit in logits.
+	// End says which token ended the answer for the validator's engine:
+	// "token" when the replay stopped on the answer's own last token,
+	// "appended" when the answer carried none and the engine closed it with
+	// its own, empty when the replay ran to the token limit. EndGap is how far
+	// that token sits behind the winner of its position, in logits.
 	End        string
 	EndGap     float64
 	Thresholds TapeThresholds
 	EndLimit   float64
 }
 
-// Pass checks the mismatch count. EndPasses checks the stop token separately.
 func (r TapeResult) Pass() bool {
 	return r.Thresholds.Pass(r.Signals)
 }
 
-// A truncated prefix can match every sampled token. Limit the stop token's gap in logits.
+// endGapLimit bounds, in logits, how far behind the winner of its position the
+// token that ends an answer may sit: the share of positions cannot see an
+// answer cut short.
 const endGapLimit = 10.0
 
-// Use the maximum gap for a masked stop token.
+// endGapCeiling stands for an end token the validator's sampler masked out.
 const endGapCeiling = 9000.0
 
-// EndPasses accepts a missing stop token or a gap within the model limit.
 func (r TapeResult) EndPasses() bool {
 	return r.End == "" || r.EndGap <= r.EndLimit
 }
 
-// TapeOfReplay scores the stored answer with the existing logprob replay.
-// It returns ErrTapeUnjudged if the replay cannot support a decision.
+// TapeOfReplay scores a stored answer on its tape from the response of the
+// replay the logprob comparison made for it: no further call to the engine.
+// replayResponse is ValidationResult.GetValidationResponseBytes, logprobsMode
+// TapeOfReplay scores the stored answer using the existing logprob replay.
+// Pass ValidationResult.GetValidationResponseBytes() as replayResponse.
+// A wrapped ErrTapeUnjudged leaves the original verdict in effect.
 func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, responsePayload, replayResponse []byte, logprobsMode string) (*TapeResult, error) {
 	if !processedLogprobs(logprobsMode) {
 		return nil, unjudged("logprobs mode %q is not %s", logprobsMode, tapeLogprobsMode)
@@ -187,6 +206,7 @@ func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, resp
 	if err := json.Unmarshal(modified.NewBody, &requestMap); err != nil {
 		return nil, unjudged("request: %v", err)
 	}
+	// The output of these was not sampled on the tape.
 	if request.UseBeamSearch || request.EnforcedTokens != nil || request.EnforcedStr != nil {
 		return nil, unjudged("the request does not sample on the tape")
 	}
@@ -213,12 +233,15 @@ func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, resp
 	if err != nil {
 		return nil, unjudged("replay response: %v", err)
 	}
+	// The engine ends a forced answer that carries no end token with one of
+	// its own, so a replay may run past the answer; the answer's positions are
+	// all there, as the logprob comparison reads them. A shorter replay lost
+	// positions of the answer.
 	replayed := replay.ExtractLogits()
 	if len(replayed) < len(enforced.Tokens) {
 		return nil, unjudged("the replay returned %d of %d positions", len(replayed), len(enforced.Tokens))
 	}
 	past := len(replayed) - len(enforced.Tokens)
-	// Count mismatches only for stored tokens. Score an appended stop token separately.
 	positions := replayed[:len(enforced.Tokens)]
 	out := make([]int, len(positions))
 	logprobs := make([]map[int]float64, len(positions))
@@ -247,8 +270,10 @@ func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, resp
 		Thresholds:  thresholds,
 		EndLimit:    settings.endLimit(request.Model),
 	}
-	// Use the validator's replay to determine where the answer ended.
-	// The executor can report a different finish_reason.
+	// Where the answer ends is read from the validator's own engine, not from
+	// the finish_reason the executor stored: the engine stops on the answer's
+	// last token, or closes an answer that carries no end token with its own,
+	// or runs to the token limit.
 	end, endCandidates := -1, map[int]float64(nil)
 	switch {
 	case past > 0:
@@ -270,7 +295,7 @@ func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, resp
 		if result.End == "appended" {
 			step = len(out)
 		}
-		// Convert the score difference back to logits at the sampling temperature.
+		// Processed logprobs are logits over the temperature the engine sampled at.
 		scale := 1.0
 		if request.Temperature != nil && !greedy {
 			scale = math.Max(*request.Temperature, minTemperature)
@@ -296,6 +321,8 @@ func finishReasonOf(body []byte) string {
 	return resp.Choices[0].FinishReason
 }
 
+// storedFinishReason is the finish_reason of the stored answer: the choice's
+// in a JSON body, the last non-empty one in the events of a stream.
 func storedFinishReason(responsePayload []byte) string {
 	var streamed completionapi.SerializedStreamedResponse
 	if json.Unmarshal(responsePayload, &streamed) != nil || len(streamed.Events) == 0 {
@@ -330,6 +357,7 @@ func unjudged(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrTapeUnjudged, fmt.Sprintf(format, args...))
 }
 
+// tokenID reads a token the engine wrote as its id, bare or as "token_id:N".
 func tokenID(s string) (int, bool) {
 	id, err := strconv.Atoi(strings.TrimPrefix(s, "token_id:"))
 	return id, err == nil && id >= 0

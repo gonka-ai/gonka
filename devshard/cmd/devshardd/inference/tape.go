@@ -9,30 +9,26 @@ import (
 )
 
 const (
-	// TapeVote can override the logprob distance verdict.
+	// TapeVote replaces only the logprob distance verdict when tape scoring succeeds.
 	TapeVote = "vote"
-	// TapeShadow logs the score and keeps the original verdict.
+	// TapeShadow logs the tape score without changing the vote.
 	TapeShadow = "shadow"
-	// TapeOff skips scoring.
-	TapeOff = "off"
+	TapeOff    = "off"
 )
 
-// TapeSettings holds the per-model threshold overrides.
 type TapeSettings = commonvalidation.TapeSettings
 
-// SetTapeSettings configures the overrides before validation starts.
 func (v *Validator) SetTapeSettings(settings TapeSettings) { v.tapeSettings = settings }
 
-// TapeChain returns the model thresholds for an epoch. Zero means unset.
+// TapeChain returns zero for each threshold absent from the epoch snapshot.
 type TapeChain interface {
 	GetTapeModel(epochID uint64, modelID string) (flipRate, endGapLimit float64, err error)
 }
 
-// SetTapeChain configures the source of model snapshots.
 func (v *Validator) SetTapeChain(chain TapeChain) { v.tapeChain = chain }
 
-// Cache each model snapshot for its epoch. Operator overrides take precedence.
-// After two failed reads, defer a vote. Shadow mode can still log a local score.
+// Cache thresholds by epoch and model. Operator settings override snapshot values.
+// If both reads fail, defer the vote. Shadow mode can use local settings.
 func (v *Validator) tapeSettingsOf(epochID uint64, model string) (TapeSettings, error) {
 	own := v.tapeSettings[model]
 	if v.tapeChain == nil || (v.tapeMode != TapeVote && v.tapeMode != TapeShadow) || (own.FlipRate > 0 && own.EndGapLimit > 0) {
@@ -74,7 +70,7 @@ func (v *Validator) tapeSettingsOf(epochID uint64, model string) (TapeSettings, 
 	return settings, nil
 }
 
-// judgeTape reuses the logprob replay. If scoring fails, keep the original verdict.
+// Reuse the logprob replay. Keep the original verdict if tape scoring fails.
 func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, settings TapeSettings, inferenceID string, promptPayload, responsePayload []byte,
 	logprobsMode string, result commonvalidation.ValidationResult, verdict *devshardpkg.ValidateResult) {
 	if v.tapeMode != TapeVote && v.tapeMode != TapeShadow {
@@ -129,7 +125,7 @@ func (v *Validator) judgeTape(req devshardpkg.ValidateRequest, settings TapeSett
 	}
 	fields = append(fields, "tape", outcome)
 	fields = append(fields, details...)
-	// Keep rejections for invalid usage, token counts and output constraints.
+	// Usage, min_tokens, stop token and output checks remain final.
 	_, distanceVerdict := result.(*commonvalidation.SimilarityValidationResult)
 	if valid := outcome == "pass"; v.tapeMode == TapeVote && distanceVerdict && verdict.Valid != valid {
 		verdict.Valid = valid

@@ -102,7 +102,7 @@ type InvalidInferenceResult struct {
 	InferenceId string
 	Reason      string
 	Error       error
-	// Keep the replay for tape scoring if a subsequent check fails.
+	// ResponseBytes is the replay's response when the failure was found after the replay.
 	ResponseBytes []byte
 }
 
