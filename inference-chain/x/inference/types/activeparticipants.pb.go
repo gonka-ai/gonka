@@ -79,7 +79,10 @@ type ActiveParticipants struct {
 	// epoch, including the legitimate all-zero case (every participant is new or
 	// was removed last epoch). False means a pre-upgrade epoch whose CapWeight
 	// field was never populated, so consumers may fall back to Weight.
-	CapWeightApplied            bool `protobuf:"varint,7,opt,name=cap_weight_applied,json=capWeightApplied,proto3" json:"cap_weight_applied,omitempty"`
+	CapWeightApplied bool `protobuf:"varint,7,opt,name=cap_weight_applied,json=capWeightApplied,proto3" json:"cap_weight_applied,omitempty"`
+	// True when pre_collateral_weight was recorded for this epoch, including
+	// recorded zeros. False means a pre-upgrade epoch; the next group cap then
+	// falls back to the confirmed effective weight.
 	PreCollateralWeightRecorded bool `protobuf:"varint,9,opt,name=pre_collateral_weight_recorded,json=preCollateralWeightRecorded,proto3" json:"pre_collateral_weight_recorded,omitempty"`
 }
 
@@ -186,7 +189,9 @@ type ActiveParticipant struct {
 	// weight the participant held in the previous epoch (0 for participants that
 	// were absent last epoch), while weight (field 3) remains the real weight used
 	// for rewards, cPoC confirmation and the next-epoch cap baseline.
-	CapWeight           int64 `protobuf:"varint,9,opt,name=cap_weight,json=capWeight,proto3" json:"cap_weight,omitempty"`
+	CapWeight int64 `protobuf:"varint,9,opt,name=cap_weight,json=capWeight,proto3" json:"cap_weight,omitempty"`
+	// Weight after model group caps, before collateral adjustment and the
+	// universal power cap. Base for the next epoch's non-initial group cap.
 	PreCollateralWeight int64 `protobuf:"varint,10,opt,name=pre_collateral_weight,json=preCollateralWeight,proto3" json:"pre_collateral_weight,omitempty"`
 }
 
