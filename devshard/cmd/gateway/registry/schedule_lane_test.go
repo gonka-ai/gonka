@@ -3,6 +3,8 @@ package registry
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +86,59 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 	record, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
 	return record.Status
+}
+
+// gatedVoter reports each nonce it is asked about and answers once the gate opens.
+type gatedVoter struct {
+	acceptingVoter
+	asked func(nonce uint64)
+	gate  <-chan struct{}
+}
+
+func (v gatedVoter) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
+	v.asked(inferenceID)
+	select {
+	case <-v.gate:
+	case <-ctx.Done():
+	}
+	return v.acceptingVoter.VerifyTimeout(ctx, inferenceID, reason, payload, diffs, artifacts)
+}
+
+// Test flow:
+//  1. On a schedule whose clock stands still, confirm four nonces of one escrow past their marks, with hosts that do not answer yet.
+//  2. Assert the hosts are asked about all four, though none of the votes has ended.
+//  3. Let the hosts answer and assert all four are posted.
+func TestVotesOfOneEscrowRunSideBySide(t *testing.T) {
+	var mu sync.Mutex
+	var asked []uint64
+	gate := make(chan struct{})
+	open := sync.OnceFunc(func() { close(gate) })
+	defer open()
+	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+		return gatedVoter{acceptingVoter: voter, gate: gate, asked: func(nonce uint64) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, nonce)
+		}}
+	})
+	nonces := make([]uint64, 0, 4)
+	for range 4 {
+		nonces = append(nonces, startedTwoHoursAgo(t, escrow))
+	}
+
+	for _, nonce := range nonces {
+		require.Eventually(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Contains(asked, nonce)
+		}, 5*time.Second, 10*time.Millisecond, "the vote on nonce %d waits for another vote to end", nonce)
+	}
+	open()
+	for _, nonce := range nonces {
+		require.Eventually(t, func() bool {
+			return inferenceStatus(t, escrow, nonce) == types.StatusTimedOut
+		}, 5*time.Second, 10*time.Millisecond, "the vote on nonce %d is not posted", nonce)
+	}
 }
 
 // Test flow:
