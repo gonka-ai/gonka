@@ -25,6 +25,10 @@ type Config struct {
 
 // Stats is the test-only request outcome snapshot exposed by a Mock ML node.
 type Stats struct {
+	ClientFaults         uint64 `json:"client_faults,omitempty"`
+	ReplayFaults         uint64 `json:"replay_faults,omitempty"`
+	EmptyExecutionFaults uint64 `json:"empty_execution_faults,omitempty"`
+
 	ActiveRequests      int    `json:"active_requests"`
 	AbortedRequests     uint64 `json:"aborted_requests"`
 	RequestsReceived    uint64 `json:"requests_received"`
@@ -52,6 +56,9 @@ func DefaultConfig() Config {
 // flushed chunk, so the first token stays immediate when StreamFirstTokenDelay
 // is zero. Do not put Validate latency in front of the first stream chunk.
 type FaultConfig struct {
+	ClientErrors          bool
+	ReplayFault           string
+	EmptyExecutionStream  bool
 	Latency               time.Duration
 	StreamFirstTokenDelay time.Duration
 	HTTPStatus            int // 0 = OK
@@ -137,6 +144,9 @@ func (j *StreamJitter) draw(median, p99 time.Duration) time.Duration {
 
 // FaultPatch is the JSON body for POST /testenv/fault.
 type FaultPatch struct {
+	ReplayFault          *string `json:"replay_fault,omitempty"`
+	EmptyExecutionStream *bool   `json:"empty_execution_stream,omitempty"`
+
 	AbortActive         *bool   `json:"abort_active,omitempty"` // one-shot cancellation; false is a no-op
 	LatencyMs           *int    `json:"latency_ms,omitempty"`
 	StreamTTFTMs        *int    `json:"stream_ttft_ms,omitempty"`
@@ -152,6 +162,12 @@ type FaultPatch struct {
 }
 
 func (p FaultPatch) apply(dst *FaultConfig) {
+	if p.ReplayFault != nil {
+		dst.ReplayFault = *p.ReplayFault
+	}
+	if p.EmptyExecutionStream != nil {
+		dst.EmptyExecutionStream = *p.EmptyExecutionStream
+	}
 	if p.LatencyMs != nil {
 		dst.Latency = time.Duration(*p.LatencyMs) * time.Millisecond
 	}

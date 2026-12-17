@@ -12,6 +12,7 @@ import (
 	"text/template"
 
 	"devshard/testenv/config"
+	"devshard/testenv/mockopenai"
 
 	"gopkg.in/yaml.v3"
 )
@@ -120,6 +121,8 @@ services:
       MOCK_OPENAI_HANG: "{{ $node.Hang }}"
       MOCK_OPENAI_FAILURE_RATE: "{{ $node.FailureRate }}"
       MOCK_OPENAI_HTTP_STATUS: "{{ $node.HTTPStatus }}"
+{{ if $.MockOpenAI.ClientErrors }}      ` + mockopenai.ClientErrorsEnabledEnv + `: "true"
+{{ end -}}
 {{ if $.MockOpenAI.ReplayFile }}      MOCK_OPENAI_REPLAY_FILE: "{{ $.MockOpenAI.ReplayFile }}"
 {{ end }}
 {{ if $.MockOpenAI.ReplayFile }}    volumes:

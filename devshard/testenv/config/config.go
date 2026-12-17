@@ -131,6 +131,8 @@ type MockOpenAICfg struct {
 	Host       string              `yaml:"host"`
 	ReplayFile string              `yaml:"replay_file,omitempty"`
 	Nodes      []MockOpenAINodeCfg `yaml:"nodes"`
+
+	ClientErrors bool `yaml:"client_errors,omitempty"`
 }
 
 // MockOpenAINodeCfg configures one independently-behaving Mock ML container.

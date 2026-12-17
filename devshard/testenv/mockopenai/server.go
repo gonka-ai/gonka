@@ -30,6 +30,10 @@ type Server struct {
 	capacity        chan struct{}
 	workers         chan struct{}
 	stats           struct {
+		clientFaults         atomic.Uint64
+		replayFaults         atomic.Uint64
+		emptyExecutionFaults atomic.Uint64
+
 		requestsReceived    atomic.Uint64
 		successfulResponses atomic.Uint64
 		failedResponses     atomic.Uint64
@@ -133,6 +137,9 @@ func (s *Server) handleFaultPatch(c echo.Context) error {
 	if err := c.Bind(&p); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if p.ReplayFault != nil && !ValidReplayFault(*p.ReplayFault) {
+		return echo.NewHTTPError(http.StatusBadRequest, "unknown replay_fault")
+	}
 	s.patchFault(p)
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -142,6 +149,9 @@ func (s *Server) handleStats(c echo.Context) error {
 	active, aborted := len(s.active), s.abortedRequests
 	s.mu.RUnlock()
 	return c.JSON(http.StatusOK, Stats{
+		ClientFaults: s.stats.clientFaults.Load(), ReplayFaults: s.stats.replayFaults.Load(),
+		EmptyExecutionFaults: s.stats.emptyExecutionFaults.Load(),
+
 		ActiveRequests: active, AbortedRequests: aborted,
 		RequestsReceived:    s.stats.requestsReceived.Load(),
 		SuccessfulResponses: s.stats.successfulResponses.Load(),
@@ -212,6 +222,9 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 	}
 	if req.Model == "" {
 		req.Model = "test-model"
+	}
+	if handled, err := s.attributionFault(c, req, body); handled {
+		return err
 	}
 
 	// Latency delays Validate (non-stream JSON or an enforced-token replay) only.
@@ -388,7 +401,9 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 		if err := writeChunk(map[string]any{}, &stop, nil); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			return err
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}
