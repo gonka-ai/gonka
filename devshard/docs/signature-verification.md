@@ -15,7 +15,7 @@ reconstructs the preimage by hand at a call site.
 
 **The identity** is "who was allowed to produce that signature for this slot."
 This is *not* message-specific, and it is the same rule for HeightAck, confirm,
-finish, timeout and error-miss votes, repair requests and responses, gossip
+finish, timeout, error-miss and CPU usage challenge votes, repair requests and responses, gossip
 state signatures, and settlement. It lives in one place:
 `signing.SlotActors`.
 
@@ -40,6 +40,7 @@ Canonical bytes are built by these helpers, one per message family:
 | `MsgValidation` | `types.CanonicalSignedBytes` | `devshard.validation.v1` |
 | `MsgValidationVote` | `types.CanonicalSignedBytes` | `devshard.validationvote.v1` |
 | Timeout / error-miss votes | `types.CanonicalSignedBytes` | `devshard.timeoutvote.v1` / `devshard.errormissvote.v1` |
+| CPU usage challenge vote | `types.CanonicalSignedBytes` | `devshard.usagechallengevote.v1` |
 | Finish proposer sig | `types.CanonicalSignedBytes` (no prefix) | (none; layout is unique among unprefixed signed protos) |
 | Executor receipt | deterministic proto of `ExecutorReceiptContent` | (none) |
 | State / gossip / settlement | deterministic proto of `StateSignatureContent` | (none) |
@@ -48,6 +49,12 @@ Canonical bytes are built by these helpers, one per message family:
 Protobuf does not encode the message type name. Two messages with the same field numbers and wire types marshal to identical bytes, so a signature over one verifies as the other. `types.CanonicalSignedBytes` prefixes a unique domain tag for families that share a layout (`MsgValidation` / `MsgValidationVote`) or a proto3-omissible prefix (`TimeoutVoteContent` / `ErrorMissVoteContent`). Height-sync messages already had tags.
 
 CI enforces this: `TestSignedProtoPreimagesAreNotInterchangeable` walks every `proto/devshard/v1` message, requires it to be classified as signed or not, and fails if two signed preimages in the same domain have equal or subset field layouts. `make test` runs it; the unit-test workflow also has a named step so a collision shows up as its own check.
+
+`UsageChallengeVoteContent` binds the escrow, inference, voter slot, method,
+outcome, fault, deviation, reason and committed response hash. The gateway
+checks the verified vote's address against the address it polled. Diff
+application verifies the signature again, also for [ML-closed history](inference-lifecycle.md#ml-closure-and-signed-history).
+
 
 Two rules apply to all of them:
 

@@ -37,6 +37,10 @@ phases. First Attach uses a live door id; Watch and TTL refresh use `_`
 The session exists so later RPCs can skip ECDSA for admission and so GETs can be authorized.
 It never replaces `sha256(escrowID ‖ payload ‖ timestamp_be8)`.
 
+See [Verifier admission and messages](inference-lifecycle.md#verifier-admission-and-messages)
+for the signed peer `VerifyUsageChallenge` call.
+
+
 ---
 
 ## Existing port, existing HTTP/1.1 hops
@@ -426,6 +430,8 @@ The validator keeps its lease and fetches once more after 30s, or after
 The wait is capped at 1 min. A `429` on the retry votes `Valid:false` with
 reason `rate_limited`. The short payload retry (two attempts, 500ms) does
 not run for a `429`. A `/rpc/release` during the wait publishes nothing.
+See [Payload check](inference-lifecycle.md#payload-check) for the CPU
+verdict on a rate-limited fetch.
 
 The child **must not** key this on origin IP. Mixed fleets and hop-stamped
 `X-Real-IP` would collapse every client onto one 2/min slot.

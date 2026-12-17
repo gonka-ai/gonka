@@ -486,6 +486,7 @@ The crucial property for multi-instance:
 - **Postgres is a shared, multi-writer DB.** It provides the real
   cross-instance validation-lease table (`devshard_validation_leases`) that
   guarantees only one devshardd validates each `(escrow_id, inference_id)` pair.
+  CPU checks use the [CPU reply store](storage-design.md#cpu-usage-challenge-replies).
 
 Postgres readiness is live, not a startup latch. Each devshardd probes its pool
 once per second; two consecutive failures remove that child from `/ready`, and

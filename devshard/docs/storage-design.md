@@ -62,6 +62,7 @@ devshard_diffs      PARTITION BY RANGE (epoch_id)
 devshard_signatures PARTITION BY RANGE (epoch_id)
 devshard_snapshots  PARTITION BY RANGE (epoch_id)
 devshard_sealed_inferences PARTITION BY RANGE (epoch_id)
+devshard_usage_challenge_votes PARTITION BY RANGE (epoch_id)
 ```
 
 Why: This matches `decentralized-api/payloadstorage/postgres_storage.go` and
@@ -110,6 +111,21 @@ runtime path simple and makes corruption visible at boot.
 Consequence: SQLite startup is not fully lazy. It opens epoch files during
 reconciliation. With N=3 retention this is bounded by the intended operating
 window; if old files accumulate, startup work grows until pruning catches up.
+
+### CPU Usage Challenge Replies
+
+CPU checks share work for the same inference in one host session without
+taking the ML validation lease. SQLite keeps the first signed reply in
+`usage_challenge_votes` in the session's epoch file. Postgres keys
+`devshard_usage_challenge_votes` by `(epoch_id, escrow_id, inference_id)`.
+The store rejects writes with a different epoch. Both stores prune replies
+with the session epoch. SQLite-to-Postgres migration copies them with the
+session.
+
+A stored reply can outlive the executor's payload. See [ML closure and
+signed history](inference-lifecycle.md#ml-closure-and-signed-history) for
+answers that made it into the diff log.
+
 
 ### Storage Mode Selection
 

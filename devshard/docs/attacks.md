@@ -24,6 +24,17 @@ Timeout requires >voteThreshold signed accept votes. Hosts contact the executor 
 
 After `grace` nonces without inclusion, the executor withholds its state signature. Without 2/3+ signatures the user can't settle. Grace is nonce-based (not time-based) because the user is the sequencer -- wall-clock time would let the user delay requests to game the window.
 
+## Collusion in a CPU usage challenge
+
+The verifier queue is public, so an executor can know who will check it. An
+assigned verifier that colludes with the executor can close the dispute with a
+signed `VALID`, and the executor keeps its payment. The signed answer stays in
+the diff history, and sampled ML validation still applies to the inference. A
+colluding verifier cannot take an honest executor's payment: that needs group
+weight above `VoteThreshold`. See [CPU challenge
+states](inference-lifecycle.md#cpu-challenge-states).
+
+
 ## Timeout clock manipulation
 
 Timeouts carry no wall-clock time. MsgStartInference must carry exactly the height-sync floor F at its nonce, and the record keeps that floor (height and block hash) as its start anchor. The executor signs its receipt over the same floor, and the confirm anchor is F at the nonce where the receipt lands. Each anchor also stores the block time of its floor block. A timeout applies only when the block time of F at the timeout's nonce, minus the anchor's block time, is at least the timeout. The auto-seal clock is the latest confirm block time, and its grace is measured the same way.
