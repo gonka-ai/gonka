@@ -311,6 +311,39 @@ func TestCreateDevshardEscrow_ParamsOverrideDefaults(t *testing.T) {
 	require.Equal(t, uint32(11), escrow.ChatFrameSignEvery)
 }
 
+func TestCreateDevshardEscrow_ChatFrameZeroParamsUseCompiledDefaults(t *testing.T) {
+	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
+
+	setupEpochGroupForDevshard(ctx, k, 5, testDevshardModelID, makeDevshardAddrs(1, 20))
+
+	creator := sdk.AccAddress(make([]byte, 20))
+	creator[0] = 0xFF
+
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	ep := types.DefaultDevshardEscrowParams()
+	ep.ChatFrameJoin = 0
+	ep.ChatFrameSignEvery = 0
+	params.DevshardEscrowParams = ep
+	require.NoError(t, k.SetParams(ctx, params))
+
+	mocks.BankKeeper.EXPECT().
+		SendCoinsFromAccountToModule(gomock.Any(), creator, types.ModuleName, gomock.Any(), gomock.Any()).
+		Return(nil)
+
+	resp, err := ms.CreateDevshardEscrow(ctx, &types.MsgCreateDevshardEscrow{
+		Creator: creator.String(),
+		Amount:  7_000_000_000,
+		ModelId: testDevshardModelID,
+	})
+	require.NoError(t, err)
+
+	escrow, found := k.GetDevshardEscrow(ctx, resp.EscrowId)
+	require.True(t, found)
+	require.Equal(t, uint32(5), escrow.ChatFrameJoin)
+	require.Equal(t, uint32(61), escrow.ChatFrameSignEvery)
+}
+
 func TestCreateDevshardEscrow_ModelIDRequired(t *testing.T) {
 	k, ms, ctx, _ := setupDevshardEscrowTest(t)
 
