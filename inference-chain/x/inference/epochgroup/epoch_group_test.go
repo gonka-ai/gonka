@@ -48,6 +48,10 @@ func (m *mockGroupKeeper) UpdateGroupMembers(ctx context.Context, msg *group.Msg
 	return nil, nil
 }
 
+func (m *mockGroupKeeper) LeaveGroup(ctx context.Context, msg *group.MsgLeaveGroup) (*group.MsgLeaveGroupResponse, error) {
+	return nil, nil
+}
+
 func (m *mockGroupKeeper) UpdateGroupMetadata(ctx context.Context, msg *group.MsgUpdateGroupMetadata) (*group.MsgUpdateGroupMetadataResponse, error) {
 	return nil, nil
 }

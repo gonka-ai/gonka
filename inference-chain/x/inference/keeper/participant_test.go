@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/productscience/inference/testutil"
@@ -149,14 +150,15 @@ func TestUpdateParticipantStatus_TransitionToInvalid(t *testing.T) {
 		Return(sdk.Coin{}, nil).
 		Times(1)
 
-	// Expect UpdateGroupMetadata and UpdateGroupMembers to be called when removing from epoch group
+	// Expect UpdateGroupMetadata and LeaveGroup to be called when removing from epoch group
+	expectEpochGroupMembers(mocks.GroupKeeper, k, participant.Address, testutil.Bech32Addr(2))
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMetadata(ctx, gomock.Any()).
+		UpdateGroupMetadata(gomock.Any(), gomock.Any()).
 		Return(&group.MsgUpdateGroupMetadataResponse{}, nil).
 		Times(1)
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMembers(ctx, gomock.Any()).
-		Return(&group.MsgUpdateGroupMembersResponse{}, nil).
+		LeaveGroup(gomock.Any(), gomock.Any()).
+		Return(&group.MsgLeaveGroupResponse{}, nil).
 		Times(1)
 
 	// Call UpdateParticipantStatus
@@ -168,6 +170,47 @@ func TestUpdateParticipantStatus_TransitionToInvalid(t *testing.T) {
 	require.Equal(t, int64(0), participant.ConsecutiveInvalidInferences)
 	// EpochsCompleted should be reduced by InvalidReputationPreserve (10 * 0.5 = 5)
 	require.Equal(t, uint32(5), participant.EpochsCompleted)
+}
+
+func TestUpdateParticipantStatus_LastEpochGroupMemberIsDeferred(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+
+	epochIndex := uint64(1)
+	k.SetEpoch(sdkCtx, &types.Epoch{Index: epochIndex, PocStartBlockHeight: 100})
+	_ = k.SetEffectiveEpochIndex(sdkCtx, epochIndex)
+	mocks.ExpectCreateGroupWithPolicyCall(ctx, epochIndex)
+	eg, err := k.CreateEpochGroup(ctx, epochIndex, epochIndex)
+	require.NoError(t, err)
+	require.NoError(t, eg.CreateGroup(ctx))
+
+	params := types.DefaultParams()
+	params.ValidationParams.InvalidReputationPreserve = types.DecimalFromFloat(0.5)
+	k.SetParams(ctx, params)
+
+	stats := &types.CurrentEpochStats{
+		InvalidLLR:  types.DecimalFromFloat(0),
+		InactiveLLR: types.DecimalFromFloat(0),
+	}
+	participant := types.Participant{
+		Index:                        testutil.Bech32Addr(1),
+		Address:                      testutil.Bech32Addr(1),
+		Status:                       types.ParticipantStatus_ACTIVE,
+		ConsecutiveInvalidInferences: 20,
+		CurrentEpochStats:            stats,
+		EpochsCompleted:              10,
+	}
+
+	expectEpochGroupMembers(mocks.GroupKeeper, k, participant.Address)
+
+	require.NoError(t, k.UpdateParticipantStatus(ctx, &participant))
+	require.Equal(t, types.ParticipantStatus_ACTIVE, participant.Status)
+	require.Equal(t, int64(20), participant.ConsecutiveInvalidInferences)
+	require.Equal(t, uint32(10), participant.EpochsCompleted)
+	require.NotSame(t, stats, participant.CurrentEpochStats)
+	excluded, err := k.ExcludedParticipantsMap.Has(ctx, collections.Join(epochIndex, sdk.MustAccAddressFromBech32(participant.Address)))
+	require.NoError(t, err)
+	require.False(t, excluded)
 }
 
 func TestUpdateParticipantStatus_AlreadyInvalid(t *testing.T) {
@@ -286,14 +329,15 @@ func TestInvalidParticipant_ReputationReduced(t *testing.T) {
 		Return(sdk.Coin{}, nil).
 		Times(1)
 
-	// Expect UpdateGroupMetadata and UpdateGroupMembers to be called when removing from epoch group
+	// Expect UpdateGroupMetadata and LeaveGroup to be called when removing from epoch group
+	expectEpochGroupMembers(mocks.GroupKeeper, k, participant.Address, testutil.Bech32Addr(2))
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMetadata(ctx, gomock.Any()).
+		UpdateGroupMetadata(gomock.Any(), gomock.Any()).
 		Return(&group.MsgUpdateGroupMetadataResponse{}, nil).
 		Times(1)
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMembers(ctx, gomock.Any()).
-		Return(&group.MsgUpdateGroupMembersResponse{}, nil).
+		LeaveGroup(gomock.Any(), gomock.Any()).
+		Return(&group.MsgLeaveGroupResponse{}, nil).
 		Times(1)
 
 	// Call UpdateParticipantStatus (which calls invalidateParticipant)
@@ -347,14 +391,15 @@ func TestParticipantStatusFlow_ActiveToInvalid(t *testing.T) {
 		Return(sdk.Coin{}, nil).
 		Times(1)
 
-	// Expect UpdateGroupMetadata and UpdateGroupMembers to be called when removing from epoch group
+	// Expect UpdateGroupMetadata and LeaveGroup to be called when removing from epoch group
+	expectEpochGroupMembers(mocks.GroupKeeper, k, participant.Address, testutil.Bech32Addr(2))
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMetadata(ctx, gomock.Any()).
+		UpdateGroupMetadata(gomock.Any(), gomock.Any()).
 		Return(&group.MsgUpdateGroupMetadataResponse{}, nil).
 		Times(1)
 	mocks.GroupKeeper.EXPECT().
-		UpdateGroupMembers(ctx, gomock.Any()).
-		Return(&group.MsgUpdateGroupMembersResponse{}, nil).
+		LeaveGroup(gomock.Any(), gomock.Any()).
+		Return(&group.MsgLeaveGroupResponse{}, nil).
 		Times(1)
 
 	// Save participant (triggers status update)
@@ -407,4 +452,23 @@ func TestParticipantStatusFlow_InactiveStaysInactive(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, types.ParticipantStatus_INACTIVE, saved.Status)
 	require.Equal(t, uint32(8), saved.EpochsCompleted) // Unchanged
+}
+
+func expectEpochGroupAdmin(gk *keepertest.MockGroupMessageKeeper, k keeper.Keeper) {
+	gk.EXPECT().GroupInfo(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, req *group.QueryGroupInfoRequest) (*group.QueryGroupInfoResponse, error) {
+			return &group.QueryGroupInfoResponse{Info: &group.GroupInfo{Id: req.GroupId, Admin: k.GetAuthority()}}, nil
+		}).AnyTimes()
+}
+
+func expectEpochGroupMembers(gk *keepertest.MockGroupMessageKeeper, k keeper.Keeper, addresses ...string) {
+	expectEpochGroupAdmin(gk, k)
+	gk.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, req *group.QueryGroupMembersRequest) (*group.QueryGroupMembersResponse, error) {
+			members := make([]*group.GroupMember, 0, len(addresses))
+			for _, a := range addresses {
+				members = append(members, &group.GroupMember{GroupId: req.GroupId, Member: &group.Member{Address: a, Weight: "1"}})
+			}
+			return &group.QueryGroupMembersResponse{Members: members}, nil
+		}).AnyTimes()
 }

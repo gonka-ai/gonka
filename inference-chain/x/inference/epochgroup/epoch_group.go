@@ -3,11 +3,14 @@ package epochgroup
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/cosmos/cosmos-sdk/x/staking/keeper"
@@ -366,9 +369,61 @@ func (eg *EpochGroup) updateMember(ctx context.Context, address string, weight i
 	return err
 }
 
-func (eq *EpochGroup) RemoveMember(ctx context.Context, participant *types.Participant) error {
-	err := eq.updateMember(ctx, participant.Address, 0, "")
+func (eg *EpochGroup) leadingMembers(ctx context.Context) ([]*group.GroupMember, error) {
+	resp, err := eg.GroupKeeper.GroupMembers(ctx, &group.QueryGroupMembersRequest{
+		GroupId:    eg.GroupData.EpochGroupId,
+		Pagination: &query.PageRequest{Limit: 2},
+	})
 	if err != nil {
+		return nil, err
+	}
+	return sanitizeMembers(resp.Members), nil
+}
+
+func (eg *EpochGroup) IsSoleMember(ctx context.Context, address string) (bool, error) {
+	members, err := eg.leadingMembers(ctx)
+	if err != nil {
+		return false, err
+	}
+	return len(members) == 1 && members[0].Member.Address == address, nil
+}
+
+func (eg *EpochGroup) removeFromGroup(ctx context.Context, address string) error {
+	groupID := eg.GroupData.EpochGroupId
+	info, err := eg.GroupKeeper.GroupInfo(ctx, &group.QueryGroupInfoRequest{GroupId: groupID})
+	if err != nil {
+		return err
+	}
+	if info == nil || info.Info == nil || info.Info.Admin != eg.Authority {
+		return fmt.Errorf("epoch group %d is not administered by %s", groupID, eg.Authority)
+	}
+	if eg.GroupData.ModelId == "" {
+		sole, err := eg.IsSoleMember(ctx, address)
+		if err != nil {
+			return err
+		}
+		if sole {
+			eg.Logger.LogWarn("Keeping the last member of the epoch group", types.EpochGroup,
+				"address", address, "groupId", groupID)
+			return nil
+		}
+	}
+	cacheCtx, write := sdk.UnwrapSDKContext(ctx).CacheContext()
+	if _, err := eg.GroupKeeper.LeaveGroup(cacheCtx, &group.MsgLeaveGroup{Address: address, GroupId: groupID}); err != nil {
+		if errors.Is(err, sdkerrors.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if err := eg.MarkChanged(cacheCtx); err != nil {
+		return err
+	}
+	write()
+	return nil
+}
+
+func (eq *EpochGroup) RemoveMember(ctx context.Context, participant *types.Participant) error {
+	if err := eq.removeFromGroup(ctx, participant.Address); err != nil {
 		return err
 	}
 	for _, model := range eq.GroupData.GetSubGroupModels() {

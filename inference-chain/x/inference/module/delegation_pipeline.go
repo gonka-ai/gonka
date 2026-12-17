@@ -206,6 +206,7 @@ func (am AppModule) prepareEpochParticipationState(
 	pocStageStartHeight int64,
 	upcomingEpochIndex uint64,
 	previous *previousConfirmedWeights,
+	fallback bool,
 ) (*epochParticipationState, error) {
 	coefficients, err := am.resolveEpochCoefficients(
 		ctx,
@@ -227,6 +228,11 @@ func (am AppModule) prepareEpochParticipationState(
 		previous,
 	)
 	eligibleModels := calculator.EligibleGroups()
+	if fallback && len(eligibleModels) == 0 {
+		eligibleModels = calculator.GovernanceApprovedGroups()
+		am.LogWarn("fallback carry has no eligible model groups; using governance-approved groups", types.PoC,
+			"upcoming_epoch", upcomingEpochIndex, "models", eligibleModels)
+	}
 	participationByModel := buildParticipationByModel(calculator, eligibleModels)
 
 	state := &epochParticipationState{
