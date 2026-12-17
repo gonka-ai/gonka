@@ -55,8 +55,6 @@ type Validator struct {
 	voteFalseOnFetchFailure bool
 	tapeMode                string
 	tapeSettings            TapeSettings
-	tapeChain               TapeChain
-	tapeChainModels         sync.Map
 	payloadHTTPClient       *http.Client
 	payloadSigner           signing.Signer
 	rpcEndpoints            transport.EndpointSet
@@ -75,8 +73,8 @@ type mlExecuteFunc func(ctx context.Context, model, escrowID string, body []byte
 // similarity pass threshold (long-poll snapshot first, chain fallback).
 // vocabularySizes bounds enforced token ids by the model's vocab before the replay reaches the ML node.
 // voteFalseOnFetchFailure converts executor-attributable payload failures into
-// Valid:false instead of abandoning the attempt. tapeMode is TapeVote, TapeShadow
-// or TapeOff.
+// Valid:false instead of abandoning the attempt.
+// tapeMode selects TapeVote, TapeShadow or TapeOff.
 func NewValidator(
 	br bridge.MainnetBridge,
 	recorder PayloadAuthClient,
@@ -117,12 +115,6 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
-	// Before any work: without the chain's thresholds a TapeVote validation
-	// waits for the retry.
-	tapeSettings, err := v.tapeSettingsOf(epochID, req.Model)
-	if err != nil {
-		return nil, devshardpkg.ErrValidationDeferred
-	}
 	promptPayload, responsePayload, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
 	if err != nil {
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
@@ -182,7 +174,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			fmt.Errorf("evaluate validation result: %w", err))
 	}
 	verdict := &devshardpkg.ValidateResult{Valid: valid}
-	v.judgeTape(req, tapeSettings, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
+	v.judgeTape(req, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
 	return verdict, nil
 }
 

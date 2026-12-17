@@ -23,7 +23,6 @@ const (
 	tapeTestSteps = 300
 )
 
-// A small model: every position has a random distribution over sixteen tokens.
 func tapeTestLogprobs() []map[int]float64 {
 	rng := rand.New(rand.NewSource(7))
 	out := make([]map[int]float64, tapeTestSteps)
@@ -42,7 +41,6 @@ func tapeTestLogprobs() []map[int]float64 {
 	return out
 }
 
-// What vLLM outputs under a seed: the argmax of logprob + noise at every position.
 func tapeAnswer(logprobs []map[int]float64, seed uint64) []int {
 	out := make([]int, len(logprobs))
 	for t, lp := range logprobs {
@@ -69,8 +67,7 @@ func greedyAnswer(logprobs []map[int]float64) []int {
 	return out
 }
 
-// topOf keeps the answer's token and the k most likely tokens of every
-// position, which is what a replay with top_logprobs k returns.
+// Keep the sampled token even when it falls outside the top k.
 func topOf(logprobs []map[int]float64, out []int, k int) []map[int]float64 {
 	cut := make([]map[int]float64, len(logprobs))
 	for t, lp := range logprobs {
@@ -91,7 +88,7 @@ func TestScoreTape_AnAnswerOnItsTapeIsNeverOffTheWinner(t *testing.T) {
 	lp := tapeTestLogprobs()
 	th, _ := tapeThresholds[tapeTestModel]
 	out := tapeAnswer(lp, 1234)
-	// Fewer candidates cannot turn an honest position into one off the winner.
+	// Removing candidates cannot change a winning token.
 	for _, seen := range [][]map[int]float64{lp, topOf(lp, out, 5), topOf(lp, out, 1)} {
 		s := ScoreTape(seen, out, 1234, false)
 		require.Equal(t, tapeTestSteps, s.Steps)
@@ -108,9 +105,7 @@ func TestScoreTape_AnotherSeedIsAnotherTape(t *testing.T) {
 	top5 := ScoreTape(topOf(lp, out, 5), out, 1235, false)
 	require.False(t, th.Pass(all))
 	require.False(t, th.Pass(top5))
-	// Five candidates see most of the positions all sixteen do.
 	require.Greater(t, top5.Count, all.Count*9/10)
-	// An answer sampled without the seed's noise is off its tape too.
 	require.False(t, th.Pass(ScoreTape(topOf(lp, greedyAnswer(lp), 5), greedyAnswer(lp), 1234, false)))
 }
 
@@ -122,8 +117,6 @@ func TestScoreTape_AGreedyAnswerIsTheMostLikelyToken(t *testing.T) {
 	require.Greater(t, sampled.Count, tapeTestSteps/4)
 }
 
-// The replaying engine masks a token outside its own cut: the position is off
-// the winner, and there is no score to take a gap or a residual from.
 func TestScoreTape_AMaskedAnswerTokenCountsButIsNotScored(t *testing.T) {
 	lp := []map[int]float64{{1: -0.1, 2: -3}, {1: -9999, 2: -0.1}, {1: -0.1, 2: -9999}}
 	s := ScoreTape(lp, []int{1, 1, 1}, 1234, true)
@@ -136,13 +129,11 @@ func TestScoreTape_AMaskedAnswerTokenCountsButIsNotScored(t *testing.T) {
 func TestTapeThresholds_TheBoundGrowsWithLength(t *testing.T) {
 	th, ok := tapeThresholds["deepseek-ai/DeepSeek-V4-Flash-0731"]
 	require.True(t, ok)
-	// 500 positions at an honest 8 %: 40 expected, the 99.5 % bound at 56.
+	// At an 8% mismatch rate, 500 tokens give a mean of 40 and a limit of 56.
 	require.True(t, th.Pass(TapeSignals{Steps: 500, Count: 56}))
 	require.False(t, th.Pass(TapeSignals{Steps: 500, Count: 57}))
-	// 50 positions: 4 expected, the bound at 9.
 	require.True(t, th.Pass(TapeSignals{Steps: 50, Count: 9}))
 	require.False(t, th.Pass(TapeSignals{Steps: 50, Count: 10}))
-	// The gap is reported, not judged.
 	require.True(t, th.Pass(TapeSignals{Steps: 500, Count: 0, MaxGap: 48}))
 	_, ok = tapeThresholds["other/model"]
 	require.False(t, ok)
@@ -156,9 +147,7 @@ func tapeTestPosition(tok int, logprob float64, top map[int]float64) map[string]
 	return map[string]interface{}{"token": strconv.Itoa(tok), "logprob": logprob, "bytes": []int{}, "top_logprobs": alternatives}
 }
 
-// storedTapeAnswer is an answer the way the executor stores it: the engine's
-// response through the executor's response processor, as one JSON body or as a
-// stream whose chunks carry up to three tokens each.
+// Use the executor response processor for both JSON and streaming responses.
 func storedTapeAnswer(t *testing.T, out []int, stream bool) []byte {
 	t.Helper()
 	positions := func(toks []int) []interface{} {
@@ -202,9 +191,6 @@ func storedTapeAnswer(t *testing.T, out []int, stream bool) []byte {
 	return stored
 }
 
-// replayStream is the response of the logprob comparison's replay: a stream
-// with the answer's tokens enforced and the five most likely tokens of every
-// position, the usage in its last event.
 func replayStream(lp []map[int]float64, out []int, finish ...string) []byte {
 	var body strings.Builder
 	write := func(chunk map[string]interface{}) {
@@ -235,12 +221,9 @@ func replayStream(lp []map[int]float64, out []int, finish ...string) []byte {
 
 const tapeTestPrompt = `{"model":"Qwen/Qwen3-0.6B","messages":[{"role":"user","content":"hi"}],"max_tokens":300}`
 
-// The tape is read from the replay the logprob comparison already made: the
-// stored answer as the executor's processor leaves it, the replay as the
-// engine streams it.
 func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 	lp := tapeTestLogprobs()
-	// Without a seed in the request the engine's is the inference id.
+	// The inference ID supplies the default seed.
 	for _, tc := range []struct {
 		name string
 		out  []int
@@ -256,7 +239,6 @@ func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 			require.Equal(t, tc.pass, tape.Pass(), tc.name)
 		}
 	}
-	// The request's own seed is the tape's.
 	seeded := strings.Replace(tapeTestPrompt, `"max_tokens"`, `"seed":43,"max_tokens"`, 1)
 	out := tapeAnswer(lp, 43)
 	tape, err := TapeOfReplay(nil, "42", []byte(seeded), storedTapeAnswer(t, out, false), replayStream(lp, out), tapeLogprobsMode)
@@ -264,8 +246,6 @@ func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 	require.True(t, tape.Pass())
 }
 
-// The request's own sampling settings come back with the signals: the share
-// of an answer is read against them.
 func TestTapeOfReplay_ReportsWhatTheRequestAskedOfTheSampler(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -284,8 +264,6 @@ func TestTapeOfReplay_ReportsWhatTheRequestAskedOfTheSampler(t *testing.T) {
 	require.True(t, tape.Grammar)
 }
 
-// An answer that carries no end token is replayed with the engine's own after
-// it: the answer's positions are judged, the one past it is not.
 func TestTapeOfReplay_AReplayPastTheAnswerIsJudgedOnTheAnswer(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -304,9 +282,7 @@ func TestTapeOfReplay_AReplayPastTheAnswerIsJudgedOnTheAnswer(t *testing.T) {
 	require.Equal(t, "length", whole.Finish)
 }
 
-// The share of positions cannot see an answer cut short: every token it keeps
-// is on the tape. The validator's engine closes such an answer with its own end
-// token, and that token is judged at its position.
+// A truncated prefix can match every sampled token. Check the appended stop token.
 func TestTapeOfReplay_AnAnswerCutShortEndsOffItsTape(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -326,34 +302,29 @@ func TestTapeOfReplay_AnAnswerCutShortEndsOffItsTape(t *testing.T) {
 	require.Greater(t, cut.EndGap, 30.0)
 	require.False(t, cut.EndPasses())
 
-	// The model was ending there: the engine's end token wins its position.
 	ended, err := TapeOfReplay(nil, "42", []byte(tapeTestPrompt), stored, closed(-0.0001), tapeLogprobsMode)
 	require.NoError(t, err)
 	require.Equal(t, "appended", ended.End)
 	require.Less(t, ended.EndGap, endGapLimit)
 	require.True(t, ended.EndPasses())
 
-	// Processed logprobs are logits over the temperature: the gap is read in logits.
 	cold := strings.Replace(tapeTestPrompt, `"max_tokens"`, `"temperature":0.1,"max_tokens"`, 1)
 	scaled, err := TapeOfReplay(nil, "42", []byte(cold), stored, closed(-40), tapeLogprobsMode)
 	require.NoError(t, err)
 	require.InDelta(t, cut.EndGap*0.1, scaled.EndGap, 1e-9)
 
-	// vLLM samples a temperature under 0.01 at 0.01: the gap is not scaled below that.
+	// vLLM clamps positive temperatures below 0.01.
 	frozen := strings.Replace(tapeTestPrompt, `"max_tokens"`, `"temperature":0.0001,"max_tokens"`, 1)
 	floor, err := TapeOfReplay(nil, "42", []byte(frozen), stored, closed(-40), tapeLogprobsMode)
 	require.NoError(t, err)
 	require.InDelta(t, cut.EndGap*0.01, floor.EndGap, 1e-9)
 
-	// An end token the validator's sampler masked out is off the tape at any temperature.
 	masked, err := TapeOfReplay(nil, "42", []byte(frozen), stored, closed(-9999), tapeLogprobsMode)
 	require.NoError(t, err)
 	require.Equal(t, endGapCeiling, masked.EndGap)
 	require.False(t, masked.EndPasses())
 }
 
-// An answer that ends on its own token is judged there, and an answer the
-// engine ran to the token limit has no end to judge.
 func TestTapeOfReplay_TheAnswersOwnEndIsJudgedAtItsPosition(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -371,8 +342,6 @@ func TestTapeOfReplay_TheAnswersOwnEndIsJudgedAtItsPosition(t *testing.T) {
 	require.True(t, limit.EndPasses())
 }
 
-// An operator's settings stand over the built-in tables: a model outside them
-// is judged, a share and an end limit of its own replace the built-in ones.
 func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -398,8 +367,6 @@ func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
 	require.Equal(t, 3.0, own.EndLimit)
 }
 
-// An answer the logprob comparison rejects on its output checks was replayed
-// all the same: the rejection keeps the replay, and the tape is scored on it.
 func TestTapeOfReplay_AnAnswerTheOutputChecksRejectIsScored(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)

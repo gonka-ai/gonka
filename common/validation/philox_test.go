@@ -9,8 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The values torch 2.x wrote on an RTX 3090 (vLLM 0.30 image) for a vocabulary
-// its launch is not capped on: testdata/torch_exponential_100000.json.
+// PyTorch 2.x generated this fixture on an RTX 3090 with an uncapped grid (vLLM 0.30).
 func TestTorchExponential_MatchesTorch(t *testing.T) {
 	raw, err := os.ReadFile("testdata/torch_exponential_100000.json")
 	require.NoError(t, err)
@@ -27,13 +26,12 @@ func TestTorchExponential_MatchesTorch(t *testing.T) {
 	require.NotEmpty(t, fixture.Values)
 	for _, v := range fixture.Values {
 		got := TorchExponential(v.Seed, v.Step, v.J)
-		// torch's fast-math log is off by up to ~4e-7 near u = 1.
+		// Allow for fast-math rounding near u = 1.
 		require.InDelta(t, v.Q, got, 2e-6+1e-6*v.Q, "seed %d step %d j %d", v.Seed, v.Step, v.J)
 	}
 }
 
 func TestTapeNoise_IsAGumbelDraw(t *testing.T) {
-	// Over many tokens the noise has the Gumbel mean and spread.
 	const n = 20000
 	sum, sumSq := 0.0, 0.0
 	for j := 0; j < n; j++ {

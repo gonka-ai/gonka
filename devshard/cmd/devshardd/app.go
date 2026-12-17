@@ -319,7 +319,6 @@ func buildHostManager(
 		cfg.TapeValidation,
 	)
 	validator.SetTapeSettings(cfg.TapeSettings)
-	validator.SetTapeChain(chainBridge)
 	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
 	closers.Add(validator.ClosePayloadClients)
 
