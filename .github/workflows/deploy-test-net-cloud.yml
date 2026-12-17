@@ -47,9 +47,9 @@ jobs:
           # image_url is the full URL of the image repository
           # make_target is the make target to build and push this specific image
           images_to_manage=(
-            "api ghcr.io/product-science/api decentralized-api-release"
-            "node ghcr.io/product-science/inferenced inference-chain-release"
-            "tmkms ghcr.io/product-science/tmkms-softsign-with-keygen tmkms-release"
+            "api ghcr.io/gonka-ai/api decentralized-api-release"
+            "node ghcr.io/gonka-ai/inferenced inference-chain-release"
+            "tmkms ghcr.io/gonka-ai/tmkms-softsign-with-keygen tmkms-release"
             # Add more images here in the same format to extend
           )
 
@@ -91,9 +91,9 @@ jobs:
 
           # Same list as in the build step for consistency
           images_to_manage=(
-            "api ghcr.io/product-science/api decentralized-api-release"
-            "node ghcr.io/product-science/inferenced inference-chain-release"
-            "tmkms ghcr.io/product-science/tmkms-softsign-with-keygen tmkms-release"
+            "api ghcr.io/gonka-ai/api decentralized-api-release"
+            "node ghcr.io/gonka-ai/inferenced inference-chain-release"
+            "tmkms ghcr.io/gonka-ai/tmkms-softsign-with-keygen tmkms-release"
             # Add more images here if their tags in kustomization.yaml need updating
           )
 

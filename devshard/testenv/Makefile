@@ -133,7 +133,7 @@ citest-height-sync: citest-images ## Height-sync container e2e against mock-dapi
 	TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run '^(TestHeightSync_|TestContainerE2E_HeightSync_)' -count=1 -v -timeout 45m
 
 # Local-only: 0.2.15-v5 (mock /block/*) vs 0.2.15 (omit /block/*). Real images
-# ghcr.io/product-science/api:0.2.15-v5 and :0.2.15 cannot replace mock-dapi
+# ghcr.io/gonka-ai/api:0.2.15-v5 and :0.2.15 cannot replace mock-dapi
 # (mock-chain is not CometBFT). Excluded from list-citest-targets.
 citest-height-sync-dapi-compat: citest-images ## Height-sync backward compat: new dapi /block/* vs old dapi 404.
 	$(MAKE) build-devshardd
