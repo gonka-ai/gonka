@@ -97,6 +97,10 @@ The poller runs on its own interval, `DefaultVersionsPollInterval` (15 s, `GATEW
 
 Only a successful fetch replaces a miner's entry: a failed, throttled or aborted fetch keeps the last good answer, which expires at `versionsTTLPollMultiplier` (3) times the versions interval (45 s by default), so a missed poll does not drop a capable node; a miner with no successful fetch yet has no entry and reads as not capable. An answer that arrives while its miner is no longer a candidate at the URL it was fetched from is dropped. A reply is read up to `versionsResponseMaxBytes` (1 MiB) and decoded through `internal/strictjson`, so a reply cut at the limit or malformed reads as not capable, like any other failed fetch.
 
+### PoC activity around a request
+
+`PhaseObserver.WatchPoCActivity` supplies the phase reads and generating flag for the [zero-output opening check](../../../docs/inference-lifecycle.md#opening-a-dispute).
+
 ### Folding the participants response
 
 `parseParticipants` keys everything by gonka address and folds each participant into weights (current and full, flat and per model), the preserved/excluded partition, inference URLs, and the flattened (model, node, weight) triples the validation-capable merge needs. `models` and `ml_nodes` arrive as parallel arrays and are indexed in step. Full weights are always computed under the *all* rule, so the preserved rule of the moment changes the current view only. Preserved lists are sorted, so what a snapshot holds never depends on map iteration order.

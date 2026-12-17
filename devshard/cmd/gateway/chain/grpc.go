@@ -252,6 +252,20 @@ func (g *GRPCChain) Models(ctx context.Context) (map[string]ModelParams, error) 
 	return models, nil
 }
 
+// ParticipantUnderPoCChallenge uses the chain's active flag because the query also returns decided records.
+func (g *GRPCChain) ParticipantUnderPoCChallenge(ctx context.Context, participant string) (bool, error) {
+	response, err := g.client.InferenceQueryClient().OpenPoCChallenges(ctx, &inferencetypes.QueryOpenPoCChallengesRequest{})
+	if err != nil {
+		return false, fmt.Errorf("fetch open PoC challenges: %w", err)
+	}
+	for _, entry := range response.GetChallenges() {
+		if entry.GetGenerating() && entry.GetChallenge().GetTarget() == participant {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // maxModelLenOf reads vLLM's --max-model-len from governance model_args; NoMaxModelLen when the args carry no plain number for it.
 func maxModelLenOf(args []string) uint64 {
 	for index, arg := range args {

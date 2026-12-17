@@ -70,6 +70,10 @@ func (f *fakeInferenceClient) PreservedNodesSnapshot(context.Context, *inference
 	panic("not implemented")
 }
 
+func (f *fakeInferenceClient) OpenPoCChallenges(context.Context, *inferencetypes.QueryOpenPoCChallengesRequest, ...grpc.CallOption) (*inferencetypes.QueryOpenPoCChallengesResponse, error) {
+	panic("not implemented")
+}
+
 func (f *fakeInferenceClient) WarmKeyEntry(context.Context, *inferencetypes.QueryWarmKeyEntryRequest, ...grpc.CallOption) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
 	panic("not implemented")
 }

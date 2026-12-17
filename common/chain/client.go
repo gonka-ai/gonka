@@ -49,6 +49,7 @@ type InferenceClient interface {
 	GetAllModelPerTokenPrices(context.Context, *inferencetypes.QueryGetAllModelPerTokenPricesRequest, ...grpc.CallOption) (*inferencetypes.QueryGetAllModelPerTokenPricesResponse, error)
 	GetAllModelCapacities(context.Context, *inferencetypes.QueryGetAllModelCapacitiesRequest, ...grpc.CallOption) (*inferencetypes.QueryGetAllModelCapacitiesResponse, error)
 	PreservedNodesSnapshot(context.Context, *inferencetypes.QueryPreservedNodesSnapshotRequest, ...grpc.CallOption) (*inferencetypes.QueryPreservedNodesSnapshotResponse, error)
+	OpenPoCChallenges(context.Context, *inferencetypes.QueryOpenPoCChallengesRequest, ...grpc.CallOption) (*inferencetypes.QueryOpenPoCChallengesResponse, error)
 	WarmKeyEntry(context.Context, *inferencetypes.QueryWarmKeyEntryRequest, ...grpc.CallOption) (*inferencetypes.QueryWarmKeyEntryResponse, error)
 	WarmKeyLog(context.Context, *inferencetypes.QueryWarmKeyLogRequest, ...grpc.CallOption) (*inferencetypes.QueryWarmKeyLogResponse, error)
 }
