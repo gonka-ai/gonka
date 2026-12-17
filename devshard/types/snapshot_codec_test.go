@@ -81,6 +81,40 @@ func TestEscrowStateProtoRoundTrip(t *testing.T) {
 	require.Equal(t, state.HeightSyncTurnReason, roundTrip.HeightSyncTurnReason)
 }
 
+func TestUsageChallengeSnapshotCodec(t *testing.T) {
+	rec := &InferenceRecord{
+		Status:                          StatusFinished,
+		UsageChallenged:                 true,
+		UsageChallengeReason:            UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
+		UsageChallengeOpenedAtMs:        1000,
+		UsageChallengeQueue:             []string{"host-b", "host-a"},
+		UsageChallengeGroupAdmittedAtMs: 3000,
+		UsageChallengeClosure:           UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED,
+		UsageChallengeYields: []UsageChallengeYield{{
+			Address:     "host-b",
+			Reason:      UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
+			FloorTimeMs: 2000,
+		}, {
+			Address: "host-a", FloorTimeMs: 2500,
+			RPCCode: UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT,
+		}},
+	}
+	st := &EscrowState{EscrowID: "escrow-1", StateRootAndProtocolVersion: "v7", Inferences: map[uint64]*InferenceRecord{1: rec}}
+	data, err := MarshalStateSnapshotProto(st, nil, nil, nil)
+	require.NoError(t, err)
+	restored, _, _, _, err := UnmarshalStateSnapshotProto(data)
+	require.NoError(t, err)
+	require.Equal(t, rec, restored.Inferences[1])
+
+	pb := EscrowStateToProto(st)
+	copy := EscrowStateFromProto(pb).Inferences[1]
+	pb.Inferences[1].UsageChallengeQueue[0] = "changed"
+	pb.Inferences[1].UsageChallengeYields[0].Address = "changed"
+	require.Equal(t, "host-b", rec.UsageChallengeQueue[0])
+	require.Equal(t, "host-b", rec.UsageChallengeYields[0].Address)
+	require.Equal(t, rec, copy)
+}
+
 func TestMarshalStateSnapshotProtoRoundTrip(t *testing.T) {
 	state := &EscrowState{
 		EscrowID:                    "escrow-1",

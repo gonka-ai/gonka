@@ -70,6 +70,322 @@ func (TimeoutReason) EnumDescriptor() ([]byte, []int) {
 	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{0}
 }
 
+type UsageChallengeReason int32
+
+const (
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED    UsageChallengeReason = 0
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND UsageChallengeReason = 1
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM   UsageChallengeReason = 2
+)
+
+// Enum value maps for UsageChallengeReason.
+var (
+	UsageChallengeReason_name = map[int32]string{
+		0: "USAGE_CHALLENGE_REASON_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_REASON_STREAM_UNBOUND",
+		2: "USAGE_CHALLENGE_REASON_EMPTY_STREAM",
+	}
+	UsageChallengeReason_value = map[string]int32{
+		"USAGE_CHALLENGE_REASON_UNSPECIFIED":    0,
+		"USAGE_CHALLENGE_REASON_STREAM_UNBOUND": 1,
+		"USAGE_CHALLENGE_REASON_EMPTY_STREAM":   2,
+	}
+)
+
+func (x UsageChallengeReason) Enum() *UsageChallengeReason {
+	p := new(UsageChallengeReason)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[1].Descriptor()
+}
+
+func (UsageChallengeReason) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[1]
+}
+
+func (x UsageChallengeReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeReason.Descriptor instead.
+func (UsageChallengeReason) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{1}
+}
+
+type UsageChallengeMethod int32
+
+const (
+	UsageChallengeMethod_USAGE_CHALLENGE_METHOD_UNSPECIFIED UsageChallengeMethod = 0
+	UsageChallengeMethod_USAGE_CHALLENGE_METHOD_CPU         UsageChallengeMethod = 1
+)
+
+// Enum value maps for UsageChallengeMethod.
+var (
+	UsageChallengeMethod_name = map[int32]string{
+		0: "USAGE_CHALLENGE_METHOD_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_METHOD_CPU",
+	}
+	UsageChallengeMethod_value = map[string]int32{
+		"USAGE_CHALLENGE_METHOD_UNSPECIFIED": 0,
+		"USAGE_CHALLENGE_METHOD_CPU":         1,
+	}
+)
+
+func (x UsageChallengeMethod) Enum() *UsageChallengeMethod {
+	p := new(UsageChallengeMethod)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeMethod) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeMethod) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[2].Descriptor()
+}
+
+func (UsageChallengeMethod) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[2]
+}
+
+func (x UsageChallengeMethod) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeMethod.Descriptor instead.
+func (UsageChallengeMethod) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{2}
+}
+
+type UsageChallengeOutcome int32
+
+const (
+	UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED UsageChallengeOutcome = 0
+	UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID       UsageChallengeOutcome = 1
+	UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION   UsageChallengeOutcome = 2
+	// Another verifier may still complete the check.
+	UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER UsageChallengeOutcome = 3
+	// No verifier can complete the CPU check on this record.
+	UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD UsageChallengeOutcome = 4
+)
+
+// Enum value maps for UsageChallengeOutcome.
+var (
+	UsageChallengeOutcome_name = map[int32]string{
+		0: "USAGE_CHALLENGE_OUTCOME_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_OUTCOME_VALID",
+		2: "USAGE_CHALLENGE_OUTCOME_VIOLATION",
+		3: "USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER",
+		4: "USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD",
+	}
+	UsageChallengeOutcome_value = map[string]int32{
+		"USAGE_CHALLENGE_OUTCOME_UNSPECIFIED":           0,
+		"USAGE_CHALLENGE_OUTCOME_VALID":                 1,
+		"USAGE_CHALLENGE_OUTCOME_VIOLATION":             2,
+		"USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER": 3,
+		"USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD":   4,
+	}
+)
+
+func (x UsageChallengeOutcome) Enum() *UsageChallengeOutcome {
+	p := new(UsageChallengeOutcome)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[3].Descriptor()
+}
+
+func (UsageChallengeOutcome) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[3]
+}
+
+func (x UsageChallengeOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeOutcome.Descriptor instead.
+func (UsageChallengeOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{3}
+}
+
+type UsageChallengeFault int32
+
+const (
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED         UsageChallengeFault = 0
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE UsageChallengeFault = 1
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH       UsageChallengeFault = 2
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM        UsageChallengeFault = 3
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD   UsageChallengeFault = 4
+)
+
+// Enum value maps for UsageChallengeFault.
+var (
+	UsageChallengeFault_name = map[int32]string{
+		0: "USAGE_CHALLENGE_FAULT_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE",
+		2: "USAGE_CHALLENGE_FAULT_HASH_MISMATCH",
+		3: "USAGE_CHALLENGE_FAULT_EMPTY_STREAM",
+		4: "USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD",
+	}
+	UsageChallengeFault_value = map[string]int32{
+		"USAGE_CHALLENGE_FAULT_UNSPECIFIED":         0,
+		"USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE": 1,
+		"USAGE_CHALLENGE_FAULT_HASH_MISMATCH":       2,
+		"USAGE_CHALLENGE_FAULT_EMPTY_STREAM":        3,
+		"USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD":   4,
+	}
+)
+
+func (x UsageChallengeFault) Enum() *UsageChallengeFault {
+	p := new(UsageChallengeFault)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeFault) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeFault) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[4].Descriptor()
+}
+
+func (UsageChallengeFault) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[4]
+}
+
+func (x UsageChallengeFault) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeFault.Descriptor instead.
+func (UsageChallengeFault) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{4}
+}
+
+// UsageChallengeInconclusiveReason is why a verifier could not give a verdict.
+type UsageChallengeInconclusiveReason int32
+
+const (
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED UsageChallengeInconclusiveReason = 0
+	// The verifier failed to obtain the payload for a reason of its own.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH UsageChallengeInconclusiveReason = 1
+	// The verifier is configured not to blame the executor for fetch failures.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED UsageChallengeInconclusiveReason = 2
+	// The payload is past its retention.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED UsageChallengeInconclusiveReason = 3
+	// The payload records an ML node error and the Finish claims no tokens.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR UsageChallengeInconclusiveReason = 4
+)
+
+// Enum value maps for UsageChallengeInconclusiveReason.
+var (
+	UsageChallengeInconclusiveReason_name = map[int32]string{
+		0: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH",
+		2: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED",
+		3: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED",
+		4: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR",
+	}
+	UsageChallengeInconclusiveReason_value = map[string]int32{
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED":          0,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH":       1,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED": 2,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED":      3,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR":       4,
+	}
+)
+
+func (x UsageChallengeInconclusiveReason) Enum() *UsageChallengeInconclusiveReason {
+	p := new(UsageChallengeInconclusiveReason)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeInconclusiveReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeInconclusiveReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[5].Descriptor()
+}
+
+func (UsageChallengeInconclusiveReason) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[5]
+}
+
+func (x UsageChallengeInconclusiveReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeInconclusiveReason.Descriptor instead.
+func (UsageChallengeInconclusiveReason) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{5}
+}
+
+type UsageChallengeRPCCode int32
+
+const (
+	UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED      UsageChallengeRPCCode = 0
+	UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT UsageChallengeRPCCode = 3
+	UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_UNIMPLEMENTED    UsageChallengeRPCCode = 12
+)
+
+// Enum value maps for UsageChallengeRPCCode.
+var (
+	UsageChallengeRPCCode_name = map[int32]string{
+		0:  "USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED",
+		3:  "USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT",
+		12: "USAGE_CHALLENGE_RPC_CODE_UNIMPLEMENTED",
+	}
+	UsageChallengeRPCCode_value = map[string]int32{
+		"USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED":      0,
+		"USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT": 3,
+		"USAGE_CHALLENGE_RPC_CODE_UNIMPLEMENTED":    12,
+	}
+)
+
+func (x UsageChallengeRPCCode) Enum() *UsageChallengeRPCCode {
+	p := new(UsageChallengeRPCCode)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeRPCCode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeRPCCode) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_tx_proto_enumTypes[6].Descriptor()
+}
+
+func (UsageChallengeRPCCode) Type() protoreflect.EnumType {
+	return &file_devshard_v1_tx_proto_enumTypes[6]
+}
+
+func (x UsageChallengeRPCCode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeRPCCode.Descriptor instead.
+func (UsageChallengeRPCCode) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{6}
+}
+
 type MsgStartInference struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	InferenceId uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
@@ -643,6 +959,352 @@ func (x *ErrorMissVote) GetSignature() []byte {
 	return nil
 }
 
+type MsgUsageChallenge struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Reason        UsageChallengeReason   `protobuf:"varint,2,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeReason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgUsageChallenge) Reset() {
+	*x = MsgUsageChallenge{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgUsageChallenge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgUsageChallenge) ProtoMessage() {}
+
+func (x *MsgUsageChallenge) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgUsageChallenge.ProtoReflect.Descriptor instead.
+func (*MsgUsageChallenge) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *MsgUsageChallenge) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgUsageChallenge) GetReason() UsageChallengeReason {
+	if x != nil {
+		return x.Reason
+	}
+	return UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED
+}
+
+// UsageChallengeVote carries the host signature over UsageChallengeVoteContent.
+type UsageChallengeVote struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	VoterSlot uint32                 `protobuf:"varint,1,opt,name=voter_slot,json=voterSlot,proto3" json:"voter_slot,omitempty"`
+	Method    UsageChallengeMethod   `protobuf:"varint,2,opt,name=method,proto3,enum=devshard.v1.UsageChallengeMethod" json:"method,omitempty"`
+	Outcome   UsageChallengeOutcome  `protobuf:"varint,3,opt,name=outcome,proto3,enum=devshard.v1.UsageChallengeOutcome" json:"outcome,omitempty"`
+	Fault     UsageChallengeFault    `protobuf:"varint,4,opt,name=fault,proto3,enum=devshard.v1.UsageChallengeFault" json:"fault,omitempty"`
+	// The claimed count minus the measured count, when applicable.
+	Deviation int64 `protobuf:"varint,5,opt,name=deviation,proto3" json:"deviation,omitempty"`
+	// Set only with an inconclusive outcome.
+	Reason        UsageChallengeInconclusiveReason `protobuf:"varint,6,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeInconclusiveReason" json:"reason,omitempty"`
+	Signature     []byte                           `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageChallengeVote) Reset() {
+	*x = UsageChallengeVote{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageChallengeVote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageChallengeVote) ProtoMessage() {}
+
+func (x *UsageChallengeVote) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageChallengeVote.ProtoReflect.Descriptor instead.
+func (*UsageChallengeVote) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *UsageChallengeVote) GetVoterSlot() uint32 {
+	if x != nil {
+		return x.VoterSlot
+	}
+	return 0
+}
+
+func (x *UsageChallengeVote) GetMethod() UsageChallengeMethod {
+	if x != nil {
+		return x.Method
+	}
+	return UsageChallengeMethod_USAGE_CHALLENGE_METHOD_UNSPECIFIED
+}
+
+func (x *UsageChallengeVote) GetOutcome() UsageChallengeOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED
+}
+
+func (x *UsageChallengeVote) GetFault() UsageChallengeFault {
+	if x != nil {
+		return x.Fault
+	}
+	return UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED
+}
+
+func (x *UsageChallengeVote) GetDeviation() int64 {
+	if x != nil {
+		return x.Deviation
+	}
+	return 0
+}
+
+func (x *UsageChallengeVote) GetReason() UsageChallengeInconclusiveReason {
+	if x != nil {
+		return x.Reason
+	}
+	return UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
+}
+
+func (x *UsageChallengeVote) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+// UsageChallengeRPCFailure is the gateway's report of a failed call.
+type UsageChallengeRPCFailure struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Address string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Code    UsageChallengeRPCCode  `protobuf:"varint,2,opt,name=code,proto3,enum=devshard.v1.UsageChallengeRPCCode" json:"code,omitempty"`
+	// The applied prefix at the time of the failure ends at floor_as_of_nonce - 1.
+	FloorAsOfNonce uint64 `protobuf:"varint,3,opt,name=floor_as_of_nonce,json=floorAsOfNonce,proto3" json:"floor_as_of_nonce,omitempty"`
+	FloorTimeMs    int64  `protobuf:"varint,4,opt,name=floor_time_ms,json=floorTimeMs,proto3" json:"floor_time_ms,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *UsageChallengeRPCFailure) Reset() {
+	*x = UsageChallengeRPCFailure{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageChallengeRPCFailure) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageChallengeRPCFailure) ProtoMessage() {}
+
+func (x *UsageChallengeRPCFailure) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageChallengeRPCFailure.ProtoReflect.Descriptor instead.
+func (*UsageChallengeRPCFailure) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *UsageChallengeRPCFailure) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *UsageChallengeRPCFailure) GetCode() UsageChallengeRPCCode {
+	if x != nil {
+		return x.Code
+	}
+	return UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED
+}
+
+func (x *UsageChallengeRPCFailure) GetFloorAsOfNonce() uint64 {
+	if x != nil {
+		return x.FloorAsOfNonce
+	}
+	return 0
+}
+
+func (x *UsageChallengeRPCFailure) GetFloorTimeMs() int64 {
+	if x != nil {
+		return x.FloorTimeMs
+	}
+	return 0
+}
+
+type MsgUsageChallengeVote struct {
+	state         protoimpl.MessageState      `protogen:"open.v1"`
+	InferenceId   uint64                      `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Vote          *UsageChallengeVote         `protobuf:"bytes,2,opt,name=vote,proto3" json:"vote,omitempty"`
+	RpcFailures   []*UsageChallengeRPCFailure `protobuf:"bytes,3,rep,name=rpc_failures,json=rpcFailures,proto3" json:"rpc_failures,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgUsageChallengeVote) Reset() {
+	*x = MsgUsageChallengeVote{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgUsageChallengeVote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgUsageChallengeVote) ProtoMessage() {}
+
+func (x *MsgUsageChallengeVote) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgUsageChallengeVote.ProtoReflect.Descriptor instead.
+func (*MsgUsageChallengeVote) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *MsgUsageChallengeVote) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgUsageChallengeVote) GetVote() *UsageChallengeVote {
+	if x != nil {
+		return x.Vote
+	}
+	return nil
+}
+
+func (x *MsgUsageChallengeVote) GetRpcFailures() []*UsageChallengeRPCFailure {
+	if x != nil {
+		return x.RpcFailures
+	}
+	return nil
+}
+
+type MsgUsageChallengeVotes struct {
+	state       protoimpl.MessageState      `protogen:"open.v1"`
+	InferenceId uint64                      `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Votes       []*UsageChallengeVote       `protobuf:"bytes,2,rep,name=votes,proto3" json:"votes,omitempty"`
+	RpcFailures []*UsageChallengeRPCFailure `protobuf:"bytes,3,rep,name=rpc_failures,json=rpcFailures,proto3" json:"rpc_failures,omitempty"`
+	// After ML closure the batch records history without changing the outcome.
+	ClosedByMl    bool `protobuf:"varint,4,opt,name=closed_by_ml,json=closedByMl,proto3" json:"closed_by_ml,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgUsageChallengeVotes) Reset() {
+	*x = MsgUsageChallengeVotes{}
+	mi := &file_devshard_v1_tx_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgUsageChallengeVotes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgUsageChallengeVotes) ProtoMessage() {}
+
+func (x *MsgUsageChallengeVotes) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_tx_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgUsageChallengeVotes.ProtoReflect.Descriptor instead.
+func (*MsgUsageChallengeVotes) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *MsgUsageChallengeVotes) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *MsgUsageChallengeVotes) GetVotes() []*UsageChallengeVote {
+	if x != nil {
+		return x.Votes
+	}
+	return nil
+}
+
+func (x *MsgUsageChallengeVotes) GetRpcFailures() []*UsageChallengeRPCFailure {
+	if x != nil {
+		return x.RpcFailures
+	}
+	return nil
+}
+
+func (x *MsgUsageChallengeVotes) GetClosedByMl() bool {
+	if x != nil {
+		return x.ClosedByMl
+	}
+	return false
+}
+
 type MsgValidation struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Proposer_sig is over CanonicalSignedBytes with domain
@@ -659,7 +1321,7 @@ type MsgValidation struct {
 
 func (x *MsgValidation) Reset() {
 	*x = MsgValidation{}
-	mi := &file_devshard_v1_tx_proto_msgTypes[7]
+	mi := &file_devshard_v1_tx_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +1333,7 @@ func (x *MsgValidation) String() string {
 func (*MsgValidation) ProtoMessage() {}
 
 func (x *MsgValidation) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_tx_proto_msgTypes[7]
+	mi := &file_devshard_v1_tx_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +1346,7 @@ func (x *MsgValidation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgValidation.ProtoReflect.Descriptor instead.
 func (*MsgValidation) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{7}
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *MsgValidation) GetInferenceId() uint64 {
@@ -737,7 +1399,7 @@ type MsgValidationVote struct {
 
 func (x *MsgValidationVote) Reset() {
 	*x = MsgValidationVote{}
-	mi := &file_devshard_v1_tx_proto_msgTypes[8]
+	mi := &file_devshard_v1_tx_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -749,7 +1411,7 @@ func (x *MsgValidationVote) String() string {
 func (*MsgValidationVote) ProtoMessage() {}
 
 func (x *MsgValidationVote) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_tx_proto_msgTypes[8]
+	mi := &file_devshard_v1_tx_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -762,7 +1424,7 @@ func (x *MsgValidationVote) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgValidationVote.ProtoReflect.Descriptor instead.
 func (*MsgValidationVote) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{8}
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MsgValidationVote) GetInferenceId() uint64 {
@@ -813,7 +1475,7 @@ type MsgRevealSeed struct {
 
 func (x *MsgRevealSeed) Reset() {
 	*x = MsgRevealSeed{}
-	mi := &file_devshard_v1_tx_proto_msgTypes[9]
+	mi := &file_devshard_v1_tx_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -825,7 +1487,7 @@ func (x *MsgRevealSeed) String() string {
 func (*MsgRevealSeed) ProtoMessage() {}
 
 func (x *MsgRevealSeed) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_tx_proto_msgTypes[9]
+	mi := &file_devshard_v1_tx_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -838,7 +1500,7 @@ func (x *MsgRevealSeed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgRevealSeed.ProtoReflect.Descriptor instead.
 func (*MsgRevealSeed) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{9}
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MsgRevealSeed) GetSlotId() uint32 {
@@ -877,7 +1539,7 @@ type MsgFinalizeRound struct {
 
 func (x *MsgFinalizeRound) Reset() {
 	*x = MsgFinalizeRound{}
-	mi := &file_devshard_v1_tx_proto_msgTypes[10]
+	mi := &file_devshard_v1_tx_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -889,7 +1551,7 @@ func (x *MsgFinalizeRound) String() string {
 func (*MsgFinalizeRound) ProtoMessage() {}
 
 func (x *MsgFinalizeRound) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_tx_proto_msgTypes[10]
+	mi := &file_devshard_v1_tx_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -902,7 +1564,7 @@ func (x *MsgFinalizeRound) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgFinalizeRound.ProtoReflect.Descriptor instead.
 func (*MsgFinalizeRound) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{10}
+	return file_devshard_v1_tx_proto_rawDescGZIP(), []int{15}
 }
 
 var File_devshard_v1_tx_proto protoreflect.FileDescriptor
@@ -962,7 +1624,34 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\n" +
 	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x12\x16\n" +
 	"\x06accept\x18\x02 \x01(\bR\x06accept\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\fR\tsignature\"\xaf\x01\n" +
+	"\tsignature\x18\x03 \x01(\fR\tsignature\"q\n" +
+	"\x11MsgUsageChallenge\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x129\n" +
+	"\x06reason\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x06reason\"\xe7\x02\n" +
+	"\x12UsageChallengeVote\x12\x1d\n" +
+	"\n" +
+	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x129\n" +
+	"\x06method\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeMethodR\x06method\x12<\n" +
+	"\aoutcome\x18\x03 \x01(\x0e2\".devshard.v1.UsageChallengeOutcomeR\aoutcome\x126\n" +
+	"\x05fault\x18\x04 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12\x1c\n" +
+	"\tdeviation\x18\x05 \x01(\x03R\tdeviation\x12E\n" +
+	"\x06reason\x18\x06 \x01(\x0e2-.devshard.v1.UsageChallengeInconclusiveReasonR\x06reason\x12\x1c\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\"\xbb\x01\n" +
+	"\x18UsageChallengeRPCFailure\x12\x18\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x126\n" +
+	"\x04code\x18\x02 \x01(\x0e2\".devshard.v1.UsageChallengeRPCCodeR\x04code\x12)\n" +
+	"\x11floor_as_of_nonce\x18\x03 \x01(\x04R\x0efloorAsOfNonce\x12\"\n" +
+	"\rfloor_time_ms\x18\x04 \x01(\x03R\vfloorTimeMs\"\xb9\x01\n" +
+	"\x15MsgUsageChallengeVote\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x123\n" +
+	"\x04vote\x18\x02 \x01(\v2\x1f.devshard.v1.UsageChallengeVoteR\x04vote\x12H\n" +
+	"\frpc_failures\x18\x03 \x03(\v2%.devshard.v1.UsageChallengeRPCFailureR\vrpcFailures\"\xde\x01\n" +
+	"\x16MsgUsageChallengeVotes\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x125\n" +
+	"\x05votes\x18\x02 \x03(\v2\x1f.devshard.v1.UsageChallengeVoteR\x05votes\x12H\n" +
+	"\frpc_failures\x18\x03 \x03(\v2%.devshard.v1.UsageChallengeRPCFailureR\vrpcFailures\x12 \n" +
+	"\fclosed_by_ml\x18\x04 \x01(\bR\n" +
+	"closedByMl\"\xaf\x01\n" +
 	"\rMsgValidation\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12%\n" +
 	"\x0evalidator_slot\x18\x02 \x01(\rR\rvalidatorSlot\x12\x14\n" +
@@ -986,7 +1675,36 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\rTimeoutReason\x12\x1e\n" +
 	"\x1aTIMEOUT_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TIMEOUT_REASON_REFUSED\x10\x01\x12\x1c\n" +
-	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERRORB\x10Z\x0edevshard/typesb\x06proto3"
+	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERROR*\x92\x01\n" +
+	"\x14UsageChallengeReason\x12&\n" +
+	"\"USAGE_CHALLENGE_REASON_UNSPECIFIED\x10\x00\x12)\n" +
+	"%USAGE_CHALLENGE_REASON_STREAM_UNBOUND\x10\x01\x12'\n" +
+	"#USAGE_CHALLENGE_REASON_EMPTY_STREAM\x10\x02*^\n" +
+	"\x14UsageChallengeMethod\x12&\n" +
+	"\"USAGE_CHALLENGE_METHOD_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aUSAGE_CHALLENGE_METHOD_CPU\x10\x01*\xee\x01\n" +
+	"\x15UsageChallengeOutcome\x12'\n" +
+	"#USAGE_CHALLENGE_OUTCOME_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dUSAGE_CHALLENGE_OUTCOME_VALID\x10\x01\x12%\n" +
+	"!USAGE_CHALLENGE_OUTCOME_VIOLATION\x10\x02\x121\n" +
+	"-USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER\x10\x03\x12/\n" +
+	"+USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD\x10\x04*\xe9\x01\n" +
+	"\x13UsageChallengeFault\x12%\n" +
+	"!USAGE_CHALLENGE_FAULT_UNSPECIFIED\x10\x00\x12-\n" +
+	")USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE\x10\x01\x12'\n" +
+	"#USAGE_CHALLENGE_FAULT_HASH_MISMATCH\x10\x02\x12&\n" +
+	"\"USAGE_CHALLENGE_FAULT_EMPTY_STREAM\x10\x03\x12+\n" +
+	"'USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD\x10\x04*\xbe\x02\n" +
+	" UsageChallengeInconclusiveReason\x123\n" +
+	"/USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED\x10\x00\x126\n" +
+	"2USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH\x10\x01\x12<\n" +
+	"8USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED\x10\x02\x127\n" +
+	"3USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED\x10\x03\x126\n" +
+	"2USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR\x10\x04*\x9c\x01\n" +
+	"\x15UsageChallengeRPCCode\x12(\n" +
+	"$USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED\x10\x00\x12-\n" +
+	")USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT\x10\x03\x12*\n" +
+	"&USAGE_CHALLENGE_RPC_CODE_UNIMPLEMENTED\x10\fB\x10Z\x0edevshard/typesb\x06proto3"
 
 var (
 	file_devshard_v1_tx_proto_rawDescOnce sync.Once
@@ -1000,31 +1718,52 @@ func file_devshard_v1_tx_proto_rawDescGZIP() []byte {
 	return file_devshard_v1_tx_proto_rawDescData
 }
 
-var file_devshard_v1_tx_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_devshard_v1_tx_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_devshard_v1_tx_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_devshard_v1_tx_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_devshard_v1_tx_proto_goTypes = []any{
-	(TimeoutReason)(0),          // 0: devshard.v1.TimeoutReason
-	(*MsgStartInference)(nil),   // 1: devshard.v1.MsgStartInference
-	(*MsgConfirmStart)(nil),     // 2: devshard.v1.MsgConfirmStart
-	(*MsgFinishInference)(nil),  // 3: devshard.v1.MsgFinishInference
-	(*MsgTimeoutInference)(nil), // 4: devshard.v1.MsgTimeoutInference
-	(*TimeoutVote)(nil),         // 5: devshard.v1.TimeoutVote
-	(*MsgErrorMiss)(nil),        // 6: devshard.v1.MsgErrorMiss
-	(*ErrorMissVote)(nil),       // 7: devshard.v1.ErrorMissVote
-	(*MsgValidation)(nil),       // 8: devshard.v1.MsgValidation
-	(*MsgValidationVote)(nil),   // 9: devshard.v1.MsgValidationVote
-	(*MsgRevealSeed)(nil),       // 10: devshard.v1.MsgRevealSeed
-	(*MsgFinalizeRound)(nil),    // 11: devshard.v1.MsgFinalizeRound
+	(TimeoutReason)(0),                    // 0: devshard.v1.TimeoutReason
+	(UsageChallengeReason)(0),             // 1: devshard.v1.UsageChallengeReason
+	(UsageChallengeMethod)(0),             // 2: devshard.v1.UsageChallengeMethod
+	(UsageChallengeOutcome)(0),            // 3: devshard.v1.UsageChallengeOutcome
+	(UsageChallengeFault)(0),              // 4: devshard.v1.UsageChallengeFault
+	(UsageChallengeInconclusiveReason)(0), // 5: devshard.v1.UsageChallengeInconclusiveReason
+	(UsageChallengeRPCCode)(0),            // 6: devshard.v1.UsageChallengeRPCCode
+	(*MsgStartInference)(nil),             // 7: devshard.v1.MsgStartInference
+	(*MsgConfirmStart)(nil),               // 8: devshard.v1.MsgConfirmStart
+	(*MsgFinishInference)(nil),            // 9: devshard.v1.MsgFinishInference
+	(*MsgTimeoutInference)(nil),           // 10: devshard.v1.MsgTimeoutInference
+	(*TimeoutVote)(nil),                   // 11: devshard.v1.TimeoutVote
+	(*MsgErrorMiss)(nil),                  // 12: devshard.v1.MsgErrorMiss
+	(*ErrorMissVote)(nil),                 // 13: devshard.v1.ErrorMissVote
+	(*MsgUsageChallenge)(nil),             // 14: devshard.v1.MsgUsageChallenge
+	(*UsageChallengeVote)(nil),            // 15: devshard.v1.UsageChallengeVote
+	(*UsageChallengeRPCFailure)(nil),      // 16: devshard.v1.UsageChallengeRPCFailure
+	(*MsgUsageChallengeVote)(nil),         // 17: devshard.v1.MsgUsageChallengeVote
+	(*MsgUsageChallengeVotes)(nil),        // 18: devshard.v1.MsgUsageChallengeVotes
+	(*MsgValidation)(nil),                 // 19: devshard.v1.MsgValidation
+	(*MsgValidationVote)(nil),             // 20: devshard.v1.MsgValidationVote
+	(*MsgRevealSeed)(nil),                 // 21: devshard.v1.MsgRevealSeed
+	(*MsgFinalizeRound)(nil),              // 22: devshard.v1.MsgFinalizeRound
 }
 var file_devshard_v1_tx_proto_depIdxs = []int32{
-	0, // 0: devshard.v1.MsgTimeoutInference.reason:type_name -> devshard.v1.TimeoutReason
-	5, // 1: devshard.v1.MsgTimeoutInference.votes:type_name -> devshard.v1.TimeoutVote
-	7, // 2: devshard.v1.MsgErrorMiss.votes:type_name -> devshard.v1.ErrorMissVote
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0,  // 0: devshard.v1.MsgTimeoutInference.reason:type_name -> devshard.v1.TimeoutReason
+	11, // 1: devshard.v1.MsgTimeoutInference.votes:type_name -> devshard.v1.TimeoutVote
+	13, // 2: devshard.v1.MsgErrorMiss.votes:type_name -> devshard.v1.ErrorMissVote
+	1,  // 3: devshard.v1.MsgUsageChallenge.reason:type_name -> devshard.v1.UsageChallengeReason
+	2,  // 4: devshard.v1.UsageChallengeVote.method:type_name -> devshard.v1.UsageChallengeMethod
+	3,  // 5: devshard.v1.UsageChallengeVote.outcome:type_name -> devshard.v1.UsageChallengeOutcome
+	4,  // 6: devshard.v1.UsageChallengeVote.fault:type_name -> devshard.v1.UsageChallengeFault
+	5,  // 7: devshard.v1.UsageChallengeVote.reason:type_name -> devshard.v1.UsageChallengeInconclusiveReason
+	6,  // 8: devshard.v1.UsageChallengeRPCFailure.code:type_name -> devshard.v1.UsageChallengeRPCCode
+	15, // 9: devshard.v1.MsgUsageChallengeVote.vote:type_name -> devshard.v1.UsageChallengeVote
+	16, // 10: devshard.v1.MsgUsageChallengeVote.rpc_failures:type_name -> devshard.v1.UsageChallengeRPCFailure
+	15, // 11: devshard.v1.MsgUsageChallengeVotes.votes:type_name -> devshard.v1.UsageChallengeVote
+	16, // 12: devshard.v1.MsgUsageChallengeVotes.rpc_failures:type_name -> devshard.v1.UsageChallengeRPCFailure
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_tx_proto_init() }
@@ -1037,8 +1776,8 @@ func file_devshard_v1_tx_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_tx_proto_rawDesc), len(file_devshard_v1_tx_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   11,
+			NumEnums:      7,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

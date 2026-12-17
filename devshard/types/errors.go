@@ -19,6 +19,7 @@ var (
 	ErrInferenceNotFound               = errors.New("inference not found")
 	ErrInferenceSealed                 = errors.New("inference sealed: late validation not accepted")
 	ErrInvalidTransition               = errors.New("invalid status transition")
+	ErrNoUsageChallengeVerifier        = errors.New("no eligible usage challenge verifier")
 	ErrSelfValidation                  = errors.New("validator cannot be the executor")
 	ErrWrongExecutorSlot               = errors.New("executor_slot does not match assigned executor")
 	ErrActualCostExceedsMax            = errors.New("actual cost exceeds reserved cost")

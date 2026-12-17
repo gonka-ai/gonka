@@ -62,6 +62,19 @@ func StampRequiresTime(version string) bool {
 	return ok && fok && n >= floor
 }
 
+// UsageChallengeProtocolVersion is the first state-root tag on which
+// MsgUsageChallenge applies. Hosts of an earlier tag do not know the
+// transaction, so opening one there would split the session.
+const UsageChallengeProtocolVersion = "v7"
+
+// SupportsUsageChallenge reports whether a session at version accepts
+// MsgUsageChallenge. v7 and later do. v6 and non-numeric tags do not.
+func SupportsUsageChallenge(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(UsageChallengeProtocolVersion)
+	return ok && fok && n >= floor
+}
+
 func stateRootVersionOrdinal(version string) (int, bool) {
 	version = strings.TrimSpace(version)
 	if len(version) < 2 || (version[0] != 'v' && version[0] != 'V') {
@@ -128,6 +141,23 @@ type InferenceRecord struct {
 	VotesValid        uint32    `json:"votes_valid,omitempty"`
 	VotesInvalid      uint32    `json:"votes_invalid,omitempty"`
 	ValidatedBy       Bitmap128 `json:"validated_by,omitempty"`
+
+	UsageChallenged                 bool                  `json:"usage_challenged,omitempty"`
+	UsageChallengeReason            UsageChallengeReason  `json:"usage_challenge_reason,omitempty"`
+	UsageChallengeOpenedAtMs        int64                 `json:"usage_challenge_opened_at_ms,omitempty"`
+	UsageChallengeQueue             []string              `json:"usage_challenge_queue,omitempty"`
+	UsageChallengeYields            []UsageChallengeYield `json:"usage_challenge_yields,omitempty"`
+	UsageChallengeGroupAdmittedAtMs int64                 `json:"usage_challenge_group_admitted_at_ms,omitempty"`
+	UsageChallengeClosure           UsageChallengeClosure `json:"usage_challenge_closure,omitempty"`
+}
+
+// UsageChallengeYield records when a verifier yielded its turn: on a signed
+// reason, or on an RPC failure that a later signed reason may join.
+type UsageChallengeYield struct {
+	Address     string                           `json:"address"`
+	RPCCode     UsageChallengeRPCCode            `json:"rpc_code,omitempty"`
+	Reason      UsageChallengeInconclusiveReason `json:"reason,omitempty"`
+	FloorTimeMs int64                            `json:"floor_time_ms"`
 }
 
 // HostStats tracks per-host performance metrics within a session.

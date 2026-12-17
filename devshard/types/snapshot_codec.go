@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 )
@@ -202,6 +203,15 @@ func inferenceRecordToProto(id uint64, rec *InferenceRecord) *InferenceRecordPro
 	if rec == nil {
 		return &InferenceRecordProto{InferenceId: id}
 	}
+	var yields []*UsageChallengeYieldProto
+	for _, yield := range rec.UsageChallengeYields {
+		yields = append(yields, &UsageChallengeYieldProto{
+			Address:     yield.Address,
+			RpcCode:     yield.RPCCode,
+			Reason:      yield.Reason,
+			FloorTimeMs: yield.FloorTimeMs,
+		})
+	}
 	return &InferenceRecordProto{
 		InferenceId:          id,
 		Status:               uint32(rec.Status),
@@ -227,12 +237,29 @@ func inferenceRecordToProto(id uint64, rec *InferenceRecord) *InferenceRecordPro
 		VotesValid:           rec.VotesValid,
 		VotesInvalid:         rec.VotesInvalid,
 		ValidatedBy:          rec.ValidatedBy.Bytes(),
+
+		UsageChallenged:                 rec.UsageChallenged,
+		UsageChallengeReason:            rec.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        rec.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             slices.Clone(rec.UsageChallengeQueue),
+		UsageChallengeYields:            yields,
+		UsageChallengeGroupAdmittedAtMs: rec.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           rec.UsageChallengeClosure,
 	}
 }
 
 func inferenceRecordFromProto(msg *InferenceRecordProto) *InferenceRecord {
 	if msg == nil {
 		return &InferenceRecord{}
+	}
+	var yields []UsageChallengeYield
+	for _, yield := range msg.UsageChallengeYields {
+		yields = append(yields, UsageChallengeYield{
+			Address:     yield.GetAddress(),
+			RPCCode:     yield.GetRpcCode(),
+			Reason:      yield.GetReason(),
+			FloorTimeMs: yield.GetFloorTimeMs(),
+		})
 	}
 	return &InferenceRecord{
 		Status:               InferenceStatus(msg.Status),
@@ -258,6 +285,14 @@ func inferenceRecordFromProto(msg *InferenceRecordProto) *InferenceRecord {
 		VotesValid:           msg.VotesValid,
 		VotesInvalid:         msg.VotesInvalid,
 		ValidatedBy:          Bitmap128FromBytes(msg.ValidatedBy),
+
+		UsageChallenged:                 msg.UsageChallenged,
+		UsageChallengeReason:            msg.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        msg.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             slices.Clone(msg.UsageChallengeQueue),
+		UsageChallengeYields:            yields,
+		UsageChallengeGroupAdmittedAtMs: msg.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           msg.UsageChallengeClosure,
 	}
 }
 

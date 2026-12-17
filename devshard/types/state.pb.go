@@ -21,6 +21,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type UsageChallengeClosure int32
+
+const (
+	UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_UNSPECIFIED         UsageChallengeClosure = 0
+	UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU                 UsageChallengeClosure = 1
+	UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML                  UsageChallengeClosure = 2
+	UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED UsageChallengeClosure = 3
+)
+
+// Enum value maps for UsageChallengeClosure.
+var (
+	UsageChallengeClosure_name = map[int32]string{
+		0: "USAGE_CHALLENGE_CLOSURE_UNSPECIFIED",
+		1: "USAGE_CHALLENGE_CLOSURE_CPU",
+		2: "USAGE_CHALLENGE_CLOSURE_ML",
+		3: "USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED",
+	}
+	UsageChallengeClosure_value = map[string]int32{
+		"USAGE_CHALLENGE_CLOSURE_UNSPECIFIED":         0,
+		"USAGE_CHALLENGE_CLOSURE_CPU":                 1,
+		"USAGE_CHALLENGE_CLOSURE_ML":                  2,
+		"USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED": 3,
+	}
+)
+
+func (x UsageChallengeClosure) Enum() *UsageChallengeClosure {
+	p := new(UsageChallengeClosure)
+	*p = x
+	return p
+}
+
+func (x UsageChallengeClosure) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UsageChallengeClosure) Descriptor() protoreflect.EnumDescriptor {
+	return file_devshard_v1_state_proto_enumTypes[0].Descriptor()
+}
+
+func (UsageChallengeClosure) Type() protoreflect.EnumType {
+	return &file_devshard_v1_state_proto_enumTypes[0]
+}
+
+func (x UsageChallengeClosure) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UsageChallengeClosure.Descriptor instead.
+func (UsageChallengeClosure) EnumDescriptor() ([]byte, []int) {
+	return file_devshard_v1_state_proto_rawDescGZIP(), []int{0}
+}
+
 type HostStatsProto struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	SlotId               uint32                 `protobuf:"varint,1,opt,name=slot_id,json=slotId,proto3" json:"slot_id,omitempty"`
@@ -204,9 +256,17 @@ type InferenceRecordProto struct {
 	ConfirmedAtTimeMs  int64  `protobuf:"varint,23,opt,name=confirmed_at_time_ms,json=confirmedAtTimeMs,proto3" json:"confirmed_at_time_ms,omitempty"`
 	// confirmed_at_block_hash is the confirm stamp's observed_block_hash
 	// (MsgConfirmStart). Empty on pre-field records and unstamped confirms.
-	ConfirmedAtBlockHash []byte `protobuf:"bytes,24,opt,name=confirmed_at_block_hash,json=confirmedAtBlockHash,proto3" json:"confirmed_at_block_hash,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	ConfirmedAtBlockHash []byte               `protobuf:"bytes,24,opt,name=confirmed_at_block_hash,json=confirmedAtBlockHash,proto3" json:"confirmed_at_block_hash,omitempty"`
+	UsageChallenged      bool                 `protobuf:"varint,25,opt,name=usage_challenged,json=usageChallenged,proto3" json:"usage_challenged,omitempty"`
+	UsageChallengeReason UsageChallengeReason `protobuf:"varint,26,opt,name=usage_challenge_reason,json=usageChallengeReason,proto3,enum=devshard.v1.UsageChallengeReason" json:"usage_challenge_reason,omitempty"`
+	// Floor time of the applied prefix before the opening transaction's diff.
+	UsageChallengeOpenedAtMs        int64                       `protobuf:"varint,27,opt,name=usage_challenge_opened_at_ms,json=usageChallengeOpenedAtMs,proto3" json:"usage_challenge_opened_at_ms,omitempty"`
+	UsageChallengeQueue             []string                    `protobuf:"bytes,28,rep,name=usage_challenge_queue,json=usageChallengeQueue,proto3" json:"usage_challenge_queue,omitempty"`
+	UsageChallengeYields            []*UsageChallengeYieldProto `protobuf:"bytes,29,rep,name=usage_challenge_yields,json=usageChallengeYields,proto3" json:"usage_challenge_yields,omitempty"`
+	UsageChallengeGroupAdmittedAtMs int64                       `protobuf:"varint,30,opt,name=usage_challenge_group_admitted_at_ms,json=usageChallengeGroupAdmittedAtMs,proto3" json:"usage_challenge_group_admitted_at_ms,omitempty"`
+	UsageChallengeClosure           UsageChallengeClosure       `protobuf:"varint,31,opt,name=usage_challenge_closure,json=usageChallengeClosure,proto3,enum=devshard.v1.UsageChallengeClosure" json:"usage_challenge_closure,omitempty"`
+	unknownFields                   protoimpl.UnknownFields
+	sizeCache                       protoimpl.SizeCache
 }
 
 func (x *InferenceRecordProto) Reset() {
@@ -407,6 +467,123 @@ func (x *InferenceRecordProto) GetConfirmedAtBlockHash() []byte {
 	return nil
 }
 
+func (x *InferenceRecordProto) GetUsageChallenged() bool {
+	if x != nil {
+		return x.UsageChallenged
+	}
+	return false
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeReason() UsageChallengeReason {
+	if x != nil {
+		return x.UsageChallengeReason
+	}
+	return UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeOpenedAtMs() int64 {
+	if x != nil {
+		return x.UsageChallengeOpenedAtMs
+	}
+	return 0
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeQueue() []string {
+	if x != nil {
+		return x.UsageChallengeQueue
+	}
+	return nil
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeYields() []*UsageChallengeYieldProto {
+	if x != nil {
+		return x.UsageChallengeYields
+	}
+	return nil
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeGroupAdmittedAtMs() int64 {
+	if x != nil {
+		return x.UsageChallengeGroupAdmittedAtMs
+	}
+	return 0
+}
+
+func (x *InferenceRecordProto) GetUsageChallengeClosure() UsageChallengeClosure {
+	if x != nil {
+		return x.UsageChallengeClosure
+	}
+	return UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_UNSPECIFIED
+}
+
+type UsageChallengeYieldProto struct {
+	state         protoimpl.MessageState           `protogen:"open.v1"`
+	Address       string                           `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	RpcCode       UsageChallengeRPCCode            `protobuf:"varint,2,opt,name=rpc_code,json=rpcCode,proto3,enum=devshard.v1.UsageChallengeRPCCode" json:"rpc_code,omitempty"`
+	Reason        UsageChallengeInconclusiveReason `protobuf:"varint,3,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeInconclusiveReason" json:"reason,omitempty"`
+	FloorTimeMs   int64                            `protobuf:"varint,4,opt,name=floor_time_ms,json=floorTimeMs,proto3" json:"floor_time_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UsageChallengeYieldProto) Reset() {
+	*x = UsageChallengeYieldProto{}
+	mi := &file_devshard_v1_state_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UsageChallengeYieldProto) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UsageChallengeYieldProto) ProtoMessage() {}
+
+func (x *UsageChallengeYieldProto) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_state_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UsageChallengeYieldProto.ProtoReflect.Descriptor instead.
+func (*UsageChallengeYieldProto) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_state_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *UsageChallengeYieldProto) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *UsageChallengeYieldProto) GetRpcCode() UsageChallengeRPCCode {
+	if x != nil {
+		return x.RpcCode
+	}
+	return UsageChallengeRPCCode_USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED
+}
+
+func (x *UsageChallengeYieldProto) GetReason() UsageChallengeInconclusiveReason {
+	if x != nil {
+		return x.Reason
+	}
+	return UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
+}
+
+func (x *UsageChallengeYieldProto) GetFloorTimeMs() int64 {
+	if x != nil {
+		return x.FloorTimeMs
+	}
+	return 0
+}
+
 type InferencesMapProto struct {
 	state         protoimpl.MessageState  `protogen:"open.v1"`
 	Entries       []*InferenceRecordProto `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
@@ -416,7 +593,7 @@ type InferencesMapProto struct {
 
 func (x *InferencesMapProto) Reset() {
 	*x = InferencesMapProto{}
-	mi := &file_devshard_v1_state_proto_msgTypes[3]
+	mi := &file_devshard_v1_state_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -428,7 +605,7 @@ func (x *InferencesMapProto) String() string {
 func (*InferencesMapProto) ProtoMessage() {}
 
 func (x *InferencesMapProto) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_state_proto_msgTypes[3]
+	mi := &file_devshard_v1_state_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -441,7 +618,7 @@ func (x *InferencesMapProto) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InferencesMapProto.ProtoReflect.Descriptor instead.
 func (*InferencesMapProto) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_state_proto_rawDescGZIP(), []int{3}
+	return file_devshard_v1_state_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *InferencesMapProto) GetEntries() []*InferenceRecordProto {
@@ -455,7 +632,7 @@ var File_devshard_v1_state_proto protoreflect.FileDescriptor
 
 const file_devshard_v1_state_proto_rawDesc = "" +
 	"\n" +
-	"\x17devshard/v1/state.proto\x12\vdevshard.v1\"\xad\x02\n" +
+	"\x17devshard/v1/state.proto\x12\vdevshard.v1\x1a\x14devshard/v1/tx.proto\"\xad\x02\n" +
 	"\x0eHostStatsProto\x12\x17\n" +
 	"\aslot_id\x18\x01 \x01(\rR\x06slotId\x12\x16\n" +
 	"\x06missed\x18\x02 \x01(\rR\x06missed\x12\x18\n" +
@@ -467,7 +644,7 @@ const file_devshard_v1_state_proto_rawDesc = "" +
 	"\bfinished\x18\b \x01(\rR\bfinished\x12\x1a\n" +
 	"\bassigned\x18\v \x01(\x04R\bassigned\"J\n" +
 	"\x11HostStatsMapProto\x125\n" +
-	"\aentries\x18\x01 \x03(\v2\x1b.devshard.v1.HostStatsProtoR\aentries\"\x92\a\n" +
+	"\aentries\x18\x01 \x03(\v2\x1b.devshard.v1.HostStatsProtoR\aentries\"\x92\v\n" +
 	"\x14InferenceRecordProto\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\rR\x06status\x12#\n" +
@@ -499,9 +676,26 @@ const file_devshard_v1_state_proto_rawDesc = "" +
 	"\x15started_at_block_hash\x18\x15 \x01(\fR\x12startedAtBlockHash\x12+\n" +
 	"\x12started_at_time_ms\x18\x16 \x01(\x03R\x0fstartedAtTimeMs\x12/\n" +
 	"\x14confirmed_at_time_ms\x18\x17 \x01(\x03R\x11confirmedAtTimeMs\x125\n" +
-	"\x17confirmed_at_block_hash\x18\x18 \x01(\fR\x14confirmedAtBlockHash\"Q\n" +
+	"\x17confirmed_at_block_hash\x18\x18 \x01(\fR\x14confirmedAtBlockHash\x12)\n" +
+	"\x10usage_challenged\x18\x19 \x01(\bR\x0fusageChallenged\x12W\n" +
+	"\x16usage_challenge_reason\x18\x1a \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x14usageChallengeReason\x12>\n" +
+	"\x1cusage_challenge_opened_at_ms\x18\x1b \x01(\x03R\x18usageChallengeOpenedAtMs\x122\n" +
+	"\x15usage_challenge_queue\x18\x1c \x03(\tR\x13usageChallengeQueue\x12[\n" +
+	"\x16usage_challenge_yields\x18\x1d \x03(\v2%.devshard.v1.UsageChallengeYieldProtoR\x14usageChallengeYields\x12M\n" +
+	"$usage_challenge_group_admitted_at_ms\x18\x1e \x01(\x03R\x1fusageChallengeGroupAdmittedAtMs\x12Z\n" +
+	"\x17usage_challenge_closure\x18\x1f \x01(\x0e2\".devshard.v1.UsageChallengeClosureR\x15usageChallengeClosure\"\xde\x01\n" +
+	"\x18UsageChallengeYieldProto\x12\x18\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x12=\n" +
+	"\brpc_code\x18\x02 \x01(\x0e2\".devshard.v1.UsageChallengeRPCCodeR\arpcCode\x12E\n" +
+	"\x06reason\x18\x03 \x01(\x0e2-.devshard.v1.UsageChallengeInconclusiveReasonR\x06reason\x12\"\n" +
+	"\rfloor_time_ms\x18\x04 \x01(\x03R\vfloorTimeMs\"Q\n" +
 	"\x12InferencesMapProto\x12;\n" +
-	"\aentries\x18\x01 \x03(\v2!.devshard.v1.InferenceRecordProtoR\aentriesB\x10Z\x0edevshard/typesb\x06proto3"
+	"\aentries\x18\x01 \x03(\v2!.devshard.v1.InferenceRecordProtoR\aentries*\xb2\x01\n" +
+	"\x15UsageChallengeClosure\x12'\n" +
+	"#USAGE_CHALLENGE_CLOSURE_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bUSAGE_CHALLENGE_CLOSURE_CPU\x10\x01\x12\x1e\n" +
+	"\x1aUSAGE_CHALLENGE_CLOSURE_ML\x10\x02\x12/\n" +
+	"+USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED\x10\x03B\x10Z\x0edevshard/typesb\x06proto3"
 
 var (
 	file_devshard_v1_state_proto_rawDescOnce sync.Once
@@ -515,21 +709,32 @@ func file_devshard_v1_state_proto_rawDescGZIP() []byte {
 	return file_devshard_v1_state_proto_rawDescData
 }
 
-var file_devshard_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_devshard_v1_state_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_devshard_v1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_devshard_v1_state_proto_goTypes = []any{
-	(*HostStatsProto)(nil),       // 0: devshard.v1.HostStatsProto
-	(*HostStatsMapProto)(nil),    // 1: devshard.v1.HostStatsMapProto
-	(*InferenceRecordProto)(nil), // 2: devshard.v1.InferenceRecordProto
-	(*InferencesMapProto)(nil),   // 3: devshard.v1.InferencesMapProto
+	(UsageChallengeClosure)(0),            // 0: devshard.v1.UsageChallengeClosure
+	(*HostStatsProto)(nil),                // 1: devshard.v1.HostStatsProto
+	(*HostStatsMapProto)(nil),             // 2: devshard.v1.HostStatsMapProto
+	(*InferenceRecordProto)(nil),          // 3: devshard.v1.InferenceRecordProto
+	(*UsageChallengeYieldProto)(nil),      // 4: devshard.v1.UsageChallengeYieldProto
+	(*InferencesMapProto)(nil),            // 5: devshard.v1.InferencesMapProto
+	(UsageChallengeReason)(0),             // 6: devshard.v1.UsageChallengeReason
+	(UsageChallengeRPCCode)(0),            // 7: devshard.v1.UsageChallengeRPCCode
+	(UsageChallengeInconclusiveReason)(0), // 8: devshard.v1.UsageChallengeInconclusiveReason
 }
 var file_devshard_v1_state_proto_depIdxs = []int32{
-	0, // 0: devshard.v1.HostStatsMapProto.entries:type_name -> devshard.v1.HostStatsProto
-	2, // 1: devshard.v1.InferencesMapProto.entries:type_name -> devshard.v1.InferenceRecordProto
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	1, // 0: devshard.v1.HostStatsMapProto.entries:type_name -> devshard.v1.HostStatsProto
+	6, // 1: devshard.v1.InferenceRecordProto.usage_challenge_reason:type_name -> devshard.v1.UsageChallengeReason
+	4, // 2: devshard.v1.InferenceRecordProto.usage_challenge_yields:type_name -> devshard.v1.UsageChallengeYieldProto
+	0, // 3: devshard.v1.InferenceRecordProto.usage_challenge_closure:type_name -> devshard.v1.UsageChallengeClosure
+	7, // 4: devshard.v1.UsageChallengeYieldProto.rpc_code:type_name -> devshard.v1.UsageChallengeRPCCode
+	8, // 5: devshard.v1.UsageChallengeYieldProto.reason:type_name -> devshard.v1.UsageChallengeInconclusiveReason
+	3, // 6: devshard.v1.InferencesMapProto.entries:type_name -> devshard.v1.InferenceRecordProto
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_state_proto_init() }
@@ -537,18 +742,20 @@ func file_devshard_v1_state_proto_init() {
 	if File_devshard_v1_state_proto != nil {
 		return
 	}
+	file_devshard_v1_tx_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_state_proto_rawDesc), len(file_devshard_v1_state_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   4,
+			NumEnums:      1,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_devshard_v1_state_proto_goTypes,
 		DependencyIndexes: file_devshard_v1_state_proto_depIdxs,
+		EnumInfos:         file_devshard_v1_state_proto_enumTypes,
 		MessageInfos:      file_devshard_v1_state_proto_msgTypes,
 	}.Build()
 	File_devshard_v1_state_proto = out.File

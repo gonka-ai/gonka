@@ -34,7 +34,10 @@ func DiffHasActiveCompletionWork(diff Diff) bool {
 			tx.GetTimeoutInference() != nil ||
 			tx.GetErrorMiss() != nil ||
 			tx.GetValidation() != nil ||
-			tx.GetValidationVote() != nil {
+			tx.GetValidationVote() != nil ||
+			tx.GetUsageChallenge() != nil ||
+			tx.GetUsageChallengeVote() != nil ||
+			tx.GetUsageChallengeVotes() != nil {
 			return true
 		}
 	}
