@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"devshard/testenv/mockopenai"
 	"devshard/testenv/replay"
 )
 
@@ -37,7 +38,10 @@ type GeneratorConfig struct {
 }
 
 type RequestResult struct {
+	ClientRefusalStatus int `json:"client_refusal_status,omitempty"`
+
 	RequestID         string        `json:"request_id"`
+	GatewayRequestID  string        `json:"gateway_request_id,omitempty"`
 	SampleIndex       *int          `json:"sample_index,omitempty"`
 	SampleFingerprint string        `json:"sample_fingerprint,omitempty"`
 	StartedAt         time.Time     `json:"started_at"`
@@ -331,6 +335,14 @@ func defaultHTTPClient(concurrency int, timeout time.Duration) *http.Client {
 	}
 }
 
+func clientRefusalStatus(messages []Message) int {
+	mockMessages := make([]mockopenai.ChatMessage, len(messages))
+	for index, message := range messages {
+		mockMessages[index] = mockopenai.ChatMessage{Role: message.Role, Content: message.Content}
+	}
+	return mockopenai.ClientFaultStatus(mockMessages)
+}
+
 func executeRequest(ctx context.Context, cfg GeneratorConfig, index uint64) (result RequestResult) {
 	requestID := fmt.Sprintf("%s-%d-%06d", cfg.Scenario.Scenario, cfg.Scenario.Seed, index)
 	started := time.Now().UTC()
@@ -371,7 +383,10 @@ func executeRequest(ctx context.Context, cfg GeneratorConfig, index uint64) (res
 			spec.TopLogprobs = 0
 		}
 		messages = append([]Message(nil), spec.Messages...)
-		messages[len(messages)-1].Content += " [load-request:" + requestID + "]"
+		messages[len(messages)-1].Content += mockopenai.LoadRequestMarker(requestID)
+	}
+	if cfg.Scenario.Topology.MockML.ClientErrors {
+		result.ClientRefusalStatus = clientRefusalStatus(messages)
 	}
 	result.Model, result.Stream, result.MaxTokens = spec.Model, spec.Stream, spec.MaxTokens
 	body, err := json.Marshal(struct {
@@ -409,6 +424,7 @@ func executeRequest(ctx context.Context, cfg GeneratorConfig, index uint64) (res
 		return result
 	}
 	defer resp.Body.Close()
+	result.GatewayRequestID = resp.Header.Get("X-Request-Id")
 	result.Status = resp.StatusCode
 	if cfg.HTTPStatusOnly && resp.StatusCode == cfg.Scenario.Assertions.Requests.HTTPStatus {
 		// Consume the body for latency/connection reuse, but a truncated body does

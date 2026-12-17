@@ -1,0 +1,79 @@
+schema_version: v1
+scenario: faults-attribution-smoke
+seed: 1515
+
+cases:
+  - {id: client-error-costs-the-host-nothing, title: a request the client got wrong costs the host nothing, known_bug: "#1903"}
+  - {id: host-answers-with-empty-streams, title: a host that answers with empty streams is restricted}
+  - {id: validator-node-fails-the-replay, title: a validator's own node failure costs the executor nothing}
+
+topology:
+  versiond_mode: multi
+  storage: per_participant
+  participants: 4
+  chain: {escrow_amount: 5000000000, max_nonce: 600}
+  mock_ml:
+    allocator: round_robin
+    client_errors: true
+    nodes:
+      - {name: mock-openai-0, profile: fast, host: versiond-0}
+      - {name: mock-openai-1, profile: fast, host: versiond-1}
+      - {name: mock-openai-2, profile: fast, host: versiond-2}
+      - {name: mock-openai-3, profile: fast, host: versiond-3}
+      - {name: mock-openai-4, profile: fast, host: versiond-4}
+
+protocol:
+  refusal_timeout: 5s
+  execution_timeout: 90s
+
+workload:
+  duration: 2m45s
+  report_interval: 30s
+  max_in_flight: 96
+  traffic: {type: constant, rps: 12}
+  request:
+    model: model-a
+    stream: false
+    logprobs: true
+    max_tokens: 32
+    timeout: 1m
+    messages: [{role: user, content: "Explain why replicas are useful."}]
+    mix:
+      prompts:
+        - {value: [{role: user, content: "Explain why replicas are useful."}], weight: 48}
+        - {value: [{role: user, content: "Reject this prompt [client-error:400]."}], weight: 1}
+        - {value: [{role: user, content: "Reject this prompt [client-error:422]."}], weight: 1}
+  events:
+    - {id: delayed-replay, case: validator-node-fails-the-replay, action: ml_fault, target: mock-openai-3, at: 35s, until: 45s, params: {patch: {replay_fault: delay}}}
+    - {id: disconnected-replay, case: validator-node-fails-the-replay, action: ml_fault, target: mock-openai-4, at: 46s, until: 56s, params: {patch: {replay_fault: disconnect}}}
+    - {id: unavailable-replay, case: validator-node-fails-the-replay, action: ml_fault, target: mock-openai-3, at: 57s, until: 1m10s, params: {patch: {replay_fault: http_503}}}
+    - {id: empty-execution, case: host-answers-with-empty-streams, action: ml_fault, target: mock-openai-2, at: 2m27s, until: 2m43s, params: {patch: {empty_execution_stream: true}}}
+
+gateway:
+  redundancy: {secondary_wait_after_winner: 30s}
+  escrow_rotation:
+    enabled: true
+    settlement_enabled: true
+    pre_poc_blocks: 1
+    temp_count: 1
+    target_count: 1
+    amount: 5000000000
+    private_key_env: DEVSHARD_PRIVATE_KEY
+
+assertions:
+  requests: {http_status: 200, terminal_outcome: completed, error_rate: 0.15, dropped_rate: 0.02}
+  devshard: {no_orphaned_work: true, max_ghost_rate: 0.05}
+  invariants:
+    enabled: true
+    grace: 3m10s
+    cases:
+      client-error-answered-4xx: client-error-costs-the-host-nothing
+    checks:
+      - escrow-accounting-reconciles
+      - quarantine-only-in-fault-windows
+      - client-error-answered-4xx
+      - replay-fault-gives-no-vote
+
+drain_timeout: 3m
+diagnostics:
+  logs: {tail: all}

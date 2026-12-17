@@ -173,6 +173,8 @@ type ChainTopology struct {
 type MockMLTopology struct {
 	Allocator string       `yaml:"allocator"`
 	Nodes     []MockMLNode `yaml:"nodes"`
+
+	ClientErrors bool `yaml:"client_errors,omitempty"`
 }
 
 type MockMLNode struct {
@@ -293,7 +295,7 @@ type Assertions struct {
 // keep the defaults from invariantSettings. Cases ties a run-level invariant,
 // such as "no-runtime-for-deactivated-escrow", to a scenario case so its known_bug marker applies.
 type InvariantAssertions struct {
-	// Checks selects evaluator groups; empty runs every group.
+	// Checks selects evaluator groups; empty runs the standard groups, with penalty attribution groups opt-in.
 	Checks        []string          `yaml:"checks,omitempty"`
 	Enabled       bool              `yaml:"enabled"`
 	Baseline      InvariantWindow   `yaml:"baseline"`

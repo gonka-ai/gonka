@@ -124,6 +124,11 @@ type InvariantHost struct {
 // InvariantInputs is everything the evaluators read; nil slices mean the
 // source was not collected. Field comments name the source as in the design.
 type InvariantInputs struct {
+	ClientErrorsEnabled           bool
+	ExpectedClientRefusalStatuses []int
+
+	Attribution        *attributionEvidence
+	PlannedEvents      []Event
 	Started            time.Time
 	Workload           time.Duration
 	Settings           invariantSettings
@@ -142,6 +147,7 @@ type InvariantInputs struct {
 	Escrows            []ledgerface.EscrowView              // Chain: /testenv/escrows
 	Devshards          []GatewayDevshard                    // GW-dbg: /v1/admin/devshards after drain
 	Inferences         map[string]map[string]DebugInference // GW-dbg: /v1/debug/inferences after drain
+	LastLiveInferences map[string]map[string]DebugInference // the last list read for each escrow Inferences lacks
 	SettlementDisabled map[string]bool                      // scenario escrow_rotation
 	Leases             []LeaseCount                         // Postgres devshard_validation_leases
 	LeasesError        string
@@ -232,7 +238,7 @@ func newInvariantContext(in InvariantInputs) *invariantContext {
 	}
 	for _, record := range records {
 		host, participant := c.eventTarget(record)
-		if participant != "" {
+		if participant != "" && executionFaultWindow(record) {
 			faulty[participant] = true
 		}
 		if record.StartedAt == nil || participant == "" {
@@ -271,10 +277,22 @@ func (c *invariantContext) eventTarget(record EventRecord) (string, string) {
 	return "", ""
 }
 
+// Replay-only ML patches do not excuse execution misses or burns for their validator.
+func executionFaultWindow(record EventRecord) bool {
+	if record.Action != mlFaultAction {
+		return true
+	}
+	// Legacy saved event records without patch parameters retain the generic ML-fault classification.
+	if _, present := record.Params["patch"]; !present {
+		return true
+	}
+	return routingFault(record)
+}
+
 func (c *invariantContext) faultyDuring(participant string, from, to time.Time) []faultWindow {
 	var out []faultWindow
 	for _, w := range c.windows {
-		if w.Participant == participant && w.Graced.overlapsAfter(from, to) {
+		if w.Participant == participant && executionFaultWindow(w.Event) && w.Graced.overlapsAfter(from, to) {
 			out = append(out, w)
 		}
 	}
@@ -360,6 +378,9 @@ var invariantEvaluators = []struct {
 	{"payload-files-are-zstd", evalPayloadFilesAreZstd},
 	{"no-http-5xx-on-honest-hosts", evalNoHTTP5xxOnHonestHosts},
 	{"no-escrow-falsely-marked-missing", evalNoEscrowFalselyMarkedMissing},
+	{quarantineOnlyInFaultWindows, evalQuarantineOnlyInFaultWindows},
+	{clientErrorAnswered4xx, evalClientErrorAnswered4xx},
+	{replayFaultGivesNoVote, evalReplayFaultGivesNoVote},
 }
 
 // evaluateInvariants runs the invariants and returns the checks and the report.
@@ -372,6 +393,10 @@ func evaluateInvariants(in InvariantInputs) ([]AssertionResult, InvariantReport)
 	var checks []AssertionResult
 	var omitted []string
 	for _, eval := range invariantEvaluators {
+		if len(in.Settings.Checks) == 0 && isPenaltyCheck(eval.name) {
+			omitted = append(omitted, eval.name)
+			continue
+		}
 		if len(in.Settings.Checks) > 0 && !slices.Contains(in.Settings.Checks, eval.name) {
 			omitted = append(omitted, eval.name)
 			continue
@@ -472,6 +497,14 @@ func waivesMisses(record EventRecord) bool {
 }
 
 func evalMissesOnlyInFaultWindows(c *invariantContext) ([]AssertionResult, any) {
+	if c.runCase(clientErrorAnswered4xx) != "" {
+		checks, table := evalAttributedMisses(c)
+		deltas, _ := c.accountingDeltas()
+		if len(usableAccounting(c.in.Accounting)) >= 2 {
+			checks = append(checks, c.waivedMissChecks(deltas)...)
+		}
+		return checks, table
+	}
 	caseID := c.runCase("misses-only-in-fault-windows")
 	snapshots := usableAccounting(c.in.Accounting)
 	deltas, resets := c.accountingDeltas()
@@ -494,30 +527,7 @@ func evalMissesOnlyInFaultWindows(c *invariantContext) ([]AssertionResult, any) 
 		checks = append(checks,
 			withSpans(invariantCheck("misses-only-in-fault-windows.honest_misses_gateway", caseID, len(honestHits) == 0, "honest participants: delta protocol_misses == delta host_missed == 0", fmt.Sprintf("violations=%d", len(honestHits)), strings.Join(honestHits, "; ")), honestSpans...),
 			withSpans(invariantCheck("misses-only-in-fault-windows.misses_attributed", caseID, len(unattributed) == 0, "every miss delta overlaps a fault window + grace of that participant", fmt.Sprintf("unattributed=%d", len(unattributed)), strings.Join(unattributed, "; ")), unattributedSpans...))
-		for _, w := range c.windows {
-			if !waivesMisses(w.Event) {
-				continue
-			}
-			var charged uint64
-			var chargedSpans []timeSpan
-			for _, d := range deltas {
-				if d.Participant != w.Participant || !w.Graced.overlapsAfter(d.From, d.To) {
-					continue
-				}
-				if w.Background && c.inForegroundWindow(d.Participant, d.From, d.To) {
-					continue
-				}
-				charged += d.Misses
-				if d.Misses > 0 {
-					chargedSpans = append(chargedSpans, timeSpan{From: d.From, To: d.To})
-				}
-			}
-			spans := []timeSpan{w.Graced}
-			if w.Background {
-				spans = chargedSpans
-			}
-			checks = append(checks, withSpans(invariantCheck("misses-only-in-fault-windows."+w.Event.ID+".waived_misses", w.Event.Case, charged == 0, "0 misses charged inside a waived window", fmt.Sprintf("misses=%d", charged), w.Participant), spans...))
-		}
+		checks = append(checks, c.waivedMissChecks(deltas)...)
 	}
 	chainHits, unmapped := c.chainHonestMisses()
 	table["chain_honest_misses"], table["chain_unmapped_missed"] = chainHits, unmapped
@@ -527,6 +537,35 @@ func evalMissesOnlyInFaultWindows(c *invariantContext) ([]AssertionResult, any) 
 	}
 	checks = append(checks, invariantCheck("misses-only-in-fault-windows.honest_misses_chain", caseID, len(chainHits) == 0 && unmapped == 0, "settle host_stats: missed == 0 for honest slots", fmt.Sprintf("violations=%d unmapped=%d settles=%d", len(chainHits), unmapped, len(c.in.SettleTxs)), detail))
 	return checks, table
+}
+
+func (c *invariantContext) waivedMissChecks(deltas []missDelta) []AssertionResult {
+	var checks []AssertionResult
+	for _, w := range c.windows {
+		if !executionFaultWindow(w.Event) || !waivesMisses(w.Event) {
+			continue
+		}
+		var charged uint64
+		var chargedSpans []timeSpan
+		for _, d := range deltas {
+			if d.Participant != w.Participant || !w.Graced.overlapsAfter(d.From, d.To) {
+				continue
+			}
+			if w.Background && c.inForegroundWindow(d.Participant, d.From, d.To) {
+				continue
+			}
+			charged += d.Misses
+			if d.Misses > 0 {
+				chargedSpans = append(chargedSpans, timeSpan{From: d.From, To: d.To})
+			}
+		}
+		spans := []timeSpan{w.Graced}
+		if w.Background {
+			spans = chargedSpans
+		}
+		checks = append(checks, withSpans(invariantCheck("misses-only-in-fault-windows."+w.Event.ID+".waived_misses", w.Event.Case, charged == 0, "0 misses charged inside a waived window", fmt.Sprintf("misses=%d", charged), w.Participant), spans...))
+	}
+	return checks
 }
 
 // slotOwners maps escrow -> slot -> participant from Host-stats groups.
@@ -817,7 +856,7 @@ func evalHonestHostsAgreeOnState(c *invariantContext) ([]AssertionResult, any) {
 // stateRootRecovery to catch up after its window and grace.
 func (c *invariantContext) recentlyFaulty(participant string, at time.Time) bool {
 	for _, w := range c.windows {
-		if w.Participant == participant && !w.Background && !at.Before(w.Span.From) && !at.After(w.Graced.To.Add(stateRootRecovery)) {
+		if w.Participant == participant && executionFaultWindow(w.Event) && !w.Background && !at.Before(w.Span.From) && !at.After(w.Graced.To.Add(stateRootRecovery)) {
 			return true
 		}
 	}

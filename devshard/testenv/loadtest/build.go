@@ -22,6 +22,13 @@ const (
 	testenvBuildTag   = "devshard_testenv"
 	testenvEnvPrefix  = "DEVSHARD_TESTENV_"
 	tripfileEventKind = "tripfile"
+
+	v7BuildName            = "v7"
+	linkFlagsSetting       = "-ldflags"
+	linkStringOption       = "-X"
+	protocolStamp          = "main.Version"
+	stateRootProtocolStamp = "devshard/types.buildStateRootProtocolVersion"
+	binaryVersionStamp     = "main.BinaryVersion"
 )
 
 // Build names prebuilt artifacts under test. The stack runs them instead of
@@ -90,6 +97,15 @@ func (b *Build) apply(cfg *config.File) {
 // recordBuild checks that every image is present locally, so Compose never
 // pulls or builds a substitute, and writes build.json with content ids.
 func recordBuild(ctx context.Context, build *Build, outputDir string) error {
+	if build.Name == v7BuildName {
+		info, err := buildinfo.ReadFile(build.Devshardd)
+		if err != nil {
+			return fmt.Errorf("build %s: read host build info: %w", build.Name, err)
+		}
+		if err := checkHostBuildStamp(build, info); err != nil {
+			return err
+		}
+	}
 	record := BuildRecord{Build: *build, ImageIDs: map[string]string{}}
 	for _, image := range []string{build.Images.Versiond, build.Images.VersiondRouter, build.Images.Gateway} {
 		output, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).Output()
@@ -111,6 +127,47 @@ func recordBuild(ctx context.Context, build *Build, outputDir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(outputDir, buildFileName), append(body, '\n'), 0o644)
+}
+
+// checkHostBuildStamp verifies the linker settings recorded by the build-v7 recipe before the host artifact is used.
+func checkHostBuildStamp(build *Build, info *buildinfo.BuildInfo) error {
+	if build.Name == v7BuildName && build.Protocol != v7BuildName {
+		return fmt.Errorf("build %s: protocol %q does not match v7", build.Name, build.Protocol)
+	}
+	expected := map[string]string{
+		protocolStamp:          build.Protocol,
+		stateRootProtocolStamp: build.Protocol,
+		binaryVersionStamp:     build.BinaryVersion,
+	}
+	stamps := make(map[string]string, len(expected))
+	for _, setting := range info.Settings {
+		if setting.Key != linkFlagsSetting {
+			continue
+		}
+		arguments := strings.Fields(setting.Value)
+		for index := 0; index < len(arguments); index++ {
+			var assignment string
+			if arguments[index] == linkStringOption && index+1 < len(arguments) {
+				index++
+				assignment = arguments[index]
+			} else if value, found := strings.CutPrefix(arguments[index], linkStringOption+"="); found {
+				assignment = value
+			}
+			name, value, found := strings.Cut(assignment, "=")
+			if _, required := expected[name]; found && required {
+				if _, duplicate := stamps[name]; duplicate {
+					return fmt.Errorf("build %s: duplicate host linker stamp %s", build.Name, name)
+				}
+				stamps[name] = value
+			}
+		}
+	}
+	for _, name := range []string{protocolStamp, stateRootProtocolStamp, binaryVersionStamp} {
+		if value, found := stamps[name]; !found || value != expected[name] {
+			return fmt.Errorf("build %s: host linker stamp %s=%q, want %q", build.Name, name, value, expected[name])
+		}
+	}
+	return nil
 }
 
 // requireTestenvHooks refuses a scenario whose faults live inside devshardd

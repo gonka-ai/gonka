@@ -27,6 +27,7 @@ type gatewayInferenceEntry struct {
 	Nonce  uint64 `json:"nonce"`
 	Status string `json:"status"`
 	Record struct {
+		VotesInvalid uint32 `json:"votes_invalid"`
 		ExecutorSlot uint32 `json:"executor_slot"`
 		Model        string `json:"model"`
 		ActualCost   uint64 `json:"actual_cost"`
@@ -52,6 +53,7 @@ func decodeInferenceRecords(raw json.RawMessage) (map[string]DebugInference, err
 			return nil, fmt.Errorf("duplicate inference nonce %s", key)
 		}
 		inferences[key] = DebugInference{
+			VotesInvalid: entry.Record.VotesInvalid,
 			Status:       entry.Status,
 			ExecutorSlot: entry.Record.ExecutorSlot,
 			Model:        entry.Record.Model,
