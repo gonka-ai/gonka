@@ -29,5 +29,5 @@ func (msg *MsgRegisterModel) ValidateBasic() error {
 	if err := msg.ValidationThreshold.Validate(); err != nil {
 		return err
 	}
-	return nil
+	return msg.UsageAllowance.Validate()
 }

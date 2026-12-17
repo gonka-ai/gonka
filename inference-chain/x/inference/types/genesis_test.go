@@ -89,3 +89,19 @@ func TestGenesisStateValidate_ExplicitPassCountMayDifferFromPolicy(t *testing.T)
 	}}
 	require.NoError(t, state.Validate())
 }
+
+func TestGenesisState_ValidateModelUsageAllowance(t *testing.T) {
+	state := types.DefaultGenesis()
+	state.ModelList = []types.Model{{Id: "legacy-model"}, {Id: "model"}}
+	t.Run("accepts_omitted_allowance", func(t *testing.T) {
+		require.NoError(t, state.Validate())
+	})
+	t.Run("accepts_positive_service_tokens", func(t *testing.T) {
+		state.ModelList[1].UsageAllowance = &types.UsageAllowance{ServiceTokens: 1}
+		require.NoError(t, state.Validate())
+	})
+	t.Run("rejects_zero_service_tokens", func(t *testing.T) {
+		state.ModelList[1].UsageAllowance = &types.UsageAllowance{PromptTemplate: 64}
+		require.ErrorContains(t, state.Validate(), "model_list[1].usage_allowance")
+	})
+}
