@@ -19,11 +19,7 @@ type processedChainParams struct{ stubChainParams }
 
 func (processedChainParams) LogprobsMode() string { return "processed_logprobs" }
 
-// An inference whose logprobs the replay reproduces, so the logprob comparison
-// passes it, with one rival token at every position: close to the answer's
-// token the noise of the seed often prefers it, far below it never does.
-// replay, when set, is what the engine answers the replay with in place of
-// the stored logprobs.
+// Each position has one competing token. Its log probability controls how often it wins.
 type tapeModeEngine struct {
 	model   string
 	stored  []byte
@@ -84,9 +80,6 @@ const (
 	onTheTape  = -30
 )
 
-// The tape casts the vote both ways: an answer off it is voted invalid though
-// the logprob comparison passed it, an answer on it valid though the
-// comparison rejected the logprobs the executor stored.
 func TestValidator_TapeVoteCastsTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	v, req := tapeModeValidator(TapeVote, engine)
@@ -106,8 +99,6 @@ func TestValidator_TapeVoteCastsTheVote(t *testing.T) {
 	}
 }
 
-// The tape replaces the logprob distance verdict and nothing else: an answer
-// on its tape that claims more output tokens than it has stays invalid.
 func TestValidator_TapeVoteDoesNotOverturnAnInflatedTokenCount(t *testing.T) {
 	engine := newTapeModeEngine(onTheTape)
 	v, req := tapeModeValidator(TapeVote, engine)
@@ -123,7 +114,6 @@ func TestValidator_TapeVoteDoesNotOverturnAnInflatedTokenCount(t *testing.T) {
 	require.True(t, verdict.Valid)
 }
 
-// The operator's settings judge a model the built-in tables do not hold.
 func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
@@ -135,7 +125,6 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	require.Equal(t, "tape_fail", verdict.Reason)
 }
 
-// failures is how many reads fail before one succeeds.
 type tapeModeChain struct {
 	flipRate float64
 	failures int
@@ -150,8 +139,6 @@ func (c *tapeModeChain) GetTapeModel(uint64, string) (float64, float64, error) {
 	return c.flipRate, 0, nil
 }
 
-// The chain's thresholds judge a model the built-in tables do not hold, are
-// read once an epoch and yield to the operator's.
 func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
@@ -174,9 +161,6 @@ func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
 	require.True(t, verdict.Valid)
 }
 
-// A failed read of the chain's thresholds is retried once. When that fails
-// too, a vote is deferred before any work, so that the validator does not vote
-// on other values than the chain's; in shadow the comparison votes as before.
 func TestValidator_TapeChainReadFailureDefersTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
@@ -201,7 +185,6 @@ func TestValidator_TapeChainReadFailureDefersTheVote(t *testing.T) {
 	require.True(t, verdict.Valid)
 }
 
-// What the tape cannot judge keeps the vote of the logprob comparison.
 func TestValidator_TapeVoteKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
@@ -217,8 +200,6 @@ func TestValidator_TapeVoteKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
 	require.False(t, verdict.Valid)
 }
 
-// In shadow the logprob comparison casts the vote; the tape is read from the
-// comparison's own replay, so the ML node gets that one call.
 func TestValidator_TapeShadowDoesNotChangeTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	v, req := tapeModeValidator(TapeShadow, engine)

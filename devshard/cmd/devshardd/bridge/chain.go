@@ -145,22 +145,13 @@ func (b *ChainBridge) GetValidationThreshold(epochID uint64, modelID string) (*b
 	}, nil
 }
 
-// GetTapeModel returns the tape thresholds the chain pins for the model in the
-// epoch; zero where the record carries none.
+// GetTapeModel checks that the epoch has a model snapshot.
+// The current chain schema has no tape thresholds. Zero selects the local defaults.
 func (b *ChainBridge) GetTapeModel(epochID uint64, modelID string) (flipRate, endGapLimit float64, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hostInfoQueryTimeout)
 	defer cancel()
-	snapshot, err := b.modelSnapshot(ctx, epochID, modelID)
-	if err != nil {
-		return 0, 0, err
-	}
-	if d := snapshot.TapeFlipRate; d != nil {
-		flipRate = d.ToFloat()
-	}
-	if d := snapshot.TapeEndGapLimit; d != nil {
-		endGapLimit = d.ToFloat()
-	}
-	return flipRate, endGapLimit, nil
+	_, err = b.modelSnapshot(ctx, epochID, modelID)
+	return 0, 0, err
 }
 
 // GetModelSource returns the Hugging Face repo and commit the chain pins for the model in the epoch.

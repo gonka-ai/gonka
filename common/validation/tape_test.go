@@ -23,7 +23,6 @@ const (
 	tapeTestSteps = 300
 )
 
-// A small model: every position has a random distribution over sixteen tokens.
 func tapeTestLogprobs() []map[int]float64 {
 	rng := rand.New(rand.NewSource(7))
 	out := make([]map[int]float64, tapeTestSteps)
@@ -108,9 +107,7 @@ func TestScoreTape_AnotherSeedIsAnotherTape(t *testing.T) {
 	top5 := ScoreTape(topOf(lp, out, 5), out, 1235, false)
 	require.False(t, th.Pass(all))
 	require.False(t, th.Pass(top5))
-	// Five candidates see most of the positions all sixteen do.
 	require.Greater(t, top5.Count, all.Count*9/10)
-	// An answer sampled without the seed's noise is off its tape too.
 	require.False(t, th.Pass(ScoreTape(topOf(lp, greedyAnswer(lp), 5), greedyAnswer(lp), 1234, false)))
 }
 
@@ -122,8 +119,6 @@ func TestScoreTape_AGreedyAnswerIsTheMostLikelyToken(t *testing.T) {
 	require.Greater(t, sampled.Count, tapeTestSteps/4)
 }
 
-// The replaying engine masks a token outside its own cut: the position is off
-// the winner, and there is no score to take a gap or a residual from.
 func TestScoreTape_AMaskedAnswerTokenCountsButIsNotScored(t *testing.T) {
 	lp := []map[int]float64{{1: -0.1, 2: -3}, {1: -9999, 2: -0.1}, {1: -0.1, 2: -9999}}
 	s := ScoreTape(lp, []int{1, 1, 1}, 1234, true)
@@ -235,9 +230,6 @@ func replayStream(lp []map[int]float64, out []int, finish ...string) []byte {
 
 const tapeTestPrompt = `{"model":"Qwen/Qwen3-0.6B","messages":[{"role":"user","content":"hi"}],"max_tokens":300}`
 
-// The tape is read from the replay the logprob comparison already made: the
-// stored answer as the executor's processor leaves it, the replay as the
-// engine streams it.
 func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 	lp := tapeTestLogprobs()
 	// Without a seed in the request the engine's is the inference id.
@@ -256,7 +248,6 @@ func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 			require.Equal(t, tc.pass, tape.Pass(), tc.name)
 		}
 	}
-	// The request's own seed is the tape's.
 	seeded := strings.Replace(tapeTestPrompt, `"max_tokens"`, `"seed":43,"max_tokens"`, 1)
 	out := tapeAnswer(lp, 43)
 	tape, err := TapeOfReplay(nil, "42", []byte(seeded), storedTapeAnswer(t, out, false), replayStream(lp, out), tapeLogprobsMode)
@@ -264,8 +255,6 @@ func TestTapeOfReplay_ScoresTheStoredAnswerOnTheReplay(t *testing.T) {
 	require.True(t, tape.Pass())
 }
 
-// The request's own sampling settings come back with the signals: the share
-// of an answer is read against them.
 func TestTapeOfReplay_ReportsWhatTheRequestAskedOfTheSampler(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
@@ -371,8 +360,6 @@ func TestTapeOfReplay_TheAnswersOwnEndIsJudgedAtItsPosition(t *testing.T) {
 	require.True(t, limit.EndPasses())
 }
 
-// An operator's settings stand over the built-in tables: a model outside them
-// is judged, a share and an end limit of its own replace the built-in ones.
 func TestTapeOfReplayWith_TheOperatorsSettings(t *testing.T) {
 	lp := tapeTestLogprobs()
 	out := tapeAnswer(lp, 42)
