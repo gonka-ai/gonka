@@ -398,7 +398,7 @@ A lower bound is enough for the race: it only asks whether the request could fit
 
 ### `data: ` prefix (space required)
 
-Parse and emit use `sseDataPrefix` (`"data: "`, with the space), matching live `handleSSELine` (security-audit H4). A missing-space `data:` line is ignored.
+Parse and emit use `sseDataPrefix` (`"data: "`, with the space), matching live `handleSSELine` (). A missing-space `data:` line is ignored.
 
 ### Reading events
 

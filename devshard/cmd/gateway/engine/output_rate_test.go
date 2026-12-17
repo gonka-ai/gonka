@@ -122,7 +122,7 @@ func TestAClientHoldDoesNotCountAsTheHostsOutputRate(t *testing.T) {
 func TestOutcome_FinalizesATrailingSilentMinuteAsSlowOutput(t *testing.T) {
 	t.Parallel()
 	start := testEpoch
-	// Under-floor at t=60s; 30s grace → trip at t=90s (D2 o4).
+	// Under-floor at t=60s; 30s grace → trip at t=90s.
 	state := &attemptState{completed: start.Add(time.Minute + outputUnderFloorGrace)}
 	for i := range 9 {
 		state.noteOutputTokens(start.Add(time.Duration(i)*time.Second), 1)
@@ -256,7 +256,7 @@ func TestAForwardedChunkCountsEachContentEvent(t *testing.T) {
 
 // Test flow:
 //  1. Exercise minute-boundary writes at +60s and +62s via noteOutputTokens and assert prior-minute counts are finalized before ring overwrite.
-//  2. Exercise a sub-second origin at .9s with tokens at +0s and +59.2s and assert no ring-slot collision before the 60s boundary.
+//  2. Exercise a sub-second origin at.9s with tokens at +0s and +59.2s and assert no ring-slot collision before the 60s boundary.
 //  3. Exercise boundary double-counting and silent-minute false-negative scenarios across two minutes and assert strict half-open [start, end) accounting.
 //  4. Exercise a backward clock step before origin and a negative Unix timestamp and assert clamping with no panic.
 func TestOutputWindow_BoundaryNoOverwriteSubSecondMonotonicAndNoPanic(t *testing.T) {

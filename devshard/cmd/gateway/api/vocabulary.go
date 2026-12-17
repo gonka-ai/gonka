@@ -10,7 +10,7 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-// Legacy request header names. The gateway ignores these for all callers (D2);
+// Legacy request header names. The gateway ignores these for all callers;
 // enablement and Join come from GATEWAY_CHAT_FRAMES* and the frozen session.
 const (
 	ChatFramesHeader    = "X-Devshard-Chat-Frames"
@@ -139,7 +139,7 @@ const (
 	hostExcerptSeparator       = ": "
 )
 
-// The reason a refused request's log line carries when the limiter did not turn it away. See ../docs/observability.md, "The request record".
+// The reason a refused request's log line carries when the limiter did not turn it away. See../docs/observability.md, "The request record".
 const (
 	refusalAccessDenied       = "access_denied"
 	refusalBodyShareFull      = "body_share_full"

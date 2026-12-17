@@ -153,7 +153,7 @@ func TestContentSource(t *testing.T) {
 }
 
 // Test flow:
-//  1. Classify a hybrid error+choices payload (H4) and a write that carries a
+//  1. Classify a hybrid error+choices payload and a write that carries a
 //     content event then a later error event.
 //  2. Assert hybrid does not crown and is 0 ContentEvents; error is still seen.
 //  3. Assert separate events still crown from the content event.
@@ -182,7 +182,7 @@ func TestAnErrorIsSeenEvenInAChunkThatAlsoCarriedContent(t *testing.T) {
 	}
 }
 
-func TestH4PackedDataLinesAndMissingSpace(t *testing.T) {
+func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 	t.Parallel()
 	var packed []byte
 	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")
@@ -447,7 +447,7 @@ func TestParseCapabilityErrorRecognisesARefusal(t *testing.T) {
 }
 
 // replayStream drives one attempt's real classifier and accumulator over chunks and returns the resulting state.
-func replayStream(t *testing.T, emptyAnswerCountsTokens bool, receipted bool, chunks ...[]byte) *attemptState {
+func replayStream(t *testing.T, emptyAnswerCountsTokens bool, receipted bool, chunks...[]byte) *attemptState {
 	t.Helper()
 	classifier := newTestClassifier(emptyAnswerCountsTokens, nil)
 	defer classifier.Release()

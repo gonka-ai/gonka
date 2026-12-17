@@ -44,17 +44,17 @@ func TestClassify_H3Differentials(t *testing.T) {
 			kind: Content,
 		},
 		{
-			name: "top-level NaN is Content (R2)",
+			name: "top-level NaN is Content",
 			ev:   "data: NaN\n\n",
 			kind: Content,
 		},
 		{
-			name: "top-level null is Content (R2)",
+			name: "top-level null is Content",
 			ev:   "data: null\n\n",
 			kind: Content,
 		},
 		{
-			name: "top-level Infinity is Content (R2)",
+			name: "top-level Infinity is Content",
 			ev:   "data: Infinity\n\n",
 			kind: Content,
 		},

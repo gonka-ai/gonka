@@ -3,7 +3,7 @@ package engine
 import "time"
 
 // Content-token throughput: one-minute window, floor of ten tokens.
-// SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode (D2 o4).
+// SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode.
 // See README, "Content-token throughput".
 const (
 	outputTokensPerMinuteFloor   = 10
@@ -49,7 +49,7 @@ func (s *attemptState) noteOutputTokens(at time.Time, n int) {
 	}
 	// Finalize+evaluate before add so a boundary write cannot overwrite the
 	// prior minute's slots before the under-floor reading is taken; evaluate
-	// again after add so a recovering burst can clear under-floor (D2 o4).
+	// again after add so a recovering burst can clear under-floor.
 	s.output.finalize(hostAt)
 	s.output.evaluate(hostAt)
 	s.output.add(hostAt, n)
@@ -122,7 +122,7 @@ func (w *outputWindow) rateAt(at time.Time) (tokens int, ok bool) {
 	return w.tokensInMinuteEnding(endRel), true
 }
 
-// evaluate updates under-floor strike/grace state and may trip SlowOutput (D2 o4).
+// evaluate updates under-floor strike/grace state and may trip SlowOutput.
 // While inside the minute after a finalize, the closed sample is the rate reading so a
 // boundary write cannot false-trip; after that minute, the trailing window applies (silence).
 func (w *outputWindow) evaluate(at time.Time) {

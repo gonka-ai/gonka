@@ -16,7 +16,7 @@ import (
 //     default that is off and a zero sample percent.
 //  2. Read the inference parameters the race was handed.
 //  3. Assert enablement comes only from GATEWAY_CHAT_FRAMES + sampling; client
-//     headers never override enablement or Join (D2).
+//     headers never override enablement or Join.
 func TestChatFrameScheduleIgnoresClientHeaders(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string

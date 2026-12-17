@@ -3,7 +3,7 @@
 **Status:** normative for chat-frame attestation **and** gateway race crowning / `outputWindow` content events.  
 **Code:** [`gatewayprotocol/sseclass`](../gatewayprotocol/sseclass) (single `c_i` implementation). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
 **Blank-line framing:** [`gatewayprotocol/sseframe`](../gatewayprotocol/sseframe) (`\n\n` / `\r\n\r\n` only).  
-**Security:** [H3](./chat-frame-sparse-signature-security-audit.md#h3-sse-and-json-classifier-differentials-between-foldselinebytes-handleseline-receivedresponsehasher-and-engineclassifygo-allow-smuggling-content-at-c_i--0) (shared grammar); [H4](./chat-frame-sparse-signature-security-audit.md#h4-hybrid-errorchoices-events-crown-malicious-hosts-while-being-dropped-and-multi-data-events--degenerate-tool_calls-inflate-outputwindow) (hybrid error, packed `data:`, empty `tool_calls`).
+**Security:** one shared grammar. Hybrid error+choices, packed `data:` lines, and empty `tool_calls` are not content tokens.
 
 Honest executors, gateways, and challengers must agree on `c_i` for each finished SSE event. Signing, live recount, evidence `CountMismatch`, race crowning, and throughput sampling call **this** grammar — not a private copy.
 
@@ -17,7 +17,7 @@ An event is the bytes from the previous blank line through the next shared termi
 
 | Kind | `c_i` | When |
 | --- | --- | --- |
-| **Content** | **1** | Non-empty `content` / `reasoning` / `reasoning_content`, or a **real** `tool_calls` array (below); **or** a `data:` payload that is not a JSON object starting with `{` (after JSON whitespace only) — including junk and top-level `NaN` / `Infinity` / `null` (**R2**) — **and** the payload is not an upstream error |
+| **Content** | **1** | Non-empty `content` / `reasoning` / `reasoning_content`, or a **real** `tool_calls` array (below); **or** a `data:` payload that is not a JSON object starting with `{` (after JSON whitespace only) — including junk and top-level `NaN` / `Infinity` / `null` — **and** the payload is not an upstream error |
 | **Terminal** | 0 | Exact payload `[DONE]` (no trim), or a present non-falsy `error` / `"object":"error"` on this event (hybrid: choices in the **same** JSON object do not make it Content) |
 | **Protocol** | 0 | JSON object with top-level `devshard_receipt` / `devshard_meta`, or choices-less non-error JSON, when not Content |
 | **Finish** | 0 | `finish_reason` or `usage` without Content (held with `[DONE]` on the wire) |
@@ -42,7 +42,7 @@ If `DecodeUpstreamError` matches the payload, the event is **Terminal** (`c_i = 
 
 A **later** finished event that is only an error does not rewrite an earlier content event’s `c_i`. Hybrid is one payload, not the whole stream.
 
-**Multi-line events (H3).** Content **wins** over a later `[DONE]` in the same event. A later `data: [DONE]` does **not** stop scanning remaining `data:` lines for content. Flags `Done` / `Failed` may still be set. A later `data:` that is only an error object, with no content line, stays Terminal.
+**Multi-line events.** Content **wins** over a later `[DONE]` in the same event. A later `data: [DONE]` does **not** stop scanning remaining `data:` lines for content. Flags `Done` / `Failed` may still be set. A later `data:` that is only an error object, with no content line, stays Terminal.
 
 **Whitespace.** `[DONE]` is an **exact** match after `data: ` (same as live `handleSSELine` and `ReceivedResponseHasher`). Line terminators are LF or CRLF: a trailing `\r` before `\n` is part of the terminator, not the payload. Only SP/HT/LF/CR are stripped before requiring `{` for JSON. Form-feed / NBSP-padded “`[DONE]`” is **not** terminal.
 
@@ -72,6 +72,6 @@ A **later** finished event that is only an error does not rewrite an earlier con
 
 ## Tests
 
-H3: multi-line content+`[DONE]`, padded `[DONE]` / odd whitespace, top-level non-finite / `null`, type-mismatched `object` / `finish_reason`.
+Multi-line content+`[DONE]`, padded `[DONE]` / odd whitespace, top-level non-finite / `null`, type-mismatched `object` / `finish_reason`.
 
-H4: hybrid error+choices (no crown, `c_i = 0`); ten `data:` lines one event (`ContentEvents <= 1`); `tool_calls` `[null]` / `[{}]` / `[]` are 0 tokens; a real tool-call object is 1.
+Hybrid error+choices (no crown, `c_i = 0`); ten `data:` lines one event (`ContentEvents <= 1`); `tool_calls` `[null]` / `[{}]` / `[]` are 0 tokens; a real tool-call object is 1.

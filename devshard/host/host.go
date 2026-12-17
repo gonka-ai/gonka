@@ -130,7 +130,7 @@ type ChatFrameCheck struct {
 	Signed uint64 // frames whose signature verified
 	// Invalid is the first failure: a signature that does not verify, a key
 	// that is not the executor's, or incomplete coverage (signatures verified,
-	// then finished events left unsigned — H1). Empty when every signature
+	// then finished events left unsigned). Empty when every signature
 	// held and the signed prefix covers the finished stream. The gateway
 	// still delivers the reply; Invalid is local classify/log, not a slash.
 	Invalid string
@@ -298,7 +298,7 @@ func NewHost(
 	escrowID string,
 	group []types.SlotAssignment,
 	checker AcceptanceChecker,
-	opts ...HostOption,
+	opts...HostOption,
 ) (*Host, error) {
 	if err := types.ValidateGroup(group); err != nil {
 		return nil, err

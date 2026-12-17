@@ -6,16 +6,16 @@ Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attes
 
 ## Chunks (transport)
 
-One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar (security-audit H3, H4).
+One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar.
 
 A wire chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 
 - The first chunk is the first content token. It is sent when the second content token arrives. It does not wait to fill a group. Time to the first byte on the wire is time to the second token.
-- Each later chunk gathers `Join` content tokens (default 5) and is sent when the content token after that group arrives, **or after 15 seconds** if the group is still short (security-audit **D5** / [M12](./chat-frame-sparse-signature-security-audit.md#m12-chatframesink-join-buffering-up-to-64-tokens-starves-outputwindow-60s-boundaries-and-falsely-convicts-honest-hosts)). A fast host still flushes as soon as `Join` fills. A slower host must not sit silent for the whole `Join`: stall detection is 10 tok/min on a 60s sliding window, and `SlowOutput` trips after 30s sustained under-floor or the 3rd under-floor strike (security-audit **D2 o4** / [H5](./chat-frame-sparse-signature-security-audit.md#h5-longresponseexempt-280s-40m-default-draintimeout-20m-hardtimeout-and-terminalwon-ignoring-slowoutput-neutralize-limitsdecodestalled-under-defaults)); hold time `(Join − 1) / rate` at `Join` 32–64 exceeds that window even for an honest host near the floor. The 15s flush delivers tokens already produced so the gateway measures production rate, not buffer delay. A host that is actually under 10 tok/min still looks under-floor.
+- Each later chunk gathers `Join` content tokens (default 5) and is sent when the content token after that group arrives, **or after 15 seconds** if the group is still short. A fast host still flushes as soon as `Join` fills. A slower host must not sit silent for the whole `Join`: stall detection is 10 tok/min on a 60s sliding window, and `SlowOutput` trips after 30s sustained under-floor or the 3rd under-floor strike; hold time `(Join − 1) / rate` at `Join` 32–64 exceeds that window even for an honest host near the floor. The 15s flush delivers tokens already produced so the gateway measures production rate, not buffer delay. A host that is actually under 10 tok/min still looks under-floor.
 - `[DONE]` is not a content token and does not open a chunk. It is written onto the chunk already held, and that chunk is sent immediately, even when it has fewer than `Join` tokens. One content token followed by `[DONE]` is one chunk. `[DONE]` with nothing held is not sent.
 - An error event closes and signs the held chunk the same way `[DONE]` does.
 
-`Join` holds tokens, so it is capped at 64. The cap stays 64; D5 does not lower it. Post-content stall is content-token throughput, not silence between frames; Join does not widen `engine_inter_chunk_stall_ms`. There is no 280s long-response exemption; Finish-await holds samples for completed `Won` and `Lost` until Finish or the execution vote; a tripped under-floor signal cancels a departed crowned winner’s drain early (`DecodeStalled`) while a completed `TerminalWon` stays Success (D2 o4).
+`Join` holds tokens, so it is capped at 64. The cap stays 64. Post-content stall is content-token throughput, not silence between frames; Join does not widen `engine_inter_chunk_stall_ms`. There is no 280s long-response exemption; Finish-await holds samples for completed `Won` and `Lost` until Finish or the execution vote; a tripped under-floor signal cancels a departed crowned winner’s drain early (`DecodeStalled`) while a completed `TerminalWon` stays Success.
 
 Mid-event spills at 16 KiB (and 1 MiB folded lines) emit **unsigned** transport frames with empty `event_token_counts`. The unfinished event is hashed once when its blank line arrives.
 
@@ -32,7 +32,7 @@ h_i = ChatFrameEventHash(event_bytes)   // domain-tagged SHA-256; event through 
 c_i = 1 if content token, else 0
 ```
 
-`ChatFrameEventHash` (security-audit **D4** Taken o1 / **M11**): length-prefixed domain `"devshard.chatframe.event.v1"` then length-prefixed event bytes — **not** raw `SHA-256(event)`.
+`ChatFrameEventHash`: length-prefixed domain `"devshard.chatframe.event.v1"` then length-prefixed event bytes — **not** raw `SHA-256(event)`.
 
 Every finished event is hashed (content, role-only, protocol, finish, error, `[DONE]`) so non-content wire bytes stay bound after spills. `sum(c) == window` for the signed window.
 
@@ -44,7 +44,7 @@ token_count         = cumulative content tokens in that same prefix
 event_token_counts  = (c_1, …, c_k)  // per-event 0|1 claims since prev; sum(c) == window
 ```
 
-`ChatFrameCombine` (D4 o1): length-prefixed domain `"devshard.chatframe.combine.v1"`, then `len‖prev`, then each `len‖h_i`. `prev` and each `h_i` are 32-byte digests. `ChatFrameSeed` keeps `"devshard.chatframe.v1"` unchanged. Domains keep seed / event / combine preimages distinct (closes Seed↔Combine byte collisions).
+`ChatFrameCombine`: length-prefixed domain `"devshard.chatframe.combine.v1"`, then `len‖prev`, then each `len‖h_i`. `prev` and each `h_i` are 32-byte digests. `ChatFrameSeed` keeps `"devshard.chatframe.v1"` unchanged. Domains keep seed / event / combine preimages distinct (closes Seed↔Combine byte collisions).
 
 The signed bytes are the domain string followed by the protobuf message.
 
@@ -58,7 +58,7 @@ The signed bytes are the domain string followed by the protobuf message.
 })
 ```
 
-The content token held back to open the next wire chunk is not counted for Join until its event is finished; attestation hashes it when the event finishes. `stream_bytes` stays on the frame as an unsigned cursor for gzip/chunking only; it does not close event digests. Live verify still requires the cursor to cover the signed event prefix and not reach the end of a later finished event (H1).
+The content token held back to open the next wire chunk is not counted for Join until its event is finished; attestation hashes it when the event finishes. `stream_bytes` stays on the frame as an unsigned cursor for gzip/chunking only; it does not close event digests. Live verify still requires the cursor to cover the signed event prefix and not reach the end of a later finished event.
 
 The signature itself is 64 bytes, `R` then `S`. Steady state: SHA per finished event, one secp256k1 sig every `SignEvery` content tokens — not 32 bytes of hash on the wire per event.
 
@@ -78,13 +78,13 @@ So the shipped live path intentionally:
 | --- | --- | --- |
 | Count lie (`TokenCountMismatch`) | log | count-open evidence |
 | Malformed signed cleartext | warn `chat_frame_evidence_invalid` | residual: [attestation challenge residual § A](./chat-frame-attestation-challenge-residuals.md) |
-| Incomplete coverage (signed early window, answer left unsigned) — security **H1** | **local classify** (`ChatFrameCheck.Invalid`, warn `chat_frame_signature_invalid`; still serve) | residual: [attestation challenge residual § B](./chat-frame-attestation-challenge-residuals.md) |
+| Incomplete coverage (signed early window, answer left unsigned) | **local classify** (`ChatFrameCheck.Invalid`, warn `chat_frame_signature_invalid`; still serve) | residual: [attestation challenge residual § B](./chat-frame-attestation-challenge-residuals.md) |
 
 Incomplete coverage is especially asymmetric: the answer was **never signed**, so there is no bad window to open. Only this gateway saw the unsigned finished events. Until a future challenge binds “signatures were required here and absent” (e.g. expected cadence / tail vs what was signed, plus a response-wide commitment), the network must not slash on the gateway’s word alone.
 
 That is why early evidence helpers looked “weak” next to the live verifier: live delivery only needed boolean flags for logs/classification, while dispute apply was still landing. The protocol intent was never “gateway judgment is final.” It was “gateway detects and records; challenges prove.” Evidence APIs used in challenges must therefore be **sound and fail-closed** (digest lengths, `c_i ∈ {0,1}`, single finished event, window sum) so a challenger cannot false-strike an honest host and a liar cannot evade with multi-event opens. Shared SSE blank-line detection (`gatewayprotocol/sseframe`, strict `\n\n` / `\r\n\r\n`) keeps executor schedule, live `NoteEvent`, filters, and evidence recount on one predicate so a mismatch means a real count disagreement, not a framing desync.
 
-The verifier rebuilds event hashes via `NoteEvent` (event boundaries), not from `stream_bytes` chunk cuts. It still rejects a non-empty signature that is not 64 bytes before it is queued, requires each signature to cover a strictly longer prefix, binds a signed `stream_bytes` cursor to the classified event-end prefix (it may sit on stray blanks between events; it must not reach the end of a later finished event), bounds live secp256k1 verification to a per-stream cadence and count ceiling (initial slack of 4 signatures for receipt / first event / error / tail, then `verified <= 4 + streamBytes/512` and at most `4096` verified signatures per stream, failing verification cleanly when exceeded; D3, 2026-12-12), and checks the recovered key against the executor once at the end of the stream. If any signature verified and finished events remain unsigned at a clean close (or the unsigned tail overflowed the event window), the check is **incomplete coverage** (`Invalid`, `chat_frame_signature_invalid`) — local classify, not a slash (security-audit **H1**). An unsigned stream (no signatures at all) is not a failure. High-S signatures that Recover accepts but `VerifyCompact` rejects are filtered so live verify matches evidence verify.
+The verifier rebuilds event hashes via `NoteEvent` (event boundaries), not from `stream_bytes` chunk cuts. It still rejects a non-empty signature that is not 64 bytes before it is queued, requires each signature to cover a strictly longer prefix, binds a signed `stream_bytes` cursor to the classified event-end prefix (it may sit on stray blanks between events; it must not reach the end of a later finished event), bounds live secp256k1 verification to a per-stream cadence and count ceiling (initial slack of 4 signatures for receipt / first event / error / tail, then `verified <= 4 + streamBytes/512` and at most `4096` verified signatures per stream, failing verification cleanly when exceeded), and checks the recovered key against the executor once at the end of the stream. If any signature verified and finished events remain unsigned at a clean close (or the unsigned tail overflowed the event window), the check is **incomplete coverage** (`Invalid`, `chat_frame_signature_invalid`) — local classify, not a slash. An unsigned stream (no signatures at all) is not a failure. High-S signatures that Recover accepts but `VerifyCompact` rejects are filtered so live verify matches evidence verify.
 
 What this binds:
 
@@ -132,7 +132,7 @@ Someone who already knows which inference this is can check the signature withou
 2. **`ContentHash()`** — after Validate, rebuild `H` by hashing `OpenEvent` into the open slot.
 3. **`CountMismatch()`** — after Validate, `sseEventContentToken(OpenEvent)` (0 or 1) ≠ `ClaimedCounts[i]`. That is the count lie.
 
-So Validate mostly does **not** check the stream’s semantic content; it gates the artifact. Count strikes need a valid open. Spilled mid-event transport frames are not openable units. The live verifier names the first disagreeing event: `ChatFrameCheck.TokenCountEvent` (1-based) with claimed/actual; journal `chat_frame_token_count_*` fields distinguish per-event lies from cumulative mismatch (L2, 2026-12-12).
+So Validate mostly does **not** check the stream’s semantic content; it gates the artifact. Count strikes need a valid open. Spilled mid-event transport frames are not openable units. The live verifier names the first disagreeing event: `ChatFrameCheck.TokenCountEvent` (1-based) with claimed/actual; journal `chat_frame_token_count_*` fields distinguish per-event lies from cumulative mismatch.
 
 Empty-content faults local to one event use the same binding. A zero at `[DONE]` still uses the signed **tail** window, not an early receipt alone.
 
@@ -171,15 +171,15 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | Piece | Where it is now | What the design does with it |
 | --- | --- | --- |
 | Frame on the wire | `ChatFrame` in `devshard/proto/devshard/transport/v1/session.proto`: `chunk`, `sig`, `stream_bytes`, `token_count`, `timestamp_unix_ms`, `event_token_counts` | `token_count` / `event_token_counts` set on a signed frame. `stream_bytes` stays an unsigned cursor. |
-| Signed message | `ChatFrameSignatureContent` in `devshard/proto/devshard/v1/diff.proto`: `escrow_id`, `inference_id`, `content_hash`, `token_count`, `event_token_counts` | `content_hash` is the per-event hash chain; `event_token_counts` binds per-event claims for one-event evidence. `ChatFrameCheck.TokenCounts` records verified counts up to the per-stream verifier ceiling (`<= 4096`), and gateway log rendering caps `chat_frame_token_counts` at 64 entries (head/tail sample; D3, 2026-12-12). |
+| Signed message | `ChatFrameSignatureContent` in `devshard/proto/devshard/v1/diff.proto`: `escrow_id`, `inference_id`, `content_hash`, `token_count`, `event_token_counts` | `content_hash` is the per-event hash chain; `event_token_counts` binds per-event claims for one-event evidence. `ChatFrameCheck.TokenCounts` records verified counts up to the per-stream verifier ceiling (`<= 4096`), and gateway log rendering caps `chat_frame_token_counts` at 64 entries (head/tail sample). |
 | Domain | `devshard.chatframe.v1` in `devshard/types/signed_preimage.go` | Unchanged (wire not shipped under the old chunk preimage). |
-| Event / chain hash | `ChatFrameEventHash`, `ChatFrameCombine` in `devshard/types` | Event: domain `event.v1` ‖ event bytes. Combine: domain `combine.v1` ‖ prev ‖ event hashes (32B each). Seed: `devshard.chatframe.v1`. (D4 o1 / M11 — code pending.) |
+| Event / chain hash | `ChatFrameEventHash`, `ChatFrameCombine` in `devshard/types` | Event: domain `event.v1` ‖ event bytes. Combine: domain `combine.v1` ‖ prev ‖ event hashes (32B each). Seed: `devshard.chatframe.v1`. (Combine domain is specified; code still pending.) |
 | Schedule | `ChatFrameSchedule.Join` and `SignEvery` in `devshard/host/host.go`. Session / chain params via `HostRequest.ChatFrames`. Client HTTP headers are ignored. | The sink applies both. `sign()` takes the cumulative content-token count the preimage binds. |
-| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery` (L2, 2026-12-12). One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
+| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery`. One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
 | SSE blank line | `gatewayprotocol/sseframe.IndexEventEnd` | Shared by sink, live `NoteEvent`, filters, and evidence recount: only `\n\n` / `\r\n\r\n`. |
 | SSE → `c_i` | `gatewayprotocol/sseclass` | Shared content-token classifier; [spec](./sse-event-token-classification.md). |
 | Evidence | `ChatFrameEvidence` (sig check); `ChatFrameEventCountEvidence` | `Verify` checks `sig`. Count lies open one finished event + sibling hashes. Live mismatch → log + challenge path; gateway does not slash alone. |
-| Live completeness | `ChatFrameVerifier.close` / `verify` in `devshard/transport/chat_frame_sign.go` | Signed stream with an unsigned finished tail is incomplete coverage (`Invalid`; H1). Cursor bound to event-end offsets. Unsigned stream is not a failure. |
+| Live completeness | `ChatFrameVerifier.close` / `verify` in `devshard/transport/chat_frame_sign.go` | Signed stream with an unsigned finished tail is incomplete coverage (`Invalid`). Cursor bound to event-end offsets. Unsigned stream is not a failure. |
 
 Gzip stays level 2, one member across flushes. The warm-key check at the end of the stream stays.
 
@@ -187,4 +187,4 @@ Gzip stays level 2, one member across flushes. The warm-key check at the end of 
 
 `GATEWAY_CHAT_FRAMES` and `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` decide enablement. `Join` / `SignEvery` come from the frozen session config. The gateway applies the schedule as `HostRequest.ChatFrames`. `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are **not** a public or admin HTTP control surface and must not affect host schedule.
 
-**Hosts trust that wire schedule** (security-audit **D3** Taken / **M4** Accepted): authenticated gateway → executor `ChatFrames` is authoritative for enablement and `(Join, SignEvery)` (upper-clamped only). The host does not re-floor from local `SessionConfig`. Denser wire values (e.g. `SignEvery: 1`) are intentional for testing and gateway-chosen cadence; B2 is escrow-owner trust, not an untrusted peer.
+**Hosts trust that wire schedule:** authenticated gateway → executor `ChatFrames` is authoritative for enablement and `(Join, SignEvery)` (upper-clamped only). The host does not re-floor from local `SessionConfig`. Denser wire values (e.g. `SignEvery: 1`) are intentional for testing and gateway-chosen cadence; B2 is escrow-owner trust, not an untrusted peer.

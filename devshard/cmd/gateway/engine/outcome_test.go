@@ -976,7 +976,7 @@ func TestWinnerReturnsTheCrownedAttempt(t *testing.T) {
 
 // Test flow:
 //  1. Build confirmed Won and Lost attempts with open nonces.
-//  2. Assert FinishAwaited holds both (D2 o4); a cancelled loser is not held.
+//  2. Assert FinishAwaited holds both; a cancelled loser is not held.
 func TestFinishAwaitedHoldsWonAndLost(t *testing.T) {
 	t.Parallel()
 	won := cleanAttempt()
@@ -993,7 +993,7 @@ func TestFinishAwaitedHoldsWonAndLost(t *testing.T) {
 		t.Fatal("FinishAwaited(Won) = false, want hold until Finish")
 	}
 	if !outcome.FinishAwaited(lost) {
-		t.Fatal("FinishAwaited(Lost) = false, want same hold as Won (D2 o4)")
+		t.Fatal("FinishAwaited(Lost) = false, want same hold as Won")
 	}
 	if outcome.FinishAwaited(cancelled) {
 		t.Fatal("FinishAwaited(ClientCancelled) = true, want false")
@@ -1002,7 +1002,7 @@ func TestFinishAwaitedHoldsWonAndLost(t *testing.T) {
 
 // Test flow:
 //  1. Build a TerminalStalled attempt past five minutes with content and an open nonce.
-//  2. Assert Verdict is DecodeStalled (no long-response exemption; D2 o4).
+//  2. Assert Verdict is DecodeStalled (no long-response exemption; ).
 func TestStalledLoserIsDecodeStalledWithoutLongResponseExempt(t *testing.T) {
 	t.Parallel()
 	stalled := failedAttempt(TerminalStalled)
@@ -1021,7 +1021,7 @@ func TestStalledLoserIsDecodeStalledWithoutLongResponseExempt(t *testing.T) {
 
 // Test flow:
 //  1. Rewrite a client cancel that both backstopped and tripped SlowOutput.
-//  2. Assert TerminalStalled wins over HardTimeout (D2 o4).
+//  2. Assert TerminalStalled wins over HardTimeout.
 func TestRacedTerminalPrefersStalledOverHardTimeoutWhenTripped(t *testing.T) {
 	t.Parallel()
 	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}

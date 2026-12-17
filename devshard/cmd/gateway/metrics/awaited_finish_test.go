@@ -7,7 +7,7 @@ import (
 	"devshard/cmd/gateway/engine"
 )
 
-func awaitedWinnerRace(losers ...engine.AttemptOutcome) (engine.RaceOutcome, engine.AttemptOutcome) {
+func awaitedWinnerRace(losers...engine.AttemptOutcome) (engine.RaceOutcome, engine.AttemptOutcome) {
 	winner := winningAttempt()
 	winner.NonceFinished = false
 	return engine.RaceOutcome{
@@ -106,7 +106,7 @@ func TestAnAwaitedWinnerStillOpenIsCountedAsNotFinished(t *testing.T) {
 //  1. Build a race recorder and record a successful race with a finished winner and a confirmed Lost attempt whose nonce is still open.
 //  2. Assert RecordRace leaves the loser's terminal to Finish-await (no loser terminal series yet).
 //  3. RecordAwaitedFinish the loser as finished.
-//  4. Assert one successful suppressed_loser terminal — same record path as an awaited winner (D2 o4).
+//  4. Assert one successful suppressed_loser terminal — same record path as an awaited winner.
 func TestAnAwaitedLostAttemptThatFinishesIsCountedAsASuppressedLoser(t *testing.T) {
 	telemetry := New()
 	recorder := newTestRaceRecorder(telemetry)

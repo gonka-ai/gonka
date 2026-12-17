@@ -46,7 +46,7 @@ type deadlinePlan struct {
 
 	PickStopped   bool
 	RetryRuledOut bool
-	SlowOutputDue []time.Time // per live attempt under-floor grace deadlines (D2 o4)
+	SlowOutputDue []time.Time // per live attempt under-floor grace deadlines
 }
 
 // nextDeadline is the earliest armed deadline and what fires there, precedence breaking exact ties. See race.md, "Deadlines".
@@ -107,7 +107,7 @@ func (p deadlinePlan) hardTimeout() time.Time {
 	return earliest
 }
 
-// slowOutputDeadline is the earliest under-floor grace due on a live attempt (D2 o4).
+// slowOutputDeadline is the earliest under-floor grace due on a live attempt.
 func (p deadlinePlan) slowOutputDeadline() time.Time {
 	var earliest time.Time
 	for _, at := range p.SlowOutputDue {
@@ -200,7 +200,7 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 	}
 }
 
-// fireSlowOutput trips under-floor on the attempt whose grace elapsed and cancels a departed crowned drain (D2 o4).
+// fireSlowOutput trips under-floor on the attempt whose grace elapsed and cancels a departed crowned drain.
 func (c *raceCoordinator) fireSlowOutput() {
 	now := c.deps.Now()
 	for _, attempt := range c.attempts {

@@ -142,7 +142,7 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 	if terminal == TerminalLost && attempt.answerTruncated(outcome) {
 		terminal = TerminalStreamTruncated
 	}
-	// Throughput trip → Stalled even if the backstop also fired (D2 o4).
+	// Throughput trip → Stalled even if the backstop also fired.
 	if terminal == TerminalClientCancelled && (outcome.SlowOutput || attempt.slowTripped) {
 		terminal = TerminalStalled
 	} else if terminal == TerminalClientCancelled && attempt.backstopped {
@@ -156,7 +156,7 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 	return terminal
 }
 
-// tripSlowOutput marks an under-floor trip and cancels a departed crowned winner's drain (D2 o4).
+// tripSlowOutput marks an under-floor trip and cancels a departed crowned winner's drain.
 func (c *raceCoordinator) tripSlowOutput(attempt *liveAttempt) {
 	attempt.slowTripped = true
 	attempt.slowOutputDue = time.Time{}
@@ -170,7 +170,7 @@ func (c *raceCoordinator) tripSlowOutput(attempt *liveAttempt) {
 	attempt.cancel()
 }
 
-// armDepartedSlowOutput schedules under-floor grace cancel only after the client left (D2 o4).
+// armDepartedSlowOutput schedules under-floor grace cancel only after the client left.
 func (c *raceCoordinator) armDepartedSlowOutput(attempt *liveAttempt) {
 	if attempt.slowTripped || c.clientGoneAt.IsZero() || attempt.underFloorSince.IsZero() {
 		attempt.slowOutputDue = time.Time{}
@@ -185,7 +185,7 @@ func (c *raceCoordinator) armDepartedSlowOutput(attempt *liveAttempt) {
 
 // armSilentDepartedWinner schedules a trip when the crowned winner produced content then went
 // quiet: with no further chunks, outputWindow never re-evaluates, so under-floor would never
-// arm from AttemptUnderFloor. Earliest detect is firstContent+1m; trip after +30s grace (D2 o4).
+// arm from AttemptUnderFloor. Earliest detect is firstContent+1m; trip after +30s grace.
 func (c *raceCoordinator) armSilentDepartedWinner(attempt *liveAttempt) {
 	if attempt.slowTripped || !attempt.slowOutputDue.IsZero() || attempt.firstContent.IsZero() {
 		return
@@ -338,7 +338,7 @@ func (c *raceCoordinator) attemptRecord(attempt *liveAttempt) AttemptOutcome {
 	record.FinishApplied = attempt.finishApplied
 	record.PhaseTransitionAborted = c.phaseAborted(attempt, record)
 	// Coordinator trip (silent departed / under-floor grace) sets slowTripped without the
-	// attempt goroutine's outputWindow.tripped bit; surface it on the record (D2 o4).
+	// attempt goroutine's outputWindow.tripped bit; surface it on the record.
 	if attempt.slowTripped {
 		record.SlowOutput = true
 	}

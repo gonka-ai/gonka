@@ -553,7 +553,7 @@ func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 				v.fail("frame %d: the stream ended with %d events, before the %d a signature covers", v.pending[0].frame, len(v.group), len(v.pending[0].eventCounts))
 			}
 		} else if v.check.Invalid == "" && v.verified > 0 && (len(v.group) > 0 || v.eventWindowOverflowed) {
-			// H1: a signature was accepted, then finished events arrived with
+			// a signature was accepted, then finished events arrived with
 			// no later signature (typical: sign event 1, leave the answer unsigned).
 			// Local classify only — serve the client; do not treat as a slash.
 			v.coverageIncomplete = true
@@ -575,7 +575,7 @@ func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 	}
 	// Two candidates are left only after a single signature, or when the
 	// second did not verify under either; the latter already failed, and
-	// its candidates are keys no one signed with. Incomplete coverage (H1)
+	// its candidates are keys no one signed with. Incomplete coverage
 	// still authorizes so Signed reflects the frames that did verify.
 	if len(v.candidates) == 0 || (len(v.candidates) > 1 && v.check.Invalid != "" && !v.coverageIncomplete) {
 		return
@@ -701,7 +701,7 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	v.signedTokens = p.tokens
 }
 
-func (v *ChatFrameVerifier) fail(format string, args ...any) {
+func (v *ChatFrameVerifier) fail(format string, args...any) {
 	if v.check.Invalid == "" {
 		v.check.Invalid = fmt.Sprintf(format, args...)
 	}

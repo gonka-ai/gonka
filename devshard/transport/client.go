@@ -384,7 +384,7 @@ func (c *HTTPClient) CatalogHealthzURL() string {
 
 // NewHTTPClient creates an HTTP client for the devshard transport layer.
 // Uses shared transport for connection pooling, per-call context timeouts.
-func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs ...ClientConfig) *HTTPClient {
+func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs...ClientConfig) *HTTPClient {
 	cfg := DefaultClientConfig()
 	if len(cfgs) > 0 {
 		cfg = cfgs[0]
@@ -870,7 +870,7 @@ func (c *HTTPClient) handleSSELine(
 		return nil
 	}
 	data := strings.TrimPrefix(line, "data: ")
-	// Exact [DONE] only — shared with sseclass / ReceivedResponseHasher (H3).
+	// Exact [DONE] only — shared with sseclass / ReceivedResponseHasher.
 	if sseclass.IsExactDonePayload([]byte(data)) {
 		*sawTerminator = true
 		if sawDone != nil {
@@ -881,7 +881,7 @@ func (c *HTTPClient) handleSSELine(
 	}
 	// After exact [DONE], keep draining protocol envelopes (devshard_meta /
 	// receipt tails after the OpenAI body) but do not forward further
-	// inference data: lines to the client (H3).
+	// inference data: lines to the client.
 	postDone := sawDone != nil && *sawDone
 
 	// Only a line that could spell a devshard_ key, literally or escaped, is decoded as an envelope.
@@ -1510,7 +1510,7 @@ func (c *HTTPClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error
 // transient dial failures retry with exponential delay up to 5s; admission
 // sees only the last attempt. A router undeclared-version 503 on a
 // non-inference path is not observed (SkipCatalogQuarantine).
-func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, contentType ...string) (*http.Response, error) {
+func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, contentType...string) (*http.Response, error) {
 	ct := "application/json"
 	if len(contentType) > 0 && contentType[0] != "" {
 		ct = contentType[0]

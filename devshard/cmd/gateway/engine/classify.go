@@ -35,7 +35,7 @@ type chunkSignal struct {
 }
 
 // crownsWinner admits content and nothing else. Hybrid error+choices payloads
-// never set ContentSource (H4). A later error event in the same write does not
+// never set ContentSource. A later error event in the same write does not
 // un-crown earlier content in that write. See race.md and sse-event-token-classification.md.
 func (s chunkSignal) crownsWinner() bool { return s.ContentSource != "" }
 
@@ -65,7 +65,7 @@ type streamedEvent struct {
 }
 
 type streamedChoice struct {
-	// RawMessage so a non-string finish_reason does not fail the whole event (H3).
+	// RawMessage so a non-string finish_reason does not fail the whole event.
 	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
 	Message      renderedParts    `json:"message"`
@@ -136,7 +136,7 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 }
 
 // scanChunk decodes each finished SSE event once. Upstream-error payloads do
-// not contribute ContentSource or ContentEvents (H4). Packed data: lines in one
+// not contribute ContentSource or ContentEvents. Packed data: lines in one
 // \n\n event increment ContentEvents at most once.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan

@@ -102,8 +102,8 @@ const (
 	AttemptReceipt
 	AttemptContent
 	AttemptChunk
-	AttemptUnderFloor // content-token rate went under floor; race may arm a 30s trip (D2 o4)
-	AttemptSlowOutput // under-floor trip; cancel departed crowned drain (D2 o4)
+	AttemptUnderFloor // content-token rate went under floor; race may arm a 30s trip
+	AttemptSlowOutput // under-floor trip; cancel departed crowned drain
 	AttemptRateOK     // rate recovered above floor before trip
 	AttemptDone
 )
@@ -268,7 +268,7 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 	}
 
 	// Crown-claim wait is coordinator time, not client write-hold: only the sink's
-	// client-forward path (winnerWriter.forward / Flush) may charge clientHold (D2 o4).
+	// client-forward path (winnerWriter.forward / Flush) may charge clientHold.
 	written, err := w.spec.Sink.Write(chunk)
 	w.state.silentSince = w.spec.Now()
 	return written, err
@@ -360,7 +360,7 @@ func (spec AttemptSpec) emit(event AttemptEvent) bool {
 	}
 }
 
-// finish hands a held Finish to the race, or releases it when no race is left to take it. See ../docs/race.md, "Error misses".
+// finish hands a held Finish to the race, or releases it when no race is left to take it. See../docs/race.md, "Error misses".
 func (spec AttemptSpec) finish(event AttemptEvent) {
 	delivered := spec.emit(event)
 	if event.Outcome == nil {

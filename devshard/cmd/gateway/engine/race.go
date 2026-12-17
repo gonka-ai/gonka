@@ -97,7 +97,7 @@ type raceRequest struct {
 const (
 	triggerNone deadlineTrigger = iota
 	triggerHardTimeout
-	triggerSlowOutput // departed crowned winner under-floor grace elapsed (D2 o4)
+	triggerSlowOutput // departed crowned winner under-floor grace elapsed
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
@@ -131,7 +131,7 @@ type liveAttempt struct {
 	done          bool
 	abandoned     bool
 	backstopped   bool
-	slowTripped     bool      // under-floor trip (D2 o4); cancel departed drain without HardTimeout
+	slowTripped     bool      // under-floor trip; cancel departed drain without HardTimeout
 	underFloorSince time.Time // host observed under-floor; arms drain cancel only after client gone
 	slowOutputDue   time.Time // when sustained under-floor grace fires; zero if clear / client present
 	nonceFinished   bool

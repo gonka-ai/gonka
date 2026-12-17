@@ -3,7 +3,7 @@
 // applicable) stream parsing. Spec: docs/sse-event-token-classification.md.
 //
 // All honest nodes must call these helpers so signed c_i and recount never
-// diverge (security-audit H3).
+// diverge.
 package sseclass
 
 import (
@@ -128,7 +128,7 @@ func (d delta) carriesOutput() bool {
 
 // FoldLine updates the class with one SSE line (terminator already stripped).
 // Content wins over a later [DONE] or error in the same event. [DONE]/error do
-// not stop scanning remaining data: lines for content (H3).
+// not stop scanning remaining data: lines for content.
 func FoldLine(f LineFold, line []byte) LineFold {
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
@@ -155,7 +155,7 @@ func FoldLine(f LineFold, line []byte) LineFold {
 		return f
 	}
 	// JSON objects only. Bareword NaN/Infinity/null and other non-{ payloads
-	// are content tokens (R2); do not rewrite them to null (H3).
+	// are content tokens; do not rewrite them to null.
 	payload := TrimJSONSpace(data)
 	if len(payload) == 0 || payload[0] != '{' {
 		f.Class.Kind = Content
@@ -265,7 +265,7 @@ func objectIsError(raw json.RawMessage) bool {
 
 // JSONArrayHasElements reports a tool_calls (or similar) array that carries at
 // least one real call: a non-null JSON object with at least one field.
-// [] / [null] / [{}] are not content (security-audit H4; c_i = 0).
+// [] / [null] / [{}] are not content (c_i = 0).
 func JSONArrayHasElements(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {

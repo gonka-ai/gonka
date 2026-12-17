@@ -11,7 +11,7 @@ import (
 )
 
 // chatFramesForRequest decides enablement from process config and sampling
-// only. Client HTTP headers are ignored (D2): schedule reaches the host only
+// only. Client HTTP headers are ignored: schedule reaches the host only
 // via HostRequest.ChatFrames from gateway env + frozen session config.
 func chatFramesForRequest(server config.Server, draw int) bool {
 	if !server.ChatFramesEnabled {

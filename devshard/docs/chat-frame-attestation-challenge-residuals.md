@@ -1,8 +1,8 @@
 # Residual plan: chat-frame attestation challenges beyond live classify/log
 
 **Status:** residual / not shipped on-chain yet.  
-**Depends on:** event attestation + `ChatFrameEvidence.Validate` / `ChatFrameEventCountEvidence.Validate` (security-audit D1 o1).  
-**Related finding (incomplete coverage):** security-audit [H1](./chat-frame-sparse-signature-security-audit.md#h1-chatframeverifier-allows-signing-only-event-1-and-leaving-the-entire-answer-unsigned).  
+**Depends on:** event attestation + `ChatFrameEvidence.Validate` / `ChatFrameEventCountEvidence.Validate`.  
+**Related finding (incomplete coverage):** a signature accepted on the first event, with the rest of the answer left unsigned.  
 **Challenge apply home:** `ak/devshard-unified-gateway-challenge` (alongside count-open / span-open).  
 **Spec:** [chat-frame-signature-design.md § live recount vs challenge](./chat-frame-signature-design.md#live-recount-vs-decentralized-challenge-why-the-gateway-only-logs) and [§ Evidence](./chat-frame-signature-design.md#evidence).
 
@@ -14,7 +14,7 @@ Live gateways only **log / classify** attestation problems (`TokenCountMismatch`
 | --- | --- | --- | --- |
 | **Count lie** | Well-formed signed window + one finished open whose classifier ≠ `c_i` | log | count-open (`Validate` then `CountMismatch`) — in flight on challenge branch |
 | **Malformed attestation** | Executor **signed** cleartext that is not a legal window shape | warn `chat_frame_evidence_invalid` | this residual (A) |
-| **Incomplete coverage (H1)** | Signatures missing where schedule / tail required them; answer left unsigned after an early sig | **local classify** (`Invalid` / `chat_frame_signature_invalid`; landed) | this residual (B) |
+| **Incomplete coverage** | Signatures missing where schedule / tail required them; answer left unsigned after an early sig | **local classify** (`Invalid` / `chat_frame_signature_invalid`; landed) | this residual (B) |
 
 Challenger-supplied **opens** that fail `ChatFrameEventCountEvidence.Validate` (multi-event `OpenEvent`, short sibling hashes, …) are **not** strikes against the executor — they are invalid proofs. Warn-log and reject.
 
@@ -36,7 +36,7 @@ Malformed attestation does **not** require opening SSE. The signed bytes themsel
 
 ---
 
-## B. Missing / incomplete signatures (H1) → classify now, challenge later
+## B. Missing / incomplete signatures → classify now, challenge later
 
 **By example.** Honest hosts sign through the **tail** (and at `SignEvery`). A Byzantine host signs only event 1 (`devshard_receipt`, `token_count = 0`), then streams the entire answer + `[DONE]` with empty `sig`. The gateway saw unfinished attestation; others did not. The answer was never under a signature, so count-open / malformed-cleartext do not apply.
 
@@ -64,5 +64,5 @@ Malformed attestation does **not** require opening SSE. The signed bytes themsel
 
 - Unilateral slash from gateway logs.
 - Changing live delivery (still serve the client).
-- 33-byte `AddressFromPubKey` curve check (L7 remainder).
-- Hash domain tags (`ChatFrameCombine` / `ChatFrameEventHash`) — security-audit **D4** Taken o1; implement on [M11](./chat-frame-sparse-signature-security-audit.md#m11-chatframecombine-lacks-domain-separation-and-32-byte-digest-checks-colliding-byte-for-byte-with-chatframeseed) (challenge branch must match once code lands).
+- 33-byte `AddressFromPubKey` curve check (remainder).
+- Hash domain tags (`ChatFrameCombine` / `ChatFrameEventHash`) — specified; the challenge branch must match once the code lands.

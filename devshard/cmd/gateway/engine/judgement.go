@@ -16,7 +16,7 @@ const (
 	ExemptStateDivergent
 	ExemptLocalFault
 	ExemptGatewayPressure
-	ExemptLongResponse // retained for metric/label compatibility; unused after D2 o4
+	ExemptLongResponse // retained for metric/label compatibility; unused
 	ExemptPoCSuppressed
 	ExemptRequestTooLarge
 	ExemptEscrowLookupLimited
@@ -40,7 +40,7 @@ func (o RaceOutcome) responsive(a AttemptOutcome) bool {
 	return a.Confirmed && a.NonceFinished && !a.emptyStream()
 }
 
-// FinishAwaited reports a won or lost attempt whose perf sample and metric labels wait for its nonce's finish (D2 o4).
+// FinishAwaited reports a won or lost attempt whose perf sample and metric labels wait for its nonce's finish.
 // See race.md, "A won or lost attempt's sample waits for its finish".
 func (o RaceOutcome) FinishAwaited(a AttemptOutcome) bool {
 	return a.wonOrLost() && a.Confirmed && !a.NonceFinished && o.sampleExemption(a) == SampleRecorded

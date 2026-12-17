@@ -15,7 +15,7 @@ import (
 //  1. Start a race whose drain timeout is `config.MinDrainTimeoutSeconds` (covers HardTimeout), under a policy whose receipt/first-token/stall are an hour away.
 //  2. Let one host stream a single content token, disconnect the client, and wait for `run` to return `context.Canceled`.
 //  3. Advance through the streaming hard timeout window (drain floor covers it; MinDrainTimeoutSeconds ≥ HardTimeout).
-//  4. Assert TerminalStalled / SlowOutput (D2 o4 silent departed trip) — not TerminalClientCancelled from the drain.
+//  4. Assert TerminalStalled / SlowOutput (silent departed trip) — not TerminalClientCancelled from the drain.
 func TestTheSmallestValidDrainOutlastsTheDeadlinesARaceArmsForItself(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 

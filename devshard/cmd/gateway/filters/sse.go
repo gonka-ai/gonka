@@ -7,7 +7,7 @@ import (
 )
 
 // eachSSELine visits every "data: " line's trimmed payload, terminator included, stopping when visit says so.
-// The space after data: is required (H4), matching live handleSSELine.
+// The space after data: is required, matching live handleSSELine.
 func eachSSELine(events []byte, visit func(payload []byte) bool) {
 	for rest := events; len(rest) > 0; {
 		var line []byte
@@ -62,7 +62,7 @@ func SSEEventTerminated(events []byte) bool {
 	return sseframe.EventTerminated(events)
 }
 
-// TrimSSEDone drops every [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
+// TrimSSEDone drops every [DONE] event so the gateway writes its own. See../api/README.md, "Streaming the reply".
 func TrimSSEDone(events []byte) []byte {
 	if !HasSSEDone(events) {
 		return events
@@ -88,7 +88,7 @@ func HasSSEDone(events []byte) bool {
 }
 
 // looksLikeSSE reports a buffer that is framed as SSE (including a missing-space
-// data: line) so assembleSSEBody does not treat it as a raw JSON body (H4).
+// data: line) so assembleSSEBody does not treat it as a raw JSON body.
 func looksLikeSSE(body []byte) bool {
 	trimmed := bytes.TrimSpace(body)
 	return bytes.HasPrefix(trimmed, []byte("data:")) ||
