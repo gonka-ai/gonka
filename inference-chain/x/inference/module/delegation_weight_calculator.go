@@ -302,6 +302,16 @@ func (wc *DelegationWeightCalculator) EligibleGroups() []string {
 	return eligible
 }
 
+func (wc *DelegationWeightCalculator) GovernanceApprovedGroups() []string {
+	var approved []string
+	for _, modelID := range sortedKeys(wc.Groups) {
+		if wc.IsGovernanceApproved(modelID) {
+			approved = append(approved, modelID)
+		}
+	}
+	return approved
+}
+
 type GroupSummary struct {
 	ModelID  string
 	Coeff    mathsdk.LegacyDec

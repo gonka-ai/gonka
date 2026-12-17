@@ -197,6 +197,7 @@ func InferenceKeeperWithMock(
 	bankViewMock *MockBankKeeper,
 	authzKeeper types.AuthzKeeper,
 	upgradeKeeper types.UpgradeKeeper,
+	extraStores ...storetypes.StoreKey,
 ) (keeper.Keeper, sdk.Context) {
 	ensureBech32Config()
 	storeKey := storetypes.NewKVStoreKey(types.StoreKey)
@@ -208,6 +209,9 @@ func InferenceKeeperWithMock(
 	stateStore.MountStoreWithDB(storeKey, storetypes.StoreTypeIAVL, db)
 	stateStore.MountStoreWithDB(transientStoreKey, storetypes.StoreTypeTransient, db)
 	stateStore.MountStoreWithDB(blsStoreKey, storetypes.StoreTypeIAVL, db)
+	for _, key := range extraStores {
+		stateStore.MountStoreWithDB(key, storetypes.StoreTypeIAVL, db)
+	}
 	require.NoError(t, stateStore.LoadLatestVersion())
 
 	registry := codectypes.NewInterfaceRegistry()

@@ -47,7 +47,14 @@ func (k Keeper) UpdateParticipantStatus(ctx context.Context, participant *types.
 		*oldParticipant.CurrentEpochStats,
 		precomputed,
 	)
+	leaving := (originalStatus != types.ParticipantStatus_INVALID && newStatus == types.ParticipantStatus_INVALID) ||
+		(originalStatus != types.ParticipantStatus_INACTIVE && newStatus == types.ParticipantStatus_INACTIVE)
 	participant.CurrentEpochStats = &newStats
+	if leaving && k.isLastEpochGroupMember(ctx, participant.Address) {
+		k.LogWarn("Status change deferred for the last epoch group member", types.Validation,
+			"address", participant.Address, "original", originalStatus, "new", newStatus, "reason", reason)
+		return nil
+	}
 	if reason == calculations.ConsecutiveFailures {
 		participant.ConsecutiveInvalidInferences = 0
 	}
@@ -121,6 +128,15 @@ func multiply(completed uint32, preserve *types.Decimal) uint32 {
 	toDecimal := preserve.ToDecimal()
 	result := decimal.NewFromInt32(int32(completed)).Mul(toDecimal)
 	return uint32(result.Round(0).IntPart())
+}
+
+func (k Keeper) isLastEpochGroupMember(ctx context.Context, address string) bool {
+	eg, err := k.GetCurrentEpochGroup(ctx)
+	if err != nil {
+		return false
+	}
+	sole, err := eg.IsSoleMember(ctx, address)
+	return err == nil && sole
 }
 
 func (k Keeper) removeFromEpochGroups(ctx context.Context, participant *types.Participant, reason calculations.ParticipantStatusReason) error {

@@ -689,6 +689,7 @@ func (am AppModule) runWeightPipeline(
 	params types.Params,
 	upcomingEpoch types.Epoch,
 	previous *previousConfirmedWeights,
+	fallback bool,
 ) (weightPipelineResult, error) {
 	participation, err := am.prepareEpochParticipationState(
 		ctx,
@@ -697,6 +698,7 @@ func (am AppModule) runWeightPipeline(
 		upcomingEpoch.PocStartBlockHeight,
 		upcomingEpoch.Index,
 		previous,
+		fallback,
 	)
 	if err != nil {
 		return weightPipelineResult{}, err
@@ -859,7 +861,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if !usedFallback {
 		pipelinePrevious = zeroFailedMissRateWeights(previous, failedMissRate)
 	}
-	pipeline, err := am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious)
+	pipeline, err := am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious, usedFallback)
 	if err != nil {
 		return fmt.Errorf("run weight pipeline: %w", err)
 	}
@@ -878,7 +880,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 			return fmt.Errorf("no eligible fallback participants for upcoming epoch %d", upcomingEpoch.Index)
 		}
 		pipelinePrevious = previous
-		pipeline, err = am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious)
+		pipeline, err = am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious, true)
 		if err != nil {
 			return fmt.Errorf("run fallback weight pipeline: %w", err)
 		}

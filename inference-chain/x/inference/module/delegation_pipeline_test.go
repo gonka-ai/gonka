@@ -150,6 +150,13 @@ func (s *stubGroupKeeper) UpdateGroupMembers(_ context.Context, req *group.MsgUp
 	}
 	return &group.MsgUpdateGroupMembersResponse{}, nil
 }
+func (s *stubGroupKeeper) LeaveGroup(ctx context.Context, req *group.MsgLeaveGroup) (*group.MsgLeaveGroupResponse, error) {
+	_, err := s.UpdateGroupMembers(ctx, &group.MsgUpdateGroupMembers{
+		GroupId:       req.GroupId,
+		MemberUpdates: []group.MemberRequest{{Address: req.Address, Weight: "0"}},
+	})
+	return &group.MsgLeaveGroupResponse{}, err
+}
 func (*stubGroupKeeper) UpdateGroupMetadata(context.Context, *group.MsgUpdateGroupMetadata) (*group.MsgUpdateGroupMetadataResponse, error) {
 	return &group.MsgUpdateGroupMetadataResponse{}, nil
 }
@@ -159,8 +166,8 @@ func (*stubGroupKeeper) SubmitProposal(context.Context, *group.MsgSubmitProposal
 func (*stubGroupKeeper) Vote(context.Context, *group.MsgVote) (*group.MsgVoteResponse, error) {
 	return &group.MsgVoteResponse{}, nil
 }
-func (*stubGroupKeeper) GroupInfo(context.Context, *group.QueryGroupInfoRequest) (*group.QueryGroupInfoResponse, error) {
-	return &group.QueryGroupInfoResponse{}, nil
+func (s *stubGroupKeeper) GroupInfo(_ context.Context, req *group.QueryGroupInfoRequest) (*group.QueryGroupInfoResponse, error) {
+	return &group.QueryGroupInfoResponse{Info: &group.GroupInfo{Id: req.GroupId, Admin: s.keeper.GetAuthority()}}, nil
 }
 func (*stubGroupKeeper) ProposalsByGroupPolicy(context.Context, *group.QueryProposalsByGroupPolicyRequest) (*group.QueryProposalsByGroupPolicyResponse, error) {
 	return &group.QueryProposalsByGroupPolicyResponse{}, nil
