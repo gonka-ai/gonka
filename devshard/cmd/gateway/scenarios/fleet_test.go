@@ -188,6 +188,7 @@ type hostFleet struct {
 	order          []string
 	validationRate uint32
 	armedFloor     bool
+	usageChallenge *usageScenario
 
 	behavioursMu sync.Mutex
 	behaviours   map[string]*participantBehaviour
@@ -651,7 +652,12 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 	case response.ExecutionJob != nil:
 		response.ExecutionJob.ResponseWriter = &streamResponseWriter{stream: stream}
 		if result, executeErr := hostNode.RunExecution(ctx, response.ExecutionJob); executeErr == nil && result != nil && len(result.ResponseBody) > 0 {
-			writeStreamedAnswer(stream)
+			if usage := c.fleet.usageChallenge; usage != nil && request.Payload != nil && request.Payload.MaxTokens == usageScenarioMaxTokens {
+				usage.recordStreamNonce(request.Nonce)
+				writeDisputedScenarioStream(stream)
+			} else {
+				writeStreamedAnswer(stream)
+			}
 		}
 		response.Mempool = hostNode.MempoolTxs()
 	case len(response.CachedResponseBody) > 0:

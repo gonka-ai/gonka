@@ -65,6 +65,12 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestHarnessRestartLeavesTheOwedVotesToTheNextGateway` | a restart must sever the old process's sessions, as an exit does, without waiting for the votes the old process owed | the open session is severed, and the refusal vote the old gateway owed is posted by the restarted one |
 | `TestHarnessOperatorStepsActOnTheRunningGateway` | operator steps must reach the running gateway, not a copy | wallet funding, the operator's create, deactivate and settle, and a contradicted missing report each take effect |
 
+### Usage challenge refund — `usage_challenge_refund_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestUsageChallengeReturnsThePaymentForAnAnswerTheGatewayDidNotGet` | a host can stream one answer, sign a Finish for another and be charged for the signed one | once the other hosts find the violation, the executor keeps none of that payment and gets one Invalid |
+
 ### Assertions — `assertions_test.go`
 
 | Test | Why it exists | What it checks |
