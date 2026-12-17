@@ -38,6 +38,7 @@ func CreateUpgradeHandler(
 		if err := stampUnpoliciedApprovedVersionsDerived(ctx, k); err != nil {
 			return fromVM, err
 		}
+		setTapeThresholds(ctx, k)
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
