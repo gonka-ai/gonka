@@ -26,7 +26,7 @@ func TestTorchExponential_MatchesTorch(t *testing.T) {
 	require.NotEmpty(t, fixture.Values)
 	for _, v := range fixture.Values {
 		got := TorchExponential(v.Seed, v.Step, v.J)
-		// Allow for fast-math rounding near u = 1.
+		// PyTorch's CUDA fast log can differ by about 4e-7 near u = 1.
 		require.InDelta(t, v.Q, got, 2e-6+1e-6*v.Q, "seed %d step %d j %d", v.Seed, v.Step, v.J)
 	}
 }

@@ -144,3 +144,14 @@ func TestChainBridge_GetModelSource_ReadsModelSnapshot(t *testing.T) {
 	_, err = chainBridge.GetValidationThreshold(99, "test-model")
 	require.Error(t, err)
 }
+
+func TestChainBridge_GetTapeModelWithoutThresholds(t *testing.T) {
+	chainBridge := newTestBridge(t, nil)
+	rate, limit, err := chainBridge.GetTapeModel(1, "test-model")
+	require.NoError(t, err)
+	assert.Zero(t, rate)
+	assert.Zero(t, limit)
+
+	_, _, err = chainBridge.GetTapeModel(99, "test-model")
+	require.Error(t, err)
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -82,6 +83,7 @@ const (
 func TestValidator_TapeVoteCastsTheVote(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{}) // The model uses its built-in flip rate.
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)
@@ -117,11 +119,74 @@ func TestValidator_TapeSettingsJudgeAModelOutsideTheTables(t *testing.T) {
 	engine := newTapeModeEngine(offTheTape)
 	engine.model = "other/model"
 	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{})
 	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.05}})
 	verdict, err := v.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.False(t, verdict.Valid)
 	require.Equal(t, "tape_fail", verdict.Reason)
+}
+
+type tapeModeChain struct {
+	flipRate float64
+	failures int
+	reads    int
+}
+
+func (c *tapeModeChain) GetTapeModel(uint64, string) (float64, float64, error) {
+	c.reads++
+	if c.reads <= c.failures {
+		return 0, 0, errors.New("chain unavailable")
+	}
+	return c.flipRate, 0, nil
+}
+
+// Check the epoch cache and operator overrides for a model without built-in defaults.
+func TestValidator_TapeChainJudgesAModelOutsideTheTables(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	chain := &tapeModeChain{flipRate: 0.05}
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "tape_fail", verdict.Reason)
+	settings, err := v.tapeSettingsOf(resolveValidationEpoch(v.phase, req.EpochID), req.Model)
+	require.NoError(t, err)
+	require.Equal(t, 0.05, settings[req.Model].FlipRate)
+	require.Equal(t, 1, chain.reads)
+
+	v, req = tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(chain)
+	v.SetTapeSettings(TapeSettings{"other/model": {FlipRate: 0.9}})
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
+}
+
+// Only vote mode requires a successful snapshot lookup after the retry.
+func TestValidator_TapeChainReadFailureDefersTheVote(t *testing.T) {
+	engine := newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	v, req := tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 1})
+	verdict, err := v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "tape_fail", verdict.Reason)
+
+	engine = newTapeModeEngine(offTheTape)
+	engine.model = "other/model"
+	v, req = tapeModeValidator(TapeVote, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 2})
+	_, err = v.Validate(context.Background(), req)
+	require.ErrorIs(t, err, devshardpkg.ErrValidationDeferred)
+	require.Zero(t, engine.replays)
+
+	v, req = tapeModeValidator(TapeShadow, engine)
+	v.SetTapeChain(&tapeModeChain{flipRate: 0.05, failures: 2})
+	verdict, err = v.Validate(context.Background(), req)
+	require.NoError(t, err)
+	require.True(t, verdict.Valid)
 }
 
 func TestValidator_TapeVoteKeepsTheVoteOfWhatItCannotJudge(t *testing.T) {
