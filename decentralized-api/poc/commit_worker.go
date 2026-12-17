@@ -30,6 +30,7 @@ const (
 	distributionRetryInterval = 30 * time.Second
 	storeCommitQueryTimeout   = 2 * time.Second
 	feeTreeRefreshTimeout     = 3 * time.Second
+	heightPollInterval        = 250 * time.Millisecond
 )
 
 type commitState struct {
@@ -65,8 +66,10 @@ type CommitWorker struct {
 	participantAddress string
 
 	interval time.Duration
-	stop     chan struct{}
-	done     chan struct{}
+	// heightPoll overrides heightPollInterval in tests; zero means the default.
+	heightPoll time.Duration
+	stop       chan struct{}
+	done       chan struct{}
 
 	mu                sync.Mutex
 	currentPocHeight  int64
@@ -150,15 +153,39 @@ func (w *CommitWorker) run() {
 	defer close(w.done)
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
+	poll := w.heightPoll
+	if poll <= 0 {
+		poll = heightPollInterval
+	}
+	heightTicker := time.NewTicker(poll)
+	defer heightTicker.Stop()
 
+	var lastHeight int64
 	for {
 		select {
 		case <-ticker.C:
+			if height := w.observedHeight(); height > lastHeight {
+				lastHeight = height
+			}
 			w.tick()
+		case <-heightTicker.C:
+			// The tracker can briefly go back a height; only a higher one is a new block.
+			if height := w.observedHeight(); height > lastHeight {
+				lastHeight = height
+				w.tick()
+			}
 		case <-w.stop:
 			return
 		}
 	}
+}
+
+func (w *CommitWorker) observedHeight() int64 {
+	epochState := w.tracker.GetCurrentEpochState()
+	if epochState == nil {
+		return 0
+	}
+	return epochState.CurrentBlock.Height
 }
 
 func (w *CommitWorker) tick() {
@@ -320,22 +347,25 @@ func (w *CommitWorker) maybeCalibrateStoreCommitGas(pocHeight int64) {
 // after timeout_height that does not show the first tx (reconcilePending).
 const storeCommitRetryBlocks int64 = 3
 
-// storeCommitTimeoutHeight caps the per-broadcast timeout at
-// height+storeCommitRetryBlocks and never past the exchange deadline.
+// finalCommitWindowBlocks is how many blocks before the deadline commits are sent every block.
+const finalCommitWindowBlocks = 3
+
+// storeCommitTimeoutHeight caps the timeout at height+storeCommitRetryBlocks and at the last block before the final window.
 func storeCommitTimeoutHeight(height int64, deadline uint64) uint64 {
-	if height <= 0 || deadline == 0 {
+	if height <= 0 || deadline <= finalCommitWindowBlocks {
 		return deadline
 	}
 	timeout := uint64(height + storeCommitRetryBlocks)
-	if timeout > deadline {
-		return deadline
+	if last := deadline - finalCommitWindowBlocks; timeout > last {
+		return last
 	}
 	return timeout
 }
 
 // Normally, batch models and wait until confirmed or expired and missing on chain.
 // In the last 3 blocks, retry unconfirmed models separately once per block.
-// All retries expire at the exchange deadline, stop sending then.
+// Each of those can land only in the next block; stop sending at the deadline.
+// Spec: proposals/poc/dev/commit-timing.md.
 func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 	if w.lastCommitted == nil {
 		w.lastCommitted = make(map[commitKey]commitState)
@@ -367,7 +397,7 @@ func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 	finalWindow := inFinalCommitWindow(height, deadline)
 	timeoutHeight := storeCommitTimeoutHeight(height, deadline)
 	if finalWindow {
-		timeoutHeight = deadline
+		timeoutHeight = finalWindowTimeoutHeight(height)
 	}
 	if w.lastAcceptedModelHeight == nil {
 		w.lastAcceptedModelHeight = make(map[commitKey]int64)
@@ -384,6 +414,7 @@ func (w *CommitWorker) maybeSubmitCommit(pocHeight int64, deadline uint64) {
 		if stageStore.Store == nil {
 			continue
 		}
+		flushBeforeCommit(stageStore, pocHeight)
 		count, rootHash := stageStore.Store.GetFlushedRoot()
 		if count == 0 || rootHash == nil {
 			continue
@@ -535,8 +566,24 @@ func (w *CommitWorker) submitCommit(pocHeight int64, timeoutHeight uint64, entri
 		"pocHeight", pocHeight, "models", len(entries), "height", height, "timeoutHeight", timeoutHeight)
 }
 
+// A commit reports only flushed artifacts, so flush before reading the root.
+func flushBeforeCommit(stageStore artifacts.StageModelStore, pocHeight int64) {
+	if stageStore.Store == nil {
+		return
+	}
+	if err := stageStore.Store.Flush(); err != nil {
+		logging.Warn("CommitWorker: flush before commit failed", types.PoC,
+			"pocHeight", pocHeight, "modelId", stageStore.ModelID, "error", err)
+	}
+}
+
 func inFinalCommitWindow(height int64, deadline uint64) bool {
-	return height > 0 && uint64(height) < deadline && deadline-uint64(height) <= 3
+	return height > 0 && uint64(height) < deadline && deadline-uint64(height) <= finalCommitWindowBlocks
+}
+
+// Near the deadline a commit is valid for one block only, so a late one cannot push out the newer one.
+func finalWindowTimeoutHeight(height int64) uint64 {
+	return uint64(height + 1)
 }
 
 func commitBatches(entries []*types.PoCV2CommitEntry, finalWindow bool) [][]*types.PoCV2CommitEntry {
@@ -609,6 +656,14 @@ func (w *CommitWorker) maybeSubmitChallengeCommit(epochState *chainphase.EpochSt
 		return
 	}
 
+	// Only stores of an active stage take new artifacts; stores opened just
+	// for serving have nothing to flush.
+	if liveStores, err := w.store.GetStoresForStage(pocHeight); err == nil {
+		for _, stageStore := range liveStores {
+			flushBeforeCommit(stageStore, pocHeight)
+		}
+	}
+
 	entries := make([]*types.PoCV2CommitEntry, 0, len(stageStores))
 	submittedStates := make(map[commitKey]commitState, len(stageStores))
 	for _, stageStore := range stageStores {
@@ -659,7 +714,7 @@ func (w *CommitWorker) maybeSubmitChallengeCommit(epochState *chainphase.EpochSt
 
 	timeoutHeight := challengeCommitTimeoutHeight(height, ch.Finish)
 	if finalWindow {
-		timeoutHeight = deadline
+		timeoutHeight = finalWindowTimeoutHeight(height)
 	}
 	for _, batch := range commitBatches(entries, finalWindow) {
 		msg := &types.MsgPoCChallengeStoreCommit{

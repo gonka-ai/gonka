@@ -119,7 +119,7 @@ func TestChallengeCommitFinalWindowRetriesPendingBatchSeparately(t *testing.T) {
 	sendChallengeAt(w, ch, 1995)
 	require.Len(t, r.submissions, 1)
 	require.Len(t, r.submissions[0].entries, 2)
-	require.Equal(t, uint64(1998), r.submissions[0].timeout)
+	require.Equal(t, uint64(1996), r.submissions[0].timeout)
 	// An older count lands while count 104 is still pending.
 	ch.Commits[0] = &types.PoCV2StoreCommit{ModelId: "a", Count: 103}
 	for h := int64(1996); h <= 1998; h++ {
@@ -127,7 +127,7 @@ func TestChallengeCommitFinalWindowRetriesPendingBatchSeparately(t *testing.T) {
 		require.Len(t, r.submissions, 1+2*int(h-1995))
 		for _, sub := range r.submissions[len(r.submissions)-2:] {
 			require.Len(t, sub.entries, 1)
-			require.Equal(t, uint64(1999), sub.timeout)
+			require.Equal(t, uint64(h+1), sub.timeout, "valid for the next block only")
 			require.Equal(t, h, sub.height)
 		}
 		require.Equal(t, uint32(103), w.challengeLastCommitted[commitKey{500, "a"}].count)
