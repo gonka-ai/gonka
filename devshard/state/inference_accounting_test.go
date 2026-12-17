@@ -28,6 +28,10 @@ func inferenceStart(nonce uint64) *types.DevshardTx {
 	return txStart(&types.MsgStartInference{InferenceId: nonce, Model: "llama", PromptHash: []byte("prompt"), InputLength: 100, MaxTokens: testutil.TestMaxTokens, ObservedHeight: 100, ObservedBlockHash: []byte{0xaa}, ObservedTimeMs: 100 * testutil.HeightClockBlockMs})
 }
 
+// Test flow:
+//  1. Apply two Starts, empty service diffs and finalization through strict and best-effort paths.
+//  2. Verify only Starts increase fees and assignments, including after all live inferences are sealed.
+//  3. Round-trip the snapshot and replay the journal from genesis, then compare the retained counters and fees.
 func TestInferenceAccounting_StartsOnlyAndReplay(t *testing.T) {
 	for _, bestEffort := range []bool{false, true} {
 		t.Run(map[bool]string{false: "strict", true: "best-effort"}[bestEffort], func(t *testing.T) {
@@ -62,7 +66,6 @@ func TestInferenceAccounting_StartsOnlyAndReplay(t *testing.T) {
 			restored, _, _, _, err := types.UnmarshalStateSnapshotProto(data)
 			require.NoError(t, err)
 			require.Equal(t, st.HostStats, restored.HostStats)
-			// Replaying the same journal from genesis produces the same committed state.
 			replay, _ := newInferenceAccountingSM(t, 10000, types.DevshardStateRootAndProtocolVersion)
 			for i, txs := range [][]*types.DevshardTx{{inferenceStart(1)}, nil, {inferenceStart(3)}, {txFinalize()}, nil, nil} {
 				if i == 3 {
@@ -77,6 +80,10 @@ func TestInferenceAccounting_StartsOnlyAndReplay(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Attempt a Start with enough balance for its reservation but not its fee in strict and best-effort modes.
+//  2. Verify both failures preserve the complete state.
+//  3. Preview a funded Start, commit it once and verify its assignment and fee are applied exactly once.
 func TestInferenceAccounting_AtomicRollbackAndPreview(t *testing.T) {
 	for _, bestEffort := range []bool{false, true} {
 		sm, user := newInferenceAccountingSM(t, balanceForReservationWithoutFee, types.DevshardStateRootAndProtocolVersion)
@@ -101,7 +108,10 @@ func TestInferenceAccounting_AtomicRollbackAndPreview(t *testing.T) {
 	require.False(t, sm.CommitValidated(preview))
 }
 
-// Old sessions keep their original binaries; the build label does not switch accounting rules.
+// Test flow:
+//  1. Open fee-bearing state machines with release and development build labels.
+//  2. Apply one Start between two empty service diffs for each label.
+//  3. Verify every label charges one Start fee and counts one assignment.
 func TestInferenceAccounting_IsIndependentOfBuildLabel(t *testing.T) {
 	for _, version := range []string{"v7", "dev", "test-build"} {
 		t.Run(version, func(t *testing.T) {
@@ -118,6 +128,10 @@ func TestInferenceAccounting_IsIndependentOfBuildLabel(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Apply a Start and sign its executor receipt and Finish.
+//  2. Carry those messages either in a service diff or alongside the next Start.
+//  3. Verify the inference finishes and only the Starts contribute assignments and fees.
 func TestInferenceAccounting_QuietSettleAndPiggyback(t *testing.T) {
 	for _, piggyback := range []bool{false, true} {
 		t.Run(map[bool]string{false: "quiet-settle", true: "next-start"}[piggyback], func(t *testing.T) {
@@ -147,6 +161,10 @@ func TestInferenceAccounting_QuietSettleAndPiggyback(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Apply a Start whose reservation and fee consume the entire balance.
+//  2. Apply an empty service diff with no balance remaining.
+//  3. Verify the service diff succeeds and adds no inference fee.
 func TestInferenceAccounting_ServiceDiffDoesNotNeedFeeBalance(t *testing.T) {
 	sm, user := newInferenceAccountingSM(t, balanceForReservationWithoutFee+7, types.DevshardStateRootAndProtocolVersion)
 	_, err := sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{inferenceStart(1)}))
@@ -157,6 +175,9 @@ func TestInferenceAccounting_ServiceDiffDoesNotNeedFeeBalance(t *testing.T) {
 	require.Equal(t, uint64(7), sm.SnapshotState().Fees)
 }
 
+// Test flow:
+//  1. Sign a Start diff with an incorrect post-state root.
+//  2. Apply the diff and verify the error restores the complete state, including its assignment and fee.
 func TestInferenceAccounting_RootMismatchRollsBackAssignment(t *testing.T) {
 	sm, user := newInferenceAccountingSM(t, 10000, types.DevshardStateRootAndProtocolVersion)
 	before := sm.SnapshotState()
@@ -166,6 +187,10 @@ func TestInferenceAccounting_RootMismatchRollsBackAssignment(t *testing.T) {
 	require.Equal(t, before, sm.SnapshotState())
 }
 
+// Test flow:
+//  1. Place a valid Start before a confirmation for a nonexistent inference in the same diff.
+//  2. Apply that diff through strict and best-effort paths.
+//  3. Verify strict apply rolls back the state and root while best-effort apply retains only the Start and its single reservation, fee and assignment.
 func TestInferenceAccounting_ErrorAfterStart(t *testing.T) {
 	for _, bestEffort := range []bool{false, true} {
 		t.Run(map[bool]string{false: "strict", true: "best-effort"}[bestEffort], func(t *testing.T) {
@@ -174,7 +199,6 @@ func TestInferenceAccounting_ErrorAfterStart(t *testing.T) {
 			beforeRoot, err := sm.ComputeStateRoot()
 			require.NoError(t, err)
 			start := inferenceStart(1)
-			// Reject the receipt after Start has already reserved funds, charged the fee and counted the assignment.
 			badReceipt := txConfirm(&types.MsgConfirmStart{InferenceId: 999})
 			txs := []*types.DevshardTx{start, badReceipt}
 			if bestEffort {
@@ -201,6 +225,10 @@ func TestInferenceAccounting_ErrorAfterStart(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Build Starts with incorrect or reused inference IDs, replayed nonces and multiple Starts in one diff.
+//  2. Submit each case through strict and best-effort paths.
+//  3. Verify the expected errors leave the complete state and root unchanged and apply no transactions.
 func TestInferenceAccounting_RejectedStartDoesNotCharge(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -245,7 +273,7 @@ func TestInferenceAccounting_RejectedStartDoesNotCharge(t *testing.T) {
 }
 
 // Test flow:
-//  1. Seed assignment and fee totals at their last representable values and at overflow boundaries.
+//  1. Seed assignment and fee totals beyond normal nonce caps at their last representable values and at overflow boundaries.
 //  2. Apply a Start through strict and best-effort paths, checking the typed overflow error and its context.
 //  3. Verify failures preserve the complete state and root, while valid boundary values commit once.
 func TestInferenceAccounting_ArithmeticLimits(t *testing.T) {
@@ -265,7 +293,6 @@ func TestInferenceAccounting_ArithmeticLimits(t *testing.T) {
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					sm, user := newInferenceAccountingSM(t, 10000, types.DevshardStateRootAndProtocolVersion)
-					// Inject values unreachable under normal nonce caps to check overflow rollback.
 					sm.state.HostStats[1].Assigned = tc.assigned
 					sm.state.Fees = tc.fees
 					before := sm.SnapshotState()

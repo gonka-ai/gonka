@@ -9,6 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Build signed settlements for supported numeric protocol versions with valid and invalid assignment statistics and fees.
+//  2. Verify accepted cases and the expected slot, counter and fee validation errors.
+//  3. Mutate an accepted settlement’s Assigned counter without resigning and verify its state root is rejected.
 func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 	keys, slots := generateDevshardKeys(t, 4)
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 10000, Slots: slots, FeePerNonce: 7, CreateDevshardFee: 10}
@@ -49,6 +53,9 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Verify a signed v6 settlement with zero Assigned counters.
+//  2. Rebuild the signed settlement with a nonzero Assigned counter and verify the chain rejects it as requiring v7.
 func TestVerifyDevshardSettlement_LegacyRejectsAssignedField(t *testing.T) {
 	keys, slots := generateDevshardKeys(t, 4)
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 10000, Slots: slots}
@@ -60,6 +67,9 @@ func TestVerifyDevshardSettlement_LegacyRejectsAssignedField(t *testing.T) {
 	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "requires devshard v7")
 }
 
+// Test flow:
+//  1. Build v7 settlements at valid uint64 boundaries and overflow cases whose submitted fees match wrapped arithmetic.
+//  2. Verify overflowing multiplication and addition are rejected while the largest representable totals are accepted.
 func TestVerifyDevshardSettlement_InferenceFeeArithmeticLimits(t *testing.T) {
 	keys, slots := generateDevshardKeys(t, 4)
 	cases := []struct {
@@ -67,7 +77,6 @@ func TestVerifyDevshardSettlement_InferenceFeeArithmeticLimits(t *testing.T) {
 		assigned, feePerInference, createFee, submittedFees uint64
 		overflow                                            bool
 	}{
-		// The fee matches the wrapped uint64 result, so only explicit overflow checks reject these settlements.
 		{name: "multiplication overflow", assigned: 2, feePerInference: 1 << 63, submittedFees: 0, overflow: true},
 		{name: "creation fee addition overflow", assigned: 1, feePerInference: math.MaxUint64, createFee: 1, submittedFees: 0, overflow: true},
 		{name: "largest valid product plus creation fee", assigned: 2, feePerInference: math.MaxUint64 / 2, createFee: 1, submittedFees: math.MaxUint64},

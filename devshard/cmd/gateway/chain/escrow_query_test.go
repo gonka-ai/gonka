@@ -75,6 +75,10 @@ func TestGetEscrowRejectsANonNumericID(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Configure the RPC fallback to return an escrow with explicit slots, balance and fees.
+//  2. Query the escrow while the gRPC endpoint is unavailable.
+//  3. Verify the response preserves all frozen settlement terms.
 func TestEscrowQueryPreservesFrozenSettlementTerms(t *testing.T) {
 	response := &inferencetypes.QueryGetDevshardEscrowResponse{Found: true, Escrow: &inferencetypes.DevshardEscrow{
 		Id: 7, Amount: 50000, Slots: []string{"host-a", "host-b"}, CreateDevshardFee: 10, FeePerNonce: 7,

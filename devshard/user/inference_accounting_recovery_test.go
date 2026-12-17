@@ -13,6 +13,11 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Alternate Starts and empty service diffs in SQLite and mirror the journal in an uninterrupted state machine.
+//  2. Save a snapshot at nonce 3, append three more diffs and reopen the database for recovery.
+//  3. Verify exactly the three tail diffs replay and the recovered balance, fees, per-slot assignments and root match the reference.
+//  4. Apply Start nonce 7 after recovery and verify its fee and slot assignment are added once.
 func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 	const escrowID = "escrow-1"
 	const initialBalance = 100000
@@ -23,7 +28,6 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 	config := testutil.DefaultConfig(3)
 	config.FeePerNonce = 7
 	live := setupStoredSessionWithConfig(t, store, initialBalance, config, "dev")
-	// Keep an uninterrupted reference state machine on the same signed transaction log.
 	uninterrupted := newTestStateMachine(t, escrowID, config, live.group, initialBalance, live.signer.Address(), live.verifier, state.WithStateRootAndProtocolVersion("dev"))
 	ctx := context.Background()
 	params := InferenceParams{Model: "llama", Prompt: testutil.TestPrompt,
@@ -49,19 +53,18 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 		require.Empty(t, diff.Txs, "this diff must not introduce an inference")
 		applyToReference(diff)
 	}
-	start(live) // 1: slot 1
-	service()   // 2
-	start(live) // 3: slot 0
+	start(live)
+	service()
+	start(live)
 	require.NoError(t, live.FlushSnapshot())
 	snapshotNonce, _, err := store.LoadSnapshot(escrowID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), snapshotNonce)
-	service()   // 4
-	start(live) // 5: slot 2
-	service()   // 6
+	service()
+	start(live)
+	service()
 	require.NoError(t, live.Close())
 
-	// Reopen the database to recover the persisted snapshot and journal tail.
 	reopened, err := storage.NewSQLite(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
@@ -90,6 +93,6 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 		require.Equal(t, wantRoot, gotRoot)
 	}
 	assertAccounting(3, []uint64{1, 1, 1})
-	start(recovered) // 7: slot 1, charged once on top of the restored state
+	start(recovered)
 	assertAccounting(4, []uint64{1, 2, 1})
 }

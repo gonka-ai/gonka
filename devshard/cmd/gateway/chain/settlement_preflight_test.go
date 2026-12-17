@@ -50,7 +50,6 @@ func signAccountingSettlement(t *testing.T, escrow EscrowInfo, input *settlement
 		payload.Signatures[uint32(slotID)] = sig
 		input.SlotSignatures = append(input.SlotSignatures, settlement.SlotSignature{SlotID: uint32(slotID), Signature: sig})
 	}
-	// These proofs pass the gateway's existing root/quorum check; accounting must reject them independently.
 	_, err = state.VerifySettlement(payload, group, signing.NewSecp256k1Verifier(), nil)
 	require.NoError(t, err)
 }
@@ -63,6 +62,10 @@ func commitEveryBroadcast(transport *fakeTransport) {
 	}
 }
 
+// Test flow:
+//  1. Build settlements with incorrect fees or slot statistics and valid root and quorum proofs.
+//  2. Submit each settlement through the gateway transaction client.
+//  3. Verify accounting validation returns the expected error before preparation or broadcast.
 func TestSettleEscrowRejectsInvalidAccountingBeforeBroadcast(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -92,6 +95,10 @@ func TestSettleEscrowRejectsInvalidAccountingBeforeBroadcast(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Build signed settlements using legacy and current numeric protocol accounting rules.
+//  2. Return the matching frozen escrow terms and accept every broadcast in the fake transport.
+//  3. Verify each valid settlement broadcasts exactly once.
 func TestSettleEscrowAcceptsVersionedAccounting(t *testing.T) {
 	for _, version := range []string{"v6", "v7", "v7.0.1", "v8"} {
 		t.Run(version, func(t *testing.T) {
@@ -111,6 +118,10 @@ func TestSettleEscrowAcceptsVersionedAccounting(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Return either a missing escrow or a failed escrow read for a signed settlement.
+//  2. Attempt to settle through the gateway transaction client.
+//  3. Verify the attempt stops before preparation and broadcast and preserves the read error when present.
 func TestSettleEscrowRequiresTheEscrowReadBeforeBroadcast(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

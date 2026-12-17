@@ -10,6 +10,10 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Read a routable session whose first finalize nonce precedes its latest nonce.
+//  2. Record a heartbeat before the cutoff and a flush after it.
+//  3. Verify accounting retains the cutoff, classifies the later diff as finalization and charges no service fee.
 func TestSweepRecordsTheFinalizeCutoffForAccounting(t *testing.T) {
 	service, err := accounting.NewService(accounting.Settings{})
 	require.NoError(t, err)

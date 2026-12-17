@@ -319,6 +319,10 @@ func TestCreateDevshardEscrow_ModelGroupMustExist(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to get epoch group for model")
 }
 
+// Test flow:
+//  1. Create escrows under default, omitted and custom fee parameters.
+//  2. Verify each escrow stores the resolved effective fees.
+//  3. Change governance fee parameters and verify the stored escrow fees remain frozen.
 func TestCreateDevshardEscrow_SnapshotsEffectiveFees(t *testing.T) {
 	for _, tc := range []struct {
 		name                                        string

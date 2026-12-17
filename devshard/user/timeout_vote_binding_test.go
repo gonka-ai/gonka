@@ -381,6 +381,10 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Collect sufficient refusal votes and restrict the diff byte budget to the timeout transaction size.
+//  2. Queue unrelated invalid validation messages and attempt the timeout vote.
+//  3. Verify the timeout applies in one new nonce without a fee and leaves the unrelated messages pending.
 func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOneFreeNonce(t *testing.T) {
 	f := newTimeoutVoteFixture(t)
 	f.dropHostReceipts()

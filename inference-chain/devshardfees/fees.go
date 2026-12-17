@@ -1,6 +1,7 @@
 // Package devshardfees defines the fee defaults shared by escrow creation, runtime bind and settlement verification.
 package devshardfees
 
+// DefaultCreateFee and DefaultFeePerNonce are the fallback escrow fees in ngonka when configured fees are zero.
 const (
 	DefaultCreateFee   uint64 = 10_000
 	DefaultFeePerNonce uint64 = 1_000

@@ -21,6 +21,10 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Run Starts, heartbeat service diffs and finalization under supported numeric protocol tags.
+//  2. Build and sign the runtime settlement, then encode and decode the chain message.
+//  3. Verify the runtime and settlement roots agree and chain verification accepts the signed assignments and Start fees.
 func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
@@ -31,6 +35,10 @@ func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Bind runtime sessions from escrows with explicit, omitted and custom fees.
+//  2. Run two Starts with service diffs, finalize and encode the signed settlement.
+//  3. Verify the chain accepts the expected fees resolved from each escrow.
 func TestInferenceAccounting_SettlementUsesBoundEscrowFees(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
@@ -111,8 +119,11 @@ func testInferenceAccountingSettlementFees(t *testing.T, version string, createF
 	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &decoded, &chain.DevshardEscrowParams{MaxNonce: 1000}, approved, nil))
 }
 
+// Test flow:
+//  1. Hash host statistics with zero and nonzero Validated, Finished and Assigned counters against the legacy fields 1–6 golden.
+//  2. Encode the statistics for chain verification and compare runtime and chain hashes.
+//  3. Reverse slot order and map insertion order and verify the hashes remain unchanged.
 func TestInferenceAccounting_HashMatchesChainIncludingAllCounters(t *testing.T) {
-	// This golden predates the additional counters and pins the encoding of fields 1–6.
 	const legacyHash = "a3231da94dd50999b9f609263ab7b666431576806437944779c10f8124579fd1"
 	cases := []struct {
 		name                string

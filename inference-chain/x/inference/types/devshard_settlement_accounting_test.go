@@ -8,6 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Build escrow and settlement pairs covering valid and zero-Start accounting, malformed slots, counter bounds, defaults, overflow and legacy rules.
+//  2. Run the shared accounting validator and verify each acceptance or expected rejection.
+//  3. Verify a nil settlement is rejected.
 func TestValidateDevshardSettlementAccounting(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

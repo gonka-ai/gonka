@@ -11,6 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Create an accounting database with the current schema version and an obsolete required protocol column.
+//  2. Open it through the store and save a new accounting book.
+//  3. Reload the book and verify the incompatible cache was rebuilt into a writable schema.
 func TestStoreDiscardsTheUnreleasedProtocolColumn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accounting.db")
 	db, err := sql.Open("sqlite", path+connectionPragmas)
