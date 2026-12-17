@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"devshard/testenv/replay"
 
@@ -29,6 +30,7 @@ type Server struct {
 	abortedRequests uint64
 	capacity        chan struct{}
 	workers         chan struct{}
+	journal         executionJournal
 	stats           struct {
 		requestsReceived    atomic.Uint64
 		successfulResponses atomic.Uint64
@@ -50,6 +52,9 @@ func NewServer(cfg Config) *Server {
 
 // NewServerWithError builds the HTTP server and loads an optional replay file.
 func NewServerWithError(cfg Config) (*Server, error) {
+	if err := cfg.Faults.validateUsageFaults(); err != nil {
+		return nil, err
+	}
 	s := &Server{fault: cfg.Faults, active: make(map[uint64]context.CancelFunc)}
 	if cfg.ReplayFile != "" {
 		dataset, err := replay.LoadFile(cfg.ReplayFile)
@@ -70,6 +75,8 @@ func NewServerWithError(cfg Config) (*Server, error) {
 	e.POST("/v1/chat/completions", s.handleChatCompletions)
 	e.GET("/healthz", func(c echo.Context) error { return c.String(http.StatusOK, "ok") })
 	e.GET("/testenv/stats", s.handleStats)
+	e.GET("/testenv/executions", s.handleExecutions)
+	e.POST("/v1/chat/completions/render", s.handleRender)
 	e.POST("/api/v1/models/status", s.handleModelStatus)
 	e.POST("/testenv/fault", s.handleFaultPatch)
 	e.POST("/testenv/stream/release", s.handleStreamRelease)
@@ -83,9 +90,14 @@ func (s *Server) handleModelStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "DOWNLOADED"})
 }
 
-func (s *Server) patchFault(p FaultPatch) {
+func (s *Server) patchFault(p FaultPatch) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	next := s.fault
+	p.apply(&next)
+	if err := next.validateUsageFaults(); err != nil {
+		return err
+	}
 	if p.AbortActive != nil && *p.AbortActive {
 		for _, cancel := range s.active {
 			cancel()
@@ -100,13 +112,14 @@ func (s *Server) patchFault(p FaultPatch) {
 			s.releaseStreamLocked()
 		}
 	}
-	p.apply(&s.fault)
+	s.fault = next
+	return nil
 }
 
-func (s *Server) streamFaults() (FaultConfig, <-chan struct{}) {
+func (s *Server) streamFaults() (FaultConfig, <-chan struct{}, time.Time) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.fault, s.streamGate
+	return s.fault, s.streamGate, time.Now().UTC()
 }
 
 func (s *Server) releaseStreamLocked() {
@@ -133,7 +146,9 @@ func (s *Server) handleFaultPatch(c echo.Context) error {
 	if err := c.Bind(&p); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	s.patchFault(p)
+	if err := s.patchFault(p); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -181,7 +196,7 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 	}
 	defer s.release()
 
-	f, streamGate := s.streamFaults()
+	f, streamGate, started := s.streamFaults()
 	if f.Hang {
 		// net/http notices a caller that hung up only once the body is read; unread, a held
 		// request outlives the caller's deadline and keeps its capacity slot after the hang lifts.
@@ -217,7 +232,17 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 	// Latency delays Validate (non-stream JSON or an enforced-token replay) only.
 	// Stream first-token delay is StreamFirstTokenDelay inside streamCompletion;
 	// StreamChunkDelay sleeps after each flushed chunk.
-	validate := !req.Stream || isValidationReplay(body)
+	enforcedReplay := isValidationReplay(body)
+	replayed := enforcedReplay || hasValidationRequestID(c.Request())
+	record := newExecutionRecord(c.Request(), req, replayed, started)
+	defer func() { s.journal.add(record) }()
+	selection := body
+	if record.PromptRequest != absentJournalKey {
+		selection = []byte(record.PromptRequest)
+	}
+	f, fault := f.executionFault(selection, req.Stream, replayed)
+	record.Fault = fault
+	validate := !req.Stream || enforcedReplay
 	if validate {
 		f.StreamFirstTokenDelay = 0
 		f.StreamChunkDelay = 0
@@ -255,8 +280,12 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 		s.stats.replayHits.Add(1)
 		text = sample.Response.Content
 	}
+	if fault == FaultOutputOverclaim && f.OverclaimOutputShortTokens != fullOutputLength {
+		tokens := []rune(text)
+		text = string(tokens[:min(len(tokens), f.OverclaimOutputShortTokens)])
+	}
 	if req.Stream {
-		err := s.streamCompletion(c, req, text, body, f, streamGate)
+		err := s.streamCompletion(c, req, text, body, f, streamGate, &record)
 		if err != nil || f.PartialStream || f.DropFirstChunk || f.EmptyStream {
 			s.recordFailure(c.Request().Context())
 			return err
@@ -264,7 +293,7 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 		s.stats.successfulResponses.Add(1)
 		return nil
 	}
-	err = s.jsonCompletion(c, req, text, body)
+	err = s.jsonCompletion(c, req, text, body, &record)
 	if err != nil {
 		s.recordFailure(c.Request().Context())
 		return err
@@ -301,12 +330,13 @@ func (s *Server) release() {
 	<-s.capacity
 }
 
-func (s *Server) jsonCompletion(c echo.Context, req ChatRequest, text string, body []byte) error {
+func (s *Server) jsonCompletion(c echo.Context, req ChatRequest, text string, body []byte, record *ExecutionRecord) error {
 	promptTok := promptTokenEstimate(body)
 	completionTok := len(text) / 4
 	if completionTok < 1 {
 		completionTok = 1
 	}
+	promptTok, completionTok = record.claims(promptTok, completionTok, len(body), utf8.RuneCountInString(text))
 	choice := map[string]any{
 		"index": 0,
 		"message": map[string]any{
@@ -334,10 +364,17 @@ func (s *Server) jsonCompletion(c echo.Context, req ChatRequest, text string, bo
 			"total_tokens":      promptTok + completionTok,
 		},
 	}
-	return c.JSON(http.StatusOK, resp)
+	if err := c.JSON(http.StatusOK, resp); err != nil {
+		return err
+	}
+	record.Produced = uint64(utf8.RuneCountInString(text))
+	record.ProducedBytes = uint64(len(text))
+	record.recordUsage(uint64(promptTok), uint64(completionTok))
+	record.Complete = true
+	return nil
 }
 
-func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, body []byte, f FaultConfig, streamGate <-chan struct{}) error {
+func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, body []byte, f FaultConfig, streamGate <-chan struct{}, record *ExecutionRecord) error {
 	jitter := f.NewStreamJitter(body)
 	if err := waitForLatency(c.Request().Context(), jitter.FirstToken()); err != nil {
 		return err
@@ -377,6 +414,18 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
 			return err
 		}
+		if content, ok := delta["content"].(string); ok {
+			count := utf8.RuneCountInString(content)
+			record.Produced += uint64(count)
+			record.ProducedBytes += uint64(len(content))
+			record.TokensPerChunk = max(record.TokensPerChunk, count)
+			if count > 0 {
+				record.ContentEvents++
+			}
+		}
+		if f.EmptyStream && f.EmptyStreamUsage && finish != nil {
+			record.recordUsage(uint64(promptTokenEstimate(body)), 0)
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}
@@ -398,8 +447,12 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 			if _, err := fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":0}}\n\n", WideEmptyPromptTokens); err != nil {
 				return err
 			}
+			record.recordUsage(WideEmptyPromptTokens, 0)
 		}
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			return err
+		}
+		record.Complete = true
 		if flusher != nil {
 			flusher.Flush()
 		}
@@ -432,7 +485,10 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 		if flusher != nil {
 			flusher.Flush()
 		}
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+			return err
+		}
+		record.Complete = true
 		if flusher != nil {
 			flusher.Flush()
 		}
@@ -441,25 +497,40 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 	first := true
 	paused := false
 	contentSent := 0
-	for i, r := range tokens {
+	const pauseAfterTokens = 2
+	const tokensPerDefaultChunk = 1
+	for i := 0; i < len(tokens); {
+		end := min(i+max(tokensPerDefaultChunk, f.TokensPerChunk), len(tokens))
+		if f.PartialStream {
+			end = min(end, len(tokens)/2+1)
+		}
+		// The signed host needs two content events to release the first, so keep the two pre-pause events single-token.
+		if !paused && f.PauseStream && streamGate != nil {
+			end = min(end, i+tokensPerDefaultChunk)
+		}
 		if first && f.DropFirstChunk {
+			i = end
 			first = false
+			if f.PartialStream && i == len(tokens)/2+1 {
+				return nil
+			}
 			continue
 		}
 		first = false
-		tok := string(r)
-		var lp any
+		content := string(tokens[i:end])
+		contentSent += end - i
+		i = end
+		var logprobs any
 		if req.Logprobs {
-			lp = map[string]any{
-				"content": buildLogprobContent(tok, req.TopLogprobs),
+			logprobs = map[string]any{
+				"content": buildLogprobContent(content, req.TopLogprobs),
 			}
 		}
-		if err := writeChunk(map[string]any{"content": tok}, nil, lp); err != nil {
+		if err := writeChunk(map[string]any{"content": content}, nil, logprobs); err != nil {
 			return err
 		}
-		contentSent++
 		// Two tokens: the signed host releases the first only when the second arrives.
-		if !paused && f.PauseStream && streamGate != nil && contentSent >= 2 {
+		if !paused && f.PauseStream && streamGate != nil && contentSent >= pauseAfterTokens {
 			paused = true
 			select {
 			case <-streamGate:
@@ -467,7 +538,7 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 				return c.Request().Context().Err()
 			}
 		}
-		if f.PartialStream && i == len(tokens)/2 {
+		if f.PartialStream && i == len(tokens)/2+1 {
 			return nil
 		}
 	}
@@ -483,6 +554,7 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 	if completionTok < 1 {
 		completionTok = 1
 	}
+	promptTok, completionTok = record.claims(promptTok, completionTok, len(body), int(record.Produced))
 	usageChunk := map[string]any{
 		"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 		"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}},
@@ -494,10 +566,14 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 	if _, err := fmt.Fprintf(w, "data: %s\n\n", ud); err != nil {
 		return err
 	}
+	record.recordUsage(uint64(promptTok), uint64(completionTok))
 	if flusher != nil {
 		flusher.Flush()
 	}
-	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+		return err
+	}
+	record.Complete = true
 	if flusher != nil {
 		flusher.Flush()
 	}

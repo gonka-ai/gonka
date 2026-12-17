@@ -85,6 +85,12 @@ type FaultConfig struct {
 	StreamFirstTokenP99 time.Duration
 	StreamChunkP99      time.Duration
 	JitterSeed          uint64
+
+	OverclaimOutputRate        float64
+	OverclaimInputRate         float64
+	EmptyStreamRate            float64
+	TokensPerChunk             int
+	OverclaimOutputShortTokens int
 }
 
 // ShouldFail deterministically selects requests for a configured failure
@@ -161,9 +167,30 @@ type FaultPatch struct {
 	EmptyStream         *bool   `json:"empty_stream,omitempty"`
 	EmptyStreamUsage    *bool   `json:"empty_stream_usage,omitempty"`
 	WideEmptyUsage      *bool   `json:"wide_empty_usage,omitempty"`
+
+	OverclaimOutputRate        *float64 `json:"overclaim_output_rate,omitempty"`
+	OverclaimInputRate         *float64 `json:"overclaim_input_rate,omitempty"`
+	EmptyStreamRate            *float64 `json:"empty_stream_rate,omitempty"`
+	TokensPerChunk             *int     `json:"tokens_per_chunk,omitempty"`
+	OverclaimOutputShortTokens *int     `json:"overclaim_output_short_tokens,omitempty"`
 }
 
 func (p FaultPatch) apply(dst *FaultConfig) {
+	if p.OverclaimOutputRate != nil {
+		dst.OverclaimOutputRate = *p.OverclaimOutputRate
+	}
+	if p.OverclaimInputRate != nil {
+		dst.OverclaimInputRate = *p.OverclaimInputRate
+	}
+	if p.EmptyStreamRate != nil {
+		dst.EmptyStreamRate = *p.EmptyStreamRate
+	}
+	if p.TokensPerChunk != nil {
+		dst.TokensPerChunk = *p.TokensPerChunk
+	}
+	if p.OverclaimOutputShortTokens != nil {
+		dst.OverclaimOutputShortTokens = *p.OverclaimOutputShortTokens
+	}
 	if p.LatencyMs != nil {
 		dst.Latency = time.Duration(*p.LatencyMs) * time.Millisecond
 	}
@@ -283,14 +310,20 @@ func completionText(body []byte) string {
 }
 
 func promptTokenEstimate(body []byte) int {
-	if len(body) == 0 {
-		return 1
+	return promptTokenEstimateBytes(len(body))
+}
+
+func promptTokenEstimateBytes(bodyBytes int) int {
+	const bytesPerToken = 4
+	const minimumPromptTokens = 1
+	if bodyBytes == 0 {
+		return minimumPromptTokens
 	}
-	n := len(body) / 4
-	if n < 1 {
-		return 1
+	tokens := bodyBytes / bytesPerToken
+	if tokens < minimumPromptTokens {
+		return minimumPromptTokens
 	}
-	return n
+	return tokens
 }
 
 // buildLogprobContent returns OpenAI-shaped logprobs.content entries for text.
