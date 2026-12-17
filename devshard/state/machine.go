@@ -75,6 +75,8 @@ func copyInferenceRecord(v *types.InferenceRecord) *types.InferenceRecord {
 	if v.ServedHash != nil {
 		cp.ServedHash = append([]byte(nil), v.ServedHash...)
 	}
+	cp.UsageChallengeQueue = slices.Clone(v.UsageChallengeQueue)
+	cp.UsageChallengeYields = slices.Clone(v.UsageChallengeYields)
 	return &cp
 }
 
@@ -101,6 +103,9 @@ type StateMachine struct {
 	state       *types.EscrowState
 	verifier    signing.Verifier
 	userAddress string
+	// lastDiffRoot is replaced after each applied diff. Sealing outside a diff
+	// can change the current state root without changing this value.
+	lastDiffRoot []byte
 	// committedEntries keeps the canonical protobuf bytes for each live
 	// inference: the same bytes a fresh marshal of Inferences would produce.
 	// Seal and settlement drain delete an id from this map and from Inferences
@@ -205,10 +210,18 @@ type ValidatedDiff struct {
 	journal   *mutationJournal
 	obs       []deferredObsWrite
 	marks     []heightsync.AttributableMark
+
+	usageChallengeInvalidations []uint64
 }
 
 // Nonce reports the nonce this validated diff will commit.
 func (vd *ValidatedDiff) Nonce() uint64 { return vd.nonce }
+
+// UsageChallengeInvalidations reports CPU verdicts from the preview before
+// sealing removed any of the records. Publish them only after a successful commit.
+func (vd *ValidatedDiff) UsageChallengeInvalidations() []uint64 {
+	return vd.usageChallengeInvalidations
+}
 
 // SMOption configures optional StateMachine behavior.
 type SMOption func(*StateMachine)
@@ -652,9 +665,10 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 
 	var obs []deferredObsWrite
 	var marks []heightsync.AttributableMark
+	var invalidations []uint64
 	sm.obsDeferred = &obs
 	sm.marksDeferred = &marks
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget, &invalidations)
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
 	if err != nil {
@@ -666,7 +680,10 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	}
 	warmAfter := copyStringMap(sm.state.WarmKeys)
 	sm.detachJournalLocked(j)
-	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
+	return &ValidatedDiff{
+		Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(),
+		nonce: nonce, journal: j, obs: obs, marks: marks, usageChallengeInvalidations: invalidations,
+	}, nil
 }
 
 // CommitValidated installs a previously validated diff's post-state and flushes
@@ -755,14 +772,14 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 // preview/undo-on-success and warm-key capture that persist-first needs are
 // handled by the PreviewLocalBestEffort wrapper.
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil, nil)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
 // localBestEffortJournaled is localBestEffortLocked that also returns the
 // closed journal of a successful apply.
-func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
+func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget, invalidations *[]uint64) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
 	sm.deferred = nil
 	expectedNonce := sm.state.LatestNonce + 1
 	if nonce != expectedNonce {
@@ -878,6 +895,12 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		}
 		applied = append(applied, tx)
 		logPlaneTxs = trial
+		if batch := tx.GetUsageChallengeVotes(); invalidations != nil && batch != nil && !batch.ClosedByMl {
+			// A closing CPU batch only applies to an open, Finished record.
+			if sm.state.Inferences[batch.InferenceId].Status == types.StatusInvalidated {
+				*invalidations = append(*invalidations, batch.InferenceId)
+			}
+		}
 	}
 	if budget != nil && len(applied) == 0 {
 		return nil, nil, nil, nil
@@ -929,6 +952,7 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("compute state root: %w", err)
 	}
+	sm.lastDiffRoot = bytes.Clone(root)
 
 	logging.Debug("applied diff (best-effort)", "subsystem", "state",
 		"nonce", nonce, "applied", len(applied), "candidates", len(txs),
@@ -1151,6 +1175,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	}
 
 	logging.Debug("applied diff", "subsystem", "state", "nonce", nonce, "txs", len(txs))
+	sm.lastDiffRoot = bytes.Clone(root)
 	scope.commit()
 	j.kept = true
 	return root, j, nil
@@ -1290,11 +1315,33 @@ func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *h
 	}
 	restored := cloneEscrowState(state)
 	hs := foldHeightSync(sm.inferenceStore, restored, sm.heartbeatCfg, floor)
+	supportsUsageChallenge := types.SupportsUsageChallenge(restored.StateRootAndProtocolVersion)
+	var lastDiffRoot []byte
+	if supportsUsageChallenge && hs.err == nil && restored.LatestNonce > 0 && sm.inferenceStore != nil {
+		hash, ok, err := sm.inferenceStore.DiffStateHash(restored.EscrowID, restored.LatestNonce)
+		if err != nil {
+			return fmt.Errorf("read last diff root at nonce %d: %w", restored.LatestNonce, err)
+		}
+		if ok {
+			lastDiffRoot = hash
+		}
+	}
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.state = restored
 	sm.rebuildCommittedEntriesLocked()
-	return hs.installLocked(sm)
+	sm.lastDiffRoot = lastDiffRoot
+	if err := hs.installLocked(sm); err != nil {
+		return err
+	}
+	if supportsUsageChallenge && len(sm.lastDiffRoot) == 0 {
+		root, err := sm.computeStateRootLocked()
+		if err != nil {
+			return fmt.Errorf("compute restored state root: %w", err)
+		}
+		sm.lastDiffRoot = root
+	}
+	return nil
 }
 
 func cloneEscrowState(src *types.EscrowState) *types.EscrowState {
@@ -1434,6 +1481,12 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 		return sm.applyConfirmStart(inner.ConfirmStart, diffNonce)
 	case *types.DevshardTx_FinishInference:
 		return sm.applyFinishInference(inner.FinishInference)
+	case *types.DevshardTx_UsageChallenge:
+		return sm.applyUsageChallenge(inner.UsageChallenge, diffNonce)
+	case *types.DevshardTx_UsageChallengeVote:
+		return sm.applyUsageChallengeVote(inner.UsageChallengeVote, diffNonce)
+	case *types.DevshardTx_UsageChallengeVotes:
+		return sm.applyUsageChallengeVotes(inner.UsageChallengeVotes, diffNonce)
 	case *types.DevshardTx_Validation:
 		return sm.applyValidation(inner.Validation)
 	case *types.DevshardTx_ValidationVote:
@@ -1835,6 +1888,56 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	return min(actualCost, rec.ReservedCost), nil
 }
 
+// applyUsageChallenge opens the CPU check of a finished inference. The record
+// stays Finished and paid, and the ML votes and sampling are unaffected.
+func (sm *StateMachine) applyUsageChallenge(msg *types.MsgUsageChallenge, diffNonce uint64) error {
+	if msg == nil {
+		return types.ErrEmptyTx
+	}
+	rec, err := sm.usageChallengeRecordLocked(msg.InferenceId)
+	if err != nil {
+		return err
+	}
+	if sm.state.Phase != types.PhaseActive {
+		return types.ErrSessionFinalizing
+	}
+	if !types.SupportsUsageChallenge(sm.state.StateRootAndProtocolVersion) {
+		return fmt.Errorf("%w: usage challenge in session %s", types.ErrProtocolVersionMismatch, sm.state.StateRootAndProtocolVersion)
+	}
+	switch msg.Reason {
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
+	default:
+		return fmt.Errorf("%w: unknown usage challenge reason %d", types.ErrInvalidTransition, msg.Reason)
+	}
+	switch usageChallengeOpeningStatus(rec) {
+	case UsageChallengeAlreadyOpened:
+		return fmt.Errorf("%w: usage challenge already opened", types.ErrInvalidTransition)
+	case UsageChallengeHasMLVote:
+		return fmt.Errorf("%w: inference already has an ML vote", types.ErrInvalidTransition)
+	case UsageChallengeNotFinished:
+		return fmt.Errorf("%w: usage challenge requires finished, got %d", types.ErrInvalidTransition, rec.Status)
+	}
+	floorTimeMs, err := sm.usageChallengeFloorTimeLocked(diffNonce)
+	if err != nil {
+		return err
+	}
+	queue, err := usageChallengeQueue(sm.lastDiffRoot, msg.InferenceId, sm.state.Group, rec.ExecutorSlot)
+	if err != nil {
+		return err
+	}
+	if len(queue) == 0 {
+		return types.ErrNoUsageChallengeVerifier
+	}
+
+	rec, _ = sm.inferenceForWriteLocked(msg.InferenceId)
+	rec.UsageChallenged = true
+	rec.UsageChallengeReason = msg.Reason
+	rec.UsageChallengeOpenedAtMs = floorTimeMs
+	rec.UsageChallengeQueue = queue
+	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
+}
+
 func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1874,6 +1977,10 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 	cloned.ProposerSig = nil
 	if err := sm.verifyProposerSig(cloned, msg.ProposerSig, sm.slotToAddress[msg.ValidatorSlot], msg.ValidatorSlot); err != nil {
 		return err
+	}
+
+	if usageChallengeOpen(rec) {
+		rec.UsageChallengeClosure = types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML
 	}
 
 	validatorAddr := sm.slotToAddress[msg.ValidatorSlot]
@@ -1937,16 +2044,7 @@ func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *t
 	}
 	threshold := sm.state.Config.VoteThreshold
 	if rec.VotesInvalid > threshold {
-		rec.Status = types.StatusInvalidated
-		hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
-		hs.Invalid++
-		if hs.Cost < rec.ActualCost {
-			hs.Cost = 0
-		} else {
-			hs.Cost -= rec.ActualCost
-		}
-		sm.state.Balance += rec.ActualCost
-		sm.persistLiveInferenceObsBestEffortLocked(inferenceID, rec)
+		sm.invalidateInferenceLocked(inferenceID, rec)
 		logging.Debug("inference challenged -> invalidated", "subsystem", "state",
 			"inference_id", inferenceID,
 			"votes_valid", rec.VotesValid,
@@ -1962,6 +2060,19 @@ func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *t
 			"votes_invalid", rec.VotesInvalid,
 		)
 	}
+}
+
+func (sm *StateMachine) invalidateInferenceLocked(inferenceID uint64, rec *types.InferenceRecord) {
+	rec.Status = types.StatusInvalidated
+	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
+	hs.Invalid++
+	if hs.Cost < rec.ActualCost {
+		hs.Cost = 0
+	} else {
+		hs.Cost -= rec.ActualCost
+	}
+	sm.state.Balance += rec.ActualCost
+	sm.persistLiveInferenceObsBestEffortLocked(inferenceID, rec)
 }
 
 // addressHasValidated checks if the address owning slotID has any slot bit set in ValidatedBy.

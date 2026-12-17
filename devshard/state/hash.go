@@ -263,6 +263,15 @@ func computeInferencesHash(inferences map[uint64]*types.InferenceRecord) ([]byte
 // the root still commits to stamp heights and hashes (plus wall) so replicas
 // stay identical when only the header map differs.
 func marshalInferenceEntry(id uint64, r *types.InferenceRecord) ([]byte, error) {
+	var yields []*types.UsageChallengeYieldProto
+	for _, yield := range r.UsageChallengeYields {
+		yields = append(yields, &types.UsageChallengeYieldProto{
+			Address:     yield.Address,
+			RpcCode:     yield.RPCCode,
+			Reason:      yield.Reason,
+			FloorTimeMs: yield.FloorTimeMs,
+		})
+	}
 	data, err := deterministicMarshal.Marshal(&types.InferenceRecordProto{
 		InferenceId:          id,
 		Status:               uint32(r.Status),
@@ -286,6 +295,14 @@ func marshalInferenceEntry(id uint64, r *types.InferenceRecord) ([]byte, error) 
 		VotesValid:           r.VotesValid,
 		VotesInvalid:         r.VotesInvalid,
 		ValidatedBy:          r.ValidatedBy.Bytes(),
+
+		UsageChallenged:                 r.UsageChallenged,
+		UsageChallengeReason:            r.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        r.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             r.UsageChallengeQueue,
+		UsageChallengeYields:            yields,
+		UsageChallengeGroupAdmittedAtMs: r.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           r.UsageChallengeClosure,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal inference %d: %w", id, err)
@@ -297,6 +314,15 @@ func unmarshalInferenceEntry(data []byte) (uint64, *types.InferenceRecord, error
 	msg := &types.InferenceRecordProto{}
 	if err := proto.Unmarshal(data, msg); err != nil {
 		return 0, nil, fmt.Errorf("unmarshal inference entry: %w", err)
+	}
+	var yields []types.UsageChallengeYield
+	for _, yield := range msg.UsageChallengeYields {
+		yields = append(yields, types.UsageChallengeYield{
+			Address:     yield.Address,
+			RPCCode:     yield.RpcCode,
+			Reason:      yield.Reason,
+			FloorTimeMs: yield.FloorTimeMs,
+		})
 	}
 	rec := &types.InferenceRecord{
 		Status:               types.InferenceStatus(msg.Status),
@@ -322,6 +348,14 @@ func unmarshalInferenceEntry(data []byte) (uint64, *types.InferenceRecord, error
 		VotesValid:   msg.VotesValid,
 		VotesInvalid: msg.VotesInvalid,
 		ValidatedBy:  types.Bitmap128FromBytes(msg.ValidatedBy),
+
+		UsageChallenged:                 msg.UsageChallenged,
+		UsageChallengeReason:            msg.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        msg.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             msg.UsageChallengeQueue,
+		UsageChallengeYields:            yields,
+		UsageChallengeGroupAdmittedAtMs: msg.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           msg.UsageChallengeClosure,
 	}
 	return msg.InferenceId, rec, nil
 }

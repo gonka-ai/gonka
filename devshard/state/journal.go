@@ -51,6 +51,7 @@ type journalScalars struct {
 	phase         types.SessionPhase
 	finalizeNonce uint64
 	latestNonce   uint64
+	lastDiffRoot  []byte
 	liveEntrySum  ristretto255.Element
 	sealedAcc     []byte
 
@@ -68,8 +69,8 @@ type journalScalars struct {
 	heightSyncFloor *heightsync.FloorIndex
 }
 
-// SealedAcc is always replaced with a new slice and never written in place,
-// so keeping the slice header is enough.
+// SealedAcc and lastDiffRoot are replaced as whole slices, so keeping their
+// slice headers is enough.
 func (sm *StateMachine) readScalarsLocked() journalScalars {
 	st := sm.state
 	return journalScalars{
@@ -78,6 +79,7 @@ func (sm *StateMachine) readScalarsLocked() journalScalars {
 		phase:                 st.Phase,
 		finalizeNonce:         st.FinalizeNonce,
 		latestNonce:           st.LatestNonce,
+		lastDiffRoot:          sm.lastDiffRoot,
 		liveEntrySum:          sm.liveEntrySum,
 		sealedAcc:             st.SealedAcc,
 		hsForcedStart:         st.HeightSyncForcedStart,
@@ -101,6 +103,7 @@ func (sm *StateMachine) writeScalarsLocked(s journalScalars) {
 	st.Phase = s.phase
 	st.FinalizeNonce = s.finalizeNonce
 	st.LatestNonce = s.latestNonce
+	sm.lastDiffRoot = s.lastDiffRoot
 	sm.liveEntrySum = s.liveEntrySum
 	st.SealedAcc = s.sealedAcc
 	st.HeightSyncForcedStart = s.hsForcedStart
