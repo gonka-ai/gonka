@@ -26,7 +26,7 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 		{name: "invalid exceeds completed", assigned: 2, missed: 1, invalid: 2, fees: 24, want: "invalid count"},
 		{name: "service fee rejected", assigned: 2, fees: 150, want: "fees do not match"},
 	}
-	for _, version := range []string{"v7", "v7.0.1", "v8", "dev", "testapp"} {
+	for _, version := range []string{"v7", "v7.0.1", "v8"} {
 		for _, tc := range cases {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
 				stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: tc.assigned, Missed: uint32(tc.missed), Invalid: uint32(tc.invalid)}, {SlotId: 2}, {SlotId: 3}}

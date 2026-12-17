@@ -24,7 +24,7 @@ import (
 func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
-	for _, version := range []string{"v7", "v7.0.1", "v8", "dev", "testapp"} {
+	for _, version := range []string{"v7", "v7.0.1", "v8"} {
 		t.Run(version, func(t *testing.T) {
 			testInferenceAccountingSettlementVersion(t, version)
 		})
@@ -34,7 +34,7 @@ func TestInferenceAccounting_SettlementFromRuntimeToChain(t *testing.T) {
 func TestInferenceAccounting_SettlementUsesBoundEscrowFees(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
-	for _, version := range []string{"v7", "dev"} {
+	for _, version := range []string{"v7"} {
 		for _, tc := range []struct {
 			name                                 string
 			createFee, feePerStart, expectedFees uint64

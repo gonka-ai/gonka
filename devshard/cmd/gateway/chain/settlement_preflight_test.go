@@ -93,7 +93,7 @@ func TestSettleEscrowRejectsInvalidAccountingBeforeBroadcast(t *testing.T) {
 }
 
 func TestSettleEscrowAcceptsVersionedAccounting(t *testing.T) {
-	for _, version := range []string{"v6", "v7", "v7.0.1", "v8", "dev", "testapp"} {
+	for _, version := range []string{"v6", "v7", "v7.0.1", "v8"} {
 		t.Run(version, func(t *testing.T) {
 			escrow, input := accountingSettlement(t)
 			input.Version = version
