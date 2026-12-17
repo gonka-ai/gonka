@@ -20,6 +20,7 @@ http {
     ${LIMIT_CONN_ZONE_CHAIN_RPC}
     ${LIMIT_CONN_ZONE_CHAIN_API}
     ${LIMIT_CONN_ZONE_CHAIN_GRPC}
+    ${LIMIT_CONN_ZONE_CHAIN_RPC_WS}
 
     # Whitelist Mapping
     include /etc/nginx/conf.d/whitelist_ips.conf;
@@ -69,6 +70,12 @@ http {
     map $http_upgrade $connection_upgrade {
         default upgrade;
         ''      "keep-alive";
+    }
+
+    # One shared key for every websocket upgrade, empty (not counted) otherwise
+    map $http_upgrade $chain_rpc_ws_key {
+        default "ws";
+        ''      "";
     }
 
     ${RESOLVER_DIRECTIVE}

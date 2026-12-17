@@ -159,7 +159,16 @@ func NewEventListener(
 	return el
 }
 
-func (el *EventListener) openWsConnAndSubscribe() {
+const (
+	subscribeReplyTimeout = 10 * time.Second
+	// newBlockSilenceTimeout bounds how long the listener waits for a NewBlock
+	// before it reconnects; a subscription the node dropped or never granted
+	// otherwise leaves the dapi silent forever.
+	newBlockSilenceTimeout = 2 * time.Minute
+	reconnectDelay         = 10 * time.Second
+)
+
+func (el *EventListener) openWsConnAndSubscribe() error {
 	websocketUrl := getWebsocketUrl(el.configManager.GetChainNodeConfig().Url)
 	logging.Info("Connecting to websocket at", types.EventProcessing, "url", websocketUrl)
 
@@ -168,19 +177,41 @@ func (el *EventListener) openWsConnAndSubscribe() {
 		logging.Error("Failed to connect to websocket", types.EventProcessing, "error", err)
 		log.Fatal("dial:", err)
 	}
-	el.ws = ws
 
 	// Subscribe only to NewBlock events; all Tx events will be polled via BlockObserver
-	subscribeToEvents(el.ws, 1, "tm.event='NewBlock'")
+	if err := subscribeToEvents(ws, 1, "tm.event='NewBlock'"); err != nil {
+		ws.Close()
+		return err
+	}
+	el.ws = ws
 
 	logging.Info("Subscribed to NewBlock only; Tx will be polled by BlockObserver.", types.EventProcessing)
+	return nil
+}
+
+// connect retries the subscription until it is granted or ctx ends.
+func (el *EventListener) connect(ctx context.Context) bool {
+	for {
+		err := el.openWsConnAndSubscribe()
+		if err == nil {
+			return true
+		}
+		logging.Error("NewBlock subscription failed, retrying", types.EventProcessing, "error", err, "retry_in", reconnectDelay)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(reconnectDelay):
+		}
+	}
 }
 
 func (el *EventListener) Start(ctx context.Context) {
-	el.openWsConnAndSubscribe()
-	defer el.ws.Close()
-
 	go el.startSyncStatusChecker()
+
+	if !el.connect(ctx) {
+		return
+	}
+	defer func() { el.ws.Close() }()
 
 	// Start processing of Tx events sourced by BlockObserver
 	el.processEvents(ctx, el.blockObserver.Queue)
@@ -241,6 +272,7 @@ func (el *EventListener) listen(ctx context.Context, blockQueue, mainQueue *Unbo
 			logging.Info("Close ws connection", types.EventProcessing)
 			return
 		default:
+			_ = el.ws.SetReadDeadline(time.Now().Add(newBlockSilenceTimeout))
 			_, message, err := el.ws.ReadMessage()
 			if err != nil {
 				logging.Warn("Failed to read a websocket message", types.EventProcessing, "errorType", fmt.Sprintf("%T", err), "error", err)
@@ -260,9 +292,15 @@ func (el *EventListener) listen(ctx context.Context, blockQueue, mainQueue *Unbo
 				el.ws.Close()
 
 				logging.Warn("Reopen websocket", types.EventProcessing)
-				time.Sleep(10 * time.Second)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(reconnectDelay):
+				}
 
-				el.openWsConnAndSubscribe()
+				if !el.connect(ctx) {
+					return
+				}
 				continue
 			}
 
@@ -271,6 +309,16 @@ func (el *EventListener) listen(ctx context.Context, blockQueue, mainQueue *Unbo
 			var event chainevents.JSONRPCResponse
 			if err = json.Unmarshal(message, &event); err != nil {
 				logging.Error("Error unmarshalling message to JSONRPCResponse", types.EventProcessing, "error", err, "raw_message_bytes", string(message))
+				continue
+			}
+
+			if event.Error != nil {
+				// The node cancelled the subscription (e.g. slow client); resubscribe.
+				logging.Error("NewBlock subscription error from node, reconnecting", types.EventProcessing, "code", event.Error.Code, "message", event.Error.Message, "data", event.Error.Data)
+				el.ws.Close()
+				if !el.connect(ctx) {
+					return
+				}
 				continue
 			}
 
