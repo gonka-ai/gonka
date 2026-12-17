@@ -1,9 +1,11 @@
 package inference
 
 import (
+	"math"
 	"testing"
 
 	mathsdk "cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/testutil"
@@ -124,7 +126,7 @@ func TestZeroFailedMissRateWeights_ZeroesGroupCapBase(t *testing.T) {
 		epochIndex:   5,
 		weights:      map[string]int64{"alice": 8, "bob": 60},
 		totalWeight:  68,
-		groupCapBase: newGroupCapBaseWeights(map[string]int64{"alice": 40, "bob": 60}),
+		groupCapBase: &groupCapBaseWeights{weights: map[string]int64{"alice": 40, "bob": 60}, totalWeight: 100},
 	}
 
 	result := zeroFailedMissRateWeights(previous, map[string]struct{}{
@@ -214,4 +216,46 @@ func TestComputeGroupCap_ZeroRecordedBaseIsNotLegacyFallback(t *testing.T) {
 
 	require.Equal(t, int64(0), wc.ComputeGroupCap("qwen2.5-7b"))
 	require.Equal(t, int64(-1), wc.ComputeGroupCap("qwen3-4b"))
+}
+
+func TestNewGroupCapBaseWeights_RejectsOverflow(t *testing.T) {
+	half := int64(math.MaxInt64/2 + 1)
+	_, err := newGroupCapBaseWeights(map[string]int64{"alice": half, "bob": half})
+	require.Error(t, err)
+
+	base, err := newGroupCapBaseWeights(map[string]int64{"alice": 40, "bob": 60})
+	require.NoError(t, err)
+	require.Equal(t, int64(100), base.totalWeight)
+
+	base, err = newGroupCapBaseWeights(nil)
+	require.NoError(t, err)
+	require.Nil(t, base)
+}
+
+func TestGetPreviousConfirmedWeights_UnreadablePreviousParticipantsFails(t *testing.T) {
+	k, ctx, _ := newMinimalInferenceKeeperWithStub(t)
+
+	const prevEpoch = uint64(5)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, prevEpoch))
+	k.SetEpochGroupData(ctx, types.EpochGroupData{
+		EpochIndex:   prevEpoch,
+		EpochGroupId: 77,
+		ValidationWeights: []*types.ValidationWeight{
+			{MemberAddress: testutil.Validator, Weight: 100},
+		},
+	})
+
+	storeKey := ctx.MultiStore().(interface {
+		StoreKeysByName() map[string]storetypes.StoreKey
+	}).StoreKeysByName()[types.StoreKey]
+	require.NotNil(t, storeKey)
+	ctx.KVStore(storeKey).Set(types.ActiveParticipantsFullKey(prevEpoch), []byte{0x4a, 0x01, 0x00})
+
+	_, found, err := k.GetActiveParticipantsWithError(ctx, prevEpoch)
+	require.Error(t, err)
+	require.False(t, found)
+
+	am := NewAppModule(nil, k, nil, nil, nil, nil)
+	_, err = am.getPreviousConfirmedWeights(ctx)
+	require.Error(t, err)
 }

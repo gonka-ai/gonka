@@ -37,7 +37,7 @@ We keep the existing `Weight` field as the **real** weight and add a new `CapWei
 
 Keeping `Weight` real (rather than capping it and adding an "uncapped" field for rewards) is deliberate: rewards and cPoC confirmation require the real value. Adding `CapWeight` as the new, explicitly-routed value keeps those readers correct and requires no upgrade fallback for the reward/settlement path.
 
-Group eligibility (`WThreshold`, `VMin`) and the non-initial group cap use the previous epoch's confirmed effective weight `P_N`, not the `CapWeight` active during that epoch. This is symmetric with the trust-weight definition itself: the same `P_N` measurement is used for next-epoch eligibility and bounds the upcoming trust weight as `CapWeight_(N+1) = min(Weight_(N+1), P_N)`. Confirmed growth therefore counts after one epoch, while unconfirmed weight cannot affect eligibility or expand a group cap. The non-initial group cap applies the same confirmed fraction and the same exclusions to the participant's previous pre-collateral weight (`ActiveParticipant.pre_collateral_weight`) instead of the final root `Weight`, so collateral adjustment and the universal power cap do not shrink the next epoch's group cap. Bootstrap pre-eligibility at the deploy window (including reachability) stays on the active `CapWeight`, matching the validation voting powers it predicts.
+Group eligibility (`WThreshold`, `VMin`) uses the previous epoch's confirmed effective weight `P_N`, not the `CapWeight` active during that epoch. This is symmetric with the trust-weight definition itself: the same `P_N` measurement is used for next-epoch eligibility and bounds the upcoming trust weight as `CapWeight_(N+1) = min(Weight_(N+1), P_N)`. Confirmed growth therefore counts after one epoch. The non-initial group cap applies the same per-participant confirmed fraction and the same exclusions to the participant's previous pre-collateral weight (`ActiveParticipant.pre_collateral_weight`) instead of the final root `Weight`, so collateral adjustment and the universal power cap do not shrink the next epoch's group cap. The confirmed fraction is aggregated across all of a participant's models, so it bounds the participant's total accepted weight, not each model's share of it. Bootstrap pre-eligibility at the deploy window (including reachability) stays on the active `CapWeight`, matching the validation voting powers it predicts.
 
 A participant that fails settlement's `MissedStatTest` uses `P_N = 0` on the fresh-PoC path. A skipped test or test error leaves `P_N` unchanged. `INVALID` and `INACTIVE` participants are already excluded as non-live members.
 
@@ -94,7 +94,8 @@ PoC validation snapshots use trust weight for both the per-model voting powers a
 | Next-epoch cap baseline | `P_N` | Zero after a failed `MissedStatTest` |
 | Unit-of-compute pricing | `Weight` (real) | Unchanged |
 | Weighted random selection | `Weight` (real) | Unchanged |
-| Group eligibility / group caps | Previous confirmed effective weight (`P_N`) | Same baseline as the upcoming trust cap |
+| Group eligibility | Previous confirmed effective weight (`P_N`) | Same baseline as the upcoming trust cap |
+| Non-initial group cap | Previous `pre_collateral_weight` × confirmed fraction | Same exclusions as `P_N`; falls back to `P_N` for epochs formed before the field existed |
 | PoC/cPoC validation snapshot (`getEffectiveValidationBaseState`) | `CapWeight` | Same units as per-model voting power |
 | Governance / CometBFT power | `CapWeight`, then temporary guardian enhancement | **Capped**; zero-power non-guardians are dropped |
 | BLS threshold signing | `CapWeight`, then temporary guardian reservation | **Capped**; zero-power non-guardians get 0 slots |

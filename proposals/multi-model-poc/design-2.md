@@ -57,7 +57,7 @@ An additional layer of protection in case validation within a group is compromis
 
 `cap(group_i) = cap_factor * B_(N-1)`
 
-`B_(N-1)` is the previous epoch's group cap base, summed over live previous-epoch members that did not fail the miss-rate test. Each member contributes its previous pre-collateral consensus weight (after group caps, before collateral adjustment and the universal power cap), scaled by its confirmed fraction from confirmation PoC. This keeps the base in the same units as the group's raw total `sum(ConsensusKoeff * PoC weight)`, so collateral and power capping do not shrink the next epoch's cap. The first epoch formed after the upgrade has no recorded pre-collateral weights and uses the previous confirmed effective weight instead.
+`B_(N-1)` is the previous epoch's group cap base, summed over live previous-epoch members. On the fresh-PoC path, members that failed the miss-rate test contribute zero; the no-fresh-PoC fallback keeps them. Each member contributes its previous pre-collateral consensus weight (after group caps, before collateral adjustment and the universal power cap), scaled by its confirmed fraction from confirmation PoC. This keeps the base in the same units as the group's raw total `sum(ConsensusKoeff * PoC weight)`, so collateral and power capping do not shrink the next epoch's cap. The first epoch formed after the upgrade has no recorded pre-collateral weights and uses the previous confirmed effective weight instead.
 
 If the raw total exceeds the cap, all member contributions in that group are scaled down proportionally.
 

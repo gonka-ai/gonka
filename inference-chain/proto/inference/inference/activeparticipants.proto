@@ -25,7 +25,8 @@ message ActiveParticipants {
   // was removed last epoch). False means a pre-upgrade epoch whose CapWeight
   // field was never populated, so consumers may fall back to Weight.
   bool cap_weight_applied = 7;
-  bool pre_collateral_weight_recorded = 8;
+  reserved 8;
+  bool pre_collateral_weight_recorded = 9;
 }
 
 message ActiveParticipant {

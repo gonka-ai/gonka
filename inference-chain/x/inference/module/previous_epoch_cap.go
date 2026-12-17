@@ -303,10 +303,13 @@ func recordPreCollateralWeights(participants []*types.ActiveParticipant, beforeC
 	}
 }
 
-func (am AppModule) previousPreCollateralWeights(ctx context.Context, prevEpochIndex uint64) map[string]int64 {
-	participants, found := am.keeper.GetActiveParticipants(ctx, prevEpochIndex)
+func (am AppModule) previousPreCollateralWeights(ctx context.Context, prevEpochIndex uint64) (map[string]int64, error) {
+	participants, found, err := am.keeper.GetActiveParticipantsWithError(ctx, prevEpochIndex)
+	if err != nil {
+		return nil, fmt.Errorf("load previous active participants for epoch %d: %w", prevEpochIndex, err)
+	}
 	if !found || !participants.PreCollateralWeightRecorded {
-		return nil
+		return nil, nil
 	}
 	weights := make(map[string]int64, len(participants.Participants))
 	for _, p := range participants.Participants {
@@ -314,7 +317,7 @@ func (am AppModule) previousPreCollateralWeights(ctx context.Context, prevEpochI
 			weights[p.Index] = p.PreCollateralWeight
 		}
 	}
-	return weights
+	return weights, nil
 }
 
 type previousConfirmedWeights struct {
@@ -329,15 +332,15 @@ type groupCapBaseWeights struct {
 	totalWeight int64
 }
 
-func newGroupCapBaseWeights(weights map[string]int64) *groupCapBaseWeights {
+func newGroupCapBaseWeights(weights map[string]int64) (*groupCapBaseWeights, error) {
 	if weights == nil {
-		return nil
+		return nil, nil
 	}
-	total := int64(0)
-	for _, weight := range weights {
-		total += weight
+	total, ok := sumInt64Safe(weights)
+	if !ok {
+		return nil, fmt.Errorf("group cap base weight sum overflows int64")
 	}
-	return &groupCapBaseWeights{weights: weights, totalWeight: total}
+	return &groupCapBaseWeights{weights: weights, totalWeight: total}, nil
 }
 
 func (previous *previousConfirmedWeights) groupCapBaseTotal() int64 {
@@ -399,21 +402,29 @@ func (am AppModule) getPreviousConfirmedWeights(ctx context.Context) (*previousC
 		)
 	}
 
-	weights, groupCapBase := am.buildPreviousConfirmedWeightCaps(
+	preCollateral, err := am.previousPreCollateralWeights(ctx, prevEpochIndex)
+	if err != nil {
+		return nil, err
+	}
+	weights, groupCapBaseByMember := am.buildPreviousConfirmedWeightCaps(
 		ctx,
 		prevEpochIndex,
 		&prevRoot,
 		livePrevMembers,
-		am.previousPreCollateralWeights(ctx, prevEpochIndex),
+		preCollateral,
 	)
-	totalWeight := int64(0)
-	for _, weight := range weights {
-		totalWeight += weight
+	totalWeight, ok := sumInt64Safe(weights)
+	if !ok {
+		return nil, fmt.Errorf("previous confirmed weight sum overflows int64")
+	}
+	groupCapBase, err := newGroupCapBaseWeights(groupCapBaseByMember)
+	if err != nil {
+		return nil, err
 	}
 	return &previousConfirmedWeights{
 		epochIndex:   prevEpochIndex,
 		weights:      weights,
 		totalWeight:  totalWeight,
-		groupCapBase: newGroupCapBaseWeights(groupCapBase),
+		groupCapBase: groupCapBase,
 	}, nil
 }

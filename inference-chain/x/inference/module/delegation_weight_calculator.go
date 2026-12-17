@@ -43,7 +43,7 @@ type GroupData struct {
 type WeightParams struct {
 	WThreshold mathsdk.LegacyDec // min fraction of total weight from members for eligibility
 	VMin       int64             // min hosts with non-zero consensus weight
-	CapFactor  mathsdk.LegacyDec // fraction of N-1 total network weight allowed per non-initial group
+	CapFactor  mathsdk.LegacyDec // fraction of the N-1 group cap base allowed per non-initial group
 }
 
 // DelegationWeightCalculator sits above PoCWeightCalculator and handles
@@ -276,7 +276,7 @@ func (wc *DelegationWeightCalculator) ResolveGroupParticipation(modelID string) 
 }
 
 // ComputeGroupCap returns the maximum consensus weight a non-initial group can
-// contribute, expressed as a fraction of the N-1 total confirmed effective weight.
+// contribute, expressed as a fraction of the N-1 group cap base.
 // Returns -1 (uncapped) for the initial model.
 func (wc *DelegationWeightCalculator) ComputeGroupCap(modelID string) int64 {
 	g, ok := wc.Groups[modelID]
