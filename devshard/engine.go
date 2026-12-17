@@ -176,9 +176,10 @@ type UsageChallengeEngineProvider interface {
 
 // UsageChallengeResult carries the CPU verdict and its applicable fault or inconclusive reason.
 type UsageChallengeResult struct {
-	Outcome types.UsageChallengeOutcome
-	Fault   types.UsageChallengeFault
-	Reason  types.UsageChallengeInconclusiveReason
+	Outcome   types.UsageChallengeOutcome
+	Fault     types.UsageChallengeFault
+	Deviation int64
+	Reason    types.UsageChallengeInconclusiveReason
 }
 
 // ValidationAvailability optionally lets schedulers avoid work without credits.

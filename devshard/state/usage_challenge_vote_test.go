@@ -78,7 +78,7 @@ func signUsageVote(t *testing.T, d *floorDriver, escrow string, id uint64, hash 
 	t.Helper()
 	content := &types.UsageChallengeVoteContent{
 		EscrowId: escrow, InferenceId: id, ResponseHash: hash, VoterSlot: vote.VoterSlot,
-		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault, Reason: vote.Reason,
+		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault, Deviation: vote.Deviation, Reason: vote.Reason,
 	}
 	data, err := types.CanonicalSignedBytes(content)
 	require.NoError(t, err)
@@ -213,6 +213,81 @@ func TestUsageChallengeAssignedOutcomes(t *testing.T) {
 			require.True(t, got.UsageChallenged)
 			require.ErrorIs(t, d.apply(usageVoteTx(id, vote)), types.ErrInvalidTransition)
 		})
+	}
+}
+
+func TestUsageChallengeAppliesSignedRenderReasonsWithoutWeight(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		reason  types.UsageChallengeInconclusiveReason
+		outcome types.UsageChallengeOutcome
+	}{
+		{"no render", 5, cpuVerifier},
+		{"render busy", 6, cpuVerifier},
+		{"render unavailable", 7, cpuVerifier},
+		{"ambiguous refusal", 8, cpuVerifier},
+		{"render failed", 9, cpuVerifier},
+		{"truncated tool argument", 10, cpuRecord},
+	} {
+		for _, group := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/group=%t", tt.name, group), func(t *testing.T) {
+				d := usageVoteDriver(t, group)
+				id, rec := openUsageVote(t, d)
+				address := rec.UsageChallengeQueue[0]
+				slot := usageVoteSlot(t, d, address)
+				if group {
+					slot = 0
+				}
+				vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
+					VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Reason: tt.reason,
+				}, slot)
+				tx := usageVoteTx(id, vote)
+				if group {
+					raiseUsageVoteFloor(d, usageChallengeFloorHeight+1, []byte{0xab}, usageChallengeFloorTimeMs+540_000)
+					tx = usageVotesTx(id, false, vote, signedUsageVote(t, d, id, rec, 2, cpuViolation))
+				}
+				before := d.sm.ExportState()
+				require.NoError(t, d.apply(tx), "signed render reason must apply in the diff")
+				after, got, ok := d.sm.SnapshotWithInference(id)
+				require.True(t, ok)
+				require.Equal(t, before.Balance, after.Balance)
+				require.Equal(t, before.HostStats, after.HostStats)
+				require.Equal(t, types.StatusFinished, got.Status)
+				require.Equal(t, rec.ActualCost, got.ActualCost)
+				require.Equal(t, rec.VotesValid, got.VotesValid)
+				require.Equal(t, rec.VotesInvalid, got.VotesInvalid)
+				if !group && tt.outcome == cpuVerifier {
+					require.Equal(t, []types.UsageChallengeYield{{Address: address, FloorTimeMs: usageChallengeFloorTimeMs, Reason: tt.reason}}, got.UsageChallengeYields)
+					require.Zero(t, got.UsageChallengeClosure)
+				} else {
+					require.Equal(t, closedCPU, got.UsageChallengeClosure)
+				}
+			})
+		}
+	}
+}
+
+func TestUsageChallengeVerifiesASignedUsageInflationDeviation(t *testing.T) {
+	d := usageVoteDriver(t, false)
+	id, rec := openUsageVote(t, d)
+	slot := usageVoteSlot(t, d, rec.UsageChallengeQueue[0])
+	vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
+		VoterSlot: slot, Method: cpuMethod, Outcome: cpuViolation, Fault: 5, Deviation: 4,
+	}, slot)
+	_, err := d.sm.VerifyUsageChallengeVote(id, vote)
+	require.NoError(t, err, "signed usage inflation with a positive deviation must verify")
+	vote.Deviation = 3
+	_, err = d.sm.VerifyUsageChallengeVote(id, vote)
+	require.ErrorIs(t, err, types.ErrInvalidVoteSig)
+	for _, deviation := range []int64{0, -1} {
+		vote.Deviation = deviation
+		signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, vote, slot)
+		_, err := d.sm.VerifyUsageChallengeVote(id, vote)
+		if deviation == 0 {
+			require.NoError(t, err, "an earlier malformed tool call can have a zero claim")
+		} else {
+			require.ErrorIs(t, err, types.ErrInvalidTransition)
+		}
 	}
 }
 
@@ -488,6 +563,7 @@ func TestUsageChallengeBatchValidatesEveryVote(t *testing.T) {
 		{"method", func(v *types.UsageChallengeVote) { v.Method = 0 }},
 		{"outcome", func(v *types.UsageChallengeVote) { v.Outcome = cpuValid }},
 		{"fault", func(v *types.UsageChallengeVote) { v.Fault = emptyFault }},
+		{"deviation", func(v *types.UsageChallengeVote) { v.Deviation = 1 }},
 		{"reason", func(v *types.UsageChallengeVote) { v.Reason = verifierFetch }},
 		{"slot", func(v *types.UsageChallengeVote) { v.VoterSlot = 100 }},
 	}
@@ -534,31 +610,35 @@ func TestUsageChallengeSignedVoteShape(t *testing.T) {
 	id, rec := openUsageVote(t, d)
 	slot := usageVoteSlot(t, d, rec.UsageChallengeQueue[0])
 	for _, tt := range []struct {
-		name    string
-		outcome types.UsageChallengeOutcome
-		fault   types.UsageChallengeFault
-		reason  types.UsageChallengeInconclusiveReason
-		valid   bool
+		name      string
+		outcome   types.UsageChallengeOutcome
+		fault     types.UsageChallengeFault
+		deviation int64
+		reason    types.UsageChallengeInconclusiveReason
+		valid     bool
 	}{
-		{"valid", cpuValid, 0, 0, true},
-		{"valid with fault", cpuValid, hashFault, 0, false},
-		{"valid with reason", cpuValid, 0, expired, false},
-		{"violation", cpuViolation, emptyFault, 0, true},
-		{"violation without fault", cpuViolation, 0, 0, false},
-		{"violation with unknown fault", cpuViolation, 99, 0, false},
-		{"violation with reason", cpuViolation, hashFault, verifierFetch, false},
-		{"verifier failure", cpuVerifier, 0, verifierFetch, true},
-		{"blame disabled", cpuVerifier, 0, blameOff, true},
-		{"verifier with record reason", cpuVerifier, 0, expired, false},
-		{"verifier with unknown reason", cpuVerifier, 0, 99, false},
-		{"expired record", cpuRecord, 0, expired, true},
-		{"record with verifier reason", cpuRecord, 0, verifierFetch, false},
-		{"record with fault", cpuRecord, emptyFault, expired, false},
-		{"unknown outcome", 99, 0, 0, false},
+		{"valid", cpuValid, 0, 0, 0, true},
+		{"valid with fault", cpuValid, hashFault, 0, 0, false},
+		{"valid with deviation", cpuValid, 0, 1, 0, false},
+		{"valid with reason", cpuValid, 0, 0, expired, false},
+		{"violation", cpuViolation, emptyFault, 0, 0, true},
+		{"violation with deviation", cpuViolation, emptyFault, -2, 0, false},
+		{"violation without fault", cpuViolation, 0, 0, 0, false},
+		{"violation with unknown fault", cpuViolation, 99, 0, 0, false},
+		{"violation with reason", cpuViolation, hashFault, 0, verifierFetch, false},
+		{"verifier failure", cpuVerifier, 0, 0, verifierFetch, true},
+		{"blame disabled", cpuVerifier, 0, 0, blameOff, true},
+		{"verifier with record reason", cpuVerifier, 0, 0, expired, false},
+		{"verifier with unknown reason", cpuVerifier, 0, 0, 99, false},
+		{"verifier with deviation", cpuVerifier, 0, 1, verifierFetch, false},
+		{"expired record", cpuRecord, 0, 0, expired, true},
+		{"record with verifier reason", cpuRecord, 0, 0, verifierFetch, false},
+		{"record with fault", cpuRecord, emptyFault, 0, expired, false},
+		{"unknown outcome", 99, 0, 0, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
-				VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Fault: tt.fault, Reason: tt.reason,
+				VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Fault: tt.fault, Deviation: tt.deviation, Reason: tt.reason,
 			}, slot)
 			address, err := d.sm.VerifyUsageChallengeVote(id, vote)
 			if tt.valid {

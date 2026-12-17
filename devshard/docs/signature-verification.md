@@ -46,7 +46,7 @@ Protobuf does not encode the message type name. Two messages with the same field
 
 CI enforces this: `TestSignedProtoPreimagesAreNotInterchangeable` walks every `proto/devshard/v1` message, requires it to be classified as signed or not, and fails if two signed preimages in the same domain have equal or subset field layouts. `make test` runs it; the unit-test workflow also has a named step so a collision shows up as its own check.
 
-[`UsageChallengeVoteContent`](../proto/devshard/v1/diff.proto) binds the escrow, inference, voter slot, method, outcome, fault, reason and committed response hash. The gateway checks the verified vote's address against the address it polled. Diff application verifies the signature again, also for [ML-closed history](inference-lifecycle.md#ml-closure-and-signed-history).
+[`UsageChallengeVoteContent`](../proto/devshard/v1/diff.proto) binds the escrow, inference, voter slot, method, outcome, fault, deviation, reason and committed response hash. The gateway checks the verified vote's address against the address it polled. Diff application verifies the signature again, also for [ML-closed history](inference-lifecycle.md#ml-closure-and-signed-history).
 
 
 Two rules apply to all of them:

@@ -1197,6 +1197,7 @@ type UsageChallengeVoteContent struct {
 	Method        UsageChallengeMethod             `protobuf:"varint,4,opt,name=method,proto3,enum=devshard.v1.UsageChallengeMethod" json:"method,omitempty"`
 	Outcome       UsageChallengeOutcome            `protobuf:"varint,5,opt,name=outcome,proto3,enum=devshard.v1.UsageChallengeOutcome" json:"outcome,omitempty"`
 	Fault         UsageChallengeFault              `protobuf:"varint,6,opt,name=fault,proto3,enum=devshard.v1.UsageChallengeFault" json:"fault,omitempty"`
+	Deviation     int64                            `protobuf:"varint,7,opt,name=deviation,proto3" json:"deviation,omitempty"`
 	Reason        UsageChallengeInconclusiveReason `protobuf:"varint,8,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeInconclusiveReason" json:"reason,omitempty"`
 	ResponseHash  []byte                           `protobuf:"bytes,9,opt,name=response_hash,json=responseHash,proto3" json:"response_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1273,6 +1274,13 @@ func (x *UsageChallengeVoteContent) GetFault() UsageChallengeFault {
 		return x.Fault
 	}
 	return UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED
+}
+
+func (x *UsageChallengeVoteContent) GetDeviation() int64 {
+	if x != nil {
+		return x.Deviation
+	}
+	return 0
 }
 
 func (x *UsageChallengeVoteContent) GetReason() UsageChallengeInconclusiveReason {
@@ -1445,7 +1453,7 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"\fcontent_hash\x18\x03 \x01(\fR\vcontentHash\x12\x1f\n" +
 	"\vtoken_count\x18\x04 \x01(\x04R\n" +
 	"tokenCount\x12,\n" +
-	"\x12event_token_counts\x18\x05 \x03(\x04R\x10eventTokenCounts\"\x9d\x03\n" +
+	"\x12event_token_counts\x18\x05 \x03(\x04R\x10eventTokenCounts\"\xb5\x03\n" +
 	"\x19UsageChallengeVoteContent\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12!\n" +
 	"\finference_id\x18\x02 \x01(\x04R\vinferenceId\x12\x1d\n" +
@@ -1453,9 +1461,10 @@ const file_devshard_v1_diff_proto_rawDesc = "" +
 	"voter_slot\x18\x03 \x01(\rR\tvoterSlot\x129\n" +
 	"\x06method\x18\x04 \x01(\x0e2!.devshard.v1.UsageChallengeMethodR\x06method\x12<\n" +
 	"\aoutcome\x18\x05 \x01(\x0e2\".devshard.v1.UsageChallengeOutcomeR\aoutcome\x126\n" +
-	"\x05fault\x18\x06 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12E\n" +
+	"\x05fault\x18\x06 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12\x1c\n" +
+	"\tdeviation\x18\a \x01(\x03R\tdeviation\x12E\n" +
 	"\x06reason\x18\b \x01(\x0e2-.devshard.v1.UsageChallengeInconclusiveReasonR\x06reason\x12#\n" +
-	"\rresponse_hash\x18\t \x01(\fR\fresponseHashJ\x04\b\a\x10\b\"i\n" +
+	"\rresponse_hash\x18\t \x01(\fR\fresponseHash\"i\n" +
 	"\x15StateSignatureContent\x12\x1d\n" +
 	"\n" +
 	"state_root\x18\x01 \x01(\fR\tstateRoot\x12\x1b\n" +

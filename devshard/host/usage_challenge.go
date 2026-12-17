@@ -293,6 +293,7 @@ func (h *Host) signUsageChallengeVote(ctx context.Context, req devshard.Validate
 		Method:    types.UsageChallengeMethod_USAGE_CHALLENGE_METHOD_CPU,
 		Outcome:   result.Outcome,
 		Fault:     result.Fault,
+		Deviation: result.Deviation,
 		Reason:    result.Reason,
 		VoterSlot: slot,
 	}

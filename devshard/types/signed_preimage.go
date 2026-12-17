@@ -78,6 +78,7 @@ func UsageChallengeVotePreimage(escrowID string, inferenceID uint64, responseHas
 		Method:       vote.Method,
 		Outcome:      vote.Outcome,
 		Fault:        vote.Fault,
+		Deviation:    vote.Deviation,
 		Reason:       vote.Reason,
 		ResponseHash: responseHash,
 	})

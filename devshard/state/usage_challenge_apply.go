@@ -29,7 +29,10 @@ func (sm *StateMachine) applyUsageChallenge(msg *types.MsgUsageChallenge, diffNo
 	}
 	switch msg.Reason {
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
-		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED:
 	default:
 		return fmt.Errorf("%w: unknown usage challenge reason %d", types.ErrInvalidTransition, msg.Reason)
 	}

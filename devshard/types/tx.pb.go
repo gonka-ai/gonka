@@ -73,9 +73,12 @@ func (TimeoutReason) EnumDescriptor() ([]byte, []int) {
 type UsageChallengeReason int32
 
 const (
-	UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED    UsageChallengeReason = 0
-	UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND UsageChallengeReason = 1
-	UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM   UsageChallengeReason = 2
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED        UsageChallengeReason = 0
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND     UsageChallengeReason = 1
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM       UsageChallengeReason = 2
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES UsageChallengeReason = 3
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES  UsageChallengeReason = 4
+	UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED         UsageChallengeReason = 5
 )
 
 // Enum value maps for UsageChallengeReason.
@@ -84,11 +87,17 @@ var (
 		0: "USAGE_CHALLENGE_REASON_UNSPECIFIED",
 		1: "USAGE_CHALLENGE_REASON_STREAM_UNBOUND",
 		2: "USAGE_CHALLENGE_REASON_EMPTY_STREAM",
+		3: "USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES",
+		4: "USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES",
+		5: "USAGE_CHALLENGE_REASON_UNMEASURED",
 	}
 	UsageChallengeReason_value = map[string]int32{
-		"USAGE_CHALLENGE_REASON_UNSPECIFIED":    0,
-		"USAGE_CHALLENGE_REASON_STREAM_UNBOUND": 1,
-		"USAGE_CHALLENGE_REASON_EMPTY_STREAM":   2,
+		"USAGE_CHALLENGE_REASON_UNSPECIFIED":        0,
+		"USAGE_CHALLENGE_REASON_STREAM_UNBOUND":     1,
+		"USAGE_CHALLENGE_REASON_EMPTY_STREAM":       2,
+		"USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES": 3,
+		"USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES":  4,
+		"USAGE_CHALLENGE_REASON_UNMEASURED":         5,
 	}
 )
 
@@ -230,6 +239,7 @@ const (
 	UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH       UsageChallengeFault = 2
 	UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM        UsageChallengeFault = 3
 	UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD   UsageChallengeFault = 4
+	UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED      UsageChallengeFault = 5
 )
 
 // Enum value maps for UsageChallengeFault.
@@ -240,6 +250,7 @@ var (
 		2: "USAGE_CHALLENGE_FAULT_HASH_MISMATCH",
 		3: "USAGE_CHALLENGE_FAULT_EMPTY_STREAM",
 		4: "USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD",
+		5: "USAGE_CHALLENGE_FAULT_USAGE_INFLATED",
 	}
 	UsageChallengeFault_value = map[string]int32{
 		"USAGE_CHALLENGE_FAULT_UNSPECIFIED":         0,
@@ -247,6 +258,7 @@ var (
 		"USAGE_CHALLENGE_FAULT_HASH_MISMATCH":       2,
 		"USAGE_CHALLENGE_FAULT_EMPTY_STREAM":        3,
 		"USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD":   4,
+		"USAGE_CHALLENGE_FAULT_USAGE_INFLATED":      5,
 	}
 )
 
@@ -290,23 +302,52 @@ const (
 	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED UsageChallengeInconclusiveReason = 3
 	// The payload records an ML node error and the Finish claims no tokens.
 	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR UsageChallengeInconclusiveReason = 4
+	// No ML node of the verifier renders this model's prompts.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER UsageChallengeInconclusiveReason = 5
+	// No ML node was free to render before the check ran out of time.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY UsageChallengeInconclusiveReason = 6
+	// The verifier could not reach its node manager.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE UsageChallengeInconclusiveReason = 7
+	// The render route answered 403 or 404 without saying why.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS UsageChallengeInconclusiveReason = 8
+	// The render call failed or timed out.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED UsageChallengeInconclusiveReason = 9
+	// The answer contains a tool call whose generated arguments may have been partly withheld.
+	// The returned text cannot establish the output token count.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT UsageChallengeInconclusiveReason = 10
+	// The verifier could not read the model's token allowance from the chain.
+	UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE UsageChallengeInconclusiveReason = 11
 )
 
 // Enum value maps for UsageChallengeInconclusiveReason.
 var (
 	UsageChallengeInconclusiveReason_name = map[int32]string{
-		0: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED",
-		1: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH",
-		2: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED",
-		3: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED",
-		4: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR",
+		0:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED",
+		1:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH",
+		2:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED",
+		3:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED",
+		4:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR",
+		5:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER",
+		6:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY",
+		7:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE",
+		8:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS",
+		9:  "USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED",
+		10: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT",
+		11: "USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE",
 	}
 	UsageChallengeInconclusiveReason_value = map[string]int32{
-		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED":          0,
-		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH":       1,
-		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED": 2,
-		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED":      3,
-		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR":       4,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED":             0,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH":          1,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED":    2,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED":         3,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR":          4,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER":               5,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY":             6,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE":      7,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS":        8,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED":           9,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT": 10,
+		"USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE":   11,
 	}
 )
 
@@ -1018,6 +1059,8 @@ type UsageChallengeVote struct {
 	Method    UsageChallengeMethod   `protobuf:"varint,2,opt,name=method,proto3,enum=devshard.v1.UsageChallengeMethod" json:"method,omitempty"`
 	Outcome   UsageChallengeOutcome  `protobuf:"varint,3,opt,name=outcome,proto3,enum=devshard.v1.UsageChallengeOutcome" json:"outcome,omitempty"`
 	Fault     UsageChallengeFault    `protobuf:"varint,4,opt,name=fault,proto3,enum=devshard.v1.UsageChallengeFault" json:"fault,omitempty"`
+	// The claimed count minus the measured count, when applicable.
+	Deviation int64 `protobuf:"varint,5,opt,name=deviation,proto3" json:"deviation,omitempty"`
 	// Set only with an inconclusive outcome.
 	Reason        UsageChallengeInconclusiveReason `protobuf:"varint,6,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeInconclusiveReason" json:"reason,omitempty"`
 	Signature     []byte                           `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
@@ -1081,6 +1124,13 @@ func (x *UsageChallengeVote) GetFault() UsageChallengeFault {
 		return x.Fault
 	}
 	return UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED
+}
+
+func (x *UsageChallengeVote) GetDeviation() int64 {
+	if x != nil {
+		return x.Deviation
+	}
+	return 0
 }
 
 func (x *UsageChallengeVote) GetReason() UsageChallengeInconclusiveReason {
@@ -1618,15 +1668,16 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\tsignature\x18\x03 \x01(\fR\tsignature\"q\n" +
 	"\x11MsgUsageChallenge\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x129\n" +
-	"\x06reason\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x06reason\"\xcf\x02\n" +
+	"\x06reason\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x06reason\"\xe7\x02\n" +
 	"\x12UsageChallengeVote\x12\x1d\n" +
 	"\n" +
 	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x129\n" +
 	"\x06method\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeMethodR\x06method\x12<\n" +
 	"\aoutcome\x18\x03 \x01(\x0e2\".devshard.v1.UsageChallengeOutcomeR\aoutcome\x126\n" +
-	"\x05fault\x18\x04 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12E\n" +
+	"\x05fault\x18\x04 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12\x1c\n" +
+	"\tdeviation\x18\x05 \x01(\x03R\tdeviation\x12E\n" +
 	"\x06reason\x18\x06 \x01(\x0e2-.devshard.v1.UsageChallengeInconclusiveReasonR\x06reason\x12\x1c\n" +
-	"\tsignature\x18\a \x01(\fR\tsignatureJ\x04\b\x05\x10\x06\"\xbb\x01\n" +
+	"\tsignature\x18\a \x01(\fR\tsignature\"\xbb\x01\n" +
 	"\x18UsageChallengeRPCFailure\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x126\n" +
 	"\x04code\x18\x02 \x01(\x0e2\".devshard.v1.UsageChallengeRPCCodeR\x04code\x12)\n" +
@@ -1665,11 +1716,14 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\rTimeoutReason\x12\x1e\n" +
 	"\x1aTIMEOUT_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TIMEOUT_REASON_REFUSED\x10\x01\x12\x1c\n" +
-	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERROR*\x92\x01\n" +
+	"\x18TIMEOUT_REASON_EXECUTION\x10\x02\"\x04\b\x03\x10\x03*\x14TIMEOUT_REASON_ERROR*\x96\x02\n" +
 	"\x14UsageChallengeReason\x12&\n" +
 	"\"USAGE_CHALLENGE_REASON_UNSPECIFIED\x10\x00\x12)\n" +
 	"%USAGE_CHALLENGE_REASON_STREAM_UNBOUND\x10\x01\x12'\n" +
-	"#USAGE_CHALLENGE_REASON_EMPTY_STREAM\x10\x02*^\n" +
+	"#USAGE_CHALLENGE_REASON_EMPTY_STREAM\x10\x02\x12-\n" +
+	")USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES\x10\x03\x12,\n" +
+	"(USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES\x10\x04\x12%\n" +
+	"!USAGE_CHALLENGE_REASON_UNMEASURED\x10\x05*^\n" +
 	"\x14UsageChallengeMethod\x12&\n" +
 	"\"USAGE_CHALLENGE_METHOD_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aUSAGE_CHALLENGE_METHOD_CPU\x10\x01*\xee\x01\n" +
@@ -1678,19 +1732,28 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\x1dUSAGE_CHALLENGE_OUTCOME_VALID\x10\x01\x12%\n" +
 	"!USAGE_CHALLENGE_OUTCOME_VIOLATION\x10\x02\x121\n" +
 	"-USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER\x10\x03\x12/\n" +
-	"+USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD\x10\x04*\xe9\x01\n" +
+	"+USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD\x10\x04*\x93\x02\n" +
 	"\x13UsageChallengeFault\x12%\n" +
 	"!USAGE_CHALLENGE_FAULT_UNSPECIFIED\x10\x00\x12-\n" +
 	")USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE\x10\x01\x12'\n" +
 	"#USAGE_CHALLENGE_FAULT_HASH_MISMATCH\x10\x02\x12&\n" +
 	"\"USAGE_CHALLENGE_FAULT_EMPTY_STREAM\x10\x03\x12+\n" +
-	"'USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD\x10\x04*\xbe\x02\n" +
+	"'USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD\x10\x04\x12(\n" +
+	"$USAGE_CHALLENGE_FAULT_USAGE_INFLATED\x10\x05*\xd3\x05\n" +
 	" UsageChallengeInconclusiveReason\x123\n" +
 	"/USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED\x10\x00\x126\n" +
 	"2USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH\x10\x01\x12<\n" +
 	"8USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED\x10\x02\x127\n" +
 	"3USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED\x10\x03\x126\n" +
-	"2USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR\x10\x04*\x9c\x01\n" +
+	"2USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR\x10\x04\x121\n" +
+	"-USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER\x10\x05\x123\n" +
+	"/USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY\x10\x06\x12:\n" +
+	"6USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE\x10\a\x128\n" +
+	"4USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS\x10\b\x125\n" +
+	"1USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED\x10\t\x12?\n" +
+	";USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT\x10\n" +
+	"\x12=\n" +
+	"9USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE\x10\v*\x9c\x01\n" +
 	"\x15UsageChallengeRPCCode\x12(\n" +
 	"$USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED\x10\x00\x12-\n" +
 	")USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT\x10\x03\x12*\n" +

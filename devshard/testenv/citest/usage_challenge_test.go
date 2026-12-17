@@ -453,7 +453,7 @@ func (e usageTestEnv) requireUsageVoteSigner(t *testing.T, finish *types.MsgFini
 	payload, err := types.CanonicalSignedBytes(&types.UsageChallengeVoteContent{
 		EscrowId: e.escrow, InferenceId: finish.GetInferenceId(), VoterSlot: vote.GetVoterSlot(),
 		Method: vote.GetMethod(), Outcome: vote.GetOutcome(), Fault: vote.GetFault(),
-		Reason: vote.GetReason(), ResponseHash: finish.GetResponseHash(),
+		Deviation: vote.GetDeviation(), Reason: vote.GetReason(), ResponseHash: finish.GetResponseHash(),
 	})
 	require.NoError(t, err)
 	recovered, err := signing.NewSecp256k1Verifier().RecoverAddress(payload, vote.GetSignature())

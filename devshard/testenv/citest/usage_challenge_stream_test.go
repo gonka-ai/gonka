@@ -65,6 +65,7 @@ func (e usageTestEnv) cutStreamAndPay(t *testing.T) {
 	require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, events.assigned.GetOutcome())
 	require.Zero(t, events.assigned.GetFault())
 	require.Zero(t, events.assigned.GetReason())
+	require.Zero(t, events.assigned.GetDeviation())
 	verifier := e.requireUsageVoteSigner(t, events.finish, events.assigned)
 	require.Nil(t, events.batch)
 	require.Nil(t, events.validation)

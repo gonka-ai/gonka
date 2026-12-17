@@ -330,7 +330,7 @@ func requireUsageVoteSignature(t *testing.T, nonce uint64, record types.Inferenc
 	preimage, err := types.CanonicalSignedBytes(&types.UsageChallengeVoteContent{
 		EscrowId: defaultEscrowID, InferenceId: nonce, VoterSlot: vote.VoterSlot,
 		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault,
-		Reason: vote.Reason, ResponseHash: record.ResponseHash,
+		Deviation: vote.Deviation, Reason: vote.Reason, ResponseHash: record.ResponseHash,
 	})
 	require.NoError(t, err)
 	signer, err := signing.NewSecp256k1Verifier().RecoverAddress(preimage, vote.Signature)

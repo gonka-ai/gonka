@@ -90,6 +90,9 @@ enum UsageChallengeReason {
   USAGE_CHALLENGE_REASON_UNSPECIFIED = 0;
   USAGE_CHALLENGE_REASON_STREAM_UNBOUND = 1;
   USAGE_CHALLENGE_REASON_EMPTY_STREAM = 2;
+  USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES = 3;
+  USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES = 4;
+  USAGE_CHALLENGE_REASON_UNMEASURED = 5;
 }
 
 message MsgUsageChallenge {
@@ -118,6 +121,7 @@ enum UsageChallengeFault {
   USAGE_CHALLENGE_FAULT_HASH_MISMATCH = 2;
   USAGE_CHALLENGE_FAULT_EMPTY_STREAM = 3;
   USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD = 4;
+  USAGE_CHALLENGE_FAULT_USAGE_INFLATED = 5;
 }
 
 // UsageChallengeInconclusiveReason is why a verifier could not give a verdict.
@@ -131,6 +135,21 @@ enum UsageChallengeInconclusiveReason {
   USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED = 3;
   // The payload records an ML node error and the Finish claims no tokens.
   USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR = 4;
+  // No ML node of the verifier renders this model's prompts.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER = 5;
+  // No ML node was free to render before the check ran out of time.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY = 6;
+  // The verifier could not reach its node manager.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE = 7;
+  // The render route answered 403 or 404 without saying why.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS = 8;
+  // The render call failed or timed out.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED = 9;
+  // The answer contains a tool call whose generated arguments may have been partly withheld.
+  // The returned text cannot establish the output token count.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT = 10;
+  // The verifier could not read the model's token allowance from the chain.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE = 11;
 }
 
 // UsageChallengeVote carries the host signature over UsageChallengeVoteContent.
@@ -139,7 +158,8 @@ message UsageChallengeVote {
   UsageChallengeMethod method = 2;
   UsageChallengeOutcome outcome = 3;
   UsageChallengeFault fault = 4;
-  reserved 5;
+  // The claimed count minus the measured count, when applicable.
+  int64 deviation = 5;
   // Set only with an inconclusive outcome.
   UsageChallengeInconclusiveReason reason = 6;
   bytes signature = 7;

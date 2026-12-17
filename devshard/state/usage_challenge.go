@@ -329,23 +329,34 @@ func validUsageChallengeVoteShape(vote *types.UsageChallengeVote) bool {
 	}
 	switch vote.Outcome {
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID:
-		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED && vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
+		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED && vote.Deviation == 0 && vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION:
 		switch vote.Fault {
 		case types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD:
-			return vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
+			return vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED && vote.Deviation == 0
+		case types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED:
+			return vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED && vote.Deviation >= 0
 		}
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
-		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED &&
-			(vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH ||
-				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED)
+		switch vote.Reason {
+		case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED,
+			types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE:
+			return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED && vote.Deviation == 0
+		}
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD:
-		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED &&
+		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED && vote.Deviation == 0 &&
 			(vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED ||
-				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR)
+				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR ||
+				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT)
 	}
 	return false
 }
