@@ -32,7 +32,8 @@ const (
 	DefaultChatFrameJoin uint32 = 5
 	// DefaultChatFrameSignEvery is how many content tokens share one signature.
 	// Must match transport.DefaultChatFrameSignEvery. 61 preserves the old
-	// ~13-chunk cadence under Join=5 (1 + 12×5).
+	// ~13-chunk cadence under Join=5 (1 + 12×5). The escrow stores this token
+	// count; it is not a chunk count and is not scaled by Join.
 	DefaultChatFrameSignEvery uint32 = 61
 	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
 	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
@@ -113,8 +114,12 @@ type EscrowSessionFields struct {
 	RefusalTimeout            int64
 	ExecutionTimeout          int64
 	HeightsyncTimeoutClock    bool
-	ChatFrameJoin             uint32
-	ChatFrameSignEvery        uint32
+	// ChatFrameJoin is content tokens per gzip chunk after the first. Zero
+	// means the compiled default.
+	ChatFrameJoin uint32
+	// ChatFrameSignEvery is content tokens between signatures. Zero means the
+	// compiled default (61). Copied as tokens; not a chunk count.
+	ChatFrameSignEvery uint32
 }
 
 // ComputeVoteThreshold derives the slot-majority vote threshold from group
@@ -131,7 +136,8 @@ func ComputeVoteThreshold(groupSize int, factor uint32) uint32 {
 // compiled DefaultSessionConfig and overlaying any non-zero per-escrow values.
 //
 // Zero fields fall through to defaults so legacy escrows (no snapshot)
-// keep today's behavior.
+// keep today's behavior. ChatFrameSignEvery is copied as a content-token
+// count with no Join conversion.
 func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionConfig {
 	cfg := DefaultSessionConfig(groupSize)
 	if fields.TokenPrice > 0 {

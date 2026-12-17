@@ -180,8 +180,9 @@ type SessionConfig struct {
 	// ChatFrameJoin is how many content tokens share one gzip chunk after the
 	// first chunk. Frozen from the escrow at bind.
 	ChatFrameJoin uint32
-	// ChatFrameSignEvery is how many chunks share one signature. Frozen from
-	// the escrow at bind.
+	// ChatFrameSignEvery is how many content tokens share one signature.
+	// Frozen from the escrow at bind. The integer is a token count, not a
+	// chunk count: 61 is the old "every 13 chunks at Join 5" cadence.
 	ChatFrameSignEvery uint32
 }
 
