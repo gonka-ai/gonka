@@ -145,6 +145,38 @@ func (b *ChainBridge) GetValidationThreshold(epochID uint64, modelID string) (*b
 	}, nil
 }
 
+// GetTapeModel returns zero for each threshold missing from the epoch snapshot.
+func (b *ChainBridge) GetTapeModel(epochID uint64, modelID string) (flipRate, endGapLimit float64, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	snapshot, err := b.modelSnapshot(ctx, epochID, modelID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if d := snapshot.TapeFlipRate; d != nil {
+		flipRate = d.ToFloat()
+	}
+	if d := snapshot.TapeEndGapLimit; d != nil {
+		endGapLimit = d.ToFloat()
+	}
+	return flipRate, endGapLimit, nil
+}
+
+func (b *ChainBridge) modelSnapshot(ctx context.Context, epochID uint64, modelID string) (*inferencetypes.Model, error) {
+	resp, err := b.client.InferenceQueryClient().EpochGroupData(ctx,
+		&inferencetypes.QueryGetEpochGroupDataRequest{
+			EpochIndex: epochID,
+			ModelId:    modelID,
+		})
+	if err != nil {
+		return nil, fmt.Errorf("EpochGroupData epoch=%d model=%s: %w", epochID, modelID, err)
+	}
+	if resp == nil || resp.EpochGroupData.ModelSnapshot == nil {
+		return nil, fmt.Errorf("model snapshot not found for epoch %d model %s", epochID, modelID)
+	}
+	return resp.EpochGroupData.ModelSnapshot, nil
+}
+
 func (b *ChainBridge) VerifyWarmKey(warmAddress, validatorAddress string) (bool, error) {
 	key := warmCacheKey{host: validatorAddress, warm: warmAddress}
 	if cached, ok := b.warmCache.Load(key); ok {
