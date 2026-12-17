@@ -106,8 +106,7 @@ func TestPruneDevshardData_HostStatsDeleted(t *testing.T) {
 		EscrowCount: 1,
 	})
 
-	// Prune at epoch 5 -- two passes: first removes escrows, second marks complete and runs PostPruneEpoch
-	require.NoError(t, pruneDevshard(k, ctx, 5))
+	// Prune epoch 3 and its stats.
 	require.NoError(t, pruneDevshard(k, ctx, 5))
 
 	// Stats should be deleted
@@ -255,6 +254,51 @@ func TestPruneDevshardData_UnsettledDistributionUsesClaimRecipient(t *testing.T)
 	require.NoError(t, pruneDevshard(k, ctx, 5))
 }
 
+func TestPruningPreservesRecipientUntilEscrowEpochCompletes(t *testing.T) {
+	k, ctx, mock := keepertest.InferenceKeeperReturningMocks(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	host := sdk.AccAddress([]byte("host________________"))
+	recipient := sdk.AccAddress([]byte("recipient___________"))
+	const epoch = uint64(3)
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, epoch, recipient.String()))
+	slots := make([]string, keeper.DevshardGroupSize)
+	for i := range slots {
+		slots[i] = host.String()
+	}
+	escrow := &types.DevshardEscrow{Creator: host.String(), Amount: 8_000_000_000, Slots: slots, EpochIndex: epoch}
+	_, err := k.StoreDevshardEscrow(ctx, escrow, 1)
+	require.NoError(t, err)
+	amount, err := types.GetCoins(int64(escrow.Amount))
+	require.NoError(t, err)
+	mock.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(
+		gomock.Any(), types.ModuleName, recipient, amount, "devshard_escrow_unsettled_distribution",
+	).Return(nil)
+
+	// Both retention windows elapsed, but the escrow backlog hasn't drained.
+	// Run recipient cleanup first, just as it can run first in the rotation.
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	pruner := k.GetClaimRecipientPruner(params)
+	const current = int64(epoch + keeper.ClaimRecipientPruningThreshold)
+	require.NoError(t, pruner.Prune(ctx, k, current))
+	got, found, err := k.GetClaimRecipientForEpoch(ctx, host, epoch)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, recipient.String(), got)
+	state, err := k.PruningState.Get(ctx)
+	require.NoError(t, err)
+	require.Less(t, state.ClaimRecipientsPrunedEpoch, int64(epoch))
+
+	require.NoError(t, pruneDevshard(k, ctx, current))
+	require.NoError(t, pruner.Prune(ctx, k, current))
+	_, found, err = k.GetClaimRecipientForEpoch(ctx, host, epoch)
+	require.NoError(t, err)
+	require.False(t, found)
+	has, err := k.ClaimRecipientsByEpoch.Has(ctx, collections.Join(epoch, host))
+	require.NoError(t, err)
+	require.False(t, has)
+}
+
 func TestPruneDevshardData_TracksProgress(t *testing.T) {
 	k, ctx, mock := keepertest.InferenceKeeperReturningMocks(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
@@ -275,8 +319,6 @@ func TestPruneDevshardData_TracksProgress(t *testing.T) {
 	}
 
 	// Prune at epoch 4 -> should prune epochs 1 and 2
-	// First pass removes escrows, second pass marks epochs complete
-	require.NoError(t, pruneDevshard(k, ctx, 4))
 	require.NoError(t, pruneDevshard(k, ctx, 4))
 
 	st, err := k.PruningState.Get(ctx)
