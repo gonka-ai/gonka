@@ -36,6 +36,7 @@ type runReport struct {
 	events  []EventRecord
 	windows []requestWindowStats
 	poc     []pocWindowReport
+	money   map[string]moneyTable
 	ladder  ladderReport
 	latency runLatency
 	health  *harnessHealth
@@ -105,6 +106,10 @@ func loadRunReport(outputDir string) (runReport, error) {
 			} `json:"scope"`
 			ErrorRateAndLatency []requestWindowStats `json:"error-rate-and-latency"`
 			PoC                 []pocWindowReport    `json:"poc-load"`
+			PaidOutput          *moneyTable          `json:"paid-output-within-produced"`
+			GuiltyDisputes      *moneyTable          `json:"disputes-charge-only-the-guilty"`
+			Refunds             *moneyTable          `json:"dispute-refunds-once"`
+			ServedFinish        *moneyTable          `json:"served-request-has-finish"`
 		} `json:"tables"`
 		Health *harnessHealth `json:"harness_health"`
 	}
@@ -113,6 +118,17 @@ func loadRunReport(outputDir string) (runReport, error) {
 	}
 	run.windows, run.health = invariants.Tables.ErrorRateAndLatency, invariants.Health
 	run.poc = invariants.Tables.PoC
+	for name, detail := range map[string]*moneyTable{
+		paidOutputCheck: invariants.Tables.PaidOutput, guiltyDisputesCheck: invariants.Tables.GuiltyDisputes,
+		refundsOnceCheck: invariants.Tables.Refunds, servedFinishCheck: invariants.Tables.ServedFinish,
+	} {
+		if detail != nil {
+			if run.money == nil {
+				run.money = map[string]moneyTable{}
+			}
+			run.money[name] = *detail
+		}
+	}
 	run.invariantScope = invariants.Tables.Scope.Selected
 	if err := readReportArtifact(outputDir, runInputsFile, false, &run.inputs); err != nil {
 		return run, err
@@ -219,6 +235,7 @@ func (r runReport) render(runName string) string {
 	r.renderOverlaps(&out)
 	r.renderEndState(&out)
 	r.renderEveryCheck(&out)
+	r.renderMoneyEvidence(&out)
 	out.WriteString(RenderModelBreakdown(r.summary.ModelBreakdown))
 	return out.String()
 }

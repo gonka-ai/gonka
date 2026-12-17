@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -154,6 +155,45 @@ func devsharddBuildTags(path string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// requireMoneyBuildProtocol checks the linker stamps used by the devshardd Dockerfile without executing the host binary.
+func requireMoneyBuildProtocol(build *Build) error {
+	info, err := buildinfo.ReadFile(build.Devshardd)
+	if err != nil {
+		return fmt.Errorf("read build info of %s: %w", build.Devshardd, err)
+	}
+	return checkMoneyBuildStamps(build, info.Settings)
+}
+
+func checkMoneyBuildStamps(build *Build, settings []debug.BuildSetting) error {
+	const linkerFlagsSetting = "-ldflags"
+	const linkerStringFlag = "-X"
+	const protocolStamp = "main.Version"
+	const stateRootStamp = "devshard/types.buildStateRootProtocolVersion"
+	const binaryStamp = "main.BinaryVersion"
+	stamps := map[string]string{}
+	for _, setting := range settings {
+		if setting.Key != linkerFlagsSetting {
+			continue
+		}
+		flags := strings.Fields(setting.Value)
+		for index := 0; index+1 < len(flags); index++ {
+			if flags[index] != linkerStringFlag {
+				continue
+			}
+			name, value, found := strings.Cut(flags[index+1], "=")
+			if found {
+				stamps[name] = value
+			}
+		}
+	}
+	for _, expected := range []struct{ name, value string }{{protocolStamp, build.Protocol}, {stateRootStamp, build.Protocol}, {binaryStamp, build.BinaryVersion}} {
+		if stamps[expected.name] != expected.value {
+			return fmt.Errorf("build %s: devshardd linker stamp %s is %q, want %q", build.Name, expected.name, stamps[expected.name], expected.value)
+		}
+	}
+	return nil
 }
 
 func fileSHA256(path string) (string, error) {

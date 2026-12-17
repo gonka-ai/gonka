@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"devshard/testenv/mockchain/ledgerface"
@@ -52,16 +53,18 @@ type invariantEndState struct {
 	// PendingSettleFrom is when the pending poller turned from its schedule to settle polls after drain.
 	PendingSettleFrom time.Time `json:"pending_settle_from,omitzero"`
 	// LastLiveInferences is the last list the pending poller read for each escrow Inferences lacks, such as one settled and pruned before drain.
-	LastLiveInferences map[string]map[string]DebugInference `json:"last_live_inferences,omitempty"`
-	SettleTxs          []ledgerface.TxView                  `json:"settle_txs"`
-	Escrows            []ledgerface.EscrowView              `json:"escrows"`
-	ChainError         string                               `json:"chain_error,omitempty"`
-	Leases             []LeaseCount                         `json:"leases"`
-	LeasesError        string                               `json:"leases_error,omitempty"`
-	LeaseExcluded      map[string]string                    `json:"lease_excluded"`
-	EscrowMissing      []string                             `json:"escrow_missing"`
-	DidNotCompress     int                                  `json:"did_not_compress"`
-	PayloadFiles       map[string]PayloadFileStats          `json:"payload_files"`
+	LastLiveInferences    map[string]map[string]DebugInference `json:"last_live_inferences,omitempty"`
+	SettleTxs             []ledgerface.TxView                  `json:"settle_txs"`
+	Escrows               []ledgerface.EscrowView              `json:"escrows"`
+	ChainError            string                               `json:"chain_error,omitempty"`
+	Leases                []LeaseCount                         `json:"leases"`
+	LeasesError           string                               `json:"leases_error,omitempty"`
+	LeaseExcluded         map[string]string                    `json:"lease_excluded"`
+	EscrowMissing         []string                             `json:"escrow_missing"`
+	DidNotCompress        int                                  `json:"did_not_compress"`
+	PayloadFiles          map[string]PayloadFileStats          `json:"payload_files"`
+	MoneyEnumerationError string                               `json:"money_enumeration_error,omitempty"`
+	Money                 *moneyEnd                            `json:"money,omitempty"`
 }
 
 func writeRunInputs(dir string, inputs RunInputs) error {
@@ -107,6 +110,10 @@ func recheckRun(dir string, strictXFail bool, history string) ([]AssertionResult
 	var notes []string
 	if _, err := os.Stat(filepath.Join(dir, runInputsFile)); errors.Is(err, os.ErrNotExist) {
 		inputs, notes = legacyRunInputs(dir, scenario, summary)
+	} else if usesMoneyChecks(scenario) {
+		if err := readBoundedMoneyArtifact(dir, runInputsFile, moneyRunEvidenceLimit, &inputs); err != nil {
+			return nil, nil, err
+		}
 	} else if err := readReportArtifact(dir, runInputsFile, true, &inputs); err != nil {
 		return nil, nil, err
 	}
@@ -170,6 +177,20 @@ func evaluateRunInvariants(dir string, scenario Scenario, events []EventRecord, 
 	var err error
 	if in.Requests, err = readLadderRequests(filepath.Join(dir, "requests.jsonl")); err != nil {
 		return nil, fmt.Errorf("read requests.jsonl: %w", err)
+	}
+	if usesMoneyChecks(scenario) {
+		in.Money = end.Money
+		in.MoneyUnmatched = scenario.Assertions.Invariants.MoneyUnmatched
+		in.MoneyClientLeave = scenario.Workload.Request.ClientLeaveRatio > 0
+		if in.MoneyLog, err = readMoneyLog(filepath.Join(dir, "compose.log")); err != nil {
+			in.MoneyLogError = err.Error()
+		}
+		if err = readMoneyJournalArtifact(dir, &in.MLExecutions); err != nil {
+			in.MLExecutionError = err.Error()
+		}
+		if err = moneyEventProof(scenario, events); err != nil {
+			in.MLExecutionError = strings.TrimPrefix(in.MLExecutionError+"; "+err.Error(), "; ")
+		}
 	}
 	in.Accounting = readSamples[AccountingSnapshot](dir, "accounting-snapshots.jsonl")
 	in.Pending = readSamples[PendingSample](dir, "pending.jsonl")

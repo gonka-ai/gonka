@@ -20,9 +20,13 @@ type runTiming struct {
 // traffic duration; requests retain their own timeouts. Final collection stays
 // bounded independently so cancellation cannot discard partial results.
 func newRunTiming(parent context.Context, scenario Scenario) *runTiming {
+	diagnostics := max(5*time.Minute, scenario.DrainDuration()+2*time.Minute)
+	if observesDisputeClosure(scenario) {
+		diagnostics += scenario.DrainDuration()
+	}
 	return &runTiming{
 		parent:      parent,
-		diagnostics: max(5*time.Minute, scenario.DrainDuration()+2*time.Minute),
+		diagnostics: diagnostics,
 	}
 }
 

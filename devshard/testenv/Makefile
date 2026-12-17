@@ -228,6 +228,19 @@ citest-timeout-evidence: citest-images ## Refusal and execution timeouts against
 	$(MAKE) build-devshardd
 	$(CITEST_RPC_RUN) -run '^TestTimeoutEvidence$$' -count=1 -v -timeout 45m
 
+V7_BUILD := ../../build/v7.yaml
+
+.PHONY: build-v7
+build-v7: ## Build the v7 hosts, router and gateway, and write the manifest for BUILD=../../build/v7.yaml.
+	$(MAKE) -C ../.. devshardd-build DEVSHARD_VERSION=v7 DEVSHARD_BINARY_VERSION=0.2.18-v7-loadtest \
+		DEVSHARD_BUILD_TAGS='$(TESTENV_BUILD_TAGS)'
+	cp ../../build/devshardd ../../build/devshardd-v7
+	docker build -t local/versiond:v7 ../../versioned
+	docker build -t local/versiond-router:v7 -f ../../versiond-router/Dockerfile ../..
+	$(MAKE) -C ../cmd/gateway image GATEWAY_VERSION=v7 GATEWAY_IMAGE=local/gateway GATEWAY_STAGE_TAG=v7
+	@printf '%s\n' 'name: v7' 'protocol: v7' 'binary_version: 0.2.18-v7-loadtest' 'devshardd: devshardd-v7' \
+		'images: {versiond: "local/versiond:v7", versiond_router: "local/versiond-router:v7", gateway: "local/gateway:v7"}' > $(V7_BUILD)
+
 USAGE_CHALLENGE_TESTS ?= TestUsageChallenge TestUsageChallengeCutStream TestUsageChallengeSilentVerifiers \
 	TestUsageChallengeMLCloses TestUsageChallengeEpochBodyRetained TestUsageChallengeEpochPayloadNotFound
 

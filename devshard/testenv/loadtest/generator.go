@@ -38,6 +38,7 @@ type GeneratorConfig struct {
 
 type RequestResult struct {
 	RequestID         string        `json:"request_id"`
+	GatewayRequestID  string        `json:"gateway_request_id,omitempty"`
 	SampleIndex       *int          `json:"sample_index,omitempty"`
 	SampleFingerprint string        `json:"sample_fingerprint,omitempty"`
 	StartedAt         time.Time     `json:"started_at"`
@@ -409,7 +410,13 @@ func executeRequest(ctx context.Context, cfg GeneratorConfig, index uint64) (res
 		return result
 	}
 	defer resp.Body.Close()
+	result.GatewayRequestID = resp.Header.Get("X-Request-Id")
 	result.Status = resp.StatusCode
+	if spec.Stream && resp.StatusCode == http.StatusOK && leaveClient(cfg.Scenario, index) {
+		result.ErrorCategory = "client_left"
+		result.Outcome = "error"
+		return result
+	}
 	if cfg.HTTPStatusOnly && resp.StatusCode == cfg.Scenario.Assertions.Requests.HTTPStatus {
 		// Consume the body for latency/connection reuse, but a truncated body does
 		// not change a successful HTTP-status-only assertion.
@@ -461,6 +468,15 @@ func executeRequest(ctx context.Context, cfg GeneratorConfig, index uint64) (res
 	}
 	result.Outcome = cfg.Scenario.Assertions.Requests.TerminalOutcome
 	return result
+}
+
+func leaveClient(s Scenario, index uint64) bool {
+	rate := s.Workload.Request.ClientLeaveRatio
+	if rate == 0 {
+		return false
+	}
+	random := rand.New(rand.NewPCG(uint64(s.Seed), index))
+	return random.Float64() < rate
 }
 
 func transportErrorCategory(err error) string {
