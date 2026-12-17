@@ -122,6 +122,8 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 		HeightsyncTimeoutClock:    types.DevshardHeightsyncTimeoutClockForCreate(ep),
 		MainnetAnchorHeight:       ctx.BlockHeight(),
 		MainnetAnchorHash:         append([]byte(nil), seed...),
+		ChatFrameJoin:             types.DevshardChatFrameJoinForCreate(ep),
+		ChatFrameSignEvery:        types.DevshardChatFrameSignEveryForCreate(ep),
 	}
 
 	id, err := k.StoreDevshardEscrow(goCtx, escrow, nextID)
