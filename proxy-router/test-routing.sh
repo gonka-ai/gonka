@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# OUTDATED: delete or update
 
 set -Eeuo pipefail
 

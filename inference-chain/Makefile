@@ -166,12 +166,12 @@ build-docker:
 	$(eval GOOS=$(DOCKER_GOOS))
 	$(eval GOARCH=$(DOCKER_GOARCH))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/inferenced:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/inferenced:$(VERSION))
 	$(eval GENESIS_OVERRIDES_FILE=$(GENESIS_OVERRIDES_FILE))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
     	echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/inferenced:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 
@@ -180,13 +180,13 @@ clean-state:
 
 docker-push:
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/inferenced:$(VERSION)
+	@docker push ghcr.io/gonka-ai/inferenced:$(VERSION)
 
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		@echo "Setting latest tag..."; \
-		@docker tag ghcr.io/product-science/inferenced:$(VERSION) ghcr.io/product-science/inferenced:latest; \
+		@docker tag ghcr.io/gonka-ai/inferenced:$(VERSION) ghcr.io/gonka-ai/inferenced:latest; \
 		@echo "Pushing latest tag to GitHub Container Registry"; \
-		@docker push ghcr.io/product-science/inferenced:latest; \
+		@docker push ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 build-for-upgrade:

@@ -68,21 +68,21 @@ e2e-report:
 build-docker:
 	$(eval PLATFORM=$(DOCKER_PLATFORM))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/versiond:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/versiond:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/versiond:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/versiond:latest; \
 	fi
 
 docker-push:
 	@echo "--> pushing versiond docker image"
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/versiond:$(VERSION)
+	@docker push ghcr.io/gonka-ai/versiond:$(VERSION)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag ghcr.io/product-science/versiond:$(VERSION) ghcr.io/product-science/versiond:latest; \
-		docker push ghcr.io/product-science/versiond:latest; \
+		docker tag ghcr.io/gonka-ai/versiond:$(VERSION) ghcr.io/gonka-ai/versiond:latest; \
+		docker push ghcr.io/gonka-ai/versiond:latest; \
 	fi
 
 release: build-docker
