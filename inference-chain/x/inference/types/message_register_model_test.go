@@ -85,3 +85,22 @@ func TestMsgRegisterModel_ValidateBasic(t *testing.T) {
 		})
 	}
 }
+
+func TestMsgRegisterModel_ValidateBasicUsageAllowance(t *testing.T) {
+	msg := MsgRegisterModel{
+		Authority:  sample.AccAddress(),
+		ProposedBy: sample.AccAddress(),
+		Id:         "model",
+	}
+	t.Run("accepts_omitted_allowance", func(t *testing.T) {
+		require.NoError(t, msg.ValidateBasic())
+	})
+	t.Run("accepts_positive_service_tokens", func(t *testing.T) {
+		msg.UsageAllowance = &UsageAllowance{ServiceTokens: 1}
+		require.NoError(t, msg.ValidateBasic())
+	})
+	t.Run("rejects_zero_service_tokens", func(t *testing.T) {
+		msg.UsageAllowance = &UsageAllowance{PromptTemplate: 64}
+		require.ErrorIs(t, msg.ValidateBasic(), sdkerrors.ErrInvalidRequest)
+	})
+}

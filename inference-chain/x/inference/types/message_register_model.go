@@ -38,5 +38,5 @@ func (msg *MsgRegisterModel) ValidateBasic() error {
 	if d := msg.TapeEndGapLimit; d != nil && d.Value < 0 {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "tape_end_gap_limit must not be negative")
 	}
-	return nil
+	return msg.UsageAllowance.Validate()
 }

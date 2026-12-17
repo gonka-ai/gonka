@@ -50,6 +50,9 @@ func (gs GenesisState) Validate() error {
 		if err := gs.ModelList[i].ValidationThreshold.Validate(); err != nil {
 			return fmt.Errorf("model_list[%d].validation_threshold: %w", i, err)
 		}
+		if err := gs.ModelList[i].UsageAllowance.Validate(); err != nil {
+			return fmt.Errorf("model_list[%d].usage_allowance: %w", i, err)
+		}
 	}
 	versions := gs.DevshardApprovedVersions
 	fromParams := len(versions) == 0 && gs.Params.DevshardEscrowParams != nil
