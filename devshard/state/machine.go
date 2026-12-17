@@ -1478,7 +1478,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return types.ErrInsufficientBalance
 	}
 	if sm.state.Fees > ^uint64(0)-sm.state.Config.FeePerNonce {
-		return fmt.Errorf("inference fee overflow")
+		return fmt.Errorf("inference fee overflow: %w", types.ErrCostOverflow)
 	}
 	sm.state.Balance -= reservedCost + sm.state.Config.FeePerNonce
 	sm.state.Fees += sm.state.Config.FeePerNonce
@@ -1511,7 +1511,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	hs := sm.hostStatsForWriteLocked(executorSlot)
 	next, ok := safeAdd(hs.Assigned, 1)
 	if !ok {
-		return fmt.Errorf("assigned inference count overflow for slot %d", executorSlot)
+		return fmt.Errorf("assigned inference count overflow for slot %d: %w", executorSlot, types.ErrCostOverflow)
 	}
 	hs.Assigned = next
 	logging.Debug("inference -> pending", "subsystem", "state",

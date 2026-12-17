@@ -244,15 +244,20 @@ func TestInferenceAccounting_RejectedStartDoesNotCharge(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Seed assignment and fee totals at their last representable values and at overflow boundaries.
+//  2. Apply a Start through strict and best-effort paths, checking the typed overflow error and its context.
+//  3. Verify failures preserve the complete state and root, while valid boundary values commit once.
 func TestInferenceAccounting_ArithmeticLimits(t *testing.T) {
 	cases := []struct {
 		name           string
 		assigned, fees uint64
 		overflow       bool
+		wantContext    string
 	}{
-		{name: "assignment overflow", assigned: math.MaxUint64, overflow: true},
+		{name: "assignment overflow", assigned: math.MaxUint64, overflow: true, wantContext: "assigned inference count overflow for slot 1"},
 		{name: "last representable assignment", assigned: math.MaxUint64 - 1},
-		{name: "fee addition overflow", fees: math.MaxUint64 - 6, overflow: true},
+		{name: "fee addition overflow", fees: math.MaxUint64 - 6, overflow: true, wantContext: "inference fee overflow"},
 		{name: "last representable fee total", fees: math.MaxUint64 - 7},
 	}
 	for _, bestEffort := range []bool{false, true} {
@@ -280,7 +285,8 @@ func TestInferenceAccounting_ArithmeticLimits(t *testing.T) {
 						_, applyErr = sm.ApplyDiff(testutil.SignDiff(t, user, "escrow-1", 1, txs))
 					}
 					if tc.overflow {
-						require.ErrorContains(t, applyErr, "overflow")
+						require.ErrorIs(t, applyErr, types.ErrCostOverflow)
+						require.ErrorContains(t, applyErr, tc.wantContext)
 						require.Equal(t, before, sm.SnapshotState(), "overflow must roll back even the token reservation")
 						afterRoot, err := sm.ComputeStateRoot()
 						require.NoError(t, err)
