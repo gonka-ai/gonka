@@ -68,6 +68,8 @@ Not every nonce carries an inference. The session composes a diff with no `Start
 
 `service_fee` remains zero for API compatibility; `inference_fee` reports the fee for applied Starts per slot. The ledger stores the first finalize nonce so reopening it keeps later service rounds classified as `finalize`, including when the original finalize event was lost.
 
+`inference_fee_overflow: true` means the fee cannot be represented as uint64 and `inference_fee` is omitted. Multiplication is checked for each slot, and addition is checked when slots, escrows and participant records are aggregated. An overflow in any contributing row makes the containing participant and epoch totals unavailable too; adding more rows never produces a partial numeric total. The flag is omitted for representable fees, including zero Starts. Fees and overflow flags are derived on read, so correcting the observed inputs clears the flag without a schema change.
+
 ## The surface
 
 `DEVSHARD_STATS_ENABLED` builds the ledger, and the ledger serves itself only as JSON on its own port, `DEVSHARD_STATS_PORT` (9091 by default, on every interface, because the compose file publishes it from inside the container). Its replies are whole documents, not streams, so the listener sets absolute timeouts: 10 s to read a request, 60 s to build and write a reply, 120 s for an idle kept-alive connection. Nothing of it reaches Prometheus: a gauge aggregated from the ledger would walk every nonce it holds under the book's lock on every scrape.

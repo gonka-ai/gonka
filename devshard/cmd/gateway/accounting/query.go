@@ -3,6 +3,7 @@ package accounting
 import (
 	"cmp"
 	"maps"
+	"math/bits"
 	"slices"
 	"strings"
 )
@@ -334,7 +335,11 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 			slot.RequiredValidations, slot.CompletedValidations = stats.RequiredValidations, stats.CompletedValidations
 		}
 		slot.AssignedInferences = e.hostStats[slotID].Assigned
-		slot.InferenceFee = slot.AssignedInferences * e.feePerNonce
+		high, inferenceFee := bits.Mul64(slot.AssignedInferences, e.feePerNonce)
+		slot.InferenceFeeOverflow = high != 0
+		if !slot.InferenceFeeOverflow {
+			slot.InferenceFee = inferenceFee
+		}
 
 		accounted := aggregate.counted + slot.Pending + slot.InFlight + serviceBySlot[slotID].total()
 		if accounted > slot.Assigned {

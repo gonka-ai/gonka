@@ -1,9 +1,12 @@
 package accounting
 
+import "math/bits"
+
 // The three levels are the same shape, so each is the sum of the rows below it. See README.md.
 type nonceTotals struct {
 	AssignedInferences    uint64                    `json:"assigned_inferences,omitempty"`
 	InferenceFee          uint64                    `json:"inference_fee,omitempty"`
+	InferenceFeeOverflow  bool                      `json:"inference_fee_overflow,omitempty"`
 	Assigned              uint64                    `json:"assigned_nonces"`
 	Dispositions          map[Disposition]uint64    `json:"dispositions"`
 	ChainMissed           uint32                    `json:"protocol_misses"`
@@ -33,7 +36,13 @@ type nonceTotals struct {
 func (t *nonceTotals) add(other nonceTotals) {
 	t.Assigned += other.Assigned
 	t.AssignedInferences += other.AssignedInferences
-	t.InferenceFee += other.InferenceFee
+	inferenceFee, carry := bits.Add64(t.InferenceFee, other.InferenceFee, 0)
+	t.InferenceFeeOverflow = t.InferenceFeeOverflow || other.InferenceFeeOverflow || carry != 0
+	if t.InferenceFeeOverflow {
+		t.InferenceFee = 0
+	} else {
+		t.InferenceFee = inferenceFee
+	}
 	t.ChainCost += other.ChainCost
 	t.ReservedCost += other.ReservedCost
 	t.ActualCost += other.ActualCost
