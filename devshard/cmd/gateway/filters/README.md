@@ -48,11 +48,13 @@ Everything a client sends is normalised here before it reaches a host, and every
 
 Step 8 has to sit where it does: `StagePostLimits` caps `top_logprobs`, so after it the document says the width that goes on the wire, not the one the client asked for.
 
+The stop-token vocabulary check runs between steps 4 and 5. The [collection rules](#parameter-rules) describe when the gateway drops or rejects token controls.
+
 ### Registration order is semantics
 
 Rules run in `parameterTable` order, so where a row sits is behaviour rather than style:
 
-- `logit_bias`'s key check runs before its value and size rules.
+- `logit_bias` runs its collection rules in `StagePostLimits`. `bad_words` runs its collection rules in `StagePreValidation`.
 - `min_tokens` runs before `tools`, so a malformed value is rejected before `validTools` drops it for a `"required"` choice.
 - `tools` runs before `tool_choice`, because `validTools` coerces a `"required"` choice and can delete both fields outright.
 - `parallel_tool_calls` runs after `tools`, because its own rule drops the field whenever `tools` did not survive that row — a plain `Has("tools")` check on whatever `validTools` left behind.
@@ -78,7 +80,7 @@ Four bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw b
 
 The same pass is where the request record's `nodes` and `max_members` come from (`docs/observability.md`, "The request record"): `nodes` is the count `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest container, so an empty container has none and a bracket-less stray outside any container is not counted. `messages` and `tools` are the lengths of those two arrays as the client sent them, read after `extra_body` is unwrapped and before any message is normalised or any tool validated, so a request a later rule rejects still reports them. `NormalizeRequest` returns the four as `Result.Shape` when it rejects too: a structural bound reports the counts at the moment it fired, and a count not reached is zero.
 
-`MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
+`MaxContainerMembers` is twice the 32,768-message limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
 ## Which JSON decoder, and why
 
@@ -110,8 +112,8 @@ Collection rules:
 
 - `validListLength` bounds an array's length and, optionally, the length of its string elements. `messages` is capped at 32768 entries, `stop` at 16 entries of 256 bytes, `bad_words` at 64 entries of 128 bytes.
 - `requireStringElements` rejects the first non-string element, reported as `<param>[<index>]`.
-- `dropBlankStringListElements` removes whitespace-only strings from `bad_words` and drops the field when nothing survives.
-- `validFloatMap` rejects `logit_bias` outright past 1024 raw entries, then drops individual entries outside `[-100, 100]` or non-finite, and drops the field once none survive.
+- For `bad_words`, the gateway checks element types, runs `dropBlankStringListElements`, checks the remaining length bounds, then calls `rejectTokenBan`. The drop rule removes whitespace-only strings and drops the field if none remain. The rejection rule returns HTTP 400 for a remaining non-null value and links to [token bans](../../../../docs/chat-api/troubleshooting.md#reject-token-bans).
+- For `logit_bias`, the gateway calls `requireTokenIDKeys` first. Then `rejectNonEmptyLogitBias` drops an empty object or returns HTTP 400 for any other non-null value. The policy refusal links to [token bias](../../../../docs/chat-api/troubleshooting.md#reject-logit-bias).
 - `requireTokenIDKeys` rejects a `logit_bias` key that is not a non-negative 32-bit integer. The lexicographically first offender is reported, so the message is stable across map iteration order.
 - `validMetadata` enforces the OpenAI-compatible contract: an object, at most 16 keys, keys up to 64 bytes, string values up to 512 bytes.
 - `validStreamOptions` strips the field entirely unless `stream` is exactly `true`, then keeps only `include_usage` and drops the field when nothing survives.

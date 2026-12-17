@@ -74,10 +74,6 @@ const (
 
 	logprobsWidthCap = uint64(completionapi.ForcedTopLogprobs)
 
-	logitBiasMinValue   = -100
-	logitBiasMaxValue   = 100
-	logitBiasMaxEntries = 1024
-
 	metadataMaxKeys     = 16
 	metadataMaxKeyLen   = 64
 	metadataMaxValueLen = 512
@@ -114,7 +110,7 @@ var (
 		}},
 		{Name: "logit_bias", Rules: []StagedRule{
 			{Stage: StagePostLimits, Apply: requireTokenIDKeys()},
-			{Stage: StagePostLimits, Apply: validFloatMap(logitBiasMinValue, logitBiasMaxValue, logitBiasMaxEntries)},
+			{Stage: StagePostLimits, Apply: rejectNonEmptyLogitBias()},
 		}},
 		spec("skip_special_tokens", StagePreValidation, requireBool()),
 		spec("detokenize", StagePreValidation, requireBool()),
@@ -143,6 +139,7 @@ var (
 			{Stage: StagePreValidation, Apply: requireStringElements()},
 			{Stage: StagePreValidation, Apply: dropBlankStringListElements()},
 			{Stage: StagePreValidation, Apply: validListLength(badWordsMaxEntries, badWordsMaxEntryLen)},
+			{Stage: StagePreValidation, Apply: rejectTokenBan()},
 		}},
 		spec("metadata", StagePreValidation, validMetadata(metadataMaxKeys, metadataMaxKeyLen, metadataMaxValueLen)),
 		spec("stream_options", StagePreValidation, validStreamOptions()),

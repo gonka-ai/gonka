@@ -1,6 +1,5 @@
 {
-  "status": "ok",
-  "body_base64": "eyJiYWRfd29yZHMiOlsia2VlcCJdLCJtYXhfdG9rZW5zIjozMDcyLCJtZXNzYWdlcyI6W3siY29udGVudCI6ImhpIiwicm9sZSI6InVzZXIifV0sInJldHVybl90b2tlbl9pZHMiOnRydWUsInN0cmVhbSI6dHJ1ZSwic3RyZWFtX29wdGlvbnMiOnsiaW5jbHVkZV91c2FnZSI6dHJ1ZX19",
-  "http_status": 0,
-  "message": ""
+  "status": "rejected",
+  "http_status": 400,
+  "message": "bad_words: banning tokens is not supported by the Gonka network because bans can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-token-bans)"
 }

@@ -3,8 +3,6 @@ package filters
 import (
 	"strconv"
 	"strings"
-
-	"devshard"
 )
 
 // streamOptionsWhitelist is the only stream_options sub-field forwarded upstream.
@@ -82,6 +80,34 @@ func dropBlankStringListElements() RuleFunc {
 	}
 }
 
+const tokenBanMessage = "banning tokens is not supported by the Gonka network because bans can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-token-bans)"
+const logitBiasMessage = "biasing tokens is not supported by the Gonka network because a bias can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-logit-bias)"
+
+func rejectTokenBan() RuleFunc {
+	return func(ctx RuleContext) error {
+		value, exists := ctx.Document.Get(ctx.Param)
+		if !presentField(value, exists) {
+			return nil
+		}
+		return Reject("%s: %s", ctx.Param, tokenBanMessage)
+	}
+}
+
+func rejectNonEmptyLogitBias() RuleFunc {
+	return func(ctx RuleContext) error {
+		value, exists := ctx.Document.Get(ctx.Param)
+		if !presentField(value, exists) {
+			return nil
+		}
+		biases, isObject := value.(map[string]any)
+		if !isObject || len(biases) != 0 {
+			return Reject("%s: %s", ctx.Param, logitBiasMessage)
+		}
+		ctx.Document.Delete(ctx.Param)
+		return nil
+	}
+}
+
 // requireTokenIDKeys rejects the lexicographically first key that is not a non-negative token id (vLLM #16529).
 func requireTokenIDKeys() RuleFunc {
 	return func(ctx RuleContext) error {
@@ -101,34 +127,6 @@ func requireTokenIDKeys() RuleFunc {
 		if found {
 			return Reject("%s: key invalid: %q is not a non-negative integer token id", ctx.Param, invalidKey)
 		}
-		return nil
-	}
-}
-
-// validFloatMap rejects past maxEntries, drops out-of-range or non-finite entries, and drops an emptied field.
-func validFloatMap(min, max float64, maxEntries int) RuleFunc {
-	return func(ctx RuleContext) error {
-		object, ok := ctx.Document.Object(ctx.Param)
-		if !ok {
-			return nil
-		}
-		if maxEntries > 0 && len(object) > maxEntries {
-			return Reject("%s: map size %d exceeds limit %d", ctx.Param, len(object), maxEntries)
-		}
-		for key, value := range object {
-			number, ok := devshard.JSONNumericFloat64(value)
-			if !ok {
-				continue
-			}
-			if nonFinite(number) || number < min || number > max {
-				delete(object, key)
-			}
-		}
-		if len(object) == 0 {
-			ctx.Document.Delete(ctx.Param)
-			return nil
-		}
-		ctx.Document.Set(ctx.Param, object)
 		return nil
 	}
 }

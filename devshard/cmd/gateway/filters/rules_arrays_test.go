@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"devshard"
 )
 
 // Test flow:
@@ -157,82 +155,6 @@ func TestArraysDropBlankStringListElements(t *testing.T) {
 }
 
 // Test flow:
-//  1. Run table cases of `validFloatMap(-100, 100, 1024)` against a `logit_bias` body, varying values around the min and max range boundaries.
-//  2. For a case that drops the field, assert Has reports it dropped; otherwise assert Object matches the expected map via `JSONNumericFloat64`.
-//  3. Assert a map whose entry count exceeds the size cap is rejected, even when every entry is otherwise in range.
-//  4. Assert an absent field is a no-op.
-//  5. Assert a non-map value passes through untouched.
-func TestArraysValidFloatMap(t *testing.T) {
-	const param = "logit_bias"
-	tests := []struct {
-		name       string
-		body       string
-		wantDrop   bool
-		wantResult map[string]float64
-	}{
-		{"within range kept", `{"logit_bias":{"1":10}}`, false, map[string]float64{"1": 10}},
-		{"exactly at min boundary kept", `{"logit_bias":{"1":-100}}`, false, map[string]float64{"1": -100}},
-		{"exactly at max boundary kept", `{"logit_bias":{"1":100}}`, false, map[string]float64{"1": 100}},
-		{"below min dropped", `{"logit_bias":{"1":-101}}`, true, nil},
-		{"above max dropped", `{"logit_bias":{"1":1e30}}`, true, nil},
-		{"mixed entries: only in-range survive", `{"logit_bias":{"0":1e30,"1":10,"2":-101}}`, false, map[string]float64{"1": 10}},
-	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			document := parseTestDocument(t, testCase.body)
-			if err := validFloatMap(-100, 100, 1024)(RuleContext{Document: document, Param: param}); err != nil {
-				t.Fatalf("validFloatMap() = %v, want nil", err)
-			}
-			if testCase.wantDrop {
-				if document.Has(param) {
-					t.Errorf("Has(%s) = true, want dropped", param)
-				}
-				return
-			}
-			got, ok := document.Object(param)
-			if !ok {
-				t.Fatalf("Object(%s): missing, want %#v", param, testCase.wantResult)
-			}
-			if len(got) != len(testCase.wantResult) {
-				t.Fatalf("Object(%s) = %#v, want %#v", param, got, testCase.wantResult)
-			}
-			for key, wantValue := range testCase.wantResult {
-				gotValue, ok := devshard.JSONNumericFloat64(got[key])
-				if !ok || gotValue != wantValue {
-					t.Errorf("Object(%s)[%s] = %v, want %v", param, key, got[key], wantValue)
-				}
-			}
-		})
-	}
-	t.Run("map size cap rejects even all-valid entries", func(t *testing.T) {
-		document := parseTestDocument(t, `{"logit_bias":{"1":10,"2":20,"3":30}}`)
-		err := validFloatMap(-100, 100, 2)(RuleContext{Document: document, Param: param})
-		if err == nil {
-			t.Fatal("validFloatMap() = nil, want error")
-		}
-		wantErr := "logit_bias: map size 3 exceeds limit 2"
-		if err.Error() != wantErr {
-			t.Errorf("validFloatMap() error = %q, want %q", err.Error(), wantErr)
-		}
-	})
-	t.Run("absent is a no-op", func(t *testing.T) {
-		document := parseTestDocument(t, `{}`)
-		if err := validFloatMap(-100, 100, 1024)(RuleContext{Document: document, Param: param}); err != nil {
-			t.Fatalf("validFloatMap() = %v, want nil", err)
-		}
-	})
-	t.Run("non-map value passes through untouched", func(t *testing.T) {
-		document := parseTestDocument(t, `{"logit_bias":"nope"}`)
-		if err := validFloatMap(-100, 100, 1024)(RuleContext{Document: document, Param: param}); err != nil {
-			t.Fatalf("validFloatMap() = %v, want nil", err)
-		}
-		if got, _ := document.Get(param); got != "nope" {
-			t.Errorf("Get(%s) = %v, want unchanged", param, got)
-		}
-	})
-}
-
-// Test flow:
 //  1. Run table cases of `requireTokenIDKeys()` against a `logit_bias` body, varying valid token ids and invalid keys (negative, non-numeric, fractional, padded, hex, and one past the largest 32-bit id).
 //  2. Assert each case's error message matches, or is nil, and that an error carries ErrorStatus 400.
 //  3. Assert an absent field and a non-map value are both no-ops.
@@ -301,7 +223,7 @@ func TestArraysRequireTokenIDKeys(t *testing.T) {
 }
 
 // Test flow:
-//  1. Call NormalizeRequest with a `logit_bias` entry whose key is invalid and whose value is also out of range (so it would otherwise be dropped by validFloatMap).
+//  1. Call NormalizeRequest with a `logit_bias` entry whose key is invalid and whose value is also out of range.
 //  2. Assert normalization rejects the request with the bad-key error rather than silently dropping the value and passing.
 func TestArraysLogitBiasBadKeyRejectsDespiteDroppableValue(t *testing.T) {
 	result, err := NormalizeRequest([]byte(`{"model":"model-a","messages":[{"role":"user","content":"hi"}],"logit_bias":{"nope":1e30}}`), Options{

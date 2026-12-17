@@ -14,6 +14,8 @@ Every parameter that is stripped / rejected / normalized at the gateway is docum
 | 400 on `structured_outputs` with Kimi-K2.6 route | Moonshot API does not declare | [#reject-structured_outputs-kimi](#reject-structured_outputs-kimi) |
 | 400 on `enforced_tokens` | no validator written | [#reject-enforced_tokens](#reject-enforced_tokens) |
 | 400 on `allowed_token_ids` / `ignore_eos` / `use_beam_search` / `truncate_prompt_tokens` / `prompt_logprobs` | vLLM-native, safety/abuse risk | [#reject-vllm-internals](#reject-vllm-internals) |
+| 400 on `bad_words` with a non-blank entry | token bans can distort the output token count check | [#reject-token-bans](#reject-token-bans) |
+| 400 on a non-empty `logit_bias` | token bias can distort the output token count check | [#reject-logit-bias](#reject-logit-bias) |
 | Silent disappearance of a param | silent-strip allowlist | search by param name under [#silent-strips](#silent-strips) |
 | `thinking.type` value normalized | `adaptive` / `auto` resolved to `enabled` | see [Kimi overrides](kimi-k2.6.md#parameter-overrides) |
 | `tool_choice: "required"` becomes `"auto"` | network policy | [#coerce-tool-choice-required](#coerce-tool-choice-required) |
@@ -389,6 +391,7 @@ Every parameter that is stripped / rejected / normalized at the gateway is docum
 **What**: HTTP 400 on any of `allowed_token_ids`, `ignore_eos`, `use_beam_search`, `truncate_prompt_tokens`, `prompt_logprobs`.
 
 **Why**: These vLLM-native fields either pose safety or abuse risks or expose internal generation state: `allowed_token_ids` can constrain the output vocabulary in ways that bypass safety layers; `ignore_eos` lets a client request unbounded generation; `use_beam_search` is deprecated upstream; `truncate_prompt_tokens` could manipulate billing or quota accounting; `prompt_logprobs` leaks internal token-probability state. Conservative rejection is safer than partial support for any of these.
+Vocabulary constraints can change output tokenization. Prompt truncation also changes the input count a host can reproduce.
 
 **When to restore**: if a specific use case justifies one of these fields AND a validator with appropriate bounds is written.
 
@@ -482,6 +485,26 @@ Every parameter that is stripped / rejected / normalized at the gateway is docum
 **Why**: vLLM rejects these with type errors at the engine boundary, producing opaque upstream 400s. The gateway type-checks them up front against the OpenAI/vLLM wire schema [[OpenAI-1]](references.md#openai), [[vLLM-1]](references.md#vllm) so the client gets an immediate, field-named error instead of a backend round-trip.
 
 **Fix (client-side)**: send each field with its declared type — booleans for the flags, non-negative integers for `seed` / `min_tokens`, strings for `stop` / `bad_words` elements.
+
+---
+
+### #reject-token-bans
+
+**What**: The gateway returns HTTP 400 for `bad_words` with a non-blank entry. If the list passes type and length checks, the message starts with `bad_words: banning tokens is not supported by the Gonka network`. The gateway drops blank entries and omits the field if the list is empty.
+
+**Why**: A ban can make the model produce the same text with smaller tokens. When a host re-tokenizes that text for a usage check, the honest token count can look inflated. The gateway returns a refusal so the client knows the ban did not take effect.
+
+**Fix (client-side)**: Remove `bad_words`. To steer the model away from a word, say so in the prompt or filter the answer on the client.
+
+---
+
+### #reject-logit-bias
+
+**What**: The gateway returns HTTP 400 for a `logit_bias` object with any entry, regardless of its weight. If its keys are valid token IDs, the message starts with `logit_bias: biasing tokens is not supported by the Gonka network`. The gateway drops an empty object.
+
+**Why**: A negative weight can [ban a token](#reject-token-bans). A positive weight can favor tokens that represent fragments of a multibyte character. The model can generate fragments without emitting text for them, so an honest token count can look inflated when a host re-tokenizes the answer.
+
+**Fix (client-side)**: Remove `logit_bias`. Use the prompt to steer the answer, `stop` to end generation on a string, or `response_format` for a fixed format.
 
 ---
 

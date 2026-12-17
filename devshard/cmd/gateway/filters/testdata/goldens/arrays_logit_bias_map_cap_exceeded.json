@@ -1,5 +1,5 @@
 {
   "http_status": 400,
-  "message": "logit_bias: map size 1025 exceeds limit 1024",
+  "message": "logit_bias: biasing tokens is not supported by the Gonka network because a bias can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-logit-bias)",
   "status": "rejected"
 }

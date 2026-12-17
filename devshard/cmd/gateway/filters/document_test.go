@@ -230,23 +230,19 @@ func TestDocumentParseIgnoresCommasInsideStringsForMemberCount(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build an ordinary request with the largest containers the other rules allow: the most messages, logit_bias entries and tools the rules allow.
+//  1. Build an ordinary request with the largest containers the other rules allow: the most messages and tools the rules allow.
 //  2. Assert `MaxContainerMembers` is at least twice the message limit.
 //  3. Run the body through `ensureStructuralBounds` at the production limits and assert it is accepted, so the member limit leaves headroom over every legitimate container.
 func TestMemberLimitLeavesHeadroomOverTheLargestLegitimateContainers(t *testing.T) {
 	messages := make([]string, 0, messagesMaxEntries)
 	tools := make([]string, 0, defaultToolsMaxCount)
-	bias := make([]string, 0, logitBiasMaxEntries)
 	for range messagesMaxEntries {
 		messages = append(messages, `{"role":"user","content":"hi"}`)
 	}
 	for range defaultToolsMaxCount {
 		tools = append(tools, `{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}`)
 	}
-	for index := range logitBiasMaxEntries {
-		bias = append(bias, fmt.Sprintf(`"%d":1`, index))
-	}
-	body := `{"model":"m","messages":[` + strings.Join(messages, ",") + `],"tools":[` + strings.Join(tools, ",") + `],"logit_bias":{` + strings.Join(bias, ",") + `}}`
+	body := `{"model":"m","messages":[` + strings.Join(messages, ",") + `],"tools":[` + strings.Join(tools, ",") + `]}`
 	if MaxContainerMembers < 2*messagesMaxEntries {
 		t.Errorf("MaxContainerMembers = %d, want at least twice the %d-message limit", MaxContainerMembers, messagesMaxEntries)
 	}
