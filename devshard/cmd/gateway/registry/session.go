@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/scheduler"
@@ -107,36 +111,45 @@ func (h sessionHandle) Finalize(ctx context.Context) error {
 	return h.Session.Finalize(ctx)
 }
 
-type finalizeLock chan struct{}
+// finalizeLock keeps an escrow's finalize apart from its votes. Votes share it and run side by side. A finalize takes it whole, and while one waits no new vote gets in.
+type finalizeLock struct {
+	places *semaphore.Weighted
+	whole  *atomic.Bool
+}
 
-func newFinalizeLock() finalizeLock { return make(finalizeLock, 1) }
+const finalizeLockPlaces = math.MaxInt64
 
-func (l finalizeLock) Lock() { l <- struct{}{} }
+func newFinalizeLock() finalizeLock {
+	return finalizeLock{places: semaphore.NewWeighted(finalizeLockPlaces), whole: new(atomic.Bool)}
+}
+
+func (l finalizeLock) Lock() { _ = l.LockContext(context.Background()) }
 
 func (l finalizeLock) Unlock() {
-	select {
-	case <-l:
-	default:
+	if l.whole.CompareAndSwap(true, false) {
+		l.places.Release(finalizeLockPlaces)
 	}
 }
 
 func (l finalizeLock) TryLock() bool {
-	select {
-	case l <- struct{}{}:
-		return true
-	default:
+	if !l.places.TryAcquire(finalizeLockPlaces) {
 		return false
 	}
+	l.whole.Store(true)
+	return true
 }
 
 func (l finalizeLock) LockContext(ctx context.Context) error {
-	select {
-	case l <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := l.places.Acquire(ctx, finalizeLockPlaces); err != nil {
+		return err
 	}
+	l.whole.Store(true)
+	return nil
 }
+
+func (l finalizeLock) TryShare() bool { return l.places.TryAcquire(1) }
+
+func (l finalizeLock) Unshare() { l.places.Release(1) }
 
 func (h sessionHandle) Phase() types.SessionPhase        { return h.machine.Phase() }
 func (h sessionHandle) SnapshotState() types.EscrowState { return h.machine.SnapshotState() }

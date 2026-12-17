@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -60,4 +61,32 @@ func TestUnlockingAFreeFinalizeLockLeavesItUsable(t *testing.T) {
 
 	require.True(t, lock.TryLock())
 	require.False(t, lock.TryLock())
+}
+
+// Test flow:
+//  1. Two votes share the lock and a finalize starts to wait for it.
+//  2. Assert a third vote is refused while the finalize waits, so a steady run of votes cannot hold it off.
+//  3. End both votes. Assert the finalize gets the lock, refuses votes while it holds it, and lets them in again after.
+func TestAWaitingFinalizeLetsNoNewVoteIn(t *testing.T) {
+	lock := newFinalizeLock()
+	require.True(t, lock.TryShare())
+	require.True(t, lock.TryShare())
+	finalizing := make(chan error, 1)
+	go func() { finalizing <- lock.LockContext(context.Background()) }()
+
+	require.Eventually(t, func() bool {
+		if lock.TryShare() {
+			lock.Unshare()
+			return false
+		}
+		return true
+	}, 5*time.Second, time.Millisecond, "the waiting finalize keeps new votes out")
+	require.Empty(t, finalizing, "two votes still run")
+
+	lock.Unshare()
+	lock.Unshare()
+	require.NoError(t, <-finalizing)
+	require.False(t, lock.TryShare())
+	lock.Unlock()
+	require.True(t, lock.TryShare())
 }
