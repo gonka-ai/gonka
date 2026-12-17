@@ -397,6 +397,28 @@ func TestHost_DisabledAvailabilityRejectsCompletionButAllowsFinalize(t *testing.
 	require.Equal(t, uint64(1), resp.Nonce)
 }
 
+func TestHost_DisabledAvailabilityRejectsUsageChallengeWork(t *testing.T) {
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	creator := testutil.MustGenerateKey(t)
+	h := newTestHost(t, 1, hosts, creator, 10000, 10)
+	h.availability = devshard.NewAvailabilityTracker(false, 100, 7)
+	for _, tc := range []struct {
+		name string
+		tx   *types.DevshardTx
+	}{
+		{"opening", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{InferenceId: 1}}}},
+		{"answer", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{InferenceId: 1}}}},
+		{"batch", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diff := testutil.SignDiff(t, creator, "escrow-1", 1, []*types.DevshardTx{tc.tx})
+			_, err := h.HandleRequest(t.Context(), HostRequest{Diffs: []types.Diff{diff}})
+			require.ErrorIs(t, err, devshard.ErrRequestsDisabled)
+			require.Zero(t, h.SnapshotState().LatestNonce)
+		})
+	}
+}
+
 func TestHost_NonExecutorNoReceipt(t *testing.T) {
 	// 3 hosts. Inference 1: executor = slot 1. Host 0 is NOT executor.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}

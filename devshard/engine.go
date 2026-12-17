@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"devshard/types"
 )
 
 // ErrValidationAlreadyLeased is returned when a validation lease row already
@@ -145,6 +147,25 @@ type InferenceEngine interface {
 // Implemented by dapi using existing broker + completionapi.
 type ValidationEngine interface {
 	Validate(ctx context.Context, req ValidateRequest) (*ValidateResult, error)
+}
+
+// UsageChallengeEngine optionally checks the committed payload on the CPU.
+// An error leaves the check retryable.
+type UsageChallengeEngine interface {
+	CheckUsageChallenge(ctx context.Context, req ValidateRequest) (UsageChallengeResult, error)
+}
+
+// UsageChallengeEngineProvider exposes the capability through a validator wrapper.
+// It returns nil when the wrapped validator lacks the capability.
+type UsageChallengeEngineProvider interface {
+	UsageChallengeEngine() UsageChallengeEngine
+}
+
+type UsageChallengeResult struct {
+	Outcome   types.UsageChallengeOutcome
+	Fault     types.UsageChallengeFault
+	Deviation int64
+	Reason    types.UsageChallengeInconclusiveReason
 }
 
 // ValidationAvailability optionally lets schedulers avoid work without credits.
