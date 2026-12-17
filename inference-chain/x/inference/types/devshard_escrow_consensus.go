@@ -19,8 +19,8 @@ func DevshardChatFrameJoinForCreate(ep *DevshardEscrowParams) uint32 {
 }
 
 // DevshardChatFrameSignEveryForCreate returns the chat_frame_sign_every
-// snapshotted onto a DevshardEscrow at create. Governance zero falls back to
-// the compiled default.
+// snapshotted onto a DevshardEscrow at create. The value is a content-token
+// count, not a chunk count. Governance zero falls back to the compiled default.
 func DevshardChatFrameSignEveryForCreate(ep *DevshardEscrowParams) uint32 {
 	if ep == nil || ep.ChatFrameSignEvery == 0 {
 		return DefaultDevshardChatFrameSignEvery

@@ -2958,8 +2958,8 @@ type DevshardEscrowParams struct {
 	// chat_frame_join is how many content tokens share one gzip chunk after the
 	// first chunk. Snapshotted onto DevshardEscrow at create. 0 = compiled default.
 	ChatFrameJoin uint32 `protobuf:"varint,21,opt,name=chat_frame_join,json=chatFrameJoin,proto3" json:"chat_frame_join,omitempty"`
-	// chat_frame_sign_every is how many chunks share one signature. Snapshotted
-	// onto DevshardEscrow at create. 0 = compiled default.
+	// chat_frame_sign_every is how many content tokens share one signature.
+	// Snapshotted onto DevshardEscrow at create. 0 = compiled default (61).
 	ChatFrameSignEvery uint32 `protobuf:"varint,22,opt,name=chat_frame_sign_every,json=chatFrameSignEvery,proto3" json:"chat_frame_sign_every,omitempty"`
 }
 

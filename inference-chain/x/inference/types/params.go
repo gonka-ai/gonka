@@ -109,8 +109,10 @@ const (
 	DefaultDevshardValidationRate      uint32 = 1000
 	DefaultDevshardVoteThresholdFactor uint32 = 50
 	// Must match devshard/types.DefaultChatFrameJoin / SignEvery.
+	// SignEvery is content tokens between signatures. 61 is the old
+	// "every 13 chunks at Join 5" cadence (1 + 12×5), stored as tokens.
 	DefaultDevshardChatFrameJoin      uint32 = 5
-	DefaultDevshardChatFrameSignEvery uint32 = 13
+	DefaultDevshardChatFrameSignEvery uint32 = 61
 	// Caps must match devshard/transport MaxChatFrameJoin / SignEvery.
 	MaxDevshardChatFrameJoin      uint32 = 64
 	MaxDevshardChatFrameSignEvery uint32 = 4096

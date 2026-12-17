@@ -572,8 +572,8 @@ message DevshardEscrowParams {
   // chat_frame_join is how many content tokens share one gzip chunk after the
   // first chunk. Snapshotted onto DevshardEscrow at create. 0 = compiled default.
   uint32 chat_frame_join = 21;
-  // chat_frame_sign_every is how many chunks share one signature. Snapshotted
-  // onto DevshardEscrow at create. 0 = compiled default.
+  // chat_frame_sign_every is how many content tokens share one signature.
+  // Snapshotted onto DevshardEscrow at create. 0 = compiled default (61).
   uint32 chat_frame_sign_every = 22;
 }
 
