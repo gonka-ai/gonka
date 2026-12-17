@@ -49,6 +49,17 @@ func (v *usageChallengeRPCValidator) CheckUsageChallenge(context.Context, devsha
 //  1. Call verification before and after the opening reaches the host.
 //  2. Check admission and replay of the saved answer.
 func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
+	for _, reason := range []types.UsageChallengeReason{
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES,
+		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED,
+	} {
+		t.Run(reason.String(), func(t *testing.T) { verifyUsageChallengeRPCCatchUpAdmissionAndReplay(t, reason) })
+	}
+}
+
+func verifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T, reason types.UsageChallengeReason) {
 	const escrowID, version = "escrow-1", "v7"
 	const balance, epoch = 1_000_000, 1
 	owner := testutil.MustGenerateKey(t)
@@ -74,7 +85,7 @@ func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 	memory := storage.NewMemory()
 	require.NoError(t, memory.CreateSession(params))
 	ownerState := newState(memory)
-	diffs, id := usageChallengeOpenDiffs(t, ownerState, owner, signers)
+	diffs, id := usageChallengeOpenDiffs(t, ownerState, owner, signers, reason)
 	record, ok := ownerState.Inference(id)
 	require.True(t, ok)
 	require.Len(t, record.UsageChallengeQueue, 3)
@@ -155,6 +166,9 @@ func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 	closed, ok := firstState.Inference(id)
 	require.True(t, ok)
 	require.Equal(t, types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU, closed.UsageChallengeClosure)
+	require.Equal(t, reason, closed.UsageChallengeReason)
+	require.Equal(t, types.StatusFinished, closed.Status)
+	require.Equal(t, record.ActualCost, closed.ActualCost)
 	first.Close()
 	firstServer.Host().Close()
 	require.NoError(t, store.Close())
@@ -214,7 +228,7 @@ func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 	require.Zero(t, secondValidator.mlCalls.Load())
 }
 
-func usageChallengeOpenDiffs(t *testing.T, sm *state.StateMachine, owner *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer) ([]types.Diff, uint64) {
+func usageChallengeOpenDiffs(t *testing.T, sm *state.StateMachine, owner *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer, reason types.UsageChallengeReason) ([]types.Diff, uint64) {
 	t.Helper()
 	const escrowID, version = "escrow-1", "v7"
 	const height uint64 = 100
@@ -262,7 +276,7 @@ func usageChallengeOpenDiffs(t *testing.T, sm *state.StateMachine, owner *signin
 	finish.ProposerSig = testutil.SignProposerTx(t, executor, finish)
 	apply(&types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}})
 	apply(&types.DevshardTx{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{
-		InferenceId: id, Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
+		InferenceId: id, Reason: reason,
 	}}})
 	return diffs, id
 }

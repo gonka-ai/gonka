@@ -4,26 +4,55 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"syscall"
 
 	"common/completionapi"
 	commonvalidation "common/validation"
 	devshardpkg "devshard"
+	"devshard/logging"
 	"devshard/types"
 )
 
 // CheckUsageChallenge verifies the committed payload using the escrow epoch, including epoch zero. See devshard/docs/inference-lifecycle.md.
-func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.ValidateRequest) (devshardpkg.UsageChallengeResult, error) {
+func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.ValidateRequest) (result devshardpkg.UsageChallengeResult, err error) {
 	if err := ctx.Err(); err != nil {
 		return devshardpkg.UsageChallengeResult{}, err
 	}
+	var positions, renderInput, renderOutput uint64
+	defer func() {
+		if result.Outcome == 0 {
+			return
+		}
+		ratio := func(claim, counted uint64) float64 {
+			if counted == 0 {
+				return 0
+			}
+			return float64(claim) / float64(counted)
+		}
+		logging.InfoCtx(ctx, "checked inference usage", "subsystem", "inference",
+			"escrow_id", req.EscrowID, "inference_id", req.InferenceID, "model", req.Model,
+			"claimed_input", req.InputTokens, "claimed_output", req.OutputTokens, "positions", positions,
+			"rendered_input", renderInput, "rendered_output", renderOutput,
+			"ratio_input", ratio(req.InputTokens, renderInput), "ratio_output", ratio(req.OutputTokens, renderOutput),
+			"outcome", result.Outcome.String(), "fault", result.Fault.String(),
+			"inconclusive_reason", result.Reason.String(), "deviation", result.Deviation)
+	}()
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 	epochID := req.EpochID
-	_, response, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
-	if err != nil {
-		return v.usageChallengeFetchFailure(ctx, epochID, err)
+	payloads := req.Verified
+	if payloads == nil {
+		payloads = new(devshardpkg.VerifiedPayloads)
 	}
+	if payloads.Response == nil {
+		prompt, response, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
+		if err != nil {
+			return v.usageChallengeFetchFailure(ctx, epochID, err)
+		}
+		*payloads = devshardpkg.VerifiedPayloads{Prompt: prompt, Response: response}
+	}
+	prompt, response := payloads.Prompt, payloads.Response
 	if ctx.Err() == context.Canceled {
 		return devshardpkg.UsageChallengeResult{}, context.Canceled
 	}
@@ -46,8 +75,69 @@ func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.Val
 	if err != nil {
 		return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD), nil
 	}
-	if !hasChoiceZeroPositions(body) {
+	answer, err := summarizeUsageAnswer(body)
+	if ctx.Err() == context.Canceled {
+		return devshardpkg.UsageChallengeResult{}, context.Canceled
+	}
+	positions = answer.positions
+	if err != nil {
+		return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD), nil
+	}
+	if positions == 0 {
 		return usageChallengeViolation(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM), nil
+	}
+	if commonvalidation.TokenCountInflated(req.OutputTokens, positions) {
+		return inflatedUsageChallenge(req.OutputTokens, positions), nil
+	}
+	// A negative limit comes back as a huge uint64; like zero, it sets no bound here.
+	if limit, err := completionapi.EffectiveMaxTokens(prompt); err == nil && int64(limit) > 0 && req.OutputTokens > limit {
+		return inflatedUsageChallenge(req.OutputTokens, limit), nil
+	}
+	if answer.brokenEarlierCall() {
+		return inflatedUsageChallenge(req.OutputTokens, 0), nil
+	}
+	// The deadline keeps a verdict the body already proves and stops only the calls below.
+	if err := ctx.Err(); err != nil {
+		return devshardpkg.UsageChallengeResult{}, err
+	}
+	allowance, err := v.usageAllowance(ctx, epochID, req.Model)
+	if err != nil {
+		return devshardpkg.UsageChallengeResult{
+			Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
+			Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE,
+		}, err
+	}
+	plan, err := prepareUsageRender(prompt, answer, allowance)
+	if err != nil {
+		return usageRenderFailure(req.Model, err)
+	}
+	if plan.fullTurn != nil {
+		_, renderOutput, err = v.engine.renderUsage(ctx, req.Model, req.EscrowID, nil, plan.emptyTurn, plan.fullTurn)
+		if err != nil {
+			return usageRenderFailure(req.Model, err)
+		}
+		if req.OutputTokens-min(req.OutputTokens, answer.excludedPositions()) > plan.outputLimit(renderOutput) {
+			if len(answer.calls) == 0 {
+				return inflatedUsageChallenge(req.OutputTokens, renderOutput), nil
+			}
+			// A tool parser can drop an unfinished argument and still return a complete JSON object.
+			plan.cutToolArgument = true
+		}
+	}
+	if plan.prompt != nil {
+		renderInput, _, err = v.engine.renderUsage(ctx, req.Model, req.EscrowID, plan.prompt, nil, nil)
+		if err != nil {
+			return usageRenderFailure(req.Model, err)
+		}
+		if req.InputTokens > plan.inputLimit(renderInput) {
+			return inflatedUsageChallenge(req.InputTokens, renderInput), nil
+		}
+	}
+	if plan.cutToolArgument {
+		return devshardpkg.UsageChallengeResult{
+			Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD,
+			Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT,
+		}, nil
 	}
 	return devshardpkg.UsageChallengeResult{Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID}, nil
 }
@@ -76,8 +166,12 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 		}
 		return devshardpkg.UsageChallengeResult{}, ctxErr
 	}
+	verifierFailure := devshardpkg.UsageChallengeResult{
+		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
+		Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
+	}
 	if isLocalChallengeFetchFailure(err) {
-		return devshardpkg.UsageChallengeResult{}, fmt.Errorf("fetch challenge payloads: %w", err)
+		return verifierFailure, fmt.Errorf("fetch challenge payloads: %w", err)
 	}
 	reason, expired := classifyExecutorPayloadFailure(v.phase, epochID, err)
 	if expired {
@@ -87,7 +181,7 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 		}, nil
 	}
 	if reason == noExecutorPayloadFault {
-		return devshardpkg.UsageChallengeResult{}, fmt.Errorf("fetch challenge payloads: %w", err)
+		return verifierFailure, fmt.Errorf("fetch challenge payloads: %w", err)
 	}
 	switch {
 	case verificationFailed:
@@ -126,27 +220,10 @@ func usageChallengeViolation(fault types.UsageChallengeFault) devshardpkg.UsageC
 	}
 }
 
-func hasChoiceZeroPositions(response completionapi.CompletionResponse) bool {
-	switch body := response.(type) {
-	case *completionapi.JsonCompletionResponse:
-		return choiceZeroHasPositions(body.Resp.Choices)
-	case *completionapi.StreamedCompletionResponse:
-		for _, chunk := range body.Resp.Data {
-			if choiceZeroHasPositions(chunk.Choices) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func choiceZeroHasPositions(choices []completionapi.Choice) bool {
-	for _, choice := range choices {
-		if choice.Index == 0 && len(choice.Logprobs.Content) != 0 {
-			return true
-		}
-	}
-	return false
+func inflatedUsageChallenge(claim, counted uint64) devshardpkg.UsageChallengeResult {
+	result := usageChallengeViolation(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED)
+	result.Deviation = int64(min(claim-min(claim, counted), uint64(math.MaxInt64)))
+	return result
 }
 
 var _ devshardpkg.UsageChallengeEngine = (*Validator)(nil)

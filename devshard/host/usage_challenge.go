@@ -256,6 +256,8 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 		Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
 	}
 	cutoffResult := verifierFailure
+	// A busy ML node must not send the verifier back to an executor that already answered.
+	req.Verified = new(devshard.VerifiedPayloads)
 	for checkCtx.Err() == nil && h.VerifierNow().Before(cutoff) {
 		result, err := engine.CheckUsageChallenge(checkCtx, req)
 		if ctx.Err() != nil {
@@ -266,11 +268,18 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 			return result, nil
 		}
 		var retryError *devshard.UsageChallengeRetryError
-		if errors.As(err, &retryError) {
+		switch {
+		case errors.As(err, &retryError):
 			if retryError.CutoffResult.Outcome != types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED {
 				cutoffResult = retryError.CutoffResult
 			}
-		} else {
+		case result.Outcome == verifierFailure.Outcome && result.Reason != 0:
+			cutoffResult = verifierFailure
+			cutoffResult.Reason = result.Reason
+		case errors.Is(err, context.DeadlineExceeded) && cutoffResult.Outcome == verifierFailure.Outcome &&
+			cutoffResult.Reason != types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED:
+			// Preserve an established verifier reason if the next check simply reaches its deadline.
+		default:
 			cutoffResult = verifierFailure
 		}
 		remaining := cutoff.Sub(h.VerifierNow())

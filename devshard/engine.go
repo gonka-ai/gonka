@@ -151,6 +151,8 @@ type ValidationEngine interface {
 
 // UsageChallengeEngine optionally checks the committed payload on the CPU.
 // An error leaves the check retryable.
+// A verifier-inconclusive result returned with an error carries the reason to
+// sign if the retry window expires.
 type UsageChallengeEngine interface {
 	CheckUsageChallenge(ctx context.Context, req ValidateRequest) (UsageChallengeResult, error)
 }

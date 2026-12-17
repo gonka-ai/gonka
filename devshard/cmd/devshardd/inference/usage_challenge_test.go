@@ -56,18 +56,19 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 		phaseEpoch uint64
 		fetchErr   error
 		fault      types.UsageChallengeFault
+		retry      bool
 		mlReason   observability.Reason
 		expired    bool
 	}{
-		{name: "executor failure", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), executorErr), mlReason: observability.ReasonPayloadFetchErr},
-		{name: "executor did not answer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered), mlReason: observability.ReasonPayloadFetchErr},
+		{name: "executor failure", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), executorErr), retry: true, mlReason: observability.ReasonPayloadFetchErr},
+		{name: "executor did not answer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered), retry: true, mlReason: observability.ReasonPayloadFetchErr},
 		{name: "oversize", phaseEpoch: 10, fetchErr: commonvalidation.ErrPayloadTooLarge, fault: unavailable, mlReason: observability.ReasonPayloadTooLarge},
 		{name: "404 in same epoch", phaseEpoch: 10, fetchErr: commonvalidation.ErrPayloadGone, fault: unavailable, mlReason: observability.ReasonPayloadNotFound},
 		{name: "404 at next epoch", phaseEpoch: 11, fetchErr: commonvalidation.ErrPayloadGone, fault: unavailable, mlReason: observability.ReasonPayloadNotFound},
 		{name: "404 after retention", phaseEpoch: 12, fetchErr: commonvalidation.ErrPayloadGone, expired: true},
 		{name: "hash mismatch", phaseEpoch: 10, fetchErr: tagExecutorPayloadFault(commonvalidation.ErrHashMismatch), fault: mismatch, mlReason: observability.ReasonPayloadFetchErr},
 		{name: "429 before retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), ErrPayloadRateLimited)},
-		{name: "429 after retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), errors.Join(ErrPayloadRateLimited, errPayloadRateLimitRetried)), mlReason: observability.ReasonRateLimited},
+		{name: "429 after retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), errors.Join(ErrPayloadRateLimited, errPayloadRateLimitRetried)), retry: true, mlReason: observability.ReasonRateLimited},
 		{name: "local peer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerNotReady)},
 		{name: "local chain network", phaseEpoch: 10, fetchErr: localChainErr},
 		{name: "local socket network down", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), syscall.ENETDOWN), mlReason: observability.ReasonPayloadFetchErr},
@@ -87,9 +88,28 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD,
 						Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED,
 					}, got)
-				case testCase.fault == 0:
+				case testCase.retry:
 					require.ErrorIs(t, err, testCase.fetchErr)
 					require.Empty(t, got)
+					var retryError *devshardpkg.UsageChallengeRetryError
+					require.ErrorAs(t, err, &retryError)
+					want := devshardpkg.UsageChallengeResult{
+						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
+						Fault:   unavailable,
+					}
+					if !enabled {
+						want = devshardpkg.UsageChallengeResult{
+							Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
+							Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED,
+						}
+					}
+					require.Equal(t, want, retryError.CutoffResult)
+				case testCase.fault == 0:
+					require.ErrorIs(t, err, testCase.fetchErr)
+					require.Equal(t, devshardpkg.UsageChallengeResult{
+						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
+						Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
+					}, got)
 				case !enabled:
 					require.NoError(t, err)
 					require.Equal(t, devshardpkg.UsageChallengeResult{
@@ -148,7 +168,7 @@ func TestUsageChallengeChoiceZeroWithoutML(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			req := faultReq(10)
 			req.Model = "moonshotai/Kimi-K2.6"
-			req.OutputTokens = 5
+			req.OutputTokens = 4
 			fetch := func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 				return []byte(`{"messages":[]}`), []byte(testCase.body), nil
 			}
@@ -295,20 +315,36 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 	initializePayloadFetchGateBeforeSynctest()
 	setPayloadRateLimitRetryDelay(t, time.Millisecond, time.Millisecond)
 	const (
-		mismatch  = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH
-		malformed = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD
-		empty     = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM
+		mismatch    = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH
+		malformed   = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD
+		unavailable = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE
+		empty       = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM
+		inflated    = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED
 	)
+	defaultLimitBody := fmt.Sprintf(usageAllowanceTestAnswer, usageTestLogprobs(calculations.DefaultMaxTokens+1))
 	for _, testCase := range []struct {
 		name       string
 		body       string
+		prompt     string
 		mutate     func(*devshardpkg.ValidateRequest)
 		fault      types.UsageChallengeFault
+		deviation  int64
 		malformed  bool
 		badSig     bool
 		rateLimits int32
 	}{
 		{name: "signed nonempty payload"},
+		{name: "four unobserved positions", mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = 5 }, fault: inflated, deviation: 4},
+		{name: "claim equals explicit max tokens", prompt: `{"messages":[],"max_tokens":3}`, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = 3 }},
+		{name: "claim exceeds explicit max tokens by one", prompt: `{"messages":[],"max_tokens":3e0}`, fault: inflated, deviation: 1},
+		{name: "claim equals explicit max completion tokens", prompt: `{"messages":[],"max_completion_tokens":4}`},
+		{name: "claim exceeds explicit max completion tokens by one", prompt: `{"messages":[],"max_completion_tokens":3}`, fault: inflated, deviation: 1},
+		{name: "claim equals default max tokens", body: defaultLimitBody, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens }},
+		{name: "claim exceeds default max tokens by one", body: defaultLimitBody, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens + 1 }, fault: inflated, deviation: 1},
+		{name: "zero max tokens", body: defaultLimitBody, prompt: `{"messages":[],"max_tokens":0,"max_completion_tokens":3}`, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens + 1 }},
+		{name: "negative max tokens", body: defaultLimitBody, prompt: `{"messages":[],"max_tokens":-1,"max_completion_tokens":3}`, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens + 1 }},
+		{name: "zero max completion tokens", body: defaultLimitBody, prompt: `{"messages":[],"max_completion_tokens":0}`, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens + 1 }},
+		{name: "negative max completion tokens", body: defaultLimitBody, prompt: `{"messages":[],"max_completion_tokens":-1}`, mutate: func(req *devshardpkg.ValidateRequest) { req.OutputTokens = calculations.DefaultMaxTokens + 1 }},
 		{name: "signed stream has positions only in choice one", fault: empty, body: challengeStream(t, `{"choices":[{"index":1,"logprobs":{"content":[{"token":"other"}]}}]}`)},
 		{name: "signed stream has choice zero second", body: challengeStream(t, `{"choices":[{"index":1},{"index":0,"logprobs":{"content":[{"token":"own"}]}}]}`)},
 		{name: "prompt hash", fault: mismatch, mutate: func(req *devshardpkg.ValidateRequest) { req.PromptHash = nil }},
@@ -322,6 +358,9 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				prompt := []byte(`{"messages":[]}`)
+				if testCase.prompt != "" {
+					prompt = []byte(testCase.prompt)
+				}
 				body := []byte(`{"choices":[{"index":0,"logprobs":{"content":[{"token":"text"}]}}]}`)
 				if testCase.body != "" {
 					body = []byte(testCase.body)
@@ -332,7 +371,7 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 					hash := sha256.Sum256(body)
 					request.ResponseHash = hash[:]
 				}
-				request.EpochID, request.InferenceID, request.OutputTokens = 10, 42, 5
+				request.EpochID, request.InferenceID, request.OutputTokens = 10, 42, 4
 				request.EscrowID, request.ExecutorAddress = "escrow-1", "executor"
 				if testCase.mutate != nil {
 					testCase.mutate(&request)
@@ -398,10 +437,11 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 					return
 				}
 				require.Equal(t, devshardpkg.UsageChallengeResult{
-					Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
-					Fault:   testCase.fault,
-				}, got)
-				if testCase.fault == empty {
+					Outcome:   types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
+					Fault:     testCase.fault,
+					Deviation: testCase.deviation,
+				}, got, "signed claim violation must carry its measured deviation")
+				if testCase.fault == empty || testCase.deviation > 0 {
 					return
 				}
 				verdict, err := v.Validate(context.Background(), request)

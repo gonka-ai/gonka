@@ -324,6 +324,7 @@ func buildHostManager(
 		vocabularySizes,
 		cfg.VoteFalseOnFetchFailure,
 	)
+	validator.SetUsageAllowanceSource(chainBridge)
 	validator.SetPayloadRPC(chainRuntime.signer, transport.RPCEndpointsFromEnv())
 	closers.Add(validator.ClosePayloadClients)
 

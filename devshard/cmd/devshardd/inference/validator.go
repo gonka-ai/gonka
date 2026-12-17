@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/productscience/inference/x/inference/types"
+	"golang.org/x/sync/singleflight"
 )
 
 // leaseOps is satisfied by storage.LeaseStore; extracted as interface for testing.
@@ -53,6 +54,9 @@ type Validator struct {
 	thresholds              ValidationThresholdResolver
 	vocabularySizes         VocabularyResolver
 	voteFalseOnFetchFailure bool
+	usageAllowanceSource    UsageAllowanceSource
+	usageAllowances         sync.Map // thresholdCacheKey to types.UsageAllowance
+	usageAllowanceReads     singleflight.Group
 	payloadHTTPClient       *http.Client
 	payloadSigner           signing.Signer
 	rpcEndpoints            transport.EndpointSet
@@ -139,6 +143,8 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, observability.Classify(observability.ReasonPayloadFetchErr, observability.WhereRuntimeValidate, fmt.Errorf("fetch payloads from executor: %w", err))
 	}
 
+	// The signature covers the fetched payload; the replay uses the execution copy.
+	promptPayload = prepareExecutionPrompt(promptPayload)
 	if _, err := completionapi.ModifyRequestBodyWithLogprobsMode(promptPayload, int32(req.InferenceID), v.chainParams.LogprobsMode()); err != nil {
 		tagged := tagExecutorPayloadFault(err)
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, tagged, v.voteFalseOnFetchFailure); verdict != nil {

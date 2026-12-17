@@ -7,6 +7,7 @@ import (
 
 	"common/chain"
 	devshardpkg "devshard"
+	"devshard/types"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
@@ -119,6 +120,16 @@ func (b *GRPCBridge) GetHostInfo(address string) (*HostInfo, error) {
 		Address: resp.Participant.Address,
 		URL:     resp.Participant.InferenceUrl,
 	}, nil
+}
+
+// GetUsageAllowance reads the allowance pinned to the escrow's epoch and model.
+func (b *GRPCBridge) GetUsageAllowance(ctx context.Context, epochID uint64, modelID string) (types.UsageAllowance, error) {
+	if b == nil || b.client == nil {
+		return types.UsageAllowance{}, fmt.Errorf("grpc bridge: chain client is nil")
+	}
+	ctx, cancel := context.WithTimeout(ctx, hostInfoQueryTimeout)
+	defer cancel()
+	return QueryUsageAllowance(ctx, b.client.InferenceQueryClient(), epochID, modelID)
 }
 
 func (b *GRPCBridge) GetValidationThreshold(epochID uint64, modelID string) (*Decimal, error) {

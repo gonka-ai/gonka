@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -442,6 +443,125 @@ func TestVerifyUsageChallengeRetryAndReplyReserve(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, fixture.host.sm.SlotAddress(1), address)
 		})
+	})
+}
+
+func TestVerifyUsageChallengeSignsTheRenderFailureAfterRetry(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		reason      types.UsageChallengeInconclusiveReason
+		retryFailed bool
+	}{
+		{name: "busy recovers", reason: 6},
+		{name: "backend failure recovers", reason: 9},
+		{name: "busy expires", reason: 6, retryFailed: true},
+		{name: "unavailable expires", reason: 7, retryFailed: true},
+		{name: "ambiguous refusal expires", reason: 8, retryFailed: true},
+		{name: "backend failure expires", reason: 9, retryFailed: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const verifier = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER
+				base := time.Now()
+				cutoff := base.Add(2 * validationCooldown)
+				var elapsed atomic.Int64
+				var calls atomic.Int32
+				f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+					deadline, ok := ctx.Deadline()
+					if !ok || !deadline.Equal(cutoff) {
+						return devshard.UsageChallengeResult{}, errors.New("verifier lost its delivery reserve")
+					}
+					if calls.Add(1) == 1 {
+						return devshard.UsageChallengeResult{Outcome: verifier, Reason: tt.reason}, errors.New("temporary render failure")
+					}
+					if tt.retryFailed {
+						elapsed.Store(int64(2 * validationCooldown))
+						return devshard.UsageChallengeResult{}, context.DeadlineExceeded
+					}
+					return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+				})
+				f.host.answerNow = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+				waits := make(chan time.Duration, 2)
+				tick := make(chan time.Time, 1)
+				f.host.answerAfter = func(duration time.Duration) <-chan time.Time {
+					waits <- duration
+					return tick
+				}
+				ctx, cancel := context.WithDeadline(context.Background(), cutoff.Add(usageChallengeReplyReserve))
+				defer cancel()
+				reply := callUsageTestHost(f.host, ctx, 1)
+				require.Equal(t, validationCooldown, <-waits)
+				elapsed.Store(int64(validationCooldown))
+				tick <- base.Add(validationCooldown)
+				result := <-reply
+				require.NoError(t, result.err)
+				require.EqualValues(t, 2, calls.Load())
+				if tt.retryFailed {
+					require.Equal(t, verifier, result.vote.Outcome)
+					require.Equal(t, tt.reason, result.vote.Reason, "signed vote must retain the render failure at the cutoff")
+				} else {
+					require.Equal(t, usageTestValid, result.vote.Outcome)
+					require.Zero(t, result.vote.Reason)
+				}
+				_, err := f.host.sm.VerifyUsageChallengeVote(1, result.vote)
+				require.NoError(t, err)
+				replay, err := f.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+				require.NoError(t, err)
+				require.True(t, proto.Equal(result.vote, replay))
+				require.EqualValues(t, 2, calls.Load())
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. Observe an executor outage, then obtain the payload but find the ML node busy.
+//  2. Let the following attempt reach the cutoff with a wrapped deadline error.
+//  3. Check that the signed and stored vote reports the render failure.
+func TestVerifyUsageChallengeRenderFailureSupersedesAvailabilityRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const inferenceID = 1
+		const verifier = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER
+		const busy = types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY
+		cutoff := time.Now().Add(3 * validationCooldown)
+		var calls atomic.Int32
+		f := newUsageTestFixture(t, inferenceID, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || !deadline.Equal(cutoff) {
+				return devshard.UsageChallengeResult{}, errors.New("verifier lost its delivery reserve")
+			}
+			switch calls.Add(1) {
+			case 1:
+				return devshard.UsageChallengeResult{}, &devshard.UsageChallengeRetryError{
+					Cause: errors.New("executor unavailable"),
+					CutoffResult: devshard.UsageChallengeResult{
+						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
+						Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE,
+					},
+				}
+			case 2:
+				return devshard.UsageChallengeResult{Outcome: verifier, Reason: busy}, errors.New("ML node busy")
+			default:
+				<-ctx.Done()
+				return devshard.UsageChallengeResult{}, fmt.Errorf("render retry interrupted: %w", ctx.Err())
+			}
+		})
+		ctx, cancel := context.WithDeadline(t.Context(), cutoff.Add(usageChallengeReplyReserve))
+		defer cancel()
+		result := <-callUsageTestHost(f.host, ctx, inferenceID)
+		require.Equal(t, cutoff, time.Now())
+		require.NoError(t, ctx.Err())
+		require.NoError(t, result.err)
+		require.EqualValues(t, 3, calls.Load())
+		require.Equal(t, verifier, result.vote.Outcome)
+		require.Equal(t, busy, result.vote.Reason)
+		require.Zero(t, result.vote.Fault)
+		_, err := f.host.sm.VerifyUsageChallengeVote(inferenceID, result.vote)
+		require.NoError(t, err)
+		replay, err := f.host.VerifyUsageChallenge(ctx, inferenceID, nil, nil)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(result.vote, replay))
+		require.EqualValues(t, 3, calls.Load())
 	})
 }
 
