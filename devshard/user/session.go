@@ -2667,7 +2667,7 @@ func (s *Session) sendCatchUpWith(ctx context.Context, hostIdx int, client HostC
 	return s.sendCatchUpThrough(ctx, hostIdx, client, math.MaxUint64)
 }
 
-// sendCatchUpThrough is sendCatchUpWith stopped at min(through, s.nonce).
+// sendCatchUpThrough is sendCatchUpWith stopped at min(through, s.nonce). A journal gap rewinds the host once to the earliest retained diff and replays through the same chunked path.
 func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client HostClient, through uint64) error {
 	s.mu.Lock()
 	nonce := min(s.nonce, through)
@@ -2688,6 +2688,7 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 	// Each chunk is read when it is sent, so the catch-up never holds more
 	// than one chunk of diffs.
 	chunkNum := 0
+	rewound := false
 	for from <= nonce {
 		chunkNum++
 		if err := ctx.Err(); err != nil {
@@ -2720,6 +2721,18 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 
 		resp, err := s.sendCatchUpChunk(ctx, hostIdx, client, chunk)
 		if err != nil {
+			if !rewound && ctx.Err() == nil && transport.IsReconcileGap(err) && s.RewindHostCatchUp(hostIdx, "host is missing the journal prefix") {
+				rewound = true
+				s.mu.Lock()
+				restartFrom := s.hostSyncNonce[hostIdx] + 1
+				s.mu.Unlock()
+				if restartFrom < from {
+					from = restartFrom
+					chunkNum = 0
+					totalChunks = (nonce - from + catchUpChunkSize) / catchUpChunkSize
+					continue
+				}
+			}
 			logging.Warn("catch-up chunk failed", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
