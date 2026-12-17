@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/labstack/echo/v4"
 	"github.com/productscience/inference/x/inference/types"
@@ -23,11 +24,14 @@ func (s *Server) getNodes(ctx echo.Context) error {
 }
 
 func (s *Server) deleteNode(ctx echo.Context) error {
-	nodeId := ctx.Param("id")
+	nodeId, err := nodeIDParam(ctx)
+	if err != nil {
+		return err
+	}
 	logging.Info("Deleting node", types.Nodes, "node", nodeId)
 	response := make(chan bool, 2)
 
-	err := s.nodeBroker.QueueMessage(broker.RemoveNode{
+	err = s.nodeBroker.QueueMessage(broker.RemoveNode{
 		NodeId:   nodeId,
 		Response: response,
 	})
@@ -41,6 +45,26 @@ func (s *Server) deleteNode(ctx echo.Context) error {
 	}
 
 	return ctx.JSON(http.StatusOK, node)
+}
+
+// nodeIDParam returns the decoded :id path parameter.
+//
+// Echo routes on URL.RawPath when it is set, and it is set only when the
+// request path holds an escape that decoding would lose, such as "%2F". In
+// that case Echo hands the parameter back still escaped, so an id like "a/b"
+// sent as "a%2Fb" arrives as "a%2Fb" and matches no node. When RawPath is
+// empty the parameter is already decoded and must not be decoded again: an id
+// that contains a literal "%" would change.
+func nodeIDParam(c echo.Context) (string, error) {
+	id := c.Param("id")
+	if c.Request().URL.RawPath == "" {
+		return id, nil
+	}
+	decoded, err := url.PathUnescape(id)
+	if err != nil {
+		return "", echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid node id %q: %v", id, err))
+	}
+	return decoded, nil
 }
 
 func syncNodesWithConfig(ctx context.Context, nodeBroker *broker.Broker, config *apiconfig.ConfigManager) error {
@@ -244,13 +268,16 @@ func (s *Server) addNode(ctx context.Context, newNode apiconfig.InferenceNodeCon
 
 // enableNode handles POST /admin/v1/nodes/:id/enable
 func (s *Server) enableNode(c echo.Context) error {
-	nodeId := c.Param("id")
+	nodeId, err := nodeIDParam(c)
+	if err != nil {
+		return err
+	}
 	if nodeId == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "node id is required")
 	}
 
 	response := make(chan error, 2)
-	err := s.nodeBroker.QueueMessage(broker.SetNodeAdminStateCommand{
+	err = s.nodeBroker.QueueMessage(broker.SetNodeAdminStateCommand{
 		NodeId:   nodeId,
 		Enabled:  true,
 		Response: response,
@@ -271,13 +298,16 @@ func (s *Server) enableNode(c echo.Context) error {
 
 // disableNode handles POST /admin/v1/nodes/:id/disable
 func (s *Server) disableNode(c echo.Context) error {
-	nodeId := c.Param("id")
+	nodeId, err := nodeIDParam(c)
+	if err != nil {
+		return err
+	}
 	if nodeId == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "node id is required")
 	}
 
 	response := make(chan error, 2)
-	err := s.nodeBroker.QueueMessage(broker.SetNodeAdminStateCommand{
+	err = s.nodeBroker.QueueMessage(broker.SetNodeAdminStateCommand{
 		NodeId:   nodeId,
 		Enabled:  false,
 		Response: response,
