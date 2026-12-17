@@ -1,6 +1,6 @@
 # One schedule for gateway timeouts
 
-The gateway posts execution and refusal timeouts from one process-wide schedule. Compose wires it in `app/compose.go`. The vote stays `MsgTimeoutInference`, built by `user.Session.VoteTimeout`. The schedule starts no goroutine per nonce.
+The gateway posts execution and refusal timeouts from one process-wide schedule. Compose wires it in `app/compose.go`. The vote stays `MsgTimeoutInference`, built by `user.Session.VoteTimeout`. The schedule starts no goroutine per nonce. It also polls [CPU usage challenges](#cpu-usage-challenges) as a separate kind.
 
 **Related:** `race.md` ("Timeout votes", "The swept vote and the retried vote"), `../engine/README.md` ("The Stop barrier and the escrow hold").
 
@@ -88,7 +88,7 @@ Execution and refusal votes register with `MarkMs: 0`: a run first asks the sess
 Package `devshard/cmd/gateway/timeouts`. The engine, the registry, and the escrow manager use it. Hosts do not.
 
 ```go
-type Kind = types.TimeoutReason
+type Kind uint8 // Refused, Execution, UsageChallenge
 
 type Outcome uint8 // Done, Retry, Wait
 
@@ -96,6 +96,8 @@ type Result struct {
     Outcome Outcome
     Applied bool
     RetryAt time.Time
+    Next    *Action
+    Detail  string
 }
 
 type Action struct {
@@ -108,6 +110,7 @@ type Action struct {
     HoldRetries bool      // hold the escrow until the action leaves, not only until its first try
     Tried       func()    // once: after the first Run that does not Wait, or when it leaves untried
     Settled     func()    // once: when the action leaves
+    Finished    func(detail string)
 }
 
 type Lane struct {
@@ -127,8 +130,10 @@ func New(cfg Config) *Schedule
 func (s *Schedule) Open(escrowID string, lane Lane)
 func (s *Schedule) Close(escrowID string)
 func (s *Schedule) Register(action Action) bool
+func (s *Schedule) RegisterIfAbsent(action Action) bool
 func (s *Schedule) Handoff(from Kind, to Action) bool
 func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind)
+func (s *Schedule) CancelWithDetail(escrowID string, nonce uint64, kind Kind, detail string)
 func (s *Schedule) Claim(escrowID string, nonce uint64) (release func())
 func (s *Schedule) FloorMoved(escrowID string, floorMs int64)
 func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, applied, failed int)
@@ -140,7 +145,7 @@ func Flushing(ctx context.Context) bool
 
 **Lanes.** Each escrow has a lane: its floor, a heap of actions ordered by mark, and its `Drive` and `Hold`. `Register` for an escrow without a lane returns false and calls nothing. `FloorMoved` pops that lane's crossed actions only, oldest first. A floor of zero or less is unknown, and nothing crosses.
 
-**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Votes on different nonces of one escrow can run together. They share its [finalize lock](../registry/README.md#votes). A queued or active `Finalize` or `SweepBeforeFinalize` blocks new shares. One timer is set to the earliest wall gate, retry, or floor push.
+**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Votes on different nonces of one escrow can run together. They share its [finalize lock](../registry/README.md#votes). CPU usage challenge steps take the whole lock. A queued or active `Finalize` or `SweepBeforeFinalize` blocks new shares and polls. Actions for the same nonce run in sequence, even across kinds. One timer is set to the earliest wall gate, retry, or floor push.
 
 **Claims.** `Claim(escrow, nonce)` keeps every action of that nonce from starting until the returned release is called. A crossed action waits beside the heaps, still holding its escrow, and joins the ready heap on the last release. Claims nest and release is idempotent. Claims live on the schedule, not on a lane, so a claim taken before the session registers still applies. `Flush` and `Stop` ignore claims, as `SweepBeforeFinalize` ignores the grace today.
 
@@ -150,15 +155,15 @@ func Flushing(ctx context.Context) bool
 - `Retry` calls `Tried` and runs it again at `RetryAt`, or `DriveEvery` from now.
 - `Wait` keeps it untried. With a `RetryAt` it runs again then. Without one it runs after the floor moves past what the schedule last saw.
 
-**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `Cancel` while it runs calls the callbacks at once and ignores the result. `Handoff(from, to)` drops the action of kind `from` and carries its uncalled callbacks to `to`. If a refusal is still running, its replacement execution waits in the schedule until the refusal returns, keeping the hold without occupying another posting slot.
+**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `RegisterIfAbsent` leaves an existing action and its retry state alone. `Result.Next` replaces the action in its own entry, so a flush that ran the entry once skips the successor. `Cancel` while it runs calls the callbacks at once and ignores the result; for a CPU usage challenge it also cancels the running context. `Handoff(from, to)` drops the action of kind `from` and carries its uncalled callbacks to `to`. If a refusal is still running, its replacement execution waits in the schedule until the refusal returns, keeping the hold without occupying another posting slot.
 
 **Floor push.** A lane with a mark ahead and a known floor is pushed at `observedAt + (mark − floor) + DriveSlack`, then no sooner than `DriveEvery` (one heightsync block time) after the last push. At most one push per lane runs at a time. A quiet session therefore gets one push per mark, not one per nonce.
 
 **Hold.** The lane holds its escrow while any action waits for its first try, or has `HoldRetries`. `Wait` and a claim are not tries. Hold changes are merged on the callback goroutine, so a release and a new hold in quick succession may stay one hold. The registry takes the hold again after the escrow is published, because a hold taken while it is still opening finds nothing to hold.
 
-**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. `SweepBeforeFinalize` takes the whole finalize lock before calling `Flush`. The schedule waits for running actions on that lane to return. Each synchronous `Run` sees `Flushing(ctx)` and skips `TryShare`. Unless the context ends, `Flush` waits for callbacks before returning so settlement sees the current hold. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
+**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. `SweepBeforeFinalize` takes the whole finalize lock before calling `Flush`. The schedule waits for running actions on that lane to return. Each synchronous `Run` sees `Flushing(ctx)` and skips acquiring the finalize lock again. Unless the context ends, `Flush` waits for callbacks before returning so settlement sees the current hold. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
 
-**Stop and Close.** `Stop` runs every crossed action whose `NotBefore` has passed, ignoring retry delays and claims, never retrying. It drops everything else, waits for running votes, pushes, and callbacks until `ctx` ends, and gives back every hold. `Register` returns false after it. `Close(escrow)` drops that lane's actions and gives back its hold.
+**Stop and Close.** `Stop` runs every crossed action whose `NotBefore` has passed, ignoring retry delays and claims, never retrying. It drops CPU challenge entries and cancels their running contexts. It drops everything else, waits for running votes, pushes, and callbacks until `ctx` ends, and gives back every hold. `Register` returns false after it. `Close(escrow)` drops that lane's actions and gives back its hold.
 
 ---
 
@@ -207,9 +212,9 @@ The retry counter lives in the `Run` closure. A restart forgets it, so a vote re
 
 1. calls `Open` with `Drive: DriveTimeoutFloor` and `Hold: holdForSweep`,
 2. reports its floor with `FloorMoved`,
-3. registers an execution action for every `Started` record, with no callbacks.
+3. registers an execution action for every `Started` record, with no callbacks, and a poll for every open CPU usage challenge.
 
-After that, every floor advance calls `FloorMoved`. A confirm that applies calls `Handoff(refused, execution)`, which is a plain `Register` when no refusal is registered. A finish or a timeout that closes a nonce cancels both kinds. Closing the session calls `Close`.
+After that, every floor advance calls `FloorMoved`. A confirm that applies calls `Handoff(refused, execution)`, which is a plain `Register` when no refusal is registered. A finish or a timeout that closes a nonce cancels both vote kinds. An applied CPU opening registers its poll. Closing the session calls `Close`.
 
 `Pending` records are not registered at open. Their refusal needs the prompt, which only the owed-vote book has.
 
@@ -230,6 +235,126 @@ A refusal that becomes `Started` while it waits is handed off by the confirm. It
 
 **Process stop.** The engine stops admitting races and waits for running races to register their votes and release their claims. Then the schedule stops: due votes post once, the rest drop, and every callback runs, which releases the race registrations. Sessions close last.
 
+## CPU usage challenges
+
+The gateway takes a vote hold before it queues the opening or checks PoC.
+If the hold is denied, it leaves the opening unqueued.
+After the opening applies, the schedule keeps one entry per escrow and
+inference nonce. It holds the escrow through assigned checks, group rounds
+and retries. When the job leaves, it releases its own hold. Other holds
+still count. See [CPU usage challenges](../../../docs/inference-lifecycle.md#7-cpu-usage-challenges)
+for admission and the signed transactions.
+
+When a session reopens, the gateway registers open disputes from the
+applied state. It restores an applied assigned violation from the signed
+diffs before weighing the group. In-memory retry counts, unapplied votes
+and pending RPC failure reports start fresh. A session opened just for
+settlement runs CPU polls only in `Flush`. It also tries to send pending ML
+history before closing.
+
+### Poll windows and retries
+
+| Step | Window | Retry |
+|---|---|---|
+| PoC check before an `EMPTY_STREAM` opening with zero declared output | Up to 3 minutes | The phase observer retries failed challenge reads on its poll interval. |
+| Assigned verifier | Each turn has up to 3 minutes of applied floor time. The remaining window bounds the whole attempt, including queue and catch-up. | After an unanswered attempt, target 15 seconds from its start. After the second, target 30 seconds from its start. Retry only if the target and current time precede the end. After the third unanswered attempt, wait for the next floor mark. |
+| Group round | In parallel, each unanswered address gets up to 120 seconds to acquire a shared verifier slot, then catch-up and up to 3 minutes for the RPC. | Up to three counted rounds. Retry targets are 15 and 30 seconds after the respective previous round started. If the target has passed, wait `DriveEvery` after completion (1 second in the gateway). |
+
+A failed `Attach`, such as a 404 from versiond for a missing session
+version, supplies no verifier reply. Once a verifier RPC returns a
+terminal code, the gateway can advance early under the [admission
+rules](../../../docs/inference-lifecycle.md#verifier-admission-and-messages).
+Unknown chain nonce limit, unknown floor, an unavailable session, or
+failure to restore an applied violation can defer work without consuming a
+round. Group rounds keep verified votes and terminal RPC failures between
+rounds, so the gateway asks only addresses still unanswered.
+
+For four silent assigned verifiers and three full group RPC rounds, the
+baseline is 12 minutes of floor time plus 9 minutes of RPC time and two
+1-second retry gaps. With advancing floor and no other delays, that is
+about **21 minutes and 2 seconds** after opening. Allowing 2 minutes of
+queue wait for each group round makes that **27 minutes and 2 seconds**.
+The PoC check can add up to 3 minutes before the opening, bringing the same
+estimate to **30 minutes and 2 seconds** from the initial hold. Floor lag,
+catch-up, diff submission and shared scheduler load can add time. The
+scheduled floor push includes 5 seconds of slack. These estimates assume
+one running gateway and do not bound the hold in wall-clock time.
+
+### Nonce and fee limits
+
+An opening or a CPU verdict needs an Active nonce and enough balance to pay
+the diff fee. ML-closed history can also apply during finalization while
+the record is live.
+For a nonzero chain `max_nonce`, the Active cap is
+`max(0, max_nonce - (group size + 1))`. The rest is reserved for
+finalization. An opening on the last Active nonce can commit without
+leaving room for a poll. If the next nonce exceeds the cap or the fee
+cannot be paid, the gateway drops pending openings and stops polls. It
+can log a collected answer as refused if it loses room before committing
+the vote. New chain limits also trigger a check of published and draining
+sessions.
+
+### Batch and payment
+
+The gateway counts only signed `VIOLATION` answers. Each eligible address
+adds its full slot count once, including an assigned violation already
+applied. The session multiplies the full group size, including the
+executor's slots, by the escrow's frozen `vote_threshold_factor` and divides
+by 100, rounding down to get `VoteThreshold`. A zero factor uses half the
+group size, rounded down. Timeout and error-miss
+votes use the same threshold.
+
+Once violation weight exceeds the threshold, the gateway cancels outstanding
+checks. It can also submit a batch when all targets have a signed answer or
+terminal RPC status, when the last counted round ends, or during a
+settlement sweep. The batch needs at least one signed answer.
+
+On invalidation the state machine subtracts `ActualCost` from the
+executor's cost with a floor of zero, credits it to escrow balance and
+increments `Invalid`. A batch at or below the threshold keeps the Finish
+charge.
+
+If polling ends without
+a signed answer, the gateway reports `no_signed_votes` and releases the
+hold. The record stays open in the applied state until closure or sealing.
+Sealing a still-open Finish keeps its signed charge.
+
+### Before finalize
+
+Ordinary settlement checks whether the escrow is busy. An opening that
+takes a hold after that check does not block the rest of that settlement.
+Manual force and automatic settlement inside the configured margin cross
+the busy check. The default margin is 600 blocks. The admin endpoint
+`POST /devshard/{id}/v1/finalize` checks busy and calls `Finalize` without
+a sweep.
+
+The settlement sweep runs at most one ready step per entry, in sequence,
+up to its configured budget. It honors the floor and `NotBefore`, but
+can run work ahead of its retry time. It polls a group only once the
+group is eligible under the applied floor. A ready group can submit that round's
+result under the [batch rule](#batch-and-payment). The sweep counts a step as
+failed only if it returns `Retry`. For example, a silent group with unanswered targets can request
+another round. Ordinary settlement then defers for up to 60 seconds from
+the first failure. Forced settlement can proceed after its one sweep if
+the sweep returns in time and without error. If it exhausts the manual
+`force` request's five-minute context, settlement returns an error before
+`Finalize`. Setting the [sweep budget](configuration.md#the-knobs-that-decide-behaviour)
+to zero skips the sweep. See the [runbook](runbook.md#settling-an-escrow-that-is-still-busy)
+for operator actions.
+
+### Payload fetch timing
+
+The verifier caps each check at 3 minutes or the caller's earlier
+deadline. It reserves the last 10 seconds to sign,
+store and return the vote. The payload path allows 10 seconds for peer
+readiness and 30 seconds per `GetPayload` call. An eligible answered
+fetch failure gets one retry after 500 ms. A rate limit gets one retry
+after 30 seconds or a longer `Retry-After` up to 60 seconds.
+`escrow_lookup_limited` waits 60 seconds. If the payload path returns an
+error without a verdict, the verifier can try again after up to 30 seconds
+within the remaining check time. See [Payload check](../../../docs/inference-lifecycle.md#payload-check)
+for the signed outcomes.
+
 ---
 
 ## Performance
@@ -242,12 +367,12 @@ A refusal that becomes `Started` while it waits is handed off by the confirm. It
 | Waiting | One `AfterFunc` per deadline group, plus a goroutine asleep in `WaitTimeoutDeadline` per running task | One timer for the process. No goroutine waits |
 | Floor moves | The sweep scans every record of every escrow every 15s | Pops only the crossed actions: O(k log n) for k crossings |
 | Quiet floor | One `DriveTimeoutFloor` per waiting task | At most one push per escrow at a time |
-| Votes in flight | 64 on `settleQueue`, 8 per 15s from the sweep | 64, one limit for both kinds |
+| Votes in flight | 64 on `settleQueue`, 8 per 15s from the sweep | 64 for all background kinds, with a separate sweep budget |
 | Restart backlog of n overdue nonces | n / 8 ticks of 15s | Drains at the posting limit |
 | Session open | Nothing; the next sweep scans | One pass over the records, the cost of one sweep pass |
 | Memory | A task and its closures per vote group | About 150 bytes per open nonce |
 
-The cost of a vote is unchanged: it is still `VerifyTimeout` to every other host, capped by `MaxConcurrentTimeoutVotes`.
+A timeout vote still calls `VerifyTimeout` on every other host. Background timeout votes and CPU usage challenge steps share `MaxConcurrentTimeoutVotes`. A pre-finalize sweep uses its own budget and runs one step at a time within its escrow. CPU requests wait in the same per-address verifier queue as `VerifyTimeout` and `VerifyErrorMiss`.
 
 ---
 
@@ -300,7 +425,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Restart, record `Started` | `adoptRecoveredNonces`, then the sweep at mark + 5s | Session open registers a voteable record at its mark. No race, no claim |
 | Restart after a failed execution vote | Backoff forgotten, tried again | Backoff forgotten, registered again at open |
 | `Stop` before an execution mark | Left for the next boot's sweep | Dropped, the next boot's session open registers it |
-| Record `Finished` or `TimedOut` | Not selected | Not registered |
+| Record `Finished` or `TimedOut` | Not selected | Not registered for a timeout vote |
 | Nonce cap reached | Sweep and vote skip | `TimeoutReady` skip, `Done` |
 | Chain max nonce unknown | Sweep selects nothing | `Wait` with a retry time, hold kept |
 | `Finalize` or `SweepBeforeFinalize` waits for or holds the lock | The sweep skips a busy escrow | A failed `TryShare` returns `Wait` with a retry time. Synchronous votes in `Flush` use the sweep's exclusive lock |

@@ -99,7 +99,7 @@ func registerRefusal(t *testing.T, registry *Registry, escrowID string, nonce ui
 	require.True(t, registry.Schedule().Register(timeouts.Action{
 		EscrowID: escrowID,
 		Nonce:    nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:     timeouts.Refused,
 		Run:      registry.RefusalRun(escrowID, nonce, testutil.TestPrompt, false),
 	}))
 }

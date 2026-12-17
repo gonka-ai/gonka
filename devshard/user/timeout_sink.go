@@ -14,6 +14,11 @@ type TimeoutSink interface {
 	Handoff(escrowID string, nonce uint64, markMs int64, group []types.SlotAssignment, threshold uint32)
 	Cancel(escrowID string, nonce uint64, kind types.TimeoutReason)
 	Close(escrowID string)
+	HoldUsageChallenge(escrowID string) (release func(), ok bool)
+	// RegisterUsageChallenge takes ownership of release only when it accepts the opening.
+	RegisterUsageChallenge(escrowID string, nonce uint64, reason types.UsageChallengeReason, markMs int64, release func()) bool
+	CancelUsageChallenge(escrowID string, nonce uint64, detail string)
+	ReportUsageChallenge(event UsageChallengeEvent)
 }
 
 // AttachTimeoutSink opens one timeout lane on a recovered session. A second attach is ignored.
@@ -50,6 +55,7 @@ func (s *Session) openTimeoutLaneLocked() {
 	s.reportTimeoutFloorLocked()
 	for id, rec := range s.sm.SnapshotState().Inferences {
 		if rec == nil || rec.Status != types.StatusStarted {
+			s.registerUsagePollLocked(id, rec, nil)
 			continue
 		}
 		s.handoffExecutionLocked(id, rec)
@@ -59,6 +65,12 @@ func (s *Session) openTimeoutLaneLocked() {
 func (s *Session) closeTimeoutLaneLocked() {
 	if s.timeoutSink == nil || !s.timeoutLaneOpen {
 		return
+	}
+	for nonce, opening := range s.usageChallengeOpenings {
+		s.discardUsageChallengeLocked(nonce, opening, UsageChallengeDetailSessionClosed)
+	}
+	for nonce, poll := range s.usageChallengePolls {
+		s.finishUsageChallengePollLocked(nonce, poll, UsageChallengeDetailSessionClosed, true)
 	}
 	s.timeoutSink.Close(s.escrowID)
 	s.timeoutLaneOpen = false
@@ -85,6 +97,8 @@ func (s *Session) noteTimeoutDiffLocked(applied []*types.DevshardTx) {
 			s.cancelTimeoutLocked(tx.GetTimeoutInference().InferenceId)
 		case tx.GetErrorMiss() != nil:
 			s.cancelTimeoutLocked(tx.GetErrorMiss().InferenceId)
+		case tx.GetUsageChallenge() != nil:
+			s.noteUsageChallengeAppliedLocked(tx.GetUsageChallenge())
 		}
 	}
 }

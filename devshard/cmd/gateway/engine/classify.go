@@ -53,14 +53,18 @@ type chunkScan struct {
 	ContentEvents         int
 	UnreadablePayloads    int
 	Error                 sseError
+	ChoiceZeroContent     bool
+	Unmeasured            bool
 }
 
 type streamedEvent struct {
-	Choices []streamedChoice `json:"choices"`
-	Usage   *streamedUsage   `json:"usage"`
+	Choices   []streamedChoice `json:"choices"`
+	Usage     *streamedUsage   `json:"usage"`
+	usageLost bool
 }
 
 type streamedChoice struct {
+	Index        json.RawMessage  `json:"index"`
 	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
 	Message      renderedParts    `json:"message"`
@@ -83,6 +87,7 @@ type streamedUsage struct {
 
 type looseEvent struct {
 	Choices []struct {
+		Index        json.RawMessage `json:"index"`
 		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        renderedParts   `json:"delta"`
 		Message      renderedParts   `json:"message"`
@@ -97,8 +102,9 @@ func (loose looseEvent) tighten() streamedEvent {
 	if len(loose.Usage) > 0 && strictjson.Unmarshal(loose.Usage, &usage) == nil {
 		event.Usage = &usage
 	}
+	event.usageLost = len(loose.Usage) > 0 && event.Usage == nil
 	for _, choice := range loose.Choices {
-		tightened := streamedChoice{FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
+		tightened := streamedChoice{Index: choice.Index, FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
 		if len(choice.Logprobs) > 0 {
 			_ = strictjson.Unmarshal(choice.Logprobs, &tightened.Logprobs)
 		}
@@ -142,13 +148,17 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			}
 			if !sseclass.OpensAsJSONObject(payload) {
 				scan.UnreadablePayloads++
+				scan.Unmeasured = true
 				return false
 			}
 			decodedEvent, decoded := decodeEvent(payload)
 			if !decoded {
 				scan.UnreadablePayloads++
+				scan.Unmeasured = true
 				return false
 			}
+			// Usage matters to an empty answer only where the profile counts its tokens.
+			scan.Unmeasured = scan.Unmeasured || emptyAnswerCountsTokens && decodedEvent.usageLost
 			tokens, prompt := int64(0), int64(0)
 			if decodedEvent.Usage != nil {
 				tokens, prompt = decodedEvent.Usage.CompletionTokens, decodedEvent.Usage.PromptTokens
@@ -165,8 +175,15 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				if finishReason != "" {
 					scan.FinishReason = finishReason
 				}
+				index, err := choice.index()
+				scan.Unmeasured = scan.Unmeasured || err != nil || index < 0
+				primary := err == nil && index == 0
+				if primary {
+					scan.Unmeasured = scan.Unmeasured || !toolCallsReadable(choice.Delta.ToolCalls) || !toolCallsReadable(choice.Message.ToolCalls)
+				}
 				if counts {
 					source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != "" && source != sourceStopWithTokens
 					if scan.ContentSource == "" {
 						scan.ContentSource = source
 					}
@@ -181,6 +198,14 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		return false
 	})
 	return scan
+}
+
+// Read the index independently so a malformed index does not discard content used by host scoring.
+func (c streamedChoice) index() (int, error) {
+	if len(c.Index) == 0 {
+		return 0, nil
+	}
+	return strconv.Atoi(string(c.Index))
 }
 
 func choiceSource(delta, message renderedParts, finishReason string, stopStandsInForContent bool) string {
@@ -282,4 +307,9 @@ func sseErrorFromPayload(payload []byte) (sseError, bool) {
 
 func jsonArrayHasElements(raw json.RawMessage) bool {
 	return sseclass.JSONArrayHasElements(raw)
+}
+
+func toolCallsReadable(raw json.RawMessage) bool {
+	value := bytes.TrimSpace(raw)
+	return len(value) == 0 || value[0] == '[' || bytes.Equal(value, []byte("null"))
 }

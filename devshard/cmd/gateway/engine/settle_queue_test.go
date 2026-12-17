@@ -10,7 +10,6 @@ import (
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // queueHarness fires the queue's timers on command, so nothing in a test waits on the wall clock.
@@ -204,7 +203,7 @@ func (p *duePoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 	return p.schedule.Register(timeouts.Action{
 		EscrowID: step.Event.EscrowID,
 		Nonce:    step.Nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:     timeouts.Refused,
 		Run: func(ctx context.Context) timeouts.Result {
 			_, _ = p.SettleTimeout(ctx, step)
 			call(pay)

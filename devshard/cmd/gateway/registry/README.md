@@ -48,6 +48,10 @@ When settlement opens a temporary session, each vote and floor update takes a ho
 
 Execution and refusal votes are posted by the process schedule (`cmd/gateway/timeouts`) once the session's deadline has passed (`user.Session.TimeoutDeadline`: the wall clock, or with `HeightsyncTimeoutClock` the wall clock against the block time of the record's stamp). They do not wait for the floor to reach a mark. Opening a session registers every `Started` record; a confirm hands a refusal to an execution; a finish or a timeout cancels both. `SweepBeforeFinalize` flushes the due votes of an escrow about to finalize, one budget per attempt, and skips an escrow that has left the active phase. An unvoteable nonce is not retried. A tick does not select votes. A run that finds its vote not due waits for that deadline (`timeout_lane.go`, `ExecutionRun`, `RefusalRun`).
 
+`RegisterUsageChallenge` adds [CPU work](../docs/gateway-timeouts.md#cpu-usage-challenges) to the same schedule and uses the same session and finalize gate as other verifier work.
+
+`NewEmptyStreamPoC` supplies the [PoC decision](../../../docs/inference-lifecycle.md#opening-a-dispute) for an empty stream.
+
 ## The first-inference floor gate
 
 A session at `v7` or later (`types.StartRequiresFloor`) rejects a `MsgStartInference` while its height floor is empty. `WithChatFloorGate`, which the serving factory passes when height sync is on, makes the handle of such a session hold its first inference until `user.Session.HeightSeedStatus` is `ok`: the floor has a block time, half the participants have acked, and that time is within two heartbeat intervals. After the first start commits the gate stays open. An older version, a read-only session and a gateway with height sync off are never held.

@@ -4,9 +4,11 @@ import (
 	"maps"
 	"slices"
 
+	"devshard/cmd/gateway/timeouts"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/types"
+	"devshard/user"
 )
 
 // What a height-sync exchange carried, and how many bits a peer-seen bitmap byte holds.
@@ -59,6 +61,62 @@ func missRejectCauseLabel(cause string) string {
 		return label
 	}
 	return missRejectOther
+}
+
+func UsageChallengeReasonLabel(reason types.UsageChallengeReason) string {
+	switch reason {
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND:
+		return "stream_unbound"
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
+		return "empty_stream"
+	default:
+		return labelUnknown
+	}
+}
+
+func UsageChallengeOutcomeLabel(outcome types.UsageChallengeOutcome) string {
+	switch outcome {
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID:
+		return "valid"
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION:
+		return "violation"
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
+		return "inconclusive_verifier"
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD:
+		return "inconclusive_record"
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED:
+		return ""
+	default:
+		return labelUnknown
+	}
+}
+
+func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason) string {
+	switch reason {
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH:
+		return "verifier_fetch"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED:
+		return "fetch_blame_disabled"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED:
+		return "payload_expired"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR:
+		return "terminal_error"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
+		return ""
+	default:
+		return labelUnknown
+	}
+}
+
+// Keep diagnostics outside the label vocabulary from adding unbounded series.
+func usageChallengePollOutcomeLabel(stage user.UsageChallengeStage, outcome types.UsageChallengeOutcome, detail string) string {
+	if outcome != 0 && (stage != user.UsageChallengeRefused || detail == "") {
+		return UsageChallengeOutcomeLabel(outcome)
+	}
+	if detail == "" || detail == labelUnknown || user.IsUsageChallengeDetail(detail) || timeouts.IsScheduleDetail(detail) {
+		return detail
+	}
+	return "other"
 }
 
 // What a probe wave did.

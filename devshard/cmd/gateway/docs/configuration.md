@@ -73,12 +73,12 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_ENGINE_MAX_ATTEMPTS_PER_REQUEST` | 2 | unfinished attempts one request may hold at once; `0` bounds it only by the host group ([race.md](./race.md), "Tunables and backstops") |
 | `GATEWAY_DRAIN_TIMEOUT_SECONDS` | 2 400 | how long a race may run after its client leaves; at least 1 200 ([race.md](./race.md), "Tunables and backstops") |
 | `GATEWAY_ENGINE_MAX_STARTED_ATTEMPTS_PER_REQUEST` | 3 | attempts one request may start in all, hedges and retries included; past it no hedge or retry starts, and the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
-| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | chain votes for unfinished nonces being posted at once, not a bound on settling escrows; one past it waits for a poster rather than being dropped. The schedule limits each escrow to half the slots rounded down (32 by default), with one slot at 1 and no limit at 0. |
-| `DEVSHARD_STATS_ENABLED` | false | the per-nonce ledger and its JSON API on `DEVSHARD_STATS_PORT` (9091), on every interface, with 10 s read, 60 s write and 120 s idle timeouts; the ledger's diff observer is also what removes a cached reply on a negative validation vote |
+| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | concurrent background timeout votes and CPU usage challenge steps. Excess work waits for a poster. The schedule limits each escrow to half the slots rounded down (32 by default), with one slot at 1 and no limit at 0. See [poll scheduling](gateway-timeouts.md#cpu-usage-challenges) |
+| `DEVSHARD_STATS_ENABLED` | false | the per-nonce ledger and its JSON API on `DEVSHARD_STATS_PORT` (9091), on every interface, with 10 s read, 60 s write and 120 s idle timeouts; the ledger's diff observer is also what removes a cached reply on a negative validation vote; a CPU invalidation removes it without the ledger |
 | `DEVSHARD_STATS_SNAPSHOT_SECONDS` | 60 | how often the nonce ledger writes its snapshot to disk, and so the most a crash can roll it back; a value below 1 is ignored with a warning |
 | `DEVSHARD_STATS_RETENTION_EPOCHS` | 2 | how many epochs before the current one the nonce ledger keeps retired escrows; `0` keeps every epoch |
 | `GATEWAY_PERF_EWMA_HALFLIFE_SECONDS` | 600 | how fast a host's history forgets |
-| `GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK` | 8 | votes one pre-finalize flush may post for that escrow; `0` skips the flush. The tick does not vote |
+| `GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK` | 8 | votes one pre-finalize flush may post for that escrow; `0` skips the flush. The tick does not vote. A ready CPU usage challenge step uses one place in the budget |
 | `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` | 120 | ignored. Votes post at their mark. A non-zero value is logged once |
 | `DEVSHARD_POC_REQUEST_MODE` | relaxed | `relaxed` keeps serving through proof-of-compute; `off` refuses new requests while the chain blocks them; in either mode the funding planner funds through a confirmation PoC and pauses only for an epoch PoC |
 | `GATEWAY_HEIGHT_SYNC_ENABLED` | true | whether the escrow's heartbeat cadence runs. Turn it off for a fleet whose hosts do not carry height sync, or every interval logs a heartbeat it could not stamp ([`docs/escrows.md`](escrows.md), "Height sync") |
@@ -99,6 +99,16 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `OTEL_ENDPOINT` / `OTEL_HEADERS` | unset | the OTLP gRPC collector and its headers as `key=value,key=value`; a malformed header is skipped with a warning |
 | `DEVSHARD_LOG_FORMAT` | json | one JSON object per line, which promtail and the Loki panels read; any other value is the text form |
 | `DEVSHARD_LOG_LEVEL` | info | the minimum level that is logged: `debug`, `warn` (or `warning`) or `error`; unset or any other value stays at `info`, so a typo cannot start a debug flood |
+
+## Host-side CPU challenge checks
+
+Set `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` on the verifier host.
+It defaults to `true`. With `false`, a CPU check that would attribute a
+fetch, signature, hash or format fault to the executor returns
+`INCONCLUSIVE_VERIFIER` with `vote_reason="fetch_blame_disabled"`. The
+answer has zero violation weight. The switch leaves the check for an empty,
+verified response enabled. See [Payload check](../../../docs/inference-lifecycle.md#payload-check)
+for the outcomes.
 
 ## The rest of the variables
 

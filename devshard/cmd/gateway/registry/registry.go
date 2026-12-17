@@ -41,6 +41,9 @@ type Deps struct {
 	// Timeouts is the process schedule. Votes post through it.
 	Timeouts   *timeouts.Schedule
 	DriveEvery time.Duration
+
+	UsageChallengePoC user.UsageChallengePoC
+	UsageChallenges   func(user.UsageChallengeEvent)
 }
 
 type peerRPCAdoption interface {
@@ -77,6 +80,9 @@ type Registry struct {
 	driveEvery       time.Duration
 	timeoutSink      user.TimeoutSink
 	ephemeral        map[string]*ephemeralSession
+
+	usageChallengePoC user.UsageChallengePoC
+	usageChallenges   func(user.UsageChallengeEvent)
 
 	live          atomic.Pointer[liveSet]
 	drainingView  atomic.Pointer[[]*escrowEntry]
@@ -118,6 +124,9 @@ func New(deps Deps) *Registry {
 		draining:         map[*escrowEntry]struct{}{},
 		listings:         map[*Listing]struct{}{},
 		ephemeral:        map[string]*ephemeralSession{},
+
+		usageChallengePoC: deps.UsageChallengePoC,
+		usageChallenges:   deps.UsageChallenges,
 	}
 	if deps.Timeouts != nil {
 		registry.timeoutSink = &timeoutLane{schedule: deps.Timeouts, registry: registry}
@@ -230,6 +239,7 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	defer func() {
 		r.mu.Unlock()
 		if published {
+			pruneUsageChallengePolls(session)
 			r.ensureTimeoutHold(escrowID)
 		}
 	}()

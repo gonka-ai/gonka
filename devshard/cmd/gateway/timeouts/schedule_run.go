@@ -3,6 +3,9 @@ package timeouts
 import (
 	"context"
 	"time"
+
+	"devshard/cmd/gateway/internal/logkey"
+	"devshard/logging"
 )
 
 const (
@@ -35,8 +38,9 @@ func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, 
 		s.takeLocked(e)
 		e.place = placeRunning
 		l.runningNonces[e.action.Nonce] = true
+		runCtx := s.runContextLocked(e, flushCtx)
 		s.mu.Unlock()
-		result := e.action.Run(flushCtx)
+		result := invokeAction(runCtx, e.action)
 		s.mu.Lock()
 		delete(l.runningNonces, e.action.Nonce)
 		due++
@@ -59,7 +63,7 @@ func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, 
 	return due, applied, failed
 }
 
-// Stop posts every vote that can run now, drops the rest, and waits for running votes and callbacks.
+// Stop posts every vote that can run now, drops the rest and every usage challenge poll, and waits for running votes and callbacks.
 func (s *Schedule) Stop(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,6 +75,8 @@ func (s *Schedule) Stop(ctx context.Context) {
 		l.driveAt = time.Time{}
 		for _, e := range l.entries {
 			switch {
+			case e.action.Kind == UsageChallenge:
+				s.dropWithDetailLocked(e, DetailGatewayStopped)
 			case e.place == placeReady || e.place == placeRunning:
 			case (e.place == placeWall || e.place == placeParked) && !e.action.NotBefore.After(now):
 				s.takeLocked(e)
@@ -165,13 +171,23 @@ func (s *Schedule) resetLocked(e *entry, action Action) {
 }
 
 func (s *Schedule) dropLocked(e *entry) {
+	s.dropWithDetailLocked(e, "")
+}
+
+func (s *Schedule) dropWithDetailLocked(e *entry, detail string) {
 	if e.cancelled {
 		return
+	}
+	if e.cancelRun != nil {
+		e.cancelRun()
 	}
 	s.syncHoldLocked(e, false)
 	s.triedLocked(e)
 	s.callLocked(e.settled...)
 	e.settled = nil
+	if finished := e.action.Finished; finished != nil {
+		s.callLocked(func() { finished(detail) })
+	}
 	if e.place == placeRunning {
 		e.cancelled = true
 		e.next = nil
@@ -194,6 +210,10 @@ func (s *Schedule) triedLocked(e *entry) {
 }
 
 func (s *Schedule) finishLocked(e *entry, result Result) {
+	if e.cancelRun != nil {
+		e.cancelRun()
+		e.cancelRun = nil
+	}
 	e.place = placeNone
 	if e.cancelled {
 		s.forgetLocked(e)
@@ -256,7 +276,7 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 		s.queueLocked(e)
 		s.syncHoldLocked(e, true)
 	default:
-		s.dropLocked(e)
+		s.dropWithDetailLocked(e, result.Detail)
 	}
 }
 
@@ -281,15 +301,35 @@ func (s *Schedule) pumpLocked() {
 		e.place = placeRunning
 		s.running++
 		e.lane.runningNonces[e.action.Nonce] = true
-		go s.run(e)
+		ctx := s.runContextLocked(e, context.Background())
+		go s.run(ctx, e)
 	}
 	for _, e := range held {
 		s.ready.push(e)
 	}
 }
 
-func (s *Schedule) run(e *entry) {
-	result := e.action.Run(context.Background())
+func (s *Schedule) runContextLocked(e *entry, ctx context.Context) context.Context {
+	if e.action.Kind == UsageChallenge {
+		ctx, e.cancelRun = context.WithCancel(ctx)
+	}
+	return ctx
+}
+
+func invokeAction(ctx context.Context, action Action) (result Result) {
+	if action.Kind == UsageChallenge {
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				logging.Error("usage challenge poll panicked", logkey.Escrow, action.EscrowID, logkey.Nonce, action.Nonce, logkey.Error, panicked)
+				result = Result{Detail: DetailPanic}
+			}
+		}()
+	}
+	return action.Run(ctx)
+}
+
+func (s *Schedule) run(ctx context.Context, e *entry) {
+	result := invokeAction(ctx, e.action)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.running--

@@ -65,6 +65,49 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestHarnessRestartLeavesTheOwedVotesToTheNextGateway` | a restart must sever the old process's sessions, as an exit does, without waiting for the votes the old process owed | the open session is severed, and the refusal vote the old gateway owed is posted by the restarted one |
 | `TestHarnessOperatorStepsActOnTheRunningGateway` | operator steps must reach the running gateway, not a copy | wallet funding, the operator's create, deactivate and settle, and a contradicted missing report each take effect |
 
+### Usage challenges — `usage_challenge_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestUsageChallengeKeepsTheWithdrawnEscrowBusyUntilTheLastCircle` | a withdrawn escrow can still owe verifier calls | normal settlement reports busy, then three empty group rounds at the scheduled offsets release the escrow |
+| `TestUsageChallengeRestartsItsGroupCirclesFromTheOpenDispute` | the applied opening survives an exhausted in-memory poll | the new gateway starts three fresh group rounds from the recovered record |
+| `TestUsageChallengeReleasesItsHoldAtANewActiveNonceCap` | the chain can consume the Active nonce budget while a verifier waits on its floor | the pending job drops its hold immediately and leaves the signed dispute and charge in place |
+| `TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows` | forced settlement crosses the hold and respects the sweep boundary | the temporary session runs one eligible step, records an under-quorum batch, leaves future group work alone, skips a zero budget, and settles at the signed cost |
+| `TestForceSettlementPaysTheFullChargeAfterOneSilentGroupRound` | a ready group may return no signed answers during forced settlement | the sweep polls the group once, sends no batch, pays the full signed charge, and leaves no hold |
+| `TestManualForceStopsAnExpiredUsageSweepBeforeFinalizeAndCanRetry` | two disputes can exhaust the admin endpoint's shared deadline when each gets one slow group round | the deadline interrupts the sweep before finalization or settlement, and repeating the request pays both full signed charges |
+| `TestUsageChallengeAssignedVerifierRetriesAndCloses` | the assigned verifier can restart while it holds the dispute | the same verifier is called again after 15 and then 30 seconds and its signed answer closes the dispute without the group; an `Unimplemented` or `InvalidArgument` reply hands the check to the next one at once |
+| `TestUsageChallengeSilentAssignedVerifiersKeepTheirWindowsAndGroupRounds` | retries must not move a silent verifier's window | every assigned verifier, including one whose address cannot be resolved, gets its own three attempts inside an unchanged window, then the group gets its three rounds |
+| `TestUsageChallengeAssignedVerifierDoesNotScheduleOutsideItsWindow` | a window can be too short for the next attempt, or already over | no retry is scheduled past the end of the window |
+| `TestUsageChallengeRetriesAnOverlongGroupRoundAfterTheDriveInterval` | queue wait can push a group round past its retry mark even with a bounded RPC | the next round starts one drive interval after the long round finishes, and the third round ends the poll |
+| `TestUsageChallengeReleasesOnlyItsOwnHold` | another vote may hold the escrow when CPU polling ends | the withdrawn escrow remains busy until the other hold is released, then its session closes |
+| `TestUsageChallengeBatchArrivingAtTheSealDoesNotChangeTheCharge` | verifier replies may arrive as a live record seals | the sealed Finish keeps its charge and the escrow releases its hold |
+| `TestUsageChallengeOpensWhenAFinishedStreamHitsTheBackstop` | a host can Finish while the stream to the gateway is still open | the engine's backstop turns the interrupted stream into a dispute on its own Finish before sealing |
+| `TestUsageChallengeHoldYieldsAtTheFirstUrgentSettlementBlock` | an open dispute must not hold an escrow past its settlement deadline | one block before the margin the escrow stays busy and unsettled, at the first margin block the gateway settles it at the signed charge |
+| `TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute` | the gateway can stop while an assigned, group or repeated verifier call is running | shutdown cancels the call without starting another, and the new gateway polls again from the signed open dispute |
+| `TestUsageChallengeCacheReplaysTheReplacementWhileTheOriginalFinishIsLate` | a replacement attempt can serve the client while the first executor's Finish is still missing | a repeated request gets the cached replacement without a second race, the late Finish without a receipt opens no dispute, and the answer is counted once |
+
+### Usage challenge exclusions — `usage_challenge_exclusions_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestUsageChallengeSkipsAStreamCutDuringPoC` | PoC generation that starts mid-stream can cut an honest host's stream, and the Finish may still arrive later | the late Finish is paid without a dispute when the stream was cut during epoch or confirmation PoC, and the same cut without PoC opens one |
+| `TestUsageChallengeChecksPoCBeforeDisputingAnEmptyZeroTokenFinish` | a host taken by proof of compute may honestly serve nothing and declare zero output tokens | no dispute opens until the gateway has read the phase twice after the cut, and none opens when the executor is generating for an open PoC challenge |
+
+### Usage challenges without a Finish and on replay — `usage_challenge_drain_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestUsageChallengeLeavesADrainWithoutAFinishAlone` | settlement charges Started inferences that never got a Finish to dispute | the drained inferences are charged their reserved cost, with no Finish and no dispute |
+| `TestUsageChallengeJournalReplayHasTheLiveRoot` | hosts and the gateway compare state roots, so an open dispute must replay to the same state | a session recovered from the diffs alone has the live dispute, nonce and state root |
+
+### Usage challenges at settlement — `usage_challenge_settlement_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestAutomaticSettlementAfterRestartPaysOnceASilentGroupRunsOutOfRetries` | the rotation tick settles a parked escrow whose dispute was recovered from disk, and a silent group counts as a failed pass | the escrow stays unsettled for the retry window while each tick asks every verifier once, then one settlement pays the Finish in full |
+| `TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow` | the sweep waits for verifier RPCs while it holds the escrow's finalizing lock | another escrow, the escrow list and the timeout schedule answer meanwhile, and a retry after the cancelled settlement succeeds on the same session |
+| `TestForceSettlementSweepRecordsMLHistoryBeforeItClosesTheSession` | an ML verdict can close the dispute while the temporary session still holds verifier votes | the pending votes are recorded in a diff that a host applied before the session closed |
+
 ### Usage challenge refund — `usage_challenge_refund_test.go`
 
 | Test | Why it exists | What it checks |

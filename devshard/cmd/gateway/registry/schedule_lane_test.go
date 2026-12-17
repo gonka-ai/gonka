@@ -325,7 +325,7 @@ func TestAnUntriedVoteHoldsTheEscrowUntilItIsTried(t *testing.T) {
 	require.True(t, schedule.Register(timeouts.Action{
 		EscrowID: "1",
 		Nonce:    7,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		MarkMs:   1_000_000,
 		Run: func(context.Context) timeouts.Result {
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
@@ -486,7 +486,7 @@ func TestARefusalChainsAProofCloseSuccessorWhenRoundsCollectNoVotes(t *testing.T
 	require.Equal(t, timeouts.Done, last.Outcome, "the ladder stops after voteRoundLimit failures")
 	require.NotNil(t, last.Next, "the run chains a successor at the proof-close mark")
 	require.Equal(t, proofMark, last.Next.MarkMs)
-	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, last.Next.Kind)
+	require.Equal(t, timeouts.Refused, last.Next.Kind)
 	require.True(t, last.Next.HoldRetries, "the successor keeps the hold")
 }
 

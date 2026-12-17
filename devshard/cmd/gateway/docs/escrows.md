@@ -67,7 +67,7 @@ The schedule posts execution and refusal votes at their mark. A tick does not se
 
 Before `Finalize`, `SweepBeforeFinalize` waits for the last vote to release its share of the escrow's [finalize lock](../registry/README.md#votes) and flushes due votes under exclusive access, one budget per attempt (`registry/timeout_sweep.go`). `Finalize` then acquires the whole lock separately. An unforced settle that found the whole budget due and landed a vote returns `ErrDevshardBusy`, and so does one whose flush failed a vote, for `failedSweepRetryWindow` from the first failure (`escrow/settlement.go`, `sweepBeforeFinalize`).
 
-`devshard_gateway_timeout_sweep_total` counts what each settle-time flush applied and failed to apply. See [`race.md`](./race.md), "The swept vote and the retried vote".
+`devshard_gateway_timeout_sweep_total` counts what each settle-time flush applied and failed to apply. See [`race.md`](./race.md), "The swept vote and the retried vote". The same schedule [polls CPU usage challenges](gateway-timeouts.md#cpu-usage-challenges) and can advance ready work in the sweep.
 
 ## Creating an escrow
 
@@ -147,7 +147,7 @@ graph TD
     AS -->|"confirmed"| OK["done, caller deletes the row"]
     AS -->|"inside its TTL"| IF
     AS -->|"lookup failed"| ERR["error, row kept"]
-    AS -->|"none, or rejected / expired (hash cleared)"| B{"requests still<br/>spending nonces,<br/>and not forced?"}
+    AS -->|"none, or rejected / expired (hash cleared)"| B{"requests or vote holds,<br/>and not forced?"}
     B -->|yes| BUSY["ErrDevshardBusy — drains, retried"]
     B -->|no| GC{"settled on chain, or absent<br/>past its pruning epoch?"}
     GC -->|yes| GONE["ErrEscrowPruned / ErrEscrowSettledOnChain,<br/>caller deletes the row"]
@@ -205,7 +205,7 @@ The action for each kind of row, how the margin is measured and how a pruned row
 
 ## Draining: the registry side
 
-`Retire` takes the escrow out of the routing set immediately, but its session stays alive until the requests already dispatched on it finish. The entry sits in `draining` for that whole time, and `Add` refuses the same id with `ErrDraining` — a second session over storage the first still holds would corrupt it.
+`Retire` takes the escrow out of the routing set immediately, but its session stays alive until the requests already dispatched on it finish and its vote holds are released. The entry sits in `draining` for that whole time, and `Add` refuses the same id with `ErrDraining` — a second session over storage the first still holds would corrupt it.
 
 The close runs with the registry lock **released**: flushing takes the session lock, and a dispatch takes the session lock before the registry lock, so holding both here in the opposite order wedges every later route and settlement behind one retirement.
 

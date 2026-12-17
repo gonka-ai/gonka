@@ -144,9 +144,15 @@ func everyProducer() map[string]func(events *Journal) {
 		"HostCutOff": func(events *Journal) {
 			events.HostCutOff(hostAlpha, "qwen", "consecutive_transport_faults", 1, 5*time.Second)
 		},
-		"HostCutOffLifted":      func(events *Journal) { events.HostCutOffLifted(hostAlpha, "qwen", 0) },
-		"HostDeniedCrown":       func(events *Journal) { events.HostDeniedCrown(hostAlpha, "qwen", 3) },
-		"HostServedUnsigned":    func(events *Journal) { events.HostServedUnsigned("7", "qwen", hostAlpha, 4) },
+		"HostCutOffLifted":   func(events *Journal) { events.HostCutOffLifted(hostAlpha, "qwen", 0) },
+		"HostDeniedCrown":    func(events *Journal) { events.HostDeniedCrown(hostAlpha, "qwen", 3) },
+		"HostServedUnsigned": func(events *Journal) { events.HostServedUnsigned("7", "qwen", hostAlpha, 4) },
+		"UsageChallengeOpening": func(events *Journal) {
+			events.UsageChallengeOpening("7", 4, 0, "stream_unbound", "triggered", "", &UsageChallengeOpeningEvidence{OutputTokens: 7, StreamHashes: 2})
+		},
+		"UsageChallengePoll": func(events *Journal) {
+			events.UsageChallengePoll("7", 4, 10, "stream_unbound", "refused", "inconclusive_verifier", "verifier_fetch", "inference_sealed", "")
+		},
 		"HostCrownedAgain":      func(events *Journal) { events.HostCrownedAgain(hostAlpha, "qwen") },
 		"ExcludedHostServed":    func(events *Journal) { events.ExcludedHostServed("escrow-1", hostBravo) },
 		"ForcedSend":            func(events *Journal) { events.ForcedSend("escrow-1", hostBravo, 6) },

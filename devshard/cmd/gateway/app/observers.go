@@ -177,6 +177,39 @@ func (o shadowOutcomes) ShadowProbed(result shadow.Result) {
 	o.events.ShadowProbed(result)
 }
 
+type usageChallengeObservations struct {
+	recorder *metrics.UsageChallengeRecorder
+	bindings *metrics.ServedBindingRecorder
+	events   *journal.Journal
+}
+
+func (o usageChallengeObservations) report(event user.UsageChallengeEvent) {
+	reason := metrics.UsageChallengeReasonLabel(event.Reason)
+	stage := string(event.Stage)
+	switch event.Stage {
+	case user.UsageChallengeTriggered, user.UsageChallengeApplied, user.UsageChallengeSkipped:
+		var evidence *journal.UsageChallengeOpeningEvidence
+		if event.Stage == user.UsageChallengeTriggered {
+			o.bindings.Observed(event.Model, reason)
+			if event.Model != "" || event.DeclaredOutputTokens != 0 || event.StreamHashes != 0 {
+				evidence = &journal.UsageChallengeOpeningEvidence{OutputTokens: event.DeclaredOutputTokens, StreamHashes: event.StreamHashes}
+			}
+		}
+		o.recorder.Observed(reason, stage, event.Detail)
+		o.events.UsageChallengeOpening(event.EscrowID, event.Nonce, event.DiffNonce, reason, stage, event.Detail, evidence)
+	case user.UsageChallengeAnswered, user.UsageChallengeBatch, user.UsageChallengeHistory,
+		user.UsageChallengeFinished, user.UsageChallengeInconclusive, user.UsageChallengeRefused:
+		outcome := metrics.UsageChallengeOutcomeLabel(event.Outcome)
+		detail := event.Detail
+		if outcome == "" {
+			outcome, detail = detail, ""
+		}
+		voteReason := metrics.UsageChallengeVoteReasonLabel(event.VoteReason)
+		o.recorder.PollObserved(reason, event.Stage, event.Outcome, event.Detail, voteReason)
+		o.events.UsageChallengePoll(event.EscrowID, event.Nonce, event.DiffNonce, reason, stage, outcome, voteReason, detail, event.Verifier)
+	}
+}
+
 // scheduledVoteEvent is the timeout event a scheduled vote's stage stands for, so the ledger and the journal read it as an engine vote's. See README.md, "Two readers of one fact".
 func scheduledVoteEvent(progress registry.VoteProgress) engine.TimeoutEvent {
 	event := engine.TimeoutEvent{

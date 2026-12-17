@@ -116,9 +116,32 @@ The record carries no request or response body — capture files exist for that,
 
 Admin lines carry the action and its subject, **never a request body and never a key value**. An unkeyed call on an operator route is refused 401 and written down: that is the shape an intrusion attempt takes.
 
+### Usage challenges
+
+Follow one inference by `escrow` and `nonce`. Use `diff_nonce` to locate the applied transaction in that escrow's signed diff.
+
+| Line and `action` | What it records |
+| --- | --- |
+| `usage challenge opening`, `triggered` | a possible dispute with `reason` `stream_unbound` or `empty_stream`. When present, `output_tokens` is the declared Finish count and `stream_hashes` counts the comparable hashes observed. |
+| `usage challenge opening`, `applied` or `skipped` | a committed opening carries `diff_nonce`; a skipped opening carries the disposition in `outcome`, for example `poc_explains_empty_stream` or `hold_unavailable` |
+| `usage challenge poll`, `answered` or `inconclusive` | an applied individual answer, or an inconclusive answer in an individual vote, group batch or history batch. `outcome` names the signed result. `vote_reason` can explain an inconclusive answer, such as `terminal_error` or `payload_expired` |
+| `usage challenge poll`, `batch` or `history` | a committed group batch reports `invalidated` or `below_threshold`, which includes equality. `history` records a batch marked as ML-closed |
+| `usage challenge poll`, `refused` | an RPC may report `rpc_unimplemented` or `rpc_invalid_argument` with the verifier address in the journal's `host` field, or a poll may be unable to register or apply answers. A refused signed answer keeps its `outcome` and carries the refusal in `detail` |
+| `usage challenge poll`, `finished` | terminal poll disposition in `outcome`: `cpu_closed`, `ml_closed`, `history_applied`, `history_rejected`, `no_signed_votes`, `inference_sealed`, `challenge_closed`, `nonce_cap_reached`, `insufficient_fee`, `session_not_active`, `vote_rejected`, `session_closed`, `gateway_stopped` or `panic` |
+
+Skipped and refused events without `diff_nonce` report local work.
+`finished` reports that the job left the schedule. To confirm a refund,
+look for an applied `batch` with `outcome=invalidated`.
+
+The escrow dashboard's **CPU usage challenges** row shows gateway-wide
+event rates. The opening and poll counters have no model, escrow, nonce
+or participant labels.
+
+See [verifier RPC observability](../../../docs/verify-timeout-observability.md) for identifying an in-flight `VerifyUsageChallenge` call.
+
 ## Metrics
 
-`/metrics`, Prometheus: 130 gateway families beside the Go runtime and process collectors. One of them is the nonce ledger's, the facts it dropped for an escrow it does not hold; everything else it knows is served by its own JSON API (see [accounting.md](./accounting.md)). Grouped by the question they answer:
+`/metrics` exposes the gateway families beside the Go runtime and process collectors. One of them is the nonce ledger's, the facts it dropped for an escrow it does not hold; everything else it knows is served by its own JSON API (see [accounting.md](./accounting.md)). Grouped by the question they answer:
 
 | Question | Series |
 | --- | --- |
@@ -208,7 +231,9 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
-| `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. |
+| `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. `bound` and `mismatch` are the comparison; `stream_unbound` and `empty_stream` count CPU usage challenge triggers, so a stream can add one of each. |
+| `devshard_gateway_usage_challenge_openings_total{reason,stage,outcome}` | Possible, applied and skipped CPU openings. Only `stage="applied"` counts openings committed in a diff. |
+| `devshard_gateway_usage_challenge_poll_events_total{reason,stage,outcome,vote_reason}` | CPU polling and applied results. An inconclusive answer can emit both an answer and an inconclusive event. Use `stage="batch",outcome="invalidated"` for applied CPU invalidations. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |
 
 ### Watching the funding planner

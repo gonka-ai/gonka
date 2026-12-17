@@ -208,9 +208,10 @@ func (s *recordingSession) ProcessResponse(hostIdx int, reply *host.HostResponse
 	return s.applyErr
 }
 
-func (s *recordingSession) PinPendingFinish(uint64)               { s.calls = append(s.calls, "PinPendingFinish") }
-func (s *recordingSession) BindReceivedStream(uint64, [][32]byte) {}
-func (s *recordingSession) ArmQuietSettle()                       {}
+func (s *recordingSession) PinPendingFinish(uint64) { s.calls = append(s.calls, "PinPendingFinish") }
+func (s *recordingSession) BindServedStream(uint64, user.ServedStreamFacts, user.UsageChallengeDecision) {
+}
+func (s *recordingSession) ArmQuietSettle() {}
 func (s *recordingSession) UnpinPendingFinish(uint64) {
 	s.calls = append(s.calls, "UnpinPendingFinish")
 }
@@ -741,9 +742,9 @@ func TestSessionsSatisfyTheEngineDeps(t *testing.T) {
 
 // Test flow:
 //  1. Send a prepared nonce through a real session whose host reports the stream it served, once matching its Finish and once not.
-//  2. Release the Finish and send the pending diff, so the Finish applies.
+//  2. Hand back the attempt's stream facts, then release the Finish and send the pending diff so the Finish applies.
 //  3. Assert the session's served-binding handler hears bound for the matching stream and mismatch for the other.
-func TestSendBindsTheReceivedStreamToItsFinish(t *testing.T) {
+func TestAttemptReplyBindsTheReceivedStreamToItsFinish(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
@@ -767,6 +768,7 @@ func TestSendBindsTheReceivedStreamToItsFinish(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Send = %v, want nil", err)
 			}
+			response.(hostReply).BindServedStream(user.ServedStreamFacts{}, user.UsageChallengeEligible)
 			response.ReleaseFinish()
 			if err := session.SendPendingDiff(context.Background()); err != nil {
 				t.Fatalf("SendPendingDiff = %v, want nil", err)

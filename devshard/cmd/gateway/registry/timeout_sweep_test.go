@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // Test flow:
@@ -39,9 +38,9 @@ func TestThePostingLimitRunsTheOldestMarkFirstAcrossEscrows(t *testing.T) {
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
 		}
 	}
-	require.True(t, schedule.Register(timeouts.Action{EscrowID: "2", Nonce: 1, Kind: types.TimeoutReason_TIMEOUT_REASON_EXECUTION, MarkMs: 200, Run: run("newer")}))
-	require.True(t, schedule.Register(timeouts.Action{EscrowID: "1", Nonce: 1, Kind: types.TimeoutReason_TIMEOUT_REASON_EXECUTION, MarkMs: 100, Run: run("oldest")}))
-	require.True(t, schedule.Register(timeouts.Action{EscrowID: "1", Nonce: 2, Kind: types.TimeoutReason_TIMEOUT_REASON_EXECUTION, MarkMs: 300, Run: run("newest")}))
+	require.True(t, schedule.Register(timeouts.Action{EscrowID: "2", Nonce: 1, Kind: timeouts.Execution, MarkMs: 200, Run: run("newer")}))
+	require.True(t, schedule.Register(timeouts.Action{EscrowID: "1", Nonce: 1, Kind: timeouts.Execution, MarkMs: 100, Run: run("oldest")}))
+	require.True(t, schedule.Register(timeouts.Action{EscrowID: "1", Nonce: 2, Kind: timeouts.Execution, MarkMs: 300, Run: run("newest")}))
 	schedule.FloorMoved("1", 1_000)
 	schedule.FloorMoved("2", 1_000)
 

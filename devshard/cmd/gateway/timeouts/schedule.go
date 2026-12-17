@@ -1,16 +1,37 @@
-// Package timeouts posts the gateway's timeout votes from one process-wide schedule. See ../docs/gateway-timeouts.md.
+// Package timeouts posts the gateway's timeout votes and usage challenge polls from one process-wide schedule. See ../docs/gateway-timeouts.md.
 package timeouts
 
 import (
 	"context"
 	"sync"
 	"time"
-
-	"devshard/types"
 )
 
-// Kind is the timeout a registered action votes.
-type Kind = types.TimeoutReason
+// Kind identifies scheduled work independently of the wire timeout reasons.
+type Kind uint8
+
+const (
+	Refused Kind = iota + 1
+	Execution
+	UsageChallenge
+)
+
+// Why the schedule itself ended an action.
+const (
+	DetailSessionClosed  = "session_closed"
+	DetailGatewayStopped = "gateway_stopped"
+	DetailPanic          = "panic"
+)
+
+// IsScheduleDetail reports a word the schedule itself ends an action with.
+func IsScheduleDetail(detail string) bool {
+	switch detail {
+	case DetailSessionClosed, DetailGatewayStopped, DetailPanic:
+		return true
+	default:
+		return false
+	}
+}
 
 // Outcome is what a Run asks the schedule to do with its action.
 type Outcome uint8
@@ -27,9 +48,10 @@ type Result struct {
 	Applied bool
 	RetryAt time.Time
 	Next    *Action
+	Detail  string
 }
 
-// Action is one nonce's timeout vote, run once its mark and NotBefore have passed.
+// Action is one nonce's timeout vote or usage challenge step, run once its mark and NotBefore have passed.
 type Action struct {
 	EscrowID    string
 	Nonce       uint64
@@ -40,6 +62,7 @@ type Action struct {
 	HoldRetries bool
 	Tried       func()
 	Settled     func()
+	Finished    func(detail string)
 }
 
 // Lane is the escrow callbacks the schedule uses to push the floor and hold the escrow.
@@ -103,6 +126,7 @@ type entry struct {
 	holding   bool
 	cancelled bool
 	next      *Action
+	cancelRun context.CancelFunc
 	tried     []func()
 	settled   []func()
 }
@@ -327,7 +351,7 @@ func (s *Schedule) Close(escrowID string) {
 func (s *Schedule) closeLaneLocked(l *lane) {
 	l.closed = true
 	for _, e := range l.entries {
-		s.dropLocked(e)
+		s.dropWithDetailLocked(e, DetailSessionClosed)
 	}
 	s.drives.remove(l)
 	l.driveAt = time.Time{}
@@ -340,6 +364,22 @@ func (s *Schedule) Register(action Action) bool {
 	defer s.mu.Unlock()
 	l, ok := s.openLaneLocked(action.EscrowID)
 	if !ok {
+		return false
+	}
+	s.registerLocked(l, action, nil, nil)
+	return true
+}
+
+// RegisterIfAbsent keeps a known action, its retry state, and its callbacks.
+// A false return leaves ownership of the supplied callbacks with the caller.
+func (s *Schedule) RegisterIfAbsent(action Action) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.openLaneLocked(action.EscrowID)
+	if !ok {
+		return false
+	}
+	if _, known := l.entries[key{nonce: action.Nonce, kind: action.Kind}]; known {
 		return false
 	}
 	s.registerLocked(l, action, nil, nil)
@@ -398,6 +438,11 @@ func (s *Schedule) registerLocked(l *lane, action Action, tried, settled []func(
 
 // Cancel drops that action.
 func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
+	s.CancelWithDetail(escrowID, nonce, kind, "")
+}
+
+// CancelWithDetail records why the action was removed before its Run finished.
+func (s *Schedule) CancelWithDetail(escrowID string, nonce uint64, kind Kind, detail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, open := s.lanes[escrowID]
@@ -408,7 +453,7 @@ func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
 	if !known {
 		return
 	}
-	s.dropLocked(e)
+	s.dropWithDetailLocked(e, detail)
 	s.laneDriveLocked(l)
 	s.rearmLocked()
 }

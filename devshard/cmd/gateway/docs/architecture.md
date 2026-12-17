@@ -106,7 +106,7 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `journal` imports `accounting`, `chain`, `engine`, `internal/logkey`, `perf`, `scheduler`, `shadow`, `store`
 - `limits` imports `chain`, `config`, `internal/safemath`
 - `liquidity` imports `internal/safemath`
-- `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`
+- `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`, `timeouts`
 - `nonces` imports `accounting`, `chain`, `config`, `engine`, `internal/logkey`, `registry`, `scheduler`
 - `perf` imports `config`
 - `registry` imports `chain`, `scheduler`

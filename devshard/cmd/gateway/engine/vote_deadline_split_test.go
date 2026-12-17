@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 const (
@@ -39,7 +38,7 @@ func (p *deadlinePoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, 
 	return p.schedule.Register(timeouts.Action{
 		EscrowID:    step.Event.EscrowID,
 		Nonce:       step.Nonce,
-		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:        timeouts.Refused,
 		NotBefore:   p.VoteDeadline(step.Nonce, step.StartedAt),
 		HoldRetries: true,
 		Run: func(ctx context.Context) timeouts.Result {

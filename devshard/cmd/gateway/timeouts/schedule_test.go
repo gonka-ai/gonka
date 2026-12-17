@@ -10,13 +10,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"devshard/types"
 )
 
 const (
-	execution = types.TimeoutReason_TIMEOUT_REASON_EXECUTION
-	refusal   = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+	execution = Execution
+	refusal   = Refused
 	wait      = 2 * time.Second
 )
 

@@ -47,6 +47,13 @@ func (r *recordingSink) Cancel(_ string, nonce uint64, kind types.TimeoutReason)
 }
 func (r *recordingSink) Close(string) { r.add(sinkEvent{name: "close"}) }
 
+func (*recordingSink) HoldUsageChallenge(string) (func(), bool) { return nil, false }
+func (*recordingSink) RegisterUsageChallenge(string, uint64, types.UsageChallengeReason, int64, func()) bool {
+	return false
+}
+func (*recordingSink) CancelUsageChallenge(string, uint64, string) {}
+func (*recordingSink) ReportUsageChallenge(UsageChallengeEvent)    {}
+
 func (r *recordingSink) Events() []sinkEvent {
 	r.mu.Lock()
 	defer r.mu.Unlock()

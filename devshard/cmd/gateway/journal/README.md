@@ -115,6 +115,7 @@ A narrator method copies its arguments into a render closure and hands it to `em
 | `scheduler` dispatcher | `dispatchObserver.ExcludedHostServed`, through `tracedDispatches` | `KindExcludedHostServed` | money |
 | `scheduler` dispatcher | `dispatchObserver.ForcedSend`, through `tracedDispatches` | `KindForcedSend` | money |
 | `registry.Registry` | `escrowNarrator`, bound by `Deps.Narrator` | `KindEscrowTransition` | money |
+| `usageChallengeObservations` (`app/observers.go`) | `UsageChallengeOpening` and `UsageChallengePoll` | `KindEscrowTransition` | money |
 | `publishEscrows` (`app/devshards_publish.go`) | `unservable` and `unopened`, the journal's `EscrowUnservable` and `EscrowUnopened` | `KindEscrowTransition` | money |
 | `escrow.Manager` | `lifecycleNarrator`, bound by `Deps.Narrator` | `KindEscrowTransition` | money |
 | `chain.TxClient` | `settlementNarrator`, bound by `Config.Narrator` | `KindEscrowTransition` | money |
@@ -122,6 +123,8 @@ A narrator method copies its arguments into a render closure and hands it to `em
 | `chain.PhaseObserver` | `healthNarrator`, bound by `SetNarrator` | `KindChainTransition` | money |
 | `phaseNarrator` (`app/observers.go`) | none: the composition root may import `journal`, so it calls the chain methods directly | `KindChainTransition` | money |
 | `escrow.Manager` funding planner (`planner.go`) | `lifecycleNarrator`, bound by `Deps.Narrator` | `KindFundingTransition` | money |
+
+The journal renders [usage challenge events](../docs/observability.md#usage-challenges) as log lines. Replaying a diff does not emit these live events.
 
 Host, excluded-host and chain transitions ride the money lane, because operators read them exactly when the consumer lags. Host and chain transitions follow edges — the host count and the backoff, and the chain poll — while an excluded-host serve and a forced send follow served nonces, so they move with the request rate; a forced send at most once per run of burns; their volume stays far inside `MoneyCeiling`.
 

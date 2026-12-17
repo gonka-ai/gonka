@@ -19,10 +19,12 @@ type ServedBindingHandler func(nonce uint64, hostIndex int, participantKey strin
 type servedFinishHashes struct {
 	responseHash []byte
 	servedHash   []byte
+	outputTokens uint64
 }
 
 type waitingReceivedStream struct {
-	hashes     [][32]byte
+	facts      ServedStreamFacts
+	decision   UsageChallengeDecision
 	receivedAt time.Time
 }
 
@@ -37,29 +39,32 @@ func (s *Session) SetServedBindingHandler(handler ServedBindingHandler) {
 	s.servedBindingHandler = handler
 }
 
-func (s *Session) BindReceivedStream(nonce uint64, received [][32]byte) {
-	if len(received) == 0 {
-		return
-	}
+// BindServedStream pairs the completed attempt with the Finish for its own nonce.
+func (s *Session) BindServedStream(nonce uint64, facts ServedStreamFacts, decision UsageChallengeDecision) {
+	stream := waitingReceivedStream{facts: facts, decision: decision}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	finish, isApplied := s.appliedFinishHashes[nonce]
 	if !isApplied {
+		if len(stream.facts.Hashes) == 0 && stream.decision != UsageChallengeEligible {
+			return
+		}
 		if s.receivedStreams == nil {
 			s.receivedStreams = make(map[uint64]waitingReceivedStream)
 		}
 		now := s.nowLocked()
-		s.receivedStreams[nonce] = waitingReceivedStream{hashes: received, receivedAt: now}
+		stream.receivedAt = now
+		s.receivedStreams[nonce] = stream
 		s.forgetExpiredServedBindingsLocked(now)
 		return
 	}
 	delete(s.appliedFinishHashes, nonce)
-	s.reportServedBindingLocked(nonce, judgeServedBinding(received, finish.hashes))
+	s.bindServedPairLocked(nonce, stream, finish.hashes)
 }
 
 func (s *Session) bindAppliedFinishLocked(finish *types.MsgFinishInference) {
 	nonce := finish.InferenceId
-	hashes := servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash}
+	hashes := servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash, outputTokens: finish.OutputTokens}
 	stream, isReceived := s.receivedStreams[nonce]
 	if !isReceived {
 		if s.appliedFinishHashes == nil {
@@ -71,7 +76,19 @@ func (s *Session) bindAppliedFinishLocked(finish *types.MsgFinishInference) {
 		return
 	}
 	delete(s.receivedStreams, nonce)
-	s.reportServedBindingLocked(nonce, judgeServedBinding(stream.hashes, hashes))
+	s.bindServedPairLocked(nonce, stream, hashes)
+}
+
+func (s *Session) bindServedPairLocked(nonce uint64, stream waitingReceivedStream, finish servedFinishHashes) {
+	if len(stream.facts.Hashes) != 0 {
+		s.reportServedBindingLocked(nonce, judgeServedBinding(stream.facts.Hashes, finish))
+	}
+	if stream.decision != UsageChallengeEligible {
+		return
+	}
+	if reason := servedUsageChallengeReason(stream.facts, finish); reason != 0 {
+		s.openServedUsageChallengeLocked(nonce, reason, stream.facts, finish.outputTokens)
+	}
 }
 
 func (s *Session) reportServedBindingLocked(nonce uint64, verdict ServedBinding) {
@@ -123,4 +140,17 @@ func judgeServedBinding(received [][32]byte, finish servedFinishHashes) ServedBi
 		}
 	}
 	return ServedBindingMismatch
+}
+
+func servedUsageChallengeReason(facts ServedStreamFacts, finish servedFinishHashes) types.UsageChallengeReason {
+	if facts.ProvesExecutorError && judgeServedBinding(facts.Hashes, finish) == ServedBindingBound {
+		return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED
+	}
+	if facts.Empty && !facts.TokensBurned {
+		return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM
+	}
+	if judgeServedBinding(facts.Hashes, finish) == ServedBindingMismatch {
+		return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND
+	}
+	return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED
 }

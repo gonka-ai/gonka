@@ -351,6 +351,12 @@ type Session struct {
 	appliedFinishHashes    map[uint64]waitingAppliedFinish
 	servedBindingsPrunedAt time.Time
 	servedBindingHandler   ServedBindingHandler
+	usageChallengePoC      UsageChallengePoC
+	usageChallengeOpenings map[uint64]*usageChallengeOpening
+	usageChallengePolls    map[uint64]*usageChallengePoll
+	usageChallengeRuns     sync.WaitGroup
+
+	usageChallengeInvalidated func(string, uint64)
 
 	// pinnedFinishIDs holds inference IDs whose pending Finish and ErrorMiss
 	// must not be drained by a concurrent composeDiffLocked (heartbeat,
@@ -763,17 +769,22 @@ func WithTimeoutSink(sink TimeoutSink) SessionOption {
 // txPriority returns a sort key for pending tx ordering.
 // The state machine requires ConfirmStart before FinishInference before Validation.
 func txPriority(tx *types.DevshardTx) int {
+	if tx.GetUsageChallengeVotes().GetClosedByMl() {
+		return -1
+	}
 	switch tx.GetTx().(type) {
 	case *types.DevshardTx_ConfirmStart:
 		return 0
 	case *types.DevshardTx_FinishInference:
 		return 1
-	case *types.DevshardTx_Validation:
+	case *types.DevshardTx_UsageChallenge:
 		return 2
-	case *types.DevshardTx_ValidationVote:
+	case *types.DevshardTx_Validation:
 		return 3
-	default:
+	case *types.DevshardTx_ValidationVote:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -1511,6 +1522,8 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	nonce := s.nonce + 1
 	hostIdx := int(nonce % uint64(len(s.group)))
 
+	s.pruneUsageChallengesLocked()
+	s.pruneUsageChallengePollsLocked()
 	pending, held := s.splitPendingForComposeLocked(includePinned)
 	if s.pastActiveCapLocked(nonce) {
 		if types.DiffHasActiveCompletionWork(types.Diff{Txs: extraTxs}) {
@@ -1523,7 +1536,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
 	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
+	pending, held = s.deferMLUntilFinishLocked(pending, held)
 	sort.SliceStable(pending, func(i, j int) bool {
+		if pending[i].GetUsageChallengeVotes().GetClosedByMl() && pending[j].GetUsageChallengeVotes().GetClosedByMl() {
+			return pending[i].GetUsageChallengeVotes().InferenceId < pending[j].GetUsageChallengeVotes().InferenceId
+		}
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
 
@@ -1581,6 +1598,7 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	if pendingOnly {
 		if len(vd.Applied) == 0 {
 			s.retainPendingLocked(append(held, vd.Deferred...), nil)
+			s.pruneUsageChallengePollsLocked()
 			return types.Diff{}, 0, nil
 		}
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
@@ -1613,6 +1631,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	}
 	s.diffs = append(s.diffs, diff)
 	s.setNonceLocked(nonce)
+	if report := s.usageChallengeInvalidated; report != nil {
+		for _, id := range vd.UsageChallengeInvalidations() {
+			report(s.escrowID, id)
+		}
+	}
 	s.dropDiffPrefixLocked()
 	s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
 	s.maybeSaveSnapshotLocked()
@@ -1622,6 +1645,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	s.noteFirstInferenceLocked(diff.Txs)
 	s.publishFloorGateLocked()
 	s.noteTimeoutDiffLocked(vd.Applied)
+	s.noteUsageChallengeDiffLocked(diff, vd.UsageChallengeInvalidations())
+	s.pruneUsageChallengesLocked()
+	if len(s.usageChallengeOpenings) != 0 {
+		s.armQuietSettleLocked()
+	}
 	return diff, hostIdx, nil
 }
 
@@ -1799,7 +1827,21 @@ func (s *Session) splitPendingForComposeLocked(includePinned []uint64) (candidat
 	for _, id := range includePinned {
 		include[id] = struct{}{}
 	}
+	var floorChecked, floorKnown bool
 	for _, tx := range s.pendingTxs {
+		if challenge := tx.GetUsageChallenge(); challenge != nil && !s.usageChallengeOpeningPendingLocked(challenge.InferenceId, tx) {
+			continue
+		}
+		if tx.GetUsageChallenge() != nil || tx.GetUsageChallengeVotes().GetClosedByMl() {
+			if !floorChecked {
+				floorKnown = s.sm.UsageChallengeFloorKnown()
+				floorChecked = true
+			}
+			if !floorKnown {
+				held = append(held, tx)
+				continue
+			}
+		}
 		if id, ok := errorMissPendingID(tx); ok && s.pinnedFinishIDs[id] > 0 {
 			if _, ok := include[id]; !ok {
 				held = append(held, tx)
@@ -1831,7 +1873,6 @@ func (s *Session) retainPendingLocked(held, applied []*types.DevshardTx) {
 			s.appliedTxKeys[key] = struct{}{}
 		}
 		if finish := tx.GetFinishInference(); finish != nil {
-			s.bindAppliedFinishLocked(finish)
 			if s.sm != nil {
 				if rec, ok := s.sm.Inference(finish.InferenceId); ok && finishAppliedStatus(rec.Status) {
 					if outcome := s.nonceStates[finish.InferenceId]; outcome != nil {
@@ -1844,11 +1885,19 @@ func (s *Session) retainPendingLocked(held, applied []*types.DevshardTx) {
 	if len(s.appliedTxKeys) > maxAppliedTxKeys {
 		clear(s.appliedTxKeys)
 	}
+	s.dropUnretainedUsageChallengesLocked(s.pendingTxs, held, applied)
+	s.dropUnretainedUsageHistoriesLocked(s.pendingTxs, held, applied)
 	s.pendingTxs = held
 	clear(s.pendingTxKeys)
 	for _, tx := range held {
 		if key := devshardTxKey(tx); key != "" {
 			s.pendingTxKeys[key] = struct{}{}
+		}
+	}
+	// A matched Finish can enqueue work. The queue must already reflect this diff.
+	for _, tx := range applied {
+		if finish := tx.GetFinishInference(); finish != nil {
+			s.bindAppliedFinishLocked(finish)
 		}
 	}
 	if s.sm != nil {
@@ -3021,6 +3070,16 @@ func devshardTxKey(tx *types.DevshardTx) string {
 			return ""
 		}
 		return fmt.Sprintf("finish:%d", inner.FinishInference.InferenceId)
+	case *types.DevshardTx_UsageChallenge:
+		if inner.UsageChallenge == nil {
+			return ""
+		}
+		return fmt.Sprintf("usage_challenge:%d", inner.UsageChallenge.InferenceId)
+	case *types.DevshardTx_UsageChallengeVotes:
+		if !inner.UsageChallengeVotes.GetClosedByMl() {
+			return ""
+		}
+		return fmt.Sprintf("usage_challenge_history:%d", inner.UsageChallengeVotes.InferenceId)
 	case *types.DevshardTx_ConfirmStart:
 		if inner.ConfirmStart == nil {
 			return ""
@@ -4325,7 +4384,10 @@ func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.Devshar
 	if err != nil || diff.Nonce == 0 {
 		return diff, err
 	}
+	return s.dispatchPendingDiff(ctx, diff, hostIdx)
+}
 
+func (s *Session) dispatchPendingDiff(ctx context.Context, diff types.Diff, hostIdx int) (types.Diff, error) {
 	finalizeClients, release := s.getFinalizeClients()
 	defer release()
 	var lastErr error
@@ -5838,6 +5900,10 @@ func shortAddress(addr string) string {
 // (PeerConn Attach/Watch), and closes the underlying storage, if any.
 // Safe to call multiple times.
 func (s *Session) Close() error {
+	s.mu.Lock()
+	s.closeTimeoutLaneLocked()
+	s.mu.Unlock()
+	s.usageChallengeRuns.Wait()
 	s.floorGateMu.Lock()
 	cancel := s.headerWatchCancel
 	s.headerWatchCancel = nil
@@ -5853,7 +5919,6 @@ func (s *Session) Close() error {
 	s.stopSendCatchUps()
 	closeHostClients(s.clients)
 	s.mu.Lock()
-	s.closeTimeoutLaneLocked()
 	writer := s.signatureWriter
 	s.mu.Unlock()
 	if writer != nil {

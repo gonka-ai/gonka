@@ -3,6 +3,7 @@ package scenarios
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,12 +20,14 @@ import (
 	"time"
 
 	"common/chainoracle/blocks"
+	"common/completionapi"
 
 	devshardpkg "devshard"
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/registry"
+	"devshard/gatewayprotocol/streamevidence"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/statetest"
@@ -333,7 +336,13 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		sessionClient.exited = exited
 		clients = append(clients, &sessionClient)
 	}
-	session, machine, err := user.RecoverSession(built.store, f.creator, signing.NewSecp256k1Verifier(), escrowID, "", built.group, clients)
+	var sessionStore storage.Storage = built.store
+	var nativeStore *usageSessionStore
+	if f.usageChallenge != nil {
+		nativeStore = &usageSessionStore{Memory: built.store}
+		sessionStore = nativeStore
+	}
+	session, machine, err := user.RecoverSession(sessionStore, f.creator, signing.NewSecp256k1Verifier(), escrowID, "", built.group, clients)
 	if err != nil {
 		return nil, fmt.Errorf("opening the fleet session of %s: %w", escrowID, err)
 	}
@@ -359,13 +368,21 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		session.StartHeartbeatLoop()
 	}
 	built.stopCadence = stopCadence
-	handle, indexed := registry.NewSessionHandle(session, machine, gate...).(indexedEscrowSession)
+	handle := registry.NewSessionHandle(session, machine, gate...)
+	if nativeStore != nil {
+		nativeStore.closeSession = func() {
+			stopCadence()
+			closed()
+		}
+		return handle, nil
+	}
+	indexedHandle, indexed := handle.(indexedEscrowSession)
 	if !indexed {
 		stopCadence()
 		built.open = false
 		return nil, fmt.Errorf("the session handle of %s offers no record reads", escrowID)
 	}
-	return fleetSessionHandle{indexedEscrowSession: handle, escrowID: escrowID, fleet: f, closed: closed, stopCadence: stopCadence}, nil
+	return fleetSessionHandle{indexedEscrowSession: indexedHandle, escrowID: escrowID, fleet: f, closed: closed, stopCadence: stopCadence}, nil
 }
 
 // startDrainCadence models composeHeartbeatSpan's drain of queued host txs and, on an armedFloor spec, runs the session's heartbeat every 24 s as production does; the harness sends the queued txs every 24 s in one diff.
@@ -482,6 +499,10 @@ func (f *hostFleet) escrowFor(escrowID string) (*fleetEscrow, error) {
 			validator = invalidVerdicts{}
 		}
 		options := []host.HostOption{host.WithGrace(100), host.WithValidator(validator), host.WithChainOracle(bubbleOracle{})}
+		if f.usageChallenge != nil {
+			hostStore := testutil.MustMemoryStore(f.t, escrowID, f.creator.Address(), configuration, group, record.amount)
+			options = append(options, host.WithValidator(usageScenarioValidator{valid: f.usageChallenge.assignedValid}), host.WithStorage(hostStore), host.WithEpochID(1))
+		}
 		hostNode, err := host.NewHost(hostMachine, signer, participantEngine{fleet: f, address: signer.Address()}, escrowID, group, nil, options...)
 		if err != nil {
 			return nil, fmt.Errorf("building host %s of %s: %w", signer.Address(), escrowID, err)
@@ -506,6 +527,11 @@ func (f *hostFleet) sessionConfig(groupSize int) types.SessionConfig {
 	configuration.FeePerNonce = params.FeePerNonce
 	configuration.CreateDevshardFee = params.CreateDevshardFee
 	configuration.ExecutionTimeout = executionTimeoutSeconds
+	if f.usageChallenge != nil && f.usageChallenge.sealDuringPoll {
+		configuration.ExecutionTimeout = 120
+		configuration.InferenceSealGraceNonces = 1
+		configuration.AutoSealEveryNNonces = 1
+	}
 	if f.validationRate > 0 {
 		configuration.ValidationRate = f.validationRate
 	}
@@ -549,7 +575,35 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 	if behaviour.inputTokens > 0 {
 		answer.InputTokens = behaviour.inputTokens
 	}
+	if err := signStreamedAnswer(answer); err != nil {
+		return nil, err
+	}
+	if usage := e.fleet.usageChallenge; usage != nil && usage.replay != nil && request.MaxTokens == usageReplayMaxTokens {
+		answer.ResponseBody = usage.replay.body
+		answer.ResponseHash = usage.replay.bodyHash
+		answer.ServedHash = usage.replay.servedHash
+	}
+	if usage := e.fleet.usageChallenge; usage != nil && usage.noOutputTokens {
+		answer.OutputTokens = 0
+	}
 	return answer.Execute(ctx, request)
+}
+
+// signStreamedAnswer makes the Finish commit to the stream writeStreamedAnswer sends, so an honest participant's answer binds.
+func signStreamedAnswer(answer *stub.InferenceEngine) error {
+	var stream bytes.Buffer
+	writeStreamedAnswer(&stream)
+	body, err := streamevidence.Payload(streamevidence.DataLines(stream.Bytes()))
+	if err != nil {
+		return fmt.Errorf("storing the streamed answer: %w", err)
+	}
+	served, err := stub.HashServedView(body)
+	if err != nil {
+		return err
+	}
+	stored := sha256.Sum256(body)
+	answer.ResponseBody, answer.ResponseHash, answer.ServedHash = body, stored[:], served
+	return nil
 }
 
 // writeContextRefusal relays vLLM's context-length 400 the way cmd/devshardd/inference/execute.go:101-110 does: one data event with the id overwritten, then [DONE].
@@ -641,6 +695,15 @@ func (c *fleetClient) Send(ctx context.Context, request host.HostRequest, stream
 // sendInProcess is user.InProcessClient.Send with the stream handed to the engine, so an engine's own events reach the gateway as they do over HTTP.
 func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostRequest, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	hostNode := c.inner.Host
+	var replay *usageReplayRace
+	var attempt int
+	if usage := c.fleet.usageChallenge; usage != nil && usage.replay != nil && request.Payload != nil && request.Payload.MaxTokens == usageReplayMaxTokens {
+		replay = usage.replay
+		attempt = int(replay.attempts.Add(1))
+		if attempt == 1 {
+			receiptHandler = nil
+		}
+	}
 	response, err := hostNode.HandleRequest(ctx, request)
 	if err != nil {
 		return nil, err
@@ -648,13 +711,30 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 	if receiptHandler != nil {
 		receiptHandler(response)
 	}
+	if usage := c.fleet.usageChallenge; usage != nil && usage.interruptedStream != nil &&
+		request.Payload != nil && request.Payload.MaxTokens == usageScenarioMaxTokens && response.ExecutionJob != nil {
+		return nil, usage.interruptedStream.interrupt(ctx, hostNode, response.ExecutionJob)
+	}
+	var received bytes.Buffer
+	stream = io.MultiWriter(stream, &received)
+	defer func() { response.ReceivedResponseHashes = receivedHashes(received.String()) }()
 	switch {
 	case response.ExecutionJob != nil:
+		if replay != nil {
+			if err := replay.awaitRelease(ctx, attempt, request.Nonce); err != nil {
+				return nil, err
+			}
+		}
 		response.ExecutionJob.ResponseWriter = &streamResponseWriter{stream: stream}
 		if result, executeErr := hostNode.RunExecution(ctx, response.ExecutionJob); executeErr == nil && result != nil && len(result.ResponseBody) > 0 {
-			if usage := c.fleet.usageChallenge; usage != nil && request.Payload != nil && request.Payload.MaxTokens == usageScenarioMaxTokens {
+			if replay != nil {
+				replay.write(stream, attempt)
+			} else if usage := c.fleet.usageChallenge; usage != nil && request.Payload != nil && request.Payload.MaxTokens == usageScenarioMaxTokens {
 				usage.recordStreamNonce(request.Nonce)
-				writeDisputedScenarioStream(stream)
+				writeDisputedScenarioStream(stream, usage.finishBeforeStreamEnds)
+				if usage.finishBeforeStreamEnds {
+					<-ctx.Done()
+				}
 			} else {
 				writeStreamedAnswer(stream)
 			}
@@ -664,6 +744,15 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 		writeStreamedAnswer(stream)
 	}
 	return response, nil
+}
+
+// receivedHashes hashes the stream line by line, as the HTTP client does while it parses the response.
+func receivedHashes(stream string) [][32]byte {
+	hasher := completionapi.NewReceivedResponseHasher()
+	for line := range strings.SplitSeq(stream, "\n") {
+		hasher.Add(line)
+	}
+	return hasher.Sums()
 }
 
 // writeStreamedAnswer is the role marker, one content delta that finishes the answer and [DONE], as user.InProcessClient writes them.

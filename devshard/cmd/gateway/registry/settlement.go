@@ -135,6 +135,9 @@ func (r *Registry) withServingSession(ctx context.Context, escrowID string, work
 		}
 		r.mu.Unlock()
 		temporary.users.Wait()
+		if live := session.UserSession(); live != nil {
+			live.FlushUsageChallengeHistory(ctx)
+		}
 		err = errors.Join(err, session.Close())
 	}()
 	if r.rehydrated != nil {
@@ -154,6 +157,9 @@ func (r *Registry) openServingSession(ctx context.Context, escrowID string) (Esc
 	session, err := r.servingSessions(ctx, escrowID)
 	if err != nil {
 		return nil, err
+	}
+	if r.usageChallengePoC != nil && session.UserSession() != nil {
+		session.UserSession().SetUsageChallengePoC(r.usageChallengePoC)
 	}
 	if r.timeoutSink != nil && session.UserSession() != nil {
 		session.UserSession().AttachTimeoutSink(r.timeoutSink)
