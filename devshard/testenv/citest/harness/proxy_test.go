@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestProxyOverlayFromEnv(t *testing.T) {
@@ -187,4 +188,25 @@ func TestMakefileCitestUsesNoProxyCompose(t *testing.T) {
 	require.Contains(t, text, `docker image inspect "$(TESTENV_VERSIOND_IMAGE)"`)
 	require.Contains(t, text, `docker image inspect "$(TESTENV_VERSIOND_ROUTER_IMAGE)"`)
 	require.NotContains(t, text, "docker compose $(PROXY_OVERLAY)")
+}
+
+func TestUsageChallengeProxyIdleTimeoutProfiles(t *testing.T) {
+	overlay, err := os.ReadFile(filepath.Join("..", "..", proxyComposeFileName))
+	require.NoError(t, err)
+	var compose struct {
+		Services map[string]struct {
+			Environment map[string]string
+		}
+	}
+	require.NoError(t, yaml.Unmarshal(overlay, &compose))
+	require.Equal(t, "${PROXY_ROUTER_STREAM_IDLE_SECONDS:-60}", compose.Services["proxy"].Environment["PROXY_ROUTER_STREAM_IDLE_SECONDS"])
+
+	body, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	require.NoError(t, err)
+	before, usageProfile, found := strings.Cut(string(body), "\ncitest-usage-challenge:")
+	require.True(t, found)
+	usageProfile, after, found := strings.Cut(usageProfile, "\n\n")
+	require.True(t, found)
+	require.Contains(t, usageProfile, "PROXY_ROUTER_STREAM_IDLE_SECONDS=1200")
+	require.NotContains(t, before+after, "PROXY_ROUTER_STREAM_IDLE_SECONDS=")
 }

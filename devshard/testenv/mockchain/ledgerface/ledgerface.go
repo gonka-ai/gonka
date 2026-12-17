@@ -35,15 +35,21 @@ type CreateTxView struct {
 
 // SettleTxView mirrors MsgSettleDevshardEscrow; byte fields are hex.
 type SettleTxView struct {
-	Settler                     string               `json:"settler"`
-	EscrowID                    uint64               `json:"escrow_id"`
-	Nonce                       uint64               `json:"nonce"`
-	StateRoot                   string               `json:"state_root"`
-	StateRootAndProtocolVersion string               `json:"state_root_and_protocol_version"`
-	RestHash                    string               `json:"rest_hash"`
-	Fees                        uint64               `json:"fees"`
-	HostStats                   []SettleHostStatView `json:"host_stats"`
-	SignatureSlots              []uint32             `json:"signature_slots"`
+	Settler                     string                `json:"settler"`
+	EscrowID                    uint64                `json:"escrow_id"`
+	Nonce                       uint64                `json:"nonce"`
+	StateRoot                   string                `json:"state_root"`
+	StateRootAndProtocolVersion string                `json:"state_root_and_protocol_version"`
+	RestHash                    string                `json:"rest_hash"`
+	Fees                        uint64                `json:"fees"`
+	HostStats                   []SettleHostStatView  `json:"host_stats"`
+	SignatureSlots              []uint32              `json:"signature_slots"`
+	Signatures                  []SettleSignatureView `json:"signatures"`
+}
+
+type SettleSignatureView struct {
+	SlotID    uint32 `json:"slot_id"`
+	Signature string `json:"signature"`
 }
 
 // SettleHostStatView is one slot of a settle tx's host_stats.
@@ -54,6 +60,9 @@ type SettleHostStatView struct {
 	Cost                 uint64 `json:"cost"`
 	RequiredValidations  uint32 `json:"required_validations"`
 	CompletedValidations uint32 `json:"completed_validations"`
+	Assigned             uint64 `json:"assigned"`
+	Finished             uint32 `json:"finished"`
+	Validated            uint32 `json:"validated"`
 }
 
 // EscrowView is one row of GET /testenv/escrows.
@@ -130,11 +139,15 @@ func decodeTxView(tx txledger.StoredTx) TxView {
 			out.HostStats = append(out.HostStats, SettleHostStatView{
 				SlotID: stat.SlotId, Missed: stat.Missed, Invalid: stat.Invalid, Cost: stat.Cost,
 				RequiredValidations: stat.RequiredValidations, CompletedValidations: stat.CompletedValidations,
+				Assigned: stat.Assigned, Finished: stat.Finished, Validated: stat.Validated,
 			})
 		}
 		for _, sig := range settle.GetSignatures() {
 			if sig != nil {
 				out.SignatureSlots = append(out.SignatureSlots, sig.SlotId)
+				out.Signatures = append(out.Signatures, SettleSignatureView{
+					SlotID: sig.SlotId, Signature: hex.EncodeToString(sig.GetSignature()),
+				})
 			}
 		}
 		view.Settle = out

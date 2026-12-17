@@ -63,7 +63,7 @@ func TestLedgerface_SettleTxRoundTrip(t *testing.T) {
 		Nonce:     42,
 		RestHash:  []byte{0x01},
 		HostStats: []chaintx.HostStats{
-			{SlotID: 0, Cost: 700, RequiredValidations: 3, CompletedValidations: 3},
+			{SlotID: 0, Cost: 700, RequiredValidations: 3, CompletedValidations: 3, Assigned: 3, Finished: 2},
 			{SlotID: 1, Missed: 2, Invalid: 1, Cost: 300},
 		},
 		Signatures:                  []chaintx.SlotSignature{{SlotID: 0, Signature: []byte{1}}, {SlotID: 1, Signature: []byte{2}}},
@@ -94,10 +94,11 @@ func TestLedgerface_SettleTxRoundTrip(t *testing.T) {
 		RestHash:                    "01",
 		Fees:                        55,
 		HostStats: []ledgerface.SettleHostStatView{
-			{SlotID: 0, Cost: 700, RequiredValidations: 3, CompletedValidations: 3},
+			{SlotID: 0, Cost: 700, RequiredValidations: 3, CompletedValidations: 3, Assigned: 3, Finished: 2},
 			{SlotID: 1, Missed: 2, Invalid: 1, Cost: 300},
 		},
 		SignatureSlots: []uint32{0, 1},
+		Signatures:     []ledgerface.SettleSignatureView{{SlotID: 0, Signature: "01"}, {SlotID: 1, Signature: "02"}},
 	}, first.Settle)
 	require.Equal(t, uint64(56), settles.Txs[1].Settle.Fees)
 

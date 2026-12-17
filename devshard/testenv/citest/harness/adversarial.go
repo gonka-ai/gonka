@@ -90,6 +90,9 @@ func ResetMockOpenAIFault(t *testing.T, client *http.Client, mockOpenAIURL strin
 		StreamChunkDelay:    &zero,
 		PauseStream:         &f,
 		StreamErrorEnvelope: &f,
+		EmptyStream:         &f,
+		EmptyStreamUsage:    &f,
+		WideEmptyUsage:      &f,
 	})
 }
 

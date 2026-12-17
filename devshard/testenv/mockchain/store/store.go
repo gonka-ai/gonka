@@ -57,6 +57,8 @@ type Store struct {
 	// participantModes overrides the Participant query per address; a missing
 	// entry means ParticipantModeOK.
 	participantModes map[string]ParticipantMode
+
+	openPoCChallenges map[string]bool
 }
 
 // Account holds Cosmos auth sequence state for LCD tx signing (Phase 3c).
