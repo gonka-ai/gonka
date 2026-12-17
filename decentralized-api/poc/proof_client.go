@@ -44,6 +44,22 @@ const DefaultKDim = 12
 // this URL, so without a cap the unbounded decoder lets a host OOM the validator.
 const maxProofResponseBytes = 64 << 20
 
+// proofResponseLimit bounds a response to what n honest proof items can take:
+// decoding JSON such as [{},{},...] costs ~16x its size in heap, so the 64 MiB
+// cap alone still lets a validatee make the validator hold gigabytes.
+func proofResponseLimit(n int, treeDepth uint32, decodeSteps int64) int64 {
+	vec := int64(DefaultKDim * 2)
+	if decodeSteps > 0 {
+		vec = decodeSteps + 1
+	}
+	item := 256 + 4*((vec+2)/3) + int64(treeDepth)*51 // keys and ints, base64 vector, 36-byte hashes
+	limit := 2*int64(n)*item + 64<<10
+	if limit <= 0 || limit > maxProofResponseBytes {
+		return maxProofResponseBytes
+	}
+	return limit
+}
+
 // maxProofErrorBodyBytes caps how much of a non-200 body is quoted into an error.
 const maxProofErrorBodyBytes = 512
 
@@ -195,7 +211,7 @@ func (c *ProofClient) FetchAndVerifyProofs(
 	}
 
 	var proofResp ProofResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxProofResponseBytes)).Decode(&proofResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, proofResponseLimit(len(req.LeafIndices), req.TreeDepth, req.DecodeSteps))).Decode(&proofResp); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
@@ -289,7 +305,7 @@ func (c *ProofClient) FetchAndVerifyProofsByNonce(
 	}
 
 	var proofResp ProofResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxProofResponseBytes)).Decode(&proofResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, proofResponseLimit(len(req.Nonces), req.TreeDepth, req.DecodeSteps))).Decode(&proofResp); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 	if err := validateNonceCoverage(req.Nonces, proofResp.Proofs); err != nil {
