@@ -3,6 +3,7 @@ package engine
 import (
 	"io"
 	"net/http"
+	"time"
 )
 
 // streamVerdict is the coordinator's answer to one attempt's claim on the client stream.
@@ -26,6 +27,8 @@ type winnerWriter struct {
 	crown    chan<- crownRequest
 	reply    chan streamVerdict
 	raceDone <-chan struct{}
+	now      func() time.Time
+	onHold   func(time.Duration)
 
 	client   io.Writer
 	withheld io.Writer
@@ -33,6 +36,19 @@ type winnerWriter struct {
 	verdict         streamVerdict
 	prefix          []byte
 	prefixAllowance prefixAllowance
+}
+
+func (w *winnerWriter) bindClientHold(now func() time.Time, onHold func(time.Duration)) {
+	w.now, w.onHold = now, onHold
+}
+
+func (w *winnerWriter) chargeClientHold(started time.Time) {
+	if w.onHold == nil || w.now == nil || started.IsZero() {
+		return
+	}
+	if held := w.now().Sub(started); held > 0 {
+		w.onHold(held)
+	}
 }
 
 func newWinnerWriter(nonce uint64, client io.Writer, crown chan<- crownRequest, raceDone <-chan struct{}, allowance prefixAllowance) *winnerWriter {
@@ -67,7 +83,12 @@ func (w *winnerWriter) Write(chunk []byte, hasContent bool) error {
 // Flush needs no gate of its own: an uncrowned attempt has no client to reach.
 func (w *winnerWriter) Flush() {
 	if flusher, ok := w.client.(http.Flusher); ok {
+		var started time.Time
+		if w.now != nil {
+			started = w.now()
+		}
 		flusher.Flush()
+		w.chargeClientHold(started)
 	}
 }
 
@@ -109,12 +130,18 @@ func (w *winnerWriter) forward(chunk []byte) error {
 	if w.client == nil {
 		return nil
 	}
+	var started time.Time
+	if w.now != nil {
+		started = w.now()
+	}
 	if len(prefix) > 0 {
 		if _, err := w.client.Write(prefix); err != nil {
+			w.chargeClientHold(started)
 			return err
 		}
 	}
 	_, err := w.client.Write(chunk)
+	w.chargeClientHold(started)
 	return err
 }
 

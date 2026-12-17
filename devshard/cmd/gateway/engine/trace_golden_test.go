@@ -91,8 +91,8 @@ func TestEveryRaceTraceLineKeepsItsLevelMessageAndTypedFields(t *testing.T) {
 		},
 		{
 			name:  "a held winner's finish landing",
-			drive: func(t *testing.T, events *journal.Journal) { engine.TraceWinnerFinishLanded(t, events) },
-			want: []logcapture.Entry{{Level: "info", Msg: "served winner finish landed", Fields: []any{
+			drive: func(t *testing.T, events *journal.Journal) { engine.TraceFinishLanded(t, events) },
+			want: []logcapture.Entry{{Level: "info", Msg: "served attempt finish landed", Fields: []any{
 				"request", "request-1", "escrow", "escrow-1", "nonce", uint64(10),
 				"host", "host-7", "finish_lag_ms", int64(1500),
 			}}},

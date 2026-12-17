@@ -2,11 +2,15 @@ package engine
 
 import "time"
 
-// Content-token throughput: one-minute window, floor of ten tokens. See README, "Content-token throughput".
+// Content-token throughput: one-minute window, floor of ten tokens.
+// SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode (D2 o4).
+// See README, "Content-token throughput".
 const (
-	outputTokensPerMinuteFloor = 10
-	outputRateWindow           = time.Minute
-	outputRateWindowSeconds    = 60
+	outputTokensPerMinuteFloor   = 10
+	outputRateWindow             = time.Minute
+	outputRateWindowSeconds      = 60
+	outputUnderFloorGrace        = 30 * time.Second
+	outputUnderFloorStrikesToTrip = 3
 )
 
 type outputSlot struct {
@@ -21,6 +25,11 @@ type outputWindow struct {
 	sample  int
 	sampled bool
 	closed  time.Time
+
+	underFloor      bool
+	underFloorSince time.Time
+	strikes         int
+	tripped         bool
 }
 
 func (s *attemptState) noteFlushedTokens(spec AttemptSpec, n int) {
@@ -38,8 +47,13 @@ func (s *attemptState) noteOutputTokens(at time.Time, n int) {
 	if s.output.origin.IsZero() {
 		s.output.origin = hostAt
 	}
+	// Finalize+evaluate before add so a boundary write cannot overwrite the
+	// prior minute's slots before the under-floor reading is taken; evaluate
+	// again after add so a recovering burst can clear under-floor (D2 o4).
 	s.output.finalize(hostAt)
+	s.output.evaluate(hostAt)
 	s.output.add(hostAt, n)
+	s.output.evaluate(hostAt)
 }
 
 func (s *attemptState) hostClock(at time.Time) time.Time {
@@ -94,6 +108,78 @@ func (w *outputWindow) tokensInMinuteEnding(endRel int64) int {
 	return total
 }
 
+// rateAt reports tokens in the trailing minute ending at at. ok is false until a full
+// host-clock minute has elapsed since the first content token.
+func (w *outputWindow) rateAt(at time.Time) (tokens int, ok bool) {
+	if w.origin.IsZero() {
+		return 0, false
+	}
+	elapsed := at.Sub(w.origin)
+	if elapsed < outputRateWindow {
+		return 0, false
+	}
+	endRel := int64(elapsed / time.Second)
+	return w.tokensInMinuteEnding(endRel), true
+}
+
+// evaluate updates under-floor strike/grace state and may trip SlowOutput (D2 o4).
+// While inside the minute after a finalize, the closed sample is the rate reading so a
+// boundary write cannot false-trip; after that minute, the trailing window applies (silence).
+func (w *outputWindow) evaluate(at time.Time) {
+	if w.tripped || w.origin.IsZero() || at.Before(w.origin) {
+		return
+	}
+	under, ok := w.underFloorReading(at)
+	if !ok {
+		return
+	}
+	switch {
+	case under && !w.underFloor:
+		w.underFloor = true
+		if w.sampled && w.sample < outputTokensPerMinuteFloor && !w.closed.IsZero() && !at.Before(w.closed) {
+			w.underFloorSince = w.closed
+		} else {
+			w.underFloorSince = at
+		}
+		w.strikes++
+		if w.strikes >= outputUnderFloorStrikesToTrip {
+			w.tripped = true
+		}
+		if !w.tripped && !w.underFloorSince.IsZero() && !at.Before(w.underFloorSince.Add(outputUnderFloorGrace)) {
+			w.tripped = true
+		}
+	case under && w.underFloor:
+		if !w.underFloorSince.IsZero() && !at.Before(w.underFloorSince.Add(outputUnderFloorGrace)) {
+			w.tripped = true
+		}
+	case !under && w.underFloor:
+		w.underFloor = false
+		w.underFloorSince = time.Time{}
+	}
+}
+
+func (w *outputWindow) underFloorReading(at time.Time) (under, ok bool) {
+	tokens, rateOK := w.rateAt(at)
+	if rateOK && tokens >= outputTokensPerMinuteFloor {
+		return false, true
+	}
+	if w.sampled && !w.closed.IsZero() && at.Before(w.closed.Add(outputRateWindow)) {
+		return w.sample < outputTokensPerMinuteFloor, true
+	}
+	if !rateOK {
+		return false, false
+	}
+	return tokens < outputTokensPerMinuteFloor, true
+}
+
 func (w *outputWindow) slow() bool {
-	return w.sampled && w.sample < outputTokensPerMinuteFloor
+	return w.tripped
+}
+
+// underFloorTripAt is when a sustained under-floor episode would trip if still under; zero if clear or already tripped.
+func (w *outputWindow) underFloorTripAt() time.Time {
+	if w.tripped || !w.underFloor || w.underFloorSince.IsZero() {
+		return time.Time{}
+	}
+	return w.underFloorSince.Add(outputUnderFloorGrace)
 }

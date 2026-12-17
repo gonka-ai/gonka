@@ -102,6 +102,9 @@ const (
 	AttemptReceipt
 	AttemptContent
 	AttemptChunk
+	AttemptUnderFloor // content-token rate went under floor; race may arm a 30s trip (D2 o4)
+	AttemptSlowOutput // under-floor trip; cancel departed crowned drain (D2 o4)
+	AttemptRateOK     // rate recovered above floor before trip
 	AttemptDone
 )
 
@@ -178,6 +181,10 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		spec.emit(AttemptEvent{Kind: AttemptCatchUpFaulted, Nonce: nonce, At: spec.Now()})
 	})
 	state := &attemptState{sendTime: spec.Now()}
+	if sink, ok := spec.Sink.(*attemptSink); ok {
+		sink.now = spec.Now
+		sink.onHold = func(held time.Duration) { state.clientHold += held }
+	}
 	spec.emit(AttemptEvent{Kind: AttemptDispatched, Nonce: nonce, At: state.sendTime})
 
 	var response Response
@@ -253,15 +260,16 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 		w.state.firstContent = now
 		w.spec.emit(w.progress(AttemptContent, now))
 	}
+	wasUnder, wasTripped := w.state.output.underFloor, w.state.output.tripped
 	w.state.noteOutputTokens(now, facts.ContentEvents)
+	w.emitThroughput(now, wasUnder, wasTripped)
 	if facts.Content && !w.spec.offer(w.progress(AttemptChunk, now)) {
 		w.state.droppedEvents++
 	}
 
+	// Crown-claim wait is coordinator time, not client write-hold: only the sink's
+	// client-forward path (winnerWriter.forward / Flush) may charge clientHold (D2 o4).
 	written, err := w.spec.Sink.Write(chunk)
-	if held := w.spec.Now().Sub(now); held > 0 {
-		w.state.clientHold += held
-	}
 	w.state.silentSince = w.spec.Now()
 	return written, err
 }
@@ -269,17 +277,25 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 // Flush is how the transport's per-line flush reaches the client; without it a winner's bytes sit in the server's buffer.
 func (w *attemptWriter) Flush() {
 	if flusher, ok := w.spec.Sink.(http.Flusher); ok {
-		started := w.spec.Now()
 		flusher.Flush()
-		if held := w.spec.Now().Sub(started); held > 0 {
-			w.state.clientHold += held
-		}
 		w.state.silentSince = w.spec.Now()
 	}
 }
 
 func (w *attemptWriter) progress(kind AttemptEventKind, at time.Time) AttemptEvent {
 	return AttemptEvent{Kind: kind, Nonce: w.nonce, At: at}
+}
+
+func (w *attemptWriter) emitThroughput(at time.Time, wasUnder, wasTripped bool) {
+	out := &w.state.output
+	switch {
+	case out.tripped && !wasTripped:
+		w.spec.emit(w.progress(AttemptSlowOutput, at))
+	case out.underFloor && !wasUnder:
+		w.spec.emit(w.progress(AttemptUnderFloor, at))
+	case !out.underFloor && wasUnder && !out.tripped:
+		w.spec.emit(w.progress(AttemptRateOK, at))
+	}
 }
 
 // recordChunkGap keeps the longest mid-stream silence; the one before [DONE] is the end, not a quiet host.

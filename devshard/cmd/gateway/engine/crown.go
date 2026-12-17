@@ -1,5 +1,7 @@
 package engine
 
+import "time"
+
 // answer settles one claim; a suspicious host's is held rather than refused, because a refusal is permanent. See race.md, "Crowning".
 func (c *raceCoordinator) answer(claim crownRequest) {
 	switch attempt := c.byNonce[claim.Nonce]; {
@@ -84,15 +86,21 @@ func (c *raceCoordinator) rivalPossible() bool {
 type attemptSink struct {
 	winner     *winnerWriter
 	hasContent bool
+	now        func() time.Time
+	onHold     func(time.Duration)
 }
 
 func (s *attemptSink) Write(chunk []byte) (int, error) {
+	s.winner.bindClientHold(s.now, s.onHold)
 	if err := s.winner.Write(chunk, s.hasContent); err != nil {
 		return 0, err
 	}
 	return len(chunk), nil
 }
-func (s *attemptSink) Flush() { s.winner.Flush() }
+func (s *attemptSink) Flush() {
+	s.winner.bindClientHold(s.now, s.onHold)
+	s.winner.Flush()
+}
 
 func (s *attemptSink) releasePrefix() { s.winner.releasePrefix() }
 

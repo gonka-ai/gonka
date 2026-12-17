@@ -127,7 +127,9 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 			at = spec.Now()
 		}
 		if !at.IsZero() {
-			s.output.finalize(s.hostClock(at))
+			hostAt := s.hostClock(at)
+			s.output.finalize(hostAt)
+			s.output.evaluate(hostAt)
 		}
 	}
 	firstHead, lastHead := s.emptyChunkHeads()

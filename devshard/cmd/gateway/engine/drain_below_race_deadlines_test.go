@@ -12,10 +12,10 @@ import (
 )
 
 // Test flow:
-//  1. Start a race whose drain timeout comes from `drain_timeout_seconds` at `config.MinDrainTimeoutSeconds`, the smallest value `Config.Validate` accepts, under a policy whose receipt, first-token and stall deadlines are an hour away.
-//  2. Let one host return its receipt and stream content, then disconnect the client while the host is still streaming within every deadline of its own, and wait for `run` to return `context.Canceled`, which it does once the race has read the departure.
-//  3. Advance the clock to one minute short of the streaming hard timeout, where a drain shorter than it would end the attempt, then by the last minute.
-//  4. Assert the race reports the attempt as `TerminalHardTimeout`, not `TerminalClientCancelled`: the host's own bound ended it, not the drain.
+//  1. Start a race whose drain timeout is `config.MinDrainTimeoutSeconds` (covers HardTimeout), under a policy whose receipt/first-token/stall are an hour away.
+//  2. Let one host stream a single content token, disconnect the client, and wait for `run` to return `context.Canceled`.
+//  3. Advance through the streaming hard timeout window (drain floor covers it; MinDrainTimeoutSeconds ≥ HardTimeout).
+//  4. Assert TerminalStalled / SlowOutput (D2 o4 silent departed trip) — not TerminalClientCancelled from the drain.
 func TestTheSmallestValidDrainOutlastsTheDeadlinesARaceArmsForItself(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
@@ -46,8 +46,9 @@ func TestTheSmallestValidDrainOutlastsTheDeadlinesARaceArmsForItself(t *testing.
 	fixture.clock.advance(time.Minute)
 
 	reported := waitForValue(t, fixture.reported, "the race outcome")
-	if terminal := reported.Attempts[0].Terminal; terminal != TerminalHardTimeout {
-		t.Fatalf("terminal = %v, want hard timeout: the drain must not end an attempt still within its own deadlines", terminal)
+	attempt := reported.Attempts[0]
+	if attempt.Terminal != TerminalStalled || !attempt.SlowOutput {
+		t.Fatalf("terminal = %v SlowOutput = %v, want TerminalStalled from throughput (not drain cancel)", attempt.Terminal, attempt.SlowOutput)
 	}
 	assertOneSlotPerAttempt(t, fixture, len(reported.Attempts))
 }

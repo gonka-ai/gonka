@@ -11,10 +11,7 @@ import (
 )
 
 // See README.md, "The exemption ladder".
-const (
-	longResponseExemption  = 280 * time.Second
-	emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
-)
+const emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
 
 // Lifecycle carries escrow facts the engine observes and must not act on.
 type Lifecycle struct {
