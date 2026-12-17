@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gtank/ristretto255"
-	"github.com/productscience/inference/devshardversion"
 	"google.golang.org/protobuf/proto"
 
 	"devshard/heightsync"
@@ -1509,14 +1508,12 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	if err := sm.updateCommittedEntryLocked(msg.InferenceId, rec); err != nil {
 		return err
 	}
-	if devshardversion.UsesAssignedCount(sm.state.StateRootAndProtocolVersion) {
-		hs := sm.hostStatsForWriteLocked(executorSlot)
-		next, ok := safeAdd(hs.Assigned, 1)
-		if !ok {
-			return fmt.Errorf("assigned inference count overflow for slot %d", executorSlot)
-		}
-		hs.Assigned = next
+	hs := sm.hostStatsForWriteLocked(executorSlot)
+	next, ok := safeAdd(hs.Assigned, 1)
+	if !ok {
+		return fmt.Errorf("assigned inference count overflow for slot %d", executorSlot)
 	}
+	hs.Assigned = next
 	logging.Debug("inference -> pending", "subsystem", "state",
 		"inference_id", msg.InferenceId,
 		"executor_slot", executorSlot,
