@@ -305,7 +305,7 @@ citest-peerrpc-cross-version-compat: ## Cross-version native gRPC compatibility 
 		$(CITEST_RPC_RUN) -run '^TestPeerRPC(VersiondCompatibilityMatrix|RouterCompatibilityMatrix|RollingDeployCompatibility)$$' -count=1 -v -timeout 90m
 
 # Local-only: 0.2.15-v5 (mock /block/*) vs 0.2.15 (omit /block/*). Real images
-# ghcr.io/product-science/api:0.2.15-v5 and :0.2.15 cannot replace mock-dapi
+# ghcr.io/gonka-ai/api:0.2.15-v5 and :0.2.15 cannot replace mock-dapi
 # (mock-chain is not CometBFT). Excluded from list-citest-targets.
 citest-height-sync-dapi-compat: citest-images ## Height-sync backward compat: new dapi /block/* vs old dapi 404.
 	$(MAKE) build-devshardd

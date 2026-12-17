@@ -2,7 +2,7 @@ services:
   chain-node:
     container_name: ${KEY_NAME}-node
     command: [ "sh", "./init-docker.sh" ]
-    image: ghcr.io/product-science/inferenced
+    image: ghcr.io/gonka-ai/inferenced
     volumes:
       - ./prod-local/${KEY_NAME}:/root/.inference
     environment:
@@ -21,7 +21,7 @@ services:
 
   api:
     container_name: ${KEY_NAME}-api
-    image: ghcr.io/product-science/api
+    image: ghcr.io/gonka-ai/api
     volumes:
       - ./prod-local/${KEY_NAME}:/root/.inference
       - ./prod-local/${KEY_NAME}/.nats:/root/.nats
@@ -99,7 +99,7 @@ services:
   # ports; here it is Connect over HTTP/1.1. Do not grpc_pass that path.
   proxy:
     container_name: ${KEY_NAME}-proxy
-    image: ghcr.io/product-science/proxy:latest
+    image: ghcr.io/gonka-ai/proxy:latest
     build:
       context: ../proxy
       dockerfile: Dockerfile
