@@ -184,7 +184,7 @@ A group is eligible for consensus weight when:
 
 ### Group cap
 
-An additional layer of protection in case validation within a group is compromised. Consensus weight from any non-initial group is capped at `cap_factor * sum(members' prior-epoch consensus weight from other eligible groups)`. If the raw total exceeds the cap, all member contributions in that group are scaled down proportionally. With `cap_factor = 1`, a group can contribute at most as much weight as its members already proved in other groups, which prevents any single non-initial group from exceeding ~50% of total network weight. The initial group is exempt via `DelegationParams.initial_model_id`. Delegation affects voting power but not the cap.
+An additional layer of protection in case validation within a group is compromised. Consensus weight from any non-initial group is capped at `cap_factor * B_(N-1)`, where `B_(N-1)` sums each live previous-epoch member's pre-collateral consensus weight (after group caps, before collateral adjustment and the universal power cap) scaled by its confirmed fraction, with failed miss-rate members set to zero. If the raw total exceeds the cap, all member contributions in that group are scaled down proportionally. The initial group is exempt via `DelegationParams.initial_model_id`. Delegation affects voting power but not the cap.
 
 ### Validation rule
 

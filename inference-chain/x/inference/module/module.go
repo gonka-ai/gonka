@@ -890,6 +890,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 
 	activeParticipants = pipeline.participants
 	participationState := pipeline.participationState
+	recordPreCollateralWeights(activeParticipants, pipeline.beforeCollateral)
 
 	// Compute each participant's CapWeight from the (now fully-adjusted) real
 	// Weight: the trust weight used for governance voting, BLS signing and cPoC
@@ -935,9 +936,10 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		EpochId:             upcomingEpoch.Index,
 		PocStartBlockHeight: upcomingEpoch.PocStartBlockHeight,
 		// TODO [PRTODO]: not sure EffectiveBlockHeight is set by now
-		EffectiveBlockHeight: blockHeight + 2, // FIXME: verify it's +2, I'm not sure
-		CreatedAtBlockHeight: blockHeight,
-		CapWeightApplied:     true,
+		EffectiveBlockHeight:        blockHeight + 2, // FIXME: verify it's +2, I'm not sure
+		CreatedAtBlockHeight:        blockHeight,
+		CapWeightApplied:            true,
+		PreCollateralWeightRecorded: true,
 	})
 	if err != nil {
 		am.LogError("onEndOfPoCValidationStage: Unable to set active participants", types.EpochGroup, "error", err.Error())
