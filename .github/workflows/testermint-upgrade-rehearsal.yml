@@ -126,6 +126,11 @@ jobs:
       - name: Resolve previous production images
         id: images
         working-directory: old
+        env:
+          # The release/v0.2.16 join compose defaults these two images to 0.2.15-devshard-v5 tags that
+          # ghcr.io/product-science does not have. Those tags are published under ghcr.io/gonka-ai.
+          PROXY_POLICY_IMAGE: ${{ steps.versions.outputs.previous_release == 'release/v0.2.16' && 'ghcr.io/gonka-ai/proxy:0.2.15-devshard-v5' || '' }}
+          VERSIOND_IMAGE: ${{ steps.versions.outputs.previous_release == 'release/v0.2.16' && 'ghcr.io/gonka-ai/versiond:0.2.15-devshard-v5' || '' }}
         run: python3 ../new/scripts/upgrade-rehearsal/resolve_previous_images.py --compose deploy/join/docker-compose.yml
 
       - name: Pull and retag previous images for local Testermint
