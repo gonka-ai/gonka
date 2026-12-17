@@ -112,13 +112,19 @@ func (l *ChoiceLogprobs) UnmarshalJSON(data []byte) error {
 }
 
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role             string          `json:"role"`
+	Content          string          `json:"content"`
+	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
+	ReasoningContent json.RawMessage `json:"reasoning_content,omitempty"`
+	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 type Delta struct {
-	Role    *string `json:"role"`
-	Content *string `json:"content"`
+	Role             *string         `json:"role"`
+	Content          *string         `json:"content"`
+	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
+	ReasoningContent json.RawMessage `json:"reasoning_content,omitempty"`
+	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 type TopLogprobs struct {

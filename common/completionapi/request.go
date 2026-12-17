@@ -329,6 +329,51 @@ func MinTokensOf(requestMap map[string]interface{}) int {
 	return getMinTokens(requestMap)
 }
 
+// LongestStopBytes returns the bytes of the request's longest stop string (0 if unset).
+func LongestStopBytes(requestMap map[string]interface{}) uint64 {
+	switch stop := requestMap["stop"].(type) {
+	case string:
+		return uint64(len(stop))
+	case []any:
+		var longest uint64
+		for _, item := range stop {
+			if text, ok := item.(string); ok {
+				longest = max(longest, uint64(len(text)))
+			}
+		}
+		return longest
+	}
+	return 0
+}
+
+// PromptIsText reports every message content as a string, null, or a list of text parts. A message
+// that is not an object is not text: request preparation refuses it.
+func PromptIsText(requestMap map[string]interface{}) bool {
+	messages, isList := requestMap["messages"].([]any)
+	if !isList {
+		return requestMap["messages"] == nil
+	}
+	for _, entry := range messages {
+		message, isObject := entry.(map[string]any)
+		if !isObject {
+			return false
+		}
+		switch content := message["content"].(type) {
+		case nil, string:
+		case []any:
+			for _, entry := range content {
+				part, _ := entry.(map[string]any)
+				if part["type"] != "text" {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // LogprobsAsked reads the pair as one intent: logprobs alone names no width, and a width of zero switches them off.
 func LogprobsAsked(logprobs bool, topLogprobs float64) bool {
 	return logprobs && topLogprobs > 0
