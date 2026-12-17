@@ -28,6 +28,18 @@ class MaintenanceWindowTests : TestermintTest() {
      */
     private val dockerClient: DockerClient by lazy { DockerClientBuilder.getInstance().build() }
 
+    // join1 at weight 5 is preserved for inference and skips PoC validation; with 2 slots its
+    // missing vote can reject honest validators and leave join1 with a third or more of the next set.
+    private val validationSlotsSpec = spec<AppState> {
+        this[AppState::inference] = spec<InferenceState> {
+            this[InferenceState::params] = spec<InferenceParams> {
+                this[InferenceParams::pocParams] = spec<PocParams> {
+                    this[PocParams::validationSlots] = 32L
+                }
+            }
+        }
+    }
+
     /**
      * Wait until the participant has accumulated at least [minCredit] blocks of
      * maintenance credit. Retries by waiting for additional epochs up to
@@ -361,7 +373,7 @@ class MaintenanceWindowTests : TestermintTest() {
     @Test
     @Tag("maintenance")
     fun `maintenance lifecycle survives offline validator during maintenance`() {
-        val (cluster, genesis) = initCluster(joinCount = 3, reboot = true)
+        val (cluster, genesis) = initCluster(joinCount = 3, reboot = true, mergeSpec = validationSlotsSpec)
 
         val params = getMaintenanceParams(genesis)
         assertThat(params.maintenanceEnabled).isTrue()
