@@ -59,7 +59,7 @@ func TestPreservedWeightByParticipantFiltersToConfirmationScales(t *testing.T) {
 			},
 		},
 	}
-	preserved := preservedWeightByParticipant(
+	preserved, _ := confirmationWeightsByAssignment(
 		participants,
 		&types.PreservedNodesSnapshot{
 			ModelPreservedNodes: []*types.ModelPreservedNodes{

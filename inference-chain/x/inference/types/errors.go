@@ -107,4 +107,8 @@ var (
 	ErrPoCChallengeCPoCCommit                = sdkerrors.Register(ModuleName, 1206, "same-epoch PoC challenge target cannot submit a confirmation PoC commit")
 	ErrFeeGroupBlockGasExceeded              = sdkerrors.Register(ModuleName, 1207, "fee group block gas budget exceeded")
 	ErrBridgeTransactionVoided               = sdkerrors.Register(ModuleName, 1208, "bridge transaction is voided")
+	ErrMaintenanceCancellationClosed         = sdkerrors.Register(ModuleName, 1209, "maintenance cancellation deadline has passed")
+	ErrMaintenanceWindowActive               = sdkerrors.Register(ModuleName, 1210, "participant has an active maintenance window")
+	ErrMaintenanceConfirmationPending        = sdkerrors.Register(ModuleName, 1211, "maintenance confirmation settlement is pending")
+	ErrMaintenanceMeasurementRequired        = sdkerrors.Register(ModuleName, 1212, "a later qualifying confirmation measurement is required before rebooking")
 )

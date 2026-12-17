@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -11,6 +12,10 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
 )
+
+// Only accounting/storage failures are retried. Malformed reservations and
+// impossible lifecycle transitions retain the existing terminal error behavior.
+var errMaintenanceAccounting = errors.New("maintenance accounting unavailable")
 
 // ProcessMaintenanceTransitions processes all maintenance lifecycle transitions
 // scheduled for the exact current block height. Called from BeginBlock.
@@ -35,7 +40,6 @@ func (k Keeper) ProcessMaintenanceTransitions(ctx context.Context) error {
 	// down through the normal state machine, and any SCHEDULED reservation
 	// whose ACTIVATE fires after a disable gets canceled and refunded.
 	mp := k.GetMaintenanceParams(ctx)
-	maintenanceEnabled := mp != nil && mp.MaintenanceEnabled
 
 	// Collect transitions to process (we must not modify during iteration)
 	type pendingTransition struct {
@@ -56,57 +60,87 @@ func (k Keeper) ProcessMaintenanceTransitions(ctx context.Context) error {
 	}
 
 	for _, t := range transitions {
-		switch types.MaintenanceTransitionType(t.transitionType) {
-		case types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_ACTIVATE:
-			if !maintenanceEnabled {
-				if err := k.cancelScheduledReservationOnDisabled(ctx, sdkCtx, t.reservationID); err != nil {
-					k.LogError("Failed to cancel scheduled reservation after maintenance disabled",
-						types.Maintenance, "reservation_id", t.reservationID, "error", err)
-				}
-				break
-			}
-			if err := k.activateMaintenanceReservation(ctx, sdkCtx, t.reservationID, mp); err != nil {
-				k.LogError("Failed to activate maintenance reservation",
-					types.Maintenance, "reservation_id", t.reservationID, "error", err)
-			}
-		case types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_COMPLETE:
-			if err := k.completeMaintenanceReservation(ctx, sdkCtx, t.reservationID); err != nil {
-				k.LogError("Failed to complete maintenance reservation",
-					types.Maintenance, "reservation_id", t.reservationID, "error", err)
-			}
-		default:
-			k.LogError("Unknown maintenance transition type",
-				types.Maintenance, "reservation_id", t.reservationID, "type", t.transitionType)
-		}
-
-		// Always delete the transition row, even on error. Transitions are
-		// keyed by exact block height; if we leave a failed row in place, it
-		// will retry on every subsequent block (BeginBlock runs every height
-		// matches), burning CPU and writing logs forever. The failure has
-		// been surfaced in events/logs above; rely on operator monitoring
-		// rather than infinite on-chain retry.
-		if err := k.DeleteMaintenanceTransition(ctx, blockHeight, t.reservationID); err != nil {
-			k.LogError("Failed to delete maintenance transition",
-				types.Maintenance, "reservation_id", t.reservationID, "error", err)
+		if err := k.processMaintenanceAlarm(sdkCtx, t.reservationID, types.MaintenanceTransitionType(t.transitionType), mp); err != nil {
+			k.LogError("Failed to persist maintenance transition", types.Maintenance, "reservation_id", t.reservationID, "error", err)
 		}
 	}
 
 	return nil
 }
 
-// cancelScheduledReservationOnDisabled handles the ACTIVATE transition for a
-// SCHEDULED reservation whose activation height arrives after MaintenanceEnabled
-// has been flipped to false. Treats the disable as "no new windows": the
-// reservation never enters ACTIVE, its credit cost is refunded, and its future
-// COMPLETE transition row is deleted so no orphan alarm fires later.
-//
-// The outer ProcessMaintenanceTransitions loop deletes the ACTIVATE transition
-// row after this returns, so this helper only removes the COMPLETE row.
-func (k Keeper) cancelScheduledReservationOnDisabled(ctx context.Context, sdkCtx sdk.Context, reservationID uint64) error {
-	r, found := k.GetMaintenanceReservation(ctx, reservationID)
+func (k Keeper) processMaintenanceAlarm(ctx sdk.Context, id uint64, action types.MaintenanceTransitionType, mp *types.MaintenanceParams) error {
+	blockHeight := ctx.BlockHeight()
+	cached, write := ctx.CacheContext()
+	r, found := k.GetMaintenanceReservation(cached, id)
+	var transitionErr error
 	if !found {
-		return fmt.Errorf("reservation %d not found", reservationID)
+		transitionErr = fmt.Errorf("reservation %d not found", id)
+	} else {
+		action, transitionErr = k.processMaintenanceWindow(cached, r, action, mp)
 	}
+	if transitionErr != nil {
+		k.LogError("Failed maintenance transition", types.Maintenance, "reservation_id", id, "type", action, "error", transitionErr)
+		// Discard partial writes. Move an accounting retry and consume the
+		// old alarm atomically. There is at most one retry per reservation
+		// per block and no scan of prior heights or reservation history.
+		cached, write = ctx.CacheContext()
+		if errors.Is(transitionErr, errMaintenanceAccounting) && blockHeight < math.MaxInt64 {
+			if action == types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_COMPLETE && blockHeight == r.StartHeight+int64(r.DurationBlocks) {
+				r.CompletionRetryEpoch, _ = k.GetEffectiveEpochIndex(ctx)
+				if err := k.SetMaintenanceReservation(cached, r); err != nil {
+					return err
+				}
+			}
+			// A late activation would incorrectly attest that generation
+			// blocks before the retry were protected. Cancel and refund,
+			// even if part of the booked window still lies in the future.
+			// A colliding COMPLETE is replaced by this single refund.
+			if action == types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_ACTIVATE {
+				action = types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_CANCEL
+			}
+			if err := k.SetMaintenanceTransition(cached, blockHeight+1, id, uint32(action)); err != nil {
+				return err
+			}
+		}
+	}
+	if err := k.DeleteMaintenanceTransition(cached, blockHeight, id); err != nil {
+		return err
+	}
+	write()
+	return nil
+}
+
+func (k Keeper) processMaintenanceWindow(ctx sdk.Context, r types.MaintenanceReservation, action types.MaintenanceTransitionType, mp *types.MaintenanceParams) (types.MaintenanceTransitionType, error) {
+	end, err := confirmationMaintenanceEnd(r)
+	if err != nil {
+		return action, err
+	}
+	if action == types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_ACTIVATE && (mp == nil || !mp.MaintenanceEnabled || ctx.BlockHeight() > r.StartHeight) {
+		action = types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_CANCEL
+	}
+	switch action {
+	case types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_ACTIVATE:
+		return action, k.activateMaintenanceReservation(ctx, r, mp)
+	case types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_CANCEL:
+		reason := "maintenance_disabled"
+		if ctx.BlockHeight() > r.StartHeight {
+			reason = "activation_missed"
+		}
+		if ctx.BlockHeight() > end {
+			reason = "window_expired"
+		}
+		return action, k.cancelUnactivatedMaintenance(ctx, r, reason)
+	case types.MaintenanceTransitionType_MAINTENANCE_TRANSITION_TYPE_COMPLETE:
+		return action, k.completeMaintenanceReservation(ctx, r)
+	default:
+		return action, fmt.Errorf("unknown maintenance transition type %d", action)
+	}
+}
+
+// cancelUnactivatedMaintenance refunds exactly once, including when activation
+// was deferred past the end or a disabled-window cancellation had to retry.
+func (k Keeper) cancelUnactivatedMaintenance(ctx sdk.Context, r types.MaintenanceReservation, reason string) error {
+	reservationID := r.ReservationId
 	if r.Status != types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_SCHEDULED {
 		return fmt.Errorf("reservation %d is not in scheduled state (status=%d)", reservationID, r.Status)
 	}
@@ -123,14 +157,20 @@ func (k Keeper) cancelScheduledReservationOnDisabled(ctx context.Context, sdkCtx
 	if err != nil {
 		return err
 	}
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
+	state, err := k.maintenanceStateForUpdate(ctx, participantAddr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
+	}
+	if err := k.releaseCanceledMaintenanceConfirmation(ctx, &state); err != nil {
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
+	}
 	state.CreditBlocks += r.DurationBlocks
 	if mp := k.GetMaintenanceParams(ctx); mp != nil && state.CreditBlocks > mp.MaintenanceCreditCapBlocks {
 		state.CreditBlocks = mp.MaintenanceCreditCapBlocks
 	}
 	state.ScheduledReservationId = 0
 	if err := k.SetMaintenanceState(ctx, state); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
 	}
 
 	// Remove the future COMPLETE alarm. Mirrors the height arithmetic from
@@ -143,30 +183,27 @@ func (k Keeper) cancelScheduledReservationOnDisabled(ctx context.Context, sdkCtx
 		return fmt.Errorf("failed to delete orphan complete transition: %w", err)
 	}
 
-	k.LogInfo("Maintenance window canceled because maintenance is disabled",
+	k.LogInfo("Unactivated maintenance window canceled",
 		types.Maintenance,
 		"reservation_id", reservationID,
 		"participant", r.Participant,
 		"credit_refunded", r.DurationBlocks,
 	)
 
-	sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
+	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		"maintenance_canceled",
 		sdk.NewAttribute("reservation_id", fmt.Sprint(reservationID)),
 		sdk.NewAttribute("participant", r.Participant),
 		sdk.NewAttribute("credit_refunded", fmt.Sprint(r.DurationBlocks)),
-		sdk.NewAttribute("reason", "maintenance_disabled"),
+		sdk.NewAttribute("reason", reason),
 	))
 
 	return nil
 }
 
 // activateMaintenanceReservation transitions a reservation from Scheduled to Active.
-func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.Context, reservationID uint64, mp *types.MaintenanceParams) error {
-	r, found := k.GetMaintenanceReservation(ctx, reservationID)
-	if !found {
-		return fmt.Errorf("reservation %d not found", reservationID)
-	}
+func (k Keeper) activateMaintenanceReservation(ctx sdk.Context, r types.MaintenanceReservation, mp *types.MaintenanceParams) error {
+	reservationID := r.ReservationId
 	if r.Status != types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_SCHEDULED {
 		return fmt.Errorf("reservation %d is not in scheduled state (status=%d)", reservationID, r.Status)
 	}
@@ -204,7 +241,10 @@ func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 	if err != nil {
 		return err
 	}
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
+	state, err := k.maintenanceStateForUpdate(ctx, participantAddr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
+	}
 	state.ActiveReservationId = reservationID
 	state.ScheduledReservationId = 0
 
@@ -220,7 +260,7 @@ func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 	}
 
 	if err := k.SetMaintenanceState(ctx, state); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
 	}
 
 	k.LogInfo("Maintenance window activated",
@@ -231,7 +271,7 @@ func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 		"duration_blocks", r.DurationBlocks,
 	)
 
-	sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
+	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		"maintenance_activated",
 		sdk.NewAttribute("reservation_id", fmt.Sprint(reservationID)),
 		sdk.NewAttribute("participant", r.Participant),
@@ -243,11 +283,8 @@ func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 }
 
 // completeMaintenanceReservation transitions a reservation from Active to Completed.
-func (k Keeper) completeMaintenanceReservation(ctx context.Context, sdkCtx sdk.Context, reservationID uint64) error {
-	r, found := k.GetMaintenanceReservation(ctx, reservationID)
-	if !found {
-		return fmt.Errorf("reservation %d not found", reservationID)
-	}
+func (k Keeper) completeMaintenanceReservation(ctx sdk.Context, r types.MaintenanceReservation) error {
+	reservationID := r.ReservationId
 	if r.Status != types.MaintenanceReservationStatus_MAINTENANCE_RESERVATION_STATUS_ACTIVE {
 		return fmt.Errorf("reservation %d is not in active state (status=%d)", reservationID, r.Status)
 	}
@@ -274,13 +311,18 @@ func (k Keeper) completeMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 	if err != nil {
 		return err
 	}
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
+	state, err := k.maintenanceStateForUpdate(ctx, participantAddr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
+	}
 	state.ActiveReservationId = 0
-	if epochIndex, found := k.GetEffectiveEpochIndex(ctx); found {
+	if ctx.BlockHeight() > r.StartHeight+int64(r.DurationBlocks) {
+		state.LastMaintenanceEndEpoch = max(state.LastMaintenanceEpoch, r.CompletionRetryEpoch)
+	} else if epochIndex, found := k.GetEffectiveEpochIndex(ctx); found {
 		state.LastMaintenanceEndEpoch = epochIndex
 	}
 	if err := k.SetMaintenanceState(ctx, state); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMaintenanceAccounting, err)
 	}
 
 	k.LogInfo("Maintenance window completed",
@@ -289,7 +331,7 @@ func (k Keeper) completeMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 		"participant", r.Participant,
 	)
 
-	sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
+	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		"maintenance_completed",
 		sdk.NewAttribute("reservation_id", fmt.Sprint(reservationID)),
 		sdk.NewAttribute("participant", r.Participant),

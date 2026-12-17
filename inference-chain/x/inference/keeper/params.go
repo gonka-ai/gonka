@@ -48,7 +48,13 @@ func (k Keeper) InjectParamsIntoContext(ctx sdk.Context) (sdk.Context, error) {
 
 // SetParams set the params
 func (k Keeper) SetParams(ctx context.Context, params types.Params) error {
-	oldParams, _ := k.getParamsFromStore(ctx)
+	oldParams, err := k.getParamsFromStore(ctx)
+	if err != nil {
+		return err
+	}
+	if err := k.checkMaintenanceTimingUpdate(ctx, oldParams, params); err != nil {
+		return err
+	}
 
 	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	bz, err := k.cdc.Marshal(&params)
