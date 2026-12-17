@@ -87,6 +87,12 @@ func UsageChallengeReasonLabel(reason types.UsageChallengeReason) challengeLabel
 		return challengeStreamUnbound
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
 		return challengeEmptyStream
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES:
+		return "output_above_bytes"
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES:
+		return "input_above_bytes"
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED:
+		return "unmeasured"
 	default:
 		return labelUnknown
 	}
@@ -121,6 +127,20 @@ func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason
 		return challengePayloadExpired
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR:
 		return challengeTerminalError
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER:
+		return "no_render"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY:
+		return "render_busy"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE:
+		return "render_unavailable"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS:
+		return "render_ambiguous"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED:
+		return "render_failed"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT:
+		return "truncated_tool_argument"
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE:
+		return "allowance_unavailable"
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
 		return challengeAbsent
 	default:

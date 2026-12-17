@@ -81,6 +81,7 @@ Each `route` is one registered pattern. An empty label means the route is not in
 `Sessions` adapts the live escrows to the engine's two outbound boundaries: the target a race dispatches through, and the poster that settles the nonces the race left unfinished. The `escrows` interface it reads has two lookups that differ on a retired escrow — see `rules.md`, "4. Routing and settlement read the escrow set asymmetrically".
 
 - `Target` resolves one escrow per race, because an escrow can rotate out between the pick and the send. Its release keeps the escrow draining rather than closed until the race's vote is posted.
+- The target carries the session's allowance into served-stream binding. Dispatch needs no chain lookup for the [byte bounds](../../../docs/inference-lifecycle.md#token-count-verification).
 - `Send` hands the stream on unwrapped: the transport flushes each SSE line through an `http.Flusher` assertion on it, and a wrapper would leave a crowned winner's bytes in the server's buffer. `ProcessResponse` is applied for a reply that arrived beside an error too.
 - `divergedState` reads a post state root the escrow cannot accept from either side of the wire: the host reports it as a diff it could not apply, the session as a hash that differs from the local root.
 - `Poster` resolves the vote poster for one escrow and the params its race committed. A retired escrow still resolves: its committed nonces have no other settlement path.

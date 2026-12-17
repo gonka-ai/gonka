@@ -242,6 +242,8 @@ To pin a model to exact values across releases, PUT every knob that matters to y
 
 The chain names a new version with a new model id. Every setting is keyed by the exact id — filter settings, built-in bindings, `models` — so nothing carries over: the new id runs the `default` preset and is admin-only until it is configured. Configure it with one PUT that names the preset of the version it replaces, and give it its own block under `models` in `/v1/admin/settings`.
 
+The gateway pins the escrow epoch's model allowance when it opens a routing session. It skips the lookup for temporary settlement sessions. See [Token allowances for a new model](../../../docs/upgrade.md#token-allowances-for-a-new-model).
+
 ## Where to change what
 
 | To change | Go to |

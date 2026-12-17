@@ -5282,7 +5282,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (verdict) (rate(devshard_gateway_served_bindings_total{model=~\"$model\",verdict=~\"stream_unbound|empty_stream\"}[$__rate_interval]))",
+          "expr": "sum by (verdict) (rate(devshard_gateway_served_bindings_total{model=~\"$model\",verdict=~\"stream_unbound|empty_stream|unmeasured|output_above_bytes|input_above_bytes\"}[$__rate_interval]))",
           "instant": false,
           "legendFormat": "{{verdict}}",
           "refId": "A"

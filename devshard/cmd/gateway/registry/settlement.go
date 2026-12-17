@@ -106,6 +106,14 @@ func (r *Registry) narrateCompletionsFailed(escrowID string, err error) {
 	}
 }
 
+type openingForSettlementKey struct{}
+
+// OpeningForSettlement reports whether a session is being opened just for settlement.
+func OpeningForSettlement(ctx context.Context) bool {
+	opening, _ := ctx.Value(openingForSettlementKey{}).(bool)
+	return opening
+}
+
 func (r *Registry) withServingSession(ctx context.Context, escrowID string, work func(EscrowSession) error) (err error) {
 	if r.chainMaxNonce.Load() == unknownChainMaxNonce {
 		return fmt.Errorf("%w: escrow %s waits for the chain max_nonce before it is settled", chain.ErrDevshardBusy, escrowID)
@@ -120,7 +128,7 @@ func (r *Registry) withServingSession(ctx context.Context, escrowID string, work
 	if r.servingSessions == nil {
 		return fmt.Errorf("escrow %s: no serving session factory", escrowID)
 	}
-	session, err := r.openServingSession(ctx, escrowID)
+	session, err := r.openServingSession(context.WithValue(ctx, openingForSettlementKey{}, true), escrowID)
 	if err != nil {
 		return fmt.Errorf("rehydrating serving session for escrow %s: %w", escrowID, err)
 	}

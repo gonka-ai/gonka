@@ -137,6 +137,8 @@ const (
 	NormalizeUS       = "normalize_us"
 	MaxTokens         = "max_tokens"
 	OutputTokens      = "output_tokens"
+	ClaimedTokens     = "claimed_tokens"
+	TokenBound        = "token_bound"
 	Bytes             = "bytes"
 	Terminated        = "terminated"
 	DurationMS        = "duration_ms"

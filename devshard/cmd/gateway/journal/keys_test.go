@@ -147,8 +147,8 @@ func everyProducer() map[string]func(events *Journal) {
 		},
 		"UsageChallengeOpening": func(events *Journal) {
 			events.UsageChallengeOpening(UsageChallengeLine{
-				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, Stage: user.UsageChallengeTriggered, HasEvidence: true, DeclaredOutputTokens: 7, StreamHashes: 2},
-				Reason: "stream_unbound",
+				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, Stage: user.UsageChallengeTriggered, HasEvidence: true, DeclaredOutputTokens: 7, StreamHashes: 2, ClaimedTokens: 7, TokenBound: 6},
+				Reason: "output_above_bytes",
 			})
 		},
 		"UsageChallengePoll": func(events *Journal) {

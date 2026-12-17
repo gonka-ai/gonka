@@ -31,6 +31,9 @@ func (j *Journal) UsageChallengeOpening(line UsageChallengeLine) {
 		}
 		if event.Stage == user.UsageChallengeTriggered && event.HasEvidence {
 			fields = append(fields, logkey.OutputTokens, event.DeclaredOutputTokens, logkey.StreamHashes, event.StreamHashes)
+			if event.ClaimedTokens != 0 {
+				fields = append(fields, logkey.ClaimedTokens, event.ClaimedTokens, logkey.TokenBound, event.TokenBound)
+			}
 		}
 		lines.Info("usage challenge opening", fields...)
 	})

@@ -15,6 +15,11 @@ func WithChatFloorGate() HandleOption {
 	return func(handle *sessionHandle) { handle.chatGated = types.StartRequiresFloor(handle.protocolVersion) }
 }
 
+// WithUsageAllowance pins the model allowance used to judge this session's served streams.
+func WithUsageAllowance(allowance types.UsageAllowance) HandleOption {
+	return func(handle *sessionHandle) { handle.usageAllowance = allowance }
+}
+
 type chatFloorSession interface {
 	ChatFloorOpen() bool
 	AwaitChatFloor(ctx context.Context) error

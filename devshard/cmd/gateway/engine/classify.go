@@ -59,6 +59,8 @@ type chunkScan struct {
 	Error                 sseError
 	ChoiceZeroContent     bool
 	Unmeasured            bool
+	servedBytes           uint64
+	toolFragments         []toolCallFragment
 }
 
 type streamedEvent struct {
@@ -71,7 +73,7 @@ type streamedChoice struct {
 	Index        json.RawMessage  `json:"index"`
 	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
-	Message      renderedParts    `json:"message"`
+	Message      *renderedParts   `json:"message"`
 	Logprobs     streamedLogprobs `json:"logprobs"`
 }
 
@@ -94,7 +96,7 @@ type looseEvent struct {
 		Index        json.RawMessage `json:"index"`
 		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        renderedParts   `json:"delta"`
-		Message      renderedParts   `json:"message"`
+		Message      *renderedParts  `json:"message"`
 		Logprobs     json.RawMessage `json:"logprobs"`
 	} `json:"choices"`
 	Usage json.RawMessage `json:"usage"`
@@ -181,11 +183,20 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				index, err := choice.index()
 				scan.Unmeasured = scan.Unmeasured || err != nil || index < primaryChoiceIndex
 				primary := err == nil && index == primaryChoiceIndex
+				// The client is sent a message in place of the delta beside it, unless the message is empty; see filters/README.md, "A complete reply on a streaming request is rewritten into chunks".
+				message, served := renderedParts{}, choice.Delta
+				if choice.Message != nil {
+					message = *choice.Message
+					if _, rendered := message.source(messageLabels); rendered {
+						served = message
+					}
+				}
 				if primary {
-					scan.Unmeasured = scan.Unmeasured || !toolCallsReadable(choice.Delta.ToolCalls) || !toolCallsReadable(choice.Message.ToolCalls)
+					scan.Unmeasured = scan.Unmeasured || !toolCallsReadable(choice.Delta.ToolCalls) || !toolCallsReadable(message.ToolCalls)
+					scan.recordServedParts(served)
 				}
 				if counts {
-					source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+					source := choiceSource(choice.Delta, message, finishReason, emptyAnswerCountsTokens && tokens > 0)
 					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != noContentSource && source != sourceStopWithTokens
 					if scan.ContentSource == noContentSource {
 						scan.ContentSource = source

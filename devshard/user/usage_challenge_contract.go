@@ -11,11 +11,31 @@ import (
 // ServedStreamFacts describes the attempt's stream independently of host scoring.
 type ServedStreamFacts struct {
 	Hashes              [][sha256.Size]byte
+	Text                ServedText
 	Empty               bool
 	TokensBurned        bool
 	ProvesExecutorError bool
 	StartedAt           time.Time
 	CompletedAt         time.Time
+	// JudgeUsage is the gateway's pure check of a bound stream against a Finish.
+	JudgeUsage func(record *types.InferenceRecord, inputTokens, outputTokens uint64) UsageChallengeComparison
+}
+
+type UsageChallengeComparison struct {
+	Reason        types.UsageChallengeReason
+	ClaimedTokens uint64
+	TokenBound    uint64
+}
+
+// ServedText is the local byte measurement of choice zero in one attempt.
+type ServedText struct {
+	// Measured indicates the attempt used a byte-counting classifier.
+	Measured bool
+	// Unmeasured indicates some of the data needed for a complete count was lost.
+	Unmeasured bool
+	Bytes      uint64
+	ToolCalls  uint64
+	Arguments  uint64
 }
 
 // UsageChallengePoCCheck identifies the participant and the interval of the empty attempt.
@@ -46,6 +66,8 @@ type UsageChallengeEvent struct {
 	HasEvidence          bool
 	DeclaredOutputTokens uint64
 	StreamHashes         int
+	ClaimedTokens        uint64
+	TokenBound           uint64
 }
 
 // UsageChallengePollResult carries readiness, the next mark or window end, and the starting floor of an assigned retry.

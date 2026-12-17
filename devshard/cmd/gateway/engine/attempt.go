@@ -277,8 +277,11 @@ func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, dis
 			decision = user.UsageChallengePhaseAborted
 		}
 	}
+	text := classifierServedText(spec.Classifier)
+	text.Unmeasured = text.Unmeasured || s.servedUnmeasured
 	bind(user.ServedStreamFacts{
 		Empty:               !s.servedChoiceZeroContent && !s.servedUnmeasured,
+		Text:                text,
 		TokensBurned:        s.servedTokensBurned,
 		ProvesExecutorError: s.provesExecutorError,
 		StartedAt:           s.sendTime,

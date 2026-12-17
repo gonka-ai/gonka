@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/limits"
@@ -50,7 +52,24 @@ func (usageChallengeSnapshots) Snapshot() chain.PhaseSnapshot {
 
 type hashingInProcessClient struct {
 	user.InProcessClient
+	servedPayload chan<- host.InferencePayload
+	// lastEvent goes out before the in-process stream's terminator.
+	lastEvent   string
 	emptyStream *atomic.Bool
+}
+
+type lastEventWriter struct {
+	io.Writer
+	event string
+}
+
+func (w lastEventWriter) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("data: [DONE]")) {
+		if _, err := io.WriteString(w.Writer, w.event); err != nil {
+			return 0, err
+		}
+	}
+	return w.Writer.Write(p)
 }
 
 func (c hashingInProcessClient) Send(ctx context.Context, req host.HostRequest, stream io.Writer, receipt func(*host.HostResponse)) (*host.HostResponse, error) {
@@ -58,8 +77,14 @@ func (c hashingInProcessClient) Send(ctx context.Context, req host.HostRequest, 
 		return c.InProcessClient.Send(ctx, req, nil, receipt)
 	}
 	var received bytes.Buffer
-	reply, err := c.InProcessClient.Send(ctx, req, io.MultiWriter(stream, &received), receipt)
+	reply, err := c.InProcessClient.Send(ctx, req, lastEventWriter{io.MultiWriter(stream, &received), c.lastEvent}, receipt)
 	if reply != nil && received.Len() != 0 {
+		if req.Payload != nil {
+			select {
+			case c.servedPayload <- *req.Payload:
+			default:
+			}
+		}
 		hasher := completionapi.NewReceivedResponseHasher()
 		for line := range strings.SplitSeq(received.String(), "\n") {
 			hasher.Add(line)
@@ -69,8 +94,11 @@ func (c hashingInProcessClient) Send(ctx context.Context, req host.HostRequest, 
 	return reply, err
 }
 
-const inProcessUsageChallengeStream = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
-	"data: {\"choices\":[{\"delta\":{\"content\":\"stub\"}}]}\n\n" + "data: [DONE]\n\n"
+const (
+	inProcessUsageChallengeEvents = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"stub\"}}]}\n\n"
+	inProcessUsageChallengeDone = "data: [DONE]\n\n"
+)
 
 // Test flow:
 //  1. Compare bound, unbound and warmup replies on a live session.
@@ -121,12 +149,130 @@ func checkUsageChallengeShadowAttempts(t *testing.T, recoverVersion string) {
 
 func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, warmupOnly, hasEmptyShadow bool) {
 	t.Helper()
+	var reason types.UsageChallengeReason
+	if !bound {
+		reason = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND
+	}
+	runUsageChallengeAttemptWithClaim(t, bound, nil, 80, 40, "", reason, recoverVersion, warmupOnly, hasEmptyShadow)
+}
+
+// The stream matches its signed Finish, but one event carries a tool call the gateway cannot read.
+func TestGatewayOpensAChallengeWhenItCannotMeasureABoundStream(t *testing.T) {
+	const lostToolField = `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":7}}]}}],"usage":false}` + "\n\n"
+	runUsageChallengeAttemptWithClaim(t, true, nil, 80, 40, lostToolField, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED, "", false, false)
+}
+
+func TestGatewayChecksTheByteBoundOfThePreparedRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		maxTokens, claim uint64
+		inputAboveBytes  bool
+		want             types.UsageChallengeReason
+		bound            uint64
+	}{
+		// Four content bytes, eight service bytes and six bytes in the longest stop.
+		{name: "at the stop adjusted bound", maxTokens: 64, claim: 36},
+		{name: "above the stop adjusted bound", maxTokens: 64, claim: 37, want: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES, bound: 36},
+		{name: "above the request cap", maxTokens: 30, claim: 31, want: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES, bound: 30},
+		{name: "above the input bound", maxTokens: 64, claim: 36, inputAboveBytes: true, want: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"model":"deepseek-ai/DeepSeek-V4-Flash-0731","messages":[{"role":"user","content":"hello"}],"stream":false,"stop":[".","停止"],"max_tokens":%d}`, tc.maxTokens)
+			normalized, err := filters.NormalizeRequest(body, filters.Options{})
+			require.NoError(t, err)
+			require.False(t, normalized.ClientStream)
+			require.Equal(t, tc.maxTokens, normalized.MaxTokens)
+			inputClaim := uint64(80)
+			if tc.inputAboveBytes {
+				inputClaim = 2*(uint64(len(normalized.Body))+128) + 1
+			}
+			allowance, known := types.UsageAllowanceFor(normalized.Model)
+			require.True(t, known)
+			event := runUsageChallengeAttemptWithClaim(t, true, &normalized, inputClaim, tc.claim, "", tc.want, "", false, false, registry.WithUsageAllowance(allowance))
+			require.Equal(t, tc.want, event.Reason)
+			var claim, bound uint64
+			switch tc.want {
+			case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES:
+				claim, bound = tc.claim, tc.bound
+			case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES:
+				claim, bound = inputClaim, inputClaim-1
+			}
+			require.Equal(t, claim, event.ClaimedTokens, "signed token claim in the opening event")
+			require.Equal(t, bound, event.TokenBound, "compared token bound in the opening event")
+		})
+	}
+}
+
+// A host may answer a streaming request with one whole completion, and the gateway sends it on as chunks.
+func TestGatewayBoundsAWholeReplyOnAStreamingRequest(t *testing.T) {
+	const wholeReply = `data: {"choices":[{"index":0,"message":{"role":"assistant","content":"forty bytes of text in one whole message"},"finish_reason":"stop"}]}` + "\n\n"
+	// Four bytes of the streamed chunk, forty of the message and eight service bytes, two tokens each.
+	const bound = 104
+	for _, tc := range []struct {
+		name  string
+		claim uint64
+		want  types.UsageChallengeReason
+	}{
+		{name: "at the bound", claim: bound},
+		{name: "above the bound", claim: bound + 1, want: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			normalized, err := filters.NormalizeRequest([]byte(`{"model":"deepseek-ai/DeepSeek-V4-Flash-0731","messages":[{"role":"user","content":"hello"}],"stream":true,"max_tokens":512}`), filters.Options{})
+			require.NoError(t, err)
+			allowance, known := types.UsageAllowanceFor(normalized.Model)
+			require.True(t, known)
+			event := runUsageChallengeAttemptWithClaim(t, true, &normalized, 80, tc.claim, wholeReply, tc.want, "", false, false, registry.WithUsageAllowance(allowance))
+			if tc.want != types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED {
+				require.Equal(t, uint64(bound), event.TokenBound, "compared token bound in the opening event")
+			}
+		})
+	}
+}
+
+func TestGatewayAttemptUsesTheEscrowUsageAllowance(t *testing.T) {
+	const outputAboveBytes = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES
+	for _, tc := range []struct {
+		name             string
+		model            string
+		maxTokens, claim uint64
+		options          []registry.HandleOption
+		want             types.UsageChallengeReason
+	}{
+		{
+			name: "registered model outside the built-in table", model: "registered-model",
+			maxTokens: 64, claim: 37, want: outputAboveBytes,
+			options: []registry.HandleOption{registry.WithUsageAllowance(types.UsageAllowance{ServiceTokens: 8})},
+		},
+		{name: "allowance unavailable ignores byte limits", model: "deepseek-ai/DeepSeek-V4-Flash-0731", maxTokens: 64, claim: 37},
+		{name: "allowance unavailable keeps max_tokens", model: "deepseek-ai/DeepSeek-V4-Flash-0731", maxTokens: 30, claim: 31, want: outputAboveBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"model":%q,"messages":[{"role":"user","content":"hello"}],"stream":true,"stop":[".","停止"],"max_tokens":%d}`, tc.model, tc.maxTokens)
+			normalized, err := filters.NormalizeRequest(body, filters.Options{})
+			require.NoError(t, err)
+			require.Equal(t, tc.model, normalized.Model)
+			inputClaim := 2*(uint64(len(normalized.Body))+128) + 1
+			runUsageChallengeAttemptWithClaim(t, true, &normalized, inputClaim, tc.claim, "", tc.want, "", false, false, tc.options...)
+		})
+	}
+}
+
+func runUsageChallengeAttemptWithClaim(t *testing.T, bound bool, normalized *filters.Result, inputClaim, outputClaim uint64, lastEvent string, wantReason types.UsageChallengeReason, recoverVersion string, warmupOnly, hasEmptyShadow bool, handleOptions ...registry.HandleOption) (trigger user.UsageChallengeEvent) {
+	t.Helper()
+	servedStream := inProcessUsageChallengeEvents + lastEvent + inProcessUsageChallengeDone
 	const (
 		escrowID = "usage-challenge"
-		model    = "llama"
 		balance  = 1 << 30
 		height   = 100
 	)
+	params := journalTestParams()
+	clientStream := true
+	if normalized != nil {
+		params.Model, params.Prompt = normalized.Model, normalized.Body
+		params.InputLength, params.MaxTokens = uint64(len(normalized.Body)), normalized.MaxTokens
+		clientStream = normalized.ClientStream
+	}
+	model := params.Model
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	creator := testutil.MustGenerateKey(t)
@@ -146,10 +292,13 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 	}
 	clients := make([]user.HostClient, len(group))
 	hostMachines := make([]*state.StateMachine, len(group))
+	servedPayload := make(chan host.InferencePayload, 1)
 	answer := stub.NewInferenceEngine()
+	answer.InputTokens = inputClaim
+	answer.OutputTokens = outputClaim
 	var emptyStream atomic.Bool
 	if bound {
-		lines := strings.Split(strings.TrimSpace(inProcessUsageChallengeStream), "\n\n")
+		lines := strings.Split(strings.TrimSpace(servedStream), "\n\n")
 		answer.ResponseBody, err = json.Marshal(completionapi.SerializedStreamedResponse{Events: lines})
 		require.NoError(t, err)
 		sum := sha256.Sum256(answer.ResponseBody)
@@ -164,7 +313,7 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 		require.NoError(t, err)
 		t.Cleanup(hostNode.Close)
 		hostMachines[i] = hostMachine
-		clients[i] = hashingInProcessClient{InProcessClient: user.InProcessClient{Host: hostNode}, emptyStream: &emptyStream}
+		clients[i] = hashingInProcessClient{InProcessClient: user.InProcessClient{Host: hostNode}, servedPayload: servedPayload, lastEvent: lastEvent, emptyStream: &emptyStream}
 	}
 	var machine *state.StateMachine
 	var store *storage.SQLite
@@ -243,11 +392,28 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 		}
 		reportUsageChallenge = observer.report
 	}
+	triggers := make(chan user.UsageChallengeEvent, 1)
+	defer func() {
+		select {
+		case trigger = <-triggers:
+		default:
+		}
+	}()
 	escrows := registry.New(registry.Deps{
-		ServingSessions: opening(registry.NewSessionHandle(session, machine)),
+		ServingSessions: opening(registry.NewSessionHandle(session, machine, handleOptions...)),
 		Membership:      capacity,
 		Timeouts:        schedule,
-		UsageChallenges: reportUsageChallenge,
+		UsageChallenges: func(event user.UsageChallengeEvent) {
+			if event.Stage == user.UsageChallengeTriggered && event.Nonce == wantNonce {
+				select {
+				case triggers <- event:
+				default:
+				}
+			}
+			if reportUsageChallenge != nil {
+				reportUsageChallenge(event)
+			}
+		},
 		ServedBindings: func(id, _, _ string, nonce uint64, verdict user.ServedBinding) {
 			finishes.OnFinishApplied(id, nonce)
 			if nonce == wantNonce {
@@ -277,18 +443,17 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 
 	var stream bytes.Buffer
 	finished := make(chan struct{})
-	params := journalTestParams()
 	params.StartedAt = time.Now().Unix()
 	params.Stream = true
 	outcome, err := races.Run(ctx, engine.Request{
 		RequestID: "challenge-stream", Model: model, Escrow: escrowID, InputTokens: params.InputLength,
-		OutputTokens: params.MaxTokens, ClientStream: true, Params: params, OnFinished: func() { close(finished) },
+		OutputTokens: params.MaxTokens, ClientStream: clientStream, Params: params, OnFinished: func() { close(finished) },
 	}, &stream)
 	require.NoError(t, err)
 	require.True(t, outcome.Succeeded)
 	require.Len(t, outcome.Attempts, 1)
 	require.Equal(t, wantNonce, outcome.WinnerNonce)
-	require.Equal(t, inProcessUsageChallengeStream, stream.String())
+	require.Equal(t, servedStream, stream.String())
 	select {
 	case <-finished:
 	case <-ctx.Done():
@@ -296,6 +461,21 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 	}
 
 	require.NoError(t, session.DrainUnpinnedPending(ctx))
+	if normalized != nil {
+		record, live := machine.GetInference(wantNonce)
+		require.True(t, live)
+		require.Len(t, servedPayload, 1)
+		sent := <-servedPayload
+		require.Equal(t, normalized.Body, sent.Prompt)
+		effectiveLimit, err := completionapi.EffectiveMaxTokens(sent.Prompt)
+		require.NoError(t, err)
+		require.Equal(t, sent.MaxTokens, record.MaxTokens)
+		require.Equal(t, effectiveLimit, record.MaxTokens, "the ML request and Start use the same max_tokens")
+		require.Equal(t, params.InputLength, record.InputLength)
+		require.Equal(t, inputClaim, record.InputTokens)
+		require.Equal(t, outputClaim, record.OutputTokens)
+		require.Equal(t, min(record.ReservedCost, (inputClaim+outputClaim)*sessionConfig.TokenPrice), record.ActualCost)
+	}
 	if reportUsageChallenge != nil {
 		require.Equal(t, []user.ServedBinding{user.ServedBindingMismatch}, bindings)
 		due, applied, failed := schedule.Flush(ctx, escrowID, 0)
@@ -350,18 +530,21 @@ devshard_gateway_usage_challenge_openings_total{outcome="version_unsupported",re
 		for _, tx := range diff.Txs {
 			if open := tx.GetUsageChallenge(); open != nil {
 				require.Equal(t, outcome.WinnerNonce, open.InferenceId)
-				require.Equal(t, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND, open.Reason)
+				require.Equal(t, wantReason, open.Reason)
 				openings = append(openings, diff)
 			}
 		}
 	}
 	if bound {
 		require.Equal(t, []user.ServedBinding{user.ServedBindingBound}, bindings)
+	} else {
+		require.Equal(t, []user.ServedBinding{user.ServedBindingMismatch}, bindings)
+	}
+	if wantReason == 0 {
 		require.Empty(t, openings)
 		return
 	}
-	require.Equal(t, []user.ServedBinding{user.ServedBindingMismatch}, bindings)
-	require.Len(t, openings, 1)
+	require.Len(t, openings, 1, "signed openings for %s", wantReason)
 	require.NotEmpty(t, openings[0].UserSig)
 	for _, hostMachine := range hostMachines {
 		record, live := hostMachine.GetInference(outcome.WinnerNonce)
@@ -370,7 +553,7 @@ devshard_gateway_usage_challenge_openings_total{outcome="version_unsupported",re
 		}
 		require.Zero(t, record.UsageChallengeClosure)
 		require.Equal(t, types.StatusFinished, record.Status)
-		require.Equal(t, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND, record.UsageChallengeReason)
+		require.Equal(t, wantReason, record.UsageChallengeReason)
 		var verifiers []string
 		for _, slot := range group {
 			if slot.SlotID != record.ExecutorSlot {
@@ -378,12 +561,15 @@ devshard_gateway_usage_challenge_openings_total{outcome="version_unsupported",re
 			}
 		}
 		require.ElementsMatch(t, verifiers, record.UsageChallengeQueue)
-		emptyStream.Store(hasEmptyShadow)
-		checkShadowProbeDoesNotOpenUsageChallenge(t, ctx, escrows, session, escrowID, params,
-			hasEmptyShadow, answer.InputTokens+answer.OutputTokens)
+		if !bound {
+			emptyStream.Store(hasEmptyShadow)
+			checkShadowProbeDoesNotOpenUsageChallenge(t, ctx, escrows, session, escrowID, params,
+				hasEmptyShadow, answer.InputTokens+answer.OutputTokens)
+		}
 		return
 	}
 	require.FailNow(t, "no host applied the signed opening")
+	return
 }
 
 type shadowProbeResult chan shadow.Result

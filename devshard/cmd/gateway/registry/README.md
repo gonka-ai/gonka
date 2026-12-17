@@ -106,6 +106,8 @@ A factory handed an escrow with no record must fail with an error wrapping `escr
 
 Three `EscrowSession` methods have non-obvious contracts. `SealedInferences` counts what sealing has drained out of `SnapshotState().Inferences`, which holds only the live tail, so a reader without it mistakes that tail for the escrow's whole history. `UserSession` is the concrete handle the dispatch boundary needs, and one rehydrated read-only has no host clients, so sending through it is a bug. `ProtocolVersion` is taken once, when the handle is built: both writers of the version, the state machine's construction option and the snapshot restore inside `user.RecoverSession`, run before `NewSessionHandle`, and a rehydrated escrow gets a new handle. Reading it on demand would cost a state copy on every status request.
 
+A serving handle stores the allowance provided by `WithUsageAllowance` at opening and exposes it through `EscrowSession.UsageAllowance`.
+
 ## Nonces and ghost burns
 
 `nonceStream.slots` and `nonceStream.participants` are taken once, at construction: the group is fixed for the escrow's life, and asking the session takes the lock a nonce commit holds. For the same reason `LatestNonce` reads `user.Session.PublishedNonce`, a copy of the session's nonce kept beside it under that lock and read without it, so the escrow pick of every request and every status poll does not wait out a commit writing its diff to the store. It carries one participant per slot, duplicates kept, so `nonce % GroupSize` indexes it — the group size is its length, and the escrow pick walks it to forecast burns ([routing.md](../docs/routing.md), "Pricing an escrow by the burns it will cost").

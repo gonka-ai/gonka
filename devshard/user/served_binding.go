@@ -19,6 +19,7 @@ type ServedBindingHandler func(nonce uint64, hostIndex int, participantKey strin
 type servedFinishHashes struct {
 	responseHash []byte
 	servedHash   []byte
+	inputTokens  uint64
 	outputTokens uint64
 }
 
@@ -47,7 +48,7 @@ func (s *Session) BindServedStream(nonce uint64, facts ServedStreamFacts, decisi
 	finish, isApplied := s.appliedFinishHashes[nonce]
 	if !isApplied && s.sm != nil {
 		if record, live := s.sm.Inference(nonce); live && record.Status == types.StatusFinished {
-			finish.hashes = servedFinishHashes{responseHash: record.ResponseHash, servedHash: record.ServedHash, outputTokens: record.OutputTokens}
+			finish.hashes = servedFinishHashes{responseHash: record.ResponseHash, servedHash: record.ServedHash, inputTokens: record.InputTokens, outputTokens: record.OutputTokens}
 			isApplied = true
 		}
 	}
@@ -70,7 +71,10 @@ func (s *Session) BindServedStream(nonce uint64, facts ServedStreamFacts, decisi
 
 func (s *Session) bindAppliedFinishLocked(finish *types.MsgFinishInference) {
 	nonce := finish.InferenceId
-	hashes := servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash, outputTokens: finish.OutputTokens}
+	hashes := servedFinishHashes{
+		responseHash: finish.ResponseHash, servedHash: finish.ServedHash,
+		inputTokens: finish.InputTokens, outputTokens: finish.OutputTokens,
+	}
 	stream, isReceived := s.receivedStreams[nonce]
 	if !isReceived {
 		if s.appliedFinishHashes == nil {
@@ -93,8 +97,8 @@ func (s *Session) bindServedPairLocked(nonce uint64, stream waitingReceivedStrea
 	if stream.decision != UsageChallengeEligible {
 		return
 	}
-	if reason := servedUsageChallengeReason(stream.facts, verdict); reason != types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED {
-		s.openServedUsageChallengeLocked(nonce, reason, stream.facts, finish.outputTokens)
+	if comparison := s.servedUsageChallengeReasonLocked(nonce, stream.facts, finish, verdict); comparison.Reason != types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED {
+		s.openServedUsageChallengeLocked(nonce, comparison, stream.facts, finish.outputTokens)
 	}
 }
 
@@ -160,4 +164,16 @@ func servedUsageChallengeReason(facts ServedStreamFacts, verdict ServedBinding) 
 		return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND
 	}
 	return types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED
+}
+
+func (s *Session) servedUsageChallengeReasonLocked(nonce uint64, facts ServedStreamFacts, finish servedFinishHashes, verdict ServedBinding) UsageChallengeComparison {
+	reason := servedUsageChallengeReason(facts, verdict)
+	if reason != types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED || facts.ProvesExecutorError || facts.JudgeUsage == nil || s.sm == nil {
+		return UsageChallengeComparison{Reason: reason}
+	}
+	record, ok := s.sm.Inference(nonce)
+	if !ok {
+		return UsageChallengeComparison{Reason: reason}
+	}
+	return facts.JudgeUsage(record, finish.inputTokens, finish.outputTokens)
 }

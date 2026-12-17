@@ -20,14 +20,16 @@ func (s *Session) SetUsageChallengePoC(check UsageChallengePoC) {
 	s.usageChallengePoC = check
 }
 
-func (s *Session) openServedUsageChallengeLocked(nonce uint64, reason types.UsageChallengeReason, facts ServedStreamFacts, outputTokens uint64) {
+func (s *Session) openServedUsageChallengeLocked(nonce uint64, comparison UsageChallengeComparison, facts ServedStreamFacts, outputTokens uint64) {
 	if s.sm == nil || !s.timeoutLaneOpen || s.usageSink() == nil || s.usageChallengeOpenings[nonce] != nil {
 		return
 	}
 	rec, live := s.sm.Inference(nonce)
+	reason := comparison.Reason
 	trigger := UsageChallengeEvent{
 		EscrowID: s.escrowID, Nonce: nonce, Reason: reason, Stage: UsageChallengeTriggered,
 		HasEvidence: true, DeclaredOutputTokens: outputTokens, StreamHashes: len(facts.Hashes),
+		ClaimedTokens: comparison.ClaimedTokens, TokenBound: comparison.TokenBound,
 	}
 	if live {
 		trigger.Model = rec.Model
@@ -207,7 +209,11 @@ func (s *Session) deferMLUntilFinishLocked(pending, held []*types.DevshardTx) ([
 		if !waiting || stream.decision != UsageChallengeEligible {
 			continue
 		}
-		reason := servedUsageChallengeReason(stream.facts, judgeServedBinding(stream.facts.Hashes, servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash}))
+		hashes := servedFinishHashes{
+			responseHash: finish.ResponseHash, servedHash: finish.ServedHash,
+			inputTokens: finish.InputTokens, outputTokens: finish.OutputTokens,
+		}
+		reason := s.servedUsageChallengeReasonLocked(finish.InferenceId, stream.facts, hashes, judgeServedBinding(stream.facts.Hashes, hashes)).Reason
 		if reason == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED || usageChallengeAwaitsPoC(reason, finish.OutputTokens) ||
 			len(s.sm.UsageChallengeTargets(finish.ExecutorSlot)) == 0 {
 			continue

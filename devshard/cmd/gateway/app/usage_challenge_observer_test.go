@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/internal/logcapture"
+	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/metrics"
 	"devshard/types"
@@ -54,6 +55,74 @@ devshard_gateway_usage_challenge_openings_total{outcome="",reason="stream_unboun
 devshard_gateway_usage_challenge_openings_total{outcome="hold_unavailable",reason="empty_stream",stage="skipped"} 1
 `
 	require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected), "devshard_gateway_usage_challenge_openings_total"))
+}
+
+func TestUsageChallengeByteReasonsAppearInJournalAndMetrics(t *testing.T) {
+	cases := []struct {
+		name                string
+		reason              types.UsageChallengeReason
+		label               string
+		claimed, tokenBound uint64
+	}{
+		{"output_above_bytes", types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES, "output_above_bytes", 37, 36},
+		{"input_above_bytes", types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES, "input_above_bytes", 457, 456},
+		{"max_tokens", types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES, "output_above_bytes", 31, 30},
+		{"unmeasured", types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED, "unmeasured", 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := &logcapture.Recorder{}
+			events := journal.New(journal.Settings{Lines: lines})
+			t.Cleanup(func() { require.NoError(t, events.Close()) })
+			telemetry := metrics.New()
+			observer := usageChallengeObservations{
+				recorder: metrics.NewUsageChallengeRecorder(telemetry),
+				bindings: metrics.NewServedBindingRecorder(telemetry),
+				events:   events,
+			}
+			event := user.UsageChallengeEvent{
+				EscrowID: "8", Nonce: 2, Model: "llama", Reason: tc.reason,
+				HasEvidence: true, ClaimedTokens: tc.claimed, TokenBound: tc.tokenBound,
+			}
+			event.Stage = user.UsageChallengeTriggered
+			observer.report(event)
+			event.Stage = user.UsageChallengeFinished
+			event.Detail = "cpu_closed"
+			observer.report(event)
+			events.Flush()
+
+			entries := lines.All()
+			require.Len(t, entries, 2)
+			require.Equal(t, "usage challenge opening", entries[0].Msg)
+			require.Equal(t, "usage challenge poll", entries[1].Msg)
+			for _, entry := range entries {
+				require.Equal(t, tc.label, logcapture.Field(entry, logkey.Reason), "journal reason label")
+			}
+			if tc.claimed != 0 {
+				require.Equal(t, tc.claimed, logcapture.Field(entries[0], logkey.ClaimedTokens), "signed token claim in the opening line")
+				require.Equal(t, tc.tokenBound, logcapture.Field(entries[0], logkey.TokenBound), "compared token bound in the opening line")
+			} else {
+				require.Nil(t, logcapture.Field(entries[0], logkey.ClaimedTokens))
+				require.Nil(t, logcapture.Field(entries[0], logkey.TokenBound))
+			}
+			require.Nil(t, logcapture.Field(entries[1], logkey.ClaimedTokens))
+			require.Nil(t, logcapture.Field(entries[1], logkey.TokenBound))
+			const expected = `
+# HELP devshard_gateway_served_bindings_total Served binding events by verdict or challenge trigger. Filter by bound and mismatch to count comparisons.
+# TYPE devshard_gateway_served_bindings_total counter
+devshard_gateway_served_bindings_total{model="llama",verdict="REASON"} 1
+# HELP devshard_gateway_usage_challenge_openings_total Gateway usage challenge opening events by reason, stage and outcome.
+# TYPE devshard_gateway_usage_challenge_openings_total counter
+devshard_gateway_usage_challenge_openings_total{outcome="",reason="REASON",stage="triggered"} 1
+# HELP devshard_gateway_usage_challenge_poll_events_total Gateway usage challenge poll events by reason, stage, outcome and vote reason.
+# TYPE devshard_gateway_usage_challenge_poll_events_total counter
+devshard_gateway_usage_challenge_poll_events_total{outcome="cpu_closed",reason="REASON",stage="finished",vote_reason=""} 1
+`
+			want := strings.ReplaceAll(expected, "REASON", tc.label)
+			require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(want),
+				"devshard_gateway_served_bindings_total", "devshard_gateway_usage_challenge_openings_total", "devshard_gateway_usage_challenge_poll_events_total"))
+		})
+	}
 }
 
 // Test flow:
@@ -118,6 +187,50 @@ devshard_gateway_usage_challenge_poll_events_total{outcome="nonce_cap_reached",r
 `
 	require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected),
 		"devshard_gateway_served_bindings_total", "devshard_gateway_usage_challenge_openings_total", "devshard_gateway_usage_challenge_poll_events_total"))
+}
+
+func TestUsageChallengeRenderReasonsAppearInJournalAndMetrics(t *testing.T) {
+	for _, tt := range []struct {
+		reason types.UsageChallengeInconclusiveReason
+		label  string
+	}{
+		{5, "no_render"},
+		{6, "render_busy"},
+		{7, "render_unavailable"},
+		{8, "render_ambiguous"},
+		{9, "render_failed"},
+		{10, "truncated_tool_argument"},
+		{11, "allowance_unavailable"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			lines := &logcapture.Recorder{}
+			events := journal.New(journal.Settings{Lines: lines})
+			t.Cleanup(func() { require.NoError(t, events.Close()) })
+			telemetry := metrics.New()
+			observer := usageChallengeObservations{recorder: metrics.NewUsageChallengeRecorder(telemetry), events: events}
+			outcome := types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER
+			if tt.reason == 10 {
+				outcome = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD
+			}
+			observer.report(user.UsageChallengeEvent{
+				EscrowID: "8", Nonce: 2, DiffNonce: 5, Stage: user.UsageChallengeInconclusive,
+				Reason:  types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
+				Outcome: outcome, VoteReason: tt.reason,
+			})
+			events.Flush()
+
+			entries := lines.All()
+			require.Len(t, entries, 1)
+			require.Equal(t, tt.label, logcapture.Field(entries[0], logkey.VoteReason), "journal must name the signed render reason")
+			const expected = `
+# HELP devshard_gateway_usage_challenge_poll_events_total Gateway usage challenge poll events by reason, stage, outcome and vote reason.
+# TYPE devshard_gateway_usage_challenge_poll_events_total counter
+devshard_gateway_usage_challenge_poll_events_total{outcome="OUTCOME",reason="stream_unbound",stage="inconclusive",vote_reason="REASON"} 1
+`
+			want := strings.NewReplacer("OUTCOME", string(metrics.UsageChallengeOutcomeLabel(outcome)), "REASON", tt.label).Replace(expected)
+			require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(want), "devshard_gateway_usage_challenge_poll_events_total"))
+		})
+	}
 }
 
 // Test flow:

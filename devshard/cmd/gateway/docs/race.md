@@ -319,6 +319,8 @@ The verdict arrives when the stream hashes and the applied Finish can be compare
 
 The same observer tells the engine the Finish applied, whatever the verdict, which decides a won or lost attempt's held sample (below). The observer runs under the session's lock, which is why it only touches the perf tracker, the engine's held finishes, the journal's non-blocking emit and the counter, none of which ever calls back into a session.
 
+The attempt measures choice 0 in the same SSE pass used for classification. See [Token-count verification](../../../docs/inference-lifecycle.md#token-count-verification) for how the session uses that measurement when the Finish applies.
+
 ### A won or lost attempt's sample waits for its finish
 
 A host signs its `MsgFinishInference` after its stream ends, and the Finish usually reaches the session in a later reply: milliseconds to seconds after the attempt reported done, and soonest relative to the stream on a host co-located with the gateway. Read at that moment, the nonce of an attempt that ran its answer to completion (`Won` or `Lost`) is still open, and `responsive` would record the host as unresponsive; enough of those would eject the fastest hosts (and, for losers that finished the stream under grace or write-off, honest parallel hosts).

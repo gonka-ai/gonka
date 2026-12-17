@@ -122,9 +122,9 @@ Follow one inference by `escrow` and `nonce`. Use `diff_nonce` to locate the app
 
 | Line and `action` | What it records |
 | --- | --- |
-| `usage challenge opening`, `triggered` | a possible dispute with `reason` `stream_unbound` or `empty_stream`. When present, `output_tokens` is the declared Finish count and `stream_hashes` counts the comparable hashes observed. |
+| `usage challenge opening`, `triggered` | a possible dispute with a [reason](../../../docs/inference-lifecycle.md#gateway-byte-bounds). When present, `output_tokens` is the declared Finish output count and `stream_hashes` counts the comparable hashes observed. For `input_above_bytes` or `output_above_bytes`, `claimed_tokens` and `token_bound` give the signed count for that reason and the bound it exceeded. |
 | `usage challenge opening`, `applied` or `skipped` | a committed opening carries `diff_nonce`; a skipped opening carries the disposition in `outcome`, for example `poc_explains_empty_stream`, `hold_unavailable`, or `version_unsupported` for a session below v7 |
-| `usage challenge poll`, `answered` or `inconclusive` | an applied individual answer, or an inconclusive answer in an individual vote, group batch or history batch. `outcome` names the signed result. `vote_reason` can explain an inconclusive answer, such as `terminal_error` or `payload_expired` |
+| `usage challenge poll`, `answered` or `inconclusive` | an applied individual answer, or an inconclusive answer in an individual vote, group batch or history batch. `outcome` names the signed result. `vote_reason` can explain an inconclusive answer, such as `terminal_error`, `payload_expired`, `no_render`, `render_ambiguous`, `allowance_unavailable` or `truncated_tool_argument` |
 | `usage challenge poll`, `batch` or `history` | a committed group batch reports `invalidated` or `below_threshold`, which includes equality. `history` records a batch marked as ML-closed |
 | `usage challenge poll`, `refused` | an RPC may report `rpc_unimplemented` or `rpc_invalid_argument` with the verifier address in the journal's `host` field, or a poll may be unable to register or apply answers. A refused signed answer keeps its `outcome` and carries the refusal in `detail` |
 | `usage challenge poll`, `finished` | terminal poll disposition in `outcome`: `cpu_closed`, `ml_closed`, `history_applied`, `history_rejected`, `no_signed_votes`, `inference_sealed`, `challenge_closed`, `nonce_cap_reached`, `insufficient_fee`, `session_not_active`, `vote_rejected`, `session_closed`, `gateway_stopped` or `panic` |
@@ -143,6 +143,30 @@ The scheduler and user session also write direct diagnostics outside the journal
 | `user/usage_challenge_recovery.go`, Warn | `could not restore assigned usage challenge vote` | A journal read failed. The group waits for the next poll before counting weight. |
 | `user/usage_challenge_lifecycle.go`, Debug | `usage challenge diff broadcast deferred to catch-up` or `usage challenge history broadcast deferred to catch-up` | The session committed the diff locally. Catch-up can deliver that nonce to lagging hosts without paying for a duplicate. |
 | `user/usage_challenge_lifecycle.go`, Warn | `usage challenge history not sent before close` | The closing session could not commit pending history and stops the flush. The ML verdict stands. |
+
+The gateway logs `escrow usage allowance unavailable` with the escrow,
+model, epoch and error when both reads fail while opening a routing session.
+
+The verifier host logs `checked inference usage` when a check produces an
+outcome, including a retryable result. Match `escrow_id` and `inference_id`
+to the gateway's escrow and nonce. One signed answer can follow several
+log entries.
+
+| Fields | Meaning |
+| --- | --- |
+| `model`, `claimed_input`, `claimed_output` | Model and signed Finish counts. |
+| `positions`, `rendered_input`, `rendered_output` | Choice 0 logprob positions and measured render counts. |
+| `ratio_input`, `ratio_output` | Claim divided by the corresponding render count. A zero denominator gives zero. The log also uses zero for measurements a check skipped or did not reach. |
+| `outcome`, `fault`, `inconclusive_reason`, `deviation` | Check result and the reason or signed difference it would carry. A retryable outcome can change before the host signs. |
+
+For known honest answers with a measured render, group by model and
+compare `ratio_output` with the multiplier of two. Use the original
+request and the epoch allowance to include the fixed terms and find the
+remaining room under the [render bounds](../../../docs/inference-lifecycle.md#verifier-counts-and-answers).
+For input, compare `claimed_input - rendered_input` with the model's
+`InputSpread`. For a byte-bound trigger, subtract `token_bound` from
+`claimed_tokens` to see how far the signed count was over. The verifier
+logs cover disputes, so these ratios describe that sample.
 
 See [verifier RPC observability](../../../docs/verify-timeout-observability.md) for identifying an in-flight `VerifyUsageChallenge` call.
 
@@ -238,7 +262,7 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
-| `devshard_gateway_served_bindings_total` | Served-stream events by model and verdict. Filter to `bound` and `mismatch` for Finish comparisons. `stream_unbound` and `empty_stream` count challenge triggers. One stream can contribute both a comparison and a trigger. |
+| `devshard_gateway_served_bindings_total` | Served-stream events by model and verdict. Filter to `bound` and `mismatch` for Finish comparisons. `stream_unbound`, `empty_stream`, `unmeasured`, `output_above_bytes` and `input_above_bytes` count challenge triggers. One stream can contribute both a comparison and a trigger. |
 | `devshard_gateway_usage_challenge_openings_total{reason,stage,outcome}` | Possible, applied and skipped CPU openings. Only `stage="applied"` counts openings committed in a diff. |
 | `devshard_gateway_usage_challenge_poll_events_total{reason,stage,outcome,vote_reason}` | CPU polling and applied results. An inconclusive answer can emit both an answer and an inconclusive event. Use `stage="batch",outcome="invalidated"` for applied CPU invalidations. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |

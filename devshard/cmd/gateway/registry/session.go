@@ -67,6 +67,7 @@ type EscrowSession interface {
 	SnapshotState() types.EscrowState
 	SnapshotStateNoInferences() types.EscrowState
 	VoteThreshold() uint32
+	UsageAllowance() types.UsageAllowance
 	AllInferences() map[uint64]types.InferenceRecord
 	Inference(id uint64) (types.InferenceRecord, bool)
 	SealedInference(id uint64) (types.InferenceRecord, bool)
@@ -92,6 +93,7 @@ type sessionHandle struct {
 	finalizing      finalizeLock
 	protocolVersion string
 	chatGated       bool
+	usageAllowance  types.UsageAllowance
 }
 
 // NewSessionHandle takes the protocol version once. See README.md, "The two session kinds".
@@ -153,6 +155,10 @@ func (h sessionHandle) VoteThreshold() uint32      { return h.machine.VoteThresh
 func (h sessionHandle) ProtocolVersion() string    { return h.protocolVersion }
 func (h sessionHandle) SealedInferences() int      { return len(h.machine.ExportSealedNonces()) }
 func (h sessionHandle) UserSession() *user.Session { return h.Session }
+
+func (h sessionHandle) UsageAllowance() types.UsageAllowance {
+	return h.usageAllowance
+}
 
 func (h sessionHandle) LiveInferences() (types.SessionConfig, []types.InferenceRecord) {
 	ids := h.machine.LiveInferenceIDs()

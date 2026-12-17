@@ -25,6 +25,7 @@ import (
 	"devshard/runtimeparams"
 	"devshard/state"
 	"devshard/transport"
+	"devshard/types"
 	"devshard/user"
 )
 
@@ -173,16 +174,45 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 		if err != nil {
 			return nil, err
 		}
-		return servingHandle(session, machine, heightSettings), nil
+		var allowance types.UsageAllowance
+		if !registry.OpeningForSettlement(ctx) && types.SupportsUsageChallenge(machine.ProtocolVersion()) {
+			allowance = readEscrowUsageAllowance(ctx, escrowBridge, onChain.EpochID, record)
+		}
+		return servingHandle(session, machine, heightSettings, registry.WithUsageAllowance(allowance)), nil
 	}
 }
 
-func servingHandle(session *user.Session, machine *state.StateMachine, settings config.HeightSync) registry.EscrowSession {
+type usageAllowanceSource interface {
+	GetUsageAllowance(ctx context.Context, epochID uint64, modelID string) (types.UsageAllowance, error)
+}
+
+var _ usageAllowanceSource = (*bridge.GRPCBridge)(nil)
+
+// readEscrowUsageAllowance never fails the open: without an allowance the escrow is served and
+// settled as usual, and only max_tokens bounds its answers.
+func readEscrowUsageAllowance(ctx context.Context, escrowBridge bridge.MainnetBridge, epochID uint64, record store.DevshardRecord) types.UsageAllowance {
+	source, ok := escrowBridge.(usageAllowanceSource)
+	if !ok {
+		return types.UsageAllowance{}
+	}
+	allowance, err := source.GetUsageAllowance(ctx, epochID, record.Model)
+	if err != nil {
+		allowance, err = source.GetUsageAllowance(ctx, epochID, record.Model)
+	}
+	if err != nil {
+		logging.Warn("escrow usage allowance unavailable", logkey.Escrow, record.EscrowID,
+			logkey.Model, record.Model, logkey.Epoch, epochID, logkey.Error, err)
+		return types.UsageAllowance{}
+	}
+	return allowance
+}
+
+func servingHandle(session *user.Session, machine *state.StateMachine, settings config.HeightSync, options ...registry.HandleOption) registry.EscrowSession {
 	heights.StartCadence(session, settings)
 	if !settings.Enabled {
-		return registry.NewSessionHandle(session, machine)
+		return registry.NewSessionHandle(session, machine, options...)
 	}
-	return registry.NewSessionHandle(session, machine, registry.WithChatFloorGate())
+	return registry.NewSessionHandle(session, machine, append(options, registry.WithChatFloorGate())...)
 }
 
 func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string {

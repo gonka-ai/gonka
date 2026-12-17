@@ -33,7 +33,7 @@ func (s Sessions) Target(escrowID string) (engine.DispatchTarget, func(), bool) 
 	if !held {
 		return nil, nil, false
 	}
-	return escrowTarget{session: session.UserSession()}, release, true
+	return escrowTarget{session: session.UserSession(), allowance: session.UsageAllowance()}, release, true
 }
 
 // dispatchSession is one escrow's session as a race spends it; *user.Session satisfies it.
@@ -52,7 +52,10 @@ type dispatchSession interface {
 	RewindHostCatchUp(hostIdx int, cause string) bool
 }
 
-type escrowTarget struct{ session dispatchSession }
+type escrowTarget struct {
+	session   dispatchSession
+	allowance types.UsageAllowance
+}
 
 var _ engine.DispatchTarget = escrowTarget{}
 
@@ -113,7 +116,7 @@ func (t escrowTarget) Send(ctx context.Context, nonce scheduler.Prepared, stream
 		return nil, err
 	}
 	inferenceID := prepared.Nonce()
-	return hostReply{reply: reply, nonce: inferenceID, bindStream: t.session.BindServedStream, releaseFinish: sync.OnceFunc(func() {
+	return hostReply{reply: reply, nonce: inferenceID, prompt: prepared.Payload().Prompt, allowance: t.allowance, bindStream: t.session.BindServedStream, releaseFinish: sync.OnceFunc(func() {
 		t.session.UnpinPendingFinish(inferenceID)
 		t.session.ArmQuietSettle()
 	})}, err
@@ -127,6 +130,8 @@ func divergedState(err error) bool {
 type hostReply struct {
 	reply         *host.HostResponse
 	nonce         uint64
+	prompt        []byte
+	allowance     types.UsageAllowance
 	bindStream    func(uint64, user.ServedStreamFacts, user.UsageChallengeDecision)
 	releaseFinish func()
 }
@@ -147,5 +152,11 @@ func (r hostReply) ReceivedStreamTail() []byte { return r.reply.ReceivedStreamTa
 
 func (r hostReply) BindServedStream(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
 	facts.Hashes = r.reply.ReceivedResponseHashes
+	if decision == user.UsageChallengeEligible && (facts.Text.Measured || facts.Text.Unmeasured) {
+		text, terms, allowance := facts.Text, requestTextTerms(r.prompt), r.allowance
+		facts.JudgeUsage = func(record *types.InferenceRecord, inputTokens, outputTokens uint64) user.UsageChallengeComparison {
+			return servedUsageByteReason(record, inputTokens, outputTokens, text, terms, allowance)
+		}
+	}
 	r.bindStream(r.nonce, facts, decision)
 }

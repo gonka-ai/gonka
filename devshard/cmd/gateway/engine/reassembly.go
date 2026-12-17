@@ -4,6 +4,7 @@ import (
 	"bytes"
 
 	"devshard/internal/sseclass"
+	"devshard/user"
 )
 
 // sseClassifier joins one attempt's bounded reassembly to the SSE verdicts. See race.md, "Classification and reassembly".
@@ -12,6 +13,8 @@ type sseClassifier struct {
 	carry                   *carryBuffer
 	overflow                func()
 	retained                *errorStreamRetainer
+	measurement             user.ServedText
+	toolCalls               map[int]toolCallScan
 }
 
 func newSSEClassifier(budget *carryBudget, participant string, emptyAnswerCountsTokens bool, overflow func()) *sseClassifier {
@@ -58,8 +61,16 @@ func (c *sseClassifier) missProof() (MissProof, bool) { return c.retained.proof(
 
 func (c *sseClassifier) releaseMissProof() { c.retained.release() }
 
+func (c *sseClassifier) servedText() user.ServedText {
+	text := c.measurement
+	text.Measured = true
+	return text
+}
+
 // facts keeps a capability refusal out of Error, while its message still reaches the perf recorder. See race.md, "An SSE error event counts as a chunk but never crowns".
 func (c *sseClassifier) facts(signal chunkSignal) chunkFacts {
+	c.measurement.Bytes += signal.servedBytes
+	c.recordToolFragments(signal.toolFragments)
 	facts := chunkFacts{
 		Content:               signal.crownsWinner(),
 		ContentSource:         signal.ContentSource,

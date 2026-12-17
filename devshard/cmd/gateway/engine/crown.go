@@ -1,6 +1,10 @@
 package engine
 
-import "time"
+import (
+	"time"
+
+	"devshard/user"
+)
 
 // answer settles one claim; a suspicious host's is held rather than refused, because a refusal is permanent. See race.md, "Crowning".
 func (c *raceCoordinator) answer(claim crownRequest) {
@@ -119,6 +123,8 @@ func (g contentGate) Classify(chunk []byte) chunkFacts {
 	g.sink.hasContent = facts.Content
 	return facts
 }
+
+func (g contentGate) servedText() user.ServedText { return classifierServedText(g.streamClassifier) }
 
 func (g contentGate) missProof() (MissProof, bool) {
 	prover, holds := g.asMissProver()

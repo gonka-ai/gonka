@@ -1405,6 +1405,8 @@ func (s weightlessSession) FlushSnapshot() error                            { re
 func (s weightlessSession) Close() error                                    { return nil }
 func (s weightlessSession) UserSession() *user.Session                      { return nil }
 
+func (s weightlessSession) UsageAllowance() types.UsageAllowance { return types.UsageAllowance{} }
+
 func (s weightlessSession) ProtocolVersion() string { return "" }
 
 func (s weightlessSession) Inference(uint64) (types.InferenceRecord, bool) {
