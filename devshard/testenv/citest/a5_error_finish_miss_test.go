@@ -20,10 +20,10 @@ const (
 	gatewayLogTailLines = 400
 )
 
-// TestA5_ErrorFinishMiss verifies a streamed OpenAI error envelope (HTTP 200 SSE)
-// is accounted as MsgErrorMiss: the client still sees today's
-// hostApplicationError, the executor takes a Missed, Cost is unchanged, the
-// client is refunded, and no validation job runs. Settlement copies HostStats.
+// Test flow:
+//  1. Wait for warmup to settle and take the initial accounting snapshot.
+//  2. Return a streamed OpenAI error envelope and wait for ErrorMiss to land.
+//  3. Verify the client error, token refund, retained Start fees, executor miss and absence of validation work.
 func TestA5_ErrorFinishMiss(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -46,6 +46,19 @@ func TestA5_ErrorFinishMiss(t *testing.T) {
 
 	feePerNonce := harness.GetGatewayFeePerNonce(t, client, eps.GatewayHTTP, adminKey, escrowID)
 	require.NotZero(t, feePerNonce, "session FeePerNonce must be set")
+	harness.Step(t, "wait for warmup to settle before taking the accounting baseline")
+	require.True(t, harness.AssertEventually(t, 2*time.Minute, 500*time.Millisecond, func() bool {
+		inferences := harness.GetGatewayDebugInferences(t, client, eps.GatewayHTTP, adminKey, escrowID)
+		if len(inferences) == 0 {
+			return false
+		}
+		for _, inference := range inferences {
+			if inference.Status == harness.InferenceStatusPending || inference.Status == harness.InferenceStatusStarted {
+				return false
+			}
+		}
+		return true
+	}), "warmup did not settle before the accounting baseline")
 	before := harness.GetGatewayLedgerSnapshot(t, client, eps.GatewayHTTP, adminKey, escrowID)
 	beforeMissed := totalHostMissed(before.HostStats)
 
