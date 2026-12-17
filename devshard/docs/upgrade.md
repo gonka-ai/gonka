@@ -304,6 +304,112 @@ Legacy/local development: `VERSIOND_OVERRIDE_<name>=/path/to/binary` takes
 precedence over API mappings; remove it to use this flow. `VERSIOND_FORCE=<name>`
 with a local override can still run a version absent from `approved_versions`.
 
+### MLNode render for CPU usage checks
+
+A verifier counts tokens through the MLNode's
+`POST /v1/chat/completions/render` route. The route uses the CPU and
+generates nothing.
+
+MLNode 3.0.16 and 3.1.0 serve the route without a setting. MLNode 4.0.0
+runs vLLM 0.30, which needs `--enable-scale-out`. The MLNode runner adds
+the flag for vLLM 0.30 and later and removes a conflicting one from
+`models.<model-id>.args`, so you do not set it yourself. If the runner
+cannot read the vLLM version, it logs a warning, and you add the flag to
+the arguments. To pick up the
+runner, deploy the updated `MLNODE_IMAGE` and start vLLM again through
+`POST /api/v1/inference/up`.
+
+To check a node, send it a chat request from its private network. The join
+deployment publishes the inference port as `INFERENCE_PORT`, 5050 by
+default.
+
+```sh
+curl -sS -i 'http://127.0.0.1:5050/v1/chat/completions/render' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"deepseek-ai/DeepSeek-V4-Flash-0731","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+HTTP 200 with a JSON `token_ids` array means the route works. A 404 that
+names the model means the node serves it under another name. A verifier
+without the route cannot count and passes the check to the next host. See
+[Verifier counts and answers](inference-lifecycle.md#verifier-counts-and-answers)
+for how it treats other replies.
+
+### Token allowances for a new model
+
+The gateway and CPU verifiers read `Model.usage_allowance` from the escrow
+epoch's model snapshot, which also supplies `validation_threshold`. A
+snapshot allowance with positive `service_tokens` takes precedence over
+the built-in table. A missing field or zero `service_tokens` uses the
+table. Existing escrows keep their epoch snapshot.
+
+To add a model, measure its six values, then put them in the governance
+proposal that registers it. This needs no devshard release.
+
+1. Pick one ML node of every MLNode version that will serve the model.
+   Two versions can turn the same request into different prompts, and one
+   node cannot show that.
+2. Check that each node answers the [render request](#mlnode-render-for-cpu-usage-checks).
+3. From a machine that reaches the nodes, run the script from the
+   repository root with Python 3:
+
+   ```sh
+   scripts/measure-usage-allowance.py <model ID> http://<node A>:5050 http://<node B>:5050
+   ```
+
+   The script sends short requests and prints the values as JSON. It
+   stops with an error if an honest answer would exceed a limit built
+   from those values.
+4. Copy the `usage_allowance` object into the `MsgRegisterModel` message.
+
+The values apply from the first epoch whose snapshot has the new record.
+Register the model again without the field to return to the built-in
+table.
+
+**Without a GPU.** Five of the six values come from the tokenizer and
+the chat template, so a CPU render server is enough. It downloads no
+weights. Use the vLLM version of the ML node and the parser arguments
+the model is served with:
+
+```sh
+docker run --rm -p 5050:8000 --entrypoint vllm vllm/vllm-openai-cpu:v0.30.0-x86_64 \
+  launch render <model ID> --enable-auto-tool-choice \
+  --tool-call-parser <parser> --reasoning-parser <parser>
+
+scripts/measure-usage-allowance.py <model ID> http://127.0.0.1:5050 --render-only
+```
+
+`service_tokens` is a guess in this mode, because it depends on what the
+model generates. For Qwen3-0.6B the guess was 8 and the measured value
+was 11. Measure it on one node with weights before you submit the
+proposal. If the stock image does not know the model, use an ML node
+with a GPU.
+
+| Field | What it covers |
+|---|---|
+| `service_tokens` | Tokens of an answer that the client never sees, such as the stop token. It must be positive. |
+| `tool_call_header` | Markup around one tool call. The client gets the name and the arguments without it. |
+| `argument_header` | Markup around one top-level argument, beyond what the visible bytes already cover. |
+| `prompt_template` | Tokens the chat template adds to a short request, such as role markers and a default system prompt. |
+| `input_spread` | The largest difference between MLNode versions in the prompt count of one request. The script stops if the difference grows with the conversation, because no fixed value would cover it. |
+| `thinking_kwarg` | The template option that turns reasoning on. Set it when some versions reason by default and others do not. Most models leave it empty. |
+
+The built-in table has the models the network serves now:
+
+| Model ID | `service_tokens` | `tool_call_header` | `argument_header` | `prompt_template` | `input_spread` | `thinking_kwarg` |
+|---|---:|---:|---:|---:|---:|---|
+| `deepseek-ai/DeepSeek-V4-Flash-0731` | 8 | 14 | 3 | 128 | 96 | `thinking` |
+| `MiniMaxAI/MiniMax-M2.7` | 8 | 9 | 0 | 64 | 38 | empty |
+| `zai-org/GLM-5.3-Flash` | 8 | 0 | 0 | 32 | 8 | empty |
+
+DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by
+default and 3.0.16 does not. With `thinking` set, the prompt counts differ
+only by the 79-token preamble the newer versions add, and `input_spread`
+covers that.
+
+See [Token-count verification](inference-lifecycle.md#token-count-verification)
+for what the gateway and verifiers can check without a model allowance.
+
 ## What versiond manages
 
 Only the devshard binary. dapi is not managed by versiond.

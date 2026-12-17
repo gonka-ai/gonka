@@ -332,9 +332,9 @@ other cause a verifier returns; `completeness` is `cancelled` / `drift` /
 
 ## 7. CPU usage challenges
 
-An executor is paid for the token counts it signs in `MsgFinishInference`, up to the reservation. Without a dispute, only a sampled ML replay checks them later. A CPU usage challenge lets the gateway dispute a Finish that its stream does not support. CPU verifiers, hosts of the escrow other than the executor, settle the dispute from the executor's stored body, without an ML node.
+An executor is paid for the token counts it signs in `MsgFinishInference`, up to the reservation. The gateway can dispute a Finish based on the received stream and [byte bounds](#token-count-verification). CPU verifiers, hosts of the escrow other than the executor, settle the dispute. They inspect the executor's stored body and count its tokens on the CPU of their own MLNode, without running the model.
 
-A dispute can cost the executor its payment when the stored body is unavailable, does not match the Finish, cannot be parsed or lacks logprob positions for choice 0 (except for a terminal error with both token counts zero). It cannot show that the token counts are right or that the model produced the text. Sampled ML validation still covers both.
+A dispute can cost the executor its payment when the body is unavailable, fails verification, lacks logprob positions for choice 0 (except for a terminal error with both token counts zero), or shows an inflated claim. CPU checks establish upper bounds on usage. Sampled ML replay still checks the counts and whether the model produced the text.
 
 The gateway pairs the committed Finish with the facts from the attempt on the same nonce, in either order. The attempt reports those facts even if the race has already ended. If dispatch returns no reply after a receipt, the attempt still reports its facts for a late Finish. A Finish can also arrive before the stream ends. In that case the attempt can report a cut when it hits the [streaming backstop](../cmd/gateway/docs/race.md#escalation).
 
@@ -346,13 +346,9 @@ flowchart TD
     Receipt -->|No| Skip["Skip"]
     Receipt -->|Yes| Error{"Executor error bound to Finish?"}
     Error -->|Yes| Miss["Leave to error-miss path"]
-    Error -->|No| Empty{"Measured empty choice 0 and no tokens burned?"}
-    Empty -->|Yes| EmptyReason["EMPTY_STREAM"]
-    Empty -->|No| Match{"Any received hash matches Finish?"}
-    Match -->|Yes| Skip
-    Match -->|No| UnboundReason["STREAM_UNBOUND"]
-    EmptyReason --> Gate{"Opening gates pass?"}
-    UnboundReason --> Gate
+    Error -->|No| Reason{"Opening reason found?"}
+    Reason -->|No| Skip
+    Reason -->|Yes| Gate{"Opening gates pass?"}
     Gate -->|No| Skip
     Gate -->|Yes| Zero{"EMPTY_STREAM with zero output?"}
     Zero -->|Yes| PoC{"PoC ruled out and still eligible?"}
@@ -361,19 +357,21 @@ flowchart TD
     Zero -->|No| Queue
 ```
 
+The gateway tests the [opening reasons](#token-count-verification) in order.
+
 A hash can match either `ResponseHash` or `ServedHash`. A cut stream may have no comparable hash. An unmeasured stream cannot establish emptiness. An attempt in a profile that counts empty answers as token burns uses positive stream completion usage to rule out `EMPTY_STREAM`.
 
 Race scoring samples generation at launch and report time under the configured PoC mode. The dispute decision reads generation directly after catch-up and again at completion, even in off mode. A receipted attempt that starts outside generation and ends during generation skips the dispute unless the nonce has an applied or ready Finish or the attempt has a classified stream error. Measuring a partial tail on a failed dispatch preserves the original score.
 
 For an empty stream with zero declared output tokens, the phase observer waits for two successful phase reads that started after the attempt ended. A start of epoch or confirmation PoC generation observed after the attempt started explains the empty stream. Otherwise the observer checks the executor's generating flag in the open PoC challenge query. It retries query errors on its poll interval. If the check times out or the observer is unavailable, the gateway skips the opening. It also checks the record again before queuing the transaction.
 
-Both reasons require an Active v7 session, a live `Finished` record with no applied ML vote or prior CPU opening, and at least one eligible verifier. The gateway needs a live schedule lane, a vote hold, and room for another diff under the [nonce and fee limits](../cmd/gateway/docs/gateway-timeouts.md#nonce-and-fee-limits). The state machine needs a known floor time and the previous diff's state root to apply the opening. The gateway holds the transaction while the floor time is unknown.
+Every reason requires an Active v7 session, a live `Finished` record with no applied ML vote or prior CPU opening, and at least one eligible verifier. The gateway needs a live schedule lane, a vote hold, and room for another diff under the [nonce and fee limits](../cmd/gateway/docs/gateway-timeouts.md#nonce-and-fee-limits). The state machine needs a known floor time and the previous diff's state root to apply the opening. The gateway holds the transaction while the floor time is unknown.
 
 An escrow created before the gateway upgrades to v7 stays below v7. The gateway stores its own version route in every escrow it creates and opens that escrow's session at the stored version, so an upgraded gateway keeps running v6 sessions with v7 code. A host runs a separate `versiond` child per approved version, and its v6 child does not know `MsgUsageChallenge`: it rejects the diff with the opening and every later diff of that session. In a session below v7 the gateway skips the opening with outcome `version_unsupported`, and the state machine rejects the transaction. A host needs no such check, since each child serves only sessions of its own version.
 
 `MsgUsageChallenge` carries the inference ID and reason. The gateway stages it after the Finish commits and orders it before pending ML votes. The composer can defer those votes for one diff when the attempt already supplies a reason, an eligible verifier exists, and the lane, session and floor allow opening without waiting for the PoC check.
 
-The state machine checks the reason code and record state when it applies the opening. It has no opening deadline measured from the Finish. A gateway can therefore open a dispute after the executor goes offline. The opening carries no stream evidence. Verifiers inspect the executor's stored body, which cannot establish what bytes reached the gateway. A complete bound stream can retain an inflated token count. The CPU check does not recount tokens.
+The state machine checks the reason code and record state when it applies the opening. It has no opening deadline measured from the Finish. A gateway can therefore open a dispute after the executor goes offline. The opening carries no stream evidence. Verifiers inspect the executor's stored body, which cannot establish what bytes reached the gateway.
 
 ### Verifier admission and messages
 
@@ -396,11 +394,13 @@ sequenceDiagram
     participant P as Eligible group
     E-->>G: Signed Finish
     G->>S: Apply MsgFinishInference
+    Note over G,S: Match attempt facts to Finish and select reason
     G->>S: Apply MsgUsageChallenge in a later diff
     S-->>G: Queue and opening floor time
     G->>C: VerifyUsageChallenge
     C->>E: GetPayload
     E-->>C: Stored payload and signature
+    Note over C: Verify body and check token counts
     C-->>G: Signed VIOLATION
     G->>S: Apply MsgUsageChallengeVote
     G->>P: VerifyUsageChallenge in parallel
@@ -440,11 +440,11 @@ Once the group's invalidation is committed, the gateway removes the reply it cac
 
 ### Payload check
 
-The verifier uses the ML validation payload retrieval path on the CPU. It fetches the stored prompt and response, verifies the executor signature and the prompt, response and served-view hashes, then checks the response for logprob positions in choice 0. It uses no ML node or validation credit. The payload read cap scales with the declared output count up to 512 MiB. See [Payload fetch timing](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing).
+The verifier uses the ML validation payload retrieval path on the CPU. It fetches the stored prompt and response, verifies the executor signature and the prompt, response and served-view hashes, then checks the response for logprob positions in choice 0. CPU checks run outside the [ML validation credit budget](validation-credits.md). The payload read cap scales with the declared output count up to 512 MiB. See [Payload fetch timing](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing).
 
-| Evidence or result | Signed answer |
+| Evidence or result | Verifier result |
 |---|---|
-| Verified response with logprob positions in choice 0 | `VALID` |
+| Verified response with logprob positions in choice 0 | Continue to [Token-count verification](#token-count-verification). |
 | Verified response without those positions | `VIOLATION` / `EMPTY_STREAM`, except for the terminal-error case below |
 | Both Finish counts zero and the error-miss predicate recognizes a terminal error, even with malformed choice data. A positive token count disables this exception. | `INCONCLUSIVE_RECORD` / `TERMINAL_ERROR` |
 | Signature or hash mismatch, or malformed payload outside the verified terminal-error exception | `VIOLATION` / `HASH_MISMATCH` or `MALFORMED_PAYLOAD` |
@@ -458,6 +458,166 @@ The executor stores payloads by phase epoch. Its phase advances at PoC start, wh
 The verifier retries executor-attributed availability failures until the check cutoff, then signs `PAYLOAD_UNAVAILABLE` if the latest fetch still establishes that the executor has not served the payload. A successful retry checks the retrieved evidence in the usual way. A cutoff during payload retrieval can retain an earlier executor refusal or rate limit, including one from a completed attempt in the same check. A verifier-side failure supersedes earlier availability evidence. Conclusive signature, hash, malformed-body, not-found and size results remain final as soon as they are established, including at the cutoff. A check admitted with only the reply reserve left can sign `VERIFIER_FETCH` without fetching. An expired outer RPC context returns no answer to the caller. See [Host-side CPU challenge checks](../cmd/gateway/docs/configuration.md#host-side-cpu-challenge-checks) for the setting that controls attribution.
 
 The verifier stores its signed answer before returning it. Repeated polls reuse the [stored reply](storage-design.md#cpu-usage-challenge-replies) while it is retained, including after a restart.
+
+### Token-count verification
+
+#### Gateway byte bounds
+
+The engine measures choice 0 during its SSE pass and reports whether the
+attempt is eligible. The dispatch adapter reads request terms from the
+prepared upstream body and supplies the comparison. The shared `user`
+session takes the first applicable reason in this table. It leaves a
+proved error bound to the Finish to the error-miss path and skips the
+byte checks for other proved errors.
+
+| Opening reason | Gateway observation |
+|---|---|
+| `EMPTY_STREAM` | The measured choice 0 is empty and the attempt has no tokens-burned exemption. |
+| `STREAM_UNBOUND` | No received hash matches the Finish. |
+| `UNMEASURED` | A hash matches and the gateway lost data needed for measurement, for example to an incomplete SSE event, a decode error or a size limit. |
+| `OUTPUT_ABOVE_BYTES` | The measurement succeeded, the upstream request had `stream: true`, and signed output exceeds the positive output bound below. |
+| `INPUT_ABOVE_BYTES` | The measurement succeeded, the model has an allowance, the request is text-only, and signed input exceeds the input bound below. |
+
+| Term or bound | Value |
+|---|---|
+| Answer bytes | UTF-8 bytes of content, reasoning (`reasoning_content` if `reasoning` is empty), function names and arguments. If a host returns a whole completion to a streaming request, the gateway measures the `message` it converts to chunks. |
+| Tool markup | `named calls × ToolCallHeader + top-level argument keys × ArgumentHeader`. The gateway tracks calls by index, up to 1,024. |
+| Stop bytes | Byte length of the longest request `stop` string, or zero. |
+| Output bound | `2 × (answer bytes + ServiceTokens + stop bytes + tool markup)`, capped by the inference record's `MaxTokens` when positive. Without a model allowance, use only a positive `MaxTokens`. |
+| Input bound | `2 × (InputLength + PromptTemplate)`. `InputLength` is the normalized request body's byte length saved in the inference record. |
+
+Text tokens contribute at least one byte once a character is complete.
+For the input bound, each message must have string or null content, or
+a list of text parts. A complete bound stream with counts within the
+applicable bounds can still carry inflated usage. See [Token allowances
+for a new model](upgrade.md#token-allowances-for-a-new-model)
+for the epoch snapshot and built-in defaults. If both allowance reads
+fail while opening a routing session, the gateway serves the escrow
+without an allowance. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges)
+for the warning and trigger fields.
+
+#### Verifier counts and answers
+
+Assigned and group verifiers run the same checks for every opening
+reason. After payload verification, the verifier does the following.
+
+1. Apply the terminal error rule in [Payload check](#payload-check).
+   Reconstruct choice 0 from stored SSE deltas or the completion's
+   `message`. Count its logprob positions and apply the empty-answer rule.
+2. Compare signed output with the position count, then with the effective
+   output cap. Reject a claim more than three tokens above the positions
+   or above a positive cap. The three-token slack also applies in ML
+   validation. Read `max_tokens` first, then
+   `max_completion_tokens`, with the executor's 5,000-token default when
+   neither supplies a number. Require the arguments of every tool call
+   before the last to form a complete JSON object.
+3. Read the epoch's model allowance. Concurrent checks share a read for
+   the same epoch and model. The verifier caches successful reads and can
+   retry a failed one. Without an allowance, the verifier skips render and
+   keeps the result of the preceding checks. Sampled ML validation can
+   still check both usage claims.
+4. For eligible output, render the history with an empty assistant turn,
+   then with the reconstructed turn. Send both requests to
+   `POST /v1/chat/completions/render` on the verifier's MLNode. Count the
+   `token_ids` in each reply and subtract the empty count, with a floor
+   of zero. Compare signed output with the output render bound below.
+5. For a text-only request, render the prompt and compare signed input
+   with the input render bound below. The verifier renders each request
+   with the model's chat template and tokenizer on the CPU, without
+   generating tokens or running the model on the GPU.
+
+```mermaid
+flowchart TD
+    Body["Verified body"] --> Early["Check positions, cap and earlier calls"]
+    Early -->|Early verdict| Sign["Sign and store reply"]
+    Early -->|Continue| Plan["Load allowance and plan renders"]
+    Plan -->|Output eligible| Output["Render empty and full turns"]
+    Plan -->|Skip output| Input{"Input render planned?"}
+    Output -->|Continue| Input
+    Output -->|Violation| Sign
+    Input -->|Yes| Prompt["Render prompt and check input"]
+    Input -->|No| Verdict["Choose verdict"]
+    Prompt --> Verdict
+    Verdict --> Sign
+    Plan -->|Lookup error| Failure["Handle verifier failure"]
+    Output -->|Render error| Failure
+    Prompt -->|Render error| Failure
+    Failure -->|Retry| Early
+    Failure -->|Inconclusive| Sign
+```
+
+| Check | Bound |
+|---|---|
+| Output render | `max(0, min_tokens) + 2 × rendered output + ServiceTokens + stop bytes + (tool calls × ToolCallHeader)`. If the request has tools and the answer has no call, add one `ToolCallHeader` and the byte length of the longest function name in the request. For `finish_reason: length`, subtract up to three trailing logprob positions without visible text from the claim before comparing. A cut can leave an unfinished UTF-8 character. |
+| Input render | `rendered input + InputSpread`. |
+
+Execution, sampled ML replay and CPU render strip `logit_bias`,
+`bad_words`, `allowed_token_ids` and `truncate_prompt_tokens` from their
+request copy and set `include_reasoning: true` so the verifier can count
+generated reasoning. The stored prompt and its hash stay intact. Render
+also drops streaming settings, generation limits and `logprobs_mode`.
+For the output pair the verifier disables the generation
+prompt and clears `continue_final_message`. If the model has a
+`ThinkingKwarg`, the verifier sets it to `true` for the prompt, and for
+the output pair if the stored answer includes reasoning. It leaves a
+request that already sets the option or has non-object template kwargs
+as it is. Without the option, an ML node that does not reason by default
+would drop the reasoning of earlier turns from its count.
+
+For the output pair, the verifier acquires one MLNode lease and shares up
+to 10 seconds across acquisition and both requests. Prompt render has
+its own lease and budget. The node's proxy can choose a different vLLM
+process for each HTTP request. Each render response has a 32 MiB read cap.
+The verifier attempts to release each acquired lease once even after
+cancellation, with up to five seconds on a separate context. It logs a
+release failure.
+
+The output multiplier of two gives room for different token splits.
+Synthetic answers that split 25% of multibyte tokens into bytes gave
+claim-to-render ratios of 1.76–1.94. At 50% the ratios were 2.49–2.66.
+Bytewise guided JSON gave 2.67–3.08. The verifier skips output render for
+requests with any of these constraints.
+
+- `response_format.type` is `json_object`, `json_schema` or `structural_tag`.
+- `structured_outputs.json_object` is `true`, or `structured_outputs` has
+  a non-null `json`, `regex`, `choice`, `grammar` or `structural_tag` field.
+- `tool_choice` is `required` or names a function.
+
+The earlier checks and eligible input render still apply. See
+[Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges)
+for measuring how often sampled answers approach the bounds.
+
+Tool parsers can buffer an unfinished object, number or nullable string.
+The generated tokens then contribute to the claim even when the parser
+omits the argument. DeepSeek-V4 can close the JSON after dropping the
+unfinished argument and report `tool_calls` both for a cut and for a
+complete call. For an open final string whose schema permits a string,
+the verifier tries to close the string and its object in the render copy.
+It drops an incomplete escape and keeps the original stored body.
+A parser serves nothing of a call until its name is complete. An answer
+cut before that has counted tokens and no tool call. The bound for a
+request with tools therefore leaves room for the markup and the name of
+one call.
+
+| Check result | Signed answer |
+|---|---|
+| A position, cap or input claim exceeds its bound, output without tool calls exceeds its render bound, or an earlier tool call lacks a complete JSON object for its arguments | `VIOLATION` / `USAGE_INFLATED` |
+| Output with tool calls exceeds its render bound, or a request eligible for output render has a last call the verifier cannot prepare, and the other checks pass | `INCONCLUSIVE_RECORD` / `TRUNCATED_TOOL_ARGUMENT`. The record remains marked and eligible for sampled ML validation. |
+| The verifier has no MLNode client, its node has no render route or returns the recognized disabled scale-out reply, or a successful capacity poll found no node serving the model | Immediate `INCONCLUSIVE_VERIFIER` / `NO_RENDER`. A failed or unsupported capacity poll still permits a lease attempt. |
+| The verifier hits a busy node, an unavailable node manager, a temporary HTTP failure such as 502/503, a model 404 from an active handler, an unrecognized 403/404 or a failed chain allowance read | Retry the check within the [verifier window](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing), reusing the verified body. If the window runs out, sign `INCONCLUSIVE_VERIFIER` with the last classified reason. An unrecognized 403/404 gives `RENDER_AMBIGUOUS`. A failed allowance read gives `ALLOWANCE_UNAVAILABLE`. |
+| All applicable checks pass and no exception above applies | `VALID` |
+
+For `USAGE_INFLATED`, signed `deviation` is the claim minus the measured
+count or effective output cap, whichever tripped the check. It uses the
+full claim even when the render comparison discounts trailing positions.
+For incomplete earlier arguments the baseline is zero. The difference
+saturates at the largest signed 64-bit integer. An input claim of 109
+against a render count of 12 and `InputSpread` of 96 is one token above
+the bound and has `deviation` of 97.
+
+See [CPU challenge states](#cpu-challenge-states) for assigned yields and
+closure, and [Batch and payment](../cmd/gateway/docs/gateway-timeouts.md#batch-and-payment)
+for how group votes can return the charge to escrow.
 
 ### ML closure and signed history
 
