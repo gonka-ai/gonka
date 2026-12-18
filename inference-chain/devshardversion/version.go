@@ -11,6 +11,12 @@ import (
 // convention (v7, 7.1, v7r2). Named and pre-v7 tags retain legacy accounting.
 // The version is the escrow's frozen state-root tag, never a node-local flag.
 func UsesAssignedCount(version string) bool {
+	return IsV7OrLater(version)
+}
+
+// IsV7OrLater checks the leading numeric major in a protocol tag.
+// Named builds opt into individual runtime features separately.
+func IsV7OrLater(version string) bool {
 	v := strings.TrimSpace(version)
 	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
 		v = v[1:]
