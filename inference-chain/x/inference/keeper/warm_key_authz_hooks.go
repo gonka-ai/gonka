@@ -7,13 +7,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
-// WarmKeyAuthzHooks mirrors one authz write of the warm-key marker into the
-// log. app.go installs it with SetGrantHooks. The post handler is not
-// installed: both writers would record one transaction grant twice.
-//
-// It runs from SaveGrant and DeleteGrant, so it sees the grant being written
-// and no other. It does not read the grant queue and does not look for grants
-// that have already expired.
+// WarmKeyAuthzHooks records warm-key marker grants and revocations in the
+// log when the authz keeper calls SaveGrant or DeleteGrant.
 type WarmKeyAuthzHooks struct{ k *Keeper }
 
 // WarmKeyAuthzHooks returns the hooks installed on the authz keeper.

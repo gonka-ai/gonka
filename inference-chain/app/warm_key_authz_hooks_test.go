@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"math/rand"
-	"reflect"
 	"testing"
 	"time"
 
@@ -25,7 +24,6 @@ import (
 
 func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	testApp := createTestApp(t)
-	_, hasHooks := reflect.TypeOf(&testApp.AuthzKeeper).MethodByName("SetGrantHooks")
 	adminKey := secp256k1.GenPrivKey()
 	admin := sdk.AccAddress(adminKey.PubKey().Address())
 	granterKey := secp256k1.GenPrivKey()
@@ -77,9 +75,6 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	})
 
 	t.Run("group exec try", func(t *testing.T) {
-		if !hasHooks {
-			t.Skip("legacy SDK: post-handler cannot observe group execution")
-		}
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 		grant, err := authz.NewMsgGrant(policy, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil)
 		require.NoError(t, err)
@@ -93,9 +88,6 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	})
 
 	t.Run("group exec in its own transaction", func(t *testing.T) {
-		if !hasHooks {
-			t.Skip("legacy SDK: post-handler cannot observe group execution")
-		}
 		entries := warmKeyEntries(t, testApp, policy)
 		require.Len(t, entries, 1)
 		grantee, err := sdk.AccAddressFromBech32(entries[0].Grantee)
@@ -150,9 +142,6 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	})
 
 	t.Run("gov module account through the message router", func(t *testing.T) {
-		if !hasHooks {
-			t.Skip("legacy SDK: post-handler cannot observe governance execution")
-		}
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 		govAddr := authtypes.NewModuleAddress(govtypes.ModuleName)
 		grant, err := authz.NewMsgGrant(govAddr, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil)
@@ -187,10 +176,7 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 		require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, ended.End)
 	})
 
-	t.Run("direct save grant", func(t *testing.T) {
-		if !hasHooks {
-			t.Skip("legacy SDK: post-handler cannot observe direct keeper writes")
-		}
+	t.Run("direct save and delete grant", func(t *testing.T) {
 		holderKey := secp256k1.GenPrivKey()
 		holder := sdk.AccAddress(holderKey.PubKey().Address())
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
@@ -201,6 +187,11 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 		entries := warmKeyEntries(t, testApp, holder)
 		require.Len(t, entries, 1)
 		require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, entries[0].End)
+
+		require.NoError(t, testApp.AuthzKeeper.DeleteGrant(ctx, grantee, holder, inferencetypes.WarmKeyGrantMarkerTypeURL))
+		entries = warmKeyEntries(t, testApp, holder)
+		require.Len(t, entries, 1)
+		require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, entries[0].End)
 	})
 }
 
