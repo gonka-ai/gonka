@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"common/chain"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -120,12 +123,20 @@ func NewChainWarmKeyFetcher(client chain.InferenceClient) *ChainWarmKeyFetcher {
 }
 
 func (f *ChainWarmKeyFetcher) FetchWarmKeyLog(ctx context.Context, granter string) ([]WarmKeyEntry, error) {
+	entries, _, err := f.FetchWarmKeyLogWithHeight(ctx, granter)
+	return entries, err
+}
+
+// FetchWarmKeyLogWithHeight preserves the SDK's response height. Event delivery
+// and wall-clock cache age cannot prove that a node has applied height H.
+func (f *ChainWarmKeyFetcher) FetchWarmKeyLogWithHeight(ctx context.Context, granter string) ([]WarmKeyEntry, int64, error) {
 	if f == nil || f.client == nil {
-		return nil, fmt.Errorf("warm-key log: chain client is nil")
+		return nil, 0, fmt.Errorf("warm-key log: chain client is nil")
 	}
-	resp, err := f.client.WarmKeyLog(ctx, &inferencetypes.QueryWarmKeyLogRequest{Granter: granter})
+	var headers metadata.MD
+	resp, err := f.client.WarmKeyLog(ctx, &inferencetypes.QueryWarmKeyLogRequest{Granter: granter}, grpc.Header(&headers))
 	if err != nil {
-		return nil, ClassifyQueryError(fmt.Errorf("WarmKeyLog %s: %w", granter, err))
+		return nil, 0, ClassifyQueryError(fmt.Errorf("WarmKeyLog %s: %w", granter, err))
 	}
 	out := make([]WarmKeyEntry, 0, len(resp.GetEntries()))
 	for _, e := range resp.GetEntries() {
@@ -133,7 +144,13 @@ func (f *ChainWarmKeyFetcher) FetchWarmKeyLog(ctx context.Context, granter strin
 			out = append(out, warmKeyEntryFromQuery(e))
 		}
 	}
-	return out, nil
+	var height int64
+	if values := headers.Get("x-cosmos-block-height"); len(values) == 1 {
+		if n, err := strconv.ParseInt(values[0], 10, 64); err == nil && n > 0 {
+			height = n
+		}
+	}
+	return out, height, nil
 }
 
 func (f *ChainWarmKeyFetcher) FetchWarmKeyEntry(ctx context.Context, granter string, id uint64) (WarmKeyEntry, bool, error) {
@@ -212,11 +229,17 @@ type WarmKeyLogCopy struct {
 	// only when this is still the generation the load started in, so a
 	// snapshot fetched before the reset cannot restore completeness.
 	resetGen uint64
+	feed     warmKeyFeed
 }
 
 type granterLog struct {
 	entries  map[uint64]WarmKeyEntry
 	loadedAt time.Time
+	// confirmedHeight comes only from a full chain query's response header.
+	// Events and individual entry fetches never raise this completeness bound.
+	confirmedHeight int64
+	confirmed       map[uint64]WarmKeyEntry
+	coveredHeight   int64
 	// attemptedAt is the start of the last reload, successful or not, so a
 	// failing chain does not turn misses into a reload per request.
 	attemptedAt time.Time
@@ -327,7 +350,12 @@ func (c *WarmKeyLogCopy) NoteMiss(granter string) {
 func (c *WarmKeyLogCopy) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.resetLocked()
+}
+
+func (c *WarmKeyLogCopy) resetLocked() {
 	c.resetGen++
+	c.feed = warmKeyFeed{}
 	for _, g := range c.granters {
 		g.complete = false
 		g.attemptedAt = time.Time{}
@@ -403,30 +431,28 @@ func (c *WarmKeyLogCopy) apply(e WarmKeyEntry) {
 		g = &granterLog{entries: make(map[uint64]WarmKeyEntry)}
 		c.granters[e.Granter] = g
 	}
-	if have, ok := g.entries[e.ID]; ok {
-		if have.Ended() && !e.Ended() {
-			// An end is final; an older "granted" event replayed after it must
-			// not revive the entry.
-			return
-		}
-		if e.Ended() {
-			e = mergeWarmKeyEnd(have, e)
-		}
-	}
-	g.entries[e.ID] = e
+	g.apply(e)
 }
 
-// mergeWarmKeyEnd keeps the grant fields a revoke event does not carry.
-// The event names the end height and the reason. The grant height and the
-// expiration stay as they were recorded.
-func mergeWarmKeyEnd(have, end WarmKeyEntry) WarmKeyEntry {
-	if end.GrantedAtHeight == 0 {
-		end.GrantedAtHeight = have.GrantedAtHeight
+// apply merges an entry without reviving an ended grant. Caller holds c.mu.
+func (g *granterLog) apply(e WarmKeyEntry) {
+	mergeWarmKeyEntry(g.entries, e)
+}
+
+func mergeWarmKeyEntry(entries map[uint64]WarmKeyEntry, e WarmKeyEntry) {
+	if have, ok := entries[e.ID]; ok {
+		if e.Ended() && e.GrantedAtHeight == 0 {
+			// End events omit the original grant height and expiration. They
+			// update the end only, not the immutable grant identity/metadata.
+			have.RevokedAtHeight, have.End = e.RevokedAtHeight, e.End
+			e = have
+		} else if have.Ended() && !e.Ended() {
+			// An older grant/query may fill a partial end event's metadata,
+			// but must never revive the grant.
+			e.RevokedAtHeight, e.End = have.RevokedAtHeight, have.End
+		}
 	}
-	if end.ExpiresAtUnix == 0 {
-		end.ExpiresAtUnix = have.ExpiresAtUnix
-	}
-	return end
+	entries[e.ID] = e
 }
 
 func (c *WarmKeyLogCopy) cached(granter string, id uint64) (WarmKeyEntry, bool) {
@@ -528,7 +554,15 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) error {
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), warmKeyFetchTimeout)
-	entries, err := c.fetch.FetchWarmKeyLog(ctx, granter)
+	var entries []WarmKeyEntry
+	var height int64
+	var err error
+	if fetch, ok := c.fetch.(WarmKeyHeightFetcher); ok {
+		entries, height, err = fetch.FetchWarmKeyLogWithHeight(ctx, granter)
+	} else {
+		entries, err = c.fetch.FetchWarmKeyLog(ctx, granter)
+	}
+
 	cancel()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -538,18 +572,58 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) error {
 	}
 	if c.resetGen != startedGen {
 		c.retryLocked(granter)
-		return errWarmKeyLogReset
+		return fmt.Errorf("%w: %w", ErrWarmKeyViewBehind, errWarmKeyLogReset)
 	}
 	g := c.granters[granter]
 	if g == nil {
 		g = &granterLog{entries: make(map[uint64]WarmKeyEntry)}
 		c.granters[granter] = g
 	}
-	for _, e := range entries {
-		if have, ok := g.entries[e.ID]; ok && have.Ended() && !e.Ended() {
-			continue
+	if g.complete && g.confirmedHeight > 0 && g.confirmedHeight > height {
+		// A lagging query must not replace a newer full response.
+		return nil
+	}
+	if height > 0 {
+		previous, previousHeight := g.confirmed, g.coveredHeight
+		g.confirmed = make(map[uint64]WarmKeyEntry, len(entries))
+		current := &granterLog{entries: make(map[uint64]WarmKeyEntry, len(entries))}
+		for _, e := range entries {
+			g.confirmed[e.ID] = e
+			current.entries[e.ID] = e
 		}
-		g.entries[e.ID] = e
+		// A full query replaces earlier guesses. Only later changes may
+		// survive in the legacy live view. Historical reads use confirmed
+		// rows plus the independently validated block feed.
+		for _, e := range g.entries {
+			if e.GrantedAtHeight > height {
+				current.apply(e)
+			} else if e.RevokedAtHeight > height {
+				current.apply(WarmKeyEntry{Granter: e.Granter, ID: e.ID, Grantee: e.Grantee,
+					RevokedAtHeight: e.RevokedAtHeight, End: e.End})
+			}
+		}
+		g.entries = current.entries
+		g.coveredHeight = height
+		if g.complete && previousHeight > height {
+			// The in-flight read can finish after closed blocks have been
+			// folded. Reapply only their later changes to the new baseline.
+			for _, e := range previous {
+				switch {
+				case e.GrantedAtHeight > height:
+					mergeWarmKeyEntry(g.confirmed, e)
+				case e.RevokedAtHeight > height:
+					mergeWarmKeyEntry(g.confirmed, WarmKeyEntry{Granter: e.Granter, ID: e.ID, Grantee: e.Grantee,
+						RevokedAtHeight: e.RevokedAtHeight, End: e.End})
+				}
+			}
+			g.coveredHeight = previousHeight
+		}
+		g.confirmedHeight = height
+	} else {
+		for _, e := range entries {
+			g.apply(e)
+		}
+		g.confirmedHeight, g.coveredHeight, g.confirmed = 0, 0, nil
 	}
 	g.complete = true
 	g.loadedAt = c.now()
