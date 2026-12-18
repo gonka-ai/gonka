@@ -306,6 +306,16 @@ func releaseChatGzipReader(gz *gzip.Reader) {
 	}
 }
 
+// preSSEFrameFailure keeps Frame diagnostics when the stream dies before
+// gzip inflate. A stream that never delivered a frame still returns a bare error.
+func preSSEFrameFailure(ctx context.Context, frames *ChatFrameVerifier, err error) (*host.HostResponse, error) {
+	if frames != nil && frames.Check().Frames > 0 {
+		frames.CloseAborted(ctx)
+		return &host.HostResponse{ChatFrames: frames.Check()}, err
+	}
+	return nil, err
+}
+
 func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, stream *connect.ServerStreamForClient[rpcpb.ChatFrame], streamWriter io.Writer, receiptHandler func(*host.HostResponse), frames *ChatFrameVerifier, effects *chatAttemptEffects) (*host.HostResponse, error) {
 	cr := &countingReader{frames: frames}
 	r := &chatFrameReader{
@@ -318,16 +328,16 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, ErrSSEStreamTruncated
+			err = ErrSSEStreamTruncated
 		}
-		return nil, err
+		return preSSEFrameFailure(ctx, frames, err)
 	}
 	gz, err := acquireChatGzipReader(br)
 	if err != nil {
 		if errors.Is(err, ErrSSEStreamTooLarge) {
-			return nil, err
+			return preSSEFrameFailure(ctx, frames, err)
 		}
-		return nil, fmt.Errorf("%w: gzip header: %v", ErrSSEStreamTruncated, err)
+		return preSSEFrameFailure(ctx, frames, fmt.Errorf("%w: gzip header: %v", ErrSSEStreamTruncated, err))
 	}
 	defer releaseChatGzipReader(gz)
 	cr.r = gz

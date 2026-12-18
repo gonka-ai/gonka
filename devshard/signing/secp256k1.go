@@ -155,7 +155,11 @@ func SignerFromHex(hexKey string) (*Secp256k1Signer, error) {
 func AddressFromPubKey(pubkey []byte) (string, error) {
 	switch len(pubkey) {
 	case 33:
-		return addressFromCompressed(pubkey)
+		pub, err := crypto.DecompressPubkey(pubkey)
+		if err != nil {
+			return "", fmt.Errorf("decompress pubkey: %w", err)
+		}
+		return addressFromCompressed(crypto.CompressPubkey(pub))
 	case 65:
 		return addressFromUncompressedPubkey(pubkey)
 	default:

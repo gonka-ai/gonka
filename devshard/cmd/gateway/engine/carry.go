@@ -128,6 +128,15 @@ func (c *carryBuffer) replace(tail []byte) bool {
 	if delta < 0 {
 		c.budget.refund(c.participant, -delta)
 	}
+	if len(tail) == 0 {
+		c.held = nil
+		return true
+	}
+	// A short tail must not keep the backing array of a megabyte line.
+	if cap(c.held) > 4096 && cap(c.held) > 4*len(tail) {
+		c.held = append([]byte(nil), tail...)
+		return true
+	}
 	c.held = append(c.held[:0], tail...)
 	return true
 }

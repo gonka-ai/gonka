@@ -82,6 +82,19 @@ func TestAddressFromPubKey_Compressed(t *testing.T) {
 	require.Equal(t, signer.Address(), addr)
 }
 
+func TestAddressFromPubKey_RejectsOffCurveCompressed(t *testing.T) {
+	_, err := AddressFromPubKey(make([]byte, 33))
+	require.Error(t, err)
+
+	signer, err := GenerateKey()
+	require.NoError(t, err)
+	pub, err := crypto.UnmarshalPubkey(signer.PublicKeyBytes())
+	require.NoError(t, err)
+	addr, err := AddressFromPubKey(crypto.CompressPubkey(pub))
+	require.NoError(t, err)
+	require.Equal(t, signer.Address(), addr)
+}
+
 func TestAddressFromPubKey_InvalidLength(t *testing.T) {
 	_, err := AddressFromPubKey([]byte{1, 2, 3})
 	require.Error(t, err)

@@ -175,6 +175,40 @@ func TestCarryBufferRetainedTailShrinkRefunds(t *testing.T) {
 	assertUsage(t, budget, "alice", 2, 2)
 }
 
+func TestCarryBufferDropsTheBackingArrayWhenTheLineEnds(t *testing.T) {
+	const meg = 1 << 20
+	budget := testBudget(meg+16, 2*meg, 2*meg)
+	chunk := bytes.Repeat([]byte("a"), meg)
+	for i := range 10 {
+		buf := newCarryBuffer(budget, "alice")
+		if _, dropped := buf.Take(chunk); dropped {
+			t.Fatalf("buffer %d rejected the line", i)
+		}
+		if _, dropped := buf.Take([]byte("\n")); dropped {
+			t.Fatalf("buffer %d rejected the newline", i)
+		}
+		if cap(buf.held) != 0 {
+			t.Fatalf("buffer %d cap = %d, want 0", i, cap(buf.held))
+		}
+	}
+	assertUsage(t, budget, "alice", 0, 0)
+
+	for i := range 10 {
+		buf := newCarryBuffer(budget, "alice")
+		if _, dropped := buf.Take(chunk); dropped {
+			t.Fatalf("buffer %d rejected the line", i)
+		}
+		if _, dropped := buf.Take([]byte("\nab")); dropped {
+			t.Fatalf("buffer %d rejected the tail", i)
+		}
+		if cap(buf.held) >= 4096 || string(buf.held) != "ab" {
+			t.Fatalf("buffer %d held cap %d %q, want a short \"ab\"", i, cap(buf.held), buf.held)
+		}
+		buf.Release()
+	}
+	assertUsage(t, budget, "alice", 0, 0)
+}
+
 // Test flow:
 //  1. Start 16 concurrent workers, each running many rounds of `Take` against one of 4 shared participant buffers, then releasing.
 //  2. Wait for all workers to finish.

@@ -534,7 +534,7 @@ jobs:
         run: go test ./types/ -run 'TestAllDevshardProtoMessagesClassified|TestSignedProtoPreimagesAreNotInterchangeable|TestCanonicalSignedBytesRejects|TestSignedPreimageDomainsAreUnique' -count=1 -v
 
       - name: Run devshardd lifecycle tests with race detector
-        run: go test -race ./cmd/devshardd
+        run: go test -race -tags devshard_test ./cmd/devshardd
 
       - name: Run gateway tests with race detector
         # Scenarios run without -race in the Run Tests steps below.

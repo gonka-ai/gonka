@@ -28,10 +28,10 @@ proto:
 		proto/devshard/transport/v1/*.proto
 
 test:
-	go run $(DEVSHARD_GOTESTSUM) --format $(DEVSHARD_TEST_FORMAT) -- $(DEVSHARD_TEST_PACKAGES)
+	go run $(DEVSHARD_GOTESTSUM) --format $(DEVSHARD_TEST_FORMAT) -- -tags devshard_test $(DEVSHARD_TEST_PACKAGES)
 
 test-junit:
-	go run $(DEVSHARD_GOTESTSUM) --format $(DEVSHARD_TEST_FORMAT) --junitfile $(DEVSHARD_JUNIT_REPORT) -- $(DEVSHARD_TEST_PACKAGES)
+	go run $(DEVSHARD_GOTESTSUM) --format $(DEVSHARD_TEST_FORMAT) --junitfile $(DEVSHARD_JUNIT_REPORT) -- -tags devshard_test $(DEVSHARD_TEST_PACKAGES)
 
 # Phase 11 — testenv v2 unit smoke (no Docker). Run from repo root paths via sub-makes.
 ci-testenv-unit:

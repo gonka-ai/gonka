@@ -368,29 +368,6 @@ func rememberRPCH2Miss(inferenceURL string) {
 	rpch2Miss.remember(inferenceHostKey(inferenceURL))
 }
 
-// ResetRPCH2MissCacheForTest clears the process-wide h2-miss map and restores
-// the 30-minute TTL and wall clock.
-func ResetRPCH2MissCacheForTest() {
-	rpch2Miss = newH2MissCache(DefaultRPCH2MissTTL, nil)
-	rpch2MissLog = newH2MissLog(DefaultRPCH2MissTTL, nil)
-}
-
-// InstallRPCH2MissCacheForTest replaces the process cache clock and TTL.
-// Jitter is off so tests can expire at exactly ttl.
-func InstallRPCH2MissCacheForTest(ttl time.Duration, now func() time.Time) {
-	c := newH2MissCache(ttl, now)
-	c.jitter = func(d time.Duration) time.Duration { return d }
-	rpch2Miss = c
-	rpch2MissLog = newH2MissLog(ttl, now)
-}
-
-// RPCH2MissCachedForTest is whether this InferenceUrl host is skipping h2.
-func RPCH2MissCachedForTest(inferenceURL string) bool {
-	rpch2Miss.mu.Lock()
-	defer rpch2Miss.mu.Unlock()
-	return rpch2Miss.now().Before(rpch2Miss.entries[inferenceHostKey(inferenceURL)].until)
-}
-
 // h2MissLog is one Warn per InferenceUrl host per miss TTL. Later misses in
 // that window are Debug. Several PeerConns can miss the same host together;
 // only the first of those is Warn.

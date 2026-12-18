@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"devshard/gatewayprotocol/sseclass"
 	"devshard/host"
 )
 
@@ -46,6 +47,9 @@ var chatGzipCoalesceMin atomic.Int32
 func SetChatGzipCoalesce(n int) {
 	if n < 0 {
 		n = 0
+	}
+	if n > chatGzipCoalesceMax {
+		n = chatGzipCoalesceMax
 	}
 	chatGzipCoalesceMin.Store(int32(n))
 }
@@ -199,7 +203,7 @@ type ChatFrameSink struct {
 	send    func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error
 	sendErr error
 	pending int
-	tail    [2]byte
+	tail    [4]byte
 	// event holds the bytes of the event being written on the signed path.
 	// It is not hashed until the event is classified or spilled at the cap.
 	event    []byte
@@ -223,7 +227,8 @@ type ChatFrameSink struct {
 	// A line past the scan cap is not kept until the blank line. The class
 	// is applied when that blank line arrives, and the next event is counted
 	// again from an empty buffer.
-	folded sseFold
+	folded   sseFold
+	oversize sseclass.StreamLine
 	// openTokens is the content tokens in the chunk that has not been sent.
 	// chunksSent is how many content chunks have been sent. totalTokens is
 	// the content tokens already hashed. signTokens is the count the next
@@ -327,6 +332,7 @@ func (s *ChatFrameSink) writeSigned(p []byte) (int, error) {
 	if s.folded.oversizeLine {
 		nl := bytes.IndexByte(p, '\n')
 		if nl < 0 {
+			s.oversize.Write(p)
 			s.folded.oversizeLastCR = p[len(p)-1] == '\r'
 			if err := s.commit(p); err != nil {
 				return written, err
@@ -339,10 +345,17 @@ func (s *ChatFrameSink) writeSigned(p []byte) (int, error) {
 			return written, nil
 		}
 		head := p[:nl+1]
+		line := head[:nl]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		s.oversize.Write(line)
 		endedCRLF := (nl > 0 && p[nl-1] == '\r') || (nl == 0 && s.folded.oversizeLastCR)
 		if err := s.commit(head); err != nil {
 			return written, err
 		}
+		s.folded = s.folded.withLineFold(s.oversize.Fold(s.folded.lineFold()))
+		s.folded.active = true
 		s.folded.oversizeLine = false
 		s.folded.oversizeLastCR = false
 		s.folded.carryNewline = !endedCRLF
@@ -475,9 +488,11 @@ func (s *ChatFrameSink) releaseOversizeLine(extra []byte) error {
 	if err := s.commit(extra); err != nil {
 		return err
 	}
-	if !s.folded.stop && hasPrefixPair(s.event, extra, "data: ") {
-		s.folded.class.kind = sseContent
-	}
+	// Classify the line as it passes. A role-only or finish line past the
+	// scan cap is not a content token; the bytes themselves are not kept.
+	s.oversize.Reset()
+	s.oversize.Write(s.event)
+	s.oversize.Write(extra)
 	var lastCR bool
 	if len(extra) > 0 {
 		lastCR = extra[len(extra)-1] == '\r'
@@ -494,24 +509,6 @@ func (s *ChatFrameSink) releaseOversizeLine(extra []byte) error {
 	s.scanOffset = 0
 	s.hasNewline = false
 	return s.flushGzip(false)
-}
-
-func hasPrefixPair(a, b []byte, prefix string) bool {
-	if len(a)+len(b) < len(prefix) {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		var c byte
-		if i < len(a) {
-			c = a[i]
-		} else {
-			c = b[i-len(a)]
-		}
-		if c != prefix[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *ChatFrameSink) commit(p []byte) error {
@@ -532,23 +529,32 @@ func (s *ChatFrameSink) note(p []byte) {
 	noteTail(&s.tail, &s.pending, p)
 }
 
-func noteTail(tail *[2]byte, pending *int, p []byte) {
+func noteTail(tail *[4]byte, pending *int, p []byte) {
 	*pending += len(p)
-	switch len(p) {
-	case 0:
-	case 1:
-		tail[0] = tail[1]
-		tail[1] = p[0]
-	default:
-		tail[0] = p[len(p)-2]
-		tail[1] = p[len(p)-1]
+	if len(p) == 0 {
+		return
 	}
+	if len(p) >= 4 {
+		copy(tail[:], p[len(p)-4:])
+		return
+	}
+	n := len(p)
+	copy(tail[:], tail[n:])
+	copy(tail[4-n:], p)
 }
 
 // eventBoundary reports a finished SSE event that this flush has not counted
 // yet. A line flush can land twice on the same blank line.
 func (s *ChatFrameSink) eventBoundary() bool {
-	return s.pending > 0 && s.tail[0] == '\n' && s.tail[1] == '\n'
+	if s.pending == 0 {
+		return false
+	}
+	// `\n\n` finishes an event. `\r\n\n` does not: the byte before the pair is
+	// `\r`, and sseframe.IndexEventEnd only accepts `\n\n` or `\r\n\r\n`.
+	if s.tail[1] != '\r' && s.tail[2] == '\n' && s.tail[3] == '\n' {
+		return true
+	}
+	return s.tail[0] == '\r' && s.tail[1] == '\n' && s.tail[2] == '\r' && s.tail[3] == '\n'
 }
 
 // eventReady is a finished event the unsigned path may send. A cut of zero
@@ -928,17 +934,18 @@ func (s *ChatFrameSink) FlushNow() error {
 	if s.gzip == nil {
 		return io.ErrClosedPipe
 	}
-	if s.signer != nil && (len(s.event) > 0 || s.folded.active) {
+	if s.signer != nil {
+		// Sign finished events first. An unfinished tail is spilled but kept,
+		// so the rest of the line still classifies as its own event.
+		if err := s.flushSigned(); err != nil {
+			return err
+		}
 		if s.spilled < len(s.event) {
 			if err := s.commit(s.event[s.spilled:]); err != nil {
 				return err
 			}
+			s.spilled = len(s.event)
 		}
-		s.event = nil
-		s.spilled = 0
-		s.scanOffset = 0
-		s.hasNewline = false
-		s.folded = sseFold{}
 	}
 	// A content chunk released here is the tail of what is held. The receipt
 	// has no content token, so it is signed without taking a chunk number.
@@ -964,7 +971,7 @@ func (s *ChatFrameSink) flushGzip(sign bool) error {
 		return nil
 	}
 	s.pending = 0
-	s.tail = [2]byte{}
+	s.tail = [4]byte{}
 	s.signNext = sign
 	if err := s.gzip.Flush(); err != nil {
 		s.sendErr = err
