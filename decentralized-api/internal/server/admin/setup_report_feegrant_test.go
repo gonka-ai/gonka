@@ -7,11 +7,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"cosmossdk.io/math"
-	"cosmossdk.io/x/feegrant"
 	abcitypes "github.com/cometbft/cometbft/abci/types"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
 	rpcclient "github.com/cometbft/cometbft/rpc/client"
@@ -21,6 +21,7 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/labstack/echo/v4"
 	"github.com/productscience/inference/x/inference/types"
@@ -37,11 +38,13 @@ import (
 
 type setupBankQuery struct {
 	banktypes.UnimplementedQueryServer
+	calls     atomic.Int32
 	spendable sdk.Coins
 	err       error
 }
 
 func (q *setupBankQuery) SpendableBalances(_ context.Context, req *banktypes.QuerySpendableBalancesRequest) (*banktypes.QuerySpendableBalancesResponse, error) {
+	q.calls.Add(1)
 	if req.Address != "cold" {
 		return nil, status.Error(codes.InvalidArgument, "must query the cold payer")
 	}
@@ -50,11 +53,13 @@ func (q *setupBankQuery) SpendableBalances(_ context.Context, req *banktypes.Que
 
 type setupAllowanceQuery struct {
 	feegrant.UnimplementedQueryServer
+	calls atomic.Int32
 	grant *feegrant.Grant
 	err   error
 }
 
 func (q *setupAllowanceQuery) Allowance(_ context.Context, req *feegrant.QueryAllowanceRequest) (*feegrant.QueryAllowanceResponse, error) {
+	q.calls.Add(1)
 	if req.Granter != "cold" || req.Grantee != "warm" {
 		return nil, status.Error(codes.InvalidArgument, "must query cold-to-warm grant")
 	}
@@ -109,7 +114,7 @@ func setupFeeParams() types.Params {
 
 func TestCheckFeegrant_EpochAffordability(t *testing.T) {
 	params := setupFeeParams()
-	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10)
+	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10, 2)
 	coins := func(n math.Int) sdk.Coins { return sdk.NewCoins(sdk.NewCoin(types.BaseCoin, n)) }
 	// Keep the grant expiry non-UTC even on CI to exercise protobuf UTC normalization.
 	soon := time.Now().In(time.FixedZone("test-non-UTC", 2*60*60)).Add(time.Hour)
@@ -144,13 +149,14 @@ func TestCheckFeegrant_EpochAffordability(t *testing.T) {
 			if tc.allowance != nil {
 				grant.grant = setupTestGrant(t, tc.allowance)
 			}
-			s, qc := setupFeegrantServer(t, &setupBankQuery{spendable: coins(tc.spendable)}, grant, tc.coldSigner)
+			bank := &setupBankQuery{spendable: coins(tc.spendable)}
+			s, qc := setupFeegrantServer(t, bank, grant, tc.coldSigner)
 			p := setupFeeParams()
 			if tc.feesOff {
 				p.FeeParams.EnabledFeeGroups = nil
 			}
 			qc.On("EpochInfo", mock.Anything, mock.Anything).Return(&types.QueryEpochInfoResponse{Params: p, LatestEpoch: types.Epoch{PocStartBlockHeight: 123}}, nil)
-			commits := []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 6}, {ParticipantAddress: "a", Count: 4}, {ParticipantAddress: "b", Count: 8}}
+			commits := []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 6, ModelId: "m1"}, {ParticipantAddress: "a", Count: 4, ModelId: "m2"}, {ParticipantAddress: "b", Count: 8, ModelId: "m1"}}
 			if tc.unknown {
 				commits = nil
 			}
@@ -159,8 +165,18 @@ func TestCheckFeegrant_EpochAffordability(t *testing.T) {
 			check := s.checkFeegrant(context.Background())
 			require.Equal(t, "feegrant_allowance", check.ID)
 			require.Equal(t, tc.want, check.Status, check.Message)
+			if tc.coldSigner {
+				require.Zero(t, grant.calls.Load())
+			} else {
+				require.Equal(t, int32(1), grant.calls.Load())
+			}
+			if tc.feesOff {
+				require.Zero(t, bank.calls.Load())
+			} else {
+				require.Equal(t, int32(1), bank.calls.Load())
+			}
 			if tc.name == "unknown count preserves expiry warning" {
-				require.Equal(t, "Fee allowance present, expiring soon at "+soon.UTC().Format(time.RFC3339)+". Usable cold balance is positive, but the one-epoch budget is unknown without a StoreCommit count.", check.Message)
+				require.Equal(t, "Fee allowance present, expiring soon at "+soon.UTC().Format(time.RFC3339)+". Usable cold balance is positive, but the one-epoch budget is unknown without the required StoreCommit data.", check.Message)
 			}
 			if !tc.feesOff {
 				details := check.Details.(map[string]interface{})
@@ -169,6 +185,8 @@ func TestCheckFeegrant_EpochAffordability(t *testing.T) {
 					require.Equal(t, countSourceNone, details["count_source"])
 				} else {
 					require.Equal(t, uint64(10), details["count"])
+					require.Equal(t, uint64(2), details["serving_models"])
+					require.Equal(t, countSourceTopParticipant, details["serving_models_source"])
 					require.Equal(t, budget.String(), details["budget_balance"])
 				}
 			}
@@ -186,9 +204,72 @@ func TestCheckFeegrant_EpochAffordability(t *testing.T) {
 	}
 }
 
+func TestCheckFeegrant_HighestCostParticipantMatchesBudgetEndpoint(t *testing.T) {
+	p := setupFeeParams()
+	addStoreCommitStatic(p.FeeParams, types.StoreCommitGasPerNewKey)
+	budget := epochFeeBudgetNgonka(p.FeeParams, p.EpochParams, p.ConfirmationPocParams, 30, 3)
+	cheaper := epochFeeBudgetNgonka(p.FeeParams, p.EpochParams, p.ConfirmationPocParams, 100, 1)
+	require.True(t, budget.GT(cheaper))
+	bank := &setupBankQuery{spendable: sdk.NewCoins(sdk.NewCoin(types.BaseCoin, cheaper))}
+	s, qc := setupFeegrantServer(t, bank, &setupAllowanceQuery{}, true)
+	qc.On("EpochInfo", mock.Anything, mock.Anything).Return(&types.QueryEpochInfoResponse{Params: p, LatestEpoch: types.Epoch{PocStartBlockHeight: 123}}, nil)
+	commits := []*types.PoCV2StoreCommitWithAddress{
+		{ParticipantAddress: "a", Count: 100, ModelId: "m1"},
+		{ParticipantAddress: "b", Count: 10, ModelId: "m1"},
+		{ParticipantAddress: "b", Count: 10, ModelId: "m2"},
+		{ParticipantAddress: "b", Count: 10, ModelId: "m3"},
+		{ParticipantAddress: "b", Count: 4, ModelId: "m1"},
+	}
+	qc.On("AllPoCV2StoreCommitsForStage", mock.Anything, &types.QueryAllPoCV2StoreCommitsForStageRequest{PocStageStartBlockHeight: 123}).Return(&types.QueryAllPoCV2StoreCommitsForStageResponse{Commits: commits}, nil).Twice()
+
+	check := s.checkFeegrant(context.Background())
+	require.Equal(t, FAIL, check.Status, check.Message)
+	details := check.Details.(map[string]interface{})
+	require.Equal(t, uint64(30), details["count"])
+	require.Equal(t, uint64(3), details["serving_models"])
+	require.Equal(t, budget.String(), details["budget_balance"])
+	get := func(query string) epochFeeBudgetResponse {
+		rw := httptest.NewRecorder()
+		s.e.ServeHTTP(rw, httptest.NewRequest(http.MethodGet, "/admin/v1/epoch-fee-budget"+query, nil))
+		require.Equal(t, http.StatusOK, rw.Code, rw.Body.String())
+		var resp epochFeeBudgetResponse
+		require.NoError(t, json.Unmarshal(rw.Body.Bytes(), &resp))
+		return resp
+	}
+	resp := get("")
+	require.Equal(t, details["count"], resp.Count)
+	require.Equal(t, details["serving_models"], resp.ServingModels)
+	require.Equal(t, details["budget_balance"], resp.BudgetBalance)
+	require.True(t, resp.BudgetKnown)
+	require.False(t, resp.SpendableCoversBudget)
+
+	// Neither explicit input should cause a missing counterpart to be inferred.
+	for _, query := range []string{"?count=0", "?serving_models=0"} {
+		require.False(t, get(query).BudgetKnown, query)
+	}
+	require.True(t, get("?count=0&serving_models=0").BudgetKnown)
+	qc.AssertExpectations(t)
+}
+
+func TestCheckFeegrant_StaticFeeNeedsObservedModels(t *testing.T) {
+	p := setupFeeParams()
+	_, rule := p.FeeParams.RuleForTypeURL(sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{}))
+	require.NotNil(t, rule.GetStoredDelta())
+	rule.GetStoredDelta().GasPerUnit = 0
+	addStoreCommitStatic(p.FeeParams, types.StoreCommitGasPerNewKey)
+	s, qc := setupFeegrantServer(t, &setupBankQuery{spendable: sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 1))}, &setupAllowanceQuery{}, true)
+	qc.On("EpochInfo", mock.Anything, mock.Anything).Return(&types.QueryEpochInfoResponse{Params: p}, nil)
+	check := s.checkFeegrant(context.Background())
+	require.Equal(t, PASS, check.Status, check.Message)
+	details := check.Details.(map[string]interface{})
+	require.Equal(t, countSourceNone, details["serving_models_source"])
+	require.Equal(t, false, details["budget_known"])
+	require.Equal(t, false, details["spendable_covers_budget"])
+}
+
 func TestCheckFeegrant_DenominationsAndWrappedCap(t *testing.T) {
 	params := setupFeeParams()
-	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10)
+	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10, 1)
 	coins := func(denom string, amount math.Int) sdk.Coins {
 		return sdk.NewCoins(sdk.NewCoin(denom, amount))
 	}
@@ -206,7 +287,7 @@ func TestCheckFeegrant_DenominationsAndWrappedCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, qc := setupFeegrantServer(t, &setupBankQuery{spendable: tc.spendable}, &setupAllowanceQuery{grant: setupTestGrant(t, tc.allowance)}, false)
 			qc.On("EpochInfo", mock.Anything, mock.Anything).Return(&types.QueryEpochInfoResponse{Params: params, LatestEpoch: types.Epoch{PocStartBlockHeight: 123}}, nil)
-			qc.On("AllPoCV2StoreCommitsForStage", mock.Anything, mock.Anything).Return(&types.QueryAllPoCV2StoreCommitsForStageResponse{Commits: []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 10}}}, nil)
+			qc.On("AllPoCV2StoreCommitsForStage", mock.Anything, mock.Anything).Return(&types.QueryAllPoCV2StoreCommitsForStageResponse{Commits: []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 10, ModelId: "m1"}}}, nil)
 			check := s.checkFeegrant(context.Background())
 			require.Equal(t, FAIL, check.Status, check.Message)
 			details := check.Details.(map[string]interface{})
@@ -219,11 +300,11 @@ func TestCheckFeegrant_DenominationsAndWrappedCap(t *testing.T) {
 
 func TestCheckFeegrant_NamesTheShortSide(t *testing.T) {
 	params := setupFeeParams()
-	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10)
+	budget := epochFeeBudgetNgonka(params.FeeParams, params.EpochParams, params.ConfirmationPocParams, 10, 1)
 	require.True(t, budget.GT(math.NewInt(2)), "the cases below need a budget above 2")
 	coins := func(n math.Int) sdk.Coins { return sdk.NewCoins(sdk.NewCoin(types.BaseCoin, n)) }
 	amount := func(n math.Int) string { return n.String() + " " + types.BaseCoin }
-	regrant := "revoke the cold-to-warm allowance, then run grant-ml-ops-permissions again (it skips an existing allowance)"
+	regrant := "rerun grant-ml-ops-permissions for a low basic allowance, or review custom limits and other allowance types manually"
 	soon := time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name      string
@@ -250,7 +331,7 @@ func TestCheckFeegrant_NamesTheShortSide(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, qc := setupFeegrantServer(t, &setupBankQuery{spendable: coins(tc.cold)}, &setupAllowanceQuery{grant: setupTestGrant(t, tc.allowance)}, false)
 			qc.On("EpochInfo", mock.Anything, mock.Anything).Return(&types.QueryEpochInfoResponse{Params: params, LatestEpoch: types.Epoch{PocStartBlockHeight: 123}}, nil)
-			qc.On("AllPoCV2StoreCommitsForStage", mock.Anything, mock.Anything).Return(&types.QueryAllPoCV2StoreCommitsForStageResponse{Commits: []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 10}}}, nil)
+			qc.On("AllPoCV2StoreCommitsForStage", mock.Anything, mock.Anything).Return(&types.QueryAllPoCV2StoreCommitsForStageResponse{Commits: []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "a", Count: 10, ModelId: "m1"}}}, nil)
 			check := s.checkFeegrant(context.Background())
 			require.Equal(t, FAIL, check.Status, check.Message)
 			require.Equal(t, tc.message, check.Message)
@@ -280,6 +361,10 @@ func TestCheckFeegrant_UnavailableAndInvalidGrant(t *testing.T) {
 		{name: "expired grant with fees off", grant: setupTestGrant(t, &feegrant.BasicAllowance{Expiration: &expired}), feesOff: true, want: FAIL},
 		{name: "expired wrapped grant with fees off", grant: setupTestGrant(t, &feegrant.AllowedMsgAllowance{Allowance: expiredInner, AllowedMessages: []string{sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{})}}), feesOff: true, want: FAIL},
 		{name: "missing grant with fees off", feesOff: true, want: FAIL},
+		{name: "missing collections key", grantErr: status.Error(codes.Internal, "collections: not found: key 'cold/warm'"), want: FAIL},
+		{name: "transport not found", grantErr: status.Error(codes.Unavailable, "upstream service not found"), want: UNAVAILABLE},
+		{name: "empty wrapped grant", grant: setupTestGrant(t, &feegrant.AllowedMsgAllowance{}), want: UNAVAILABLE},
+		{name: "empty nested grant", grant: setupTestGrant(t, &feegrant.AllowedMsgAllowance{Allowance: setupTestGrant(t, &feegrant.AllowedMsgAllowance{}).Allowance}), want: UNAVAILABLE},
 		{name: "grant query failed", grantErr: status.Error(codes.Unavailable, "offline"), want: UNAVAILABLE},
 		{name: "invalid grant encoding", grant: &feegrant.Grant{Allowance: &codectypes.Any{TypeUrl: "/invalid", Value: []byte("bad")}}, want: UNAVAILABLE},
 		{name: "missing allowance value", grant: &feegrant.Grant{}, want: UNAVAILABLE},
@@ -397,7 +482,8 @@ func TestSetupReport_CachedFeeFailureKeepsHTTP200(t *testing.T) {
 	s.generateSummary(report)
 	require.Equal(t, FAIL, report.OverallStatus)
 	require.Contains(t, report.Summary.Recommendations[0], "cold account")
-	require.Contains(t, report.Summary.Recommendations[0], "inferenced tx feegrant revoke <cold-address> <warm-address>")
+	require.Contains(t, report.Summary.Recommendations[0], "grant-ml-ops-permissions")
+	require.NotContains(t, report.Summary.Recommendations[0], "revoke")
 	cachedReportMutex.Lock()
 	previous := cachedReport
 	cachedReport = report

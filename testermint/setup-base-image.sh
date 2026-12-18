@@ -110,10 +110,10 @@ save_docker_images() {
     mkdir -p "${TEMP_DIR}/docker-images"
     cd "${TEMP_DIR}/docker-images"
     
-    docker save -o inference-chain.tar ghcr.io/product-science/inferenced:latest
-    docker save -o api.tar ghcr.io/product-science/api:latest
+    docker save -o inference-chain.tar ghcr.io/gonka-ai/inferenced:latest
+    docker save -o api.tar ghcr.io/gonka-ai/api:latest
     docker save -o mock-server.tar inference-mock-server:latest
-    docker save -o proxy.tar ghcr.io/product-science/proxy:latest
+    docker save -o proxy.tar ghcr.io/gonka-ai/proxy:latest
     
     log_success "Docker images saved to ${TEMP_DIR}/docker-images/"
 }

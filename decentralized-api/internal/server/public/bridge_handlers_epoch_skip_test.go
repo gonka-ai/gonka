@@ -54,6 +54,12 @@ func TestClassifyBridgeExchangeSubmit(t *testing.T) {
 			wantReason: bridgeSkipContentMismatch,
 		},
 		{
+			name:       "voided transaction skips",
+			err:        fmt.Errorf("bridge exchange failed: code=1208 rawLog=%s", types.ErrBridgeTransactionVoided.Error()),
+			wantAction: bridgeSubmitSkip,
+			wantReason: bridgeSkipVoided,
+		},
+		{
 			name:       "out of gas retries",
 			err:        fmt.Errorf("bridge exchange failed: code=11 rawLog=out of gas"),
 			wantAction: bridgeSubmitRetry,
