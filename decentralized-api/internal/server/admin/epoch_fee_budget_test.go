@@ -141,6 +141,50 @@ func TestEpochFeeBudgetNgonka_CoversCountAndStages(t *testing.T) {
 	require.True(t, got.GT(zeroCount))
 }
 
+func TestStoreCommitRates_BaseRuleMatchesChain(t *testing.T) {
+	url := sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{})
+	periodBase := func(gas uint64) *types.PeriodBase {
+		return &types.PeriodBase{Gas: gas, PeriodType: types.PeriodTypePoc, PeriodLength: 1}
+	}
+	delta := func(base *types.PeriodBase) *types.MsgGasRule {
+		return &types.MsgGasRule{TypeUrl: url, Base: base, Func: &types.MsgGasRule_StoredDelta{
+			StoredDelta: &types.StoredDeltaParams{GasPerUnit: 100},
+		}}
+	}
+	static := func(base *types.PeriodBase) *types.MsgGasRule {
+		return &types.MsgGasRule{TypeUrl: url, Base: base, Func: &types.MsgGasRule_Static{
+			Static: &types.StaticParams{Gas: 7},
+		}}
+	}
+	params := func(groupBase *types.PeriodBase, rules ...*types.MsgGasRule) *types.FeeParams {
+		return &types.FeeParams{Groups: []*types.FeeGroup{{Name: types.FeeGroupEpoch, Base: groupBase, Msgs: rules}}}
+	}
+
+	tests := []struct {
+		name     string
+		fp       *types.FeeParams
+		wantBase uint64
+		wantRate uint64
+		wantNew  uint64
+	}{
+		{"static with base, then delta without base", params(nil, static(periodBase(500_000)), delta(nil)), 500_000, 100, 7},
+		{"delta with base", params(nil, delta(periodBase(300_000)), static(nil)), 300_000, 100, 7},
+		{"delta without base uses group base", params(periodBase(200_000), delta(nil)), 200_000, 100, 0},
+		{"delta without base, no group base", params(nil, delta(nil)), 0, 100, 0},
+		{"delta with base, then static with base takes the last", params(nil, delta(periodBase(300_000)), static(periodBase(500_000))), 500_000, 100, 7},
+		{"no rules", params(periodBase(200_000)), 0, 0, 0},
+		{"nil params", nil, 0, 0, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base, rate, perNew := storeCommitRates(tc.fp)
+			require.Equal(t, tc.wantBase, base)
+			require.Equal(t, tc.wantRate, rate)
+			require.Equal(t, tc.wantNew, perNew)
+		})
+	}
+}
+
 func TestGetEpochFeeBudget_HTTPCountParam(t *testing.T) {
 	s, _, _ := setupTestServer(t)
 
