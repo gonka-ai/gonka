@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/x/feegrant"
+	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	blstypes "github.com/productscience/inference/x/bls/types"

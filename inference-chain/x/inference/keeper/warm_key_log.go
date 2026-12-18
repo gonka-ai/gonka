@@ -25,8 +25,9 @@ import (
 // is stored on the entry and is not a chain event: the module does not walk
 // live keys in EndBlock and does not emit warm_key_revoked when the time passes.
 //
-// Writers: the post handler in app (MsgGrant, MsgRevoke, nested in MsgExec)
-// and SeedWarmKeyLog from the migration that introduces the log.
+// Writers: the authz grant hooks installed in app (SaveGrant and DeleteGrant,
+// including a grant nested in MsgExec) and SeedWarmKeyLog from the migration
+// that introduces the log.
 
 // Events emitted by the log. decentralized-api forwards them to devshard
 // hosts as host events.

@@ -1,8 +1,9 @@
-// Package v0_2_18 holds the upgrade handler scaffold for the v0.2.18 release.
+// Package v0_2_18 holds the v0.2.18 upgrade handler.
 //
-// At bootstrap time this stays intentionally small: capability-version fix
-// plus RunMigrations. As upgrade work lands, add migration steps below the
-// capability fix and above RunMigrations.
+// The capability, crisis, nft, params, and ICS-29 fee stores are deleted
+// before this handler runs. The handler unwraps ICS-29 channel versions,
+// sweeps the feeibc module account into the community pool, stamps unpolicied
+// approved devshard versions as derived, and writes tape thresholds.
 //
 // If later work bumps a module ConsensusVersion, it must also register the
 // corresponding migration in app/upgrades.go's registerMigrations().
@@ -11,8 +12,9 @@ package v0_2_18
 import (
 	"context"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
@@ -22,14 +24,23 @@ func CreateUpgradeHandler(
 	mm *module.Manager,
 	configurator module.Configurator,
 	k keeper.Keeper,
+	channelKeeper ChannelVersionKeeper,
+	bank BalanceKeeper,
+	distr CommunityPoolFunder,
 ) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
 
-		// Capability state can already exist even when the version map entry is
-		// missing. Set it explicitly so RunMigrations does not re-run InitGenesis.
-		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+		// The capability module is not registered in this binary. RunMigrations
+		// only visits modules this binary still has, so a missing version-map
+		// entry must not be filled in from the module manager.
+
+		sdkCtx := sdk.UnwrapSDKContext(ctx)
+		if err := unwrapICS29ChannelVersions(sdkCtx, channelKeeper, k); err != nil {
+			return fromVM, err
+		}
+		if err := sweepFeeIBCBalance(ctx, bank, distr, k); err != nil {
+			return fromVM, err
 		}
 
 		// v0.2.16 already moved approved names into the store and then ran, so

@@ -2,7 +2,7 @@ package keeper
 
 import (
 	"context"
-	cosmosstore "cosmossdk.io/store"
+	cosmosstore "github.com/cosmos/cosmos-sdk/store/v2"
 	types2 "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
 )

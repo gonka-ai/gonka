@@ -1,9 +1,3 @@
-//go:build authz_grant_hooks
-
-// This test needs authz Keeper.SetGrantHooks. That method is not in
-// github.com/gonka-ai/cosmos-sdk v0.53.3-ps19-observability, and the call in
-// app.go is commented out. Build with -tags authz_grant_hooks once the chain
-// depends on a tag that provides it.
 package app_test
 
 import (

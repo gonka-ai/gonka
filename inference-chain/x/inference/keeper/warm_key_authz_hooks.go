@@ -8,14 +8,12 @@ import (
 )
 
 // WarmKeyAuthzHooks mirrors one authz write of the warm-key marker into the
-// log. It is not installed: app.go's SetGrantHooks call is commented out
-// because that method is not in github.com/gonka-ai/cosmos-sdk
-// v0.53.3-ps19-observability. The post handler records transaction grants
-// until the chain depends on a tag that has SetGrantHooks.
+// log. app.go installs it with SetGrantHooks. The post handler is not
+// installed: both writers would record one transaction grant twice.
 //
-// When installed, it runs from SaveGrant and DeleteGrant, so it sees the
-// grant being written and no other. It does not read the grant queue and
-// does not look for grants that have already expired.
+// It runs from SaveGrant and DeleteGrant, so it sees the grant being written
+// and no other. It does not read the grant queue and does not look for grants
+// that have already expired.
 type WarmKeyAuthzHooks struct{ k *Keeper }
 
 // WarmKeyAuthzHooks returns the hooks installed on the authz keeper.

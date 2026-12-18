@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
@@ -29,8 +29,16 @@ func (c captureSDKLogger) Info(msg string, _ ...any) { *c.infos = append(*c.info
 func (c captureSDKLogger) Warn(msg string, _ ...any) { *c.warns = append(*c.warns, msg) }
 func (c captureSDKLogger) Error(string, ...any)      {}
 func (c captureSDKLogger) Debug(string, ...any)      {}
-func (c captureSDKLogger) With(...any) log.Logger    { return c }
-func (c captureSDKLogger) Impl() any                 { return nil }
+func (c captureSDKLogger) InfoContext(_ context.Context, msg string, kv ...any) {
+	c.Info(msg, kv...)
+}
+func (c captureSDKLogger) WarnContext(_ context.Context, msg string, kv ...any) {
+	c.Warn(msg, kv...)
+}
+func (c captureSDKLogger) ErrorContext(context.Context, string, ...any) {}
+func (c captureSDKLogger) DebugContext(context.Context, string, ...any) {}
+func (c captureSDKLogger) With(...any) log.Logger                       { return c }
+func (c captureSDKLogger) Impl() any                                    { return nil }
 
 func setParticipantForDevshardTest(t *testing.T, k keeper.Keeper, ctx sdk.Context, addr string) {
 	t.Helper()
