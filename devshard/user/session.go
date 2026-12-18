@@ -3822,23 +3822,47 @@ func (s *Session) warmKeyAuthorizedContext(ctx context.Context, warm, cold strin
 		}
 		check = &warmCheckResult{done: make(chan struct{})}
 		s.warmChecks[key] = check
+		done := check.done
 		s.warmCheckMu.Unlock()
 
-		valid := s.sm.CheckWarmKey(warm, cold)
-		doneAt := time.Now()
+		// A caller that cannot be cancelled runs the lookup itself; otherwise
+		// the lookup outlives the caller so its answer is still cached.
+		if ctx == nil || ctx.Done() == nil {
+			s.finishWarmCheck(key, check)
+		} else {
+			go s.finishWarmCheck(key, check)
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return false
+			}
+		}
 		s.warmCheckMu.Lock()
-		check.valid = valid
-		if !check.valid {
-			check.retryAt = doneAt.Add(warmCheckNegativeTTL)
-		}
-		close(check.done)
-		check.done = nil
-		if !check.valid {
-			s.pruneWarmCheckNegativesLocked(doneAt, key)
-		}
 		accepted := check.valid
 		s.warmCheckMu.Unlock()
 		return accepted
+	}
+}
+
+// finishWarmCheck runs the chain lookup for an in-flight warmCheck and
+// publishes its answer. A lookup error is not a denial, so it is not cached.
+func (s *Session) finishWarmCheck(key warmCheckKey, check *warmCheckResult) {
+	valid, err := s.sm.CheckWarmKeyResult(key.warm, key.cold)
+	doneAt := time.Now()
+	s.warmCheckMu.Lock()
+	defer s.warmCheckMu.Unlock()
+	close(check.done)
+	check.done = nil
+	if err != nil {
+		if s.warmChecks[key] == check {
+			delete(s.warmChecks, key)
+		}
+		return
+	}
+	check.valid = valid
+	if !check.valid {
+		check.retryAt = doneAt.Add(warmCheckNegativeTTL)
+		s.pruneWarmCheckNegativesLocked(doneAt, key)
 	}
 }
 

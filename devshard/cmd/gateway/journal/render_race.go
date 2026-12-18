@@ -152,8 +152,8 @@ func appendEmptyAnswerFields(fields []any, outcome *engine.AttemptOutcome) []any
 	if outcome.FirstChunkHead != "" {
 		fields = append(fields, logkey.FirstChunkHead, outcome.FirstChunkHead)
 	}
-	if outcome.FinishReason != "" {
-		fields = append(fields, logkey.FinishReason, outcome.FinishReason)
+	if reason := engine.LoggedFinishReason(outcome.FinishReason); reason != "" {
+		fields = append(fields, logkey.FinishReason, reason)
 	}
 	if outcome.LogprobTokens > 0 {
 		fields = append(fields, logkey.LogprobTokens, outcome.LogprobTokens)

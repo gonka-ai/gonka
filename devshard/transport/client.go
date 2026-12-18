@@ -105,7 +105,16 @@ const (
 	sseReceiptField    = "devshard_receipt"
 	sseMetaField       = "devshard_meta"
 	sseHeightSyncField = "height_sync"
+	sseLineLogBytes    = 256
 )
+
+// sseStreamLogs counts the lines one stream has already written, so a flood logs once.
+type sseStreamLogs struct {
+	unexpectedLine   bool
+	receipt          bool
+	receiptUnmarshal bool
+	metaUnmarshal    bool
+}
 
 // DefaultHeightSeedTimeout is the per-attempt bound for POST /height-sync.
 // QueryTimeout (30s) is far too long for a hung seed peer: one silent TCP
@@ -384,7 +393,7 @@ func (c *HTTPClient) CatalogHealthzURL() string {
 
 // NewHTTPClient creates an HTTP client for the devshard transport layer.
 // Uses shared transport for connection pooling, per-call context timeouts.
-func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs...ClientConfig) *HTTPClient {
+func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs ...ClientConfig) *HTTPClient {
 	cfg := DefaultClientConfig()
 	if len(cfgs) > 0 {
 		cfg = cfgs[0]
@@ -682,7 +691,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 	var streamBytes int64
 	var result host.HostResponse
 	var writeErrLogged bool
-	var unexpectedLineLogged bool
+	var streamLogs sseStreamLogs
 	var sawTerminator bool // true once we observe [DONE] or a devshard_receipt event
 	var sawDone bool
 	var forwardedInference bool
@@ -712,7 +721,7 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 			}
 			line := string(bytes.TrimRight(raw, "\r\n"))
 			// Handled before the bound: the line arrived whole.
-			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &unexpectedLineLogged, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
+			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &streamLogs, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
 				return &result, err
 			}
 			// A finished SSE event uses the shared blank-line predicate
@@ -841,7 +850,9 @@ func (c *HTTPClient) handleSSELine(
 	received *completionapi.ReceivedResponseHasher,
 	receiptHandler func(*host.HostResponse),
 	result *host.HostResponse,
-	writeErrLogged, unexpectedLineLogged, sawTerminator, sawDone, forwardedInference, sawMeta, pendingMeta, chunkedMeta *bool,
+	writeErrLogged *bool,
+	streamLogs *sseStreamLogs,
+	sawTerminator, sawDone, forwardedInference, sawMeta, pendingMeta, chunkedMeta *bool,
 	mempool *sseMempoolRetention,
 ) error {
 	forward := func(event string) {
@@ -856,14 +867,16 @@ func (c *HTTPClient) handleSSELine(
 	}
 	if !strings.HasPrefix(line, "data: ") {
 		received.Add(line)
-		if line != "" && !strings.HasPrefix(line, ":") && !*unexpectedLineLogged {
-			lineLen, lineHex := sseLineBytesForLog(line)
-			if strings.HasPrefix(line, "data:") {
+		if line != "" && !strings.HasPrefix(line, ":") && !streamLogs.unexpectedLine {
+			switch {
+			case strings.HasPrefix(line, "event:"), strings.HasPrefix(line, "id:"), strings.HasPrefix(line, "retry:"):
+			case strings.HasPrefix(line, "data:"):
+				streamLogs.unexpectedLine = true
+				lineLen, lineHex := sseLineBytesForLog(line)
 				logging.Warn("sse_data_line_missing_space", "subsystem", "transport", "escrow", c.escrowID, "line_prefix", truncate(line, 120), "line_len", lineLen, "line_hex", lineHex)
-			} else if strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
-				// Standard SSE fields we intentionally skip.
-			} else {
-				*unexpectedLineLogged = true
+			default:
+				streamLogs.unexpectedLine = true
+				lineLen, lineHex := sseLineBytesForLog(line)
 				logging.Warn("sse_unexpected_line", "subsystem", "transport", "escrow", c.escrowID, "line_prefix", truncate(line, 120), "line_len", lineLen, "line_hex", lineHex)
 			}
 		}
@@ -918,7 +931,10 @@ func (c *HTTPClient) handleSSELine(
 		*sawTerminator = true
 		var receipt DevshardReceiptEvent
 		if err := json.Unmarshal(receiptRaw, &receipt); err != nil {
-			logging.Warn("sse_receipt_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
+			if !streamLogs.receiptUnmarshal {
+				streamLogs.receiptUnmarshal = true
+				logging.Warn("sse_receipt_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", key, "error", err)
+			}
 		} else {
 			if receipt.MempoolChunks {
 				*chunkedMeta = true
@@ -928,20 +944,23 @@ func (c *HTTPClient) handleSSELine(
 			if len(hostLabel) > 8 {
 				hostLabel = hostLabel[len(hostLabel)-8:]
 			}
-			logging.Info("sse_devshard_receipt",
-				"subsystem", "transport",
-				"escrow", c.escrowID,
-				"host", hostLabel,
-				"event_key", key,
-				"nonce", receipt.Nonce,
-				"has_state_sig", len(receipt.StateSig) > 0,
-				"state_sig_bytes", len(receipt.StateSig),
-				"has_state_hash", len(receipt.StateHash) > 0,
-				"state_hash_bytes", len(receipt.StateHash),
-				"has_executor_receipt", len(receipt.Receipt) > 0,
-				"executor_receipt_bytes", len(receipt.Receipt),
-				"confirmed_at", receipt.ConfirmedAt,
-			)
+			if !streamLogs.receipt {
+				streamLogs.receipt = true
+				logging.Info("sse_devshard_receipt",
+					"subsystem", "transport",
+					"escrow", c.escrowID,
+					"host", hostLabel,
+					"event_key", key,
+					"nonce", receipt.Nonce,
+					"has_state_sig", len(receipt.StateSig) > 0,
+					"state_sig_bytes", len(receipt.StateSig),
+					"has_state_hash", len(receipt.StateHash) > 0,
+					"state_hash_bytes", len(receipt.StateHash),
+					"has_executor_receipt", len(receipt.Receipt) > 0,
+					"executor_receipt_bytes", len(receipt.Receipt),
+					"confirmed_at", receipt.ConfirmedAt,
+				)
+			}
 			result.StateSig = receipt.StateSig
 			result.StateHash = receipt.StateHash
 			result.Nonce = receipt.Nonce
@@ -985,7 +1004,10 @@ func (c *HTTPClient) handleSSELine(
 			if *chunkedMeta || (errors.Is(err, types.ErrDecodeLimit) && len(result.Receipt) == 0) {
 				return fmt.Errorf("decode SSE mempool: %w", err)
 			}
-			logging.Warn("sse_meta_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", sseMetaField, "error", err)
+			if !streamLogs.metaUnmarshal {
+				streamLogs.metaUnmarshal = true
+				logging.Warn("sse_meta_unmarshal_failed", "subsystem", "transport", "escrow", c.escrowID, "event_key", sseMetaField, "error", err)
+			}
 		} else if *chunkedMeta {
 			for i, tx := range meta.Mempool {
 				if err := types.CheckDevshardTx(tx); err != nil {
@@ -1062,8 +1084,11 @@ func truncate(s string, n int) string {
 }
 
 func sseLineBytesForLog(line string) (int, string) {
-	b := []byte(line)
-	return len(b), hex.EncodeToString(b)
+	n := len(line)
+	if n > sseLineLogBytes {
+		line = line[:sseLineLogBytes]
+	}
+	return n, hex.EncodeToString([]byte(line))
 }
 
 // GossipNonce sends a nonce notification to a peer.
@@ -1510,7 +1535,7 @@ func (c *HTTPClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error
 // transient dial failures retry with exponential delay up to 5s; admission
 // sees only the last attempt. A router undeclared-version 503 on a
 // non-inference path is not observed (SkipCatalogQuarantine).
-func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, contentType...string) (*http.Response, error) {
+func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, contentType ...string) (*http.Response, error) {
 	ct := "application/json"
 	if len(contentType) > 0 && contentType[0] != "" {
 		ct = contentType[0]

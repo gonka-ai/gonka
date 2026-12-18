@@ -224,7 +224,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	var finishFailureWhere observability.Where
 
 	if resp.CachedResponseBody != nil && resp.ExecutionJob == nil {
-		if werr := replaySSEBodyForRequest(w, resp.CachedResponseBody, shouldStripReplayLogprobs(req)); werr != nil {
+		if werr := ReplaySSEBodyForRequest(w, resp.CachedResponseBody, shouldStripReplayLogprobs(req)); werr != nil {
 			observability.RecordReceiptNoExecutionInterrupted(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, observability.ReasonCachedReplayErr, observability.WhereRuntimeWriteClientResponse)
 			return werr
 		}
@@ -288,13 +288,22 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 // gateway explicitly disabled logprobs optimization or the caller requested
 // logprobs (matching completionapi.ModifyRequestBodyWithLogprobsMode).
 func shouldStripReplayLogprobs(req host.HostRequest) bool {
-	if req.LogprobsOptimizationOverride != nil && !*req.LogprobsOptimizationOverride {
+	var prompt []byte
+	if req.Payload != nil {
+		prompt = req.Payload.Prompt
+	}
+	return StripStoredReplayLogprobs(prompt, req.LogprobsOptimizationOverride)
+}
+
+// StripStoredReplayLogprobs reports whether a stored-response replay should drop logprobs.
+func StripStoredReplayLogprobs(prompt []byte, optimizationOverride *bool) bool {
+	if optimizationOverride != nil && !*optimizationOverride {
 		return false
 	}
-	if req.Payload == nil || len(req.Payload.Prompt) == 0 {
+	if len(prompt) == 0 {
 		return true
 	}
-	return !promptAsksForLogprobs(req.Payload.Prompt)
+	return !promptAsksForLogprobs(prompt)
 }
 
 func promptAsksForLogprobs(prompt []byte) bool {

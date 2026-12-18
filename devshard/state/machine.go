@@ -2460,13 +2460,20 @@ func (sm *StateMachine) InjectWarmKeys(delta map[uint32]string) {
 
 // CheckWarmKey checks if warmAddr is authorized to act on behalf of coldAddr
 // without caching the result in state. Use for slot discovery at host startup
-// to avoid mutating state before any diffs are applied.
+// to avoid mutating state before any diffs are applied. A lookup error is a
+// denial.
 func (sm *StateMachine) CheckWarmKey(warmAddr, coldAddr string) bool {
-	if sm.warmResolver == nil {
-		return false
-	}
-	ok, err := sm.warmResolver(warmAddr, coldAddr)
+	ok, err := sm.CheckWarmKeyResult(warmAddr, coldAddr)
 	return err == nil && ok
+}
+
+// CheckWarmKeyResult is CheckWarmKey with a failed lookup reported as an
+// error rather than a denial.
+func (sm *StateMachine) CheckWarmKeyResult(warmAddr, coldAddr string) (bool, error) {
+	if sm.warmResolver == nil {
+		return false, nil
+	}
+	return sm.warmResolver(warmAddr, coldAddr)
 }
 
 func (sm *StateMachine) TotalSlots() uint32 {

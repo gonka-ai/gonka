@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync/atomic"
@@ -373,4 +374,57 @@ func TestFrameSignerAllowedAny_CancelledContextUnblocksInFlightWait(t *testing.T
 
 	close(release)
 	require.True(t, <-doneFirst)
+}
+
+func TestWarmKeyAuthorized_LookupErrorIsNotCached(t *testing.T) {
+	cancellable, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{
+		"uncancellable": context.Background(),
+		"cancellable":   cancellable,
+	} {
+		t.Run(name, func(t *testing.T) {
+			warm := testutil.MustGenerateKey(t)
+			var calls atomic.Int64
+			session, coldKeys := newFrameSignerTestSession(t, func(_, _ string) (bool, error) {
+				if calls.Add(1) == 1 {
+					return false, errors.New("timeout")
+				}
+				return true, nil
+			})
+
+			require.False(t, session.warmKeyAuthorizedContext(ctx, warm.Address(), coldKeys[0].Address()))
+			require.True(t, session.warmKeyAuthorizedContext(ctx, warm.Address(), coldKeys[0].Address()))
+			require.Equal(t, int64(2), calls.Load())
+		})
+	}
+}
+
+func TestWarmKeyAuthorized_CancelUnblocksTheLookup(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	session, coldKeys := newFrameSignerTestSession(t, func(_, _ string) (bool, error) {
+		close(started)
+		<-release
+		return true, nil
+	})
+	warm := testutil.MustGenerateKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan bool, 1)
+	go func() {
+		done <- session.warmKeyAuthorizedContext(ctx, warm.Address(), coldKeys[0].Address())
+	}()
+	<-started
+	cancel()
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("cancelled context blocked on CheckWarmKey")
+	}
+	close(release)
+	require.True(t, session.warmKeyAuthorized(warm.Address(), coldKeys[0].Address()))
 }

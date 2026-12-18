@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -196,6 +197,30 @@ func TestAnUnfilledEscalationLineReportsTheContenders(t *testing.T) {
 	}
 	if got, _ := loggedValue(lines.fields, "attempts"); got != 2 {
 		t.Errorf("attempts = %v, want 2", got)
+	}
+}
+
+// Test flow:
+//  1. Finish an attempt whose empty-answer finish reason is a megabyte long.
+//  2. Render the finished attempt.
+//  3. Assert the logged finish reason is at most 64 bytes.
+func TestALoggedFinishReasonIsCapped(t *testing.T) {
+	t.Parallel()
+	lines := &capturedLines{}
+	renderAttemptFinished(lines, &engine.RaceStep{
+		HasOutcome: true,
+		Outcome: engine.AttemptOutcome{
+			LastChunkHead: "data: {}",
+			FinishReason:  strings.Repeat("b", 1<<20),
+		},
+	})
+	got, held := loggedValue(lines.fields, "finish_reason")
+	if !held {
+		t.Fatal("finish_reason missing")
+	}
+	reason, ok := got.(string)
+	if !ok || len(reason) > 64 || reason != strings.Repeat("b", 64) {
+		t.Fatalf("finish_reason = %v, want 64 letters", got)
 	}
 }
 

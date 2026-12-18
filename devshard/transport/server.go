@@ -552,10 +552,11 @@ var sseLineNewlineReplacer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", "
 // and compacting/sanitizing single-object bodies so embedded newlines cannot
 // split SSE framing.
 func replaySSEBody(w http.ResponseWriter, body []byte) error {
-	return replaySSEBodyForRequest(w, body, true)
+	return ReplaySSEBodyForRequest(w, body, true)
 }
 
-func replaySSEBodyForRequest(w http.ResponseWriter, body []byte, stripLogprobs bool) error {
+// ReplaySSEBodyForRequest writes stored response bytes as SSE for one request.
+func ReplaySSEBodyForRequest(w http.ResponseWriter, body []byte, stripLogprobs bool) error {
 	if stripLogprobs {
 		if stripped, err := completionapi.StripForGateway(body); err == nil {
 			body = stripped

@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"strconv"
+	"strings"
 
 	json "github.com/goccy/go-json"
 
@@ -11,8 +12,12 @@ import (
 	"devshard/gatewayprotocol/sseclass"
 )
 
-// finishReasonStop is the upstream token that lets generated tokens stand in for content.
-const finishReasonStop = "stop"
+// finishReasonStop lets generated tokens stand in for content.
+// A log line keeps at most maxLoggedFinishReason bytes of a peer finish reason.
+const (
+	finishReasonStop      = "stop"
+	maxLoggedFinishReason = 64
+)
 
 var (
 	deltaLabels   = sourceLabels{sourceDeltaContent, sourceDeltaReasoning, sourceDeltaReasoningContent, sourceDeltaToolCalls}
@@ -219,7 +224,15 @@ func finishReasonString(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &s) != nil {
 		return ""
 	}
-	return s
+	return LoggedFinishReason(s)
+}
+
+// LoggedFinishReason bounds a peer finish reason for a log line.
+func LoggedFinishReason(reason string) string {
+	if len(reason) > maxLoggedFinishReason {
+		reason = reason[:maxLoggedFinishReason]
+	}
+	return strings.ToValidUTF8(reason, "")
 }
 
 // namesDecodedTokens reports whether one choice's logprobs name any token by its decoded text instead of its id.
