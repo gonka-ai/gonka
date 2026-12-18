@@ -20,7 +20,15 @@ const (
 	maxKnownCreators                  = 4096
 )
 
+// defaultRosterPeerDenyTTL bounds how long a warm-key deny answers for a
+// roster escrow. The warm-key log copy can be behind the chain (no events
+// from an old dapi, a stream reset); a miss schedules its reload so the
+// grant is found on a later ask. A deny kept for the whole retention would
+// hide that grant until the escrow leaves the roster.
+const defaultRosterPeerDenyTTL = bridge.DefaultWarmKeyRefresh
+
 var (
+	rosterPeerDenyTTL          = defaultRosterPeerDenyTTL
 	unknownEscrowLookupTTL     = defaultUnknownEscrowLookupTTL
 	unknownEscrowPerPeerPerMin = defaultUnknownEscrowPerPeerPerMin
 	unknownEscrowFloorPerMin   = defaultUnknownEscrowFloorPerMin
@@ -34,10 +42,16 @@ type escrowLookupEntry struct {
 
 // rosterEscrow is one retained chain escrow plus the warm-key decisions
 // already made for it. A slot address is not stored: that check is the
-// slot list. peers holds a definitive allow or deny from VerifyWarmKey.
+// slot list. peers holds a definitive allow or deny from VerifyWarmKey. An
+// allow stays for the entry's life; a deny answers for rosterPeerDenyTTL.
 type rosterEscrow struct {
 	info  *bridge.EscrowInfo
-	peers map[string]bool
+	peers map[string]rosterPeerDecision
+}
+
+type rosterPeerDecision struct {
+	allowed bool
+	at      time.Time
 }
 
 // errPayloadPeerDenied is the unbound GetPayload gate: the handshake peer is
@@ -199,7 +213,9 @@ func (m *HostManager) payloadRoster(escrowID, peer string) (*bridge.EscrowInfo, 
 // A slot address returns before any chain call. Any other peer uses the
 // decision stored on the roster entry. The first miss scans warm keys once;
 // concurrent callers for the same escrow and peer share that scan. A deny is
-// stored. A scan that saw a query error and no matching grant is not stored.
+// stored for rosterPeerDenyTTL, so a grant the log copy had not loaded yet is
+// found on a later ask. A scan that saw a query error and no matching grant
+// is not stored.
 func (m *HostManager) payloadPeerAllowed(escrowID string, info *bridge.EscrowInfo, peer string) bool {
 	if info == nil || peer == "" {
 		return false
@@ -351,8 +367,14 @@ func (m *HostManager) cachedRosterPeer(escrowID, peer string) (bool, bool) {
 	if entry == nil || entry.peers == nil {
 		return false, false
 	}
-	allowed, ok := entry.peers[peer]
-	return allowed, ok
+	d, ok := entry.peers[peer]
+	if !ok {
+		return false, false
+	}
+	if !d.allowed && time.Since(d.at) >= rosterPeerDenyTTL {
+		return false, false
+	}
+	return d.allowed, true
 }
 
 func (m *HostManager) rememberRosterPeer(escrowID, peer string, allowed bool) {
@@ -366,7 +388,7 @@ func (m *HostManager) rememberRosterPeer(escrowID, peer string, allowed bool) {
 		return
 	}
 	if entry.peers == nil {
-		entry.peers = make(map[string]bool)
+		entry.peers = make(map[string]rosterPeerDecision)
 	}
 	if _, exists := entry.peers[peer]; !exists && len(entry.peers) >= maxRosterPeerDecisions {
 		for id := range entry.peers {
@@ -374,7 +396,7 @@ func (m *HostManager) rememberRosterPeer(escrowID, peer string, allowed bool) {
 			break
 		}
 	}
-	entry.peers[peer] = allowed
+	entry.peers[peer] = rosterPeerDecision{allowed: allowed, at: time.Now()}
 }
 
 func (m *HostManager) evictOneRosterLocked(keepEpoch uint64) {

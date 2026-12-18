@@ -48,9 +48,10 @@ func (m *HostManager) sessionForStartProof(escrowID, addr string, decode func() 
 		return escrowNotOpen(escrowID, err)
 	}
 	escrow := m.warmedEscrow(escrowID)
+	var chargedAt time.Time
 	var gerr error
 	if escrow == nil {
-		escrow, gerr = m.fetchEscrowForBind(escrowID, addr)
+		escrow, chargedAt, gerr = m.fetchEscrowTracked(escrowID, addr)
 	}
 	if gerr != nil {
 		return nil, fmt.Errorf("get escrow: %w", gerr)
@@ -62,7 +63,7 @@ func (m *HostManager) sessionForStartProof(escrowID, addr string, decode func() 
 		m.rememberResolutionFailure(escrowID, bridge.ErrEscrowSettled, time.Now())
 		return nil, fmt.Errorf("%w: escrow %s", bridge.ErrEscrowSettled, escrowID)
 	}
-	if !escrowLookupEligible(escrow, nil, addr) {
+	if !m.bindPeerAllowed(escrowID, escrow, addr, chargedAt) {
 		return nil, nil
 	}
 	if decode == nil {
@@ -116,17 +117,38 @@ func (m *HostManager) bindGroupPeerFromBody(escrowID, addr string, body []byte) 
 			return escrowNotOpen(escrowID, err)
 		}
 		escrow := m.warmedEscrow(escrowID)
+		var chargedAt time.Time
 		var gerr error
 		if escrow == nil {
-			escrow, gerr = m.fetchEscrowForBind(escrowID, addr)
+			escrow, chargedAt, gerr = m.fetchEscrowTracked(escrowID, addr)
 		}
 		if gerr != nil {
 			return nil, fmt.Errorf("get escrow: %w", gerr)
 		}
-		if escrow == nil || !escrowLookupEligible(escrow, nil, addr) {
+		if escrow == nil || !m.bindPeerAllowed(escrowID, escrow, addr, chargedAt) {
 			return nil, nil
 		}
 		return nil, types.ErrStartProofMissing
 	}
 	return m.sessionForStartProof(escrowID, addr, func() ([]types.Diff, error) { return diffs, nil }, claimed)
+}
+
+// bindPeerAllowed is the no-session gate for a start-proof bind: the creator,
+// a slot, or a verified warm key of a slot. Peers sign with their warm key,
+// and once the session exists Server.AllowsSender admits it, so the cold path
+// has to admit it too (#2349; allowRPCPeer applies the same rule to Attach).
+// The warm-key decision is cached on the roster entry, and a warm-key hit
+// refunds the unknown-id charge so a validator is not capped at 2/min.
+func (m *HostManager) bindPeerAllowed(escrowID string, escrow *bridge.EscrowInfo, addr string, chargedAt time.Time) bool {
+	if escrowLookupEligible(escrow, nil, addr) {
+		return true
+	}
+	m.rememberRoster(escrowID, escrow)
+	if !m.payloadPeerAllowed(escrowID, escrow, addr) {
+		return false
+	}
+	if !chargedAt.IsZero() {
+		m.refundEscrowLookup(addr, chargedAt)
+	}
+	return true
 }

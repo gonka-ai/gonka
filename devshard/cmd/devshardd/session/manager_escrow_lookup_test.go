@@ -329,10 +329,10 @@ func TestRoster_TwoEpochsBackCachedButClosed(t *testing.T) {
 	ctx := rpcserver.WithEscrowID(context.Background(), id)
 
 	ok, err := mgr.allowRPCPeer(ctx, slot)
-	require.NoError(t, err)
+	require.Error(t, err, "a closed door is a dead door for the caller, not permission_denied")
 	require.False(t, ok)
 	ok, err = mgr.allowRPCPeer(ctx, slot)
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.False(t, ok)
 	require.Equal(t, int32(1), inner.calls.Load())
 
@@ -355,10 +355,10 @@ func TestRoster_PrunedEpochIsNotCached(t *testing.T) {
 	ctx := rpcserver.WithEscrowID(context.Background(), id)
 
 	ok, err := mgr.allowRPCPeer(ctx, slot)
-	require.NoError(t, err)
+	require.Error(t, err, "a closed door is a dead door for the caller, not permission_denied")
 	require.False(t, ok)
 	ok, err = mgr.allowRPCPeer(ctx, slot)
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.False(t, ok)
 	require.Equal(t, int32(2), inner.calls.Load())
 
