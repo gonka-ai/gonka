@@ -18,6 +18,7 @@ import (
 
 	"devshard"
 	"devshard/bridge"
+	"devshard/host"
 	"devshard/internal/testutil"
 	"devshard/observability"
 	"devshard/signing"
@@ -445,6 +446,21 @@ func TestMapInferenceError_UnavailableLabel(t *testing.T) {
 		require.ErrorAs(t, err, &ce)
 		require.Empty(t, ce.Meta().Get(transport.HeaderDevshardError),
 			"ErrHeaderPending is ordinary unavailable, not header_pending")
+	}
+}
+
+// Test flow:
+//  1. Map local and HTTP-wrapped journal gap errors through the RPC error handlers.
+//  2. Verify the precondition code and structured label survive both paths.
+func TestMapInferenceError_ReconcileGapLabel(t *testing.T) {
+	gap := fmt.Errorf("apply: %w", host.ErrReconcileGap)
+	httpGap := echo.NewHTTPError(http.StatusPreconditionFailed, gap.Error()).SetInternal(gap)
+	for _, err := range []error{mapInferenceError(httpGap), mapInferenceError(gap), mapCoreError(gap)} {
+		require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+		var ce *connect.Error
+		require.ErrorAs(t, err, &ce)
+		require.Equal(t, transport.DevshardErrorReconcileGap, ce.Meta().Get(transport.HeaderDevshardError))
+		require.True(t, transport.IsReconcileGap(err))
 	}
 }
 

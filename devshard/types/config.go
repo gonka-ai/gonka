@@ -1,5 +1,7 @@
 package types
 
+import "github.com/productscience/inference/devshardfees"
+
 const (
 	defaultInferenceSealGraceMultiplier = 1 // for tests
 	minInferenceSealGraceNonces         = 20
@@ -62,8 +64,8 @@ func DefaultSessionConfig(groupSize int) SessionConfig {
 		RefusalTimeout:    DefaultRefusalTimeoutSeconds,
 		ExecutionTimeout:  DefaultExecutionTimeoutSeconds,
 		TokenPrice:        1,
-		CreateDevshardFee: 10_000,
-		FeePerNonce:       1_000,
+		CreateDevshardFee: devshardfees.DefaultCreateFee,
+		FeePerNonce:       devshardfees.DefaultFeePerNonce,
 		VoteThreshold:     uint32(groupSize) / 2,
 		ValidationRate:    DefaultValidationRate,
 	}, groupSize)
@@ -106,12 +108,7 @@ func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionC
 	if fields.TokenPrice > 0 {
 		cfg.TokenPrice = fields.TokenPrice
 	}
-	if fields.CreateDevshardFee > 0 {
-		cfg.CreateDevshardFee = fields.CreateDevshardFee
-	}
-	if fields.FeePerNonce > 0 {
-		cfg.FeePerNonce = fields.FeePerNonce
-	}
+	cfg.CreateDevshardFee, cfg.FeePerNonce = devshardfees.Resolve(fields.CreateDevshardFee, fields.FeePerNonce)
 	if fields.InferenceSealGraceNonces > 0 {
 		cfg.InferenceSealGraceNonces = fields.InferenceSealGraceNonces
 	}

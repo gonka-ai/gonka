@@ -2,7 +2,7 @@
 
 The `accounting` package owns the per-nonce ledger and the findings derived from it. Read this before you add a disposition, a counter or a finding, or change how the ledger is stored.
 
-Every nonce the gateway commits costs the escrow money whether or not anyone was served. This package answers, for each one, **where it went**.
+Every nonce the gateway commits is part of the escrow's history. This package answers, for each one, **where it went**.
 
 ## What it owns
 
@@ -17,8 +17,8 @@ It records; it does not decide. Nothing here withholds a host from routing, chan
 
 ## Boundaries
 
-- **The response schema is frozen.** `ParticipantRecord`, `SlotRecord` and `EpochSummary` are read by a tracker outside this repository. Adding a key is tolerable; renaming or removing one is a regression. Internal carriers between `slots()` and `absorb()` stay unexported rather than taking a JSON tag.
-- **`SchemaVersion` is one number for two readers.** It is the report's `schema_version` and the value `sqlstore` checks on open; a mismatch drops the tables rather than migrating them, because the ledger is an epoch of observations, not a system of record. It is **10**; the released v6 gateway emits `schema_version` 6 over a different shape, the number is the only thing telling the two apart, and `schema_version_test.go` keeps it above 6.
+- **Keep the response schema stable.** `ParticipantRecord`, `SlotRecord` and `EpochSummary` are read by a tracker outside this repository. The v7 report removes the obsolete `service_fee` key. Adding a key is tolerable; renaming or removing other keys is a regression. Internal carriers between `slots()` and `absorb()` stay unexported rather than taking a JSON tag.
+- **`SchemaVersion` is one number for two readers.** It is the report's `schema_version` and the value `sqlstore` checks on open; a mismatch drops the tables rather than migrating them, because the ledger is an epoch of observations, not a system of record. It is **11**; the released v6 gateway emits `schema_version` 6 over a different shape, the number is the only thing telling the two apart, and `schema_version_test.go` keeps it above 6.
 - **Aggregation happens on read, not on write.** Every total above the counters is derivable, so a stored total could only ever disagree with its own parts. The aggregating readers (`query`, `firstContentByModel`, `responseByModel`) take no lock of their own: their caller holds `Book.mu`, so an epochs read sums the records and both distributions under one read lock and their counts agree.
 - **`in_flight` counts nonces the chain has yet to settle; `in_flight_requests` counts clients still waiting for an answer.** A nonce is in flight from its hand-off (`RecordAssigned`) until the chain finishes it, which for a race loser or a refused nonce is its timeout. The timeout is known either from the engine's timeout event or from the timeout in a composed diff (`RecordAppliedTimeout`, which carries its kind): the second is the only report of a vote the timeout schedule posted, and it files the nonce `unfinished_refused` or `unfinished_execution` with the applied outcome unless an engine event already did. A scheduled vote reports its own start and its failure or skip like an engine vote (`docs/gateway-timeouts.md`, "What the ledger hears"), and an applied outcome is final: a later report does not replace it. "Finishes" means the escrow's log holds the Finish — the record reads `Finished`, `Challenged`, `Validated` or `Invalidated` on a sweep (`FinishApplied`) — not that the host sent one: a Finish waiting in the gateway's mempool for the next diff, pinned for an error-miss claim, or stuck keeps its nonce in flight, which is how a stuck one shows. A request is in flight from its first hand-off until its race reports, the moment the client has its answer, so a loser nonce outlives its request. The limiter's `devshard_gateway_inflight_requests` is the same client count taken from the HTTP path.
 
@@ -41,7 +41,7 @@ Re-opening an escrow keeps its counters and **pins the epoch at first sighting**
 
 ## Service nonces
 
-A diff with no inference still spends a nonce and, while the session is active, a fee. The journal names what each one was composed for, and the ledger counts them per slot by purpose apart from the dispositions, so `unclassified` holds only the facts the ledger lost. Their cost is the count times the escrow's fee per nonce, which the sweep reads off the session's frozen config, less the finalize nonces, which the chain does not charge. Only the first finalize round names itself, so the ledger takes the finalize start from that round or from the chain's `FinalizeNonce`, whichever it sees first. See [`docs/accounting.md`](../docs/accounting.md), "Service nonces".
+A diff with no inference still spends a nonce but pays no inference fee. The journal names what each one was composed for, and the ledger counts them per slot by purpose apart from the dispositions, so `unclassified` holds only the facts the ledger lost. Only the first finalize round names itself, so the ledger takes the finalize start from that round or from the session snapshot's `FinalizeNonce`, whichever it sees first, and persists it to classify later rounds after restart. See [`docs/accounting.md`](../docs/accounting.md), "Service nonces".
 
 ## The ledger's check on itself
 

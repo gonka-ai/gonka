@@ -52,7 +52,9 @@ The kind is read from the receipt — `engine/settle.go`, `timeoutKind` — and 
 
 ### Service nonces
 
-Not every nonce carries an inference. The session composes a diff with no `StartInference` to keep the height-sync cadence, to submit a timeout or an error miss, to drain pending transactions, and to finalize the escrow. Each such diff spends a nonce and, while the session is active, pays its `FeePerNonce`. None of them has a disposition, so without a count of their own they would read as `unclassified`.
+The v7 gateway accounts for its own protocol. Service nonces are free. `assigned_inferences` and `inference_fee` report signed Start counts and their fees; `assigned_nonces` continues to describe the diff log. Protocol miss and invalid-rate findings use signed Start counts. See [inference accounting](../../../docs/inference-accounting.md).
+
+Not every nonce carries an inference. The session composes a diff with no `StartInference` to keep the height-sync cadence, to submit a timeout or an error miss, to drain pending transactions, and to finalize the escrow. Each such diff spends a nonce. It pays no inference fee. None of them has a disposition, so without a count of their own they would read as `unclassified`.
 
 `service_nonces` counts them per slot by purpose, and they count toward the slot's accounted nonces, so `unclassified` is what is left: facts the ledger lost, not nonces it could not name. The purpose is read off the diff's transactions, not off the code that composed it, so the label says what the diff carried: the first matching row wins, and a round's pending transactions can move it between `heartbeat` and `flush` without changing the total or the fee.
 
@@ -64,7 +66,9 @@ Not every nonce carries an inference. The session composes a diff with no `Start
 | `timeout` | `TimeoutInference` | `HandleTimeout` |
 | `flush` | anything else | `SyncHosts`, the pre-finalize and retirement flushes, the drain before a heartbeat span, an ack round with no ack left to carry |
 
-`service_fee` is what they cost: every service nonce but a `finalize` one, times the escrow's `FeePerNonce`, the per-diff fee the session froze at creation. The finalize round moves the session out of its active phase before the fee is charged, so neither it nor any round after it pays. Only that first round names itself, so the ledger takes the start from it or from the chain's `FinalizeNonce` on the next sweep, whichever comes first, and files every later service nonce of the escrow under `finalize`. A height ack riding an inference's diff counts nothing: that nonce was spent on the inference.
+`inference_fee` reports the fee for applied Starts per slot. The ledger stores the first finalize nonce so reopening it keeps later service rounds classified as `finalize`, including when the original finalize event was lost.
+
+`inference_fee_overflow: true` means the fee cannot be represented as uint64 and `inference_fee` is omitted. Multiplication is checked for each slot, and addition is checked when slots, escrows and participant records are aggregated. An overflow in any contributing row makes the containing participant and epoch totals unavailable too; adding more rows never produces a partial numeric total. The flag is omitted for representable fees, including zero Starts. Fees and overflow flags are derived on read, so correcting the observed inputs clears the flag without a schema change.
 
 ## The surface
 

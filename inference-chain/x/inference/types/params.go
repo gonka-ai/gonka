@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/productscience/inference/devshardfees"
+
 	sdkmath "cosmossdk.io/math"
 	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	"github.com/pkg/errors"
@@ -102,8 +104,8 @@ const (
 	DefaultDevshardTokenPrice          uint64 = 1
 	DefaultDevshardMaxNonce            uint32 = 1_000_000
 	DefaultDevshardRequestsEnabled     bool   = true
-	DefaultDevshardCreateDevshardFee   uint64 = 10_000
-	DefaultDevshardFeePerNonce         uint64 = 1_000
+	DefaultDevshardCreateDevshardFee   uint64 = devshardfees.DefaultCreateFee
+	DefaultDevshardFeePerNonce         uint64 = devshardfees.DefaultFeePerNonce
 	DefaultDevshardRefusalTimeout      int64  = 10
 	DefaultDevshardExecutionTimeout    int64  = 32 * 60
 	DefaultDevshardValidationRate      uint32 = 1000

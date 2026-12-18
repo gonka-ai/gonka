@@ -23,6 +23,7 @@ type EscrowSnapshot struct {
 	Metadata            EscrowMetadata                `json:"metadata"`
 	LatestNonce         uint64                        `json:"latest_nonce"`
 	FeePerNonce         uint64                        `json:"fee_per_nonce,omitempty"`
+	FinalizeNonce       uint64                        `json:"finalize_nonce,omitempty"`
 	Retired             bool                          `json:"retired"`
 	HostStats           map[uint32]types.HostStats    `json:"host_stats,omitempty"`
 	SlotActivity        map[uint32]SlotActivity       `json:"slot_activity,omitempty"`
@@ -177,12 +178,13 @@ func (b *Book) replaceStoredOnNextSave() {
 
 func snapshotEscrow(escrow *escrowLedger) EscrowSnapshot {
 	stored := EscrowSnapshot{
-		Metadata:    escrow.metadata,
-		LatestNonce: escrow.latest,
-		FeePerNonce: escrow.feePerNonce,
-		Retired:     escrow.retired,
-		HostStats:   make(map[uint32]types.HostStats, len(escrow.hostStats)),
-		Counters:    make([]PersistedCounter, 0, len(escrow.counters)),
+		Metadata:      escrow.metadata,
+		LatestNonce:   escrow.latest,
+		FeePerNonce:   escrow.feePerNonce,
+		FinalizeNonce: escrow.finalizingFrom,
+		Retired:       escrow.retired,
+		HostStats:     make(map[uint32]types.HostStats, len(escrow.hostStats)),
+		Counters:      make([]PersistedCounter, 0, len(escrow.counters)),
 	}
 	maps.Copy(stored.HostStats, escrow.hostStats)
 	stored.SlotActivity = escrow.slotActivity()
@@ -254,6 +256,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		escrow.latest = stored.LatestNonce
 		escrow.replayAbove, escrow.replayPending = stored.LatestNonce, true
 		escrow.feePerNonce = stored.FeePerNonce
+		escrow.finalizingFrom = stored.FinalizeNonce
 		for _, service := range stored.ServiceNonces {
 			escrow.serviceNonces[serviceKey{slotID: service.SlotID, purpose: service.Purpose}] += service.Count
 		}

@@ -25,9 +25,7 @@ const (
 //  1. Start the three-host environment on the short-deadline chain config and send completions until slot 1 has finished an inference, so its store holds the escrow's diffs and the gateway's catch-up cursor for it is past nonce 1.
 //  2. Stop slot 1 and send completions. Wait until every inference slot 1 executed has finished or timed out. Those votes run while the container is stopped: a vote after the empty restart reads tip 0, and the verifier sends the journal from nonce 1.
 //  3. Start slot 1 again as a new container without a volume, so it comes back with an empty store. Send no completion after that. A new nonce can be dispatched to slot 1, and its refusal vote would teach the empty store the same way.
-//  4. Finalize the session and assert a signature quorum.
-//
-// It fails until a host pulls the diffs it is missing as soon as it meets the gap. The gateway pushes only what follows its cursor, the host answers that it cannot reconcile the gap below it, and slot 1 never signs, so three slots cannot reach quorum without it. Gossip recovery fetches that gap only on its 60s tick, after finalize has already returned.
+//  4. Finalize the session and assert a signature quorum: the empty host reports a journal gap, and gateway catch-up rewinds its stale cursor and replays the missing history.
 func TestE2E_AHostThatLostItsStorageIsTaughtTheEscrowAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), storageLossScenarioTimeout)
 	t.Cleanup(cancel)

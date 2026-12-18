@@ -51,6 +51,7 @@ func TestHost_QueuedValidationRechecksEligibility(t *testing.T) {
 					rec.ValidatedBy.Set(0)
 				}
 				if tc.ownExecutor {
+					snapshot.HostStats[0], snapshot.HostStats[rec.ExecutorSlot] = snapshot.HostStats[rec.ExecutorSlot], snapshot.HostStats[0]
 					rec.ExecutorSlot = 0
 				}
 			}

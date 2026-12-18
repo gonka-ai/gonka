@@ -1,7 +1,12 @@
 package accounting
 
+import "math/bits"
+
 // The three levels are the same shape, so each is the sum of the rows below it. See README.md.
 type nonceTotals struct {
+	AssignedInferences    uint64                    `json:"assigned_inferences,omitempty"`
+	InferenceFee          uint64                    `json:"inference_fee,omitempty"`
+	InferenceFeeOverflow  bool                      `json:"inference_fee_overflow,omitempty"`
 	Assigned              uint64                    `json:"assigned_nonces"`
 	Dispositions          map[Disposition]uint64    `json:"dispositions"`
 	ChainMissed           uint32                    `json:"protocol_misses"`
@@ -23,13 +28,20 @@ type nonceTotals struct {
 	InputTokens           uint64                    `json:"input_tokens"`
 	OutputTokens          uint64                    `json:"output_tokens"`
 	ServiceNonces         map[ServicePurpose]uint64 `json:"service_nonces"`
-	ServiceFee            uint64                    `json:"service_fee"`
 	FirstContentTiming
 	ResponseTiming
 }
 
 func (t *nonceTotals) add(other nonceTotals) {
 	t.Assigned += other.Assigned
+	t.AssignedInferences += other.AssignedInferences
+	inferenceFee, carry := bits.Add64(t.InferenceFee, other.InferenceFee, 0)
+	t.InferenceFeeOverflow = t.InferenceFeeOverflow || other.InferenceFeeOverflow || carry != 0
+	if t.InferenceFeeOverflow {
+		t.InferenceFee = 0
+	} else {
+		t.InferenceFee = inferenceFee
+	}
 	t.ChainCost += other.ChainCost
 	t.ReservedCost += other.ReservedCost
 	t.ActualCost += other.ActualCost
@@ -43,7 +55,6 @@ func (t *nonceTotals) add(other nonceTotals) {
 	t.MaxTokens += other.MaxTokens
 	t.InputTokens += other.InputTokens
 	t.OutputTokens += other.OutputTokens
-	t.ServiceFee += other.ServiceFee
 	t.FirstContentTiming.add(other.FirstContentTiming)
 	t.ResponseTiming.add(other.ResponseTiming)
 	t.ChainMissed += other.ChainMissed
@@ -76,11 +87,6 @@ func (counts purposeCounts) total() uint64 {
 		sum += count
 	}
 	return sum
-}
-
-// A finalize nonce is free: the round that opens finalization leaves the session out of its active phase.
-func (counts purposeCounts) fee(feePerNonce uint64) uint64 {
-	return (counts.total() - counts[ServiceFinalize]) * feePerNonce
 }
 
 // What the host was doing rather than how its nonces came out.

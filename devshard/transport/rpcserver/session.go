@@ -12,6 +12,7 @@ import (
 	"devshard"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/observability"
 	"devshard/storage"
 	"devshard/transport"
@@ -524,6 +525,9 @@ func mapInferenceError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, host.ErrReconcileGap) {
+		return mapCoreError(err)
+	}
 	var he *echo.HTTPError
 	if errors.As(err, &he) {
 		inner := errors.New(fmt.Sprint(he.Message))
@@ -562,6 +566,12 @@ func mapInferenceError(err error) error {
 func mapCoreError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, host.ErrReconcileGap) {
+		return withDevshardError(
+			connect.NewError(connect.CodeFailedPrecondition, err),
+			transport.DevshardErrorReconcileGap,
+		)
 	}
 	if errors.Is(err, devshard.ErrRequestsDisabled) {
 		return withDevshardError(

@@ -165,7 +165,7 @@ type SessionConfig struct {
 	ExecutionTimeout  int64  // seconds before reason=execution timeout
 	TokenPrice        uint64 // price per input / output token (flat per session)
 	CreateDevshardFee uint64 // one-time fee charged when creating a devshard session
-	FeePerNonce       uint64 // fee charged per applied nonce (diff)
+	FeePerNonce       uint64 // fee charged once per applied Start
 	// VoteThreshold is frozen in state.Config at session creation (from escrow lane A).
 	// Consensus logic must read it only via state.StateMachine (applyValidationVote,
 	// applyTimeout); external packages use StateMachine.VoteThreshold() for display.

@@ -230,12 +230,15 @@ func (g *GRPCChain) Escrow(ctx context.Context, escrowID uint64) (EscrowInfo, bo
 		return EscrowInfo{}, false, nil
 	}
 	return EscrowInfo{
-		EscrowID:   fmt.Sprintf("%d", escrowID),
-		Balance:    response.GetEscrow().GetAmount(),
-		EpochIndex: response.GetEscrow().GetEpochIndex(),
-		Settled:    response.GetEscrow().GetSettled(),
-		Creator:    response.GetEscrow().GetCreator(),
-		ModelID:    response.GetEscrow().GetModelId(),
+		EscrowID:          fmt.Sprintf("%d", escrowID),
+		Balance:           response.GetEscrow().GetAmount(),
+		EpochIndex:        response.GetEscrow().GetEpochIndex(),
+		Settled:           response.GetEscrow().GetSettled(),
+		Creator:           response.GetEscrow().GetCreator(),
+		ModelID:           response.GetEscrow().GetModelId(),
+		Slots:             append([]string(nil), response.GetEscrow().GetSlots()...),
+		CreateDevshardFee: response.GetEscrow().GetCreateDevshardFee(),
+		FeePerNonce:       response.GetEscrow().GetFeePerNonce(),
 	}, true, nil
 }
 

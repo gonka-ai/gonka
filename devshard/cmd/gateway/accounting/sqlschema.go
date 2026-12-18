@@ -15,12 +15,13 @@ CREATE TABLE IF NOT EXISTS accounting_meta (
 	value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_escrows (
-	escrow_id      TEXT PRIMARY KEY,
-	model          TEXT    NOT NULL,
-	creation_epoch INTEGER NOT NULL,
-	latest_nonce   INTEGER NOT NULL,
-	fee_per_nonce  INTEGER NOT NULL,
-	retired        INTEGER NOT NULL
+	escrow_id        TEXT PRIMARY KEY,
+	model            TEXT    NOT NULL,
+	creation_epoch   INTEGER NOT NULL,
+	latest_nonce     INTEGER NOT NULL,
+	finalize_nonce   INTEGER NOT NULL,
+	fee_per_nonce    INTEGER NOT NULL,
+	retired          INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_limiter_rejections (
 	epoch  INTEGER NOT NULL,
@@ -164,6 +165,7 @@ CREATE TABLE IF NOT EXISTS accounting_input_counts (
 
 var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
+		{"accounting_host_stats", "assigned", "INTEGER NOT NULL DEFAULT 0", "0"},
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
 	}
@@ -222,7 +224,13 @@ func currentSchema(db *sql.DB) bool {
 	if stored != strconv.Itoa(SchemaVersion) {
 		return false
 	}
+	// Unreleased builds required a protocol column that this writer no longer supplies.
+	var obsoleteProtocolColumn bool
+	if err := db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('accounting_escrows') WHERE name = 'protocol_version'`).Scan(&obsoleteProtocolColumn); err != nil || obsoleteProtocolColumn {
+		return false
+	}
 	for _, probe := range []string{
+		`SELECT finalize_nonce FROM accounting_escrows LIMIT 0`,
 		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_counters LIMIT 0`,
 		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_nonces LIMIT 0`,
 	} {

@@ -44,6 +44,9 @@ const (
 	DevshardErrorHTTPSessionRetired = "http_session_retired"
 )
 
+// DevshardErrorReconcileGap identifies a host missing the journal prefix before an incoming diff.
+const DevshardErrorReconcileGap = "reconcile_gap"
+
 // HTTPSessionRetiredMessage is the 410 body for a decommissioned Echo session route.
 const HTTPSessionRetiredMessage = "peer HTTP session route retired; use Connect /sessions/{id}/rpc/"
 

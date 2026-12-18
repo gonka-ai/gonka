@@ -9,12 +9,15 @@ import (
 
 // EscrowInfo is the escrow as the gateway reads it. See README.md, "The gRPC transport".
 type EscrowInfo struct {
-	EscrowID   string
-	Balance    uint64
-	EpochIndex uint64
-	Settled    bool
-	Creator    string
-	ModelID    string
+	EscrowID          string
+	Balance           uint64
+	EpochIndex        uint64
+	Settled           bool
+	Creator           string
+	ModelID           string
+	Slots             []string
+	CreateDevshardFee uint64
+	FeePerNonce       uint64
 }
 
 // GetEscrow reports found=false only when the chain says the escrow is absent. See README.md, "The gRPC transport".
