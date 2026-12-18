@@ -3,7 +3,9 @@ on:
   pull_request:
     paths:
       - "**/*.go"
+      - "**/AGENTS.md"
       - ".github/scripts/agent-standard-check.sh"
+      - ".github/scripts/agents-md-links-check.sh"
       - ".github/workflows/agent-standard.yml"
 
 permissions:
@@ -16,9 +18,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - uses: actions/setup-go@v6
         with:
           go-version: 1.25.9
       - name: gofmt on changed files
-        run: .github/scripts/agent-standard-check.sh "${{ github.event.pull_request.base.sha }}"
+        # HEAD is the merge commit of the pull request and its first parent is the current base; the base SHA of the event can be older.
+        run: .github/scripts/agent-standard-check.sh HEAD^1
+
+  links:
+    name: AGENTS.md links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Relative links in AGENTS.md files
+        run: .github/scripts/agents-md-links-check.sh

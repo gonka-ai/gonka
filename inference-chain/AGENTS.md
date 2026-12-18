@@ -28,7 +28,7 @@ make mock-expected-keepers # after changing x/inference/types/expected_keepers.g
 ```
 
 - Keeper tests build a keeper from `testutil/keeper/` with mocks generated from `expected_keepers.go`; copy a neighbouring test in the same package rather than assembling one.
-- CI builds with Go 1.25.9 in `verify.yml` but runs lint and proto generation with Go 1.24.2, the version in `go.mod`. A newer local golangci-lint can report `govet` `inline` findings that CI does not; you do not need to fix them.
+- CI builds, lints and generates protobuf with Go 1.25.9, the version in `go.mod`, and lints with golangci-lint v2.6 (`dont_panic.yml`). A newer local golangci-lint can report findings that CI does not; you do not need to fix them.
 - Behaviour that other components observe (epochs, PoC, rewards, validation, governance) SHOULD also get a testermint test; see [`../testermint/AGENTS.md`](../testermint/AGENTS.md).
 
 ## Determinism

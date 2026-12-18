@@ -179,6 +179,7 @@ Once a Proposal has enough clarity and support, break it into scoped Issues with
 - Create a pull request
 	- Push your changes and open a pull request against the main branch.
 	- Link related Issue(s) and Discussion(s) (if any).
+	- Fill in the pull request template. GitHub loads the default one; for a feature or a bug fix, add `?template=feature.md` or `?template=bugfix.md` to the address of the new pull request page, or run `gh pr create --template feature.md`.
 	- Include a clear summary: what changed, why, and what to review, e.g.:
 		- What problem does this solve?
 		- How do you know this is a real problem?
