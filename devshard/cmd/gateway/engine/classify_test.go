@@ -184,8 +184,8 @@ func TestAnErrorIsSeenEvenInAChunkThatAlsoCarriedContent(t *testing.T) {
 
 func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 	t.Parallel()
-	var packed []byte
 	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")
+	packed := make([]byte, 0, len(line)*10+1)
 	for range 10 {
 		packed = append(packed, line...)
 	}
@@ -447,7 +447,7 @@ func TestParseCapabilityErrorRecognisesARefusal(t *testing.T) {
 }
 
 // replayStream drives one attempt's real classifier and accumulator over chunks and returns the resulting state.
-func replayStream(t *testing.T, emptyAnswerCountsTokens bool, receipted bool, chunks...[]byte) *attemptState {
+func replayStream(t *testing.T, emptyAnswerCountsTokens bool, receipted bool, chunks ...[]byte) *attemptState {
 	t.Helper()
 	classifier := newTestClassifier(emptyAnswerCountsTokens, nil)
 	defer classifier.Release()

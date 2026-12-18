@@ -22,6 +22,71 @@ import (
 	"devshard/types"
 )
 
+func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
+	// Test flow:
+	// 1. Queue one signed frame whose event counts already fill the window.
+	// 2. Sixty-three more frames with the same counts must not be copied.
+	// 3. Retained counts stay at one window, 128 KiB.
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
+	sig := make([]byte, signing.CompactSignatureSize)
+	counts := make([]uint64, maxEventsPerSig)
+	v.Frame(sig, 512_000, 0, testChunkTime, counts)
+	require.Empty(t, v.Check().Invalid)
+	retained := v.pendingEventCounts() * 8
+	require.Equal(t, maxEventsPerSig*8, retained)
+	require.LessOrEqual(t, retained, 128<<10)
+	for i := 1; i < 64; i++ {
+		v.Frame(sig, uint64(512_000+i), 0, testChunkTime, counts)
+		require.LessOrEqual(t, v.pendingEventCounts()*8, 128<<10)
+	}
+	require.NotEmpty(t, v.Check().Invalid)
+
+	past := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
+	past.Frame(sig, uint64(DefaultMaxSSEStreamBytes)+1, 0, testChunkTime, []uint64{0})
+	require.NotEmpty(t, past.Check().Invalid)
+	require.Empty(t, past.pending)
+
+	ahead := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
+	ahead.Frame(sig, uint64(maxChatFrameStreamLookahead)+1, 0, testChunkTime, []uint64{0})
+	require.NotEmpty(t, ahead.Check().Invalid)
+	require.Empty(t, ahead.pending)
+}
+
+func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {
+	// Test flow:
+	// 1. One gzip chunk yields a decompressed byte.
+	// 2. Sixty-four empty frames follow.
+	// 3. The stream fails closed even though each empty frame resets the consecutive counter.
+	gzipHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
+	oneByte := append(append([]byte{}, gzipHeader...), 0x00, 0x01, 0x00, 0xfe, 0xff, ':')
+
+	srv := startScriptChatServer(t, func(ctx context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+		if err := stream.Send(&rpcpb.ChatFrame{Chunk: oneByte}); err != nil {
+			return err
+		}
+		for i := 0; i < maxEmptyChatFrames; i++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := stream.Send(&rpcpb.ChatFrame{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
+	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
+	require.NoError(t, err)
+	defer cs.Close()
+
+	rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
+	_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, nil, nil)
+	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
+}
+
 func TestChatFrameVerifier_RejectsOversizedEventTokenCountsBeforeQueueing(t *testing.T) {
 	t.Run("oversized eventTokenCounts", func(t *testing.T) {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
@@ -184,7 +249,7 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 		rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
-		_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v)
+		_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
 
 		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 		require.LessOrEqual(t, v.Check().Frames, uint64(100), "must abort empty-DEFLATE flood well before consuming all 5000 frames")
@@ -226,7 +291,7 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 		cfg.MaxSSEStreamBytes = 4 << 10
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 		rpc := &RPCClient{HTTPClient: &HTTPClient{config: cfg}}
-		_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v)
+		_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
 
 		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 		require.Less(t, v.Check().Frames, uint64(150))

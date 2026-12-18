@@ -182,7 +182,7 @@ func TestUnderFloorTripThirtySecondsOrThreeStrikes(t *testing.T) {
 					t.Fatalf("strike %d: tripped=%v strikes=%d", strike, w.slow(), w.strikes)
 				}
 				// Recover: 10 tokens in next minute.
-				for i := 0; i < 10; i++ {
+				for i := range 10 {
 					w.add(base.Add(time.Minute+time.Duration(i)*time.Second), 1)
 				}
 				w.finalize(base.Add(2 * time.Minute))
@@ -202,7 +202,7 @@ func TestUnderFloorTripThirtySecondsOrThreeStrikes(t *testing.T) {
 		w.add(start, 1)
 		w.finalize(start.Add(time.Minute))
 		w.evaluate(start.Add(time.Minute))
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			w.add(start.Add(time.Minute+time.Duration(i)*time.Second), 1)
 		}
 		w.finalize(start.Add(2 * time.Minute))
@@ -313,7 +313,7 @@ func TestOutputWindow_BoundaryNoOverwriteSubSecondMonotonicAndNoPanic(t *testing
 				state.output.sampled, state.output.underFloor, state.output.sample)
 		}
 		// Recover inside the 30s grace with a clear trailing rate.
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			state.noteOutputTokens(t0.Add(70*time.Second+time.Duration(i)*time.Second), 1)
 		}
 		if state.output.slow() || state.output.underFloor {

@@ -702,6 +702,9 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		s.openTokens++
 		s.totalTokens++
 		s.noteFinishedEvent(1)
+		if err := s.releaseBufferedEvents(); err != nil {
+			return err
+		}
 		// After the first content chunk has left, SignEvery may flush early
 		// without waiting for Join. The first chunk still waits for the next
 		// content token (openTokens >= chunkTarget on the following event).
@@ -714,7 +717,7 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 			return err
 		}
 		s.noteFinishedEvent(0)
-		return nil
+		return s.releaseBufferedEvents()
 	case sseTerminal:
 		// A lone [DONE] on a stream that has sent nothing is not a frame.
 		// An error is always forwarded and signed; [DONE] is forwarded once
@@ -733,17 +736,47 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 			return err
 		}
 		s.noteFinishedEvent(0)
-		return nil
+		return s.releaseBufferedEvents()
 	default:
 		// Role-only deltas, empty content deltas, and comments are not tokens
-		// and do not move Join/SignEvery, but they stay on the wire so the
-		// gateway's received hash still matches the executor's served hash.
+		// and do not move Join/SignEvery. They still leave once the gzip
+		// buffer or the unsigned event window is full, so the executor does
+		// not retain them until [DONE].
 		if err := s.commit(rest); err != nil {
 			return err
 		}
 		s.noteFinishedEvent(0)
+		return s.releaseBufferedEvents()
+	}
+}
+
+// releaseBufferedEvents sends non-content bytes once they fill a gzip block,
+// and signs the open event window once it reaches the verifier's ceiling.
+func (s *ChatFrameSink) releaseBufferedEvents() error {
+	if s.signer != nil && len(s.signer.group) >= maxEventsPerSig {
+		if s.pending > 0 {
+			if s.openTokens > 0 {
+				return s.flushChunk(true)
+			}
+			s.signTokens = s.totalTokens
+			return s.flushGzip(true)
+		}
+		s.signTokens = s.totalTokens
+		sig, streamBytes, counts, err := s.signer.sign(s.signTokens)
+		if err != nil {
+			s.sendErr = err
+			return err
+		}
+		if err := s.send(nil, sig, streamBytes, s.signTokens, chatFrameNow(), counts); err != nil {
+			s.sendErr = err
+			return err
+		}
 		return nil
 	}
+	if s.openTokens == 0 && s.pending >= chatGzipCoalesceMax {
+		return s.flushGzip(false)
+	}
+	return nil
 }
 
 // noteFinishedEvent finalizes the open event digest on the attestation chain.

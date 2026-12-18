@@ -318,7 +318,7 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 			}
 			got, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 			require.Equal(t, full, got)
-	require.Empty(t, check.Invalid)
+			require.Empty(t, check.Invalid)
 			require.Equal(t, uint64(signedN), check.Signed)
 		})
 	}
@@ -443,8 +443,8 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 				key := testutil.MustGenerateKey(t)
 				var frames []scheduleFrame
 				sink := newScheduleSink(schedule, key, &frames)
-	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
-	require.NoError(t, sink.FlushNow())
+				require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+				require.NoError(t, sink.FlushNow())
 				if separate {
 					require.NoError(t, relaySSELines(errLine+"\n\n", sink))
 					require.NoError(t, relaySSELines(doneLine+"\n\n", sink))
@@ -453,7 +453,7 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 					require.NoError(t, err)
 					require.NoError(t, sink.FlushErr())
 				}
-	require.NoError(t, sink.Close())
+				require.NoError(t, sink.Close())
 
 				inflated := inflateSent(t, sentOnly(frames))
 				require.Contains(t, inflated, "context length exceeded")
@@ -718,16 +718,16 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 		require.NoError(t, sink.Close())
 		require.Equal(t, 1, signedCount(sentOnly(frames)))
 		var signed scheduleFrame
-	for _, f := range frames {
+		for _, f := range frames {
 			if len(f.sig) > 0 {
 				signed = f
+			}
 		}
-	}
 		require.Equal(t, uint64(1), signed.tokens)
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
-	require.Empty(t, check.Invalid)
+		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, []uint64{1}, check.TokenCounts)
 		require.Equal(t, uint64(1), check.ContentTokens)
@@ -1705,8 +1705,8 @@ func TestSSEEventCarriesOutput(t *testing.T) {
 		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n":            true,
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n":          true,
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n":                       false,
-		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[null]}}]}\n\n":                    false,
-		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n":                      false,
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[null]}}]}\n\n":                   false,
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\n\n":                     false,
 		"data: {\"error\":{\"message\":\"boom\"}}\n\n":                                    true,
 		"data: [DONE]\n\n":                    true,
 		"data: {\"devshard_receipt\":{}}\n\n": false,
@@ -2688,7 +2688,7 @@ func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) 
 	var gotCtx context.Context
 
 	rpcClient := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1"}}
-	v := rpcClient.chatFrameVerifier(host.HostRequest{
+	v, err := rpcClient.chatFrameVerifier(host.HostRequest{
 		Nonce:      1,
 		Payload:    &host.InferencePayload{},
 		PromptHash: testPromptHash,
@@ -2708,6 +2708,7 @@ func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) 
 			return false
 		},
 	})
+	require.NoError(t, err)
 	require.NotNil(t, v)
 	v.Frame(sig, n, 1, testChunkTime, counts)
 	v.Write([]byte(ev))
@@ -2724,12 +2725,13 @@ func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) 
 	require.Equal(t, "marker", gotCtx.Value(ctxKey{}))
 
 	// chatFrameVerifier also succeeds when only FrameSignerAllowedAny is set.
-	vOnlyAny := rpcClient.chatFrameVerifier(host.HostRequest{
+	vOnlyAny, err := rpcClient.chatFrameVerifier(host.HostRequest{
 		Nonce:                 1,
 		Payload:               &host.InferencePayload{},
 		PromptHash:            testPromptHash,
 		FrameSignerAllowedAny: func(context.Context, []string) bool { return true },
 	})
+	require.NoError(t, err)
 	require.NotNil(t, vOnlyAny)
 }
 
@@ -2852,7 +2854,7 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		defer cs.Close()
 
 		rpc := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1", config: cfg}}
-		return rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v)
+		return rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
 	}
 
 	t.Run("early abort with unread bufio.Reader bytes", func(t *testing.T) {
@@ -2988,4 +2990,63 @@ func TestChatFrameVerifier_ReportsMismatchedEventIndex(t *testing.T) {
 		require.Zero(t, check.TokenCountEventClaimed)
 		require.Zero(t, check.TokenCountEventActual)
 	})
+}
+
+func TestChatFrameSink_NonContentFlushesBeforeEventWindow(t *testing.T) {
+	// Test flow:
+	// 1. Write 16,385 keepalive comments, one content token, and [DONE] on a signed sink.
+	// 2. Frames leave before [DONE], and the open event window never exceeds the verifier ceiling.
+	// 3. The verifier accepts the stream.
+	key := testutil.MustGenerateKey(t)
+	var frames []sentFrame
+	sink := newRecordingSink(&frames)
+	sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 61}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+
+	for i := 0; i < maxEventsPerSig+1; i++ {
+		require.NoError(t, relaySSELines(": keepalive\n\n", sink))
+		require.LessOrEqual(t, len(sink.signer.group), maxEventsPerSig)
+	}
+	require.NoError(t, relaySSELines(contentEvent("x"), sink))
+	require.LessOrEqual(t, len(sink.signer.group), maxEventsPerSig)
+	beforeDone := len(frames)
+	require.Greater(t, beforeDone, 0)
+	signed := 0
+	for _, frame := range frames[:beforeDone] {
+		if len(frame.sig) > 0 {
+			signed++
+		}
+	}
+	require.Greater(t, signed, 0)
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+
+	srv := startScriptChatServer(t, func(_ context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+		for _, frame := range frames {
+			if err := stream.Send(&rpcpb.ChatFrame{
+				Chunk:            frame.chunk,
+				Sig:              frame.sig,
+				StreamBytes:      frame.streamBytes,
+				TokenCount:       frame.tokenCount,
+				TimestampUnixMs:  frame.timestamp,
+				EventTokenCounts: frame.chunkTokenCounts,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
+	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
+	require.NoError(t, err)
+	defer cs.Close()
+
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
+		return addr == key.Address()
+	})
+	rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
+	_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
+	require.NoError(t, err)
+	require.Empty(t, v.Check().Invalid)
 }

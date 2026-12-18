@@ -6,10 +6,10 @@ import "time"
 // SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode.
 // See README, "Content-token throughput".
 const (
-	outputTokensPerMinuteFloor   = 10
-	outputRateWindow             = time.Minute
-	outputRateWindowSeconds      = 60
-	outputUnderFloorGrace        = 30 * time.Second
+	outputTokensPerMinuteFloor    = 10
+	outputRateWindow              = time.Minute
+	outputRateWindowSeconds       = 60
+	outputUnderFloorGrace         = 30 * time.Second
 	outputUnderFloorStrikesToTrip = 3
 )
 
@@ -174,12 +174,4 @@ func (w *outputWindow) underFloorReading(at time.Time) (under, ok bool) {
 
 func (w *outputWindow) slow() bool {
 	return w.tripped
-}
-
-// underFloorTripAt is when a sustained under-floor episode would trip if still under; zero if clear or already tripped.
-func (w *outputWindow) underFloorTripAt() time.Time {
-	if w.tripped || !w.underFloor || w.underFloorSince.IsZero() {
-		return time.Time{}
-	}
-	return w.underFloorSince.Add(outputUnderFloorGrace)
 }

@@ -322,7 +322,20 @@ const (
 	chatFrameSigMinBytesPerSig = 512
 	// maxVerifiedChatFrameSigs bounds total verified signatures per stream.
 	maxVerifiedChatFrameSigs = 4096
+	// maxChatFrameStreamLookahead is how far a signature cursor may sit ahead
+	// of bytes already written. The frame is recorded before its gzip member
+	// is decompressed, and one member can hold a finished event up to the
+	// scan cap.
+	maxChatFrameStreamLookahead = maxChatFrameNewlineFreeScan
 )
+
+func (v *ChatFrameVerifier) pendingEventCounts() int {
+	n := 0
+	for i := range v.pending {
+		n += len(v.pending[i].eventCounts)
+	}
+	return n
+}
 
 func (v *ChatFrameVerifier) checkSigBudget(frame, next, streamBytes uint64) bool {
 	if next > maxVerifiedChatFrameSigs {
@@ -383,6 +396,18 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 		}
 		if v.eventWindowOverflowed {
 			v.fail("frame %d: more than %d events before signature", v.check.Frames, maxEventsPerSig)
+			return
+		}
+		if streamBytes > uint64(DefaultMaxSSEStreamBytes) {
+			v.fail("frame %d: its signature covers %d bytes, past the stream limit", v.check.Frames, streamBytes)
+			return
+		}
+		if streamBytes > v.streamBytes+maxChatFrameStreamLookahead {
+			v.fail("frame %d: its signature covers %d bytes, ahead of the %d read", v.check.Frames, streamBytes, v.streamBytes)
+			return
+		}
+		if v.pendingEventCounts()+len(eventTokenCounts) > maxEventsPerSig {
+			v.fail("frame %d: pending event counts exceed limit %d", v.check.Frames, maxEventsPerSig)
 			return
 		}
 		if !v.checkSigBudget(v.check.Frames, v.verified+uint64(len(v.pending))+1, streamBytes) {
@@ -701,7 +726,7 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 	v.signedTokens = p.tokens
 }
 
-func (v *ChatFrameVerifier) fail(format string, args...any) {
+func (v *ChatFrameVerifier) fail(format string, args ...any) {
 	if v.check.Invalid == "" {
 		v.check.Invalid = fmt.Sprintf(format, args...)
 	}

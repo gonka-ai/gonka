@@ -143,11 +143,12 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 		terminal = TerminalStreamTruncated
 	}
 	// Throughput trip → Stalled even if the backstop also fired.
-	if terminal == TerminalClientCancelled && (outcome.SlowOutput || attempt.slowTripped) {
+	switch {
+	case terminal == TerminalClientCancelled && (outcome.SlowOutput || attempt.slowTripped):
 		terminal = TerminalStalled
-	} else if terminal == TerminalClientCancelled && attempt.backstopped {
+	case terminal == TerminalClientCancelled && attempt.backstopped:
 		terminal = TerminalHardTimeout
-	} else if terminal == TerminalClientCancelled && c.abandonedByHosts() {
+	case terminal == TerminalClientCancelled && c.abandonedByHosts():
 		terminal = TerminalStalled
 	}
 	if attempt == c.winner && terminal == TerminalLost {
