@@ -61,7 +61,12 @@ type HostManager struct {
 	// rosterEscrows keeps chain escrows inside retention (current epoch and
 	// the two before it). Unknown ids stay in escrowLookups. peers on each
 	// entry is the unbound GetPayload warm-key decision for that escrow.
-	rosterEscrows map[string]*rosterEscrow
+	rosterEscrows  map[string]*rosterEscrow
+	escrowCreators map[string]creatorHint
+	creatorCutoff  uint64
+	settledEscrows map[string]struct{}
+	ownerReads     atomic.Int32
+	settledOrder   []string
 	// rosterPeerSF collapses concurrent warm-key scans for one escrow and
 	// peer. It is not the session-create group: those keys are escrow ids.
 	rosterPeerSF singleflight.Group
@@ -457,6 +462,9 @@ func (m *HostManager) allowRPCPeer(ctx context.Context, addr string) (bool, erro
 	if !m.attachDoorOpen(escrow.EpochID) {
 		return false, nil
 	}
+	if escrow.CreatorAddress == addr {
+		m.NoteEscrowCreator(escrow)
+	}
 	return true, nil
 }
 
@@ -745,6 +753,7 @@ func (m *HostManager) HandleSettlementFinalized(escrowID string) error {
 	// Negative-cache so a concurrent/next bind does not recoverStoredSession
 	// the just-settled row (getOrCreate also rejects non-active meta).
 	m.rememberResolutionFailure(escrowID, bridge.ErrEscrowSettled, time.Now())
+	m.markEscrowSettled(escrowID)
 
 	if err := m.store.MarkSettled(escrowID); err != nil {
 		if errors.Is(err, storage.ErrSessionNotFound) && !hadSession {
@@ -1582,7 +1591,8 @@ func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
 		}
 		limits := transport.LoadChannelLimitConfig()
 		h := rpcserver.NewPeerAuthHandler(m.verifier, hostAddr, rpcserver.PeerAuthConfig{
-			Allow: m.allowRPCPeer,
+			Allow:     m.allowRPCPeer,
+			ChatOwner: m.chatOwnerVerdict,
 			LiveSession: func(id string) bool {
 				_, ok := m.existingServer(id)
 				return ok

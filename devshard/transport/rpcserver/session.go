@@ -103,7 +103,9 @@ func NewSessionHandler(lookup SessionLookup) *SessionHandler {
 }
 
 func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope], stream *connect.ServerStream[rpcpb.ChatFrame]) (err error) {
-	chatEnvelopeRead(ctx)
+	if err := chatEnvelopeRead(ctx); err != nil {
+		return err
+	}
 	if req == nil || req.Msg == nil {
 		return connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
 	}
@@ -118,7 +120,7 @@ func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.Si
 		return nil
 	})
 	if err != nil {
-		return err
+		return chatCutError(ctx, err)
 	}
 	type inferenceCore interface {
 		ServeInference(context.Context, transport.InferenceCall) error
