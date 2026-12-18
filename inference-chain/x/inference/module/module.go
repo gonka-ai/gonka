@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -200,10 +201,6 @@ func (am AppModule) BeginBlock(ctx context.Context) error {
 				os.Exit(0)
 			}
 		}
-	}
-
-	if err := am.keeper.RetryPayouts(sdkCtx); err != nil {
-		am.LogError("Automatic payout scan failed", types.Settle, "error", err)
 	}
 
 	// Precompute SPRT values for the block
@@ -803,9 +800,12 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	}
 
 	// Settle before collateral AdvanceEpoch so slashing can reach maturing unbonding entries.
-	failedMissRate, settlementErr := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
+	settlement, settlementErr := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
+	if errors.Is(settlementErr, keeper.ErrAlreadySettled) {
+		// Replaying the stage must not unlock another vesting installment.
+		return nil
+	}
 	if settlementErr != nil {
-		failedMissRate = nil
 		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", settlementErr.Error())
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 		sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
@@ -842,9 +842,15 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		}
 	}
 
-	if settlementErr == nil {
-		if payoutErr := am.keeper.DistributeRewards(sdk.UnwrapSDKContext(ctx), effectiveEpoch.Index); payoutErr != nil {
-			am.LogError("Epoch payouts deferred", types.Settle, "epoch", effectiveEpoch.Index, "error", payoutErr)
+	var failedMissRate map[string]struct{}
+	if settlement != nil {
+		failedMissRate = settlement.FailedMissRate
+		if payoutErr := am.keeper.PayRecordedRewards(sdk.UnwrapSDKContext(ctx), settlement.Payouts); payoutErr != nil {
+			am.LogError("Epoch payouts incomplete", types.Settle, "epoch", effectiveEpoch.Index, "error", payoutErr)
+			sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent("epoch_error",
+				sdk.NewAttribute("stage", "reward_distribution"),
+				sdk.NewAttribute("epoch", fmt.Sprint(effectiveEpoch.Index)),
+			))
 		}
 	}
 

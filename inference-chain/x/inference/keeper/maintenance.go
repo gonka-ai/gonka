@@ -279,9 +279,10 @@ func (k Keeper) grantMaintenanceCredit(ctx context.Context, addr sdk.AccAddress,
 	} else if err != nil {
 		return err
 	}
-	if k.maintenanceStateCoversEpoch(ctx, state, epoch) || state.CreditBlocks >= mp.MaintenanceCreditCapBlocks {
+	if k.maintenanceStateCoversEpoch(ctx, state, epoch) {
 		return nil
 	}
+	state.CreditBlocks = min(state.CreditBlocks, mp.MaintenanceCreditCapBlocks)
 	state.CreditBlocks += min(mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks, mp.MaintenanceCreditCapBlocks-state.CreditBlocks)
 	return k.MaintenanceStates.Set(ctx, addr, state)
 }

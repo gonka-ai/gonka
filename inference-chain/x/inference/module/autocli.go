@@ -73,7 +73,7 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "SettleAmountAll",
 					Use:       "list-settle-amount",
-					Short:     "List pending payments by epoch and participant",
+					Short:     "List pending payments by participant and epoch",
 				},
 				{
 					RpcMethod:      "SettleAmount",

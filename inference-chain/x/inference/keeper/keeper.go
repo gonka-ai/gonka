@@ -65,8 +65,7 @@ type (
 		EpochGroupValidationsMap  collections.Map[collections.Pair[uint64, string], types.EpochGroupValidations]
 		EpochGroupValidationEntry collections.KeySet[collections.Triple[uint64, string, string]]
 		PendingPayouts            collections.Map[payoutKey, types.SettleAmount]
-		PayoutsByHost             collections.KeySet[collections.Pair[sdk.AccAddress, uint64]]
-		settlementState           collections.Item[types.SettlementState]
+		LastSettledEpoch          collections.Item[uint64]
 		// Participant-only records written before automatic payouts.
 		SettleAmounts collections.Map[sdk.AccAddress, types.SettleAmount]
 		// TODO(post v0.2.12): remove TopMiners and the key for it after upgrade clears the data
@@ -372,16 +371,12 @@ func NewKeeper(
 		),
 		PendingPayouts: collections.NewMap(
 			sb, types.PendingPayoutPrefix, "pending_payouts",
-			collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey),
+			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
 			codec.CollValue[types.SettleAmount](cdc),
 		),
-		PayoutsByHost: collections.NewKeySet(
-			sb, types.PayoutByHostPrefix, "payouts_by_host",
-			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
-		),
-		settlementState: collections.NewItem(
-			sb, types.SettlementStatePrefix, "settlement_state",
-			codec.CollValue[types.SettlementState](cdc),
+		LastSettledEpoch: collections.NewItem(
+			sb, types.LastSettledEpochPrefix, "last_settled_epoch",
+			collections.Uint64Value,
 		),
 		SettleAmounts: collections.NewMap(
 			sb,

@@ -25,7 +25,7 @@ func CreateUpgradeHandler(
 			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
 		}
 
-		if err := k.MigrateLegacyPayouts(ctx); err != nil {
+		if err := migrateLegacyPayouts(ctx, k); err != nil {
 			return nil, err
 		}
 

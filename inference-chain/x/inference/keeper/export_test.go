@@ -59,8 +59,6 @@ func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, 
 	return k.grantMaintenanceCredit(ctx, addr, epoch)
 }
 
-const PayoutBatchSizeForTest = payoutBatchSize
-
 func (k Keeper) InsertPayoutForTest(ctx sdk.Context, row types.SettleAmount) error {
-	return k.insertPayout(ctx, sdk.MustAccAddressFromBech32(row.Participant), row, row.Participant)
+	return k.InsertPayout(ctx, sdk.MustAccAddressFromBech32(row.Participant), row, row.Participant)
 }

@@ -1,7 +1,6 @@
 package keeper
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,93 +11,27 @@ import (
 	vesting "github.com/productscience/inference/x/streamvesting/types"
 )
 
-const (
-	payoutBatchSize       = 8
-	maxSynchronousPayouts = 999
-)
+const maxSynchronousPayouts = 999
 
-// DistributeRewards runs after the vesting unlock so new schedules cannot
-// release their first installment in the epoch that earned them.
+// PayoutBatch contains only newly recorded debts in settlement order.
+type PayoutBatch []payoutKey
+
+func (batch *PayoutBatch) Add(host sdk.AccAddress, epoch uint64) {
+	// Keep one extra key to report excess without growing the batch further.
+	if len(*batch) <= maxSynchronousPayouts {
+		*batch = append(*batch, collections.Join(host, epoch))
+	}
+}
+
+// PayRecordedRewards runs after vesting unlocks so a new schedule cannot
+// release its first installment in the same epoch.
 //
 // Performance assumes fewer than 1,000 participants and typical 180-epoch
 // schedules. In a local in-memory app with 999 existing schedules, payouts
 // took ~0.4 s at 180 epochs and ~5 s at 3,650. Rebenchmark before raising
 // the limit or extending vesting. Unlocking old schedules costs extra.
-// Any excess or failed payments stay pending for the bounded retry pass.
-func (k Keeper) DistributeRewards(ctx sdk.Context, epoch uint64) error {
-	r := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epoch)
-	keys, err := k.payoutKeys(ctx, r, maxSynchronousPayouts)
-	if err != nil {
-		return err
-	}
-	return k.payBatch(ctx, keys)
-}
-
-// RetryPayouts visits only prior epochs and migrated obligations. Freeze the
-// upper epoch for each pass so new arrivals cannot starve earlier failures.
-func (k Keeper) RetryPayouts(ctx sdk.Context) error {
-	current, ok := k.GetEffectiveEpochIndex(ctx)
-	if !ok || current == 0 {
-		return nil
-	}
-	state, err := k.getSettlementState(ctx)
-	if err != nil {
-		return err
-	}
-	through := current - 1
-	r := new(collections.Range[payoutKey])
-	if len(state.RetryHost) > 0 {
-		through = min(through, state.RetryThrough)
-		r.StartExclusive(collections.Join(state.RetryEpoch, sdk.AccAddress(state.RetryHost)))
-	}
-	r.EndExclusive(collections.PairPrefix[uint64, sdk.AccAddress](through + 1))
-	batch, err := k.payoutKeys(ctx, r, payoutBatchSize)
-	if err != nil {
-		return err
-	}
-	if err := k.payBatch(ctx, batch); err != nil {
-		return err
-	}
-	if len(batch) == payoutBatchSize {
-		last := batch[len(batch)-1]
-		state.RetryThrough = through
-		state.RetryEpoch = last.K1()
-		state.RetryHost = last.K2()
-	} else if len(state.RetryHost) > 0 {
-		state = types.SettlementState{LastSettledEpoch: state.LastSettledEpoch}
-	} else {
-		return nil
-	}
-	return k.settlementState.Set(ctx, state)
-}
-
-func (k Keeper) getSettlementState(ctx context.Context) (types.SettlementState, error) {
-	state, err := k.settlementState.Get(ctx)
-	if errors.Is(err, collections.ErrNotFound) {
-		return types.SettlementState{}, nil
-	}
-	return state, err
-}
-
-// Close the iterator before any writes. Count failed payments against the limit.
-func (k Keeper) payoutKeys(ctx context.Context, r collections.Ranger[payoutKey], limit int) ([]payoutKey, error) {
-	it, err := k.PendingPayouts.Iterate(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	var keys []payoutKey
-	for ; it.Valid() && len(keys) < limit; it.Next() {
-		key, err := it.Key()
-		if err != nil {
-			it.Close()
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	return keys, it.Close()
-}
-
-func (k Keeper) payBatch(ctx sdk.Context, batch []payoutKey) error {
+// Failed or excess payments stay recorded for explicit recovery.
+func (k Keeper) PayRecordedRewards(ctx sdk.Context, batch PayoutBatch) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -107,13 +40,33 @@ func (k Keeper) payBatch(ctx sdk.Context, batch []payoutKey) error {
 		return err
 	}
 	periods := params.TokenomicsParams
-	if periods == nil || periods.WorkVestingPeriod > vesting.MaxVestingEpochs || periods.RewardVestingPeriod > vesting.MaxVestingEpochs {
+	if periods == nil {
 		return fmt.Errorf("invalid payout vesting periods")
 	}
-	for _, key := range batch {
-		if err := k.paySettlement(ctx, key, periods); err != nil {
-			k.LogError("Payment deferred", types.Settle, "participant", key.K2(), "epoch", key.K1(), "error", err)
+	for i, key := range batch {
+		if i == maxSynchronousPayouts {
+			return fmt.Errorf("payout limit reached, unprocessed rewards remain pending")
 		}
+		if err := k.paySettlement(ctx, key, periods); err != nil {
+			k.LogError("Reward payment failed", types.Settle, "participant", key.K1().String(), "epoch", key.K2(), "error", err)
+			ctx.EventManager().EmitEvent(sdk.NewEvent("reward_payment_failed",
+				sdk.NewAttribute("participant", key.K1().String()),
+				sdk.NewAttribute("epoch", fmt.Sprint(key.K2())),
+			))
+		}
+	}
+	return nil
+}
+
+// Check the final recipient before funding vesting. The bank would otherwise
+// detect a blocked recipient only when the first installment unlocks.
+func (k Keeper) validatePayoutRecipient(address string) error {
+	recipient, err := sdk.AccAddressFromBech32(address)
+	if err != nil {
+		return err
+	}
+	if k.BankView.BlockedAddr(recipient) {
+		return fmt.Errorf("blocked recipient")
 	}
 	return nil
 }
@@ -124,11 +77,18 @@ func (k Keeper) paySettlement(ctx sdk.Context, key payoutKey, periods *types.Tok
 	if err != nil {
 		return err
 	}
-	if row.EpochIndex != key.K1() || row.Participant != key.K2().String() {
+	if row.EpochIndex != key.K2() || row.Participant != key.K1().String() {
 		return fmt.Errorf("payment key mismatch")
 	}
 	if row.Recipient == "" {
 		return fmt.Errorf("recipient history unavailable")
+	}
+	if err := k.validatePayoutRecipient(row.Recipient); err != nil {
+		return err
+	}
+	if (row.WorkCoins > 0 && periods.WorkVestingPeriod > vesting.MaxVestingEpochs) ||
+		(row.RewardCoins > 0 && periods.RewardVestingPeriod > vesting.MaxVestingEpochs) {
+		return fmt.Errorf("invalid payout vesting period")
 	}
 	if row.WorkCoins > math.MaxInt64 || row.RewardCoins > math.MaxInt64 {
 		return fmt.Errorf("payment exceeds int64")
@@ -145,20 +105,16 @@ func (k Keeper) paySettlement(ctx sdk.Context, key payoutKey, periods *types.Tok
 			return err
 		}
 	}
-	hostKey := collections.Join(key.K2(), key.K1())
-	summary, err := k.EpochPerformanceSummaries.Get(cache, hostKey)
+	summary, err := k.EpochPerformanceSummaries.Get(cache, key)
 	if err == nil {
 		if summary.Claimed {
 			return fmt.Errorf("payment already recorded")
 		}
 		summary.Claimed = true
-		if err := k.EpochPerformanceSummaries.Set(cache, hostKey, summary); err != nil {
+		if err := k.EpochPerformanceSummaries.Set(cache, key, summary); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, collections.ErrNotFound) {
-		return err
-	}
-	if err := k.PayoutsByHost.Remove(cache, hostKey); err != nil {
 		return err
 	}
 	if err := k.PendingPayouts.Remove(cache, key); err != nil {

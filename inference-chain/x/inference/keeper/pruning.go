@@ -55,7 +55,8 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 	if err != nil {
 		return err
 	}
-	if err := k.GetClaimRecipientPruner(params).Prune(ctx, k, currentEpochIndex); err != nil {
+	err = k.GetClaimRecipientPruner(params).Prune(ctx, k, currentEpochIndex)
+	if err != nil {
 		return err
 	}
 	return k.PruneConfirmationPoC(ctx, currentEpochIndex)

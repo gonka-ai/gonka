@@ -16,7 +16,7 @@ func (k Keeper) SettleAmountAll(ctx context.Context, req *types.QueryAllSettleAm
 	}
 
 	// Historical heights before the upgrade use participant-only keys.
-	migrated, err := k.settlementState.Has(ctx)
+	migrated, err := k.LastSettledEpoch.Has(ctx)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
