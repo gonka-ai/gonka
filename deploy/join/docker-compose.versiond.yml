@@ -23,7 +23,7 @@
 
 x-versiond: &versiond
   image: >-
-    ${VERSIOND_IMAGE:-ghcr.io/product-science/versiond:0.2.16}
+    ${VERSIOND_IMAGE:-ghcr.io/gonka-ai/versiond:0.2.17}
   environment:
     - VERSIOND_ORACLE_URL=http://api:9100/versions
     - VERSIOND_BINARY_NAME=devshardd
@@ -44,6 +44,8 @@ x-versiond: &versiond
     - KEYRING_BACKEND=${KEYRING_BACKEND:-file}
     - KEYRING_PASSWORD=${KEYRING_PASSWORD}
     - KEYRING_DIR=/root/.inference
+    - DEVSHARD_TAPE_VALIDATION=${DEVSHARD_TAPE_VALIDATION:-}
+    - DEVSHARD_TAPE_MODELS=${DEVSHARD_TAPE_MODELS:-}
     - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}
     - OTEL_ENDPOINT=${OTEL_ENDPOINT:-}
     - OTEL_HEADERS=${OTEL_HEADERS:-}
@@ -167,6 +169,7 @@ services:
   proxy:
     environment:
       - VERSIOND_ROUTER_POOL_HOST=${VERSIOND_ROUTER_POOL_HOST:-versiond-router-fleet}
+      # JSON and peer RPC (HTTP/2) both go to this router port.
       - VERSIOND_ROUTER_PORT=8080
       - VERSIOND_ROUTER_ADMIN_PORT=8404
       - VERSIOND_ROUTER_FLEET_CAPACITY=${VERSIOND_ROUTER_FLEET_CAPACITY:-16}

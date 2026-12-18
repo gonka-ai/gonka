@@ -81,6 +81,25 @@
         ]
       }
     },
+    "circuit": {
+      "disabled_type_urls": [
+        "/cosmos.group.v1.MsgExec",
+        "/cosmos.group.v1.MsgSubmitProposal",
+        "/cosmos.group.v1.MsgVote"
+      ]
+    },
+    "interchainaccounts": {
+      "host_genesis_state": {
+        "params": {
+          "host_enabled": true,
+          "allow_messages": [
+            "/cosmos.bank.v1beta1.MsgSend",
+            "/ibc.applications.transfer.v1.MsgTransfer",
+            "/cosmwasm.wasm.v1.MsgExecuteContract"
+          ]
+        }
+      }
+    },
     "restrictions": {
       "params": {
         "restriction_end_block": "0"
@@ -250,7 +269,7 @@
           "min_gas_price_ngonka": "0",
           "base_validation_gas": "500000",
           "gas_per_poc_count": "100",
-          "enabled_fee_groups": ["epoch", "cosmos"],
+          "enabled_fee_groups": ["epoch", "cosmos", "wasm", "ibc", "onboarding", "devshard", "vesting"],
           "groups": [
             {
               "name": "epoch",
@@ -271,10 +290,46 @@
                 {
                   "type_url": "/inference.inference.MsgSubmitHardwareDiff",
                   "stored_bytes": { "gas_per_unit": "100", "unit": "kb" }
+                },
+                {
+                  "type_url": "/inference.inference.MsgPoCV2StoreCommit",
+                  "static": { "gas": "100000" }
                 }
               ]
             },
-            { "name": "cosmos", "min_gas_price": "1" }
+            { "name": "cosmos", "min_gas_price": "1" },
+            { "name": "wasm", "min_gas_price": "1000", "max_gas": "10000000" },
+            { "name": "ibc", "min_gas_price": "1000", "max_gas": "10000000" },
+            {
+              "name": "onboarding",
+              "min_gas_price": "1",
+              "msgs": [
+                {
+                  "type_url": "/inference.inference.MsgSubmitNewParticipant",
+                  "static": { "gas": "500000" }
+                }
+              ]
+            },
+            { "name": "devshard", "min_gas_price": "1" },
+            {
+              "name": "vesting",
+              "min_gas_price": "100",
+              "max_gas": "4000000",
+              "msgs": [
+                {
+                  "type_url": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+                  "msg_bytes": { "gas_per_unit": "1000" }
+                },
+                {
+                  "type_url": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+                  "msg_bytes": { "gas_per_unit": "1000" }
+                },
+                {
+                  "type_url": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+                  "msg_bytes": { "gas_per_unit": "1000" }
+                }
+              ]
+            }
           ]
         },
         "devshard_escrow_params": {

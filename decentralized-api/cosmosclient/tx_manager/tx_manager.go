@@ -55,9 +55,11 @@ const (
 
 	maxBlockTimeDrift = 120 * time.Second
 
-	// BatchGasLimit is the gas limit for batch transactions.
-	// Must not exceed NetworkDutyFeeBypassDecorator.GasCap so that fee-exempt
-	// duty transactions are not rejected by the gas cap check.
+	// BatchGasLimit is the maximum gas one transaction may declare.
+	// DAPI puts several messages in that one transaction. This is not a
+	// per-message cap and not the block gas limit. It must not exceed
+	// NetworkDutyFeeBypassDecorator.GasCap so a fee-exempt duty transaction
+	// is not rejected by the duty gas cap.
 	BatchGasLimit = 1_000_000_000
 )
 
@@ -98,7 +100,7 @@ type TxManager interface {
 	SimulateMsgs(msgs []sdk.Msg) (uint64, error)
 	SetStoreCommitIntrinsic(gas uint64, calibratedEntries uint)
 	ClearStoreCommitIntrinsic()
-	StoreCommitRawLeaf() (rate, base uint64, loaded bool)
+	StoreCommitRawLeaf() (rate, base, gasPerNew uint64, loaded bool)
 }
 
 type blockTimeTracker struct {
@@ -867,9 +869,9 @@ func (m *manager) ClearStoreCommitIntrinsic() {
 	}
 }
 
-func (m *manager) StoreCommitRawLeaf() (rate, base uint64, loaded bool) {
+func (m *manager) StoreCommitRawLeaf() (rate, base, gasPerNew uint64, loaded bool) {
 	if m.feeTree == nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	return m.feeTree.RawStoreCommitLeaf()
 }
@@ -946,6 +948,28 @@ func (m *manager) broadcastMessagesAtAttemptWithOpts(id string, attempt int, msg
 				"tx_gas_multiplier", m.txGasMultiplier)
 		}
 	}
+	if isBlsDkgSimGas(msgs) {
+		used, simErr := m.simulateMsgsGas(factory, finalMsgs, price)
+		if simErr != nil || used == 0 {
+			if simErr == nil {
+				simErr = errors.New("BLS simulate returned zero gas")
+			}
+			logging.Error("BLS gas simulate failed", types.Messages,
+				"tx_id", id, "error", simErr, "attempt", attempt)
+			return nil, time.Time{}, fmt.Errorf("BLS gas simulate failed: %w", simErr)
+		}
+		gasWanted = gasWantedFromSimulate(0, used, m.txGasMultiplier)
+		for i := 0; i < attempt; i++ {
+			gasWanted = uint64(float64(gasWanted) * gasRetryMultiplier)
+			if gasWanted > BatchGasLimit {
+				gasWanted = BatchGasLimit
+				break
+			}
+		}
+		logging.Debug("BLS gas from simulate", types.Messages,
+			"tx_id", id, "simulated", used, "gasWanted", gasWanted,
+			"attempt", attempt, "tx_gas_multiplier", m.txGasMultiplier)
+	}
 	txBytes, timestamp, err := m.getSignedBytes(id, unsignedTx, factory, gasWanted, msgs, opts.TimeoutHeight)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -977,6 +1001,9 @@ const (
 	feeGrantHint = "Fee-grant from cold to warm key is missing or expired. Run " +
 		"'inferenced tx inference grant-ml-ops-permissions <cold-key> <warm-address> --from <cold-key>' " +
 		"to refresh the authz grants AND the feegrant allowance in one transaction."
+	feeGrantSpentHint = "Fee-grant from cold to warm key cannot cover this fee (spend limit used up). Run " +
+		"'inferenced tx inference grant-ml-ops-permissions <cold-key> <warm-address> --from <cold-key>' " +
+		"to refresh the feegrant allowance."
 	insufficientFeeHint = "Transaction fees are below an enabled fee-group price. Inspect " +
 		"FeeParams.enabled_fee_groups, the matching groups[].min_gas_price, DAPI fee-tree refresh, " +
 		"and the cold-to-warm feegrant balance/expiration. Global min_gas_price_ngonka stays 0 and " +
@@ -1000,6 +1027,9 @@ func feeRelatedHints(rawLog string) []string {
 	var hints []string
 	if containsAny(rawLog, "fee-grant not found", "fee allowance", "feegrant: not found") {
 		hints = append(hints, feeGrantHint)
+	}
+	if containsAny(rawLog, "fee limit exceeded") {
+		hints = append(hints, feeGrantSpentHint)
 	}
 	if containsAny(rawLog, "insufficient fee", "insufficient fees") {
 		hints = append(hints, insufficientFeeHint)
@@ -1244,6 +1274,8 @@ func (m *manager) getSignedBytes(id string, unsignedTx client.TxBuilder, factory
 	// HardwareDiff additionally simulates on attempt 0; a working sim is
 	// padded by txGasMultiplier (default 1.5×) and is not raised
 	// back to the static 550k floor.
+	// The four BLS DKG messages are sized only from Simulate. A failed
+	// simulation does not fall back to a static ceiling.
 	// StoreCommit sizes from the once-per-stage dummy Simulate cached on
 	// the fee tree (fallback: static formula).
 	price := m.minGasPriceNgonka
