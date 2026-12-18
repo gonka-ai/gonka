@@ -2,10 +2,8 @@ package keeper
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
-	"cosmossdk.io/collections"
 	"cosmossdk.io/log"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
@@ -177,12 +175,12 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64) (
 		return nil, nil
 	}
 
-	last, err := k.lastSettled.Get(ctx)
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+	state, err := k.getSettlementState(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if currentEpochIndex <= last {
-		return nil, fmt.Errorf("epoch %d already settled through %d", currentEpochIndex, last)
+	if currentEpochIndex <= state.LastSettledEpoch {
+		return nil, fmt.Errorf("epoch %d already settled through %d", currentEpochIndex, state.LastSettledEpoch)
 	}
 
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
@@ -319,7 +317,8 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64) (
 		}
 	}
 
-	if err := k.lastSettled.Set(cacheCtx, currentEpochIndex); err != nil {
+	state.LastSettledEpoch = currentEpochIndex
+	if err := k.settlementState.Set(cacheCtx, state); err != nil {
 		return nil, err
 	}
 	writeFn()

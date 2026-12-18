@@ -2,7 +2,6 @@ package keeper
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"cosmossdk.io/collections"
@@ -19,21 +18,19 @@ func (k Keeper) GetSettleAmount(ctx context.Context, participant string) (types.
 	if err != nil {
 		return types.SettleAmount{}, false
 	}
-	legacy, legacyErr := k.SettleAmounts.Get(ctx, addr)
 	it, err := k.PayoutsByHost.Iterate(ctx, collections.NewPrefixedPairRange[sdk.AccAddress, uint64](addr))
 	if err != nil {
 		return types.SettleAmount{}, false
 	}
 	defer it.Close()
 	if !it.Valid() {
-		return legacy, legacyErr == nil
+		// Historical queries before the upgrade use the participant-only key.
+		row, err := k.SettleAmounts.Get(ctx, addr)
+		return row, err == nil
 	}
 	key, err := it.Key()
 	if err != nil {
 		return types.SettleAmount{}, false
-	}
-	if legacyErr == nil && legacy.EpochIndex <= key.K2() {
-		return legacy, true
 	}
 	row, err := k.PendingPayouts.Get(ctx, collections.Join(key.K2(), addr))
 	return row, err == nil
@@ -44,19 +41,7 @@ func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount) error {
 	if err != nil {
 		return err
 	}
-	legacy, err := k.SettleAmounts.Get(ctx, addr)
-	if err == nil && legacy.EpochIndex == row.EpochIndex {
-		return fmt.Errorf("existing legacy payment for %s", row.Participant)
-	}
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
-	}
-	recipient, err := k.ResolveClaimRecipientAddress(ctx, row.Participant, row.EpochIndex)
-	if err != nil {
-		return err
-	}
-	row.Recipient = recipient.String()
-	if err := k.insertPayout(ctx, addr, row); err != nil {
+	if err := k.insertPayout(ctx, addr, row, row.Participant); err != nil {
 		return err
 	}
 	k.SafeLogSubAccountTransaction(ctx, types.ModuleName, row.Participant, types.SettleSubAccount, row.GetTotalCoins(), "awaiting payment")
@@ -66,7 +51,7 @@ func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount) error {
 
 // Called inside the settlement or migration cache. Snapshot the recipient
 // before overrides are pruned. Earn maintenance credit once, independent of retries.
-func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.SettleAmount) error {
+func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.SettleAmount, defaultRecipient string) error {
 	if row.Participant != addr.String() {
 		return fmt.Errorf("invalid settlement for %s", addr)
 	}
@@ -78,6 +63,14 @@ func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.Set
 	if exists {
 		return fmt.Errorf("duplicate payment for %s epoch %d", addr, row.EpochIndex)
 	}
+	recipient, override, err := k.GetClaimRecipientForEpoch(ctx, addr, row.EpochIndex)
+	if err != nil {
+		return err
+	}
+	if !override {
+		recipient = defaultRecipient
+	}
+	row.Recipient = recipient
 	if err := k.grantMaintenanceCredit(ctx, addr, row.EpochIndex); err != nil {
 		return err
 	}

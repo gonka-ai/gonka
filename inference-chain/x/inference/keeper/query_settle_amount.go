@@ -15,21 +15,13 @@ func (k Keeper) SettleAmountAll(ctx context.Context, req *types.QueryAllSettleAm
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
 
-	legacy, err := payoutKeys(ctx, k.SettleAmounts, nil, 1)
+	// Historical heights before the upgrade use participant-only keys.
+	migrated, err := k.settlementState.Has(ctx)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	if len(legacy) == 0 {
+	if migrated {
 		return settlementPage(ctx, k.PendingPayouts, req.Pagination)
-	}
-	// Preserve the original pagination keys at historical heights. A mixed
-	// page would silently omit debts from one store during migration.
-	pending, err := payoutKeys(ctx, k.PendingPayouts, nil, 1)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	if len(pending) != 0 {
-		return nil, status.Error(codes.Unavailable, "settlement migration in progress, query by participant")
 	}
 	return settlementPage(ctx, k.SettleAmounts, req.Pagination)
 }

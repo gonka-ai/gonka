@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"cosmossdk.io/collections"
-	collcodec "cosmossdk.io/collections/codec"
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
@@ -67,9 +66,7 @@ type (
 		EpochGroupValidationEntry collections.KeySet[collections.Triple[uint64, string, string]]
 		PendingPayouts            collections.Map[payoutKey, types.SettleAmount]
 		PayoutsByHost             collections.KeySet[collections.Pair[sdk.AccAddress, uint64]]
-		payoutCursor              collections.Item[collections.Triple[uint64, uint64, sdk.AccAddress]]
-		legacyPayoutCursor        collections.Item[collections.Pair[int64, []byte]]
-		lastSettled               collections.Item[uint64]
+		settlementState           collections.Item[types.SettlementState]
 		// Participant-only records written before automatic payouts.
 		SettleAmounts collections.Map[sdk.AccAddress, types.SettleAmount]
 		// TODO(post v0.2.12): remove TopMiners and the key for it after upgrade clears the data
@@ -373,11 +370,19 @@ func NewKeeper(
 			"epoch_group_validation_entry",
 			collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey),
 		),
-		PendingPayouts:     collections.NewMap(sb, types.PendingPayoutPrefix, "pending_payouts", collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey), codec.CollValue[types.SettleAmount](cdc)),
-		PayoutsByHost:      collections.NewKeySet(sb, types.PayoutByHostPrefix, "payouts_by_host", collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key)),
-		payoutCursor:       collections.NewItem(sb, types.PayoutCursorPrefix, "payout_cursor", collcodec.KeyToValueCodec(collections.TripleKeyCodec(collections.Uint64Key, collections.Uint64Key, sdk.AccAddressKey))),
-		legacyPayoutCursor: collections.NewItem(sb, types.LegacyPayoutCursorPrefix, "legacy_payout_cursor", collcodec.KeyToValueCodec(collections.PairKeyCodec(collections.Int64Key, collections.BytesKey))),
-		lastSettled:        collections.NewItem(sb, types.LastSettledPrefix, "last_settled", collections.Uint64Value),
+		PendingPayouts: collections.NewMap(
+			sb, types.PendingPayoutPrefix, "pending_payouts",
+			collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey),
+			codec.CollValue[types.SettleAmount](cdc),
+		),
+		PayoutsByHost: collections.NewKeySet(
+			sb, types.PayoutByHostPrefix, "payouts_by_host",
+			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
+		),
+		settlementState: collections.NewItem(
+			sb, types.SettlementStatePrefix, "settlement_state",
+			codec.CollValue[types.SettlementState](cdc),
+		),
 		SettleAmounts: collections.NewMap(
 			sb,
 			types.SettleAmountPrefix,

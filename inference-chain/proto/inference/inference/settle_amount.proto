@@ -8,8 +8,14 @@ message SettleAmount {
   uint64 reward_coins = 2;
   uint64 work_coins = 3;
   uint64 epoch_index = 4;
-  // Retired claim fields in existing on-chain settlement records.
   reserved 5, 6;
   string recipient = 7;
 }
 
+message SettlementState {
+  uint64 last_settled_epoch = 1;
+  // Freeze the upper bound until the retry pass reaches its end.
+  uint64 retry_through = 2;
+  uint64 retry_epoch = 3;
+  bytes retry_host = 4;
+}

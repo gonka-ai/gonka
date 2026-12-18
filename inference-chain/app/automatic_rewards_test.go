@@ -4,9 +4,11 @@ import (
 	"testing"
 	"time"
 
+	upgradetypes "cosmossdk.io/x/upgrade/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
+	"github.com/productscience/inference/app/upgrades/v0_2_18"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -61,6 +63,12 @@ func TestLegacyRewardsPaidOnce(t *testing.T) {
 	require.NoError(t, app.BankKeeper.MintCoins(ctx, types.ModuleName, coins))
 	balance := func() int64 { return app.BankKeeper.GetBalance(ctx, f.grantee, types.BaseCoin).Amount.Int64() }
 	before := balance()
+	require.True(t, app.UpgradeKeeper.HasHandler(v0_2_18.UpgradeName))
+	require.NoError(t, app.UpgradeKeeper.SetModuleVersionMap(ctx, app.ModuleManager.GetVersionMap()))
+	require.NoError(t, app.UpgradeKeeper.ApplyUpgrade(ctx, upgradetypes.Plan{Name: v0_2_18.UpgradeName, Height: ctx.BlockHeight()}))
+	legacy, err := k.SettleAmounts.Has(ctx, f.granter)
+	require.NoError(t, err)
+	require.False(t, legacy)
 	require.NoError(t, k.RetryPayouts(ctx))
 	require.Equal(t, before, balance())
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))

@@ -27,7 +27,7 @@ const (
 // Any excess or failed payments stay pending for the bounded retry pass.
 func (k Keeper) DistributeRewards(ctx sdk.Context, epoch uint64) error {
 	r := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epoch)
-	keys, err := payoutKeys(ctx, k.PendingPayouts, r, maxSynchronousPayouts)
+	keys, err := k.payoutKeys(ctx, r, maxSynchronousPayouts)
 	if err != nil {
 		return err
 	}
@@ -41,20 +41,18 @@ func (k Keeper) RetryPayouts(ctx sdk.Context) error {
 	if !ok || current == 0 {
 		return nil
 	}
-	if err := k.migratePayouts(ctx, current); err != nil {
-		k.LogError("Legacy payout migration failed", types.Settle, "error", err)
+	state, err := k.getSettlementState(ctx)
+	if err != nil {
+		return err
 	}
 	through := current - 1
 	r := new(collections.Range[payoutKey])
-	cursor, err := k.payoutCursor.Get(ctx)
-	if err == nil {
-		through = min(through, cursor.K1())
-		r.StartExclusive(collections.Join(cursor.K2(), cursor.K3()))
-	} else if !errors.Is(err, collections.ErrNotFound) {
-		return err
+	if len(state.RetryHost) > 0 {
+		through = min(through, state.RetryThrough)
+		r.StartExclusive(collections.Join(state.RetryEpoch, sdk.AccAddress(state.RetryHost)))
 	}
 	r.EndExclusive(collections.PairPrefix[uint64, sdk.AccAddress](through + 1))
-	batch, err := payoutKeys(ctx, k.PendingPayouts, r, payoutBatchSize)
+	batch, err := k.payoutKeys(ctx, r, payoutBatchSize)
 	if err != nil {
 		return err
 	}
@@ -63,21 +61,32 @@ func (k Keeper) RetryPayouts(ctx sdk.Context) error {
 	}
 	if len(batch) == payoutBatchSize {
 		last := batch[len(batch)-1]
-		return k.payoutCursor.Set(ctx, collections.Join3(through, last.K1(), last.K2()))
+		state.RetryThrough = through
+		state.RetryEpoch = last.K1()
+		state.RetryHost = last.K2()
+	} else if len(state.RetryHost) > 0 {
+		state = types.SettlementState{LastSettledEpoch: state.LastSettledEpoch}
+	} else {
+		return nil
 	}
-	if cursor.K3() != nil {
-		return k.payoutCursor.Remove(ctx)
+	return k.settlementState.Set(ctx, state)
+}
+
+func (k Keeper) getSettlementState(ctx context.Context) (types.SettlementState, error) {
+	state, err := k.settlementState.Get(ctx)
+	if errors.Is(err, collections.ErrNotFound) {
+		return types.SettlementState{}, nil
 	}
-	return nil
+	return state, err
 }
 
 // Close the iterator before any writes. Count failed payments against the limit.
-func payoutKeys[K any](ctx context.Context, rows collections.Map[K, types.SettleAmount], r collections.Ranger[K], limit int) ([]K, error) {
-	it, err := rows.Iterate(ctx, r)
+func (k Keeper) payoutKeys(ctx context.Context, r collections.Ranger[payoutKey], limit int) ([]payoutKey, error) {
+	it, err := k.PendingPayouts.Iterate(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	var keys []K
+	var keys []payoutKey
 	for ; it.Valid() && len(keys) < limit; it.Next() {
 		key, err := it.Key()
 		if err != nil {
@@ -87,81 +96,6 @@ func payoutKeys[K any](ctx context.Context, rows collections.Map[K, types.Settle
 		keys = append(keys, key)
 	}
 	return keys, it.Close()
-}
-
-// Drain the frozen participant-only store incrementally. Moving a row never
-// mints coins, resets balances or books settlement a second time.
-func (k Keeper) migratePayouts(ctx sdk.Context, current uint64) error {
-	r := new(collections.Range[sdk.AccAddress])
-	cursor, err := k.legacyPayoutCursor.Get(ctx)
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
-	}
-	first := errors.Is(err, collections.ErrNotFound)
-	if len(cursor.K2()) > 0 {
-		r.StartExclusive(cursor.K2())
-	}
-	batch, err := payoutKeys(ctx, k.SettleAmounts, r, payoutBatchSize)
-	if err != nil {
-		return err
-	}
-	if len(batch) == 0 && len(cursor.K2()) == 0 {
-		return nil
-	}
-	// Only history pruned before activation is ambiguous. During migration
-	// the pruner saves any override directly on the legacy row.
-	prunedThrough := cursor.K1()
-	if first {
-		pruning, err := k.PruningState.Get(ctx)
-		if err != nil && !errors.Is(err, collections.ErrNotFound) {
-			return err
-		}
-		// The old pruner could delete a page before advancing its watermark.
-		// Freeze the entire potentially pruned range at activation.
-		if current > math.MaxInt64 {
-			return fmt.Errorf("invalid activation epoch %d", current)
-		}
-		prunedThrough = max(pruning.ClaimRecipientsPrunedEpoch, int64(current)-int64(ClaimRecipientPruningThreshold))
-	}
-	for _, addr := range batch {
-		if err := k.migratePayout(ctx, addr, prunedThrough); err != nil {
-			k.LogError("Legacy payment deferred", types.Settle, "participant", addr, "error", err)
-		}
-	}
-	var after []byte
-	if len(batch) == payoutBatchSize {
-		after = batch[len(batch)-1]
-	}
-	return k.legacyPayoutCursor.Set(ctx, collections.Join(prunedThrough, after))
-}
-
-func (k Keeper) migratePayout(ctx sdk.Context, addr sdk.AccAddress, prunedThrough int64) error {
-	row, err := k.SettleAmounts.Get(ctx, addr)
-	if err != nil {
-		return err
-	}
-	if row.Recipient == "" {
-		recipient, found, err := k.GetClaimRecipientForEpoch(ctx, addr, row.EpochIndex)
-		if err != nil {
-			return err
-		}
-		if found {
-			row.Recipient = recipient
-		} else if prunedThrough <= 0 || row.EpochIndex > uint64(prunedThrough) {
-			row.Recipient = addr.String()
-		}
-		// An empty recipient identifies a debt with ambiguous pre-upgrade
-		// routing. Keep it visible and unpaid until reconciled.
-	}
-	cache, commit := ctx.CacheContext()
-	if err := k.insertPayout(cache, addr, row); err != nil {
-		return err
-	}
-	if err := k.SettleAmounts.Remove(cache, addr); err != nil {
-		return err
-	}
-	commit()
-	return nil
 }
 
 func (k Keeper) payBatch(ctx sdk.Context, batch []payoutKey) error {
@@ -206,8 +140,10 @@ func (k Keeper) paySettlement(ctx sdk.Context, key payoutKey, periods *types.Tok
 	if err := k.PayParticipantFromModule(cache, row.Recipient, int64(row.RewardCoins), types.ModuleName, "reward_coins:"+row.Participant, &periods.RewardVestingPeriod); err != nil {
 		return err
 	}
-	if err := k.AddTokenomicsData(cache, &types.TokenomicsData{TotalFees: row.WorkCoins}); err != nil {
-		return err
+	if row.WorkCoins > 0 {
+		if err := k.AddTokenomicsData(cache, &types.TokenomicsData{TotalFees: row.WorkCoins}); err != nil {
+			return err
+		}
 	}
 	hostKey := collections.Join(key.K2(), key.K1())
 	summary, err := k.EpochPerformanceSummaries.Get(cache, hostKey)

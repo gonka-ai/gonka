@@ -2,9 +2,11 @@ package keeper_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -18,6 +20,8 @@ import (
 )
 
 func createNSettleAmount(t *testing.T, k keeper.Keeper, ctx context.Context, n int) []types.SettleAmount {
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 1))
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
 	items := make([]types.SettleAmount, n)
 	for i := range items {
 		addr := sample.AccAddress()
@@ -36,7 +40,7 @@ func TestAutomaticPayoutRetryAcrossEpochs(t *testing.T) {
 	old := types.SettleAmount{Participant: host.String(), EpochIndex: 1, WorkCoins: 10, RewardCoins: 5}
 	require.NoError(t, k.SettleAmounts.Set(ctx, host, old))
 	require.NoError(t, k.SetEpochPerformanceSummary(ctx, types.EpochPerformanceSummary{EpochIndex: 1, ParticipantId: host.String()}))
-	require.NoError(t, k.RetryPayouts(ctx))
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
 	_, err := k.SettleAmounts.Get(ctx, host)
 	require.ErrorIs(t, err, collections.ErrNotFound)
 	require.Error(t, k.InsertPayoutForTest(ctx, old))
@@ -78,6 +82,8 @@ func TestAutomaticPayoutRetryAcrossEpochs(t *testing.T) {
 func TestAutomaticPayoutBoundedScan(t *testing.T) {
 	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
 	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
 	const n = keeper.PayoutBatchSizeForTest
 	for epoch := uint64(1); epoch <= n; epoch++ {
 		require.NoError(t, k.InsertPayoutForTest(ctx, types.SettleAmount{Participant: host.String(), EpochIndex: epoch, WorkCoins: math.MaxUint64}))
@@ -99,6 +105,9 @@ func TestAutomaticPayoutBoundedScan(t *testing.T) {
 	ok, err := k.PendingPayouts.Has(ctx, collections.Join(uint64(n+1), host))
 	require.NoError(t, err)
 	require.False(t, ok)
+	// Clearing the retry cursor must preserve the settlement watermark.
+	_, err = k.SettleAccounts(ctx, 1)
+	require.ErrorContains(t, err, "already settled")
 }
 
 func TestSynchronousPayoutUsesCurrentVesting(t *testing.T) {
@@ -133,6 +142,7 @@ func TestLegacyPayoutRetainsPrunedRecipient(t *testing.T) {
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 10))
 	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, 1, recipient.String()))
 	require.NoError(t, k.SettleAmounts.Set(ctx, host, types.SettleAmount{Participant: host.String(), EpochIndex: 1, WorkCoins: 10}))
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
 	pruner := k.GetClaimRecipientPruner(types.DefaultParams())
 	count, err := pruner.PruneEpoch(ctx, 1, 1)
 	require.NoError(t, err)
@@ -144,26 +154,48 @@ func TestLegacyPayoutRetainsPrunedRecipient(t *testing.T) {
 	require.False(t, found)
 }
 
-func TestLegacyMigrationBoundAndPruningDuringPass(t *testing.T) {
-	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
-	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
-	const n = keeper.PayoutBatchSizeForTest
-	for i := 0; i <= n; i++ {
-		addr := sdk.MustAccAddressFromBech32(sample.AccAddress())
-		require.NoError(t, k.SettleAmounts.Set(ctx, addr, types.SettleAmount{Participant: addr.String(), EpochIndex: 1, RewardCoins: 9}))
+func TestMigrateLegacyPayouts(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 10))
+	const n = 999
+	for i := 1; i <= n; i++ {
+		addr := make(sdk.AccAddress, 20)
+		binary.BigEndian.PutUint64(addr[12:], uint64(i))
+		require.NoError(t, k.SettleAmounts.Set(ctx, addr, types.SettleAmount{Participant: addr.String(), EpochIndex: 9, RewardCoins: uint64(i)}))
 	}
-	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Any()).Times(n + 1)
-	require.NoError(t, k.RetryPayouts(ctx))
-	legacy, err := k.SettleAmounts.Iterate(ctx, nil)
+	// A failure on the final key must roll back all preceding rows.
+	bad := make(sdk.AccAddress, 20)
+	binary.BigEndian.PutUint64(bad[12:], n+1)
+	require.NoError(t, k.SettleAmounts.Set(ctx, bad, types.SettleAmount{Participant: testutil.Creator, EpochIndex: 9}))
+	require.ErrorContains(t, k.MigrateLegacyPayouts(ctx), "invalid settlement")
+	first := make(sdk.AccAddress, 20)
+	first[19] = 1
+	legacy, err := k.SettleAmounts.Has(ctx, first)
 	require.NoError(t, err)
-	remaining, err := legacy.Keys()
+	require.True(t, legacy)
+	moved, err := k.PendingPayouts.Has(ctx, collections.Join(uint64(9), first))
 	require.NoError(t, err)
-	require.Len(t, remaining, 1)
-	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{ClaimRecipientsPrunedEpoch: 1}))
-	require.NoError(t, k.RetryPayouts(ctx))
-	require.NoError(t, k.RetryPayouts(ctx))
-	_, found := k.GetSettleAmount(ctx, remaining[0].String())
-	require.False(t, found)
+	require.False(t, moved)
+	require.NoError(t, k.SettleAmounts.Remove(ctx, bad))
+	start := time.Now()
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
+	t.Logf("migrated %d rows in %s", n, time.Since(start))
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
+	it, err := k.SettleAmounts.Iterate(ctx, nil)
+	require.NoError(t, err)
+	require.False(t, it.Valid())
+	require.NoError(t, it.Close())
+	pending, err := k.PendingPayouts.Iterate(ctx, nil)
+	require.NoError(t, err)
+	rows, err := pending.Values()
+	require.NoError(t, err)
+	require.Len(t, rows, n)
+	for i, row := range rows {
+		require.Equal(t, row.Participant, row.Recipient)
+		require.Equal(t, uint64(i+1), row.RewardCoins)
+	}
+	_, err = k.SettleAccounts(ctx, 9)
+	require.ErrorContains(t, err, "already settled")
 }
 
 func TestSynchronousPayoutIsolatesFailureAndCreditsOnce(t *testing.T) {
@@ -240,10 +272,7 @@ func TestLegacyPayoutAmbiguousRouting(t *testing.T) {
 	legacy, err := k.SettleAmountAll(ctx, &types.QueryAllSettleAmountRequest{})
 	require.NoError(t, err)
 	require.Len(t, legacy.SettleAmount, 2)
-	mixed, _ := ctx.CacheContext()
-	require.NoError(t, k.InsertPayoutForTest(mixed, types.SettleAmount{Participant: host.String(), EpochIndex: 6, WorkCoins: 1}))
-	_, err = k.SettleAmountAll(mixed, &types.QueryAllSettleAmountRequest{})
-	require.ErrorContains(t, err, "migration in progress")
+	require.NoError(t, k.MigrateLegacyPayouts(ctx))
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, host, gomock.Any(), "work_coins:"+other.String())
 	require.NoError(t, k.RetryPayouts(ctx))
 	require.NoError(t, k.RetryPayouts(ctx))
