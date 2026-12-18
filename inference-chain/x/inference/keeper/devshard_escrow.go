@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -62,4 +63,16 @@ func (k Keeper) applyWorkCoinsBurn(ctx context.Context, gross map[string]uint64,
 		return nil, err
 	}
 	return net, nil
+}
+
+func (k Keeper) devshardRecipient(ctx context.Context, participant string, epoch uint64) (sdk.AccAddress, error) {
+	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant, epoch)
+	if err != nil {
+		return nil, err
+	}
+	// A blocked override would prevent settlement and the developer refund.
+	if k.BankView.BlockedAddr(recipient) {
+		return sdk.AccAddressFromBech32(participant)
+	}
+	return recipient, nil
 }

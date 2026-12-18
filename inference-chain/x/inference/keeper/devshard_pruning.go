@@ -43,7 +43,7 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 		if payout == 0 {
 			continue
 		}
-		recipient, err := k.ResolveClaimRecipientAddress(ctx, addr, escrow.EpochIndex)
+		recipient, err := k.devshardRecipient(ctx, addr, escrow.EpochIndex)
 		if err != nil {
 			return err
 		}
@@ -68,12 +68,7 @@ func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps u
 		return nil
 	}
 
-	// New epochs must not delay retries.
-	if state.DevshardScanEnd != 0 {
-		end = int64(state.DevshardScanEnd)
-	}
-	cursor := collections.Join(state.DevshardScanEpoch, state.DevshardScanId)
-	rng := new(collections.Range[collections.Pair[uint64, uint64]]).StartExclusive(cursor).
+	rng := new(collections.Range[collections.Pair[uint64, uint64]]).
 		EndExclusive(collections.Join(uint64(end+1), uint64(0)))
 	iter, err := k.DevshardEscrowsByEpoch.Iterate(ctx, rng)
 	if err != nil {
@@ -88,38 +83,28 @@ func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps u
 		}
 		keys = append(keys, key)
 	}
-	more := iter.Valid()
 	if err := iter.Close(); err != nil {
 		return err
 	}
 
-	// A resumed scan can skip failed payments from earlier epochs.
-	if state.DevshardScanId == 0 {
-		through := min(end, state.DevshardPrunedEpoch+DevshardPruningMax)
-		if len(keys) > 0 {
-			through = min(through, int64(keys[0].K1())-1)
+	through := min(end, state.DevshardPrunedEpoch+DevshardPruningMax)
+	if len(keys) > 0 {
+		through = min(through, int64(keys[0].K1())-1)
+	}
+	for epoch := state.DevshardPrunedEpoch + 1; epoch <= through; epoch++ {
+		stats := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](uint64(epoch))
+		if err := k.DevshardHostEpochStatsMap.Clear(ctx, stats); err != nil {
+			return err
 		}
-		for epoch := state.DevshardPrunedEpoch + 1; epoch <= through; epoch++ {
-			stats := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](uint64(epoch))
-			if err := k.DevshardHostEpochStatsMap.Clear(ctx, stats); err != nil {
-				return err
-			}
-			if err := k.DevshardEscrowEpochCount.Remove(ctx, uint64(epoch)); err != nil {
-				return err
-			}
-			state.DevshardPrunedEpoch = epoch
+		if err := k.DevshardEscrowEpochCount.Remove(ctx, uint64(epoch)); err != nil {
+			return err
 		}
+		state.DevshardPrunedEpoch = epoch
 	}
 	for _, key := range keys {
 		if err := k.pruneDevshardEscrow(ctx, key, rateBps); err != nil {
 			k.LogError("DevShard escrow retained for retry", types.Pruning, "escrow_id", key.K2(), "error", err)
 		}
-	}
-	state.DevshardScanEpoch, state.DevshardScanId, state.DevshardScanEnd = 0, 0, 0
-	if more {
-		state.DevshardScanEnd = uint64(end)
-		last := keys[len(keys)-1]
-		state.DevshardScanEpoch, state.DevshardScanId = last.K1(), last.K2()
 	}
 	return k.PruningState.Set(ctx, state)
 }

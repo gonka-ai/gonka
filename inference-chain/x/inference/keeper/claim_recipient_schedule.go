@@ -43,15 +43,7 @@ func (k Keeper) ResolveClaimRecipientAddress(ctx context.Context, participant st
 	if !found {
 		return participantAddr, nil
 	}
-	addr, err := sdk.AccAddressFromBech32(recipient)
-	if err != nil {
-		return nil, err
-	}
-	// Older schedules can contain blocked module accounts.
-	if k.BankView.BlockedAddr(addr) {
-		return participantAddr, nil
-	}
-	return addr, nil
+	return sdk.AccAddressFromBech32(recipient)
 }
 
 // SetClaimRecipientForEpoch writes the primary schedule entry and pruning index

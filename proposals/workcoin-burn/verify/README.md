@@ -8,14 +8,13 @@ finds a counterexample, returns an unknown result or skips a check.
   It checks the rate and amount guards, the division precondition and one
   iteration of the payment loop. The induction starts with zero totals.
 - `verification.smt2` checks rounding, integer bounds and conservation.
-- `devshard.smt2` checks allocation, one distribution per escrow and progress
-  through a fixed batch range. It checks that failed payments remain eligible
-  for retry and that cleanup preserves their recipient schedules.
+- `devshard.smt2` checks allocation, one distribution per escrow, the batch
+  limit and preservation of recipient schedules for failed payments.
 
 The checks assume the Go contracts for unsigned arithmetic, `math/bits` and
-map iteration. The escrow model assumes unique IDs, serial execution, atomic
-commits and a finite scan range. Progress means each scan finishes. A payment
-can still fail on every retry.
+map iteration. The escrow model assumes unique IDs, serial execution and
+atomic commits. Each block retries the oldest eligible escrows first.
+If all 100 attempts fail, later escrows must wait.
 
 The extractor supports only the current calculation. Review its translation
 after changes to the function. The models do not verify the SDK, bank state,

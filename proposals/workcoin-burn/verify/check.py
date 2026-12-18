@@ -27,4 +27,4 @@ source = subprocess.check_output(
 )
 check("Go arithmetic", source, 4)
 check("Distribution", (here.parent / "verification.smt2").read_bytes(), 3)
-check("DevShard", (here.parent / "devshard.smt2").read_bytes(), 5)
+check("DevShard", (here.parent / "devshard.smt2").read_bytes(), 4)

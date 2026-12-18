@@ -167,7 +167,7 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 			}
 			touchedParticipants[addr] = true
 		} else {
-			recipientAddr, err := k.ResolveClaimRecipientAddress(goCtx, addr, escrow.EpochIndex)
+			recipientAddr, err := k.devshardRecipient(goCtx, addr, escrow.EpochIndex)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve validator recipient %s for epoch %d: %w", addr, escrow.EpochIndex, err)
 			}
