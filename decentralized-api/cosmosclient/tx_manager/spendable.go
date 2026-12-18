@@ -99,6 +99,12 @@ func queryFeegrantRemaining(ctx context.Context, clientCtx client.Context, grant
 	return feegrantRemaining(allowance, now), nil
 }
 
+// SpendableWithAllowance caps a payer's spendable balance using an allowance
+// already decoded by the caller. A missing allowance provides no coverage.
+func SpendableWithAllowance(spendable math.Int, allowance feegrant.FeeAllowanceI, now time.Time) math.Int {
+	return applyFeegrantCap(spendable, feegrantRemaining(allowance, now))
+}
+
 func applyFeegrantCap(spendable, remaining math.Int) math.Int {
 	if remaining.IsNegative() {
 		return spendable
