@@ -22,13 +22,13 @@ go build ./...
 go vet ./x/<module>/...
 go test ./x/<module>/...   # while iterating
 go test ./...              # once, before the PR (CI: verify.yml)
-golangci-lint run ./...    # CI: dont_panic.yml, pinned to v2.6
+golangci-lint run ./...    # CI: dont_panic.yml, which pins the golangci-lint version
 make proto                 # ignite generate proto-go
 make mock-expected-keepers # after changing x/inference/types/expected_keepers.go
 ```
 
 - Keeper tests build a keeper from `testutil/keeper/` with mocks generated from `expected_keepers.go`; copy a neighbouring test in the same package rather than assembling one.
-- CI builds, lints and generates protobuf with Go 1.25.9, the version in `go.mod`, and lints with golangci-lint v2.6 (`dont_panic.yml`). A newer local golangci-lint can report findings that CI does not; you do not need to fix them.
+- The Go version is the one in `go.mod`, and the golangci-lint version is the one `.github/workflows/dont_panic.yml` pins. A newer local golangci-lint can report findings that CI does not; you do not need to fix them.
 - Behaviour that other components observe (epochs, PoC, rewards, validation, governance) SHOULD also get a testermint test; see [`../testermint/AGENTS.md`](../testermint/AGENTS.md).
 
 ## Determinism

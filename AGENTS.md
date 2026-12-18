@@ -52,7 +52,7 @@ Run from the module directory. While iterating run the touched packages; run the
 
 - A change to `common/` is a change to every module that imports it, so you MUST build and test `decentralized-api` and `devshard` too.
 - `gofmt -l <changed .go files>` MUST print nothing (CI: `agent-standard.yml`). The repository as a whole is not gofmt-clean, so check the files you changed.
-- Lint MUST add no new issue in the module you changed. `decentralized-api` and `devshard` carry existing issues, so compare against the branch the PR targets with `--new-from-merge-base=origin/<base>`. Use golangci-lint v2.6, the version CI pins. CI lints only `inference-chain` (`dont_panic.yml`), whose `.golangci.yml` enables `forbidigo` for `panic` and `Must*` and skips test files; the other modules run the default linters and no workflow checks them, so that gate is on you.
+- Lint MUST add no new issue in the module you changed. `decentralized-api` and `devshard` carry existing issues, so compare against the branch the PR targets with `--new-from-merge-base=origin/<base>`. Use the golangci-lint version that `dont_panic.yml` pins. CI lints only `inference-chain` (`dont_panic.yml`), whose `.golangci.yml` enables `forbidigo` for `panic` and `Must*` and skips test files; the other modules run the default linters and no workflow checks them, so that gate is on you.
 
 ## Comments
 

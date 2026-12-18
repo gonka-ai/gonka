@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 2
       - uses: actions/setup-go@v6
         with:
-          go-version: 1.25.9
+          go-version-file: inference-chain/go.mod
       - name: gofmt on changed files
         # HEAD is the merge commit of the pull request and its first parent is the current base; the base SHA of the event can be older.
         run: .github/scripts/agent-standard-check.sh HEAD^1
