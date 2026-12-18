@@ -57,7 +57,8 @@ Run from the module directory. While iterating run the touched packages; run the
 ## Comments
 
 - A comment states a contract or a non-obvious local reason, in one to three lines. Names and structure carry the rest. A new exported Go identifier SHOULD have a doc comment that starts with its name; a function returning a boolean "reports whether".
-- A comment MUST NOT contain history or ad-hoc labels ("previously", "now", "fix for", review-round names, tracker IDs); that belongs in the commit message. The same labels MUST NOT appear in the name of a file, a test or a branch. A new `TODO` names a public issue: `TODO(#1234): ...`.
+- An explanation that does not fit in three lines MUST go in the doc that owns the area ("Docs" says where), and the code keeps one line pointing to it: `// See devshard/docs/storage-design.md.`
+- A comment MUST NOT contain history or ad-hoc labels ("previously", "now", "fix for", finding codes such as `H1`, `O4`, `D3` or `M2`, review-round names, tracker IDs); that belongs in the commit message. The same labels MUST NOT appear in the name of a file, a test or a branch. A new `TODO` names a public issue: `TODO(#1234): ...`.
 - You MUST NOT add or rewrite comments in code you did not change. A comment that names a CVE or a security reason stays next to the code it guards.
 
 ## Docs
@@ -87,7 +88,7 @@ A doc is for a reader who has not read the code and has to understand a part of 
 - State the purpose first: what the thing is for and who reads the doc. Then the mechanism, the data flow (who calls whom, what is stored where), the configuration with the exact names and defaults, and an example a reader can run or compare against.
 - Markdown MUST keep one physical line per paragraph and per list item; do not rewrap existing files. Name files, functions, variables and flags exactly as the code spells them, and write nothing that the code does not do.
 - Link to the doc that owns a fact instead of copying it. A default, a limit or a rule appears in one doc and every other doc links there.
-- Code MUST point to its doc with one line: `// See devshard/docs/storage-design.md.`. The line names a file that exists.
+- Code MUST point to its doc with one line: `// See devshard/docs/storage-design.md.`. The line names a file that exists. "Comments" says when an explanation leaves the code.
 
 ### When docs change
 
