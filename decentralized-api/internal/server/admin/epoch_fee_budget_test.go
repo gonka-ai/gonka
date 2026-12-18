@@ -141,6 +141,11 @@ func TestEpochFeeBudgetNgonka_CoversCountAndStages(t *testing.T) {
 	require.True(t, got.GT(zeroCount))
 }
 
+// Test flow:
+// 1. Build fee params whose epoch group holds StoreCommit rules with and without a period base.
+// 2. Call storeCommitRates for each case.
+// 3. Check the base comes from the last StoreCommit rule that sets one, else from the stored-delta rule (and the group base), as the chain charges it.
+// 4. Check the per-unit rate and the per-new-commit gas for each case.
 func TestStoreCommitRates_BaseRuleMatchesChain(t *testing.T) {
 	url := sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{})
 	periodBase := func(gas uint64) *types.PeriodBase {
