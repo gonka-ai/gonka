@@ -25,6 +25,9 @@ type fakeLimiter struct {
 	unavailable map[string]bool
 	cutOff      map[string]bool
 	refused     map[string]bool
+	ceilinged   map[string]bool
+	forcedCut   map[string]bool
+	forcedFull  map[string]bool
 	window      int
 	inflight    map[string]int
 	admitted    int
@@ -38,6 +41,9 @@ func newFakeLimiter() *fakeLimiter {
 		unavailable: map[string]bool{},
 		cutOff:      map[string]bool{},
 		refused:     map[string]bool{},
+		ceilinged:   map[string]bool{},
+		forcedCut:   map[string]bool{},
+		forcedFull:  map[string]bool{},
 		inflight:    map[string]int{},
 	}
 }
@@ -78,6 +84,15 @@ func (f *fakeLimiter) Overdraft(participant, model string, cost limits.TokenCost
 	if f.cutOff[participant] {
 		return nil, limits.AdmissionCutOff
 	}
+	if f.forcedCut[participant] {
+		return nil, limits.AdmissionCutOff
+	}
+	if f.ceilinged[participant] {
+		return nil, limits.AdmissionPoCCeiling
+	}
+	if f.forcedFull[participant] {
+		return nil, limits.AdmissionWindowFull
+	}
 	f.inflight[participant]++
 	f.admitted++
 	f.forced++
@@ -106,6 +121,24 @@ func (f *fakeLimiter) refuse(participant string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refused[participant] = true
+}
+
+func (f *fakeLimiter) cutOffWhenForced(participant string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forcedCut[participant] = true
+}
+
+func (f *fakeLimiter) windowFullWhenForced(participant string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forcedFull[participant] = true
+}
+
+func (f *fakeLimiter) holdAtCeiling(participant string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ceilinged[participant] = true
 }
 
 // cutOffHost is the block a forced send may not cross, unlike a full window.

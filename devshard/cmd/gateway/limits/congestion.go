@@ -153,9 +153,12 @@ func (p Pressure) congestedDimension(slack float64) dimension {
 	return dimensionNone
 }
 
-func grownBy(window float64, tokens int64, step float64) float64 {
+func grownBy(window float64, tokens int64, step float64, ceiling int64) float64 {
 	if tokens <= 0 || step <= 0 {
 		return window
+	}
+	if ceiling != noCeiling {
+		return min(window+step, float64(ceiling))
 	}
 	return window + step
 }

@@ -53,6 +53,30 @@ func TestAdminHostsReportsRoutingStateAndWindow(t *testing.T) {
 }
 
 // Test flow:
+//  1. Seed one host window carrying a PoC ceiling of 640000 input and 65536 output tokens priced on preserved weight.
+//  2. Request the /v1/admin/hosts endpoint.
+//  3. Assert the host row carries both ceilings and their source.
+func TestAdminHostsReportsThePoCCeiling(t *testing.T) {
+	live := newHarness(t)
+	live.hosts.windows = []limits.HostWindow{{
+		Participant: "gonka1aaaa", Model: "qwen",
+		PoCCeilingInputTokens: 640_000, PoCCeilingOutputTokens: 65_536, PoCCeilingSource: limits.PoCCeilingPreserved,
+	}}
+
+	recorder := live.request(t, http.MethodGet, "/v1/admin/hosts", "", adminHeaders())
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var answer struct {
+		Hosts []map[string]any `json:"hosts"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &answer))
+	require.Len(t, answer.Hosts, 1)
+	require.Equal(t, float64(640_000), answer.Hosts[0]["poc_ceiling_input_tokens"])
+	require.Equal(t, float64(65_536), answer.Hosts[0]["poc_ceiling_output_tokens"])
+	require.Equal(t, string(limits.PoCCeilingPreserved), answer.Hosts[0]["poc_ceiling_source"])
+}
+
+// Test flow:
 //  1. Seed one host state for one participant/model pair and one host window for a different pair.
 //  2. Request the /v1/admin/hosts endpoint.
 //  3. Assert both pairs appear as separate rows, since either source alone should list a host.

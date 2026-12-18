@@ -115,8 +115,8 @@ func (l *ParticipantLimiter) CountRefusal(participant, model string, launchedAt 
 
 // growLocked widens each window whose peak earned it. See README.md, "Additive increase".
 func (l *ParticipantLimiter) growLocked(state *hostState, carried TokenCost) {
-	state.input.growIfEarned(carried.Input, state.bounds.Input.Step)
-	state.output.growIfEarned(carried.Output, state.bounds.Output.Step)
+	state.input.growIfEarned(carried.Input, state.bounds.Input.Step, state.bounds.Input.Max)
+	state.output.growIfEarned(carried.Output, state.bounds.Output.Step, state.bounds.Output.Max)
 }
 
 // narrowLocked applies one signal's factors to the two windows.

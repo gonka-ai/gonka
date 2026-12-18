@@ -222,6 +222,7 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 	}
 
 	participants := foldParticipants(*participantsPayload, preservation, preservedNodes)
+	snapshot.Preservation = preservation.source()
 
 	o.versions.SetCandidates(participants.InferenceURLs)
 

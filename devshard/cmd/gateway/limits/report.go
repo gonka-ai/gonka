@@ -60,6 +60,10 @@ type HostWindow struct {
 	Cutoff               CutoffState
 	BackoffCount         int
 	Available            bool
+
+	PoCCeilingInputTokens  int64
+	PoCCeilingOutputTokens int64
+	PoCCeilingSource       PoCCeilingSource
 }
 
 func (l *ParticipantLimiter) windowOf(tracked key, state *hostState, now time.Time) HostWindow {
@@ -82,6 +86,10 @@ func (l *ParticipantLimiter) windowOf(tracked key, state *hostState, now time.Ti
 		Cutoff:               cutoffState(state, now),
 		BackoffCount:         state.backoffCount,
 		Available:            admissionLocked(state, smallestRequest, now) == AdmissionOpen,
+
+		PoCCeilingInputTokens:  state.bounds.Input.Max,
+		PoCCeilingOutputTokens: state.bounds.Output.Max,
+		PoCCeilingSource:       state.ceilingSource(l.pocPhase),
 	}
 }
 

@@ -56,6 +56,10 @@ func (t tracedDispatches) ForcedSend(escrowID, participant string, burnsInARow i
 	t.events.ForcedSend(escrowID, participant, burnsInARow)
 }
 
+func (t tracedDispatches) ForcedSendRefusedAtCeiling(escrowID, participant, model string, burnsInARow int64) {
+	t.events.ForcedSendRefusedAtCeiling(escrowID, participant, model, burnsInARow)
+}
+
 // NonceHeld and EscrowRetired pass straight through: both are already written down where they happen.
 func (t tracedDispatches) NonceHeld(escrowID string) { t.recorder.NonceHeld(escrowID) }
 

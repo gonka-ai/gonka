@@ -520,3 +520,90 @@ func TestTheLimitsCollectorReportsTheTokensOfTheRequestsWaitingForASlot(t *testi
 	expectGauge(t, telemetry, "devshard_gateway_limiter_queued_output_tokens_by_model", labels{"model": "qwen"}, 0)
 	limiter.ReleaseForModel("qwen", limits.TokenCost{Input: 30, Output: 9})
 }
+
+// Test flow:
+//  1. Build a participant limiter whose PoC rate buys one 4096-token request per 10000 weight, observe a weight of 10000 for "qwen" under a preserved PoC phase, and register a `LimitsCollector` over it.
+//  2. Take the one request the ceiling allows, then refuse a plain acquire and a forced send past it.
+//  3. Assert the per-model gauges report the preserved source, the 4096-token ceilings, one host at its ceiling, and one refusal on each path.
+//  4. Assert every new family is labelled by model, never by participant.
+func TestTheLimitsCollectorReportsThePoCCeilingPerModel(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	participants := limits.NewParticipantLimiter(limits.ParticipantConfig{
+		Pricing: limits.WindowPricing{
+			InputTokensPer10000Weight: 8_192, OutputTokensPer10000Weight: 8_192,
+			PoCInputTokensPer10000Weight: 4_096, PoCOutputTokensPer10000Weight: 4_096,
+			FallbackContextTokens: 4_096, FallbackOutputTokens: 4_096,
+		},
+		Factors: limits.CongestionFactors{Soft: 0.85, Hard: 0.70, Severe: 0.50, Cross: 0.90},
+	}, func() time.Time { return clock })
+	limiter := limits.NewGatewayLimiter(limits.GatewayConfig{MaxConcurrent: 8, MaxInputTokens: 4000})
+	capacity := limits.NewCapacity(participants.Available)
+	telemetry := New()
+	telemetry.Register(NewLimitsCollector(LimitsSources{
+		Limiter: limiter, Capacity: servingCapacity{capacity}, Participants: participants,
+		Models: func() []string { return []string{"qwen"} }, PoCRefusals: participants.PoCRefusals,
+	}))
+	participants.ObserveWeights(map[string]map[string]float64{"qwen": {"gonka1aaaa": 10_000}},
+		limits.PoCPhase{Source: limits.PoCCeilingPreserved})
+	request := limits.TokenCost{Input: 4_096, Output: 4_096}
+	release, admission := participants.Acquire("gonka1aaaa", "qwen", request)
+	if admission != limits.AdmissionOpen {
+		t.Fatalf("the first request = %q, want it admitted", admission)
+	}
+	defer release()
+	if _, admission = participants.Acquire("gonka1aaaa", "qwen", request); admission != limits.AdmissionWindowFull {
+		t.Fatalf("the second acquire = %q, want the full window", admission)
+	}
+	if _, admission = participants.Overdraft("gonka1aaaa", "qwen", request); admission != limits.AdmissionPoCCeiling {
+		t.Fatalf("the forced send = %q, want the PoC ceiling", admission)
+	}
+
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_source_by_model", labels{"model": "qwen", "source": "preserved"}, 1)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_source_by_model", labels{"model": "qwen", "source": "off"}, 0)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_tokens_by_model", labels{"model": "qwen", "direction": "input"}, 4_096)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_tokens_by_model", labels{"model": "qwen", "direction": "output"}, 4_096)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_hosts_at_ceiling_by_model", labels{"model": "qwen"}, 1)
+	expectCounter(t, telemetry, "devshard_gateway_poc_ceiling_refusals_total", labels{"model": "qwen", "path": "acquire"}, 1)
+	expectCounter(t, telemetry, "devshard_gateway_poc_ceiling_refusals_total", labels{"model": "qwen", "path": "overdraft"}, 1)
+	gathered, err := telemetry.Registry().Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, family := range gathered {
+		if !strings.HasPrefix(family.GetName(), "devshard_gateway_poc_ceiling_") {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				switch label.GetName() {
+				case "model", "source", "direction", "path":
+				default:
+					t.Errorf("family %s carries the label %q, want model-level labels only", family.GetName(), label.GetName())
+				}
+			}
+		}
+	}
+}
+
+// Test flow:
+//  1. Build a participant limiter that tracks no host, observe a weight for "qwen" under a floor-only PoC phase, and register a `LimitsCollector` over it that reports "qwen".
+//  2. Assert the ceiling source gauge names floor-only for "qwen" and not off, because it reads the limiter's phase, not the hosts it tracks.
+//  3. Lift the phase and assert the gauge returns to off.
+func TestThePoCCeilingSourceFollowsThePhaseForAModelWithNoTrackedHost(t *testing.T) {
+	participants := limits.NewParticipantLimiter(limits.ParticipantConfig{}, time.Now)
+	limiter := limits.NewGatewayLimiter(limits.GatewayConfig{MaxConcurrent: 8, MaxInputTokens: 4000})
+	capacity := limits.NewCapacity(participants.Available)
+	telemetry := New()
+	telemetry.Register(NewLimitsCollector(LimitsSources{
+		Limiter: limiter, Capacity: servingCapacity{capacity}, Participants: participants,
+		Models: func() []string { return []string{"qwen"} },
+	}))
+	weights := map[string]map[string]float64{"qwen": {"gonka1aaaa": 10_000}}
+
+	participants.ObserveWeights(weights, limits.PoCPhase{Source: limits.PoCCeilingFloorOnly})
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_source_by_model", labels{"model": "qwen", "source": "floor_only"}, 1)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_source_by_model", labels{"model": "qwen", "source": "off"}, 0)
+
+	participants.ObserveWeights(weights, limits.PoCPhaseOff)
+	expectGauge(t, telemetry, "devshard_gateway_poc_ceiling_source_by_model", labels{"model": "qwen", "source": "off"}, 1)
+}

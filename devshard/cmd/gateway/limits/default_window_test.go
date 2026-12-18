@@ -45,7 +45,7 @@ func TestTheWindowFloorKeepsAHostOffASingleRequest(t *testing.T) {
 	settings := config.Defaults()
 	settings.Limits.FallbackMaxModelLen = 100_000
 	limiter := newTestLimiter(ParticipantConfigFromLimits(settings.Limits), fixedNow(testEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{"model-a": {"participant-1": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{"model-a": {"participant-1": 10_000}}, PoCPhaseOff)
 	cost := TokenCost{Input: 50_000, Output: settings.Limits.MaxTokensCap}
 
 	for range 40 {

@@ -237,13 +237,14 @@ The rung that breaks the loop is a counter, `burnsInARow`, owned by one escrow's
 
 Two is the trade written as a fraction: one binding in three is a send rather than a burn, so a run can never cost more than two nonces per request served over a full window. The rung counts per escrow and crosses only a full window; the bound on one request across hosts that cannot work is [the burn cap of a request](#the-burn-cap-of-a-request). An operator moves it through `max_consecutive_burns` in the admin API, and the drain reads it afresh, so a change reaches escrows already running rather than only new ones.
 
-Three limits keep the rung from becoming its own fault.
+Four limits keep the rung from becoming its own fault.
 
 - **A cut-off is never crossed.** It holds a host this gateway has already found broken, and a half-open one is spending its single probe, so a send forced there spends the nonce the rung was meant to save. The limiter refuses it whatever the caller asks for (`limits/participant.go`, `take`), so the rule does not rest on the scheduler asking correctly.
+- **The PoC ceiling is never crossed.** While a proof-of-compute phase caps a host's windows, the overdraft is refused with `poc_ceiling` once the host's in-flight tokens would pass the ceiling, and the scheduler reads that as a full window, so the binding burns (`limits/participant.go`, `take`; [capacity.md](./capacity.md), "The PoC ceiling"). Unthrottled participants are held at it too.
 - **The licence is the bound host's alone.** `onlyThisHostIsLeft` reads the fleet as it stands, or every other full host would look usable and the rescue that serves a waiter which excluded this host would never arm — burning the nonce the rescue exists to spend (`match.go`, `onlyThisHostIsLeft`).
 - **A run may end on a host with room**, which is an ordinary serve. A send is reported as forced only when it actually crossed a refusal, and the run restarts only on a hand-off that reached its caller: a nonce burned because the caller vanished is not a serve (`dispatcher_queue.go`, `handOff`).
 
-The gateway writes a `forced_send` line naming the host and the run it ended (`journal/render_host.go`) and no metric of its own: the burns it replaced are already counted one by one as ghosts.
+The gateway writes a `forced_send` line naming the host and the run it ended (`journal/render_host.go`), a `forced send refused at the PoC ceiling` line under the same kind when the ceiling stopped one, and no metric of its own for either: the burns it replaced are already counted one by one as ghosts.
 
 **The rung is inert when the whole fleet is full, by design.** The sweep runs first and on the strict view, so a waiter no participant can take is answered `ErrHostsBusy` before any nonce is bound (`dispatcher_queue.go`, `sweepExhausted`). That is backpressure rather than burning — nothing is being spent to avoid the load — and the rung exists for the opposite shape, where part of the fleet is usable and the nonce keeps landing on the part that is not.
 

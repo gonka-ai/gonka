@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -21,6 +22,19 @@ type resetTally struct {
 	withheld       int
 	narratedEpochs []uint64
 	narrated       [][3]int
+	ceilingLines   []string
+}
+
+func (r *resetTally) PoCCeilingArmed(reason, source string, hosts int) {
+	r.ceilingLines = append(r.ceilingLines, fmt.Sprintf("armed %s %s %d", reason, source, hosts))
+}
+
+func (r *resetTally) PoCCeilingSourceChanged(from, to, lastError string) {
+	r.ceilingLines = append(r.ceilingLines, fmt.Sprintf("changed %s %s %s", from, to, lastError))
+}
+
+func (r *resetTally) PoCCeilingLifted(reason string) {
+	r.ceilingLines = append(r.ceilingLines, "lifted "+reason)
 }
 
 func (r *resetTally) ResetAll() (int, int) {
@@ -44,7 +58,7 @@ func (r *resetTally) HostStatsReset(epoch uint64, pairs, withheld, cutOff int) {
 func newEpochBoundaryReset(tally *resetTally) *epochBoundaryReset {
 	return &epochBoundaryReset{
 		repriceWindows: func(chain.PhaseSnapshot) { tally.order = append(tally.order, "weights") },
-		windows:        tally, hosts: tally, lookups: tally, narrator: tally,
+		windows:        tally, hosts: tally, lookups: tally, narrator: tally, ceilings: tally,
 	}
 }
 
@@ -141,9 +155,9 @@ func TestTheWindowsReopenAtTheNewEpochsWeights(t *testing.T) {
 	hosts := perf.NewTracker(config.NewHolder(&settings), fixedClock)
 	refresh := func(snapshot chain.PhaseSnapshot) {
 		limiter.ObserveModels(contextWindowsOf(snapshot))
-		limiter.ObserveWeights(participantWeightsOf(snapshot))
+		limiter.ObserveWeights(participantWeightsOf(snapshot), limits.PoCPhaseOff)
 	}
-	reset := &epochBoundaryReset{repriceWindows: refresh, windows: limiter, hosts: hosts, lookups: &resetTally{}, narrator: &resetTally{}}
+	reset := &epochBoundaryReset{repriceWindows: refresh, windows: limiter, hosts: hosts, lookups: &resetTally{}, narrator: &resetTally{}, ceilings: &resetTally{}}
 	snapshotAt := func(epoch uint64, weight float64) chain.PhaseSnapshot {
 		return chain.PhaseSnapshot{
 			EffectiveEpochIndex:   epoch,
@@ -163,7 +177,7 @@ func TestTheWindowsReopenAtTheNewEpochsWeights(t *testing.T) {
 	reopened, _ := limiter.WindowFor(host, model)
 	fresh := limits.NewParticipantLimiter(limits.ParticipantConfigFromConfig(&settings), fixedClock)
 	fresh.ObserveModels(contextWindowsOf(snapshotAt(464, 40_000)))
-	fresh.ObserveWeights(participantWeightsOf(snapshotAt(464, 40_000)))
+	fresh.ObserveWeights(participantWeightsOf(snapshotAt(464, 40_000)), limits.PoCPhaseOff)
 	fresh.Acquire(host, model, limits.TokenCost{})
 	want, _ := fresh.WindowFor(host, model)
 	require.Greater(t, reopened.OutputWindowTokens, narrowed.OutputWindowTokens)

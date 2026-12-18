@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"devshard/cmd/gateway/limits"
 )
 
 type armedTimer struct {
@@ -55,10 +57,14 @@ func (d *dispatcher) drain() (time.Time, bool) {
 		case serve:
 			cost := slotCost(decided.waiter.profile)
 			waived := gates.throttlingWaived(binding.Participant)
-			release, refused := acquire(binding.Participant, cost, waived)
+			release, refused, _ := acquire(binding.Participant, cost, waived)
 			if refused != blockNone && forcingDue && !waived {
-				release, refused = acquire(binding.Participant, cost, true)
+				var forcedVerdict limits.Admission
+				release, refused, forcedVerdict = acquire(binding.Participant, cost, true)
 				offered.forced = refused == blockNone
+				if forcedVerdict == limits.AdmissionPoCCeiling {
+					d.recordForcedSendRefusedAtCeiling(binding.Participant, d.burnsInARow)
+				}
 			}
 			if refused != blockNone {
 				refusedWaiter = decided.waiter
