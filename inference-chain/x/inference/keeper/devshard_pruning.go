@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -43,70 +44,11 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 		if payout == 0 {
 			continue
 		}
-		recipient, err := k.devshardRecipient(ctx, addr, escrow.EpochIndex)
-		if err != nil {
-			return err
-		}
-		coins, err := types.GetCoins(int64(payout))
-		if err != nil {
-			return err
-		}
-		if err := k.BankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, recipient, coins, "devshard_escrow_unsettled_distribution"); err != nil {
-			return err
+		if err := k.payDevshardParticipant(ctx, addr, escrow.EpochIndex, payout, "devshard_escrow_unsettled_distribution"); err != nil {
+			return fmt.Errorf("pay participant %s for epoch %d: %w", addr, escrow.EpochIndex, err)
 		}
 	}
 	return nil
-}
-
-func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps uint32) error {
-	state, err := k.PruningState.Get(ctx)
-	if err != nil {
-		return err
-	}
-	end := currentEpoch - int64(DevshardPruningThreshold)
-	if end <= state.DevshardPrunedEpoch {
-		return nil
-	}
-
-	rng := new(collections.Range[collections.Pair[uint64, uint64]]).
-		EndExclusive(collections.Join(uint64(end+1), uint64(0)))
-	iter, err := k.DevshardEscrowsByEpoch.Iterate(ctx, rng)
-	if err != nil {
-		return err
-	}
-	keys := make([]collections.Pair[uint64, uint64], 0, DevshardPruningMax)
-	for ; iter.Valid() && int64(len(keys)) < DevshardPruningMax; iter.Next() {
-		key, err := iter.Key()
-		if err != nil {
-			iter.Close()
-			return err
-		}
-		keys = append(keys, key)
-	}
-	if err := iter.Close(); err != nil {
-		return err
-	}
-
-	through := min(end, state.DevshardPrunedEpoch+DevshardPruningMax)
-	if len(keys) > 0 {
-		through = min(through, int64(keys[0].K1())-1)
-	}
-	for epoch := state.DevshardPrunedEpoch + 1; epoch <= through; epoch++ {
-		stats := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](uint64(epoch))
-		if err := k.DevshardHostEpochStatsMap.Clear(ctx, stats); err != nil {
-			return err
-		}
-		if err := k.DevshardEscrowEpochCount.Remove(ctx, uint64(epoch)); err != nil {
-			return err
-		}
-		state.DevshardPrunedEpoch = epoch
-	}
-	for _, key := range keys {
-		if err := k.pruneDevshardEscrow(ctx, key, rateBps); err != nil {
-			k.LogError("DevShard escrow retained for retry", types.Pruning, "escrow_id", key.K2(), "error", err)
-		}
-	}
-	return k.PruningState.Set(ctx, state)
 }
 
 func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[uint64, uint64], rateBps uint32) error {
@@ -117,7 +59,9 @@ func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[ui
 	}
 	if err == nil && !escrow.Settled {
 		if err := k.distributeUnsettledEscrow(cache, escrow, rateBps); err != nil {
-			return err
+			// Discard all payments and keep the unpaid escrow for recovery.
+			k.LogError("DevShard escrow payment failed", types.Pruning, "escrow_id", key.K2(), "error", err)
+			return k.DevshardEscrowsByEpoch.Remove(ctx, key)
 		}
 	}
 	if err := k.DevshardEscrows.Remove(cache, key.K2()); err != nil {

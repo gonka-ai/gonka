@@ -166,14 +166,8 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 				return nil, err
 			}
 			touchedParticipants[addr] = true
-		} else {
-			recipientAddr, err := k.devshardRecipient(goCtx, addr, escrow.EpochIndex)
-			if err != nil {
-				return nil, fmt.Errorf("failed to resolve validator recipient %s for epoch %d: %w", addr, escrow.EpochIndex, err)
-			}
-			if err := k.payCoinsDirectly(goCtx, payout, recipientAddr); err != nil {
-				return nil, err
-			}
+		} else if err := k.payDevshardParticipant(goCtx, addr, escrow.EpochIndex, payout, "devshard_escrow_payment"); err != nil {
+			return nil, fmt.Errorf("pay participant %s for epoch %d: %w", addr, escrow.EpochIndex, err)
 		}
 	}
 
@@ -263,19 +257,4 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	))
 
 	return &types.MsgSettleDevshardEscrowResponse{}, nil
-}
-
-func (k Keeper) payCoinsDirectly(goCtx context.Context, payout uint64, recipientAddr sdk.AccAddress) error {
-	if payout > math.MaxInt64 {
-		return fmt.Errorf("payout amount %d exceeds max int64", payout)
-	}
-	coins, err := types.GetCoins(int64(payout))
-	if err != nil {
-		return fmt.Errorf("invalid payout amount: %w", err)
-	}
-	err = k.BankKeeper.SendCoinsFromModuleToAccount(goCtx, types.ModuleName, recipientAddr, coins, "devshard_escrow_payment")
-	if err != nil {
-		return fmt.Errorf("failed to pay validator %s: %w", recipientAddr.String(), err)
-	}
-	return nil
 }

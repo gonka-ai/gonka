@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -52,7 +52,7 @@ func TestDevshardBurnMixedSettlement(t *testing.T) {
 	require.Equal(t, uint64(4), data.TotalBurned)
 }
 
-func TestDevshardBurnPruningRetry(t *testing.T) {
+func TestDevshardBurnPruningRollback(t *testing.T) {
 	k, _, ctx, mocks := setupDevshardEscrowTest(t)
 	params, err := k.GetParams(ctx)
 	require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestDevshardBurnPruningRetry(t *testing.T) {
 	require.NoError(t, err)
 	mocks.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
 	bank := mocks.BankKeeper.EXPECT()
-	bank.BurnCoins(gomock.Any(), types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 4)), "devshard_work_coins").Times(2)
+	bank.BurnCoins(gomock.Any(), types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 4)), "devshard_work_coins")
 	coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 3))
 	first, err := sdk.AccAddressFromBech32(slots[0])
 	require.NoError(t, err)
@@ -75,52 +75,25 @@ func TestDevshardBurnPruningRetry(t *testing.T) {
 	bank.SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, first, coins, memo).
 		Do(func(paymentCtx context.Context, _ string, _ sdk.AccAddress, _ sdk.Coins, _ string) {
 			sdk.UnwrapSDKContext(paymentCtx).EventManager().EmitEvent(sdk.NewEvent("payment"))
-		}).Times(2)
+		})
 	bank.SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, second, coins, memo).Return(errors.New("payment failed"))
+	settled := types.DevshardEscrow{EpochIndex: 1, Settled: true}
+	_, err = k.StoreDevshardEscrow(ctx, &settled, 2)
+	require.NoError(t, err)
 	before := len(ctx.EventManager().Events())
-	require.NoError(t, pruneDevshard(k, ctx, 4))
+	require.NoError(t, pruneDevshard(k, ctx, 3))
 	require.Len(t, ctx.EventManager().Events(), before)
-	_, ok := k.GetDevshardEscrow(ctx, 1)
-	require.True(t, ok)
+	unpaid, found := k.GetDevshardEscrow(ctx, 1)
+	require.True(t, found)
+	require.Equal(t, escrow, unpaid)
+	indexed, err := k.DevshardEscrowsByEpoch.Has(ctx, collections.Join(escrow.EpochIndex, escrow.Id))
+	require.NoError(t, err)
+	require.False(t, indexed)
+	_, found = k.GetDevshardEscrow(ctx, 2)
+	require.False(t, found)
 	data, _ := k.GetTokenomicsData(ctx)
 	require.Zero(t, data.TotalBurned)
-	bank.SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, second, coins, memo)
 	require.NoError(t, pruneDevshard(k, ctx, 4))
-	require.Len(t, ctx.EventManager().Events(), before+1)
-	_, ok = k.GetDevshardEscrow(ctx, 1)
-	require.False(t, ok)
-	data, _ = k.GetTokenomicsData(ctx)
-	require.Equal(t, uint64(4), data.TotalBurned)
-}
-
-func TestDevshardPruningRetriesFailedBatch(t *testing.T) {
-	k, _, ctx, mocks := setupDevshardEscrowTest(t)
-	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
-	const last = uint64(keeper.DevshardPruningMax) + 1
-	escrow := types.DevshardEscrow{Amount: 10, Slots: makeDevshardAddrs(1, 1), EpochIndex: 1}
-	for id := uint64(1); id <= last; id++ {
-		_, err := k.StoreDevshardEscrow(ctx, &escrow, id)
-		require.NoError(t, err)
-	}
-	mocks.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
-	bank := mocks.BankKeeper.EXPECT()
-	coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 10))
-	bank.BurnCoins(gomock.Any(), types.ModuleName, coins, "devshard_work_coins").Return(errors.New("burn failed")).Times(int(keeper.DevshardPruningMax))
-	require.NoError(t, k.PruneDevshard(ctx, 3, 10000))
-	state, err := k.PruningState.Get(ctx)
-	require.NoError(t, err)
-	require.Zero(t, state.DevshardPrunedEpoch)
-	bank.BurnCoins(gomock.Any(), types.ModuleName, coins, "devshard_work_coins").Times(int(last))
-	require.NoError(t, k.PruneDevshard(ctx, 4, 10000))
-	_, found := k.GetDevshardEscrow(ctx, 1)
-	require.False(t, found)
-	_, found = k.GetDevshardEscrow(ctx, last)
-	require.True(t, found)
-	require.NoError(t, k.PruneDevshard(ctx, 4, 10000))
-	_, found = k.GetDevshardEscrow(ctx, last)
-	require.False(t, found)
-	data, _ := k.GetTokenomicsData(ctx)
-	require.Equal(t, last*10, data.TotalBurned)
 }
 
 func TestWorkCoinsBurnPermission(t *testing.T) {
@@ -147,7 +120,7 @@ func TestWorkCoinsLegacyState(t *testing.T) {
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 100)), "devshard_escrow_unsettled_distribution")
-	require.NoError(t, k.PruneDevshard(ctx, 7, tokenomics.WorkCoinsBurnRateBps))
+	require.NoError(t, k.GetDevshardPruner(types.Params{TokenomicsParams: &tokenomics}).Prune(ctx, k, 7))
 	_, found := k.GetDevshardEscrow(ctx, 1)
 	require.False(t, found)
 }
@@ -194,7 +167,7 @@ func TestDevshardPruningBlockedRecipient(t *testing.T) {
 	require.NoError(t, err)
 	coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 10))
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, participant, coins, "devshard_escrow_unsettled_distribution")
-	require.NoError(t, k.PruneDevshard(ctx, 3, 0))
+	require.NoError(t, pruneDevshard(k, ctx, 3))
 	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant.String(), 1)
 	require.NoError(t, err)
 	require.Equal(t, blocked, recipient)

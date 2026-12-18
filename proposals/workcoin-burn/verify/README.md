@@ -8,13 +8,13 @@ finds a counterexample, returns an unknown result or skips a check.
   It checks the rate and amount guards, the division precondition and one
   iteration of the payment loop. The induction starts with zero totals.
 - `verification.smt2` checks rounding, integer bounds and conservation.
-- `devshard.smt2` checks allocation, one distribution per escrow, the batch
-  limit and preservation of recipient schedules for failed payments.
+- `devshard.smt2` checks allocation and at most one distribution per escrow.
 
 The checks assume the Go contracts for unsigned arithmetic, `math/bits` and
 map iteration. The escrow model assumes unique IDs, serial execution and
-atomic commits. Each block retries the oldest eligible escrows first.
-If all 100 attempts fail, later escrows must wait.
+atomic commits. If payment fails during pruning, the chain discards the burn
+and transfers. It retains the unpaid escrow and removes its pruning index
+entry. Recovery requires a separate repair.
 
 The extractor supports only the current calculation. Review its translation
 after changes to the function. The models do not verify the SDK, bank state,

@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"math"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -65,14 +66,24 @@ func (k Keeper) applyWorkCoinsBurn(ctx context.Context, gross map[string]uint64,
 	return net, nil
 }
 
-func (k Keeper) devshardRecipient(ctx context.Context, participant string, epoch uint64) (sdk.AccAddress, error) {
+func (k Keeper) payDevshardParticipant(ctx context.Context, participant string, epoch, payout uint64, memo string) error {
+	if payout > math.MaxInt64 {
+		return types.ErrArithmeticOverflow
+	}
 	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant, epoch)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	// A blocked override would prevent settlement and the developer refund.
 	if k.BankView.BlockedAddr(recipient) {
-		return sdk.AccAddressFromBech32(participant)
+		recipient, err = sdk.AccAddressFromBech32(participant)
+		if err != nil {
+			return err
+		}
 	}
-	return recipient, nil
+	coins, err := types.GetCoins(int64(payout))
+	if err != nil {
+		return err
+	}
+	return k.BankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, recipient, coins, memo)
 }

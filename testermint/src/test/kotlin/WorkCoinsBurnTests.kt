@@ -50,6 +50,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         handle: LocalInferencePair.DevshardProxyHandle,
         user: DevshardTestUser,
         escrow: com.productscience.data.DevshardEscrow,
+        rateBps: Int,
     ): DevshardSettlementData {
         waitForDevshardPreFinalize()
         val result = finalizeDevshardProxy(handle.proxyUrl)
@@ -62,7 +63,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
             event.attributes.associate { it.key to it.value }
         }
         for ((recipient, amount) in gross) {
-            val net = amount - amount / 10
+            val net = amount - amount * rateBps / 10_000
             if (net > 0) assertThat(payments.any {
                 it["recipient"] == recipient && it["amount"] == "${net}ngonka"
             }).isTrue()
@@ -103,7 +104,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
                 val result = if (rate == 0) {
                     genesis.assertDevshardSettlement(handle, id, user, amount).parsed
                 } else {
-                    genesis.settleNextEpoch(handle, user, escrow)
+                    genesis.settleNextEpoch(handle, user, escrow, rate)
                 }
                 val expected = result.payments(escrow.slots).values.sumOf { it * rate / 10_000 }
                 if (rate > 0) assertThat(expected).isPositive()
