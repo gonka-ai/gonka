@@ -1,0 +1,505 @@
+# Security checks: secrets, vulnerable dependencies, static analysis,
+# workflow / Dockerfile lint and image scans.
+#
+# What each check does and how to handle a finding: docs/security-ci.md
+#
+# Triggers
+#   pull_request / push   checks for the areas the change touches
+#   nightly schedule      every check on the default branch, plus image scans
+#   weekly schedule       gitleaks over the full git history
+#   workflow_dispatch     everything
+name: Security checks
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'upgrade-v**'
+  push:
+    branches:
+      - main
+      - 'upgrade-v**'
+  schedule:
+    - cron: '17 2 * * *' # nightly
+    - cron: '43 3 * * 1' # weekly, Monday
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}-${{ github.event.schedule || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # "true": a finding fails the job. "false": report-only (warning + job summary).
+  # A check moves to "true" once its existing findings are fixed or baselined.
+  ENFORCE_GITLEAKS: "true"
+  ENFORCE_GITLEAKS_HISTORY: "false"
+  ENFORCE_ACTIONLINT: "false"
+  ENFORCE_GOVULNCHECK: "false"
+  ENFORCE_GOSEC: "false"
+  ENFORCE_GOLANGCI_NEW: "false"
+  ENFORCE_OSV: "false"
+  ENFORCE_SEMGREP: "false"
+  ENFORCE_ZIZMOR: "false"
+  ENFORCE_HADOLINT: "false"
+  ENFORCE_TRIVY_CONFIG: "false"
+  ENFORCE_SLITHER: "false"
+  ENFORCE_TRIVY_IMAGE: "false"
+
+  # Tools installed with go install / pip. Binaries downloaded from GitHub
+  # releases are pinned (version + SHA-256) in .github/scripts/install-security-tool.sh.
+  GOVULNCHECK_VERSION: v1.10.0
+  GOSEC_VERSION: v2.30.0
+  SEMGREP_VERSION: 1.187.0
+  ZIZMOR_VERSION: 1.33.1
+  SLITHER_VERSION: 0.11.6
+
+jobs:
+  # Decide which checks a pull request needs. Everything runs on push,
+  # schedule and manual runs.
+  changes:
+    name: Detect changed areas
+    if: github.event.schedule != '43 3 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      chain: ${{ steps.filter.outputs.chain }}
+      deps: ${{ steps.filter.outputs.deps }}
+      code: ${{ steps.filter.outputs.code }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+      docker: ${{ steps.filter.outputs.docker }}
+      solidity: ${{ steps.filter.outputs.solidity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          areas="go chain deps code workflows docker solidity"
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            for a in $areas; do echo "$a=true" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed.txt"
+          echo "Changed files:"; cat "$RUNNER_TEMP/changed.txt"
+
+          match() { grep -qE "$1" "$RUNNER_TEMP/changed.txt" && echo true || echo false; }
+          security_ci='^(\.github/workflows/security\.yml|\.github/scripts/(install-security-tool|security-report)\.sh)$'
+
+          {
+            echo "go=$(match "\.go\$|(^|/)go\.(mod|sum)\$|$security_ci")"
+            echo "chain=$(match "^inference-chain/.*(\.go|go\.mod|go\.sum|\.golangci.*\.yml)\$|$security_ci")"
+            echo "deps=$(match "(^|/)(poetry\.lock|Cargo\.lock|package-lock\.json|gradle\.lockfile|requirements[^/]*\.txt)\$|$security_ci")"
+            echo "code=$(match "\.(go|py|kt|kts|sol|rs|js|ts)\$|(^|/)docker-compose[^/]*\.ya?ml\$|^\.semgrep(ignore\$|/)|$security_ci")"
+            echo "workflows=$(match "^\.github/")"
+            echo "docker=$(match "(^|/)Dockerfile[^/]*\$|\.Dockerfile\$|^deploy/|$security_ci")"
+            echo "solidity=$(match "^proposals/ethereum-bridge-contact/|$security_ci")"
+          } >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------- secrets
+  gitleaks:
+    name: Secrets (gitleaks)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: bash .github/scripts/install-security-tool.sh gitleaks
+      - name: Scan new commits
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+          PUSH_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          baseline="refs/remotes/origin/$DEFAULT_BRANCH"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="$PR_BASE_SHA..$PR_HEAD_SHA"
+          elif git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            range="$PUSH_BEFORE_SHA..$PUSH_SHA"
+          elif [ "$PUSH_REF" != "refs/heads/$DEFAULT_BRANCH" ] \
+            && git cat-file -e "${baseline}^{commit}" 2>/dev/null; then
+            # New branch or force push: the previous tip is unknown. Scan every
+            # commit that is not on the default branch, whose own pushes are
+            # scanned by this job.
+            range="$baseline..$PUSH_SHA"
+          else
+            # No previous tip and no baseline (force push to the default
+            # branch): the pushed commits cannot be listed. Fail rather than
+            # scan only part of them.
+            echo "::error title=gitleaks::Cannot determine which commits this push added (previous tip ${PUSH_BEFORE_SHA} is not available and there is no baseline). Secrets were NOT scanned. Run this workflow manually to scan the full history."
+            exit 1
+          fi
+          echo "Scanning: git log $range"
+
+          rc=0
+          # --verbose prints rule, file, line and commit for each finding;
+          # --redact keeps the secret value out of the log.
+          gitleaks git --no-banner --redact --verbose --no-color --config .gitleaks.toml \
+            --log-opts="$range" . > "$RUNNER_TEMP/gitleaks.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gitleaks.txt"
+          bash .github/scripts/security-report.sh "gitleaks" "$rc" "$ENFORCE_GITLEAKS" "$RUNNER_TEMP/gitleaks.txt"
+
+  gitleaks-history:
+    name: Secrets, full history (gitleaks)
+    if: github.event.schedule == '43 3 * * 1' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: bash .github/scripts/install-security-tool.sh gitleaks
+      - name: Scan full history
+        run: |
+          rc=0
+          gitleaks git --no-banner --redact --config .gitleaks.toml \
+            --report-format json --report-path "$RUNNER_TEMP/gitleaks-history.json" \
+            . > "$RUNNER_TEMP/gitleaks.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gitleaks.txt"
+          bash .github/scripts/security-report.sh "gitleaks (full history)" "$rc" "$ENFORCE_GITLEAKS_HISTORY" "$RUNNER_TEMP/gitleaks.txt"
+      # Secret values are redacted in the report; it lists rule, file, line and commit.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gitleaks-history
+          path: ${{ runner.temp }}/gitleaks-history.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ------------------------------------------------------------ dependencies
+  go-modules:
+    name: Go (${{ matrix.module }})
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - common
+          - decentralized-api
+          - devshard
+          - edge-api
+          - inference-chain
+          - proxy-ssl
+          - versioned
+          - test-net-cloud/devshard-testing
+          - test-net-cloud/gonka-client-testing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Install govulncheck and gosec
+        env:
+          # The scanners may need a newer Go than the module under test.
+          GOTOOLCHAIN: auto
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
+      - name: govulncheck (known vulnerabilities reachable from the code)
+        working-directory: ${{ matrix.module }}
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          rc=0
+          govulncheck ./... > "$RUNNER_TEMP/govulncheck.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/govulncheck.txt"
+          bash "$GITHUB_WORKSPACE/.github/scripts/security-report.sh" "govulncheck: $MODULE" "$rc" "$ENFORCE_GOVULNCHECK" "$RUNNER_TEMP/govulncheck.txt"
+      - name: gosec (insecure code patterns)
+        if: always()
+        working-directory: ${{ matrix.module }}
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          # Excluded: G104 (unhandled errors; covered by errcheck),
+          # G301/G302/G306 (file permissions inside containers).
+          rc=0
+          gosec -quiet -exclude-generated -exclude=G104,G301,G302,G306 \
+            -fmt text ./... > "$RUNNER_TEMP/gosec.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gosec.txt"
+          bash "$GITHUB_WORKSPACE/.github/scripts/security-report.sh" "gosec: $MODULE" "$rc" "$ENFORCE_GOSEC" "$RUNNER_TEMP/gosec.txt"
+
+  golangci-new:
+    name: Go lint, new findings (inference-chain)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.chain == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: inference-chain/go.mod
+          cache-dependency-path: inference-chain/go.sum
+      - name: Install golangci-lint
+        run: bash .github/scripts/install-security-tool.sh golangci-lint
+      - name: errcheck + staticcheck on changed code
+        working-directory: inference-chain
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rc=0
+          golangci-lint run --config .golangci.security.yml --new-from-rev "$BASE_SHA" \
+            ./... > "$RUNNER_TEMP/golangci.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/golangci.txt"
+          bash "$GITHUB_WORKSPACE/.github/scripts/security-report.sh" "golangci-lint (new findings)" "$rc" "$ENFORCE_GOLANGCI_NEW" "$RUNNER_TEMP/golangci.txt"
+
+  osv-scanner:
+    name: Dependencies (osv-scanner)
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner
+        run: bash .github/scripts/install-security-tool.sh osv-scanner
+      - name: Scan Python, Rust, npm and Gradle lockfiles
+        run: |
+          # Go modules are covered by govulncheck, which also checks reachability.
+          args=()
+          while IFS= read -r f; do
+            args+=(--lockfile "$f")
+          done < <(git ls-files \
+            '*poetry.lock' '*Cargo.lock' '*package-lock.json' '*gradle.lockfile' '*requirements*.txt' \
+            | grep -v '^devshard/testenv/baselines/')
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "No lockfiles found."; exit 0
+          fi
+          echo "osv-scanner arguments: ${args[*]}"
+
+          rc=0
+          osv-scanner scan source --format table "${args[@]}" > "$RUNNER_TEMP/osv.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/osv.txt"
+          bash .github/scripts/security-report.sh "osv-scanner" "$rc" "$ENFORCE_OSV" "$RUNNER_TEMP/osv.txt"
+
+  # --------------------------------------------------------- static analysis
+  semgrep:
+    name: SAST (Semgrep)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install Semgrep
+        run: python -m pip install --disable-pip-version-check "semgrep==${SEMGREP_VERSION}"
+      - name: Scan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Community rulesets plus the project rules in .semgrep/.
+          args=(
+            --metrics=off --error
+            --config p/golang --config p/python --config p/kotlin --config p/trailofbits
+            --config .semgrep
+            --sarif-output "$RUNNER_TEMP/semgrep.sarif"
+          )
+          # Pull requests: report only findings the change introduces.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            args+=(--baseline-commit "$BASE_SHA")
+          fi
+
+          rc=0
+          semgrep scan "${args[@]}" . > "$RUNNER_TEMP/semgrep.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/semgrep.txt"
+          bash .github/scripts/security-report.sh "Semgrep" "$rc" "$ENFORCE_SEMGREP" "$RUNNER_TEMP/semgrep.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: semgrep-sarif
+          path: ${{ runner.temp }}/semgrep.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+  slither:
+    name: Solidity (Slither)
+    needs: changes
+    if: needs.changes.outputs.solidity == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: proposals/ethereum-bridge-contact
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install contract dependencies (OpenZeppelin)
+        run: npm ci --ignore-scripts
+      - name: Install Slither and solc
+        run: |
+          python -m pip install --disable-pip-version-check "slither-analyzer==${SLITHER_VERSION}"
+          solc-select install 0.8.19
+          solc-select use 0.8.19
+      - name: Analyze BridgeContract.sol
+        run: |
+          rc=0
+          slither contracts/BridgeContract.sol \
+            --solc-remaps "@openzeppelin/=node_modules/@openzeppelin/" \
+            --filter-paths node_modules \
+            --exclude-informational --exclude-optimization \
+            > "$RUNNER_TEMP/slither.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/slither.txt"
+          bash "$GITHUB_WORKSPACE/.github/scripts/security-report.sh" "Slither" "$rc" "$ENFORCE_SLITHER" "$RUNNER_TEMP/slither.txt"
+
+  # -------------------------------------------------- workflows, Dockerfiles
+  workflows:
+    name: Workflows (actionlint, zizmor)
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install actionlint and zizmor
+        run: |
+          bash .github/scripts/install-security-tool.sh actionlint
+          python -m pip install --disable-pip-version-check "zizmor==${ZIZMOR_VERSION}"
+      - name: actionlint (workflow syntax and expressions)
+        run: |
+          rc=0
+          actionlint -color > "$RUNNER_TEMP/actionlint.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/actionlint.txt"
+          bash .github/scripts/security-report.sh "actionlint" "$rc" "$ENFORCE_ACTIONLINT" "$RUNNER_TEMP/actionlint.txt"
+      - name: zizmor (workflow security)
+        if: always()
+        run: |
+          rc=0
+          zizmor --offline --no-progress --color never .github > "$RUNNER_TEMP/zizmor.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/zizmor.txt"
+          bash .github/scripts/security-report.sh "zizmor" "$rc" "$ENFORCE_ZIZMOR" "$RUNNER_TEMP/zizmor.txt"
+
+  docker-config:
+    name: Dockerfiles and configs (hadolint, trivy config)
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install hadolint and trivy
+        run: bash .github/scripts/install-security-tool.sh hadolint trivy
+      - name: hadolint
+        run: |
+          mapfile -t files < <(git ls-files | grep -E '(^|/)Dockerfile[^/]*$|\.Dockerfile$' \
+            | grep -v '^devshard/testenv/baselines/')
+          rc=0
+          hadolint --no-color --failure-threshold warning "${files[@]}" > "$RUNNER_TEMP/hadolint.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/hadolint.txt"
+          bash .github/scripts/security-report.sh "hadolint" "$rc" "$ENFORCE_HADOLINT" "$RUNNER_TEMP/hadolint.txt"
+      - name: trivy config (Dockerfile and Kubernetes misconfiguration)
+        if: always()
+        run: |
+          rc=0
+          trivy config --severity HIGH,CRITICAL --exit-code 1 \
+            --skip-dirs devshard/testenv/baselines \
+            . > "$RUNNER_TEMP/trivy-config.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/trivy-config.txt"
+          bash .github/scripts/security-report.sh "trivy config" "$rc" "$ENFORCE_TRIVY_CONFIG" "$RUNNER_TEMP/trivy-config.txt"
+
+  # ------------------------------------------------------------------ images
+  # Builds the release images from the current tree and scans them. New CVEs
+  # appear without new commits, so this runs nightly rather than per PR.
+  images:
+    name: Image scan (${{ matrix.id }})
+    if: github.event.schedule == '17 2 * * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: decentralized-api
+            file: decentralized-api/Dockerfile
+            context: .
+          - id: inference-chain
+            file: inference-chain/Dockerfile
+            context: .
+          - id: versiond
+            file: versioned/Dockerfile
+            context: versioned
+          - id: versiond-router
+            file: versiond-router/Dockerfile
+            context: .
+          - id: proxy
+            file: proxy/Dockerfile
+            context: proxy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install trivy
+        run: bash .github/scripts/install-security-tool.sh trivy
+      - name: Build image
+        env:
+          IMAGE: gonka-scan/${{ matrix.id }}:ci
+          DOCKERFILE: ${{ matrix.file }}
+          BUILD_CONTEXT: ${{ matrix.context }}
+        run: |
+          docker build --build-arg GOOS=linux --build-arg GOARCH=amd64 \
+            -t "$IMAGE" -f "$DOCKERFILE" "$BUILD_CONTEXT"
+      - name: trivy image
+        env:
+          IMAGE: gonka-scan/${{ matrix.id }}:ci
+          IMAGE_ID: ${{ matrix.id }}
+        run: |
+          rc=0
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$IMAGE" > "$RUNNER_TEMP/trivy-image.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/trivy-image.txt"
+          bash .github/scripts/security-report.sh "trivy image: $IMAGE_ID" "$rc" "$ENFORCE_TRIVY_IMAGE" "$RUNNER_TEMP/trivy-image.txt"

@@ -1,0 +1,47 @@
+# gitleaks configuration for the Gonka repository.
+# Used by .github/workflows/security.yml. See docs/security-ci.md.
+title = "Gonka gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# The default rules do not recognise the two secrets a node operator is most
+# likely to commit by mistake, so they are added here.
+
+# priv_validator_key.json and node_key.json.
+[[rules]]
+id = "gonka-cometbft-private-key"
+description = "CometBFT (Tendermint) validator or node private key"
+regex = '''"type"\s*:\s*"tendermint/PrivKey[A-Za-z0-9]+"\s*,\s*"value"\s*:\s*"([A-Za-z0-9+/]{40,}={0,2})"'''
+keywords = ["tendermint/privkey"]
+
+# 24 lowercase words of 3 to 8 letters in a row, the shape of a BIP-39 phrase.
+[[rules]]
+id = "gonka-mnemonic-phrase"
+description = "24-word mnemonic (seed phrase)"
+regex = '''(?:^|[^a-z])((?:[a-z]{3,8}[ \t]+){23}[a-z]{3,8})(?:[^a-z]|$)'''
+secretGroup = 1
+
+# Validator and participant public keys. They are long random-looking strings
+# next to words like "key", which the generic rule reports. Only the generic
+# rule is silenced here: the two rules above and every other default rule
+# still apply under these paths.
+[[allowlists]]
+description = "Public keys in genesis and proposal key files"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^genesis/''',
+  '''^proposals/keys/''',
+]
+
+# Package hashes and embedded images, not secrets.
+[[allowlists]]
+description = "Lock files and notebooks"
+targetRules = ["generic-api-key"]
+paths = [
+  '''(^|/)poetry\.lock$''',
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)Cargo\.lock$''',
+  '''(^|/)go\.sum$''',
+  '''\.ipynb$''',
+]
