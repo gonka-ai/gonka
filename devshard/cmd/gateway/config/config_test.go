@@ -43,16 +43,18 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Limits.DefaultMaxTokens", configuration.Limits.DefaultMaxTokens, int64(4096)},
 		{"Limits.MaxTokensCap", configuration.Limits.MaxTokensCap, int64(4096)},
 		{"Limits.Concurrency.MaxRequests", configuration.Limits.Concurrency.MaxRequests, int64(2_048)},
-		{"Limits.Concurrency.RequestsPer10000Weight", configuration.Limits.Concurrency.RequestsPer10000Weight, 5.0},
-		{"Limits.Concurrency.PoCRequestsPer10000Weight", configuration.Limits.Concurrency.PoCRequestsPer10000Weight, 10.0},
+		{"Limits.Concurrency.Budget.InputTokensPer10000Weight", configuration.Limits.Concurrency.Budget.InputTokensPer10000Weight, 500_000.0},
+		{"Limits.Concurrency.Budget.OutputTokensPer10000Weight", configuration.Limits.Concurrency.Budget.OutputTokensPer10000Weight, 131_072.0},
+		{"Limits.Concurrency.PoCBudget.InputTokensPer10000Weight", configuration.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight, 1_000_000.0},
+		{"Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight", configuration.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight, 262_144.0},
 		{"Limits.MaxInputTokensInFlight", configuration.Limits.MaxInputTokensInFlight, int64(0)},
 		{"Limits.AdmissionQueueWaitMS", configuration.Limits.AdmissionQueueWaitMS, int64(300_000)},
+		{"Limits.MaxBufferedRequestBytesPerCaller", configuration.Limits.MaxBufferedRequestBytesPerCaller, int64(32 << 20)},
+		{"Limits.ReservedBufferedRequestBytes", configuration.Limits.ReservedBufferedRequestBytes, int64(32 << 20)},
+		{"Limits.MaxConcurrentNormalizations", configuration.Limits.MaxConcurrentNormalizations, int64(64)},
+		{"Limits.MaxQueuedRequestBytes", configuration.Limits.MaxQueuedRequestBytes, int64(4 << 30)},
 		{"Limits.MinClientReadBytesPerSecond", configuration.Limits.MinClientReadBytesPerSecond, int64(65_536)},
 		{"Limits.FallbackMaxModelLen", configuration.Limits.FallbackMaxModelLen, int64(1_000_000)},
-		{"Limits.HostWindows.Input.MinRequests", configuration.Limits.HostWindows.Input.MinRequests, int64(16)},
-		{"Limits.HostWindows.Input.InitialRequests", configuration.Limits.HostWindows.Input.InitialRequests, int64(32)},
-		{"Limits.HostWindows.Output.MinRequests", configuration.Limits.HostWindows.Output.MinRequests, int64(16)},
-		{"Limits.HostWindows.Output.InitialRequests", configuration.Limits.HostWindows.Output.InitialRequests, int64(32)},
 		{"Limits.Congestion.BetaSoft", configuration.Limits.Congestion.BetaSoft, 0.85},
 		{"Limits.Congestion.BetaHard", configuration.Limits.Congestion.BetaHard, 0.70},
 		{"Limits.Congestion.BetaSevere", configuration.Limits.Congestion.BetaSevere, 0.50},
@@ -112,21 +114,21 @@ func TestDefaultsMatchSpec(t *testing.T) {
 }
 
 // Test flow:
-//  1. Break four unrelated fields in a default config at once (port, max tokens cap, host window initial requests, chain gRPC endpoint).
+//  1. Break four unrelated fields in a default config at once (port, max tokens cap, fallback model length, chain gRPC endpoint).
 //  2. Call `Validate`.
 //  3. Assert it returns an error naming every one of the four broken fields.
 func TestValidateRejectsBrokenConfigAndNamesEveryProblem(t *testing.T) {
 	configuration := Defaults()
 	configuration.Server.Port = 0
 	configuration.Limits.MaxTokensCap = 0
-	configuration.Limits.HostWindows.Input.InitialRequests = 0
+	configuration.Limits.FallbackMaxModelLen = 0
 	configuration.Chain.GRPCEndpoint = "not-host-port"
 
 	err := configuration.Validate()
 	if err == nil {
 		t.Fatal("Validate() on broken config: want error, got nil")
 	}
-	for _, fragment := range []string{"port", "max_tokens_cap", "host_input_window_initial_requests", "chain_grpc"} {
+	for _, fragment := range []string{"port", "max_tokens_cap", "fallback_max_model_len", "chain_grpc"} {
 		if !strings.Contains(err.Error(), fragment) {
 			t.Errorf("Validate() error %q does not mention %q", err.Error(), fragment)
 		}
@@ -161,23 +163,23 @@ func TestValidateCatchesEveryRuleBreach(t *testing.T) {
 		{"default_max_tokens too low", func(c *Config) { c.Limits.DefaultMaxTokens = 0 }, "default_max_tokens"},
 		{"max_tokens_cap too low", func(c *Config) { c.Limits.MaxTokensCap = 0 }, "max_tokens_cap"},
 		{"max_concurrent_requests negative", func(c *Config) { c.Limits.Concurrency.MaxRequests = -1 }, "max_concurrent_requests"},
-		{"max_concurrent_requests_per_10000_weight negative", func(c *Config) { c.Limits.Concurrency.RequestsPer10000Weight = -1 }, "max_concurrent_requests_per_10000_weight"},
-		{"poc_max_concurrent_requests_per_10000_weight negative", func(c *Config) { c.Limits.Concurrency.PoCRequestsPer10000Weight = -1 }, "poc_max_concurrent_requests_per_10000_weight"},
-		{"max_concurrent_requests_per_10000_weight above the request cap", func(c *Config) { c.Limits.Concurrency.RequestsPer10000Weight = maxConcurrentRequests + 1 }, "max_concurrent_requests_per_10000_weight"},
-		{"poc_max_concurrent_requests_per_10000_weight above the request cap", func(c *Config) { c.Limits.Concurrency.PoCRequestsPer10000Weight = maxConcurrentRequests + 1 }, "poc_max_concurrent_requests_per_10000_weight"},
+		{"input_tokens_per_10000_weight negative", func(c *Config) { c.Limits.Concurrency.Budget.InputTokensPer10000Weight = -1 }, "input_tokens_per_10000_weight"},
+		{"poc_input_tokens_per_10000_weight negative", func(c *Config) { c.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight = -1 }, "poc_input_tokens_per_10000_weight"},
+		{"output_tokens_per_10000_weight above the token cap", func(c *Config) { c.Limits.Concurrency.Budget.OutputTokensPer10000Weight = maxTokensPer10000Weight + 1 }, "output_tokens_per_10000_weight"},
+		{"poc_output_tokens_per_10000_weight above the token cap", func(c *Config) {
+			c.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight = maxTokensPer10000Weight + 1
+		}, "poc_output_tokens_per_10000_weight"},
 		{"max_input_tokens_in_flight negative", func(c *Config) { c.Limits.MaxInputTokensInFlight = -1 }, "max_input_tokens_in_flight"},
 		{"max_buffered_request_bytes below one body", func(c *Config) { c.Limits.MaxBufferedRequestBytes = filters.MaxBodyBytes - 1 }, "max_buffered_request_bytes"},
+		{"max_buffered_request_bytes_per_caller below one body", func(c *Config) { c.Limits.MaxBufferedRequestBytesPerCaller = filters.MaxBodyBytes - 1 }, "max_buffered_request_bytes_per_caller"},
+		{"reserved_buffered_request_bytes negative", func(c *Config) { c.Limits.ReservedBufferedRequestBytes = -1 }, "reserved_buffered_request_bytes"},
+		{"max_concurrent_normalizations negative", func(c *Config) { c.Limits.MaxConcurrentNormalizations = -1 }, "max_concurrent_normalizations"},
+		{"max_queued_request_bytes below one body", func(c *Config) { c.Limits.MaxQueuedRequestBytes = filters.MaxBodyBytes - 1 }, "max_queued_request_bytes"},
+		{"max_queued_request_bytes zero", func(c *Config) { c.Limits.MaxQueuedRequestBytes = 0 }, "max_queued_request_bytes"},
+		{"max_queued_request_bytes above the ceiling", func(c *Config) { c.Limits.MaxQueuedRequestBytes = maxQueuedRequestBytes + 1 }, "max_queued_request_bytes"},
 		{"admission_queue_wait_ms negative", func(c *Config) { c.Limits.AdmissionQueueWaitMS = -1 }, "admission_queue_wait_ms"},
 		{"min_client_read_bytes_per_second too low", func(c *Config) { c.Limits.MinClientReadBytesPerSecond = 0 }, "min_client_read_bytes_per_second"},
 		{"min_client_read_bytes_per_second too high", func(c *Config) { c.Limits.MinClientReadBytesPerSecond = maxMinClientReadBytesPerSecond + 1 }, "min_client_read_bytes_per_second"},
-		{"host_input_window_min_requests too low", func(c *Config) { c.Limits.HostWindows.Input.MinRequests = 0 }, "host_input_window_min_requests"},
-		{"host_input_window_initial_requests below min", func(c *Config) {
-			c.Limits.HostWindows.Input.InitialRequests = c.Limits.HostWindows.Input.MinRequests - 1
-		}, "host_input_window_initial_requests"},
-		{"host_output_window_min_requests too low", func(c *Config) { c.Limits.HostWindows.Output.MinRequests = 0 }, "host_output_window_min_requests"},
-		{"host_output_window_initial_requests below min", func(c *Config) {
-			c.Limits.HostWindows.Output.InitialRequests = c.Limits.HostWindows.Output.MinRequests - 1
-		}, "host_output_window_initial_requests"},
 		{"fallback_max_model_len too low", func(c *Config) { c.Limits.FallbackMaxModelLen = 0 }, "fallback_max_model_len"},
 		{"io_aimd_beta_soft never narrows", func(c *Config) { c.Limits.Congestion.BetaSoft = 1 }, "io_aimd_beta_soft"},
 		{"io_aimd_beta_hard closes the window", func(c *Config) { c.Limits.Congestion.BetaHard = 0 }, "io_aimd_beta_hard"},
@@ -290,6 +292,31 @@ func TestValidateAcceptsADefaultAboveTheCap(t *testing.T) {
 	configuration.Limits.MaxTokensCap = 4_096
 	if err := configuration.Validate(); err != nil {
 		t.Fatalf("Validate() with a default above the cap = %v, want nil", err)
+	}
+}
+
+// Test flow:
+//  1. Build a default config whose per-caller body share equals the whole body budget.
+//  2. Assert `Validate` accepts it.
+func TestValidateAcceptsAPerCallerShareEqualToTheBodyBudget(t *testing.T) {
+	configuration := Defaults()
+	configuration.Limits.MaxBufferedRequestBytesPerCaller = configuration.Limits.MaxBufferedRequestBytes
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("Validate() with a share equal to the budget = %v, want nil", err)
+	}
+}
+
+// Test flow:
+//  1. Build a default config and lower the body budget to 16 MiB, between one body and the default 32 MiB share, leaving the share at its default.
+//  2. Assert `Validate` accepts it, so an operator who lowers only the budget still boots.
+func TestValidateAcceptsABodyBudgetBelowTheDefaultPerCallerShare(t *testing.T) {
+	configuration := Defaults()
+	configuration.Limits.MaxBufferedRequestBytes = 16 << 20
+	if configuration.Limits.MaxBufferedRequestBytes >= configuration.Limits.MaxBufferedRequestBytesPerCaller {
+		t.Fatalf("budget %d is not below the default share %d, so the test proves nothing", configuration.Limits.MaxBufferedRequestBytes, configuration.Limits.MaxBufferedRequestBytesPerCaller)
+	}
+	if err := configuration.Validate(); err != nil {
+		t.Fatalf("Validate() with a budget below the default share = %v, want nil", err)
 	}
 }
 

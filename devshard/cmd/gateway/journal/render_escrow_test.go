@@ -181,7 +181,7 @@ func TestEscrowLifecycleTransitionsRenderTheLinesTheirProducersNarrate(t *testin
 		{
 			name:    "a create is refused for an underfunded wallet",
 			produce: func(events *Journal) { events.EscrowCreateUnderfunded("qwen", "reserve", 5, 101) },
-			want: logcapture.Entry{Level: "warn", Msg: "escrow create refused: wallet underfunded", Fields: []any{
+			want: logcapture.Entry{Level: "error", Msg: "escrow create refused: wallet underfunded", Fields: []any{
 				"model", "qwen", "role", "reserve", "have", uint64(5), "need", uint64(101),
 			}},
 		},
@@ -253,6 +253,13 @@ func TestEscrowLifecycleTransitionsRenderTheLinesTheirProducersNarrate(t *testin
 			name:    "a tick fails",
 			produce: func(events *Journal) { events.EscrowTickFailed(tickFailure) },
 			want:    logcapture.Entry{Level: "error", Msg: "escrow tick failed", Fields: []any{"error", tickFailure}},
+		},
+		{
+			name:    "a configured sweep grace is ignored",
+			produce: func(events *Journal) { events.SweepGraceIgnored(90) },
+			want: logcapture.Entry{Level: "info", Msg: "timeout sweep grace is ignored; votes post at their mark", Fields: []any{
+				"grace_seconds", int64(90),
+			}},
 		},
 		{
 			name:    "a sweep found votes owed",

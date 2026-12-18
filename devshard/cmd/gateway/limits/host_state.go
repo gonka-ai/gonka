@@ -14,6 +14,7 @@ type hostState struct {
 	cutoffGeneration        uint64
 	probeInFlight           bool
 	lastUsed                time.Time
+	requests                int64
 }
 
 type probeTicket struct {

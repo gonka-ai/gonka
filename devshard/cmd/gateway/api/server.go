@@ -21,6 +21,8 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/gatewayprotocol/settlement"
+	"devshard/hostevents"
 )
 
 const (
@@ -41,6 +43,7 @@ type EscrowRegistry interface {
 	SettlementSession(escrowID string) (registry.EscrowSession, bool)
 	HoldSettlement(escrowID string) (registry.EscrowSession, func(), bool)
 	Inspect(ctx context.Context, escrowID string) (registry.EscrowSession, func(), error)
+	BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error)
 	IsBusy(escrowID string) bool
 }
 
@@ -48,10 +51,12 @@ type InferenceEngine interface {
 	Run(ctx context.Context, request engine.Request, client io.Writer) (engine.RaceOutcome, error)
 }
 
-// GatewayLimiter is the admission slot and input-token budget a request holds while it races.
+// GatewayLimiter is the admission slot and the input and output tokens a request holds while it races, and what it holds and would be judged against now.
 type GatewayLimiter interface {
-	AcquireForModel(ctx context.Context, model string, inputTokens int64, capacity limits.ModelCapacity) error
-	ReleaseForModel(model string, inputTokens int64)
+	AcquireForModel(ctx context.Context, model string, cost limits.TokenCost, bodyBytes int64, capacity limits.ModelCapacity) error
+	ReleaseForModel(model string, cost limits.TokenCost)
+	Snapshot() limits.LimiterSnapshot
+	Caps(model string, capacity limits.ModelCapacity) limits.Caps
 }
 
 // CapacityReader yields the already block- and availability-filtered capacity one Acquire needs.
@@ -172,6 +177,12 @@ type LimitRejections interface {
 	Rejected(model, reason string)
 }
 
+// LimiterRejectionLedger books a limiter refusal against the epoch it happened in and reads one epoch back; *accounting.Book satisfies it.
+type LimiterRejectionLedger interface {
+	RecordLimiterRejection(epoch uint64, model, reason string)
+	LimiterRejectionsFor(epoch uint64, model string) map[string]uint64
+}
+
 // StatsTokenizerFallbacks counts the requests that found the prompt count gate full and carried the byte estimate; *metrics.StatsTokenizerRecorder satisfies it.
 type StatsTokenizerFallbacks interface {
 	GateFull(model string)
@@ -201,6 +212,7 @@ type RequestJournal interface {
 	RequestFinished(line journal.RequestLine)
 	RequestThrottled(line journal.RequestLine)
 	RequestBodyUnread(line journal.RequestLine)
+	RequestRefused(line journal.RequestLine)
 	ReplyNotCached(line journal.RequestLine)
 }
 
@@ -223,6 +235,7 @@ type Deps struct {
 	Buffers                 *BufferBudget
 	RequestBodies           *BufferBudget
 	Rejections              LimitRejections
+	LimiterBook             LimiterRejectionLedger
 	CacheResults            CacheResults
 	StatsTokenizerFallbacks StatsTokenizerFallbacks
 	Journal                 RequestJournal
@@ -232,6 +245,8 @@ type Deps struct {
 	RequestIDs              func() string
 	StopTokenVocabulary     func(model string) int
 	PromptTokens            PromptTokens
+	// HeaderTime is GET /v1/debug/heightsync header_time. Nil reports an empty view.
+	HeaderTime func() hostevents.HeaderTimeView
 }
 
 type Server struct {
@@ -250,6 +265,7 @@ type Server struct {
 	hostWindows  HostWindows
 	telemetry    Telemetry
 	rejections   LimitRejections
+	limiterBook  LimiterRejectionLedger
 	cacheResults CacheResults
 	events       RequestJournal
 	storageDir   string
@@ -258,14 +274,17 @@ type Server struct {
 	requestIDs   func() string
 	buffers      *BufferBudget
 	cache        *responseCache
+	streams      *streamIndex
 	capture      *requestCapture
 
 	stopTokenVocabulary     func(model string) int
 	promptTokens            PromptTokens
 	promptCounts            promptCountGate
 	requestBodies           *BufferBudget
+	normalizing             atomic.Int64
 	statsTokenizerFallbacks StatsTokenizerFallbacks
 	statsTokenizerEnabled   bool
+	headerTime              func() hostevents.HeaderTimeView
 	settingsWrites          sync.Mutex
 
 	gates   atomic.Pointer[keyGates]
@@ -323,6 +342,7 @@ func New(deps Deps) (*Server, error) {
 		hostWindows:  deps.HostWindows,
 		telemetry:    deps.Telemetry,
 		rejections:   deps.Rejections,
+		limiterBook:  deps.LimiterBook,
 		cacheResults: deps.CacheResults,
 		events:       deps.Journal,
 		storageDir:   deps.StorageDir,
@@ -333,12 +353,14 @@ func New(deps Deps) (*Server, error) {
 		stopTokenVocabulary:     deps.StopTokenVocabulary,
 		promptTokens:            deps.PromptTokens,
 		statsTokenizerFallbacks: deps.StatsTokenizerFallbacks,
+		headerTime:              deps.HeaderTime,
 	}
 	if server.requestIDs == nil {
 		server.requestIDs = randomRequestID
 	}
 	configuration := deps.Config.Load()
 	server.cache = newResponseCache(configuration.Cache.ChatCacheMaxBytes)
+	server.streams = newStreamIndex()
 	server.promptCounts = newPromptCountGate(configuration.Server.MaxConcurrentPromptCounts)
 	server.statsTokenizerEnabled = configuration.Server.StatsTokenizerEnabled
 	capture, err := newRequestCapture(configuration.Capture, deps.StorageDir, server.now)
@@ -357,7 +379,7 @@ func (s *Server) Handler() http.Handler { return s.handler }
 
 // HTTPServer sets neither ReadTimeout nor WriteTimeout, which would cut an SSE stream, and returns the cancel of every request context, which Shutdown alone never calls. See README.md, "Reading a body" and "Streaming the reply".
 func (s *Server) HTTPServer(address string) (*http.Server, context.CancelFunc) {
-	requests, cancelRequests := context.WithCancel(context.Background())
+	requests, cancelRequests := context.WithCancelCause(context.Background())
 	return &http.Server{
 		Addr:              address,
 		Handler:           s.handler,
@@ -365,7 +387,7 @@ func (s *Server) HTTPServer(address string) (*http.Server, context.CancelFunc) {
 		IdleTimeout:       idleConnectionTimeout,
 		MaxHeaderBytes:    maxRequestHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return requests },
-	}, cancelRequests
+	}, func() { cancelRequests(errGatewayStopping) }
 }
 
 func randomRequestID() string {
@@ -381,3 +403,6 @@ func (s *Server) CaptureStats() (written, refused, failed, held int64) { return 
 
 // CacheStats reports the response cache's own account of itself, for the metrics collector.
 func (s *Server) CacheStats() (hits, misses, entries, bytes int64) { return s.cache.stats() }
+
+// StreamLogStats reports the live stream logs' own account of themselves, for the metrics collector.
+func (s *Server) StreamLogStats() (replays, live int64) { return s.streams.stats() }

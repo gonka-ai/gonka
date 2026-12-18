@@ -4,11 +4,14 @@ import (
 	"context"
 
 	p2p "github.com/cometbft/cometbft/proto/tendermint/p2p"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	cmttypes "github.com/cometbft/cometbft/types"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"devshard/testenv/mockchain/rpcface"
 	"devshard/testenv/mockchain/store"
 )
 
@@ -96,15 +99,34 @@ func (s *InferenceServer) GranteesByMessageType(_ context.Context, req *inferenc
 	return &inferencetypes.QueryGranteesByMessageTypeResponse{Grantees: out}, nil
 }
 
-// CometServer implements cmtservice for GetLatestBlock (Phase 3a).
+func (s *InferenceServer) WarmKeyLog(_ context.Context, req *inferencetypes.QueryWarmKeyLogRequest) (*inferencetypes.QueryWarmKeyLogResponse, error) {
+	if req.GetGranter() == "" {
+		return nil, status.Error(codes.InvalidArgument, "invalid granter address")
+	}
+	return &inferencetypes.QueryWarmKeyLogResponse{Entries: s.store.GetWarmKeyLog(req.GetGranter())}, nil
+}
+
+func (s *InferenceServer) WarmKeyEntry(_ context.Context, req *inferencetypes.QueryWarmKeyEntryRequest) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
+	if req.GetGranter() == "" || req.GetId() == 0 {
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+	entry := s.store.GetWarmKeyEntry(req.GetGranter(), req.GetId())
+	if entry == nil {
+		return nil, status.Error(codes.NotFound, "warm-key entry not found")
+	}
+	return &inferencetypes.QueryWarmKeyEntryResponse{Entry: entry}, nil
+}
+
+// CometServer implements cmtservice for GetLatestBlock (Phase 3a) and GetBlockByHeight.
 type CometServer struct {
 	cmtservice.UnimplementedServiceServer
 	store *store.Store
+	rpc   *rpcface.Service
 }
 
-// NewCometServer returns a cmtservice server backed by store.
-func NewCometServer(st *store.Store) *CometServer {
-	return &CometServer{store: st}
+// NewCometServer returns a cmtservice server backed by store. With rpc set, blocks carry the time and hash the CometBFT RPC serves at the same height; without it GetBlockByHeight is unimplemented.
+func NewCometServer(st *store.Store, rpc *rpcface.Service) *CometServer {
+	return &CometServer{store: st, rpc: rpc}
 }
 
 // GetNodeInfo answers with the chain id as "network"; the gateway reads it before signing anything.
@@ -114,7 +136,41 @@ func (s *CometServer) GetNodeInfo(_ context.Context, _ *cmtservice.GetNodeInfoRe
 	}, nil
 }
 
+func (s *CometServer) GetBlockByHeight(ctx context.Context, req *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
+	if s.rpc == nil {
+		if s.store.MainnetProofs {
+			lb, err := s.store.MainnetLightBlock(ctx, req.Height)
+			if err != nil {
+				return nil, err
+			}
+			return &cmtservice.GetBlockByHeightResponse{BlockId: protoBlockID(lb.Commit.BlockID), SdkBlock: sdkBlock(lb.Header)}, nil
+		}
+		return nil, status.Error(codes.Unimplemented, "mockchain grpc: no block source")
+	}
+	header, id, err := s.rpc.BlockAt(&req.Height)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return &cmtservice.GetBlockByHeightResponse{BlockId: protoBlockID(id), SdkBlock: sdkBlock(header)}, nil
+}
+
+func protoBlockID(id cmttypes.BlockID) *cmtproto.BlockID {
+	pb := id.ToProto()
+	return &pb
+}
+
+func sdkBlock(header *cmttypes.Header) *cmtservice.Block {
+	return &cmtservice.Block{Header: cmtservice.Header{Height: header.Height, ChainID: header.ChainID, Time: header.Time, ValidatorsHash: header.ValidatorsHash, NextValidatorsHash: header.NextValidatorsHash, AppHash: header.AppHash}}
+}
+
 func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestBlockRequest) (*cmtservice.GetLatestBlockResponse, error) {
+	if s.rpc != nil {
+		header, id, err := s.rpc.BlockAt(nil)
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		return &cmtservice.GetLatestBlockResponse{BlockId: protoBlockID(id), SdkBlock: sdkBlock(header)}, nil
+	}
 	height := s.store.GetBlockHeight()
 	if lb, err := s.store.MainnetLightBlock(context.Background(), height); err == nil {
 		id := lb.Commit.BlockID.ToProto()
@@ -128,13 +184,4 @@ func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestB
 			},
 		},
 	}, nil
-}
-
-func (s *CometServer) GetBlockByHeight(ctx context.Context, req *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
-	lb, err := s.store.MainnetLightBlock(ctx, req.Height)
-	if err != nil {
-		return nil, err
-	}
-	id := lb.Commit.BlockID.ToProto()
-	return &cmtservice.GetBlockByHeightResponse{BlockId: &id, SdkBlock: &cmtservice.Block{Header: cmtservice.Header{Height: lb.Height, ChainID: lb.ChainID, Time: lb.Time, ValidatorsHash: lb.ValidatorsHash, NextValidatorsHash: lb.NextValidatorsHash, AppHash: lb.AppHash}}}, nil
 }

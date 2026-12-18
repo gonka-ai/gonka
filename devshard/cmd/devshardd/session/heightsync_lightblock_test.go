@@ -14,6 +14,7 @@ import (
 	"common/nodemanager/gen"
 	mockoracle "devshard/chainoracle/blocks/observer"
 	"devshard/host"
+
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/state"
@@ -146,6 +147,7 @@ func TestHostHeightProofFallsBackToCometRPC(t *testing.T) {
 					signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, escrowID, user.Address(), cfg, group, balance),
 					mgr.sessionSMOpts(state.WithVersion("v7"))...)
 				require.NoError(t, err)
+
 				return sm
 			}
 			seqSM := newMachine(sequencer)
@@ -156,8 +158,7 @@ func TestHostHeightProofFallsBackToCometRPC(t *testing.T) {
 			if stalled, ok := tc.nm.(*stalledHeightSyncNM); ok {
 				require.Equal(t, int32(1), stalled.proofAttempts.Load(), "one stalled dAPI request per proof")
 			}
-			start := testutil.StartTxVersioned(1, "v7")
-			txs := []*types.DevshardTx{proof, start}
+			txs := []*types.DevshardTx{proof}
 			root, err := seqSM.ApplyLocal(1, txs)
 			require.NoError(t, err)
 

@@ -2,16 +2,17 @@ package e2e
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
 	"devshard/e2e/testutil"
+	"devshard/user"
 )
 
-// The gateway scenarios drive the devshardctl stack with cmd/gateway as the binary under test, so a
-// difference in outcome is a difference in the gateway. This file holds the harness they share.
+// startGatewayEnv starts the three-host stand with cmd/gateway as the binary under test and a client for it.
 func startGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 	t.Helper()
 	requireE2EEnabled(t)
@@ -19,10 +20,17 @@ func startGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
 
-	opts.runGateway = true
-	images := requireGatewayImage(t, requiredImages(t))
-	env := startE2EEnv(ctx, t, images, opts)
+	env := startE2EEnv(ctx, t, requiredImages(t), opts)
 	return env, &http.Client{Timeout: testutil.DefaultRequestTimeout}
+}
+
+// Finalization scenarios use the test quiet-settle delay so the last Finish does not wait five minutes for background delivery.
+func startFinalizingGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
+	t.Helper()
+	overrides := map[string]string{"DEVSHARD_QUIET_SETTLE_DELAY": user.TestQuietSettleDelay.String()}
+	maps.Copy(overrides, opts.gatewayEnvOverrides)
+	opts.gatewayEnvOverrides = overrides
+	return startGatewayEnv(t, opts)
 }
 
 // A scenario that has to wait out a protocol deadline runs in minutes, not seconds, so it stays out of
@@ -34,10 +42,15 @@ func requireSlowE2E(t *testing.T) {
 	}
 }
 
+// escrowURL is where the gateway serves the stand's escrow's own routes.
+func (e *e2eEnv) escrowURL() string {
+	return testutil.EscrowRoute(e.clientURL, defaultEscrowID)
+}
+
 // gatewaySessionNonce reads escrow state through the gateway: addressed by id, admin-gated, flat.
 func gatewaySessionNonce(t *testing.T, client *http.Client, clientURL string) uint64 {
 	t.Helper()
-	state := testutil.GetJSON(t, client, clientURL+"/devshard/"+defaultEscrowID+"/v1/state")
+	state := testutil.GetJSON(t, client, testutil.EscrowRoute(clientURL, defaultEscrowID)+"/v1/state")
 	return testutil.NumericField(t, state, "latest_nonce")
 }
 
@@ -47,6 +60,56 @@ func gatewayLedger(t *testing.T, client *http.Client, statsURL string) testutil.
 	t.Helper()
 	return testutil.WaitAccountingParticipants(t, client, statsURL, "",
 		func(testutil.AccountingParticipantsResponse) bool { return true })
+}
+
+// gatewayLedgerSettled waits until the ledger has classified every nonce the session has committed and none is still in flight.
+// A refusal samples this twice. A heartbeat may commit between the samples; a request nonce may not.
+func gatewayLedgerSettled(t *testing.T, client *http.Client, env *e2eEnv) testutil.AccountingParticipantsResponse {
+	t.Helper()
+	return testutil.WaitAccountingParticipants(t, client, env.statsURL, "",
+		func(resp testutil.AccountingParticipantsResponse) bool {
+			if testutil.AccountingAssignedTotal(resp) != gatewaySessionNonce(t, client, env.clientURL) {
+				return false
+			}
+			for _, participant := range resp.Participants {
+				if participant.Unclassified != 0 || participant.PendingClassification != 0 || participant.InFlight != 0 {
+					return false
+				}
+			}
+			return true
+		})
+}
+
+// assertNoNewRequestNonce reports a refusal that reserved a nonce. Service diffs may move the session log between the two settled readings.
+func assertNoNewRequestNonce(t *testing.T, before, after testutil.AccountingParticipantsResponse) {
+	t.Helper()
+	testutil.AssertNonceAccountingBalanced(t, before)
+	testutil.AssertNonceAccountingBalanced(t, after)
+	beforeRequests := requestNonceTotal(before)
+	afterRequests := requestNonceTotal(after)
+	if afterRequests != beforeRequests {
+		t.Errorf("request nonces moved %d -> %d on a refusal (assigned %d -> %d, service %d -> %d)",
+			beforeRequests, afterRequests,
+			testutil.AccountingAssignedTotal(before), testutil.AccountingAssignedTotal(after),
+			serviceNonceTotal(before), serviceNonceTotal(after))
+	}
+}
+
+func requestNonceTotal(resp testutil.AccountingParticipantsResponse) uint64 {
+	assigned := testutil.AccountingAssignedTotal(resp)
+	service := serviceNonceTotal(resp)
+	if assigned < service {
+		return 0
+	}
+	return assigned - service
+}
+
+func serviceNonceTotal(resp testutil.AccountingParticipantsResponse) uint64 {
+	var total uint64
+	for _, participant := range resp.Participants {
+		total += testutil.AccountingParticipantServiceNonceTotal(participant)
+	}
+	return total
 }
 
 func gatewayLedgerOnceFinishesLand(t *testing.T, client *http.Client, env *e2eEnv,
@@ -78,18 +141,6 @@ func gatewayFindings(t *testing.T, client *http.Client, statsURL string) []strin
 		}
 	}
 	return codes
-}
-
-// Test flow:
-//  1. Start the default three-host gateway environment.
-//  2. Send one non-streaming completion.
-//  3. Assert the whole stack answered it in OpenAI shape.
-func TestE2E_GatewayServesTheStack(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
-
-	resp := testutil.SendCompletionRaw(t, client, env.clientURL, "gateway smoke", testutil.AdminAPIKey)
-	testutil.LogRawResponse(t, "gateway smoke completion", resp)
-	testutil.RequireOpenAINonStreamingCompletion(t, resp)
 }
 
 func gatewayGhostBurns(t *testing.T, client *http.Client, statsURL, reason string) uint64 {

@@ -7,42 +7,43 @@ import (
 )
 
 const (
-	forcedEmptyHost          = "honest-host"
-	forcedEmptyModel         = "model-a"
-	forcedEmptyHostWeight    = 8_000
-	forcedEmptyContextTokens = 1_000
-	forcedEmptyEarnedFloor   = 4
-	forcedEmptyFreshLoad     = 6
-	forcedEmptyAnswers       = 2
+	forcedEmptyHost           = "honest-host"
+	forcedEmptyModel          = "model-a"
+	forcedEmptyHostWeight     = 8_000
+	forcedEmptyContextTokens  = 1_000
+	forcedEmptyEarnedFloor    = 4
+	forcedEmptyAnswers        = 2
+	forcedEmptyInputPer10000  = 5_000
+	forcedEmptyOutputPer10000 = 20_480
 )
 
 // Test flow:
-//  1. Build a limiter from the default limits, price the host by a chain weight that earns it 4 full-price requests on a 1000-token context, and read its fresh windows.
-//  2. Hold 6 requests of 1000 input tokens at once and assert the fresh input window admits them all, then release them.
+//  1. Build a limiter whose input budget buys a host of weight 8000 exactly 4 requests on a 1000-token context, and read its fresh windows.
+//  2. Hold two requests, post one Success to widen the input window by one request, release them, and assert the input window stands at 5 requests.
 //  3. Post two EmptyAnswer results, the verdict an honest host still earns for a forced empty answer no second host in its race repeated.
-//  4. Assert the input window fell to the earned floor of 4 requests while the output window, which a weighted host starts at its floor, did not move.
-//  5. Hold 4 such requests and assert the fifth is refused as window_full, the admission the scheduler burns as ghostWindowFull.
-func TestTwoForcedEmptyAnswersCollapseAWeightedHostToItsEarnedFloor(t *testing.T) {
-	limiter := newTestLimiter(ParticipantConfigFromLimits(config.Defaults().Limits), fixedNow(testEpoch))
+//  4. Assert the input window fell to the earned 4 requests and no further, and the output window, which a weighted host starts at its floor, did not move.
+//  5. Hold 4 requests of 1000 input tokens and assert the fifth is refused as window_full, the admission the scheduler burns as ghostWindowFull.
+func TestTwoForcedEmptyAnswersCollapseAWeightedHostToItsEarnedWindow(t *testing.T) {
+	settings := ParticipantConfigFromLimits(config.Defaults().Limits)
+	settings.Pricing.InputTokensPer10000Weight = forcedEmptyInputPer10000
+	settings.Pricing.OutputTokensPer10000Weight = forcedEmptyOutputPer10000
+	limiter := newTestLimiter(settings, fixedNow(testEpoch))
 	limiter.ObserveWeights(map[string]map[string]float64{forcedEmptyModel: {forcedEmptyHost: forcedEmptyHostWeight}})
 	limiter.ObserveModels(map[string]int64{forcedEmptyModel: forcedEmptyContextTokens})
 	request := TokenCost{Input: forcedEmptyContextTokens, Output: 1}
 	limiter.acquiredAndReleased(t, forcedEmptyHost, forcedEmptyModel)
-	freshInput, freshOutput := limiter.windowsOf(t, forcedEmptyHost, forcedEmptyModel)
-	if freshInput != initialInputWindowFloorMultiple*forcedEmptyEarnedFloor*forcedEmptyContextTokens {
-		t.Fatalf("fresh input window = %v, want twice the earned floor", freshInput)
+	earnedInput, freshOutput := limiter.windowsOf(t, forcedEmptyHost, forcedEmptyModel)
+	if earnedInput != forcedEmptyEarnedFloor*forcedEmptyContextTokens {
+		t.Fatalf("fresh input window = %v, want the earned %d", earnedInput, forcedEmptyEarnedFloor*forcedEmptyContextTokens)
 	}
 
-	releases := make([]func(), 0, forcedEmptyFreshLoad)
-	for held := range forcedEmptyFreshLoad {
-		release, admission := limiter.Acquire(forcedEmptyHost, forcedEmptyModel, request)
-		if admission != AdmissionOpen {
-			t.Fatalf("fresh window refused request %d with %q, want it admitted", held+1, admission)
-		}
-		releases = append(releases, release)
-	}
-	for _, release := range releases {
-		release()
+	heldFirst, _ := limiter.Acquire(forcedEmptyHost, forcedEmptyModel, request)
+	heldSecond, _ := limiter.Acquire(forcedEmptyHost, forcedEmptyModel, request)
+	limiter.OnResult(Result{Participant: forcedEmptyHost, Model: forcedEmptyModel, Verdict: Success, Carried: request})
+	heldFirst()
+	heldSecond()
+	if widened, _ := limiter.windowsOf(t, forcedEmptyHost, forcedEmptyModel); widened != earnedInput+forcedEmptyContextTokens {
+		t.Fatalf("input window after a success on a half-full window = %v, want %v", widened, earnedInput+forcedEmptyContextTokens)
 	}
 
 	for range forcedEmptyAnswers {
@@ -50,8 +51,8 @@ func TestTwoForcedEmptyAnswersCollapseAWeightedHostToItsEarnedFloor(t *testing.T
 	}
 
 	input, output := limiter.windowsOf(t, forcedEmptyHost, forcedEmptyModel)
-	if input != forcedEmptyEarnedFloor*forcedEmptyContextTokens {
-		t.Errorf("input window after two empty answers = %v, want the earned floor %d", input, forcedEmptyEarnedFloor*forcedEmptyContextTokens)
+	if input != earnedInput {
+		t.Errorf("input window after two empty answers = %v, want the earned %v", input, earnedInput)
 	}
 	if output != freshOutput {
 		t.Errorf("output window after two empty answers = %v, want it left at its floor %v", output, freshOutput)

@@ -21,7 +21,7 @@ func TestAHugeErrorPageIsTruncatedBeforeItBecomesALabel(t *testing.T) {
 
 	client := NewHTTPClient(upstream.URL, "escrow-1", testutil.MustGenerateKey(t))
 
-	_, err := client.doPost(t.Context(), "/sessions/escrow-1/verify-timeout", []byte(`{}`))
+	_, err := client.doPost(t.Context(), "/sessions/escrow-1/verify-timeout", []byte(`{}`), false)
 
 	var status *UpstreamStatusError
 	if !errors.As(err, &status) {

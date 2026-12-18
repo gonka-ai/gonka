@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -28,16 +29,19 @@ import (
 	"devshard/logging"
 	"devshard/transport"
 	"devshard/types"
+	"devshard/user"
 )
 
-// The Retry-After a shard without room answers with, and how a host's text is cut down for a client. See README.md, "Errors and statuses".
+// The Retry-After a shard without room answers with, the non-standard status for a request whose client left before the gateway answered, and how a host's text is cut down for a client. See README.md, "Errors and statuses".
 const (
-	noHostRetryAfter       = time.Second
-	requestCapRetryAfter   = 30 * time.Second
-	maxHostExcerptBytes    = 512
-	noHostExcerpt          = ""
-	invalidUTF8Replacement = ""
-	unprintableReplacement = ' '
+	statusClientClosedRequest = 499
+	noHostRetryAfter          = time.Second
+	requestCapRetryAfter      = 30 * time.Second
+	floorClosedRetryAfter     = 5 * time.Second
+	maxHostExcerptBytes       = 512
+	noHostExcerpt             = ""
+	invalidUTF8Replacement    = ""
+	unprintableReplacement    = ' '
 )
 
 var (
@@ -51,6 +55,8 @@ var (
 
 	ErrEnvAPIKey = errors.New("an API key set through " + env.APIKeysVariable + " cannot be created or revoked here")
 
+	ErrNULCharacter = errors.New("an API key and its label must not contain a NUL character")
+
 	ErrPrivateKeyEnvRequired = errors.New("private_key_env is required; a raw private_key is not accepted")
 
 	ErrDevshardExists = errors.New("devshard already registered")
@@ -58,6 +64,8 @@ var (
 	ErrDevshardNotActivatable = errors.New("devshard cannot be activated")
 
 	ErrInvalidEscrowID = errors.New("escrow id is not a chain escrow id")
+
+	errGatewayStopping = errors.New("gateway is stopping")
 )
 
 type hostBodyRefusedError struct{ refusal string }
@@ -158,6 +166,9 @@ func statusForError(err error) int {
 	if status := filters.ErrorStatus(err, 0); status != 0 {
 		return status
 	}
+	if errors.Is(err, scheduler.ErrRequestTooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
 	var unsupported *UnsupportedModelError
 	var tooLong *ContextLengthError
 	if errors.As(err, &unsupported) || errors.As(err, &tooLong) {
@@ -188,10 +199,18 @@ func statusForError(err error) int {
 	if _, ours := rateLimited(err); ours {
 		return http.StatusTooManyRequests
 	}
+	if callerOverShare(err) {
+		return http.StatusTooManyRequests
+	}
 	if shardHasNoRoom(err) || requestCapped(err) {
 		return http.StatusServiceUnavailable
 	}
+	if _, closed := floorClosed(err); closed {
+		return http.StatusServiceUnavailable
+	}
 	switch {
+	case errors.Is(err, user.ErrInferenceCompletionPending):
+		return http.StatusServiceUnavailable
 	case errors.Is(err, scheduler.ErrEscrowGone):
 		return http.StatusConflict
 	case errors.Is(err, engine.ErrStopped), errors.Is(err, registry.ErrClosed):
@@ -246,6 +265,12 @@ func limiterRefusal(err error) (label string, refused bool) {
 	if noLiveWeight(err) {
 		return limits.RejectionNoLiveWeight, true
 	}
+	if errors.Is(err, context.Canceled) {
+		return limits.RejectionClientGone, true
+	}
+	if queuedBytesFull(err) {
+		return limits.RejectionQueueBytes, true
+	}
 	if throttled, ours := rateLimited(err); ours {
 		return throttled.Label(), true
 	}
@@ -281,6 +306,10 @@ func noLiveWeight(err error) bool {
 	return errors.Is(err, limits.ErrNoLiveWeight)
 }
 
+func queuedBytesFull(err error) bool {
+	return errors.Is(err, limits.ErrQueuedBytesFull)
+}
+
 func hostsUnavailable(err error) bool {
 	return errors.Is(err, engine.ErrHostsUnavailable)
 }
@@ -289,12 +318,26 @@ func requestCapped(err error) bool {
 	return errors.Is(err, scheduler.ErrRequestCapped)
 }
 
+func callerOverShare(err error) bool {
+	return errors.Is(err, ErrCallerBodyShareFull)
+}
+
+func floorClosed(err error) (*user.HeightSeedError, bool) {
+	var unopened *user.HeightSeedError
+	if errors.As(err, &unopened) {
+		return unopened, true
+	}
+	return nil, false
+}
+
 func shardHasNoRoom(err error) bool {
 	return errors.Is(err, scheduler.ErrHostsBusy) ||
 		errors.Is(err, scheduler.ErrNoEscrowCapacity) ||
 		errors.Is(err, scheduler.ErrEscrowBusy) ||
 		errors.Is(err, ErrResponseBufferFull) ||
-		errors.Is(err, ErrRequestBodiesFull)
+		errors.Is(err, ErrRequestBodiesFull) ||
+		errors.Is(err, ErrNormalizationsFull) ||
+		queuedBytesFull(err)
 }
 
 func (s *Server) writeErrorFor(w http.ResponseWriter, err error) {
@@ -308,13 +351,17 @@ func (s *Server) writeErrorForModel(w http.ResponseWriter, err error, model stri
 // Retry-After is rounded up: a zero would tell a client to retry immediately, which a queue timeout does not mean.
 func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration *config.Config) {
 	throttled, ours := rateLimited(err)
+	unopened, closed := floorClosed(err)
 	switch {
+	case closed:
+		w.Header().Set(transport.HeaderDevshardError, unopened.Code)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(floorClosedRetryAfter.Seconds()), 10))
 	case ours && throttled.RetryAfter > 0:
 		seconds := int64(math.Ceil(throttled.RetryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	case chainUnreadable(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(chain.DefaultObserverPollInterval.Seconds()), 10))
-	case modelUnavailable(err), outOfFunds(err):
+	case modelUnavailable(err), outOfFunds(err), errors.Is(err, user.ErrInferenceCompletionPending):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(escrow.TickInterval.Seconds()), 10))
 	case hostsUnavailable(err), noLiveWeight(err):
 		baseMS := configuration.Limits.HostCutoff.BaseMS
@@ -322,7 +369,7 @@ func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	case requestCapped(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(requestCapRetryAfter.Seconds()), 10))
-	case ours, shardHasNoRoom(err):
+	case ours, callerOverShare(err), shardHasNoRoom(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(noHostRetryAfter.Seconds()), 10))
 	}
 	writeJSON(w, statusForError(err), errorEnvelope{Error: detailForError(err)})

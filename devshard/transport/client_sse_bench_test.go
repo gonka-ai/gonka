@@ -16,7 +16,7 @@ func BenchmarkParseSSEResponse(b *testing.B) {
 	b.SetBytes(int64(len(stream)))
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := client.parseSSEResponse(context.Background(), strings.NewReader(stream), io.Discard, nil); err != nil {
+		if _, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(stream), io.Discard, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

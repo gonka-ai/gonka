@@ -30,7 +30,7 @@ func TestLoadReturnsNilForUnsetVariables(t *testing.T) {
 func TestLoadParsesTypedValues(t *testing.T) {
 	t.Setenv("DEVSHARD_PORT", "9191")
 	t.Setenv("DEVSHARD_ESCROW_ROTATION_ENABLED", "true")
-	t.Setenv("DEVSHARD_GATEWAY_DISABLED", "true")
+	t.Setenv("DEVSHARD_GATEWAY_ENABLED", "false")
 	t.Setenv("DEVSHARD_TX_FEE_AMOUNT", "500")
 	t.Setenv("GATEWAY_PERF_EWMA_HALFLIFE_SECONDS", "900")
 	t.Setenv("GATEWAY_CAPTURE_SAMPLE_RATE", "0.25")
@@ -46,8 +46,8 @@ func TestLoadParsesTypedValues(t *testing.T) {
 	if values.RotationEnabled == nil || *values.RotationEnabled != true {
 		t.Fatalf("RotationEnabled = %v, want true", values.RotationEnabled)
 	}
-	if values.Disabled == nil || *values.Disabled != true {
-		t.Fatalf("Disabled = %v, want true", values.Disabled)
+	if values.Enabled == nil || *values.Enabled != false {
+		t.Fatalf("Enabled = %v, want false", values.Enabled)
 	}
 	if values.TxFeeAmount == nil || *values.TxFeeAmount != 500 {
 		t.Fatalf("TxFeeAmount = %v, want 500", values.TxFeeAmount)
@@ -68,15 +68,15 @@ func TestLoadParsesTypedValues(t *testing.T) {
 //  2. Call `Load`.
 //  3. Assert the string value is trimmed and the blank int variable loads as unset (nil).
 func TestLoadWhitespaceIsTrimmedAndEmptyMeansUnset(t *testing.T) {
-	t.Setenv("DEVSHARD_GATEWAY_DISABLED_MESSAGE", "  gateway paused  ")
+	t.Setenv("DEVSHARD_GATEWAY_OFF_MESSAGE", "  gateway paused  ")
 	t.Setenv("DEVSHARD_TX_GAS_LIMIT", "   ")
 
 	values, err := Load()
 	if err != nil {
 		t.Fatalf("Load(): unexpected error: %v", err)
 	}
-	if values.DisabledMessage == nil || *values.DisabledMessage != "gateway paused" {
-		t.Fatalf("DisabledMessage = %v, want trimmed \"gateway paused\"", values.DisabledMessage)
+	if values.OffMessage == nil || *values.OffMessage != "gateway paused" {
+		t.Fatalf("OffMessage = %v, want trimmed \"gateway paused\"", values.OffMessage)
 	}
 	if values.TxGasLimit != nil {
 		t.Fatalf("TxGasLimit = %v, want nil for blank value", *values.TxGasLimit)
@@ -106,33 +106,55 @@ func TestLoadRejectsMalformedGatewayValuesWithVariableName(t *testing.T) {
 }
 
 // Test flow:
+//  1. Set each `_ENABLED` switch to a true spelling (`true`, `1`, `on`).
+//  2. Call `Load`.
+//  3. Assert each matching enabled field is set to true.
+func TestAnEnabledSwitchSetToTrueSetsTheEnabledField(t *testing.T) {
+	t.Setenv("DEVSHARD_GATEWAY_ENABLED", "true")
+	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_ENABLED", "1")
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_ENABLED", "on")
+
+	values, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	for name, field := range map[string]*bool{"Enabled": values.Enabled, "HostPingEnabled": values.HostPingEnabled, "HostRPCStatsEnabled": values.HostRPCStatsEnabled} {
+		if field == nil {
+			t.Errorf("%s is unset, want true from the enabled switch", name)
+		} else if !*field {
+			t.Errorf("%s = false, want true from the enabled switch", name)
+		}
+	}
+}
+
+// Test flow:
 //  1. Set deployed variables to values that are ignored or read as "use the default": unparsable, zero, or negative.
 //  2. Call `Load`.
 //  3. Assert `Load` succeeds and leaves each field unset, so the gateway's default applies as it always has.
 func TestAnUnusableValueIsIgnoredNotRefused(t *testing.T) {
 	for name, value := range map[string]string{
-		"DEVSHARD_PORT":                                    "eighty",
-		"DEVSHARD_GATEWAY_DISABLED":                        "maybe",
-		"DEVSHARD_TX_FEE_AMOUNT":                           "0",
-		"DEVSHARD_TX_POLL_INTERVAL_MS":                     "-5",
-		"DEVSHARD_STATS_SNAPSHOT_SECONDS":                  "0",
-		"DEVSHARD_STATS_RETENTION_EPOCHS":                  "-1",
-		"DEVSHARD_CHAT_CACHE_MAX_BYTES":                    "0",
-		"DEVSHARD_POC_REQUEST_MODE":                        "aggressive",
-		"DEVSHARD_GATEWAY_HOST_PING_INTERVAL":              "fifteen",
-		"DEVSHARD_GATEWAY_HOST_PING_TIMEOUT":               "0s",
-		"GATEWAY_DEFAULT_MAX_TOKENS":                       "0",
-		"GATEWAY_MAX_TOKENS_CAP":                           "0",
-		"GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT": "0",
-		"GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT":               "-1",
-		"DEVSHARD_ESCROW_ROTATION_PRE_POC_BLOCKS":          "-300",
-		"GATEWAY_MAX_CONCURRENT_REQUESTS":                  "lots",
-		"DEVSHARD_MAX_CONCURRENT_RUNTIME_BUILDS":           "0",
-		"DEVSHARD_MAX_CONCURRENT_PROMPT_COUNTS":            "0",
-		"DEVSHARD_STATS_TOKENIZER":                         "maybe",
-		"DEVSHARD_SESSION_RETENTION_EPOCHS":                "-1",
-		"DEVSHARD_QUIET_SETTLE_DELAY":                      "soon",
-		"DEVSHARD_ENABLE_CONTENTION_PROFILES":              "maybe",
+		"DEVSHARD_PORT":                           "eighty",
+		"DEVSHARD_GATEWAY_ENABLED":                "maybe",
+		"DEVSHARD_TX_FEE_AMOUNT":                  "0",
+		"DEVSHARD_TX_POLL_INTERVAL_MS":            "-5",
+		"DEVSHARD_STATS_SNAPSHOT_SECONDS":         "0",
+		"DEVSHARD_STATS_RETENTION_EPOCHS":         "-1",
+		"DEVSHARD_CHAT_CACHE_MAX_BYTES":           "0",
+		"DEVSHARD_POC_REQUEST_MODE":               "aggressive",
+		"DEVSHARD_GATEWAY_HOST_PING_INTERVAL":     "fifteen",
+		"DEVSHARD_GATEWAY_HOST_PING_TIMEOUT":      "0s",
+		"GATEWAY_DEFAULT_MAX_TOKENS":              "0",
+		"GATEWAY_MAX_TOKENS_CAP":                  "0",
+		"GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT":  "0",
+		"GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT":      "-1",
+		"DEVSHARD_ESCROW_ROTATION_PRE_POC_BLOCKS": "-300",
+		"GATEWAY_MAX_CONCURRENT_REQUESTS":         "lots",
+		"DEVSHARD_MAX_CONCURRENT_RUNTIME_BUILDS":  "0",
+		"DEVSHARD_MAX_CONCURRENT_PROMPT_COUNTS":   "0",
+		"DEVSHARD_STATS_TOKENIZER":                "maybe",
+		"DEVSHARD_SESSION_RETENTION_EPOCHS":       "-1",
+		"DEVSHARD_QUIET_SETTLE_DELAY":             "soon",
+		"DEVSHARD_ENABLE_CONTENTION_PROFILES":     "maybe",
 	} {
 		t.Setenv(name, value)
 	}
@@ -142,28 +164,28 @@ func TestAnUnusableValueIsIgnoredNotRefused(t *testing.T) {
 		t.Fatalf("Load() = %v, want the unusable values left unset", err)
 	}
 	for name, isSet := range map[string]bool{
-		"Port":                                values.Port != nil,
-		"Disabled":                            values.Disabled != nil,
-		"TxFeeAmount":                         values.TxFeeAmount != nil,
-		"TxPollIntervalMS":                    values.TxPollIntervalMS != nil,
-		"NonceAccountingSnapshotSeconds":      values.NonceAccountingSnapshotSeconds != nil,
-		"NonceAccountingRetentionEpochs":      values.NonceAccountingRetentionEpochs != nil,
-		"ChatCacheMaxBytes":                   values.ChatCacheMaxBytes != nil,
-		"PoCMode":                             values.PoCMode != nil,
-		"HostPingIntervalMS":                  values.HostPingIntervalMS != nil,
-		"HostPingTimeoutMS":                   values.HostPingTimeoutMS != nil,
-		"DefaultMaxTokens":                    values.DefaultMaxTokens != nil,
-		"MaxTokensCap":                        values.MaxTokensCap != nil,
-		"MaxConcurrentRequestsPer10000Weight": values.MaxConcurrentRequestsPer10000Weight != nil,
-		"MaxInputTokensInFlight":              values.MaxInputTokensInFlight != nil,
-		"RotationPrePoCBlocks":                values.RotationPrePoCBlocks != nil,
-		"MaxConcurrentRequests":               values.MaxConcurrentRequests != nil,
-		"MaxConcurrentRuntimeBuilds":          values.MaxConcurrentRuntimeBuilds != nil,
-		"MaxConcurrentPromptCounts":           values.MaxConcurrentPromptCounts != nil,
-		"StatsTokenizerEnabled":               values.StatsTokenizerEnabled != nil,
-		"SessionRetentionEpochs":              values.SessionRetentionEpochs != nil,
-		"HeightSyncQuietSettleDelayMS":        values.HeightSyncQuietSettleDelayMS != nil,
-		"ContentionProfiles":                  values.ContentionProfiles != nil,
+		"Port":                           values.Port != nil,
+		"Enabled":                        values.Enabled != nil,
+		"TxFeeAmount":                    values.TxFeeAmount != nil,
+		"TxPollIntervalMS":               values.TxPollIntervalMS != nil,
+		"NonceAccountingSnapshotSeconds": values.NonceAccountingSnapshotSeconds != nil,
+		"NonceAccountingRetentionEpochs": values.NonceAccountingRetentionEpochs != nil,
+		"ChatCacheMaxBytes":              values.ChatCacheMaxBytes != nil,
+		"PoCMode":                        values.PoCMode != nil,
+		"HostPingIntervalMS":             values.HostPingIntervalMS != nil,
+		"HostPingTimeoutMS":              values.HostPingTimeoutMS != nil,
+		"DefaultMaxTokens":               values.DefaultMaxTokens != nil,
+		"MaxTokensCap":                   values.MaxTokensCap != nil,
+		"OutputTokensPer10000Weight":     values.OutputTokensPer10000Weight != nil,
+		"MaxInputTokensInFlight":         values.MaxInputTokensInFlight != nil,
+		"RotationPrePoCBlocks":           values.RotationPrePoCBlocks != nil,
+		"MaxConcurrentRequests":          values.MaxConcurrentRequests != nil,
+		"MaxConcurrentRuntimeBuilds":     values.MaxConcurrentRuntimeBuilds != nil,
+		"MaxConcurrentPromptCounts":      values.MaxConcurrentPromptCounts != nil,
+		"StatsTokenizerEnabled":          values.StatsTokenizerEnabled != nil,
+		"SessionRetentionEpochs":         values.SessionRetentionEpochs != nil,
+		"HeightSyncQuietSettleDelayMS":   values.HeightSyncQuietSettleDelayMS != nil,
+		"ContentionProfiles":             values.ContentionProfiles != nil,
 	} {
 		if isSet {
 			t.Errorf("%s is set, want unset so the default applies", name)
@@ -200,11 +222,50 @@ func TestTheRenamedGatewaySpellingsAreNotRead(t *testing.T) {
 }
 
 // Test flow:
-//  1. Set every host-ping and height-sync variable, in the deployed spellings (durations, on/off/yes).
+//  1. Set every host RPC-stats variable, with the switch as `off` and the durations as `15s` and `4s`.
+//  2. Call `Load`.
+//  3. Assert each loads, the durations converted to milliseconds.
+//  4. Set the interval to `0s` and the concurrency to `0`, call `Load` again, and assert both are ignored.
+func TestTheHostRPCStatsVariablesAreRead(t *testing.T) {
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_ENABLED", "off")
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_INTERVAL", "15s")
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_TIMEOUT", "4s")
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_CONCURRENCY", "8")
+
+	values, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if values.HostRPCStatsEnabled == nil || *values.HostRPCStatsEnabled {
+		t.Errorf("HostRPCStatsEnabled = %v, want false from off", values.HostRPCStatsEnabled)
+	}
+	if values.HostRPCStatsIntervalMS == nil || *values.HostRPCStatsIntervalMS != 15_000 {
+		t.Errorf("HostRPCStatsIntervalMS = %v, want 15000", values.HostRPCStatsIntervalMS)
+	}
+	if values.HostRPCStatsTimeoutMS == nil || *values.HostRPCStatsTimeoutMS != 4_000 {
+		t.Errorf("HostRPCStatsTimeoutMS = %v, want 4000", values.HostRPCStatsTimeoutMS)
+	}
+	if values.HostRPCStatsConcurrency == nil || *values.HostRPCStatsConcurrency != 8 {
+		t.Errorf("HostRPCStatsConcurrency = %v, want 8", values.HostRPCStatsConcurrency)
+	}
+
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_INTERVAL", "0s")
+	t.Setenv("DEVSHARD_GATEWAY_RPC_STATS_CONCURRENCY", "0")
+	values, err = Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if values.HostRPCStatsIntervalMS != nil || values.HostRPCStatsConcurrency != nil {
+		t.Errorf("interval %v and concurrency %v, want both ignored so the defaults apply", values.HostRPCStatsIntervalMS, values.HostRPCStatsConcurrency)
+	}
+}
+
+// Test flow:
+//  1. Set every host-ping and height-sync variable, in the deployed spellings (durations, on/off/yes/no).
 //  2. Call `Load`.
 //  3. Assert each loads, the durations converted to milliseconds.
 func TestTheHostPingAndHeightSyncVariablesAreReadUnderTheirDeployedNames(t *testing.T) {
-	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_DISABLED", "yes")
+	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_ENABLED", "no")
 	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_INTERVAL", "15s")
 	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_TIMEOUT", "2s")
 	t.Setenv("DEVSHARD_GATEWAY_HOST_PING_CONCURRENCY", "8")
@@ -217,8 +278,8 @@ func TestTheHostPingAndHeightSyncVariablesAreReadUnderTheirDeployedNames(t *test
 	if err != nil {
 		t.Fatalf("Load(): %v", err)
 	}
-	if values.HostPingDisabled == nil || !*values.HostPingDisabled {
-		t.Errorf("HostPingDisabled = %v, want true from yes", values.HostPingDisabled)
+	if values.HostPingEnabled == nil || *values.HostPingEnabled {
+		t.Errorf("HostPingEnabled = %v, want false from no", values.HostPingEnabled)
 	}
 	if values.HostPingIntervalMS == nil || *values.HostPingIntervalMS != 15_000 {
 		t.Errorf("HostPingIntervalMS = %v, want 15000 from the duration 15s", values.HostPingIntervalMS)
@@ -260,14 +321,10 @@ func TestTheHeightSyncSwitchesKeepTheirExactSpellings(t *testing.T) {
 		{name: "the seed gate turns off for no", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "no", want: false},
 		{name: "the seed gate stays on for f", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "f", want: true},
 		{name: "the seed gate stays on for an unknown value", variable: "DEVSHARD_REQUIRE_HEIGHT_SEED", raw: "maybe", want: true},
-		{name: "the heartbeat turns on for 1", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "1", want: true},
-		{name: "the heartbeat stays off for yes", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "yes", want: false},
-		{name: "the heartbeat stays off for false", variable: "DEVSHARD_HEIGHTSYNC_HEARTBEAT", raw: "false", want: false},
 	}
 	switches := map[string]func(Values) *bool{
 		"DEVSHARD_GATEWAY_CHAIN_ORACLE": func(values Values) *bool { return values.HeightSyncChainOracle },
 		"DEVSHARD_REQUIRE_HEIGHT_SEED":  func(values Values) *bool { return values.HeightSyncRequireSeed },
-		"DEVSHARD_HEIGHTSYNC_HEARTBEAT": func(values Values) *bool { return values.HeightSyncHeartbeat },
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -336,7 +393,7 @@ func TestTheChainEndpointsFallBackToTheNodeVariables(t *testing.T) {
 }
 
 // Test flow:
-//  1. Set the transaction, weight-model, input-token, runtime-build, prompt-count and stats-tokenizer variables under their deployed names.
+//  1. Set the transaction, per-weight token budget, input-token, runtime-build, prompt-count and stats-tokenizer variables under their deployed names.
 //  2. Call `Load`.
 //  3. Assert each loads with its set value.
 func TestTheLimitsAndTransactionVariablesAreReadUnderTheirDeployedNames(t *testing.T) {
@@ -344,8 +401,10 @@ func TestTheLimitsAndTransactionVariablesAreReadUnderTheirDeployedNames(t *testi
 	t.Setenv("DEVSHARD_TX_POLL_INTERVAL_MS", "250")
 	t.Setenv("DEVSHARD_TX_POLL_TIMEOUT_MS", "9000")
 	t.Setenv("DEVSHARD_TX_CALL_TIMEOUT_MS", "4000")
-	t.Setenv("GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", "7.5")
-	t.Setenv("GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", "12")
+	t.Setenv("GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT", "750000")
+	t.Setenv("GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT", "98304")
+	t.Setenv("GATEWAY_POC_INPUT_TOKENS_PER_10000_WEIGHT", "1500000")
+	t.Setenv("GATEWAY_POC_OUTPUT_TOKENS_PER_10000_WEIGHT", "196608")
 	t.Setenv("GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT", "0")
 	t.Setenv("DEVSHARD_MAX_CONCURRENT_RUNTIME_BUILDS", "4")
 	t.Setenv("DEVSHARD_MAX_CONCURRENT_PROMPT_COUNTS", "3")
@@ -367,11 +426,17 @@ func TestTheLimitsAndTransactionVariablesAreReadUnderTheirDeployedNames(t *testi
 	if values.TxCallTimeoutMS == nil || *values.TxCallTimeoutMS != 4000 {
 		t.Errorf("TxCallTimeoutMS = %v, want 4000", values.TxCallTimeoutMS)
 	}
-	if values.MaxConcurrentRequestsPer10000Weight == nil || *values.MaxConcurrentRequestsPer10000Weight != 7.5 {
-		t.Errorf("MaxConcurrentRequestsPer10000Weight = %v, want 7.5", values.MaxConcurrentRequestsPer10000Weight)
+	if values.InputTokensPer10000Weight == nil || *values.InputTokensPer10000Weight != 750_000 {
+		t.Errorf("InputTokensPer10000Weight = %v, want 750000", values.InputTokensPer10000Weight)
 	}
-	if values.PoCMaxConcurrentRequestsPer10000Weight == nil || *values.PoCMaxConcurrentRequestsPer10000Weight != 12 {
-		t.Errorf("PoCMaxConcurrentRequestsPer10000Weight = %v, want 12", values.PoCMaxConcurrentRequestsPer10000Weight)
+	if values.OutputTokensPer10000Weight == nil || *values.OutputTokensPer10000Weight != 98_304 {
+		t.Errorf("OutputTokensPer10000Weight = %v, want 98304", values.OutputTokensPer10000Weight)
+	}
+	if values.PoCInputTokensPer10000Weight == nil || *values.PoCInputTokensPer10000Weight != 1_500_000 {
+		t.Errorf("PoCInputTokensPer10000Weight = %v, want 1500000", values.PoCInputTokensPer10000Weight)
+	}
+	if values.PoCOutputTokensPer10000Weight == nil || *values.PoCOutputTokensPer10000Weight != 196_608 {
+		t.Errorf("PoCOutputTokensPer10000Weight = %v, want 196608", values.PoCOutputTokensPer10000Weight)
 	}
 	if values.MaxInputTokensInFlight == nil || *values.MaxInputTokensInFlight != 0 {
 		t.Errorf("MaxInputTokensInFlight = %v, want 0", values.MaxInputTokensInFlight)
@@ -611,6 +676,24 @@ func TestTheLogprobsOptimizationOverrideReadsAsATriState(t *testing.T) {
 	}
 	if unset.LogprobsOptimization != nil {
 		t.Fatalf("LogprobsOptimization = %v, want nil so the host decides", *unset.LogprobsOptimization)
+	}
+}
+
+// Test flow:
+//  1. Set GATEWAY_MAX_QUEUED_REQUEST_BYTES to a number, call `Load`, then set it to a word and call `Load` again.
+//  2. Assert the number is read as the budget and the word is refused with an error naming the variable.
+func TestTheQueuedRequestBytesAreReadStrictly(t *testing.T) {
+	t.Setenv("GATEWAY_MAX_QUEUED_REQUEST_BYTES", "6442450944")
+	values, err := Load()
+	if err != nil || values.MaxQueuedRequestBytes == nil || *values.MaxQueuedRequestBytes != 6<<30 {
+		t.Fatalf("Load() with GATEWAY_MAX_QUEUED_REQUEST_BYTES=6442450944 = (%v, %v), want 6 GiB", values.MaxQueuedRequestBytes, err)
+	}
+
+	t.Setenv("GATEWAY_MAX_QUEUED_REQUEST_BYTES", "lots")
+	_, err = Load()
+
+	if err == nil || !strings.Contains(err.Error(), "GATEWAY_MAX_QUEUED_REQUEST_BYTES") {
+		t.Fatalf("Load() with GATEWAY_MAX_QUEUED_REQUEST_BYTES=lots = %v, want an error naming the variable", err)
 	}
 }
 

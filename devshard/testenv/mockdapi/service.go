@@ -118,7 +118,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	var blockSource blocks.BlockOracle = blockMock
+	var blockSource blocks.BlockOracle = newChainBlocks(chainClient)
 	for _, version := range cfg.Versions {
 		if devshardtypes.RequiresMainnetHeightProof(version.Name) {
 			blockSource, err = nmclient.New(gen.NewNodeManagerClient(conn))

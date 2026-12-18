@@ -16,8 +16,9 @@ message SessionConfigProto {
   uint32 inference_seal_grace_nonces = 8;
   uint32 inference_seal_grace_seconds = 9;
   uint32 auto_seal_every_n_nonces = 10;
- int64 mainnet_anchor_height = 20;
- bytes mainnet_anchor_hash = 21;
+  bool heightsync_timeout_clock = 11;
+  int64 mainnet_anchor_height = 20;
+  bytes mainnet_anchor_hash = 21;
 }
 
 message SlotAssignmentProto {
@@ -26,11 +27,11 @@ message SlotAssignmentProto {
 }
 
 message MainnetCheckpointProto {
- int64 height = 1;
- bytes hash = 2;
- bytes next_validators_hash = 3;
- int64 time_unix_nano = 4;
- string chain_id = 5;
+  int64 height = 1;
+  bytes hash = 2;
+  bytes next_validators_hash = 3;
+  int64 time_unix_nano = 4;
+  string chain_id = 5;
 }
 
 // EscrowStateProto is the full persisted session state.
@@ -71,6 +72,9 @@ message FloorIndexEntryProto {
   uint64 height = 2;
   bytes hash = 3;
   uint32 author = 4;
+  // time_ms is the observed_time_ms of the stamp that first set this floor
+  // point (first non-zero wins). Zero means unset / legacy.
+  int64 time_ms = 5;
 }
 
 message FloorIndexProto {

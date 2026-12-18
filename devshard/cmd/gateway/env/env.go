@@ -68,15 +68,19 @@ type Values struct {
 	HeightSyncEnabled            *bool
 	HeightSyncRequireSeed        *bool
 	HeightSyncChainOracle        *bool
-	HeightSyncHeartbeat          *bool
 	HeightSyncAnchorK            *int64
 	HeightSyncAnchorSlots        *int64
 	HeightSyncQuietSettleDelayMS *int64
 
-	HostPingDisabled    *bool
+	HostPingEnabled     *bool
 	HostPingIntervalMS  *int64
 	HostPingTimeoutMS   *int64
 	HostPingConcurrency *int64
+
+	HostRPCStatsEnabled     *bool
+	HostRPCStatsIntervalMS  *int64
+	HostRPCStatsTimeoutMS   *int64
+	HostRPCStatsConcurrency *int64
 
 	ChainVersionsPollIntervalSeconds *int64
 
@@ -105,6 +109,11 @@ func LogFormat() string {
 		return LogFormatJSON
 	}
 	return LogFormatText
+}
+
+// LogLevel is read apart from Load for the same reason as LogFormat; the caller parses it with observability.ParseLogLevel, so an unknown value stays at info.
+func LogLevel() string {
+	return lookup("DEVSHARD_LOG_LEVEL")
 }
 
 // AllowPrivateAddresses is read apart from Load because the dial guard is armed before anything dials. See operations.md.
@@ -264,8 +273,10 @@ func Load() (Values, error) {
 	readLenientInt("GATEWAY_DEFAULT_MAX_TOKENS", 1, &values.DefaultMaxTokens)
 	readLenientInt("GATEWAY_MAX_TOKENS_CAP", 1, &values.MaxTokensCap)
 	readLenientInt("GATEWAY_MAX_CONCURRENT_REQUESTS", 0, &values.MaxConcurrentRequests)
-	readLenientPositiveFloat("GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.MaxConcurrentRequestsPer10000Weight)
-	readLenientPositiveFloat("GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.PoCMaxConcurrentRequestsPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT", &values.InputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.OutputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_INPUT_TOKENS_PER_10000_WEIGHT", &values.PoCInputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.PoCOutputTokensPer10000Weight)
 	readLenientInt("GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT", 0, &values.MaxInputTokensInFlight)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_WAIT_MS", &values.AdmissionQueueWaitMS)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_PER_SLOT", &values.AdmissionQueuePerSlot)
@@ -277,9 +288,9 @@ func Load() (Values, error) {
 			ignoreUnusableValue("DEVSHARD_POC_REQUEST_MODE", raw)
 		}
 	}
-	readLenientBool("DEVSHARD_GATEWAY_DISABLED", &values.Disabled)
-	readString("DEVSHARD_GATEWAY_DISABLED_MESSAGE", &values.DisabledMessage)
-	readString("DEVSHARD_GATEWAY_DISABLED_NEW_URL", &values.DisabledRedirectURL)
+	readLenientBool("DEVSHARD_GATEWAY_ENABLED", &values.Enabled)
+	readString("DEVSHARD_GATEWAY_OFF_MESSAGE", &values.OffMessage)
+	readString("DEVSHARD_GATEWAY_OFF_REDIRECT_URL", &values.OffRedirectURL)
 
 	readLenientBool("DEVSHARD_ESCROW_ROTATION_ENABLED", &values.RotationEnabled)
 	readLenientInt("DEVSHARD_ESCROW_ROTATION_PRE_POC_BLOCKS", 0, &values.RotationPrePoCBlocks)
@@ -295,6 +306,10 @@ func Load() (Values, error) {
 	readStrictBool("GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE", &values.LogprobsOptimization)
 	readStrictInt("GATEWAY_MAX_BUFFERED_RESPONSE_BYTES", &values.MaxBufferedResponseBytes)
 	readStrictInt("GATEWAY_MAX_BUFFERED_REQUEST_BYTES", &values.MaxBufferedRequestBytes)
+	readStrictInt("GATEWAY_MAX_BUFFERED_REQUEST_BYTES_PER_CALLER", &values.MaxBufferedRequestBytesPerCaller)
+	readStrictInt("GATEWAY_RESERVED_BUFFERED_REQUEST_BYTES", &values.ReservedBufferedRequestBytes)
+	readStrictInt("GATEWAY_MAX_CONCURRENT_NORMALIZATIONS", &values.MaxConcurrentNormalizations)
+	readStrictInt("GATEWAY_MAX_QUEUED_REQUEST_BYTES", &values.MaxQueuedRequestBytes)
 	readStrictInt("GATEWAY_MIN_CLIENT_READ_BYTES_PER_SECOND", &values.MinClientReadBytesPerSecond)
 	readStrictBool("GATEWAY_WARM_NEW_ESCROWS", &values.WarmNewEscrows)
 	readStrictInt("GATEWAY_ROTATION_SETTLE_MARGIN_BLOCKS", &values.RotationSettleMarginBlocks)
@@ -323,14 +338,17 @@ func Load() (Values, error) {
 		}
 	}
 	readOnOnlySwitch("DEVSHARD_GATEWAY_CHAIN_ORACLE", &values.HeightSyncChainOracle)
-	readOnOnlySwitch("DEVSHARD_HEIGHTSYNC_HEARTBEAT", &values.HeightSyncHeartbeat)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_K", 0, &values.HeightSyncAnchorK)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_SLOTS", 0, &values.HeightSyncAnchorSlots)
 	readDurationAsMilliseconds("DEVSHARD_QUIET_SETTLE_DELAY", &values.HeightSyncQuietSettleDelayMS)
-	readLenientBool("DEVSHARD_GATEWAY_HOST_PING_DISABLED", &values.HostPingDisabled)
+	readLenientBool("DEVSHARD_GATEWAY_HOST_PING_ENABLED", &values.HostPingEnabled)
 	readDurationAsMilliseconds("DEVSHARD_GATEWAY_HOST_PING_INTERVAL", &values.HostPingIntervalMS)
 	readDurationAsMilliseconds("DEVSHARD_GATEWAY_HOST_PING_TIMEOUT", &values.HostPingTimeoutMS)
 	readLenientInt("DEVSHARD_GATEWAY_HOST_PING_CONCURRENCY", 1, &values.HostPingConcurrency)
+	readLenientBool("DEVSHARD_GATEWAY_RPC_STATS_ENABLED", &values.HostRPCStatsEnabled)
+	readDurationAsMilliseconds("DEVSHARD_GATEWAY_RPC_STATS_INTERVAL", &values.HostRPCStatsIntervalMS)
+	readDurationAsMilliseconds("DEVSHARD_GATEWAY_RPC_STATS_TIMEOUT", &values.HostRPCStatsTimeoutMS)
+	readLenientInt("DEVSHARD_GATEWAY_RPC_STATS_CONCURRENCY", 1, &values.HostRPCStatsConcurrency)
 	readLenientBool("DEVSHARD_REQUEST_CAPTURE_ENABLED", &values.CaptureEnabled)
 	readString("DEVSHARD_REQUEST_CAPTURE_DIR", &values.CaptureDir)
 	readStrictFloat("GATEWAY_CAPTURE_SAMPLE_RATE", &values.CaptureSampleRate)

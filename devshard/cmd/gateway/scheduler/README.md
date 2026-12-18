@@ -25,6 +25,7 @@ It does not dispatch. It hands out an assignment and the [`engine`](../engine/) 
 - **Predicates are frozen for the whole drain.** Reading them live lets a host look usable to the sweep that kept a waiter and unusable to the binding that would serve it — which burns a nonce every turn, forever.
 - **The divergence block and the spent replay outlive the escrow's actor.** Reaping an idle dispatcher is idleness, not resolution.
 - **A burn decided before the session could commit has no nonce to name**, and is reported without one.
+- **A closed floor gate is waited on before the nonce, never inside the drain.** A session that holds its first inference ([`registry/README.md`](../registry/README.md), "The first-inference floor gate") is ranked behind every open candidate of its tier. When the pick still lands on it, `Pick` waits on the caller's goroutine and only then submits the waiter; the walk past a full queue never moves onto a closed escrow.
 
 ## Picking an escrow
 
@@ -103,6 +104,7 @@ The credit is returned to a participant that served since it was taken — but o
 | `ErrEscrowBusy` | every candidate escrow's dispatch queue is full (a pinned request: its escrow's): the escrows are sound, the caller arrived faster than they can serve | yes |
 | `ErrDispatcherStopped` | the escrow's dispatcher shut down before the request was assigned a nonce; retryable | yes |
 | `ErrEscrowGone` | a request's pinned escrow no longer accepts new inferences | no |
+| `ErrRequestTooLarge` | the prepared body exceeds the host limit before commit. Only the chosen request fails. The next waiter can use the same nonce. | no |
 | `ErrEscrowAdvanceFailed` | the escrow's session could not advance its nonce for a reason of its own, such as a storage write; every waiter in its queue gets it, and an unpinned request is routed once more to another escrow | yes |
 | `SpentNonceError` | the escrow committed a nonce for this request and then failed to prepare it; it names the nonce and wraps the session's error, and the nonce is burned as `nonce_spent_on_failed_prepare` | yes |
 | `ErrPinnedEscrowShort` | a pinned pick (a hedge, a retry, or a client naming the escrow) its escrow's balance cannot pay; it wraps `ErrNoEscrowCapacity` and `ErrInsufficientBalance` and never marks the escrow | a settling inference |

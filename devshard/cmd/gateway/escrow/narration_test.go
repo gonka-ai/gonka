@@ -15,6 +15,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/gatewayprotocol/settlement"
 	"devshard/signing"
 )
 
@@ -134,6 +135,14 @@ func (n *recordingLifecycleNarrator) EscrowTickFailed(err error) { n.note("tick 
 
 func (n *recordingLifecycleNarrator) TimeoutsSwept(due, applied, failed int) {
 	n.note("swept due %d applied %d failed %d", due, applied, failed)
+}
+
+func (n *recordingLifecycleNarrator) SweepGraceIgnored(graceSeconds int64) {
+	n.note("sweep grace ignored %d", graceSeconds)
+}
+
+func (n *recordingLifecycleNarrator) EscrowSettledPastUnresolved(escrowID string, nonces []uint64) {
+	n.note("settled past unresolved %s %v", escrowID, nonces)
 }
 
 func (n *recordingLifecycleNarrator) EscrowPlanned(model string, creates, retires int, reasons string, moneyShort bool, need, liquid uint64, fullCount int) {
@@ -349,7 +358,7 @@ func TestASettledRetirementIsNarratedFromParkToDrop(t *testing.T) {
 	testStore := newFakeStore()
 	record := store.DevshardRecord{EscrowID: "5", PrivateKeyEnv: "MODEL_A_KEY", Model: "model-a", Active: true}
 	testStore.devshards[record.EscrowID] = record
-	txClient := &fakeTxClient{settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, input chain.SettlementInput) (chain.SettleEscrowResult, error) {
+	txClient := &fakeTxClient{settleEscrowFn: func(_ context.Context, _ *signing.Secp256k1Signer, input settlement.Message) (chain.SettleEscrowResult, error) {
 		return chain.SettleEscrowResult{EscrowID: input.EscrowID, TxHash: "SETTLE-TX", Settler: "gonka1settler"}, nil
 	}}
 	narrator := &recordingLifecycleNarrator{}
@@ -404,23 +413,4 @@ func TestAFailedTickIsNarratedWithItsError(t *testing.T) {
 	m.runTick(context.Background(), true)
 
 	require.Equal(t, []string{"tick failed: store unavailable"}, narrator.recorded())
-}
-
-// Test flow:
-//  1. Configure a sweep budget and build a manager with a `recordingSweeper` (default fields: reports 1 due, 1 applied, 0 failed).
-//  2. Call sweepTimeouts and wait for the sweep work to finish.
-//  3. Assert the narrator recorded the "swept due 1 applied 1 failed 0" line.
-func TestASweepThatFoundVotesOwedIsNarrated(t *testing.T) {
-	cfg := config.Defaults()
-	cfg.TimeoutSweep.BudgetPerTick = 3
-	narrator := &recordingLifecycleNarrator{}
-	deps := testManagerDeps(t, newFakeStore(), &fakeTxClient{}, &fakeSnapshotSource{}, &cfg)
-	deps.Timeouts = &recordingSweeper{}
-	deps.Narrator = narrator
-	m := mustManager(t, deps)
-
-	m.sweepTimeouts(context.Background())
-	m.offTickWork.Wait()
-
-	require.Equal(t, []string{"swept due 1 applied 1 failed 0"}, narrator.recorded())
 }

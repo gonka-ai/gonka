@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"devshard/cmd/gateway/engine"
 	"devshard/types"
 )
 
@@ -97,7 +98,7 @@ func TestARestoredLedgerKeepsItsOwnHalfRatherThanReseeding(t *testing.T) {
 		t.Fatalf("ObserveLatestNonce(): %v", err)
 	}
 	for nonce := uint64(1); nonce <= 30; nonce++ {
-		if err := book.RecordAppliedTimeout(testEscrow, nonce); err != nil {
+		if err := book.RecordAppliedTimeout(testEscrow, nonce, engine.TimeoutKindExecution); err != nil {
 			t.Fatalf("RecordAppliedTimeout(%d): %v", nonce, err)
 		}
 	}

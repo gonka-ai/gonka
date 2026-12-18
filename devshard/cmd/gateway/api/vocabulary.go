@@ -10,6 +10,9 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
+// The content type of a streamed reply.
+const contentTypeEventStream = "text/event-stream"
+
 // How a finished request was delivered. A stream commits 200 on its first byte, so this is the only
 // place that tells a reply the client can retry from one it cannot.
 const (
@@ -24,9 +27,26 @@ const (
 	cacheRefusedWriteFailed = "write_failed"
 	cacheRefusedRaceFailed  = "race_failed"
 	cacheRefusedNoEscrow    = "no_escrow"
+	cacheRefusedInvalidated = "invalidated"
 )
 
 const cacheResultStored = "stored"
+
+const (
+	cacheControlHeader      = "Cache-Control"
+	directiveListSeparator  = ","
+	directiveValueSeparator = "="
+)
+
+type cacheDirective string
+
+const (
+	cacheDirectiveNone    cacheDirective = ""
+	cacheDirectiveNoCache cacheDirective = "no-cache"
+	cacheDirectiveNoStore cacheDirective = "no-store"
+)
+
+const servedNonceNone uint64 = 0
 
 // Why a request was captured. Capture has these two triggers and no others.
 const (
@@ -53,6 +73,9 @@ const (
 	phaseNameSettlement = "settlement"
 	phaseNameUnknown    = "unknown"
 )
+
+// What /v1/status says the process is; the PoC request mode is reported beside it, not in its place.
+const statusMode = "gateway"
 
 type (
 	apiKeySource string
@@ -105,4 +128,28 @@ const (
 	hostFailedMessage          = "an upstream host failed to answer the request"
 	hostsOverloadedMessage     = "upstream hosts are overloaded; retry the request"
 	hostExcerptSeparator       = ": "
+)
+
+// The reason a refused request's log line carries when the limiter did not turn it away. See ../docs/observability.md, "The request record".
+const (
+	refusalAccessDenied       = "access_denied"
+	refusalBodyShareFull      = "body_share_full"
+	refusalBodyBudgetFull     = "body_budget_full"
+	refusalNormalizationsFull = "normalizations_full"
+	refusalBodyTooLarge       = "body_too_large"
+	refusalFilterRejected     = "filter_rejected"
+	refusalContextLength      = "context_length"
+	refusalUnsupportedModel   = "unsupported_model"
+	refusalModelUnavailable   = "model_unavailable"
+	refusalChainBlocked       = "chain_blocked"
+	refusalChainStale         = "chain_stale"
+	refusalOther              = "other"
+)
+
+// Which side of /v1/admin/capacity sets a model's headroom.
+type headroomSource string
+
+const (
+	headroomBoundByGateway headroomSource = "gateway"
+	headroomBoundByHosts   headroomSource = "hosts"
 )

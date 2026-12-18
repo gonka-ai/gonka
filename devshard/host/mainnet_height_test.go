@@ -12,6 +12,7 @@ import (
 	"devshard"
 	"devshard/chainoracle/blocks/headertime"
 	mockoracle "devshard/chainoracle/blocks/observer"
+	"devshard/internal/statetest"
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/state"
@@ -55,20 +56,21 @@ func TestMainnetFreshnessWithholdsSignatureWithoutAbortingReceiptOrRecovery(t *t
 	newSM := func(heights state.MainnetHeightSource) *state.StateMachine {
 		sm, err := state.NewStateMachine("escrow-1", cfg, group, 1_000_000, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "escrow-1", user.Address(), cfg, group, 1_000_000), state.WithVersion("v7"), state.WithMainnetHeights(heights))
 		require.NoError(t, err)
+		statetest.SeedStartFloor(t, sm, anchor, source, hostSigner)
 		return sm
 	}
 	producer := newSM(source)
 	tx, err := producer.BuildMainnetHeightTx(context.Background())
 	require.NoError(t, err)
-	txs := []*types.DevshardTx{tx, testutil.StartTx(1)}
-	root, err := producer.ApplyLocal(1, txs)
+	txs := []*types.DevshardTx{tx, statetest.StartAt(anchor)}
+	root, err := producer.ApplyLocal(3, txs)
 	require.NoError(t, err)
-	diff := testutil.SignDiffWithRoot(t, user, "escrow-1", 1, txs, root)
+	diff := testutil.SignDiffWithRoot(t, user, "escrow-1", 3, txs, root)
 
 	observed := &countingHeightTip{Mock: source}
 	freshHost, err := NewHost(newSM(observed), hostSigner, stub.NewInferenceEngine(), "escrow-1", group, nil, WithChainOracle(observed))
 	require.NoError(t, err)
-	request := HostRequest{Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload()}
+	request := HostRequest{Diffs: []types.Diff{diff}, Nonce: 3, Payload: defaultPayload()}
 	for i := range 2 {
 		fresh, err := freshHost.HandleRequest(t.Context(), request)
 		require.NoError(t, err)
@@ -98,7 +100,7 @@ func TestMainnetFreshnessWithholdsSignatureWithoutAbortingReceiptOrRecovery(t *t
 	require.NoError(t, err)
 	// A delayed, authenticated Start still returns its execution receipt/job.
 	// Withholding the state signature must not orphan the queued ConfirmStart.
-	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload()})
+	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}, Nonce: 3, Payload: defaultPayload()})
 	require.NoError(t, err)
 	require.Empty(t, resp.StateSig)
 	require.NotEmpty(t, resp.Receipt)
@@ -107,20 +109,20 @@ func TestMainnetFreshnessWithholdsSignatureWithoutAbortingReceiptOrRecovery(t *t
 	repeated := proto.Clone(tx).(*types.DevshardTx)
 	repeated.GetMainnetHeight().LightBlocks = nil
 	txs = []*types.DevshardTx{repeated}
-	root, err = producer.ApplyLocal(2, txs)
+	root, err = producer.ApplyLocal(4, txs)
 	require.NoError(t, err)
-	diff = testutil.SignDiffWithRoot(t, user, "escrow-1", 2, txs, root)
+	diff = testutil.SignDiffWithRoot(t, user, "escrow-1", 4, txs, root)
 	sigs, err := h.ApplyRecoveredDiffs(context.Background(), []types.Diff{diff})
 	require.NoError(t, err)
 	require.Empty(t, sigs)
-	require.Equal(t, uint64(2), h.LatestNonce())
+	require.Equal(t, uint64(4), h.LatestNonce())
 	// Once the sequencer supplies a fresh checkpoint, signatures resume.
 	tx, err = producer.BuildMainnetHeightTx(context.Background())
 	require.NoError(t, err)
 	txs = []*types.DevshardTx{tx}
-	root, err = producer.ApplyLocal(3, txs)
+	root, err = producer.ApplyLocal(5, txs)
 	require.NoError(t, err)
-	diff = testutil.SignDiffWithRoot(t, user, "escrow-1", 3, txs, root)
+	diff = testutil.SignDiffWithRoot(t, user, "escrow-1", 5, txs, root)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.StateSig)
@@ -140,8 +142,8 @@ func TestMainnetNeverSignedTerminalHistoryCannotBypassFreshness(t *testing.T) {
 	cfg.MainnetAnchorHeight, cfg.MainnetAnchorHash = anchor.Height, bytes.Clone(anchor.BlockHash)
 	hostSigner, user := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup([]*signing.Secp256k1Signer{hostSigner})
-	times := headertime.New(source)
-	times.Observe(anchor)
+	times := headertime.New(headertime.WithProofOracle(source), headertime.WithFiller(headertime.OracleFiller(source, headertime.OriginChain, true)))
+	times.Observe(anchor, headertime.OriginChain, true)
 	newSM := func() *state.StateMachine {
 		sm, err := state.NewStateMachine("terminal-height", cfg, group, 1_000_000, user.Address(), signing.NewSecp256k1Verifier(), testutil.MustMemoryStore(t, "terminal-height", user.Address(), cfg, group, 1_000_000), state.WithVersion("v7"), state.WithMainnetHeights(source), state.WithHeaderTimes(times))
 		require.NoError(t, err)

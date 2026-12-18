@@ -46,7 +46,7 @@ func TestAProbeThatCommittedNothingIsNarratedWithTheErrorItHad(t *testing.T) {
 	narrator := &recordingWarmupNarrator{}
 	warmup := &Prober{
 		escrows: &stubEscrows{session: stubSession{}, live: true},
-		probe: func(context.Context, registry.EscrowSession, user.InferenceParams, func()) (uint64, bool, error) {
+		probe: func(context.Context, registry.EscrowSession, user.InferenceParams, func(uint64)) (uint64, bool, error) {
 			return 0, false, nil
 		},
 		catchUp: func(context.Context, registry.EscrowSession) error { return nil },

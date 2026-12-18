@@ -168,9 +168,8 @@ func benchCoordinator(attemptCount int) *raceCoordinator {
 			participant:   "host-" + strconv.Itoa(index),
 			sendTime:      testEpoch.Add(-time.Duration(index+1) * time.Second),
 			receiptTime:   testEpoch.Add(-time.Duration(index+1) * time.Second),
-			firstToken:    testEpoch.Add(-time.Duration(index) * time.Second),
 			firstContent:  testEpoch.Add(-time.Duration(index) * time.Second),
-			lastChunk:     testEpoch,
+			lastContent:   testEpoch,
 			observedFirst: time.Duration(index+1) * time.Second,
 			cancel:        func() {},
 		})
@@ -233,8 +232,8 @@ func BenchmarkRaceOutcome(b *testing.B) {
 			Participant: attempt.participant, HostIdx: attempt.hostIdx, HostLabel: "label",
 			Nonce: attempt.nonce, Role: RoleSpeculative, StartReason: StartPrimary,
 			SendTime: attempt.sendTime, ReceiptTime: attempt.receiptTime,
-			FirstToken: attempt.firstToken, FirstContent: attempt.firstContent,
-			LastChunk: attempt.lastChunk, Completed: testEpoch,
+			FirstToken: attempt.firstContent, FirstContent: attempt.firstContent,
+			LastChunk: attempt.lastContent, Completed: testEpoch,
 			ContentChunks: 412, StreamChunks: 415, OutputBytes: 61_440,
 			UsageCompletionTokens: 512, ContentSource: "delta.content", Terminal: TerminalLost,
 		}

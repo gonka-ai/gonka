@@ -55,21 +55,19 @@ func TestE2E_GatewayTurnsAwayAnOverloadBeforeItTakesANonce(t *testing.T) {
 
 // Test flow:
 //  1. Start the default three-host gateway environment.
-//  2. Read the session nonce before any traffic.
+//  2. Wait until the ledger has classified every committed nonce, so a heartbeat already in flight is in the baseline.
 //  3. Send one completion naming a model no escrow serves.
 //  4. Assert the gateway answers 4xx.
-//  5. Assert the session nonce did not move.
+//  5. Wait until the ledger is settled again and assert no new request nonce. A heartbeat may add a service nonce; the refusal may not.
 func TestE2E_GatewayRejectsAnUnservedModelWithoutSpendingANonce(t *testing.T) {
 	env, client := startGatewayEnv(t, e2eEnvOptions{})
 
-	before := gatewaySessionNonce(t, client, env.clientURL)
+	before := gatewayLedgerSettled(t, client, env)
 	body := testutil.ChatCompletionBody("unserved model", false)
 	body["model"] = "a-model-no-escrow-serves"
 	rejected := testutil.PostJSONRaw(t, client, env.clientURL+"/v1/chat/completions", body, testutil.AdminAPIKey)
 	if rejected.StatusCode < 400 || rejected.StatusCode >= 500 {
 		t.Fatalf("an unserved model was answered %d %s, want a 4xx", rejected.StatusCode, rejected.Body)
 	}
-	if after := gatewaySessionNonce(t, client, env.clientURL); after != before {
-		t.Errorf("nonce moved %d -> %d on a request no host ever saw", before, after)
-	}
+	assertNoNewRequestNonce(t, before, gatewayLedgerSettled(t, client, env))
 }

@@ -29,6 +29,7 @@ import (
 	mockoracle "devshard/chainoracle/blocks/observer"
 	"devshard/heightsync"
 	"devshard/host"
+	"devshard/internal/statetest"
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/state"
@@ -161,6 +162,9 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 		sm, err := state.NewStateMachine(escrowID, cfg, group, balance, owner.Address(), verifier, store,
 			state.WithVersion("v7"), state.WithMainnetHeights(source))
 		require.NoError(t, err)
+		if expireBefore != "floor carry" && expireBefore != "heartbeat" && expireBefore != "stale checkpoint" && !coldRetry {
+			statetest.SeedStartFloor(t, sm, anchor, chain, validator)
+		}
 		return sm
 	}
 	dapi := &chatTipOracle{Mock: chain}
@@ -190,7 +194,7 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 			SlotsNum: 1, Reason: string(heightsync.ReasonQuietSession),
 		}}}))
 		ack := &types.MsgHeightAck{
-			SlotId: 0, RefNonce: 1, ObservedHeight: uint64(floor.Height), ObservedBlockHash: floor.BlockHash,
+			SlotId: 0, RefNonce: 1, ObservedHeight: uint64(floor.Height), ObservedBlockHash: floor.BlockHash, ObservedTimeMs: floor.Time.UnixMilli(),
 			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{1},
 		}
 		require.NoError(t, heightsync.SignAck(validator, ack))
@@ -214,16 +218,16 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 	heartbeat := expireBefore == "heartbeat"
 	if heartbeat {
 		txs = append(txs, &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
-			ObservedHeight: uint64(anchor.Height), ObservedBlockHash: anchor.BlockHash,
+			ObservedHeight: uint64(anchor.Height), ObservedBlockHash: anchor.BlockHash, ObservedTimeMs: anchor.Time.UnixMilli(),
 			SlotsNum: 1, Reason: string(heightsync.ReasonQuietSession),
 		}}})
 	} else if floor != nil {
 		txs = append(txs, &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
-			ObservedHeight: uint64(floor.Height), ObservedBlockHash: floor.BlockHash,
+			ObservedHeight: uint64(floor.Height), ObservedBlockHash: floor.BlockHash, ObservedTimeMs: floor.Time.UnixMilli(),
 			SlotsNum: 1, Reason: string(heightsync.ReasonQuietSession),
 		}}})
 	} else if !staleCheckpoint {
-		txs = append(txs, testutil.StartTx(1))
+		txs = append(txs, statetest.StartAt(anchor))
 		payload = &PayloadJSON{Prompt: testutil.TestPrompt, Model: "llama", InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
 	}
 	nonce := producer.LatestNonce() + 1
@@ -240,7 +244,7 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 	if expireBefore == "signing" {
 		checker = delayedChatAcceptance{clock: &clock}
 	}
-	h, err := host.NewHost(newState(headertime.New(oracle)), validator, stub.NewInferenceEngine(), escrowID, group, checker,
+	h, err := host.NewHost(newState(headertime.New(headertime.WithProofOracle(oracle), headertime.WithFiller(headertime.OracleFiller(oracle, headertime.OriginChain, true)))), validator, stub.NewInferenceEngine(), escrowID, group, checker,
 		host.WithChainOracle(oracle))
 	require.NoError(t, err)
 	diffs := []DiffJSON{diff}
@@ -271,10 +275,7 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 		require.NoError(t, heightsync.SignAck(validator, ack))
 		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: ack}})
 	}
-	k := uint64(10)
-	if expireBefore == "streaming" || floor != nil {
-		k = 1 // Every nonce would ordinarily have an anchor.
-	}
+	const k = 1 // Exercise the outbound anchor on every nonce, including after bootstrap.
 	scheduler, err := heightsync.NewAnchorSchedulerFromOracle(k, 1, oracle)
 	require.NoError(t, err)
 	srv, err := NewServer(h, nil, verifier, owner.Address(), WithHeightSync(scheduler, oracle))
@@ -297,16 +298,16 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 				heartbeatProof, err := producer.BuildMainnetHeightTx(t.Context())
 				require.NoError(t, err)
 				heartbeatTxs := []*types.DevshardTx{heartbeatProof, {Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
-					ObservedHeight: uint64(higher.Height), ObservedBlockHash: higher.BlockHash,
+					ObservedHeight: uint64(higher.Height), ObservedBlockHash: higher.BlockHash, ObservedTimeMs: higher.Time.UnixMilli(),
 					SlotsNum: 1, Reason: string(heightsync.ReasonQuietSession),
 				}}}}
-				root, err := producer.ApplyLocal(2, heartbeatTxs)
+				root, err := producer.ApplyLocal(nonce+1, heartbeatTxs)
 				require.NoError(t, err)
-				heartbeatDiff := testutil.SignDiffWithRoot(t, owner, escrowID, 2, heartbeatTxs, root)
-				response, err := h.HandleRequest(t.Context(), host.HostRequest{Nonce: 2, Diffs: []types.Diff{heartbeatDiff}})
+				heartbeatDiff := testutil.SignDiffWithRoot(t, owner, escrowID, nonce+1, heartbeatTxs, root)
+				response, err := h.HandleRequest(t.Context(), host.HostRequest{Nonce: nonce + 1, Diffs: []types.Diff{heartbeatDiff}})
 				require.NoError(t, err)
 				for _, tx := range response.Mempool {
-					if ack := tx.GetHeightAck(); ack != nil && ack.RefNonce == 2 {
+					if ack := tx.GetHeightAck(); ack != nil && ack.RefNonce == nonce+1 {
 						duringStream = tx
 						break
 					}
@@ -355,7 +356,7 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 	}
 	if floor != nil {
 		client := &HTTPClient{}
-		response, err := client.parseSSEResponse(t.Context(), strings.NewReader(decoded), io.Discard, nil)
+		response, err := client.parseSSEResponse(t.Context(), 0, strings.NewReader(decoded), io.Discard, nil)
 		require.NoError(t, err)
 		require.True(t, response.HasEnvelope)
 		require.EqualValues(t, anchor.Height, response.EnvelopeHeight)
@@ -379,7 +380,7 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 	require.Equal(t, wantDirectReads, directReadsAtReceipt, "chain RPCs before the signed receipt and anchor")
 	if expireBefore == "streaming" {
 		client := &HTTPClient{}
-		response, err := client.parseSSEResponse(t.Context(), strings.NewReader(decoded), io.Discard, nil)
+		response, err := client.parseSSEResponse(t.Context(), 0, strings.NewReader(decoded), io.Discard, nil)
 		require.NoError(t, err)
 		require.NotNil(t, duringStream)
 		for _, tx := range response.Mempool {
@@ -388,15 +389,15 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 		require.Contains(t, h.MempoolTxs(), duringStream, "the acknowledgment remains available for the next exchange")
 		_, err = chain.AdvanceOne()
 		require.NoError(t, err)
-		retryBody, err := json.Marshal(InferenceRequest{Nonce: 2, Stream: true})
+		retryBody, err := json.Marshal(InferenceRequest{Nonce: nonce + 1, Stream: true})
 		require.NoError(t, err)
 		_, retry := collectChatFrames(t, &serverTestEnv{server: srv, userSigner: owner}, retryBody)
-		next, err := client.parseSSEResponse(t.Context(), strings.NewReader(retry), io.Discard, nil)
+		next, err := client.parseSSEResponse(t.Context(), 0, strings.NewReader(retry), io.Discard, nil)
 		require.NoError(t, err)
 		require.NotContains(t, retry, `"height_sync"`, "the advanced tip cannot bind the earlier ACK")
 		var delivered *types.MsgHeightAck
 		for _, tx := range next.Mempool {
-			if ack := tx.GetHeightAck(); ack != nil && ack.RefNonce == 2 {
+			if ack := tx.GetHeightAck(); ack != nil && ack.RefNonce == nonce+1 {
 				delivered = ack
 				break
 			}
@@ -407,18 +408,18 @@ func serveInferenceWithRequestTip(t *testing.T, expireBefore string, wantDAPIRea
 		// A different pending signature for the same slot and heartbeat no
 		// longer suppresses anchors once the accepted diff covers the slot.
 		duplicate := &types.MsgHeightAck{
-			SlotId: 0, RefNonce: 2, ObservedHeight: uint64(anchor.Height), ObservedBlockHash: anchor.BlockHash,
+			SlotId: 0, RefNonce: nonce + 1, ObservedHeight: uint64(anchor.Height), ObservedBlockHash: anchor.BlockHash, ObservedTimeMs: anchor.Time.UnixMilli(),
 		}
 		require.NoError(t, heightsync.SignAck(validator, duplicate))
 		h.HostMempool().AddTx(&types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: duplicate}})
 		proof, err := producer.BuildMainnetHeightTx(t.Context())
 		require.NoError(t, err)
 		txs := []*types.DevshardTx{proof, duringStream}
-		root, err := producer.ApplyLocal(3, txs)
+		root, err := producer.ApplyLocal(nonce+2, txs)
 		require.NoError(t, err)
-		committed, err := DiffToJSON(testutil.SignDiffWithRoot(t, owner, escrowID, 3, txs, root))
+		committed, err := DiffToJSON(testutil.SignDiffWithRoot(t, owner, escrowID, nonce+2, txs, root))
 		require.NoError(t, err)
-		committedBody, err := json.Marshal(InferenceRequest{Nonce: 3, Diffs: []DiffJSON{committed}, Stream: true})
+		committedBody, err := json.Marshal(InferenceRequest{Nonce: nonce + 2, Diffs: []DiffJSON{committed}, Stream: true})
 		require.NoError(t, err)
 		_, nextAnchor := collectChatFrames(t, &serverTestEnv{server: srv, userSigner: owner}, committedBody)
 		require.Contains(t, nextAnchor, `"height_sync"`, "the accepted slot cannot block the next anchor")
@@ -530,7 +531,7 @@ func TestParseSSE_ChatGzipOversizeEvent(t *testing.T) {
 	reader, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
 	require.NoError(t, err)
 	defer reader.Close()
-	_, err = client.parseSSEResponse(context.Background(), reader, nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, reader, nil, nil)
 	require.ErrorIs(t, err, ErrSSEEventTooLarge)
 }
 
@@ -545,7 +546,7 @@ func TestParseSSE_ChatGzipOversizeStream(t *testing.T) {
 	reader, err := gzip.NewReader(bytes.NewReader(buf.Bytes()))
 	require.NoError(t, err)
 	defer reader.Close()
-	_, err = client.parseSSEResponse(context.Background(), reader, nil, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, reader, nil, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 }
 
@@ -748,6 +749,6 @@ func TestRPCClient_SendWaitReadyDoesNotTakeBudget(t *testing.T) {
 
 func TestParseChatStream_ZeroFramesTruncated(t *testing.T) {
 	c := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
-	_, err := c.parseChatStream(context.Background(), nil, io.Discard, nil)
+	_, err := c.parseChatStream(context.Background(), 0, nil, io.Discard, nil)
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 }

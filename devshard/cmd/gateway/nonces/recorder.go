@@ -41,7 +41,7 @@ type EscrowSource interface {
 	RoutableSession(escrowID string) (registry.EscrowSession, bool)
 }
 
-// DiffJournal is satisfied by *journal.Journal; DiffComposed runs under the session lock, so it reads and appends only.
+// DiffJournal is satisfied by *journal.Journal; DiffComposed runs under the session lock, so it takes no lock but its own.
 type DiffJournal interface {
 	DiffComposed(escrowID string, diff *types.Diff)
 }
@@ -59,9 +59,10 @@ type Recorder struct {
 
 	pinnedEpochs sync.Map
 
-	observing sync.Map
-	diffs     atomic.Pointer[DiffJournal]
-	wake      chan struct{}
+	observing    sync.Map
+	replayCursor sync.Map
+	diffs        atomic.Pointer[DiffJournal]
+	wake         chan struct{}
 
 	readingLock    chan struct{}
 	timedOutAtSeal map[string]map[uint64]struct{}

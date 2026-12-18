@@ -14,7 +14,7 @@ import (
 
 // SetOneShotHeightSyncRequestMutateHook registers a hook that runs once on the next
 // outbound inference request that carries a non-nil height-sync section (after the
-// optional config HeightSyncRequestMutateHook). Used by testenv devshardctl debug only.
+// optional config HeightSyncRequestMutateHook).
 func (c *HTTPClient) SetOneShotHeightSyncRequestMutateHook(fn func(*heightsync.HeightSyncSection, uint64)) {
 	if c == nil || c.oneShot == nil {
 		return
@@ -55,6 +55,15 @@ func (c *HTTPClient) HeightSyncEvidenceFor(originator string, height int64) (blo
 
 func (c *HTTPClient) ingestResponseHeightSync(hs *heightsync.HeightSyncSection, nonce uint64, source string) {
 	if hs == nil || !heightsync.IsAnchorSection(hs) {
+		return
+	}
+	if err := heightsync.CheckSectionWireBounds(hs); err != nil {
+		logging.Warn("heightsync: oversized response section dropped",
+			heightsync.LogFieldSubsystem, "heightsync",
+			heightsync.LogFieldDirection, "response",
+			heightsync.LogFieldNonce, nonce,
+			"source", source,
+			"error", err.Error())
 		return
 	}
 	var blobOK bool

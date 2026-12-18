@@ -17,6 +17,7 @@ import (
 	"devshard/internal/testutil"
 	"devshard/logging"
 	"devshard/signing"
+	"devshard/state"
 	"devshard/storage"
 	"devshard/stub"
 	"devshard/types"
@@ -114,7 +115,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -124,7 +125,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100))
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}
@@ -151,7 +152,7 @@ func TestFinalize_ResumesAfterRecoveryWithLiarStillPresent(t *testing.T) {
 	finalizeNonce := session.StateMachine().FinalizeNonce()
 	require.NoError(t, session.FlushSnapshot())
 
-	recovered, _, err := RecoverSession(store, user, verifier, "escrow-1", testutil.RuntimeTestVersion, group, clients)
+	recovered, _, err := recoverForTest(t, store, user, verifier, "escrow-1", testutil.SessionVersion(), group, clients)
 	require.NoError(t, err)
 	require.Equal(t, types.PhaseFinalizing, recovered.StateMachine().Phase())
 	require.Equal(t, finalizeNonce, recovered.StateMachine().FinalizeNonce())
@@ -179,15 +180,20 @@ func (c *hideInferenceMempoolClient) Send(ctx context.Context, req host.HostRequ
 }
 
 type storedFinalizeFixture struct {
-	store   *storage.SQLite
-	group   []types.SlotAssignment
-	user    *signing.Secp256k1Signer
-	clients []HostClient
-	session *Session
+	protocol string
+	store    *storage.SQLite
+	group    []types.SlotAssignment
+	user     *signing.Secp256k1Signer
+	clients  []HostClient
+	session  *Session
 }
 
-func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c HostClient) HostClient) *storedFinalizeFixture {
+func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c HostClient) HostClient, protocols ...string) *storedFinalizeFixture {
 	t.Helper()
+	protocol := testutil.SessionVersion()
+	if len(protocols) != 0 {
+		protocol = protocols[0]
+	}
 	store, err := storage.NewSQLite(filepath.Join(t.TempDir(), "test.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { store.Close() })
@@ -199,10 +205,14 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(numHosts)
+	opts := []state.SMOption{state.WithStateRootAndProtocolVersion(protocol)}
+	if types.RequiresMainnetHeightProof(protocol) {
+		opts = append(opts, state.WithMainnetHeights(testutil.PinMainnet(t, &config)))
+	}
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        protocol,
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -211,8 +221,8 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
-		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100))
+		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, opts...)
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 		if wrap != nil {
@@ -220,21 +230,29 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 		}
 	}
 
-	userSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
+	userSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, opts...)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier, WithStorage(store))
 	require.NoError(t, err)
 
 	ctx := context.Background()
+	if types.StartRequiresFloor(protocol) {
+		require.NoError(t, session.sendBootstrapSpan(ctx))
+		require.NotZero(t, bootstrapFloor(t, session))
+	}
 	for i := 0; i < numHosts; i++ {
 		_, err := session.SendInference(ctx, finalizeTestParams())
 		require.NoError(t, err)
 	}
-	return &storedFinalizeFixture{store: store, group: group, user: user, clients: clients, session: session}
+	return &storedFinalizeFixture{protocol: protocol, store: store, group: group, user: user, clients: clients, session: session}
 }
 
 func (f *storedFinalizeFixture) recover(t *testing.T) *Session {
 	t.Helper()
-	recovered, _, err := RecoverSession(f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", testutil.RuntimeTestVersion, f.group, f.clients)
+	opts := []state.SMOption{state.WithStateRootAndProtocolVersion(f.protocol)}
+	if types.RequiresMainnetHeightProof(f.protocol) {
+		opts = append(opts, state.WithMainnetHeights(testutil.PinMainnet(t, &types.SessionConfig{})))
+	}
+	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", f.protocol, f.group, f.clients, opts...)
 	require.NoError(t, err)
 	return recovered
 }
@@ -623,4 +641,44 @@ func TestFinalize_ResumeRefreshDoesNotPushCatchUpToLaggingHost(t *testing.T) {
 	require.NoError(t, session.Finalize(ctx))
 	require.Equal(t, types.PhaseSettlement, session.StateMachine().Phase())
 	require.True(t, session.HasQuorumAt(session.Nonce()))
+}
+
+func TestAssignedRecoveryFromSnapshotAndJournalTail(t *testing.T) {
+	f := newStoredFinalizeFixture(t, 3, nil, "v7")
+	require.NoError(t, f.session.sendDiffRound(context.Background(), nil, true))
+	require.NoError(t, f.session.FlushSnapshot())
+	_, err := f.session.SendInference(context.Background(), finalizeTestParams())
+	require.NoError(t, err)
+	want := f.session.StateMachine().SnapshotState()
+	recovered := f.recover(t)
+	require.Equal(t, want, recovered.StateMachine().SnapshotState())
+	journalOnly, _, err := recoverForTest(t, assignedJournalOnlyStorage{f.store}, f.user, signing.NewSecp256k1Verifier(),
+		"escrow-1", "v7", f.group, f.clients)
+	require.NoError(t, err)
+	require.Equal(t, want, journalOnly.StateMachine().SnapshotState(), "full replay also reconstructs Assigned")
+
+	var count uint64
+	for _, hs := range want.HostStats {
+		count += hs.Assigned
+	}
+	require.Equal(t, uint64(4), count)
+	require.Greater(t, want.LatestNonce, count)
+	require.NoError(t, recovered.Finalize(context.Background()))
+	sigs, err := recovered.SettlementSignatures(recovered.Nonce())
+	require.NoError(t, err)
+	payload, err := state.BuildSettlement("escrow-1", recovered.StateMachine().SnapshotState(), sigs, recovered.Nonce())
+	require.NoError(t, err)
+	count = 0
+	for _, hs := range payload.HostStats {
+		count += hs.Assigned
+	}
+	require.Equal(t, uint64(4), count, "finalization and drain do not add assignments")
+}
+
+// Force the production recovery path to rebuild state from the persisted diff
+// journal, independently of the snapshot path tested above.
+type assignedJournalOnlyStorage struct{ storage.Storage }
+
+func (assignedJournalOnlyStorage) LoadSnapshot(string) (uint64, []byte, error) {
+	return 0, nil, nil
 }

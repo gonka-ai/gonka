@@ -1,13 +1,14 @@
 services:
   devshard-gateway:
     container_name: ${DEVSHARD_INSTANCE_NAME:-devshard-gateway}
-    image: ${GATEWAY_IMAGE:-kovec/gateway:v4.1.1}
+    image: ${GATEWAY_IMAGE:-ghcr.io/gonka-ai/devshard-gateway:mainnet-v0.2.16-v6.0.1-latest}
     env_file:
       - ${DEVSHARD_ENV_FILE:-./config.devshard-gateway.env}
     volumes:
       - ${DEVSHARD_STORAGE_HOST_DIR:-.devshard-gateway}:${DEVSHARD_STORAGE_DIR:-/root/.devshard-gateway}
     environment:
       GOMEMLIMIT: ${DEVSHARD_GOMEMLIMIT:-3400MiB}
+      DEVSHARD_NODE_MANAGER_ADDR: api:${NODE_MANAGER_GRPC_PORT:-9400}
     expose:
       - "8080"
       - "9091"

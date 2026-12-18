@@ -5,10 +5,7 @@
 // DevshardStateRootAndProtocolVersion when the link stamp is "".
 package types
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 var buildStateRootProtocolVersion string
 
@@ -30,11 +27,5 @@ func BuildStateRootProtocolVersion() string {
 // RequiresMainnetHeightProof gates the new consensus rule by the escrow's
 // frozen protocol version, never by a local runtime switch.
 func RequiresMainnetHeightProof(version string) bool {
-	parsed, err := ParseProtocolVersion(version)
-	if err != nil {
-		return false
-	}
-	major := strings.Split(string(parsed), ".")[0]
-	n, err := strconv.ParseUint(major, 10, 32)
-	return err == nil && n >= 7
+	return protocolV7OrLater(version)
 }

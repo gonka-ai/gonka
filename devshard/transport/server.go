@@ -102,6 +102,7 @@ var (
 
 // Server wraps a host.Host and exposes it over HTTP via Echo.
 type Server struct {
+	mempoolPages MempoolPager
 	host         *host.Host
 	store        storage.Storage
 	gossip       *gossip.Gossip // nil until gossip is wired
@@ -478,13 +479,14 @@ func (s *Server) HandleInference(c echo.Context) (err error) {
 	observability.Request.SetInferenceBodyBytes(op, len(body))
 
 	return s.ServeInference(ctx, InferenceCall{
-		SessionID: sessionID,
-		Sender:    sender,
-		Body:      body,
-		Source:    c.Request().Method + " " + c.Path(),
-		Evidence:  requestLegEvidenceFromContext(c, s.host.EscrowID()),
-		Sink:      c.Response(),
-		Op:        op,
+		MempoolChunks: c.Request().Header.Get(HeaderMempoolChunks) == "1",
+		SessionID:     sessionID,
+		Sender:        sender,
+		Body:          body,
+		Source:        c.Request().Method + " " + c.Path(),
+		Evidence:      requestLegEvidenceFromContext(c, s.host.EscrowID()),
+		Sink:          c.Response(),
+		Op:            op,
 		OnStreamStart: func() {
 			w := c.Response()
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -613,6 +615,9 @@ func (s *Server) HandleVerifyTimeout(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, CatchUpLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req VerifyTimeoutRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -626,8 +631,10 @@ func (s *Server) HandleVerifyTimeout(c echo.Context) (err error) {
 }
 
 // ServeVerifyTimeout is the transport-neutral core behind POST .../verify-timeout
-// and SessionService.VerifyTimeout. Callers allow the escrow owner or a group
-// member. A cold host CreateSession requires a creator-signed start in diffs.
+// and SessionService.VerifyTimeout. Callers allow the escrow owner (gateway)
+// only. A cold host CreateSession requires a creator-signed start in diffs.
+// A second call for the same inference/reason replays a stored accept vote
+// when one exists; a second check is never started.
 func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutRequest) (*VerifyTimeoutResponse, error) {
 	if !s.host.CompletionRequestsEnabled() {
 		logging.Debug("ServeVerifyTimeout: devshard_requests_enabled=false", "subsystem", "server")
@@ -640,7 +647,7 @@ func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutReques
 	}
 
 	if len(req.Diffs) > 0 {
-		diffs, dErr := decodeDiffsJSON(req.Diffs)
+		diffs, dErr := decodeCatchUpDiffs(req.Diffs)
 		if dErr != nil {
 			return nil, dErr
 		}
@@ -669,6 +676,15 @@ func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutReques
 	default:
 		return nil, clientRequest(fmt.Sprintf("unknown timeout reason: %s", req.Reason))
 	}
+	if errors.Is(err, host.ErrDuplicateChallenge) {
+		if sig, slot, ok := s.host.LookupTimeoutVote(req.InferenceID, reason); ok {
+			return &VerifyTimeoutResponse{Accept: true, Signature: sig, VoterSlot: slot}, nil
+		}
+		return &VerifyTimeoutResponse{Accept: false}, nil
+	}
+	if errors.Is(err, host.ErrAnswerBusy) {
+		return &VerifyTimeoutResponse{Accept: false}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -681,6 +697,7 @@ func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutReques
 		}
 		resp.Signature = sig
 		resp.VoterSlot = voterSlot
+		s.host.RememberTimeoutVote(req.InferenceID, reason, sig, voterSlot)
 	} else {
 		mempoolBytes, mErr := DevshardTxsToBytes(host.VerifiedRecoveryTxsFor(s.host, st, req.InferenceID, rec, s.host.MempoolTxs()))
 		if mErr != nil {
@@ -747,6 +764,9 @@ func (s *Server) HandleVerifyErrorMiss(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, CatchUpLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req VerifyErrorMissRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -760,8 +780,8 @@ func (s *Server) HandleVerifyErrorMiss(c echo.Context) (err error) {
 }
 
 // ServeVerifyErrorMiss is the transport-neutral core behind POST .../verify-error-miss
-// and SessionService.VerifyErrorMiss. Callers allow the escrow owner or a group
-// member. A cold host CreateSession requires a creator-signed start in diffs.
+// and SessionService.VerifyErrorMiss. Callers allow the escrow owner (gateway)
+// only. A cold host CreateSession requires a creator-signed start in diffs.
 func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRequest) (*VerifyErrorMissResponse, error) {
 	_ = ctx
 	if !s.host.CompletionRequestsEnabled() {
@@ -769,11 +789,12 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		return nil, devshard.ErrRequestsDisabled
 	}
 
-	if len(req.Diffs) > 0 {
-		diffs, dErr := decodeDiffsJSON(req.Diffs)
-		if dErr != nil {
-			return nil, dErr
-		}
+	// The finish tx shares the diffs' budget, as on SessionService.
+	diffs, dErr := decodeCatchUpDiffs(req.Diffs, req.FinishTx)
+	if dErr != nil {
+		return nil, dErr
+	}
+	if len(diffs) > 0 {
 		s.host.ApplyCatchUpDiffs(diffs)
 	}
 
@@ -793,7 +814,11 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		resp.Signature = sig
 		resp.VoterSlot = voterSlot
 	} else {
-		mempoolBytes, mErr := DevshardTxsToBytes(host.RecoveryTxsFor(s.host.MempoolTxs(), req.InferenceID))
+		txs, recoveryErr := s.host.RecoveryTxList(req.InferenceID, nil)
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+		mempoolBytes, mErr := DevshardTxsToBytes(txs)
 		if mErr != nil {
 			return nil, mErr
 		}
@@ -820,6 +845,9 @@ func (s *Server) HandleChallengeReceipt(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckDiffsJSONBody(body, PageLimits); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req ChallengeReceiptRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
@@ -840,6 +868,14 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	if forged, ok := forgedChallengeReceipt(s.host, req.InferenceID); ok {
 		return forged, nil
 	}
+	predecoded := PredecodedDiffs(ctx)
+	if predecoded == nil {
+		// The diffs are decoded one at a time under the host lock. Bound the
+		// whole page first; SessionService already did on the encoded payload.
+		if err := CheckDiffsJSON(req.Diffs, PageLimits); err != nil {
+			return nil, clientRequest(err.Error())
+		}
+	}
 	wires := make([]types.DiffWire, len(req.Diffs))
 	for i, dj := range req.Diffs {
 		wires[i] = types.DiffWire{
@@ -851,7 +887,7 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	}
 
 	payload := PayloadFromJSON(req.Payload)
-	receipt, _, err := s.host.ChallengeReceiptWire(ctx, req.InferenceID, payload, wires, PredecodedDiffs(ctx))
+	receipt, _, err := s.host.ChallengeReceiptWire(ctx, req.InferenceID, payload, wires, predecoded)
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +897,11 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	// and reads this mempool, so that call still builds it.
 	var mempoolBytes [][]byte
 	if payload != nil || len(wires) == 0 {
-		mempoolBytes, err = DevshardTxsToBytes(host.RecoveryTxsFor(s.host.MempoolTxs(), req.InferenceID))
+		txs, recoveryErr := s.host.RecoveryTxList(req.InferenceID, receipt)
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+		mempoolBytes, err = DevshardTxsToBytes(txs)
 		if err != nil {
 			return nil, err
 		}
@@ -870,6 +910,9 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 }
 
 func mapVerifyHTTP(c echo.Context, err error) error {
+	if errors.Is(err, types.ErrHeaderPending) {
+		return HTTPError(c, http.StatusServiceUnavailable, DevshardErrorHeaderPending, err.Error())
+	}
 	if errors.Is(err, devshard.ErrRequestsDisabled) {
 		return HTTPError(c, http.StatusServiceUnavailable, DevshardErrorRequestsDisabled, devshard.ErrRequestsDisabled.Error())
 	}
@@ -897,17 +940,13 @@ func IsClientRequest(err error) bool {
 	return errors.As(err, &cre)
 }
 
-func decodeDiffsJSON(djs []DiffJSON) ([]types.Diff, error) {
-	if len(djs) == 0 {
-		return nil, nil
-	}
-	diffs := make([]types.Diff, 0, len(djs))
-	for i, dj := range djs {
-		d, err := DiffFromJSON(dj)
-		if err != nil {
-			return nil, clientRequest(fmt.Sprintf("decode diff %d: %v", i, err))
-		}
-		diffs = append(diffs, d)
+// decodeCatchUpDiffs decodes the catch-up diffs of a verify request within
+// CatchUpLimits, the budget SessionService applies to the same request. txs
+// are other encoded txs of the request that draw on that budget.
+func decodeCatchUpDiffs(djs []DiffJSON, txs ...[]byte) ([]types.Diff, error) {
+	diffs, err := DiffsFromJSON(djs, CatchUpLimits, txs...)
+	if err != nil {
+		return nil, clientRequest(err.Error())
 	}
 	return diffs, nil
 }
@@ -1007,8 +1046,14 @@ func (s *Server) HandleGossipTxs(c echo.Context) (err error) {
 		return err
 	}
 
+	if err := CheckTxsJSONBody(body); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	var req GossipTxsRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeTxListJSON(body, &req); err != nil {
+		if errors.Is(err, types.ErrDecodeLimit) {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid json")
 	}
 	observability.Request.SetGossipTxsBytes(op, len(req.Txs))
@@ -1135,8 +1180,33 @@ func (s *Server) HandleGetMempool(c echo.Context) (err error) {
 	op, finish := startHandlerSpan(c, "get_mempool")
 	defer finish(&err)
 
-	txs, err := s.ServeGetMempool(c.Request().Context())
+	escrow, after := s.host.EscrowID(), c.QueryParam("after")
+	var sender string
+	if after != "" {
+		header := c.Request().Header
+		sig, sigErr := hex.DecodeString(header.Get(HeaderSignature))
+		ts, tsErr := strconv.ParseInt(header.Get(HeaderTimestamp), 10, 64)
+		if sigErr != nil || len(sig) == 0 || tsErr != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid mempool paging signature")
+		}
+		sender, err = VerifyRequest(s.verifier, escrow, mempoolPageSignature(after), sig, ts, time.Now().Unix())
+		if err != nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid mempool paging signature")
+		}
+		if !s.isAllowedSender(sender) {
+			return echo.NewHTTPError(http.StatusForbidden, "sender not in group")
+		}
+	}
+	txs, next, err := s.mempoolPages.Page(escrow, sender, after, func() ([]*types.DevshardTx, error) {
+		return s.ServeGetMempool(c.Request().Context())
+	})
 	if err != nil {
+		if errors.Is(err, ErrMempoolSnapshot) {
+			if after != mempoolFirstPage {
+				return echo.NewHTTPError(http.StatusGone, err.Error())
+			}
+			return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	observability.Request.SetMempoolSize(op, len(txs))
@@ -1145,7 +1215,7 @@ func (s *Server) HandleGetMempool(c echo.Context) (err error) {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	observability.Request.SetResponseContentLength(op, len(data))
-	return writeJSON(c, http.StatusOK, map[string]interface{}{"txs": data})
+	return writeJSON(c, http.StatusOK, mempoolJSONResponse{Txs: data, NextAfter: next})
 }
 
 // ServeGetMempool is the transport-neutral core behind GET .../mempool

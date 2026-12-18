@@ -327,6 +327,47 @@ func TestPeerConn_H2BaselineNotH2CFallsBackNoMixedStream(t *testing.T) {
 	require.True(t, transport.RPCH2MissCachedForTest(inf.URL))
 }
 
+// Test flow:
+// 1. Start a raw listener that answers the HTTP/2 preface with an HTTP/1.0 status line and counts accepted connections.
+// 2. Start a PeerConn whose HTTP/2 origin is that listener and whose InferenceUrl is a Connect HTTP/1.1 server.
+// 3. Wait until the PeerConn is ready.
+// 4. Check that it uses HTTP/1.1, probed HTTP/2 exactly once, reached the InferenceUrl and pinned the host as an HTTP/2 miss.
+func TestPeerConn_H2BareFrameTooLargeFallsBackToHTTP11(t *testing.T) {
+	hostAddr := devtest.MustGenerateKey(t).Address()
+	var infHits atomic.Int32
+	inf := startPeerRPCServerCounted(t, hostAddr, rpcserver.PeerAuthConfig{Heartbeat: 50 * time.Millisecond}, &infHits)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	var probes atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			probes.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.ReadFull(c, make([]byte, 24))
+				_, _ = io.WriteString(c, "HTTP/1.0 400 Bad request version ('HTTP/2.0')\r\nConnection: close\r\n\r\n")
+				_ = c.(*net.TCPConn).CloseWrite()
+				_ = c.SetReadDeadline(time.Now().Add(time.Second))
+				_, _ = io.Copy(io.Discard, c)
+			}(c)
+		}
+	}()
+
+	pc := h2PeerConn(t, inf, hostAddr, devtest.MustGenerateKey(t), "http://"+ln.Addr().String())
+	pc.Start()
+	waitPeerReady(t, pc)
+	require.False(t, pc.UsingH2())
+	require.Equal(t, int32(1), probes.Load(), "one h2 probe, then HTTP/1.1")
+	require.Greater(t, infHits.Load(), int32(0), "the fallback is Connect over HTTP/1.1 on InferenceUrl")
+	require.True(t, transport.RPCH2MissCachedForTest(inf.URL))
+}
+
 func TestPeerConn_H2MissPinsHTTP11UntilTheMissTTL(t *testing.T) {
 	httpguard.SetAllowPrivate(true)
 	now := time.Now()

@@ -6,22 +6,23 @@ The only package that knows Prometheus exists.
 
 ## What it owns
 
-- **The registry** (`metrics.go`) and every collector: limits, capacity, perf, registry, chain, funding (`funding_collector.go`: per-model escrow money, counts, planner decisions and guarantee, read from plain `FundingModel` values), cache, capture, transport, accounting, owed votes, journal, nonce ledger.
-- **Recorders** (`race.go`, `dispatch_recorder.go`, `limit_recorder.go`, `stats_tokenizer_recorder.go`) — the write side, called by the subsystems that produce the facts.
+- **The registry** (`metrics.go`) and every collector: limits, capacity, perf, registry, height sync (`heightsync_collector.go`: each published escrow's cached height-sync view, rebuilt on every scrape; a draining escrow is not one), unopened escrows (`unopened_collector.go`: the active escrows the last publish could not open, read from `app`'s list, so an escrow that opens or is deactivated leaves no series), chain, funding (`funding_collector.go`: per-model escrow money, counts, planner decisions and guarantee, read from plain `FundingModel` values), cache, stream logs, capture, transport, accounting, owed votes, journal, nonce ledger.
+- **Recorders** (`race.go`, `dispatch_recorder.go`, `limit_recorder.go`, `stats_tokenizer_recorder.go`, `host_rpc_recorder.go`) — the write side, called by the subsystems that produce the facts.
 - **Label discipline** (`labels.go`) — what may become a label and what may not.
 
 ## Boundaries
 
 - **Family names are frozen as `devshard_*`.** A dashboard and an operator's alert select on these strings; a rename is a silent alert that stops firing.
-- **Unbounded labels stay out.** A nonce or a request id is never a label: either would grow the series without end. An escrow id is a label only where [`docs/rules.md`](../docs/rules.md), "11. Labels, ordering and determinism", allows it — the three dispatch counters, deleted when the escrow's dispatcher is reaped, and the registry gauges, rebuilt from the live escrow set on every scrape. What a metric cannot carry, the JSON accounting API serves instead.
+- **Unbounded labels stay out.** A nonce or a request id is never a label: either would grow the series without end. An escrow id is a label only where [`docs/rules.md`](../docs/rules.md), "11. Labels, ordering and determinism", allows it — the three dispatch counters, deleted when the escrow's dispatcher is reaped, and the registry gauges and the height-sync series, rebuilt from the live escrow set on every scrape. What a metric cannot carry, the JSON accounting API serves instead.
 - **A collector reads its source; it does not keep its own copy**, so a gauge cannot disagree with the thing it reports.
 
 ## Cardinality in practice
 
-The five places an unbounded label could get in, and what stops it:
+The six places an unbounded label could get in, and what stops it:
 
 - **The route label is a pattern, never a raw path.** `InstrumentRoute` takes the pattern (`/devshard/{id}/v1/status`) as a fixed string; passing `r.URL.Path` would mint a series per request.
 - **The method label is folded to a known set.** `net/http` hands the handler any RFC 7230 token the client sent, so labelling with `r.Method` directly would let one unauthenticated caller mint a permanent series per probe. Anything outside the seven standard methods becomes `other`.
+- **The error-miss reject cause is folded to the host's set.** The `cause` of `devshard_gateway_error_miss_verify_rejects_total` is the `reject_cause` string a verifier host returns, so labelling with it directly would let one host mint a new series for every distinct string it returns. The five causes the `host` package defines keep their names, a blank (whitespace-only) one stays `unknown`, and anything else becomes `other`.
 - **Escrow series are deleted when the escrow retires.** Escrow ids are monotonic and never reused, so without `EscrowRetired` each rotation would leave one nonce-holds series, one budget series and one ghost series per reason, permanently. The sibling registry collector avoids the same growth differently — it rebuilds from the live escrow set on every scrape, so it has nothing to delete.
 - **Participant series age out.** Participants and models churn with the network, so the race recorder deletes a pair's series from all fifteen participant-labelled families once nothing has written the pair for `perf_host_staleness_seconds`, sweeping at most once per tenth of that window from the write path itself (`race.go`, `RaceRecorder.markSeen`). A write that lands later — a timeout vote settled after its host went quiet — brings the pair back, and it ages out again. A pair is marked under the aging lock before its series are written, and a sweep deletes under the same lock, so a sweep never removes a series a concurrent write is about to add.
 

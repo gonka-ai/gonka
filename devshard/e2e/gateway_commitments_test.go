@@ -178,7 +178,7 @@ func TestE2E_GatewaySendsACommittedNonceAfterTheClientLeaves(t *testing.T) {
 		t.Errorf("%d committed nonces were burned as abandoned instead of sent: ghost reasons %v",
 			abandoned, gatewayGhostReasons(t, client, env.statsURL))
 	}
-	testutil.RequireNonceAccountingBalanced(t, gatewayLedger(t, client, env.statsURL))
+	testutil.AssertNonceAccountingBalanced(t, gatewayLedger(t, client, env.statsURL))
 	if codes := gatewayFindings(t, client, env.statsURL); len(codes) > 0 {
 		t.Errorf("clients hanging up raised findings %v, want none", codes)
 	}

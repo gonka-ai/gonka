@@ -82,14 +82,18 @@ func (g *gateway) bootOrder(ctx, backgroundCtx context.Context, settings *config
 	return []bootStep{
 		{name: "chain observer", start: func() error { g.observer.Start(backgroundCtx); return nil }},
 		{name: "warmup prober", start: func() error { g.warmup.Start(backgroundCtx); return nil }},
-		{name: "host pings", start: func() error { g.hostPings.Start(backgroundCtx); return nil }},
+		{name: "host pings", start: func() error {
+			g.hostPings.Start(backgroundCtx)
+			g.hostRPCStats.Start(backgroundCtx)
+			return nil
+		}},
 		{name: "seed devshards", start: func() error { return seedDevshards(ctx, g.store, settings.Server.DevshardsJSON) }},
 		{name: "publish escrows", start: func() error {
 			unopened, err := g.publishEscrows(ctx)
 			started.unopenedEscrows = unopened
 			return err
 		}},
-		{name: "nonce ledger", start: func() error { g.nonces.Start(backgroundCtx, g.escrows, g.events); return nil }},
+		{name: "nonce ledger", start: func() error { g.nonces.Start(backgroundCtx, g.escrows, g.diffJournal()); return nil }},
 		{name: "owed refusal votes", start: func() error { return g.replayOwedVotes(ctx) }},
 		{name: "escrow lifecycle", start: func() error { g.manager.Start(backgroundCtx); return nil }},
 		{name: "devshard write republish", start: func() error {
@@ -134,6 +138,15 @@ type httpListener interface {
 }
 type stopper interface{ Stop() }
 
+// stopInOrder is one shutdown step over several stoppers. See operations.md, "Shutdown".
+type stopInOrder []stopper
+
+func (all stopInOrder) Stop() {
+	for _, each := range all {
+		each.Stop()
+	}
+}
+
 // idleConnections is satisfied by *http.Client, whose pooled sockets nothing above it closes.
 type idleConnections interface{ CloseIdleConnections() }
 
@@ -150,11 +163,12 @@ type shutdownParts struct {
 	nonceLedger     io.Closer
 	governanceFeed  io.Closer
 	heightFollower  io.Closer
+	chainConnection io.Closer
 	storage         io.Closer
 	publicAPI       idleConnections
 }
 
-// shutdownOrder is the thirteen-step contract every shutdown follows. See operations.md, "Shutdown".
+// shutdownOrder is the fourteen-step contract every shutdown follows. See operations.md, "Shutdown".
 func shutdownOrder(parts shutdownParts) []shutdownStep {
 	return []shutdownStep{
 		{name: "http server", stop: stopListener(parts.listener, parts.endRequests)},
@@ -171,8 +185,10 @@ func shutdownOrder(parts shutdownParts) []shutdownStep {
 		// After the sessions that carried its readings, before the store they persisted into.
 		{name: "height follower", stop: closeOf(parts.heightFollower)},
 		{name: "store", stop: closeOf(parts.storage)},
-		// Last: every step above can still reach the public API. See README.md, "Shutdown".
+		// After the store: every step above can still reach the public API. See README.md, "Shutdown".
 		{name: "public api connections", stop: closeIdle(parts.publicAPI)},
+		// After every shutdown step that reads the chain; the client closes its own connection and is nil-safe for sources that dialed nothing.
+		{name: "chain connection", stop: closeOf(parts.chainConnection)},
 	}
 }
 
@@ -274,7 +290,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		endRequests:     g.endRequests,
 		races:           g.races,
 		dispatchers:     g.router,
-		escrowLifecycle: g.manager,
+		escrowLifecycle: stopInOrder{g.manager, g.warmup, g.shadow},
 		chainObserver:   g.observer,
 		nonceSweep:      g.nonces,
 		sessions:        g.escrows,
@@ -282,6 +298,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		nonceLedger:     g.nonces,
 		governanceFeed:  g.governance,
 		heightFollower:  g.heights,
+		chainConnection: g.chain,
 		storage:         g.store,
 		publicAPI:       g.publicAPI,
 	}

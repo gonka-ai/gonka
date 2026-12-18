@@ -29,6 +29,7 @@ type RaceStep struct {
 	InputBytes    uint64
 	MaxTokens     uint64
 	Attempts      int
+	Contenders    int
 	Err           error
 	Rewound       bool
 	Terminal      Terminal

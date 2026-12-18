@@ -31,7 +31,7 @@ func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState,
 	if sh, ok := executor.(host.SessionTip); ok {
 		tip = sh
 	}
-	query, verify := 30*time.Second, host.RefusalVerifyBudget
+	query, verify := host.RefusalQueryTimeout, host.RefusalVerifyBudget
 	if budgets, ok := executor.(refusalBudgetClient); ok {
 		if d := budgets.RefusalQueryBudget(); d > 0 && d < query {
 			query = d
@@ -205,11 +205,17 @@ func (j refusalJournal) pageHasMore(ctx context.Context, sizes []storage.DiffSiz
 // Unavailable: the executor received the page and applied none of it.
 // rpcRetry still retries that Unavailable for the non-inference budget;
 // once the budget is spent the answer stays answered, so the payload is sent.
+// Plain types.ErrHeaderPending (map lag) is not unreachable: apply no longer
+// returns it for a missing map row. A Connect Unavailable from the peer still
+// counts via the Connect branch below.
 func executorUnreachable(err error) bool {
 	if err == nil {
 		return false
 	}
-	if IsStorageBusy(err) || IsHeaderPending(err) {
+	if errors.Is(err, types.ErrHeaderPending) {
+		return false
+	}
+	if IsStorageBusy(err) {
 		return false
 	}
 	if errors.Is(err, ErrPeerNotReady) {

@@ -20,11 +20,11 @@ func mainnetRoutes(st *store.Store) map[string]*rpcserver.RPCFunc {
 	}
 	return map[string]*rpcserver.RPCFunc{
 		"header": rpcserver.NewRPCFunc(func(_ *rpctypes.Context, h *int64) (*ctypes.ResultHeader, error) {
-			block, err := blockHandler(st, h)
+			block, err := st.MainnetLightBlock(context.Background(), height(h))
 			if err != nil {
 				return nil, err
 			}
-			return &ctypes.ResultHeader{Header: &block.Block.Header}, nil
+			return &ctypes.ResultHeader{Header: block.Header}, nil
 		}, "height"),
 		"commit": rpcserver.NewRPCFunc(func(_ *rpctypes.Context, h *int64) (*ctypes.ResultCommit, error) {
 			lb, err := st.MainnetLightBlock(context.Background(), height(h))

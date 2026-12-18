@@ -14,6 +14,7 @@ import (
 	"devshard/signing"
 	"devshard/state"
 	"devshard/storage"
+	"devshard/stub"
 	"devshard/transport"
 	"devshard/types"
 
@@ -42,19 +43,27 @@ func TestMainnetChatSizeRejectsBeforeJournalAndNonce(t *testing.T) {
 	sm, err := state.NewStateMachine(escrowID, cfg, group, balance, owner.Address(), verifier, st,
 		state.WithVersion("v7"), state.WithMainnetHeights(oracle))
 	require.NoError(t, err)
-	session, err := NewSession(sm, owner, escrowID, group, []HostClient{nil}, verifier, WithStorage(st))
+	replica, err := state.NewStateMachine(escrowID, cfg, group, balance, owner.Address(), verifier, testutil.MustMemoryStore(t, escrowID, owner.Address(), cfg, group, balance), state.WithVersion("v7"), state.WithMainnetHeights(oracle))
+	require.NoError(t, err)
+	node, err := host.NewHost(replica, validator, stub.NewInferenceEngine(), escrowID, group, nil, host.WithChainOracle(oracle))
+	require.NoError(t, err)
+	defer node.Close()
+	session, err := NewSession(sm, owner, escrowID, group, []HostClient{&InProcessClient{Host: node}}, verifier, WithStorage(st))
 	require.NoError(t, err)
 	defer session.Close()
 
+	require.NoError(t, session.sendBootstrapSpan(t.Context()))
+	require.NotZero(t, bootstrapFloor(t, session))
+	nonce := session.Nonce()
 	before, err := sm.ComputeStateRoot()
 	require.NoError(t, err)
 	params := defaultParams
 	params.Prompt = []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("x", int(transport.DefaultMaxBodySize)) + `"}]}`)
 	_, err = session.PrepareInference(t.Context(), params)
-	require.ErrorIs(t, err, transport.ErrChatRequestTooLarge)
-	require.Zero(t, session.Nonce())
-	require.Zero(t, sm.LatestNonce())
-	diffs, err := st.GetDiffs(escrowID, 1, 1)
+	require.ErrorIs(t, err, transport.ErrHostRequestTooLarge)
+	require.Equal(t, nonce, session.Nonce())
+	require.Equal(t, nonce, sm.LatestNonce())
+	diffs, err := st.GetDiffs(escrowID, nonce+1, nonce+1)
 	require.NoError(t, err)
 	require.Empty(t, diffs)
 	after, err := sm.ComputeStateRoot()
@@ -62,7 +71,7 @@ func TestMainnetChatSizeRejectsBeforeJournalAndNonce(t *testing.T) {
 	require.Equal(t, before, after)
 	small, err := session.PrepareInference(t.Context(), defaultParams)
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), small.Nonce())
+	require.Equal(t, nonce+1, small.Nonce())
 }
 
 type sizedCatchUpClient struct {

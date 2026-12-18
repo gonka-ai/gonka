@@ -5,9 +5,37 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
+func TestBareAndDiffTransactionVoteLimits(t *testing.T) {
+	votes := make([]*TimeoutVote, MaxGroupSize+1)
+	for i := range votes {
+		votes[i] = &TimeoutVote{VoterSlot: uint32(i)}
+	}
+	first, err := proto.Marshal(&DevshardTx{Tx: &DevshardTx_TimeoutInference{
+		TimeoutInference: &MsgTimeoutInference{Votes: votes[:MaxGroupSize]},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, CheckDevshardTx(first))
+	last, err := proto.Marshal(&DevshardTx{Tx: &DevshardTx_TimeoutInference{
+		TimeoutInference: &MsgTimeoutInference{Votes: votes[MaxGroupSize:]},
+	}})
+	require.NoError(t, err)
+	combined := append(bytes.Clone(first), last...)
+	require.ErrorIs(t, CheckDevshardTx(combined), ErrDecodeLimit)
+	wrapped := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), combined)
+	_, err = DecodeDiffTransactions(wrapped)
+	require.ErrorIs(t, err, ErrDecodeLimit)
+}
+
+func TestDiffTransactionCountBoundary(t *testing.T) {
+	record := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), nil)
+	atLimit := bytes.Repeat(record, maxDiffTxs)
+	require.NoError(t, CheckDiffContentFraming(atLimit))
+	require.ErrorIs(t, CheckDiffContentFraming(append(atLimit, record...)), ErrDecodeLimit)
+}
 func TestCheckDiffContentFraming(t *testing.T) {
 	valid, err := proto.Marshal(&DiffContent{Txs: []*DevshardTx{
 		{Tx: &DevshardTx_StartInference{StartInference: &MsgStartInference{
@@ -53,6 +81,23 @@ func TestCheckDiffContentFraming(t *testing.T) {
 	}
 }
 
+func TestDiffCompositionBudgetCountsNestedEntries(t *testing.T) {
+	tx := &DevshardTx{Tx: &DevshardTx_Heartbeat{Heartbeat: &MsgHeartbeat{
+		SyncVector: make([]*SyncVectorEntry, MaxGroupSize),
+	}}}
+	budget := NewDiffTxBudget(PeerRequestWireLimit)
+	for range maxDiffEntries / MaxGroupSize {
+		fits, err := budget.TryAdd(tx)
+		require.NoError(t, err)
+		require.True(t, fits)
+	}
+	fits, err := budget.TryAdd(tx)
+	require.NoError(t, err)
+	require.False(t, fits)
+	fits, err = budget.TryAdd(&DevshardTx{})
+	require.NoError(t, err)
+	require.True(t, fits)
+}
 func TestCheckDiffContentFramingAllocsIgnoreTxCount(t *testing.T) {
 	oneTx := []*DevshardTx{{
 		Tx: &DevshardTx_StartInference{StartInference: &MsgStartInference{

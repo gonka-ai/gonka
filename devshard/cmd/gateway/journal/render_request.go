@@ -10,10 +10,13 @@ import (
 	"devshard/cmd/gateway/internal/logkey"
 )
 
-// See ../docs/observability.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload.
+// See ../docs/observability.md, "The request record". MaxLoggedErrorBytes bounds host-controlled text in a log line: a message-less HostApplicationError renders its whole payload. NoTraceID is the RequestLine.TraceID of a request that ran with tracing off, NoModel the RequestLine.Model of one refused before its body named a model.
 const (
-	loggedFieldSlots    = 36
+	loggedFieldSlots    = 50
+	refusedFieldSlots   = 24
 	MaxLoggedErrorBytes = 256
+	NoTraceID           = ""
+	NoModel             = ""
 
 	cacheHitOutcome = "cache_hit"
 )
@@ -21,9 +24,11 @@ const (
 // renderRequestFinished writes both shapes: the short one of a cache hit, and the record of a raced request.
 func renderRequestFinished(lines logSink, line *RequestLine) {
 	if line.CacheHit {
-		lines.Info("request finished", logkey.Request, line.RequestID, logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID,
+		lines.Info("request finished", withTrace([]any{logkey.Request, line.RequestID, logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID,
 			logkey.Escrow, line.EscrowID, logkey.Stream, line.ClientStream, logkey.InputTokens, line.Outcome.InputTokens,
-			logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)), logkey.Outcome, cacheHitOutcome, logkey.Bytes, line.Bytes)
+			logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)), logkey.Outcome, cacheHitOutcome, logkey.Bytes, line.Bytes,
+			logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools,
+			logkey.NormalizeUS, line.NormalizeTime.Microseconds()}, line)...)
 		return
 	}
 	fields := requestFinishedFields(line)
@@ -35,18 +40,34 @@ func renderRequestFinished(lines logSink, line *RequestLine) {
 }
 
 func renderRequestThrottled(lines logSink, line *RequestLine) {
-	lines.Warn("gateway limiter turned a request away", logkey.Request, line.RequestID,
-		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Reason, line.LimiterReason)
+	lines.Warn("gateway limiter turned a request away", withTrace([]any{logkey.Request, line.RequestID,
+		logkey.Model, line.Model, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.LimiterReason,
+		logkey.InputTokens, line.InputTokens, logkey.OutputTokens, line.OutputTokens,
+		logkey.Messages, line.Shape.Messages, logkey.Nodes, line.Shape.Nodes, logkey.MaxMembers, line.Shape.MaxMembers, logkey.Tools, line.Shape.Tools,
+		logkey.NormalizeUS, line.NormalizeTime.Microseconds()}, line)...)
+}
+
+func renderRequestRefused(lines logSink, line *RequestLine) {
+	fields := make([]any, 0, refusedFieldSlots)
+	fields = append(fields, logkey.Request, line.RequestID)
+	if line.Model != NoModel {
+		fields = append(fields, logkey.Model, line.Model)
+	}
+	fields = append(fields, logkey.APIKeyID, line.APIKeyID, logkey.Status, line.Status, logkey.Reason, line.RefusalReason)
+	fields = appendShape(fields, line.Shape)
+	fields = append(fields, logkey.NormalizeUS, line.NormalizeTime.Microseconds())
+	lines.Warn("request refused", withTrace(fields, line)...)
 }
 
 func renderRequestBodyUnread(lines logSink, line *RequestLine) {
-	lines.Warn("request body not received: connection closed", logkey.Request, line.RequestID, logkey.Error, loggedError(line.BodyErr))
+	lines.Warn("request body not received: connection closed", withTrace([]any{logkey.Request, line.RequestID, logkey.APIKeyID, line.APIKeyID,
+		logkey.Status, line.Status, logkey.Error, loggedError(line.BodyErr)}, line)...)
 }
 
 // renderReplyNotCached names a truncated answer, which nothing else does. See docs/observability.md, "Lines that mean something happened".
 func renderReplyNotCached(lines logSink, line *RequestLine) {
-	lines.Warn("a host stopped mid-answer: reply served, not cached", logkey.Request, line.RequestID,
-		logkey.Model, line.Model, logkey.Escrow, line.EscrowID)
+	lines.Warn("a host stopped mid-answer: reply served, not cached", withTrace([]any{logkey.Request, line.RequestID,
+		logkey.Model, line.Model, logkey.Escrow, line.EscrowID}, line)...)
 }
 
 // requestFinishedFields builds the line in a slice reserved for the widest one a finished request can carry.
@@ -62,6 +83,8 @@ func requestFinishedFields(line *RequestLine) []any {
 		logkey.InputTokensSource, string(cmp.Or(line.Outcome.InputTokensSource, filters.InputTokensBytesEstimate)),
 		logkey.OutputTokens, winnerOutputTokens(line.Outcome),
 	)
+	fields = appendShape(fields, line.Shape)
+	fields = append(fields, logkey.NormalizeUS, line.NormalizeTime.Microseconds())
 	fields = appendHosts(fields, line.Outcome)
 	fields = append(fields,
 		logkey.Outcome, line.Verdict,
@@ -81,7 +104,18 @@ func requestFinishedFields(line *RequestLine) []any {
 	if line.DeliverErr != nil {
 		fields = append(fields, logkey.DeliverError, loggedError(line.DeliverErr))
 	}
-	return fields
+	return withTrace(fields, line)
+}
+
+func appendShape(fields []any, shape filters.Shape) []any {
+	return append(fields, logkey.Messages, shape.Messages, logkey.Nodes, shape.Nodes, logkey.MaxMembers, shape.MaxMembers, logkey.Tools, shape.Tools)
+}
+
+func withTrace(fields []any, line *RequestLine) []any {
+	if line.TraceID == NoTraceID {
+		return fields
+	}
+	return append(fields, logkey.RequestID, line.RequestID, logkey.TraceID, line.TraceID)
 }
 
 func hostClockOffset(outcome engine.RaceOutcome) (offsetMS, roundTripMS int64, stamped bool) {

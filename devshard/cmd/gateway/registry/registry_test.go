@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/internal/leakcheck"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/gatewayprotocol/settlement"
 	"devshard/heightsync"
 	"devshard/internal/testutil"
 	"devshard/state"
@@ -22,6 +22,10 @@ import (
 
 func TestMain(m *testing.M) {
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	// Fixtures apply unstamped starts on an empty floor, which v7's floor rule
+	// rejects; the v6 fixture tag keeps them legal. Tests that exercise the
+	// floor pass an explicit version. See state/machine.go, SetFixtureProtocolVersion.
+	state.SetFixtureProtocolVersion("v6")
 	leakcheck.VerifyTestMain(m)
 }
 
@@ -30,7 +34,8 @@ func TestMain(m *testing.M) {
 type settlementSource interface {
 	IsBusy(escrowID string) bool
 	Finalize(ctx context.Context, escrowID string) error
-	BuildSettlement(ctx context.Context, escrowID string) (chain.SettlementInput, error)
+	FinalizeForced(ctx context.Context, escrowID string) ([]uint64, error)
+	BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error)
 }
 
 var (
@@ -50,13 +55,6 @@ type fakeSession struct {
 	heightSyncView heightsync.OperatorView
 
 	phase                atomic.Int32
-	sweepReport          user.SweepReport
-	sweepVotes           []SweptVote
-	sweepBacklog         int
-	sweptBudgets         []int
-	onSweep              func()
-	sweptGrace           time.Duration
-	sweptBudget          int
 	nonce                atomic.Uint64
 	signatures           map[uint64]map[uint32][]byte
 	settlementSignatures map[uint32][]byte
@@ -188,25 +186,6 @@ func (f *fakeSession) Close() error {
 }
 
 func (f *fakeSession) UserSession() *user.Session { return nil }
-
-func (f *fakeSession) SweepExecutionTimeouts(_ context.Context, grace time.Duration, budget int) SweepReport {
-	f.sweptGrace, f.sweptBudget = grace, budget
-	f.sweptBudgets = append(f.sweptBudgets, budget)
-	if f.onSweep != nil {
-		f.onSweep()
-	}
-	if f.sweepBacklog > 0 {
-		due := min(budget, f.sweepBacklog)
-		f.sweepBacklog -= due
-		return SweepReport{Due: due, Applied: due}
-	}
-	return SweepReport{Due: f.sweepReport.Due, Applied: f.sweepReport.Applied, Failed: f.sweepReport.Failed, Votes: f.sweepVotes}
-}
-
-func (f *fakeSession) SweepBeforeFinalize(ctx context.Context, budget int) (user.SweepReport, error) {
-	f.SweepExecutionTimeouts(ctx, noRaceGrace, budget)
-	return f.sweepReport, nil
-}
 
 func (f *fakeSession) HostDials() []HostDial { return f.dials }
 

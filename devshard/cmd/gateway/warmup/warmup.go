@@ -1,10 +1,11 @@
 // Package warmup spends one nonce on a newly published escrow so every host in its group learns the
-// escrow exists, and settles that nonce itself: nothing else ever will.
+// escrow exists, and settles that nonce itself; a vote it does not live to post stays in the owed-vote book.
 package warmup
 
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,8 +14,8 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/registry"
+	"devshard/gatewayprotocol/probe"
 	"devshard/host"
-	"devshard/state"
 	"devshard/user"
 )
 
@@ -22,10 +23,9 @@ const (
 	probeTimeout   = 2 * time.Minute
 	catchUpTimeout = 2 * time.Minute
 	budget         = 20 * time.Minute
-	probeMaxTokens = uint64(state.MinReservationTokens)
 )
 
-var probePrompt = fmt.Appendf(nil, `{"messages":[{"role":"user","content":"."}],"max_tokens":%d}`, probeMaxTokens)
+var probePrompt = fmt.Appendf(nil, `{"messages":[{"role":"user","content":"."}],"max_tokens":%d}`, probe.MaxTokens)
 
 // Posters resolves the vote poster for one escrow and the params its nonce committed.
 type Posters func(escrowID string, params any) (engine.TimeoutPoster, bool)
@@ -51,6 +51,15 @@ type warmupNarrator interface {
 	WarmupVoted(escrowID string, nonce uint64, action engine.TimeoutAction, reason engine.TimeoutReason)
 }
 
+type floorSession interface {
+	AwaitWarmupFloor(ctx context.Context) error
+}
+
+type owedVotes interface {
+	Owe(vote engine.OwedVote)
+	Paid(escrowID string, nonce uint64)
+}
+
 // Epochs stamps the escrow with the epoch the ledger first saw it in, exactly as its own sweep would.
 type Epochs interface {
 	Snapshot() chain.PhaseSnapshot
@@ -65,10 +74,16 @@ type Prober struct {
 	timeouts Timeouts
 	probes   Probes
 	narrator warmupNarrator
-	probe    func(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func()) (uint64, bool, error)
+	owed     owedVotes
+	probe    func(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func(nonce uint64)) (uint64, bool, error)
 	catchUp  func(ctx context.Context, session registry.EscrowSession) error
 	stop     <-chan struct{}
 	now      func() time.Time
+
+	mu      sync.Mutex
+	stopped bool
+	halt    chan struct{}
+	running sync.WaitGroup
 }
 
 func New(configuration *config.Holder, ledger *accounting.Book, epochs Epochs, now func() time.Time) *Prober {
@@ -92,7 +107,14 @@ func (w *Prober) EscrowPublished(escrowID, model string) {
 	if w == nil || w.escrows == nil {
 		return
 	}
-	go w.warm(escrowID, model)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	w.running.Go(func() {
+		w.warm(escrowID, model)
+	})
 }
 
 func (w *Prober) warm(escrowID, model string) {
@@ -101,16 +123,19 @@ func (w *Prober) warm(escrowID, model string) {
 		return
 	}
 	defer release()
-	if session.Nonce() != 0 {
+	if holdsInferences(session) {
 		return
 	}
 
 	// The budget bounds the wait for the group and the probe; the vote is due after the execution deadline, past it.
 	lifetime, endLifetime := context.WithCancel(context.Background())
 	defer endLifetime()
+	halted := w.halted()
 	go func() {
 		select {
 		case <-w.stop:
+			endLifetime()
+		case <-halted:
 			endLifetime()
 		case <-lifetime.Done():
 		}
@@ -125,10 +150,17 @@ func (w *Prober) warm(escrowID, model string) {
 	if err := session.WaitHeightSeedReady(ctx); err != nil {
 		return
 	}
+	if floor, gated := session.(floorSession); gated {
+		if err := floor.AwaitWarmupFloor(ctx); err != nil {
+			return
+		}
+	}
 
 	// The probe's diff is signed before its send, so the group can be taught now instead of an inference later.
 	var catchUp chan error
-	onNonceCommitted := func() {
+	params := probeParams(model, w.now().Unix())
+	onNonceCommitted := func(nonce uint64) {
+		w.owe(escrowID, model, nonce, params)
 		catchUp = make(chan error, 1)
 		go func(done chan<- error) {
 			catchUpCtx, cancelCatchUp := context.WithTimeout(ctx, catchUpTimeout)
@@ -137,7 +169,6 @@ func (w *Prober) warm(escrowID, model string) {
 		}(catchUp)
 	}
 
-	params := probeParams(model, w.now().Unix())
 	nonce, acknowledged, probeErr := w.probe(ctx, session, params, onNonceCommitted)
 
 	var catchUpErr error
@@ -156,6 +187,9 @@ func (w *Prober) warm(escrowID, model string) {
 	if probeErr != nil {
 		w.settleUnfinishedProbe(lifetime, escrowID, model, params, nonce, acknowledged)
 	}
+	if probeErr == nil || lifetime.Err() == nil {
+		w.paid(escrowID, nonce)
+	}
 	// A fresh escrow may take no request for minutes, a reserve none at all, so nothing else would carry the probe's Finish.
 	session.ArmQuietSettle()
 
@@ -164,21 +198,29 @@ func (w *Prober) warm(escrowID, model string) {
 	}
 }
 
+func (w *Prober) halted() chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.halt == nil {
+		w.halt = make(chan struct{})
+	}
+	return w.halt
+}
+
+func holdsInferences(session registry.EscrowSession) bool {
+	_, live := session.LiveInferences()
+	return len(live) != 0 || session.SealedInferences() != 0
+}
+
 func catchUpAllHosts(ctx context.Context, session registry.EscrowSession) error {
 	return session.UserSession().CatchUpAllHosts(ctx)
 }
 
 func probeParams(model string, startedAt int64) user.InferenceParams {
-	return user.InferenceParams{
-		Model:       model,
-		Prompt:      probePrompt,
-		InputLength: uint64(len(probePrompt)),
-		MaxTokens:   probeMaxTokens,
-		StartedAt:   startedAt,
-	}
+	return probe.Params(model, startedAt, probePrompt)
 }
 
-func dispatchProbe(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
+func dispatchProbe(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func(nonce uint64)) (uint64, bool, error) {
 	sendCtx, cancelSend := context.WithTimeout(ctx, probeTimeout)
 	defer cancelSend()
 
@@ -189,7 +231,7 @@ func dispatchProbe(ctx context.Context, session registry.EscrowSession, params u
 		return 0, false, err
 	}
 	nonce, hostIdx := prepared.Nonce(), prepared.HostIdx()
-	nonceCommitted()
+	nonceCommitted(nonce)
 
 	// Taken as it arrives: a host that receipts and then hangs never returns the reply to read it from.
 	var acknowledged atomic.Bool
@@ -237,6 +279,21 @@ func (w *Prober) record(escrowID string, nonce uint64, acknowledged bool, probeE
 	})
 }
 
+// Stop ends the probes in flight and waits for them: see README.md, "Boundaries".
+func (w *Prober) Stop() {
+	if w == nil {
+		return
+	}
+	halted := w.halted()
+	w.mu.Lock()
+	if !w.stopped {
+		w.stopped = true
+		close(halted)
+	}
+	w.mu.Unlock()
+	w.running.Wait()
+}
+
 // Serve and Settle are late bindings. See README.md, "Boundaries".
 func (w *Prober) Serve(escrows Escrows) {
 	if w != nil {
@@ -244,9 +301,9 @@ func (w *Prober) Serve(escrows Escrows) {
 	}
 }
 
-func (w *Prober) Settle(posters Posters, timeouts Timeouts, probes Probes) {
+func (w *Prober) Settle(posters Posters, timeouts Timeouts, probes Probes, owed owedVotes) {
 	if w != nil {
-		w.posters, w.timeouts, w.probes = posters, timeouts, probes
+		w.posters, w.timeouts, w.probes, w.owed = posters, timeouts, probes, owed
 	}
 }
 

@@ -96,16 +96,25 @@ Historical bootstrap/transition evidence is not limited to the short tip
 cache window. Gateway recovery falls back to full carried-proof journal replay
 if external bootstrap evidence makes a snapshot unavailable; it never trusts
 unverified snapshot metadata. A journal with a missing prefix still fails closed.
+
+The gateway uses the live chain follower for the current height and the
+commit-verifying Comet RPC for historical light blocks when available.
+Serving and recovery share this source. Replacing the header time lookup
+does not disconnect the proof reader.
+
 Before persisting a v7 diff, the sequencer checks that its encoded chat
 request fits the existing transport limit. Catch-up splits contiguous
 diffs by encoded request size when the normal batch would exceed that limit.
+If the request itself is too large before commit, the gateway returns HTTP 413
+to that caller and lets the next queued request use the same nonce. A failure
+after commit still consumes the nonce.
 This does not implement the separate Strong envelope dispute
 and escalation machinery described in the height-sync specification.
 
 ## Release order
 
 1. Ship the chain binary that stores escrow anchor fields 20 and 21. Field 19
-   remains available for the separately developed height-sync timeout clock.
+   stores the height-sync timeout clock setting.
 2. Upgrade dapi/NodeManager to serve light-block evidence. Old hash-only
    servers still serve old versions but cannot supply v7 evidence.
 3. Build host and gateway with `DEVSHARD_VERSION=v7`; approve that same

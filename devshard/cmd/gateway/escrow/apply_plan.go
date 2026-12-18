@@ -22,17 +22,20 @@ func (m *Manager) applyPlan(ctx context.Context, model ModelConfig, snapshot cha
 		}
 	}
 	for _, create := range decision.Creates {
-		role := roleRegular
-		if create.Standby {
+		role, label := plannedRegularRole(inBridgeWindow), snapshot.EpochIndex
+		switch {
+		case create.Standby:
 			role = RoleReserve
+		case inBridgeWindow:
+			label = bridgeLabel(snapshot)
 		}
-		_, err := m.createFor(ctx, model, role, snapshot.EpochIndex, createReason(create.Reason), snapshot)
+		_, err := m.createFor(ctx, model, role, label, createReason(create.Reason), snapshot)
 		m.planner.recordCreate(model.ModelID, err, m.now())
 		if err == nil {
 			m.breaker.reset(model.ModelID, roleRegular)
 			continue
 		}
-		if !refusedBeforeBroadcast(err) {
+		if !createDeclined(err) {
 			m.breaker.recordFailure(model.ModelID, roleRegular)
 			errs = append(errs, fmt.Errorf("planned %s create for %s: %w", create.Reason, model.ModelID, err))
 		}
@@ -42,6 +45,13 @@ func (m *Manager) applyPlan(ctx context.Context, model ModelConfig, snapshot cha
 		errs = append(errs, m.retireBridgedTemps(ctx, snapshot, model, rows))
 	}
 	return errors.Join(errs...)
+}
+
+func plannedRegularRole(inBridgeWindow bool) store.Role {
+	if inBridgeWindow {
+		return roleTemp
+	}
+	return roleRegular
 }
 
 func (m *Manager) retireBridgedTemps(ctx context.Context, snapshot chain.PhaseSnapshot, model ModelConfig, rows []store.DevshardRecord) error {

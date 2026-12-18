@@ -340,7 +340,7 @@ func TestChatFrameSink_GatewayUnpacksPerTokenStream(t *testing.T) {
 	client := &HTTPClient{}
 	fromFrames := gatewayStream(t, client, &chunkReader{chunks: chunks})
 	var fromRaw bytes.Buffer
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(body.String()), &fromRaw, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body.String()), &fromRaw, nil)
 	require.NoError(t, err)
 	require.Equal(t, fromRaw.String(), fromFrames)
 	require.Contains(t, fromFrames, `"content":"Hi"`)
@@ -393,7 +393,7 @@ func TestChatFrameSink_GatewayUnpacksCoalescedStream(t *testing.T) {
 	client := &HTTPClient{}
 	fromFrames := gatewayStream(t, client, &chunkReader{chunks: chunks})
 	var fromRaw bytes.Buffer
-	_, err := client.parseSSEResponse(context.Background(), strings.NewReader(body.String()), &fromRaw, nil)
+	_, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(body.String()), &fromRaw, nil)
 	require.NoError(t, err)
 	require.Equal(t, fromRaw.String(), fromFrames)
 	require.Contains(t, fromFrames, "data: [DONE]\n\n")
@@ -412,7 +412,7 @@ func gatewayStream(t *testing.T, client *HTTPClient, r io.Reader) string {
 	require.NoError(t, err)
 	defer gz.Close()
 	var forwarded bytes.Buffer
-	_, err = client.parseSSEResponse(context.Background(), gz, &forwarded, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, gz, &forwarded, nil)
 	require.NoError(t, err)
 	return forwarded.String()
 }

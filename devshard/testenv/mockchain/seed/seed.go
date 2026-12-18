@@ -32,7 +32,7 @@ func Defaults() *store.Store {
 		DevshardEscrowParams: &inferencetypes.DevshardEscrowParams{
 			DevshardRequestsEnabled: true,
 			MaxNonce:                500,
-			RefusalTimeout:          60,
+			RefusalTimeout:          inferencetypes.DefaultDevshardRefusalTimeout,
 			ExecutionTimeout:        1200,
 			ValidationRate:          6000,
 			VoteThresholdFactor:     50,
@@ -62,13 +62,14 @@ func Defaults() *store.Store {
 		AutoSealEveryNNonces:      100,
 		ValidationRate:            6000,
 		VoteThresholdFactor:       50,
-		RefusalTimeout:            60,
+		RefusalTimeout:            inferencetypes.DefaultDevshardRefusalTimeout,
 		ExecutionTimeout:          1200,
 	}
 	s.Grantees[store.GranteeKey{
 		GranterAddress: host,
 		MessageTypeURL: "/inference.inference.MsgStartInference",
 	}] = []inferencetypes.Grantee{{Address: warm}}
+	s.SyncWarmKeyLog()
 	s.EpochGroupData[store.EpochGroupKey{EpochIndex: 1, ModelID: "test-model"}] = &inferencetypes.EpochGroupData{
 		EpochIndex: 1,
 		ModelId:    "test-model",
@@ -151,6 +152,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 			ExecutionTimeout:        executionTimeout,
 			ValidationRate:          f.Params.ValidationRate,
 			VoteThresholdFactor:     f.Params.VoteThresholdFactor,
+			HeightsyncTimeoutClock:  boolPtr(f.Params.HeightsyncTimeoutClock),
 		},
 	}
 
@@ -189,6 +191,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 			VoteThresholdFactor:       e.VoteThresholdFactor,
 			RefusalTimeout:            timeoutOrDefault(e.RefusalTimeout, refusalTimeout),
 			ExecutionTimeout:          timeoutOrDefault(e.ExecutionTimeout, executionTimeout),
+			HeightsyncTimeoutClock:    boolPtrOr(e.HeightsyncTimeoutClock, boolPtr(f.Params.HeightsyncTimeoutClock)),
 		}
 	}
 
@@ -225,6 +228,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 			MessageTypeURL: g.MessageTypeURL,
 		}] = grantees
 	}
+	s.SyncWarmKeyLog()
 
 	for _, eg := range f.EpochGroups {
 		if eg.ModelID == "" {
@@ -264,6 +268,27 @@ func FromFile(f *config.File) (*store.Store, error) {
 	s.MainnetProofs = devshardtypes.RequiresMainnetHeightProof(f.Versiond.VersionName)
 	s.InitAfterLoad()
 	return s, nil
+}
+
+func boolPtr(v *bool) bool {
+	return v != nil && *v
+}
+
+func boolPtrOr(v *bool, fallback bool) bool {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
+// ApplyHeightsyncTimeoutClock writes the clock onto params and every seeded
+// escrow. The bridge binds those escrow rows, so the flag the process was
+// given is the flag the session reads.
+func ApplyHeightsyncTimeoutClock(st *store.Store, on bool) {
+	if st == nil {
+		return
+	}
+	st.SetHeightsyncTimeoutClock(on)
 }
 
 func timeoutOrDefault(value, fallback int64) int64 {

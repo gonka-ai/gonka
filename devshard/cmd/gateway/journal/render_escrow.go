@@ -81,10 +81,10 @@ func (j *Journal) EscrowCreated(escrowID, model string, role store.Role, reason 
 	})
 }
 
-// EscrowCreateUnderfunded renders a create refused before broadcast because the wallet cannot pay for it.
+// EscrowCreateUnderfunded renders a create the wallet cannot pay for, refused before broadcast or failed on chain for funds.
 func (j *Journal) EscrowCreateUnderfunded(model string, role store.Role, have, need uint64) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
-		lines.Warn("escrow create refused: wallet underfunded", logkey.Model, model, logkey.Role, string(role), logkey.Have, have, logkey.Need, need)
+		lines.Error("escrow create refused: wallet underfunded", logkey.Model, model, logkey.Role, string(role), logkey.Have, have, logkey.Need, need)
 	})
 }
 
@@ -239,11 +239,32 @@ func (j *Journal) EscrowTickFailed(err error) {
 	})
 }
 
+// SweepGraceIgnored renders a configured sweep grace the schedule leaves unread.
+func (j *Journal) SweepGraceIgnored(graceSeconds int64) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Info("timeout sweep grace is ignored; votes post at their mark", logkey.GraceSeconds, graceSeconds)
+	})
+}
+
 // TimeoutsSwept renders a sweep that found nonces owed a vote.
 func (j *Journal) TimeoutsSwept(due, applied, failed int) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
 		lines.Info("execution timeouts swept",
 			logkey.SweptDue, due, logkey.SweptApplied, applied, logkey.SweptFailed, failed)
+	})
+}
+
+// CompletionJournalFailed renders a read or delete on an escrow's completion journal that failed around a finalize.
+func (j *Journal) CompletionJournalFailed(escrowID string, err error) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Error("completion journal unavailable around finalize", logkey.Escrow, escrowID, logkey.Error, err)
+	})
+}
+
+// EscrowSettledPastUnresolved renders a forced settle that finalized past nonces still unresolved in the completion journal.
+func (j *Journal) EscrowSettledPastUnresolved(escrowID string, nonces []uint64) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		lines.Warn("escrow settled past unresolved nonces", logkey.Escrow, escrowID, logkey.Unresolved, len(nonces), logkey.Nonces, nonces)
 	})
 }
 

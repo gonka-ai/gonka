@@ -45,12 +45,12 @@ func fieldValue(fields []any, key string) any {
 }
 
 // Test flow:
-//  1. Build a `RequestLine` from `servedOutcome` with both a race error and a deliver error set.
+//  1. Build a `RequestLine` from `servedOutcome` with a trace id and both a race error and a deliver error set.
 //  2. Render its fields via `requestFinishedFields`.
 //  3. Assert the field count equals `loggedFieldSlots`, the widest finished-request line's hand-counted reservation.
 func TestARequestFinishedLineFitsWhatItReserves(t *testing.T) {
 	line := RequestLine{
-		RequestID: "request-1", Model: "qwen", APIKeyID: "acf99d94", EscrowID: "escrow-1", ClientStream: true, Outcome: servedOutcome(),
+		RequestID: "request-1", TraceID: "trace-1", Model: "qwen", APIKeyID: "acf99d94", EscrowID: "escrow-1", ClientStream: true, Outcome: servedOutcome(),
 		Verdict: "served", Elapsed: 3 * time.Second, RaceErr: errors.New("race"), DeliverErr: errors.New("deliver"),
 	}
 
@@ -254,4 +254,85 @@ func TestLoggedErrorCutsOnARuneBoundary(t *testing.T) {
 	if !utf8.ValidString(logged) {
 		t.Fatalf("logged error is not valid UTF-8: %q", logged)
 	}
+}
+
+type recordedLines struct{ fields [][]any }
+
+func (recorded *recordedLines) Info(_ string, keyvals ...any) {
+	recorded.fields = append(recorded.fields, keyvals)
+}
+func (recorded *recordedLines) Warn(_ string, keyvals ...any) {
+	recorded.fields = append(recorded.fields, keyvals)
+}
+func (recorded *recordedLines) Error(_ string, keyvals ...any) {
+	recorded.fields = append(recorded.fields, keyvals)
+}
+
+// Test flow:
+//  1. Render each of the four request lines, and the cache-hit shape of the finished line, once with a trace id and once with tracing off.
+//  2. Assert the lines rendered with a trace id carry `request_id` and `trace_id`.
+//  3. Assert the lines rendered with tracing off carry neither.
+func TestEveryRequestLineCarriesTheRequestIDAndTheTraceIDOnlyUnderATrace(t *testing.T) {
+	renderers := map[string]func(logSink, *RequestLine){
+		"finished":    renderRequestFinished,
+		"cache hit":   func(lines logSink, line *RequestLine) { line.CacheHit = true; renderRequestFinished(lines, line) },
+		"throttled":   renderRequestThrottled,
+		"refused":     renderRequestRefused,
+		"body unread": renderRequestBodyUnread,
+		"not cached":  renderReplyNotCached,
+	}
+	for name, render := range renderers {
+		t.Run(name, func(t *testing.T) {
+			for _, traceID := range []string{"trace-1", NoTraceID} {
+				recorded := &recordedLines{}
+				line := RequestLine{RequestID: "request-1", TraceID: traceID, Model: "qwen", Outcome: servedOutcome(), BodyErr: errors.New("read")}
+
+				render(recorded, &line)
+
+				require.Len(t, recorded.fields, 1)
+				if traceID == NoTraceID {
+					require.Nil(t, fieldValue(recorded.fields[0], logkey.RequestID))
+					require.Nil(t, fieldValue(recorded.fields[0], logkey.TraceID))
+					continue
+				}
+				require.Equal(t, "request-1", fieldValue(recorded.fields[0], logkey.RequestID))
+				require.Equal(t, traceID, fieldValue(recorded.fields[0], logkey.TraceID))
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Render a refused request with a model, then one refused before its body named a model.
+//  2. Assert both lines carry the request, the caller's key id, the status and the reason, and that `model` is written only for the first.
+func TestARefusedRequestLineNamesTheCallerAndOmitsAModelItNeverRead(t *testing.T) {
+	recorded := &recordedLines{}
+
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-1", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+	renderRequestRefused(recorded, &RequestLine{RequestID: "request-2", Model: NoModel, APIKeyID: "0a1b2c3d", Status: 401, RefusalReason: "access_denied"})
+
+	require.Len(t, recorded.fields, 2)
+	require.Equal(t, "qwen", fieldValue(recorded.fields[0], logkey.Model))
+	require.Nil(t, fieldValue(recorded.fields[1], logkey.Model))
+	for index, wantStatus := range []int{400, 401} {
+		require.Equal(t, "0a1b2c3d", fieldValue(recorded.fields[index], logkey.APIKeyID))
+		require.Equal(t, wantStatus, fieldValue(recorded.fields[index], logkey.Status))
+	}
+	require.Equal(t, "filter_rejected", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, "access_denied", fieldValue(recorded.fields[1], logkey.Reason))
+}
+
+// Test flow:
+//  1. Render the throttled line for a request whose limiter reason is `output_tokens`, with 33 input tokens and 4096 reserved output tokens.
+//  2. Assert the line carries the reason and both token counts, so a refusal on the output side shows the `max_tokens` that caused it.
+func TestTheThrottledLineCarriesTheTokensOfTheRequestTurnedAway(t *testing.T) {
+	recorded := &recordedLines{}
+	line := RequestLine{RequestID: "request-1", Model: "qwen", LimiterReason: "output_tokens", InputTokens: 33, OutputTokens: 4096}
+
+	renderRequestThrottled(recorded, &line)
+
+	require.Len(t, recorded.fields, 1)
+	require.Equal(t, "output_tokens", fieldValue(recorded.fields[0], logkey.Reason))
+	require.Equal(t, int64(33), fieldValue(recorded.fields[0], logkey.InputTokens))
+	require.Equal(t, int64(4096), fieldValue(recorded.fields[0], logkey.OutputTokens))
 }

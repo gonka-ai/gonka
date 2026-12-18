@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/accounting"
+	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/types"
 )
@@ -168,5 +169,31 @@ func TestADiffWithNoInferenceIsReadAsAServiceNonce(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			require.Equal(t, testCase.facts, diffFacts(&types.Diff{Nonce: 12, Txs: testCase.txs}))
 		})
+	}
+}
+
+// Test flow:
+//  1. Read the facts of a diff carrying a refused and an execution timeout.
+//  2. Assert each applied-timeout fact names its timeout's kind.
+func TestAnAppliedTimeoutFactNamesItsKind(t *testing.T) {
+	diff := types.Diff{Nonce: 9, Txs: []*types.DevshardTx{
+		{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{InferenceId: 4, Reason: types.TimeoutReason_TIMEOUT_REASON_REFUSED}}},
+		{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{InferenceId: 5, Reason: types.TimeoutReason_TIMEOUT_REASON_EXECUTION}}},
+	}}
+
+	facts := diffFacts(&diff)
+
+	want := map[uint64]engine.TimeoutKind{4: engine.TimeoutKindRefused, 5: engine.TimeoutKindExecution}
+	for _, fact := range facts {
+		if fact.Kind != DiffFactAppliedTimeout {
+			continue
+		}
+		if fact.TimeoutKind != want[fact.Nonce] {
+			t.Errorf("diffFacts() nonce %d kind = %q, want %q", fact.Nonce, fact.TimeoutKind, want[fact.Nonce])
+		}
+		delete(want, fact.Nonce)
+	}
+	if len(want) != 0 {
+		t.Errorf("diffFacts() missed applied timeouts for %v", want)
 	}
 }

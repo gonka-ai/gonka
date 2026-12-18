@@ -31,6 +31,8 @@ type DispatchTarget interface {
 	HostCount() int
 	HostLabel(hostIdx int) string
 	NonceFinished(nonce uint64) bool
+	// NonceCanonicalFinished is the timeout gate: a Finish still queued does not count. See README, "Timeout votes".
+	NonceCanonicalFinished(nonce uint64) bool
 	RewindHostCatchUp(hostIdx int, cause string) bool
 }
 
@@ -80,6 +82,9 @@ type raceDeps struct {
 	ModelContextLength uint64
 
 	Hold func(release func())
+	// Claim keeps a nonce off the schedule until settle has registered its vote.
+	Claim     func(escrowID string, nonce uint64) (release func())
+	KeepClaim func(nonce uint64, release func())
 
 	Report func(RaceOutcome)
 }
@@ -95,7 +100,7 @@ const (
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
-	triggerStall
+	triggerWriteOff
 )
 
 const (
@@ -115,9 +120,8 @@ type liveAttempt struct {
 	catchUpFault time.Time
 	sendTime     time.Time
 	receiptTime  time.Time
-	firstToken   time.Time
 	firstContent time.Time
-	lastChunk    time.Time
+	lastContent  time.Time
 	completed    time.Time
 
 	observedFirst time.Duration
@@ -125,9 +129,9 @@ type liveAttempt struct {
 	escalated     bool
 	done          bool
 	abandoned     bool
-	stalled       bool
 	backstopped   bool
 	nonceFinished bool
+	finishApplied bool
 	inInference   bool
 
 	receiptDeadline    deadlineJudgement
@@ -395,16 +399,23 @@ func (c *raceCoordinator) release() bool {
 	return true
 }
 
-func (attempt *liveAttempt) finishWith(event AttemptEvent, nonceFinished bool) {
-	attempt.markDone(event.At, nonceFinished)
+type nonceFinish struct{ seen, applied bool }
+
+func readNonceFinish(target DispatchTarget, nonce uint64) nonceFinish {
+	seen := target.NonceFinished(nonce)
+	return nonceFinish{seen: seen, applied: seen && target.NonceCanonicalFinished(nonce)}
+}
+
+func (attempt *liveAttempt) finishWith(event AttemptEvent, finish nonceFinish) {
+	attempt.markDone(event.At, finish)
 	attempt.outcome, attempt.lifecycle = event.Outcome, event.Lifecycle
 }
 
-func (attempt *liveAttempt) abandon(at time.Time, nonceFinished bool) {
-	attempt.markDone(at, nonceFinished)
+func (attempt *liveAttempt) abandon(at time.Time, finish nonceFinish) {
+	attempt.markDone(at, finish)
 	attempt.abandoned = true
 }
 
-func (attempt *liveAttempt) markDone(at time.Time, nonceFinished bool) {
-	attempt.done, attempt.completed, attempt.nonceFinished = true, at, nonceFinished
+func (attempt *liveAttempt) markDone(at time.Time, finish nonceFinish) {
+	attempt.done, attempt.completed, attempt.nonceFinished, attempt.finishApplied = true, at, finish.seen, finish.applied
 }

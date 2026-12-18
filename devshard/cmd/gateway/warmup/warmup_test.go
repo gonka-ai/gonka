@@ -12,6 +12,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/internal/leakcheck"
 	"devshard/cmd/gateway/registry"
+	"devshard/gatewayprotocol/probe"
 	"devshard/host"
 	"devshard/state"
 	"devshard/types"
@@ -176,8 +177,8 @@ func TestWarmupWithoutALedgerRecordsNothingAndDoesNotPanic(t *testing.T) {
 
 // Test flow:
 //  1. Parse the probe's fixed prompt body.
-//  2. Assert its declared `max_tokens` matches `probeMaxTokens`, the amount the warmup actually reserves.
-//  3. Assert the probe's params reserve exactly `state.MinReservationTokens`, the same output budget devshardctl's PoC probe reserves.
+//  2. Assert its declared `max_tokens` matches `probe.MaxTokens`, the amount the warmup actually reserves.
+//  3. Assert the probe's params reserve exactly `state.MinReservationTokens`, the output floor a burned nonce reserves.
 func TestABurnedNonceAndAWarmupProbeAgreeOnTheirTokenFloor(t *testing.T) {
 	var body struct {
 		MaxTokens uint64 `json:"max_tokens"`
@@ -185,9 +186,9 @@ func TestABurnedNonceAndAWarmupProbeAgreeOnTheirTokenFloor(t *testing.T) {
 	if err := json.Unmarshal(probePrompt, &body); err != nil {
 		t.Fatalf("parsing probePrompt: %v", err)
 	}
-	if body.MaxTokens != probeMaxTokens {
+	if body.MaxTokens != probe.MaxTokens {
 		t.Errorf("probePrompt max_tokens = %d, reservation = %d: a host refuses a probe declaring less than it reserved",
-			body.MaxTokens, probeMaxTokens)
+			body.MaxTokens, probe.MaxTokens)
 	}
 	if params := probeParams("qwen", 1); params.MaxTokens != state.MinReservationTokens {
 		t.Errorf("probe MaxTokens = %d, want state.MinReservationTokens %d", params.MaxTokens, state.MinReservationTokens)
@@ -206,8 +207,8 @@ func TestEscrowPublishedLeavesNoGoroutineBehind(t *testing.T) {
 	warmup := &Prober{
 		escrows: &stubEscrows{session: stubSession{}, live: true},
 		ledger:  &spyLedger{},
-		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
-			nonceCommitted()
+		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+			nonceCommitted(1)
 			return 1, true, nil
 		},
 		catchUp: func(context.Context, registry.EscrowSession) error {
@@ -249,6 +250,8 @@ func TestTheWarmupStopsWithTheGateway(t *testing.T) {
 type stubSession struct {
 	registry.EscrowSession
 	nonce          uint64
+	live           []types.InferenceRecord
+	sealed         int
 	quietSettleArm *int
 }
 
@@ -259,6 +262,12 @@ func (s stubSession) ArmQuietSettle() {
 }
 
 func (s stubSession) Nonce() uint64 { return s.nonce }
+
+func (s stubSession) LiveInferences() (types.SessionConfig, []types.InferenceRecord) {
+	return types.SessionConfig{}, s.live
+}
+
+func (s stubSession) SealedInferences() int { return s.sealed }
 
 func (s stubSession) WaitRouterCatalog(context.Context) error   { return nil }
 func (s stubSession) WaitHeightSeedReady(context.Context) error { return nil }
@@ -274,8 +283,8 @@ func newWarmupUnderTest(session registry.EscrowSession, probeErr error) (*Prober
 		escrows: &stubEscrows{session: session, live: true},
 		ledger:  ledger,
 		probes:  ledger,
-		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
-			nonceCommitted()
+		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+			nonceCommitted(1)
 			return 1, probeErr == nil, probeErr
 		},
 		catchUp: func(context.Context, registry.EscrowSession) error {
@@ -328,15 +337,38 @@ func TestTheGroupLearnsTheEscrowEvenWhenTheProbeWasRefused(t *testing.T) {
 }
 
 // Test flow:
-//  1. Warm an escrow whose session already reports a non-zero nonce.
+//  1. Warm an escrow that holds a live inference, and one that holds only sealed ones.
 //  2. Assert no probe was recorded and no catch-up ran, since its hosts already hold the escrow.
 func TestAnEscrowThatAlreadyServedIsNeitherProbedNorCaughtUp(t *testing.T) {
-	warmup, ledger, caughtUp := newWarmupUnderTest(stubSession{nonce: 917}, nil)
+	for _, testCase := range []struct {
+		name    string
+		session stubSession
+	}{
+		{name: "a live inference", session: stubSession{nonce: 917, live: []types.InferenceRecord{{}}}},
+		{name: "only sealed inferences", session: stubSession{nonce: 917, sealed: 1}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			warmup, ledger, caughtUp := newWarmupUnderTest(testCase.session, nil)
+
+			warmup.warm("escrow-1", "test-model")
+
+			if len(ledger.probes) != 0 || *caughtUp != 0 {
+				t.Errorf("warm(escrow-1) probes = %d, catch-ups = %d, want 0 and 0: its hosts already hold the escrow", len(ledger.probes), *caughtUp)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Warm an escrow whose session spent nonces and holds no inference, as a v7 escrow does after building its floor.
+//  2. Assert one probe was recorded.
+func TestAnEscrowThatSpentNoncesOnlyOnItsFloorIsStillProbed(t *testing.T) {
+	warmup, ledger, _ := newWarmupUnderTest(stubSession{nonce: 5}, nil)
 
 	warmup.warm("escrow-1", "test-model")
 
-	if len(ledger.probes) != 0 || *caughtUp != 0 {
-		t.Errorf("probes = %d, catch-ups = %d, want 0 and 0: its hosts already hold the escrow", len(ledger.probes), *caughtUp)
+	if len(ledger.probes) != 1 {
+		t.Errorf("warm(escrow-1) probes = %d, want 1: a nonce spent on the floor is not an inference", len(ledger.probes))
 	}
 }
 
@@ -374,8 +406,8 @@ func TestTheGroupIsTaughtWhileTheProbeIsStillStreaming(t *testing.T) {
 	warmup := &Prober{
 		escrows: &stubEscrows{session: stubSession{}, live: true},
 		ledger:  &spyLedger{},
-		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func()) (uint64, bool, error) {
-			nonceCommitted()
+		probe: func(_ context.Context, _ registry.EscrowSession, _ user.InferenceParams, nonceCommitted func(uint64)) (uint64, bool, error) {
+			nonceCommitted(1)
 			select {
 			case <-caughtUp:
 				close(sawCatchUp)
