@@ -178,6 +178,11 @@ func canonicalSQLitePath(path string) (string, error) {
 }
 
 func openSQLiteStore(path, writer string) (*dbStore, error) {
+	// Readers and the pinned writer use separate connections. A private
+	// in-memory database would give each connection a different event log.
+	if path == ":memory:" {
+		return nil, errors.New("host event store requires a SQLite file, got :memory:")
+	}
 	canonical, err := canonicalSQLitePath(path)
 	if err != nil {
 		return nil, err

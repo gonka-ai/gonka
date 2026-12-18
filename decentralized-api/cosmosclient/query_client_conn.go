@@ -63,6 +63,10 @@ type contextQueryRPC struct {
 	ctx context.Context
 }
 
+func (c contextQueryRPC) ABCIQuery(_ context.Context, path string, data cmtbytes.HexBytes) (*coretypes.ResultABCIQuery, error) {
+	return c.CometRPC.ABCIQuery(c.ctx, path, data)
+}
+
 func (c contextQueryRPC) ABCIQueryWithOptions(_ context.Context, path string, data cmtbytes.HexBytes, opts rpcclient.ABCIQueryOptions) (*coretypes.ResultABCIQuery, error) {
 	return c.CometRPC.ABCIQueryWithOptions(c.ctx, path, data, opts)
 }
