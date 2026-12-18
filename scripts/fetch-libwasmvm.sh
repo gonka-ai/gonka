@@ -1,11 +1,13 @@
 #!/bin/sh
 set -eu
 
-LIBWASMVM_AARCH64_URL=https://github.com/gonka-ai/wasmvm/releases/download/v2.2.10-gonka.1/libwasmvm_muslc.aarch64.a
-LIBWASMVM_AARCH64_SHA256=07dfa9bcd82939ce73f649fc7904271909d23d9b8f26ab84badc93fa3d6a8690
-LIBWASMVM_X64_URL=https://github.com/gonka-ai/wasmvm/releases/download/v2.2.10-gonka.1/libwasmvm_muslc.x86_64.a
-LIBWASMVM_X64_SHA256=2939be2ccee110b796491233b546e75d145ea91efffbe4008b8b72bfe7ad105f
-LIBWASMVM_DARWIN_URL=https://github.com/gonka-ai/wasmvm/releases/download/v2.2.10-gonka.1/libwasmvmstatic_darwin.a
+# Official CosmWasm wasmvm v2.2.11 (Wasmer 7.6.0: Singlepass compile-stall fix,
+# GHSA-w8cf-q8hp-4933). Checksums from the release's checksums.txt.
+LIBWASMVM_AARCH64_URL=https://github.com/CosmWasm/wasmvm/releases/download/v2.2.11/libwasmvm_muslc.aarch64.a
+LIBWASMVM_AARCH64_SHA256=02b482476754fc1c7ad04f98710de840b2b2d48eb08d427243b1580780fa4200
+LIBWASMVM_X64_URL=https://github.com/CosmWasm/wasmvm/releases/download/v2.2.11/libwasmvm_muslc.x86_64.a
+LIBWASMVM_X64_SHA256=fddb681e52fcc409b2bd51af1f4e9692506d0617ce6095f37a8fc66f1b5cf3b6
+LIBWASMVM_DARWIN_URL=https://github.com/CosmWasm/wasmvm/releases/download/v2.2.11/libwasmvmstatic_darwin.a
 
 if [ "${1:-}" = "print" ]; then
   case "${2:-}" in

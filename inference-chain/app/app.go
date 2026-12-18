@@ -298,6 +298,9 @@ func New(
 	// to be in place before InitChain and the upgrade PreBlock.
 	// app.AuthzKeeper.SetGrantHooks(app.InferenceKeeper.WarmKeyAuthzHooks())
 
+	// Drop SIGN_MODE_TEXTUAL before anything uses the TxConfig (ante handler, decoders, tx service).
+	app.txConfig = WithoutTextualSignMode(app.appCodec, app.txConfig)
+
 	app.CollateralKeeper.SetRequiredCollateralProvider(app.InferenceKeeper)
 	app.CollateralKeeper.SetMaintenanceChecker(&app.InferenceKeeper)
 

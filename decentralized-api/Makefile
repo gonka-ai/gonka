@@ -96,22 +96,22 @@ build-docker:
 	$(eval GOOS=linux)
 	$(eval GOARCH=amd64)
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/api:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/api:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/api:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/api:latest; \
 	fi
 
 docker-push:
 	@echo "--> pushing decentralized-api docker image"
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/api:$(VERSION)
+	@docker push ghcr.io/gonka-ai/api:$(VERSION)
 
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		@echo "Setting latest tag..."; \
-		@docker tag ghcr.io/product-science/api:$(VERSION) ghcr.io/product-science/api:latest; \
-		@docker push ghcr.io/product-science/api:latest; \
+		@docker tag ghcr.io/gonka-ai/api:$(VERSION) ghcr.io/gonka-ai/api:latest; \
+		@docker push ghcr.io/gonka-ai/api:latest; \
 	fi
 
 build-for-upgrade:
