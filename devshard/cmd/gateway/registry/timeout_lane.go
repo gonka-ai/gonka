@@ -218,7 +218,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	handle, isHandle := session.(sessionHandle)
 	locked := false
 	if isHandle && !timeouts.Flushing(ctx) {
-		if !handle.finalizing.TryLock() {
+		if !handle.finalizing.TryShare() {
 			release()
 			return nil, nil, finish, waitAgain(now, every), false
 		}
@@ -226,7 +226,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	}
 	finish = func() {
 		if locked {
-			handle.finalizing.Unlock()
+			handle.finalizing.Unshare()
 		}
 		release()
 	}

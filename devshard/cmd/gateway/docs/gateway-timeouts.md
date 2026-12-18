@@ -140,7 +140,7 @@ func Flushing(ctx context.Context) bool
 
 **Lanes.** Each escrow has a lane: its floor, a heap of actions ordered by mark, and its `Drive` and `Hold`. `Register` for an escrow without a lane returns false and calls nothing. `FloorMoved` pops that lane's crossed actions only, oldest first. A floor of zero or less is unknown, and nothing crosses.
 
-**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. One timer is set to the earliest wall gate, retry, or floor push.
+**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Votes of one escrow run side by side: they share its finalize lock, which a finalize and a `Flush` take whole. One timer is set to the earliest wall gate, retry, or floor push.
 
 **Claims.** `Claim(escrow, nonce)` keeps every action of that nonce from starting until the returned release is called. A crossed action waits beside the heaps, still holding its escrow, and joins the ready heap on the last release. Claims nest and release is idempotent. Claims live on the schedule, not on a lane, so a claim taken before the session registers still applies. `Flush` and `Stop` ignore claims, as `SweepBeforeFinalize` ignores the grace today.
 
@@ -156,7 +156,7 @@ func Flushing(ctx context.Context) bool
 
 **Hold.** The lane holds its escrow while any action waits for its first try, or has `HoldRetries`. `Wait` and a claim are not tries. Hold changes are merged on the callback goroutine, so a release and a new hold in quick succession may stay one hold. The registry takes the hold again after the escrow is published, because a hold taken while it is still opening finds nothing to hold.
 
-**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. It first waits for that escrow's running vote. `Run` sees `Flushing(ctx)`, so the registry's closure skips the finalize `TryLock` its caller already holds. It returns after the callbacks those Runs caused, so the hold is current when settlement decides. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
+**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. It first waits for that escrow's running votes. `Run` sees `Flushing(ctx)`, so the registry's closure skips the finalize lock its caller already holds. It returns after the callbacks those Runs caused, so the hold is current when settlement decides. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
 
 **Stop and Close.** `Stop` runs every crossed action whose `NotBefore` has passed, ignoring retry delays and claims, never retrying. It drops everything else, waits for running votes, pushes, and callbacks until `ctx` ends, and gives back every hold. `Register` returns false after it. `Close(escrow)` drops that lane's actions and gives back its hold.
 
