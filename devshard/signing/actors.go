@@ -10,6 +10,14 @@ package signing
 type SlotActors struct {
 	SlotKeys map[uint32]string
 	WarmKeys map[uint32]string
+
+	// A non-nil History selects the rotation rule. It never falls back to
+	// WarmKeys or a live query. BindingAllowed checks the exact grant at
+	// the signed nonce's verified checkpoint. Missing evidence fails closed.
+	History        WarmKeyHistory
+	Nonce          uint64
+	BindingAllowed func(slotID uint32, binding WarmKeyBinding) bool
+
 	// AcceptWarm is the non-cache (or bind-on-success) fallback used when
 	// WarmKeys has no entry for this slot. Nil means cache-only.
 	AcceptWarm func(slotID uint32, recovered, expected string) bool
@@ -32,7 +40,7 @@ func (a SlotActors) Expected(slotID uint32) (string, bool) {
 
 // Allows reports whether recovered may act for slotID.
 //
-// Bound slots are exclusive: cold key or that slot's warm key. Sibling lookup
+// With the legacy WarmKeys map, bound slots are exclusive: cold key or that slot's warm key. Sibling lookup
 // and AcceptWarm run only when the slot has no binding yet, which is the
 // HeightAck case (a heartbeat can name a slot that has never executed).
 //
@@ -49,6 +57,9 @@ func (a SlotActors) Allows(slotID uint32, recovered string) bool {
 	}
 	if recovered == key {
 		return true
+	}
+	if a.History != nil {
+		return a.BindingAllowed != nil && a.History.allows(a.SlotKeys, slotID, recovered, a.Nonce, a.BindingAllowed)
 	}
 	if warm := a.WarmKeys[slotID]; warm != "" {
 		return recovered == warm

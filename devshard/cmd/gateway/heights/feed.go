@@ -78,6 +78,7 @@ func StartFeed(parent *Oracle, cfg FeedConfig) (*Oracle, error) {
 	poller := hostevents.NewPoller(hostevents.PollerConfig{
 		Config:         hostevents.Config{Client: oracle.nmClient},
 		Source:         cfg.Source,
+		TrustWarmFeed:  oracle.nmClient != nil,
 		Warm:           bridge.WarmKeyCopyFor(cfg.Chain),
 		BlocksVerified: trustDAPI,
 		StartAtHead:    oracle.nmClient != nil,
