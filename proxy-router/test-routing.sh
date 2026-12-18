@@ -593,6 +593,35 @@ proxy_backend_addr_withdrawn_in() {
         '
 }
 
+# Prints up or down for ADDRESS in VERSION's router backend of the parent
+# router, as route-status (the rollout coordinator's probe) reports it, and
+# nothing when the Runtime API did not answer.
+router_route_state() {
+    local err status
+    err=$(docker exec gonka-pr-proxy /usr/local/lib/proxy-router/route-status \
+        "$1" "$2" 2>&1 >/dev/null) && { echo up; return 0; }
+    status=$?
+    # 1 is not admitted, 3 is a version the parent router has no route for.
+    [[ ($status -eq 1 || $status -eq 3) && -z $err ]] && echo down
+}
+
+router_admitted() {
+    [[ $(router_route_state "$1" "$2") == up ]]
+}
+
+router_withdrawn() {
+    [[ $(router_route_state "$1" "$2") == down ]]
+}
+
+wait_until() {
+    local deadline=$((SECONDS + $1))
+    shift
+    until "$@"; do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.25
+    done
+}
+
 proxy_backend_server_ref_in() {
     local proxy=$1 backend=$2 address=$3
     docker exec "$proxy" sh -c \
@@ -1046,7 +1075,19 @@ router_b_ip=$(docker inspect -f \
 docker exec gonka-pr-proxy /usr/local/lib/proxy-router/route-status \
     v9 "$router_b_ip" >/dev/null \
     || fail "route-status did not report the admitted dynamic v9 slot"
+old_router_a_ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$network\"}}{{.IPAddress}}{{end}}" \
+    gonka-pr-router-a)
 router_rm a
+# The replacement can get the same address. Start it only after the parent
+# router stops admitting the old router-a, so that a later UP on this address
+# takes rise 2 checks against the replacement and is not left over from the
+# old process.
+old_router_withdrawn() {
+    router_withdrawn v4 "$old_router_a_ip" &&
+        router_withdrawn v9 "$old_router_a_ip"
+}
+wait_until 30 old_router_withdrawn \
+    || fail "parent router still admits the removed router-a"
 docker run -d --name gonka-pr-router-a --network "$network" \
     --network-alias versiond-router-fleet \
     -e NAME=a -e SERVES=v4 -e GENERIC_READY=true \
@@ -1056,24 +1097,13 @@ docker run -d --name gonka-pr-router-a --network "$network" \
 h2_front a
 router_a_ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"$network\"}}{{.IPAddress}}{{end}}" \
     gonka-pr-router-a)
-# A new address stays fully-down through the resolver hold (5s), then needs
-# rise 2. A reused address does not: it stays UP until the next check
-# (inter 1s, fall 1) sees the old process is gone. That UP is not admission.
-# Accept the address only when it is still UP after one check interval.
-admitted=0
-for _ in $(seq 120); do
-    if ! proxy_backend_addr_up versiond_routers_v4 "$router_a_ip"; then
-        sleep 0.25
-        continue
-    fi
-    sleep 1.5
-    if proxy_backend_addr_up versiond_routers_v4 "$router_a_ip"; then
-        admitted=1
-        break
-    fi
-done
-[[ $admitted -eq 1 ]] \
-    || fail "parent router did not admit replacement router-a for v4"
+replacement_router_ready() {
+    router_admitted v4 "$router_a_ip" &&
+        router_withdrawn v9 "$router_a_ip" &&
+        router_admitted v9 "$router_b_ip"
+}
+wait_until 30 replacement_router_ready \
+    || fail "parent router did not admit replacement router-a for v4 with v9 on router-b only"
 [[ $(probe http://proxy-router:18081/v9/sessions/dynamic/healthz) == b ]] \
     || fail "dynamically learned v9 did not reach its route-ready router"
 docker exec gonka-pr-proxy /usr/local/lib/router-runtime/catalog-status \
