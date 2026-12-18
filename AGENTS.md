@@ -12,7 +12,7 @@ Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after 
 - Inference requests are not chain transactions. They run inside devshard sessions (`devshard`): a user locks coins in an escrow with `MsgCreateDevshardEscrow`; the chain picks the escrow's group of host slots from the epoch's participants by weight and freezes the token price, fees and timeouts on the escrow. The user then drives a session with those hosts: each request is a signed diff (a nonce, transactions, the resulting state root); every host applies the diff, serves its part on an ML node it borrows from its own API node over gRPC (`common/nodemanager`), signs the state root and gossips the signatures.
 - Settlement closes the escrow. The user submits `MsgSettleDevshardEscrow` with the final state root, the nonce, per-slot host statistics and the host signatures. The chain (`VerifyDevshardSettlement`) accepts it only from the escrow's creator, with a quorum of slot signatures (2n/3+1), and for an approved devshard version. It then pays each host its cost plus a share of the fees and refunds the rest of the escrow to the user.
 - Each approved devshard version runs as its own child process of `versiond` (`versioned/`) and is reached on the path `/devshard/<version>/...` through `versiond-router`. Versions change with governance, without a chain upgrade ([`devshard/docs/upgrade.md`](./devshard/docs/upgrade.md)).
-- The user side of a session is the `devshard/user` package. `devshard/cmd/devshardctl` wraps it as a local OpenAI-compatible proxy ([`devshard/docs/proxy.md`](./devshard/docs/proxy.md)). The devshard gateway (`devshard/cmd/gateway`, on the devshard release branches) is the production user: an OpenAI-compatible HTTP service that owns escrows and races each request across several hosts.
+- The user side of a session is the `devshard/user` package. `devshard/cmd/devshardctl` wraps it as a local OpenAI-compatible proxy ([`devshard/docs/proxy-architecture.md`](./devshard/docs/proxy-architecture.md)). The devshard gateway (`devshard/cmd/gateway`, on the devshard release branches) is the production user: an OpenAI-compatible HTTP service that owns escrows and races each request across several hosts.
 
 ## Workflow
 
@@ -21,7 +21,7 @@ Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after 
 3. Branch from the base `CONTRIBUTING.md` names (`main`, the current `upgrade-vX.Y.Z` branch when maintainers ask, or the devshard release branch the issue names, for example `devshard/v7`) and confirm the code you will change exists there.
 4. Change the code with its tests and docs. Run the gates of every module you changed (table below) and read their output. Commit one problem area at a time.
 5. Open the PR only when the person running you asked for it. Use the template that fits: `gh pr create --template bugfix.md` for a bug fix, `--template feature.md` for a feature, and the default `pull_request_template.md` for anything else (the names are the files in `.github/PULL_REQUEST_TEMPLATE/` and `.github/`). Fill the sections from the examples in the template's comments and delete a section that does not apply; never write "N/A" and never leave one empty.
-6. The "Linked issue" section holds only closing keywords, one per line: `Closes #<n>`.
+6. The "Linked issue" section holds only issue references, one per line. Write `Refs #<n>`: GitHub applies a closing keyword only to a PR into the default branch, and an issue whose fix ships in an upgrade stays open until the upgrade is released. Write `Closes #<n>` only for a PR into `main` whose change needs no release.
 7. The gates pass before review. Do not push, open a PR, or post a review or comment unless the person running you asked for that action.
 
 ## Components
@@ -45,19 +45,19 @@ Run from the module directory. While iterating run the touched packages; run the
 | Module | Build | Vet and lint | Test |
 | --- | --- | --- | --- |
 | `inference-chain` | `go build ./...` | `go vet ./<touched>/...`, `golangci-lint run ./...` | `go test ./...` |
-| `decentralized-api` | `go build ./...` | `go vet ./<touched>/...`, `golangci-lint run --new-from-merge-base=main ./...` | `go test ./...` |
-| `devshard` | `go build ./...` | `go vet ./<touched>/...`, `golangci-lint run --new-from-merge-base=main ./...` | `go test -race ./<touched>/...`, then `make test` |
+| `decentralized-api` | `go build ./...` | `go vet ./<touched>/...`, `golangci-lint run --new-from-merge-base=origin/<base> ./...` | `go test ./...` |
+| `devshard` | `go build ./...` | `go vet ./<touched>/...`, `golangci-lint run --new-from-merge-base=origin/<base> ./...` | `go test -race ./<touched>/...`, then `make test` |
 | `common` | `go build ./...` | `go vet ./<touched>/...` | `go test ./...`, plus the gates of `decentralized-api` and `devshard` |
 | `mlnode`, `testermint` | see their files | | see their files |
 
 - A change to `common/` is a change to every module that imports it, so you MUST build and test `decentralized-api` and `devshard` too.
 - `gofmt -l <changed .go files>` MUST print nothing (CI: `agent-standard.yml`). The repository as a whole is not gofmt-clean, so check the files you changed.
-- Lint MUST add no new issue in the module you changed. `decentralized-api` and `devshard` carry existing issues, so compare against the base with `--new-from-merge-base`.
+- Lint MUST add no new issue in the module you changed. `decentralized-api` and `devshard` carry existing issues, so compare against the branch the PR targets with `--new-from-merge-base=origin/<base>`. Use the golangci-lint version that `dont_panic.yml` pins. CI lints only `inference-chain` (`dont_panic.yml`), whose `.golangci.yml` enables `forbidigo` for `panic` and `Must*` and skips test files; the other modules run the default linters and no workflow checks them, so that gate is on you.
 
 ## Comments
 
 - A comment states a contract or a non-obvious local reason, in one to three lines. Names and structure carry the rest. A new exported Go identifier SHOULD have a doc comment that starts with its name; a function returning a boolean "reports whether".
-- A comment MUST NOT contain history or ad-hoc labels ("previously", "now", "fix for", review-round names, tracker IDs); that belongs in the commit message. A new `TODO` names a public issue: `TODO(#1234): ...`.
+- A comment MUST NOT contain history or ad-hoc labels ("previously", "now", "fix for", review-round names, tracker IDs); that belongs in the commit message. The same labels MUST NOT appear in the name of a file, a test or a branch. A new `TODO` names a public issue: `TODO(#1234): ...`.
 - You MUST NOT add or rewrite comments in code you did not change. A comment that names a CVE or a security reason stays next to the code it guards.
 
 ## Docs
@@ -139,3 +139,8 @@ A change is consensus-critical when it changes what the chain stores, computes i
 - One commit per problem area, with a Conventional Commit subject scoped to the component (`fix(devshard): ...`, `test(testermint): ...`) and a short body.
 - A commit or PR MUST NOT carry AI attribution (no `Co-Authored-By` for an AI tool, no "Generated with" line) and MUST NOT mention internal tracker IDs, private ticket links or personal notes; refer only to public gonka-ai/gonka issues, PRs and discussions.
 - Read your own diff as a stranger would (`git diff --stat <base>...HEAD`, then the full diff): every file belongs, nothing is generated by accident, no stray scripts, logs or screenshots.
+
+## Changing this file
+
+- Add a rule when a reviewer has had to correct the same thing twice. Remove a rule when a linter or a CI check starts to enforce it, and name the check instead.
+- A relative link in an `AGENTS.md` file MUST point to a path that exists on the branch the file is on (CI: `agent-standard.yml`). A fact that changes with a release (a version, an image tag, a digest) stays in the file that sets it; name that file here instead of copying the value.

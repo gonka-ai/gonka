@@ -7,9 +7,9 @@ Example: A restarted host reloads a session with a stale nonce counter and rejec
 
 ## Linked issue
 
-<!-- One GitHub closing keyword per issue, one per line, nothing else. Open the issue first when none exists.
+<!-- One issue reference per line, nothing else. Open the issue first when none exists. Write `Refs #<n>`; write `Closes #<n>` only for a pull request into main whose change needs no release, because GitHub closes the issue on merge.
 Example:
-Closes #123 -->
+Refs #123 -->
 
 ## Root cause
 
