@@ -223,6 +223,8 @@ message MsgRegisterModel {
   uint64  v_ram = 8;
   uint64  throughput_per_nonce = 9;
   Decimal validation_threshold = 10;
+  Decimal tape_flip_rate = 11;
+  Decimal tape_end_gap_limit = 12;
 }
 
 message MsgRegisterModelResponse {}

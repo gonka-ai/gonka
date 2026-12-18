@@ -24,6 +24,8 @@ func (k msgServer) RegisterModel(goCtx context.Context, msg *types.MsgRegisterMo
 		VRam:                   msg.VRam,
 		ThroughputPerNonce:     msg.ThroughputPerNonce,
 		ValidationThreshold:    msg.ValidationThreshold,
+		TapeFlipRate:           msg.TapeFlipRate,
+		TapeEndGapLimit:        msg.TapeEndGapLimit,
 	})
 
 	return &types.MsgRegisterModelResponse{}, nil
