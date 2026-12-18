@@ -3878,12 +3878,36 @@ func (s *Session) fetchSignature(ctx context.Context, hostIdx int, nonce uint64,
 // Uses per-host timeouts independent of the parent context.
 // Returns the signature status at that nonce after collection. Thread-safe.
 func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, threshold, total uint32) {
+	return s.collectSignatures(ctx, nonce, false)
+}
+
+// CollectSpareSignatures asks every host that has no signature stored at
+// nonce, once each, and does not stop at local quorum. Settlement calls it
+// after the chain rejected a bundle with "insufficient quorum": the stored
+// set then holds local quorum, so CollectSignatures and Finalize ask no one,
+// and a retry would resubmit the same bundle. Each host gets one GET
+// /signatures (bounded by the per-host timeout) and, failing that, one
+// catch-up (bounded by ctx); signatures it returns are verified and stored
+// as usual.
+// Returns the signature weight at nonce afterwards. Thread-safe.
+func (s *Session) CollectSpareSignatures(ctx context.Context, nonce uint64) (weight, threshold, total uint32) {
+	return s.collectSignatures(ctx, nonce, true)
+}
+
+func (s *Session) collectSignatures(ctx context.Context, nonce uint64, spare bool) (weight, threshold, total uint32) {
 	total = s.sm.TotalSlots()
 	threshold = s.sm.QuorumThreshold()
 	n := len(s.group)
+	// stopAtQuorum ends collection once local quorum is reached. A spare
+	// pass runs only because local quorum was not enough on chain.
+	stopAtQuorum := !spare
+	maxRetries := s.signatureCollectMaxRetries
+	if spare {
+		maxRetries = 0
+	}
 
 	logging.Info("collecting signatures", "subsystem", "finalize", "escrow", s.escrowID,
-		"nonce", nonce, "hosts", n, "threshold", threshold)
+		"nonce", nonce, "hosts", n, "threshold", threshold, "spare", spare)
 
 	finClients, releaseFinClients := s.getFinalizeClients()
 	defer releaseFinClients()
@@ -3927,8 +3951,8 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 		go func(h hostEntry) {
 			defer wg.Done()
 
-			for attempt := 0; attempt <= s.signatureCollectMaxRetries; attempt++ {
-				if s.hasQuorum(nonce, threshold) {
+			for attempt := 0; attempt <= maxRetries; attempt++ {
+				if stopAtQuorum && s.hasQuorum(nonce, threshold) {
 					return
 				}
 				if collectCtx.Err() != nil {
@@ -3957,7 +3981,7 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 				fetchCtx, fetchCancel := context.WithTimeout(collectCtx, s.signatureCollectHostTimeout)
 				if s.fetchSignature(fetchCtx, h.idx, nonce, finClients[h.idx]) {
 					fetchCancel()
-					if s.hasQuorum(nonce, threshold) {
+					if stopAtQuorum && s.hasQuorum(nonce, threshold) {
 						collectCancel()
 					}
 					return
@@ -3972,7 +3996,7 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 					}
 				}
 
-				if s.hasQuorum(nonce, threshold) {
+				if stopAtQuorum && s.hasQuorum(nonce, threshold) {
 					collectCancel()
 					return
 				}
