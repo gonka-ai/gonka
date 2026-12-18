@@ -144,4 +144,49 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         genesis.assertBurn(before, amount)
         assertThat(genesis.getBalance(user.address)).isEqualTo(user.fundAmount - amount)
     }
+
+    @Test
+    fun `additional work coins burn at account settlement`() {
+        val version = prepareReleaseStyleDevsharddArtifact().approvedVersion
+        val config = versiondConfig(
+            genesisSpec = mergedGenesisSpec(devshardNoRestrictionsSpec, approvedVersionsSpec(listOf(version))),
+            env = overrideVersiondEnv,
+        )
+        val (cluster, genesis) = initCluster(config = config, reboot = true)
+        genesis.waitForNextEpoch()
+        waitForOverrideVersionedHealth(genesis)
+        cluster.stubDevshardChatResponse()
+        val params = genesis.getParams()
+        val updated = params.copy(tokenomicsParams = params.tokenomicsParams.copy(workCoinsBurnRateBps = 1000))
+        genesis.runProposal(cluster, UpdateParams(params = updated))
+        val user = genesis.createFundedDevshardUser("additional-work")
+        genesis.waitForNextInferenceWindow()
+        val amount = 7_000_000_000L
+        val id = genesis.createDevshardEscrowForUser(amount, user.keyName, modelId = devshardEscrowModel)
+        val escrow = genesis.node.queryDevshardEscrow(id).escrow!!
+        val pool = 1_000_000L
+        val tx = genesis.submitTransaction(
+            listOf("inference", "fund-additional-work-coins", devshardEscrowModel, version.name,
+                escrow.epochIndex.toString(), pool.toString())
+        )
+        assertThat(tx.code).isZero()
+        val handle = genesis.startDevshardProxy(
+            escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix, isolatedStorage = true
+        )
+        try {
+            genesis.waitForDevshardProxyWarmup(handle.proxyUrl)
+            assertThat(genesis.sendChatCompletion(handle.proxyUrl, defaultModel, "additional work")).isNotEmpty()
+            val before = genesis.snapshot()
+            val result = genesis.assertDevshardSettlement(handle, id, user, amount).parsed
+            val ordinaryBurn = result.payments(escrow.slots).values.sumOf { it / 10 }
+            val costs = result.hostStats.groupBy { escrow.slots[it.slotId] }.values.map { stats -> stats.sumOf { it.cost } }
+            val total = costs.sum()
+            assertThat(total).isPositive()
+            val extraBurn = costs.sumOf { pool * it / total / 10 }
+            genesis.waitForNextEpoch()
+            genesis.assertBurn(before, ordinaryBurn + extraBurn)
+        } finally {
+            genesis.stopDevshardProxy(id)
+        }
+    }
 }

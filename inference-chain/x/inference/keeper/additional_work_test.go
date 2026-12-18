@@ -1,0 +1,161 @@
+package keeper_test
+
+import (
+	"errors"
+	"math"
+	"testing"
+
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/productscience/inference/x/inference/types"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+)
+
+func TestAdditionalWorkCoins(t *testing.T) {
+	k, ms, ctx, m := setupDevshardEscrowTest(t)
+	keys, hosts := generateDevshardKeys(t, 2)
+	var err error
+	for _, addr := range hosts {
+		setParticipantForDevshardTest(t, k, ctx, addr)
+	}
+	setupEpochGroupForDevshard(ctx, k, 5, "", hosts)
+	setupEpochGroupForDevshard(ctx, k, 5, "M", hosts)
+	setActiveParticipantsForDevshardTest(t, k, ctx, 5, hosts...)
+	require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{Name: settlementVersion}))
+	sender := sdk.AccAddress(make([]byte, 32))
+	m.AccountKeeper.EXPECT().HasAccount(gomock.Any(), sender).Return(true).AnyTimes()
+	fund := types.MsgFundAdditionalWorkCoins{Sender: sender.String(), Epoch: 5, ModelId: "M", ProtocolVersion: settlementVersion, Amount: 500}
+	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
+	require.ErrorContains(t, err, "closed")
+	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 4))
+	for _, bad := range []func(*types.MsgFundAdditionalWorkCoins){
+		func(f *types.MsgFundAdditionalWorkCoins) { f.Amount = 0 },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.Amount = math.MaxUint64 },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.Epoch-- },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.Epoch++ },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.ModelId = "missing" },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.ProtocolVersion = "unknown" },
+		func(f *types.MsgFundAdditionalWorkCoins) { f.Sender = "bad" },
+	} {
+		f := fund
+		bad(&f)
+		_, err := ms.FundAdditionalWorkCoins(ctx, &f)
+		require.Error(t, err)
+	}
+	coins, _ := types.GetCoins(500)
+	transfer := func(err error) {
+		m.BankKeeper.EXPECT().SendCoinsFromAccountToModule(gomock.Any(), sender, types.ModuleName, coins, "additional_work_coins").Return(err)
+	}
+	transfer(errors.New("insufficient funds"))
+	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
+	require.Error(t, err)
+	m.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	for i, cost := range [][2]uint64{{30, 20}, {10, 40}, {100, 0}} {
+		e := types.DevshardEscrow{EpochIndex: 5, ModelId: "M", Amount: cost[0] + cost[1] + 4, Creator: sender.String(), Slots: hosts}
+		_, err = k.StoreDevshardEscrow(ctx, &e, uint64(i+1))
+		require.NoError(t, err)
+		if i == 2 {
+			break
+		}
+		msg := buildSettlementTestDataWithNonce(t, e, keys, []*types.DevshardSettlementHostStats{{SlotId: 0, Cost: cost[0]}, {SlotId: 1, Cost: cost[1]}}, 4, 10)
+		_, err = ms.SettleDevshardEscrow(ctx, msg)
+		require.NoError(t, err)
+		_, err = ms.SettleDevshardEscrow(ctx, msg)
+		require.Error(t, err)
+		transfer(nil)
+		_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
+		require.NoError(t, err)
+	}
+	// A funded version with no matching work goes to governance.
+	other := fund
+	other.ProtocolVersion = "other"
+	require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{Name: other.ProtocolVersion}))
+	transfer(nil)
+	_, err = ms.FundAdditionalWorkCoins(ctx, &other)
+	require.NoError(t, err)
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.TokenomicsParams.WorkCoinsBurnRateBps = 1000
+	require.NoError(t, k.SetParams(ctx, params))
+	bank := m.BankKeeper.EXPECT()
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", coins, "additional_work_remainder").Times(2)
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), "bitcoin_reward_to_governance:epoch=5").AnyTimes()
+	m.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
+	burn, _ := types.GetCoins(100)
+	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(errors.New("burn failed"))
+	_, err = k.SettleAccounts(ctx, 5, 0)
+	require.ErrorContains(t, err, "burn failed")
+	closed, err := k.WorkClosedEpoch.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(5), closed)
+	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
+	require.ErrorContains(t, err, "closed")
+	// Replay in the test to verify the entire pool survived rollback.
+	// Production retains failed rows for an upgrade, without automatic retry.
+	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins")
+	bank.MintCoins(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any()).Return(nil)
+	_, err = k.SettleAccounts(ctx, 5, 0)
+	require.NoError(t, err)
+	for i, want := range []uint64{404, 604} {
+		amount, ok := k.GetSettleAmount(ctx, hosts[i])
+		require.True(t, ok)
+		require.Equal(t, want, amount.WorkCoins)
+	}
+	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
+	require.Error(t, err)
+	it, err := k.AdditionalWork.Iterate(ctx, nil)
+	require.NoError(t, err)
+	defer it.Close()
+	require.False(t, it.Valid())
+}
+
+func TestAdditionalWorkCoinsAcrossModels(t *testing.T) {
+	k, ms, ctx, m := setupDevshardEscrowTest(t)
+	keys, hosts := generateDevshardKeys(t, 2)
+	for _, addr := range hosts {
+		setParticipantForDevshardTest(t, k, ctx, addr)
+	}
+	setupEpochGroupForDevshard(ctx, k, 5, "", hosts)
+	setActiveParticipantsForDevshardTest(t, k, ctx, 5, hosts...)
+	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 4))
+	require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{Name: settlementVersion}))
+	sender := sdk.AccAddress(make([]byte, 20))
+	m.AccountKeeper.EXPECT().HasAccount(gomock.Any(), sender).Return(true).Times(2)
+	bank := m.BankKeeper.EXPECT()
+	bank.LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	for i, model := range []string{"M", "N"} {
+		setupEpochGroupForDevshard(ctx, k, 5, model, hosts)
+		coins, _ := types.GetCoins(17)
+		bank.SendCoinsFromAccountToModule(gomock.Any(), sender, types.ModuleName, coins, "additional_work_coins")
+		_, err := ms.FundAdditionalWorkCoins(ctx, &types.MsgFundAdditionalWorkCoins{Sender: sender.String(), Epoch: 5, ModelId: model, ProtocolVersion: settlementVersion, Amount: 17})
+		require.NoError(t, err)
+		e := types.DevshardEscrow{EpochIndex: 5, ModelId: model, Amount: 3, Creator: sender.String(), Slots: hosts}
+		_, err = k.StoreDevshardEscrow(ctx, &e, uint64(i+1))
+		require.NoError(t, err)
+		msg := buildSettlementTestDataWithNonce(t, e, keys, []*types.DevshardSettlementHostStats{{SlotId: 0, Cost: 1}, {SlotId: 1, Cost: 2}}, 0, 10)
+		_, err = ms.SettleDevshardEscrow(ctx, msg)
+		require.NoError(t, err)
+	}
+	b, ok := k.GetParticipant(ctx, hosts[1])
+	require.True(t, ok)
+	b.Status = types.ParticipantStatus_INVALID
+	require.NoError(t, k.SetParticipant(ctx, b))
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.TokenomicsParams.WorkCoinsBurnRateBps = 1000
+	require.NoError(t, k.SetParams(ctx, params))
+	// Each pool pays floor(17/3)=5. The invalid host's share and dust go to governance.
+	remainder, _ := types.GetCoins(24)
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", remainder, "additional_work_remainder")
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), "bitcoin_reward_to_governance:epoch=5").AnyTimes()
+	m.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
+	burn, _ := types.GetCoins(1)
+	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins")
+	bank.MintCoins(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any()).AnyTimes()
+	_, err = k.SettleAccounts(ctx, 5, 0)
+	require.NoError(t, err)
+	amount, ok := k.GetSettleAmount(ctx, hosts[0])
+	require.True(t, ok)
+	require.Equal(t, uint64(2+5+5-1), amount.WorkCoins)
+}

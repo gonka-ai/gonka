@@ -176,6 +176,10 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		return nil, nil
 	}
 
+	// Close funding even if settlement fails and the chain advances.
+	if err := k.WorkClosedEpoch.Set(ctx, currentEpochIndex); err != nil {
+		return nil, err
+	}
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	blockHeight := sdkCtx.BlockHeight()
@@ -240,6 +244,9 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	// nothing is committed and the caller sees a clean error with no partial state.
 	// Old settle cleanup runs after commit on the real context.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
+	if err := k.applyAdditionalWorkCoins(cacheCtx, currentEpochIndex, allParticipants, amounts, params.TokenomicsParams.GetWorkCoinsBurnRateBps()); err != nil {
+		return nil, err
+	}
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
 	if err != nil {

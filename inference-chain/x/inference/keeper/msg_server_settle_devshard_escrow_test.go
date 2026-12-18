@@ -581,6 +581,7 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 6))
+	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 5))
 	setActiveParticipantsForDevshardTest(t, k, ctx, 6, slots...)
 
 	creator := sdk.AccAddress(make([]byte, 20))
@@ -627,6 +628,10 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 		require.Equal(t, uint64(0), participant.CurrentEpochStats.InvalidatedInferences)
 		require.Equal(t, uint64(0), participant.CurrentEpochStats.ValidatedInferences)
 	}
+	it, err := k.AdditionalWork.Iterate(ctx, nil)
+	require.NoError(t, err)
+	defer it.Close()
+	require.False(t, it.Valid(), "late settlements must not earn additional work coins")
 }
 
 func TestSettleDevshardEscrow_CurrentEpochInactiveParticipantPaidImmediatelyWithoutParticipantStateChange(t *testing.T) {
