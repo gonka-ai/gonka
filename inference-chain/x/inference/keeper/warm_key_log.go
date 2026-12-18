@@ -25,8 +25,9 @@ import (
 // ended, never deleted, when it is revoked or replaced. Expiration is stored
 // on the entry; it does not require an EndBlock walk or emit an end event.
 //
-// Writers: the authz hooks (or the app post handler on older SDKs) and
-// SeedWarmKeyLog from the migration that introduces the log.
+// Writers: the authz grant hooks installed in app (SaveGrant and DeleteGrant,
+// including a grant nested in MsgExec) and SeedWarmKeyLog from the migration
+// that introduces the log.
 
 // Events emitted by the log. decentralized-api forwards them to devshard
 // hosts as host events.

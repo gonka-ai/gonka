@@ -8,12 +8,12 @@ import (
 )
 
 // WarmKeyAuthzHooks mirrors one authz write of the warm-key marker into the
-// log. App initialization installs it when the pinned SDK provides
-// SetGrantHooks; an older SDK uses the transaction post-handler fallback.
+// log. app.go installs it with SetGrantHooks. The post handler is not
+// installed: both writers would record one transaction grant twice.
 //
-// When installed, it runs from SaveGrant and DeleteGrant, so it sees the
-// grant being written and no other. It does not read the grant queue and
-// does not look for grants that have already expired.
+// It runs from SaveGrant and DeleteGrant, so it sees the grant being written
+// and no other. It does not read the grant queue and does not look for grants
+// that have already expired.
 type WarmKeyAuthzHooks struct{ k *Keeper }
 
 // WarmKeyAuthzHooks returns the hooks installed on the authz keeper.

@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 
 	math "cosmossdk.io/math"
-	types "cosmossdk.io/x/upgrade/types"
+	types "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	types0 "github.com/CosmWasm/wasmd/x/wasm/types"
 	types1 "github.com/cosmos/cosmos-sdk/types"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"

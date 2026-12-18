@@ -5,17 +5,17 @@ import (
 	"time"
 
 	"cosmossdk.io/collections"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/productscience/inference/app/upgrades/v0_2_18"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
 
 // Test the actual release handler and registered 15 -> 16 migration, rather
-// than calling SeedWarmKeyLog directly. This runs on both legacy and hook SDKs.
+// than calling SeedWarmKeyLog directly.
 func TestWarmKeyLogV7ChainUpgrade(t *testing.T) {
 	testApp := createTestApp(t)
 	now := time.Now().UTC()
@@ -26,14 +26,21 @@ func TestWarmKeyLogV7ChainUpgrade(t *testing.T) {
 	other := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, warm, granter, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), &expiration))
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, other, granter, authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend"), nil))
-	// Emulate the pre-upgrade store. SDK23 may have recorded the setup write
-	// through hooks, but the old chain had no warm-key collections at all.
+	// Clear entries written by the hooks during setup to emulate the
+	// pre-upgrade store, which had no warm-key collections.
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLogEntriesMap.Clear(ctx, nil))
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLive.Clear(ctx, nil))
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLogNextID.Clear(ctx, nil))
 	from := testApp.ModuleManager.GetVersionMap()
 	from[inferencetypes.ModuleName] = 15
-	handler := v0_2_18.CreateUpgradeHandler(testApp.ModuleManager, testApp.Configurator(), testApp.InferenceKeeper)
+	handler := v0_2_18.CreateUpgradeHandler(
+		testApp.ModuleManager,
+		testApp.Configurator(),
+		testApp.InferenceKeeper,
+		testApp.IBCKeeper.ChannelKeeper,
+		testApp.BankKeeper,
+		testApp.DistrKeeper,
+	)
 	to, err := handler(ctx, upgradetypes.Plan{Name: v0_2_18.UpgradeName, Height: 500}, from)
 	require.NoError(t, err)
 	require.Equal(t, uint64(16), to[inferencetypes.ModuleName])

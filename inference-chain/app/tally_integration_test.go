@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -38,7 +38,7 @@ const TallyTestChainID = "tally-test-chain"
 // TestTallyBugReproduction reproduces the governance tally bug where:
 //   - SetComputeValidators bonds MORE than maxValidators (100)
 //   - Numerator (votes counted): only from top 100 via IterateBondedValidatorsByPower
-//   - Denominator (total bonded): ALL bonded validators via TotalBondedTokens
+//   - Denominator (total bonded): ALL bonded validators via TotalValidatorPower
 //
 // This test verifies that the fix (using IterateValidators instead of
 // IterateBondedValidatorsByPower) correctly counts votes from ALL bonded validators.
@@ -114,12 +114,12 @@ func TestTallyBugReproduction(t *testing.T) {
 	validator101, err := testApp.StakingKeeper.GetValidator(ctx, valAddresses[100])
 	require.NoError(t, err)
 	require.True(t, validator101.IsBonded(), "Validator #101 should be bonded (via SetComputeValidators)")
-	t.Logf("Validator #101: bonded=%v, tokens=%s", validator101.IsBonded(), validator101.GetBondedTokens())
+	t.Logf("Validator #101: bonded=%v, tokens=%s", validator101.IsBonded(), validator101.GetTokens())
 
-	// 4. Verify TotalBondedTokens includes ALL validators (the denominator)
-	totalBonded, err := testApp.StakingKeeper.TotalBondedTokens(ctx)
+	// 4. Verify total validator power includes ALL validators (the denominator)
+	totalBonded, err := testApp.StakingKeeper.TotalValidatorPower(ctx)
 	require.NoError(t, err)
-	t.Logf("TotalBondedTokens (denominator): %s", totalBonded)
+	t.Logf("TotalValidatorPower (denominator): %s", totalBonded)
 
 	// ============================================
 	// TEST THE FIX: Votes from validator #101 should be counted
@@ -212,7 +212,7 @@ func createTestApp(t *testing.T) *app.App {
 	var emptyWasmOpts []wasmkeeper.Option
 
 	testApp, err := app.New(
-		logger, db, nil, true, appOptions, emptyWasmOpts,
+		logger, db, true, appOptions, emptyWasmOpts,
 		baseapp.SetChainID(TallyTestChainID),
 	)
 	require.NoError(t, err)

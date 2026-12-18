@@ -2,7 +2,7 @@ package v2test
 
 import (
 	"context"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"fmt"
 	"github.com/cosmos/cosmos-sdk/types/module"
 )

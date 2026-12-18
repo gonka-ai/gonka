@@ -3,10 +3,7 @@ package types
 import (
 	"fmt"
 
-	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 )
-
-var _ paramtypes.ParamSet = (*Params)(nil)
 
 // Parameter store keys
 var (
@@ -37,12 +34,6 @@ const (
 	// vector attempts.
 	DefaultMaxDealerAttemptsPerEpoch uint32 = 3
 )
-
-// ParamKeyTable the param key table for launch module
-func ParamKeyTable() paramtypes.KeyTable {
-	return paramtypes.NewKeyTable().RegisterParamSet(&Params{})
-}
-
 // NewParams creates a new Params instance
 func NewParams(
 	iTotalSlots uint32,
@@ -88,24 +79,6 @@ func DefaultParams() Params {
 		DefaultMaxDealerAttemptsPerEpoch, // max_dealer_attempts_per_epoch: initial attempt + 2 retries
 	)
 }
-
-// ParamSetPairs get the params.ParamSet
-func (p *Params) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyITotalSlots, &p.ITotalSlots, validateITotalSlots),
-		paramtypes.NewParamSetPair(KeyTSlotsDegreeOffset, &p.TSlotsDegreeOffset, validateTSlotsDegreeOffset),
-		paramtypes.NewParamSetPair(KeyDealingPhaseDurationBlocks, &p.DealingPhaseDurationBlocks, validateDealingPhaseDurationBlocks),
-		paramtypes.NewParamSetPair(KeyVerificationPhaseDurationBlocks, &p.VerificationPhaseDurationBlocks, validateVerificationPhaseDurationBlocks),
-		paramtypes.NewParamSetPair(KeySigningDeadlineBlocks, &p.SigningDeadlineBlocks, validateSigningDeadlineBlocks),
-		paramtypes.NewParamSetPair(KeyDisputePhaseDurationBlocks, &p.DisputePhaseDurationBlocks, validateDisputePhaseDurationBlocks),
-		paramtypes.NewParamSetPair(KeyCompletedFallbackBlocks, &p.CompletedFallbackBlocks, validateCompletedFallbackBlocks),
-		paramtypes.NewParamSetPair(KeyMaxSigningAttempts, &p.MaxSigningAttempts, validateMaxSigningAttempts),
-		paramtypes.NewParamSetPair(KeyDKGQuorumNumerator, &p.DkgQuorumNumerator, validateDKGQuorumNumerator),
-		paramtypes.NewParamSetPair(KeyDKGQuorumDenominator, &p.DkgQuorumDenominator, validateDKGQuorumDenominator),
-		paramtypes.NewParamSetPair(KeyMaxDealerAttemptsPerEpoch, &p.MaxDealerAttemptsPerEpoch, validateMaxDealerAttemptsPerEpoch),
-	}
-}
-
 // DKGQuorumSlots returns the number of slots required to pass a DKG check:
 // floor(numerator * totalSlots / denominator) + 1.
 // The stored fraction is used as written. An unset or invalid fraction is an error.

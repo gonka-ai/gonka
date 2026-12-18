@@ -85,12 +85,14 @@ func (b *BrokerChainBridgeImpl) GetBlockHash(height int64) (string, error) {
 		return "", err
 	}
 
-	block, err := client.Block(context.Background(), &height)
+	// Header, not Block: the hash comes from the header alone, and /block makes
+	// the node load and send every transaction in it.
+	res, err := client.Header(context.Background(), &height)
 	if err != nil {
 		return "", err
 	}
 
-	return block.Block.Hash().String(), err
+	return res.Header.Hash().String(), nil
 }
 
 func (b *BrokerChainBridgeImpl) GetGovernanceModels() (*types.QueryModelsAllResponse, error) {

@@ -5,7 +5,6 @@ import (
 	"math"
 
 	sdkmath "cosmossdk.io/math"
-	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	"github.com/pkg/errors"
 	"github.com/shopspring/decimal"
 )
@@ -38,14 +37,6 @@ var (
 	KeyGracePeriodEndEpochDP     = []byte("GracePeriodEndEpochDP")
 	KeyGracePeriodPerTokenPrice  = []byte("GracePeriodPerTokenPrice")
 )
-
-var _ paramtypes.ParamSet = (*Params)(nil)
-
-// ParamKeyTable the param key table for inference module
-func ParamKeyTable() paramtypes.KeyTable {
-	return paramtypes.NewKeyTable().RegisterParamSet(&Params{})
-}
-
 // NewParams creates a new Params instance
 func NewParams() Params {
 	return Params{}
@@ -201,6 +192,89 @@ func (p *EpochValidationParams) Validate() error {
 	return nil
 }
 
+// Transaction admission defaults. Live values are TxAdmissionParams, set by
+// genesis and by the v0.2.17 upgrade, then changed with MsgUpdateParams.
+const (
+	// DefaultMaxSignerAccountBytes is the largest stored size of an account
+	// that a transaction may name as signer, fee payer or fee granter.
+	//
+	// It has to stay above the largest account the vesting fee group lets a
+	// message create, plus what an account gains later: mainly its public
+	// key, about 530 bytes for a 7-key multisig. No code ties the two. If
+	// governance raises the vesting group's max_gas or lowers its msg_bytes
+	// rate, larger accounts can be created, and this limit must rise with
+	// them or such an account can never sign.
+	DefaultMaxSignerAccountBytes uint64 = 8192
+	// MinSignerAccountBytes is the lowest value governance may set. An
+	// ordinary account is stored in about 160 bytes and one with a 7-key
+	// multisig public key in about 700. A limit below those would reject
+	// every transaction, including the vote that raises it again.
+	MinSignerAccountBytes uint64 = 1024
+	// MaxContractBlockedMsgPrefixes and MaxContractBlockedMsgPrefixLen bound
+	// the list a contract message is matched against.
+	MaxContractBlockedMsgPrefixes   = 64
+	MaxContractBlockedMsgPrefixLen  = 256
+	defaultContractBlockedMsgPrefix = "/cosmos.vesting."
+)
+
+// DefaultTxAdmissionParams is the governance value written at genesis and by
+// the v0.2.17 upgrade. Contracts may not send vesting messages: the vesting
+// fee group's rules run in ante and do not see a message a contract sends.
+func DefaultTxAdmissionParams() *TxAdmissionParams {
+	return &TxAdmissionParams{
+		MaxSignerAccountBytes:      DefaultMaxSignerAccountBytes,
+		ContractBlockedMsgPrefixes: []string{defaultContractBlockedMsgPrefix},
+	}
+}
+
+// SignerAccountBytesLimit is the governed limit on the stored size of a
+// signer, fee payer or fee granter account. A missing or zero value uses the
+// default, so stored params from before the field existed have a limit.
+func (p *TxAdmissionParams) SignerAccountBytesLimit() uint64 {
+	if p == nil || p.MaxSignerAccountBytes == 0 {
+		return DefaultMaxSignerAccountBytes
+	}
+	return p.MaxSignerAccountBytes
+}
+
+// BlockedContractMsgPrefixes is the governed list of message type URL
+// prefixes a contract may not send. Missing params use the default list. An
+// empty list on stored params blocks nothing: that is a governance choice.
+func (p *TxAdmissionParams) BlockedContractMsgPrefixes() []string {
+	if p == nil {
+		return []string{defaultContractBlockedMsgPrefix}
+	}
+	return p.ContractBlockedMsgPrefixes
+}
+
+func (p *TxAdmissionParams) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.MaxSignerAccountBytes < MinSignerAccountBytes {
+		return fmt.Errorf("tx_admission_params.max_signer_account_bytes %d must be at least %d",
+			p.MaxSignerAccountBytes, MinSignerAccountBytes)
+	}
+	if len(p.ContractBlockedMsgPrefixes) > MaxContractBlockedMsgPrefixes {
+		return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has %d entries, more than %d",
+			len(p.ContractBlockedMsgPrefixes), MaxContractBlockedMsgPrefixes)
+	}
+	seen := make(map[string]struct{}, len(p.ContractBlockedMsgPrefixes))
+	for i, prefix := range p.ContractBlockedMsgPrefixes {
+		if len(prefix) < 2 || prefix[0] != '/' {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] %q must start with / and name a type", i, prefix)
+		}
+		if len(prefix) > MaxContractBlockedMsgPrefixLen {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] is longer than %d bytes", i, MaxContractBlockedMsgPrefixLen)
+		}
+		if _, dup := seen[prefix]; dup {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has duplicate %q", prefix)
+		}
+		seen[prefix] = struct{}{}
+	}
+	return nil
+}
+
 // DefaultMinPunishableSegmentBlocks is the voted-segment floor. A clipped
 // challenge window shorter than this rotates without evaluate.
 // Same-block / minimum clipped duration is max(cutoff,1)+stage+exchange-1.
@@ -300,9 +374,10 @@ func DefaultParams() Params {
 		DevshardEscrowParams:  DefaultDevshardEscrowParams(),
 		MaintenanceParams:     DefaultMaintenanceParams(),
 		DelegationParams:      DefaultDelegationParams(),
-		FeeParams:             DefaultFeeParams(),
+		FeeParams:             GenesisFeeParams(),
 		PocChallengeParams:    DefaultPoCChallengeParams(),
 		EpochValidationParams: DefaultEpochValidationParams(),
+		TxAdmissionParams:     DefaultTxAdmissionParams(),
 	}
 }
 
@@ -814,6 +889,7 @@ func validateParamDecimalExponents(p Params) error {
 			{"poc_params.dynamic_coefficient_params.step_min", dynamic.GetStepMin()},
 			{"poc_params.dynamic_coefficient_params.step_max", dynamic.GetStepMax()},
 			{"poc_params.dynamic_coefficient_params.bootstrap_step_max", dynamic.GetBootstrapStepMax()},
+			{"poc_params.dynamic_coefficient_params.weight_multiplier", dynamic.GetWeightMultiplier()},
 		}
 		for _, field := range dynamicFields {
 			if err := check(field.name, field.value); err != nil {
@@ -823,58 +899,6 @@ func validateParamDecimalExponents(p Params) error {
 	}
 	return nil
 }
-
-func (p *Params) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{}
-}
-
-// ParamSetPairs gets the params for the slashing section
-func (p *CollateralParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeySlashFractionInvalid, &p.SlashFractionInvalid, validateSlashFraction),
-		paramtypes.NewParamSetPair(KeySlashFractionDowntime, &p.SlashFractionDowntime, validateSlashFraction),
-		paramtypes.NewParamSetPair(KeyDowntimeMissedPercentageThreshold, &p.DowntimeMissedPercentageThreshold, validatePercentage),
-		paramtypes.NewParamSetPair(KeyGracePeriodEndEpoch, &p.GracePeriodEndEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyBaseWeightRatio, &p.BaseWeightRatio, validateBaseWeightRatio),
-		paramtypes.NewParamSetPair(KeyCollateralPerWeightUnit, &p.CollateralPerWeightUnit, validateCollateralPerWeightUnit),
-	}
-}
-
-// ParamSetPairs gets the params for the tokenomics vesting parameters
-func (p *TokenomicsParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyWorkVestingPeriod, &p.WorkVestingPeriod, validateVestingPeriod),
-		paramtypes.NewParamSetPair(KeyRewardVestingPeriod, &p.RewardVestingPeriod, validateVestingPeriod),
-	}
-}
-
-// ParamSetPairs gets the params for the Bitcoin reward system
-func (p *BitcoinRewardParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyUseBitcoinRewards, &p.UseBitcoinRewards, validateUseBitcoinRewards),
-		paramtypes.NewParamSetPair(KeyInitialEpochReward, &p.InitialEpochReward, validateInitialEpochReward),
-		paramtypes.NewParamSetPair(KeyDecayRate, &p.DecayRate, validateDecayRate),
-		paramtypes.NewParamSetPair(KeyGenesisEpoch, &p.GenesisEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyUtilizationBonusFactor, &p.UtilizationBonusFactor, validateBonusFactor),
-		paramtypes.NewParamSetPair(KeyFullCoverageBonusFactor, &p.FullCoverageBonusFactor, validateBonusFactor),
-		paramtypes.NewParamSetPair(KeyPartialCoverageBonusFactor, &p.PartialCoverageBonusFactor, validateBonusFactor),
-	}
-}
-
-// ParamSetPairs gets the params for the dynamic pricing system
-func (p *DynamicPricingParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyStabilityZoneLowerBound, &p.StabilityZoneLowerBound, validateStabilityZoneBound),
-		paramtypes.NewParamSetPair(KeyStabilityZoneUpperBound, &p.StabilityZoneUpperBound, validateStabilityZoneBound),
-		paramtypes.NewParamSetPair(KeyPriceElasticity, &p.PriceElasticity, validatePriceElasticity),
-		paramtypes.NewParamSetPair(KeyUtilizationWindowDuration, &p.UtilizationWindowDuration, validateUtilizationWindowDuration),
-		paramtypes.NewParamSetPair(KeyMinPerTokenPrice, &p.MinPerTokenPrice, validatePerTokenPrice),
-		paramtypes.NewParamSetPair(KeyBasePerTokenPrice, &p.BasePerTokenPrice, validatePerTokenPrice),
-		paramtypes.NewParamSetPair(KeyGracePeriodEndEpochDP, &p.GracePeriodEndEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyGracePeriodPerTokenPrice, &p.GracePeriodPerTokenPrice, validateGracePeriodPerTokenPrice),
-	}
-}
-
 func validateEpochParams(i interface{}) error {
 	return nil
 }
@@ -1066,6 +1090,10 @@ func (p Params) Validate() error {
 		}
 	}
 
+	if err := p.TxAdmissionParams.Validate(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -1154,6 +1182,20 @@ func (p *PocParams) validateDynamicCoefficientParams() error {
 	}
 	if stepMax.GT(bootstrapStepMax) {
 		return fmt.Errorf("poc_params.dynamic_coefficient_params.step_max must be <= bootstrap_step_max")
+	}
+	if params.WeightMultiplier != nil {
+		multiplier, err := validatePositiveDecimal(
+			"poc_params.dynamic_coefficient_params.weight_multiplier",
+			params.WeightMultiplier,
+		)
+		if err != nil {
+			return err
+		}
+		// Below the floor every effective coefficient rounds to zero; above the
+		// ceiling a participant's weight can overflow int64 in EndBlock.
+		if multiplier.LT(sdkmath.LegacyNewDecWithPrec(1, 2)) || multiplier.GT(sdkmath.LegacyNewDec(100)) {
+			return fmt.Errorf("poc_params.dynamic_coefficient_params.weight_multiplier must be within [0.01, 100]")
+		}
 	}
 
 	// Shares sum for the regular scheme. A scheme block that has a coefficient

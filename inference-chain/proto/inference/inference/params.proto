@@ -38,6 +38,26 @@ message Params {
   // Governance changes them with MsgUpdateParams. The v0.2.17 upgrade
   // writes the initial values onto chains that do not have this field yet.
   EpochValidationParams epoch_validation_params = 19;
+  // tx_admission_params holds limits on what a transaction or a contract
+  // may name or send. Governance changes them with MsgUpdateParams. The
+  // v0.2.17 upgrade writes the initial values onto chains that do not have
+  // this field yet.
+  TxAdmissionParams tx_admission_params = 20;
+}
+
+// TxAdmissionParams defines governance-controlled limits that are checked
+// before a transaction's accounts are loaded, and on messages a contract
+// sends.
+message TxAdmissionParams {
+  option (gogoproto.equal) = true;
+
+  // max_signer_account_bytes is the largest stored size, in bytes, of an
+  // account that a transaction may name as signer, fee payer or fee granter.
+  uint64 max_signer_account_bytes = 1;
+  // contract_blocked_msg_prefixes lists message type URL prefixes that a
+  // contract may not send, directly or inside an authz MsgExec. Fee rules
+  // run in ante and do not see a message that a contract sends.
+  repeated string contract_blocked_msg_prefixes = 2;
 }
 
 // EpochValidationParams defines governance-controlled admission caps.
@@ -248,6 +268,7 @@ message DynamicCoefficientParams {
   Decimal step_max = 3;
   Decimal bootstrap_step_max = 4;
   uint32 bootstrap_share_bps = 5;
+  Decimal weight_multiplier = 6; // Multiplies every model's effective coefficient; unset is 1, else within [0.01, 100].
 }
 
 // PocStageRecipe is the frozen generate/validate/evaluate snapshot for one stage height.
@@ -261,7 +282,6 @@ message PocStageRecipe {
   bool poc_stronger_rng_enabled = 4;
   repeated PoCModelConfig models = 5;
 }
-
 message PocParams {
   option (gogoproto.equal) = true;
   int32 default_difficulty = 1;
@@ -628,6 +648,7 @@ message MsgGasRule {
     StoredBytesParams stored_bytes = 4 [(amino.oneof_name) = "inference/MsgGasRule/StoredBytes"];
     RepeatedLenParams repeated_len = 5 [(amino.oneof_name) = "inference/MsgGasRule/RepeatedLen"];
     StaticParams static = 6 [(amino.oneof_name) = "inference/MsgGasRule/Static"];
+    MsgBytesParams msg_bytes = 7 [(amino.oneof_name) = "inference/MsgGasRule/MsgBytes"];
   }
 }
 
@@ -664,4 +685,13 @@ message StaticParams {
   option (gogoproto.equal) = true;
   // Extra gas for one unit the handler decides to charge. 0 = rule present but free.
   uint64 gas = 1;
+}
+
+// Prices the size of the message itself. The ante handler charges
+// gas_per_unit for every byte of the encoded message, for a message in the
+// transaction and for one inside an authz MsgExec.
+message MsgBytesParams {
+  option (gogoproto.equal) = true;
+  // Extra gas per byte of the encoded message. 0 = rule present but free.
+  uint64 gas_per_unit = 1;
 }

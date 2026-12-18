@@ -21,7 +21,9 @@ const maxWarmKeyLogExecDepth = 8
 var errWarmKeyLogExecTooDeep = sdkerrors.ErrInvalidRequest.Wrap("warm-key log: MsgExec nested too deep")
 
 // WarmKeyLogDecorator mirrors authz grants and revokes of the warm-key marker
-// into the inference module's warm-key log. It runs after the messages
+// into the inference module's warm-key log. It is not installed: the authz
+// grant hooks record the same writes, and both writers would record one
+// transaction grant twice. It runs after the messages
 // executed, for a transaction whose messages all succeeded, so the log records
 // exactly the grants authz stored. Simulation does the same writes on its
 // discarded cache: the gas meter has to see them, or the estimate is short of
