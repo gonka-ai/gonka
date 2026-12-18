@@ -381,8 +381,8 @@ func TestASweepTellsTheLedgerWhatTheChainCharges(t *testing.T) {
 
 	record := participantRecord(t, ledger, "participant-1")
 	want := map[accounting.ServicePurpose]uint64{accounting.ServiceHeartbeat: 1, accounting.ServiceFinalize: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
-		t.Fatalf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.InferenceFee != 0 {
+		t.Fatalf("service_nonces/inference_fee = %v/%d, want %v/0", record.ServiceNonces, record.InferenceFee, want)
 	}
 }
 

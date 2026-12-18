@@ -28,7 +28,7 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 		{name: "too many assignments", assigned: 6, fees: 52, want: "upper bound"},
 		{name: "miss exceeds actual starts", assigned: 2, missed: 3, fees: 24, want: "missed count"},
 		{name: "invalid exceeds completed", assigned: 2, missed: 1, invalid: 2, fees: 24, want: "invalid count"},
-		{name: "service fee rejected", assigned: 2, fees: 150, want: "fees do not match"},
+		{name: "per-diff fees rejected", assigned: 2, fees: 150, want: "fees do not match"},
 	}
 	for _, version := range []string{"v7", "v7.0.1", "v8"} {
 		for _, tc := range cases {

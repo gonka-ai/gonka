@@ -13,7 +13,7 @@ import (
 // Test flow:
 //  1. Read a routable session whose first finalize nonce precedes its latest nonce.
 //  2. Record a heartbeat before the cutoff and a flush after it.
-//  3. Verify accounting retains the cutoff, classifies the later diff as finalization and charges no service fee.
+//  3. Verify accounting retains the cutoff, classifies the later diff as finalization and charges no inference fee.
 func TestSweepRecordsTheFinalizeCutoffForAccounting(t *testing.T) {
 	service, err := accounting.NewService(accounting.Settings{})
 	require.NoError(t, err)
@@ -33,6 +33,6 @@ func TestSweepRecordsTheFinalizeCutoffForAccounting(t *testing.T) {
 	require.Equal(t, uint64(91), stored.FinalizeNonce)
 	records := service.Book.Query(accounting.QueryFilter{})
 	require.Len(t, records, 1)
-	require.Zero(t, records[0].ServiceFee)
+	require.Zero(t, records[0].InferenceFee)
 	require.Equal(t, uint64(1), records[0].ServiceNonces[accounting.ServiceFinalize])
 }

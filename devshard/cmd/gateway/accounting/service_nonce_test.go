@@ -35,8 +35,8 @@ func TestServiceNoncesAreCountedByPurposeApartFromUnclassified(t *testing.T) {
 	record := recordFor(t, book, "p1")
 
 	want := map[ServicePurpose]uint64{ServiceHeartbeat: 1, ServiceTimeout: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
-		t.Errorf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.InferenceFee != 0 {
+		t.Errorf("service_nonces/inference_fee = %v/%d, want %v/0", record.ServiceNonces, record.InferenceFee, want)
 	}
 	if record.Assigned != 3 || record.Unobserved != 1 {
 		t.Errorf("assigned/unclassified = %d/%d, want 3/1", record.Assigned, record.Unobserved)
@@ -57,8 +57,8 @@ func TestEveryServiceNonceFromTheFinalizeRoundOnIsFinalizeAndFree(t *testing.T) 
 	record := recordFor(t, book, "p1")
 
 	want := map[ServicePurpose]uint64{ServiceFlush: 1, ServiceFinalize: 2}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
-		t.Errorf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.InferenceFee != 0 {
+		t.Errorf("service_nonces/inference_fee = %v/%d, want %v/0", record.ServiceNonces, record.InferenceFee, want)
 	}
 }
 
@@ -80,8 +80,8 @@ func TestAServiceNonceRaisesTheAssignedWatermark(t *testing.T) {
 // Test flow:
 //  1. Build a `schemaTestBook` fixture with a fee of 10 per Start and record a heartbeat on nonce 1.
 //  2. Save and reload the book.
-//  3. Assert the restored slot 1 still reports the heartbeat and zero service fee.
-func TestServiceNoncesAndTheirFeeSurviveARestart(t *testing.T) {
+//  3. Assert the restored slot 1 still reports the heartbeat and no inference fee.
+func TestServiceNonceClassificationSurvivesARestart(t *testing.T) {
 	book := schemaTestBook(t)
 	observeCharging(t, book, 10, 0)
 	recordServiceNonce(t, book, 1, ServiceHeartbeat)
@@ -89,8 +89,8 @@ func TestServiceNoncesAndTheirFeeSurviveARestart(t *testing.T) {
 	record := recordFor(t, saveAndReload(t, book, openTestStore(t)), "p1")
 
 	want := map[ServicePurpose]uint64{ServiceHeartbeat: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
-		t.Errorf("restored service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.InferenceFee != 0 {
+		t.Errorf("restored service_nonces/inference_fee = %v/%d, want %v/0", record.ServiceNonces, record.InferenceFee, want)
 	}
 }
 
@@ -106,7 +106,7 @@ func TestTheChainsFinalizeNonceFilesLaterRoundsAsFinalize(t *testing.T) {
 	record := recordFor(t, book, "p1")
 
 	want := map[ServicePurpose]uint64{ServiceFinalize: 1}
-	if !maps.Equal(record.ServiceNonces, want) || record.ServiceFee != 0 {
-		t.Errorf("service_nonces/service_fee = %v/%d, want %v/0", record.ServiceNonces, record.ServiceFee, want)
+	if !maps.Equal(record.ServiceNonces, want) || record.InferenceFee != 0 {
+		t.Errorf("service_nonces/inference_fee = %v/%d, want %v/0", record.ServiceNonces, record.InferenceFee, want)
 	}
 }

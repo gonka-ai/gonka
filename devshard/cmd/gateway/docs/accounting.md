@@ -66,7 +66,7 @@ Not every nonce carries an inference. The session composes a diff with no `Start
 | `timeout` | `TimeoutInference` | `HandleTimeout` |
 | `flush` | anything else | `SyncHosts`, the pre-finalize and retirement flushes, the drain before a heartbeat span, an ack round with no ack left to carry |
 
-`service_fee` remains zero for API compatibility; `inference_fee` reports the fee for applied Starts per slot. The ledger stores the first finalize nonce so reopening it keeps later service rounds classified as `finalize`, including when the original finalize event was lost.
+`inference_fee` reports the fee for applied Starts per slot. The ledger stores the first finalize nonce so reopening it keeps later service rounds classified as `finalize`, including when the original finalize event was lost.
 
 `inference_fee_overflow: true` means the fee cannot be represented as uint64 and `inference_fee` is omitted. Multiplication is checked for each slot, and addition is checked when slots, escrows and participant records are aggregated. An overflow in any contributing row makes the containing participant and epoch totals unavailable too; adding more rows never produces a partial numeric total. The flag is omitted for representable fees, including zero Starts. Fees and overflow flags are derived on read, so correcting the observed inputs clears the flag without a schema change.
 

@@ -24,7 +24,7 @@ The pure `types.ValidateDevshardSettlementAccounting` shares slot coverage, assi
 
 ## Gateway accounting
 
-The v7 gateway serves its matching protocol and exposes the signed Assigned value as `assigned_inferences`, separately from the `assigned_nonces` diff count. `inference_fee` reports Start fees and `service_fee` remains zero for API compatibility. Protocol miss and invalid findings use signed Start counts. A zero Assigned counter means zero Starts and never falls back to nonce assignments.
+The v7 gateway serves its matching protocol and exposes the signed Assigned value as `assigned_inferences`, separately from the `assigned_nonces` diff count. `inference_fee` reports Start fees. Protocol miss and invalid findings use signed Start counts. A zero Assigned counter means zero Starts and never falls back to nonce assignments.
 
 Slot fees and aggregated fees use checked uint64 arithmetic. If a fee overflows, the report omits its numeric `inference_fee` and sets `inference_fee_overflow: true`; the flag propagates to participant and epoch totals. Representable totals, including zero Starts, keep their existing JSON shape.
 

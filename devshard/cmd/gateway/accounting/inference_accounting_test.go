@@ -25,13 +25,11 @@ func TestInferenceAccounting_SignedCountsAndFreeServiceSurviveRestart(t *testing
 	before := recordFor(t, book, "p1")
 	require.Equal(t, uint64(1), before.AssignedInferences)
 	require.Equal(t, uint64(7), before.InferenceFee)
-	require.Zero(t, before.ServiceFee)
 	require.Equal(t, uint64(3), before.Assigned, "diff accounting remains available separately")
 	restored := saveAndReload(t, book, openTestStore(t))
 	after := recordFor(t, restored, "p1")
 	require.Equal(t, before.AssignedInferences, after.AssignedInferences)
 	require.Equal(t, before.InferenceFee, after.InferenceFee)
-	require.Zero(t, after.ServiceFee)
 	require.Equal(t, uint64(1), after.ServiceNonces[ServiceFinalize])
 	require.Equal(t, uint64(5), restored.Snapshot().Escrows[0].FinalizeNonce)
 	require.NoError(t, restored.RecordServiceNonce("e1", 7, ServiceFlush))
@@ -68,7 +66,7 @@ func TestInferenceAccounting_FindingsUseStartsRatherThanDiffs(t *testing.T) {
 // Test flow:
 //  1. Configure a Start fee and record one hundred heartbeats without a Start.
 //  2. Persist and reload the accounting book.
-//  3. Verify diff assignments remain visible while signed assignments and all inference and service fees stay zero.
+//  3. Verify diff assignments remain visible while signed assignments and inference fees stay zero.
 func TestInferenceAccounting_ServiceOnlyEscrowHasNoInferenceFees(t *testing.T) {
 	book := newTestBook(t, 1)
 	require.NoError(t, book.ObserveCharging(testEscrow, 7, 0))
@@ -81,5 +79,4 @@ func TestInferenceAccounting_ServiceOnlyEscrowHasNoInferenceFees(t *testing.T) {
 	require.Equal(t, uint64(100), record.Assigned)
 	require.Zero(t, record.AssignedInferences)
 	require.Zero(t, record.InferenceFee)
-	require.Zero(t, record.ServiceFee)
 }
