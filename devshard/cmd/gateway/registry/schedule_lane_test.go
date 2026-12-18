@@ -370,7 +370,7 @@ func TestARehydratedSessionsStartedRecordIsFlushedBeforeFinalize(t *testing.T) {
 func TestAVoteWaitsWhileItsSessionIsNotPublished(t *testing.T) {
 	registry := New(Deps{Now: fixedClock(), DriveEvery: time.Second})
 	execution := registry.ExecutionRun("not-published", 7, nil)
-	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false)
+	refusal := registry.RefusalRun("not-published", 7, []byte("prompt"), false, nil)
 
 	for _, run := range []func(context.Context) timeouts.Result{execution, refusal} {
 		result := run(context.Background())
@@ -424,7 +424,7 @@ func TestARefusalChainsAProofCloseSuccessorWhenRoundsCollectNoVotes(t *testing.T
 	require.NoError(t, err)
 	require.Less(t, schedule.FloorMs(longResponseEscrowID), proofMark, "the floor is still below the proof-close mark")
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, nil)
 	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome, "the ladder retries while failures accumulate")
@@ -455,7 +455,7 @@ func TestARefusalGivesUpWhenTheFloorIsAlreadyAtTheProofCloseMark(t *testing.T) {
 	require.NoError(t, err)
 	schedule.FloorMoved(longResponseEscrowID, proofMark)
 
-	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false)
+	run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), false, nil)
 	for range voteRoundLimit - 1 {
 		result := run(context.Background())
 		require.Equal(t, timeouts.Retry, result.Outcome)
