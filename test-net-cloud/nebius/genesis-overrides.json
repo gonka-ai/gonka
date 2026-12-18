@@ -297,19 +297,14 @@
       },
       "devshard_approved_versions": [
         {
-          "name": "v4.1",
-          "binary": "https://github.com/gonka-ai/gonka/releases/download/release%2Fdevshard%2Fv4.1.0/devshardd.zip",
-          "sha256": "69e58e6b6c124fc218d3ed1e38d7853c0a8ce20df660d348fc28ccd249a1ccf1"
-        },
-        {
-          "name": "v4.2",
-          "binary": "https://github.com/gonka-ai/gonka/releases/download/devshard%2Fv4.2.0/devshardd.zip",
-          "sha256": "068599a524d4f456b36c6a208aad05d962b6751752fc0cab5991b24cf5429625"
-        },
-        {
           "name": "v6",
           "binary": "https://github.com/gonka-ai/gonka/releases/download/devshard%2Fv6.0.0/devshardd.zip",
           "sha256": "531eb433392a56d009c14c63a74070cac410110f4c761437614af1a4360722e2"
+        },
+        {
+          "name": "v6.1",
+          "binary": "https://github.com/gonka-ai/gonka/releases/download/devshard%2Fv6.1.0/devshardd.zip",
+          "sha256": "d1bf9646d4dd2cec696eafd769adbe74de4e1a67da05dd9023a163004efeab4f"
         }
       ],
       "model_list": [
