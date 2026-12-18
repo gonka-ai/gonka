@@ -40,7 +40,7 @@ import (
 type Postgres struct {
 	pool              *pgxpool.Pool
 	connectionGuard   *postgresConnectionGuard
-	peerSessionSecret []byte // private, immutable after startup; never part of storage proof/diagnostics
+	peerSessionSecret []byte // guarded by mu, cleared on close, excluded from proofs and diagnostics
 
 	mu          sync.RWMutex
 	knownEpochs map[uint64]struct{}
@@ -720,6 +720,8 @@ func (s *Postgres) insertMissingSessionIndex(ctx context.Context, escrows []stri
 // releases the pool. Subsequent calls return immediately.
 func (s *Postgres) Close() error {
 	s.mu.Lock()
+	clear(s.peerSessionSecret)
+	s.peerSessionSecret = nil
 	indexCancel := s.indexCancel
 	healthCancel := s.healthStop
 	healthDone := s.healthDone

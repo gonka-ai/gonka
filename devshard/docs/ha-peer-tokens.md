@@ -6,6 +6,11 @@ database secret, the host account address, the protocol version and the key
 ID. Each replica keeps its own warm signing key. Sharing the token key gives
 no replica the right to sign for another replica.
 
+The local `dev` and E2E `testapp` builds use the same token rules as v7.
+Each tag has its own token key. Without a configured account address the
+host uses the signer address, so replicas with different warm keys must
+provide their shared cold address.
+
 Use the same cold host identity, protocol version and Postgres database on
 each replica. Protect access to the database and backups as you would a token
 signing key. Migration 22 adds the singleton table devshard_peer_rpc_secret.

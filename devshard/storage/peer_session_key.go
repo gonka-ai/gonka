@@ -46,6 +46,8 @@ func loadPeerSessionSecret(ctx context.Context, pool *pgxpool.Pool) ([]byte, err
 }
 
 func (s *Postgres) PeerSessionKey(host, version string, keyID byte) ([]byte, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	key, err := signing.DerivePeerSessionKeyFromSecret(s.peerSessionSecret, host, version, keyID)
 	return key, true, err
 }

@@ -57,7 +57,12 @@ func TestPostgresPeerSessionSecretSurvivesReplicasAndRestart(t *testing.T) {
 	require.True(t, available)
 	require.Equal(t, key, got)
 	got[0] ^= 1
+	secret := second.peerSessionSecret
 	require.NoError(t, second.Close())
+	require.Equal(t, make([]byte, 32), secret)
+	_, available, err = SharedPeerSessionKey(second, "cold-host", "v7", 1)
+	require.True(t, available)
+	require.Error(t, err)
 	third, err := NewPostgres(context.Background())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = third.Close() })

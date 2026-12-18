@@ -24,6 +24,7 @@ import (
 	"common/utils"
 	validationpkg "common/validation"
 
+	"github.com/productscience/inference/devshardversion"
 	"github.com/productscience/inference/x/inference/calculations"
 	inferenceTypes "github.com/productscience/inference/x/inference/types"
 
@@ -1564,15 +1565,11 @@ func (m *HostManager) Register(g *echo.Group) {
 	devshardserver.RegisterLazySessionRoutes(g, m, m, m, opts...)
 }
 
-// HA tokens are shared starting with v7, including versioned builds like v7.1.
+// Local and E2E builds exercise the same peer authentication as v7.
+// This exception does not change the consensus rules for named versions.
 func usesSharedPeerKey(version string) bool {
 	version = strings.TrimSpace(version)
-	if len(version) > 0 && (version[0] == 'v' || version[0] == 'V') {
-		version = version[1:]
-	}
-	suffix := strings.TrimLeft(version, "0123456789")
-	major, err := strconv.ParseUint(version[:len(version)-len(suffix)], 10, 32)
-	return err == nil && major >= 7
+	return version == "dev" || version == "testapp" || devshardversion.IsV7OrLater(version)
 }
 
 func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
