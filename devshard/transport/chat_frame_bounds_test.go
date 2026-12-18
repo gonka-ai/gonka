@@ -45,11 +45,6 @@ func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
 	past.Frame(sig, uint64(DefaultMaxSSEStreamBytes)+1, 0, testChunkTime, []uint64{0})
 	require.NotEmpty(t, past.Check().Invalid)
 	require.Empty(t, past.pending)
-
-	ahead := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
-	ahead.Frame(sig, uint64(maxChatFrameStreamLookahead)+1, 0, testChunkTime, []uint64{0})
-	require.NotEmpty(t, ahead.Check().Invalid)
-	require.Empty(t, ahead.pending)
 }
 
 func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {

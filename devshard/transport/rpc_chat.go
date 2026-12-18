@@ -249,10 +249,6 @@ const (
 	// maxEmptyChatFrames caps Chat frames with an empty chunk across the
 	// whole stream. A later decompressed byte does not reset it.
 	maxEmptyChatFrames = 64
-	// chatFrameReadAhead is the compressed read buffer. It stays at the
-	// bufio minimum so the next Chat frame is not received until the
-	// current chunk has been consumed and its event counts can settle.
-	chatFrameReadAhead = 16
 	// chatCompressedSlackBytes allows gzip header and framing overhead above
 	// the decoded stream size limit.
 	chatCompressedSlackBytes int64 = 1 << 20
@@ -319,7 +315,7 @@ func (c *RPCClient) parseChatStream(ctx context.Context, inferenceID uint64, str
 		maxCompressedBytes: c.maxSSEStreamBytes() + chatCompressedSlackBytes,
 		decompressed:       &cr.n,
 	}
-	br := bufio.NewReaderSize(r, chatFrameReadAhead)
+	br := bufio.NewReader(r)
 	if _, err := br.Peek(1); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, ErrSSEStreamTruncated

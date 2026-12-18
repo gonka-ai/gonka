@@ -3047,3 +3047,94 @@ func TestChatFrameSink_NonContentFlushesBeforeEventWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, v.Check().Invalid)
 }
+
+// replaySignedChatFrames feeds sink frames through the gateway read path.
+func replaySignedChatFrames(t *testing.T, frames []sentFrame, allow func(string) bool) host.ChatFrameCheck {
+	t.Helper()
+	srv := startScriptChatServer(t, func(_ context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+		for _, frame := range frames {
+			if err := stream.Send(&rpcpb.ChatFrame{
+				Chunk:            frame.chunk,
+				Sig:              frame.sig,
+				StreamBytes:      frame.streamBytes,
+				TokenCount:       frame.tokenCount,
+				TimestampUnixMs:  frame.timestamp,
+				EventTokenCounts: frame.chunkTokenCounts,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
+	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
+	require.NoError(t, err)
+	defer cs.Close()
+	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allow)
+	rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
+	_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
+	require.NoError(t, err)
+	return v.Check()
+}
+
+func TestChatFrameSink_LargeFrameStillVerifies(t *testing.T) {
+	// Test flow:
+	// 1. Sign one 1.5 MiB answer and [DONE]. Frame records the signature before that chunk is decompressed.
+	// 2. Sign one content token, then enough empty deltas to pass 16,384 events, then a second token and [DONE].
+	// 3. Replay both through parseChatStream and assert the verifier accepts them.
+	t.Run("non-streaming answer", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 61}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+		pad := strings.Repeat("y", 3<<19)
+		body := fmt.Sprintf("data: {\"choices\":[{\"message\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", pad)
+		_, err := sink.Write([]byte(body))
+		require.NoError(t, err)
+		require.NoError(t, sink.FlushErr())
+		require.NoError(t, sink.Close())
+
+		var cursor uint64
+		for _, frame := range frames {
+			if len(frame.sig) > 0 && frame.streamBytes > cursor {
+				cursor = frame.streamBytes
+			}
+		}
+		require.Greater(t, cursor, uint64(maxChatFrameNewlineFreeScan))
+
+		check := replaySignedChatFrames(t, frames, func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.NotZero(t, check.Signed)
+		require.Equal(t, uint64(1), check.ContentTokens)
+	})
+
+	t.Run("empty deltas behind a held token", func(t *testing.T) {
+		key := testutil.MustGenerateKey(t)
+		var frames []sentFrame
+		sink := newRecordingSink(&frames)
+		sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 61}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
+		require.NoError(t, relaySSELines(vllmTokenEvent(1, "a"), sink))
+		empty := strings.Replace(vllmTokenEvent(2, "b"), `"content":"b"`, `"content":""`, 1)
+		for range maxEventsPerSig {
+			require.NoError(t, relaySSELines(empty, sink))
+		}
+		require.NoError(t, relaySSELines(vllmTokenEvent(3, "c"), sink))
+		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+		require.NoError(t, sink.Close())
+
+		var cursor uint64
+		for _, frame := range frames {
+			if len(frame.sig) > 0 && frame.streamBytes > cursor {
+				cursor = frame.streamBytes
+			}
+		}
+		require.Greater(t, cursor, uint64(maxChatFrameNewlineFreeScan))
+
+		check := replaySignedChatFrames(t, frames, func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.NotZero(t, check.Signed)
+		require.Equal(t, uint64(2), check.ContentTokens)
+	})
+}

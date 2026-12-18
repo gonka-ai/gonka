@@ -331,11 +331,6 @@ const (
 	chatFrameSigMinBytesPerSig = 512
 	// maxVerifiedChatFrameSigs bounds total verified signatures per stream.
 	maxVerifiedChatFrameSigs = 4096
-	// maxChatFrameStreamLookahead is how far a signature cursor may sit ahead
-	// of bytes already written. The frame is recorded before its gzip member
-	// is decompressed, and one member can hold a finished event up to the
-	// scan cap.
-	maxChatFrameStreamLookahead = maxChatFrameNewlineFreeScan
 )
 
 func (v *ChatFrameVerifier) pendingEventCounts() int {
@@ -409,10 +404,6 @@ func (v *ChatFrameVerifier) Frame(sig []byte, streamBytes, tokenCount uint64, ti
 		}
 		if streamBytes > uint64(DefaultMaxSSEStreamBytes) {
 			v.fail("frame %d: its signature covers %d bytes, past the stream limit", v.check.Frames, streamBytes)
-			return
-		}
-		if streamBytes > v.streamBytes+maxChatFrameStreamLookahead {
-			v.fail("frame %d: its signature covers %d bytes, ahead of the %d read", v.check.Frames, streamBytes, v.streamBytes)
 			return
 		}
 		if v.pendingEventCounts()+len(eventTokenCounts) > maxEventsPerSig {
