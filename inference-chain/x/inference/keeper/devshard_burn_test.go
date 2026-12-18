@@ -3,6 +3,7 @@ package keeper_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"cosmossdk.io/collections"
@@ -171,4 +172,76 @@ func TestDevshardPruningBlockedRecipient(t *testing.T) {
 	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant.String(), 1)
 	require.NoError(t, err)
 	require.Equal(t, blocked, recipient)
+}
+
+func TestDevshardPruningCorruptEscrow(t *testing.T) {
+	k, _, ctx, mocks := setupDevshardEscrowTest(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	require.NoError(t, k.SetRawDevshardEscrowForTest(ctx, 1, []byte{0xff}))
+	key := collections.Join(uint64(1), uint64(1))
+	require.NoError(t, k.DevshardEscrowsByEpoch.Set(ctx, key, collections.NoValue{}))
+	escrow := types.DevshardEscrow{EpochIndex: 1, Amount: 10, Slots: makeDevshardAddrs(1, 1)}
+	_, err := k.StoreDevshardEscrow(ctx, &escrow, 2)
+	require.NoError(t, err)
+	coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 10))
+	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), coins, "devshard_escrow_unsettled_distribution")
+	require.NoError(t, pruneDevshard(k, ctx, 4))
+	require.NoError(t, pruneDevshard(k, ctx, 5))
+	_, found := k.GetDevshardEscrow(ctx, 2)
+	require.False(t, found)
+	exists, err := k.DevshardEscrows.Has(ctx, 1)
+	require.NoError(t, err)
+	require.True(t, exists)
+	indexed, err := k.DevshardEscrowsByEpoch.Has(ctx, key)
+	require.NoError(t, err)
+	require.False(t, indexed)
+}
+
+func TestDevshardBurnPruning(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rate      uint32
+		burn, net int64
+	}{
+		{"rounds down to zero", 1, 0, 5},
+		{"partial", 5000, 4, 3},
+		{"full", 10000, 10, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, _, ctx, mocks := setupDevshardEscrowTest(t)
+			require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+			escrow := types.DevshardEscrow{EpochIndex: 1, Amount: 11, Slots: makeDevshardAddrs(1, 2)}
+			_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
+			require.NoError(t, err)
+			bank := mocks.BankKeeper.EXPECT()
+			if tc.burn > 0 {
+				module := authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)
+				mocks.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(module)
+				bank.BurnCoins(gomock.Any(), types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, tc.burn)), "devshard_work_coins")
+			}
+			if tc.net > 0 {
+				coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, tc.net))
+				for _, slot := range escrow.Slots {
+					addr, err := sdk.AccAddressFromBech32(slot)
+					require.NoError(t, err)
+					bank.SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, addr, coins, "devshard_escrow_unsettled_distribution")
+				}
+			}
+			params := types.Params{TokenomicsParams: &types.TokenomicsParams{WorkCoinsBurnRateBps: tc.rate}}
+			require.NoError(t, k.GetDevshardPruner(params).Prune(ctx, k, 3))
+			_, found := k.GetDevshardEscrow(ctx, 1)
+			require.False(t, found)
+			data, _ := k.GetTokenomicsData(ctx)
+			require.Equal(t, uint64(tc.burn), data.TotalBurned)
+		})
+	}
+}
+
+func TestWorkCoinsBurnTotalOverflow(t *testing.T) {
+	k, _, ctx, _ := setupDevshardEscrowTest(t)
+	require.NoError(t, k.SetTokenomicsData(ctx, types.TokenomicsData{TotalBurned: math.MaxUint64}))
+	require.Error(t, k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: 1}))
+	data, found := k.GetTokenomicsData(ctx)
+	require.True(t, found)
+	require.Equal(t, uint64(math.MaxUint64), data.TotalBurned)
 }

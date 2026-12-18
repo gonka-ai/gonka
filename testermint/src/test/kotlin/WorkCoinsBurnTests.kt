@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 class WorkCoinsBurnTests : DevshardVersiondTestBase() {
     private data class Supply(val amount: Balance)
 
-    private data class Snapshot(val height: Long, val supply: Long, val burned: Long)
+    private data class Snapshot(val height: Long, val supply: Long, val burned: Long, val fees: Long)
 
     private fun LocalInferencePair.snapshot(): Snapshot {
         val height = getCurrentBlockHeight()
@@ -18,7 +18,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         val totals = node.execAndParse<ApplicationCLI.TokenomicsWrapper>(
             listOf("query", "inference", "show-tokenomics-data") + at
         )
-        return Snapshot(height, supply.amount.amount, totals.tokenomicsData.totalBurned)
+        return Snapshot(height, supply.amount.amount, totals.tokenomicsData.totalBurned, totals.tokenomicsData.totalFees)
     }
 
     private fun LocalInferencePair.assertBurn(before: Snapshot, expected: Long) {
@@ -88,10 +88,10 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
 
         val amount = 7_000_000_000L
         assertThat(genesis.getParams().tokenomicsParams.workCoinsBurnRateBps).isZero()
-        for (rate in listOf(0, 1000)) {
+        fun checkSettlement(rate: Int, nextEpoch: Boolean) {
             if (rate != 0) setRate(rate)
             val user = genesis.createFundedDevshardUser("burn-$rate")
-            genesis.waitForNextInferenceWindow()
+            if (nextEpoch) genesis.waitForNextInferenceWindow() else genesis.waitForStage(EpochStage.CLAIM_REWARDS, 3)
             val id = genesis.createDevshardEscrowForUser(amount, user.keyName, modelId = devshardEscrowModel)
             val escrow = genesis.node.queryDevshardEscrow(id).escrow!!
             val handle = genesis.startDevshardProxy(
@@ -101,18 +101,37 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
                 genesis.waitForDevshardProxyWarmup(handle.proxyUrl)
                 assertThat(genesis.sendChatCompletion(handle.proxyUrl, defaultModel, "burn test")).isNotEmpty()
                 val before = genesis.snapshot()
-                val result = if (rate == 0) {
+                val result = if (!nextEpoch) {
                     genesis.assertDevshardSettlement(handle, id, user, amount).parsed
                 } else {
                     genesis.settleNextEpoch(handle, user, escrow, rate)
                 }
-                val expected = result.payments(escrow.slots).values.sumOf { it * rate / 10_000 }
+                val gross = result.payments(escrow.slots)
+                val expected = gross.values.sumOf { it * rate / 10_000 }
                 if (rate > 0) assertThat(expected).isPositive()
                 genesis.assertBurn(before, expected)
+                if (!nextEpoch) {
+                    assertThat(genesis.getEpochData().latestEpoch.index).isEqualTo(escrow.epochIndex.toLong())
+                    val prior = genesis.node.getRawParticipants(before.height).participant.associateBy { it.index }
+                    val current = genesis.node.getRawParticipants().participant.associateBy { it.index }
+                    for ((host, payment) in gross) {
+                        val credit = current.getValue(host).coinBalance - prior.getValue(host).coinBalance
+                        assertThat(credit).isEqualTo(payment - payment * rate / 10_000)
+                    }
+                    val net = gross.values.sum() - expected
+                    genesis.waitForStage(EpochStage.CLAIM_REWARDS)
+                    genesis.waitForBlock(10) {
+                        it.node.getTokenomics().tokenomicsData.totalFees - before.fees == net
+                    }
+                }
             } finally {
                 genesis.stopDevshardProxy(id)
             }
         }
+
+        checkSettlement(0, nextEpoch = false)
+        checkSettlement(1000, nextEpoch = true)
+        checkSettlement(2000, nextEpoch = false)
 
         setRate(10_000)
         val user = genesis.createFundedDevshardUser("burn-prune")

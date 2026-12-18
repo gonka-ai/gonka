@@ -19,4 +19,6 @@ net payment = gross payment - burn amount
 
 The chain burns the sum of the burn amounts once per escrow. It then credits each participant's balance or pays the net amount directly to the recipient.
 
+For direct payments, if the bank blocks the selected recipient, the chain pays the participant's own address. This rule also applies at a burn rate of 0%.
+
 The burn does not change the developer's refund.

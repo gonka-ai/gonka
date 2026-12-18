@@ -52,20 +52,24 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 }
 
 func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[uint64, uint64], rateBps uint32) error {
+	// Discard cached changes and retain the escrow for recovery.
+	keepEscrow := func(err error) error {
+		k.LogError("DevShard escrow pruning failed", types.Pruning, "escrow_id", key.K2(), "error", err)
+		return k.DevshardEscrowsByEpoch.Remove(ctx, key)
+	}
+
 	cache, commit := sdk.UnwrapSDKContext(ctx).CacheContext()
 	escrow, err := k.DevshardEscrows.Get(cache, key.K2())
 	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
+		return keepEscrow(err)
 	}
 	if err == nil && !escrow.Settled {
 		if err := k.distributeUnsettledEscrow(cache, escrow, rateBps); err != nil {
-			// Discard all payments and keep the unpaid escrow for recovery.
-			k.LogError("DevShard escrow payment failed", types.Pruning, "escrow_id", key.K2(), "error", err)
-			return k.DevshardEscrowsByEpoch.Remove(ctx, key)
+			return keepEscrow(err)
 		}
 	}
 	if err := k.DevshardEscrows.Remove(cache, key.K2()); err != nil {
-		return err
+		return keepEscrow(err)
 	}
 	if err := k.DevshardEscrowsByEpoch.Remove(cache, key); err != nil {
 		return err

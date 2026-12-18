@@ -10,11 +10,14 @@ finds a counterexample, returns an unknown result or skips a check.
 - `verification.smt2` checks rounding, integer bounds and conservation.
 - `devshard.smt2` checks allocation and at most one distribution per escrow.
 
+Only `extract.go` reads the Go implementation. The two SMT files check hand-written
+models. They do not prove that the Go code implements those models.
+
 The checks assume the Go contracts for unsigned arithmetic, `math/bits` and
 map iteration. The escrow model assumes unique IDs, serial execution and
-atomic commits. If payment fails during pruning, the chain discards the burn
-and transfers. It retains the unpaid escrow and removes its pruning index
-entry. Recovery requires a separate repair.
+atomic commits. If the chain cannot read, pay or remove an escrow during
+pruning, it discards the burn and transfers. It retains the escrow and
+removes its pruning index entry. Recovery requires a separate repair.
 
 The extractor supports only the current calculation. Review its translation
 after changes to the function. The models do not verify the SDK, bank state,
