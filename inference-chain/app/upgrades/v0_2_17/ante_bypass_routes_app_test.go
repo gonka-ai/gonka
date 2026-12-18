@@ -4,8 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"cosmossdk.io/log"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
+	"cosmossdk.io/log/v2"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -16,7 +15,8 @@ import (
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
-	icahosttypes "github.com/cosmos/ibc-go/v8/modules/apps/27-interchain-accounts/host/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	icahosttypes "github.com/cosmos/ibc-go/v11/modules/apps/27-interchain-accounts/host/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/app"
@@ -62,7 +62,7 @@ func newRoutesTestApp(t *testing.T) (*app.App, sdk.Context) {
 	appOptions[server.FlagInvCheckPeriod] = uint(0)
 
 	testApp, err := app.New(
-		log.NewNopLogger(), dbm.NewMemDB(), nil, true, appOptions, []wasmkeeper.Option(nil),
+		log.NewNopLogger(), dbm.NewMemDB(), true, appOptions, []wasmkeeper.Option(nil),
 		baseapp.SetChainID(routesTestChainID),
 	)
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestRestrictICAHostMessages_WritesHostParams(t *testing.T) {
 	// Mainnet state before the upgrade.
 	testApp.ICAHostKeeper.SetParams(ctx, icahosttypes.NewParams(true, []string{"*"}))
 
-	require.NoError(t, v0_2_17.RestrictICAHostMessages(ctx, &testApp.ICAHostKeeper))
+	require.NoError(t, v0_2_17.RestrictICAHostMessages(ctx, testApp.ICAHostKeeper))
 
 	after := testApp.ICAHostKeeper.GetParams(ctx)
 	require.True(t, after.HostEnabled)
@@ -175,7 +175,12 @@ func TestRegisteredHandler_RunsWithAppKeepers(t *testing.T) {
 	blsParams.MaxDealerAttemptsPerEpoch = 0
 	require.NoError(t, testApp.BlsKeeper.SetParams(ctx, blsParams))
 	// Every module is at its current version, so no module migration runs.
-	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, testApp.ModuleManager.GetVersionMap()))
+	// capability is in the stored map, as on mainnet, though this binary no
+	// longer registers the module: without the entry the handler reads the
+	// module from the manager, which SDK v0.55 does not have.
+	versions := testApp.ModuleManager.GetVersionMap()
+	versions["capability"] = 1
+	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, versions))
 
 	require.NoError(t, testApp.UpgradeKeeper.ApplyUpgrade(ctx, upgradetypes.Plan{
 		Name: v0_2_17.UpgradeName, Height: ctx.BlockHeight(),
