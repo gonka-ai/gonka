@@ -70,6 +70,26 @@ func TestRefusalProofWindowClosedAcceptsWithoutExecutorCall(t *testing.T) {
 	require.Zero(t, peer.calls.Load())
 }
 
+func TestRefusalProofWindowClosedRejectsUnbindableFirstPage(t *testing.T) {
+	st := progressState(2)
+	diffs := progressDiffs(2, bytes.Repeat([]byte{1}, 32))
+	diffs[0].Txs = nil
+	peer := &heldPeer{}
+	ev := proofWindowEvidence{dueEvidence: dueEvidence{inner: newEvidenceGroup(t).sm}, closed: true}
+	accept, err := VerifyRefusedProgress(context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
+		peer, nil, ev, peer, &progressJournal{diffs: diffs}, 50*time.Millisecond, 200*time.Millisecond, progressUnreachable)
+	require.NoError(t, err)
+	require.False(t, accept)
+	require.Zero(t, peer.calls.Load())
+
+	st.HostStats = map[uint32]*types.HostStats{st.Inferences[1].ExecutorSlot: {Finished: 1, Cost: 10}}
+	accept, err = VerifyRefusedProgress(context.Background(), st, 1, st.Inferences[1], testPayload(), nil,
+		peer, nil, ev, peer, &progressJournal{diffs: diffs}, 50*time.Millisecond, 200*time.Millisecond, progressUnreachable)
+	require.NoError(t, err)
+	require.True(t, accept)
+	require.Zero(t, peer.calls.Load())
+}
+
 // A receipt the verifier already holds still rejects past the window.
 func TestRefusalProofWindowClosedStillRejectsOnHeldReceipt(t *testing.T) {
 	g := newEvidenceGroup(t)
