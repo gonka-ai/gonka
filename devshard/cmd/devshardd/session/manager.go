@@ -1556,8 +1556,23 @@ func (m *HostManager) Register(g *echo.Group) {
 			rpcserver.WithGossipService(rpcserver.NewGossipHandler(lookup)),
 			rpcserver.WithPayloadService(payloads),
 		))
+	} else if usesSharedPeerKey(m.boundVersion) {
+		// A v7 child must restart after its shared key becomes available rather
+		// than advertise readiness forever without any mounted peer RPC routes.
+		panic("devshard: v7 peer RPC authentication unavailable; refusing startup")
 	}
 	devshardserver.RegisterLazySessionRoutes(g, m, m, m, opts...)
+}
+
+// HA tokens are shared starting with v7, including versioned builds like v7.1.
+func usesSharedPeerKey(version string) bool {
+	version = strings.TrimSpace(version)
+	if len(version) > 0 && (version[0] == 'v' || version[0] == 'V') {
+		version = version[1:]
+	}
+	suffix := strings.TrimLeft(version, "0123456789")
+	major, err := strconv.ParseUint(version[:len(version)-len(suffix)], 10, 32)
+	return err == nil && major >= 7
 }
 
 func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
@@ -1575,7 +1590,16 @@ func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
 			return
 		}
 		version := strings.TrimSpace(m.boundVersion)
-		sessionKey, err := m.signer.DerivePeerSessionKey(hostAddr, version, rpcserver.SessionKeyID)
+		var sessionKey []byte
+		var err error
+		shared := false
+		if usesSharedPeerKey(version) {
+			sessionKey, shared, err = storage.SharedPeerSessionKey(m.store, hostAddr, version, rpcserver.SessionKeyID)
+		}
+		if err == nil && !shared {
+			// Legacy protocols and non-HA stores retain their existing key.
+			sessionKey, err = m.signer.DerivePeerSessionKey(hostAddr, version, rpcserver.SessionKeyID)
+		}
 		if err != nil {
 			slog.Error("devshardd: peer session key", "err", err)
 			return
