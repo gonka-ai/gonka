@@ -28,6 +28,8 @@ const (
 	cacheRefusedRaceFailed  = "race_failed"
 	cacheRefusedNoEscrow    = "no_escrow"
 	cacheRefusedInvalidated = "invalidated"
+
+	cacheRefusedUnconfirmedRejection = "unconfirmed_rejection"
 )
 
 const cacheResultStored = "stored"

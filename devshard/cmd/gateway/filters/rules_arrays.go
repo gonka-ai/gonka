@@ -3,6 +3,7 @@ package filters
 import (
 	"strconv"
 	"strings"
+	"unicode"
 
 	"devshard"
 )
@@ -69,7 +70,7 @@ func dropBlankStringListElements() RuleFunc {
 				cleaned = append(cleaned, item)
 				continue
 			}
-			if strings.TrimSpace(value) != "" {
+			if strings.IndexFunc(value, isNotPythonSpace) >= 0 {
 				cleaned = append(cleaned, value)
 			}
 		}
@@ -80,6 +81,10 @@ func dropBlankStringListElements() RuleFunc {
 		ctx.Document.Set(ctx.Param, cleaned)
 		return nil
 	}
+}
+
+func isNotPythonSpace(r rune) bool {
+	return !unicode.IsSpace(r) && (r < 0x1c || r > 0x1f)
 }
 
 // requireTokenIDKeys rejects the lexicographically first key that is not a non-negative token id (vLLM #16529).

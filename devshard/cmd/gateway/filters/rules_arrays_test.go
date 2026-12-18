@@ -114,6 +114,11 @@ func TestArraysDropBlankStringListElements(t *testing.T) {
 		{"blank entries dropped, survivor kept", `{"bad_words":["","   ","keep"]}`, false, []any{"keep"}},
 		{"all blank drops the field", `{"bad_words":["","\t","\n"]}`, true, nil},
 		{"non-string entries pass through unchanged", `{"bad_words":[42,""]}`, false, []any{json.Number("42")}},
+		{"file separator only dropped", `{"bad_words":["\u001c"]}`, true, nil},
+		{"each of x1c to x1f only dropped", `{"bad_words":["\u001c","\u001d","\u001e","\u001f","keep"]}`, false, []any{"keep"}},
+		{"mixed python whitespace dropped", `{"bad_words":[" \u001f\t\u0085\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\u000b\f\r\u001c","keep"]}`, false, []any{"keep"}},
+		{"separator around a word kept untouched", `{"bad_words":["\u001cword\u001f"]}`, false, []any{"\x1cword\x1f"}},
+		{"zero width space is not whitespace", `{"bad_words":["\u200b"]}`, false, []any{"\u200b"}},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
