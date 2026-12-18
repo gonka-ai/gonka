@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"devshard/testenv/config"
+	"devshard/testenv/mockopenai"
 )
 
 // invariantRun owns the pollers that feed the end-of-run invariants.
@@ -41,7 +42,7 @@ func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File,
 		return nil, err
 	}
 	out := func(name string) string { return filepath.Join(opts.OutputDir, name) }
-	if r.accounting, err = startJSONLPoller(ctx, out("accounting-snapshots.jsonl"), "baseline", atTimes(accountingBoundaries(started, planned, r.settings.Grace)), collectAccounting(statsURL)); err != nil {
+	if r.accounting, err = startJSONLPoller(ctx, out("accounting-snapshots.jsonl"), "baseline", atTimes(accountingBoundaries(started, planned, r.settings.Grace, scenario.Duration())), collectAccounting(statsURL)); err != nil {
 		return nil, err
 	}
 	if r.pending, err = startJSONLPoller(ctx, out("pending.jsonl"), "start", everyInterval(pendingPollEvery), collectPending(gatewayURL, apiKey, func(escrowID string, inferences map[string]DebugInference) {
@@ -59,6 +60,20 @@ func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File,
 	bound := boundHosts(scenario)
 	if r.dapiHosts, err = startJSONLPoller(ctx, out("dapi-host-stats.jsonl"), "start", everyInterval(dapiHostsPollEvery), func(ctx context.Context, label string) []DapiHostSample {
 		samples := collectDapi(ctx, label)
+		if hasPoCWindows(scenario.TimelineEvents()) {
+			for i := range samples {
+				samples[i].MLNodes = map[string]mockopenai.Stats{}
+				samples[i].MLErrors = map[string]string{}
+				for node, url := range newHTTPMockControl(cfg).mlURLs {
+					var stats mockopenai.Stats
+					if err := getJSON(ctx, url+"/testenv/stats", "", &stats); err != nil {
+						samples[i].MLErrors[node] = err.Error()
+					} else {
+						samples[i].MLNodes[node] = stats
+					}
+				}
+			}
+		}
 		r.warnBinding(samples, warmup, bound)
 		return samples
 	}); err != nil {
@@ -69,14 +84,14 @@ func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File,
 }
 
 // stop ends all pollers with a final sample each; it is idempotent.
-func (r *invariantRun) stop() {
+func (r *invariantRun) stop(finalContexts ...context.Context) {
 	if r == nil {
 		return
 	}
-	r.accounting.stop("final")
-	r.pending.stop("final")
-	r.hostStats.stop("final")
-	r.dapiHosts.stop("final")
+	r.accounting.stop("final", finalContexts...)
+	r.pending.stop("final", finalContexts...)
+	r.hostStats.stop("final", finalContexts...)
+	r.dapiHosts.stop("final", finalContexts...)
 }
 
 // warnBinding logs once, loudly, at the first sample after warm-up when the
@@ -119,7 +134,7 @@ func (r *invariantRun) settlePending(ctx context.Context) time.Time {
 // from the stack and from compose-pre-drain.log at logPath.
 func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []string, logPath string) invariantEndState {
 	settleFrom := r.settlePending(ctx)
-	r.stop()
+	r.stop(ctx)
 	end := invariantEndState{PendingSettleFrom: settleFrom, SettlementDisabled: settlementDisabledModels(r.scenario, rotationModels), DidNotCompress: -1}
 	if ticks, err := readReconcileTicks(logPath); err != nil {
 		log.Printf("loadtest: invariants read versiond reconcile ticks: %v", err)
