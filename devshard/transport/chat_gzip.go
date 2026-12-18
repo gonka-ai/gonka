@@ -850,7 +850,12 @@ func (s *ChatFrameSink) chunkTarget() int {
 func (s *ChatFrameSink) flushChunk(force bool) error {
 	s.holdDue = time.Time{}
 	if s.pending == 0 {
-		s.openTokens = 0
+		// The bytes already left (a spill). Still count the chunk, or the
+		// next token is treated as the first of the stream again.
+		if s.openTokens > 0 {
+			s.chunksSent++
+			s.openTokens = 0
+		}
 		return nil
 	}
 	s.chunksSent++
@@ -904,7 +909,7 @@ func (s *ChatFrameSink) onChunkHoldExpired() {
 		return
 	}
 	s.holdDue = time.Time{}
-	if s.openTokens > 0 && s.pending > 0 {
+	if s.openTokens > 0 {
 		_ = s.flushChunk(false)
 	}
 }

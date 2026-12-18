@@ -421,6 +421,135 @@ func TestChatFrameSink_UnfilledJoinFlushesAtMaxHold(t *testing.T) {
 	require.Greater(t, check.Signed, uint64(0))
 }
 
+// driveUnfilledJoin is the UnfilledJoin stream: a receipt, one token held
+// until the next, a 15s flush of the short Join chunk, then [DONE].
+func driveUnfilledJoin(t *testing.T) (*signing.Secp256k1Signer, []scheduleFrame) {
+	t.Helper()
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
+	require.NotNil(t, hold.fire)
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	return key, frames
+}
+
+func lastSignedIndex(frames []sentFrame) int {
+	for i := len(frames) - 1; i >= 0; i-- {
+		if len(frames[i].sig) > 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+// Test flow: the same 15s flush and [DONE] as UnfilledJoin. A tail signed by
+// another key is not accepted. A tail whose signed per-event counts swap a 0
+// and a 1, keeping the sum, still verifies and is a count mismatch.
+func TestChatFrameSink_TimedFlushCatchesADishonestTail(t *testing.T) {
+	t.Run("another key", func(t *testing.T) {
+		key, frames := driveUnfilledJoin(t)
+		sent := sentOnly(frames)
+		_, honest := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, honest.Invalid)
+		require.Greater(t, honest.Signed, uint64(0))
+
+		tail := lastSignedIndex(sent)
+		require.GreaterOrEqual(t, tail, 0)
+		other := testutil.MustGenerateKey(t)
+		full, err := other.Sign([]byte("not the chat-frame preimage"))
+		require.NoError(t, err)
+		foreign, err := signing.CompactSignature(full)
+		require.NoError(t, err)
+		sent[tail].sig = foreign
+
+		_, check := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
+		require.NotEmpty(t, check.Invalid)
+		// The first signature recovers two keys. The tail never picks one, so
+		// Close does not credit that frame — or the earlier one.
+		require.Equal(t, uint64(0), check.Signed)
+	})
+
+	t.Run("swapped event counts", func(t *testing.T) {
+		key, frames := driveUnfilledJoin(t)
+		sent := sentOnly(frames)
+		tail := lastSignedIndex(sent)
+		require.GreaterOrEqual(t, tail, 0)
+		counts := append([]uint64(nil), sent[tail].chunkTokenCounts...)
+		one, zero := -1, -1
+		for i, c := range counts {
+			if c == 1 && one < 0 {
+				one = i
+			}
+			if c == 0 && zero < 0 {
+				zero = i
+			}
+		}
+		require.GreaterOrEqual(t, one, 0)
+		require.GreaterOrEqual(t, zero, 0)
+		counts[one], counts[zero] = counts[zero], counts[one]
+		sent[tail].chunkTokenCounts = counts
+		// The counts are inside the preimage, so the lie is what this key signed.
+		// An untouched signature over the true counts is the other subtest.
+		sent[tail].sig = signFrameCounts(t, key, frames, tail, counts)
+
+		_, check := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
+		require.Empty(t, check.Invalid)
+		require.Greater(t, check.Signed, uint64(0))
+		require.True(t, check.TokenCountMismatch)
+	})
+}
+
+// signFrameCounts re-signs one frame's window with counts, leaving earlier
+// signatures and the cumulative token_count as they were.
+func signFrameCounts(t *testing.T, key *signing.Secp256k1Signer, frames []scheduleFrame, at int, counts []uint64) []byte {
+	t.Helper()
+	full := inflateSent(t, sentOnly(frames[:at+1]))
+	var events [][]byte
+	for rest := []byte(full); len(rest) > 0; {
+		i := indexSSEEventEnd(rest)
+		require.Greater(t, i, 0)
+		events = append(events, append([]byte(nil), rest[:i]...))
+		rest = rest[i:]
+	}
+	prev := types.ChatFrameSeed("escrow-1", 1, testPromptHash)
+	eventIdx := 0
+	var preimage []byte
+	for i, frame := range frames[:at+1] {
+		if len(frame.sig) == 0 {
+			continue
+		}
+		window := frame.chunkTokenCounts
+		if i == at {
+			window = counts
+		}
+		group := make([][]byte, len(window))
+		for j := range window {
+			group[j] = types.ChatFrameEventHash(events[eventIdx])
+			eventIdx++
+		}
+		contentHash := types.ChatFrameCombine(prev, group)
+		var err error
+		preimage, err = chatFramePreimage("escrow-1", 1, contentHash, frame.tokens, window)
+		require.NoError(t, err)
+		prev = contentHash
+	}
+	fullSig, err := key.Sign(preimage)
+	require.NoError(t, err)
+	compact, err := signing.CompactSignature(fullSig)
+	require.NoError(t, err)
+	return compact
+}
+
 // Test flow: a host that fills Join before 15s flushes on Join; the
 // max-hold timer must not force an extra wait or an extra flush, and the
 // stream keeps one timer however many chunks it sends.
@@ -466,6 +595,211 @@ func TestChatFrameSink_StaleHoldDoesNotFlushAYoungerChunk(t *testing.T) {
 
 	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 	require.NoError(t, sink.Close())
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+}
+
+// Test flow: the first content token waits for a second token, and also for
+// the Join max-hold. With no second token it leaves on its own at 15s, and
+// [DONE] signs it.
+func TestChatFrameSink_FirstTokenFlushesAtMaxHold(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.Empty(t, contentChunks(t, frames), "the first token waits for a second token or the max-hold")
+	require.NotNil(t, hold.fire)
+
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	chunks := contentChunks(t, frames)
+	require.Len(t, chunks, 1)
+	require.Contains(t, chunks[0].text, contentMarker("t1"))
+	require.NotContains(t, chunks[0].text, "[DONE]")
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	chunks = contentChunks(t, frames)
+	require.NotEmpty(t, chunks[len(chunks)-1].frame.sig)
+	require.Equal(t, uint64(1), chunks[len(chunks)-1].frame.tokens)
+	full := inflateSent(t, sentOnly(frames))
+	require.Contains(t, full, contentMarker("t1"))
+	require.Contains(t, full, "data: [DONE]")
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+}
+
+// Test flow: [DONE] on a chunk that is still inside its 15s leaves immediately
+// and is signed. The timer firing afterwards adds no frame.
+func TestChatFrameSink_DoneFlushesBeforeMaxHold(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
+	require.NotNil(t, hold.fire)
+	before := len(contentChunks(t, frames))
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	chunks := contentChunks(t, frames)
+	require.Len(t, chunks, before+1)
+	require.Contains(t, chunks[before].text, contentMarker("t2"))
+	require.Contains(t, chunks[before].text, "data: [DONE]")
+	require.NotEmpty(t, chunks[before].frame.sig)
+	require.NotEqual(t, "data: [DONE]\n\n", chunks[before].text)
+
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	require.Len(t, contentChunks(t, frames), before+1, "a firing after [DONE] adds no frame")
+
+	require.NoError(t, sink.Close())
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+}
+
+// Test flow: a slow host sends one token per max-hold, five times. Each
+// partial chunk leaves at 15s. SignEvery is 61, so one tail signature covers
+// every token.
+func TestChatFrameSink_RepeatedMaxHoldFlushesStillVerify(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	const rounds = 5
+	for i := 1; i <= rounds; i++ {
+		require.NoError(t, relaySSELines(contentEvent(fmt.Sprintf("t%d", i)), sink))
+		hold.advance(chatFrameChunkMaxHold)
+		hold.fire()
+		chunks := contentChunks(t, frames)
+		require.Len(t, chunks, i)
+		require.Contains(t, chunks[i-1].text, contentMarker(fmt.Sprintf("t%d", i)))
+		require.Empty(t, chunks[i-1].frame.sig, "SignEvery 61 does not sign a five-token prefix")
+	}
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	chunks := contentChunks(t, frames)
+	require.NotEmpty(t, chunks[len(chunks)-1].frame.sig)
+	require.Equal(t, uint64(rounds), chunks[len(chunks)-1].frame.tokens)
+	require.Equal(t, 1, signedCount(sentOnly(frames)))
+
+	full := inflateSent(t, sentOnly(frames))
+	prev := 0
+	for i := 1; i <= rounds; i++ {
+		at := strings.Index(full, contentMarker(fmt.Sprintf("t%d", i)))
+		require.GreaterOrEqual(t, at, prev, "token t%d", i)
+		prev = at
+	}
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.Equal(t, uint64(1), check.Signed)
+}
+
+// Test flow: SignEvery is reached inside an open Join chunk. That chunk
+// leaves signed immediately, rather than sitting for the rest of the 15s.
+// Values below the cadence floor are raised, so the window is 11 tokens.
+func TestChatFrameSink_MaxHoldSignsWhenSignEveryIsDue(t *testing.T) {
+	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 2}))
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: MinChatFrameSignEvery}, key, &frames)
+
+	for i := 1; i <= MinChatFrameSignEvery; i++ {
+		require.NoError(t, relaySSELines(contentEvent(fmt.Sprintf("t%d", i)), sink))
+	}
+	chunks := contentChunks(t, frames)
+	require.GreaterOrEqual(t, len(chunks), 2, "the first token leaves, then SignEvery flushes the open chunk")
+	signed := chunks[len(chunks)-1]
+	require.NotEmpty(t, signed.frame.sig)
+	require.Equal(t, uint64(MinChatFrameSignEvery), signed.frame.tokens)
+	require.Contains(t, signed.text, contentMarker(fmt.Sprintf("t%d", MinChatFrameSignEvery)))
+	require.NotContains(t, signed.text, "[DONE]")
+
+	before := len(chunks)
+	hold.advance(chatFrameChunkMaxHold)
+	if hold.fire != nil {
+		hold.fire()
+	}
+	require.Len(t, contentChunks(t, frames), before, "the max-hold does not add a frame after SignEvery already flushed")
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.GreaterOrEqual(t, check.Signed, uint64(1))
+}
+
+// Test flow: a keepalive written into an open content chunk is not a content
+// token and does not start a new 15s. The chunk leaves on the original deadline.
+func TestChatFrameSink_KeepaliveDoesNotMoveMaxHold(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
+	before := len(contentChunks(t, frames))
+	require.NotNil(t, hold.fire)
+
+	require.NoError(t, relaySSELines(": keep-alive\n\n", sink))
+	require.Len(t, contentChunks(t, frames), before, "a keepalive does not flush the open chunk")
+
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	chunks := contentChunks(t, frames)
+	require.Len(t, chunks, before+1, "the chunk leaves on the deadline armed by the content token")
+	require.Contains(t, chunks[before].text, contentMarker("t2"))
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	chunks = contentChunks(t, frames)
+	require.Equal(t, uint64(2), chunks[len(chunks)-1].frame.tokens, "the keepalive is not a content token")
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+}
+
+// Test flow: the open chunk's bytes have already left as a spill, so pending
+// is 0 when the max-hold fires. That fire still counts the chunk. The next
+// tokens join under Join instead of starting the first-token lookahead again.
+func TestChatFrameSink_MaxHoldAfterSpillDoesNotRestartTheFirstChunk(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.Equal(t, 1, sink.openTokens)
+	require.Greater(t, sink.pending, 0)
+	require.NoError(t, sink.flushGzip(false))
+	require.Zero(t, sink.pending)
+	require.Equal(t, 1, sink.openTokens)
+	require.Zero(t, sink.chunksSent)
+
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	require.Equal(t, 1, sink.chunksSent, "a hold fire with nothing pending still counts the chunk")
+	require.Zero(t, sink.openTokens)
+
+	before := len(contentChunks(t, frames))
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
+	require.Len(t, contentChunks(t, frames), before, "t2 and t3 stay in the Join chunk")
+	// A restarted lookahead would have sent t2 when t3 arrived.
+	require.NotContains(t, inflateSent(t, sentOnly(frames)), contentMarker("t2"))
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	full := inflateSent(t, sentOnly(frames))
+	require.Contains(t, full, contentMarker("t1"))
+	require.Contains(t, full, contentMarker("t2"))
+	require.Contains(t, full, contentMarker("t3"))
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 	require.Empty(t, check.Invalid)
 }
@@ -2332,6 +2666,32 @@ func TestChatFrameEventCountEvidence_ValidateRejectsMalformedOpens(t *testing.T)
 	shortPrev := base
 	shortPrev.PrevContentHash = []byte{1, 2, 3}
 	require.ErrorContains(t, shortPrev.Validate(), "prev content hash")
+}
+
+func TestChatFrameEventCountEvidence_RejectsShortSiblingHash(t *testing.T) {
+	seed := types.ChatFrameSeed("escrow-1", 7, testPromptHash)
+	events := [][]byte{
+		[]byte(contentEvent("a")),
+		[]byte(contentEvent("b")),
+	}
+	hashes := [][]byte{
+		types.ChatFrameEventHash(events[0]),
+		types.ChatFrameEventHash(events[1]),
+	}
+	ev := ChatFrameEventCountEvidence{
+		PrevContentHash:  seed,
+		EventHashes:      hashes,
+		OpenIndex:        0,
+		OpenEvent:        events[0],
+		ClaimedCounts:    []uint64{1, 1},
+		WindowTokenCount: 2,
+	}
+	require.NoError(t, ev.Validate())
+
+	short := ev
+	short.EventHashes = [][]byte{hashes[0], hashes[1][:16]}
+	require.ErrorContains(t, short.Validate(), "event hash[1] is 16 bytes, want 32")
+	require.False(t, short.CountMismatch())
 }
 
 func TestChatFrameEvidence_ValidateRejectsIllegalCleartext(t *testing.T) {

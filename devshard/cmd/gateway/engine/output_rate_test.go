@@ -99,6 +99,60 @@ func TestOutputTokenThroughputSlidingMinute(t *testing.T) {
 	}
 }
 
+// noteFlush is the arrival a 15s unfilled-Join flush would hand the window:
+// close the prior minute, judge it, then count this burst.
+func noteFlush(w *outputWindow, at time.Time, n int) {
+	w.finalize(at)
+	w.evaluate(at)
+	w.add(at, n)
+	w.evaluate(at)
+}
+
+// Test flow:
+//  1. Stamp the arrival times a 15s flush produces. Do not sleep and do not start a sink.
+//  2. Join=64 at 60 tokens a minute: one token at t=0, then 15 at 15s, 30s, 45s, and 60s. Assert SlowOutput stays false through the first minute.
+//  3. One token every 15s for 90s. Assert SlowOutput becomes true.
+//  4. Assert a client cancel in that window is TerminalStalled.
+func TestAFifteenSecondFlushIsNotAStallUnlessUnderTheFloor(t *testing.T) {
+	t.Parallel()
+	const flush = 15 * time.Second
+	start := rateEpoch()
+
+	t.Run("sixty a minute stays clear", func(t *testing.T) {
+		t.Parallel()
+		w := &outputWindow{}
+		noteFlush(w, start, 1)
+		for _, at := range []time.Duration{flush, 2 * flush, 3 * flush, 4 * flush} {
+			noteFlush(w, start.Add(at), 15)
+			if w.slow() {
+				t.Fatalf("SlowOutput tripped at %s", at)
+			}
+		}
+		if w.slow() || w.underFloor || w.sample != 46 {
+			t.Fatalf("SlowOutput=%v underFloor=%v sample=%d, want clear with 46 in the first minute", w.slow(), w.underFloor, w.sample)
+		}
+	})
+
+	t.Run("four a minute trips and a cancel is stalled", func(t *testing.T) {
+		t.Parallel()
+		w := &outputWindow{}
+		var last time.Time
+		for i := range 7 {
+			last = start.Add(time.Duration(i) * flush)
+			noteFlush(w, last, 1)
+		}
+		if !w.slow() {
+			t.Fatal("SlowOutput = false, want the 4-per-minute cadence tripped after grace")
+		}
+		coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: time.Minute}}}
+		attempt := &liveAttempt{lastContent: last, completed: last}
+		cancelled := AttemptOutcome{Terminal: TerminalClientCancelled, ContentChunks: 7, SlowOutput: w.slow()}
+		if got := coordinator.racedTerminal(attempt, cancelled); got != TerminalStalled {
+			t.Fatalf("racedTerminal = %v, want stalled from SlowOutput", got)
+		}
+	})
+}
+
 // Test flow:
 //  1. Note one content token, charge a minute of client hold, then note the next token at that later wall time.
 //  2. Assert the host clock did not close a minute, so the hold is not the host's rate.

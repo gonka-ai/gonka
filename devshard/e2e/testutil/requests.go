@@ -216,7 +216,10 @@ type TimeoutInferenceTransaction struct {
 	VoterSlots  []uint32
 }
 
-func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL, routePrefix, escrowID string, toNonce uint64) (TimeoutInferenceTransaction, bool) {
+// FindTimeoutInferenceTransaction scans host diffs for a MsgTimeoutInference.
+// When inferenceID is non-zero, only a timeout for that inference matches — the
+// first timeout in storage can belong to a different hung/failover nonce.
+func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL, routePrefix, escrowID string, toNonce, inferenceID uint64) (TimeoutInferenceTransaction, bool) {
 	t.Helper()
 	for from := uint64(1); from <= toNonce; {
 		to := from + uint64(storage.DiffPageMaxNonces) - 1
@@ -224,7 +227,7 @@ func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL,
 			to = toNonce
 		}
 		diffs := GetJSONArray(t, client, fmt.Sprintf("%s%s/sessions/%s/diffs?from=%d&to=%d", hostURL, routePrefix, escrowID, from, to))
-		if tx, found := timeoutInferenceInDiffs(t, diffs); found {
+		if tx, found := timeoutInferenceInDiffs(t, diffs, inferenceID); found {
 			return tx, true
 		}
 		if to == toNonce {
@@ -235,7 +238,7 @@ func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL,
 	return TimeoutInferenceTransaction{}, false
 }
 
-func timeoutInferenceInDiffs(t *testing.T, diffs []any) (TimeoutInferenceTransaction, bool) {
+func timeoutInferenceInDiffs(t *testing.T, diffs []any, inferenceID uint64) (TimeoutInferenceTransaction, bool) {
 	t.Helper()
 	for _, raw := range diffs {
 		record, ok := raw.(map[string]any)
@@ -252,6 +255,9 @@ func timeoutInferenceInDiffs(t *testing.T, diffs []any) (TimeoutInferenceTransac
 		for _, tx := range content.Txs {
 			timeout := tx.GetTimeoutInference()
 			if timeout == nil {
+				continue
+			}
+			if inferenceID != 0 && timeout.InferenceId != inferenceID {
 				continue
 			}
 			voterSlots := make([]uint32, len(timeout.Votes))

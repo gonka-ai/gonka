@@ -7,7 +7,7 @@ import (
 	"devshard/cmd/gateway/engine"
 )
 
-func awaitedWinnerRace(losers...engine.AttemptOutcome) (engine.RaceOutcome, engine.AttemptOutcome) {
+func awaitedWinnerRace(losers ...engine.AttemptOutcome) (engine.RaceOutcome, engine.AttemptOutcome) {
 	winner := winningAttempt()
 	winner.NonceFinished = false
 	return engine.RaceOutcome{
