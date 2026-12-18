@@ -20,7 +20,7 @@ If verifiers also lack the payload (user never sent it to anyone), they reject t
 
 User receives the executor's MsgFinishInference but excludes it from diffs, then tries to claim timeout to avoid paying.
 
-Timeout requires >voteThreshold signed accept votes. Hosts contact the executor during verification -- if the executor has the finish in its mempool, they refuse. The user can't suppress the executor's evidence from other hosts.
+Timeout requires signed accept votes whose weight exceeds the nonce's vote threshold (`StateMachine.VoteThresholdFor`). Hosts contact the executor during verification -- if the executor has the finish in its mempool, they refuse. The user can't suppress the executor's evidence from other hosts.
 
 After `grace` nonces without inclusion, the executor withholds its state signature. Without 2/3+ signatures the user can't settle. Grace is nonce-based (not time-based) because the user is the sequencer -- wall-clock time would let the user delay requests to game the window.
 

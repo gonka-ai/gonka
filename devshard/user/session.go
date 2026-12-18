@@ -4762,7 +4762,7 @@ func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.T
 	}
 
 	result.Votes = len(votes)
-	result.Accepted = s.HasSufficientTimeoutVotes(votes)
+	result.Accepted = s.HasSufficientTimeoutVotes(nonce, votes)
 	if result.Accepted {
 		timeout := timeoutInferenceTx(nonce, reason, votes)
 		diff, err := s.sendPendingDiff(ctx, []*types.DevshardTx{timeout}, nil)
@@ -5491,7 +5491,7 @@ func (s *Session) HandleErrorMiss(ctx context.Context, nonce uint64, finishTx, r
 		result.ResponseHash = sum[:]
 	}
 
-	if !s.HasSufficientErrorMissVotes(votes) {
+	if !s.HasSufficientErrorMissVotes(nonce, votes) {
 		logging.Stage(ctx, "timeout_insufficient_votes", logFields("reason", result.Reason)...)
 		return result, fmt.Errorf("inference %d timed out but insufficient votes", nonce)
 	}
@@ -5923,7 +5923,7 @@ func (s *Session) collectTimeoutVotes(
 	seenRecovery := make(map[string]struct{})
 	expected := len(deduped)
 
-	voteThreshold := s.sm.VoteThreshold()
+	voteThreshold := s.sm.VoteThresholdFor(inferenceID)
 	var accWeight uint32
 	var errors, rejects, invalid int
 	errorClasses := make(map[string]int)
@@ -6135,7 +6135,7 @@ func (s *Session) CollectErrorMissVotes(
 	var rejectCauses []string
 	seenRecovery := make(map[string]struct{})
 	expected := len(deduped)
-	voteThreshold := s.sm.VoteThreshold()
+	voteThreshold := s.sm.VoteThresholdFor(inferenceID)
 	responseHash := s.errorMissResponseHash(inferenceID, artifacts.FinishTx)
 	var accWeight uint32
 	var errors, rejects, invalid int
@@ -6231,18 +6231,21 @@ func mergeTimeoutCatchUpDiffs(catchUp, extra []types.Diff) []types.Diff {
 }
 
 // HasSufficientTimeoutVotes returns true if the accept votes exceed the vote
-// threshold. Votes must already have been verified against their responder --
+// threshold for inferenceID (StateMachine.VoteThresholdFor). Votes must
+// already have been verified against their responder --
 // CollectTimeoutVotes only returns verified votes -- since this counts the
 // weight of whatever slot each vote claims.
 //
 // Weight is deduplicated by validator address, matching applyTimeout: one
 // address cannot contribute its slot count more than once regardless of how
-// many of its slots appear in the vote list.
-func (s *Session) HasSufficientTimeoutVotes(votes []*types.TimeoutVote) bool {
+// many of its slots appear in the vote list, and the address applyTimeout
+// does not count (StateMachine.UncountedVoter) adds nothing.
+func (s *Session) HasSufficientTimeoutVotes(inferenceID uint64, votes []*types.TimeoutVote) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	threshold := s.sm.VoteThreshold()
+	threshold := s.sm.VoteThresholdFor(inferenceID)
+	uncounted := s.sm.UncountedVoter(inferenceID)
 	counted := make(map[string]bool, len(votes))
 	var accWeight uint32
 	for _, v := range votes {
@@ -6250,7 +6253,7 @@ func (s *Session) HasSufficientTimeoutVotes(votes []*types.TimeoutVote) bool {
 			continue
 		}
 		addr := s.sm.SlotAddress(v.VoterSlot)
-		if counted[addr] {
+		if counted[addr] || (uncounted != "" && addr == uncounted) {
 			continue
 		}
 		counted[addr] = true
@@ -6259,14 +6262,18 @@ func (s *Session) HasSufficientTimeoutVotes(votes []*types.TimeoutVote) bool {
 	return accWeight > threshold
 }
 
-func (s *Session) HasSufficientErrorMissVotes(votes []*types.ErrorMissVote) bool {
+func (s *Session) HasSufficientErrorMissVotes(inferenceID uint64, votes []*types.ErrorMissVote) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	threshold := s.sm.VoteThreshold()
+	threshold := s.sm.VoteThresholdFor(inferenceID)
+	uncounted := s.sm.UncountedVoter(inferenceID)
 	var accWeight uint32
 	for _, v := range votes {
 		if v.Accept {
 			addr := s.sm.SlotAddress(v.VoterSlot)
+			if uncounted != "" && addr == uncounted {
+				continue
+			}
 			accWeight += s.sm.AddressSlotCount(addr)
 		}
 	}

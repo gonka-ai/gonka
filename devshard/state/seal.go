@@ -959,6 +959,7 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromDiffs(store storage.Stora
 	group := append([]types.SlotAssignment(nil), sm.state.Group...)
 	price := sm.state.Config.TokenPrice
 	threshold := sm.state.Config.VoteThreshold
+	version := sm.state.StateRootAndProtocolVersion
 	sealedNonces := maps.Clone(sm.sealedNonces)
 	live := make(map[uint64]*types.InferenceRecord, len(sm.state.Inferences))
 	for id, rec := range sm.state.Inferences {
@@ -971,7 +972,7 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromDiffs(store storage.Stora
 	// of an already-published session for the length of the replay. The fold
 	// needs only the group and config captured above plus the slot lookup maps,
 	// which are immutable after construction.
-	folded := sm.foldInferenceRecordsFromDiffs(group, price, threshold, records)
+	folded := sm.foldInferenceRecordsFromDiffs(group, price, threshold, version, records)
 	return writeFoldedSealedIndex(store, escrowID, sealedNonces, live, folded)
 }
 
@@ -989,6 +990,7 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromRange(store storage.Stora
 	group := append([]types.SlotAssignment(nil), sm.state.Group...)
 	price := sm.state.Config.TokenPrice
 	threshold := sm.state.Config.VoteThreshold
+	version := sm.state.StateRootAndProtocolVersion
 	sealedNonces := maps.Clone(sm.sealedNonces)
 	live := make(map[uint64]*types.InferenceRecord, len(sm.state.Inferences))
 	for id, rec := range sm.state.Inferences {
@@ -999,7 +1001,7 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromRange(store storage.Stora
 	folded := make(map[uint64]*types.InferenceRecord)
 	if len(group) > 0 && from <= to {
 		if err := storage.ReadDiffPages(store, escrowID, from, to, func(page []types.DiffRecord) error {
-			sm.foldInferenceRecordsInto(group, price, threshold, page, folded)
+			sm.foldInferenceRecordsInto(group, price, threshold, version, page, folded)
 			return nil
 		}); err != nil {
 			return err
@@ -1045,17 +1047,18 @@ func writeFoldedSealedIndex(store storage.Storage, escrowID string, sealedNonces
 }
 
 // foldInferenceRecordsFromDiffs replays the journal into inference records.
-// group, price and threshold are passed in so the caller can release sm.mu
-// before the walk; everything else it reads is immutable after construction.
-func (sm *StateMachine) foldInferenceRecordsFromDiffs(group []types.SlotAssignment, price uint64, threshold uint32, records []types.DiffRecord) map[uint64]*types.InferenceRecord {
+// group, price, threshold and the session's state-root version are passed in so
+// the caller can release sm.mu before the walk; everything else it reads is
+// immutable after construction.
+func (sm *StateMachine) foldInferenceRecordsFromDiffs(group []types.SlotAssignment, price uint64, threshold uint32, version string, records []types.DiffRecord) map[uint64]*types.InferenceRecord {
 	out := make(map[uint64]*types.InferenceRecord)
-	sm.foldInferenceRecordsInto(group, price, threshold, records, out)
+	sm.foldInferenceRecordsInto(group, price, threshold, version, records, out)
 	return out
 }
 
 // foldInferenceRecordsInto replays records into out. A later page continues
 // the same map, so a paged walk matches one pass over the whole journal.
-func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, price uint64, threshold uint32, records []types.DiffRecord, out map[uint64]*types.InferenceRecord) {
+func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, price uint64, threshold uint32, version string, records []types.DiffRecord, out map[uint64]*types.InferenceRecord) {
 	if len(group) == 0 || out == nil {
 		return
 	}
@@ -1171,7 +1174,7 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					} else {
 						inf.VotesInvalid += weight
 					}
-					resolveFoldedChallenge(inf, threshold)
+					resolveFoldedChallenge(inf, sm.executorVoteThreshold(version, threshold, inf.ExecutorSlot))
 				default:
 					// Already resolved: record participation only.
 					inf.ValidatedBy.Set(msg.ValidatorSlot)
@@ -1204,13 +1207,14 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 				} else {
 					inf.VotesInvalid += weight
 				}
-				resolveFoldedChallenge(inf, threshold)
+				resolveFoldedChallenge(inf, sm.executorVoteThreshold(version, threshold, inf.ExecutorSlot))
 			}
 		}
 	}
 }
 
-// resolveFoldedChallenge applies VoteThreshold to a folded Challenged record.
+// resolveFoldedChallenge applies the executor's vote threshold to a folded
+// Challenged record.
 // Observability only: host stats and the balance refund stay on the live apply path.
 func resolveFoldedChallenge(inf *types.InferenceRecord, threshold uint32) {
 	if inf == nil || inf.Status != types.StatusChallenged {
