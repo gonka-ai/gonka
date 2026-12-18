@@ -1,0 +1,65 @@
+name: Feature request
+description: Propose a feature or an improvement with a problem, a proposal and its compatibility impact.
+title: "[FEATURE] "
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues:** do not use this form. Submit privately through the [HackerOne form](https://gonka.ai/docs/report-vulnerability/).
+
+        A change to the protocol or the architecture needs a [proposal discussion](https://github.com/gonka-ai/gonka/discussions) first; link it below.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing today, who is affected, and the evidence (report, metric, log, discussion link).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should exist when this is done, the approach in a few lines and the alternatives you rejected.
+    validations:
+      required: true
+  - type: dropdown
+    id: components
+    attributes:
+      label: Affected components
+      description: Pick every component the change touches.
+      multiple: true
+      options:
+        - inference-chain
+        - decentralized-api
+        - devshard host
+        - devshard gateway
+        - mlnode
+        - testermint
+        - deploy or release
+        - docs
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and upgrade impact
+      description: Does it change consensus state, parameters, protobuf messages, signed bytes, wire formats or an ML node endpoint? Is it backward compatible? What does the rollout need (chain upgrade, dual-version ML node, host update order)?
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: Expected improvement and how it is measured
+      description: For a performance or efficiency change, the metric, how it was measured and the expected gain.
+    validations:
+      required: false
+  - type: input
+    id: discussion
+    attributes:
+      label: Proposal discussion or external feedback
+      description: Link to the proposal discussion, Discord thread or community review.
+    validations:
+      required: false
