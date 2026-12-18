@@ -1,9 +1,13 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -189,18 +193,31 @@ func (f *delayedWarmKeyFetcher) FetchWarmKeyLogWithHeight(ctx context.Context, c
 }
 
 func TestWarmKeyResetInvalidatesAnInFlightFullRead(t *testing.T) {
-	fetch := &delayedWarmKeyFetcher{
-		heightWarmFetcher: heightWarmFetcher{height: 100},
-		entered:           make(chan struct{}), release: make(chan struct{}),
-	}
-	cache := NewWarmKeyLogCopy(fetch, time.Hour)
-	done := make(chan error, 1)
-	go func() { _, err := cache.WarmKeyLogAtHeight("cold", 100); done <- err }()
-	<-fetch.entered
-	cache.Reset()
-	cache.ApplyWarmKeyFeedPage(2, 0, []WarmKeyFeedEvent{{Height: 100}, {Height: 101}})
-	close(fetch.release)
-	require.ErrorIs(t, <-done, ErrWarmKeyViewBehind)
+	synctest.Test(t, func(t *testing.T) {
+		fetch := &delayedWarmKeyFetcher{
+			heightWarmFetcher: heightWarmFetcher{height: 100},
+			entered:           make(chan struct{}), release: make(chan struct{}),
+		}
+		cache := NewWarmKeyLogCopy(fetch, time.Hour)
+		cache.after = nil
+		done := make(chan error, 3)
+		read := func() { _, err := cache.WarmKeyLogAtHeight("cold", 100); done <- err }
+		go read()
+		<-fetch.entered
+		go read()
+		synctest.Wait()
+		cache.Reset()
+		cache.ApplyWarmKeyFeedPage(2, 0, []WarmKeyFeedEvent{{Height: 100}, {Height: 101}})
+		go read() // Joins the same stale fetch even though this reader started after Reset.
+		synctest.Wait()
+		close(fetch.release)
+		for range 3 {
+			err := <-done
+			require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+			require.ErrorIs(t, err, errWarmKeyLogReset)
+		}
+		require.Equal(t, 1, fetch.count())
+	})
 }
 
 func TestWarmKeyCoverageSurvivesJournalCompactionWithQueriesOffline(t *testing.T) {
@@ -308,4 +325,22 @@ func TestWarmKeyCoverageDoesNotTrustMalformedOrMutatedFeedRows(t *testing.T) {
 	fetch.set("cold", WarmKeyEntry{Granter: "another", Grantee: "warm", ID: 1, GrantedAtHeight: 11})
 	_, err = cache.WarmKeyLogAtHeight("cold", 12)
 	require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+}
+
+func TestMissingHeightWarnsOnceAndDoesNotConfirmTheLog(t *testing.T) {
+	var out bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	fetch := &heightWarmFetcher{height: 99}
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	_, err := cache.WarmKeyLogAtHeight("cold", 100)
+	require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+	require.Empty(t, out.String(), "a node reporting an older height still sent a valid header")
+	fetch.height = 0
+	for range 2 {
+		_, err = cache.WarmKeyLogAtHeight("cold", 100)
+		require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+	}
+	require.Equal(t, 1, strings.Count(out.String(), "x-cosmos-block-height"))
 }

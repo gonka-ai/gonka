@@ -1,7 +1,9 @@
 package hostevents_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"common/chainoracle/blocks"
+	"common/chainoracle/blocks/observer"
 	"common/nodemanager/gen"
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"
@@ -652,4 +655,130 @@ func TestPollerTrustedWarmCoverageWithDirectQueriesOffline(t *testing.T) {
 		_, err := grants.WarmKeyLogAtHeight("cold", 101)
 		return err != nil
 	}, time.Second, 5*time.Millisecond)
+}
+
+type warmBlockVerifier struct {
+	pageLog
+	rejectHeight int64
+}
+
+func (v *warmBlockVerifier) OfferDAPI(page []observer.DAPIBlock) error {
+	if err := v.pageLog.OfferDAPI(page); err != nil {
+		return err
+	}
+	if page[0].Height == v.rejectHeight {
+		return errors.New("invalid dAPI header")
+	}
+	return nil
+}
+
+// A successful offer queues the commit check. Only a matching verified header
+// may close a block, including when a grant and its marker span two pages.
+func TestWarmCoverageWaitsForVerifiedBlocksAndDropsRejectedPages(t *testing.T) {
+	for _, failure := range []string{"offer error", "different verified hash", "late rejection"} {
+		t.Run(failure, func(t *testing.T) { checkWarmCoverageRejection(t, failure) })
+	}
+}
+
+func checkWarmCoverageRejection(t *testing.T, failure string) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fetch := &pollerHeightGrants{height: 100}
+	grants := bridge.NewWarmKeyLogCopy(fetch, time.Hour)
+	_, err := grants.WarmKeyLogAtHeight("cold", 100)
+	require.NoError(t, err)
+	headers := headertime.New()
+	observe := func(h int64, hash byte, verified bool) {
+		headers.Observe(blocks.HashOnlyHeader(h, time.Unix(h, 0), "chain", bytes.Repeat([]byte{hash}, 32)), headertime.OriginChain, verified)
+	}
+	observe(100, 100, true)
+	requests := make(chan uint64)
+	pages := make(chan *gen.GetHostEventsResponse)
+	srv := &fakeHostEventsServer{}
+	srv.SetSticky(func(ctx context.Context, req *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		select {
+		case requests <- req.GetCursor():
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		select {
+		case page := <-pages:
+			return page, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	verifier := &warmBlockVerifier{}
+	if failure == "offer error" {
+		verifier.rejectHeight = 103
+	}
+	poller := hostevents.NewPoller(hostevents.PollerConfig{
+		Config: hostevents.Config{Client: dialFake(t, srv), ServerMaxWait: 10 * time.Second},
+		Verify: verifier, Source: headers, Warm: grants, TrustWarmFeed: true,
+	})
+	go poller.Run(ctx)
+	wait := func(cursor uint64) {
+		t.Helper()
+		select {
+		case got := <-requests:
+			require.Equal(t, cursor, got)
+		case <-time.After(3 * time.Second):
+			t.Fatal("poller did not finish page")
+		}
+	}
+	wait(0)
+	send := func(event *gen.HostEvent) {
+		t.Helper()
+		select {
+		case pages <- &gen.GetHostEventsResponse{Generation: 1, NextCursor: event.Seq, Events: []*gen.HostEvent{event}, SupportedKinds: bothWarmKinds()}:
+		case <-time.After(3 * time.Second):
+			t.Fatal("poller stopped")
+		}
+		wait(event.Seq)
+	}
+	block := func(seq uint64, h int64) *gen.HostEvent {
+		event := blockEvent(seq, h)
+		event.Block.Hash = bytes.Repeat([]byte{byte(h)}, 32)
+		return event
+	}
+	behind := func(h int64) {
+		t.Helper()
+		_, err := grants.WarmKeyLogAtHeight("cold", h)
+		require.ErrorIs(t, err, bridge.ErrWarmKeyViewBehind)
+	}
+	send(warmHostEvent(1, gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED, "cold", "warm", 7, 101, ""))
+	send(block(2, 101))
+	behind(101)
+	send(block(3, 102))
+	observe(101, 101, false)
+	behind(101)
+	observe(102, 102, true)
+	behind(102) // 101 has not linked yet.
+	observe(101, 101, true)
+	entries, err := grants.WarmKeyLogAtHeight("cold", 102)
+	require.NoError(t, err)
+	require.Equal(t, "warm", entries[7].Grantee)
+	if failure == "offer error" {
+		// A matching header in the cache cannot override a rejected offer.
+		observe(103, 103, true)
+	}
+	send(block(4, 103))
+	if failure == "different verified hash" {
+		observe(103, 0xff, true)
+	}
+	if failure != "late rejection" {
+		behind(102)
+		behind(103)
+		return
+	}
+	poller.DAPIBlockRejected(errors.New("bad commit"))
+	observe(103, 103, true)
+	behind(102)
+	behind(103)
+	observe(104, 104, true)
+	observe(105, 105, true)
+	send(block(5, 104))
+	send(block(6, 105))
+	behind(105)
+	require.Equal(t, 3, verifier.count(), "no offers during the penalty")
 }

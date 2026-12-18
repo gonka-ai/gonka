@@ -37,6 +37,13 @@ the reader obtain a fresh baseline. Treat missing coverage as a retryable
 error. The reader trusts its chain endpoint and configured local dAPI.
 It does not verify a Merkle proof of the authz store.
 
+When the gateway uses Comet verification, it waits for a verified header
+with the same height and hash before closing each block. It buffers up to
+32,768 pending events in delivery order. A rejection, a hash mismatch or
+an overflow discards pending events and invalidates feed coverage. During
+the block penalty, only chain queries can establish historical coverage.
+A missing or invalid response height produces a warning once per log copy.
+
 ## Using the rotation package
 
 1. Authenticate the diff's mainnet height and time against the escrow's trust
@@ -57,7 +64,9 @@ It does not verify a Merkle proof of the authz store.
 
 Connect the authenticated checkpoint to gateway composition, host apply and
 persisted replay together. Commit the ordered history to the state root and
-validate it on snapshot restoration. Apply the same rule to gossip, delayed
+validate it on snapshot restoration. Before activation, bound the number
+of historical entries per slot and enforce the same limit during planning,
+apply and snapshot restoration. Apply the same rule to gossip, delayed
 signatures and HA retries. A separate admission check (#2279) is needed
 for newly submitted work that claims an older checkpoint.
 

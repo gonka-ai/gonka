@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"sync"
@@ -211,6 +212,12 @@ const (
 	warmKeyRetryMax = time.Minute
 )
 
+// A load publishes its result to all waiters by closing done.
+type warmKeyLoad struct {
+	done chan struct{}
+	err  error
+}
+
 // WarmKeyLogCopy is an in-memory copy of the chain's warm-key log, one
 // append-only list per granter, filled from the chain on first use and kept
 // current by host events (Apply) and periodic reloads. It implements
@@ -222,9 +229,10 @@ type WarmKeyLogCopy struct {
 	// after runs f once d has passed. It schedules the retry of a failed read.
 	after func(d time.Duration, f func())
 
-	mu       sync.Mutex
-	granters map[string]*granterLog
-	loading  map[string]chan struct{}
+	mu                   sync.Mutex
+	granters             map[string]*granterLog
+	loading              map[string]*warmKeyLoad
+	missingHeightWarning sync.Once
 	// resetGen advances on every Reset. A load marks its granter complete
 	// only when this is still the generation the load started in, so a
 	// snapshot fetched before the reset cannot restore completeness.
@@ -265,7 +273,7 @@ func NewWarmKeyLogCopy(fetch WarmKeyLogFetcher, refreshAfter time.Duration) *War
 		now:          time.Now,
 		after:        func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		granters:     make(map[string]*granterLog),
-		loading:      make(map[string]chan struct{}),
+		loading:      make(map[string]*warmKeyLoad),
 	}
 }
 
@@ -507,7 +515,7 @@ func (c *WarmKeyLogCopy) loaded(granter string) ([]WarmKeyEntry, error) {
 // load reads granter's whole log from the chain and merges it into the copy.
 // Concurrent loads of one granter share a single fetch. background loads
 // swallow their error: the copy stays usable and the next access retries.
-func (c *WarmKeyLogCopy) load(granter string, background bool) error {
+func (c *WarmKeyLogCopy) load(granter string, background bool) (result error) {
 	if c.fetch == nil {
 		c.mu.Lock()
 		if c.granters[granter] == nil {
@@ -520,23 +528,16 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) error {
 	}
 	c.mu.Lock()
 	startedGen := c.resetGen
-	if wait, ok := c.loading[granter]; ok {
+	if flight := c.loading[granter]; flight != nil {
 		c.mu.Unlock()
-		<-wait
+		<-flight.done
 		if background {
 			return nil
 		}
-		c.mu.Lock()
-		g := c.granters[granter]
-		complete := g != nil && g.complete
-		c.mu.Unlock()
-		if !complete {
-			return fmt.Errorf("%w: warm-key log of %s", ErrChainUnavailable, granter)
-		}
-		return nil
+		return flight.err
 	}
-	done := make(chan struct{})
-	c.loading[granter] = done
+	flight := &warmKeyLoad{done: make(chan struct{})}
+	c.loading[granter] = flight
 	if !background {
 		g := c.granters[granter]
 		if g == nil {
@@ -549,8 +550,9 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) error {
 	defer func() {
 		c.mu.Lock()
 		delete(c.loading, granter)
+		flight.err = result
+		close(flight.done)
 		c.mu.Unlock()
-		close(done)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), warmKeyFetchTimeout)
@@ -559,6 +561,11 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) error {
 	var err error
 	if fetch, ok := c.fetch.(WarmKeyHeightFetcher); ok {
 		entries, height, err = fetch.FetchWarmKeyLogWithHeight(ctx, granter)
+		if err == nil && height <= 0 {
+			c.missingHeightWarning.Do(func() {
+				slog.Warn("WarmKeyLog response has no single valid x-cosmos-block-height, historical coverage cannot advance", "granter", granter)
+			})
+		}
 	} else {
 		entries, err = c.fetch.FetchWarmKeyLog(ctx, granter)
 	}

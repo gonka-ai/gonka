@@ -99,6 +99,7 @@ type Poller struct {
 	PollerConfig
 	blockLive       atomic.Bool
 	warmLive        atomic.Bool
+	warmCoverage    warmCoverageQueue
 	lastCometHeight atomic.Int64
 	suppressUntil   atomic.Int64
 	blockWatch      time.Time
@@ -122,6 +123,7 @@ func (p *Poller) SuppressBlocks(d time.Duration) {
 		return
 	}
 	p.suppressUntil.Store(p.Clock.Now().Add(d).UnixNano())
+	p.disconnectWarmCoverage()
 	p.setBlockLive(false)
 	p.linkBuffered()
 }
@@ -161,9 +163,12 @@ func (p *Poller) blocksSuppressed() bool {
 	return until != 0 && p.Clock.Now().UnixNano() < until
 }
 
-func (p *Poller) offerBlocks(events []*gen.HostEvent) {
-	if p.BlocksVerified || p.Verify == nil || p.blocksSuppressed() {
-		return
+func (p *Poller) offerBlocks(events []*gen.HostEvent) bool {
+	if p.blocksSuppressed() {
+		return false
+	}
+	if p.BlocksVerified || p.Verify == nil {
+		return true
 	}
 	var page []observer.DAPIBlock
 	for _, ev := range events {
@@ -179,11 +184,13 @@ func (p *Poller) offerBlocks(events []*gen.HostEvent) {
 		})
 	}
 	if len(page) == 0 {
-		return
+		return true
 	}
 	if err := p.Verify.OfferDAPI(page); err != nil {
 		p.Log.Warn("hostevents: dapi blocks rejected", "err", err)
+		return false
 	}
+	return !p.blocksSuppressed()
 }
 
 // SubscribeSet is the kinds this process asks for. Maintenance is never included.
@@ -297,6 +304,10 @@ func (p *Poller) Run(ctx context.Context) {
 		p.Escrow.RehydrateOpenEscrows()
 	}
 	defer p.disconnectWarmCoverage()
+	if p.Warm != nil && p.TrustWarmFeed && !p.BlocksVerified && p.Verify != nil && p.Source != nil {
+		unwatch := p.Source.Watch(p.flushWarmCoverage)
+		defer unwatch()
+	}
 
 	var (
 		cursor           uint64
@@ -382,12 +393,12 @@ func (p *Poller) Run(ctx context.Context) {
 			continue
 		}
 		failed, ok := p.dispatch(resp.GetEvents())
-		if ok {
+		offered := p.offerBlocks(resp.GetEvents())
+		if ok && offered {
 			p.applyWarmCoverage(resp, cursor, requestGeneration, after)
 		} else {
 			p.disconnectWarmCoverage()
 		}
-		p.offerBlocks(resp.GetEvents())
 		if !ok && failed.GetSeq() > 0 {
 			seq := failed.GetSeq()
 			if seq != retrySeq {
@@ -496,7 +507,7 @@ func (p *Poller) fallback() {
 		p.Escrow.RehydrateOpenEscrows()
 	}
 	if p.Warm != nil {
-		p.Warm.Reset()
+		p.resetWarmCoverage()
 	}
 }
 
@@ -527,13 +538,7 @@ func (p *Poller) setWarmLive(live bool) {
 		}
 	}
 	if prev && !live && p.Warm != nil {
-		p.Warm.Reset()
-	}
-}
-
-func (p *Poller) disconnectWarmCoverage() {
-	if p.Warm != nil && p.TrustWarmFeed {
-		p.Warm.DisconnectWarmKeyFeed()
+		p.resetWarmCoverage()
 	}
 }
 
@@ -548,11 +553,11 @@ func (p *Poller) applyWarmCoverage(resp *gen.GetHostEventsResponse, cursor, requ
 		return
 	}
 	if requestedGeneration != 0 && requestedGeneration != generation {
-		p.Warm.Reset()
+		p.resetWarmCoverage()
 		return
 	}
 	seq := cursor
-	var page []bridge.WarmKeyFeedEvent
+	var page []warmCoverageEvent
 	for _, event := range resp.GetEvents() {
 		if event.GetSeq() <= seq || event.GetSeq() > resp.GetNextCursor() {
 			p.disconnectWarmCoverage()
@@ -566,14 +571,14 @@ func (p *Poller) applyWarmCoverage(resp *gen.GetHostEventsResponse, cursor, requ
 				p.disconnectWarmCoverage()
 				return
 			}
-			page = append(page, bridge.WarmKeyFeedEvent{Height: b.GetHeight()})
+			page = append(page, warmCoverageEvent{event: bridge.WarmKeyFeedEvent{Height: b.GetHeight()}, hash: [32]byte(b.GetHash())})
 		case gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED, gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED:
 			entry, ok := warmKeyEntryOf(event)
 			if !ok || event.GetWarmKey().GetHeight() <= 0 {
 				p.disconnectWarmCoverage()
 				return
 			}
-			page = append(page, bridge.WarmKeyFeedEvent{Height: event.GetWarmKey().GetHeight(), Entry: &entry})
+			page = append(page, warmCoverageEvent{event: bridge.WarmKeyFeedEvent{Height: event.GetWarmKey().GetHeight(), Entry: &entry}})
 		}
 	}
 	if resp.GetNextCursor() < cursor {
@@ -585,7 +590,7 @@ func (p *Poller) applyWarmCoverage(resp *gen.GetHostEventsResponse, cursor, requ
 	if cursor == 0 && after < math.MaxInt64 {
 		afterHeight = int64(after)
 	}
-	p.Warm.ApplyWarmKeyFeedPage(generation, afterHeight, page)
+	p.queueWarmCoverage(generation, afterHeight, page)
 }
 
 func (p *Poller) noteWarm(resp *gen.GetHostEventsResponse) {
