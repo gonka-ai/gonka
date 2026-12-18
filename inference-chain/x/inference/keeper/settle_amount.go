@@ -2,120 +2,94 @@ package keeper
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
+	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
-
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// SetSettleAmount sets a specific settleAmount in the store by participant
-func (k Keeper) SetSettleAmount(ctx context.Context, settleAmount types.SettleAmount) error {
-	addr, err := sdk.AccAddressFromBech32(settleAmount.Participant)
+type payoutKey = collections.Pair[uint64, sdk.AccAddress]
+
+// The single-host query returns the oldest unpaid epoch. SettleAmountAll
+// exposes all epochs, with pagination.
+func (k Keeper) GetSettleAmount(ctx context.Context, participant string) (types.SettleAmount, bool) {
+	addr, err := sdk.AccAddressFromBech32(participant)
+	if err != nil {
+		return types.SettleAmount{}, false
+	}
+	legacy, legacyErr := k.SettleAmounts.Get(ctx, addr)
+	it, err := k.PayoutsByHost.Iterate(ctx, collections.NewPrefixedPairRange[sdk.AccAddress, uint64](addr))
+	if err != nil {
+		return types.SettleAmount{}, false
+	}
+	defer it.Close()
+	if !it.Valid() {
+		return legacy, legacyErr == nil
+	}
+	key, err := it.Key()
+	if err != nil {
+		return types.SettleAmount{}, false
+	}
+	if legacyErr == nil && legacy.EpochIndex <= key.K2() {
+		return legacy, true
+	}
+	row, err := k.PendingPayouts.Get(ctx, collections.Join(key.K2(), addr))
+	return row, err == nil
+}
+
+func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount, params types.Params) error {
+	addr, err := sdk.AccAddressFromBech32(row.Participant)
 	if err != nil {
 		return err
 	}
-	if err := k.SettleAmounts.Set(ctx, addr, settleAmount); err != nil {
+	legacy, err := k.SettleAmounts.Get(ctx, addr)
+	if err == nil && legacy.EpochIndex == row.EpochIndex {
+		return fmt.Errorf("existing legacy payment for %s", row.Participant)
+	}
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
 		return err
 	}
+	if err := k.insertPayout(ctx, addr, row, params); err != nil {
+		return err
+	}
+	k.SafeLogSubAccountTransaction(ctx, types.ModuleName, row.Participant, types.SettleSubAccount, row.GetTotalCoins(), "awaiting payment")
+	k.SafeLogSubAccountTransactionUint(ctx, row.Participant, types.ModuleName, types.OwedSubAccount, row.WorkCoins, "moved to settled")
 	return nil
 }
 
-// GetSettleAmount returns a settleAmount by participant
-func (k Keeper) GetSettleAmount(
-	ctx context.Context,
-	participant string,
-) (val types.SettleAmount, found bool) {
-	addr, err := sdk.AccAddressFromBech32(participant)
-	if err != nil {
-		return val, false
+// Called inside the settlement or migration cache. Snapshot routing and terms
+// before overrides are pruned or a later maintenance window replaces this one.
+func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.SettleAmount, params types.Params) error {
+	if row.Participant != addr.String() || params.TokenomicsParams == nil {
+		return fmt.Errorf("invalid settlement for %s", addr)
 	}
-	v, err := k.SettleAmounts.Get(ctx, addr)
+	key := collections.Join(row.EpochIndex, addr)
+	exists, err := k.PendingPayouts.Has(ctx, key)
 	if err != nil {
-		return val, false
+		return err
 	}
-	return v, true
-}
-
-// RemoveSettleAmount removes a settleAmount from the store
-func (k Keeper) RemoveSettleAmount(
-	ctx context.Context,
-	participant string,
-) {
-	addr, err := sdk.AccAddressFromBech32(participant)
-	if err != nil {
-		return
+	if exists {
+		return fmt.Errorf("duplicate payment for %s epoch %d", addr, row.EpochIndex)
 	}
-	_ = k.SettleAmounts.Remove(ctx, addr)
-}
-
-// GetAllSettleAmount returns all settleAmount entries
-func (k Keeper) GetAllSettleAmount(ctx context.Context) (list []types.SettleAmount) {
-	iter, err := k.SettleAmounts.Iterate(ctx, nil)
-	if err != nil {
-		return nil
-	}
-	vals, err := iter.Values()
-	if err != nil {
-		return nil
-	}
-	return vals
-}
-
-// transferUnclaimedSettleAmountToGovernance transfers coins from an unclaimed settle amount to governance (internal helper).
-func (k Keeper) transferUnclaimedSettleAmountToGovernance(ctx context.Context, settleAmount types.SettleAmount, reason string) error {
-	totalCoins := settleAmount.GetTotalCoins()
-	if totalCoins > 0 {
-		coins, err := types.GetCoins(int64(totalCoins))
+	if row.Recipient == "" {
+		recipient, err := k.ResolveClaimRecipientAddress(ctx, row.Participant, row.EpochIndex)
 		if err != nil {
 			return err
 		}
-		memo := reason + ":" + settleAmount.Participant
-		err = k.BankKeeper.SendCoinsFromModuleToModule(ctx, types.ModuleName, govtypes.ModuleName, coins, memo)
-		if err != nil {
-			k.LogError("Error transferring unclaimed settle amount coins to governance", types.Settle, "error", err, "participant", settleAmount.Participant, "amount", totalCoins)
-			return err
-		}
-		k.SafeLogSubAccountTransaction(ctx, types.ModuleName, settleAmount.Participant, types.SettleSubAccount, totalCoins, reason)
-		k.LogInfo("Transferred unclaimed settle amount to governance", types.Settle, "participant", settleAmount.Participant, "amount", totalCoins, "reason", reason)
+		row.Recipient = recipient.String()
 	}
-	return nil
-}
-
-// SetSettleAmountWithGovernanceTransfer writes settleAmount, first moving any prior
-// unclaimed amount to governance. The prior transfer error is logged and swallowed:
-// if a numeric bug elsewhere leaves the module account underfunded, one broken
-// participant must not halt payments for everyone else.
-func (k Keeper) SetSettleAmountWithGovernanceTransfer(ctx context.Context, settleAmount types.SettleAmount) error {
-	if existingSettle, found := k.GetSettleAmount(ctx, settleAmount.Participant); found {
-		if err := k.transferUnclaimedSettleAmountToGovernance(ctx, existingSettle, "expired claim"); err != nil {
-			k.LogError("Prior settle transfer to governance failed; proceeding with new settle write",
-				types.Settle, "error", err,
-				"participant", settleAmount.Participant,
-				"priorEpochIndex", existingSettle.EpochIndex)
-		}
-	}
-
-	// Set the new settle amount
-	if err := k.SetSettleAmount(ctx, settleAmount); err != nil {
+	row.SeedSignature = ""
+	row.LastClaimAttempt = 0
+	row.WorkVestingPeriod = params.TokenomicsParams.WorkVestingPeriod
+	row.RewardVestingPeriod = params.TokenomicsParams.RewardVestingPeriod
+	row.MaintenanceCredit, err = k.earnedMaintenanceCredit(ctx, addr, row.EpochIndex)
+	if err != nil {
 		return err
 	}
-	k.SafeLogSubAccountTransaction(ctx, types.ModuleName, settleAmount.Participant, types.SettleSubAccount, settleAmount.GetTotalCoins(), "awaiting claim")
-	k.SafeLogSubAccountTransactionUint(ctx, settleAmount.Participant, types.ModuleName, types.OwedSubAccount, settleAmount.WorkCoins, "moved to settled")
-	return nil
-}
-
-// TransferOldSettleAmountsToGovernance transfers and removes all settle amounts older than the specified epoch.
-func (k Keeper) TransferOldSettleAmountsToGovernance(ctx context.Context, beforeEpochIndex uint64) error {
-	allSettleAmounts := k.GetAllSettleAmount(ctx)
-	for _, settleAmount := range allSettleAmounts {
-		if settleAmount.EpochIndex < beforeEpochIndex {
-			err := k.transferUnclaimedSettleAmountToGovernance(ctx, settleAmount, "expired")
-			if err != nil {
-				return err
-			}
-			k.RemoveSettleAmount(ctx, settleAmount.Participant)
-		}
+	if err = k.PendingPayouts.Set(ctx, key, row); err != nil {
+		return err
 	}
-	return nil
+	return k.PayoutsByHost.Set(ctx, collections.Join(addr, row.EpochIndex))
 }

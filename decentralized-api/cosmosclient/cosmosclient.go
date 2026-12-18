@@ -240,7 +240,6 @@ type CosmosMessageClient interface {
 	SubmitPoCChallengeStoreCommitWithTimeout(transaction *inferencetypes.MsgPoCChallengeStoreCommit, timeoutHeight uint64) error
 	SubmitMLNodeWeightDistribution(transaction *inferencetypes.MsgMLNodeWeightDistribution) error
 	SubmitSeed(transaction *inferenceapi.MsgSubmitSeed) error
-	ClaimRewards(transaction *inferenceapi.MsgClaimRewards) error
 	SubmitUnitOfComputePriceProposal(transaction *inferenceapi.MsgSubmitUnitOfComputePriceProposal) error
 	BridgeExchange(transaction *inferencetypes.MsgBridgeExchange) error
 	GetBridgeAddresses(ctx context.Context, chainId string) ([]inferencetypes.BridgeContractAddress, error)
@@ -369,13 +368,6 @@ func (icc *InferenceCosmosClient) EncryptBytes(plaintext []byte) ([]byte, error)
 func (icc *InferenceCosmosClient) SubmitNewUnfundedParticipant(transaction *inferenceapi.MsgSubmitNewUnfundedParticipant) error {
 	transaction.Creator = icc.Address
 	_, err := icc.manager.SendTransactionAsyncNoRetry(transaction)
-	return err
-}
-
-func (icc *InferenceCosmosClient) ClaimRewards(transaction *inferenceapi.MsgClaimRewards) error {
-	transaction.Creator = icc.Address
-	resp, err := icc.manager.SendTransactionAsyncWithRetry(transaction)
-	logging.Info("Claimed rewards", inferencetypes.Validation, "TX", resp, "type")
 	return err
 }
 

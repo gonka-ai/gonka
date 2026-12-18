@@ -202,6 +202,10 @@ func (am AppModule) BeginBlock(ctx context.Context) error {
 		}
 	}
 
+	if err := am.keeper.ProcessPayouts(sdkCtx); err != nil {
+		am.LogError("Automatic payout scan failed", types.Settle, "error", err)
+	}
+
 	// Precompute SPRT values for the block
 	err := am.keeper.PrecomputeSPRTValues(ctx)
 	// We continue if there is something wrong with SPRT. Invalidation will effectively be turned off, but
@@ -794,18 +798,12 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		return nil
 	}
 
-	previousEpoch, found := am.keeper.GetPreviousEpoch(ctx)
-	previousEpochIndex := uint64(0)
-	if found {
-		previousEpochIndex = previousEpoch.Index
-	}
-
 	if err := am.decideLastChallengeSegments(ctx, *effectiveEpoch); err != nil {
 		am.LogError("onEndOfPoCValidationStage: Unable to decide last PoC challenges", types.PoC, "error", err.Error())
 	}
 
 	// Settle before collateral AdvanceEpoch so slashing can reach maturing unbonding entries.
-	failedMissRate, err := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index, previousEpochIndex)
+	failedMissRate, err := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
 	if err != nil {
 		failedMissRate = nil
 		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", err.Error())

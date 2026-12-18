@@ -2,58 +2,167 @@ package keeper_test
 
 import (
 	"context"
+	"errors"
+	"math"
 	"testing"
 
+	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
-	"github.com/productscience/inference/testutil/nullify"
 	"github.com/productscience/inference/testutil/sample"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
-func createNSettleAmount(keeper keeper.Keeper, ctx context.Context, n int) []types.SettleAmount {
+func createNSettleAmount(t *testing.T, k keeper.Keeper, ctx context.Context, n int) []types.SettleAmount {
 	items := make([]types.SettleAmount, n)
 	for i := range items {
-		items[i].Participant = sample.AccAddress()
-		_ = keeper.SetSettleAmount(ctx, items[i])
+		addr := sample.AccAddress()
+		require.NoError(t, k.InsertPayoutForTest(sdk.UnwrapSDKContext(ctx), types.SettleAmount{Participant: addr, WorkCoins: 1}))
+		items[i], _ = k.GetSettleAmount(ctx, addr)
 	}
 	return items
 }
 
-func TestSettleAmountGet(t *testing.T) {
-	keeper, ctx := keepertest.InferenceKeeper(t)
-	items := createNSettleAmount(keeper, ctx, 10)
-	for _, item := range items {
-		rst, found := keeper.GetSettleAmount(ctx,
-			item.Participant,
-		)
-		require.True(t, found)
-		require.Equal(t,
-			nullify.Fill(&item),
-			nullify.Fill(&rst),
-		)
+func TestAutomaticPayoutRetryAcrossEpochs(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	recipient := sdk.MustAccAddressFromBech32(testutil.Bech32Addr(8))
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, 1, recipient.String()))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 1))
+	old := types.SettleAmount{Participant: host.String(), EpochIndex: 1, WorkCoins: 10, RewardCoins: 5}
+	require.NoError(t, k.SettleAmounts.Set(ctx, host, old))
+	require.NoError(t, k.SetEpochPerformanceSummary(ctx, types.EpochPerformanceSummary{EpochIndex: 1, ParticipantId: host.String()}))
+	require.NoError(t, k.ProcessPayouts(ctx))
+	_, err := k.SettleAmounts.Get(ctx, host)
+	require.ErrorIs(t, err, collections.ErrNotFound)
+	require.Error(t, k.InsertPayoutForTest(ctx, old))
+	require.NoError(t, k.RemoveClaimRecipientForEpoch(ctx, host, 1))
+	require.NoError(t, k.InsertPayoutForTest(ctx, types.SettleAmount{Participant: host.String(), EpochIndex: 2, WorkCoins: 7}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 3))
+	send := func(addr sdk.AccAddress, amount int64) *gomock.Call {
+		return mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, addr, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, amount)), gomock.Any())
 	}
-}
-func TestSettleAmountRemove(t *testing.T) {
-	keeper, ctx := keepertest.InferenceKeeper(t)
-	items := createNSettleAmount(keeper, ctx, 10)
-	for _, item := range items {
-		keeper.RemoveSettleAmount(ctx,
-			item.Participant,
-		)
-		_, found := keeper.GetSettleAmount(ctx,
-			item.Participant,
-		)
-		require.False(t, found)
-	}
+	// A write made during the first leg must disappear if the second fails.
+	gomock.InOrder(
+		send(recipient, 10).Do(func(c context.Context, _ string, _ sdk.AccAddress, _ sdk.Coins, _ string) {
+			require.NoError(t, k.SetTokenomicsData(c, types.TokenomicsData{TotalFees: 100}))
+		}),
+		send(recipient, 5).Return(errors.New("temporary failure")),
+		send(host, 7),
+		send(recipient, 10),
+		send(recipient, 5),
+	)
+	require.NoError(t, k.ProcessPayouts(ctx))
+	pending, found := k.GetSettleAmount(ctx, host.String())
+	require.True(t, found)
+	require.Equal(t, uint64(1), pending.EpochIndex)
+	data, _ := k.GetTokenomicsData(ctx)
+	require.Equal(t, uint64(7), data.TotalFees)
+	summary, _ := k.GetEpochPerformanceSummary(ctx, 1, host.String())
+	require.False(t, summary.Claimed)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 100))
+	require.NoError(t, k.ProcessPayouts(ctx))
+	require.NoError(t, k.ProcessPayouts(ctx))
+	_, found = k.GetSettleAmount(ctx, host.String())
+	require.False(t, found)
+	data, _ = k.GetTokenomicsData(ctx)
+	require.Equal(t, uint64(17), data.TotalFees)
+	summary, _ = k.GetEpochPerformanceSummary(ctx, 1, host.String())
+	require.True(t, summary.Claimed)
 }
 
-func TestSettleAmountGetAll(t *testing.T) {
-	keeper, ctx := keepertest.InferenceKeeper(t)
-	items := createNSettleAmount(keeper, ctx, 10)
-	require.ElementsMatch(t,
-		nullify.Fill(items),
-		nullify.Fill(keeper.GetAllSettleAmount(ctx)),
-	)
+func TestAutomaticPayoutBoundedScan(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	const n = keeper.PayoutBatchSizeForTest
+	for epoch := uint64(1); epoch <= n; epoch++ {
+		require.NoError(t, k.InsertPayoutForTest(ctx, types.SettleAmount{Participant: host.String(), EpochIndex: epoch, WorkCoins: math.MaxUint64}))
+	}
+	add := func(epoch uint64) {
+		require.NoError(t, k.InsertPayoutForTest(ctx, types.SettleAmount{Participant: host.String(), EpochIndex: epoch, WorkCoins: 1}))
+		require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+1))
+	}
+	add(n + 1)
+	require.NoError(t, k.ProcessPayouts(ctx))
+	add(n + 2)
+	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, host, gomock.Any(), gomock.Any()).Times(1)
+	require.NoError(t, k.ProcessPayouts(ctx))
+	for _, epoch := range []uint64{1, n, n + 2} {
+		ok, err := k.PendingPayouts.Has(ctx, collections.Join(epoch, host))
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	ok, err := k.PendingPayouts.Has(ctx, collections.Join(uint64(n+1), host))
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestAutomaticPayoutVestingSnapshot(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	params := types.DefaultParams()
+	work, reward := uint64(2), uint64(3)
+	params.TokenomicsParams.WorkVestingPeriod = work
+	params.TokenomicsParams.RewardVestingPeriod = reward
+	require.NoError(t, k.SetParams(ctx, params))
+	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	recipient := testutil.Bech32Addr(8)
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, 1, recipient))
+	require.NoError(t, k.InsertPayoutForTest(ctx, types.SettleAmount{Participant: host.String(), EpochIndex: 1, WorkCoins: 10, RewardCoins: 5}))
+	require.NoError(t, k.SetParams(ctx, types.DefaultParams()))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	mocks.StreamVestingKeeper.EXPECT().AddVestedRewards(gomock.Any(), recipient, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 10)), &work, gomock.Any())
+	mocks.StreamVestingKeeper.EXPECT().AddVestedRewards(gomock.Any(), recipient, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 5)), &reward, gomock.Any())
+	require.NoError(t, k.ProcessPayouts(ctx))
+}
+
+func TestClaimRewardsDisabled(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(1), sdk.MustAccAddressFromBech32(testutil.Creator))))
+	_, err := keeper.NewMsgServerImpl(k).ClaimRewards(ctx, &types.MsgClaimRewards{Creator: testutil.Creator, EpochIndex: 1})
+	require.ErrorIs(t, err, types.ErrAutomaticRewards)
+}
+
+func TestLegacyPayoutRetainsPrunedRecipient(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	recipient := sdk.MustAccAddressFromBech32(testutil.Bech32Addr(8))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 10))
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, 1, recipient.String()))
+	require.NoError(t, k.SettleAmounts.Set(ctx, host, types.SettleAmount{Participant: host.String(), EpochIndex: 1, WorkCoins: 10}))
+	pruner := k.GetClaimRecipientPruner(types.DefaultParams())
+	count, err := pruner.PruneEpoch(ctx, 1, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{ClaimRecipientsPrunedEpoch: 1}))
+	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, recipient, gomock.Any(), gomock.Any())
+	require.NoError(t, k.ProcessPayouts(ctx))
+	_, found := k.GetSettleAmount(ctx, host.String())
+	require.False(t, found)
+}
+
+func TestLegacyMigrationBoundAndPruningDuringPass(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	const n = keeper.PayoutBatchSizeForTest
+	for i := 0; i <= n; i++ {
+		addr := sdk.MustAccAddressFromBech32(sample.AccAddress())
+		require.NoError(t, k.SettleAmounts.Set(ctx, addr, types.SettleAmount{Participant: addr.String(), EpochIndex: 1, RewardCoins: 9}))
+	}
+	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Any()).Times(n + 1)
+	require.NoError(t, k.ProcessPayouts(ctx))
+	legacy, err := k.SettleAmounts.Iterate(ctx, nil)
+	require.NoError(t, err)
+	remaining, err := legacy.Keys()
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{ClaimRecipientsPrunedEpoch: 1}))
+	require.NoError(t, k.ProcessPayouts(ctx))
+	require.NoError(t, k.ProcessPayouts(ctx))
+	_, found := k.GetSettleAmount(ctx, remaining[0].String())
+	require.False(t, found)
 }

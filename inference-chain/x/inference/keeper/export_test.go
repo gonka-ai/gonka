@@ -11,12 +11,6 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// GetMustBeValidatedInferencesForTesting exposes the unexported handler method
-// for direct unit testing of validation-sampling overflow behaviour.
-func GetMustBeValidatedInferencesForTesting(ms types.MsgServer, ctx sdk.Context, msg *types.MsgClaimRewards) ([]string, error) {
-	return ms.(*msgServer).getMustBeValidatedInferences(ctx, msg)
-}
-
 func CheckPoCV2StoreCommitRecheckOverlapForTesting(k Keeper, ctx sdk.Context, msg *types.MsgPoCV2StoreCommit) error {
 	return k.checkPoCV2StoreCommitRecheckOverlap(ctx, msg)
 }
@@ -55,4 +49,26 @@ func PlantActiveParticipantsForTest(k Keeper, ctx context.Context, record types.
 	}
 	store.Set(types.ActiveParticipantsFullKey(record.EpochId), bz)
 	return nil
+}
+
+func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, epoch uint64) error {
+	addr, err := sdk.AccAddressFromBech32(participant)
+	if err != nil {
+		return err
+	}
+	amount, err := k.earnedMaintenanceCredit(ctx, addr, epoch)
+	if err != nil {
+		return err
+	}
+	return k.applyMaintenanceCredit(ctx, addr, amount)
+}
+
+const PayoutBatchSizeForTest = payoutBatchSize
+
+func (k Keeper) InsertPayoutForTest(ctx sdk.Context, row types.SettleAmount) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	return k.insertPayout(ctx, sdk.MustAccAddressFromBech32(row.Participant), row, params)
 }

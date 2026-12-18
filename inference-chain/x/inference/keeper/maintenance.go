@@ -232,11 +232,7 @@ func (k Keeper) activeReservationCoversEpoch(ctx context.Context, r types.Mainte
 }
 
 // maintenanceStateCoversEpoch reports whether the participant's MaintenanceState
-// indicates the given epoch is covered by a maintenance window. Single source of
-// truth for credit accrual (GrantMaintenanceCredit) and claim-time validation
-// exemption (hasSignificantMissedValidations); both must agree, otherwise a
-// multi-epoch window's mid/end epochs could be exempted from credit but not
-// from missed-validation checks (or vice versa).
+// covers the earned epoch. Snapshot this before a later window replaces it.
 //
 // Two branches, in order:
 //
@@ -257,9 +253,6 @@ func (k Keeper) activeReservationCoversEpoch(ctx context.Context, r types.Mainte
 // participant who genuinely activates maintenance during epoch 0 still earns
 // credit at the epoch-0 settlement; epoch 0 is the bootstrap epoch and
 // short-lived, so this edge case is accepted.
-//
-// Tracks only the most recent window; out-of-order claims spanning multiple
-// historical windows would require per-epoch tracking and are not covered.
 func (k Keeper) maintenanceStateCoversEpoch(ctx context.Context, state types.MaintenanceState, epochIndex uint64) bool {
 	if state.ActiveReservationId != 0 {
 		if r, ok := k.GetMaintenanceReservation(ctx, state.ActiveReservationId); ok &&
@@ -275,54 +268,37 @@ func (k Keeper) maintenanceStateCoversEpoch(ctx context.Context, state types.Mai
 
 // --- Credit accrual ---
 
-// GrantMaintenanceCredit grants maintenance credit to a participant after a
-// successful reward claim. Credit is not granted if maintenance was activated
-// for that participant in the claimed epoch.
-//
-// Idempotency: the only caller (msgServer.finishSettle) runs inside a
-// cached context that is committed atomically with the claim. The claim
-// flow's validateRequest rejects when no SettleAmount exists, and
-// finishSettle removes the SettleAmount before invoking this function — so
-// a duplicate call within the same epoch cannot reach here. If the call
-// graph ever expands, add a per-epoch guard (likely a new state field).
-//
-// Lives on Keeper (not msgServer) so other modules and BeginBlock/EndBlock
-// hooks can reuse it. Returns the bech32 decode error to the caller instead
-// of swallowing it — the caller is responsible for logging.
-func (k Keeper) GrantMaintenanceCredit(ctx context.Context, participant string, epochIndex uint64) error {
+func (k Keeper) earnedMaintenanceCredit(ctx context.Context, addr sdk.AccAddress, epoch uint64) (uint64, error) {
 	mp := k.GetMaintenanceParams(ctx)
-	if mp == nil || !mp.MaintenanceEnabled || mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks == 0 {
+	if !mp.MaintenanceEnabled {
+		return 0, nil
+	}
+	state, err := k.MaintenanceStates.Get(ctx, addr)
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return 0, err
+	}
+	if k.maintenanceStateCoversEpoch(ctx, state, epoch) {
+		return 0, nil
+	}
+	return mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks, nil
+}
+
+func (k Keeper) applyMaintenanceCredit(ctx context.Context, addr sdk.AccAddress, amount uint64) error {
+	if amount == 0 {
 		return nil
 	}
-
-	participantAddr, err := sdk.AccAddressFromBech32(participant)
-	if err != nil {
-		return fmt.Errorf("invalid participant address %q: %w", participant, err)
+	state, err := k.MaintenanceStates.Get(ctx, addr)
+	if errors.Is(err, collections.ErrNotFound) {
+		state.Participant = addr.String()
+	} else if err != nil {
+		return err
 	}
-
-	state := k.GetOrCreateMaintenanceState(ctx, participantAddr)
-
-	// Suppress credit accrual for any epoch covered by a maintenance window.
-	// Shared with hasSignificantMissedValidations so both paths give the same
-	// answer to "is this epoch covered by maintenance?" — see helper docs.
-	if k.maintenanceStateCoversEpoch(ctx, state, epochIndex) {
-		k.LogDebug("Maintenance credit skipped: epoch covered by maintenance window",
-			types.Maintenance, "participant", participant, "epoch", epochIndex,
-			"active_reservation_id", state.ActiveReservationId,
-			"window_start_epoch", state.LastMaintenanceEpoch,
-			"window_end_epoch", state.LastMaintenanceEndEpoch)
+	capBlocks := k.GetMaintenanceParams(ctx).MaintenanceCreditCapBlocks
+	if state.CreditBlocks >= capBlocks {
 		return nil
 	}
-
-	state.CreditBlocks += mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks
-	if state.CreditBlocks > mp.MaintenanceCreditCapBlocks {
-		state.CreditBlocks = mp.MaintenanceCreditCapBlocks
-	}
-
-	if err := k.SetMaintenanceState(ctx, state); err != nil {
-		return fmt.Errorf("failed to grant maintenance credit: %w", err)
-	}
-	return nil
+	state.CreditBlocks += min(amount, capBlocks-state.CreditBlocks)
+	return k.MaintenanceStates.Set(ctx, addr, state)
 }
 
 // --- Convenience: check if a participant is in active maintenance ---

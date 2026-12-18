@@ -10,5 +10,9 @@ message SettleAmount {
   uint64 epoch_index = 4;
   string seed_signature = 5;
   int64 last_claim_attempt = 6;
+  string recipient = 7;
+  uint64 work_vesting_period = 8;
+  uint64 reward_vesting_period = 9;
+  uint64 maintenance_credit = 10;
 }
 

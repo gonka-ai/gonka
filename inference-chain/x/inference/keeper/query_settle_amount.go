@@ -3,7 +3,6 @@ package keeper
 import (
 	"context"
 
-	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
@@ -17,9 +16,9 @@ func (k Keeper) SettleAmountAll(ctx context.Context, req *types.QueryAllSettleAm
 
 	settleAmounts, pageRes, err := query.CollectionPaginate(
 		ctx,
-		k.SettleAmounts,
+		k.PendingPayouts,
 		req.Pagination,
-		func(_ sdk.AccAddress, v types.SettleAmount) (types.SettleAmount, error) { return v, nil },
+		func(_ payoutKey, v types.SettleAmount) (types.SettleAmount, error) { return v, nil },
 	)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"cosmossdk.io/collections"
+	collcodec "cosmossdk.io/collections/codec"
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
@@ -64,7 +65,13 @@ type (
 		// TODO(v0.2.11-cleanup): remove legacy aggregate map after upgrade migration period.
 		EpochGroupValidationsMap  collections.Map[collections.Pair[uint64, string], types.EpochGroupValidations]
 		EpochGroupValidationEntry collections.KeySet[collections.Triple[uint64, string, string]]
-		SettleAmounts             collections.Map[sdk.AccAddress, types.SettleAmount]
+		PendingPayouts            collections.Map[payoutKey, types.SettleAmount]
+		PayoutsByHost             collections.KeySet[collections.Pair[sdk.AccAddress, uint64]]
+		payoutCursor              collections.Item[collections.Triple[uint64, uint64, sdk.AccAddress]]
+		legacyPayoutCursor        collections.Item[collections.Pair[int64, []byte]]
+		lastSettled               collections.Item[uint64]
+		// Participant-only records written before automatic payouts.
+		SettleAmounts collections.Map[sdk.AccAddress, types.SettleAmount]
 		// TODO(post v0.2.12): remove TopMiners and the key for it after upgrade clears the data
 		TopMiners                 collections.Map[sdk.AccAddress, types.TopMiner]
 		PartialUpgrades           collections.Map[uint64, types.PartialUpgrade]
@@ -145,8 +152,8 @@ type (
 		DelegationSnapshot               collections.Item[types.DelegationSnapshot]
 		BootstrapDelegationSnapshot      collections.Item[types.BootstrapDelegationSnapshot]
 		DelegationRewardTransferSnapshot collections.Item[types.DelegationRewardTransferSnapshot]
-		// Per-participant, per-epoch recipient overrides for MsgClaimRewards.
-		// Set by cold key via MsgSetClaimRecipients; retained after claim so
+		// Per-participant, per-epoch payout recipient overrides.
+		// Set by cold key via MsgSetClaimRecipients; retained after payment so
 		// late same-epoch payouts can resolve the same recipient, then pruned
 		// once the epoch is safely stale.
 		ClaimRecipients collections.Map[collections.Pair[sdk.AccAddress, uint64], string]
@@ -366,6 +373,11 @@ func NewKeeper(
 			"epoch_group_validation_entry",
 			collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey),
 		),
+		PendingPayouts:     collections.NewMap(sb, types.PendingPayoutPrefix, "pending_payouts", collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey), codec.CollValue[types.SettleAmount](cdc)),
+		PayoutsByHost:      collections.NewKeySet(sb, types.PayoutByHostPrefix, "payouts_by_host", collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key)),
+		payoutCursor:       collections.NewItem(sb, types.PayoutCursorPrefix, "payout_cursor", collcodec.KeyToValueCodec(collections.TripleKeyCodec(collections.Uint64Key, collections.Uint64Key, sdk.AccAddressKey))),
+		legacyPayoutCursor: collections.NewItem(sb, types.LegacyPayoutCursorPrefix, "legacy_payout_cursor", collcodec.KeyToValueCodec(collections.PairKeyCodec(collections.Int64Key, collections.BytesKey))),
+		lastSettled:        collections.NewItem(sb, types.LastSettledPrefix, "last_settled", collections.Uint64Value),
 		SettleAmounts: collections.NewMap(
 			sb,
 			types.SettleAmountPrefix,

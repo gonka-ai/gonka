@@ -188,7 +188,7 @@ func TestActualSettle(t *testing.T) {
 		mocks.BankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", remainderCoins, gomock.Any()).Return(nil)
 	}
 
-	_, err = keeper.SettleAccounts(ctx, 10, 0)
+	_, err = keeper.SettleAccounts(ctx, 10)
 	require.NoError(t, err, "SettleAccounts should complete successfully")
 	logger.Info("SettleAccounts completed successfully")
 	updated1, found := keeper.GetParticipant(ctx, participant1.Address)
@@ -216,7 +216,9 @@ func TestActualSettle(t *testing.T) {
 	require.Equal(t, uint64(expectedRewardHalf), settleAmount2.RewardCoins, "Participant 2 reward coins should be half of total")
 	logger.Info("Verified participant 2 settle amount", "workCoins", settleAmount2.WorkCoins, "rewardCoins", settleAmount2.RewardCoins)
 
-	logger.Info("TestActualSettle completed successfully")
+	// A replay must fail before minting or resetting participant balances.
+	_, err = keeper.SettleAccounts(ctx, 10)
+	require.ErrorContains(t, err, "already settled")
 }
 
 func TestActualSettleWithManyParticipants(t *testing.T) {
@@ -305,7 +307,7 @@ func TestActualSettleWithManyParticipants(t *testing.T) {
 
 	// This should work with pagination and process all 150 participants
 	logger.Info("Starting SettleAccounts for 150 participants")
-	_, err = keeper.SettleAccounts(ctx, 10, 0)
+	_, err = keeper.SettleAccounts(ctx, 10)
 	require.NoError(t, err, "SettleAccounts should complete successfully with 150 participants")
 	logger.Info("SettleAccounts completed successfully")
 
@@ -406,7 +408,7 @@ func TestSettleWithGraceEpoch(t *testing.T) {
 	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(nil)
 	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
-	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex, 0)
+	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex)
 	require.NoError(t, err)
 	require.Empty(t, failedMissRate)
 
@@ -487,7 +489,7 @@ func TestSettleWithoutGraceEpoch(t *testing.T) {
 	// Expect remainder to go to governance (punished participant's reward)
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), gomock.Any()).Return(nil)
 
-	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex, 0)
+	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex)
 	require.NoError(t, err)
 	require.Contains(t, failedMissRate, participantHighMiss.Address)
 

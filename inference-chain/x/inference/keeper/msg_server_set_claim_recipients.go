@@ -10,7 +10,7 @@ import (
 )
 
 // SetClaimRecipients batch-configures per-epoch payout recipient overrides for
-// MsgClaimRewards. Must be signed by the participant's own (cold) key — this
+// automatic payments. Must be signed by the participant's own (cold) key — this
 // message is intentionally NOT included in InferenceOperationKeyPerms so that
 // no authz grant is created for warm/operational keys.
 //

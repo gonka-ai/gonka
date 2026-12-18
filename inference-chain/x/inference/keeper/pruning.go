@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -55,8 +56,7 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 	if err != nil {
 		return err
 	}
-	err = k.GetClaimRecipientPruner(params).Prune(ctx, k, currentEpochIndex)
-	if err != nil {
+	if err := k.GetClaimRecipientPruner(params).Prune(ctx, k, currentEpochIndex); err != nil {
 		return err
 	}
 	return k.PruneConfirmationPoC(ctx, currentEpochIndex)
@@ -308,6 +308,21 @@ func (k Keeper) GetClaimRecipientPruner(params types.Params) Pruner[collections.
 			state.ClaimRecipientsPrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[uint64, sdk.AccAddress]) error {
+			// Preserve the override if migration has not reached this host yet.
+			legacy, err := k.SettleAmounts.Get(ctx, key.K2())
+			if err != nil && !errors.Is(err, collections.ErrNotFound) {
+				return err
+			}
+			if err == nil && legacy.EpochIndex == key.K1() {
+				recipient, err := k.ClaimRecipients.Get(ctx, collections.Join(key.K2(), key.K1()))
+				if err != nil {
+					return err
+				}
+				legacy.Recipient = recipient
+				if err := k.SettleAmounts.Set(ctx, key.K2(), legacy); err != nil {
+					return err
+				}
+			}
 			return k.RemoveClaimRecipientForEpoch(sdk.UnwrapSDKContext(ctx), key.K2(), key.K1())
 		},
 		Logger: k,
