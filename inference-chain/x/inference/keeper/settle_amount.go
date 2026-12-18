@@ -39,7 +39,7 @@ func (k Keeper) GetSettleAmount(ctx context.Context, participant string) (types.
 	return row, err == nil
 }
 
-func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount, params types.Params) error {
+func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount) error {
 	addr, err := sdk.AccAddressFromBech32(row.Participant)
 	if err != nil {
 		return err
@@ -51,7 +51,12 @@ func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount, params typ
 	if err != nil && !errors.Is(err, collections.ErrNotFound) {
 		return err
 	}
-	if err := k.insertPayout(ctx, addr, row, params); err != nil {
+	recipient, err := k.ResolveClaimRecipientAddress(ctx, row.Participant, row.EpochIndex)
+	if err != nil {
+		return err
+	}
+	row.Recipient = recipient.String()
+	if err := k.insertPayout(ctx, addr, row); err != nil {
 		return err
 	}
 	k.SafeLogSubAccountTransaction(ctx, types.ModuleName, row.Participant, types.SettleSubAccount, row.GetTotalCoins(), "awaiting payment")
@@ -59,10 +64,10 @@ func (k Keeper) recordPayout(ctx sdk.Context, row types.SettleAmount, params typ
 	return nil
 }
 
-// Called inside the settlement or migration cache. Snapshot routing and terms
-// before overrides are pruned or a later maintenance window replaces this one.
-func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.SettleAmount, params types.Params) error {
-	if row.Participant != addr.String() || params.TokenomicsParams == nil {
+// Called inside the settlement or migration cache. Snapshot the recipient
+// before overrides are pruned. Earn maintenance credit once, independent of retries.
+func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.SettleAmount) error {
+	if row.Participant != addr.String() {
 		return fmt.Errorf("invalid settlement for %s", addr)
 	}
 	key := collections.Join(row.EpochIndex, addr)
@@ -73,19 +78,7 @@ func (k Keeper) insertPayout(ctx sdk.Context, addr sdk.AccAddress, row types.Set
 	if exists {
 		return fmt.Errorf("duplicate payment for %s epoch %d", addr, row.EpochIndex)
 	}
-	if row.Recipient == "" {
-		recipient, err := k.ResolveClaimRecipientAddress(ctx, row.Participant, row.EpochIndex)
-		if err != nil {
-			return err
-		}
-		row.Recipient = recipient.String()
-	}
-	row.SeedSignature = ""
-	row.LastClaimAttempt = 0
-	row.WorkVestingPeriod = params.TokenomicsParams.WorkVestingPeriod
-	row.RewardVestingPeriod = params.TokenomicsParams.RewardVestingPeriod
-	row.MaintenanceCredit, err = k.earnedMaintenanceCredit(ctx, addr, row.EpochIndex)
-	if err != nil {
+	if err := k.grantMaintenanceCredit(ctx, addr, row.EpochIndex); err != nil {
 		return err
 	}
 	if err = k.PendingPayouts.Set(ctx, key, row); err != nil {

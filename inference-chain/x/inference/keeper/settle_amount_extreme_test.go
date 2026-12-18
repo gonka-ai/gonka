@@ -20,7 +20,6 @@ func TestSettleAmount_StoredExtremeCoins_GetTotalCoinsSaturates(t *testing.T) {
 		EpochIndex:    1,
 		RewardCoins:   math.MaxUint64,
 		WorkCoins:     1,
-		SeedSignature: "",
 	}
 	require.NoError(t, k.InsertPayoutForTest(sdkCtx, sa))
 	loaded, found := k.GetSettleAmount(sdkCtx, testutil.Creator)

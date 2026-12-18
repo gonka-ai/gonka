@@ -628,7 +628,7 @@ func DefaultMaintenanceParams() *MaintenanceParams {
 // 1e15 blocks is ~158 million years — far beyond any realistic governance
 // configuration, while still safe for arithmetic in callers like
 // msg_server_schedule_maintenance.go (blockHeight + lead) and
-// applyMaintenanceCredit.
+// grantMaintenanceCredit.
 const maxMaintenanceBlocksParam = uint64(1e15)
 
 func (p *MaintenanceParams) Validate() error {

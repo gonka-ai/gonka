@@ -202,7 +202,7 @@ func (am AppModule) BeginBlock(ctx context.Context) error {
 		}
 	}
 
-	if err := am.keeper.ProcessPayouts(sdkCtx); err != nil {
+	if err := am.keeper.RetryPayouts(sdkCtx); err != nil {
 		am.LogError("Automatic payout scan failed", types.Settle, "error", err)
 	}
 
@@ -803,10 +803,10 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	}
 
 	// Settle before collateral AdvanceEpoch so slashing can reach maturing unbonding entries.
-	failedMissRate, err := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
-	if err != nil {
+	failedMissRate, settlementErr := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
+	if settlementErr != nil {
 		failedMissRate = nil
-		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", err.Error())
+		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", settlementErr.Error())
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 		sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
 			"epoch_error",
@@ -839,6 +839,12 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if am.keeper.GetStreamVestingKeeper() != nil {
 		if err := am.keeper.GetStreamVestingKeeper().AdvanceEpoch(ctx, effectiveEpoch.Index); err != nil {
 			am.LogError("onSetNewValidatorsStage: Unable to advance streamvesting epoch", types.Tokenomics, "error", err.Error())
+		}
+	}
+
+	if settlementErr == nil {
+		if payoutErr := am.keeper.DistributeRewards(sdk.UnwrapSDKContext(ctx), effectiveEpoch.Index); payoutErr != nil {
+			am.LogError("Epoch payouts deferred", types.Settle, "epoch", effectiveEpoch.Index, "error", payoutErr)
 		}
 	}
 

@@ -313,7 +313,7 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64) (
 
 		amount.Settle.EpochIndex = currentEpochIndex
 		k.LogInfo("Settle for participant", types.Settle, "rewardCoins", amount.Settle.RewardCoins, "workCoins", amount.Settle.WorkCoins, "address", amount.Settle.Participant)
-		if err := k.recordPayout(cacheCtx, *amount.Settle, params); err != nil {
+		if err := k.recordPayout(cacheCtx, *amount.Settle); err != nil {
 			k.LogError("Error writing settle amount", types.Settle, "error", err, "participant", amount.Settle.Participant)
 			return nil, err
 		}

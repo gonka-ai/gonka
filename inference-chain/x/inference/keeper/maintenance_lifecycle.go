@@ -211,7 +211,7 @@ func (k Keeper) activateMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 	// Mark the activation epoch as the start of the credit-suppression range.
 	// LastMaintenanceEndEpoch is provisionally set to the same value and will be
 	// overwritten at completion to reflect the true end epoch. While the window
-	// is still ACTIVE, the active-reservation overlap check in earnedMaintenanceCredit
+	// is still ACTIVE, the active-reservation overlap check in grantMaintenanceCredit
 	// covers any in-progress epoch regardless of these fields.
 	epochIndex, found := k.GetEffectiveEpochIndex(ctx)
 	if found {
@@ -267,7 +267,7 @@ func (k Keeper) completeMaintenanceReservation(ctx context.Context, sdkCtx sdk.C
 	// epoch so credit accrual stays suppressed for any past epoch the window
 	// covered, even after the window has finished. Combined with the start
 	// epoch written at activation, this defines a closed [start, end] range
-	// over which earnedMaintenanceCredit will skip — preventing double-dip
+	// over which grantMaintenanceCredit will skip — preventing double-dip
 	// when maintenance ends before settlement for
 	// one of the covered epochs.
 	participantAddr, err := sdk.AccAddressFromBech32(r.Participant)

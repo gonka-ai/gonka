@@ -268,23 +268,9 @@ func (k Keeper) maintenanceStateCoversEpoch(ctx context.Context, state types.Mai
 
 // --- Credit accrual ---
 
-func (k Keeper) earnedMaintenanceCredit(ctx context.Context, addr sdk.AccAddress, epoch uint64) (uint64, error) {
+func (k Keeper) grantMaintenanceCredit(ctx context.Context, addr sdk.AccAddress, epoch uint64) error {
 	mp := k.GetMaintenanceParams(ctx)
-	if !mp.MaintenanceEnabled {
-		return 0, nil
-	}
-	state, err := k.MaintenanceStates.Get(ctx, addr)
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return 0, err
-	}
-	if k.maintenanceStateCoversEpoch(ctx, state, epoch) {
-		return 0, nil
-	}
-	return mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks, nil
-}
-
-func (k Keeper) applyMaintenanceCredit(ctx context.Context, addr sdk.AccAddress, amount uint64) error {
-	if amount == 0 {
+	if !mp.MaintenanceEnabled || mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks == 0 {
 		return nil
 	}
 	state, err := k.MaintenanceStates.Get(ctx, addr)
@@ -293,11 +279,10 @@ func (k Keeper) applyMaintenanceCredit(ctx context.Context, addr sdk.AccAddress,
 	} else if err != nil {
 		return err
 	}
-	capBlocks := k.GetMaintenanceParams(ctx).MaintenanceCreditCapBlocks
-	if state.CreditBlocks >= capBlocks {
+	if k.maintenanceStateCoversEpoch(ctx, state, epoch) || state.CreditBlocks >= mp.MaintenanceCreditCapBlocks {
 		return nil
 	}
-	state.CreditBlocks += min(amount, capBlocks-state.CreditBlocks)
+	state.CreditBlocks += min(mp.MaintenanceCreditEarnPerSuccessfulEpochBlocks, mp.MaintenanceCreditCapBlocks-state.CreditBlocks)
 	return k.MaintenanceStates.Set(ctx, addr, state)
 }
 

@@ -13,17 +13,12 @@ import (
 )
 
 var (
-	md_SettleAmount                       protoreflect.MessageDescriptor
-	fd_SettleAmount_participant           protoreflect.FieldDescriptor
-	fd_SettleAmount_reward_coins          protoreflect.FieldDescriptor
-	fd_SettleAmount_work_coins            protoreflect.FieldDescriptor
-	fd_SettleAmount_epoch_index           protoreflect.FieldDescriptor
-	fd_SettleAmount_seed_signature        protoreflect.FieldDescriptor
-	fd_SettleAmount_last_claim_attempt    protoreflect.FieldDescriptor
-	fd_SettleAmount_recipient             protoreflect.FieldDescriptor
-	fd_SettleAmount_work_vesting_period   protoreflect.FieldDescriptor
-	fd_SettleAmount_reward_vesting_period protoreflect.FieldDescriptor
-	fd_SettleAmount_maintenance_credit    protoreflect.FieldDescriptor
+	md_SettleAmount              protoreflect.MessageDescriptor
+	fd_SettleAmount_participant  protoreflect.FieldDescriptor
+	fd_SettleAmount_reward_coins protoreflect.FieldDescriptor
+	fd_SettleAmount_work_coins   protoreflect.FieldDescriptor
+	fd_SettleAmount_epoch_index  protoreflect.FieldDescriptor
+	fd_SettleAmount_recipient    protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -33,12 +28,7 @@ func init() {
 	fd_SettleAmount_reward_coins = md_SettleAmount.Fields().ByName("reward_coins")
 	fd_SettleAmount_work_coins = md_SettleAmount.Fields().ByName("work_coins")
 	fd_SettleAmount_epoch_index = md_SettleAmount.Fields().ByName("epoch_index")
-	fd_SettleAmount_seed_signature = md_SettleAmount.Fields().ByName("seed_signature")
-	fd_SettleAmount_last_claim_attempt = md_SettleAmount.Fields().ByName("last_claim_attempt")
 	fd_SettleAmount_recipient = md_SettleAmount.Fields().ByName("recipient")
-	fd_SettleAmount_work_vesting_period = md_SettleAmount.Fields().ByName("work_vesting_period")
-	fd_SettleAmount_reward_vesting_period = md_SettleAmount.Fields().ByName("reward_vesting_period")
-	fd_SettleAmount_maintenance_credit = md_SettleAmount.Fields().ByName("maintenance_credit")
 }
 
 var _ protoreflect.Message = (*fastReflection_SettleAmount)(nil)
@@ -130,39 +120,9 @@ func (x *fastReflection_SettleAmount) Range(f func(protoreflect.FieldDescriptor,
 			return
 		}
 	}
-	if x.SeedSignature != "" {
-		value := protoreflect.ValueOfString(x.SeedSignature)
-		if !f(fd_SettleAmount_seed_signature, value) {
-			return
-		}
-	}
-	if x.LastClaimAttempt != int64(0) {
-		value := protoreflect.ValueOfInt64(x.LastClaimAttempt)
-		if !f(fd_SettleAmount_last_claim_attempt, value) {
-			return
-		}
-	}
 	if x.Recipient != "" {
 		value := protoreflect.ValueOfString(x.Recipient)
 		if !f(fd_SettleAmount_recipient, value) {
-			return
-		}
-	}
-	if x.WorkVestingPeriod != uint64(0) {
-		value := protoreflect.ValueOfUint64(x.WorkVestingPeriod)
-		if !f(fd_SettleAmount_work_vesting_period, value) {
-			return
-		}
-	}
-	if x.RewardVestingPeriod != uint64(0) {
-		value := protoreflect.ValueOfUint64(x.RewardVestingPeriod)
-		if !f(fd_SettleAmount_reward_vesting_period, value) {
-			return
-		}
-	}
-	if x.MaintenanceCredit != uint64(0) {
-		value := protoreflect.ValueOfUint64(x.MaintenanceCredit)
-		if !f(fd_SettleAmount_maintenance_credit, value) {
 			return
 		}
 	}
@@ -189,18 +149,8 @@ func (x *fastReflection_SettleAmount) Has(fd protoreflect.FieldDescriptor) bool 
 		return x.WorkCoins != uint64(0)
 	case "inference.inference.SettleAmount.epoch_index":
 		return x.EpochIndex != uint64(0)
-	case "inference.inference.SettleAmount.seed_signature":
-		return x.SeedSignature != ""
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		return x.LastClaimAttempt != int64(0)
 	case "inference.inference.SettleAmount.recipient":
 		return x.Recipient != ""
-	case "inference.inference.SettleAmount.work_vesting_period":
-		return x.WorkVestingPeriod != uint64(0)
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		return x.RewardVestingPeriod != uint64(0)
-	case "inference.inference.SettleAmount.maintenance_credit":
-		return x.MaintenanceCredit != uint64(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -225,18 +175,8 @@ func (x *fastReflection_SettleAmount) Clear(fd protoreflect.FieldDescriptor) {
 		x.WorkCoins = uint64(0)
 	case "inference.inference.SettleAmount.epoch_index":
 		x.EpochIndex = uint64(0)
-	case "inference.inference.SettleAmount.seed_signature":
-		x.SeedSignature = ""
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		x.LastClaimAttempt = int64(0)
 	case "inference.inference.SettleAmount.recipient":
 		x.Recipient = ""
-	case "inference.inference.SettleAmount.work_vesting_period":
-		x.WorkVestingPeriod = uint64(0)
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		x.RewardVestingPeriod = uint64(0)
-	case "inference.inference.SettleAmount.maintenance_credit":
-		x.MaintenanceCredit = uint64(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -265,24 +205,9 @@ func (x *fastReflection_SettleAmount) Get(descriptor protoreflect.FieldDescripto
 	case "inference.inference.SettleAmount.epoch_index":
 		value := x.EpochIndex
 		return protoreflect.ValueOfUint64(value)
-	case "inference.inference.SettleAmount.seed_signature":
-		value := x.SeedSignature
-		return protoreflect.ValueOfString(value)
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		value := x.LastClaimAttempt
-		return protoreflect.ValueOfInt64(value)
 	case "inference.inference.SettleAmount.recipient":
 		value := x.Recipient
 		return protoreflect.ValueOfString(value)
-	case "inference.inference.SettleAmount.work_vesting_period":
-		value := x.WorkVestingPeriod
-		return protoreflect.ValueOfUint64(value)
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		value := x.RewardVestingPeriod
-		return protoreflect.ValueOfUint64(value)
-	case "inference.inference.SettleAmount.maintenance_credit":
-		value := x.MaintenanceCredit
-		return protoreflect.ValueOfUint64(value)
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -311,18 +236,8 @@ func (x *fastReflection_SettleAmount) Set(fd protoreflect.FieldDescriptor, value
 		x.WorkCoins = value.Uint()
 	case "inference.inference.SettleAmount.epoch_index":
 		x.EpochIndex = value.Uint()
-	case "inference.inference.SettleAmount.seed_signature":
-		x.SeedSignature = value.Interface().(string)
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		x.LastClaimAttempt = value.Int()
 	case "inference.inference.SettleAmount.recipient":
 		x.Recipient = value.Interface().(string)
-	case "inference.inference.SettleAmount.work_vesting_period":
-		x.WorkVestingPeriod = value.Uint()
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		x.RewardVestingPeriod = value.Uint()
-	case "inference.inference.SettleAmount.maintenance_credit":
-		x.MaintenanceCredit = value.Uint()
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -351,18 +266,8 @@ func (x *fastReflection_SettleAmount) Mutable(fd protoreflect.FieldDescriptor) p
 		panic(fmt.Errorf("field work_coins of message inference.inference.SettleAmount is not mutable"))
 	case "inference.inference.SettleAmount.epoch_index":
 		panic(fmt.Errorf("field epoch_index of message inference.inference.SettleAmount is not mutable"))
-	case "inference.inference.SettleAmount.seed_signature":
-		panic(fmt.Errorf("field seed_signature of message inference.inference.SettleAmount is not mutable"))
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		panic(fmt.Errorf("field last_claim_attempt of message inference.inference.SettleAmount is not mutable"))
 	case "inference.inference.SettleAmount.recipient":
 		panic(fmt.Errorf("field recipient of message inference.inference.SettleAmount is not mutable"))
-	case "inference.inference.SettleAmount.work_vesting_period":
-		panic(fmt.Errorf("field work_vesting_period of message inference.inference.SettleAmount is not mutable"))
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		panic(fmt.Errorf("field reward_vesting_period of message inference.inference.SettleAmount is not mutable"))
-	case "inference.inference.SettleAmount.maintenance_credit":
-		panic(fmt.Errorf("field maintenance_credit of message inference.inference.SettleAmount is not mutable"))
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -384,18 +289,8 @@ func (x *fastReflection_SettleAmount) NewField(fd protoreflect.FieldDescriptor) 
 		return protoreflect.ValueOfUint64(uint64(0))
 	case "inference.inference.SettleAmount.epoch_index":
 		return protoreflect.ValueOfUint64(uint64(0))
-	case "inference.inference.SettleAmount.seed_signature":
-		return protoreflect.ValueOfString("")
-	case "inference.inference.SettleAmount.last_claim_attempt":
-		return protoreflect.ValueOfInt64(int64(0))
 	case "inference.inference.SettleAmount.recipient":
 		return protoreflect.ValueOfString("")
-	case "inference.inference.SettleAmount.work_vesting_period":
-		return protoreflect.ValueOfUint64(uint64(0))
-	case "inference.inference.SettleAmount.reward_vesting_period":
-		return protoreflect.ValueOfUint64(uint64(0))
-	case "inference.inference.SettleAmount.maintenance_credit":
-		return protoreflect.ValueOfUint64(uint64(0))
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.SettleAmount"))
@@ -478,25 +373,9 @@ func (x *fastReflection_SettleAmount) ProtoMethods() *protoiface.Methods {
 		if x.EpochIndex != 0 {
 			n += 1 + runtime.Sov(uint64(x.EpochIndex))
 		}
-		l = len(x.SeedSignature)
-		if l > 0 {
-			n += 1 + l + runtime.Sov(uint64(l))
-		}
-		if x.LastClaimAttempt != 0 {
-			n += 1 + runtime.Sov(uint64(x.LastClaimAttempt))
-		}
 		l = len(x.Recipient)
 		if l > 0 {
 			n += 1 + l + runtime.Sov(uint64(l))
-		}
-		if x.WorkVestingPeriod != 0 {
-			n += 1 + runtime.Sov(uint64(x.WorkVestingPeriod))
-		}
-		if x.RewardVestingPeriod != 0 {
-			n += 1 + runtime.Sov(uint64(x.RewardVestingPeriod))
-		}
-		if x.MaintenanceCredit != 0 {
-			n += 1 + runtime.Sov(uint64(x.MaintenanceCredit))
 		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
@@ -527,39 +406,12 @@ func (x *fastReflection_SettleAmount) ProtoMethods() *protoiface.Methods {
 			i -= len(x.unknownFields)
 			copy(dAtA[i:], x.unknownFields)
 		}
-		if x.MaintenanceCredit != 0 {
-			i = runtime.EncodeVarint(dAtA, i, uint64(x.MaintenanceCredit))
-			i--
-			dAtA[i] = 0x50
-		}
-		if x.RewardVestingPeriod != 0 {
-			i = runtime.EncodeVarint(dAtA, i, uint64(x.RewardVestingPeriod))
-			i--
-			dAtA[i] = 0x48
-		}
-		if x.WorkVestingPeriod != 0 {
-			i = runtime.EncodeVarint(dAtA, i, uint64(x.WorkVestingPeriod))
-			i--
-			dAtA[i] = 0x40
-		}
 		if len(x.Recipient) > 0 {
 			i -= len(x.Recipient)
 			copy(dAtA[i:], x.Recipient)
 			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.Recipient)))
 			i--
 			dAtA[i] = 0x3a
-		}
-		if x.LastClaimAttempt != 0 {
-			i = runtime.EncodeVarint(dAtA, i, uint64(x.LastClaimAttempt))
-			i--
-			dAtA[i] = 0x30
-		}
-		if len(x.SeedSignature) > 0 {
-			i -= len(x.SeedSignature)
-			copy(dAtA[i:], x.SeedSignature)
-			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.SeedSignature)))
-			i--
-			dAtA[i] = 0x2a
 		}
 		if x.EpochIndex != 0 {
 			i = runtime.EncodeVarint(dAtA, i, uint64(x.EpochIndex))
@@ -721,57 +573,6 @@ func (x *fastReflection_SettleAmount) ProtoMethods() *protoiface.Methods {
 						break
 					}
 				}
-			case 5:
-				if wireType != 2 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field SeedSignature", wireType)
-				}
-				var stringLen uint64
-				for shift := uint(0); ; shift += 7 {
-					if shift >= 64 {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
-					}
-					if iNdEx >= l {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-					}
-					b := dAtA[iNdEx]
-					iNdEx++
-					stringLen |= uint64(b&0x7F) << shift
-					if b < 0x80 {
-						break
-					}
-				}
-				intStringLen := int(stringLen)
-				if intStringLen < 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
-				}
-				postIndex := iNdEx + intStringLen
-				if postIndex < 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
-				}
-				if postIndex > l {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-				}
-				x.SeedSignature = string(dAtA[iNdEx:postIndex])
-				iNdEx = postIndex
-			case 6:
-				if wireType != 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field LastClaimAttempt", wireType)
-				}
-				x.LastClaimAttempt = 0
-				for shift := uint(0); ; shift += 7 {
-					if shift >= 64 {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
-					}
-					if iNdEx >= l {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-					}
-					b := dAtA[iNdEx]
-					iNdEx++
-					x.LastClaimAttempt |= int64(b&0x7F) << shift
-					if b < 0x80 {
-						break
-					}
-				}
 			case 7:
 				if wireType != 2 {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Recipient", wireType)
@@ -804,63 +605,6 @@ func (x *fastReflection_SettleAmount) ProtoMethods() *protoiface.Methods {
 				}
 				x.Recipient = string(dAtA[iNdEx:postIndex])
 				iNdEx = postIndex
-			case 8:
-				if wireType != 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field WorkVestingPeriod", wireType)
-				}
-				x.WorkVestingPeriod = 0
-				for shift := uint(0); ; shift += 7 {
-					if shift >= 64 {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
-					}
-					if iNdEx >= l {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-					}
-					b := dAtA[iNdEx]
-					iNdEx++
-					x.WorkVestingPeriod |= uint64(b&0x7F) << shift
-					if b < 0x80 {
-						break
-					}
-				}
-			case 9:
-				if wireType != 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field RewardVestingPeriod", wireType)
-				}
-				x.RewardVestingPeriod = 0
-				for shift := uint(0); ; shift += 7 {
-					if shift >= 64 {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
-					}
-					if iNdEx >= l {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-					}
-					b := dAtA[iNdEx]
-					iNdEx++
-					x.RewardVestingPeriod |= uint64(b&0x7F) << shift
-					if b < 0x80 {
-						break
-					}
-				}
-			case 10:
-				if wireType != 0 {
-					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field MaintenanceCredit", wireType)
-				}
-				x.MaintenanceCredit = 0
-				for shift := uint(0); ; shift += 7 {
-					if shift >= 64 {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
-					}
-					if iNdEx >= l {
-						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
-					}
-					b := dAtA[iNdEx]
-					iNdEx++
-					x.MaintenanceCredit |= uint64(b&0x7F) << shift
-					if b < 0x80 {
-						break
-					}
-				}
 			default:
 				iNdEx = preIndex
 				skippy, err := runtime.Skip(dAtA[iNdEx:])
@@ -914,16 +658,11 @@ type SettleAmount struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	Participant         string `protobuf:"bytes,1,opt,name=participant,proto3" json:"participant,omitempty"`
-	RewardCoins         uint64 `protobuf:"varint,2,opt,name=reward_coins,json=rewardCoins,proto3" json:"reward_coins,omitempty"`
-	WorkCoins           uint64 `protobuf:"varint,3,opt,name=work_coins,json=workCoins,proto3" json:"work_coins,omitempty"`
-	EpochIndex          uint64 `protobuf:"varint,4,opt,name=epoch_index,json=epochIndex,proto3" json:"epoch_index,omitempty"`
-	SeedSignature       string `protobuf:"bytes,5,opt,name=seed_signature,json=seedSignature,proto3" json:"seed_signature,omitempty"`
-	LastClaimAttempt    int64  `protobuf:"varint,6,opt,name=last_claim_attempt,json=lastClaimAttempt,proto3" json:"last_claim_attempt,omitempty"`
-	Recipient           string `protobuf:"bytes,7,opt,name=recipient,proto3" json:"recipient,omitempty"`
-	WorkVestingPeriod   uint64 `protobuf:"varint,8,opt,name=work_vesting_period,json=workVestingPeriod,proto3" json:"work_vesting_period,omitempty"`
-	RewardVestingPeriod uint64 `protobuf:"varint,9,opt,name=reward_vesting_period,json=rewardVestingPeriod,proto3" json:"reward_vesting_period,omitempty"`
-	MaintenanceCredit   uint64 `protobuf:"varint,10,opt,name=maintenance_credit,json=maintenanceCredit,proto3" json:"maintenance_credit,omitempty"`
+	Participant string `protobuf:"bytes,1,opt,name=participant,proto3" json:"participant,omitempty"`
+	RewardCoins uint64 `protobuf:"varint,2,opt,name=reward_coins,json=rewardCoins,proto3" json:"reward_coins,omitempty"`
+	WorkCoins   uint64 `protobuf:"varint,3,opt,name=work_coins,json=workCoins,proto3" json:"work_coins,omitempty"`
+	EpochIndex  uint64 `protobuf:"varint,4,opt,name=epoch_index,json=epochIndex,proto3" json:"epoch_index,omitempty"`
+	Recipient   string `protobuf:"bytes,7,opt,name=recipient,proto3" json:"recipient,omitempty"`
 }
 
 func (x *SettleAmount) Reset() {
@@ -974,46 +713,11 @@ func (x *SettleAmount) GetEpochIndex() uint64 {
 	return 0
 }
 
-func (x *SettleAmount) GetSeedSignature() string {
-	if x != nil {
-		return x.SeedSignature
-	}
-	return ""
-}
-
-func (x *SettleAmount) GetLastClaimAttempt() int64 {
-	if x != nil {
-		return x.LastClaimAttempt
-	}
-	return 0
-}
-
 func (x *SettleAmount) GetRecipient() string {
 	if x != nil {
 		return x.Recipient
 	}
 	return ""
-}
-
-func (x *SettleAmount) GetWorkVestingPeriod() uint64 {
-	if x != nil {
-		return x.WorkVestingPeriod
-	}
-	return 0
-}
-
-func (x *SettleAmount) GetRewardVestingPeriod() uint64 {
-	if x != nil {
-		return x.RewardVestingPeriod
-	}
-	return 0
-}
-
-func (x *SettleAmount) GetMaintenanceCredit() uint64 {
-	if x != nil {
-		return x.MaintenanceCredit
-	}
-	return 0
 }
 
 var File_inference_inference_settle_amount_proto protoreflect.FileDescriptor
@@ -1022,8 +726,8 @@ var file_inference_inference_settle_amount_proto_rawDesc = []byte{
 	0x0a, 0x27, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65,
 	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x73, 0x65, 0x74, 0x74, 0x6c, 0x65, 0x5f, 0x61, 0x6d, 0x6f,
 	0x75, 0x6e, 0x74, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x12, 0x13, 0x69, 0x6e, 0x66, 0x65, 0x72,
-	0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x22, 0x99,
-	0x03, 0x0a, 0x0c, 0x53, 0x65, 0x74, 0x74, 0x6c, 0x65, 0x41, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x12,
+	0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x22, 0xbd,
+	0x01, 0x0a, 0x0c, 0x53, 0x65, 0x74, 0x74, 0x6c, 0x65, 0x41, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x12,
 	0x20, 0x0a, 0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x63, 0x69, 0x70, 0x61, 0x6e, 0x74, 0x18, 0x01,
 	0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x63, 0x69, 0x70, 0x61, 0x6e,
 	0x74, 0x12, 0x21, 0x0a, 0x0c, 0x72, 0x65, 0x77, 0x61, 0x72, 0x64, 0x5f, 0x63, 0x6f, 0x69, 0x6e,
@@ -1032,36 +736,22 @@ var file_inference_inference_settle_amount_proto_rawDesc = []byte{
 	0x6e, 0x73, 0x18, 0x03, 0x20, 0x01, 0x28, 0x04, 0x52, 0x09, 0x77, 0x6f, 0x72, 0x6b, 0x43, 0x6f,
 	0x69, 0x6e, 0x73, 0x12, 0x1f, 0x0a, 0x0b, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x5f, 0x69, 0x6e, 0x64,
 	0x65, 0x78, 0x18, 0x04, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x49,
-	0x6e, 0x64, 0x65, 0x78, 0x12, 0x25, 0x0a, 0x0e, 0x73, 0x65, 0x65, 0x64, 0x5f, 0x73, 0x69, 0x67,
-	0x6e, 0x61, 0x74, 0x75, 0x72, 0x65, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x73, 0x65,
-	0x65, 0x64, 0x53, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x2c, 0x0a, 0x12, 0x6c,
-	0x61, 0x73, 0x74, 0x5f, 0x63, 0x6c, 0x61, 0x69, 0x6d, 0x5f, 0x61, 0x74, 0x74, 0x65, 0x6d, 0x70,
-	0x74, 0x18, 0x06, 0x20, 0x01, 0x28, 0x03, 0x52, 0x10, 0x6c, 0x61, 0x73, 0x74, 0x43, 0x6c, 0x61,
-	0x69, 0x6d, 0x41, 0x74, 0x74, 0x65, 0x6d, 0x70, 0x74, 0x12, 0x1c, 0x0a, 0x09, 0x72, 0x65, 0x63,
-	0x69, 0x70, 0x69, 0x65, 0x6e, 0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x72, 0x65,
-	0x63, 0x69, 0x70, 0x69, 0x65, 0x6e, 0x74, 0x12, 0x2e, 0x0a, 0x13, 0x77, 0x6f, 0x72, 0x6b, 0x5f,
-	0x76, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x67, 0x5f, 0x70, 0x65, 0x72, 0x69, 0x6f, 0x64, 0x18, 0x08,
-	0x20, 0x01, 0x28, 0x04, 0x52, 0x11, 0x77, 0x6f, 0x72, 0x6b, 0x56, 0x65, 0x73, 0x74, 0x69, 0x6e,
-	0x67, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64, 0x12, 0x32, 0x0a, 0x15, 0x72, 0x65, 0x77, 0x61, 0x72,
-	0x64, 0x5f, 0x76, 0x65, 0x73, 0x74, 0x69, 0x6e, 0x67, 0x5f, 0x70, 0x65, 0x72, 0x69, 0x6f, 0x64,
-	0x18, 0x09, 0x20, 0x01, 0x28, 0x04, 0x52, 0x13, 0x72, 0x65, 0x77, 0x61, 0x72, 0x64, 0x56, 0x65,
-	0x73, 0x74, 0x69, 0x6e, 0x67, 0x50, 0x65, 0x72, 0x69, 0x6f, 0x64, 0x12, 0x2d, 0x0a, 0x12, 0x6d,
-	0x61, 0x69, 0x6e, 0x74, 0x65, 0x6e, 0x61, 0x6e, 0x63, 0x65, 0x5f, 0x63, 0x72, 0x65, 0x64, 0x69,
-	0x74, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x04, 0x52, 0x11, 0x6d, 0x61, 0x69, 0x6e, 0x74, 0x65, 0x6e,
-	0x61, 0x6e, 0x63, 0x65, 0x43, 0x72, 0x65, 0x64, 0x69, 0x74, 0x42, 0xbf, 0x01, 0x0a, 0x17, 0x63,
-	0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66,
-	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x42, 0x11, 0x53, 0x65, 0x74, 0x74, 0x6c, 0x65, 0x41, 0x6d,
-	0x6f, 0x75, 0x6e, 0x74, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24, 0x63, 0x6f, 0x73,
-	0x6d, 0x6f, 0x73, 0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x69, 0x6e,
-	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0xa2, 0x02, 0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65,
-	0x6e, 0x63, 0x65, 0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xca, 0x02, 0x13,
-	0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65,
-	0x6e, 0x63, 0x65, 0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c,
-	0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42, 0x4d, 0x65, 0x74,
-	0x61, 0x64, 0x61, 0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0x3a, 0x3a, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62, 0x06, 0x70, 0x72,
-	0x6f, 0x74, 0x6f, 0x33,
+	0x6e, 0x64, 0x65, 0x78, 0x12, 0x1c, 0x0a, 0x09, 0x72, 0x65, 0x63, 0x69, 0x70, 0x69, 0x65, 0x6e,
+	0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x72, 0x65, 0x63, 0x69, 0x70, 0x69, 0x65,
+	0x6e, 0x74, 0x4a, 0x04, 0x08, 0x05, 0x10, 0x06, 0x4a, 0x04, 0x08, 0x06, 0x10, 0x07, 0x42, 0xbf,
+	0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x42, 0x11, 0x53, 0x65, 0x74, 0x74,
+	0x6c, 0x65, 0x41, 0x6d, 0x6f, 0x75, 0x6e, 0x74, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a,
+	0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70,
+	0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02, 0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e,
+	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
+	0x65, 0xca, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e,
+	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65,
+	0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50,
+	0x42, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (

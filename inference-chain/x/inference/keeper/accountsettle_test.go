@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 
@@ -180,6 +181,16 @@ func TestActualSettle(t *testing.T) {
 	coins, err2 := types.GetCoins(int64(expectedRewardCoin))
 	require.NoError(t, err2, "Should be able to create coins from reward amount")
 	logger.Info("Created coins for minting", "coins", coins)
+
+	// A failed mint must not clear balances, publish obligations or consume the replay guard.
+	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(errors.New("mint unavailable"))
+	_, err = keeper.SettleAccounts(ctx, 10)
+	require.Error(t, err)
+	unpaid, found := keeper.GetParticipant(ctx, participant1.Address)
+	require.True(t, found)
+	require.Equal(t, participant1.CoinBalance, unpaid.CoinBalance)
+	_, pending := keeper.GetSettleAmount(ctx, participant1.Address)
+	require.False(t, pending)
 
 	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(nil)
 	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
