@@ -1,9 +1,8 @@
 module common
 
-go 1.26.11
+go 1.26.12
 
 replace (
-	github.com/CosmWasm/wasmd => github.com/gonka-ai/wasmd v0.70.6-gonka.1
 	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.40.1-gonka.1
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.55.2-ps1
 	github.com/cosmos/cosmos-sdk/store/v2 => github.com/gonka-ai/cosmos-sdk/store/v2 v2.0.0-ps2
@@ -17,7 +16,7 @@ require (
 	github.com/cosmos/cosmos-sdk v0.55.2
 	github.com/cosmos/cosmos-sdk/store/v2 v2.0.0
 	github.com/cosmos/gogoproto v1.7.2
-	github.com/cosmos/ibc-go/v11 v11.2.0
+	github.com/cosmos/ibc-go/v11 v11.3.0
 	github.com/getkin/kin-openapi v0.133.0
 	github.com/golang/protobuf v1.5.4
 	github.com/jackc/pgx/v5 v5.8.0
@@ -60,7 +59,7 @@ require (
 	github.com/99designs/go-keychain v0.0.0-20191008050251-8e49817e8af4 // indirect
 	github.com/99designs/keyring v1.2.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
-	github.com/CosmWasm/wasmd v0.70.6 // indirect
+	github.com/CosmWasm/wasmd v0.80.0 // indirect
 	github.com/CosmWasm/wasmvm/v3 v3.0.10 // indirect
 	github.com/DataDog/datadog-go v4.8.3+incompatible // indirect
 	github.com/DataDog/zstd v1.5.7 // indirect
