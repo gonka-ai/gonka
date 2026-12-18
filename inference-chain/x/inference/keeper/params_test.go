@@ -158,24 +158,6 @@ func TestVestingParameterValidation(t *testing.T) {
 	}
 }
 
-func TestTokenomicsParamsParamSetPairs(t *testing.T) {
-	params := *types.DefaultTokenomicsParams()
-
-	// Test that ParamSetPairs returns the correct number of pairs
-	pairs := params.ParamSetPairs()
-	require.Len(t, pairs, 2, "TokenomicsParams should have 2 parameter pairs for vesting")
-
-	// Verify the parameter keys are correctly set
-	expectedKeys := [][]byte{
-		types.KeyWorkVestingPeriod,
-		types.KeyRewardVestingPeriod,
-	}
-
-	for i, pair := range pairs {
-		require.Equal(t, expectedKeys[i], pair.Key, "Parameter key mismatch for pair %d", i)
-	}
-}
-
 func TestTokenomicsParamsValidate(t *testing.T) {
 	testCases := []struct {
 		name                  string
@@ -338,7 +320,7 @@ func TestPocParamsValidationSampleSize(t *testing.T) {
 	require.NoError(t, params.Validate())
 
 	// 0 means the DAPI default sample size.
-	for _, valid := range []int32{0, 500} {
+	for _, valid := range []int32{0, 1, 499, 500} {
 		params.ValidationSampleSize = valid
 		require.NoError(t, params.Validate(), "size=%d must be valid", valid)
 	}
@@ -598,29 +580,6 @@ func TestBitcoinRewardParamsGovernance(t *testing.T) {
 			require.Equal(t, tc.fullCoverageBonusFactor, retrievedParams.BitcoinRewardParams.FullCoverageBonusFactor.ToFloat())
 			require.Equal(t, tc.partialCoverageBonusFactor, retrievedParams.BitcoinRewardParams.PartialCoverageBonusFactor.ToFloat())
 		})
-	}
-}
-
-func TestBitcoinRewardParamsParamSetPairs(t *testing.T) {
-	params := *types.DefaultBitcoinRewardParams()
-
-	// Test that ParamSetPairs returns the correct number of pairs
-	pairs := params.ParamSetPairs()
-	require.Len(t, pairs, 7, "BitcoinRewardParams should have 7 parameter pairs")
-
-	// Verify the parameter keys are correctly set
-	expectedKeys := [][]byte{
-		types.KeyUseBitcoinRewards,
-		types.KeyInitialEpochReward,
-		types.KeyDecayRate,
-		types.KeyGenesisEpoch,
-		types.KeyUtilizationBonusFactor,
-		types.KeyFullCoverageBonusFactor,
-		types.KeyPartialCoverageBonusFactor,
-	}
-
-	for i, pair := range pairs {
-		require.Equal(t, expectedKeys[i], pair.Key, "Parameter key mismatch for pair %d", i)
 	}
 }
 

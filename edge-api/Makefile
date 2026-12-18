@@ -68,22 +68,22 @@ build-docker:
 	$(eval PLATFORM=$(DOCKER_PLATFORM))
 	$(eval GOOS=$(DOCKER_GOOS))
 	$(eval GOARCH=$(DOCKER_GOARCH))
-	$(eval DOCKER_TAG=ghcr.io/product-science/edge-api:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/edge-api:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/edge-api:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/edge-api:latest; \
 		docker tag $(DOCKER_TAG) edge-api:latest; \
 	fi
 
 docker-push:
 	@echo "--> pushing edge-api docker image"
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/edge-api:$(VERSION)
+	@docker push ghcr.io/gonka-ai/edge-api:$(VERSION)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag ghcr.io/product-science/edge-api:$(VERSION) ghcr.io/product-science/edge-api:latest; \
-		docker push ghcr.io/product-science/edge-api:latest; \
+		docker tag ghcr.io/gonka-ai/edge-api:$(VERSION) ghcr.io/gonka-ai/edge-api:latest; \
+		docker push ghcr.io/gonka-ai/edge-api:latest; \
 	fi
 
 release: build-docker
