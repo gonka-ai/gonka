@@ -975,6 +975,9 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		am.LogError("onEndOfPoCValidationStage: Unable to set active participants", types.EpochGroup, "error", err.Error())
 		return nil
 	}
+	if _, err := am.keeper.SeedNewWarmKeys(ctx, effectiveEpoch.Index); err != nil {
+		return fmt.Errorf("seed warm keys for epoch %d: %w", upcomingEpoch.Index, err)
+	}
 	if upcomingEpoch.Index > 3 {
 		outOfDateActiveParticipants := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](upcomingEpoch.Index - 2)
 		err = am.keeper.ActiveParticipantsSet.Clear(ctx, outOfDateActiveParticipants)

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -23,6 +24,13 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
+func markWarmKeyParticipant(t *testing.T, testApp *app.App, ctx sdk.Context, addr sdk.AccAddress) {
+	t.Helper()
+	epoch, err := testApp.InferenceKeeper.EffectiveEpochIndex.Get(ctx)
+	require.NoError(t, err)
+	require.NoError(t, testApp.InferenceKeeper.ActiveParticipantsSet.Set(ctx, collections.Join(epoch, addr)))
+}
+
 func TestWarmKeyLogAuthzGenesisFarFutureExpiry(t *testing.T) {
 	testApp := createTestApp(t)
 	ctx := warmKeyCtx(testApp)
@@ -31,6 +39,7 @@ func TestWarmKeyLogAuthzGenesisFarFutureExpiry(t *testing.T) {
 	expires := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 	grant, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), &expires)
 	require.NoError(t, err)
+	markWarmKeyParticipant(t, testApp, ctx, granter)
 	testApp.AuthzKeeper.InitGenesis(ctx, authz.NewGenesisState([]authz.GrantAuthorization{{
 		Granter: granter.String(), Grantee: grantee.String(),
 		Authorization: grant.Grant.Authorization, Expiration: &expires,
@@ -54,6 +63,8 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	fundAccount(t, ctx, testApp, admin, adminKey.PubKey())
 	fundAccount(t, ctx, testApp, granter, granterKey.PubKey())
 	policy := warmKeyGroupPolicy(t, testApp, ctx, admin)
+	markWarmKeyParticipant(t, testApp, ctx, granter)
+	markWarmKeyParticipant(t, testApp, ctx, policy)
 	commitWarmKeyBlock(t, testApp, time.Now().UTC())
 
 	t.Run("transaction grant replace and revoke", func(t *testing.T) {
@@ -168,6 +179,7 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	t.Run("gov module account through the message router", func(t *testing.T) {
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 		govAddr := authtypes.NewModuleAddress(govtypes.ModuleName)
+		markWarmKeyParticipant(t, testApp, warmKeyCtx(testApp), govAddr)
 		grant, err := authz.NewMsgGrant(govAddr, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil)
 		require.NoError(t, err)
 		handler := testApp.MsgServiceRouter().Handler(grant)
@@ -205,6 +217,7 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 		holder := sdk.AccAddress(holderKey.PubKey().Address())
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 		ctx := warmKeyCtx(testApp)
+		markWarmKeyParticipant(t, testApp, ctx, holder)
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, holder, authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend"), nil))
 		require.Empty(t, warmKeyEntries(t, testApp, holder))
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, holder, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil))
@@ -318,4 +331,61 @@ func hasABCIEvent(events []abci.Event, typ string) bool {
 		}
 	}
 	return false
+}
+
+func TestWarmKeyLogParticipantLifecycle(t *testing.T) {
+	testApp := createTestApp(t)
+	k := testApp.InferenceKeeper
+	ctx := warmKeyCtx(testApp).WithBlockHeight(100).WithEventManager(sdk.NewEventManager())
+	owner := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	first := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	second := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	marker := inferencetypes.WarmKeyGrantMarkerTypeURL
+	save := func(key sdk.AccAddress) {
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, authz.NewGenericAuthorization(marker), nil))
+	}
+	entries := func() []inferencetypes.WarmKeyLogEntry {
+		log, err := k.WarmKeyLogEntries(ctx, owner)
+		require.NoError(t, err)
+		return log
+	}
+	epoch, err := k.EffectiveEpochIndex.Get(ctx)
+	require.NoError(t, err)
+	save(first)
+	require.Empty(t, entries())
+	hasID, err := k.WarmKeyLogNextID.Has(ctx, owner)
+	require.NoError(t, err)
+	require.False(t, hasID)
+	for _, ev := range ctx.EventManager().Events() {
+		require.NotEqual(t, "warm_key_granted", ev.Type)
+	}
+
+	// Selection backfills grants. A grant between selection and activation
+	// must also be followed, even if the participant stays for many epochs.
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+1, owner)))
+	n, err := k.SeedNewWarmKeys(ctx, epoch)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	ctx = ctx.WithBlockHeight(101)
+	save(second)
+	require.Len(t, entries(), 2)
+
+	// Outside the set, revoke and replacement still end earlier grants.
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+2))
+	ctx = ctx.WithBlockHeight(120)
+	require.NoError(t, testApp.AuthzKeeper.DeleteGrant(ctx, first, owner, marker))
+	save(second)
+	log := entries()
+	require.Len(t, log, 2)
+	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, log[0].End)
+	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, log[1].End)
+
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+3, owner)))
+	n, err = k.SeedNewWarmKeys(ctx, epoch+2)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	log = entries()
+	require.Len(t, log, 3)
+	require.Equal(t, second.String(), log[2].Grantee)
+	require.Equal(t, uint64(3), log[2].Id)
 }

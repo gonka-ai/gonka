@@ -46,6 +46,7 @@ func TestWarmKeyLogGasEstimateCoversFinalize(t *testing.T) {
 		ChainID: TallyTestChainID,
 		Time:    time.Now().UTC(),
 	})
+	markWarmKeyParticipant(t, testApp, ctx, granter)
 	fundAccount(t, ctx, testApp, granter, granterKey.PubKey())
 	at := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
 	commitWarmKeyGasBlock(t, testApp, at)

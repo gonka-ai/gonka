@@ -10,7 +10,9 @@ import (
 	"cosmossdk.io/collections"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/query"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,6 +38,29 @@ func eventsOfType(ctx sdk.Context, typ string) []sdk.Event {
 		}
 	}
 	return out
+}
+
+type warmKeyQueries struct {
+	types.AuthzKeeper
+	read func(*authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error)
+}
+
+func (q warmKeyQueries) GranterGrants(_ context.Context, req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+	return q.read(req)
+}
+
+func warmKeySeedFixture(t *testing.T, k *keeper.Keeper, ctx sdk.Context, grants map[string][]*authz.GrantAuthorization) {
+	t.Helper()
+	require.NoError(t, k.EffectiveEpochIndex.Set(ctx, 1))
+	for owner := range grants {
+		addr, err := sdk.AccAddressFromBech32(owner)
+		require.NoError(t, err)
+		require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(1), addr)))
+	}
+	k.AuthzKeeper = warmKeyQueries{read: func(req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+		require.Contains(t, grants, req.Granter)
+		return &authz.QueryGranterGrantsResponse{Grants: grants[req.Granter]}, nil
+	}}
 }
 
 // Test flow:
@@ -176,22 +201,21 @@ func TestWarmKeyLogSeedFromAuthzGrants(t *testing.T) {
 	}
 	// The store hands grants out as the codec read them; the Any may or may
 	// not carry a cached value, so both forms are fed in turn.
-	iterate := func(_ context.Context, handler func(granter, grantee sdk.AccAddress, grant authz.Grant) bool) {
-		for i, g := range grants {
-			anyAuth, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(g.msg))
-			require.NoError(t, err)
-			if i%2 == 1 {
-				anyAuth = &codectypes.Any{TypeUrl: anyAuth.TypeUrl, Value: anyAuth.Value}
-			}
-			if handler(granter, g.grantee, authz.Grant{Authorization: anyAuth, Expiration: g.exp}) {
-				return
-			}
+	var rows []*authz.GrantAuthorization
+	for i, g := range grants {
+		anyAuth, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(g.msg))
+		require.NoError(t, err)
+		if i%2 == 1 {
+			anyAuth = &codectypes.Any{TypeUrl: anyAuth.TypeUrl, Value: anyAuth.Value}
 		}
-		other := &codectypes.Any{TypeUrl: "/cosmos.bank.v1beta1.SendAuthorization", Value: []byte{0x0a, 0x00}}
-		handler(granter, warmKeyTestAddr(5), authz.Grant{Authorization: other})
+		rows = append(rows, &authz.GrantAuthorization{Grantee: g.grantee.String(), Authorization: anyAuth, Expiration: g.exp})
 	}
+	other, err := codectypes.NewAnyWithValue(&banktypes.SendAuthorization{})
+	require.NoError(t, err)
+	rows = append(rows, &authz.GrantAuthorization{Grantee: warmKeyTestAddr(5).String(), Authorization: other})
+	warmKeySeedFixture(t, &k, ctx, map[string][]*authz.GrantAuthorization{granter.String(): rows})
 
-	n, err := k.SeedWarmKeyLog(ctx, iterate)
+	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
@@ -202,7 +226,7 @@ func TestWarmKeyLogSeedFromAuthzGrants(t *testing.T) {
 	require.Equal(t, c.String(), entries[1].Grantee)
 	require.Equal(t, int64(500), entries[1].GrantedAtHeight)
 
-	n, err = k.SeedWarmKeyLog(ctx, iterate)
+	n, err = k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n, "a seeded log is left alone")
 }
@@ -319,10 +343,13 @@ func TestWarmKeyLogSeedClampsFarFutureExpiration(t *testing.T) {
 	authorization, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
 	require.NoError(t, err)
 
-	n, err := k.SeedWarmKeyLog(ctx, func(_ context.Context, handler func(sdk.AccAddress, sdk.AccAddress, authz.Grant) bool) {
-		require.False(t, handler(granter, grantee, authz.Grant{Authorization: authorization, Expiration: &expires}))
-		require.False(t, handler(granter, warmKeyTestAddr(3), authz.Grant{Authorization: authorization}))
+	warmKeySeedFixture(t, &k, ctx, map[string][]*authz.GrantAuthorization{
+		granter.String(): {
+			{Grantee: grantee.String(), Authorization: authorization, Expiration: &expires},
+			{Grantee: warmKeyTestAddr(3).String(), Authorization: authorization},
+		},
 	})
+	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
@@ -358,17 +385,19 @@ func TestWarmKeyLogSeedPreservesHistoryAndFillsMissingPairs(t *testing.T) {
 	ctx = ctx.WithBlockHeight(500).WithBlockTime(now).WithEventManager(sdk.NewEventManager())
 	marker, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
 	require.NoError(t, err)
-	iterate := func(_ context.Context, handler func(sdk.AccAddress, sdk.AccAddress, authz.Grant) bool) {
-		require.False(t, handler(granter, active, authz.Grant{Authorization: marker, Expiration: &now}))
-		require.False(t, handler(granter, expired, authz.Grant{Authorization: marker}))
-		require.False(t, handler(granter, revoked, authz.Grant{Authorization: marker}))
-		require.False(t, handler(other, active, authz.Grant{Authorization: marker}))
-	}
+	warmKeySeedFixture(t, &k, ctx, map[string][]*authz.GrantAuthorization{
+		granter.String(): {
+			{Grantee: active.String(), Authorization: marker, Expiration: &now},
+			{Grantee: expired.String(), Authorization: marker},
+			{Grantee: revoked.String(), Authorization: marker},
+		},
+		other.String(): {{Grantee: active.String(), Authorization: marker}},
+	})
 
-	n, err := k.SeedWarmKeyLog(ctx, iterate)
+	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 3, n)
-	n, err = k.SeedWarmKeyLog(ctx, iterate)
+	n, err = k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n)
 	require.Len(t, eventsOfType(ctx, keeper.EventTypeWarmKeyGranted), 3)
@@ -488,13 +517,13 @@ func TestWarmKeyLogSeedIgnoresDeveloperStats(t *testing.T) {
 	}))
 
 	future := now.Add(24 * time.Hour)
-	iterate := func(_ context.Context, handler func(sdk.AccAddress, sdk.AccAddress, authz.Grant) bool) {
-		anyAuth, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
-		require.NoError(t, err)
-		handler(granter, grantee, authz.Grant{Authorization: anyAuth, Expiration: &future})
-	}
+	anyAuth, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
+	require.NoError(t, err)
+	warmKeySeedFixture(t, &k, ctx, map[string][]*authz.GrantAuthorization{
+		granter.String(): {{Grantee: grantee.String(), Authorization: anyAuth, Expiration: &future}},
+	})
 
-	n, err := k.SeedWarmKeyLog(ctx, iterate)
+	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
@@ -514,13 +543,90 @@ func TestWarmKeyLogSeedKeepsGrantAtExpirationBoundary(t *testing.T) {
 	granter, grantee := warmKeyTestAddr(1), warmKeyTestAddr(2)
 	authorization, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
 	require.NoError(t, err)
-	n, err := k.SeedWarmKeyLog(ctx, func(_ context.Context, handler func(sdk.AccAddress, sdk.AccAddress, authz.Grant) bool) {
-		require.False(t, handler(granter, grantee, authz.Grant{Authorization: authorization, Expiration: &now}))
+	warmKeySeedFixture(t, &k, ctx, map[string][]*authz.GrantAuthorization{
+		granter.String(): {{Grantee: grantee.String(), Authorization: authorization, Expiration: &now}},
 	})
+	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, now.UnixNano(), entries[0].ExpiresAtUnix)
+}
+
+func TestWarmKeyLogSeedOnlyJoiningParticipantsAndReconcileAfterLastPage(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithBlockHeight(500).WithBlockTime(time.Unix(100, 0))
+	staying, returning, leaving := warmKeyTestAddr(1), warmKeyTestAddr(2), warmKeyTestAddr(3)
+	kept, missing, added := warmKeyTestAddr(4), warmKeyTestAddr(5), warmKeyTestAddr(6)
+	for _, addr := range []sdk.AccAddress{staying, leaving} {
+		require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(8), addr)))
+	}
+	for _, addr := range []sdk.AccAddress{staying, returning} {
+		require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(9), addr)))
+	}
+	first, err := k.RecordWarmKeyGrant(ctx, returning, kept, nil)
+	require.NoError(t, err)
+	_, err = k.RecordWarmKeyGrant(ctx, returning, missing, nil)
+	require.NoError(t, err)
+	marker, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
+	require.NoError(t, err)
+	ctx = ctx.WithBlockHeight(600).WithEventManager(sdk.NewEventManager())
+	calls := 0
+	k.AuthzKeeper = warmKeyQueries{read: func(req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+		require.Equal(t, returning.String(), req.Granter)
+		require.Positive(t, req.Pagination.Limit)
+		require.False(t, req.Pagination.CountTotal)
+		calls++
+		switch calls {
+		case 1:
+			require.Empty(t, req.Pagination.Key)
+			return &authz.QueryGranterGrantsResponse{
+				Grants:     []*authz.GrantAuthorization{{Grantee: added.String(), Authorization: marker}},
+				Pagination: &query.PageResponse{NextKey: []byte("next")},
+			}, nil
+		case 2:
+			require.Equal(t, []byte("next"), req.Pagination.Key)
+			return &authz.QueryGranterGrantsResponse{
+				Grants: []*authz.GrantAuthorization{{Grantee: kept.String(), Authorization: marker}},
+			}, nil
+		default:
+			t.Fatal("unexpected authz query")
+			return nil, nil
+		}
+	}}
+	n, err := k.SeedNewWarmKeys(ctx, 8)
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+	require.Equal(t, 1, n)
+	log, err := k.WarmKeyLogEntries(ctx, returning)
+	require.NoError(t, err)
+	require.Len(t, log, 3)
+	require.Equal(t, first, log[0])
+	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, log[1].End)
+	require.Equal(t, int64(600), log[1].RevokedAtHeight)
+	require.Equal(t, added.String(), log[2].Grantee)
+	require.Len(t, eventsOfType(ctx, keeper.EventTypeWarmKeyRevoked), 1)
+}
+
+func TestWarmKeyLogIncompleteGrantReadDoesNotRevoke(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithBlockHeight(500)
+	owner, key := warmKeyTestAddr(1), warmKeyTestAddr(2)
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(2), owner)))
+	entry, err := k.RecordWarmKeyGrant(ctx, owner, key, nil)
+	require.NoError(t, err)
+	k.AuthzKeeper = warmKeyQueries{read: func(req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+		if len(req.Pagination.Key) == 0 {
+			return &authz.QueryGranterGrantsResponse{Pagination: &query.PageResponse{NextKey: []byte("next")}}, nil
+		}
+		return nil, context.Canceled
+	}}
+	_, err = k.SeedNewWarmKeys(ctx, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	entries, err := k.WarmKeyLogEntries(ctx, owner)
+	require.NoError(t, err)
+	require.Equal(t, []types.WarmKeyLogEntry{entry}, entries)
+	require.Empty(t, eventsOfType(ctx, keeper.EventTypeWarmKeyRevoked))
 }
