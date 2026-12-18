@@ -97,3 +97,48 @@ func TestDistinctKeysFillingTheBodyBudgetCannotStarveTheAdmin(t *testing.T) {
 		t.Errorf("body with the admin key while four keys fill the budget = %d (%s), want 200", admin.Code, admin.Body.String())
 	}
 }
+
+// Test flow:
+//  1. Give a budget of 400 bytes, a per-caller share of 300 and a reserved tail of 100, read 100 bytes of one body of caller a and 200 of caller b, then read 80 more of a's body and assert they fit, as the control with no second body.
+//  2. On a fresh budget, start a second body of a with 10 bytes, read b's 200 bytes, then read 80 more of a's first body and assert they fit, since it was the only body of a when it started.
+//  3. Read 10 more bytes of the second body and assert they are refused with `ErrRequestBodiesFull`, since it started beside another body of a and stops short of the tail.
+//  4. End the first body and read 100 more bytes of the second, and assert they are still refused with `ErrRequestBodiesFull`, since it keeps the choice it started with.
+func TestABodyKeepsTheTailDecisionItStartedWithWhileItsCallerStartsOrEndsAnotherBody(t *testing.T) {
+	share := func(budget *BufferBudget, caller string) *callerShare {
+		return budget.forCaller(caller, 300).withReservedTail(100)
+	}
+
+	alone := NewBufferBudget(400)
+	only := share(alone, "a")
+	if err := only.reserve(100); err != nil {
+		t.Fatalf("first 100 bytes of the only body: %v", err)
+	}
+	if err := share(alone, "b").reserve(200); err != nil {
+		t.Fatalf("200 bytes of b: %v", err)
+	}
+	if err := only.reserve(80); err != nil {
+		t.Errorf("next 80 bytes of the only body = %v, want it to fit", err)
+	}
+
+	pair := NewBufferBudget(400)
+	first, second := share(pair, "a"), share(pair, "a")
+	if err := first.reserve(100); err != nil {
+		t.Fatalf("first 100 bytes of the first body: %v", err)
+	}
+	if err := second.reserve(10); err != nil {
+		t.Fatalf("first 10 bytes of the second body: %v", err)
+	}
+	if err := share(pair, "b").reserve(200); err != nil {
+		t.Fatalf("200 bytes of b: %v", err)
+	}
+	if err := first.reserve(80); err != nil {
+		t.Errorf("next 80 bytes of the first body after the second started = %v, want it to fit", err)
+	}
+	if err := second.reserve(10); !errors.Is(err, ErrRequestBodiesFull) {
+		t.Errorf("10 more bytes of the second body = %v, want ErrRequestBodiesFull", err)
+	}
+	first.release(180)
+	if err := second.reserve(100); !errors.Is(err, ErrRequestBodiesFull) {
+		t.Errorf("100 more bytes of the second body after the first ended = %v, want ErrRequestBodiesFull", err)
+	}
+}
