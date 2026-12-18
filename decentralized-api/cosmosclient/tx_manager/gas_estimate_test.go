@@ -36,7 +36,6 @@ func TestEstimateMsgGas_KnownTypes(t *testing.T) {
 
 		// Routine host duties (now bypass-exempt).
 		{"MsgSubmitHardwareDiff", &inferencetypes.MsgSubmitHardwareDiff{}, gasSubmitHardwareDiff},
-		{"MsgClaimRewards", &inferencetypes.MsgClaimRewards{}, gasClaimRewards},
 
 		// Other host operations.
 		{"MsgSubmitSeed", &inferencetypes.MsgSubmitSeed{}, gasSubmitSeed},
@@ -345,11 +344,11 @@ func TestEstimateMsgGas_MLNodeDistribution_LinearInNodes(t *testing.T) {
 // adds the tx-level overhead and sums per-msg estimates.
 func TestEstimateBatchGas_SumsPlusOverhead(t *testing.T) {
 	msgs := []sdk.Msg{
-		&inferencetypes.MsgClaimRewards{},
-		&inferencetypes.MsgClaimRewards{},
+		&inferencetypes.MsgDeclarePoCIntent{},
+		&inferencetypes.MsgDeclarePoCIntent{},
 		&inferencetypes.MsgSubmitSeed{},
 	}
-	want := txOverheadGas + 2*gasClaimRewards + gasSubmitSeed
+	want := txOverheadGas + 2*gasDeclarePoCIntent + gasSubmitSeed
 	require.Equal(t, want, estimateBatchGas(msgs, 0))
 }
 
@@ -386,7 +385,7 @@ func TestEstimateBatchGas_CapsAtBatchGasLimit(t *testing.T) {
 	require.Equal(t, uint64(BatchGasLimit), got, "should cap, not overflow")
 
 	// Also via retry escalation on a moderate batch.
-	moderate := []sdk.Msg{&inferencetypes.MsgClaimRewards{}}
+	moderate := []sdk.Msg{&inferencetypes.MsgDeclarePoCIntent{}}
 	got = estimateBatchGas(moderate, 100) // way more retries than realistic
 	require.Equal(t, uint64(BatchGasLimit), got)
 }
@@ -519,6 +518,10 @@ func TestEstimateStoreCommitGas_OverflowSaturatesThenBatchCaps(t *testing.T) {
 // gas_estimate.go with a number sized from a fresh mainnet sample.
 func TestEstimateMsgGas_AllInferenceOperationKeyPermsHaveExplicitEstimate(t *testing.T) {
 	for _, msg := range inferencepkg.InferenceOperationKeyPerms {
+		if _, marker := msg.(*inferencetypes.MsgClaimRewards); marker {
+			// Grantable warm-key marker. The API never broadcasts it.
+			continue
+		}
 		t.Run(sdk.MsgTypeURL(msg), func(t *testing.T) {
 			_, explicit := lookupMsgGas(msg)
 			require.True(t, explicit,

@@ -37,23 +37,6 @@ func (k Keeper) RemoveInferenceValidationDetails(
 	_ = k.InferenceValidationDetailsMap.Remove(ctx, collections.Join(epochId, inferenceId))
 }
 
-// GetInferenceValidationDetailsForEpoch returns all InferenceValidationDetails for a given epochId
-func (k Keeper) GetInferenceValidationDetailsForEpoch(ctx context.Context, epochId uint64) (list []types.InferenceValidationDetails) {
-	it, err := k.InferenceValidationDetailsMap.Iterate(ctx, collections.NewPrefixedPairRange[uint64, string](epochId))
-	if err != nil {
-		return nil
-	}
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
-		v, err := it.Value()
-		if err != nil {
-			return nil
-		}
-		list = append(list, v)
-	}
-	return list
-}
-
 // GetAllInferenceValidationDetails returns all InferenceValidationDetails
 func (k Keeper) GetAllInferenceValidationDetails(ctx context.Context) (list []types.InferenceValidationDetails) {
 	it, err := k.InferenceValidationDetailsMap.Iterate(ctx, nil)

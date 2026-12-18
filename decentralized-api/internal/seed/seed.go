@@ -12,13 +12,11 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// RandomSeedManager manages random seeds for rewards/claims.
+// RandomSeedManager manages PoC seeds.
 type RandomSeedManager interface {
 	GenerateSeedInfo(epochIndex uint64)
-	GetSeedForEpoch(epochIndex uint64) apiconfig.SeedInfo
 	CreateNewSeed(epochIndex uint64) (*apiconfig.SeedInfo, error)
 	ChangeCurrentSeed()
-	RequestMoney(epochIndex uint64)
 }
 
 // RandomSeedManagerImpl is the implementation of RandomSeedManager.
@@ -63,42 +61,6 @@ func (rsm *RandomSeedManagerImpl) GenerateSeedInfo(epochIndex uint64) {
 
 func (rsm *RandomSeedManagerImpl) ChangeCurrentSeed() {
 	rsm.configManager.AdvanceCurrentSeed()
-}
-
-func (rsm *RandomSeedManagerImpl) GetSeedForEpoch(epochIndex uint64) apiconfig.SeedInfo {
-	previousSeed := rsm.configManager.GetPreviousSeed()
-	if previousSeed.EpochIndex == epochIndex && previousSeed.Seed != 0 {
-		return previousSeed
-	}
-
-	seed, err := rsm.CreateNewSeed(epochIndex)
-	if err != nil {
-		logging.Error("Failed to create new seed", types.Claims, "error", err)
-		return apiconfig.SeedInfo{}
-	}
-	return *seed
-}
-
-func (rsm *RandomSeedManagerImpl) RequestMoney(epochIndex uint64) {
-	// FIXME: we can also imagine a scenario where we weren't updating the seed for a few epochs
-	//  e.g. generation fails a few times in a row for some reason
-	//  Solution: query seed here?
-	seed := rsm.GetSeedForEpoch(epochIndex)
-
-	// This will only happen in tests, and it starts a long retry process that
-	// obscures good failures
-	if seed.EpochIndex == 0 {
-		return
-	}
-
-	logging.Info("IsSetNewValidatorsStage: sending ClaimRewards transaction", types.Claims, "seed", seed)
-	err := rsm.transactionRecorder.ClaimRewards(&inference.MsgClaimRewards{
-		Seed:       seed.Seed,
-		EpochIndex: seed.EpochIndex,
-	})
-	if err != nil {
-		logging.Error("Failed to send ClaimRewards transaction", types.Claims, "error", err)
-	}
 }
 
 func (rsm *RandomSeedManagerImpl) CreateNewSeed(epochIndex uint64) (*apiconfig.SeedInfo, error) {

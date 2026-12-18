@@ -118,12 +118,6 @@ data class InferenceTimeout(
     val inferenceId: String,
 )
 
-data class MsgClaimRewards(
-    override val type: String = "/inference.inference.MsgClaimRewards",
-    val creator: String = "",
-    val seed: Long = 0,
-    val epochIndex: Long = 0
-) : TxMessage
 
 data class ClaimRecipientEntry(
     val epoch: Long,

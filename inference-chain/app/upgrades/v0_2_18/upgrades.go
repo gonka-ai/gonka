@@ -1,11 +1,4 @@
-// Package v0_2_18 holds the upgrade handler scaffold for the v0.2.18 release.
-//
-// At bootstrap time this stays intentionally small: capability-version fix
-// plus RunMigrations. As upgrade work lands, add migration steps below the
-// capability fix and above RunMigrations.
-//
-// If later work bumps a module ConsensusVersion, it must also register the
-// corresponding migration in app/upgrades.go's registerMigrations().
+// Package v0_2_18 migrates outstanding claims to automatic payouts.
 package v0_2_18
 
 import (
@@ -32,7 +25,9 @@ func CreateUpgradeHandler(
 			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
 		}
 
-		// Future v0.2.18 migration steps land below this line.
+		if err := migrateLegacyPayouts(ctx, k); err != nil {
+			return nil, err
+		}
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {

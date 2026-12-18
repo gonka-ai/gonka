@@ -78,10 +78,8 @@ func newRuntimeCacheTestDispatcher(t *testing.T, qc *mockParamsQueryClient) (*On
 
 	mockSeedManager := &MockRandomSeedManager{}
 	mockSeedManager.On("ChangeCurrentSeed").Return()
-	mockSeedManager.On("RequestMoney", mock.AnythingOfType("uint64")).Return()
 	mockSeedManager.On("GenerateSeedInfo", mock.AnythingOfType("uint64")).Return()
 	mockSeedManager.On("CreateNewSeed", mock.AnythingOfType("uint64")).Return(nil, nil)
-	mockSeedManager.On("GetSeedForEpoch", mock.AnythingOfType("uint64")).Return(apiconfig.SeedInfo{})
 
 	dispatcher := NewOnNewBlockDispatcher(
 		nil,

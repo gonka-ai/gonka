@@ -8,7 +8,6 @@ import (
 	"decentralized-api/cosmosclient"
 	"decentralized-api/internal/bls"
 	"decentralized-api/internal/event_listener/chainevents"
-	"decentralized-api/internal/startup"
 	"decentralized-api/statsstorage"
 	"decentralized-api/upgrade"
 	"encoding/json"
@@ -41,20 +40,19 @@ const (
 
 // TODO: write tests properly
 type EventListener struct {
-	nodeBroker            *broker.Broker
-	configManager         *apiconfig.ConfigManager
-	transactionRecorder   cosmosclient.InferenceCosmosClient
-	blsManager            *bls.BlsManager
-	nodeCaughtUp          atomic.Bool
-	phaseTracker          *chainphase.ChainPhaseTracker
-	dispatcher            *OnNewBlockDispatcher
-	cancelFunc            context.CancelFunc
-	rewardRecoveryChecker *startup.RewardRecoveryChecker
-	statsStorage          statsstorage.StatsStorage
-	hostEvents            *apiconfig.HostEventRing
-	escrowQuery           escrowQuerier
-	participantAddress    string
-	onNewBlockHeader      func(chainphase.BlockInfo)
+	nodeBroker          *broker.Broker
+	configManager       *apiconfig.ConfigManager
+	transactionRecorder cosmosclient.InferenceCosmosClient
+	blsManager          *bls.BlsManager
+	nodeCaughtUp        atomic.Bool
+	phaseTracker        *chainphase.ChainPhaseTracker
+	dispatcher          *OnNewBlockDispatcher
+	cancelFunc          context.CancelFunc
+	statsStorage        statsstorage.StatsStorage
+	hostEvents          *apiconfig.HostEventRing
+	escrowQuery         escrowQuerier
+	participantAddress  string
+	onNewBlockHeader    func(chainphase.BlockInfo)
 
 	eventHandlers []EventHandler
 
@@ -134,16 +132,15 @@ func NewEventListener(
 	bo := NewBlockObserver(configManager)
 
 	el := &EventListener{
-		nodeBroker:            nodeBroker,
-		transactionRecorder:   transactionRecorder,
-		configManager:         configManager,
-		phaseTracker:          phaseTracker,
-		dispatcher:            dispatcher,
-		cancelFunc:            cancelFunc,
-		blsManager:            blsManager,
-		eventHandlers:         eventHandlers,
-		blockObserver:         bo,
-		rewardRecoveryChecker: startup.NewRewardRecoveryChecker(phaseTracker, &transactionRecorder, configManager),
+		nodeBroker:          nodeBroker,
+		transactionRecorder: transactionRecorder,
+		configManager:       configManager,
+		phaseTracker:        phaseTracker,
+		dispatcher:          dispatcher,
+		cancelFunc:          cancelFunc,
+		blsManager:          blsManager,
+		eventHandlers:       eventHandlers,
+		blockObserver:       bo,
 	}
 	for _, opt := range opts {
 		opt(el)
@@ -374,9 +371,6 @@ func (el *EventListener) processEvent(event *chainevents.JSONRPCResponse, worker
 
 		// Still handle upgrade processing separately
 		upgrade.ProcessNewBlockEvent(event, el.transactionRecorder, el.configManager)
-		if el.isNodeSynced() {
-			el.rewardRecoveryChecker.RecoverIfNeeded(blockInfo.Height)
-		}
 
 	case txEventType:
 		if el.hasHandler(event) {
