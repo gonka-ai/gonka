@@ -53,6 +53,9 @@ var (
 	ErrTxRejected = errors.New("tx rejected at CheckTx")
 )
 
+// ErrSettleInsufficientQuorum marks a settle that committed and failed because the chain counted fewer valid signatures than quorum. See README.md, "Transaction encoding".
+var ErrSettleInsufficientQuorum = errors.New("settle failed on chain: insufficient quorum")
+
 // TxClient owns the transaction envelope and the intent hook; the transport underneath is interchangeable, which keeps its tests off a connection.
 type TxClient struct {
 	transport    Transport
@@ -256,6 +259,10 @@ func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Si
 	}
 	// Waiting is what makes the result mean "settled": the caller destroys the means to retry.
 	if err := c.waitForCommit(ctx, txHash); err != nil {
+		var failed *txFailedError
+		if errors.As(err, &failed) && strings.Contains(failed.result.RawLog, "insufficient quorum") {
+			err = fmt.Errorf("%w: %w", ErrSettleInsufficientQuorum, err)
+		}
 		return SettleEscrowResult{}, fmt.Errorf("awaiting settlement commit for tx %s: %w", txHash, err)
 	}
 	return SettleEscrowResult{EscrowID: input.EscrowID, TxHash: txHash, Settler: settler}, nil

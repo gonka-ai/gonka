@@ -234,6 +234,8 @@ See [`docs/escrows.md`](../docs/escrows.md), "Settlement and retirement", for th
 
 A settle whose broadcast the node refused at `CheckTx` (`chain.ErrTxRejected`) clears the hash it recorded in the same call, so the next tick builds a fresh transaction instead of answering `ErrSettlementInFlight` until the window ends. A transport error or any other broadcast error keeps the hash, and the table above decides on the next tick.
 
+A settle that committed and failed for quorum (`chain.ErrSettleInsufficientQuorum`) means the chain counted fewer valid signatures than the session did, typically a signature from a warm key revoked after it signed. The session still holds local quorum, so `Finalize` asks no one and the next bundle would be the same. Before returning, the settle asks each host missing from the stored set once (`CollectSpareSignatures` on the settlement source, when it has one), so the retry the table above allows carries those signatures too. The hash stays: the next tick reads it as committed and rejected.
+
 A settle row with no broadcast stamp defaults the opposite way to a commitment row: it counts as **past** the window. Keeping a commitment costs a row, while keeping a hash here costs an escrow that is never settled at all. Rebroadcasting one that was in fact still landing costs a fee once, and the stamp that write leaves governs every tick after it.
 
 ## Settlement by deadline
