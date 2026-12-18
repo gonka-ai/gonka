@@ -6,12 +6,12 @@ import com.productscience.data.DevshardSettlementData
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
-class WorkCoinsBurnTests : DevshardVersiondTestBase() {
+abstract class WorkCoinsTestBase : DevshardVersiondTestBase() {
     private data class Supply(val amount: Balance)
 
-    private data class Snapshot(val height: Long, val supply: Long, val burned: Long, val fees: Long)
+    protected data class Snapshot(val height: Long, val supply: Long, val burned: Long, val fees: Long)
 
-    private fun LocalInferencePair.snapshot(): Snapshot {
+    protected fun LocalInferencePair.snapshot(): Snapshot {
         val height = getCurrentBlockHeight()
         val at = listOf("--height", height.toString())
         val supply = node.execAndParse<Supply>(listOf("query", "bank", "total-supply-of", "ngonka") + at)
@@ -21,7 +21,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         return Snapshot(height, supply.amount.amount, totals.tokenomicsData.totalBurned, totals.tokenomicsData.totalFees)
     }
 
-    private fun LocalInferencePair.assertBurn(before: Snapshot, expected: Long) {
+    protected fun LocalInferencePair.assertBurn(before: Snapshot, expected: Long) {
         val after = snapshot()
         assertThat(after.burned - before.burned).isEqualTo(expected)
         // Bank coinbase events include both per-block inflation and epoch rewards.
@@ -40,12 +40,14 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         assertThat(before.supply + minted - after.supply).isEqualTo(expected)
     }
 
-    private fun DevshardSettlementData.payments(slots: List<String>): Map<String, Long> =
+    protected fun DevshardSettlementData.payments(slots: List<String>): Map<String, Long> =
         hostStats.mapIndexed { i, stat ->
             val fee = fees / slots.size + if (i < fees % slots.size) 1 else 0
             slots[stat.slotId] to stat.cost + fee
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+}
 
+class WorkCoinsBurnTests : WorkCoinsTestBase() {
     private fun LocalInferencePair.settleNextEpoch(
         handle: LocalInferencePair.DevshardProxyHandle,
         user: DevshardTestUser,
@@ -144,7 +146,9 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         genesis.assertBurn(before, amount)
         assertThat(genesis.getBalance(user.address)).isEqualTo(user.fundAmount - amount)
     }
+}
 
+class AdditionalWorkCoinsTests : WorkCoinsTestBase() {
     @Test
     fun `additional work coins burn at account settlement`() {
         val version = prepareReleaseStyleDevsharddArtifact().approvedVersion
