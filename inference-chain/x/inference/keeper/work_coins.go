@@ -8,7 +8,6 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// CalculateWorkCoinsDistribution returns net payments and the total burn.
 func CalculateWorkCoinsDistribution(gross map[string]uint64, rateBps uint32) (map[string]uint64, uint64, error) {
 	if rateBps > types.WorkCoinsBpsScale {
 		return nil, 0, fmt.Errorf("invalid work coin burn rate: %d", rateBps)

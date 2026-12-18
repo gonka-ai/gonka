@@ -23,20 +23,19 @@ var _ = math.Inf
 const _ = proto.GoGoProtoPackageIsVersion3 // please upgrade the proto package
 
 type PruningState struct {
-	PocBatchesPrunedEpoch                int64 `protobuf:"varint,1,opt,name=poc_batches_pruned_epoch,json=pocBatchesPrunedEpoch,proto3" json:"poc_batches_pruned_epoch,omitempty"`
-	PocValidationsPrunedEpoch            int64 `protobuf:"varint,2,opt,name=poc_validations_pruned_epoch,json=pocValidationsPrunedEpoch,proto3" json:"poc_validations_pruned_epoch,omitempty"`
-	InferencePrunedEpoch                 int64 `protobuf:"varint,3,opt,name=inference_pruned_epoch,json=inferencePrunedEpoch,proto3" json:"inference_pruned_epoch,omitempty"`
-	EpochGroupValidationsPrunedEpoch     int64 `protobuf:"varint,4,opt,name=epoch_group_validations_pruned_epoch,json=epochGroupValidationsPrunedEpoch,proto3" json:"epoch_group_validations_pruned_epoch,omitempty"`
-	DevshardPrunedEpoch                  int64 `protobuf:"varint,5,opt,name=devshard_pruned_epoch,json=devshardPrunedEpoch,proto3" json:"devshard_pruned_epoch,omitempty"`
-	PocV2StoreCommitsPrunedEpoch         int64 `protobuf:"varint,6,opt,name=poc_v2_store_commits_pruned_epoch,json=pocV2StoreCommitsPrunedEpoch,proto3" json:"poc_v2_store_commits_pruned_epoch,omitempty"`
-	MlnodeWeightDistributionsPrunedEpoch int64 `protobuf:"varint,7,opt,name=mlnode_weight_distributions_pruned_epoch,json=mlnodeWeightDistributionsPrunedEpoch,proto3" json:"mlnode_weight_distributions_pruned_epoch,omitempty"`
-	PocValidationsV2PrunedEpoch          int64 `protobuf:"varint,8,opt,name=poc_validations_v2_pruned_epoch,json=pocValidationsV2PrunedEpoch,proto3" json:"poc_validations_v2_pruned_epoch,omitempty"`
-	PocValidationSnapshotsPrunedEpoch    int64 `protobuf:"varint,9,opt,name=poc_validation_snapshots_pruned_epoch,json=pocValidationSnapshotsPrunedEpoch,proto3" json:"poc_validation_snapshots_pruned_epoch,omitempty"`
-	ClaimRecipientsPrunedEpoch           int64 `protobuf:"varint,10,opt,name=claim_recipients_pruned_epoch,json=claimRecipientsPrunedEpoch,proto3" json:"claim_recipients_pruned_epoch,omitempty"`
-	// Resume the bounded escrow scan after the last attempt, including failed payments.
-	DevshardScanEpoch uint64 `protobuf:"varint,11,opt,name=devshard_scan_epoch,json=devshardScanEpoch,proto3" json:"devshard_scan_epoch,omitempty"`
-	DevshardScanId    uint64 `protobuf:"varint,12,opt,name=devshard_scan_id,json=devshardScanId,proto3" json:"devshard_scan_id,omitempty"`
-	DevshardScanEnd   uint64 `protobuf:"varint,13,opt,name=devshard_scan_end,json=devshardScanEnd,proto3" json:"devshard_scan_end,omitempty"`
+	PocBatchesPrunedEpoch                int64  `protobuf:"varint,1,opt,name=poc_batches_pruned_epoch,json=pocBatchesPrunedEpoch,proto3" json:"poc_batches_pruned_epoch,omitempty"`
+	PocValidationsPrunedEpoch            int64  `protobuf:"varint,2,opt,name=poc_validations_pruned_epoch,json=pocValidationsPrunedEpoch,proto3" json:"poc_validations_pruned_epoch,omitempty"`
+	InferencePrunedEpoch                 int64  `protobuf:"varint,3,opt,name=inference_pruned_epoch,json=inferencePrunedEpoch,proto3" json:"inference_pruned_epoch,omitempty"`
+	EpochGroupValidationsPrunedEpoch     int64  `protobuf:"varint,4,opt,name=epoch_group_validations_pruned_epoch,json=epochGroupValidationsPrunedEpoch,proto3" json:"epoch_group_validations_pruned_epoch,omitempty"`
+	DevshardPrunedEpoch                  int64  `protobuf:"varint,5,opt,name=devshard_pruned_epoch,json=devshardPrunedEpoch,proto3" json:"devshard_pruned_epoch,omitempty"`
+	PocV2StoreCommitsPrunedEpoch         int64  `protobuf:"varint,6,opt,name=poc_v2_store_commits_pruned_epoch,json=pocV2StoreCommitsPrunedEpoch,proto3" json:"poc_v2_store_commits_pruned_epoch,omitempty"`
+	MlnodeWeightDistributionsPrunedEpoch int64  `protobuf:"varint,7,opt,name=mlnode_weight_distributions_pruned_epoch,json=mlnodeWeightDistributionsPrunedEpoch,proto3" json:"mlnode_weight_distributions_pruned_epoch,omitempty"`
+	PocValidationsV2PrunedEpoch          int64  `protobuf:"varint,8,opt,name=poc_validations_v2_pruned_epoch,json=pocValidationsV2PrunedEpoch,proto3" json:"poc_validations_v2_pruned_epoch,omitempty"`
+	PocValidationSnapshotsPrunedEpoch    int64  `protobuf:"varint,9,opt,name=poc_validation_snapshots_pruned_epoch,json=pocValidationSnapshotsPrunedEpoch,proto3" json:"poc_validation_snapshots_pruned_epoch,omitempty"`
+	ClaimRecipientsPrunedEpoch           int64  `protobuf:"varint,10,opt,name=claim_recipients_pruned_epoch,json=claimRecipientsPrunedEpoch,proto3" json:"claim_recipients_pruned_epoch,omitempty"`
+	DevshardScanEpoch                    uint64 `protobuf:"varint,11,opt,name=devshard_scan_epoch,json=devshardScanEpoch,proto3" json:"devshard_scan_epoch,omitempty"`
+	DevshardScanId                       uint64 `protobuf:"varint,12,opt,name=devshard_scan_id,json=devshardScanId,proto3" json:"devshard_scan_id,omitempty"`
+	DevshardScanEnd                      uint64 `protobuf:"varint,13,opt,name=devshard_scan_end,json=devshardScanEnd,proto3" json:"devshard_scan_end,omitempty"`
 }
 
 func (m *PruningState) Reset()         { *m = PruningState{} }

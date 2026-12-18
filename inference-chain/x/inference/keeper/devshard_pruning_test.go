@@ -13,7 +13,6 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// pruneDevshard is a helper that runs only the devshard pruner.
 func pruneDevshard(k keeper.Keeper, ctx sdk.Context, currentEpoch int64) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {

@@ -30,7 +30,6 @@ func TestDevshardBurnMixedSettlement(t *testing.T) {
 	escrow := types.DevshardEscrow{Creator: creator.String(), Amount: 20, Slots: slots, EpochIndex: 5}
 	_, err = k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
-	// Gross payments are 6 and 3.
 	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(3, 2), 3)
 	mocks.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
 	bank := mocks.BankKeeper.EXPECT()

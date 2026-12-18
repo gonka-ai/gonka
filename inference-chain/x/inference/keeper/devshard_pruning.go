@@ -25,28 +25,29 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 		return nil
 	}
 
-	amountByAddr := make(map[string]uint64)
-	order := make([]string, 0, len(escrow.Slots))
+	grossByAddr := make(map[string]uint64)
+	participants := make([]string, 0, len(escrow.Slots))
 	for _, addr := range escrow.Slots {
-		if _, seen := amountByAddr[addr]; !seen {
-			order = append(order, addr)
+		if _, seen := grossByAddr[addr]; !seen {
+			participants = append(participants, addr)
 		}
-		amountByAddr[addr] += share
+		grossByAddr[addr] += share
 	}
 
-	payouts, err := k.applyWorkCoinsBurn(ctx, amountByAddr, rateBps)
+	netByAddr, err := k.applyWorkCoinsBurn(ctx, grossByAddr, rateBps)
 	if err != nil {
 		return err
 	}
-	for _, addr := range order {
-		if payouts[addr] == 0 {
+	for _, addr := range participants {
+		payout := netByAddr[addr]
+		if payout == 0 {
 			continue
 		}
 		recipient, err := k.ResolveClaimRecipientAddress(ctx, addr, escrow.EpochIndex)
 		if err != nil {
 			return err
 		}
-		coins, err := types.GetCoins(int64(payouts[addr]))
+		coins, err := types.GetCoins(int64(payout))
 		if err != nil {
 			return err
 		}
@@ -57,7 +58,6 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 	return nil
 }
 
-// PruneDevshard retries failed payments on the next scan.
 func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps uint32) error {
 	state, err := k.PruningState.Get(ctx)
 	if err != nil {
@@ -68,7 +68,7 @@ func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps u
 		return nil
 	}
 
-	// Freeze the scan range so new epochs cannot delay a retry.
+	// New epochs must not delay retries.
 	if state.DevshardScanEnd != 0 {
 		end = int64(state.DevshardScanEnd)
 	}
@@ -93,7 +93,7 @@ func (k Keeper) PruneDevshard(ctx context.Context, currentEpoch int64, rateBps u
 		return err
 	}
 
-	// Only a scan from the beginning proves that earlier epochs are empty.
+	// A resumed scan can skip failed payments from earlier epochs.
 	if state.DevshardScanId == 0 {
 		through := min(end, state.DevshardPrunedEpoch+DevshardPruningMax)
 		if len(keys) > 0 {

@@ -98,80 +98,66 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	touchedParticipants := make(map[string]bool)
 
 	totalSlots := uint64(len(escrow.Slots))
-	// How much of the total fees will be assigned to each slot
 	feePerSlot := msg.Fees / totalSlots
-	// Leftover fees; will be distributed 1 per slot
 	remainderFees := msg.Fees % totalSlots
 
-	// Aggregate costs + fees per unique validator address (deterministic: iterate by slot order)
-	validatorPayouts := make(map[string]uint64)
+	grossByAddr := make(map[string]uint64)
 	for _, hs := range msg.HostStats {
 		if int(hs.SlotId) >= len(escrow.Slots) {
 			return nil, fmt.Errorf("host_stats slot_id %d out of range", hs.SlotId)
 		}
 		addr := escrow.Slots[hs.SlotId]
 
-		// Assign cost of running inferences to this slot's validator
-		nextValidatorPayout, carry := bits.Add64(validatorPayouts[addr], hs.Cost, 0)
+		gross, carry := bits.Add64(grossByAddr[addr], hs.Cost, 0)
 		if carry != 0 {
 			return nil, fmt.Errorf("validator cost overflow for %s", addr)
 		}
 
-		// Assign fees paid by the user to this slot's validator
-		nextValidatorPayout, carry = bits.Add64(nextValidatorPayout, feePerSlot, 0)
+		gross, carry = bits.Add64(gross, feePerSlot, 0)
 		if carry != 0 {
 			return nil, fmt.Errorf("validator fee share overflow for %s", addr)
 		}
 
-		// If there are remainder fees, distribute 1 additional coin to this slot.
 		if remainderFees > 0 {
-			nextValidatorPayout, carry = bits.Add64(nextValidatorPayout, 1, 0)
+			gross, carry = bits.Add64(gross, 1, 0)
 			if carry != 0 {
 				return nil, fmt.Errorf("validator remainder fee overflow for %s", addr)
 			}
 			remainderFees--
 		}
-		validatorPayouts[addr] = nextValidatorPayout
+		grossByAddr[addr] = gross
 	}
 
-	// Sanity check
 	if remainderFees != 0 {
 		return nil, fmt.Errorf("failed to allocate all remainder fees, %d left", remainderFees)
 	}
 
-	var totalPayout uint64
-	for _, payout := range validatorPayouts {
-		nextTotalPayout, carry := bits.Add64(totalPayout, payout, 0)
+	var totalGross uint64
+	for _, payout := range grossByAddr {
+		nextTotal, carry := bits.Add64(totalGross, payout, 0)
 		if carry != 0 {
 			return nil, fmt.Errorf("total validator payout overflow")
 		}
-		totalPayout = nextTotalPayout
+		totalGross = nextTotal
 	}
-	if totalPayout > escrow.Amount {
-		return nil, fmt.Errorf("total payout %d exceeds escrow amount %d", totalPayout, escrow.Amount)
+	if totalGross > escrow.Amount {
+		return nil, fmt.Errorf("total payout %d exceeds escrow amount %d", totalGross, escrow.Amount)
 	}
 
-	// Keep totalPayout gross for the developer refund.
-	validatorPayouts, err = k.applyWorkCoinsBurn(goCtx, validatorPayouts, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
+	netByAddr, err := k.applyWorkCoinsBurn(goCtx, grossByAddr, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
 	if err != nil {
 		return nil, err
 	}
 
-	// Pay validators in slot order (deterministic iteration over escrow.Slots).
-	// Each validator receives total accumulated slot costs and fee shares.
 	paidValidators := make(map[string]bool)
 	for _, addr := range escrow.Slots {
-		payout, hasPayout := validatorPayouts[addr]
-		if !hasPayout || payout == 0 {
-			continue
-		}
-		if paidValidators[addr] {
+		payout := netByAddr[addr]
+		if payout == 0 || paidValidators[addr] {
 			continue
 		}
 		paidValidators[addr] = true
 
-		inCurrentEpoch := treatAsCurrentEpochSettle[addr]
-		if inCurrentEpoch {
+		if treatAsCurrentEpochSettle[addr] {
 			participant, found := participantByAddr[addr]
 			if !found {
 				return nil, fmt.Errorf("participant %s not found", addr)
@@ -191,17 +177,16 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		}
 	}
 
-	// Refund remainder to creator after validator costs and fee shares.
-	remainder := escrow.Amount - totalPayout
-	if remainder > 0 {
-		if remainder > math.MaxInt64 {
-			return nil, fmt.Errorf("refund amount %d exceeds max int64", remainder)
+	refund := escrow.Amount - totalGross
+	if refund > 0 {
+		if refund > math.MaxInt64 {
+			return nil, fmt.Errorf("refund amount %d exceeds max int64", refund)
 		}
 		creatorAddr, err := sdk.AccAddressFromBech32(escrow.Creator)
 		if err != nil {
 			return nil, fmt.Errorf("invalid creator address: %w", err)
 		}
-		coins, err := types.GetCoins(int64(remainder))
+		coins, err := types.GetCoins(int64(refund))
 		if err != nil {
 			return nil, fmt.Errorf("invalid refund amount: %w", err)
 		}
@@ -272,9 +257,9 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		sdk.NewAttribute("escrow_id", fmt.Sprint(escrow.Id)),
 		sdk.NewAttribute("state_root_and_protocol_version", msg.StateRootAndProtocolVersion),
 		sdk.NewAttribute("settler", msg.Settler),
-		sdk.NewAttribute("total_payout", fmt.Sprint(totalPayout)),
+		sdk.NewAttribute("total_payout", fmt.Sprint(totalGross)),
 		sdk.NewAttribute("fees", fmt.Sprint(msg.Fees)),
-		sdk.NewAttribute("remainder", fmt.Sprint(remainder)),
+		sdk.NewAttribute("remainder", fmt.Sprint(refund)),
 	))
 
 	return &types.MsgSettleDevshardEscrowResponse{}, nil

@@ -1,8 +1,4 @@
-; Run with z3 verification.smt2. Each query must return unsat.
-; Manual model of CalculateWorkCoinsDistribution in work_coins.go.
-; Integers model unsigned operations. Each intermediate is checked before
-; relying on the corresponding Go operation to be free of wraparound.
-; Assumptions: math/bits follows its Go contract and range visits each key once.
+; Model unsigned arithmetic with integers. Check bounds before each operation.
 (set-logic ALL)
 (define-fun maxInt64 () Int 9223372036854775807)
 (define-fun word () Int 18446744073709551616)
@@ -31,7 +27,6 @@
 (pop)
 
 ; Induction step for a list of participant payments. Start both sums at zero.
-; Gross payments must fit the available funds.
 (declare-const available Int)
 (declare-const priorGross Int)
 (declare-const priorBurn Int)
@@ -45,7 +40,6 @@
 (assert (<= (+ priorGross gross) available maxInt64))
 (define-fun totalBurn () Int (+ priorBurn burn))
 (define-fun totalNet () Int (+ (- priorGross priorBurn) net))
-; The residual stays unchanged.
 (define-fun residual () Int (- available (+ priorGross gross)))
 (push)
 (assert (not (and (<= 0 totalBurn (+ priorGross gross) maxInt64)

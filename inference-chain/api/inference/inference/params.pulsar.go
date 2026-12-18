@@ -31525,7 +31525,7 @@ type TokenomicsParams struct {
 	CurrentSubsidyPercentage *Decimal `protobuf:"bytes,3,opt,name=current_subsidy_percentage,json=currentSubsidyPercentage,proto3" json:"current_subsidy_percentage,omitempty"`
 	WorkVestingPeriod        uint64   `protobuf:"varint,6,opt,name=work_vesting_period,json=workVestingPeriod,proto3" json:"work_vesting_period,omitempty"`
 	RewardVestingPeriod      uint64   `protobuf:"varint,7,opt,name=reward_vesting_period,json=rewardVestingPeriod,proto3" json:"reward_vesting_period,omitempty"`
-	WorkCoinsBurnRateBps     uint32   `protobuf:"varint,9,opt,name=work_coins_burn_rate_bps,json=workCoinsBurnRateBps,proto3" json:"work_coins_burn_rate_bps,omitempty"` // 0 disables burning. 10000 burns the full payment.
+	WorkCoinsBurnRateBps     uint32   `protobuf:"varint,9,opt,name=work_coins_burn_rate_bps,json=workCoinsBurnRateBps,proto3" json:"work_coins_burn_rate_bps,omitempty"`
 }
 
 func (x *TokenomicsParams) Reset() {

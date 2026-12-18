@@ -1,4 +1,4 @@
-; DevShard pruning. No subset of equal shares can exceed the escrow.
+; Partial payments cannot exceed the escrow.
 (set-logic ALL)
 (push)
 (declare-const escrow Int)
@@ -13,9 +13,7 @@
 (check-sat)
 (pop)
 
-; One escrow ID. A successful settlement marks it settled.
-; Pruning a settled escrow only removes it. Failed operations roll back.
-; Assume serial transactions, atomic commits, and no reuse of escrow IDs.
+; At most one distribution per escrow ID. Failed operations roll back.
 (declare-datatypes () ((State open settled removed)))
 (declare-const state State)
 (declare-const prune Bool)
@@ -33,7 +31,7 @@
                   (=> (not success) (and (= state nextState) (= countBefore countAfter))))))
 (check-sat)
 
-; A finite ordered scan. The batch includes failed attempts.
+; Failed attempts count toward the batch limit.
 ; Entries remain ordered and no new keys enter this range during the scan.
 (reset)
 (set-logic QF_LIA)

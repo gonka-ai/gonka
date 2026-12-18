@@ -147,7 +147,7 @@ message TokenomicsParams {
   uint64 reward_vesting_period = 7;
   reserved 8;
   reserved "top_miner_vesting_period";
-  uint32 work_coins_burn_rate_bps = 9; // 0 disables burning. 10000 burns the full payment.
+  uint32 work_coins_burn_rate_bps = 9;
 }
 
 message EpochParams {
