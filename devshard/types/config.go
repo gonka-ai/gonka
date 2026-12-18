@@ -38,6 +38,10 @@ const (
 	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
 	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
 	MaxChatFrameJoin uint32 = 64
+	// MinChatFrameSignEvery is the fewest content tokens per signature.
+	// Eleven tokens of the shortest 47-byte content event clear the verifier's
+	// 512-byte cadence (11×47 = 517). Zero still means the default.
+	MinChatFrameSignEvery uint32 = 11
 	// MaxChatFrameSignEvery bounds how many content tokens can pass between signatures.
 	MaxChatFrameSignEvery uint32 = 4096
 )
@@ -75,6 +79,9 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	}
 	if cfg.ChatFrameSignEvery == ChatFrameUnset {
 		cfg.ChatFrameSignEvery = DefaultChatFrameSignEvery
+	}
+	if cfg.ChatFrameSignEvery < MinChatFrameSignEvery {
+		cfg.ChatFrameSignEvery = MinChatFrameSignEvery
 	}
 	if cfg.ChatFrameSignEvery > MaxChatFrameSignEvery {
 		cfg.ChatFrameSignEvery = MaxChatFrameSignEvery
@@ -118,7 +125,8 @@ type EscrowSessionFields struct {
 	// means the compiled default.
 	ChatFrameJoin uint32
 	// ChatFrameSignEvery is content tokens between signatures. Zero means the
-	// compiled default (61). Copied as tokens; not a chunk count.
+	// compiled default (61). Values below MinChatFrameSignEvery are raised to
+	// that floor. Copied as tokens; not a chunk count.
 	ChatFrameSignEvery uint32
 }
 

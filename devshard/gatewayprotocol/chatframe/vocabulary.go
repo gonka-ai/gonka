@@ -8,5 +8,6 @@ const (
 	DefaultJoin      = types.DefaultChatFrameJoin
 	DefaultSignEvery = types.DefaultChatFrameSignEvery
 	MaxJoin          = types.MaxChatFrameJoin
+	MinSignEvery     = types.MinChatFrameSignEvery
 	MaxSignEvery     = types.MaxChatFrameSignEvery
 )

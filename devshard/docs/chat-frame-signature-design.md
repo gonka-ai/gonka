@@ -21,7 +21,7 @@ Mid-event spills at 16 KiB (and 1 MiB folded lines) emit **unsigned** transport 
 
 ## How it is signed now
 
-`SignEvery` counts **content tokens**, not chunks or gzip frames. Default **61**: a signature fires once content tokens since the last signature reach 61 (and always on the tail / `FlushNow`). Cap stays 4096. The default preserves the earlier “~65 tokens” cadence (old: ~13 chunks × Join 5 with a 1-token first chunk ≈ 61 tokens).
+`SignEvery` counts **content tokens**, not chunks or gzip frames. Default **61**: a signature fires once content tokens since the last signature reach 61 (and always on the tail / `FlushNow`). Floor **11**, cap **4096**. Eleven is the smallest window that stays inside the verifier's cadence: after the first four signatures, each further signature needs 512 uncompressed bytes, and the shortest content event is 47 bytes (`11 × 47 = 517`). A schedule below 11 is raised to 11. Zero still means 61. The default preserves the earlier “~65 tokens” cadence (old: ~13 chunks × Join 5 with a 1-token first chunk ≈ 61 tokens).
 
 On the wire, every `ChatFrame` carries gzip `chunk`, an unsigned `stream_bytes` cursor, and `timestamp_unix_ms`. Frames between signatures leave `sig` empty and omit cumulative claims. The next signature still covers every finished event through the hash chain. `timestamp_unix_ms` on a signed frame is transport close time for that gzip member; event digests do not bind the transport timestamp.
 
@@ -187,4 +187,4 @@ Gzip stays level 2, one member across flushes. The warm-key check at the end of 
 
 `GATEWAY_CHAT_FRAMES` and `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` decide enablement. `Join` / `SignEvery` come from the frozen session config. The gateway applies the schedule as `HostRequest.ChatFrames`. `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are **not** a public or admin HTTP control surface and must not affect host schedule.
 
-**Hosts trust that wire schedule:** authenticated gateway → executor `ChatFrames` is authoritative for enablement and `(Join, SignEvery)` (upper-clamped only). The host does not re-floor from local `SessionConfig`. Denser wire values (e.g. `SignEvery: 1`) are intentional for testing and gateway-chosen cadence; B2 is escrow-owner trust, not an untrusted peer.
+**Hosts trust that wire schedule:** authenticated gateway → executor `ChatFrames` is authoritative for enablement and `(Join, SignEvery)`. The host applies that wire schedule. `SignEvery` below 11 is raised to 11 so a window of the shortest content events still clears the verifier's 512-byte cadence. That raise is the compiled cadence floor. Frozen `SessionConfig` does not replace the wire value. Values from 11 through 4096 are honored. B2 is escrow-owner trust.

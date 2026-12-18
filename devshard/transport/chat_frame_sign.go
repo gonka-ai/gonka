@@ -28,6 +28,10 @@ const (
 	DefaultChatFrameSignEvery = 61
 	// MaxChatFrameJoin bounds Join. Must match types.MaxChatFrameJoin.
 	MaxChatFrameJoin = 64
+	// MinChatFrameSignEvery is the fewest content tokens per signature.
+	// Must match types.MinChatFrameSignEvery. Eleven shortest events clear
+	// the 512-byte cadence.
+	MinChatFrameSignEvery = 11
 	// MaxChatFrameSignEvery bounds SignEvery. Must match types.MaxChatFrameSignEvery.
 	MaxChatFrameSignEvery = 4096
 )
@@ -36,6 +40,7 @@ func init() {
 	if DefaultChatFrameJoin != int(types.DefaultChatFrameJoin) ||
 		DefaultChatFrameSignEvery != int(types.DefaultChatFrameSignEvery) ||
 		MaxChatFrameJoin != int(types.MaxChatFrameJoin) ||
+		MinChatFrameSignEvery != int(types.MinChatFrameSignEvery) ||
 		MaxChatFrameSignEvery != int(types.MaxChatFrameSignEvery) {
 		panic("transport chat-frame schedule bounds drifted from types")
 	}
@@ -52,7 +57,11 @@ func chatFrameSignEvery(s *host.ChatFrameSchedule) int {
 	if s == nil || s.SignEvery == types.ChatFrameUnset {
 		return DefaultChatFrameSignEvery
 	}
-	return int(min(s.SignEvery, MaxChatFrameSignEvery))
+	n := s.SignEvery
+	if n < MinChatFrameSignEvery {
+		n = MinChatFrameSignEvery
+	}
+	return int(min(n, MaxChatFrameSignEvery))
 }
 
 func chatFramePreimage(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, eventTokenCounts []uint64) ([]byte, error) {

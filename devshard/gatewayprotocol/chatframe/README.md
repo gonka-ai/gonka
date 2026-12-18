@@ -2,7 +2,7 @@
 
 ## What it owns
 
-- `Schedule`: the join and sign-every a host applies to one inference's chat frames. `Unset` fields take the defaults. Both fields are then clamped to the caps. The gateway builds the schedule once when it commits the nonce; a host that receives it applies the same numbers when it joins and signs.
+- `Schedule`: the join and sign-every a host applies to one inference's chat frames. `Unset` fields take the defaults. Join is clamped to its cap. Sign-every is clamped to 11–4096: 11 is the fewest content tokens that keep a window of the shortest events inside the verifier's 512-byte cadence. The gateway builds the schedule once when it commits the nonce; a host that receives it applies the same numbers when it joins and signs.
 
 ## How the gateway uses it
 

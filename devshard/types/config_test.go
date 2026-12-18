@@ -162,6 +162,15 @@ func TestSessionConfigFromEscrow_ClampsChatFrameBounds(t *testing.T) {
 		require.Equal(t, MaxChatFrameJoin, cfg.ChatFrameJoin)
 		require.Equal(t, MaxChatFrameSignEvery, cfg.ChatFrameSignEvery)
 	})
+
+	t.Run("sign-every below the floor", func(t *testing.T) {
+		cfg := SessionConfigFromEscrow(3, EscrowSessionFields{ChatFrameSignEvery: 1})
+		require.Equal(t, MinChatFrameSignEvery, cfg.ChatFrameSignEvery)
+		cfg = NormalizeSessionConfig(SessionConfig{ChatFrameSignEvery: 10}, 3)
+		require.Equal(t, MinChatFrameSignEvery, cfg.ChatFrameSignEvery)
+		cfg = NormalizeSessionConfig(SessionConfig{}, 3)
+		require.Equal(t, DefaultChatFrameSignEvery, cfg.ChatFrameSignEvery)
+	})
 }
 
 func TestSessionConfigFromEscrow_PreservesDefaultValidationRateWhenZero(t *testing.T) {

@@ -3,7 +3,7 @@ package chatframe
 
 import "devshard/host"
 
-// Schedule fills Unset join and sign-every with the defaults, then clamps both to the caps.
+// Schedule fills unset join and sign-every with the defaults, then clamps join to its cap and sign-every into [MinSignEvery, MaxSignEvery].
 func Schedule(join, signEvery uint32) host.ChatFrameSchedule {
 	if join == Unset {
 		join = DefaultJoin
@@ -13,6 +13,9 @@ func Schedule(join, signEvery uint32) host.ChatFrameSchedule {
 	}
 	if signEvery == Unset {
 		signEvery = DefaultSignEvery
+	}
+	if signEvery < MinSignEvery {
+		signEvery = MinSignEvery
 	}
 	if signEvery > MaxSignEvery {
 		signEvery = MaxSignEvery

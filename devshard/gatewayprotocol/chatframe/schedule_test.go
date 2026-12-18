@@ -7,8 +7,8 @@ import (
 )
 
 // Test flow:
-//  1. Build schedules with session values, zeros, a join above the cap, and a sign-every above the cap.
-//  2. Assert Schedule keeps the session values, fills zeros from the defaults, and clamps both fields.
+//  1. Build schedules with session values, zeros, a join above the cap, a sign-every above the cap, and a sign-every below the floor.
+//  2. Assert Schedule keeps the session values, fills zeros from the defaults, clamps join, and clamps sign-every into 11–4096.
 func TestScheduleFillsDefaultsAndClamps(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
@@ -31,6 +31,10 @@ func TestScheduleFillsDefaultsAndClamps(t *testing.T) {
 		{
 			name: "sign-every above the cap", join: 7, signEvery: MaxSignEvery + 1,
 			want: host.ChatFrameSchedule{Join: 7, SignEvery: MaxSignEvery},
+		},
+		{
+			name: "sign-every below the floor", join: 7, signEvery: 1,
+			want: host.ChatFrameSchedule{Join: 7, SignEvery: MinSignEvery},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

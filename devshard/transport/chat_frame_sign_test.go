@@ -194,8 +194,15 @@ func TestChatFramePreimage_OmitsSeqAndStreamBytes(t *testing.T) {
 func TestChatFrameSink_DefaultJoinAndSignConstants(t *testing.T) {
 	require.Equal(t, 5, DefaultChatFrameJoin)
 	require.Equal(t, 61, DefaultChatFrameSignEvery)
+	require.Equal(t, 11, MinChatFrameSignEvery)
 	require.Equal(t, DefaultChatFrameJoin, chatFrameJoin(nil))
 	require.Equal(t, DefaultChatFrameSignEvery, chatFrameSignEvery(nil))
+	require.Equal(t, DefaultChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{}))
+	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 1}))
+	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 10}))
+	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 11}))
+	require.Equal(t, 61, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 61}))
+	require.Equal(t, MaxChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: MaxChatFrameSignEvery + 1}))
 }
 
 type chunkWant struct {
@@ -227,31 +234,20 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 			},
 		},
 		{
-			// SignEvery counts content tokens. Join=2 still packs wire frames;
-			// a signature fires once 3 content tokens are attested.
-			name:   "signature every three content tokens",
-			join:   2,
-			every:  3,
-			tokens: 7,
-			want: []chunkWant{
-				{tokens: []string{"t1"}},
-				{tokens: []string{"t2", "t3"}, signed: true, count: 3, absent: "t4"},
-				{tokens: []string{"t4", "t5"}},
-				{tokens: []string{"t6"}, signed: true, count: 6, absent: "t7"},
-				{tokens: []string{"t7"}, done: true, signed: true, count: 7},
-			},
-		},
-		{
-			name:   "every content token signed",
+			// SignEvery below 11 is raised to 11. Join=2 still packs wire frames;
+			// a signature fires once 11 content tokens are attested.
+			name:   "schedule below the floor signs every eleven tokens",
 			join:   2,
 			every:  1,
-			tokens: 3,
+			tokens: 13,
 			want: []chunkWant{
-				{tokens: []string{"t1"}, signed: true, count: 1, absent: "t2"},
-				{tokens: []string{"t2"}, signed: true, count: 2, absent: "t3"},
-				{tokens: []string{"t3"}, signed: true, count: 3},
-				// SignEvery=1 already closed t3, so [DONE] is its own signed frame.
-				{tokens: []string{}, done: true, signed: true, count: 3},
+				{tokens: []string{"t1"}},
+				{tokens: []string{"t2", "t3"}},
+				{tokens: []string{"t4", "t5"}},
+				{tokens: []string{"t6", "t7"}},
+				{tokens: []string{"t8", "t9"}},
+				{tokens: []string{"t10", "t11"}, signed: true, count: 11, absent: "t12"},
+				{tokens: []string{"t12", "t13"}, done: true, signed: true, count: 13},
 			},
 		},
 		{
@@ -325,13 +321,13 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 }
 
 func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
+	// SignEvery 3 is below the floor, so these five tokens sign only on the tail.
 	key, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 2, SignEvery: 3}, 5, true)
 	chunks := contentChunks(t, frames)
 	require.Len(t, chunks, 3)
 	require.Empty(t, chunks[0].frame.sig)
-	require.NotEmpty(t, chunks[1].frame.sig, "SignEvery=3 signs when the third content token lands")
-	require.Equal(t, uint64(3), chunks[1].frame.tokens)
-	require.NotEmpty(t, chunks[2].frame.sig, "tail always signs")
+	require.Empty(t, chunks[1].frame.sig)
+	require.NotEmpty(t, chunks[2].frame.sig, "the tail signs the unsigned joins")
 	require.Equal(t, uint64(5), chunks[2].frame.tokens)
 
 	prefix := inflateSent(t, sentOnly(frames)[:chunks[2].end+1])
@@ -346,7 +342,7 @@ func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
 
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 	require.Empty(t, check.Invalid)
-	require.Equal(t, uint64(2), check.Signed)
+	require.Equal(t, uint64(1), check.Signed)
 }
 
 func TestChatFrameSink_FirstTokenWaitsForTheSecond(t *testing.T) {
@@ -648,23 +644,23 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 
 		require.NoError(t, relaySSELines(contentEvent("next"), sink))
 		chunks := contentChunks(t, frames)
-		// SignEvery=1 signs the first chunk when the second token opens it,
-		// then signs the second token itself.
-		require.Len(t, chunks, 2)
+		// SignEvery below 11 leaves the first chunk unsigned. The tail signs both tokens.
+		require.Len(t, chunks, 1)
 		require.Contains(t, chunks[0].text, pad)
 		require.NotContains(t, chunks[0].text, contentMarker("next"))
-		require.NotEmpty(t, chunks[0].frame.sig)
-		require.Equal(t, uint64(1), chunks[0].frame.tokens)
-		require.Contains(t, chunks[1].text, contentMarker("next"))
-		require.NotEmpty(t, chunks[1].frame.sig)
-		require.Equal(t, uint64(2), chunks[1].frame.tokens)
+		require.Empty(t, chunks[0].frame.sig)
 
 		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 		require.NoError(t, sink.Close())
+		chunks = contentChunks(t, frames)
+		require.Len(t, chunks, 2)
+		require.Contains(t, chunks[1].text, contentMarker("next"))
+		require.NotEmpty(t, chunks[1].frame.sig)
+		require.Equal(t, uint64(2), chunks[1].frame.tokens)
 		_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
-		require.Equal(t, []uint64{1, 2, 2}, check.TokenCounts)
+		require.Equal(t, []uint64{2}, check.TokenCounts)
 		require.Equal(t, uint64(2), check.ContentTokens)
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 	})
@@ -765,7 +761,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, uint64(3), check.ContentTokens)
-		require.Equal(t, []uint64{1, 2, 3, 3}, check.TokenCounts)
+		require.Equal(t, []uint64{3}, check.TokenCounts)
 		require.Equal(t, 1, strings.Count(inflateSent(t, sentOnly(frames)), pad))
 	})
 
@@ -1655,10 +1651,10 @@ func TestChatFrameVerifier_AcceptsAWarmKey(t *testing.T) {
 
 func TestChatFrameVerifier_DetectsChangedBytes(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
-	body, frames := executorStream(t, &host.ChatFrameSchedule{SignEvery: 5}, signer, 12)
+	body, frames := executorStream(t, &host.ChatFrameSchedule{SignEvery: 11}, signer, 23)
 
-	// The same signatures over a stream that differs in one token.
-	tampered := strings.Replace(body, "tok7", "tok8", 1)
+	// tok12 sits in the second signed window. The signature at token 11 is untouched.
+	tampered := strings.Replace(body, "tok12", "tok99", 1)
 	require.NotEqual(t, body, tampered)
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == signer.Address() })
 	for _, f := range frames {
@@ -2822,7 +2818,7 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		}
 		require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
 		require.NoError(t, sink.Close())
-		require.GreaterOrEqual(t, signedCount(frames), 5)
+		require.GreaterOrEqual(t, signedCount(frames), 3)
 		return frames
 	}
 
@@ -2862,13 +2858,14 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		frames := buildMultiSigFrames(t, key)
 
 		cfg := DefaultClientConfig()
-		cfg.MaxSSEStreamBytes = 1200
+		// Past the signature at token 11, short of the tail.
+		cfg.MaxSSEStreamBytes = 2800
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
 
 		res, err := runChatStream(t, frames, cfg, v)
 		require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 		require.NotNil(t, res)
-		require.Greater(t, v.streamBytes, uint64(1200), "bufio.Reader must read ahead past the abort point")
+		require.Greater(t, v.streamBytes, uint64(2800), "bufio.Reader must read ahead past the abort point")
 
 		check := res.ChatFrames
 		require.Empty(t, check.Invalid)

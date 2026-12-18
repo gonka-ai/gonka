@@ -87,8 +87,9 @@ type ChatFrameSchedule struct {
 	// chunk. Zero is the default.
 	Join uint32 `json:"join,omitempty"`
 	// SignEvery is how many content tokens share one signature. Zero is the
-	// default. The tail is signed even when this many tokens have not been
-	// counted.
+	// default. Values below 11 are raised to 11 so a window of the shortest
+	// content events still clears the verifier's 512-byte cadence. The tail
+	// is signed even when this many tokens have not been counted.
 	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 
@@ -298,7 +299,7 @@ func NewHost(
 	escrowID string,
 	group []types.SlotAssignment,
 	checker AcceptanceChecker,
-	opts...HostOption,
+	opts ...HostOption,
 ) (*Host, error) {
 	if err := types.ValidateGroup(group); err != nil {
 		return nil, err

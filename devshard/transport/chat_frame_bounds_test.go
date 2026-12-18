@@ -582,7 +582,7 @@ func TestChatFrameSink_LinearScanAndBoundedNewlineFreeLine(t *testing.T) {
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, uint64(2), check.ContentTokens)
-		require.GreaterOrEqual(t, check.Signed, uint64(2))
+		require.GreaterOrEqual(t, check.Signed, uint64(1))
 	})
 
 	t.Run("2 MiB newline-free comment line stays bounded and does not count as a token", func(t *testing.T) {
