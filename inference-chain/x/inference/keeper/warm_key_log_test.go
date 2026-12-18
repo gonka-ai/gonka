@@ -285,7 +285,7 @@ func TestWarmKeyLogExpiryRange(t *testing.T) {
 	require.Equal(t, int64(math.MaxInt64), entry.ExpiresAtUnix)
 	beforeEvents := append(sdk.Events(nil), ctx.EventManager().Events()...)
 
-	for _, unsupported := range []time.Time{max.Add(time.Nanosecond), time.Unix(0, math.MinInt64).Add(-time.Nanosecond), time.Unix(0, 0)} {
+	for _, unsupported := range []time.Time{time.Unix(0, math.MinInt64).Add(-time.Nanosecond), time.Unix(0, 0)} {
 		_, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(6), granter, grantee, &unsupported)
 		require.ErrorContains(t, err, "not representable")
 		entries, err := k.WarmKeyLogEntries(ctx, granter)
@@ -299,13 +299,23 @@ func TestWarmKeyLogExpiryRange(t *testing.T) {
 		require.Equal(t, uint64(2), next)
 		require.Equal(t, beforeEvents, ctx.EventManager().Events())
 	}
+
+	// A new grant must replace the old one even when both map to the same timestamp.
+	aboveMax := max.Add(time.Nanosecond)
+	next, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(6), granter, grantee, &aboveMax)
+	require.NoError(t, err)
+	require.Equal(t, int64(math.MaxInt64), next.ExpiresAtUnix)
+	require.Equal(t, uint64(2), next.Id)
+	entries, err := k.WarmKeyLogEntries(ctx, granter)
+	require.NoError(t, err)
+	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, entries[0].End)
 }
 
-func TestWarmKeyLogSeedSkipsUnsupportedExpiration(t *testing.T) {
+func TestWarmKeyLogSeedClampsFarFutureExpiration(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	ctx = ctx.WithBlockHeight(500).WithBlockTime(time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
 	granter, grantee := warmKeyTestAddr(1), warmKeyTestAddr(2)
-	expires := time.Unix(0, math.MaxInt64).Add(time.Nanosecond)
+	expires := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 	authorization, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
 	require.NoError(t, err)
 
@@ -314,13 +324,70 @@ func TestWarmKeyLogSeedSkipsUnsupportedExpiration(t *testing.T) {
 		require.False(t, handler(granter, warmKeyTestAddr(3), authz.Grant{Authorization: authorization}))
 	})
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
+	require.Equal(t, 2, n)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, warmKeyTestAddr(3).String(), entries[0].Grantee)
-	require.Equal(t, uint64(1), entries[0].Id)
-	require.Zero(t, entries[0].ExpiresAtUnix)
+	require.Len(t, entries, 2)
+	require.Equal(t, grantee.String(), entries[0].Grantee)
+	require.Equal(t, int64(math.MaxInt64), entries[0].ExpiresAtUnix)
+	require.Equal(t, warmKeyTestAddr(3).String(), entries[1].Grantee)
+	require.Zero(t, entries[1].ExpiresAtUnix)
+	events := eventsOfType(ctx, keeper.EventTypeWarmKeyGranted)
+	require.Len(t, events, 2)
+	require.Equal(t, fmt.Sprint(int64(math.MaxInt64)), attr(events[0], keeper.AttributeKeyWarmKeyExpiresAt))
+	require.Equal(t, "0", attr(events[1], keeper.AttributeKeyWarmKeyExpiresAt))
+}
+
+func TestWarmKeyLogSeedPreservesHistoryAndFillsMissingPairs(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	granter, other := warmKeyTestAddr(1), warmKeyTestAddr(2)
+	active, expired, revoked := warmKeyTestAddr(3), warmKeyTestAddr(4), warmKeyTestAddr(5)
+	now := time.Unix(100, 0)
+	past := now.Add(-time.Nanosecond)
+	ctx = ctx.WithBlockHeight(499).WithBlockTime(now.Add(-time.Minute))
+	first, err := k.RecordWarmKeyGrant(ctx, granter, active, &now)
+	require.NoError(t, err)
+	second, err := k.RecordWarmKeyGrant(ctx, granter, expired, &past)
+	require.NoError(t, err)
+	_, err = k.RecordWarmKeyGrant(ctx, granter, revoked, nil)
+	require.NoError(t, err)
+	ok, err := k.RecordWarmKeyRevoke(ctx, granter, revoked)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ctx = ctx.WithBlockHeight(500).WithBlockTime(now).WithEventManager(sdk.NewEventManager())
+	marker, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
+	require.NoError(t, err)
+	iterate := func(_ context.Context, handler func(sdk.AccAddress, sdk.AccAddress, authz.Grant) bool) {
+		require.False(t, handler(granter, active, authz.Grant{Authorization: marker, Expiration: &now}))
+		require.False(t, handler(granter, expired, authz.Grant{Authorization: marker}))
+		require.False(t, handler(granter, revoked, authz.Grant{Authorization: marker}))
+		require.False(t, handler(other, active, authz.Grant{Authorization: marker}))
+	}
+
+	n, err := k.SeedWarmKeyLog(ctx, iterate)
+	require.NoError(t, err)
+	require.Equal(t, 3, n)
+	n, err = k.SeedWarmKeyLog(ctx, iterate)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Len(t, eventsOfType(ctx, keeper.EventTypeWarmKeyGranted), 3)
+	require.Empty(t, eventsOfType(ctx, keeper.EventTypeWarmKeyRevoked))
+
+	entries, err := k.WarmKeyLogEntries(ctx, granter)
+	require.NoError(t, err)
+	require.Len(t, entries, 5)
+	require.Equal(t, first, entries[0])
+	require.Equal(t, second, entries[1])
+	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, entries[2].End)
+	require.Equal(t, expired.String(), entries[3].Grantee)
+	require.Equal(t, revoked.String(), entries[4].Grantee)
+	next, err := k.WarmKeyLogNextID.Get(ctx, granter)
+	require.NoError(t, err)
+	require.Equal(t, uint64(6), next)
+	id, err := k.WarmKeyLive.Get(ctx, collections.Join(other, active))
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), id)
 }
 
 func TestWarmKeyLogExpirationIsNotAnEvent(t *testing.T) {

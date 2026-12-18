@@ -17,6 +17,11 @@ import (
 // Test the actual release handler and registered 15 -> 16 migration, rather
 // than calling SeedWarmKeyLog directly.
 func TestWarmKeyLogV7ChainUpgrade(t *testing.T) {
+	t.Run("empty log", func(t *testing.T) { testWarmKeyLogV7ChainUpgrade(t, false) })
+	t.Run("hook ran before migration", func(t *testing.T) { testWarmKeyLogV7ChainUpgrade(t, true) })
+}
+
+func testWarmKeyLogV7ChainUpgrade(t *testing.T, withHook bool) {
 	testApp := createTestApp(t)
 	now := time.Now().UTC()
 	expiration := now.Add(time.Hour)
@@ -31,6 +36,17 @@ func TestWarmKeyLogV7ChainUpgrade(t *testing.T) {
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLogEntriesMap.Clear(ctx, nil))
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLive.Clear(ctx, nil))
 	require.NoError(t, testApp.InferenceKeeper.WarmKeyLogNextID.Clear(ctx, nil))
+	// A hook can record another key for the same granter before migration.
+	// Its existing ID and height must survive the backfill.
+	var before []inferencetypes.WarmKeyLogEntry
+	if withHook {
+		early := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx.WithBlockHeight(499), early, granter, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil))
+		var err error
+		before, err = testApp.InferenceKeeper.WarmKeyLogEntries(ctx, granter)
+		require.NoError(t, err)
+		require.Len(t, before, 1)
+	}
 	from := testApp.ModuleManager.GetVersionMap()
 	from[inferencetypes.ModuleName] = 15
 	handler := v0_2_18.CreateUpgradeHandler(
@@ -46,14 +62,18 @@ func TestWarmKeyLogV7ChainUpgrade(t *testing.T) {
 	require.Equal(t, uint64(16), to[inferencetypes.ModuleName])
 	entries, err := testApp.InferenceKeeper.WarmKeyLogEntries(ctx, granter)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, warm.String(), entries[0].Grantee)
-	require.Equal(t, int64(500), entries[0].GrantedAtHeight)
-	require.Equal(t, expiration.UnixNano(), entries[0].ExpiresAtUnix)
-	require.Equal(t, uint64(1), entries[0].Id)
+	require.Len(t, entries, len(before)+1)
+	if withHook {
+		require.Equal(t, before[0], entries[0])
+	}
+	seeded := entries[len(before)]
+	require.Equal(t, warm.String(), seeded.Grantee)
+	require.Equal(t, int64(500), seeded.GrantedAtHeight)
+	require.Equal(t, expiration.UnixNano(), seeded.ExpiresAtUnix)
+	require.Equal(t, uint64(len(before)+1), seeded.Id)
 	liveID, err := testApp.InferenceKeeper.WarmKeyLive.Get(ctx, collections.Join(granter, warm))
 	require.NoError(t, err)
-	require.Equal(t, uint64(1), liveID)
+	require.Equal(t, seeded.Id, liveID)
 	_, err = handler(ctx, upgradetypes.Plan{Name: v0_2_18.UpgradeName, Height: 500}, to)
 	require.NoError(t, err)
 	after, err := testApp.InferenceKeeper.WarmKeyLogEntries(ctx, granter)

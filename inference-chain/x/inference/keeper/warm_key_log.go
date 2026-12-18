@@ -53,27 +53,29 @@ func IsWarmKeyMarker(msgTypeURL string) bool {
 // ended as REPLACED first: authz keeps one grant per (granter, grantee,
 // message type), so a second MsgGrant overwrites the first, and the log keeps
 // both with the new one ordered after the old by id. An expired pair's index
-// row is removed without changing its historical entry or emitting an end.
+// row is overwritten without changing its historical entry or emitting an end.
 func (k Keeper) RecordWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time) (types.WarmKeyLogEntry, error) {
 	expiresAtUnix, err := warmKeyExpiryUnixNano(expiration)
 	if err != nil {
 		return types.WarmKeyLogEntry{}, err
 	}
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
-	height := sdkCtx.BlockHeight()
-
-	if live, found, err := k.liveWarmKeyEntry(ctx, granter, grantee); err != nil {
+	live, found, err := k.liveWarmKeyEntry(ctx, granter, grantee)
+	if err != nil {
 		return types.WarmKeyLogEntry{}, err
-	} else if found && warmKeyExpired(live, sdkCtx.BlockTime()) {
-		if err := k.WarmKeyLive.Remove(ctx, collections.Join(granter, grantee)); err != nil {
-			return types.WarmKeyLogEntry{}, err
-		}
-	} else if found {
-		if err := k.endWarmKeyEntry(ctx, live, height, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
+	}
+	if found && !warmKeyExpired(live, sdkCtx.BlockTime()) {
+		if err := k.endWarmKeyEntry(ctx, live, sdkCtx.BlockHeight(), types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
 			return types.WarmKeyLogEntry{}, err
 		}
 	}
+	return k.appendWarmKeyGrant(ctx, granter, grantee, expiresAtUnix)
+}
 
+// appendWarmKeyGrant requires that the pair has no unexpired live entry.
+func (k Keeper) appendWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiresAtUnix int64) (types.WarmKeyLogEntry, error) {
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	height := sdkCtx.BlockHeight()
 	nextID, err := k.WarmKeyLogNextID.Get(ctx, granter)
 	if err != nil {
 		if !errors.Is(err, collections.ErrNotFound) {
@@ -108,13 +110,16 @@ func (k Keeper) RecordWarmKeyGrant(ctx context.Context, granter, grantee sdk.Acc
 	return entry, nil
 }
 
-// warmKeyExpiryUnixNano rejects dates outside the wire format before any
-// existing grant is changed. Zero is reserved for a grant without expiration.
+// authz accepts dates beyond the log's int64 Unix nanosecond range (2262).
+// Cap those dates in the log and event only. Zero means no expiration.
 func warmKeyExpiryUnixNano(expiration *time.Time) (int64, error) {
 	if expiration == nil {
 		return 0, nil
 	}
-	if expiration.Before(time.Unix(0, math.MinInt64)) || expiration.After(time.Unix(0, math.MaxInt64)) || expiration.Equal(time.Unix(0, 0)) {
+	if expiration.After(time.Unix(0, math.MaxInt64)) {
+		return math.MaxInt64, nil
+	}
+	if expiration.Before(time.Unix(0, math.MinInt64)) || expiration.Equal(time.Unix(0, 0)) {
 		return 0, fmt.Errorf("warm-key expiration %s is not representable as a nonzero int64 Unix nanosecond timestamp", expiration.Format(time.RFC3339Nano))
 	}
 	return expiration.UnixNano(), nil
@@ -139,38 +144,18 @@ func (k Keeper) RecordWarmKeyRevoke(ctx context.Context, granter, grantee sdk.Ac
 
 // warmKeyExpired uses the same nanosecond boundary as devshard LiveAt.
 // Like authz, a grant expires strictly after its expiration instant.
-// It is checked only when a transaction touches the pair's index row.
 func warmKeyExpired(entry types.WarmKeyLogEntry, now time.Time) bool {
 	return entry.ExpiresAtUnix != 0 && now.After(time.Unix(0, entry.ExpiresAtUnix))
 }
 
-// SeedWarmKeyLog fills an empty log from the authz grants that exist at the
-// moment the log is introduced: one live entry per unexpired grant of the
-// marker, granted at the current height, in the order iterate yields them,
-// which is store order and therefore the same on every node. It returns the
-// number of entries written. A log that already has entries is left alone.
+// SeedWarmKeyLog backfills missing live grants in authz store order at the
+// upgrade height. Hooks can run before the migration, so only a live entry
+// for the same pair proves that a grant is already recorded. Return the
+// number of new entries written.
 func (k Keeper) SeedWarmKeyLog(ctx context.Context, iterate func(ctx context.Context, handler func(granter, grantee sdk.AccAddress, grant authz.Grant) bool)) (int, error) {
-	seeded := false
-	if err := k.WarmKeyLogNextID.Walk(ctx, nil, func(sdk.AccAddress, uint64) (bool, error) {
-		seeded = true
-		return true, nil
-	}); err != nil {
-		return 0, err
-	}
-	if seeded {
-		k.LogInfo("warm-key log already seeded, skipping", types.Upgrades)
-		return 0, nil
-	}
-
-	sdkCtx := sdk.UnwrapSDKContext(ctx)
-	blockTime := sdkCtx.BlockTime()
-	var (
-		count        int
-		iterErr      error
-		skipped      int
-		expiredN     int
-		unsupportedN int
-	)
+	blockTime := sdk.UnwrapSDKContext(ctx).BlockTime()
+	var count, skipped, expiredN, alreadyLogged int
+	var iterErr error
 	iterate(ctx, func(granter, grantee sdk.AccAddress, grant authz.Grant) bool {
 		auth, ok := k.genericAuthorization(grant)
 		if !ok || !IsWarmKeyMarker(auth.Msg) {
@@ -181,13 +166,21 @@ func (k Keeper) SeedWarmKeyLog(ctx context.Context, iterate func(ctx context.Con
 			expiredN++
 			return false
 		}
-		if _, err := warmKeyExpiryUnixNano(grant.Expiration); err != nil {
-			unsupportedN++
-			k.LogWarn("skipping warm-key grant with unsupported expiration", types.Upgrades,
-				"granter", granter.String(), "grantee", grantee.String(), "error", err)
+		live, found, err := k.liveWarmKeyEntry(ctx, granter, grantee)
+		if err != nil {
+			iterErr = err
+			return true
+		}
+		if found && !warmKeyExpired(live, blockTime) {
+			alreadyLogged++
 			return false
 		}
-		if _, err := k.RecordWarmKeyGrant(ctx, granter, grantee, grant.Expiration); err != nil {
+		expiresAtUnix, err := warmKeyExpiryUnixNano(grant.Expiration)
+		if err != nil {
+			iterErr = err
+			return true
+		}
+		if _, err := k.appendWarmKeyGrant(ctx, granter, grantee, expiresAtUnix); err != nil {
 			iterErr = fmt.Errorf("seed warm-key log %s -> %s: %w", granter, grantee, err)
 			return true
 		}
@@ -197,25 +190,17 @@ func (k Keeper) SeedWarmKeyLog(ctx context.Context, iterate func(ctx context.Con
 	if iterErr != nil {
 		return count, iterErr
 	}
-	k.LogInfo("warm-key log seeded", types.Upgrades, "entries", count, "other_grants", skipped, "expired", expiredN, "unsupported_expirations", unsupportedN)
+	k.LogInfo("warm-key log seeded", types.Upgrades, "entries", count, "other_grants", skipped, "expired", expiredN, "already_logged", alreadyLogged)
 	return count, nil
 }
 
-// genericAuthorization reads a grant's authorization as a GenericAuthorization:
-// from the Any's cached value when the codec unpacked it, otherwise from its
-// bytes, as the earlier authz migrations do.
 func (k Keeper) genericAuthorization(grant authz.Grant) (*authz.GenericAuthorization, bool) {
-	if auth, ok := grant.Authorization.GetCachedValue().(*authz.GenericAuthorization); ok {
-		return auth, true
-	}
-	if grant.Authorization == nil || grant.Authorization.GetTypeUrl() != "/cosmos.authz.v1beta1.GenericAuthorization" {
+	var auth authz.Authorization
+	if err := k.cdc.UnpackAny(grant.Authorization, &auth); err != nil {
 		return nil, false
 	}
-	var generic authz.GenericAuthorization
-	if err := k.cdc.Unmarshal(grant.Authorization.Value, &generic); err != nil {
-		return nil, false
-	}
-	return &generic, true
+	generic, ok := auth.(*authz.GenericAuthorization)
+	return generic, ok
 }
 
 // WarmKeyLogEntries returns every entry of granter in id order.

@@ -1,11 +1,12 @@
 package app_test
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 	"time"
 
-	"cosmossdk.io/math"
+	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -22,6 +23,27 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
+func TestWarmKeyLogAuthzGenesisFarFutureExpiry(t *testing.T) {
+	testApp := createTestApp(t)
+	ctx := warmKeyCtx(testApp)
+	granter := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	expires := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	grant, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), &expires)
+	require.NoError(t, err)
+	testApp.AuthzKeeper.InitGenesis(ctx, authz.NewGenesisState([]authz.GrantAuthorization{{
+		Granter: granter.String(), Grantee: grantee.String(),
+		Authorization: grant.Grant.Authorization, Expiration: &expires,
+	}}))
+
+	entries, err := testApp.InferenceKeeper.WarmKeyLogEntries(ctx, granter)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, int64(math.MaxInt64), entries[0].ExpiresAtUnix)
+	_, storedExpiry := testApp.AuthzKeeper.GetAuthorization(ctx, grantee, granter, inferencetypes.WarmKeyGrantMarkerTypeURL)
+	require.Equal(t, &expires, storedExpiry)
+}
+
 func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 	testApp := createTestApp(t)
 	adminKey := secp256k1.GenPrivKey()
@@ -36,7 +58,7 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 
 	t.Run("transaction grant replace and revoke", func(t *testing.T) {
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
-		expires := time.Now().UTC().Add(24 * time.Hour)
+		expires := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 		grant, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), &expires)
 		require.NoError(t, err)
 		other, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend"), nil)
@@ -46,7 +68,9 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 		entries := warmKeyEntries(t, testApp, granter)
 		require.Len(t, entries, 1)
 		require.Equal(t, grantee.String(), entries[0].Grantee)
-		require.Equal(t, expires.UnixNano(), entries[0].ExpiresAtUnix)
+		require.Equal(t, int64(math.MaxInt64), entries[0].ExpiresAtUnix)
+		_, storedExpiry := testApp.AuthzKeeper.GetAuthorization(warmKeyCtx(testApp), grantee, granter, inferencetypes.WarmKeyGrantMarkerTypeURL)
+		require.Equal(t, &expires, storedExpiry)
 		require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, entries[0].End)
 
 		again, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil)
@@ -231,7 +255,7 @@ func deliverWarmKeyTx(t *testing.T, testApp *app.App, signer sdk.AccAddress, pri
 		rand.New(rand.NewSource(1)),
 		testApp.TxConfig(),
 		msgs,
-		sdk.NewCoins(sdk.NewCoin(inferencetypes.BaseCoin, math.NewInt(warmKeyTestGas))),
+		sdk.NewCoins(sdk.NewCoin(inferencetypes.BaseCoin, sdkmath.NewInt(warmKeyTestGas))),
 		warmKeyTestGas,
 		TallyTestChainID,
 		[]uint64{acc.GetAccountNumber()},
