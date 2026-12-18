@@ -154,6 +154,7 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 		UsageCompletionTokens: s.usageCompletionTokens,
 		UsagePromptTokens:     s.usagePromptTokens,
 		LogprobTokens:         s.logprobTokens,
+		UnreadablePayloads:    s.unreadablePayloads,
 		OutputBytes:           s.outputBytes,
 		LogprobsDecoded:       s.logprobsDecoded,
 		HostTerminated:        s.hostTerminated,

@@ -120,7 +120,7 @@ func (o *observingCountingReader) NoteEvent(ev []byte) {
 }
 
 func TestChatFrameVerifier_BoundsUnsignedAndSettledEventSlices(t *testing.T) {
-	const limit = MaxChatFrameSignEvery * 4
+	const limit = int(types.MaxChatFrameSignEvery) * 4
 
 	t.Run("unsigned stream bounds event slices and stays valid", func(t *testing.T) {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(string) bool {

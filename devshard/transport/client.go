@@ -25,6 +25,7 @@ import (
 
 	"devshard/bridge"
 	"devshard/gatewayprotocol/sseclass"
+	"devshard/gatewayprotocol/sseframe"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/jsonshape"
@@ -724,14 +725,12 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &streamLogs, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
 				return &result, err
 			}
-			// A finished SSE event uses the shared blank-line predicate
-			// (strict `\n\n` / `\r\n\r\n`) so live NoteEvent matches the
-			// executor schedule and dispute evidence recount.
-			if notifier != nil {
-				if end := indexSSEEventEnd(event); end == len(event) && end > 0 {
-					notifier.NoteEvent(event)
-					event = nil
-				}
+			// One open event is in hand, so the blank line can only sit at
+			// the end. The suffix check is the same `\n\n` / `\r\n\r\n`
+			// predicate without scanning the event from byte 0.
+			if notifier != nil && sseframe.EndsWithEvent(event) {
+				notifier.NoteEvent(event)
+				event = nil
 			}
 			if streamBytes > maxStream {
 				logging.Warn("sse_stream_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxStream)

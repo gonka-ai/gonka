@@ -71,6 +71,7 @@ type AttemptOutcome struct {
 	UsageCompletionTokens int64
 	UsagePromptTokens     int64
 	LogprobTokens         int64
+	UnreadablePayloads    int
 	MaxChunkGap           time.Duration
 	MaxChunkGapAt         int64
 	MeanChunkGap          time.Duration

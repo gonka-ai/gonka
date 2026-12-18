@@ -495,6 +495,35 @@ func TestStreamRewriter_CloseKeepsUnterminatedNonDataLine(t *testing.T) {
 }
 
 // Test flow:
+//  1. Rewrite data: not-json, data: NaN, and a broken { object, each followed by [DONE].
+//  2. Assert the rewriter forwards nothing of the undecodable payload and keeps [DONE].
+func TestStreamRewriter_DropsAnUndecodableDataLine(t *testing.T) {
+	cases := []struct {
+		name  string
+		event string
+		leak  string
+	}{
+		{name: "not json", event: "data: not-json\n\n", leak: "not-json"},
+		{name: "top-level NaN", event: "data: NaN\n\n", leak: "NaN"},
+		{name: "broken object", event: "data: {not-json\n\n", leak: "not-json"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte(testCase.event + "data: [DONE]\n\n"))
+			if err != nil {
+				t.Fatalf("Write() = %v", err)
+			}
+			if bytes.Contains(got, []byte(testCase.leak)) || bytes.Contains(got, []byte("null")) {
+				t.Fatalf("undecodable payload was forwarded: %q", got)
+			}
+			if !bytes.HasSuffix(got, []byte("data: [DONE]\n\n")) {
+				t.Fatalf("Write() = %q, want only [DONE]", got)
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Feed the `malformed_data_line.sse` fixture through the rewriter one byte at a time.
 //  2. Assert the malformed event is dropped rather than forwarded, and the stream still ends with `[DONE]`.
 func TestStreamRewriter_MalformedFrameIsDropped(t *testing.T) {

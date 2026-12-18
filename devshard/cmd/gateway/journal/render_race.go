@@ -79,6 +79,20 @@ func renderAttemptFinished(lines logSink, step *engine.RaceStep) {
 	fields := appendAttemptMarks(appendAttemptDeliveryFields(attemptFinishHead(step), &step.Outcome), step)
 	lines.Info("attempt finished", fields...)
 	warnChatFrameCheck(lines, step)
+	warnUnreadablePayloads(lines, step)
+}
+
+// warnUnreadablePayloads names a host whose signed stream carried data the race could not read.
+// One line per attempt, so a stall against a higher signed count has a visible reason.
+func warnUnreadablePayloads(lines logSink, step *engine.RaceStep) {
+	count := step.Outcome.UnreadablePayloads
+	if count == 0 {
+		return
+	}
+	lines.Warn("host sent data the race cannot read",
+		logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
+		logkey.Host, logkey.ShortHost(step.Participant),
+		logkey.UnreadablePayloads, count)
 }
 
 func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {

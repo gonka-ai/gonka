@@ -10,9 +10,9 @@ import (
 	"devshard/user"
 )
 
-// chatFramesForRequest decides enablement from process config and sampling
-// only. Client HTTP headers are ignored: schedule reaches the host only
-// via HostRequest.ChatFrames from gateway env + frozen session config.
+// chatFramesForRequest decides enablement from the process switch and the sample.
+// Client HTTP headers are ignored. The schedule reaches the host only
+// via HostRequest.ChatFrames from the process config and the frozen session.
 func chatFramesForRequest(server config.Server, draw int) bool {
 	if !server.ChatFramesEnabled {
 		return false

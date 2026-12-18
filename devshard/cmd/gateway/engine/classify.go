@@ -61,6 +61,10 @@ type chunkScan struct {
 	LogprobsDecoded       bool
 	FinishReason          string
 	ContentEvents         int
+	// UnreadablePayloads counts data: payloads this pass could not read.
+	// Attestation scores each as 0 as well. The race does not crown them
+	// and does not credit them toward throughput.
+	UnreadablePayloads int
 }
 
 // streamedEvent is every field one pass over an event reads, in the one shape the decoder is asked for.
@@ -142,7 +146,9 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 
 // scanChunk decodes each finished SSE event once. Upstream-error payloads do
 // not contribute ContentSource or ContentEvents. Packed data: lines in one
-// \n\n event increment ContentEvents at most once.
+// \n\n event increment ContentEvents at most once. A data payload that is not
+// a JSON object, or an object that does not unmarshal, is counted in
+// UnreadablePayloads and does not crown or credit throughput.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan
 	filters.ForEachSSEEvent(events, func(event []byte) bool {
@@ -151,8 +157,13 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			if _, isErr := filters.DecodeUpstreamError(payload); isErr {
 				return false
 			}
+			if !jsonObjectPayload(payload) {
+				scan.UnreadablePayloads++
+				return false
+			}
 			decodedEvent, decoded := decodeEvent(payload)
 			if !decoded {
+				scan.UnreadablePayloads++
 				return false
 			}
 			tokens, prompt := int64(0), int64(0)
@@ -190,6 +201,14 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		return false
 	})
 	return scan
+}
+
+// jsonObjectPayload reports a payload whose first non-whitespace byte is '{'.
+// Whitespace is the JSON set only, matching sseclass.TrimJSONSpace. EachSSEDataPayload
+// has already skipped an empty line and an exact [DONE].
+func jsonObjectPayload(payload []byte) bool {
+	trimmed := sseclass.TrimJSONSpace(payload)
+	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 // choiceSource names the field that carried something renderable, empty when the choice rendered nothing.

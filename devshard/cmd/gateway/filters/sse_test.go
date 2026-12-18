@@ -3,6 +3,59 @@ package filters
 import "testing"
 
 // Test flow:
+//  1. Ask whether a buffer of two finished events ends, and whether one that stops mid-event does.
+//  2. Assert the tail decides: two finished events need no separator, and a trailing partial does.
+func TestSSEEventTerminatedLooksAtTheTail(t *testing.T) {
+	if !SSEEventTerminated([]byte("data: a\n\ndata: b\n\n")) {
+		t.Fatal("two finished events end on a blank line")
+	}
+	if SSEEventTerminated([]byte("data: a\n\ndata: b")) {
+		t.Fatal("a trailing partial does not end the buffer")
+	}
+	if !SSEEventTerminated([]byte("data: a\r\n\r\n")) {
+		t.Fatal("a CRLF event ends")
+	}
+	if SSEEventTerminated([]byte("data: a\r\n\n")) {
+		t.Fatal("a mixed ending does not end the buffer")
+	}
+}
+
+// Test flow:
+//  1. Decode the error spellings the classifier counts, and the ones it does not.
+//  2. Assert each counted spelling is an error, and a capitalised object still yields its message.
+//  3. Assert false, null, and an empty string are not errors.
+func TestDecodeUpstreamErrorMatchesTheClassifier(t *testing.T) {
+	counted := []string{
+		`{"error":0}`,
+		`{"error":true}`,
+		`{"error":[]}`,
+		`{"error":"  "}`,
+		`{"object":"Error","message":"boom"}`,
+		`{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}`,
+	}
+	for _, body := range counted {
+		if _, ok := DecodeUpstreamError([]byte(body)); !ok {
+			t.Errorf("%s: want an error", body)
+		}
+	}
+	failure, ok := DecodeUpstreamError([]byte(`{"object":"Error","message":"boom"}`))
+	if !ok || failure.Message != "boom" {
+		t.Fatalf("object Error = %+v ok=%v, want message boom", failure, ok)
+	}
+	clear := []string{
+		`{"error":false,"choices":[{"delta":{"content":"hi"}}]}`,
+		`{"error":null}`,
+		`{"error":""}`,
+		`not-json`,
+	}
+	for _, body := range clear {
+		if _, ok := DecodeUpstreamError([]byte(body)); ok {
+			t.Errorf("%s: want no error", body)
+		}
+	}
+}
+
+// Test flow:
 //  1. Define a table of streamed buffers: content alone, an error event between content and the terminator, a flat vLLM error framed with CRLF, an error left as an unterminated last event, an error object split across two data lines, an empty error object, and two errors.
 //  2. Drop the upstream error events from each buffer.
 //  3. Assert every event carrying an error is gone, every other event is kept byte for byte, and a buffer with no error comes back unchanged.

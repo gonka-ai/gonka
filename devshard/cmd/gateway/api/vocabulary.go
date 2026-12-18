@@ -10,8 +10,9 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-// Legacy request header names. The gateway ignores these for all callers;
-// enablement and Join come from GATEWAY_CHAT_FRAMES* and the frozen session.
+// Legacy request header names. The gateway ignores these for all callers.
+// Enablement comes from GATEWAY_CHAT_FRAMES_ENABLED and /v1/admin/settings;
+// Join comes from the frozen session.
 const (
 	ChatFramesHeader    = "X-Devshard-Chat-Frames"
 	ChatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"

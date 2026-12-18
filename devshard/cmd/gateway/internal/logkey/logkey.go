@@ -115,6 +115,7 @@ const (
 	ChatFrameTokenCountEvent        = "chat_frame_token_count_event"
 	ChatFrameTokenCountEventClaimed = "chat_frame_token_count_event_claimed"
 	ChatFrameTokenCountEventActual  = "chat_frame_token_count_event_actual"
+	UnreadablePayloads              = "unreadable_payloads"
 )
 
 // What the client asked for and what it got.

@@ -94,6 +94,8 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Limits.HostCutoff.BaseMS, overrides.HostCutoffMS)
 	overrideIfSet(&configuration.Limits.HostCutoff.MaxMS, overrides.HostCutoffMaxMS)
 	overrideIfSet(&configuration.Limits.Access, overrides.Access)
+	overrideIfSet(&configuration.Server.ChatFramesEnabled, overrides.ChatFramesEnabled)
+	overrideIfSet(&configuration.Server.ChatFramesSamplePercent, overrides.ChatFramesSamplePercent)
 
 	configuration.Server.APIKeys = append(slices.Clone(configuration.Server.EnvAPIKeys), clientKeys...)
 

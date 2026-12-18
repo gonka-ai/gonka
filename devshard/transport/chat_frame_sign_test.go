@@ -193,17 +193,14 @@ func TestChatFramePreimage_OmitsSeqAndStreamBytes(t *testing.T) {
 }
 
 func TestChatFrameSink_DefaultJoinAndSignConstants(t *testing.T) {
-	require.Equal(t, 5, DefaultChatFrameJoin)
-	require.Equal(t, 61, DefaultChatFrameSignEvery)
-	require.Equal(t, 11, MinChatFrameSignEvery)
-	require.Equal(t, DefaultChatFrameJoin, chatFrameJoin(nil))
-	require.Equal(t, DefaultChatFrameSignEvery, chatFrameSignEvery(nil))
-	require.Equal(t, DefaultChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{}))
-	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 1}))
-	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 10}))
-	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 11}))
-	require.Equal(t, 61, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 61}))
-	require.Equal(t, MaxChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: MaxChatFrameSignEvery + 1}))
+	require.Equal(t, int(types.DefaultChatFrameJoin), chatFrameJoin(nil))
+	require.Equal(t, int(types.DefaultChatFrameSignEvery), chatFrameSignEvery(nil))
+	require.Equal(t, int(types.DefaultChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{}))
+	require.Equal(t, int(types.MinChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 1}))
+	require.Equal(t, int(types.MinChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 10}))
+	require.Equal(t, int(types.MinChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 11}))
+	require.Equal(t, int(types.DefaultChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 61}))
+	require.Equal(t, int(types.MaxChatFrameSignEvery), chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: types.MaxChatFrameSignEvery + 1}))
 }
 
 type chunkWant struct {
@@ -378,7 +375,7 @@ func hookChunkHold(t *testing.T) *fakeChunkHold {
 //  4. Finish with [DONE] and assert the verifier accepts the signed stream.
 //  5. Assert MaxChatFrameJoin is still 64.
 func TestChatFrameSink_UnfilledJoinFlushesAtMaxHold(t *testing.T) {
-	require.Equal(t, 64, MaxChatFrameJoin)
+	require.Equal(t, uint32(64), types.MaxChatFrameJoin)
 	require.Equal(t, 15*time.Second, chatFrameChunkMaxHold)
 	hold := hookChunkHold(t)
 
@@ -704,21 +701,22 @@ func TestChatFrameSink_RepeatedMaxHoldFlushesStillVerify(t *testing.T) {
 // leaves signed immediately, rather than sitting for the rest of the 15s.
 // Values below the cadence floor are raised, so the window is 11 tokens.
 func TestChatFrameSink_MaxHoldSignsWhenSignEveryIsDue(t *testing.T) {
-	require.Equal(t, MinChatFrameSignEvery, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 2}))
+	window := int(types.MinChatFrameSignEvery)
+	require.Equal(t, window, chatFrameSignEvery(&host.ChatFrameSchedule{SignEvery: 2}))
 	hold := hookChunkHold(t)
 	key := testutil.MustGenerateKey(t)
 	var frames []scheduleFrame
-	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: MinChatFrameSignEvery}, key, &frames)
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: types.MinChatFrameSignEvery}, key, &frames)
 
-	for i := 1; i <= MinChatFrameSignEvery; i++ {
+	for i := 1; i <= window; i++ {
 		require.NoError(t, relaySSELines(contentEvent(fmt.Sprintf("t%d", i)), sink))
 	}
 	chunks := contentChunks(t, frames)
 	require.GreaterOrEqual(t, len(chunks), 2, "the first token leaves, then SignEvery flushes the open chunk")
 	signed := chunks[len(chunks)-1]
 	require.NotEmpty(t, signed.frame.sig)
-	require.Equal(t, uint64(MinChatFrameSignEvery), signed.frame.tokens)
-	require.Contains(t, signed.text, contentMarker(fmt.Sprintf("t%d", MinChatFrameSignEvery)))
+	require.Equal(t, uint64(window), signed.frame.tokens)
+	require.Contains(t, signed.text, contentMarker(fmt.Sprintf("t%d", window)))
 	require.NotContains(t, signed.text, "[DONE]")
 
 	before := len(chunks)
@@ -1963,14 +1961,14 @@ func TestChatFrameVerifier_DetectsAWrongTokenCount(t *testing.T) {
 	require.Equal(t, uint64(2), check.ContentTokens)
 }
 
-func TestChatFrameVerifier_NonJSONCountsAsAContentToken(t *testing.T) {
+func TestChatFrameVerifier_NonJSONIsNotAContentToken(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	events := []string{"data: not json\n\n", "data: [DONE]\n\n"}
 	body := strings.Join(events, "")
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	for _, ev := range events {
 		signer.add([]byte(ev))
-		signer.endEvent(0) // lie: non-JSON is a content token
+		signer.endEvent(0)
 	}
 	sig, n, counts, err := signer.sign(0)
 	require.NoError(t, err)
@@ -1983,9 +1981,9 @@ func TestChatFrameVerifier_NonJSONCountsAsAContentToken(t *testing.T) {
 	v.Close()
 	check := v.Check()
 	require.Empty(t, check.Invalid)
-	require.True(t, check.TokenCountMismatch)
+	require.False(t, check.TokenCountMismatch)
 	require.Equal(t, uint64(0), check.TokenCount)
-	require.Equal(t, uint64(1), check.ContentTokens)
+	require.Equal(t, uint64(0), check.ContentTokens)
 }
 
 func TestChatFrameVerifier_TokenCountMatchesThePrefix(t *testing.T) {
@@ -2165,13 +2163,13 @@ func TestSSEEventCarriesOutput(t *testing.T) {
 		"data: {\"error\":{\"message\":\"boom\"}}\n\n":                                    true,
 		"data: [DONE]\n\n":                    true,
 		"data: {\"devshard_receipt\":{}}\n\n": false,
-		"data: not json\n\n":                  true,
+		"data: not json\n\n":                  false,
 		": keep-alive\n\n":                    false,
 	}
 	for event, want := range cases {
 		require.Equal(t, want, sseEventCarriesOutput([]byte(event)), event)
 	}
-	require.True(t, sseEventContentToken([]byte("data: not json\n\n")))
+	require.False(t, sseEventContentToken([]byte("data: not json\n\n")))
 	require.False(t, sseEventTerminal([]byte("data: not json\n\n")))
 	require.True(t, sseEventTerminal([]byte("data: [DONE]\n\n")))
 	require.False(t, sseEventContentToken([]byte("data: [DONE]\n\n")))
@@ -2364,11 +2362,11 @@ func TestScanSSE_ClassifierEdgeCases(t *testing.T) {
 				wantContent: 0,
 			},
 			{
-				name:        "non-JSON mentioning NaN still counts as content",
+				name:        "non-JSON mentioning NaN is not a content token",
 				event:       "data: not json NaN\n\n",
-				wantKind:    sseContent,
+				wantKind:    sseIgnore,
 				wantFinish:  false,
-				wantContent: 1,
+				wantContent: 0,
 			},
 		}
 		for _, tc := range cases {

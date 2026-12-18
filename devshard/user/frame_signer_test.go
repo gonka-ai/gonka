@@ -357,12 +357,25 @@ func TestFrameSignerAllowedAny_CancelledContextUnblocksInFlightWait(t *testing.T
 	<-started
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
+	releaseWait := make(chan struct{})
+	session.onWarmCheckWait = func() {
+		close(entered)
+		<-releaseWait
+	}
 	doneSecond := make(chan bool, 1)
 	go func() {
 		doneSecond <- allowedAny(ctx, []string{unknown.Address()})
 	}()
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("second call never reached the in-flight warm-key wait")
+	}
 	cancel()
+	close(releaseWait)
 
 	select {
 	case ok := <-doneSecond:

@@ -307,16 +307,11 @@ func StripStoredReplayLogprobs(prompt []byte, optimizationOverride *bool) bool {
 }
 
 func promptAsksForLogprobs(prompt []byte) bool {
-	var fields struct {
-		Logprobs    any `json:"logprobs"`
-		TopLogprobs any `json:"top_logprobs"`
-	}
-	if err := stdjson.Unmarshal(prompt, &fields); err != nil {
+	var requestMap map[string]interface{}
+	if err := stdjson.Unmarshal(prompt, &requestMap); err != nil {
 		return false
 	}
-	asked, isBool := fields.Logprobs.(bool)
-	width, isNumber := fields.TopLogprobs.(float64)
-	return isBool && isNumber && completionapi.LogprobsAsked(asked, width)
+	return completionapi.RequestMapAsksForLogprobs(requestMap)
 }
 
 // frameSigningSink is a sink that can sign the frames it sends.

@@ -6,7 +6,7 @@ Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attes
 
 ## Chunks (transport)
 
-One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer. A `data:` line that is not JSON still counts as a token, so a junk line cannot skip the schedule. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar.
+One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer, including `"error":0` and `"object":"Error"`. A `data:` line that is not a decodable JSON object is not a content token (`c_i = 0`). It is hashed into the event chain, so it cannot drop out of a signature, and it does not advance `Join` or `SignEvery`. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar.
 
 A wire chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 
@@ -166,8 +166,6 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 
 ## Where this sits in the code
 
-#2102, now on this branch, is the mechanism this design changes.
-
 | Piece | Where it is now | What the design does with it |
 | --- | --- | --- |
 | Frame on the wire | `ChatFrame` in `devshard/proto/devshard/transport/v1/session.proto`: `chunk`, `sig`, `stream_bytes`, `token_count`, `timestamp_unix_ms`, `event_token_counts` | `token_count` / `event_token_counts` set on a signed frame. `stream_bytes` stays an unsigned cursor. |
@@ -185,6 +183,6 @@ Gzip stays level 2, one member across flushes. The warm-key check at the end of 
 
 ## Gateway schedule (no client headers)
 
-`GATEWAY_CHAT_FRAMES` and `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` decide enablement. `Join` / `SignEvery` come from the frozen session config. The gateway applies the schedule as `HostRequest.ChatFrames`. `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are **not** a public or admin HTTP control surface and must not affect host schedule.
+`GATEWAY_CHAT_FRAMES_ENABLED` and `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` decide enablement, and `/v1/admin/settings` keys `chat_frames_enabled` and `chat_frames_sample_percent` override them. `Join` / `SignEvery` come from the frozen session config. The gateway applies the schedule as `HostRequest.ChatFrames`. `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are ignored for all callers and must not affect the host schedule.
 
 **Hosts trust that wire schedule:** authenticated gateway → executor `ChatFrames` is authoritative for enablement and `(Join, SignEvery)`. The host applies that wire schedule. `SignEvery` below 11 is raised to 11 so a window of the shortest content events still clears the verifier's 512-byte cadence. That raise is the compiled cadence floor. Frozen `SessionConfig` does not replace the wire value. Values from 11 through 4096 are honored. B2 is escrow-owner trust.

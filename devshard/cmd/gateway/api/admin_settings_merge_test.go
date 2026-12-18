@@ -85,6 +85,23 @@ func TestAPostedParticipantsPatchMergesPerSubKey(t *testing.T) {
 }
 
 // Test flow:
+//  1. POST a settings body that turns chat frames off and sets the sample to 0.
+//  2. Assert the response is 200 and the applied overrides carry both fields.
+func TestAPostedSettingsPatchSetsTheChatFramesSwitch(t *testing.T) {
+	live := newHarness(t)
+
+	recorder := live.request(t, http.MethodPost, "/v1/admin/settings", `{"chat_frames_enabled":false,"chat_frames_sample_percent":0}`, adminHeaders())
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status %d (%s), want 200", recorder.Code, recorder.Body.String())
+	}
+	applied := live.operations.appliedOverrides()
+	if applied.ChatFramesEnabled == nil || *applied.ChatFramesEnabled || applied.ChatFramesSamplePercent == nil || *applied.ChatFramesSamplePercent != 0 {
+		t.Fatalf("applied chat frames enabled %v sample %v, want false and 0", applied.ChatFramesEnabled, applied.ChatFramesSamplePercent)
+	}
+}
+
+// Test flow:
 //  1. Store overrides naming a trust list.
 //  2. PUT a settings body naming only `participants.shadow`.
 //  3. Assert the applied participants are that document alone: the stored trust list is dropped.

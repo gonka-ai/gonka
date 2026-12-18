@@ -717,11 +717,11 @@ func TestTheDispatchQueueDepthIsReadStrictly(t *testing.T) {
 }
 
 // Test flow:
-//  1. Leave GATEWAY_CHAT_FRAMES unset, then set it to each accepted word and to a word the switch does not recognize.
+//  1. Leave GATEWAY_CHAT_FRAMES_ENABLED unset, then set it to each accepted word and to a word the switch does not recognize.
 //  2. Call Load for each.
 //  3. Assert unset stays nil so the config default stays on, accepted words set the bool, and an unrecognized word disables without failing process start.
 func TestConfigureChatFramesFromEnv(t *testing.T) {
-	t.Setenv("GATEWAY_CHAT_FRAMES", "")
+	t.Setenv("GATEWAY_CHAT_FRAMES_ENABLED", "")
 	unset, err := Load()
 	if err != nil {
 		t.Fatalf("Load() unset: %v", err)
@@ -731,21 +731,21 @@ func TestConfigureChatFramesFromEnv(t *testing.T) {
 	}
 
 	for _, word := range []string{"1", "t", "true", "on", "yes"} {
-		t.Setenv("GATEWAY_CHAT_FRAMES", word)
+		t.Setenv("GATEWAY_CHAT_FRAMES_ENABLED", word)
 		values, err := Load()
 		if err != nil || values.ChatFramesEnabled == nil || !*values.ChatFramesEnabled {
-			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES=%s = (%v, %v), want enabled", word, values.ChatFramesEnabled, err)
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_ENABLED=%s = (%v, %v), want enabled", word, values.ChatFramesEnabled, err)
 		}
 	}
 	for _, word := range []string{"0", "f", "false", "off", "no"} {
-		t.Setenv("GATEWAY_CHAT_FRAMES", word)
+		t.Setenv("GATEWAY_CHAT_FRAMES_ENABLED", word)
 		values, err := Load()
 		if err != nil || values.ChatFramesEnabled == nil || *values.ChatFramesEnabled {
-			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES=%s = (%v, %v), want disabled", word, values.ChatFramesEnabled, err)
+			t.Fatalf("Load() with GATEWAY_CHAT_FRAMES_ENABLED=%s = (%v, %v), want disabled", word, values.ChatFramesEnabled, err)
 		}
 	}
 
-	t.Setenv("GATEWAY_CHAT_FRAMES", "maybe")
+	t.Setenv("GATEWAY_CHAT_FRAMES_ENABLED", "maybe")
 	disabled, err := Load()
 	if err != nil {
 		t.Fatalf("Load() with an unrecognized switch = %v, want nil: it must not fail process start", err)

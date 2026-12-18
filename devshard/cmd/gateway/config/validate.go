@@ -47,6 +47,8 @@ const (
 
 	maxTCPPort     = 65535
 	maxMatchWaitMS = 5_000
+
+	maxChatFramesSamplePercent = 100
 )
 
 // ErrInvalid marks a configuration the operator got wrong, so the surface answers 400 rather than 502; ErrAPIKeyModelWithoutKey marks a model on the api_key tier while no client key is active.
@@ -108,6 +110,9 @@ func (c *Config) validateServer(complain func(format string, args ...any)) {
 	}
 	if c.Server.SessionRetentionEpochs < 0 {
 		complain("session_retention_epochs: %d must be >= 0", c.Server.SessionRetentionEpochs)
+	}
+	if c.Server.ChatFramesSamplePercent < 0 || c.Server.ChatFramesSamplePercent > maxChatFramesSamplePercent {
+		complain("chat_frames_sample_percent: %d must be between 0 and %d", c.Server.ChatFramesSamplePercent, maxChatFramesSamplePercent)
 	}
 	if c.HeightSync.QuietSettleDelayMS < 1 {
 		complain("quiet_settle_delay_ms: %d must be >= 1", c.HeightSync.QuietSettleDelayMS)

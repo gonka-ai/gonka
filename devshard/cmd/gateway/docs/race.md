@@ -144,7 +144,7 @@ The tie-break order is itself the policy: a race that must stop gains nothing fr
 
 ### Liveness
 
-Progress is content, by the test that crowns — `content`, `reasoning`, `reasoning_content` or a **real** `tool_calls` array (at least one non-null, non-empty object). `[null]` and `[{}]` are 0 tokens. A role chunk, an empty delta, a comment, a hybrid error+choices event, or packed `data:` lines past the first in one `\n\n` event is noise for crowning and throughput: one finished SSE event is at most one content token. Signed chat-frame `c_i` uses the same grammar (`gatewayprotocol/sseclass`; [sse-event-token-classification.md](../../../docs/sse-event-token-classification.md)). A *started* attempt is a spent nonce and counts toward `engine_max_started_attempts_per_request`; a *contender* is one the race still counts on to answer, and only contenders count toward `engine_max_attempts_per_request`.
+Progress is content, by the test that crowns — `content`, `reasoning`, `reasoning_content` or a **real** `tool_calls` array (at least one non-null, non-empty object). `[null]` and `[{}]` are 0 tokens. A role chunk, an empty delta, a comment, a hybrid error+choices event, or packed `data:` lines past the first in one `\n\n` event is noise for crowning and throughput: one finished SSE event is at most one content token. Signed chat-frame `c_i` uses the same grammar (`gatewayprotocol/sseclass`; [sse-event-token-classification.md](../../../docs/sse-event-token-classification.md)), including an undecodable `data:` payload and the error spellings `"error":0` and `"object":"Error"`. A *started* attempt is a spent nonce and counts toward `engine_max_started_attempts_per_request`; a *contender* is one the race still counts on to answer, and only contenders count toward `engine_max_attempts_per_request`.
 
 The escalation policy derives each attempt's phase at every plan from facts the coordinator already holds, and stores none of it (`engine/liveness.go`, `EscalationPolicy.Phase`):
 
@@ -390,7 +390,7 @@ A panicking race still releases its registration and then re-panics with the sam
 
 ## Chat frames
 
-`GATEWAY_CHAT_FRAMES` is the process switch for signed chat frames. `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` draws once per request while that switch is on, so frames and the signature stay on or off together. Client request headers `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are ignored for all callers: enablement is process switch + sample only, and `Join` / `SignEvery` come from the frozen session config. Join does not change how a post-content stall is judged: that stall is content-token throughput (under-floor trip: 30s sustained or 3 strikes), not silence between frames.
+`GATEWAY_CHAT_FRAMES_ENABLED` is the process switch for signed chat frames. `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` draws once per request while that switch is on, so frames and the signature stay on or off together. `/v1/admin/settings` keys `chat_frames_enabled` and `chat_frames_sample_percent` override those two. Client request headers `X-Devshard-Chat-Frames` and `X-Devshard-Chat-Frame-Join` are ignored for all callers: enablement is the process switch + sample only, and `Join` / `SignEvery` come from the frozen session config. Join does not change how a post-content stall is judged: that stall is content-token throughput (under-floor trip: 30s sustained or 3 strikes), not silence between frames.
 
 ## Tunables and backstops
 

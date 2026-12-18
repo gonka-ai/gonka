@@ -59,7 +59,7 @@ func eventFailure(event []byte) (UpstreamError, bool) {
 
 // SSEEventTerminated reports whether these bytes end an event, so a caller does not glue the next one on.
 func SSEEventTerminated(events []byte) bool {
-	return sseframe.EventTerminated(events)
+	return sseframe.EndsWithEvent(events)
 }
 
 // TrimSSEDone drops every [DONE] event so the gateway writes its own. See../api/README.md, "Streaming the reply".

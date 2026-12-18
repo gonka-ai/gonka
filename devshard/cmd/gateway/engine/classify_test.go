@@ -182,6 +182,57 @@ func TestAnErrorIsSeenEvenInAChunkThatAlsoCarriedContent(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Classify content beside "error":0 and beside "object":"Error".
+//  2. Assert neither crowns and neither increments ContentEvents.
+func TestOddErrorSpellingsDoNotCrown(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`data: {"choices":[{"delta":{"content":"hi"}}],"error":0}` + "\n\n",
+		`data: {"choices":[{"delta":{"content":"hi"}}],"object":"Error"}` + "\n\n",
+		`data: {"error":0}` + "\n\n",
+		`data: {"object":"Error","message":"boom"}` + "\n\n",
+	} {
+		signal := classifyChunk([]byte(body), false)
+		if signal.crownsWinner() || signal.ContentEvents != 0 {
+			t.Fatalf("%s crown=%v events=%d, want neither", body, signal.crownsWinner(), signal.ContentEvents)
+		}
+	}
+}
+
+// Test flow:
+//  1. Scan data: not-json, data: NaN, and a broken { object, each as its own finished event.
+//  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
+//  3. Assert a real content event, [DONE], and a role-only delta do not set UnreadablePayloads.
+func TestUnreadableDataDoesNotCrown(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"data: not-json\n\n",
+		"data: NaN\n\n",
+		"data: {not-json\n\n",
+	}
+	for _, body := range cases {
+		scan := scanChunk([]byte(body), false)
+		if scan.ContentSource != "" || scan.ContentEvents != 0 || scan.UnreadablePayloads != 1 {
+			t.Errorf("%q content=%q events=%d unreadable=%d, want no crown and one unreadable payload",
+				body, scan.ContentSource, scan.ContentEvents, scan.UnreadablePayloads)
+		}
+		if classifyChunk([]byte(body), false).crownsWinner() {
+			t.Errorf("%q crowned", body)
+		}
+	}
+	readable := []string{
+		`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n",
+		"data: [DONE]\n\n",
+		`data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n",
+	}
+	for _, body := range readable {
+		if scan := scanChunk([]byte(body), false); scan.UnreadablePayloads != 0 {
+			t.Errorf("%q unreadable=%d, want 0", body, scan.UnreadablePayloads)
+		}
+	}
+}
+
 func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 	t.Parallel()
 	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")

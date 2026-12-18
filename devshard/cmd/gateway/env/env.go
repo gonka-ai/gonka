@@ -409,7 +409,7 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_DRAIN_TIMEOUT_SECONDS", &values.DrainTimeoutSeconds)
 
 	readLenientBool("DEVSHARD_ENABLE_CONTENTION_PROFILES", &values.ContentionProfiles)
-	readChatFrames("GATEWAY_CHAT_FRAMES", &values.ChatFramesEnabled)
+	readChatFrames("GATEWAY_CHAT_FRAMES_ENABLED", &values.ChatFramesEnabled)
 	readChatFrameSample("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", &values.ChatFramesSamplePercent)
 
 	if len(problems) > 0 {

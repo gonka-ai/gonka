@@ -25,8 +25,14 @@ func IndexEventEnd(p []byte) int {
 	return -1
 }
 
-// EventTerminated reports whether p ends with a finished-event blank line.
-func EventTerminated(p []byte) bool {
-	n := IndexEventEnd(p)
-	return n == len(p) && n > 0
+// EndsWithEvent reports whether p ends on a finished-event blank line.
+// `\n\n` counts only when the byte before it is not `\r`. `\r\n\r\n` counts.
+// A reader that keeps at most one open event and appends a line at a time
+// uses this instead of scanning the event from byte 0 after every line.
+func EndsWithEvent(p []byte) bool {
+	n := len(p)
+	if n >= 4 && p[n-4] == '\r' && p[n-3] == '\n' && p[n-2] == '\r' && p[n-1] == '\n' {
+		return true
+	}
+	return n >= 2 && p[n-2] == '\n' && p[n-1] == '\n' && (n < 3 || p[n-3] != '\r')
 }

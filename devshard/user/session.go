@@ -314,12 +314,16 @@ type Session struct {
 	mu          sync.Mutex
 	warmCheckMu sync.Mutex
 	warmChecks  map[warmCheckKey]*warmCheckResult
-	sm          *state.StateMachine
-	signer      signing.Signer
-	verifier    signing.Verifier
-	escrowID    string
-	group       []types.SlotAssignment
-	addrToSlots map[string][]uint32 // validator address -> slot IDs
+	// onWarmCheckWait, when set, runs after this caller has committed to
+	// waiting on an in-flight warm-key check and before that wait. Tests
+	// cancel from it so the cancel cannot win the race ahead of the wait.
+	onWarmCheckWait func()
+	sm              *state.StateMachine
+	signer          signing.Signer
+	verifier        signing.Verifier
+	escrowID        string
+	group           []types.SlotAssignment
+	addrToSlots     map[string][]uint32 // validator address -> slot IDs
 	// participantKeys[i] is the canonical participant identifier for
 	// slot i: always the slot's gonka validator address (bech32). This
 	// matches the keying used by chain-side state and by the transport
@@ -3796,6 +3800,9 @@ func (s *Session) warmKeyAuthorizedContext(ctx context.Context, warm, cold strin
 			if check.done != nil {
 				done := check.done
 				s.warmCheckMu.Unlock()
+				if s.onWarmCheckWait != nil {
+					s.onWarmCheckWait()
+				}
 				if ctx != nil {
 					select {
 					case <-done:

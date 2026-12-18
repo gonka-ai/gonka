@@ -193,6 +193,13 @@ func TestReplaySSEBody_PrettyJSONCompactsEmbeddedNewlines(t *testing.T) {
 	})
 }
 
+func TestStripStoredReplayLogprobs_UsesExactLogprobKeys(t *testing.T) {
+	exact := []byte(`{"logprobs":true,"top_logprobs":2}`)
+	mixedCase := []byte(`{"Logprobs":true,"Top_logprobs":2}`)
+	require.False(t, StripStoredReplayLogprobs(exact, nil), "exact keys ask for logprobs, so replay keeps them")
+	require.True(t, StripStoredReplayLogprobs(mixedCase, nil), "a different spelling is not the ask the live request uses")
+}
+
 func TestReplaySSEBody_StripsUnrequestedLogprobs(t *testing.T) {
 	t.Run("streamed_envelope_strips_logprobs_and_matches_served_hash", func(t *testing.T) {
 		stored, err := stdjson.Marshal(completionapi.SerializedStreamedResponse{

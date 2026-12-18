@@ -37,7 +37,8 @@ func (c *warningLines) warned(msg string) (warningLine, bool) {
 //  1. Render a finished attempt whose frame check has an invalid signature, a token-count mismatch, and a [DONE] with no finish reason.
 //  2. Assert each fact is its own warning, and the finish fields carry the frame counts.
 //  3. Render a check with no signed frame and assert it logs none of the signature warnings, while [DONE] without a finish reason is still logged.
-//  4. Render an attempt with no outcome and assert it logs no frame check. A probe never reaches this line.
+//  4. Render an attempt whose only fault is unreadable data and assert one warning names the host and the count.
+//  5. Render an attempt with no outcome and assert it logs no frame check. A probe never reaches this line.
 func TestChatFrameCheckWarnings(t *testing.T) {
 	lines := &warningLines{}
 	step := engine.RaceStep{
@@ -131,6 +132,25 @@ func TestChatFrameCheckWarnings(t *testing.T) {
 	}
 	if _, ok := doneOnly.warned("chat_frame_signature_invalid"); ok {
 		t.Fatal("signature warning logged without a signed frame")
+	}
+
+	unreadable := &warningLines{}
+	unreadStep := step
+	unreadStep.Outcome = engine.AttemptOutcome{UnreadablePayloads: 3}
+	unreadStep.Participant = "gonka1hostxxxx"
+	renderAttemptFinished(unreadable, &unreadStep)
+	line, ok := unreadable.warned("host sent data the race cannot read")
+	if !ok {
+		t.Fatal("missing unreadable-payload warning")
+	}
+	if got, _ := loggedValue(line.fields, "host"); got != "hostxxxx" {
+		t.Errorf("host = %v, want the host named", got)
+	}
+	if got, _ := loggedValue(line.fields, "unreadable_payloads"); got != 3 {
+		t.Errorf("unreadable_payloads = %v, want 3", got)
+	}
+	if len(unreadable.warnings) != 1 {
+		t.Fatalf("warnings = %d, want one per attempt", len(unreadable.warnings))
 	}
 
 	noOutcome := &warningLines{}

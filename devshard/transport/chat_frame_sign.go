@@ -17,50 +17,21 @@ import (
 	"devshard/types"
 )
 
-const (
-	// DefaultChatFrameJoin is how many content tokens share one gzip chunk
-	// after the first chunk, when the gateway asks for nothing else.
-	// Must match types.DefaultChatFrameJoin.
-	DefaultChatFrameJoin = 5
-	// DefaultChatFrameSignEvery is how many content tokens share one signature.
-	// Must match types.DefaultChatFrameSignEvery.
-	DefaultChatFrameSignEvery = 61
-	// MaxChatFrameJoin bounds Join. Must match types.MaxChatFrameJoin.
-	MaxChatFrameJoin = 64
-	// MinChatFrameSignEvery is the fewest content tokens per signature.
-	// Must match types.MinChatFrameSignEvery. Eleven shortest events clear
-	// the 512-byte cadence.
-	MinChatFrameSignEvery = 11
-	// MaxChatFrameSignEvery bounds SignEvery. Must match types.MaxChatFrameSignEvery.
-	MaxChatFrameSignEvery = 4096
-)
-
-func init() {
-	if DefaultChatFrameJoin != int(types.DefaultChatFrameJoin) ||
-		DefaultChatFrameSignEvery != int(types.DefaultChatFrameSignEvery) ||
-		MaxChatFrameJoin != int(types.MaxChatFrameJoin) ||
-		MinChatFrameSignEvery != int(types.MinChatFrameSignEvery) ||
-		MaxChatFrameSignEvery != int(types.MaxChatFrameSignEvery) {
-		panic("transport chat-frame schedule bounds drifted from types")
-	}
-}
-
 func chatFrameJoin(s *host.ChatFrameSchedule) int {
-	if s == nil || s.Join == types.ChatFrameUnset {
-		return DefaultChatFrameJoin
-	}
-	return int(min(s.Join, MaxChatFrameJoin))
+	join, _ := normalizedChatFrameSchedule(s)
+	return int(join)
 }
 
 func chatFrameSignEvery(s *host.ChatFrameSchedule) int {
-	if s == nil || s.SignEvery == types.ChatFrameUnset {
-		return DefaultChatFrameSignEvery
+	_, signEvery := normalizedChatFrameSchedule(s)
+	return int(signEvery)
+}
+
+func normalizedChatFrameSchedule(s *host.ChatFrameSchedule) (uint32, uint32) {
+	if s == nil {
+		return types.NormalizeChatFrameSchedule(types.ChatFrameUnset, types.ChatFrameUnset)
 	}
-	n := s.SignEvery
-	if n < MinChatFrameSignEvery {
-		n = MinChatFrameSignEvery
-	}
-	return int(min(n, MaxChatFrameSignEvery))
+	return types.NormalizeChatFrameSchedule(s.Join, s.SignEvery)
 }
 
 func chatFramePreimage(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, eventTokenCounts []uint64) ([]byte, error) {
@@ -320,9 +291,9 @@ const (
 	maxPendingFrameSigs = 64
 	// maxEventsPerSig bounds the per-event counts carried by one signature and
 	// the unverified event hashes retained between signatures. It accommodates
-	// MaxChatFrameSignEvery (4096) content tokens plus ample non-content role,
-	// comment, protocol, and finish events in a single window.
-	maxEventsPerSig = MaxChatFrameSignEvery * 4
+	// types.MaxChatFrameSignEvery (4096) content tokens plus ample non-content
+	// role, comment, protocol, and finish events in a single window.
+	maxEventsPerSig = int(types.MaxChatFrameSignEvery) * 4
 	// chatFrameSigInitialSlack allows a small initial burst of signatures
 	// (receipt, first event, error, tail) before the byte-rate cadence cap
 	// applies.

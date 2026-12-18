@@ -27,13 +27,11 @@ const (
 	// ChatFrameUnset means a Join or SignEvery field should take its default.
 	ChatFrameUnset uint32 = 0
 	// DefaultChatFrameJoin is how many content tokens share one gzip chunk
-	// after the first. Must match transport.DefaultChatFrameJoin and
-	// inference-chain DefaultDevshardChatFrameJoin.
+	// after the first. Must match inference-chain DefaultDevshardChatFrameJoin.
 	DefaultChatFrameJoin uint32 = 5
 	// DefaultChatFrameSignEvery is how many content tokens share one signature.
-	// Must match transport.DefaultChatFrameSignEvery. 61 preserves the old
-	// ~13-chunk cadence under Join=5 (1 + 12×5). The escrow stores this token
-	// count; it is not a chunk count and is not scaled by Join.
+	// 61 preserves the old ~13-chunk cadence under Join=5 (1 + 12×5). The
+	// escrow stores this token count; it is not a chunk count and is not scaled by Join.
 	DefaultChatFrameSignEvery uint32 = 61
 	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
 	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
@@ -71,22 +69,28 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	if cfg.AutoSealEveryNNonces == 0 {
 		cfg.AutoSealEveryNNonces = DefaultAutoSealEveryNNonces
 	}
-	if cfg.ChatFrameJoin == ChatFrameUnset {
-		cfg.ChatFrameJoin = DefaultChatFrameJoin
-	}
-	if cfg.ChatFrameJoin > MaxChatFrameJoin {
-		cfg.ChatFrameJoin = MaxChatFrameJoin
-	}
-	if cfg.ChatFrameSignEvery == ChatFrameUnset {
-		cfg.ChatFrameSignEvery = DefaultChatFrameSignEvery
-	}
-	if cfg.ChatFrameSignEvery < MinChatFrameSignEvery {
-		cfg.ChatFrameSignEvery = MinChatFrameSignEvery
-	}
-	if cfg.ChatFrameSignEvery > MaxChatFrameSignEvery {
-		cfg.ChatFrameSignEvery = MaxChatFrameSignEvery
-	}
+	cfg.ChatFrameJoin, cfg.ChatFrameSignEvery = NormalizeChatFrameSchedule(cfg.ChatFrameJoin, cfg.ChatFrameSignEvery)
 	return cfg
+}
+
+// NormalizeChatFrameSchedule fills an unset join or sign-every with its default, clamps join to MaxChatFrameJoin, and clamps sign-every into [MinChatFrameSignEvery, MaxChatFrameSignEvery]. Zero is unset.
+func NormalizeChatFrameSchedule(join, signEvery uint32) (uint32, uint32) {
+	if join == ChatFrameUnset {
+		join = DefaultChatFrameJoin
+	}
+	if join > MaxChatFrameJoin {
+		join = MaxChatFrameJoin
+	}
+	if signEvery == ChatFrameUnset {
+		signEvery = DefaultChatFrameSignEvery
+	}
+	if signEvery < MinChatFrameSignEvery {
+		signEvery = MinChatFrameSignEvery
+	}
+	if signEvery > MaxChatFrameSignEvery {
+		signEvery = MaxChatFrameSignEvery
+	}
+	return join, signEvery
 }
 
 // DefaultSessionConfig returns the canonical session config that both user and

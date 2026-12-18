@@ -3,7 +3,7 @@
 **Status:** normative for chat-frame attestation **and** gateway race crowning / `outputWindow` content events.  
 **Code:** [`gatewayprotocol/sseclass`](../gatewayprotocol/sseclass) (single `c_i` implementation). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
 **Blank-line framing:** [`gatewayprotocol/sseframe`](../gatewayprotocol/sseframe) (`\n\n` / `\r\n\r\n` only).  
-**Security:** one shared grammar. Hybrid error+choices, packed `data:` lines, and empty `tool_calls` are not content tokens.
+**Security:** one shared grammar for what hosts sign. Hybrid error+choices, packed `data:` lines, empty `tool_calls`, and a payload that is not a decodable JSON object are not content tokens.
 
 Honest executors, gateways, and challengers must agree on `c_i` for each finished SSE event. Signing, live recount, evidence `CountMismatch`, race crowning, and throughput sampling call **this** grammar — not a private copy.
 
@@ -17,11 +17,11 @@ An event is the bytes from the previous blank line through the next shared termi
 
 | Kind | `c_i` | When |
 | --- | --- | --- |
-| **Content** | **1** | Non-empty `content` / `reasoning` / `reasoning_content`, or a **real** `tool_calls` array (below); **or** a `data:` payload that is not a JSON object starting with `{` (after JSON whitespace only) — including junk and top-level `NaN` / `Infinity` / `null` — **and** the payload is not an upstream error |
-| **Terminal** | 0 | Exact payload `[DONE]` (no trim), or a present non-falsy `error` / `"object":"error"` on this event (hybrid: choices in the **same** JSON object do not make it Content) |
+| **Content** | **1** | Non-empty `content` / `reasoning` / `reasoning_content`, or a **real** `tool_calls` array (below), and the payload is a decodable JSON object that is not an upstream error |
+| **Terminal** | 0 | Exact payload `[DONE]` (no trim), or an error object: `error` present and not `null`, `""`, or `false` (so `"error":0`, `true`, `[]` count), or `"object"` equal to `error` in any case (`"object":"Error"` counts). Choices in the **same** JSON object do not make it Content |
 | **Protocol** | 0 | JSON object with top-level `devshard_receipt` / `devshard_meta`, or choices-less non-error JSON, when not Content |
 | **Finish** | 0 | `finish_reason` or `usage` without Content (held with `[DONE]` on the wire) |
-| **Ignore** | 0 | Role-only / empty delta / comments / **empty `tool_calls`** — stay on the wire for the served hash |
+| **Ignore** | 0 | Role-only / empty delta / comments / **empty `tool_calls`**, and a `data:` payload that is not a decodable JSON object (junk, top-level `null` / `NaN` / `Infinity`, a broken `{`). It is hashed into the event chain and does not advance `Join` or `SignEvery`. The client rewriter drops what it cannot decode; a JSON value that parses, such as an array, is still rewritten and is still `c_i = 0` |
 
 ### `tool_calls` (0 unless a real call)
 
@@ -48,17 +48,19 @@ A **later** finished event that is only an error does not rewrite an earlier con
 
 **Live forward.** After an exact `data: [DONE]` event has been observed, further inference `data:` lines are **not** forwarded to the client. Protocol envelopes (`devshard_receipt` / `devshard_meta`, including the mempool tail after `[DONE]`) are still drained and applied.
 
-## Race vs attestation (must not diverge)
+## Race vs attestation
+
+They agree on every row, including a payload that is not a decodable JSON object and the error spellings `"error":0` and `"object":"Error"`. Both count those as 0. The race also records an undecodable payload in `UnreadablePayloads` and the attempt finish warns once, naming the host. That warning is not a count disagreement.
 
 | Question | Attestation (`sseclass`) | Race (`engine/classify.go`) |
 | --- | --- | --- |
 | Finished-event boundary | `sseframe` `\n\n` / `\r\n\r\n` | same; `ContentEvents` ≤ 1 per event |
-| Hybrid error+choices | Terminal, `c_i = 0` | `crownsWinner() == false`; `errorBlamesHost` may be true |
+| Hybrid error+choices, including `"error":0` and `"object":"Error"` | Terminal, `c_i = 0` | `crownsWinner() == false`; `errorBlamesHost` may be true |
 | Empty `tool_calls` | `c_i = 0` | no `ContentSource`, no throughput token |
 | Real content / real tool call | `c_i = 1` | may crown; counts toward 10 tok/min |
-| Role / empty delta / comments | `c_i = 0`, stay on wire | noise: no first-token, no crown |
+| Role / empty delta / comments / undecodable `data:` | `c_i = 0` | no crown, `ContentEvents` stays 0; an undecodable payload increments `UnreadablePayloads` |
 
-`crownsWinner()` is content **and not** an error on that chunk: `ContentSource != "" && !Error.present()`.
+`crownsWinner()` is `ContentSource != ""`. An undecodable payload never sets it, and neither does an error payload. The client rewriter drops a payload it cannot decode, including one that does not start with `{`, and drops top-level `NaN` / `Infinity`. Exact `[DONE]` stays. A JSON value that parses, such as an array, is still rewritten.
 
 ## Call sites (must use `sseclass`)
 
@@ -67,11 +69,11 @@ A **later** finished event that is only an error does not rewrite an earlier con
 | Executor `ChatFrameSink` / `ChatFrameSigner` | schedule `c_i`, SignEvery |
 | `ChatFrameVerifier` / `ContentTokens` / evidence | live recount + `CountMismatch` |
 | `HTTPClient.handleSSELine` | exact `[DONE]`; stop forward after done |
-| Gateway engine | skip error payloads in `scanChunk`; `FinishReason` as `json.RawMessage`; `JSONArrayHasElements` from `sseclass` |
+| Gateway engine | skip error payloads in `scanChunk` (`DecodeUpstreamError` follows `sseclass.PayloadIsError`); count undecodable data payloads without crowning; `FinishReason` as `json.RawMessage`; `JSONArrayHasElements` from `sseclass` |
 | `filters/sse.go` | `"data: "` prefix; `DropUpstreamErrorEvents` agrees with Terminal |
 
 ## Tests
 
 Multi-line content+`[DONE]`, padded `[DONE]` / odd whitespace, top-level non-finite / `null`, type-mismatched `object` / `finish_reason`.
 
-Hybrid error+choices (no crown, `c_i = 0`); ten `data:` lines one event (`ContentEvents <= 1`); `tool_calls` `[null]` / `[{}]` / `[]` are 0 tokens; a real tool-call object is 1.
+Hybrid error+choices (no crown, `c_i = 0`), including `"error":0` and `"object":"Error"`. Ten `data:` lines one event (`ContentEvents <= 1`); `tool_calls` `[null]` / `[{}]` / `[]` are 0 tokens; a real tool-call object is 1. `data: not-json`, `data: NaN`, and a broken `{` object: both sides `c_i = 0`, no `TokenCountMismatch`, race `UnreadablePayloads` set, client receives nothing.

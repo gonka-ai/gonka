@@ -36,27 +36,42 @@ func TestClassify_H3Differentials(t *testing.T) {
 		{
 			name: "padded DONE is not terminal",
 			ev:   "data:  [DONE]\n\n",
-			kind: Content,
+			kind: Ignore,
 		},
 		{
-			name: "form-feed before JSON object is Content (not trim-space protocol)",
+			name: "form-feed before a JSON object is not a content token",
 			ev:   "data: \x0c{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
-			kind: Content,
+			kind: Ignore,
 		},
 		{
-			name: "top-level NaN is Content",
+			name: "top-level NaN is not a content token",
 			ev:   "data: NaN\n\n",
-			kind: Content,
+			kind: Ignore,
 		},
 		{
-			name: "top-level null is Content",
+			name: "top-level null is not a content token",
 			ev:   "data: null\n\n",
-			kind: Content,
+			kind: Ignore,
 		},
 		{
-			name: "top-level Infinity is Content",
+			name: "top-level Infinity is not a content token",
 			ev:   "data: Infinity\n\n",
-			kind: Content,
+			kind: Ignore,
+		},
+		{
+			name: "a broken object is not a content token",
+			ev:   "data: {not-json\n\n",
+			kind: Ignore,
+		},
+		{
+			name: "numeric error is Terminal",
+			ev:   "data: {\"error\":0,\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+			kind: Terminal,
+		},
+		{
+			name: "object Error is Terminal",
+			ev:   "data: {\"object\":\"Error\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+			kind: Terminal,
 		},
 		{
 			name: "object type mismatch does not force Content",
@@ -153,5 +168,35 @@ func TestClassify_H4HybridAndEmptyToolCalls(t *testing.T) {
 	real := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}` + "\n\n")
 	if !ContentToken(real) {
 		t.Fatal("real tool_calls must be c_i=1")
+	}
+}
+
+func TestPayloadIsError(t *testing.T) {
+	t.Parallel()
+	errors := []string{
+		`{"error":0}`,
+		`{"error":true}`,
+		`{"error":[]}`,
+		`{"error":"  "}`,
+		`{"object":"Error","message":"boom"}`,
+		`{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}`,
+	}
+	for _, body := range errors {
+		if !PayloadIsError([]byte(body)) {
+			t.Errorf("%s: want an error", body)
+		}
+	}
+	clear := []string{
+		`{"error":false,"choices":[{"delta":{"content":"hi"}}]}`,
+		`{"error":null}`,
+		`{"error":""}`,
+		`{"object":"chat.completion.chunk"}`,
+		`not-json`,
+		`{"devshard_receipt":{},"error":{"message":"x"}}`,
+	}
+	for _, body := range clear {
+		if PayloadIsError([]byte(body)) {
+			t.Errorf("%s: want no error", body)
+		}
 	}
 }

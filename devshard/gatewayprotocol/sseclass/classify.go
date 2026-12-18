@@ -8,6 +8,7 @@ package sseclass
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"strings"
 
 	json "github.com/goccy/go-json"
@@ -154,27 +155,11 @@ func FoldLine(f LineFold, line []byte) LineFold {
 		}
 		return f
 	}
-	// JSON objects only. Bareword NaN/Infinity/null and other non-{ payloads
-	// are content tokens; do not rewrite them to null.
-	payload := TrimJSONSpace(data)
-	if len(payload) == 0 || payload[0] != '{' {
-		f.Class.Kind = Content
+	// A payload that is not a decodable JSON object does not change the class.
+	// Junk, top-level null/NaN/Infinity, and a broken object are c_i = 0.
+	ch, decoded := decodeChunk(data)
+	if !decoded {
 		return f
-	}
-	var ch chunk
-	if err := json.Unmarshal(payload, &ch); err != nil {
-		// In-object bareword NaN/Infinity (e.g. logprobs) may be rewritten;
-		// top-level barewords never reach here (no leading '{').
-		normalized, replaced := replaceNonFiniteJSONNumbers(payload)
-		if !replaced {
-			f.Class.Kind = Content
-			return f
-		}
-		ch = chunk{}
-		if err := json.Unmarshal(normalized, &ch); err != nil {
-			f.Class.Kind = Content
-			return f
-		}
 	}
 	if isErrorFieldPresent(ch.Error) || objectIsError(ch.Object) {
 		f.Class.Failed = true
@@ -203,6 +188,39 @@ func FoldLine(f LineFold, line []byte) LineFold {
 		}
 	}
 	return f
+}
+
+// PayloadIsError reports a decodable JSON object whose error value counts, or whose object equals "error" in any case. A protocol envelope is not an error.
+func PayloadIsError(payload []byte) bool {
+	if IsProtocolEnvelope(payload) {
+		return false
+	}
+	ch, decoded := decodeChunk(payload)
+	return decoded && (isErrorFieldPresent(ch.Error) || objectIsError(ch.Object))
+}
+
+// ErrorValuePresent reports a JSON error value other than absent, null, "", or false.
+func ErrorValuePresent(raw []byte) bool {
+	return isErrorFieldPresent(raw)
+}
+
+func decodeChunk(payload []byte) (chunk, bool) {
+	payload = TrimJSONSpace(payload)
+	if len(payload) == 0 || payload[0] != '{' {
+		return chunk{}, false
+	}
+	if !stdjson.Valid(payload) {
+		normalized, replaced := replaceNonFiniteJSONNumbers(payload)
+		if !replaced || !stdjson.Valid(normalized) {
+			return chunk{}, false
+		}
+		payload = normalized
+	}
+	var ch chunk
+	if err := json.Unmarshal(payload, &ch); err != nil {
+		return chunk{}, false
+	}
+	return ch, true
 }
 
 // IsExactDonePayload reports data: payload == "[DONE]" with no surrounding trim.

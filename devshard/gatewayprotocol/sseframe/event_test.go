@@ -1,6 +1,9 @@
 package sseframe
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 func TestIndexEventEnd_StrictLFAndCRLF(t *testing.T) {
 	cases := []struct {
@@ -26,17 +29,31 @@ func TestIndexEventEnd_StrictLFAndCRLF(t *testing.T) {
 	}
 }
 
-func TestEventTerminated(t *testing.T) {
-	if !EventTerminated([]byte("data: x\n\n")) {
-		t.Fatal("LF event should be terminated")
+func TestEndsWithEvent(t *testing.T) {
+	if !EndsWithEvent([]byte("data: x\n\n")) {
+		t.Fatal("LF event should end")
 	}
-	if !EventTerminated([]byte("data: x\r\n\r\n")) {
-		t.Fatal("CRLF event should be terminated")
+	if !EndsWithEvent([]byte("data: x\r\n\r\n")) {
+		t.Fatal("CRLF event should end")
 	}
-	if EventTerminated([]byte("data: x\r\n\n")) {
-		t.Fatal("mixed EOL must not count as terminated")
+	if EndsWithEvent([]byte("data: x\r\n\n")) {
+		t.Fatal("mixed EOL must not end the event")
 	}
-	if EventTerminated([]byte("data: x\n")) {
-		t.Fatal("unterminated line must not count as terminated")
+	if EndsWithEvent([]byte("data: x\n")) {
+		t.Fatal("a single newline must not end the event")
+	}
+	// A long run of comment lines has no blank line at the tail.
+	comments := bytes.Repeat([]byte(":x\n"), 1000)
+	if EndsWithEvent(comments) {
+		t.Fatal("comment lines must not end the event")
+	}
+	if !EndsWithEvent(append(comments, '\n')) {
+		t.Fatal("the blank line at the tail should end the event")
+	}
+	if !EndsWithEvent([]byte("data: a\n\ndata: b\n\n")) {
+		t.Fatal("two finished events end on a blank line")
+	}
+	if EndsWithEvent([]byte("data: a\n\ndata: b")) {
+		t.Fatal("a trailing partial does not end the buffer")
 	}
 }

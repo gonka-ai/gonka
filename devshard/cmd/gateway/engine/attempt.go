@@ -62,6 +62,7 @@ type chunkFacts struct {
 	LogprobsDecoded       bool
 	FinishReason          string
 	ContentEvents         int
+	UnreadablePayloads    int
 }
 
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.
@@ -142,6 +143,7 @@ type attemptState struct {
 	logprobTokens         int64
 	tokensBurned          bool
 	logprobsDecoded       bool
+	unreadablePayloads    int
 	hostTerminated        bool
 	finishReason          string
 	contentSource         string
@@ -354,6 +356,7 @@ func (s *attemptState) record(facts chunkFacts) {
 	s.logprobTokens += facts.LogprobTokens
 	s.tokensBurned = s.tokensBurned || facts.TokensBurned
 	s.logprobsDecoded = s.logprobsDecoded || facts.LogprobsDecoded
+	s.unreadablePayloads += facts.UnreadablePayloads
 }
 
 func (spec AttemptSpec) emit(event AttemptEvent) bool {
