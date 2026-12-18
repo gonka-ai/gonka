@@ -174,3 +174,13 @@ func TestHostEventStore_SQLiteWriterLockChild(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 }
+
+func TestHostEventStore_RejectsMemoryBeforeCreatingWriterLock(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	_, err := openSQLiteStore(":memory:", "writer")
+	require.ErrorContains(t, err, ":memory:")
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}

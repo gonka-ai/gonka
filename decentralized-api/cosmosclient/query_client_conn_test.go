@@ -77,3 +77,17 @@ func TestObservedQueryClientConn_CancelsABCIHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestContextQueryRPC_CancelsPlainABCIQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a cancelled query reached the server")
+	}))
+	defer srv.Close()
+	rpc, err := rpchttp.NewWithClient(srv.URL, "/websocket", &http.Client{})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	bound := contextQueryRPC{CometRPC: rpc, ctx: ctx}
+	_, err = bound.ABCIQuery(context.Background(), "/query", nil)
+	require.ErrorIs(t, err, context.Canceled)
+}
