@@ -160,7 +160,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         val updated = params.copy(tokenomicsParams = params.tokenomicsParams.copy(workCoinsBurnRateBps = 1000))
         genesis.runProposal(cluster, UpdateParams(params = updated))
         val user = genesis.createFundedDevshardUser("additional-work")
-        genesis.waitForNextInferenceWindow()
+        genesis.waitForNextInferenceWindow(windowSizeInBlocks = 10)
         val amount = 7_000_000_000L
         val id = genesis.createDevshardEscrowForUser(amount, user.keyName, modelId = devshardEscrowModel)
         val escrow = genesis.node.queryDevshardEscrow(id).escrow!!
