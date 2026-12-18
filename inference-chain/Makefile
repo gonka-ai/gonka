@@ -22,11 +22,11 @@ GENESIS_OVERRIDES_FILE ?= inference-chain/prod_genesis_overrides.json
 TESTS ?= 0
 TESTS := $(shell if [ "$(TESTS)" = "1" ]; then echo 1; else echo 0; fi)
 
-# wasmvm static library URLs
-WASMVM_VERSION := v2.2.4
-WASMVM_STATIC_DARWIN_URL := https://github.com/CosmWasm/wasmvm/releases/download/$(WASMVM_VERSION)/libwasmvmstatic_darwin.a
-WASMVM_STATIC_LINUX_X64_URL := https://github.com/CosmWasm/wasmvm/releases/download/$(WASMVM_VERSION)/libwasmvm_muslc.x86_64.a
-WASMVM_STATIC_LINUX_ARM64_URL := https://github.com/CosmWasm/wasmvm/releases/download/$(WASMVM_VERSION)/libwasmvm_muslc.aarch64.a
+LIBWASMVM_SCRIPT := sh ../scripts/fetch-libwasmvm.sh
+WASMVM_STATIC_DARWIN_URL := $(shell $(LIBWASMVM_SCRIPT) print LIBWASMVM_DARWIN_URL)
+WASMVM_STATIC_LINUX_X64_URL := $(shell $(LIBWASMVM_SCRIPT) print LIBWASMVM_X64_URL)
+WASMVM_STATIC_LINUX_X64_SHA256 := $(shell $(LIBWASMVM_SCRIPT) print LIBWASMVM_X64_SHA256)
+WASMVM_STATIC_LINUX_ARM64_URL := $(shell $(LIBWASMVM_SCRIPT) print LIBWASMVM_AARCH64_URL)
 
 USE_REGISTRY_CACHE ?= 0
 GHCR_CACHE_NAMESPACE ?= gonka-ai
@@ -77,8 +77,24 @@ build:
 download-linux-deps:
 	@echo "--> Downloading static wasmvm library for Linux (x86_64)..."
 	@mkdir -p build/deps
-	@if [ ! -f build/deps/libwasmvm_muslc.x86_64.a ]; then \
-		curl -L -o build/deps/libwasmvm_muslc.x86_64.a $(WASMVM_STATIC_LINUX_X64_URL); \
+	@archive=build/deps/libwasmvm_muslc.x86_64.a; \
+	expected='$(WASMVM_STATIC_LINUX_X64_SHA256)'; \
+	sum_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$1"; else shasum -a 256 "$$1"; fi; }; \
+	if [ -f "$$archive" ]; then \
+		actual=$$(sum_file "$$archive" | awk '{print $$1}'); \
+		if [ "$$actual" != "$$expected" ]; then \
+			echo "Cached $$archive checksum $$actual does not match $$expected; replacing"; \
+			rm -f "$$archive"; \
+		fi; \
+	fi; \
+	if [ ! -f "$$archive" ]; then \
+		curl -fsSL -o "$$archive" '$(WASMVM_STATIC_LINUX_X64_URL)'; \
+		actual=$$(sum_file "$$archive" | awk '{print $$1}'); \
+		if [ "$$actual" != "$$expected" ]; then \
+			rm -f "$$archive"; \
+			echo "Downloaded wasmvm archive checksum $$actual does not match $$expected" >&2; \
+			exit 1; \
+		fi; \
 	fi
 	@ln -sf libwasmvm_muslc.x86_64.a build/deps/libwasmvm_muslc.a
 	@echo "Dependencies downloaded to ./build/deps/"
@@ -99,6 +115,7 @@ define DOCKER_BUILD
 	@cp -r .[^.]* .docker-context/inference-chain/ 2>/dev/null || true
 	@rm -rf .docker-context/inference-chain/.docker-context
 	@mkdir -p .docker-context/cosmovisor && cp -r ../cosmovisor/* .docker-context/cosmovisor/
+	@mkdir -p .docker-context/scripts && cp ../scripts/fetch-libwasmvm.sh .docker-context/scripts/
 	@$(DOCKER_BUILD_PREFIX) \
 		--platform $(PLATFORM) \
 		--build-arg LDFLAGS='$(ldflags)' \
@@ -127,6 +144,7 @@ define DOCKER_BUILD_UPGRADE
 	@cp -r .[^.]* .docker-context/inference-chain/ 2>/dev/null || true
 	@rm -rf .docker-context/inference-chain/.docker-context
 	@mkdir -p .docker-context/cosmovisor && cp -r ../cosmovisor/* .docker-context/cosmovisor/
+	@mkdir -p .docker-context/scripts && cp ../scripts/fetch-libwasmvm.sh .docker-context/scripts/
 	@$(DOCKER_BUILD_UPGRADE_PREFIX) \
 		--platform $(PLATFORM) \
 		--build-arg LDFLAGS='$(ldflags)' \
@@ -148,12 +166,12 @@ build-docker:
 	$(eval GOOS=$(DOCKER_GOOS))
 	$(eval GOARCH=$(DOCKER_GOARCH))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/inferenced:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/inferenced:$(VERSION))
 	$(eval GENESIS_OVERRIDES_FILE=$(GENESIS_OVERRIDES_FILE))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
     	echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/inferenced:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 
@@ -162,13 +180,13 @@ clean-state:
 
 docker-push:
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/inferenced:$(VERSION)
+	@docker push ghcr.io/gonka-ai/inferenced:$(VERSION)
 
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		@echo "Setting latest tag..."; \
-		@docker tag ghcr.io/product-science/inferenced:$(VERSION) ghcr.io/product-science/inferenced:latest; \
+		@docker tag ghcr.io/gonka-ai/inferenced:$(VERSION) ghcr.io/gonka-ai/inferenced:latest; \
 		@echo "Pushing latest tag to GitHub Container Registry"; \
-		@docker push ghcr.io/product-science/inferenced:latest; \
+		@docker push ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 build-for-upgrade:
@@ -217,7 +235,7 @@ build-windows-docker:
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-bullseye \
+		golang:1.25.9-bookworm \
 		bash -c '\
 			echo "Installing mingw-w64..." && \
 			apt-get update -qq && apt-get install -y -qq gcc-mingw-w64 && \
@@ -232,7 +250,7 @@ build-linux-docker:
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-alpine \
+		golang:1.25.9-alpine \
 		sh -c '\
 			echo "Installing dependencies..." && \
 			apk add --no-cache gcc musl-dev curl && \
@@ -249,7 +267,7 @@ build-linux-docker:
 	@docker run --rm --platform linux/arm64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-alpine \
+		golang:1.25.9-alpine \
 		sh -c '\
 			echo "Installing dependencies..." && \
 			apk add --no-cache gcc musl-dev curl && \

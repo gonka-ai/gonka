@@ -80,6 +80,22 @@ func (m *MockBrokerChainBridge) GetParams() (*types.QueryParamsResponse, error) 
 	return args.Get(0).(*types.QueryParamsResponse), args.Error(1)
 }
 
+func (m *MockBrokerChainBridge) GetPocStageRecipe(stageHeight int64) (*types.QueryPocStageRecipeResponse, error) {
+	args := m.Called(stageHeight)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*types.QueryPocStageRecipeResponse), args.Error(1)
+}
+
+func (m *MockBrokerChainBridge) GetEpochPocRecipe(epochIndex uint64) (*types.QueryPocStageRecipeResponse, error) {
+	args := m.Called(epochIndex)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*types.QueryPocStageRecipeResponse), args.Error(1)
+}
+
 func NewTestBroker() *Broker {
 	participantInfo := participant.CosmosInfo{
 		Address: "cosmos1dummyaddress",
@@ -124,6 +140,7 @@ func NewTestBroker() *Broker {
 	}
 
 	mockChainBridge.On("GetCurrentEpochGroupData").Return(parentEpochData, nil)
+	mockChainBridge.On("GetPocStageRecipe", mock.Anything).Return(&types.QueryPocStageRecipeResponse{}, nil).Maybe()
 	// Mock for parent group query (empty modelId) - returns SubGroupModels list
 	parentGroupResp := &types.QueryGetEpochGroupDataResponse{
 		EpochGroupData: types.EpochGroupData{
@@ -157,29 +174,6 @@ func newTestBrokerWithParticipantAddress(mockChainBridge *MockBrokerChainBridge,
 		nil,
 	)
 	return NewBroker(mockChainBridge, phaseTracker, participantInfo, "", mlnodeclient.NewMockClientFactory(), &apiconfig.ConfigManager{})
-}
-
-func TestEnrichWithPocParams_CachesAllModels(t *testing.T) {
-	mockChainBridge := &MockBrokerChainBridge{}
-	mockChainBridge.On("GetParams").Return(&types.QueryParamsResponse{
-		Params: types.Params{
-			PocParams: &types.PocParams{
-				Models: []*types.PoCModelConfig{
-					{ModelId: "model-a", SeqLen: 128},
-					{ModelId: "model-b", SeqLen: 256},
-				},
-			},
-		},
-	}, nil)
-
-	broker := newTestBrokerWithChainBridge(mockChainBridge)
-	params := &pocParams{}
-	broker.loadPoCModels(params)
-
-	require.Len(t, params.models, 2)
-	assert.Equal(t, int64(128), params.models["model-a"].SeqLen)
-	assert.Equal(t, int64(256), params.models["model-b"].SeqLen)
-	assert.Len(t, broker.configManager.GetPoCParams().Models, 2)
 }
 
 func TestResolvePoCModelForNode_PrefersEpochMLNodes(t *testing.T) {
@@ -827,6 +821,13 @@ func TestSingleNode(t *testing.T) {
 }
 
 func registerNodeAndSetInferenceStatus(t *testing.T, broker *Broker, node apiconfig.InferenceNodeConfig) {
+	t.Helper()
+
+	// Seed the client the broker dials, including PoCSegment. A URL without the
+	// segment is a different mock, so the real client stays STOPPED and a status
+	// sample from that window is applied over INFERENCE.
+	seedMockInferenceClient(broker, node)
+
 	cmd := NewRegisterNodeCommand(node)
 	nodeIsRegistered := cmd.Response
 	queueMessage(t, broker, cmd)
@@ -855,72 +856,67 @@ func registerNodeAndSetInferenceStatus(t *testing.T, broker *Broker, node apicon
 	}
 	broker.UpdateNodeEpochData([]*types.MLNodeInfo{&mlNode}, modelId, model)
 
-	// Before calling InferenceUpAll, make sure the mock client will return INFERENCE state
-	mockFactory := broker.mlNodeClientFactory.(*mlnodeclient.MockClientFactory)
-	mockClient := mockFactory.GetClientForNode(fmt.Sprintf("http://%s:%d", node.Host, node.PoCPort))
-	if mockClient == nil {
-		// If it's not created yet, create it.
-		mockClient = mockFactory.CreateClient(fmt.Sprintf("http://%s:%d", node.Host, node.PoCPort), fmt.Sprintf("http://%s:%d", node.Host, node.InferencePort)).(*mlnodeclient.MockClient)
+	inferenceUpCommand := NewInferenceUpAllCommand()
+	queueMessage(t, broker, inferenceUpCommand)
+	<-inferenceUpCommand.Response
+
+	if !waitForNodeInferenceReady(broker, node.Id, 2*time.Second) {
+		setNodeActualStatus(t, broker, node.Id, time.Now())
+		if !waitForNodeInferenceReady(broker, node.Id, 2*time.Second) {
+			t.Fatalf("Node did not reach INFERENCE status in time")
+		}
 	}
+
+	// A status query stamps time.Now() when it returns, and an equal timestamp
+	// overwrites the current status. Pin INFERENCE ahead of any sample that
+	// observed STOPPED during bring-up and has not been applied yet.
+	setNodeActualStatus(t, broker, node.Id, time.Now().Add(time.Hour))
+	if !waitForNodeInferenceReady(broker, node.Id, 2*time.Second) {
+		t.Fatalf("Node did not stay in INFERENCE status")
+	}
+}
+
+func seedMockInferenceClient(broker *Broker, node apiconfig.InferenceNodeConfig) {
+	pocURL := fmt.Sprintf("http://%s:%d%s", node.Host, node.PoCPort, node.PoCSegment)
+	inferenceURL := fmt.Sprintf("http://%s:%d%s", node.Host, node.InferencePort, node.InferenceSegment)
+	mockFactory := broker.mlNodeClientFactory.(*mlnodeclient.MockClientFactory)
+	mockClient := mockFactory.CreateClient(pocURL, inferenceURL).(*mlnodeclient.MockClient)
 	mockClient.Mu.Lock()
 	mockClient.CurrentState = mlnodeclient.MlNodeState_INFERENCE
 	mockClient.InferenceIsHealthy = true
 	mockClient.Mu.Unlock()
+}
 
-	inferenceUpCommand := NewInferenceUpAllCommand()
-	queueMessage(t, broker, inferenceUpCommand)
-
-	// Wait for InferenceUpAllCommand to complete
-	<-inferenceUpCommand.Response
-
-	// Wait for reconciliation to actually bring the node to INFERENCE status
-	// by polling until the mock client's InferenceUp has been called
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		allClients := mockFactory.GetAllClients()
-		for _, client := range allClients {
-			if client.GetInferenceUpCalled() > 0 {
-				// InferenceUp was called, wait a bit for status to propagate
-				time.Sleep(50 * time.Millisecond)
-				return
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// Fallback: manually set status if reconciliation didn't complete in time
-	setStatusCommand := NewSetNodesActualStatusCommand(
-		[]StatusUpdate{
-			{
-				NodeId:          node.Id,
-				RegistrationSeq: nodeRegistrationSeq(t, broker, node.Id),
-				PrevStatus:      types.HardwareNodeStatus_UNKNOWN,
-				NewStatus:       types.HardwareNodeStatus_INFERENCE,
-				Timestamp:       time.Now(),
-			},
-		},
-	)
+func setNodeActualStatus(t *testing.T, broker *Broker, nodeID string, timestamp time.Time) {
+	t.Helper()
+	setStatusCommand := NewSetNodesActualStatusCommand([]StatusUpdate{{
+		NodeId:          nodeID,
+		RegistrationSeq: nodeRegistrationSeq(t, broker, nodeID),
+		PrevStatus:      types.HardwareNodeStatus_UNKNOWN,
+		NewStatus:       types.HardwareNodeStatus_INFERENCE,
+		Timestamp:       timestamp,
+	}})
 	queueMessage(t, broker, setStatusCommand)
 	<-setStatusCommand.Response
+}
 
-	// Wait until the node is fully stable for inference in broker state.
-	// CurrentStatus can become INFERENCE before in-flight reconciliation clears,
-	// and a reconciling node is considered unavailable.
-	brokerDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(brokerDeadline) {
-		nodes, _ := broker.GetNodes()
-		for _, n := range nodes {
-			if n.Node.Id == node.Id &&
-				n.State.IntendedStatus == types.HardwareNodeStatus_INFERENCE &&
-				n.State.CurrentStatus == types.HardwareNodeStatus_INFERENCE &&
-				n.State.ReconcileInfo == nil {
-				return
+func waitForNodeInferenceReady(broker *Broker, nodeID string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		nodes, err := broker.GetNodes()
+		if err == nil {
+			for _, n := range nodes {
+				if n.Node.Id == nodeID &&
+					n.State.IntendedStatus == types.HardwareNodeStatus_INFERENCE &&
+					n.State.CurrentStatus == types.HardwareNodeStatus_INFERENCE &&
+					n.State.ReconcileInfo == nil {
+					return true
+				}
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	t.Fatalf("Node did not reach INFERENCE status in time")
+	return false
 }
 
 func TestNodeRemoval(t *testing.T) {
@@ -980,11 +976,20 @@ func TestRemoveNode_NilCancelInFlightTask(t *testing.T) {
 	resp := <-cmd.Response
 	require.NoError(t, resp.Error)
 
-	broker.mu.RLock()
-	nws := broker.nodes["node1"]
-	require.NotNil(t, nws)
-	require.Nil(t, nws.State.cancelInFlightTask)
-	broker.mu.RUnlock()
+	// RegisterNode starts the status worker, which briefly installs a cancel
+	// while reconciliation has no command. Wait until that pass has cleared
+	// it, so RemoveNode is exercised with no in-flight task.
+	require.Eventually(t, func() bool {
+		broker.mu.RLock()
+		defer broker.mu.RUnlock()
+		nws := broker.nodes["node1"]
+		if nws == nil {
+			return false
+		}
+		return nws.State.CurrentStatus != types.HardwareNodeStatus_UNKNOWN &&
+			nws.State.ReconcileInfo == nil &&
+			nws.State.cancelInFlightTask == nil
+	}, 2*time.Second, 5*time.Millisecond)
 
 	removeResp := make(chan bool, 2)
 	queueMessage(t, broker, RemoveNode{NodeId: "node1", Response: removeResp})
@@ -1350,9 +1355,6 @@ func TestReleaseNode_DoesNotDecrementBelowZero(t *testing.T) {
 }
 
 func TestRoundTripSegment(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping flaky test in short mode")
-	}
 	broker := NewTestBroker()
 	node := apiconfig.InferenceNodeConfig{
 		Host:             "localhost",
@@ -2588,6 +2590,31 @@ func TestSetNodesActualStatusCommand_MlNodeVersion(t *testing.T) {
 	<-cmd.Response
 
 	assert.Equal(t, "v3.0.0", node.State.MlNodeVersion)
+}
+
+func TestSetNodesActualStatusCommand_RejectsStatusObservedBeforeTransition(t *testing.T) {
+	node := createTestNodeWithStatus("node-1", types.HardwareNodeStatus_POC)
+	observedAt := time.Now()
+	node.State.StatusTimestamp = observedAt
+
+	broker := &Broker{
+		nodes: map[string]*NodeWithState{
+			"node-1": node,
+		},
+	}
+
+	cmd := NewSetNodesActualStatusCommand([]StatusUpdate{
+		{
+			NodeId:     "node-1",
+			PrevStatus: types.HardwareNodeStatus_UNKNOWN,
+			NewStatus:  types.HardwareNodeStatus_STOPPED,
+			Timestamp:  observedAt,
+		},
+	})
+	cmd.Execute(broker)
+	<-cmd.Response
+
+	assert.Equal(t, types.HardwareNodeStatus_POC, node.State.CurrentStatus)
 }
 
 func TestSetNodesActualStatusCommand_RejectsStaleRegistrationSeq(t *testing.T) {
