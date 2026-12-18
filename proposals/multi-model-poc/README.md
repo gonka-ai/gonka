@@ -184,7 +184,7 @@ A group is eligible for consensus weight when:
 
 ### Group cap
 
-An additional layer of protection in case validation within a group is compromised. Consensus weight from any non-initial group is capped at `cap_factor * sum(members' prior-epoch consensus weight from other eligible groups)`. If the raw total exceeds the cap, all member contributions in that group are scaled down proportionally. With `cap_factor = 1`, a group can contribute at most as much weight as its members already proved in other groups, which prevents any single non-initial group from exceeding ~50% of total network weight. The initial group is exempt via `DelegationParams.initial_model_id`. Delegation affects voting power but not the cap.
+An additional layer of protection in case validation within a group is compromised. Consensus weight from any non-initial group is capped at `cap_factor * B_(N-1)`, where `B_(N-1)` sums each live previous-epoch member's pre-collateral consensus weight (after group caps, before collateral adjustment and the universal power cap) scaled by its confirmed fraction, with failed miss-rate members set to zero. If the raw total exceeds the cap, all member contributions in that group are scaled down proportionally. The initial group is exempt via `DelegationParams.initial_model_id`. Delegation affects voting power but not the cap.
 
 ### Validation rule
 
@@ -314,16 +314,16 @@ The initial model is exempt from the group cap through `initial_model_id`. Confi
 
 **Attack:** Host accumulates >2/3 $votingPower$ via delegation, validates fake participant claiming large weight, gains consensus control.
 
-**Protection option:** Cap weight from each group by members' proven weight elsewhere.
+**Protection option:** Cap weight from each non-initial group by the network's confirmed weight from the previous epoch.
 
-$$\text{consensus weight from } group_i \leq f \times \sum_{p \in members(group_i)} \text{(}p\text{'s consensus weight from other eligible groups)}$$
+$$\text{consensus weight from } group_i \leq f \times B_{N-1}$$
+
+$B_{N-1}$ sums, over live previous-epoch members, each member's pre-collateral consensus weight (after group caps, before collateral adjustment and the universal power cap) scaled by its confirmed fraction, with members that failed the miss-rate test set to zero.
 
 If a group's raw PoC weight exceeds the cap, scale all members proportionally to fit.
-
-For clarity: "other eligible groups" refers to consensus weight already earned from eligible groups excluding $group_i$ itself (i.e., using $consensusWeight_S$ contributions from $E_S \setminus \lbrace group_i \rbrace$), to avoid circular dependence.
 
 - Initial group exempt (no cap)
 - $f$ is a governance parameter
 - Delegation affects $votingPower$ but not the cap (cap is PoC-weight-based)
 
-This bounds the damage from fake participants: even if they pass validation, their weight contribution is limited by real members' stake in other groups. The cap is a secondary defense; validation (>2/3 of network weight) remains the primary one.
+This bounds the damage from fake participants: even if they pass validation, their group's contribution is limited to a fraction of the network's confirmed weight from the previous epoch. The cap is a secondary defense; validation (>2/3 of network weight) remains the primary one.

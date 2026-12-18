@@ -43,17 +43,19 @@ type GroupData struct {
 type WeightParams struct {
 	WThreshold mathsdk.LegacyDec // min fraction of total weight from members for eligibility
 	VMin       int64             // min hosts with non-zero consensus weight
-	CapFactor  mathsdk.LegacyDec // fraction of N-1 total network weight allowed per non-initial group
+	CapFactor  mathsdk.LegacyDec // fraction of the N-1 group cap base allowed per non-initial group
 }
 
 // DelegationWeightCalculator sits above PoCWeightCalculator and handles
 // cross-group concerns: eligibility, caps, consensus weight, delegation modes,
 // and per-group voting power.
 type DelegationWeightCalculator struct {
-	Groups                     map[string]*GroupData        // model_id -> group data
-	ConsensusWeights           map[string]int64             // participant -> confirmed effective weight from N-1
-	UpcomingActiveParticipants map[string]bool              // post-PoC-validation upcoming active participant set
-	TotalNetworkWeight         int64                        // sum(ConsensusWeights)
+	Groups                     map[string]*GroupData // model_id -> group data
+	ConsensusWeights           map[string]int64      // participant -> confirmed effective weight from N-1
+	UpcomingActiveParticipants map[string]bool       // post-PoC-validation upcoming active participant set
+	TotalNetworkWeight         int64                 // sum(ConsensusWeights)
+	GroupCapBaseWeight         int64
+	HasGroupCapBase            bool
 	Delegations                map[string]map[string]string // model_id -> (delegator -> delegate_to)
 	Refusals                   map[string]map[string]bool   // model_id -> (participant -> true)
 	Params                     WeightParams
@@ -274,7 +276,7 @@ func (wc *DelegationWeightCalculator) ResolveGroupParticipation(modelID string) 
 }
 
 // ComputeGroupCap returns the maximum consensus weight a non-initial group can
-// contribute, expressed as a fraction of the N-1 total confirmed effective weight.
+// contribute, expressed as a fraction of the N-1 group cap base.
 // Returns -1 (uncapped) for the initial model.
 func (wc *DelegationWeightCalculator) ComputeGroupCap(modelID string) int64 {
 	g, ok := wc.Groups[modelID]
@@ -284,7 +286,11 @@ func (wc *DelegationWeightCalculator) ComputeGroupCap(modelID string) int64 {
 	if g.IsInitialGroup {
 		return -1
 	}
-	cap := wc.Params.CapFactor.MulInt64(wc.TotalNetworkWeight).TruncateInt64()
+	base := wc.TotalNetworkWeight
+	if wc.HasGroupCapBase {
+		base = wc.GroupCapBaseWeight
+	}
+	cap := wc.Params.CapFactor.MulInt64(base).TruncateInt64()
 	if cap < 0 {
 		return 0
 	}
