@@ -203,6 +203,7 @@ type hostFleet struct {
 
 	sendsMu sync.Mutex
 	sends   map[string]int
+	failed  map[string]int
 
 	drawGatesMu sync.Mutex
 	drawGates   map[string]chan struct{}
@@ -216,6 +217,7 @@ func newHostFleet(t *testing.T, blockchain *fakeChain, creator *signing.Secp256k
 		escrows:    map[string]*fleetEscrow{},
 		released:   make(chan struct{}),
 		sends:      map[string]int{},
+		failed:     map[string]int{},
 		drawGates:  map[string]chan struct{}{},
 	}
 	for _, participant := range participants {
@@ -608,6 +610,7 @@ func (c *fleetClient) Send(ctx context.Context, request host.HostRequest, stream
 		return nil, errGatewayExited
 	}
 	if c.fleet.behaviourOf(c.address).offline {
+		c.fleet.countFailedSend(c.address)
 		return nil, errParticipantOffline
 	}
 	c.fleet.countSend(c.address)
@@ -1005,6 +1008,18 @@ func (f *hostFleet) countSend(address string) {
 	f.sendsMu.Lock()
 	defer f.sendsMu.Unlock()
 	f.sends[address]++
+}
+
+func (f *hostFleet) countFailedSend(address string) {
+	f.sendsMu.Lock()
+	defer f.sendsMu.Unlock()
+	f.failed[address]++
+}
+
+func (f *hostFleet) failedSendsTo(address string) int {
+	f.sendsMu.Lock()
+	defer f.sendsMu.Unlock()
+	return f.failed[address]
 }
 
 func (f *hostFleet) sendsTo(address string) int {

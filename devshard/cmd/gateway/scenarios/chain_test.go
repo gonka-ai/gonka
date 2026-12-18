@@ -108,6 +108,7 @@ type fakeChain struct {
 	apiDown         bool
 	createsRejected bool
 	confirmationPoC bool
+	preserved       []string
 }
 
 func newFakeChain(shape fakeChainShape) *fakeChain {
@@ -134,7 +135,27 @@ func (c *fakeChain) EscrowParams(context.Context) (chain.EscrowParams, bool, err
 }
 
 func (c *fakeChain) PreservedNodes(context.Context) (*chain.PreservedNodes, bool, error) {
-	return nil, false, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.preserved) == 0 {
+		return nil, false, nil
+	}
+	participants := make([]chain.PreservedParticipant, 0, len(c.preserved))
+	for _, address := range c.preserved {
+		participants = append(participants, chain.PreservedParticipant{ParticipantID: address, NodeIDs: []string{"node-" + address}})
+	}
+	return &chain.PreservedNodes{EpisodeAnchorHeight: c.heightLocked(), Models: []chain.PreservedModel{{ModelID: testModelID, Participants: participants}}}, true, nil
+}
+
+// confirmationPoCPreserving starts a confirmation PoC that keeps the given participants serving; everyone else runs it.
+func (c *fakeChain) confirmationPoCPreserving(indexes ...int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.confirmationPoC = true
+	c.preserved = nil
+	for _, index := range indexes {
+		c.preserved = append(c.preserved, c.shape.participants[index])
+	}
 }
 
 func (c *fakeChain) Models(context.Context) (map[string]chain.ModelParams, error) {
