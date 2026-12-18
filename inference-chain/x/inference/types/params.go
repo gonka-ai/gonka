@@ -1326,7 +1326,13 @@ func (p *ValidationParams) Validate() error {
 	return nil
 }
 
+const WorkCoinsBpsScale = 10_000
+
 func (p *TokenomicsParams) Validate() error {
+	if p.WorkCoinsBurnRateBps > WorkCoinsBpsScale {
+		return fmt.Errorf("work_coins_burn_rate_bps cannot exceed %d", WorkCoinsBpsScale)
+	}
+
 	// Check for nil Decimal fields first
 	if p.SubsidyReductionInterval == nil {
 		return fmt.Errorf("subsidy reduction interval cannot be nil")

@@ -23,6 +23,9 @@ func (k msgServer) AddToCoinBalance(ctx context.Context, participant *types.Part
 		return sdkerrors.Wrapf(types.ErrArithmeticOverflow, "amount %d exceeds int64 max", amount)
 	}
 	ensureParticipantEpochStats(participant)
+	if participant.CoinBalance > math.MaxInt64-int64(amount) || participant.CurrentEpochStats.EarnedCoins > math.MaxUint64-amount {
+		return types.ErrArithmeticOverflow
+	}
 	participant.CoinBalance += int64(amount)
 	participant.CurrentEpochStats.EarnedCoins += amount
 	k.SafeLogSubAccountTransactionUint(ctx, types.ModuleName, participant.Address, types.OwedSubAccount, amount, memo)

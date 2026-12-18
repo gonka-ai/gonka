@@ -151,6 +151,12 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		return nil, fmt.Errorf("total payout %d exceeds escrow amount %d", totalPayout, escrow.Amount)
 	}
 
+	// Keep totalPayout gross for the developer refund.
+	validatorPayouts, err = k.applyWorkCoinsBurn(goCtx, validatorPayouts, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
+	if err != nil {
+		return nil, err
+	}
+
 	// Pay validators in slot order (deterministic iteration over escrow.Slots).
 	// Each validator receives total accumulated slot costs and fee shares.
 	paidValidators := make(map[string]bool)

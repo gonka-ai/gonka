@@ -2,6 +2,8 @@ package keeper
 
 import (
 	"context"
+	"fmt"
+	"math"
 
 	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
@@ -43,7 +45,10 @@ func (k Keeper) AddTokenomicsData(ctx context.Context, tokenomicsData *types.Tok
 	if !found {
 		k.LogError("Tokenomics data not found", types.Tokenomics)
 	}
-	current.TotalBurned = current.TotalBurned + tokenomicsData.TotalBurned
+	if tokenomicsData.TotalBurned > math.MaxUint64-current.TotalBurned {
+		return fmt.Errorf("total burned exceeds uint64")
+	}
+	current.TotalBurned += tokenomicsData.TotalBurned
 	current.TotalFees = current.TotalFees + tokenomicsData.TotalFees
 	current.TotalSubsidies = current.TotalSubsidies + tokenomicsData.TotalSubsidies
 	current.TotalRefunded = current.TotalRefunded + tokenomicsData.TotalRefunded

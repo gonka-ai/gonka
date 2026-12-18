@@ -51,11 +51,17 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 	if err != nil {
 		return err
 	}
-	err = k.GetDevshardPruner(params).Prune(ctx, k, currentEpochIndex)
+	err = k.PruneDevshard(ctx, currentEpochIndex, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
 	if err != nil {
 		return err
 	}
-	err = k.GetClaimRecipientPruner(params).Prune(ctx, k, currentEpochIndex)
+	// An escrow retry still needs the original epoch's recipient.
+	state, err := k.PruningState.Get(ctx)
+	if err != nil {
+		return err
+	}
+	recipientEpoch := min(currentEpochIndex, state.DevshardPrunedEpoch+int64(ClaimRecipientPruningThreshold))
+	err = k.GetClaimRecipientPruner(params).Prune(ctx, k, recipientEpoch)
 	if err != nil {
 		return err
 	}
@@ -234,60 +240,6 @@ func (k Keeper) GetPoCBatchesPruner(params types.Params) Pruner[collections.Trip
 		},
 		Remover: func(ctx context.Context, key collections.Triple[int64, sdk.AccAddress, string]) error {
 			return k.PoCBatches.Remove(ctx, key)
-		},
-		Logger: k,
-	}
-}
-
-func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[uint64, uint64], collections.NoValue] {
-	return Pruner[collections.Pair[uint64, uint64], collections.NoValue]{
-		Threshold:  DevshardPruningThreshold,
-		PruningMax: DevshardPruningMax,
-		List:       k.DevshardEscrowsByEpoch,
-		Ranger: func(ctx context.Context, epoch int64) collections.Ranger[collections.Pair[uint64, uint64]] {
-			return collections.NewPrefixedPairRange[uint64, uint64](uint64(epoch))
-		},
-		GetLastPruned: func(state types.PruningState) int64 {
-			return state.DevshardPrunedEpoch
-		},
-		SetLastPruned: func(state *types.PruningState, epoch int64) {
-			state.DevshardPrunedEpoch = epoch
-		},
-		Remover: func(ctx context.Context, key collections.Pair[uint64, uint64]) error {
-			epochIndex := key.K1()
-			escrowID := key.K2()
-
-			escrow, found := k.GetDevshardEscrow(ctx, escrowID)
-			if found && !escrow.Settled {
-				if err := k.distributeUnsettledEscrow(ctx, escrow); err != nil {
-					k.LogError("failed to distribute unsettled escrow", types.Pruning,
-						"escrow_id", escrowID, "error", err)
-				}
-			}
-
-			// Delete escrow and index entry
-			if err := k.DevshardEscrows.Remove(ctx, escrowID); err != nil {
-				k.LogError("failed to remove devshard escrow", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			if err := k.DevshardEscrowsByEpoch.Remove(ctx, collections.Join(epochIndex, escrowID)); err != nil {
-				k.LogError("failed to remove devshard escrow index", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			return nil
-		},
-		PostPruneEpoch: func(ctx context.Context, epoch int64) error {
-			epochIndex := uint64(epoch)
-			// Clear DevshardHostEpochStats for this epoch
-			statsRng := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epochIndex)
-			err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng)
-			if err != nil {
-				k.LogError("failed to clear devshard host epoch stats", types.Pruning, "epoch", epochIndex, "error", err)
-			}
-			// Delete epoch count
-			err = k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
-			if err != nil {
-				k.LogError("failed to remove devshard escrow epoch count", types.Pruning, "epoch", epochIndex, "error", err)
-			}
-			return nil
 		},
 		Logger: k,
 	}

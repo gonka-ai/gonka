@@ -1,0 +1,87 @@
+; DevShard pruning. No subset of equal shares can exceed the escrow.
+(set-logic ALL)
+(push)
+(declare-const escrow Int)
+(declare-const slots Int)
+(declare-const prefix Int)
+(declare-const share Int)
+(assert (<= 1 slots))
+(assert (<= 0 prefix slots))
+(assert (<= 0 share))
+(assert (<= (* share slots) escrow))
+(assert (> (* share prefix) escrow))
+(check-sat)
+(pop)
+
+; One escrow ID. A successful settlement marks it settled.
+; Pruning a settled escrow only removes it. Failed operations roll back.
+; Assume serial transactions, atomic commits, and no reuse of escrow IDs.
+(declare-datatypes () ((State open settled removed)))
+(declare-const state State)
+(declare-const prune Bool)
+(declare-const success Bool)
+(declare-const countBefore Int)
+(define-fun invariant ((s State) (n Int)) Bool
+  (= n (ite (= s open) 0 1)))
+(assert (invariant state countBefore))
+(define-fun distribute () Bool (and success (= state open)))
+(define-fun nextState () State
+  (ite success (ite prune removed (ite (= state open) settled state)) state))
+(define-fun countAfter () Int (+ countBefore (ite distribute 1 0)))
+(assert (not (and (invariant nextState countAfter)
+                  (<= countAfter 1)
+                  (=> (not success) (and (= state nextState) (= countBefore countAfter))))))
+(check-sat)
+
+; A finite ordered scan. The batch includes failed attempts.
+; Entries remain ordered and no new keys enter this range during the scan.
+(reset)
+(set-logic QF_LIA)
+(declare-const remaining Int)
+(declare-const failed Int)
+(assert (> remaining 0))
+(define-fun batch () Int (ite (> remaining 100) 100 remaining))
+(assert (<= 0 failed batch))
+(define-fun afterCursor () Int (- remaining batch))
+(define-fun retained () Int (+ afterCursor failed))
+(assert (not (and (<= 1 batch 100)
+                  (<= 0 afterCursor)
+                  (< afterCursor remaining)
+                  (= retained (- remaining (- batch failed)))
+                  (=> (<= remaining 100) (= afterCursor 0)))))
+(check-sat)
+
+; A failed escrow stays ahead of both cleanup boundaries.
+(reset)
+(set-logic QF_LIA)
+(declare-const cleaned Int)
+(declare-const first Int)
+(declare-const pending Int)
+(declare-const scanEnd Int)
+(declare-const current Int)
+(declare-const atStart Bool)
+(assert (<= 0 cleaned))
+(assert (< cleaned first))
+(assert (<= first pending scanEnd (- current 2)))
+(define-fun smaller ((a Int) (b Int)) Int (ite (< a b) a b))
+(define-fun through () Int
+  (ite atStart (smaller (smaller scanEnd (+ cleaned 100)) (- first 1)) cleaned))
+(define-fun recipientEnd () Int (- (smaller current (+ through 5)) 5))
+(push)
+(assert (not (and (<= cleaned through (+ cleaned 100))
+                  (< through pending)
+                  (< recipientEnd pending))))
+(check-sat)
+(pop)
+
+; During a scan, newer epochs cannot move its end. After reset, a retained
+; escrow is in range again, even if the current epoch has advanced.
+(declare-const nextEpoch Int)
+(declare-const more Bool)
+(assert (>= nextEpoch current))
+(define-fun savedEnd () Int (ite more scanEnd 0))
+(define-fun nextEnd () Int (ite (= savedEnd 0) (- nextEpoch 2) savedEnd))
+(assert (not (and (> (- nextEpoch 2) through)
+                  (=> more (= nextEnd scanEnd))
+                  (=> (not more) (<= (+ through 1) pending nextEnd)))))
+(check-sat)
