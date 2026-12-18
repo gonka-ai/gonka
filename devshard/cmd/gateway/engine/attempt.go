@@ -260,6 +260,11 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 		w.state.firstContent = now
 		w.spec.emit(w.progress(AttemptContent, now))
 	}
+	// A stop that stands in for content crowns with zero content events.
+	// The window still starts, so the silence after it is sampled.
+	if facts.Content && w.state.output.origin.IsZero() {
+		w.state.output.origin = w.state.hostClock(now)
+	}
 	wasUnder, wasTripped := w.state.output.underFloor, w.state.output.tripped
 	w.state.noteOutputTokens(now, facts.ContentEvents)
 	w.emitThroughput(now, wasUnder, wasTripped)

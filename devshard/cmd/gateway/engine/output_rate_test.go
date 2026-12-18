@@ -116,6 +116,57 @@ func TestAClientHoldDoesNotCountAsTheHostsOutputRate(t *testing.T) {
 }
 
 // Test flow:
+//  1. With empty-answer counting on, write one empty-delta stop that reports a completion token, at t=0.
+//  2. Complete the attempt at the first quiet minute plus the 30s grace, as a client cancel, with no further tokens.
+//  3. Assert SlowOutput is true and racedTerminal rewrites the cancel to stalled.
+//  4. Repeat with empty-answer counting off and assert the same chunk neither crowns nor trips.
+func TestEmptyStopWithTokensArmsTheOutputWindow(t *testing.T) {
+	t.Parallel()
+	chunk := []byte(`data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"completion_tokens":1}}` + "\n\n")
+	start := testEpoch
+	cancelled := start.Add(time.Minute + outputUnderFloorGrace)
+
+	run := func(t *testing.T, emptyAnswerCountsTokens bool) *AttemptOutcome {
+		t.Helper()
+		classifier := newTestClassifier(emptyAnswerCountsTokens, nil)
+		t.Cleanup(classifier.Release)
+		now := start
+		state := &attemptState{completed: cancelled}
+		spec := AttemptSpec{
+			Nonce:      fakePrepared{nonce: 1},
+			Classifier: classifier,
+			Sink:       &benchSink{},
+			Events:     make(chan AttemptEvent, 8),
+			Now: func() time.Time {
+				return now
+			},
+		}
+		writer := &attemptWriter{spec: spec, state: state, nonce: 1}
+		if _, err := writer.Write(chunk); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		now = cancelled
+		return state.outcome(spec)
+	}
+
+	crowned := run(t, true)
+	if !crowned.SlowOutput {
+		t.Fatal("SlowOutput = false, want the empty stop to start the window and the silent minute plus grace to trip")
+	}
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	attempt := &liveAttempt{lastContent: start, completed: cancelled}
+	crowned.Terminal = TerminalClientCancelled
+	if got := coordinator.racedTerminal(attempt, *crowned); got != TerminalStalled {
+		t.Fatalf("racedTerminal = %v, want stalled", got)
+	}
+
+	plain := run(t, false)
+	if plain.SlowOutput || plain.ContentChunks != 0 {
+		t.Fatalf("SlowOutput = %v chunks = %d, want no crown and no trip when the stop does not stand in for content", plain.SlowOutput, plain.ContentChunks)
+	}
+}
+
+// Test flow:
 //  1. Feed nine content tokens across a minute that starts at the first token.
 //  2. Complete the attempt 30s after the under-floor minute boundary, through outcome().
 //  3. Assert SlowOutput is true and racedTerminal rewrites the cancel to stalled.
