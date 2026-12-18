@@ -581,7 +581,6 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 6))
-	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 5))
 	setActiveParticipantsForDevshardTest(t, k, ctx, 6, slots...)
 
 	creator := sdk.AccAddress(make([]byte, 20))

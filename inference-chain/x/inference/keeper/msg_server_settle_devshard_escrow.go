@@ -190,7 +190,10 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		}
 	}
 
-	recordWork := escrow.EpochIndex == currentEpochIndex && k.workEpochOpen(goCtx, currentEpochIndex)
+	recordWork, err := k.workEpochOpen(goCtx, escrow.EpochIndex)
+	if err != nil {
+		return nil, err
+	}
 	// Aggregate host stats per validator per epoch (deterministic: iterate msg.HostStats by slot_id order)
 	seenValidators := make(map[string]bool)
 	for _, hs := range msg.HostStats {

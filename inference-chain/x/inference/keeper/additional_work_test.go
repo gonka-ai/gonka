@@ -28,7 +28,7 @@ func TestAdditionalWorkCoins(t *testing.T) {
 	fund := types.MsgFundAdditionalWorkCoins{Sender: sender.String(), Epoch: 5, ModelId: "M", ProtocolVersion: settlementVersion, Amount: 500}
 	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
 	require.ErrorContains(t, err, "closed")
-	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 4))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
 	for _, bad := range []func(*types.MsgFundAdditionalWorkCoins){
 		func(f *types.MsgFundAdditionalWorkCoins) { f.Amount = 0 },
 		func(f *types.MsgFundAdditionalWorkCoins) { f.Amount = math.MaxUint64 },
@@ -86,9 +86,9 @@ func TestAdditionalWorkCoins(t *testing.T) {
 	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(errors.New("burn failed"))
 	_, err = k.SettleAccounts(ctx, 5, 0)
 	require.ErrorContains(t, err, "burn failed")
-	closed, err := k.WorkClosedEpoch.Get(ctx)
+	open, err := k.WorkOpenEpoch.Has(ctx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(5), closed)
+	require.False(t, open)
 	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
 	require.ErrorContains(t, err, "closed")
 	// Replay in the test to verify the entire pool survived rollback.
@@ -118,7 +118,7 @@ func TestAdditionalWorkCoinsAcrossModels(t *testing.T) {
 	}
 	setupEpochGroupForDevshard(ctx, k, 5, "", hosts)
 	setActiveParticipantsForDevshardTest(t, k, ctx, 5, hosts...)
-	require.NoError(t, k.WorkClosedEpoch.Set(ctx, 4))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
 	require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{Name: settlementVersion}))
 	sender := sdk.AccAddress(make([]byte, 20))
 	m.AccountKeeper.EXPECT().HasAccount(gomock.Any(), sender).Return(true).Times(2)

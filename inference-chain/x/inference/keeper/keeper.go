@@ -123,7 +123,7 @@ type (
 		DevshardEscrowCounter       collections.Item[uint64]
 		DevshardEscrowEpochCount    collections.Map[uint64, uint64]
 		AdditionalWork              collections.Map[workKey, sdkmath.Int]
-		WorkClosedEpoch             collections.Item[uint64]
+		WorkOpenEpoch               collections.Item[uint64]
 		DevshardHostEpochStatsMap   collections.Map[collections.Pair[uint64, sdk.AccAddress], types.DevshardHostEpochStats]
 		DevshardEscrowsByEpoch      collections.Map[collections.Pair[uint64, uint64], collections.NoValue]
 		DevshardApprovedVersionsMap collections.Map[string, types.DevshardApprovedVersion]
@@ -632,8 +632,8 @@ func NewKeeper(
 			collections.Uint64Key,
 			collections.Uint64Value,
 		),
-		AdditionalWork:  collections.NewMap(sb, types.AdditionalWorkPrefix, "additional_work", collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey), sdk.IntValue),
-		WorkClosedEpoch: collections.NewItem(sb, types.WorkClosedEpochPrefix, "work_closed_epoch", collections.Uint64Value),
+		AdditionalWork: collections.NewMap(sb, types.AdditionalWorkPrefix, "additional_work", collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey), sdk.IntValue),
+		WorkOpenEpoch:  collections.NewItem(sb, types.WorkOpenEpochPrefix, "work_open_epoch", collections.Uint64Value),
 		DevshardHostEpochStatsMap: collections.NewMap(
 			sb,
 			types.DevshardHostEpochStatsPrefix,

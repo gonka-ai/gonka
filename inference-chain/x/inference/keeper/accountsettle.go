@@ -177,7 +177,7 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	}
 
 	// Close funding even if settlement fails and the chain advances.
-	if err := k.WorkClosedEpoch.Set(ctx, currentEpochIndex); err != nil {
+	if err := k.WorkOpenEpoch.Remove(ctx); err != nil {
 		return nil, err
 	}
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)

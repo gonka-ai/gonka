@@ -14,11 +14,11 @@ import (
 )
 
 // An empty participant stores the funded amount. Other entries store signed
-// execution costs. Quoting separates arbitrary model IDs and protocol versions.
+// execution costs. Hex encoding keeps the delimiter unambiguous for arbitrary input bytes.
 type workKey = collections.Triple[uint64, string, string]
 
 func additionalWorkKey(epoch uint64, model, version, participant string) workKey {
-	return collections.Join3(epoch, fmt.Sprintf("%q/%q", model, version), participant)
+	return collections.Join3(epoch, fmt.Sprintf("%x/%x", model, version), participant)
 }
 
 func (k Keeper) addWorkValue(ctx context.Context, key workKey, amount uint64) error {
@@ -35,11 +35,12 @@ func (k Keeper) addWorkValue(ctx context.Context, key workKey, amount uint64) er
 	return k.AdditionalWork.Set(ctx, key, value)
 }
 
-// A missing marker means activation occurred during this epoch. Earlier
-// settlements have no recorded weights, so wait for the next full epoch.
-func (k Keeper) workEpochOpen(ctx context.Context, epoch uint64) bool {
-	closed, err := k.WorkClosedEpoch.Get(ctx)
-	return err == nil && epoch > 0 && closed == epoch-1
+func (k Keeper) workEpochOpen(ctx context.Context, epoch uint64) (bool, error) {
+	open, err := k.WorkOpenEpoch.Get(ctx)
+	if errors.Is(err, collections.ErrNotFound) {
+		return false, nil
+	}
+	return epoch > 0 && open == epoch, err
 }
 
 func (k msgServer) FundAdditionalWorkCoins(ctx context.Context, msg *types.MsgFundAdditionalWorkCoins) (*types.MsgFundAdditionalWorkCoinsResponse, error) {
@@ -50,7 +51,11 @@ func (k msgServer) FundAdditionalWorkCoins(ctx context.Context, msg *types.MsgFu
 	if !ok || epoch == 0 || msg.Epoch != epoch {
 		return nil, fmt.Errorf("funding requires the current epoch")
 	}
-	if !k.workEpochOpen(ctx, epoch) {
+	open, err := k.workEpochOpen(ctx, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !open {
 		return nil, fmt.Errorf("additional work funding is closed")
 	}
 	if msg.Amount == 0 || msg.Amount > math.MaxInt64 {
@@ -154,12 +159,17 @@ func (k Keeper) applyAdditionalWorkCoins(ctx context.Context, epoch uint64, part
 	if err != nil {
 		return err
 	}
-	for addr, extra := range net {
-		a := recipients[addr]
+	for _, result := range amounts {
+		a := result.Settle
+		extra := net[a.Participant]
+		if extra == 0 {
+			continue
+		}
 		if extra > uint64(math.MaxInt64-a.GetTotalCoins()) {
 			return fmt.Errorf("combined work payment exceeds int64")
 		}
 		a.WorkCoins += extra
+		k.SafeLogSubAccountTransactionUint(ctx, types.ModuleName, a.Participant, types.OwedSubAccount, extra, "additional_work_coins")
 	}
 	return nil
 }
