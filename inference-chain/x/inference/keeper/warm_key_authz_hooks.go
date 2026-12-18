@@ -2,31 +2,57 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+
+	"github.com/productscience/inference/x/inference/types"
 )
 
-// WarmKeyAuthzHooks mirrors one authz write of the warm-key marker into the
-// log. app.go installs it with SetGrantHooks. The post handler is not
-// installed: both writers would record one transaction grant twice.
-//
-// It runs from SaveGrant and DeleteGrant, so it sees the grant being written
-// and no other. It does not read the grant queue and does not look for grants
-// that have already expired.
+// WarmKeyAuthzHooks records warm-key marker grants and revocations in the
+// log when the authz keeper calls SaveGrant or DeleteGrant.
 type WarmKeyAuthzHooks struct{ k *Keeper }
 
 // WarmKeyAuthzHooks returns the hooks installed on the authz keeper.
 func (k *Keeper) WarmKeyAuthzHooks() WarmKeyAuthzHooks { return WarmKeyAuthzHooks{k: k} }
 
-// AfterGrantSaved appends a log entry for a marker grant. Any other message
-// type is ignored.
+// AfterGrantSaved only appends marker grants for selected participants.
 func (h WarmKeyAuthzHooks) AfterGrantSaved(ctx context.Context, grantee, granter sdk.AccAddress, msgTypeURL string, expiration *time.Time) error {
 	if !IsWarmKeyMarker(msgTypeURL) {
 		return nil
 	}
-	_, err := h.k.RecordWarmKeyGrant(ctx, granter, grantee, expiration)
+	active, err := h.k.tracksWarmKeys(ctx, granter)
+	if err != nil {
+		return err
+	}
+	if !active {
+		// SaveGrant overwrites the previous grant without a delete hook.
+		// Retire an old binding even if the participant left the active set.
+		_, err = h.k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED)
+		return err
+	}
+	_, err = h.k.RecordWarmKeyGrant(ctx, granter, grantee, expiration)
 	return err
+}
+
+// Selection and activation happen in separate blocks. Once the incoming
+// set has been seeded, follow its changes too until the epoch switches.
+func (k Keeper) tracksWarmKeys(ctx context.Context, granter sdk.AccAddress) (bool, error) {
+	epoch, err := k.EffectiveEpochIndex.Get(ctx)
+	if errors.Is(err, collections.ErrNotFound) {
+		// authz genesis can run before inference initializes the first epoch.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	active, err := k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch, granter))
+	if err != nil || active {
+		return active, err
+	}
+	return k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch+1, granter))
 }
 
 // AfterGrantDeleted ends the live log entry for a marker revoke. Expiry never

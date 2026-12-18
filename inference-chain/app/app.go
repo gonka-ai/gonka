@@ -254,10 +254,8 @@ func New(
 		panic(err)
 	}
 
-	// Grant hooks record warm-key marker grants and revokes. The post handler
-	// is not installed: both writers would record one transaction grant twice.
-	// SetGrantHooks writes a shared slot, so this reaches the message server's
-	// copy of the keeper. It has to be in place before InitChain.
+	// Register before InitChain. The authz keeper shares the hook slot
+	// with the copy used by the message server.
 	app.AuthzKeeper.SetGrantHooks(app.InferenceKeeper.WarmKeyAuthzHooks())
 
 	app.CollateralKeeper.SetRequiredCollateralProvider(app.InferenceKeeper)
