@@ -23,6 +23,12 @@ const rpcProbeTimeout = 3 * time.Second
 func NewHeaderTimes(follower *Oracle, chainClient *chain.Client, verified blocks.BlockOracle) *headertime.Source {
 	opts := []headertime.Option{headertime.WithGateway()}
 	if verified != nil {
+		// Keep proof reads independent of the filler the poller may replace.
+		// The live follower advances even when the proof source only serves history.
+		opts = append(opts, headertime.WithProofOracle(verified))
+		if follower != nil && follower.BlockOracle != nil {
+			opts = append(opts, headertime.WithLatestOracle(follower.BlockOracle))
+		}
 		opts = append(opts, headertime.WithFiller(headertime.OracleFiller(verified, headertime.OriginChain, true)))
 		src := headertime.New(opts...)
 		if oracle, ok := verified.(*observer.Oracle); ok {
@@ -39,7 +45,7 @@ func NewHeaderTimes(follower *Oracle, chainClient *chain.Client, verified blocks
 		fallback = direct.NewFromChain(chainClient)
 	}
 	if fallback != nil {
-		opts = append(opts, headertime.WithFiller(headertime.OracleFiller(fallback, headertime.OriginChain, false)))
+		opts = append(opts, headertime.WithProofOracle(fallback), headertime.WithFiller(headertime.OracleFiller(fallback, headertime.OriginChain, false)))
 	}
 	return headertime.New(opts...)
 }

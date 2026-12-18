@@ -38,6 +38,8 @@ func EscrowInfoFromQuery(id uint64, e *inferencetypes.DevshardEscrow) (*EscrowIn
 		VoteThresholdFactor:       e.VoteThresholdFactor,
 		RefusalTimeout:            e.RefusalTimeout,
 		ExecutionTimeout:          e.ExecutionTimeout,
+		MainnetAnchorHeight:       e.MainnetAnchorHeight,
+		MainnetAnchorHash:         append([]byte(nil), e.MainnetAnchorHash...),
 		HeightsyncTimeoutClock:    e.HeightsyncTimeoutClock,
 		EpochID:                   e.EpochIndex,
 		Settled:                   e.Settled,

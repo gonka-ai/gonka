@@ -166,6 +166,9 @@ func statusForError(err error) int {
 	if status := filters.ErrorStatus(err, 0); status != 0 {
 		return status
 	}
+	if errors.Is(err, scheduler.ErrRequestTooLarge) {
+		return http.StatusRequestEntityTooLarge
+	}
 	var unsupported *UnsupportedModelError
 	var tooLong *ContextLengthError
 	if errors.As(err, &unsupported) || errors.As(err, &tooLong) {

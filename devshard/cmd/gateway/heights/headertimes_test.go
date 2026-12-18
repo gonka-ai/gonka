@@ -12,8 +12,13 @@ import (
 	"common/chainoracle/blocks"
 	"common/chainoracle/blocks/observer"
 
+	"devshard/chainoracle/blocks/headertime"
+	"devshard/internal/testutil"
 	"devshard/logging"
+	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -285,5 +290,30 @@ func TestAMalformedEndpointIsNeverLogged(t *testing.T) {
 	}
 	if warnings := logs.all(); warnings == "" || strings.Contains(warnings, malformedRPC) {
 		t.Fatalf("warnings = %q, want one without the endpoint text", warnings)
+	}
+}
+
+// The serving and recovery paths pass only HeaderTimes into the state machine.
+// A reachable Comet oracle must suffice to build and validate the first proof.
+func TestGatewayHeaderTimesBuildFirstV7Proof(t *testing.T) {
+	cfg := testutil.DefaultConfig(1)
+	source := testutil.PinMainnet(t, &cfg)
+	owner := testutil.MustGenerateKey(t)
+	group := testutil.MakeGroup([]*signing.Secp256k1Signer{testutil.MustGenerateKey(t)})
+	for name, headers := range map[string]*headertime.Source{
+		"verified": NewHeaderTimes(nil, nil, source),
+		"follower": NewHeaderTimes(&Oracle{BlockOracle: source}, nil, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := testutil.MustMemoryStore(t, "gateway-proof", owner.Address(), cfg, group, 1_000_000)
+			sm, err := state.NewStateMachine("gateway-proof", cfg, group, 1_000_000, owner.Address(), signing.NewSecp256k1Verifier(), store, state.WithVersion("v7"), state.WithHeaderTimes(headers))
+			require.NoError(t, err)
+			proof, err := sm.BuildMainnetHeightTx(t.Context())
+			require.NoError(t, err)
+			require.NotEmpty(t, proof.GetMainnetHeight().LightBlocks)
+			_, err = sm.ApplyLocal(1, []*types.DevshardTx{proof})
+			require.NoError(t, err)
+			require.Equal(t, cfg.MainnetAnchorHash, sm.MainnetCheckpoint().Hash)
+		})
 	}
 }

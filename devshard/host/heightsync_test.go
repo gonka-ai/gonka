@@ -30,6 +30,9 @@ func newAckTestHostVersion(t *testing.T, version string, hostIdx int, hosts []*s
 	config := testutil.DefaultConfig(len(hosts))
 	verifier := signing.NewSecp256k1Verifier()
 	var smOpts []state.SMOption
+	if types.RequiresMainnetHeightProof(version) {
+		smOpts = append(smOpts, state.WithMainnetHeights(testutil.PinMainnet(t, &config)))
+	}
 	if version != "" {
 		smOpts = append(smOpts, state.WithStateRootAndProtocolVersion(version))
 	}

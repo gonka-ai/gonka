@@ -1,6 +1,7 @@
 package rpcface
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -57,6 +58,11 @@ func blockIDOf(header *cmttypes.Header) cmttypes.BlockID {
 }
 
 func (c *chainHeaders) headerAt(height int64) *cmttypes.Header {
+	if c.st.MainnetProofs {
+		if lb, err := c.st.MainnetLightBlock(context.Background(), height); err == nil {
+			return lb.Header
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for int64(len(c.headers)) < height {

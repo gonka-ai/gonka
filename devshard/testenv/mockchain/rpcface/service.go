@@ -57,6 +57,9 @@ func NewService(st *store.Store, config Config) (*Service, error) {
 		interval = defaultBlockInterval
 	}
 
+	if err := st.EnableMainnetProofs(interval); err != nil {
+		return nil, err
+	}
 	bus := cmttypes.NewEventBus()
 	if err := bus.Start(); err != nil {
 		return nil, fmt.Errorf("mockchain rpc event bus: %w", err)
@@ -140,6 +143,11 @@ func (s *Service) PublishEscrowSettled(id uint64, settler string, totalPayout, f
 }
 
 func (s *Service) publishNewBlock(height int64) error {
+	if lb, err := s.store.MainnetLightBlock(context.Background(), height); err == nil {
+		block := cmttypes.MakeBlock(height, nil, nil, nil)
+		block.Header = *lb.Header
+		return s.bus.PublishEventNewBlock(cmttypes.EventDataNewBlock{Block: block, BlockID: lb.Commit.BlockID})
+	}
 	return s.bus.PublishEventNewBlock(newBlockEvent(s.chain.headerAt(height)))
 }
 
@@ -167,7 +175,7 @@ func (s *Service) runBlockTicker(ctx context.Context) {
 
 func (s *Service) routes() map[string]*rpcserver.RPCFunc {
 	st := s.store
-	return map[string]*rpcserver.RPCFunc{
+	routes := map[string]*rpcserver.RPCFunc{
 		"subscribe":       rpcserver.NewWSRPCFunc(s.env.Subscribe, "query"),
 		"unsubscribe":     rpcserver.NewWSRPCFunc(s.env.Unsubscribe, "query"),
 		"unsubscribe_all": rpcserver.NewWSRPCFunc(s.env.UnsubscribeAll, ""),
@@ -187,6 +195,12 @@ func (s *Service) routes() map[string]*rpcserver.RPCFunc {
 		"validators": rpcserver.NewRPCFunc(s.chain.validatorsHandler, "height,page,per_page"),
 		"blockchain": rpcserver.NewRPCFunc(s.chain.blockchainHandler, "minHeight,maxHeight"),
 	}
+	if st.MainnetProofs {
+		for name, handler := range mainnetRoutes(st) {
+			routes[name] = handler
+		}
+	}
+	return routes
 }
 
 // Serve listens on addr until ctx is cancelled.

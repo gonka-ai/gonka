@@ -29,7 +29,7 @@ func TestConfirmTimeOrder_HostProducesReceiptForLaterDatedStart(t *testing.T) {
 				h.sm.SetHeaderTimes(headertime.New())
 				raiseFloorTimed(t, h, user, hosts, 100, hash, floorMs)
 				for (h.sm.LatestNonce()+1)%3 != 1 {
-					_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{testutil.SignDiff(t, user, "escrow-1", h.sm.LatestNonce()+1, nil)}})
+					_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{signFloorDiff(t, h, user, h.sm.LatestNonce()+1, nil)}})
 					require.NoError(t, err)
 				}
 				nonce := h.sm.LatestNonce() + 1
@@ -39,7 +39,7 @@ func TestConfirmTimeOrder_HostProducesReceiptForLaterDatedStart(t *testing.T) {
 					InputLength: 100, MaxTokens: 64, ProtocolVersion: version,
 					ObservedHeight: 100, ObservedBlockHash: hash, ObservedTimeMs: floorMs + offset.Milliseconds(),
 				}
-				diff := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{StartInference: start}}})
+				diff := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{StartInference: start}}})
 				resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}, Nonce: nonce, Payload: defaultPayload()})
 				require.NoError(t, err)
 				require.NotEmpty(t, resp.Receipt)
