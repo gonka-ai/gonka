@@ -23,6 +23,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
@@ -269,6 +270,83 @@ func TestVerifyPocProofsSignatureWithPubkey_InvalidSignature(t *testing.T) {
 func TestPocProofsRequest_MaxLeafIndices(t *testing.T) {
 	// Verify the constant is set correctly
 	assert.Equal(t, 500, maxLeafIndicesPerRequest)
+}
+
+func TestPocProofsRequest_SizeLimits(t *testing.T) {
+	// Keep one more artifact than the limit so a rejection cannot come
+	// from an out-of-range leaf or a missing nonce.
+	const limit = int(types.MaxPocValidationSampleSize)
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+	store.ActivateStage(100)
+	model, err := store.GetOrCreateStore(100, "model-a")
+	require.NoError(t, err)
+	indices := make([]StringUint32, limit+1)
+	nonces := make([]StringInt32, limit+1)
+	for i := range indices {
+		indices[i], nonces[i] = StringUint32(i), StringInt32(i+1)
+		require.NoError(t, model.AddWithNode(int32(i+1), []byte{1, 2, 3, 4}, ""))
+	}
+	require.NoError(t, model.Flush())
+	count, root := model.GetFlushedRoot()
+	require.Equal(t, limit+1, int(count))
+
+	key := secp256k1.GenPrivKey()
+	q, cleanup := newProofQueryClient(t, &proofQueryServer{pubkeyB64: base64.StdEncoding.EncodeToString(key.PubKey().Bytes())})
+	defer cleanup()
+	recorder := &cosmosclient.MockCosmosMessageClient{}
+	recorder.On("NewInferenceQueryClient").Return(q)
+	recorder.On("GetSignerAddress").Return("participant-signer")
+	recorder.On("SignBytes", mock.Anything).Return([]byte("response-signature"), nil)
+	s := &Server{artifactStore: store, recorder: recorder, authzCache: authzcache.NewAuthzCache(recorder)}
+	e := echo.New()
+	e.POST("/v1/poc/proofs", s.postPocProofs)
+	e.POST("/v1/poc/proofs/by-nonce", s.postPocProofsByNonce)
+	sign := func(data []byte) string {
+		sig, err := key.Sign(data)
+		require.NoError(t, err)
+		return base64.StdEncoding.EncodeToString(sig)
+	}
+	for _, size := range []int{0, limit, limit + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			test := func(path, field string, payload any) {
+				t.Helper()
+				body, err := json.Marshal(payload)
+				require.NoError(t, err)
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+				req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+				w := httptest.NewRecorder()
+				e.ServeHTTP(w, req)
+				if size == limit {
+					require.Equal(t, http.StatusOK, w.Code, field)
+					var resp PocProofsResponse
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+					require.Len(t, resp.Proofs, limit)
+					return
+				}
+				require.Equal(t, http.StatusBadRequest, w.Code, field)
+				if size == 0 {
+					require.Contains(t, w.Body.String(), field+" required")
+				} else {
+					require.Contains(t, w.Body.String(), fmt.Sprintf("too many %s (max %d)", field, limit))
+				}
+			}
+			leaves := &PocProofsRequest{
+				PocStageStartBlockHeight: 100, ModelId: "model-a", RootHash: base64.StdEncoding.EncodeToString(root),
+				Count: StringUint32(count), LeafIndices: indices[:size], Timestamp: StringInt64(time.Now().UnixNano()),
+				ValidatorAddress: "validator", ValidatorSignerAddress: "validator",
+			}
+			leaves.Signature = sign(buildPocProofsSignPayload(leaves, root))
+			test("/v1/poc/proofs", "leaf_indices", leaves)
+			byNonce := &PocProofsByNonceRequest{
+				PocStageStartBlockHeight: 100, ModelId: "model-a", RootHash: leaves.RootHash,
+				Count: StringUint32(count), Nonces: nonces[:size], Timestamp: leaves.Timestamp,
+				ValidatorAddress: "validator", ValidatorSignerAddress: "validator",
+			}
+			byNonce.Signature = sign(buildPocProofsByNonceSignPayload(byNonce, root))
+			test("/v1/poc/proofs/by-nonce", "nonces", byNonce)
+		})
+	}
 }
 
 // TestBuildPocProofsSignPayload_KotlinCompatibility verifies the payload matches
