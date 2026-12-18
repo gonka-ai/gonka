@@ -32,7 +32,7 @@ h_i = ChatFrameEventHash(event_bytes)   // domain-tagged SHA-256; event through 
 c_i = 1 if content token, else 0
 ```
 
-`ChatFrameEventHash`: length-prefixed domain `"devshard.chatframe.event.v1"` then length-prefixed event bytes — **not** raw `SHA-256(event)`.
+`ChatFrameEventHash`: length-prefixed domain `"devshard.chatframe.event.v1"` then the raw event bytes. The event is the whole remainder of the preimage, so it has no length prefix of its own, and the signer hashes it as the bytes arrive. This is **not** raw `SHA-256(event)`.
 
 Every finished event is hashed (content, role-only, protocol, finish, error, `[DONE]`) so non-content wire bytes stay bound after spills. `sum(c) == window` for the signed window.
 
@@ -173,7 +173,7 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | Frame on the wire | `ChatFrame` in `devshard/proto/devshard/transport/v1/session.proto`: `chunk`, `sig`, `stream_bytes`, `token_count`, `timestamp_unix_ms`, `event_token_counts` | `token_count` / `event_token_counts` set on a signed frame. `stream_bytes` stays an unsigned cursor. |
 | Signed message | `ChatFrameSignatureContent` in `devshard/proto/devshard/v1/diff.proto`: `escrow_id`, `inference_id`, `content_hash`, `token_count`, `event_token_counts` | `content_hash` is the per-event hash chain; `event_token_counts` binds per-event claims for one-event evidence. `ChatFrameCheck.TokenCounts` records verified counts up to the per-stream verifier ceiling (`<= 4096`), and gateway log rendering caps `chat_frame_token_counts` at 64 entries (head/tail sample). |
 | Domain | `devshard.chatframe.v1` in `devshard/types/signed_preimage.go` | Unchanged (wire not shipped under the old chunk preimage). |
-| Event / chain hash | `ChatFrameEventHash`, `ChatFrameCombine` in `devshard/types` | Event: domain `event.v1` ‖ event bytes. Combine: domain `combine.v1` ‖ prev ‖ event hashes (32B each). Seed: `devshard.chatframe.v1`. (Combine domain is specified; code still pending.) |
+| Event / chain hash | `ChatFrameEventHash`, `ChatFrameEventHasher`, `ChatFrameCombine` in `devshard/types` | Event: `len‖"devshard.chatframe.event.v1"` then the raw event bytes (no length prefix on the event). Combine: length-prefixed domain `combine.v1`, then `len‖prev`, then each `len‖h_i`. `prev` and each `h_i` are 32 bytes; other lengths are rejected. Seed stays `devshard.chatframe.v1`. |
 | Schedule | `ChatFrameSchedule.Join` and `SignEvery` in `devshard/host/host.go`. Session / chain params via `HostRequest.ChatFrames`. Client HTTP headers are ignored. | The sink applies both. `sign()` takes the cumulative content-token count the preimage binds. |
 | Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery`. One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
 | SSE blank line | `gatewayprotocol/sseframe.IndexEventEnd` | Shared by sink, live `NoteEvent`, filters, and evidence recount: only `\n\n` / `\r\n\r\n`. |

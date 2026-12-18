@@ -65,4 +65,4 @@ Malformed attestation does **not** require opening SSE. The signed bytes themsel
 - Unilateral slash from gateway logs.
 - Changing live delivery (still serve the client).
 - 33-byte `AddressFromPubKey` curve check (remainder).
-- Hash domain tags (`ChatFrameCombine` / `ChatFrameEventHash`) — specified; the challenge branch must match once the code lands.
+- Hash domain tags (`ChatFrameCombine` / `ChatFrameEventHash`) — landed. Proofs use `len‖"devshard.chatframe.event.v1"` then the raw event, and `len‖"devshard.chatframe.combine.v1"` then 32-byte `prev` and event hashes. `ChatFrameChunkHash` is not this preimage.

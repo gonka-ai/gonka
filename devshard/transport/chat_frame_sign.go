@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"hash"
 	"math/bits"
 	"time"
 
@@ -174,7 +173,7 @@ type ChatFrameSigner struct {
 	signer         signing.Signer
 	escrowID       string
 	inferenceID    uint64
-	event          hash.Hash
+	event          *types.ChatFrameEventHasher
 	eventOpen      uint64
 	group          [][]byte
 	groupCounts    []uint64
@@ -190,14 +189,14 @@ func NewChatFrameSigner(signer signing.Signer, escrowID string, inferenceID uint
 		signer:      signer,
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
-		event:       sha256.New(),
+		event:       types.NewChatFrameEventHasher(),
 		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
 
 // add advances the uncompressed byte cursor and absorbs bytes into the open
-// event digest. Spilled mid-event frames call this without endEvent; the
-// event is finalized once when it finishes.
+// event digest. Spilled and folded bytes of an unfinished event call this
+// without endEvent, so the event is never held here.
 func (s *ChatFrameSigner) add(p []byte) {
 	if len(p) == 0 {
 		return
@@ -213,10 +212,8 @@ func (s *ChatFrameSigner) endEvent(contentTokens uint64) {
 	if s == nil || s.eventOpen == 0 {
 		return
 	}
-	sum := s.event.Sum(make([]byte, 0, sha256.Size))
-	s.group = append(s.group, sum)
+	s.group = append(s.group, s.event.Sum())
 	s.groupCounts = append(s.groupCounts, contentTokens)
-	s.event.Reset()
 	s.eventOpen = 0
 }
 
@@ -247,6 +244,9 @@ func (s *ChatFrameSigner) sign(tokenCount uint64) ([]byte, uint64, []uint64, err
 		return nil, 0, nil, fmt.Errorf("sign chat frame: %d event counts for %d events", len(s.groupCounts), len(s.group))
 	}
 	contentHash := types.ChatFrameCombine(s.prev, s.group)
+	if contentHash == nil {
+		return nil, 0, nil, fmt.Errorf("sign chat frame: content hash inputs are not %d-byte digests", sha256.Size)
+	}
 	counts := copyUint64(s.groupCounts)
 	preimage, err := chatFramePreimage(s.escrowID, s.inferenceID, contentHash, tokenCount, counts)
 	if err != nil {
@@ -283,6 +283,7 @@ type ChatFrameVerifier struct {
 	inferenceID         uint64
 	authorized          func(address string) bool
 	authorizedAny       func(ctx context.Context, addrs []string) bool
+	eventHasher         *types.ChatFrameEventHasher
 	group               [][]byte
 	eventCounts         []uint64
 	eventEnds           []uint64
@@ -361,6 +362,7 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 		escrowID:    escrowID,
 		inferenceID: inferenceID,
 		authorized:  authorized,
+		eventHasher: types.NewChatFrameEventHasher(),
 		prev:        types.ChatFrameSeed(escrowID, inferenceID, promptHash),
 	}
 }
@@ -486,7 +488,8 @@ func (v *ChatFrameVerifier) NoteEvent(ev []byte) {
 				return
 			}
 		} else {
-			v.group = append(v.group, types.ChatFrameEventHash(ev))
+			v.eventHasher.Write(ev)
+			v.group = append(v.group, v.eventHasher.Sum())
 			v.eventCounts = append(v.eventCounts, count)
 			v.eventEnds = append(v.eventEnds, v.notedBytes)
 		}
@@ -692,6 +695,10 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSig) {
 		return
 	}
 	contentHash := types.ChatFrameCombine(v.prev, events)
+	if contentHash == nil {
+		v.fail("frame %d: content hash inputs are not %d-byte digests", p.frame, sha256.Size)
+		return
+	}
 	preimage, err := chatFramePreimage(v.escrowID, v.inferenceID, contentHash, p.tokens, p.eventCounts)
 	if err != nil {
 		v.fail("%v", err)
@@ -928,7 +935,11 @@ func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
 	hashes := make([][]byte, len(e.EventHashes))
 	copy(hashes, e.EventHashes)
 	hashes[e.OpenIndex] = types.ChatFrameEventHash(e.OpenEvent)
-	return types.ChatFrameCombine(e.PrevContentHash, hashes), nil
+	sum := types.ChatFrameCombine(e.PrevContentHash, hashes)
+	if sum == nil {
+		return nil, fmt.Errorf("content hash inputs are not %d-byte digests", sha256.Size)
+	}
+	return sum, nil
 }
 
 // CountMismatch reports whether the opened event's content-token recount

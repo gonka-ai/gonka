@@ -19,6 +19,10 @@ const (
 	DomainTimeoutVote       = "devshard.timeoutvote.v1"
 	DomainErrorMissVote     = "devshard.errormissvote.v1"
 	DomainChatFrame         = "devshard.chatframe.v1"
+	// Domain tags for chat-frame attestation digests. Distinct from
+	// DomainChatFrame so Seed, Combine, and EventHash preimages cannot collide.
+	DomainChatFrameCombine = "devshard.chatframe.combine.v1"
+	DomainChatFrameEvent   = "devshard.chatframe.event.v1"
 )
 
 // signedPreimageDomain is the prefix CanonicalSignedBytes adds. Empty means the

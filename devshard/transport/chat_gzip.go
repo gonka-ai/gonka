@@ -7,8 +7,20 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"devshard/host"
+)
+
+// chatFrameChunkMaxHold is how long an open content chunk may wait for Join
+// before it is flushed, so the gateway's per-minute output floor sees tokens
+// at the rate they are made. A full Join still flushes sooner.
+const chatFrameChunkMaxHold = 15 * time.Second
+
+// Overridable in tests so a partial-chunk flush does not sleep for 15s.
+var (
+	chatFrameAfterFunc = time.AfterFunc
+	chatFrameHoldNow   = time.Now
 )
 
 // ChatGzipCoalesceBytes is the aggregation cut: about five vLLM token events.
@@ -164,8 +176,9 @@ func (e *ChatGzipEmitter) emit() error {
 // or SignEvery.
 // The first content token is held until the next content token arrives, and
 // that next token opens the following chunk. Later chunks hold Join content
-// tokens and leave when the token after the group arrives. [DONE] and an
-// error are appended to the open chunk, which is sent immediately and signed.
+// tokens and leave when the token after the group arrives, or after
+// chatFrameChunkMaxHold if the group is still short. [DONE] and an error are
+// appended to the open chunk, which is sent immediately and signed.
 // A signature lands when content tokens since the last signature reach
 // SignEvery, and on the tail. Attestation hashes finished SSE events, not
 // gzip frames; mid-event spills stay unsigned transport. Bytes of a
@@ -219,6 +232,15 @@ type ChatFrameSink struct {
 	chunksSent  int
 	totalTokens uint64
 	signTokens  uint64
+	// mu guards every sink method against the Join max-hold timer, which
+	// flushes from its own goroutine.
+	mu sync.Mutex
+	// holdDue is when the open content chunk leaves even short of Join; zero
+	// when no chunk is held. holdTimer is one timer for the whole stream: it
+	// rechecks holdDue when it fires, so a flush never has to stop it.
+	holdDue   time.Time
+	holdTimer *time.Timer
+	holdArmed bool
 }
 
 // perEventChatFrames is one frame per finished event, the schedule a stream
@@ -263,6 +285,8 @@ func (s *ChatFrameSink) WriteHeader(status int) {
 }
 
 func (s *ChatFrameSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.sendErr != nil {
 		return 0, s.sendErr
 	}
@@ -556,6 +580,8 @@ func (s *ChatFrameSink) FlushErr() error {
 	if s == nil {
 		return io.ErrClosedPipe
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.sendErr != nil {
 		return s.sendErr
 	}
@@ -701,6 +727,7 @@ func (s *ChatFrameSink) scheduleSignedEvent(ev []byte, already int) error {
 		}
 		s.openTokens++
 		s.totalTokens++
+		s.armChunkHold()
 		s.noteFinishedEvent(1)
 		if err := s.releaseBufferedEvents(); err != nil {
 			return err
@@ -821,6 +848,7 @@ func (s *ChatFrameSink) chunkTarget() int {
 // The frame is signed when force is set (tail/FlushNow) or when content
 // tokens since the last signature have reached SignEvery.
 func (s *ChatFrameSink) flushChunk(force bool) error {
+	s.holdDue = time.Time{}
 	if s.pending == 0 {
 		s.openTokens = 0
 		return nil
@@ -832,12 +860,63 @@ func (s *ChatFrameSink) flushChunk(force bool) error {
 	return s.flushGzip(sign)
 }
 
+// armChunkHold sets the max-hold deadline of the open content chunk if it has
+// none, and makes sure the stream's timer will fire by then. Caller holds s.mu.
+func (s *ChatFrameSink) armChunkHold() {
+	if s.signer == nil || !s.holdDue.IsZero() {
+		return
+	}
+	s.holdDue = chatFrameHoldNow().Add(chatFrameChunkMaxHold)
+	if s.holdArmed {
+		// The timer fires at an earlier deadline and re-arms for this one.
+		return
+	}
+	s.holdArmed = true
+	if s.holdTimer == nil {
+		s.holdTimer = chatFrameAfterFunc(chatFrameChunkMaxHold, s.onChunkHoldExpired)
+		return
+	}
+	s.holdTimer.Reset(chatFrameChunkMaxHold)
+}
+
+// stopChunkHold stops the stream's hold timer for good. Caller holds s.mu.
+func (s *ChatFrameSink) stopChunkHold() {
+	s.holdDue = time.Time{}
+	s.holdArmed = false
+	if s.holdTimer != nil {
+		s.holdTimer.Stop()
+	}
+}
+
+// onChunkHoldExpired flushes an open content chunk that never filled Join. A
+// firing left over from a chunk that already left finds a later deadline (or
+// none) and re-arms or stops, so it never flushes a younger chunk.
+func (s *ChatFrameSink) onChunkHoldExpired() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdArmed = false
+	if s.holdDue.IsZero() || s.sendErr != nil || s.gzip == nil {
+		return
+	}
+	if wait := s.holdDue.Sub(chatFrameHoldNow()); wait > 0 {
+		s.holdArmed = true
+		s.holdTimer.Reset(wait)
+		return
+	}
+	s.holdDue = time.Time{}
+	if s.openTokens > 0 && s.pending > 0 {
+		_ = s.flushChunk(false)
+	}
+}
+
 // FlushNow sends the held bytes with a signature. The receipt uses this so a
 // failed frame returns before RunExecution.
 func (s *ChatFrameSink) FlushNow() error {
 	if s == nil {
 		return io.ErrClosedPipe
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.sendErr != nil {
 		return s.sendErr
 	}
@@ -915,6 +994,9 @@ func (s *ChatFrameSink) Close() error {
 	if s == nil {
 		return io.ErrClosedPipe
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopChunkHold()
 	if s.sendErr != nil {
 		s.gzip = nil
 		s.event = nil

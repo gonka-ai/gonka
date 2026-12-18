@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -343,6 +344,130 @@ func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
 	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
 	require.Empty(t, check.Invalid)
 	require.Equal(t, uint64(1), check.Signed)
+}
+
+// fakeChunkHold replaces the hold timer and clock. fire runs the timer callback
+// as if it had gone off; advance moves the clock.
+type fakeChunkHold struct {
+	fire    func()
+	arms    int
+	now     time.Time
+	advance func(time.Duration)
+}
+
+func hookChunkHold(t *testing.T) *fakeChunkHold {
+	t.Helper()
+	h := &fakeChunkHold{now: time.Unix(1_700_000_000, 0)}
+	h.advance = func(d time.Duration) { h.now = h.now.Add(d) }
+	prevAfter, prevNow := chatFrameAfterFunc, chatFrameHoldNow
+	t.Cleanup(func() { chatFrameAfterFunc, chatFrameHoldNow = prevAfter, prevNow })
+	chatFrameHoldNow = func() time.Time { return h.now }
+	chatFrameAfterFunc = func(d time.Duration, f func()) *time.Timer {
+		require.Equal(t, chatFrameChunkMaxHold, d)
+		h.arms++
+		h.fire = f
+		return time.NewTimer(time.Hour)
+	}
+	return h
+}
+
+// Test flow:
+//  1. Hook the timer and clock so the Join max-hold fires without sleeping 15s.
+//  2. Open a Join=64 chunk with one content token after the first-token lookahead.
+//  3. Fire the hold timer and assert the partial chunk left without waiting for Join.
+//  4. Finish with [DONE] and assert the verifier accepts the signed stream.
+//  5. Assert MaxChatFrameJoin is still 64.
+func TestChatFrameSink_UnfilledJoinFlushesAtMaxHold(t *testing.T) {
+	require.Equal(t, 64, MaxChatFrameJoin)
+	require.Equal(t, 15*time.Second, chatFrameChunkMaxHold)
+	hold := hookChunkHold(t)
+
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines("data: {\"devshard_receipt\":{}}\n\n", sink))
+	require.NoError(t, sink.FlushNow())
+	receiptChunks := len(contentChunks(t, frames))
+	require.Greater(t, receiptChunks, 0, "FlushNow sends the receipt frame")
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.Len(t, contentChunks(t, frames), receiptChunks, "first content token waits for the second")
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
+	chunks := contentChunks(t, frames)
+	require.Len(t, chunks, receiptChunks+1, "t1 leaves when t2 opens the Join=64 chunk")
+	require.Contains(t, chunks[receiptChunks].text, contentMarker("t1"))
+	require.NotContains(t, chunks[receiptChunks].text, contentMarker("t2"))
+	require.NotNil(t, hold.fire, "open Join chunk must arm the max-hold timer")
+
+	hold.advance(chatFrameChunkMaxHold)
+	hold.fire()
+	chunks = contentChunks(t, frames)
+	require.Len(t, chunks, receiptChunks+2, "max-hold must flush the unfilled Join chunk")
+	require.Contains(t, chunks[receiptChunks+1].text, contentMarker("t2"))
+	require.NotContains(t, chunks[receiptChunks+1].text, "[DONE]")
+
+	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+
+	full := inflateSent(t, sentOnly(frames))
+	require.Contains(t, full, contentMarker("t1"))
+	require.Contains(t, full, contentMarker("t2"))
+	require.Contains(t, full, contentMarker("t3"))
+	require.Contains(t, full, "data: [DONE]")
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.Greater(t, check.Signed, uint64(0))
+}
+
+// Test flow: a host that fills Join before 15s flushes on Join; the
+// max-hold timer must not force an extra wait or an extra flush, and the
+// stream keeps one timer however many chunks it sends.
+func TestChatFrameSink_FullJoinFlushesBeforeMaxHold(t *testing.T) {
+	hold := hookChunkHold(t)
+
+	key, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 2, SignEvery: 61}, 5, true)
+	chunks := contentChunks(t, frames)
+	require.GreaterOrEqual(t, len(chunks), 3)
+	require.Equal(t, 1, hold.arms, "one hold timer per stream")
+	full := inflateSent(t, sentOnly(frames))
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
+	require.Contains(t, full, contentMarker("t5"))
+}
+
+// Test flow: the timer armed for a chunk that already left on Join fires
+// while a younger chunk is open. It must re-arm for the young chunk's own
+// deadline instead of flushing it early, then flush it once that passes.
+func TestChatFrameSink_StaleHoldDoesNotFlushAYoungerChunk(t *testing.T) {
+	hold := hookChunkHold(t)
+	key := testutil.MustGenerateKey(t)
+	var frames []scheduleFrame
+	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 2, SignEvery: 61}, key, &frames)
+
+	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink)) // t1 leaves; t2 opens a chunk
+	hold.advance(10 * time.Second)
+	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
+	require.NoError(t, relaySSELines(contentEvent("t4"), sink)) // t2,t3 leave on Join; t4 opens
+	before := len(contentChunks(t, frames))
+
+	hold.advance(5 * time.Second) // the t2 chunk's 15s are up, t4's are not
+	hold.fire()
+	require.Len(t, contentChunks(t, frames), before, "a stale firing must not flush the younger chunk")
+
+	hold.advance(10 * time.Second)
+	hold.fire()
+	chunks := contentChunks(t, frames)
+	require.Len(t, chunks, before+1)
+	require.Contains(t, chunks[before].text, contentMarker("t4"))
+	require.Equal(t, 1, hold.arms)
+
+	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
+	require.NoError(t, sink.Close())
+	_, check := verifyFrames(t, sentOnly(frames), func(addr string) bool { return addr == key.Address() })
+	require.Empty(t, check.Invalid)
 }
 
 func TestChatFrameSink_FirstTokenWaitsForTheSecond(t *testing.T) {
