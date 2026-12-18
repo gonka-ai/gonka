@@ -12,13 +12,6 @@ import (
 	"devshard/user"
 )
 
-// The session's own words for a skip: the shared package exports no constant for any of them.
-const (
-	sessionOutcomeSkipped        = "skipped"
-	sessionDetailNonceClosed     = "nonce_closed"
-	sessionDetailContextCanceled = "context_canceled"
-)
-
 // timeoutHandler is the session's protocol-timeout entry point; *user.Session satisfies it.
 type timeoutHandler interface {
 	timeoutclaim.FinishSource
@@ -59,15 +52,18 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	if step.Kind == SettleByVote && s.handler.IsNonceCanonicalFinished(step.Nonce) {
 		return TimeoutVote{Completeness: step.Proof.completeness()}, user.ErrNonceFinishedWhileWaiting
 	}
-	result, deferred, err := s.settle(ctx, step)
+	result, deferred, handoff, err := s.settle(ctx, step)
 	if deferred {
 		return TimeoutVote{Deferred: true}, nil
+	}
+	if handoff {
+		return TimeoutVote{Handoff: true, Kind: TimeoutKind(result.Reason), Detail: result.DetailReason}, nil
 	}
 	vote := TimeoutVote{
 		Kind:          TimeoutKind(result.Reason),
 		Detail:        result.DetailReason,
-		Skipped:       result.Outcome == sessionOutcomeSkipped,
-		Unjudged:      result.Outcome == user.TimeoutOutcomeVoteCollectionFailed,
+		Skipped:       result.Outcome == user.TimeoutOutcomeSkipped,
+		Unjudged:      s.timeoutVoteUnjudged(result),
 		VerifyRejects: result.VerifyRejects,
 		Completeness:  step.Proof.completeness(),
 	}
@@ -77,25 +73,53 @@ func (s *SessionTimeouts) SettleTimeout(ctx context.Context, step TimeoutStep) (
 	return vote, err
 }
 
-func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result user.TimeoutResult, deferred bool, err error) {
+// timeoutVoteUnjudged reports whether the group never weighed the vote. A
+// failed collection is never the group's answer. A short vote is the group's
+// answer on the wall clock, but under the header clock
+// (HeightsyncTimeoutClock) it can also mean the verifiers' feeds were behind
+// — feed_behind or not-due rejects after AnswerWait — so the payload is kept
+// and the vote retried once the clocks can align. A diff that landed without
+// the timeout is the group's answer on either clock.
+func (s *SessionTimeouts) timeoutVoteUnjudged(result user.TimeoutResult) bool {
+	if result.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+		return true
+	}
+	if result.Outcome != user.TimeoutOutcomeInsufficientVotes || s.machine == nil {
+		return false
+	}
+	return s.machine.Config().HeightsyncTimeoutClock
+}
+
+func (s *SessionTimeouts) settle(ctx context.Context, step TimeoutStep) (result user.TimeoutResult, deferred, handoff bool, err error) {
 	if step.Kind == SettleByMissClaim && step.Proof != nil {
 		if finishTx := timeoutclaim.FinishTx(step.Proof.finishTx, step.Nonce, s.handler); timeoutclaim.ClaimsMiss(finishTx) {
 			result, err = s.handler.HandleErrorMiss(ctx, step.Nonce, finishTx, step.Proof.ResponsePayload)
-			return result, false, err
+			return result, false, false, err
 		}
 	}
 	if ctx.Err() == nil && s.VoteDeadline(step.Nonce, step.StartedAt).After(time.Now()) {
-		return user.TimeoutResult{}, true, nil
+		return user.TimeoutResult{}, true, false, nil
 	}
 	reason, ready, skipped, err := s.handler.WaitTimeoutDeadline(ctx, step.Nonce, step.StartedAt)
 	if !ready {
-		return skipped, false, err
+		return skipped, false, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: user.TimeoutDetailContextCanceled}, false, false, err
 	}
 	if step.Pace != nil {
 		if err := step.Pace(ctx); err != nil {
-			return user.TimeoutResult{Outcome: sessionOutcomeSkipped, DetailReason: sessionDetailContextCanceled}, false, err
+			return user.TimeoutResult{Outcome: user.TimeoutOutcomeSkipped, DetailReason: user.TimeoutDetailContextCanceled}, false, false, err
 		}
 	}
 	result, needsWait, err := s.handler.VoteTimeout(ctx, step.Nonce, step.StartedAt, s.payload, reason)
-	return result, needsWait, err
+	if needsWait {
+		// A schedule already holds the execution vote, so the refusal ends here.
+		// Without one, the same step is queued again and waited out, as before.
+		if owns, _ := ctx.Value(scheduleOwnsExecution{}).(bool); owns {
+			return result, false, true, nil
+		}
+		return result, true, false, nil
+	}
+	return result, false, false, err
 }

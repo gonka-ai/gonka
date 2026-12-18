@@ -354,14 +354,24 @@ func FinalizeSession(t *testing.T, client *http.Client, escrowURL string) map[st
 	deadline := time.Now().Add(finalizeBusyWait)
 	for {
 		resp := PostJSONRaw(t, client, escrowURL+"/v1/finalize", map[string]any{}, AdminAPIKey)
-		if resp.StatusCode != http.StatusConflict || !time.Now().Before(deadline) {
+		if !finalizeRetryable(resp) || !time.Now().Before(deadline) {
 			require.Less(t, resp.StatusCode, http.StatusMultipleChoices, "POST finalize returned %d: %s", resp.StatusCode, resp.Body)
 			require.NotNil(t, resp.JSON, "finalize answer should be JSON: %s", resp.Body)
 			return resp.JSON
 		}
-		DebugLogf(t, "finalize refused with 409, retrying: %s", resp.Body)
+		DebugLogf(t, "finalize refused with %d, retrying: %s", resp.StatusCode, resp.Body)
 		time.Sleep(finalizeBusyPoll)
 	}
+}
+
+// finalizeRetryable is a drain the next call can still finish. 409 is work
+// still in flight. 503 is a journaled nonce whose timeout attempt ended with
+// the 30s budget while the protocol deadline was still ahead.
+func finalizeRetryable(resp RawResponse) bool {
+	if resp.StatusCode == http.StatusConflict {
+		return true
+	}
+	return resp.StatusCode == http.StatusServiceUnavailable && strings.Contains(resp.Body, "inference completion pending")
 }
 
 // RequireFinalized asserts the escrow left the active phase at a finalize nonce its slots reached quorum on.

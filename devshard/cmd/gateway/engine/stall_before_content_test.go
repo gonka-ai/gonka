@@ -19,8 +19,11 @@ const (
 	reasoningDeltaEvent = `data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}` + "\n\n"
 )
 
+// stallBeforeContentPolicy owes first content within the window, so a host that sends none is hedged at the window and written off a window later.
 func stallBeforeContentPolicy() EscalationPolicy {
 	policy := settledPolicy()
+	policy.FirstTokenFloor = stallBeforeContentWindow
+	policy.FirstTokenCeiling = stallBeforeContentWindow
 	policy.InterChunkStall = stallBeforeContentWindow
 	policy.MaxAttemptsPerRequest = 2
 	return policy
@@ -47,7 +50,7 @@ func runInBackground(t *testing.T, sim *simulator) <-chan RaceOutcome {
 	return outcomes
 }
 
-// feedDeltas sends one delta per interval of virtual time, for longer than the stall window.
+// feedDeltas sends one delta per interval of virtual time, for longer than the first-content deadline.
 func feedDeltas(sim *simulator, feed chan<- string, delta string) {
 	for range deltasPastTheStall {
 		feed <- delta
@@ -65,10 +68,10 @@ func assertRescued(t *testing.T, sim *simulator, rescued <-chan uint64, outcomes
 }
 
 // Test flow:
-//  1. Start a two-host race whose primary sends a role chunk and then nothing, with a stall window far shorter than every other deadline.
-//  2. Wait for the stall to arm and move the virtual clock past it.
-//  3. Assert the race dispatches to the second host and that host serves the answer: a role chunk proves nothing, so the stall runs from it.
-func TestARoleChunkFollowedBySilenceFallsBackOnTheStall(t *testing.T) {
+//  1. Start a two-host race whose primary sends a role chunk and then nothing, with a first-content deadline far shorter than every other deadline.
+//  2. Wait for the deadline to arm and move the virtual clock past it.
+//  3. Assert the race dispatches to the second host and that host serves the answer: a role chunk is not content, so the first-content deadline still runs.
+func TestARoleChunkFollowedBySilenceFallsBackOnTheFirstContentDeadline(t *testing.T) {
 	sim := newSimulator(t, stallBeforeContentPolicy(), 2, qwenModel)
 	streaming, resume := make(chan uint64, 1), make(chan struct{})
 	sim.host(silentHostNonce, 0, "silent-host", &hostScript{receipt: true, chunks: []string{roleEvent}, streaming: streaming, resume: resume})
@@ -86,8 +89,8 @@ func TestARoleChunkFollowedBySilenceFallsBackOnTheStall(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start a two-host race whose primary sends a role chunk and then an empty delta every 40 ms of virtual time, for longer than the stall window.
-//  2. Assert the race dispatches to the second host and that host serves the answer: an empty delta carries nothing, so it never moves the stall clock.
+//  1. Start a two-host race whose primary sends a role chunk and then an empty delta every 40 ms of virtual time, for longer than the first-content deadline.
+//  2. Assert the race dispatches to the second host and that host serves the answer at the first-content deadline: an empty delta carries nothing, so it never ends the deadline the host owes.
 func TestEmptyDeltasDoNotKeepAnAttemptAlive(t *testing.T) {
 	sim := newSimulator(t, stallBeforeContentPolicy(), 2, qwenModel)
 	feed := make(chan string)
@@ -104,7 +107,7 @@ func TestEmptyDeltasDoNotKeepAnAttemptAlive(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start a two-host race whose primary sends a role chunk and then only reasoning_content, one delta every 40 ms of virtual time for longer than the stall window, and then finishes.
+//  1. Start a two-host race whose primary sends a role chunk and then only reasoning_content, one delta every 40 ms of virtual time for longer than the first-content deadline, and then finishes.
 //  2. Assert the primary wins alone and the second host is never dispatched: reasoning is content, so a model thinking before it answers is not cut.
 func TestAReasoningOnlyStreamIsNotCutByTheStall(t *testing.T) {
 	sim := newSimulator(t, stallBeforeContentPolicy(), 2, qwenModel)

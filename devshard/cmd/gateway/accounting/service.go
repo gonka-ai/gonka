@@ -150,4 +150,5 @@ func (b *Book) PruneBefore(epoch uint64) {
 			b.markUnsavedLocked(escrowID)
 		}
 	}
+	b.dropLimiterRejectionsLocked(func(rejected uint64) bool { return rejected < epoch })
 }

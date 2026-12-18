@@ -159,16 +159,11 @@ func TestTheJournalWrapperPassesAFactoryErrorThrough(t *testing.T) {
 	require.Nil(t, opened)
 }
 
-// Test flow:
-//  1. Journal nonce 1 for a session that has no journal attached yet, as a previous process left it.
-//  2. Let a heartbeat drain take nonce 1 before the wrapper attaches the journal.
-//  3. Attach the journal and finalize.
-//  4. Assert Finalize succeeds and the journal row at nonce 1 is cleared.
-func TestAJournalRowAHeartbeatTookIsClearedAtFinalize(t *testing.T) {
+func TestAJournalRowAServiceRoundTookIsClearedAtFinalize(t *testing.T) {
 	handle, session := newJournalTestSession(t)
 	journal := newRecordingJournal()
 	require.NoError(t, journal.SaveInferenceCompletion(journalTestEscrow, user.InferenceCompletion{Nonce: 1}))
-	require.NoError(t, session.SendPendingDiff(t.Context()))
+	require.NoError(t, session.SendFinalizeRound(t.Context()))
 	require.Equal(t, uint64(1), session.Nonce())
 
 	_, err := journaledSessions(opening(handle), journal)(t.Context(), journalTestEscrow)

@@ -84,6 +84,18 @@ func (w *Prober) settleUnfinishedProbe(ctx context.Context, escrowID, model stri
 	}
 }
 
+func (w *Prober) owe(escrowID, model string, nonce uint64, params user.InferenceParams) {
+	if w.owed != nil {
+		w.owed.Owe(engine.OwedVote{EscrowID: escrowID, Nonce: nonce, StartedAt: time.Unix(params.StartedAt, 0), Model: model, Params: params})
+	}
+}
+
+func (w *Prober) paid(escrowID string, nonce uint64) {
+	if w.owed != nil {
+		w.owed.Paid(escrowID, nonce)
+	}
+}
+
 func waitUntil(ctx context.Context, deadline time.Time) error {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()

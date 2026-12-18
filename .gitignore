@@ -70,3 +70,5 @@ inference-chain/.docker-context
 
 # Local testenv baseline checkouts and pinned binaries.
 devshard/testenv/baselines/
+
+devshard/devshardctl

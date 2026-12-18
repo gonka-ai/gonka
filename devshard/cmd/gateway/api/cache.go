@@ -362,10 +362,10 @@ func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedRes
 	}
 }
 
-func (s *Server) finishReplay(ctx context.Context, requestID, model, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
+func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, normalizeTime time.Duration, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
 	hitCount := prompt.countSoFar()
 	s.events.RequestFinished(journal.RequestLine{
-		RequestID: requestID, TraceID: traceIDOf(ctx), Model: model, APIKeyID: apiKeyID, EscrowID: escrowID,
+		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape, NormalizeTime: normalizeTime,
 		ClientStream: stream, Bytes: written, CacheHit: true,
 		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
 	})

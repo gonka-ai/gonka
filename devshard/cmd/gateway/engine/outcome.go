@@ -65,6 +65,7 @@ type AttemptOutcome struct {
 	FirstContent time.Time
 	LastChunk    time.Time
 	Completed    time.Time
+	WrittenOffAt time.Time
 
 	ContentChunks         int64
 	StreamChunks          int64
@@ -189,6 +190,17 @@ func (a AttemptOutcome) FirstContentDelay() time.Duration {
 		return NoFirstContent
 	}
 	return a.FirstContent.Sub(a.SendTime)
+}
+
+// NoResponseDuration is ResponseDuration's answer for an attempt that did not win or lose, or has no send time or no last chunk after it.
+const NoResponseDuration time.Duration = 0
+
+// ResponseDuration is the host's time from this attempt's send to its last chunk; NoResponseDuration unless the attempt won or lost.
+func (a AttemptOutcome) ResponseDuration() time.Duration {
+	if !a.wonOrLost() || a.SendTime.IsZero() || !a.LastChunk.After(a.SendTime) {
+		return NoResponseDuration
+	}
+	return a.LastChunk.Sub(a.SendTime)
 }
 
 func timeMidpoint(start, end time.Time) time.Time {

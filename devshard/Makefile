@@ -8,12 +8,14 @@ DEVSHARD_JUNIT_REPORT ?= junit-report.xml
 DEVSHARD_TEST_FORMAT ?= testname
 
 DEVSHARD_E2E_MOCK_CHAIN_IMAGE ?= devshard-mock-chain:local
+DEVSHARD_E2E_MOCK_DAPI_IMAGE ?= devshard-mock-dapi:local
 DEVSHARD_E2E_HOST_IMAGE ?= devshard-host:local
 DEVSHARD_E2E_GATEWAY_IMAGE ?= devshard-gateway:local
 DEVSHARD_E2E_POSTGRES_IMAGE ?= postgres:18.1-bookworm
-# Pin e2e host+gateway protocol stamp to "dev" so images stay aligned without
-# bumping this on every release protocol version change.
-DEVSHARD_E2E_VERSION ?= $(DEVSHARD_VERSION)
+# Pin e2e host+gateway protocol stamp to the current protocol version, so the
+# stand runs the rules a release does: a non-vN tag such as "dev" keeps the
+# pre-v7 floor rules (types.StartRequiresFloor). Bump with the protocol.
+DEVSHARD_E2E_VERSION ?= v7
 DOCKER_BUILD ?= DOCKER_BUILDKIT=1 docker build
 DEVSHARD_E2E_GO_IMAGE ?= golang:1.25.9-alpine3.23
 DEVSHARD_E2E_GO_TMPFS_SIZE ?= 1g
@@ -53,6 +55,7 @@ print-e2e-version:
 
 e2e-images:
 	$(DOCKER_BUILD) -t $(DEVSHARD_E2E_MOCK_CHAIN_IMAGE) -f Dockerfile.mock-chain ..
+	$(DOCKER_BUILD) -t $(DEVSHARD_E2E_MOCK_DAPI_IMAGE) -f testenv/Dockerfile.mockdapi ..
 	$(DOCKER_BUILD) --build-arg DEVSHARD_VERSION=$(DEVSHARD_E2E_VERSION) -t $(DEVSHARD_E2E_HOST_IMAGE) -f Dockerfile.host ..
 	# The gateway owns how its own image is built; the stack only says which tag it wants.
 	$(MAKE) -C cmd/gateway image GATEWAY_VERSION=$(DEVSHARD_E2E_VERSION) \

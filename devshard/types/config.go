@@ -16,10 +16,14 @@ const (
 	// the chain default: inference-chain DefaultDevshardValidationRate is 1000.
 	DefaultValidationRate uint32 = 5000
 	// DefaultRefusalTimeoutSeconds is how long a host may hold an inference before verifiers vote to refuse it.
-	DefaultRefusalTimeoutSeconds = 60
+	DefaultRefusalTimeoutSeconds = 10
 	// DefaultExecutionTimeoutSeconds is how long the chain still settles an inference. Work held past it
 	// can no longer be paid for, so callers bound their own waits by it.
 	DefaultExecutionTimeoutSeconds = 32 * 60
+	// RefusalProofWindowSeconds is how long past its refusal deadline a pending
+	// inference waits for the executor to answer a verifier's refusal check.
+	// After it, verifiers vote from the evidence they already hold.
+	RefusalProofWindowSeconds = 5 * 60
 )
 
 // DefaultInferenceSealGraceNonces returns the canonical seal grace for a session group.
@@ -79,6 +83,7 @@ type EscrowSessionFields struct {
 	VoteThresholdFactor       uint32 // percent; 0 == legacy groupSize/2
 	RefusalTimeout            int64
 	ExecutionTimeout          int64
+	HeightsyncTimeoutClock    bool
 }
 
 // ComputeVoteThreshold derives the slot-majority vote threshold from group
@@ -125,6 +130,7 @@ func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionC
 	if fields.ExecutionTimeout > 0 {
 		cfg.ExecutionTimeout = fields.ExecutionTimeout
 	}
+	cfg.HeightsyncTimeoutClock = fields.HeightsyncTimeoutClock
 	cfg.VoteThreshold = ComputeVoteThreshold(groupSize, fields.VoteThresholdFactor)
 	return NormalizeSessionConfig(cfg, groupSize)
 }

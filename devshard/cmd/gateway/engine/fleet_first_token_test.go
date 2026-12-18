@@ -127,7 +127,7 @@ func TestFleetScaleRefreshesAtMostOncePerInterval(t *testing.T) {
 }
 
 // Test flow:
-//  1. Wire a fleet tracker into a race, dispatch its trusted first attempt and its second, give both a first token, and then dispatch the first attempt of a race that started two because its primary was distrusted.
+//  1. Wire a fleet tracker into a race, dispatch its trusted first attempt and its second, give both a first content, and then dispatch the first attempt of a race that started two because its primary was distrusted.
 //  2. Assert only the trusted first attempt became a sample, and the distrusted primary is not waiting in the tracker.
 func TestARaceFeedsTheFleetWithItsTrustedFirstAttemptOnly(t *testing.T) {
 	fleet := newFleetFirstToken()
@@ -148,7 +148,7 @@ func TestARaceFeedsTheFleetWithItsTrustedFirstAttemptOnly(t *testing.T) {
 
 	for _, nonce := range []uint64{1, 2} {
 		trusted.apply(AttemptEvent{Kind: AttemptDispatched, Nonce: nonce, At: raceStart})
-		trusted.apply(AttemptEvent{Kind: AttemptFirstToken, Nonce: nonce, At: raceStart.Add(time.Second)})
+		trusted.apply(AttemptEvent{Kind: AttemptContent, Nonce: nonce, At: raceStart.Add(time.Second)})
 	}
 	distrusted.apply(AttemptEvent{Kind: AttemptDispatched, Nonce: 3, At: raceStart})
 

@@ -224,8 +224,8 @@ func TestLadderRuleInIsolation(t *testing.T) {
 			wantDeadline: raceStart.Add(5 * time.Second),
 		},
 		{
-			name:      "rule 9: a streaming attempt that produced a token is on its own",
-			attempt:   EscalationAttempt{ClockStart: raceStart, ReceiptTime: raceStart.Add(time.Second), FirstToken: raceStart.Add(2 * time.Second)},
+			name:      "rule 9: a streaming attempt that produced content is on its own",
+			attempt:   EscalationAttempt{ClockStart: raceStart, ReceiptTime: raceStart.Add(time.Second), FirstContent: raceStart.Add(2 * time.Second)},
 			request:   streaming,
 			wantStage: StageNone,
 		},
@@ -315,8 +315,8 @@ func TestOwedDeadlineIsTheEscalationDeadlineJudgedOncePerStage(t *testing.T) {
 			wantStage: StageNone,
 		},
 		{
-			name:      "an attempt that produced a token owes nothing",
-			attempt:   EscalationAttempt{ClockStart: raceStart, ReceiptTime: raceStart.Add(time.Second), FirstToken: raceStart.Add(2 * time.Second)},
+			name:      "an attempt that produced content owes nothing",
+			attempt:   EscalationAttempt{ClockStart: raceStart, ReceiptTime: raceStart.Add(time.Second), FirstContent: raceStart.Add(2 * time.Second)},
 			wantStage: StageNone,
 		},
 	}
@@ -440,9 +440,9 @@ func TestConfirmRejectsAnEscalationWhoseConditionCleared(t *testing.T) {
 	fireTime := armed.Deadline
 
 	receipted := []EscalationAttempt{{
-		ClockStart:  raceStart,
-		ReceiptTime: raceStart.Add(400 * time.Millisecond),
-		FirstToken:  raceStart.Add(900 * time.Millisecond),
+		ClockStart:   raceStart,
+		ReceiptTime:  raceStart.Add(400 * time.Millisecond),
+		FirstContent: raceStart.Add(900 * time.Millisecond),
 	}}
 	if confirmed, ok := testPolicy.Confirm(armed, fireTime, receipted, streaming); ok {
 		t.Fatalf("Confirm on a receipted, streaming attempt = %+v, want rejection", confirmed)

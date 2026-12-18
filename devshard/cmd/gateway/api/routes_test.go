@@ -12,14 +12,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/escrow"
+	"devshard/cmd/gateway/internal/logcapture"
+	"devshard/cmd/gateway/internal/logkey"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/transport"
-	"devshard/types"
 )
 
 // Test flow:
@@ -572,7 +575,8 @@ func TestTheStatusReportsTheSessionVersion(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status: got %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), `"session_version":"`+types.EffectiveStateRootAndProtocolVersion+`"`) {
+	sessionVersion := machine.SnapshotStateNoInferences().StateRootAndProtocolVersion
+	if !strings.Contains(recorder.Body.String(), `"session_version":"`+sessionVersion+`"`) {
 		t.Fatalf("the status carries no session version: %s", recorder.Body.String())
 	}
 }
@@ -595,7 +599,7 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		Mode      string `json:"mode"`
 		PoCMode   string `json:"poc_mode"`
 		Devshards []struct {
-			Config map[string]uint64 `json:"config"`
+			Config map[string]any `json:"config"`
 		} `json:"devshards"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &reported); err != nil {
@@ -605,17 +609,18 @@ func TestTheStatusNamesTheProcessAGatewayAndCarriesEachEscrowsSessionConfig(t *t
 		t.Fatalf("mode = %q, poc_mode = %q, want gateway, relaxed", reported.Mode, reported.PoCMode)
 	}
 	sessionConfig := machine.Config()
-	want := map[string]uint64{
-		"refusal_timeout":              uint64(sessionConfig.RefusalTimeout),
-		"execution_timeout":            uint64(sessionConfig.ExecutionTimeout),
-		"token_price":                  sessionConfig.TokenPrice,
-		"create_devshard_fee":          sessionConfig.CreateDevshardFee,
-		"fee_per_nonce":                sessionConfig.FeePerNonce,
-		"vote_threshold":               uint64(sessionConfig.VoteThreshold),
-		"validation_rate":              uint64(sessionConfig.ValidationRate),
-		"inference_seal_grace_nonces":  uint64(sessionConfig.InferenceSealGraceNonces),
-		"inference_seal_grace_seconds": uint64(sessionConfig.InferenceSealGraceSeconds),
-		"auto_seal_every_n_nonces":     uint64(sessionConfig.AutoSealEveryNNonces),
+	want := map[string]any{
+		"refusal_timeout":              float64(sessionConfig.RefusalTimeout),
+		"execution_timeout":            float64(sessionConfig.ExecutionTimeout),
+		"token_price":                  float64(sessionConfig.TokenPrice),
+		"create_devshard_fee":          float64(sessionConfig.CreateDevshardFee),
+		"fee_per_nonce":                float64(sessionConfig.FeePerNonce),
+		"vote_threshold":               float64(sessionConfig.VoteThreshold),
+		"validation_rate":              float64(sessionConfig.ValidationRate),
+		"inference_seal_grace_nonces":  float64(sessionConfig.InferenceSealGraceNonces),
+		"inference_seal_grace_seconds": float64(sessionConfig.InferenceSealGraceSeconds),
+		"auto_seal_every_n_nonces":     float64(sessionConfig.AutoSealEveryNNonces),
+		"heightsync_timeout_clock":     sessionConfig.HeightsyncTimeoutClock,
 	}
 	if len(reported.Devshards) != 1 || !maps.Equal(reported.Devshards[0].Config, want) {
 		t.Fatalf("devshards = %+v, want one escrow with config %v", reported.Devshards, want)
@@ -695,6 +700,38 @@ func TestALimiterRejectionNamesTheCapItHit(t *testing.T) {
 }
 
 // Test flow:
+//  1. Give the snapshot an effective epoch of 12 and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of exactly one rejection in epoch 12, for the model and with the reason that turned the request away.
+func TestALimiterRejectionIsBookedAgainstTheEpochItHappenedIn(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EffectiveEpochIndex = 12
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "12/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 12", booked)
+	}
+}
+
+// Test flow:
+//  1. Give the snapshot a chain epoch of 7 and no effective epoch, and make the limiter refuse with a "too many concurrent requests" reason.
+//  2. POST a chat completion.
+//  3. Assert the accounting book was told of the rejection in epoch 7.
+func TestALimiterRejectionWithoutAnEffectiveEpochIsBookedAgainstTheChainEpoch(t *testing.T) {
+	live := newHarness(t)
+	live.snapshots.snapshot.EpochIndex = 7
+	live.limiter.err = &limits.RateLimitError{Reason: "too many concurrent requests"}
+
+	live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if booked := live.limiterBook.entries(); len(booked) != 1 || booked[0] != "7/qwen/concurrent_requests" {
+		t.Fatalf("booked %v, want one rejection of qwen for concurrent_requests in epoch 7", booked)
+	}
+}
+
+// Test flow:
 //  1. Make the limiter refuse with `limits.ErrNoLiveWeight`.
 //  2. POST a chat completion.
 //  3. Assert the response is 503 with a Retry-After header, and exactly one rejection was recorded with reason `no_live_weight` and the model that was turned away.
@@ -719,11 +756,60 @@ func TestAZeroLiveWeightRefusalIsCountedAndAnswered503(t *testing.T) {
 	}
 }
 
+const normalisationSlackBytes = 4096
+
+// Test flow:
+//  1. Make the limiter refuse with `limits.ErrQueuedBytesFull`.
+//  2. POST a chat completion.
+//  3. Assert the response is 503 with Retry-After 1, carrying the limiter's own text, and exactly one rejection was recorded with reason `queue_bytes` and the model that was turned away.
+func TestAFullQueueByteBudgetIsCountedAndAnswered503(t *testing.T) {
+	live := newHarness(t)
+	live.limiter.err = limits.ErrQueuedBytesFull
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions", chatBody, nil)
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	if !strings.Contains(recorder.Body.String(), limits.ErrQueuedBytesFull.Error()) {
+		t.Errorf("body = %s, want the limiter's own text %q", recorder.Body.String(), limits.ErrQueuedBytesFull.Error())
+	}
+	reasons := live.rejections.reasons()
+	if len(reasons) != 1 || reasons[0] != "queue_bytes" {
+		t.Fatalf("recorded %v, want the queue_bytes reason", reasons)
+	}
+	if live.rejections.model != "qwen" {
+		t.Errorf("model = %q, want the model that was turned away", live.rejections.model)
+	}
+}
+
+// Test flow:
+//  1. Leave qwen at the default access and build a chat completion of 1 MiB.
+//  2. POST it as the admin.
+//  3. Assert the limiter was asked to hold the normalised body's bytes: no fewer than the content and no more than the request plus the normalisation slack.
+func TestTheLimiterIsToldHowManyBytesTheNormalisedBodyHolds(t *testing.T) {
+	live := newHarness(t)
+	body := chatBodyOfBytes("qwen", shareBodyBytes)
+
+	recorder := live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := live.limiter.bodies.Load(); got < shareBodyBytes-normalisationSlackBytes || got > shareBodyBytes+normalisationSlackBytes {
+		t.Errorf("limiter was told %d body bytes, want about the %d of the request", got, shareBodyBytes)
+	}
+}
+
 // Test flow:
 //  1. Make the limiter refuse with `context.Canceled`, take the base context `HTTPServer` hands every request, and end the requests through the cancel it returns.
 //  2. POST a chat completion with that context.
-//  3. Assert the response is not 499 and no `client_gone` rejection was recorded, because the gateway ended the wait, not the client.
+//  3. Assert the response is not 499, no `client_gone` rejection was recorded and no refusal line was written, because the gateway ended the wait, not the client.
 func TestARequestCancelledByTheGatewayStoppingIsNotCountedAsAClientGone(t *testing.T) {
+	lines := logcapture.Install(t)
 	live := newHarness(t)
 	live.limiter.err = context.Canceled
 	server, endRequests := live.server.HTTPServer(":0")
@@ -738,13 +824,17 @@ func TestARequestCancelledByTheGatewayStoppingIsNotCountedAsAClientGone(t *testi
 	if reasons := live.rejections.reasons(); len(reasons) != 0 {
 		t.Fatalf("recorded %v, want no rejection for a wait the gateway ended", reasons)
 	}
+	if got := len(refusalLines(t, live, lines, throttledLineMessage)) + len(refusalLines(t, live, lines, refusedLineMessage)); got != 0 {
+		t.Fatalf("%d refusal lines written for a wait the gateway ended, want none", got)
+	}
 }
 
 // Test flow:
 //  1. Make the limiter refuse with `context.Canceled`, as it does for a request whose context is already cancelled.
 //  2. POST a chat completion with an already-cancelled context.
-//  3. Assert the response is 499, and exactly one rejection was recorded with reason `client_gone` and the model that was turned away.
+//  3. Assert the response is 499, exactly one rejection was recorded with reason `client_gone` and the model that was turned away, and exactly one limiter line carries the caller, the status 499 and that reason.
 func TestARequestCancelledAtTheLimiterIsCountedAndAnswered499(t *testing.T) {
+	lines := logcapture.Install(t)
 	live := newHarness(t)
 	live.limiter.err = context.Canceled
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -762,6 +852,11 @@ func TestARequestCancelledAtTheLimiterIsCountedAndAnswered499(t *testing.T) {
 	if live.rejections.model != "qwen" {
 		t.Errorf("model = %q, want the model that was turned away", live.rejections.model)
 	}
+	throttled := refusalLines(t, live, lines, throttledLineMessage)
+	require.Len(t, throttled, 1)
+	require.Equal(t, callerAnonymous, logcapture.Field(throttled[0], logkey.APIKeyID))
+	require.Equal(t, statusClientClosedRequest, logcapture.Field(throttled[0], logkey.Status))
+	require.Equal(t, limits.RejectionClientGone, logcapture.Field(throttled[0], logkey.Reason))
 }
 
 // Test flow:

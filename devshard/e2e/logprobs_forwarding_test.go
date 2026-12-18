@@ -24,13 +24,20 @@ func requireEveryStreamBound(t *testing.T, client *http.Client, clientURL string
 }
 
 // startProcessedStreamEnv brings up a stand whose hosts answer through the executor's own processor.
-func startProcessedStreamEnv(t *testing.T, logprobsOptimization string) (*e2eEnv, *http.Client) {
+func startProcessedStreamEnv(t *testing.T, logprobsOptimization string, header bool) (*e2eEnv, *http.Client) {
 	t.Helper()
 	hostEnv := map[string]string{e2econfig.StubInferenceProcessedStreamEnv: "true"}
 	if logprobsOptimization != "" {
 		hostEnv["DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED"] = logprobsOptimization
 	}
-	return startGatewayEnv(t, e2eEnvOptions{hostEnv: hostEnv})
+	return startProcessedStreamEnvOnClock(t, hostEnv, header)
+}
+
+func startProcessedStreamEnvOnClock(t *testing.T, hostEnv map[string]string, header bool) (*e2eEnv, *http.Client) {
+	t.Helper()
+	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{hostEnv: hostEnv}, header))
+	requireHostTimeoutClock(t, client, env, header)
+	return env, client
 }
 
 // Test flow:
@@ -42,7 +49,15 @@ func startProcessedStreamEnv(t *testing.T, logprobsOptimization string) (*e2eEnv
 //  6. Keep sending streaming completions, whose diffs carry the queued Finishes, until the gateway checked both streams.
 //  7. Assert the gateway bound both streams to their signed Finish: the silent one by served_hash, the asking one by response_hash.
 func TestE2E_LogprobsReachOnlyAskingClientsWithTheOptimizationOn(t *testing.T) {
-	env, client := startProcessedStreamEnv(t, "true")
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			runLogprobsReachOnlyAskingClients(t, header)
+		})
+	}
+}
+
+func runLogprobsReachOnlyAskingClients(t *testing.T, header bool) {
+	env, client := startProcessedStreamEnv(t, "true", header)
 
 	silent := testutil.SendStreamingCompletion(t, client, env.clientURL, "logprobs not asked, optimization on")
 	asking := testutil.SendStreamingCompletionWithLogprobs(t, client, env.clientURL, "logprobs asked, optimization on", 1)
@@ -64,7 +79,15 @@ func TestE2E_LogprobsReachOnlyAskingClientsWithTheOptimizationOn(t *testing.T) {
 //  6. Keep sending streaming completions, whose diffs carry the queued Finishes, until the gateway checked both streams.
 //  7. Assert the gateway bound both streams to their signed Finish by response_hash.
 func TestE2E_LogprobsStayWithheldFromSilentClientsWithTheOptimizationOff(t *testing.T) {
-	env, client := startProcessedStreamEnv(t, "false")
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			runLogprobsStayWithheld(t, header)
+		})
+	}
+}
+
+func runLogprobsStayWithheld(t *testing.T, header bool) {
+	env, client := startProcessedStreamEnv(t, "false", header)
 
 	silent := testutil.SendStreamingCompletion(t, client, env.clientURL, "logprobs not asked, optimization off")
 	asking := testutil.SendStreamingCompletionWithLogprobs(t, client, env.clientURL, "logprobs asked, optimization off", 1)

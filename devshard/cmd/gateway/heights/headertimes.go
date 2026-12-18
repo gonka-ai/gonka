@@ -18,16 +18,30 @@ import (
 
 const rpcProbeTimeout = 3 * time.Second
 
-// NewHeaderTimes is where a session reads the block time of a floor height. See README.md, "What it owns".
+// NewHeaderTimes is the header-time map a session reads. See README.md, "What it owns".
+// The map keeps the first header when two writes disagree. A commit-verified oracle publishes every header it accepts.
 func NewHeaderTimes(follower *Oracle, chainClient *chain.Client, verified blocks.BlockOracle) *headertime.Source {
+	opts := []headertime.Option{headertime.WithGateway()}
 	if verified != nil {
-		return headertime.New(verified)
+		opts = append(opts, headertime.WithFiller(headertime.OracleFiller(verified, headertime.OriginChain, true)))
+		src := headertime.New(opts...)
+		if oracle, ok := verified.(*observer.Oracle); ok {
+			oracle.SetPublish(publishVerified(src))
+			oracle.SetPendingFloor(func() int64 { return int64(src.Floor()) })
+		}
+		return src
 	}
 	logging.Warn("header times are not signature-verified", logkey.Subsystem, "heightsync")
+	var fallback blocks.BlockOracle
 	if follower != nil {
-		return headertime.New(follower.BlockOracle)
+		fallback = follower.BlockOracle
+	} else if chainClient != nil {
+		fallback = direct.NewFromChain(chainClient)
 	}
-	return headertime.New(direct.NewFromChain(chainClient))
+	if fallback != nil {
+		opts = append(opts, headertime.WithFiller(headertime.OracleFiller(fallback, headertime.OriginChain, false)))
+	}
+	return headertime.New(opts...)
 }
 
 // CommitVerifiedOracle reads block headers from the CometBFT RPC endpoint the chain client resolves and checks their commit signatures; it is nil when there is no endpoint, it cannot be used, or an endpoint derived from the gRPC host does not answer.

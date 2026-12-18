@@ -124,6 +124,14 @@ func (r *Registry) withServingSession(ctx context.Context, escrowID string, work
 	if err != nil {
 		return fmt.Errorf("rehydrating serving session for escrow %s: %w", escrowID, err)
 	}
+	r.mu.Lock()
+	r.ephemeral[escrowID] = session
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.ephemeral, escrowID)
+		r.mu.Unlock()
+	}()
 	if r.rehydrated != nil {
 		r.rehydrated(escrowID, session)
 	}
@@ -141,6 +149,9 @@ func (r *Registry) openServingSession(ctx context.Context, escrowID string) (Esc
 	session, err := r.servingSessions(ctx, escrowID)
 	if err != nil {
 		return nil, err
+	}
+	if r.timeoutSink != nil && session.UserSession() != nil {
+		session.UserSession().AttachTimeoutSink(r.timeoutSink)
 	}
 	session.SetChainMaxNonce(r.chainMaxNonce.Load())
 	return session, nil

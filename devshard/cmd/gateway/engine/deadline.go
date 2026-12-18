@@ -44,6 +44,7 @@ type deadlinePlan struct {
 	Pick      time.Time
 	Cancelled bool
 
+	PickStopped   bool
 	RetryRuledOut bool
 }
 
@@ -70,7 +71,7 @@ func nextDeadline(now time.Time, plan deadlinePlan) deadlineArm {
 	}
 	consider(plan.latencyDeadline(), triggerMissedDeadline)
 	consider(plan.Pick, triggerPick)
-	consider(plan.stall(), triggerStall)
+	consider(plan.writeOff(now), triggerWriteOff)
 	if arm.Trigger != triggerEscalation {
 		arm.Escalation = ArmedEscalation{}
 	}
@@ -78,7 +79,7 @@ func nextDeadline(now time.Time, plan deadlinePlan) deadlineArm {
 }
 
 func (p deadlinePlan) escalation(now time.Time) (ArmedEscalation, bool) {
-	if p.escalationDisarmed() {
+	if p.escalationDisarmed(now) {
 		return ArmedEscalation{}, false
 	}
 	return p.Policy.NextEscalation(now, p.Attempts, p.Request)
@@ -114,22 +115,6 @@ func (p deadlinePlan) latencyDeadline() time.Time {
 	return earliest
 }
 
-func (p deadlinePlan) stall() time.Time {
-	if p.Policy.InterChunkStall <= 0 {
-		return time.Time{}
-	}
-	var earliest time.Time
-	for index := range p.Attempts {
-		attempt := &p.Attempts[index]
-		if attempt.Done || attempt.Stalled ||
-			attempt.FirstToken.IsZero() || attempt.LastChunk.IsZero() {
-			continue
-		}
-		earliest = earlierSet(earliest, attempt.LastChunk.Add(p.Policy.InterChunkStall))
-	}
-	return earliest
-}
-
 func earlierSet(earliest, candidate time.Time) time.Time {
 	if earliest.IsZero() || candidate.Before(earliest) {
 		return candidate
@@ -146,24 +131,17 @@ func (p deadlinePlan) crowned() bool {
 	return false
 }
 
-func (p deadlinePlan) picking() bool { return !p.Pick.IsZero() }
-func (p deadlinePlan) budgetSpent() bool {
-	return p.heldAttempts() >= p.Budget || len(p.Attempts) >= p.Limit
-}
+// picking is true while a pick runs and until a stopped pick returns, so no escalation fires into a pick that startPick would refuse.
+func (p deadlinePlan) picking() bool { return !p.Pick.IsZero() || p.PickStopped }
 
-func (p deadlinePlan) heldAttempts() int {
-	held := 0
-	for index := range p.Attempts {
-		if !p.Attempts[index].Done {
-			held++
-		}
-	}
-	return held
+// disarmedOutsideBudget reports whether a pick, a departed client, a crown or a ruled-out retry disarms escalation whatever the budget holds.
+func (p deadlinePlan) disarmedOutsideBudget() bool {
+	return p.picking() || p.detached() || p.crowned() || p.RetryRuledOut
 }
 
 // escalationDisarmed lists every reason no escalation arms. See README.md, "Escalation and the deadline ladder".
-func (p deadlinePlan) escalationDisarmed() bool {
-	return p.picking() || p.detached() || p.crowned() || p.budgetSpent() || p.RetryRuledOut
+func (p deadlinePlan) escalationDisarmed(now time.Time) bool {
+	return p.disarmedOutsideBudget() || p.budgetSpent(now)
 }
 
 type wallTimer struct{ timer *time.Timer }
@@ -202,31 +180,26 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 		c.judgeMissedDeadlines()
 	case triggerPick:
 		c.stopPicking()
-	case triggerStall:
-		c.markStalls()
+	case triggerWriteOff:
+		// Nothing to do: the next plan sees the freed seat.
 	case triggerHardTimeout:
 		c.cancelAll()
 	}
 }
 
+// escalate starts the pick an armed escalation asks for. A trigger the plan no longer arms when it fires, because the catch-up applied a receipt, content or a crown or a pick is still outstanding, stays unconsumed so the next plan can arm it again.
 func (c *raceCoordinator) escalate(armed ArmedEscalation) {
-	confirmed, ok := c.deps.Policy.Confirm(armed, c.deps.Now(), c.plan().Attempts, c.escalationRequest())
+	now, plan := c.deps.Now(), c.plan()
+	if plan.escalationDisarmed(now) {
+		return
+	}
+	confirmed, ok := c.deps.Policy.Confirm(armed, now, plan.Attempts, c.escalationRequest())
 	if !ok {
 		return
 	}
 	// Consumed before the pick is started, so a pick that finds no host cannot retry the same trigger.
 	c.attempts[confirmed.Attempt].escalated = true
 	c.startPick(confirmed.Stage.Reason(), c.request.Params)
-}
-
-func (c *raceCoordinator) markStalls() {
-	silentSince := c.deps.Now().Add(-c.deps.Policy.InterChunkStall)
-	for _, attempt := range c.attempts {
-		if attempt.done || attempt.firstToken.IsZero() || attempt.lastChunk.After(silentSince) {
-			continue
-		}
-		attempt.stalled = true
-	}
 }
 
 // missedDeadlineVerdict names the verdict each deadline carries. See race.md, "Deadlines".
@@ -293,29 +266,7 @@ func (c *raceCoordinator) cancelAll() {
 func (c *raceCoordinator) plan() deadlinePlan {
 	c.scratch = c.scratch[:0]
 	for _, attempt := range c.attempts {
-		c.scratch = append(c.scratch, EscalationAttempt{
-			Suspicious:      attempt.suspicious,
-			Escalated:       attempt.escalated,
-			Done:            attempt.done,
-			Crowned:         attempt == c.winner,
-			Stalled:         attempt.stalled,
-			NonceFinished:   attempt.nonceFinished,
-			EmptyStream:     attempt.outcome != nil && attempt.outcome.Terminal == TerminalEmptyStream,
-			ErrorBlamesHost: attempt.outcome != nil && errorBlamesHost(*attempt.outcome),
-			LaunchTime:      attempt.launchTime,
-			ClockStart:      attempt.clockStart(),
-			ReceiptTime:     attempt.receiptTime,
-			FirstToken:      attempt.firstToken,
-			FirstContent:    attempt.firstContent,
-			LastChunk:       attempt.lastChunk,
-			Completed:       attempt.completed,
-
-			FirstContentP75: attempt.observedFirst,
-			FleetHedgeScale: attempt.fleetScale,
-
-			ReceiptDeadlineJudged:    attempt.receiptDeadline != deadlineOwed,
-			FirstTokenDeadlineJudged: attempt.firstTokenDeadline != deadlineOwed,
-		})
+		c.scratch = append(c.scratch, c.escalationAttempt(attempt))
 	}
 	return deadlinePlan{
 		Policy:    c.deps.Policy,
@@ -327,14 +278,47 @@ func (c *raceCoordinator) plan() deadlinePlan {
 		Pick:      c.pickDeadline(),
 		Cancelled: c.cancelled,
 
+		PickStopped:   c.picking() && c.pickStopped,
 		RetryRuledOut: c.retryRuledOut,
+	}
+}
+
+func (c *raceCoordinator) escalationAttempt(attempt *liveAttempt) EscalationAttempt {
+	return EscalationAttempt{
+		Suspicious:       attempt.suspicious,
+		Escalated:        attempt.escalated,
+		Done:             attempt.done,
+		Crowned:          attempt == c.winner,
+		NonceFinished:    attempt.nonceFinished,
+		EmptyStream:      attempt.outcome != nil && attempt.outcome.Terminal == TerminalEmptyStream,
+		ErrorBlamesHost:  attempt.outcome != nil && errorBlamesHost(*attempt.outcome),
+		LaunchTime:       attempt.launchTime,
+		ClockStart:       attempt.clockStart(),
+		UnsentClockStart: attempt.unsentClockStart(),
+		ReceiptTime:      attempt.receiptTime,
+		FirstContent:     attempt.firstContent,
+		Completed:        attempt.completed,
+
+		FirstContentP75: attempt.observedFirst,
+		FleetHedgeScale: attempt.fleetScale,
+
+		ReceiptDeadlineJudged:    attempt.receiptDeadline != deadlineOwed,
+		FirstTokenDeadlineJudged: attempt.firstTokenDeadline != deadlineOwed,
 	}
 }
 
 // clockStart is the send, or while the catch-up runs the first time it found the host unreachable, a minute after launch at the latest. See race.md, "Deadlines".
 func (attempt *liveAttempt) clockStart() time.Time {
-	if !attempt.sendTime.IsZero() || attempt.launchTime.IsZero() {
+	if !attempt.sendTime.IsZero() {
 		return attempt.sendTime
+	}
+	return attempt.unsentClockStart()
+}
+
+// unsentClockStart is the clock start the attempt had before its send, and is zero until it is launched.
+func (attempt *liveAttempt) unsentClockStart() time.Time {
+	if attempt.launchTime.IsZero() {
+		return time.Time{}
 	}
 	latest := attempt.launchTime.Add(maxCatchUpBeforeSend)
 	if !attempt.catchUpFault.IsZero() && attempt.catchUpFault.Before(latest) {

@@ -25,6 +25,7 @@ func (n *Recorder) watchDiffs(escrowID string, session registry.EscrowSession, d
 		return
 	}
 	if watched, already := n.observing.Swap(escrowID, underlying); already && watched == underlying {
+		n.replayMissedDiffs(escrowID, underlying, diffs)
 		return
 	}
 	n.watchSessionDiffs(escrowID, underlying, diffs)
@@ -32,7 +33,7 @@ func (n *Recorder) watchDiffs(escrowID string, session registry.EscrowSession, d
 
 type diffSource interface {
 	SetDiffObserver(observer func(types.Diff))
-	Diffs() []types.Diff
+	DiffsAbove(nonce uint64) ([]types.Diff, error)
 }
 
 type firstObservedDiff struct {
@@ -49,24 +50,36 @@ func (first *firstObservedDiff) observe(nonce uint64) {
 
 func (n *Recorder) watchSessionDiffs(escrowID string, source diffSource, diffs DiffJournal) {
 	first := &firstObservedDiff{}
+	n.replayCursor.Store(escrowID, first)
 	source.SetDiffObserver(func(diff types.Diff) {
 		first.observe(diff.Nonce)
 		diffs.DiffComposed(escrowID, &diff)
 	})
+	n.replayMissedDiffs(escrowID, source, diffs)
+}
+
+func (n *Recorder) replayMissedDiffs(escrowID string, source diffSource, diffs DiffJournal) {
 	if n.service == nil {
 		return
 	}
-	watermark, restored := n.service.Book.TakeRestoredWatermark(escrowID)
-	if !restored {
+	watermark, pending := n.service.Book.TakeReplayWatermark(escrowID)
+	if !pending {
 		return
 	}
-	// A shutdown that abandoned work closes the journal while that work still composes diffs, so the last run's ledger never took them.
-	// Every service diff it dropped lies above the watermark it saved; the replay hands over those still retained, up to the first the observer saw.
-	retained := source.Diffs()
-	seen, firstObserved := first.seen.Load(), first.nonce.Load()
-	for index := range retained {
-		diff := retained[index]
-		if diff.Nonce > watermark && (!seen || diff.Nonce < firstObserved) && !startsInference(diff) {
+	missed, err := source.DiffsAbove(watermark)
+	if err != nil {
+		n.service.Book.RestoreReplayWatermark(escrowID, watermark)
+		logging.Warn("the diffs composed before the first watch could not be read", logkey.Escrow, escrowID, logkey.AboveNonce, watermark, "error", err)
+		return
+	}
+	seen, firstObserved := false, uint64(0)
+	if cursor, ok := n.replayCursor.Load(escrowID); ok {
+		first := cursor.(*firstObservedDiff)
+		seen, firstObserved = first.seen.Load(), first.nonce.Load()
+	}
+	for index := range missed {
+		diff := missed[index]
+		if (!seen || diff.Nonce < firstObserved) && !startsInference(diff) {
 			diffs.DiffComposed(escrowID, &diff)
 		}
 	}
@@ -206,6 +219,7 @@ func (n *Recorder) EscrowRetiring(escrowID string, session registry.EscrowSessio
 
 func (n *Recorder) forgetEscrow(escrowID string) {
 	n.observing.Delete(escrowID)
+	n.replayCursor.Delete(escrowID)
 	n.readingLock <- struct{}{}
 	defer func() { <-n.readingLock }()
 	delete(n.timedOutAtSeal, escrowID)

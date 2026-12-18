@@ -1,12 +1,81 @@
 package devshard
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestCanonicalPromptShapeLimits(t *testing.T) {
+	nested := func(depth int) []byte {
+		return []byte(strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth))
+	}
+	composites := func(count int) []byte {
+		return []byte("[" + strings.Repeat("{},", count-2) + "{}]")
+	}
+	for _, data := range [][]byte{nested(maxPromptDepth), composites(maxPromptContainers)} {
+		_, err := CanonicalPromptHash(data)
+		require.NoError(t, err)
+	}
+	for _, data := range [][]byte{nested(maxPromptDepth + 1), composites(maxPromptContainers + 1)} {
+		_, err := CanonicalPromptHash(data)
+		require.ErrorIs(t, err, ErrPromptShape)
+		_, err = CanonicalizeJSON(data)
+		require.ErrorIs(t, err, ErrPromptShape)
+		_, err = InspectPromptCommitment(data, false)
+		require.NoError(t, err)
+	}
+}
+
+func TestCanonicalPromptLegacyParity(t *testing.T) {
+	inputs := [][]byte{
+		[]byte(`{"z":{"b":1,"a":-0},"a":[1e21,1e-8,9007199254740993,true,null],"\u0061":[1e-7,"<&\u2028\ud800"]}`),
+		[]byte(`[{}, [], {"<":"\/"}]`),
+		[]byte(`"root"`),
+		[]byte{'"', 255, '"'},
+	}
+	for _, data := range inputs {
+		var legacy any
+		require.NoError(t, json.Unmarshal(data, &legacy))
+		var out bytes.Buffer
+		encoder := json.NewEncoder(&out)
+		encoder.SetEscapeHTML(false)
+		require.NoError(t, encoder.Encode(legacy))
+		expected := bytes.TrimSuffix(out.Bytes(), []byte{'\n'})
+		canonical, err := CanonicalizeJSON(data)
+		require.NoError(t, err)
+		require.Equal(t, expected, canonical)
+		hash, err := CanonicalPromptHash(data)
+		require.NoError(t, err)
+		expectedHash := sha256.Sum256(expected)
+		require.Equal(t, expectedHash[:], hash)
+	}
+	for _, data := range []string{`{"x":1e999,"x":1}`, `[1,]`, `{} {}`, `{"a":1,}`} {
+		_, err := CanonicalizeJSON([]byte(data))
+		require.Error(t, err)
+	}
+}
+
+func TestInspectPromptCommitmentTokenLimit(t *testing.T) {
+	for _, tt := range []struct {
+		prompt string
+		want   uint64
+	}{
+		{`{"max_tokens":3.9,"max_completion_tokens":5}`, 3},
+		{`{"max_tokens":3,"max_tokens":null,"max_completion_tokens":5}`, 5},
+		{`{"MAX_TOKENS":3,"max_completion_tokens":5}`, 5},
+	} {
+		got, err := InspectPromptCommitment([]byte(tt.prompt), true)
+		require.NoError(t, err)
+		require.True(t, got.HasRequestShape)
+		require.NotNil(t, got.TokenLimit)
+		require.Equal(t, tt.want, *got.TokenLimit)
+	}
+}
 
 func TestCanonicalizeJSON_SortsKeys(t *testing.T) {
 	// Keys in different order must produce identical output.

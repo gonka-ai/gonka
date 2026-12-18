@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -310,5 +312,73 @@ func TestAStoredBlockForAModelLeftOutOfRotationBootsButIsRefusedOnWrite(t *testi
 	clean, err := Build(env.Values{}, cleanOverrides)
 	if err != nil || clean.CheckStoredModels() != nil {
 		t.Errorf("Build() with no stale block = %v, CheckStoredModels = %v, want nil", err, clean.CheckStoredModels())
+	}
+}
+
+// Test flow:
+//  1. Table-driven: each case gives model-a plain and PoC per-weight token budgets in the environment's models setting, the admin overrides, or both, and may move the network input budget through the environment.
+//  2. Build with the cases and resolve model-a's configuration once every layer is merged.
+//  3. Assert the model's plain budget is the last value set, and its PoC budget is the explicit PoC value set in any layer, else the final plain value when any layer set one, else the network PoC value.
+//  4. Assert the network PoC budget follows the environment alone and never the model.
+func TestAModelsPoCBudgetIsDerivedOnceAfterEveryLayerIsMerged(t *testing.T) {
+	defaults := Defaults().Limits.Concurrency
+	const movedNetworkInput = 750_000
+	testCases := []struct {
+		name          string
+		environment   string
+		admin         string
+		networkInput  *float64
+		wantInput     float64
+		wantOutput    float64
+		wantPoCInput  float64
+		wantPoCOutput float64
+	}{
+		{name: "neither set keeps the defaults", environment: `{}`, wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: defaults.PoCBudget.InputTokensPer10000Weight, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "a plain budget alone carries over to PoC", environment: `{"input_tokens_per_10000_weight":250000,"output_tokens_per_10000_weight":32768}`, wantInput: 250_000, wantOutput: 32_768, wantPoCInput: 250_000, wantPoCOutput: 32_768},
+		{name: "an explicit PoC budget wins", environment: `{"input_tokens_per_10000_weight":250000,"poc_input_tokens_per_10000_weight":500000,"output_tokens_per_10000_weight":32768,"poc_output_tokens_per_10000_weight":65536}`, wantInput: 250_000, wantOutput: 32_768, wantPoCInput: 500_000, wantPoCOutput: 65_536},
+		{name: "the two sides follow independently", environment: `{"output_tokens_per_10000_weight":32768,"poc_input_tokens_per_10000_weight":500000}`, wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: 32_768, wantPoCInput: 500_000, wantPoCOutput: 32_768},
+		{name: "an input-only plain budget leaves the output side alone", environment: `{"input_tokens_per_10000_weight":250000}`, wantInput: 250_000, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: 250_000, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "an output-only plain budget leaves the input side alone", environment: `{"output_tokens_per_10000_weight":32768}`, wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: 32_768, wantPoCInput: defaults.PoCBudget.InputTokensPer10000Weight, wantPoCOutput: 32_768},
+		{name: "an input-only PoC budget leaves the plain budgets alone", environment: `{"poc_input_tokens_per_10000_weight":500000}`, wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: 500_000, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "an output-only PoC budget leaves the plain budgets alone", environment: `{"poc_output_tokens_per_10000_weight":65536}`, wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: defaults.PoCBudget.InputTokensPer10000Weight, wantPoCOutput: 65_536},
+		{name: "an explicit PoC budget of the environment survives a later plain budget of the admin", environment: `{"input_tokens_per_10000_weight":250000,"poc_input_tokens_per_10000_weight":500000,"output_tokens_per_10000_weight":32768,"poc_output_tokens_per_10000_weight":65536}`, admin: `{"input_tokens_per_10000_weight":300000,"output_tokens_per_10000_weight":40960}`, wantInput: 300_000, wantOutput: 40_960, wantPoCInput: 500_000, wantPoCOutput: 65_536},
+		{name: "a plain budget of the admin carries over a plain budget of the environment", environment: `{"input_tokens_per_10000_weight":250000,"output_tokens_per_10000_weight":32768}`, admin: `{"input_tokens_per_10000_weight":300000,"output_tokens_per_10000_weight":40960}`, wantInput: 300_000, wantOutput: 40_960, wantPoCInput: 300_000, wantPoCOutput: 40_960},
+		{name: "an explicit PoC budget of the admin wins over a plain budget of the environment", environment: `{"input_tokens_per_10000_weight":250000}`, admin: `{"poc_input_tokens_per_10000_weight":500000}`, wantInput: 250_000, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: 500_000, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "a plain budget set to the code default still carries over after the environment moved the network", environment: fmt.Sprintf(`{"input_tokens_per_10000_weight":%v}`, defaults.Budget.InputTokensPer10000Weight), networkInput: float64Pointer(movedNetworkInput), wantInput: defaults.Budget.InputTokensPer10000Weight, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: defaults.Budget.InputTokensPer10000Weight, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+		{name: "a model with no budget inherits the network PoC budget the environment moved", environment: `{}`, networkInput: float64Pointer(movedNetworkInput), wantInput: movedNetworkInput, wantOutput: defaults.Budget.OutputTokensPer10000Weight, wantPoCInput: movedNetworkInput, wantPoCOutput: defaults.PoCBudget.OutputTokensPer10000Weight},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			environment := `{"model-a":` + testCase.environment + `}`
+			var admin ModelSettings
+			if testCase.admin != "" {
+				if err := json.Unmarshal([]byte(testCase.admin), &admin); err != nil {
+					t.Fatalf("admin settings %q: %v", testCase.admin, err)
+				}
+			}
+			rotation := rotationOfTwoModels
+			overrides := Overrides{Models: map[string]ModelSettings{"model-a": admin}}
+			overrides.RotationModelsJSON = &rotation
+
+			built, err := Build(env.Values{ModelsJSON: &environment, Tunables: env.Tunables{InputTokensPer10000Weight: testCase.networkInput}}, overrides)
+
+			if err != nil {
+				t.Fatalf("Build() = %v", err)
+			}
+			limits := built.For("model-a").Limits.Concurrency
+			if limits.Budget.InputTokensPer10000Weight != testCase.wantInput || limits.Budget.OutputTokensPer10000Weight != testCase.wantOutput {
+				t.Fatalf("model-a plain budget = %+v, want input %v and output %v", limits.Budget, testCase.wantInput, testCase.wantOutput)
+			}
+			if limits.PoCBudget.InputTokensPer10000Weight != testCase.wantPoCInput || limits.PoCBudget.OutputTokensPer10000Weight != testCase.wantPoCOutput {
+				t.Fatalf("model-a PoC budget = %+v, want input %v and output %v", limits.PoCBudget, testCase.wantPoCInput, testCase.wantPoCOutput)
+			}
+			wantNetworkPoC := defaults.PoCBudget
+			if testCase.networkInput != nil {
+				wantNetworkPoC.InputTokensPer10000Weight = *testCase.networkInput
+			}
+			if built.Limits.Concurrency.PoCBudget != wantNetworkPoC {
+				t.Fatalf("network PoC budget = %+v, want %+v", built.Limits.Concurrency.PoCBudget, wantNetworkPoC)
+			}
+		})
 	}
 }

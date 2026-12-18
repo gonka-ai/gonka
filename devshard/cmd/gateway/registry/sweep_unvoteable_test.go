@@ -13,7 +13,6 @@ import (
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/stub"
-	"devshard/types"
 	"devshard/user"
 )
 
@@ -57,43 +56,6 @@ func newUnvoteableEscrow(t *testing.T) longResponseEscrow {
 	require.NoError(t, escrow.registry.Add(context.Background(), longResponseEscrowID, "llama"))
 	escrow.registry.ShareChainMaxNonce(1_700)
 	return escrow
-}
-
-// Test flow:
-//  1. Publish a real escrow of four slots where one validator holds two, so its nonces cannot reach the vote threshold, and start inferences past their deadline until at least two nonces of each kind exist.
-//  2. Sweep with a budget of 8 and assert only the nonces other validators execute were voted, applied and timed out.
-//  3. Sweep again and assert the unvoteable nonces were not voted, so they no longer take the budget, and are still started.
-func TestTheSweepNeverVotesANonceNoRoundCanApply(t *testing.T) {
-	escrow := newUnvoteableEscrow(t)
-	voteable, unvoteable := startMixedNonces(t, escrow)
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-
-	require.Equal(t, [3]int{len(voteable), len(voteable), 0}, [3]int{due, applied, failed})
-	for _, nonce := range voteable {
-		record, _ := escrow.machine.GetInference(nonce)
-		require.Equal(t, types.StatusTimedOut, record.Status, "voteable nonce %d", nonce)
-	}
-	for _, nonce := range unvoteable {
-		record, _ := escrow.machine.GetInference(nonce)
-		require.Equal(t, types.StatusStarted, record.Status, "unvoteable nonce %d", nonce)
-	}
-	due, applied, failed = escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-	require.Equal(t, [3]int{0, 0, 0}, [3]int{due, applied, failed})
-}
-
-// Test flow:
-//  1. Publish the four-slot escrow where one validator holds two slots, and start inferences past their deadline until at least two nonces of each kind exist.
-//  2. Sweep before finalizing with a budget of 8 and no race grace.
-//  3. Assert only the voteable nonces were voted and applied, and the unvoteable ones counted neither as due nor as failed, so finalize does not wait on votes that cannot pass.
-func TestTheSweepBeforeFinalizeSkipsANonceNoRoundCanApply(t *testing.T) {
-	escrow := newUnvoteableEscrow(t)
-	voteable, _ := startMixedNonces(t, escrow)
-
-	due, applied, failed, err := escrow.registry.SweepBeforeFinalize(context.Background(), longResponseEscrowID, 8)
-
-	require.NoError(t, err)
-	require.Equal(t, [3]int{len(voteable), len(voteable), 0}, [3]int{due, applied, failed})
 }
 
 const (

@@ -14,6 +14,7 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
+	"devshard/cmd/gateway/timeouts"
 	"devshard/cmd/gateway/warmup"
 	"devshard/transport"
 	"devshard/user"
@@ -37,7 +38,8 @@ type routingDeps struct {
 	Ledger       *nonces.Recorder
 	Journal      *journal.Journal
 	Shadow       *shadow.Runner
-	Timeouts     timeoutSink
+	Schedule     *timeouts.Schedule
+	DriveEvery   time.Duration
 	Now          func() time.Time
 }
 
@@ -59,10 +61,11 @@ func newRouting(deps routingDeps) (*registry.Registry, *scheduler.Scheduler, *wa
 		Closing:          deps.Ledger.EscrowClosing,
 		Rehydrated:       deps.Ledger.EscrowRehydrated,
 		ServedBindings:   servedBindingStrikes(deps.Hosts, deps.Journal, deps.Served, deps.Finishes),
-		SweptVotes:       sweptTimeouts(deps.Timeouts),
 		PeerRPC:          deps.PeerRPC,
 		Completions:      deps.Completions,
 		Now:              deps.Now,
+		Timeouts:         deps.Schedule,
+		DriveEvery:       deps.DriveEvery,
 	}
 	prober := warmup.New(deps.Config, deps.Ledger.Book(), deps.Snapshots, deps.Now)
 	listeners := escrowPublications{deps.Ledger}

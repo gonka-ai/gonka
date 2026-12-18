@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"devshard/cmd/gateway/engine"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
@@ -80,9 +79,17 @@ func publishVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClie
 
 func newVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient, hostOptions ...host.HostOption) longResponseEscrow {
 	t.Helper()
+	return buildVotingEscrow(t, client, nil, hostOptions...)
+}
+
+func buildVotingEscrow(t *testing.T, client func(acceptingVoter) user.HostClient, configure func(*types.SessionConfig), hostOptions ...host.HostOption) longResponseEscrow {
+	t.Helper()
 	signers := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	group := testutil.MakeGroup(signers)
 	config := testutil.DefaultConfig(len(group))
+	if configure != nil {
+		configure(&config)
+	}
 	creator := testutil.MustGenerateKey(t)
 	verifier := signing.NewSecp256k1Verifier()
 	rig := newFloorRig(len(signers), floorStartHeight)
@@ -117,6 +124,16 @@ func startedTwoHoursAgo(t *testing.T, escrow longResponseEscrow) uint64 {
 func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
 	t.Helper()
 	baseHeight, _, _ := escrow.machine.HeightSyncFloorAsOf(escrow.machine.LatestNonce() + 1)
+	nonce := confirmOnTheCurrentFloor(t, escrow, confirmedAt, delivered)
+	if age := time.Now().Unix() - confirmedAt; age > 0 {
+		raiseFloor(t, escrow, baseHeight+uint64(age))
+	}
+	return nonce
+}
+
+// confirmOnTheCurrentFloor confirms a nonce with the given wall time and leaves the floor where it is.
+func confirmOnTheCurrentFloor(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
+	t.Helper()
 	prepared, err := escrow.session.PrepareInferenceFn(func(user.HostBinding) (user.InferenceParams, bool, context.Context, error) {
 		return user.InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}, false, nil, nil
 	})
@@ -128,74 +145,12 @@ func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int
 	nonce := prepared.Nonce()
 	record, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
-	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{0xaa}}
+	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{0xaa}, TimeMs: int64(record.StartedAtHeight) * testutil.HeightClockBlockMs, StartedAt: record.StartedAt, ConfirmedAt: confirmedAt}
 	signature := testutil.SignExecutorReceipt(t, escrow.signers[record.ExecutorSlot], longResponseEscrowID, nonce, record.PromptHash, record.Model, record.InputLength, record.MaxTokens, stamp)
-	require.NoError(t, escrow.session.ProcessResponse(prepared.HostIdx(), &host.HostResponse{Nonce: nonce, Receipt: signature, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash}, nonce))
+	require.NoError(t, escrow.session.ProcessResponse(prepared.HostIdx(), &host.HostResponse{Nonce: nonce, Receipt: signature, ConfirmedAt: confirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs}, nonce))
 	require.NoError(t, escrow.session.SendPendingDiff(context.Background()))
-	if age := time.Now().Unix() - confirmedAt; age > 0 {
-		raiseFloor(t, escrow, baseHeight+uint64(age))
-	}
 	started, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
-	require.Equal(t, types.StatusStarted, started.Status, "the fixture must leave the nonce started with its reserve held")
+	require.Contains(t, []types.InferenceStatus{types.StatusStarted, types.StatusTimedOut}, started.Status, "the fixture must confirm the nonce; a schedule may already have posted its due vote")
 	return nonce
-}
-
-// Test flow:
-//  1. Publish a real escrow session whose three hosts sign accepting timeout votes, and start one inference whose executor confirmed it two hours ago and never finished; share the chain's max_nonce.
-//  2. Judge that attempt as a race would: it streamed content for 281 seconds, stalled and never finished; assert the race plans a vote for it.
-//  3. Assert the nonce still holds its whole reservation.
-//  4. Run the registry's execution-timeout sweep, as the backstop for a vote the race failed to land; assert it finds the nonce due and applies the vote.
-//  5. Assert the record timed out and its reservation is back in the balance.
-func TestALongResponseWithoutAFinishIsVotedByTheRaceAndBackstoppedByTheSweep(t *testing.T) {
-	escrow := publishLongResponseEscrow(t)
-	escrow.registry.ShareChainMaxNonce(1_700)
-	nonce := startedTwoHoursAgo(t, escrow)
-	sentAt := time.Now().Add(-10 * time.Minute)
-	outcome := engine.RaceOutcome{
-		EscrowID: longResponseEscrowID,
-		Model:    "llama",
-		Attempts: []engine.AttemptOutcome{{
-			Nonce:         nonce,
-			StartedAt:     sentAt,
-			SendTime:      sentAt,
-			Completed:     sentAt.Add(281 * time.Second),
-			ContentSource: "delta.content",
-			Terminal:      engine.TerminalStalled,
-		}},
-	}
-
-	plan := outcome.TimeoutPlan()
-	require.Len(t, plan, 1)
-	require.True(t, plan[0].Post, "the race must vote on a long response that never finished")
-	record, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	balanceWhileHeld := escrow.machine.Balance()
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-
-	require.Equal(t, [3]int{1, 1, 0}, [3]int{due, applied, failed})
-	swept, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	require.Equal(t, types.StatusTimedOut, swept.Status)
-	require.Equal(t, balanceWhileHeld+record.ReservedCost, escrow.machine.Balance(), "the timed-out reservation must return to the balance")
-}
-
-// Test flow:
-//  1. Publish a real escrow session with one inference started two hours ago and never finished, and share the chain's max_nonce.
-//  2. Take the escrow's finalize lock, as a running Finalize does, and run the registry's execution-timeout sweep.
-//  3. Assert the sweep left the escrow alone: nothing due, and the record still started with its reserve held.
-func TestTheSweepLeavesAnEscrowAloneWhileItFinalizes(t *testing.T) {
-	escrow := publishLongResponseEscrow(t)
-	escrow.registry.ShareChainMaxNonce(1_700)
-	nonce := startedTwoHoursAgo(t, escrow)
-	escrow.handle.finalizing.Lock()
-	defer escrow.handle.finalizing.Unlock()
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), 0, 8)
-
-	require.Equal(t, [3]int{0, 0, 0}, [3]int{due, applied, failed})
-	record, tracked := escrow.machine.GetInference(nonce)
-	require.True(t, tracked)
-	require.Equal(t, types.StatusStarted, record.Status)
 }

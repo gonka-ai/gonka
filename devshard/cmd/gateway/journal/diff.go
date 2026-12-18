@@ -2,6 +2,7 @@ package journal
 
 import (
 	"devshard/cmd/gateway/accounting"
+	"devshard/cmd/gateway/engine"
 	"devshard/types"
 )
 
@@ -48,7 +49,7 @@ func diffFacts(diff *types.Diff) []DiffFact {
 				facts = append(facts, DiffFact{Kind: DiffFactInvalidVerdict, Nonce: validation.InferenceId, ValidatorSlot: validation.ValidatorSlot})
 			}
 		case timeout != nil:
-			facts = append(facts, DiffFact{Kind: DiffFactAppliedTimeout, Nonce: timeout.InferenceId})
+			facts = append(facts, DiffFact{Kind: DiffFactAppliedTimeout, Nonce: timeout.InferenceId, TimeoutKind: timeoutKindOf(timeout.Reason)})
 		}
 	}
 	if !startsInference {
@@ -81,4 +82,14 @@ func servicePurpose(diff *types.Diff) accounting.ServicePurpose {
 	default:
 		return accounting.ServiceFlush
 	}
+}
+
+func timeoutKindOf(reason types.TimeoutReason) engine.TimeoutKind {
+	switch reason {
+	case types.TimeoutReason_TIMEOUT_REASON_REFUSED:
+		return engine.TimeoutKindRefused
+	case types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
+		return engine.TimeoutKindExecution
+	}
+	return engine.TimeoutKindUnset
 }

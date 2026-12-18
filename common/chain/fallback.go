@@ -7,11 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
+	jsonrpcclient "github.com/cometbft/cometbft/rpc/jsonrpc/client"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -287,13 +290,19 @@ func isTransportDown(err error) bool {
 // with Unimplemented while module queries kept working. Serving them from
 // CometBFT's own /status, /block and /validators endpoints would close that gap
 // if such a node ever needs supporting.
-func newRPCQueryConn(rpcURL string) (grpc.ClientConnInterface, error) {
+//
+// The returned http.Client is the connection pool the caller releases with CloseIdleConnections.
+func newRPCQueryConn(rpcURL string) (grpc.ClientConnInterface, *http.Client, error) {
 	if strings.TrimSpace(rpcURL) == "" {
-		return nil, fmt.Errorf("chain: comet rpc url is required for query fallback")
+		return nil, nil, fmt.Errorf("chain: comet rpc url is required for query fallback")
 	}
-	node, err := client.NewClientFromNode(rpcURL)
+	httpClient, err := jsonrpcclient.DefaultHTTPClient(rpcURL)
 	if err != nil {
-		return nil, fmt.Errorf("chain: comet rpc client %s: %w", rpcURL, err)
+		return nil, nil, fmt.Errorf("chain: comet rpc client %s: %w", rpcURL, err)
+	}
+	node, err := rpchttp.NewWithClient(rpcURL, "/websocket", httpClient)
+	if err != nil {
+		return nil, nil, fmt.Errorf("chain: comet rpc client %s: %w", rpcURL, err)
 	}
 
 	registry := codectypes.NewInterfaceRegistry()
@@ -309,5 +318,5 @@ func newRPCQueryConn(rpcURL string) (grpc.ClientConnInterface, error) {
 		WithCodec(codec.NewProtoCodec(registry)).
 		WithInterfaceRegistry(registry)
 
-	return observability.NewObservedConnWithTransport(rpcCtx, observability.TransportCometRPC), nil
+	return observability.NewObservedConnWithTransport(rpcCtx, observability.TransportCometRPC), httpClient, nil
 }

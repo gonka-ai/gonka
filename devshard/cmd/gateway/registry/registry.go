@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/scheduler"
-	"devshard/transport"
+	"devshard/cmd/gateway/timeouts"
 	"devshard/user"
 )
 
@@ -35,18 +35,18 @@ type Deps struct {
 	Closing          escrowObserver
 	Rehydrated       escrowObserver
 	ServedBindings   servedBindingObserver
-	SweptVotes       sweptVoteObserver
 	PeerRPC          peerRPCAdoption
 	Completions      user.InferenceCompletionStore
 	Now              func() time.Time
+	// Timeouts is the process schedule. Votes post through it.
+	Timeouts   *timeouts.Schedule
+	DriveEvery time.Duration
 }
 
 type peerRPCAdoption interface {
 	BindEscrowHosts(escrowID string, peers []string)
 	ReleaseEscrow(escrowID string)
 }
-
-type sweptVoteObserver func(escrowID, model, participant string, vote SweptVote)
 
 type servedBindingObserver func(escrowID, model, participant string, nonce uint64, verdict user.ServedBinding)
 
@@ -65,10 +65,13 @@ type Registry struct {
 	closingObserver  escrowObserver
 	rehydrated       escrowObserver
 	servedBindings   servedBindingObserver
-	sweptVotes       sweptVoteObserver
 	peerRPC          peerRPCAdoption
 	completions      user.InferenceCompletionStore
 	now              func() time.Time
+	schedule         *timeouts.Schedule
+	driveEvery       time.Duration
+	timeoutSink      user.TimeoutSink
+	ephemeral        map[string]EscrowSession
 
 	live          atomic.Pointer[liveSet]
 	drainingView  atomic.Pointer[[]*escrowEntry]
@@ -80,13 +83,11 @@ type Registry struct {
 
 	closing sync.WaitGroup
 
-	// sweepCursor rotates where the timeout sweep starts, so one escrow's backlog cannot hold the budget.
-	sweepCursor atomic.Uint64
-
-	mu       sync.Mutex
-	draining map[*escrowEntry]struct{}
-	listings map[*Listing]struct{}
-	closed   bool
+	mu         sync.Mutex
+	draining   map[*escrowEntry]struct{}
+	listings   map[*Listing]struct{}
+	closed     bool
+	voteReport func(VoteProgress)
 }
 
 func New(deps Deps) *Registry {
@@ -104,16 +105,27 @@ func New(deps Deps) *Registry {
 		closingObserver:  deps.Closing,
 		rehydrated:       deps.Rehydrated,
 		servedBindings:   deps.ServedBindings,
-		sweptVotes:       deps.SweptVotes,
 		peerRPC:          deps.PeerRPC,
 		completions:      deps.Completions,
 		now:              deps.Now,
+		schedule:         deps.Timeouts,
+		driveEvery:       deps.DriveEvery,
 		draining:         map[*escrowEntry]struct{}{},
 		listings:         map[*Listing]struct{}{},
+		ephemeral:        map[string]EscrowSession{},
+	}
+	if deps.Timeouts != nil {
+		registry.timeoutSink = &timeoutLane{schedule: deps.Timeouts, registry: registry}
 	}
 	registry.live.Store(emptyLiveSet())
 	return registry
 }
+
+// Schedule is the process timeout schedule. Nil posts no timeout votes.
+func (r *Registry) Schedule() *timeouts.Schedule { return r.schedule }
+
+// SchedulesTimeouts reports that execution votes are posted by the schedule.
+func (r *Registry) SchedulesTimeouts() bool { return r.schedule != nil }
 
 // Add publishes one escrow for routing and releases an unpublished session without flushing. See routing.md, "The escrow registry".
 func (r *Registry) Add(ctx context.Context, escrowID, model string) error {
@@ -209,7 +221,13 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	r.observeServedBindings(session, escrowID, model)
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var published bool
+	defer func() {
+		r.mu.Unlock()
+		if published {
+			r.ensureTimeoutHold(escrowID)
+		}
+	}()
 	if r.closed {
 		return errors.Join(ErrClosed, session.Close())
 	}
@@ -220,15 +238,16 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	if listing.retiredLocked(escrowID) {
 		return session.Close()
 	}
-	published := r.live.Load()
-	if _, alreadyLive := published.byID[escrowID]; alreadyLive {
+	live := r.live.Load()
+	if _, alreadyLive := live.byID[escrowID]; alreadyLive {
 		return session.Close()
 	}
 	entry := newEscrowEntry(escrowID, model, r.sessions.Add(1), r.withChainMaxNonceLocked(session), r.now)
 	entry.isReserve.Store(flags.isReserve)
 	entry.hold = r.holdFor(entry)
 	entry.rescueHold = r.escalationHoldFor(entry)
-	r.live.Store(published.with(entry))
+	r.live.Store(live.with(entry))
+	published = true
 	r.pushMembershipLocked()
 	if r.publications != nil {
 		r.publications.EscrowPublished(escrowID, model)
@@ -468,29 +487,4 @@ func sortedKeys[K cmp.Ordered, V any](entries map[K]V) []K {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-func (r *Registry) observeServedBindings(session EscrowSession, escrowID, model string) {
-	served := session.UserSession()
-	if r.servedBindings == nil || served == nil {
-		return
-	}
-	observe := r.servedBindings
-	served.SetServedBindingHandler(func(nonce uint64, _ int, participant string, verdict user.ServedBinding) {
-		observe(escrowID, model, participant, nonce, verdict)
-	})
-}
-
-func (r *Registry) bindPeerRPC(escrowID string, session EscrowSession) {
-	if r.peerRPC == nil {
-		return
-	}
-	dials := session.HostDials()
-	peers := make([]string, 0, len(dials))
-	for _, dial := range dials {
-		if peer := transport.PeerChildID(dial.ParticipantKey, dial.RoutePrefix); peer != "" {
-			peers = append(peers, peer)
-		}
-	}
-	r.peerRPC.BindEscrowHosts(escrowID, peers)
 }

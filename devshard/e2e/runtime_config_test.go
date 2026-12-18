@@ -23,7 +23,16 @@ const (
 //  3. Read the escrow's debug state and assert it identifies the seeded escrow, active, with a balance no higher than the seeded amount less the create fee.
 //  4. Assert every deliberately non-default escrow configuration field is applied from mock-chain.
 func TestE2E_ChainBackedRuntimeConfigStatus(t *testing.T) {
-	env, client := startGatewayEnv(t, e2eEnvOptions{})
+	for _, header := range []bool{false, true} {
+		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
+			runChainBackedRuntimeConfigStatus(t, header)
+		})
+	}
+}
+
+func runChainBackedRuntimeConfigStatus(t *testing.T, header bool) {
+	env, client := startGatewayEnv(t, withHeightsyncTimeoutClock(e2eEnvOptions{}, header))
+	requireHostTimeoutClock(t, client, env, header)
 
 	var status map[string]any
 	require.Eventually(t, func() bool {
@@ -44,6 +53,8 @@ func TestE2E_ChainBackedRuntimeConfigStatus(t *testing.T) {
 
 	config, ok := state["config"].(map[string]any)
 	require.True(t, ok, "debug state config should be an object")
+	require.Equal(t, header, config["HeightsyncTimeoutClock"] == true,
+		"the escrow timeout clock should match the stand")
 	for field, want := range map[string]uint64{
 		"TokenPrice":                7,
 		"CreateDevshardFee":         seededCreateDevshardFee,

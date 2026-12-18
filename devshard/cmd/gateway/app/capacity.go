@@ -17,16 +17,18 @@ type modelCapacity struct {
 func (m modelCapacity) ForModel(model string) limits.ModelCapacity {
 	weights := m.ModelWeights(model)
 	concurrency := m.config.Load().For(model).Limits.Concurrency
-	perWeight := concurrency.RequestsPer10000Weight
+	budget := concurrency.Budget
 	if m.snapshots.Snapshot().RequestsBlocked {
-		perWeight = concurrency.PoCRequestsPer10000Weight
+		budget = concurrency.PoCBudget
 	}
+	room := m.participants.ModelRoom(model)
 	return limits.ModelCapacity{
-		ScaleFactor:                 weights.ScaleFactor,
-		CurrentWeight:               weights.CurrentWeight,
-		BaselineWeight:              weights.BaselineWeight,
-		MaxConcurrentPer10000Weight: perWeight,
-		HostWindowRequests:          m.participants.ModelConcurrency(model),
+		ScaleFactor:                weights.ScaleFactor,
+		CurrentWeight:              weights.CurrentWeight,
+		BaselineWeight:             weights.BaselineWeight,
+		InputTokensPer10000Weight:  budget.InputTokensPer10000Weight,
+		OutputTokensPer10000Weight: budget.OutputTokensPer10000Weight,
+		HostRoom:                   room,
 	}
 }
 

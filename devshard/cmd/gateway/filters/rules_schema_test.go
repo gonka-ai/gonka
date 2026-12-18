@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func mustMarshalJSON(t *testing.T, v any) string {
+func mustMarshalJSON(t testing.TB, v any) string {
 	t.Helper()
 	raw, err := json.Marshal(v)
 	if err != nil {

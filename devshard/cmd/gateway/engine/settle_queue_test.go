@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/timeouts"
+	"devshard/types"
 )
 
 // queueHarness fires the queue's timers on command, so nothing in a test waits on the wall clock.
@@ -179,13 +181,39 @@ func TestTheLimitBoundsTheVotesInFlight(t *testing.T) {
 
 // duePoster answers that every vote may be posted at once, so a test measures the queue and not a deadline.
 type duePoster struct {
-	mu    sync.Mutex
-	posts []uint64
+	schedule *timeouts.Schedule
+	mu       sync.Mutex
+	posts    []uint64
 }
 
 func (p *duePoster) VoteDeadline(uint64, time.Time) time.Time { return time.Time{} }
 
 func (p *duePoster) Voteable(uint64) bool { return true }
+
+func (p *duePoster) VoteKind(step TimeoutStep) ScheduledVote {
+	if step.Post && step.Kind == SettleByVote && step.Event.Kind == TimeoutKindRefused {
+		return ScheduleRefusal
+	}
+	return ScheduleMiss
+}
+
+func (p *duePoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay func()) bool {
+	if p.schedule == nil {
+		return false
+	}
+	return p.schedule.Register(timeouts.Action{
+		EscrowID: step.Event.EscrowID,
+		Nonce:    step.Nonce,
+		Kind:     types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Run: func(ctx context.Context) timeouts.Result {
+			_, _ = p.SettleTimeout(ctx, step)
+			call(pay)
+			return timeouts.Result{Outcome: timeouts.Done}
+		},
+		Tried:   func() { call(tried) },
+		Settled: func() { call(release) },
+	})
+}
 
 func (p *duePoster) SettleTimeout(_ context.Context, step TimeoutStep) (TimeoutVote, error) {
 	p.mu.Lock()
@@ -205,11 +233,14 @@ func (p *duePoster) posted() int {
 //  2. Settle six races with unsettled attempts, each owing a timeout vote, then stop the engine.
 //  3. Assert every one of the six votes reached the poster and the queue owes nothing once stopped.
 func TestNoVoteIsLostWhenRacesOweMoreThanTheLimit(t *testing.T) {
-	poster := &duePoster{}
+	schedule := timeouts.New(timeouts.Config{Limit: func() int { return 1 }})
+	schedule.Open("escrow-1", timeouts.Lane{})
+	poster := &duePoster{schedule: schedule}
 	settings := engineSettings(EscalationPolicy{}, config.Modes{})
 	settings.Engine.MaxConcurrentTimeoutVotes = 1
 	deps := completeEngineDeps(t)
 	deps.Config = config.NewHolder(settings)
+	deps.Schedule = schedule
 	deps.Timeouts = func(string, any) (TimeoutPoster, bool) { return poster, true }
 	races, err := NewEngine(deps)
 	require.NoError(t, err)

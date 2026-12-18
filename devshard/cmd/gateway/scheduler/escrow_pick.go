@@ -216,9 +216,18 @@ func (tier *scoreTier) offer(index int, rank pickRank) {
 
 // rankCandidates scores one tier, regulars or reserves, and counts the ones it passed over for their hosts. See routing.md, "A reserve escrow".
 func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, reserveTier bool) rankedPick {
-	residue, funded, thin := newScoreTier(), newScoreTier(), newScoreTier()
-	reaching, reachingThin := newReachTier(), newReachTier()
+	residue, funded, thin, unopened := newScoreTier(), newScoreTier(), newScoreTier(), newScoreTier()
+	reaching, reachingThin, reachingUnopened, reachingUnopenedThin := newReachTier(), newReachTier(), newReachTier(), newReachTier()
 	result := rankedPick{picked: -1}
+	var closedFound targetFound
+	// A closed escrow's result is merged into the pick's only when the pick falls to the closed tiers. See routing.md, "Picking an escrow".
+	recordFound := func(found targetFound, floorOpen bool) {
+		if floorOpen {
+			result.target = max(result.target, found)
+		} else {
+			closedFound = max(closedFound, found)
+		}
+	}
 	for index, candidate := range candidates {
 		if candidate.IsReserve != reserveTier {
 			continue
@@ -252,6 +261,7 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 			result.passedOverForHosts++
 			continue
 		}
+		floorOpen := chatFloorOpen(candidate)
 		gates := s.escrowGates(candidate, ranking.fleet)
 		forecast := expectedBurns(candidate, gates, ranking.queued, ranking.ahead[index], ranking.limits.consecutive)
 		if ranking.limits.refuses(ranking.profile.Burns, forecast) {
@@ -259,7 +269,7 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 			result.pastBurnCap = true
 			if ranking.targeted != nil {
 				_, found := stepsToTarget(candidate, gates, ranking, index)
-				result.target = max(result.target, min(found, targetOverBurnCap))
+				recordFound(min(found, targetOverBurnCap), floorOpen)
 			}
 			continue
 		}
@@ -269,9 +279,13 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 		}
 		if ranking.targeted != nil {
 			steps, found := stepsToTarget(candidate, gates, ranking, index)
-			result.target = max(result.target, found)
+			recordFound(found, floorOpen)
 			switch {
 			case found != targetReached:
+			case !floorOpen && !reserveTier && !affordsAttempts(candidate, ranking.request, ranking.attempts):
+				reachingUnopenedThin.offer(index, steps, rank)
+			case !floorOpen:
+				reachingUnopened.offer(index, steps, rank)
 			case !reserveTier && !affordsAttempts(candidate, ranking.request, ranking.attempts):
 				reachingThin.offer(index, steps, rank)
 			default:
@@ -279,6 +293,8 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 			}
 		}
 		switch {
+		case !floorOpen:
+			unopened.offer(index, rank)
 		case !reserveTier && !affordsAttempts(candidate, ranking.request, ranking.attempts):
 			thin.offer(index, rank)
 		case !reserveTier && !affordsAttempts(candidate, ranking.retirement, ranking.attempts):
@@ -299,6 +315,20 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 		tied = reaching.tied
 	} else if len(reachingThin.tied) > 0 {
 		tied = reachingThin.tied
+	}
+	if len(tied) == 0 {
+		if tied = reachingUnopened.tied; len(tied) == 0 {
+			tied = reachingUnopenedThin.tied
+		}
+		if len(tied) > 0 {
+			result.target = targetReached
+		}
+	}
+	if len(tied) == 0 {
+		tied = unopened.tied
+		if len(tied) > 0 {
+			result.target = max(result.target, closedFound)
+		}
 	}
 	switch len(tied) {
 	case 0:

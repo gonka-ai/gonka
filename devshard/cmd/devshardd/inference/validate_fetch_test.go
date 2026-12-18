@@ -15,7 +15,73 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	devshardpkg "devshard"
+	"devshard/bridge"
+	"devshard/transport"
 )
+
+func TestFetchPayloadsFromExecutor_BlankURLIsExecutorFault(t *testing.T) {
+	for _, url := range []string{"", "   ", "\t\n"} {
+		called := false
+		_, _, err := fetchPayloadsFromExecutor(
+			context.Background(),
+			hostURLBridge{url: url},
+			nil,
+			devshardpkg.ValidateRequest{ExecutorAddress: "gonka1exec", EscrowID: "escrow"},
+			"1", 1, "", nil,
+			func(string, string, string) *transport.RPCClient {
+				called = true
+				return nil
+			},
+		)
+		require.ErrorIs(t, err, errExecutorPayloadFault, "url %q", url)
+		require.False(t, called, "url %q must not open a payload client", url)
+	}
+}
+
+func TestFetchPayloadsFromExecutor_HostInfoErrorIsNotExecutorFault(t *testing.T) {
+	_, _, err := fetchPayloadsFromExecutor(
+		context.Background(),
+		hostURLBridge{err: errors.New("chain blip")},
+		nil,
+		devshardpkg.ValidateRequest{ExecutorAddress: "gonka1exec"},
+		"1", 1, "", nil, nil,
+	)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errExecutorPayloadFault)
+}
+
+// hostURLBridge answers GetHostInfo and refuses every other bridge call.
+type hostURLBridge struct {
+	url string
+	err error
+}
+
+func (b hostURLBridge) GetHostInfo(address string) (*bridge.HostInfo, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	return &bridge.HostInfo{Address: address, URL: b.url}, nil
+}
+
+func (hostURLBridge) GetEscrow(string) (*bridge.EscrowInfo, error) {
+	return nil, bridge.ErrNotImplemented
+}
+func (hostURLBridge) GetValidationThreshold(uint64, string) (*bridge.Decimal, error) {
+	return nil, bridge.ErrNotImplemented
+}
+func (hostURLBridge) VerifyWarmKey(string, string) (bool, error) {
+	return false, bridge.ErrNotImplemented
+}
+func (hostURLBridge) OnEscrowCreated(bridge.EscrowInfo) error { return bridge.ErrNotImplemented }
+func (hostURLBridge) OnSettlementProposed(string, []byte, uint64) error {
+	return bridge.ErrNotImplemented
+}
+func (hostURLBridge) OnSettlementFinalized(string) error { return bridge.ErrNotImplemented }
+func (hostURLBridge) SubmitDisputeState(string, []byte, uint64, map[uint32][]byte) error {
+	return bridge.ErrNotImplemented
+}
 
 func TestFetchPayloadsHTTPWithRetry(t *testing.T) {
 	prev := payloadFetchRetryBackoff
