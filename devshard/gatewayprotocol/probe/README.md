@@ -2,7 +2,7 @@
 
 ## What it owns
 
-- `MaxTokens`: the output reservation of a probe, `state.MinReservationTokens`, the smallest one the state machine accepts in a `MsgStartInference` and the executor accepts in a payload. A burned nonce stays pending and is paid its whole reservation at settlement, so every token past the floor is paid for nothing.
+- `MaxTokens`: the output reservation of a probe, `state.MinReservationTokens`, the smallest one the state machine accepts in a `MsgStartInference` and the executor accepts in a payload. The floor limits the amount at stake when the gateway [burns a nonce](../../cmd/gateway/docs/routing.md#ghost-burns).
 - `Params`: the params of a probe for a model and a start time, reserving `MaxTokens` and declaring the prompt's byte length as the input length. The state machine reserves the cost of both numbers, and the executor refuses a payload whose input length is not the prompt's byte length or whose prompt asks for more than `MaxTokens`.
 
 ## How the gateway uses it

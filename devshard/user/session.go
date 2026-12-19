@@ -2171,6 +2171,9 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 	}
 
 	if probe {
+		if s.completionDurabilityErr != nil {
+			return nil, fmt.Errorf("persist inference completion: enable durable session commits: %w", s.completionDurabilityErr)
+		}
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return nil, err
 		}

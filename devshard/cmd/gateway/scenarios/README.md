@@ -288,6 +288,18 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestTheLedgerIsComparedOnceTheSessionsStandStill` | regression from a shrunk seed: the ledger compared while sessions still moved | every invariant holds and the ledger is compared at rest |
 | `TestHarnessEndsAfterARestartThatLeftVotesOwed` | a shrunk seed: a restart's owed votes must not deadlock the bubble | the run ends clean and waits out the replaced engine's votes |
 
+### Skipped nonces — `skipped_nonces_test.go` and `confirmation_preservation_test.go`
+
+The fake chain fixes the trigger height and preservation snapshot at the start of a confirmation PoC and releases both when it ends. The scenario allows the observer to refresh after each change and measures burns by escrow, participant and reason over the request batch.
+
+The outage lasts through the refusal proof window so the executor cannot supply a late receipt. The scenarios move into the bridge window before PoC and allow time for settlement. They compare the burn log and distinct failed payload sends with refusal transactions in the session’s applied diffs, then check the [settled misses](../docs/routing.md#ghost-burns) for each slot.
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestConfirmationPoCDoesNotInheritPreservedNodes` | a preservation snapshot belongs to one confirmation PoC | its anchor stays fixed across blocks and a later episode starts without the selection |
+| `TestAHostTakenForPoCIsNotChargedForSkippedNonces` | the gateway serves through PoC and skips the nonces of every host the chain takes for it | participants 1–3 have PoC burns, clients receive successful answers during and after PoC and no host incurs a miss |
+| `TestARecoveredHostIsNotChargedForSkippedNonces` | an outage opens participant 1's cut-off | a client succeeds after recovery and only failed inference nonces receive refusal timeouts and misses |
+
 ### This README — `readme_test.go`
 
 | Test | Why it exists | What it checks |

@@ -173,8 +173,10 @@ graph LR
     OPEN --> SKIP["vote skipped:<br/>phase aborted, or nonce already finished"]
     VOTE --> APP["applied"]
     VOTE --> FAIL["failed: retried or swept,<br/>otherwise settlement decides"]
-    BURN --> REF["paid at settlement:<br/>a ghost stays pending and<br/>the drain credits its floor reserve"]
+    BURN --> REF["pending ghost:<br/>drain settles its reservation"]
 ```
+
+See [Ghost burns](./routing.md#ghost-burns) for how the drain settles the reservation.
 
 Losing the race is not a failure: a loser whose host finished its nonce owes no vote, and the race posts only for the nonces it left unfinished, after its outcome is recorded (`engine/engine.go`, `Engine.record`; `engine/settle.go`, `RaceOutcome.TimeoutPlan`). A posted vote is not a timeout applied either, so the ledger records each vote as completed, skipped or failed (`engine/settle.go`, `TimeoutOutcome`). A nonce the ledger cannot place on this graph is money the escrow paid for silence. That is the failure mode the whole accounting layer exists to make visible.
 

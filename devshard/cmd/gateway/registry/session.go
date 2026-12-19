@@ -279,7 +279,7 @@ func (s nonceStream) Advance(decide func(scheduler.HostBinding) scheduler.NonceI
 		case !intent.Commit:
 			return user.InferenceParams{}, false, nil, errNonceDeclined
 		case intent.Ghost:
-			return s.ghostParams(), false, nil, nil
+			return s.ghostParams(), true, nil, nil
 		}
 		params, isInference := intent.Params.(user.InferenceParams)
 		if !isInference {

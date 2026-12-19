@@ -29,6 +29,7 @@ const (
 )
 
 const (
+	noConfirmationTrigger   = 0
 	fakeChainID             = "scenario-chain"
 	chainCodeRejected       = 5
 	chainCodeOutOfWindow    = 6
@@ -85,6 +86,11 @@ type fakeChainShape struct {
 	slotOwners   []int
 }
 
+type confirmationEpisode struct {
+	anchorHeight          int64
+	preservedParticipants []string
+}
+
 // fakeChain is the chain a scenario runs against: wallet, escrows, epochs, pruning and scripted failures.
 type fakeChain struct {
 	mu              sync.Mutex
@@ -107,7 +113,7 @@ type fakeChain struct {
 	heightAnchorAt  time.Time
 	apiDown         bool
 	createsRejected bool
-	confirmationPoC bool
+	confirmationPoC *confirmationEpisode
 }
 
 func newFakeChain(shape fakeChainShape) *fakeChain {
@@ -134,7 +140,27 @@ func (c *fakeChain) EscrowParams(context.Context) (chain.EscrowParams, bool, err
 }
 
 func (c *fakeChain) PreservedNodes(context.Context) (*chain.PreservedNodes, bool, error) {
-	return nil, false, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	episode := c.confirmationPoC
+	if episode == nil || len(episode.preservedParticipants) == 0 {
+		return nil, false, nil
+	}
+	participants := make([]chain.PreservedParticipant, 0, len(episode.preservedParticipants))
+	for _, address := range episode.preservedParticipants {
+		participants = append(participants, chain.PreservedParticipant{ParticipantID: address, NodeIDs: []string{makeFakeNodeID(address)}})
+	}
+	return &chain.PreservedNodes{EpisodeAnchorHeight: episode.anchorHeight, Models: []chain.PreservedModel{{ModelID: testModelID, Participants: participants}}}, true, nil
+}
+
+func (c *fakeChain) startConfirmationPoC(indexes ...int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	episode := &confirmationEpisode{anchorHeight: c.heightLocked()}
+	for _, index := range indexes {
+		episode.preservedParticipants = append(episode.preservedParticipants, c.shape.participants[index])
+	}
+	c.confirmationPoC = episode
 }
 
 func (c *fakeChain) Models(context.Context) (map[string]chain.ModelParams, error) {
@@ -462,13 +488,21 @@ func (c *fakeChain) publicAPIDown() bool {
 func (c *fakeChain) setConfirmationPoC(active bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.confirmationPoC = active
+	switch {
+	case !active:
+		c.confirmationPoC = nil
+	case c.confirmationPoC == nil:
+		c.confirmationPoC = &confirmationEpisode{anchorHeight: c.heightLocked()}
+	}
 }
 
-func (c *fakeChain) confirmationPoCActive() bool {
+func (c *fakeChain) readConfirmationTrigger() (int64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.confirmationPoC
+	if c.confirmationPoC == nil {
+		return noConfirmationTrigger, false
+	}
+	return c.confirmationPoC.anchorHeight, true
 }
 
 func (c *fakeChain) rejectCreates(rejected bool) {

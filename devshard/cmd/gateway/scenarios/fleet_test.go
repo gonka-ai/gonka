@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -66,6 +67,8 @@ type participantBehaviour struct {
 
 // fleetEscrow keeps the user side in its own storage, so every session recovers from it as production does.
 type fleetEscrow struct {
+	failedInferenceNonces map[string]map[uint64]bool
+
 	group       []types.SlotAssignment
 	store       *storage.Memory
 	machine     *state.StateMachine
@@ -608,6 +611,9 @@ func (c *fleetClient) Send(ctx context.Context, request host.HostRequest, stream
 		return nil, errGatewayExited
 	}
 	if c.fleet.behaviourOf(c.address).offline {
+		if request.Payload != nil {
+			c.fleet.recordFailedInference(c.escrow, c.address, request.Nonce)
+		}
 		return nil, errParticipantOffline
 	}
 	c.fleet.countSend(c.address)
@@ -1005,6 +1011,24 @@ func (f *hostFleet) countSend(address string) {
 	f.sendsMu.Lock()
 	defer f.sendsMu.Unlock()
 	f.sends[address]++
+}
+
+func (f *hostFleet) recordFailedInference(escrow *fleetEscrow, address string, nonce uint64) {
+	f.sendsMu.Lock()
+	defer f.sendsMu.Unlock()
+	if escrow.failedInferenceNonces == nil {
+		escrow.failedInferenceNonces = make(map[string]map[uint64]bool)
+	}
+	if escrow.failedInferenceNonces[address] == nil {
+		escrow.failedInferenceNonces[address] = make(map[uint64]bool)
+	}
+	escrow.failedInferenceNonces[address][nonce] = true
+}
+
+func (f *hostFleet) collectFailedNonces(escrow *fleetEscrow, address string) map[uint64]bool {
+	f.sendsMu.Lock()
+	defer f.sendsMu.Unlock()
+	return maps.Clone(escrow.failedInferenceNonces[address])
 }
 
 func (f *hostFleet) sendsTo(address string) int {

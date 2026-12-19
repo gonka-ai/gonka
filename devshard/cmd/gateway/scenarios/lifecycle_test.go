@@ -405,14 +405,15 @@ func TestAPinnedHedgeThatCannotPayNeverMarksItsEscrow(t *testing.T) {
 	runStepsWith(t, spec, func(blockchain *fakeChain) { blockchain.rejectCreates(true) })
 }
 
-func absentSlotBurns(harness *gatewayHarness, escrowID string) float64 {
+func countBurnedNonces(harness *gatewayHarness, escrowID, participant, reason string) (float64, error) {
+	const burnMetric = "devshard_gateway_ghost_nonces_burned_total"
+	var burned float64
 	families, err := harness.currentGateway().Telemetry().Registry().Gather()
 	if err != nil {
-		return 0
+		return burned, fmt.Errorf("gathering %s for escrow %s participant %s reason %s: %w", burnMetric, escrowID, participant, reason, err)
 	}
-	burned := 0.0
 	for _, family := range families {
-		if family.GetName() != "devshard_gateway_ghost_nonces_burned_total" {
+		if family.GetName() != burnMetric {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
@@ -420,12 +421,12 @@ func absentSlotBurns(harness *gatewayHarness, escrowID string) float64 {
 			for _, label := range metric.GetLabel() {
 				labels[label.GetName()] = label.GetValue()
 			}
-			if labels["devshard_id"] == escrowID && labels["reason"] == "participant_absent_from_chain_no_send" {
+			if labels["devshard_id"] == escrowID && labels["participant"] == participant && labels["reason"] == reason {
 				burned += metric.GetCounter().GetValue()
 			}
 		}
 	}
-	return burned
+	return burned, nil
 }
 
 // Test flow:
@@ -441,8 +442,14 @@ func TestASlotAbsentAtOpenServesOnceItsHostIsListedAgain(t *testing.T) {
 	spec.steps = []harnessStep{
 		sendRequests{promptBytes: 200, maxTokens: 64, count: 12, sequential: true},
 		expectThat{label: "the dead slot burns", verify: func(harness *gatewayHarness) error {
-			if burnedWhileAbsent = absentSlotBurns(harness, harness.seededIDs[0]); burnedWhileAbsent == 0 {
-				return errors.New("no absent-slot burn on the seeded escrow, want at least one")
+			escrowID, participant := harness.seededIDs[0], harness.fleet.order[1]
+			var err error
+			burnedWhileAbsent, err = countBurnedNonces(harness, escrowID, participant, scheduler.GhostReasonAbsentFromChain)
+			if err != nil {
+				return err
+			}
+			if burnedWhileAbsent < 1 {
+				return fmt.Errorf("countBurnedNonces(%s, %s, %s) = %v, want at least 1", escrowID, participant, scheduler.GhostReasonAbsentFromChain, burnedWhileAbsent)
 			}
 			sentBeforeListing = harness.fleet.sendsTo(harness.fleet.order[1])
 			return nil
@@ -456,8 +463,13 @@ func TestASlotAbsentAtOpenServesOnceItsHostIsListedAgain(t *testing.T) {
 					return fmt.Errorf("answered statuses %v, want every one %d", harness.answeredStatuses(), http.StatusOK)
 				}
 			}
-			if burned := absentSlotBurns(harness, harness.seededIDs[0]); burned != burnedWhileAbsent {
-				return fmt.Errorf("absent-slot burns %v after the host was listed again, want %v", burned, burnedWhileAbsent)
+			escrowID, participant := harness.seededIDs[0], harness.fleet.order[1]
+			burned, err := countBurnedNonces(harness, escrowID, participant, scheduler.GhostReasonAbsentFromChain)
+			if err != nil {
+				return err
+			}
+			if burned != burnedWhileAbsent {
+				return fmt.Errorf("countBurnedNonces(%s, %s, %s) = %v, want %v", escrowID, participant, scheduler.GhostReasonAbsentFromChain, burned, burnedWhileAbsent)
 			}
 			if sent := harness.fleet.sendsTo(harness.fleet.order[1]); sent == sentBeforeListing {
 				return fmt.Errorf("participant 1 sent to %d times, as many as before it was listed again", sent)
