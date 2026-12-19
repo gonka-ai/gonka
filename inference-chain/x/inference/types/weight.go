@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	mathsdk "cosmossdk.io/math"
+	"github.com/shopspring/decimal"
 )
 
 // EffectiveConfirmedWeight scales a participant's consensus weight by the
@@ -125,4 +126,18 @@ func confirmationScaleFactor(scale *ConfirmationWeightScale) mathsdk.LegacyDec {
 		return mathsdk.LegacyOneDec()
 	}
 	return dec
+}
+
+// PocTimeFactor uses the expected block interval of 5.41 seconds.
+func PocTimeFactor(seconds, blocks int64) mathsdk.LegacyDec {
+	if seconds <= 0 {
+		return mathsdk.LegacyOneDec()
+	}
+	expected := decimal.NewFromInt(blocks).Mul(decimal.New(541, -2))
+	ratio := expected.Div(decimal.NewFromInt(seconds))
+	factor, err := mathsdk.LegacyNewDecFromStr(ratio.StringFixed(18))
+	if err != nil {
+		return mathsdk.LegacyOneDec()
+	}
+	return factor
 }

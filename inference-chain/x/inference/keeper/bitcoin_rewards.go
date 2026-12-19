@@ -3,7 +3,6 @@ package keeper
 import (
 	"fmt"
 	"math"
-	"math/big"
 	"math/bits"
 
 	"cosmossdk.io/log/v2"
@@ -134,7 +133,12 @@ func GetBitcoinSettleAmountsWithTransfers(
 				remainder = 0
 			}
 
-			bitcoinResult.GovernanceAmount = saturatingAddUint64Max(bitcoinResult.GovernanceAmount, remainder)
+			if len(epochGroupData.ModelWeightLimits) > 0 {
+				// The reduced remainder already includes the withheld model rewards.
+				bitcoinResult.GovernanceAmount = int64(remainder)
+			} else {
+				bitcoinResult.GovernanceAmount = saturatingAddUint64Max(bitcoinResult.GovernanceAmount, remainder)
+			}
 		}
 	}
 	// If under cap, no adjustment needed - use full amount
@@ -226,6 +230,10 @@ func applyDelegationRewardTransfers(
 	transfers []*types.DelegationRewardTransfer,
 	logger log.Logger,
 ) {
+	transferRewards(participantWeights, transfers, nil, logger)
+}
+
+func transferRewards(participantWeights map[string]uint64, transfers []*types.DelegationRewardTransfer, incoming rewardAttribution, logger log.Logger) {
 	if len(transfers) == 0 {
 		return
 	}
@@ -253,6 +261,12 @@ func applyDelegationRewardTransfers(
 		participantWeights[transfer.From] -= amount
 		if transfer.To != "" && participantWeights[transfer.To] > 0 {
 			participantWeights[transfer.To] = addUint64Saturating(participantWeights[transfer.To], amount)
+			if incoming != nil {
+				if incoming[transfer.To] == nil {
+					incoming[transfer.To] = map[string]uint64{}
+				}
+				incoming[transfer.To][transfer.ModelId] += amount
+			}
 		}
 		logger.Info("Bitcoin Rewards: applied reward-only delegation transfer",
 			"from", transfer.From,
@@ -434,16 +448,7 @@ func ApplyPowerCappingForWeights(participants []*types.ActiveParticipant) ([]*ty
 		return participants, false
 	}
 
-	// Use standard 30% cap
-	maxPercentageDecimal := types.DecimalFromFloat(0.30)
-
-	// Apply dynamic limits for small networks
-	if positiveCount < 4 {
-		adjustedLimit := getSmallNetworkLimit(positiveCount)
-		if adjustedLimit.ToDecimal().GreaterThan(maxPercentageDecimal.ToDecimal()) {
-			maxPercentageDecimal = adjustedLimit
-		}
-	}
+	maxPercentageDecimal := &types.Decimal{Value: int64(IndividualPowerBps(positiveCount)), Exponent: -4}
 
 	// Call the core capping algorithm
 	cappedParticipants, _, wasCapped := CalculateOptimalCap(participants, totalWeight, maxPercentageDecimal)
@@ -565,17 +570,17 @@ func CalculateOptimalCap(participants []*types.ActiveParticipant, totalPower int
 	return cappedParticipants, finalTotalPower, true
 }
 
-// getSmallNetworkLimit returns higher limits for small networks
-func getSmallNetworkLimit(participantCount int) *types.Decimal {
-	switch participantCount {
-	case 1:
-		return types.DecimalFromFloat(1.0) // 100%
+// IndividualPowerBps relaxes the 30% ceiling for small validator sets.
+func IndividualPowerBps(positive int) uint32 {
+	switch positive {
+	case 0, 1:
+		return 10000
 	case 2:
-		return types.DecimalFromFloat(0.50) // 50%
+		return 5000
 	case 3:
-		return types.DecimalFromFloat(0.40) // 40%
+		return 4000
 	default:
-		return types.DecimalFromFloat(0.30) // 30%
+		return 3000
 	}
 }
 
@@ -892,7 +897,12 @@ func CalculateParticipantBitcoinRewardsWithTransfers(
 	}
 	logger.Info("Bitcoin Rewards: weights after downtime check", "participants", participantWeights)
 	applyDelegationRewardPenalties(participantWeights, delegationRewardPenalties, logger)
-	applyDelegationRewardTransfers(participantWeights, delegationRewardTransfers, logger)
+	var incoming rewardAttribution
+	if len(epochGroupData.ModelWeightLimits) > 0 {
+		incoming = rewardAttribution{}
+	}
+	transferRewards(participantWeights, delegationRewardTransfers, incoming, logger)
+	limitedRewards := incoming.coins(epochGroupData.ModelWeightLimits, participantFullWeights, participantWeights, totalFullWeight, fixedEpochReward)
 	logger.Info("Bitcoin Rewards: weights after delegation reward transfers", "participants", participantWeights)
 	// IMPORTANT: We intentionally DO NOT renormalize totalPoCWeightBeforeDowntime after downtime punishment,
 	// invalidation, or CPoC reductions. Any "missed" share becomes undistributed and transferred to governance.
@@ -922,29 +932,10 @@ func CalculateParticipantBitcoinRewardsWithTransfers(
 		if participant.Status == types.ParticipantStatus_ACTIVE && totalPoCWeightBeforeDowntime > 0 {
 			participantWeight := participantWeights[participant.Address]
 			if participantWeight > 0 {
-				// Use big.Int to prevent overflow with large numbers
-				// Proportional distribution: (participant_weight / total_full_weight) × fixed_epoch_reward
-				// Using totalFullWeight as denominator ensures unclaimed shares (from invalid participants
-				// and CPoC reductions) become remainder and go to governance, not redistributed
-				participantBig := new(big.Int).SetUint64(participantWeight)
-				rewardBig := new(big.Int).SetUint64(fixedEpochReward)
-				totalWeightBig := new(big.Int).SetUint64(totalPoCWeightBeforeDowntime)
-
-				// Calculate: (participantWeight * fixedEpochReward) / totalFullWeight
-				result := new(big.Int).Mul(participantBig, rewardBig)
-				result = result.Div(result, totalWeightBig)
-
-				// Convert back to uint64 (should be safe after division)
-				if result.IsUint64() {
-					rewardCoins = result.Uint64()
+				if limitedRewards != nil {
+					rewardCoins = limitedRewards[participant.Address]
 				} else {
-					// cap to MaxInt64 — MaxUint64 sentinel would wrap to 0 when summed with WorkCoins downstream
-					logger.Error("bitcoin reward division exceeded uint64; capping to MaxInt64",
-						"participant", participant.Address,
-						"participantWeight", participantWeight,
-						"fixedEpochReward", fixedEpochReward,
-						"totalFullWeight", totalPoCWeightBeforeDowntime)
-					rewardCoins = uint64(math.MaxInt64)
+					rewardCoins = rewardShare(fixedEpochReward, participantWeight, totalPoCWeightBeforeDowntime)
 				}
 				totalDistributed += rewardCoins
 			}

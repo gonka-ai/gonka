@@ -30,6 +30,7 @@ const (
 	Query_EpochGroupDataAll_FullMethodName                         = "/inference.inference.Query/EpochGroupDataAll"
 	Query_SettleAmount_FullMethodName                              = "/inference.inference.Query/SettleAmount"
 	Query_SettleAmountAll_FullMethodName                           = "/inference.inference.Query/SettleAmountAll"
+	Query_EstimateModelReward_FullMethodName                       = "/inference.inference.Query/EstimateModelReward"
 	Query_EstimateBitcoinReward_FullMethodName                     = "/inference.inference.Query/EstimateBitcoinReward"
 	Query_EpochGroupValidations_FullMethodName                     = "/inference.inference.Query/EpochGroupValidations"
 	Query_EpochGroupValidationsAll_FullMethodName                  = "/inference.inference.Query/EpochGroupValidationsAll"
@@ -133,6 +134,7 @@ type QueryClient interface {
 	// Queries a list of SettleAmount items.
 	SettleAmount(ctx context.Context, in *QueryGetSettleAmountRequest, opts ...grpc.CallOption) (*QueryGetSettleAmountResponse, error)
 	SettleAmountAll(ctx context.Context, in *QueryAllSettleAmountRequest, opts ...grpc.CallOption) (*QueryAllSettleAmountResponse, error)
+	EstimateModelReward(ctx context.Context, in *QueryEstimateModelRewardRequest, opts ...grpc.CallOption) (*QueryEstimateModelRewardResponse, error)
 	EstimateBitcoinReward(ctx context.Context, in *QueryEstimateBitcoinRewardRequest, opts ...grpc.CallOption) (*QueryEstimateBitcoinRewardResponse, error)
 	// Queries a list of EpochGroupValidations items.
 	EpochGroupValidations(ctx context.Context, in *QueryGetEpochGroupValidationsRequest, opts ...grpc.CallOption) (*QueryGetEpochGroupValidationsResponse, error)
@@ -375,6 +377,15 @@ func (c *queryClient) SettleAmount(ctx context.Context, in *QueryGetSettleAmount
 func (c *queryClient) SettleAmountAll(ctx context.Context, in *QueryAllSettleAmountRequest, opts ...grpc.CallOption) (*QueryAllSettleAmountResponse, error) {
 	out := new(QueryAllSettleAmountResponse)
 	err := c.cc.Invoke(ctx, Query_SettleAmountAll_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *queryClient) EstimateModelReward(ctx context.Context, in *QueryEstimateModelRewardRequest, opts ...grpc.CallOption) (*QueryEstimateModelRewardResponse, error) {
+	out := new(QueryEstimateModelRewardResponse)
+	err := c.cc.Invoke(ctx, Query_EstimateModelReward_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,6 +1125,7 @@ type QueryServer interface {
 	// Queries a list of SettleAmount items.
 	SettleAmount(context.Context, *QueryGetSettleAmountRequest) (*QueryGetSettleAmountResponse, error)
 	SettleAmountAll(context.Context, *QueryAllSettleAmountRequest) (*QueryAllSettleAmountResponse, error)
+	EstimateModelReward(context.Context, *QueryEstimateModelRewardRequest) (*QueryEstimateModelRewardResponse, error)
 	EstimateBitcoinReward(context.Context, *QueryEstimateBitcoinRewardRequest) (*QueryEstimateBitcoinRewardResponse, error)
 	// Queries a list of EpochGroupValidations items.
 	EpochGroupValidations(context.Context, *QueryGetEpochGroupValidationsRequest) (*QueryGetEpochGroupValidationsResponse, error)
@@ -1292,6 +1304,9 @@ func (UnimplementedQueryServer) SettleAmount(context.Context, *QueryGetSettleAmo
 }
 func (UnimplementedQueryServer) SettleAmountAll(context.Context, *QueryAllSettleAmountRequest) (*QueryAllSettleAmountResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SettleAmountAll not implemented")
+}
+func (UnimplementedQueryServer) EstimateModelReward(context.Context, *QueryEstimateModelRewardRequest) (*QueryEstimateModelRewardResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EstimateModelReward not implemented")
 }
 func (UnimplementedQueryServer) EstimateBitcoinReward(context.Context, *QueryEstimateBitcoinRewardRequest) (*QueryEstimateBitcoinRewardResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method EstimateBitcoinReward not implemented")
@@ -1737,6 +1752,24 @@ func _Query_SettleAmountAll_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QueryServer).SettleAmountAll(ctx, req.(*QueryAllSettleAmountRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Query_EstimateModelReward_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryEstimateModelRewardRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).EstimateModelReward(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Query_EstimateModelReward_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).EstimateModelReward(ctx, req.(*QueryEstimateModelRewardRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3213,6 +3246,10 @@ var Query_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SettleAmountAll",
 			Handler:    _Query_SettleAmountAll_Handler,
+		},
+		{
+			MethodName: "EstimateModelReward",
+			Handler:    _Query_EstimateModelReward_Handler,
 		},
 		{
 			MethodName: "EstimateBitcoinReward",

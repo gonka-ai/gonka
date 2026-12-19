@@ -682,6 +682,7 @@ func getNextEpochIndex(prevEpoch types.Epoch) uint64 {
 }
 
 type weightPipelineResult struct {
+	limits             []*types.ModelWeightLimit
 	participants       []*types.ActiveParticipant
 	participationState *epochParticipationState
 	groupSummaries     []GroupSummary
@@ -691,6 +692,20 @@ type weightPipelineResult struct {
 	rewardTransfers    []*types.DelegationRewardTransfer
 	beforeCollateral   map[string]int64
 	collateralErr      error
+}
+
+// If the model limit removes all previously confirmed power, retry the
+// eligible previous set instead of granting trust to unconfirmed hosts.
+func (r weightPipelineResult) usable() bool {
+	if len(r.limits) == 0 {
+		return hasPositiveWeight(r.participants)
+	}
+	for _, p := range r.participants {
+		if p.Weight > 0 && p.CapWeight > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func hasPositiveWeight(participants []*types.ActiveParticipant) bool {
@@ -722,7 +737,33 @@ func (am AppModule) runWeightPipeline(
 	if err != nil {
 		return weightPipelineResult{}, err
 	}
-	consensusWeights, groupSummaries := participation.calculator.ComputeConsensusWeights(participation.eligibleModels)
+	// A retry carries measurements, but must respect the upcoming epoch limits.
+	recipe, found, err := am.keeper.GetPocStageRecipe(ctx, upcomingEpoch.PocStartBlockHeight)
+	if err != nil {
+		return weightPipelineResult{}, err
+	}
+	if !found {
+		recipe.Models = params.GetPocParams().GetModels()
+	}
+	var eligible []*types.PoCModelConfig
+	for _, model := range recipe.Models {
+		if slices.Contains(participation.eligibleModels, model.GetModelId()) {
+			eligible = append(eligible, model)
+		}
+	}
+	return am.calculateEpochWeights(ctx, participants, params, upcomingEpoch, previous, participation, keeper.NewModelAllocation(eligible)), nil
+}
+
+func (am AppModule) calculateEpochWeights(
+	ctx context.Context,
+	participants []*types.ActiveParticipant,
+	params types.Params,
+	upcomingEpoch types.Epoch,
+	previous *previousConfirmedWeights,
+	participation *epochParticipationState,
+	allocation *keeper.ModelAllocation,
+) weightPipelineResult {
+	consensusWeights, groupSummaries := participation.calculator.computeConsensusWeights(participation.eligibleModels, allocation)
 	for _, participant := range participants {
 		participant.Weight = consensusWeights[participant.Index]
 	}
@@ -763,8 +804,23 @@ func (am AppModule) runWeightPipeline(
 
 	collateralErr := am.keeper.AdjustWeightsByCollateral(ctx, participants)
 	participants = am.applyEpochPowerCapping(ctx, participants)
+	allocation.Reconcile(ctx, am.keeper, participants, false)
+
+	// Freeze the reward split before the stricter trust reductions.
+	limits := allocation.Snapshot()
+	if hasPositiveWeight(participants) {
+		am.applyPreviousConfirmedWeightCap(ctx, participants, previous)
+		// A failed limited round must retry the eligible previous set before
+		// unconfirmed participants can acquire power.
+		if allocation == nil || previous == nil || previous.totalWeight == 0 {
+			am.applyZeroTrustFallback(ctx, upcomingEpoch.Index, participants)
+		}
+		am.applyTrustPowerCapping(ctx, participants)
+		allocation.Reconcile(ctx, am.keeper, participants, true)
+	}
 
 	return weightPipelineResult{
+		limits:             limits,
 		participants:       participants,
 		participationState: participation,
 		groupSummaries:     groupSummaries,
@@ -774,7 +830,7 @@ func (am AppModule) runWeightPipeline(
 		rewardTransfers:    rewardTransfers.Records(),
 		beforeCollateral:   beforeCollateral,
 		collateralErr:      collateralErr,
-	}, nil
+	}
 }
 
 // onEndOfPoCValidationStage handles all epoch formation logic at the end of PoC validation.
@@ -896,11 +952,8 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		fallbackReason = "no_fresh_poc_node"
 	}
 
-	if !hasPositiveWeight(pipeline.participants) {
-		if usedFallback {
-			return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
-		}
-
+	usable := pipeline.usable()
+	if !usable && !usedFallback {
 		activeParticipants, _ = am.seatAndGuardParticipants(ctx, *upcomingEpoch, nil, nil)
 		if len(activeParticipants) == 0 {
 			return fmt.Errorf("no eligible fallback participants for upcoming epoch %d", upcomingEpoch.Index)
@@ -914,26 +967,25 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		if err != nil {
 			return fmt.Errorf("run fallback weight pipeline: %w", err)
 		}
-		if !hasPositiveWeight(pipeline.participants) {
-			return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
-		}
+		usable = pipeline.usable()
 		fallbackReason = "zero_final_weight"
+	}
+	// Both attempts failed. Retry only the eligible carry, keeping the same
+	// measurements, coefficients, legacy group cap and collateral checks.
+	if !usable && len(pipeline.limits) > 0 && pipeline.collateralErr == nil {
+		pipeline = am.calculateEpochWeights(ctx, activeParticipants, params, *upcomingEpoch, previous, pipeline.participationState, nil)
+		if pipeline.collateralErr != nil {
+			return fmt.Errorf("collateral adjustment during model limit fallback: %w", pipeline.collateralErr)
+		}
+		usable = pipeline.usable()
+		fallbackReason = "model_limits_suspended"
+	}
+	if !usable {
+		return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
 	}
 
 	activeParticipants = pipeline.participants
 	participationState := pipeline.participationState
-
-	// Compute each participant's CapWeight from the (now fully-adjusted) real
-	// Weight: the trust weight used for governance voting, BLS signing and cPoC
-	// validation voting power. It is capped at the confirmed weight they held in
-	// the previous epoch (0 for participants absent last epoch), forcing a
-	// participant to prove a weight increase over a full epoch before it counts
-	// toward consensus. Weight itself stays the real weight used for rewards and
-	// cPoC confirmation. Must run before computeAndSetVotingPowers so voting
-	// powers are derived from the capped weight.
-	activeParticipants = am.applyPreviousConfirmedWeightCap(ctx, activeParticipants, pipelinePrevious)
-	am.applyZeroTrustFallback(ctx, upcomingEpoch.Index, activeParticipants)
-	am.applyTrustPowerCapping(ctx, activeParticipants)
 
 	// Write per-model voting powers to ActiveParticipant for visibility.
 	// Pass the governance-controlled per-model concentration cap, which
@@ -950,6 +1002,15 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		activeParticipants,
 		participationState.coefficients,
 	)
+
+	for _, summary := range pipeline.groupSummaries {
+		for _, scale := range confirmationWeightScales {
+			if scale.ModelId == summary.ModelID {
+				scale.GroupCap = &types.ModelGroupCap{Weight: summary.Cap}
+				break
+			}
+		}
+	}
 
 	emitWeightPipelineLogs(am, upcomingEpoch.Index, pipeline.groupSummaries,
 		participationState.eligibleModels, activeParticipants,
@@ -991,6 +1052,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	}
 
 	upcomingEg.GroupData.ConfirmationWeightScales = confirmationWeightScales
+	upcomingEg.GroupData.ModelWeightLimits = pipeline.limits
 	if err := am.keeper.SetDelegationRewardTransferSnapshot(ctx, types.DelegationRewardTransferSnapshot{
 		EpochIndex: upcomingEpoch.Index,
 		Transfers:  pipeline.rewardTransfers,

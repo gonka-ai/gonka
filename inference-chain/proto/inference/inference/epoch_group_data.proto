@@ -38,6 +38,7 @@ message EpochGroupData {
   int64 total_throughput = 18;
   repeated ConfirmationWeightScale confirmation_weight_scales = 19;
   DynamicCoefficientParams dynamic_coefficient_params = 20;
+  repeated ModelWeightLimit model_weight_limits = 21;
 }
 
 message ConfirmationWeightScale {
@@ -49,6 +50,8 @@ message ConfirmationWeightScale {
   Decimal adaptive_step = 6;
   sint32 prev_sign = 7;
   bool exclude_from_confirmation = 8;
+  // Frozen absolute group ceiling for GPU estimates. Absent on legacy epochs.
+  ModelGroupCap group_cap = 9;
 }
 
 message ValidationWeight {
@@ -78,4 +81,20 @@ message MLNodeInfo {
   // each PoC episode's anchor height. Kept on the wire for compatibility; no
   // live reader should interpret this as scheduling state.
   repeated bool timeslot_allocation = 4 [deprecated = true];
+}
+
+// Final participant contributions for reward attribution, only for limited models.
+message ModelWeightLimit {
+  string model_id = 1;
+  uint32 share_bps = 2;
+  repeated ModelWeightContribution contributions = 3;
+}
+
+message ModelWeightContribution {
+  string participant = 1;
+  int64 weight = 2;
+}
+
+message ModelGroupCap {
+  int64 weight = 1; // -1 for uncapped groups.
 }

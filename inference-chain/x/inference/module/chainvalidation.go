@@ -14,11 +14,7 @@ import (
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/productscience/inference/x/inference/utils"
-	"github.com/shopspring/decimal"
 )
-
-// expectedBlockDurationSec is the expected duration of a block in seconds (5.41).
-var expectedBlockDurationSec = decimal.New(541, -2)
 
 func CalculateTimeNormalizationFactor(
 	genStartTimestamp, exchangeEndTimestamp int64,
@@ -28,20 +24,7 @@ func CalculateTimeNormalizationFactor(
 		return mathsdk.LegacyOneDec()
 	}
 
-	actualDurationSec := exchangeEndTimestamp - genStartTimestamp
-	if actualDurationSec <= 0 {
-		return mathsdk.LegacyOneDec()
-	}
-
-	expectedBlocks := pocStageDuration + pocExchangeDuration
-	expectedDurationSec := decimal.NewFromInt(expectedBlocks).Mul(expectedBlockDurationSec)
-	actualDurationDecimal := decimal.NewFromInt(actualDurationSec)
-
-	factor, err := decimalToLegacyDec(expectedDurationSec.Div(actualDurationDecimal))
-	if err != nil {
-		return mathsdk.LegacyOneDec()
-	}
-	return factor
+	return types.PocTimeFactor(exchangeEndTimestamp-genStartTimestamp, pocStageDuration+pocExchangeDuration)
 }
 
 // PoCWeightCalculator encapsulates all the data needed to calculate new weights for participants.

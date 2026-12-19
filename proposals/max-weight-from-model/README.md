@@ -39,20 +39,20 @@ This simulation tests only the PoC limit with synthetic hardware. It excludes ex
 
 Keep dynamic coefficients unchanged. Apply the limits together after existing group caps. Reduce each affected model's contributions proportionally.
 
-Track each model's contribution through participant adjustments and reapply the limits to each new total. For example, 150 of 1,000 PoC units can become 150 of 500 trusted units if other hosts lose weight. That would give the model 30% of trusted weight despite a 15% PoC limit.
+Track each model's contribution through participant adjustments and reapply the limits to each new total. If a model reduction pushes a host above its individual limit, deduct the host's excess from the affected work first. For example, 150 of 1,000 PoC units can become 150 of 500 trusted units if other hosts lose weight. That would give the model 30% of trusted weight despite a 15% PoC limit.
 
 At settlement, count each payment once against the model that earned it. Apply the reward limit after delegation transfers. Send any excess to governance with the existing undistributed rewards.
 
 ### Choosing a model
 
-Before committing a GPU, a host must be able to compare models using a native chain query. Given the GPU's estimated nonces per minute for each model, show the expected credited weight and RewardCoins per epoch after limits. Use the same network snapshot for all options and include the host's proposed allocation. Show when a limit reduces the estimate. Exclude WorkCoins.
+Before committing a GPU, a host must be able to compare models using a native chain query. Given the GPU's estimated nonces per minute for each model, show the expected credited weight and RewardCoins per epoch after limits. Pin all queries to the same block height. Treat the GPU as a new, fully collateralized host with confirmed work. Show when a limit reduces the estimate. Exclude WorkCoins.
 
 Preserve the existing coefficient and participant reward queries. With limits disabled, reward estimates must match today's results for the same inputs. With limits enabled, estimates must use the same rules as settlement.
 
-### To resolve before implementation: epoch fallback
+### Epoch fallback
 
-If only a capped model remains, any positive allocation gives it 100% of the weight. Temporarily lifting the limit would let that model control the network precisely when other capacity disappears.
+Keep the initial model uncapped when setting limits. Freeze limits at PoC start. Changes to the initial model or its limit do not change the limits for a PoC already in progress. If fresh PoC results cannot form an epoch, retry with eligible participants and measurements from the previous epoch. Apply the new epoch's limits to this retry.
 
-The preferred approach is to keep the limit and fall back to the last valid weights of eligible validators. Keep at least one base model uncapped so it can support the network on its own.
+If the retry also fails, try the same participants once without the new model limits. All existing eligibility, group, collateral and trust rules still apply. Never reinstate excluded hosts.
 
-The [existing fallback](../../inference-chain/x/inference/module/epoch_fallback.go) recalculates weights for surviving validators. It does not restore their previous weights. We still need to define how to keep producing blocks if no eligible base model remains and the previous weights cannot satisfy the limits.
+If this succeeds, suspend the model limits for that epoch only, including RewardCoins. A sole eligible model can then contribute 100% of the weight. Record the exception and retry the configured limits at the next regular PoC.

@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	mathsdk "cosmossdk.io/math"
+	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -314,12 +315,18 @@ type GroupSummary struct {
 // participant across all eligible models, applying coefficients and caps.
 // Returns the per-participant weight and a per-group summary for diagnostics.
 func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []string) (map[string]int64, []GroupSummary) {
-	result := make(map[string]int64)
+	return wc.computeConsensusWeights(eligibleModels, nil)
+}
+
+func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []string, allocation *keeper.ModelAllocation) (map[string]int64, []GroupSummary) {
 	summaries := make([]GroupSummary, 0, len(eligibleModels))
 
 	// A sole eligible group has nothing to cap against; treating it as capped
 	// collapses its weight to 0 when N-1 was also single-group.
 	soleGroup := len(eligibleModels) == 1
+	if allocation == nil {
+		allocation = &keeper.ModelAllocation{Rows: map[string]map[string]uint64{}}
+	}
 
 	for _, modelID := range eligibleModels {
 		g := wc.Groups[modelID]
@@ -327,28 +334,19 @@ func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []s
 			continue
 		}
 
-		rawContributions := make(map[string]int64)
-		rawTotal := int64(0)
-		for _, m := range g.Members {
-			contrib := g.ConsensusKoeff.MulInt64(g.MemberPocWeights[m]).TruncateInt64()
-			rawContributions[m] = contrib
-			rawTotal += contrib
-		}
-
 		cap := int64(-1)
 		if !soleGroup {
 			cap = wc.ComputeGroupCap(modelID)
 		}
-		scaleFactor := mathsdk.LegacyOneDec()
-		if cap >= 0 && rawTotal > cap && rawTotal > 0 {
-			scaleFactor = mathsdk.LegacyNewDec(cap).Quo(mathsdk.LegacyNewDec(rawTotal))
+		raw := make(map[string]int64, len(g.Members))
+		for _, addr := range g.Members {
+			raw[addr] = g.MemberPocWeights[addr]
 		}
-
-		for _, m := range sortedKeys(rawContributions) {
-			scaled := scaleFactor.MulInt64(rawContributions[m]).TruncateInt64()
-			result[m] += scaled
+		rawTotal, scaleFactor, ok := allocation.AddGroup(modelID, raw, g.ConsensusKoeff, cap)
+		if !ok {
+			clear(allocation.Rows)
+			return nil, nil
 		}
-
 		summaries = append(summaries, GroupSummary{
 			ModelID:  modelID,
 			Coeff:    g.ConsensusKoeff,
@@ -358,7 +356,7 @@ func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []s
 		})
 	}
 
-	return result, summaries
+	return allocation.Cap(0), summaries
 }
 
 // ComputeGroupVotingPowers resolves delegation for one model group and returns
