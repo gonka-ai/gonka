@@ -56,7 +56,24 @@ Run from the module directory. While iterating run the touched packages; run the
 
 ## Comments
 
-- A comment states a contract or a non-obvious local reason, in one to three lines. Names and structure carry the rest. A new exported Go identifier SHOULD have a doc comment that starts with its name; a function returning a boolean "reports whether".
+- A comment states a contract or a non-obvious local reason, in one line, at most three. Names and structure carry the rest. A new exported Go identifier SHOULD have a doc comment that starts with its name; a function returning a boolean "reports whether".
+- One thought is one line. Do not hard-wrap it at 80 or 120 columns, and do not split it into several short sentences.
+
+  Bad, wrapped early:
+  ```go
+  // The reason a refused request's log line carries when the limiter did
+  // not turn it away. See ../docs/observability.md, "The request record".
+  ```
+  Bad, one thought split into three:
+  ```go
+  // Legacy request header names. The gateway ignores these for all callers.
+  // Enablement comes from GATEWAY_CHAT_FRAMES_ENABLED and /v1/admin/settings;
+  // Join comes from the frozen session.
+  ```
+  Good:
+  ```go
+  // Legacy request headers, ignored by the gateway: enablement and Join come from its own settings and the frozen session.
+  ```
 - An explanation that does not fit in three lines MUST go in the doc that owns the area ("Docs" says where), and the code keeps one line pointing to it: `// See devshard/docs/storage-design.md.`
 - A comment MUST NOT contain history or ad-hoc labels ("previously", "now", "fix for", finding codes such as `H1`, `O4`, `D3` or `M2`, review-round names, tracker IDs); that belongs in the commit message. The same labels MUST NOT appear in the name of a file, a test or a branch. A new `TODO` names a public issue: `TODO(#1234): ...`.
 - You MUST NOT add or rewrite comments in code you did not change. A comment that names a CVE or a security reason stays next to the code it guards.
