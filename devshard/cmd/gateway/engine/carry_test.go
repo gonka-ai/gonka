@@ -201,7 +201,7 @@ func TestCarryBufferDropsTheBackingArrayWhenTheLineEnds(t *testing.T) {
 		if _, dropped := buf.Take([]byte("\nab")); dropped {
 			t.Fatalf("buffer %d rejected the tail", i)
 		}
-		if cap(buf.held) >= 4096 || string(buf.held) != "ab" {
+		if cap(buf.held) >= carryHeldShrinkMinCapacity || string(buf.held) != "ab" {
 			t.Fatalf("buffer %d held cap %d %q, want a short \"ab\"", i, cap(buf.held), buf.held)
 		}
 		buf.Release()
