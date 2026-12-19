@@ -2,13 +2,13 @@ package types
 
 import (
 	"fmt"
-
 )
 
 // Parameter store keys
 var (
 	KeyRewardVestingPeriod = []byte("RewardVestingPeriod")
 )
+
 // NewParams creates a new Params instance
 func NewParams(rewardVestingPeriod uint64) Params {
 	return Params{
@@ -20,6 +20,7 @@ func NewParams(rewardVestingPeriod uint64) Params {
 func DefaultParams() Params {
 	return NewParams(180) // Default 180 epochs
 }
+
 // Validate validates the set of params
 func (p Params) Validate() error {
 	if err := validateRewardVestingPeriod(p.RewardVestingPeriod); err != nil {

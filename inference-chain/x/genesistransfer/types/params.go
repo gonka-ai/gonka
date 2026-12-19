@@ -12,6 +12,7 @@ var (
 	KeyAllowedAccounts = []byte("AllowedAccounts")
 	KeyRestrictToList  = []byte("RestrictToList")
 )
+
 // NewParams creates a new Params instance
 func NewParams(allowedAccounts []string, restrictToList bool) Params {
 	// Ensure AllowedAccounts is never nil
@@ -33,6 +34,7 @@ func DefaultParams() Params {
 	}
 	return params
 }
+
 // Validate validates the set of params
 func (p Params) Validate() error {
 	if err := validateAllowedAccounts(p.AllowedAccounts); err != nil {

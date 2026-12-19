@@ -8,6 +8,10 @@ RUN apk add --no-cache git ca-certificates tzdata bash make curl \
 
 WORKDIR /workspace/devshard/testenv
 
+# devshard/go.mod replaces common and the inference module with ../common and
+# ../inference-chain, so go mod download needs their go.mod files too.
+COPY common/go.mod common/go.sum /workspace/common/
+COPY inference-chain/go.mod inference-chain/go.sum /workspace/inference-chain/
 COPY devshard/go.mod devshard/go.sum /workspace/devshard/
 RUN cd /workspace/devshard && go mod download
 

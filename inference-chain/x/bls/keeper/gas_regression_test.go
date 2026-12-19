@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"testing"
 
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 

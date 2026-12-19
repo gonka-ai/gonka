@@ -20,6 +20,7 @@ const (
 	// Production should set 1,555,000 blocks (~90 days) in genesis
 	DefaultRestrictionEndBlock = uint64(0)
 )
+
 // NewParams creates a new Params instance
 func NewParams() Params {
 	return Params{
@@ -33,6 +34,7 @@ func NewParams() Params {
 func DefaultParams() Params {
 	return NewParams()
 }
+
 // Validate validates the set of params
 func (p Params) Validate() error {
 	if err := validateRestrictionEndBlock(p.RestrictionEndBlock); err != nil {

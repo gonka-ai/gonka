@@ -29,7 +29,6 @@ require (
 	cosmossdk.io/log/v2 v2.1.0
 	cosmossdk.io/math v1.5.3
 	cosmossdk.io/tools/confix v0.1.2
-	cosmossdk.io/x/nft v0.1.1
 	github.com/CosmWasm/wasmd v0.70.6
 	github.com/CosmWasm/wasmvm/v3 v3.0.10
 	github.com/bufbuild/buf v1.61.0

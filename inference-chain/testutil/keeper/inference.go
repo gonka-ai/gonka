@@ -14,7 +14,6 @@ import (
 
 	"cosmossdk.io/core/header"
 	"cosmossdk.io/log/v2"
-	"cosmossdk.io/x/nft"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -47,7 +46,6 @@ var blockedModuleAccounts = []string{
 	minttypes.ModuleName,
 	stakingtypes.BondedPoolName,
 	stakingtypes.NotBondedPoolName,
-	nft.ModuleName,
 }
 
 type BlockedAddrs struct {

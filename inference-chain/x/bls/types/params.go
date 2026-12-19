@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-
 )
 
 // Parameter store keys
@@ -34,6 +33,7 @@ const (
 	// vector attempts.
 	DefaultMaxDealerAttemptsPerEpoch uint32 = 3
 )
+
 // NewParams creates a new Params instance
 func NewParams(
 	iTotalSlots uint32,
@@ -79,6 +79,7 @@ func DefaultParams() Params {
 		DefaultMaxDealerAttemptsPerEpoch, // max_dealer_attempts_per_epoch: initial attempt + 2 retries
 	)
 }
+
 // DKGQuorumSlots returns the number of slots required to pass a DKG check:
 // floor(numerator * totalSlots / denominator) + 1.
 // The stored fraction is used as written. An unset or invalid fraction is an error.

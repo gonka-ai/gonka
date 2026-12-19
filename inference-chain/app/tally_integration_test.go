@@ -38,7 +38,7 @@ const TallyTestChainID = "tally-test-chain"
 // TestTallyBugReproduction reproduces the governance tally bug where:
 //   - SetComputeValidators bonds MORE than maxValidators (100)
 //   - Numerator (votes counted): only from top 100 via IterateBondedValidatorsByPower
-//   - Denominator (total bonded): ALL bonded validators via TotalValidatorPower
+//   - Denominator (total bonded): ALL bonded validators via TotalBondedTokens
 //
 // This test verifies that the fix (using IterateValidators instead of
 // IterateBondedValidatorsByPower) correctly counts votes from ALL bonded validators.
@@ -47,7 +47,7 @@ const TallyTestChainID = "tally-test-chain"
 func TestTallyBugReproduction(t *testing.T) {
 	// Setup app
 	testApp := createTestApp(t)
-	ctx := testApp.BaseApp.NewUncachedContext(false, cmtproto.Header{ChainID: TallyTestChainID, Height: 1000000})
+	ctx := testApp.BaseApp.NewNextBlockContext(cmtproto.Header{ChainID: TallyTestChainID, Height: 1000000})
 
 	// Configuration matching mainnet behavior:
 	// - maxValidators = 100 (standard cosmos-sdk setting)
@@ -116,7 +116,7 @@ func TestTallyBugReproduction(t *testing.T) {
 	require.True(t, validator101.IsBonded(), "Validator #101 should be bonded (via SetComputeValidators)")
 	t.Logf("Validator #101: bonded=%v, tokens=%s", validator101.IsBonded(), validator101.GetTokens())
 
-	// 4. Verify total validator power includes ALL validators (the denominator)
+	// 4. Verify the bonded-token sum includes ALL validators (the denominator)
 	totalBonded, err := testApp.StakingKeeper.TotalValidatorPower(ctx)
 	require.NoError(t, err)
 	t.Logf("TotalValidatorPower (denominator): %s", totalBonded)

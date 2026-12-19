@@ -5,6 +5,10 @@
 // sweeps the feeibc module account into the community pool, stamps unpolicied
 // approved devshard versions as derived, and writes tape thresholds.
 //
+// The capability module is not registered in this binary. Do not read it from
+// the module manager: a production version map that omits the entry must not
+// panic. RunMigrations only visits modules this binary still has.
+//
 // If later work bumps a module ConsensusVersion, it must also register the
 // corresponding migration in app/upgrades.go's registerMigrations().
 package v0_2_18
@@ -30,10 +34,6 @@ func CreateUpgradeHandler(
 ) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
-
-		// The capability module is not registered in this binary. RunMigrations
-		// only visits modules this binary still has, so a missing version-map
-		// entry must not be filled in from the module manager.
 
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 		if err := unwrapICS29ChannelVersions(sdkCtx, channelKeeper, k); err != nil {

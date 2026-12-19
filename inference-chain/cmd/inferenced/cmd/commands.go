@@ -67,8 +67,7 @@ func initRootCmd(
 	)
 }
 
-func addModuleInitFlags(startCmd *cobra.Command) {
-}
+func addModuleInitFlags(startCmd *cobra.Command) {}
 
 func genesisCommand(txConfig client.TxConfig, basicManager module.BasicManager, cmds ...*cobra.Command) *cobra.Command {
 	gentxModule := basicManager[genutiltypes.ModuleName].(genutil.AppModuleBasic)

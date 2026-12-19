@@ -132,4 +132,5 @@ func BenchmarkInvariants(b *testing.B) {
 	if config.Commit {
 		simtestutil.PrintStats(db)
 	}
+
 }

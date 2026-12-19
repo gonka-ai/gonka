@@ -118,6 +118,8 @@ fun enableConfirmationPoc(
                 ),
             ),
         ),
+        // Saturated cPoC triggers in the block that applies the params; the open segment's emit window closes 2 blocks later.
+        blocksAfterVotingEnd = 0,
     )
 }
 

@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-
 )
 
 // Default parameter values
@@ -14,6 +13,7 @@ var (
 var (
 	KeyUnbondingPeriodEpochs = []byte("UnbondingPeriodEpochs")
 )
+
 // NewParams creates a new Params instance
 func NewParams(
 	unbondingPeriodEpochs uint64,
@@ -29,6 +29,7 @@ func DefaultParams() Params {
 		DefaultUnbondingPeriodEpochs,
 	)
 }
+
 // Validate validates the set of params
 func (p Params) Validate() error {
 	if err := validateUnbondingPeriodEpochs(p.UnbondingPeriodEpochs); err != nil {

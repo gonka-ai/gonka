@@ -175,7 +175,12 @@ func TestRegisteredHandler_RunsWithAppKeepers(t *testing.T) {
 	blsParams.MaxDealerAttemptsPerEpoch = 0
 	require.NoError(t, testApp.BlsKeeper.SetParams(ctx, blsParams))
 	// Every module is at its current version, so no module migration runs.
-	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, testApp.ModuleManager.GetVersionMap()))
+	// capability is in the stored map, as on mainnet, though this binary no
+	// longer registers the module: without the entry the handler reads the
+	// module from the manager, which SDK v0.55 does not have.
+	versions := testApp.ModuleManager.GetVersionMap()
+	versions["capability"] = 1
+	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, versions))
 
 	require.NoError(t, testApp.UpgradeKeeper.ApplyUpgrade(ctx, upgradetypes.Plan{
 		Name: v0_2_17.UpgradeName, Height: ctx.BlockHeight(),

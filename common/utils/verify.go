@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	cryptotypes "github.com/cometbft/cometbft/proto/tendermint/crypto"
 	"github.com/cometbft/cometbft/rpc/client/http"
 	comettypes "github.com/cometbft/cometbft/types"
-	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	ibctypes "github.com/cosmos/ibc-go/v11/modules/core/23-commitment/types"
 	ibccommitmentv2 "github.com/cosmos/ibc-go/v11/modules/core/23-commitment/types/v2"
 )
