@@ -190,3 +190,47 @@ func TestCatchUpAllHosts_HonorsStandingRefusalBackoff(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, sentAfterFirst, refusing.sent(), "a standing refusal is not retried on the finalize path")
 }
+
+// Test flow:
+//  1. Open a four-host session, so quorum is three signatures, and leave one host behind a gated catch-up.
+//  2. Collect signatures at the inference nonce: the other hosts sign while the gated catch-up is in flight.
+//  3. Assert collection returns with quorum without waiting for the gated host, and that host's cursor stays put.
+func TestCollectSignatures_QuorumCancelsInProgressCatchUp(t *testing.T) {
+	session, _, _ := setupSession(t, 4, 100000, 10)
+	t.Cleanup(func() { _ = session.Close() })
+	ctx := context.Background()
+
+	_, err := session.SendInference(ctx, warmupParams())
+	require.NoError(t, err)
+	nonce := session.Nonce()
+
+	gated := -1
+	for i := range session.clients {
+		if hostCursor(session, i) == 0 {
+			gated = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, gated, 0, "one host must still be behind after the dispatch")
+	client := wrapFaulty(session, gated)
+	client.gate = make(chan struct{})
+	t.Cleanup(func() { close(client.gate) })
+
+	done := make(chan struct{})
+	var weight, threshold uint32
+	go func() {
+		weight, threshold, _ = session.CollectSignatures(ctx, nonce)
+		close(done)
+	}()
+	require.Eventually(t, func() bool { return len(client.sent()) == 1 }, 2*time.Second, 5*time.Millisecond,
+		"the behind host's catch-up must be in flight before quorum can cancel it")
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("collect-signatures waited for the gated host after quorum")
+	}
+	require.GreaterOrEqual(t, weight, threshold)
+	require.Zero(t, hostCursor(session, gated), "quorum must stop the in-flight catch-up before it advances the cursor")
+	require.Len(t, client.sent(), 1, "the cancelled catch-up must not send another chunk")
+}
