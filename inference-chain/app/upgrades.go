@@ -145,11 +145,10 @@ func (app *App) registerMigrations() {
 		return app.InferenceKeeper.MigrateFeeParamsToTree(ctx)
 	})
 
-	// Consensus version 16: the warm-key log. Seed it from the authz grants
-	// that exist at the upgrade so every warm key in use has an entry to
-	// point at without a new grant transaction.
+	// Consensus version 16: the warm-key log. Only read grants from the
+	// selected participants, including an upcoming set already formed.
 	app.Configurator().RegisterMigration(inferencetypes.ModuleName, 15, func(ctx sdk.Context) error {
-		_, err := app.InferenceKeeper.SeedWarmKeyLog(ctx, app.AuthzKeeper.IterateGrants)
+		_, err := app.InferenceKeeper.SeedWarmKeyLog(ctx)
 		return err
 	})
 }
