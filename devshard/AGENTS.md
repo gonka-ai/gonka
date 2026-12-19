@@ -1,8 +1,8 @@
 # Agent guidelines for devshard
 
-Devshard code outside `cmd/gateway` and `gatewayprotocol` is host code: every host of a group runs it, it signs the state roots and settlements the chain verifies, and it moves escrow money. The repository-wide rules in [`../AGENTS.md`](../AGENTS.md) apply; this file adds the protocol rules. Changes under `cmd/gateway/` also follow [`cmd/gateway/AGENTS.md`](./cmd/gateway/AGENTS.md). Changes under `gatewayprotocol/`, the protocol rules the gateway shares with hosts and the chain, follow this file and the gateway file both, as [`gatewayprotocol/AGENTS.md`](./gatewayprotocol/AGENTS.md) says. Rules use MUST, SHOULD and MAY as RFC 2119 defines them; `(CI)` names the workflow that checks a rule.
+Devshard code outside `cmd/gateway` and `gatewayprotocol` is host code: every host of a group runs it, it signs the state roots and settlements the chain verifies, and it moves escrow money. The repository-wide rules in [`../AGENTS.md`](../AGENTS.md) apply; this file adds the protocol rules. Changes under `cmd/gateway/` also follow [`cmd/gateway/AGENTS.md`](./cmd/gateway/AGENTS.md). Changes under `gatewayprotocol/` follow this file and the gateway file both, as [`gatewayprotocol/AGENTS.md`](./gatewayprotocol/AGENTS.md) says.
 
-Design and protocol docs live in [`docs/`](./docs/) and [`docs/proposals/`](./docs/proposals/); code links them with one `See devshard/docs/<file>.md.` line.
+Design and protocol docs live in [`docs/`](./docs/) and [`docs/proposals/`](./docs/proposals/).
 
 ## What devshard does
 
