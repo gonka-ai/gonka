@@ -739,7 +739,7 @@ func TestVerifyDevshardSettlement_UnsortedHostStats(t *testing.T) {
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "strictly increasing")
 }
 
 // TestVerifyDevshardSettlement_AutoFinishedHostCosts exercises chain verification
@@ -1103,7 +1103,7 @@ func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
 // from root/signature verification. Service nonces must not inflate v7 work.
 func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 	keys, slots := generateDevshardKeys(t, 3)
-	escrow := types.DevshardEscrow{Id: 1, Creator: slots[0], Amount: 10000, Slots: slots}
+	escrow := types.DevshardEscrow{Id: 1, Creator: slots[0], Amount: 10000, Slots: slots, CreateDevshardFee: 10, FeePerNonce: 7}
 	for _, tc := range []struct {
 		name, version             string
 		assigned                  uint64
@@ -1127,7 +1127,11 @@ func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 				{SlotId: 1, Assigned: tc.assigned, Missed: tc.missed, Invalid: tc.invalid, Finished: tc.finished},
 				{SlotId: 2},
 			}
-			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, tc.version)
+			fees := uint64(0)
+			if tc.version == "v7" {
+				fees = escrow.CreateDevshardFee + tc.assigned*escrow.FeePerNonce
+			}
+			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, fees, 10, tc.version)
 			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
@@ -1141,7 +1145,7 @@ func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 		{SlotId: 1, Assigned: 3, Finished: 1, Cancelled: 1, Failed: 1},
 		{SlotId: 2},
 	}
-	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, "v7")
+	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, escrow.CreateDevshardFee+3*escrow.FeePerNonce, 10, "v7")
 	wire, err := msg.Marshal()
 	require.NoError(t, err)
 	var decoded types.MsgSettleDevshardEscrow

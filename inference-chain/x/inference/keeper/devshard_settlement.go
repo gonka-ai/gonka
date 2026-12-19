@@ -8,14 +8,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/bits"
 	"slices"
 
 	cosmossecp "github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
-	"github.com/productscience/inference/devshardversion"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -47,52 +45,6 @@ func validateDevshardSettlementVersionApproved(approved []*types.DevshardApprove
 // DevshardQuorumFor returns the minimum slot votes required for a given group size.
 func DevshardQuorumFor(groupSize int) int {
 	return 2*groupSize/3 + 1
-}
-
-// devshardAssignedUpperBoundForSlot returns the maximum number of inference IDs
-// that could have been assigned to a slot, based on devshard's executor routing.
-// This mirrors the devshard-side contract in `devshard/user/user.go`, where
-// diffs advance nonce from `latest+1`, and `devshard/state/machine.go`, where
-// `inference_id == nonce` is routed as `group[inference_id % len(group)]`.
-// Because nonce 0 is never used for a real inference diff, slot 0 first
-// receives work at nonce `slotCount`, while slots 1..slotCount-1 first receive
-// work at their matching nonce.
-func devshardAssignedUpperBoundForSlot(latestNonce, slotCount uint64, slotID uint32) (uint64, error) {
-	if slotCount == 0 {
-		return 0, fmt.Errorf("slot count cannot be zero")
-	}
-	if uint64(slotID) >= slotCount {
-		return 0, fmt.Errorf("slot %d out of range for slot count %d", slotID, slotCount)
-	}
-
-	firstAssignedNonce := uint64(slotID)
-	if slotID == 0 {
-		firstAssignedNonce = slotCount
-	}
-	if latestNonce < firstAssignedNonce {
-		return 0, nil
-	}
-	return 1 + (latestNonce-firstAssignedNonce)/slotCount, nil
-}
-
-// devshardAssignedForSettlement resolves the versioned accounting input. A v7
-// zero is a genuine zero, never a request to fall back to nonce accounting.
-// The routing-derived value remains an upper bound, not the reported workload.
-func devshardAssignedForSettlement(version string, nonce, slots uint64, hs *types.DevshardSettlementHostStats) (uint64, error) {
-	upper, err := devshardAssignedUpperBoundForSlot(nonce, slots, hs.SlotId)
-	if err != nil {
-		return 0, err
-	}
-	if !devshardversion.UsesAssignedCount(version) {
-		if hs.Assigned != 0 {
-			return 0, fmt.Errorf("assigned count requires devshard v7 or later")
-		}
-		return upper, nil
-	}
-	if hs.Assigned > upper {
-		return 0, fmt.Errorf("slot %d assigned count %d exceeds routing upper bound %d", hs.SlotId, hs.Assigned, upper)
-	}
-	return hs.Assigned, nil
 }
 
 // WarmKeyChecker returns true if grantee has an authz grant from granter.
@@ -207,49 +159,23 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		return fmt.Errorf("insufficient quorum: %d slot votes, need %d", slotVotes, requiredQuorum)
 	}
 
-	// Verify total cost + fees does not exceed escrow amount
-	slotCount := uint64(len(escrow.Slots))
-	if slotCount == 0 {
-		return fmt.Errorf("no slots in escrow")
+	if err := types.ValidateDevshardSettlementAccounting(escrow, msg); err != nil {
+		return err
 	}
-	seenStatSlots := make(map[uint32]bool, len(msg.HostStats))
+	slotCount := uint64(len(escrow.Slots))
 	resolvedPassCount := passCountFromApproved(approved, msg.StateRootAndProtocolVersion)
 	if len(passCount) > 0 {
 		resolvedPassCount = passCount[0]
 	}
 	passPolicy := DevshardPassPolicyFor(resolvedPassCount, escrow.ValidationRate)
-	var totalCost uint64
 	for _, hs := range msg.HostStats {
-		if seenStatSlots[hs.SlotId] {
-			return fmt.Errorf("duplicate host_stats slot_id %d", hs.SlotId)
-		}
-		seenStatSlots[hs.SlotId] = true
-		assignedToSlot, err := devshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
+		assigned, err := types.DevshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
 		if err != nil {
 			return err
 		}
-		if uint64(hs.Missed) > assignedToSlot {
-			return fmt.Errorf("slot %d missed count %d exceeds assigned per slot %d", hs.SlotId, hs.Missed, assignedToSlot)
-		}
-		completed := assignedToSlot - uint64(hs.Missed)
-		if uint64(hs.Invalid) > completed {
-			return fmt.Errorf("slot %d invalid count %d exceeds completed per slot %d", hs.SlotId, hs.Invalid, completed)
-		}
-		if err := passPolicy.checkSlot(hs, completed, slotCount); err != nil {
+		if err := passPolicy.checkSlot(hs, assigned-uint64(hs.Missed), slotCount); err != nil {
 			return fmt.Errorf("slot %d: %w", hs.SlotId, err)
 		}
-		nextTotalCost, carry := bits.Add64(totalCost, hs.Cost, 0)
-		if carry != 0 {
-			return fmt.Errorf("total cost overflow")
-		}
-		totalCost = nextTotalCost
-	}
-	totalDebit, carry := bits.Add64(totalCost, msg.Fees, 0)
-	if carry != 0 {
-		return fmt.Errorf("total cost plus fees overflow")
-	}
-	if totalDebit > escrow.Amount {
-		return fmt.Errorf("total debit %d (cost %d + fees %d) exceeds escrow amount %d", totalDebit, totalCost, msg.Fees, escrow.Amount)
 	}
 
 	return nil

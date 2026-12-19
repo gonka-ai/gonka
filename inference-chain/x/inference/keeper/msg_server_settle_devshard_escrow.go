@@ -241,7 +241,7 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		assignedToSlot := uint64(0)
 		if treatAsCurrentEpochSettle[addr] {
 			var err error
-			assignedToSlot, err = devshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, totalSlots, hs)
+			assignedToSlot, err = types.DevshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, totalSlots, hs)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve assigned count for slot %d: %w", hs.SlotId, err)
 			}
