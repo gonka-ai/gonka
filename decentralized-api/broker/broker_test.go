@@ -2897,3 +2897,62 @@ func TestRegisterNode_DoesNotIncrementCountersWhenWorkerExists(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, nodes)
 }
+
+func TestRefreshValidationInferenceFlags(t *testing.T) {
+	// Test flow:
+	// 1. Three nodes are in PoC validation: "capable" and "steady" have poc_validation_inference=true, "plain" has false.
+	// 2. The capable node's ML node drops the flag (vLLM lost its backends) while its StatusTimestamp is fresh.
+	// 3. The refresh queries both flagged nodes but not "plain", ignoring the 60 s per-node age gate, and updates only "capable".
+	// 4. Applying the queued update makes the broker report the flag false and the node unavailable for inference.
+	const model = "model1"
+	b := &Broker{
+		nodes:               make(map[string]*NodeWithState),
+		configManager:       &apiconfig.ConfigManager{},
+		mlNodeClientFactory: mlnodeclient.NewMockClientFactory(),
+	}
+	newValidating := func(id string, flag bool) *NodeWithState {
+		node := createTestNodeWithStatus(id, types.HardwareNodeStatus_POC)
+		node.Node.Host = id
+		node.State.PocIntendedStatus = PocStatusValidating
+		node.State.PoCValidationInference = flag
+		node.State.StatusTimestamp = time.Now()
+		node.State.EpochModels = map[string]types.Model{model: {}}
+		b.nodes[id] = node
+		mock := b.NewNodeClient(&node.Node).(*mlnodeclient.MockClient)
+		mock.CurrentState = mlnodeclient.MlNodeState_INFERENCE
+		mock.PowStatusV2 = "VALIDATING"
+		mock.PoCValidationInference = flag
+		return node
+	}
+	capable := newValidating("capable", true)
+	plain := newValidating("plain", false)
+	steady := newValidating("steady", true)
+	capableMock := b.NewNodeClient(&capable.Node).(*mlnodeclient.MockClient)
+	plainMock := b.NewNodeClient(&plain.Node).(*mlnodeclient.MockClient)
+	steadyMock := b.NewNodeClient(&steady.Node).(*mlnodeclient.MockClient)
+
+	snapshot := func() []NodeResponse {
+		cmd := NewGetNodesCommand()
+		cmd.Execute(b)
+		return <-cmd.Response
+	}
+
+	capableMock.PoCValidationInference = false
+	updates := b.validationFlagUpdates(snapshot())
+
+	require.Len(t, updates, 1)
+	assert.Equal(t, "capable", updates[0].NodeId)
+	assert.False(t, updates[0].PoCValidationInference)
+	assert.Equal(t, 1, capableMock.GetNodeStateCalled())
+	assert.Equal(t, 1, steadyMock.GetNodeStateCalled(), "an unchanged flag is queried but queues no update")
+	assert.Equal(t, 0, plainMock.GetNodeStateCalled(), "a node that cannot serve during validation must not be re-queried")
+
+	cmd := NewSetNodesActualStatusCommand(updates)
+	cmd.Execute(b)
+	<-cmd.Response
+
+	assert.False(t, capable.State.PoCValidationInference)
+	available, reason := b.nodeAvailable(capable, model, 5, types.PoCValidatePhase)
+	assert.False(t, available, "reason: %s", reason)
+	assert.True(t, steady.State.PoCValidationInference)
+}
