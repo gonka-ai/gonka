@@ -2898,12 +2898,12 @@ func TestRegisterNode_DoesNotIncrementCountersWhenWorkerExists(t *testing.T) {
 	require.Empty(t, nodes)
 }
 
+// Test flow:
+// 1. Three nodes are in PoC validation: "capable" and "steady" have poc_validation_inference=true, "plain" has false.
+// 2. The capable node's ML node drops the flag (vLLM lost its backends) while its StatusTimestamp is fresh.
+// 3. The refresh queries both flagged nodes but not "plain", ignoring the 60 s per-node age gate, and updates only "capable".
+// 4. Applying the queued update makes the broker report the flag false and the node unavailable for inference.
 func TestRefreshValidationInferenceFlags(t *testing.T) {
-	// Test flow:
-	// 1. Three nodes are in PoC validation: "capable" and "steady" have poc_validation_inference=true, "plain" has false.
-	// 2. The capable node's ML node drops the flag (vLLM lost its backends) while its StatusTimestamp is fresh.
-	// 3. The refresh queries both flagged nodes but not "plain", ignoring the 60 s per-node age gate, and updates only "capable".
-	// 4. Applying the queued update makes the broker report the flag false and the node unavailable for inference.
 	const model = "model1"
 	b := &Broker{
 		nodes:               make(map[string]*NodeWithState),
