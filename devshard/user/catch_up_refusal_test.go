@@ -12,6 +12,7 @@ import (
 
 	"devshard/host"
 	"devshard/storage"
+	"devshard/types"
 )
 
 var errPeerBudgetSpent = errors.New("resource_exhausted: rate limit exceeded")
@@ -97,6 +98,49 @@ func TestSession_ACatchUpThatSucceedsClearsTheRefusal(t *testing.T) {
 	require.ErrorIs(t, refusedErr, errPeerBudgetSpent)
 	require.NoError(t, acceptedErr)
 	require.NoError(t, session.hostCatchUpRefusal(0).standing(now), "a catch-up the host accepted leaves no refusal behind")
+}
+
+type brokenHashClient struct {
+	*InProcessClient
+	mu    sync.Mutex
+	sends int
+}
+
+func (c *brokenHashClient) Send(_ context.Context, req host.HostRequest, _ io.Writer, _ func(*host.HostResponse)) (*host.HostResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sends++
+	return &host.HostResponse{Nonce: req.Nonce, StateHash: []byte{0xff}}, nil
+}
+
+func (c *brokenHashClient) sent() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sends
+}
+
+// Test flow:
+//  1. Make host 0 answer catch-up with a broken state hash.
+//  2. Catch every host up, then restore the honest host and catch up again at once.
+//  3. Assert the second run contacts host 0: a hash mismatch is not a standing refusal.
+func TestCatchUpAllHosts_RetriesImmediatelyAfterABrokenHash(t *testing.T) {
+	session := setupStoredSession(t, storage.NewMemory())
+	t.Cleanup(func() { _ = session.Close() })
+	composeEmptyDiffs(t, session, 10)
+	accepting := session.clients[0]
+	breaking := &brokenHashClient{InProcessClient: accepting.(*InProcessClient)}
+	session.clients[0] = breaking
+	now := time.Unix(1_800_000_000, 0)
+	session.clock = func() time.Time { return now }
+
+	err := session.CatchUpAllHosts(context.Background())
+	require.ErrorIs(t, err, types.ErrStateHashMismatch)
+	require.Equal(t, 1, breaking.sent())
+	require.NoError(t, session.hostCatchUpRefusal(0).standing(now), "a broken hash is not a catch-up refusal")
+
+	session.clients[0] = accepting
+	require.NoError(t, session.CatchUpAllHosts(context.Background()))
+	require.Equal(t, uint64(10), hostCursor(session, 0))
 }
 
 func drainEveryBacklog(t *testing.T) {

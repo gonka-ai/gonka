@@ -2,8 +2,12 @@ package user
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
+
+	"devshard/state"
+	"devshard/types"
 )
 
 const (
@@ -31,9 +35,13 @@ func (r *catchUpRefusal) standing(now time.Time) error {
 }
 
 // record keeps a refusal and doubles its backoff; a success clears both. A catch-up given up by its own context
-// says nothing about the host.
+// says nothing about the host. A state-hash mismatch is a verification failure, not a refusal: the host answered,
+// and the next finalize must be able to ask again as soon as it recovers.
 func (r *catchUpRefusal) record(ctx context.Context, err error, now time.Time) {
 	if ctx.Err() != nil {
+		return
+	}
+	if catchUpVerificationFailure(err) {
 		return
 	}
 	r.mu.Lock()
@@ -44,6 +52,10 @@ func (r *catchUpRefusal) record(ctx context.Context, err error, now time.Time) {
 	}
 	r.backoff = min(max(2*r.backoff, catchUpRefusalFirstBackoff), catchUpRefusalMaxBackoff)
 	r.refused, r.retryAt = err, now.Add(r.backoff)
+}
+
+func catchUpVerificationFailure(err error) bool {
+	return err != nil && (state.IsPostStateRootMismatchError(err) || errors.Is(err, types.ErrStateHashMismatch))
 }
 
 // hostCatchUpRefusal is the one refusal memory of a host index.
