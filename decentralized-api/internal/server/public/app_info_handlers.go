@@ -12,7 +12,8 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-const versionsCacheTTL = 5 * time.Minute
+// versionsCacheTTL bounds how stale /v1/versions may be: it carries per-node runtime state (poc_validation_inference) that gateways poll every 5-15 s.
+const versionsCacheTTL = 15 * time.Second
 
 type mlnodeVersionResponse struct {
 	NodeID                 string `json:"node_id"`
@@ -32,11 +33,13 @@ type versionsCache struct {
 	response  *versionsResponse
 	expiresAt time.Time
 	cacheTTL  time.Duration
+	now       func() time.Time
 }
 
 func newVersionsCache() *versionsCache {
 	return &versionsCache{
 		cacheTTL: versionsCacheTTL,
+		now:      time.Now,
 	}
 }
 
@@ -44,7 +47,7 @@ func (c *versionsCache) get() (*versionsResponse, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	if c.response == nil || time.Now().After(c.expiresAt) {
+	if c.response == nil || c.now().After(c.expiresAt) {
 		return nil, false
 	}
 
@@ -70,7 +73,7 @@ func (s *Server) getOrGenerateVersionsResponse() (*versionsResponse, error) {
 	s.versionsCache.mu.Lock()
 	defer s.versionsCache.mu.Unlock()
 
-	if s.versionsCache.response != nil && time.Now().Before(s.versionsCache.expiresAt) {
+	if s.versionsCache.response != nil && s.versionsCache.now().Before(s.versionsCache.expiresAt) {
 		return s.versionsCache.response, nil
 	}
 
@@ -80,7 +83,7 @@ func (s *Server) getOrGenerateVersionsResponse() (*versionsResponse, error) {
 	}
 
 	s.versionsCache.response = response
-	s.versionsCache.expiresAt = time.Now().Add(s.versionsCache.cacheTTL)
+	s.versionsCache.expiresAt = s.versionsCache.now().Add(s.versionsCache.cacheTTL)
 
 	return response, nil
 }
