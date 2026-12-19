@@ -86,7 +86,8 @@ func acquireNode(t *testing.T, b *Broker, sessionKey string, skip ...string) (lo
 func acquireAndRelease(t *testing.T, b *Broker, sessionKey string, skip ...string) string {
 	t.Helper()
 	lockID, nodeID := acquireNode(t, b, sessionKey, skip...)
-	require.NoError(t, b.ReleaseMLNode(lockID, InferenceSuccess{}))
+	_, err := b.ReleaseMLNode(lockID, InferenceSuccess{})
+	require.NoError(t, err)
 	return nodeID
 }
 
@@ -192,7 +193,8 @@ func TestAffinitySession_FullHomeOverflowsToNextRankedNode(t *testing.T) {
 	require.Equal(t, runnerUp, overflowNodeID)
 	require.Equal(t, 3, lockCounts(b)[home])
 
-	require.NoError(t, b.ReleaseMLNode(homeLockID, InferenceSuccess{}))
+	_, err := b.ReleaseMLNode(homeLockID, InferenceSuccess{})
+	require.NoError(t, err)
 	require.Equal(t, home, acquireAndRelease(t, b, "busy-conversation"))
 }
 
@@ -297,7 +299,8 @@ func TestAffinitySession_EmptyKeyKeepsLeastBusyDistribution(t *testing.T) {
 		require.Equal(t, 1, count, "node %s", id)
 	}
 	for _, lockID := range lockIDs {
-		require.NoError(t, b.ReleaseMLNode(lockID, InferenceSuccess{}))
+		_, err := b.ReleaseMLNode(lockID, InferenceSuccess{})
+		require.NoError(t, err)
 	}
 
 	usedNodes := make(map[string]struct{})
@@ -375,7 +378,8 @@ func TestAffinitySession_OrdinarySessionsStayOnHomeNodes(t *testing.T) {
 		require.Equal(t, homes[i%len(keys)], nodeID, "acquire %d left the home node, locks: %v", i, lockCounts(b))
 		inFlight = append(inFlight, lockID)
 		if len(inFlight) > 10 {
-			require.NoError(t, b.ReleaseMLNode(inFlight[0], InferenceSuccess{}))
+			_, err := b.ReleaseMLNode(inFlight[0], InferenceSuccess{})
+			require.NoError(t, err)
 			inFlight = inFlight[1:]
 		}
 	}

@@ -31,8 +31,9 @@ func acquireWithPrefix(t *testing.T, b *Broker, sessionKey string, hashes []uint
 func acquireWithPrefixAndRelease(t *testing.T, b *Broker, sessionKey string, hashes []uint64, skip ...string) string {
 	t.Helper()
 	lockID, nodeID := acquireWithPrefix(t, b, sessionKey, hashes, skip...)
-	require.NoError(t, b.ReleaseMLNode(lockID, InferenceSuccess{}))
-	_, err := b.GetNodes()
+	_, err := b.ReleaseMLNode(lockID, InferenceSuccess{})
+	require.NoError(t, err)
+	_, err = b.GetNodes()
 	require.NoError(t, err)
 	return nodeID
 }
