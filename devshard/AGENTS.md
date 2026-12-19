@@ -29,7 +29,7 @@ golangci-lint run --new-from-merge-base=origin/<base> ./...   # <base> is the br
 - `make test` runs the whole module through gotestsum. `make e2e` builds the mock chain, host and `devshardctl` images and runs `docker-compose.e2e.yml`; the stacks under `testenv/` do the same with versiond and the router. Both need Docker. Run them when a change alters a host's lifecycle or the host and gateway exchange, and say so in the PR.
 - `make ci-testenv-unit` runs the testenv unit checks without Docker.
 - The module has existing lint issues, so `--new-from-merge-base` MUST report none for your change.
-- The tests under `e2e/` open with a `// Test flow:` block (`e2e/protocol_test.go`). A new test in `devshard/` MUST carry that block.
+- The tests under `e2e/` carry a `// Test flow:` block directly above the `func Test...` line, never inside the function body (`e2e/protocol_test.go`). A new test in `devshard/` MUST carry that block.
 
 ## Versions
 

@@ -116,7 +116,7 @@ The pull request template's checklist asks for this; fix a doc you find wrong in
 ## Tests
 
 - A new test MUST be deterministic: no real sleep, timer, ticker, network or polling loop. Inject the clock or use `testing/synctest`, and wait on the component's own signal (a channel, a `WaitGroup`, a hook in a fake). Existing tests that sleep are not a model.
-- A new Go test SHOULD carry one `// Test flow:` block above it, with numbered steps saying what the test does, and no other comments inside. In `devshard` it MUST; `devshard/e2e/protocol_test.go` shows the form.
+- A new Go test SHOULD carry one `// Test flow:` block directly above the `func Test...` line as its doc comment, never inside the function body, with numbered steps saying what the test does, and no other comments inside the body. In `devshard` it MUST; `devshard/e2e/protocol_test.go` shows the form.
 - A test checks behaviour and fails when the code is wrong. For a bug fix, show the test failing before the fix. You MUST NOT make a check pass by weakening, skipping or deleting a test or by raising a timeout; a failing test means the change is wrong until shown otherwise.
 
 ## Consensus-critical changes
