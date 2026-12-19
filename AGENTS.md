@@ -32,6 +32,7 @@ Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after 
 | `decentralized-api/` | the API node beside each chain node | Go | [`decentralized-api/AGENTS.md`](./decentralized-api/AGENTS.md) |
 | `devshard/` | host daemon, sessions, signing, storage and settlement of escrows | Go | [`devshard/AGENTS.md`](./devshard/AGENTS.md) |
 | `devshard/cmd/gateway/` | the gateway, on the devshard release branches | Go | [`devshard/cmd/gateway/AGENTS.md`](./devshard/cmd/gateway/AGENTS.md) |
+| `devshard/gatewayprotocol/` | protocol rules the gateway shares with hosts and the chain, on the devshard release branches | Go | [`devshard/gatewayprotocol/AGENTS.md`](./devshard/gatewayprotocol/AGENTS.md) |
 | `common/` | Go module that `decentralized-api` and `devshard` import through `replace` directives | Go | this file |
 | `mlnode/` | the ML node, Poetry packages under `packages/` | Python | [`mlnode/AGENTS.md`](./mlnode/AGENTS.md) |
 | `testermint/` | integration tests on a local chain, API nodes and mock ML nodes in Docker | Kotlin | [`testermint/AGENTS.md`](./testermint/AGENTS.md) |
