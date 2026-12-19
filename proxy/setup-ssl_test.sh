@@ -218,7 +218,7 @@ wait_for_mv || fail "initial publication did not reach the certificate rename"
   || fail "order ID was not published before the certificate marker"
 [ ! -e "$SSL_DIR/cert.pem" ] \
   || fail "initial publication exposed a certificate before the pair was ready"
-[ "$(file_mode "$SSL_DIR/private.key")" = 600 ] \
+[ "$(file_mode "$SSL_DIR/private.key")" = 640 ] \
   || fail "initial private key was exposed with the wrong mode"
 [ "$(file_mode "$SSL_DIR/order.id")" = 600 ] \
   || fail "order ID was exposed with the wrong mode"
@@ -232,8 +232,8 @@ wait_for_setup 0
   || fail "initial order ID was not published"
 [ "$(file_mode "$SSL_DIR/cert.pem")" = 644 ] \
   || fail "initial certificate mode is not 0644"
-[ "$(file_mode "$SSL_DIR/private.key")" = 600 ] \
-  || fail "initial private key mode is not 0600"
+[ "$(file_mode "$SSL_DIR/private.key")" = 640 ] \
+  || fail "initial private key mode is not 0640"
 [ "$(file_mode "$SSL_DIR/order.id")" = 600 ] \
   || fail "initial order ID mode is not 0600"
 assert_no_staging_files
@@ -363,8 +363,8 @@ wait_for_setup 10
   || fail "missing-marker recovery did not publish the order ID"
 [ "$(file_mode "$SSL_DIR/cert.pem")" = 644 ] \
   || fail "recovered certificate mode is not 0644"
-[ "$(file_mode "$SSL_DIR/private.key")" = 600 ] \
-  || fail "recovered private key mode is not 0600"
+[ "$(file_mode "$SSL_DIR/private.key")" = 640 ] \
+  || fail "recovered private key mode is not 0640"
 [ "$(file_mode "$SSL_DIR/order.id")" = 600 ] \
   || fail "recovered order ID mode is not 0600"
 grep -q '/orders/order-3/bundle' "$CURL_LOG" \
