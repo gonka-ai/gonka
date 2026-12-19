@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -40,12 +41,12 @@ func TestAVoteRefusedThenRecoveredFreesItsPlaceAndPostsAtTheExecutionDeadline(t 
 }
 
 // Test flow:
-//  1. Settle 200 execution votes due at one mark, and one whose mark is still ahead, on a schedule with 64 places. Each due run holds its place until released.
+//  1. Settle 200 execution votes due at one mark, spread over four escrows because one escrow runs at most half the places, and one whose mark is still ahead, on a schedule with 64 places. Each due run holds its place until released.
 //  2. Move the floor to the shared mark. Assert exactly 64 run, and the later mark has not.
 //  3. Release the running votes. Assert the other due votes run, and the later mark still has not: a vote inside its mark holds no place.
 //  4. Move the floor past the later mark and assert that vote runs.
 func TestTwoHundredDeferredVotesStartOnTimeThroughSixtyFourPlaces(t *testing.T) {
-	const votes, places, firstNonce = 200, 64, 100
+	const votes, places, firstNonce, escrows = 200, 64, 100, 4
 	const dueMark, laterMark int64 = 1_000, 5_000
 	release := make(chan struct{})
 	var startedMu sync.Mutex
@@ -76,16 +77,22 @@ func TestTwoHundredDeferredVotesStartOnTimeThroughSixtyFourPlaces(t *testing.T) 
 	}
 	races, schedule, _ := engineWithSchedule(t, poster)
 	poster.schedule = schedule
-	schedule.Open("escrow-1", timeouts.Lane{})
+	for escrow := range escrows {
+		schedule.Open(fmt.Sprintf("escrow-%d", escrow+1), timeouts.Lane{})
+	}
 	for index := range votes {
-		races.settle(race(executionLoser(uint64(firstNonce+index))), nil, races.admit())
+		outcome := race(executionLoser(uint64(firstNonce + index)))
+		outcome.EscrowID = fmt.Sprintf("escrow-%d", index%escrows+1)
+		races.settle(outcome, nil, races.admit())
 	}
 	races.settle(race(executionLoser(1)), nil, races.admit())
 	var unblock sync.Once
 	letGo := func() { unblock.Do(func() { close(release) }) }
 	defer letGo()
 
-	schedule.FloorMoved("escrow-1", dueMark)
+	for escrow := range escrows {
+		schedule.FloorMoved(fmt.Sprintf("escrow-%d", escrow+1), dueMark)
+	}
 	require.Eventually(t, func() bool { return count() == places }, 2*time.Second, time.Millisecond, "the posting limit starts the first due votes")
 	require.Never(t, func() bool { return count() > places }, 50*time.Millisecond, 5*time.Millisecond, "a due vote waits for a place")
 	require.False(t, began(1), "a vote inside its mark holds no place")

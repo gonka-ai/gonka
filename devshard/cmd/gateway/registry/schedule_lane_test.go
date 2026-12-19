@@ -3,7 +3,9 @@ package registry
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -84,6 +86,56 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 	record, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
 	return record.Status
+}
+
+type gatedVoter struct {
+	acceptingVoter
+	recordRequest func(nonce uint64)
+	gate          <-chan struct{}
+}
+
+func (v gatedVoter) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
+	v.recordRequest(inferenceID)
+	select {
+	case <-v.gate:
+	case <-ctx.Done():
+		return false, nil, v.slot, nil, ctx.Err().Error(), ctx.Err()
+	}
+	return v.acceptingVoter.VerifyTimeout(ctx, inferenceID, reason, payload, diffs, artifacts)
+}
+
+// Test flow:
+//  1. On a schedule whose clock stands still and whose limit of four gives one escrow two votes, confirm two nonces of one escrow past their marks, with hosts that do not answer yet.
+//  2. Assert the hosts are asked about both, though neither vote has ended.
+//  3. Let the hosts answer and assert both are posted.
+func TestVotesOfOneEscrowRunSideBySide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const concurrentVotes = 2
+		var askedNonces sync.Map
+		gate := newVoteGate()
+		defer gate.open()
+		escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+			return gatedVoter{acceptingVoter: voter, gate: gate.released, recordRequest: func(nonce uint64) {
+				askedNonces.Store(nonce, true)
+			}}
+		})
+		nonces := make([]uint64, 0, concurrentVotes)
+		for range concurrentVotes {
+			nonces = append(nonces, startedTwoHoursAgo(t, escrow))
+		}
+
+		synctest.Wait()
+		for _, nonce := range nonces {
+			_, asked := askedNonces.Load(nonce)
+			require.True(t, asked, "the vote on nonce %d waits for another vote to end", nonce)
+			require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
+		}
+		gate.open()
+		synctest.Wait()
+		for _, nonce := range nonces {
+			require.Equal(t, types.StatusTimedOut, inferenceStatus(t, escrow, nonce), "the vote on nonce %d is not posted", nonce)
+		}
+	})
 }
 
 // Test flow:
