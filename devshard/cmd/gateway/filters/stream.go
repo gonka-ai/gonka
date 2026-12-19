@@ -27,8 +27,6 @@ var (
 	sseDataPrefix         = []byte("data: ")
 	sseDoneMarker         = []byte("[DONE]")
 
-	sseDataParsePrefix = []byte("data:")
-
 	SSEDoneEvent = []byte("data: [DONE]\n\n")
 
 	NoResponseDataBody = []byte(`{"error":{"message":"no response data"}}`)
@@ -145,11 +143,8 @@ func stripWithoutDecoding(payload []byte, intent LogprobIntent, keepUsage bool) 
 }
 
 func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent LogprobIntent, keepUsage bool, promptTokens uint64) (rewritten []byte, malformed bool) {
-	// A payload that opens as an object and does not parse would carry whatever it hides.
-	unreadable := func() ([]byte, bool) {
-		if bytes.HasPrefix(bytes.TrimLeft(payload, " \t"), []byte("{")) {
-			return nil, true
-		}
+	// Exact [DONE] is the stream terminator, not a chat event.
+	if bytes.Equal(payload, sseDoneMarker) {
 		return event, false
 	}
 	decoded, changed, outcome := decodePayload(payload)
@@ -157,7 +152,13 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	case decodeShapeExceeded:
 		return nil, true
 	case decodeMalformed:
-		return unreadable()
+		// Junk and a broken object alike. A client cannot read either, so neither is forwarded.
+		return nil, true
+	}
+	// Top-level NaN/Infinity rewrites to null. That null is not a chat event.
+	// A non-finite number inside a value that decoded to something else is rewritten below.
+	if changed && decoded == nil && !opensAsObject(payload) {
+		return nil, true
 	}
 	changed = stripDecodedFields(decoded, intent) || changed
 	if !keepUsage {
@@ -172,7 +173,7 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	if changed {
 		encoded, err := encodeCompact(decoded)
 		if err != nil {
-			return unreadable()
+			return nil, true
 		}
 		filtered = encoded
 	}
@@ -187,6 +188,12 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 		return event, false
 	}
 	return rebuildEvent(event, filtered), false
+}
+
+// opensAsObject reports a payload whose first byte after space or tab is '{'.
+func opensAsObject(payload []byte) bool {
+	payload = bytes.TrimLeft(payload, " \t")
+	return len(payload) > 0 && payload[0] == '{'
 }
 
 var rewriteTriggers = slices.Concat(clientStrippedFields, []string{"message", cachedTokensField})

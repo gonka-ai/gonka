@@ -97,6 +97,7 @@ type raceRequest struct {
 const (
 	triggerNone deadlineTrigger = iota
 	triggerHardTimeout
+	triggerSlowOutput // departed crowned winner under-floor grace elapsed
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
@@ -124,15 +125,18 @@ type liveAttempt struct {
 	lastContent  time.Time
 	completed    time.Time
 
-	observedFirst time.Duration
-	fleetScale    float64
-	escalated     bool
-	done          bool
-	abandoned     bool
-	backstopped   bool
-	nonceFinished bool
-	finishApplied bool
-	inInference   bool
+	observedFirst   time.Duration
+	fleetScale      float64
+	escalated       bool
+	done            bool
+	abandoned       bool
+	backstopped     bool
+	slowTripped     bool      // under-floor trip; cancel departed drain without HardTimeout
+	underFloorSince time.Time // host observed under-floor; arms drain cancel only after client gone
+	slowOutputDue   time.Time // when sustained under-floor grace fires; zero if clear / client present
+	nonceFinished   bool
+	finishApplied   bool
+	inInference     bool
 
 	receiptDeadline    deadlineJudgement
 	firstTokenDeadline deadlineJudgement
@@ -381,6 +385,10 @@ func (c *raceCoordinator) detach() {
 	c.handedOff = true
 	c.clientGoneAt = c.deps.Now()
 	c.stopPicking()
+	if c.winner != nil {
+		c.armDepartedSlowOutput(c.winner)
+		c.armSilentDepartedWinner(c.winner)
+	}
 }
 
 func (c *raceCoordinator) clientGone() <-chan struct{} {

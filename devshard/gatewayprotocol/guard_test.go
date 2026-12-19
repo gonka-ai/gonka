@@ -16,6 +16,9 @@ const treeImportPath = "devshard/gatewayprotocol"
 
 func layerImports() map[string][]string {
 	return map[string][]string{
+		"chatframe":      {"devshard/host", "devshard/types"},
+		"sseclass":       {"devshard/internal/jsonshape", "github.com/goccy/go-json"},
+		"sseframe":       {},
 		"probe":          {"devshard/state", "devshard/user"},
 		"settlement":     {"devshard/state", "devshard/types"},
 		"settlementwire": {"devshard/gatewayprotocol/settlement", "github.com/productscience/inference/x/inference/types"},
@@ -37,7 +40,7 @@ func localModules() []string {
 }
 
 func treeImporterPatterns() []string {
-	return []string{"cmd/gateway/...", "gatewayprotocol/..."}
+	return []string{"cmd/gateway/...", "gatewayprotocol/...", "transport/..."}
 }
 
 func matchesPattern(directory, pattern string) bool {
@@ -167,7 +170,7 @@ func TestTreePackagesImportOnlyTheirLayer(t *testing.T) {
 // Test flow:
 //  1. Collect the production Go files of every directory in the devshard module.
 //  2. Parse each file's imports.
-//  3. Assert an import of the tree comes only from `cmd/gateway/...` or the tree itself, and that at least one allowed import was seen.
+//  3. Assert an import of the tree comes only from `cmd/gateway/...`, `transport/...`, or the tree itself, and that at least one allowed import was seen.
 func TestOnlyTheGatewayImportsTheTree(t *testing.T) {
 	root := moduleRoot(t)
 	set := token.NewFileSet()

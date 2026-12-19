@@ -1,13 +1,18 @@
 package filters
 
-import "bytes"
+import (
+	"bytes"
 
-// eachSSELine visits every "data:" line's trimmed payload, terminator included, stopping when visit says so.
+	"devshard/gatewayprotocol/sseframe"
+)
+
+// eachSSELine visits every "data: " line's trimmed payload, terminator included, stopping when visit says so.
+// The space after data: is required, matching live handleSSELine.
 func eachSSELine(events []byte, visit func(payload []byte) bool) {
 	for rest := events; len(rest) > 0; {
 		var line []byte
 		line, rest, _ = bytes.Cut(rest, sseLineSeparator)
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix)
 		if !isData {
 			continue
 		}
@@ -54,10 +59,10 @@ func eventFailure(event []byte) (UpstreamError, bool) {
 
 // SSEEventTerminated reports whether these bytes end an event, so a caller does not glue the next one on.
 func SSEEventTerminated(events []byte) bool {
-	return bytes.HasSuffix(events, sseEventSeparator) || bytes.HasSuffix(events, sseEventSeparatorCRLF)
+	return sseframe.EndsWithEvent(events)
 }
 
-// TrimSSEDone drops every [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
+// TrimSSEDone drops every [DONE] event so the gateway writes its own. See../api/README.md, "Streaming the reply".
 func TrimSSEDone(events []byte) []byte {
 	if !HasSSEDone(events) {
 		return events
@@ -82,6 +87,17 @@ func HasSSEDone(events []byte) bool {
 	return terminated
 }
 
+// looksLikeSSE reports a buffer that is framed as SSE (including a missing-space
+// data: line) so assembleSSEBody does not treat it as a raw JSON body.
+func looksLikeSSE(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("data:")) ||
+		bytes.HasPrefix(trimmed, []byte("event:")) ||
+		bytes.HasPrefix(trimmed, []byte("id:")) ||
+		bytes.HasPrefix(trimmed, []byte("retry:")) ||
+		bytes.HasPrefix(trimmed, []byte(":"))
+}
+
 // eventPayload joins the event's data lines as a client does, handing back a single-line event as a slice of it rather than a copy.
 func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 	var joined []byte
@@ -91,7 +107,7 @@ func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
 		offset = lineEnd
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix)
 		if !isData {
 			continue
 		}
@@ -122,7 +138,7 @@ func rebuildEvent(event, payload []byte) []byte {
 		if breakAt := bytes.IndexByte(line, '\n'); breakAt >= 0 {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
-		if _, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix); !isData {
+		if _, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataPrefix); !isData {
 			rewritten = append(rewritten, event[offset:lineEnd]...)
 			offset = lineEnd
 			continue
@@ -145,6 +161,11 @@ func rebuildEvent(event, payload []byte) []byte {
 	return rewritten
 }
 
+// ForEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
+func ForEachSSEEvent(stream []byte, visit func(event []byte) bool) {
+	forEachSSEEvent(stream, visit)
+}
+
 // forEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
 func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	for rest := stream; len(rest) > 0; {
@@ -160,21 +181,8 @@ func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	}
 }
 
-// indexEventEnd returns the offset past the first LF or CRLF terminator, or -1; it walks line by line to stay linear.
+// indexEventEnd returns the offset past the first finished-event blank line, or -1.
+// Shared with transport attestation via gatewayprotocol/sseframe (strict `\n\n` / `\r\n\r\n` only).
 func indexEventEnd(buf []byte) int {
-	for offset := 0; offset < len(buf); {
-		lineEnd := bytes.IndexByte(buf[offset:], '\n')
-		if lineEnd < 0 {
-			return -1
-		}
-		next := offset + lineEnd + 1
-		switch {
-		case next < len(buf) && buf[next] == '\n':
-			return next + 1
-		case next+1 < len(buf) && buf[next] == '\r' && buf[next+1] == '\n':
-			return next + crlfLength
-		}
-		offset = next
-	}
-	return -1
+	return sseframe.IndexEventEnd(buf)
 }

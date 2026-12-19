@@ -396,9 +396,9 @@ A lower bound is enough for the race: it only asks whether the request could fit
 
 ## SSE framing
 
-### Two `data:` prefixes that must not be unified
+### `data: ` prefix (space required)
 
-`sseDataPrefix` (`"data: "`, with the space) is what the gateway *emits*. `sseDataParsePrefix` (`"data:"`, without) is what it *parses*, because a host may send either. They look like a duplicate and are not.
+Parse and emit use `sseDataPrefix` (`"data: "`, with the space), matching live `handleSSELine` (). A missing-space `data:` line is ignored.
 
 ### Reading events
 
@@ -434,7 +434,7 @@ The rewriter uses it for an event on one data line unless the event carries `usa
 
 `TestStrippingWithoutDecodingMatchesDecoding` and `FuzzStrippingWithoutDecodingMatchesDecoding` hold it, for every logprob intent, to decoding to exactly what decoding and `stripDecodedFields` produce and to reporting a change exactly when they change the value. `BenchmarkStreamRewriterStandStream` measures it on a stand-shaped stream for every intent: one decode and one encode per chunk become one validation and one copy.
 
-A payload that opens as an object and does not parse is dropped rather than forwarded — a host sending something no client can read would otherwise carry along whatever it hides. A payload that is not object-shaped passes through untouched.
+A payload that does not parse is dropped rather than forwarded, whether or not it opens with `{`. A host sending something no client can read would otherwise carry along whatever it hides. Exact `data: [DONE]` is kept. A payload that parses and is not an object — a JSON array, for example — is still rewritten. Top-level `NaN` / `Infinity` rewrite to null and are dropped: that null is not a chat event.
 
 When the client did not ask for usage, `dropUsage` removes it. An event left with nothing but housekeeping (`id`, `object`, `created`, `model`, `system_fingerprint`, `service_tier`, and an empty `choices`) is dropped entirely. The test is for housekeeping rather than for empty choices, because a host's error event carries no choices either and must survive.
 

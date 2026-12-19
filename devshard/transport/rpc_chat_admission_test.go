@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -353,6 +355,57 @@ func TestRPCClient_Send_UnauthenticatedRetriesOnce(t *testing.T) {
 	require.Equal(t, 2, handler.calls)
 	require.Empty(t, admission.faults)
 	require.Len(t, admission.results, 2)
+}
+
+func TestRPCClient_Send_MidStreamUnauthenticatedDoesNotRetry(t *testing.T) {
+	// Test flow:
+	// 1. Attempt 0 streams a receipt and one content token, then ends Unauthenticated.
+	// 2. Send does not open a second Chat, does not refund the peer budget, and delivers the receipt once.
+	// 3. A signer hook with an empty prompt hash is rejected before any Chat.
+	body := "data: {\"devshard_receipt\":{\"nonce\":1}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
+	var raw bytes.Buffer
+	zw := gzip.NewWriter(&raw)
+	_, err := zw.Write([]byte(body))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	compressed := raw.Bytes()
+	require.Greater(t, len(compressed), 8)
+
+	var calls int
+	srv := startScriptChatServer(t, func(_ context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+		calls++
+		if err := stream.Send(&rpcpb.ChatFrame{Chunk: compressed[:len(compressed)-8]}); err != nil {
+			return err
+		}
+		return connect.NewError(connect.CodeUnauthenticated, errors.New("handshake required"))
+	})
+
+	rpc := readyChatClient(t, srv.URL, &bodyAdmission{})
+	before := rpc.conn.budget.bucket.tokens
+
+	var out bytes.Buffer
+	receipts := 0
+	_, err = rpc.Send(context.Background(), chatRequest(), &out, func(*host.HostResponse) {
+		receipts++
+	})
+	require.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+	require.Equal(t, 1, calls)
+	require.Equal(t, 1, receipts)
+	require.Contains(t, out.String(), "\"content\":\"x\"")
+	require.InDelta(t, before-float64(RPCWeightChat), rpc.conn.budget.bucket.tokens, 0.25)
+
+	_, err = rpc.chatFrameVerifier(host.HostRequest{
+		Payload:            &host.InferencePayload{},
+		FrameSignerAllowed: func(string) bool { return true },
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "prompt hash")
+
+	v, err := rpc.chatFrameVerifier(host.HostRequest{
+		FrameSignerAllowed: func(string) bool { return true },
+	})
+	require.NoError(t, err)
+	require.Nil(t, v)
 }
 
 func TestRPCAttempt_AdmitsOnceAndObservesTheFinalStatus(t *testing.T) {

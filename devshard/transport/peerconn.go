@@ -496,35 +496,6 @@ func WithPayloadFetchCancel(parent context.Context) (context.Context, context.Ca
 	}
 }
 
-// MarkOutboundPeersReleasedForTest sets the retiring-generation flag
-// without closing conns already in the registry. Tests defer
-// ResetOutboundPeerReleaseForTest.
-func MarkOutboundPeersReleasedForTest() {
-	signalPeerRelease()
-}
-
-// AcquirePeerConnForTest inserts cfg into the process registry the same
-// way SelectTransport does.
-func AcquirePeerConnForTest(cfg PeerConnConfig) *PeerConn {
-	return acquirePeerConn(cfg)
-}
-
-// ResetOutboundPeerReleaseForTest clears the retiring-generation gate.
-// Tests that release outbound peers must defer it.
-func ResetOutboundPeerReleaseForTest() {
-	peerReleaseMu.Lock()
-	outboundPeerReleased.Store(false)
-	peerReleaseCh = make(chan struct{})
-	peerReleaseMu.Unlock()
-	payloadFetchGate.mu.Lock()
-	old := payloadFetchGate.cancel
-	payloadFetchGate.ctx, payloadFetchGate.cancel = context.WithCancel(context.Background())
-	payloadFetchGate.mu.Unlock()
-	if old != nil {
-		old()
-	}
-}
-
 // ReleaseOutboundPeerConns stops every outbound Attach/Watch in this process
 // and refuses new ones. It also cancels payload fetches still waiting on
 // those peers. The admin listener calls it when versiond retires this

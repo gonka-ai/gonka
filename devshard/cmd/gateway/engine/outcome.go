@@ -6,14 +6,12 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/filters"
+	"devshard/host"
 	"devshard/types"
 )
 
 // See README.md, "The exemption ladder".
-const (
-	longResponseExemption  = 280 * time.Second
-	emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
-)
+const emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
 
 // Lifecycle carries escrow facts the engine observes and must not act on.
 type Lifecycle struct {
@@ -73,6 +71,7 @@ type AttemptOutcome struct {
 	UsageCompletionTokens int64
 	UsagePromptTokens     int64
 	LogprobTokens         int64
+	UnreadablePayloads    int
 	MaxChunkGap           time.Duration
 	MaxChunkGapAt         int64
 	MeanChunkGap          time.Duration
@@ -83,6 +82,8 @@ type AttemptOutcome struct {
 	HostTerminated  bool
 	Confirmed       bool
 	ConfirmedAt     int64
+	ChatFrames      host.ChatFrameCheck
+	SlowOutput      bool
 	NonceFinished   bool
 	FinishApplied   bool
 

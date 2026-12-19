@@ -180,6 +180,14 @@ type SessionConfig struct {
 	// False (default / missing on-chain field) = legacy wall started_at /
 	// confirmed_at. True = stamp / header-time. Frozen from the escrow at bind.
 	HeightsyncTimeoutClock bool
+	// ChatFrameJoin is how many content tokens share one gzip chunk after the
+	// first chunk. Frozen from the escrow at bind.
+	ChatFrameJoin uint32
+	// ChatFrameSignEvery is how many content tokens share one signature.
+	// Frozen from the escrow at bind. The integer is a token count, not a
+	// chunk count: 61 is the old "every 13 chunks at Join 5" cadence.
+	// A stored value below 11 is raised to 11 when the schedule is applied.
+	ChatFrameSignEvery uint32
 }
 
 // EscrowState is the full state of a devshard session.

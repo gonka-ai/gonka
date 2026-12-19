@@ -19,5 +19,7 @@ func SessionConfigAtBind(groupSize int, escrow *EscrowInfo) types.SessionConfig 
 		RefusalTimeout:            escrow.RefusalTimeout,
 		ExecutionTimeout:          escrow.ExecutionTimeout,
 		HeightsyncTimeoutClock:    escrow.HeightsyncTimeoutClock,
+		ChatFrameJoin:             escrow.ChatFrameJoin,
+		ChatFrameSignEvery:        escrow.ChatFrameSignEvery,
 	})
 }

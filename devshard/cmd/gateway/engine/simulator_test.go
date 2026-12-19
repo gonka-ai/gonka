@@ -87,15 +87,51 @@ func (v *virtualTime) advance(step time.Duration) {
 // waitArmed blocks until a deadline no further out than limit is armed.
 func (v *virtualTime) waitArmed(t *testing.T, limit time.Duration) {
 	t.Helper()
+	giveUp := time.After(30 * time.Second)
 	for {
 		select {
 		case delay := <-v.arms:
 			if delay > 0 && delay <= limit {
 				return
 			}
-		case <-time.After(10 * time.Second):
+		case <-giveUp:
 			t.Fatal("no deadline was armed within the expected range")
 			return
+		}
+	}
+}
+
+// fireNear advances to an armed deadline whose delay from now is near want.
+// Prefer this over fireAt(servedAt+grace) after a winner is served: losers
+// continue on a background await whose grace arm is Completed+grace, and that
+// absolute instant can disagree with servedAt under -race while the delay from
+// now is still the grace window. Short arms (first-content, write-off) are
+// ignored so they are not mistaken for the grace.
+func (v *virtualTime) fireNear(t *testing.T, want time.Duration, what string) {
+	t.Helper()
+	min := max(want-want/10, want/2)
+	giveUp := time.Now().Add(30 * time.Second)
+	for {
+		v.mu.Lock()
+		if v.armed {
+			delay := v.deadline.Sub(v.now)
+			if delay >= min && delay <= want {
+				v.now = v.deadline
+				v.ring()
+				v.mu.Unlock()
+				return
+			}
+		}
+		v.mu.Unlock()
+		select {
+		case delay := <-v.arms:
+			if delay < min || delay > want {
+				continue
+			}
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(giveUp) {
+			t.Fatalf("no deadline near %v was armed, the instant of %s", want, what)
 		}
 	}
 }

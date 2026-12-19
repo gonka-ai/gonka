@@ -10,6 +10,7 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/gatewayprotocol/sseclass"
 )
 
 // UpstreamError is the OpenAI-compatible error shape extracted from a response body or SSE event.
@@ -164,15 +165,18 @@ func decodeScannedEvent(payload []byte, judgeAnswer bool) (scannedEvent, bool) {
 }
 
 // DecodeUpstreamError accepts every error shape a host in this fleet answers with. See README.md, "Cacheability".
+// A payload sseclass counts as an error is an error here too, even when its type and message cannot be read.
 func DecodeUpstreamError(payload []byte) (UpstreamError, bool) {
-	if !mayCarryUpstreamError(payload) {
+	if !sseclass.PayloadIsError(payload) {
 		return UpstreamError{}, false
 	}
 	event, ok := decodeScannedEvent(payload, false)
-	if !ok {
-		return UpstreamError{}, false
+	if ok {
+		if failure, named := event.upstreamError(); named {
+			return failure, true
+		}
 	}
-	return event.upstreamError()
+	return UpstreamError{}, true
 }
 
 func mayCarryUpstreamError(payload []byte) bool {
@@ -198,14 +202,17 @@ func plainStringOtherThan(value []byte, excluded string) bool {
 		return false
 	}
 	literal := value[1:closing]
-	return value[closing] == '"' && bytes.IndexByte(literal, '\\') < 0 && string(literal) != excluded
+	return value[closing] == '"' && bytes.IndexByte(literal, '\\') < 0 && !strings.EqualFold(string(literal), excluded)
 }
 
 func (event scannedError) upstreamError() (UpstreamError, bool) {
 	if failure, named := event.namedError(); named {
 		return failure, true
 	}
-	if event.Object == "error" {
+	if strings.EqualFold(event.Object, errorObject) {
+		return UpstreamError{Type: event.Type, Code: codeString(event.Code), Message: event.Message}, true
+	}
+	if sseclass.ErrorValuePresent(event.Error) {
 		return UpstreamError{Type: event.Type, Code: codeString(event.Code), Message: event.Message}, true
 	}
 	return UpstreamError{}, false

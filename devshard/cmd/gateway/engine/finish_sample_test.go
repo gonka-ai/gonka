@@ -116,10 +116,10 @@ func TestServedWinnerFinishedBeforeItsSampleIsHeldRecordsAResponsiveSample(t *te
 	assertOneSample(t, sim, true)
 }
 
-func winnerFinishSteps(journal *recordingJournal) []RaceStep {
+func finishLandedSteps(journal *recordingJournal) []RaceStep {
 	var landed []RaceStep
 	for _, step := range journal.recorded() {
-		if step.Kind == RaceStepWinnerFinishLanded {
+		if step.Kind == RaceStepFinishLanded {
 			landed = append(landed, step)
 		}
 	}
@@ -142,7 +142,7 @@ func TestServedWinnerFinishedBeforeItsVoteJournalsItsFinish(t *testing.T) {
 	releaseVotes()
 	sim.settleAll()
 
-	landed := winnerFinishSteps(journal)
+	landed := finishLandedSteps(journal)
 	if len(landed) != 1 || landed[0].Nonce != lateFinishNonce || landed[0].EscrowID != "escrow-1" || landed[0].Participant != "host-0" {
 		t.Fatalf("finish steps = %+v, want one for host-0's nonce %d on escrow-1", landed, lateFinishNonce)
 	}
@@ -160,7 +160,7 @@ func TestServedWinnerUnfinishedAtItsVoteJournalsNoFinish(t *testing.T) {
 	sim.settleAll()
 
 	assertOneSample(t, sim, false)
-	if landed := winnerFinishSteps(journal); len(landed) != 0 {
+	if landed := finishLandedSteps(journal); len(landed) != 0 {
 		t.Fatalf("finish steps = %+v, want none for a nonce still open at its vote", landed)
 	}
 }

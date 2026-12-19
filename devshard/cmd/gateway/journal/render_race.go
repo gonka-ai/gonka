@@ -8,7 +8,23 @@ import (
 )
 
 // attemptFinishFields is the widest a finish line gets: the fixed head, every delivery field, and every mark.
-const attemptFinishFields = 62
+const attemptFinishFields = 68
+
+// maxLoggedChatFrameTokenCounts caps chat_frame_token_counts in structured logs
+// via a head/tail sample (first 32 + last 32 entries) while chat_frames_signed
+// retains the total.
+const maxLoggedChatFrameTokenCounts = 64
+
+func boundedTokenCounts(counts []uint64) []uint64 {
+	if len(counts) <= maxLoggedChatFrameTokenCounts {
+		return counts
+	}
+	half := maxLoggedChatFrameTokenCounts / 2
+	sample := make([]uint64, 0, maxLoggedChatFrameTokenCounts)
+	sample = append(sample, counts[:half]...)
+	sample = append(sample, counts[len(counts)-half:]...)
+	return sample
+}
 
 func renderRaceStep(lines logSink, step *engine.RaceStep) {
 	switch step.Kind {
@@ -40,8 +56,8 @@ func renderRaceStep(lines logSink, step *engine.RaceStep) {
 			logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID,
 			logkey.Nonce, step.Nonce, logkey.Host, logkey.ShortHost(step.Participant),
 			logkey.Rewound, step.Rewound)
-	case engine.RaceStepWinnerFinishLanded:
-		lines.Info("served winner finish landed",
+	case engine.RaceStepFinishLanded:
+		lines.Info("served attempt finish landed",
 			logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID,
 			logkey.Nonce, step.Nonce, logkey.Host, logkey.ShortHost(step.Participant),
 			logkey.FinishLagMS, step.FinishLag.Milliseconds())
@@ -62,6 +78,21 @@ func renderAttemptFinished(lines logSink, step *engine.RaceStep) {
 	}
 	fields := appendAttemptMarks(appendAttemptDeliveryFields(attemptFinishHead(step), &step.Outcome), step)
 	lines.Info("attempt finished", fields...)
+	warnChatFrameCheck(lines, step)
+	warnUnreadablePayloads(lines, step)
+}
+
+// warnUnreadablePayloads names a host whose signed stream carried data the race could not read.
+// One line per attempt, so a stall against a higher signed count has a visible reason.
+func warnUnreadablePayloads(lines logSink, step *engine.RaceStep) {
+	count := step.Outcome.UnreadablePayloads
+	if count == 0 {
+		return
+	}
+	lines.Warn("host sent data the race cannot read",
+		logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
+		logkey.Host, logkey.ShortHost(step.Participant),
+		logkey.UnreadablePayloads, count)
 }
 
 func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
@@ -78,6 +109,42 @@ func appendAttemptMarks(fields []any, step *engine.RaceStep) []any {
 		fields = append(fields, logkey.WrittenOff, true)
 	}
 	return fields
+}
+
+func warnChatFrameCheck(lines logSink, step *engine.RaceStep) {
+	check := step.Outcome.ChatFrames
+	signed := check.Signed > 0 || check.Invalid != ""
+	warnSignature := signed && (check.Invalid != "" || check.TokenCountMismatch)
+	if !warnSignature && !check.DoneWithoutFinish {
+		return
+	}
+	head := []any{
+		logkey.Request, step.RequestID, logkey.Escrow, step.EscrowID, logkey.Nonce, step.Nonce,
+		logkey.Host, logkey.ShortHost(step.Participant),
+	}
+	if signed && check.Invalid != "" {
+		fields := append(append([]any{}, head...),
+			logkey.ChatFrames, check.Frames,
+			logkey.ChatFramesSigned, check.Signed,
+			logkey.ChatFrameTokenCounts, boundedTokenCounts(check.TokenCounts),
+			logkey.Error, check.Invalid)
+		lines.Warn("chat_frame_signature_invalid", fields...)
+	}
+	if signed && check.TokenCountMismatch {
+		fields := append(append([]any{}, head...),
+			logkey.ChatFrameTokenCount, check.TokenCount,
+			logkey.ChatFrameContentTokens, check.ContentTokens)
+		if check.TokenCountEvent > 0 {
+			fields = append(fields,
+				logkey.ChatFrameTokenCountEvent, check.TokenCountEvent,
+				logkey.ChatFrameTokenCountEventClaimed, check.TokenCountEventClaimed,
+				logkey.ChatFrameTokenCountEventActual, check.TokenCountEventActual)
+		}
+		lines.Warn("chat_frame_token_count", fields...)
+	}
+	if check.DoneWithoutFinish {
+		lines.Warn("done_without_finish", head...)
+	}
 }
 
 // attemptFinishHead is what every finished attempt reports, in a line reserved for the widest one it can grow into.
@@ -99,8 +166,8 @@ func appendEmptyAnswerFields(fields []any, outcome *engine.AttemptOutcome) []any
 	if outcome.FirstChunkHead != "" {
 		fields = append(fields, logkey.FirstChunkHead, outcome.FirstChunkHead)
 	}
-	if outcome.FinishReason != "" {
-		fields = append(fields, logkey.FinishReason, outcome.FinishReason)
+	if reason := engine.LoggedFinishReason(outcome.FinishReason); reason != "" {
+		fields = append(fields, logkey.FinishReason, reason)
 	}
 	if outcome.LogprobTokens > 0 {
 		fields = append(fields, logkey.LogprobTokens, outcome.LogprobTokens)
@@ -123,6 +190,10 @@ func appendAttemptDeliveryFields(fields []any, outcome *engine.AttemptOutcome) [
 			logkey.MaxGapMS, outcome.MaxChunkGap.Milliseconds(),
 			logkey.MaxGapAtChunk, outcome.MaxChunkGapAt,
 			logkey.MeanGapMS, outcome.MeanChunkGap.Milliseconds())
+	}
+	fields = append(fields, logkey.ChatFrames, outcome.ChatFrames.Frames, logkey.ChatFramesSigned, outcome.ChatFrames.Signed)
+	if len(outcome.ChatFrames.TokenCounts) > 0 {
+		fields = append(fields, logkey.ChatFrameTokenCounts, boundedTokenCounts(outcome.ChatFrames.TokenCounts))
 	}
 	fields = appendEmptyAnswerFields(fields, outcome)
 	if outcome.UpstreamStatus != 0 {

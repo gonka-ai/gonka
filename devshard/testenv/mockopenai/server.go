@@ -403,6 +403,7 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 	}
 	first := true
 	paused := false
+	contentSent := 0
 	for i, r := range tokens {
 		if first && f.DropFirstChunk {
 			first = false
@@ -419,7 +420,9 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 		if err := writeChunk(map[string]any{"content": tok}, nil, lp); err != nil {
 			return err
 		}
-		if !paused && f.PauseStream && streamGate != nil {
+		contentSent++
+		// Two tokens: the signed host releases the first only when the second arrives.
+		if !paused && f.PauseStream && streamGate != nil && contentSent >= 2 {
 			paused = true
 			select {
 			case <-streamGate:

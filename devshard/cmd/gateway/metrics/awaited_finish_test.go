@@ -37,6 +37,23 @@ func unavailableLoser() engine.AttemptOutcome {
 	}
 }
 
+func openLostLoser() engine.AttemptOutcome {
+	return engine.AttemptOutcome{
+		Participant:   "gonka1loser",
+		Nonce:         12,
+		Role:          "extra",
+		StartReason:   "primary_slow",
+		SendTime:      at(300 * time.Millisecond),
+		FirstContent:  at(800 * time.Millisecond),
+		Completed:     at(2 * time.Second),
+		ContentChunks: 4,
+		ContentSource: "delta.content",
+		Terminal:      engine.TerminalLost,
+		Confirmed:     true,
+		NonceFinished: false,
+	}
+}
+
 // Test flow:
 //  1. Build a race recorder and record a successful race whose only attempt is a confirmed winner with its nonce still open.
 //  2. Assert the winner is counted as started and the request as a success, with no terminal, attempt-failure or hidden-failure series.
@@ -83,6 +100,40 @@ func TestAnAwaitedWinnerStillOpenIsCountedAsNotFinished(t *testing.T) {
 		labels{"model": "qwen", "reason": "not_finished"}, 1)
 	expectCounter(t, telemetry, "devshard_gateway_requests_total",
 		labels{"model": "qwen", "outcome": "success", "reason": "none"}, 1)
+}
+
+// Test flow:
+//  1. Build a race recorder and record a successful race with a finished winner and a confirmed Lost attempt whose nonce is still open.
+//  2. Assert RecordRace leaves the loser's terminal to Finish-await (no loser terminal series yet).
+//  3. RecordAwaitedFinish the loser as finished.
+//  4. Assert one successful suppressed_loser terminal — same record path as an awaited winner.
+func TestAnAwaitedLostAttemptThatFinishesIsCountedAsASuppressedLoser(t *testing.T) {
+	telemetry := New()
+	recorder := newTestRaceRecorder(telemetry)
+	winner := winningAttempt()
+	loser := openLostLoser()
+	outcome := engine.RaceOutcome{
+		Model:       "qwen",
+		InputTokens: 100,
+		Decision:    "primary",
+		WinnerNonce: winner.Nonce,
+		Succeeded:   true,
+		Attempts:    []engine.AttemptOutcome{winner, loser},
+	}
+
+	recorder.RecordRace(outcome)
+	expectCounter(t, telemetry, "devshard_gateway_attempts_terminal_total",
+		labels{"participant_key": "gonka1winner", "model": "qwen", "role": "primary", "outcome": "success", "visibility": "user_visible_winner"}, 1)
+	// FinishAwaited leaves the loser's terminal for RecordAwaitedFinish (same hold as Won).
+	if matching(family(t, telemetry, "devshard_gateway_attempts_terminal_total").GetMetric(),
+		labels{"participant_key": "gonka1loser", "model": "qwen", "role": "extra", "outcome": "success", "visibility": "suppressed_loser"}) != nil {
+		t.Fatal("loser terminal counted at RecordRace, want hold until Finish")
+	}
+
+	recorder.RecordAwaitedFinish(outcome, withNonceFinished(loser, true))
+	expectCounter(t, telemetry, "devshard_gateway_attempts_terminal_total",
+		labels{"participant_key": "gonka1loser", "model": "qwen", "role": "extra", "outcome": "success", "visibility": "suppressed_loser"}, 1)
+	expectAbsent(t, telemetry, "devshard_gateway_attempt_failures_total")
 }
 
 // Test flow:
