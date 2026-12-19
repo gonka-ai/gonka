@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -11,7 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/journal"
 )
 
 const (
@@ -334,4 +337,43 @@ func exactly[E any](source []E) []E {
 	copied := make([]E, len(source))
 	copy(copied, source)
 	return copied
+}
+
+// servedBy stamps the entry with what the cache's invalidation reads: the winning nonce, its participant and the generation the race began in.
+func servedBy(entry cachedResponse, outcome engine.RaceOutcome, generation uint64) (cachedResponse, string) {
+	entry.nonce = outcome.WinnerNonce
+	entry.generation = generation
+	if winner := outcome.Winner(); winner != nil {
+		if winner.Suspicious {
+			return cachedResponse{}, cacheRefusedInvalidated
+		}
+		entry.participant = winner.Participant
+	}
+	return entry, filters.CacheStorable
+}
+
+func (s *Server) offerToCache(ctx context.Context, key cacheKey, entry cachedResponse, refusal, requestID, model string) {
+	if refusal == filters.CacheStorable {
+		refusal = s.cache.put(key, entry, s.now())
+	}
+	s.countCacheResult(model, refusal)
+	if refusal == filters.CacheRefusedUnfinished {
+		s.events.ReplyNotCached(journal.RequestLine{RequestID: requestID, TraceID: traceIDOf(ctx), Model: model, EscrowID: entry.escrowID})
+	}
+}
+
+func (s *Server) finishReplay(ctx context.Context, requestID string, normalized filters.Result, normalizeTime time.Duration, apiKeyID, escrowID string, stream bool, written int64, prompt requestPrompt) {
+	hitCount := prompt.countSoFar()
+	s.events.RequestFinished(journal.RequestLine{
+		RequestID: requestID, TraceID: traceIDOf(ctx), Model: normalized.Model, APIKeyID: apiKeyID, EscrowID: escrowID, Shape: normalized.Shape, NormalizeTime: normalizeTime,
+		ClientStream: stream, Bytes: written, CacheHit: true,
+		Outcome: engine.RaceOutcome{InputTokens: hitCount.tokens, InputTokensSource: hitCount.source},
+	})
+}
+
+func (s *Server) countCacheResult(model, refusal string) {
+	if s.cacheResults == nil {
+		return
+	}
+	s.cacheResults.CacheResult(model, cmp.Or(refusal, cacheResultStored))
 }
