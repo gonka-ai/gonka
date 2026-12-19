@@ -972,6 +972,9 @@ const (
 	// statusScanMinInterval enforces a minimal delay between consecutive full scans
 	// in nodeStatusQueryWorker, covering both manual and timer triggers.
 	statusScanMinInterval = 2 * time.Second
+	// validationFlagInterval is how often nodes trusted on poc_validation_inference
+	// are re-queried, so a flag that drops mid-validation stops routing within seconds.
+	validationFlagInterval = 10 * time.Second
 )
 
 func (b *Broker) TriggerReconciliation() {
@@ -1564,10 +1567,15 @@ func nodeStatusQueryWorker(broker *Broker) {
 	var lastScanStart time.Time
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
+	validationTicker := time.NewTicker(validationFlagInterval)
+	defer validationTicker.Stop()
 
 	for {
 		bypassDebounce := false
 		select {
+		case <-validationTicker.C:
+			broker.refreshValidationInferenceFlags()
+			continue
 		case <-ticker.C:
 			logging.Debug("nodeStatusQueryWorker triggered by ticker", types.Nodes)
 		case sig := <-broker.statusQueryTrigger:
@@ -1645,6 +1653,52 @@ func nodeStatusQueryWorker(broker *Broker) {
 			}
 		}
 	}
+}
+
+// refreshValidationInferenceFlags re-queries nodes that currently serve inference during
+// PoC validation, ignoring the per-node status age gate, and queues only a changed flag.
+func (b *Broker) refreshValidationInferenceFlags() {
+	nodes, err := b.GetNodes()
+	if err != nil {
+		logging.Error("refreshValidationInferenceFlags. Failed to get nodes", types.Nodes, "error", err)
+		return
+	}
+	statusUpdates := b.validationFlagUpdates(nodes)
+	if len(statusUpdates) == 0 {
+		return
+	}
+	if err := b.QueueMessage(NewSetNodesActualStatusCommand(statusUpdates)); err != nil {
+		logging.Error("refreshValidationInferenceFlags. Failed to queue status update command", types.Nodes, "error", err)
+	}
+}
+
+func (b *Broker) validationFlagUpdates(nodes []NodeResponse) []StatusUpdate {
+	var statusUpdates []StatusUpdate
+	for _, nodeResp := range nodes {
+		if !nodeResp.State.ServesInferenceDuringValidation() {
+			continue
+		}
+		result, err := b.queryNodeStatus(nodeResp.Node, nodeResp.State)
+		timestamp := time.Now()
+		if err != nil {
+			logging.Error("validationFlagUpdates. Failed to query node status", types.Nodes,
+				"nodeId", nodeResp.Node.Id, "error", err)
+			continue
+		}
+		if result.PoCValidationInference == nodeResp.State.PoCValidationInference {
+			continue
+		}
+		statusUpdates = append(statusUpdates, StatusUpdate{
+			NodeId:                 nodeResp.Node.Id,
+			RegistrationSeq:        nodeResp.State.RegistrationSeq,
+			PrevStatus:             result.PrevStatus,
+			NewStatus:              result.CurrentStatus,
+			Timestamp:              timestamp,
+			MlNodeVersion:          result.MlNodeVersion,
+			PoCValidationInference: result.PoCValidationInference,
+		})
+	}
+	return statusUpdates
 }
 
 type statusQueryResult struct {
