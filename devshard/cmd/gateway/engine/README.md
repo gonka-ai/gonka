@@ -16,6 +16,7 @@ One client request, several attempts on different hosts, one winner. This packag
 | `escalation.go` | when to start another attempt — the deadline ladder measured from the host's own history |
 | `crown.go`, `crown_strikes.go`, `stream.go` | crowning the first attempt to produce content, withholding the crown from a host that keeps answering without, and forwarding only the winner's bytes |
 | `deadline.go`, `drain.go` | the timers, and the barrier that outlives the client |
+| `output_rate.go` | content-token throughput: the one-minute window and the under-floor trip |
 | `classify.go`, `outcome.go`, `terminal.go`, `judgement.go`, `failure.go` | what the attempt ended as, in the vocabulary the ledger admits, and what the race owes the client and the ladders because of it |
 | `chunk_head.go` | what a contentless chunk carried, with the ids and logprobs the gateway strips elided |
 | `settle.go`, `session.go`, `settle_queue.go` | the timeout vote every unfinished nonce owes, where it waits for its deadline, and how many post at once |
@@ -133,7 +134,7 @@ An attempt the race stopped listening to still gets an `unreportedOutcome`, othe
 
 `responsive` decides whether a host earns a positive sample: confirmed, nonce finished, and not an empty stream. An empty stream earns nothing — crediting a host that held the request for the whole window and returned no content teaches the router to prefer it.
 
-A won or lost attempt whose nonce is still open when it completes is not judged on that read, because its host's Finish usually lands after the stream ends. `Engine.record` holds its sample and its metric labels (`FinishAwaited`, `heldFinishes`) and decides them once: finished when `Engine.OnFinishApplied` reports the Finish applied, or at the post of that nonce's execution vote, finished if the nonce reads finished by then and still open otherwise (race.md, "A won or lost attempt's sample waits for its finish"; ).
+A won or lost attempt whose nonce is still open when it completes is not judged on that read, because its host's Finish usually lands after the stream ends. `Engine.record` holds its sample and its metric labels (`FinishAwaited`, `heldFinishes`) and decides them once: finished when `Engine.OnFinishApplied` reports the Finish applied, or at the post of that nonce's execution vote, finished if the nonce reads finished by then and still open otherwise (race.md, "A won or lost attempt's sample waits for its finish").
 
 ### Measurements
 

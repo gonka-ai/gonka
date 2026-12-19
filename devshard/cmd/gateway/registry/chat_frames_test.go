@@ -19,18 +19,17 @@ type configuredSession struct {
 func (s configuredSession) SessionConfig() types.SessionConfig { return s.config }
 
 // Test flow:
-//  1. Ask Advance to commit a request against a session whose join and sign-every are set, once enabled with no override, once disabled, once with a join above the cap, and once with both session fields zero.
+//  1. Ask Advance to commit a request against a session whose join and sign-every are set, once enabled, once disabled, once with a session join above the cap, and once with both session fields zero.
 //  2. Read the params PrepareInferenceFn was given.
 //  3. Assert the schedule uses the session, a disable stays nil, a high join is clamped, and zero fields take the defaults.
 func TestAdvanceAppliesTheSessionChatFrameSchedule(t *testing.T) {
 	for _, testCase := range []struct {
-		name     string
-		enabled  bool
-		joinOver uint32
-		session  types.SessionConfig
-		wantNil  bool
-		join     uint32
-		sign     uint32
+		name    string
+		enabled bool
+		session types.SessionConfig
+		wantNil bool
+		join    uint32
+		sign    uint32
 	}{
 		{
 			name: "session values", enabled: true,
@@ -43,8 +42,8 @@ func TestAdvanceAppliesTheSessionChatFrameSchedule(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			name: "join override is clamped", enabled: true, joinOver: chatframe.MaxJoin + 20,
-			session: types.SessionConfig{ChatFrameJoin: 7, ChatFrameSignEvery: 11},
+			name: "session join above the cap is clamped", enabled: true,
+			session: types.SessionConfig{ChatFrameJoin: chatframe.MaxJoin + 20, ChatFrameSignEvery: 11},
 			join:    chatframe.MaxJoin, sign: 11,
 		},
 		{
@@ -63,8 +62,7 @@ func TestAdvanceAppliesTheSessionChatFrameSchedule(t *testing.T) {
 			stream := newNonceStream(session, "qwen", time.Now)
 			if _, err := stream.Advance(func(scheduler.HostBinding) scheduler.NonceIntent {
 				return scheduler.NonceIntent{Commit: true, Params: user.InferenceParams{
-					ChatFramesEnabled:     testCase.enabled,
-					ChatFrameJoinOverride: testCase.joinOver,
+					ChatFramesEnabled: testCase.enabled,
 				}}
 			}); err != nil {
 				t.Fatalf("Advance: %v", err)

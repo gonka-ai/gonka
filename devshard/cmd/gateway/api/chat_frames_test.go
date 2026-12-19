@@ -6,7 +6,6 @@ import (
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/registry"
-	"devshard/gatewayprotocol/chatframe"
 	"devshard/types"
 	"devshard/user"
 )
@@ -49,9 +48,9 @@ func TestChatFrameScheduleIgnoresClientHeaders(t *testing.T) {
 				t.Fatalf("chat: got %d (%s)", recorder.Code, recorder.Body.String())
 			}
 			params := live.inference.raced.Load().Params.(user.InferenceParams)
-			if params.ChatFramesEnabled != testCase.enabled || params.ChatFrameJoinOverride != chatframe.Unset || params.ChatFrames != nil {
-				t.Fatalf("enabled=%v join=%d schedule=%v, want enabled=%v join=Unset and a nil schedule",
-					params.ChatFramesEnabled, params.ChatFrameJoinOverride, params.ChatFrames, testCase.enabled)
+			if params.ChatFramesEnabled != testCase.enabled || params.ChatFrames != nil {
+				t.Fatalf("enabled=%v schedule=%v, want enabled=%v and a nil schedule",
+					params.ChatFramesEnabled, params.ChatFrames, testCase.enabled)
 			}
 		})
 	}

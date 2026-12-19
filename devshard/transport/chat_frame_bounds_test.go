@@ -29,11 +29,11 @@ func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
 	// 3. Retained counts stay at one window, 128 KiB.
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 	sig := make([]byte, signing.CompactSignatureSize)
-	counts := make([]uint64, maxEventsPerSig)
+	counts := make([]uint64, maxEventsPerSignature)
 	v.Frame(sig, 512_000, 0, testChunkTime, counts)
 	require.Empty(t, v.Check().Invalid)
 	retained := v.pendingEventCounts() * 8
-	require.Equal(t, maxEventsPerSig*8, retained)
+	require.Equal(t, maxEventsPerSignature*8, retained)
 	require.LessOrEqual(t, retained, 128<<10)
 	for i := 1; i < 64; i++ {
 		v.Frame(sig, uint64(512_000+i), 0, testChunkTime, counts)
@@ -82,6 +82,9 @@ func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {
 	require.ErrorIs(t, err, ErrSSEStreamTooLarge)
 }
 
+// Test flow:
+//  1. Hand the verifier a signature with 100,000 event counts, and a signature with no event counts.
+//  2. Assert both fail before anything is queued.
 func TestChatFrameVerifier_RejectsOversizedEventTokenCountsBeforeQueueing(t *testing.T) {
 	t.Run("oversized eventTokenCounts", func(t *testing.T) {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
@@ -119,6 +122,9 @@ func (o *observingCountingReader) NoteEvent(ev []byte) {
 	}
 }
 
+// Test flow:
+//  1. Note 20,000 events on an unsigned stream, then on a signed stream that settles each window.
+//  2. Assert the unsigned stream stays valid and both streams keep the event slices within the window cap.
 func TestChatFrameVerifier_BoundsUnsignedAndSettledEventSlices(t *testing.T) {
 	const limit = int(types.MaxChatFrameSignEvery) * 4
 
@@ -212,6 +218,9 @@ func startScriptChatServer(t *testing.T, send func(ctx context.Context, stream *
 	return srv
 }
 
+// Test flow:
+//  1. Send a gzip header, then thousands of empty deflate stored-block frames.
+//  2. Assert the chat stream fails closed instead of accepting the flood.
 func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 	// Valid 10-byte RFC 1952 gzip header (CM=8 deflate, FLG=0, OS=unknown).
 	gzipHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
@@ -293,6 +302,9 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Feed a multi-line SSE event past MaxSSEEventBytes, then [DONE].
+//  2. Assert parseSSEResponse returns ErrSSEEventTooLarge before reading the whole payload.
 func TestParseSSEResponse_RejectsOversizedMultiLineEvent(t *testing.T) {
 	cfg := DefaultClientConfig()
 	cfg.MaxSSEEventBytes = 64 * 1024
@@ -310,6 +322,9 @@ func TestParseSSEResponse_RejectsOversizedMultiLineEvent(t *testing.T) {
 	require.Less(t, cr.n, int64(len(payload)), "must abort near MaxSSEEventBytes rather than reading the whole payload")
 }
 
+// Test flow:
+//  1. Sign many tiny events, queue signatures ahead of the stream, and present a 4097th signature on a long stream.
+//  2. Assert the cadence budget, the pending cap, and the 4096-signature stream cap each fail closed.
 func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 	t.Run("tiny signed events hit cadence ceiling early", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
@@ -434,7 +449,7 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 			return addr == key.Address()
 		})
 		vFrame.verified = 4096
-		vFrame.lastAt = hugeStreamBytes - uint64(len(ev))
+		vFrame.lastSignedBytes = hugeStreamBytes - uint64(len(ev))
 		vFrame.streamBytes = hugeStreamBytes - uint64(len(ev))
 		vFrame.notedBytes = hugeStreamBytes - uint64(len(ev))
 
@@ -458,12 +473,12 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 		vVerify.group = [][]byte{types.ChatFrameEventHash(ev)}
 		vVerify.eventCounts = []uint64{1}
 
-		vVerify.verify(pendingFrameSig{
-			frame:       4097,
-			at:          hugeStreamBytes,
-			tokens:      1,
+		vVerify.verify(pendingFrameSignature{
+			frameIndex:  4097,
+			streamBytes: hugeStreamBytes,
+			tokenCount:  1,
 			eventCounts: []uint64{1},
-			sig:         sig,
+			signature:   sig,
 		})
 		require.NotEmpty(t, vVerify.Check().Invalid)
 		require.Contains(t, vVerify.Check().Invalid, "4096")
@@ -490,6 +505,9 @@ func verifySignedFramesViaSSE(t *testing.T, frames []sentFrame, signerAddr strin
 	return v.Check()
 }
 
+// Test flow:
+//  1. Write a 1 MiB unfinished event in small pieces, then 2 MiB newline-free data and comment lines.
+//  2. Assert the scan stays linear, the newline-free line stays bounded, and later events still schedule.
 func TestChatFrameSink_LinearScanAndBoundedNewlineFreeLine(t *testing.T) {
 	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 1}
 

@@ -6,7 +6,7 @@ Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attes
 
 ## Chunks (transport)
 
-One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer, including `"error":0` and `"object":"Error"`. A `data:` line that is not a decodable JSON object is not a content token (`c_i = 0`). It is hashed into the event chain, so it cannot drop out of a signature, and it does not advance `Join` or `SignEvery`. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar.
+One vLLM event is one token: a `data:` line ended by a blank line (`\n\n` or `\r\n\r\n`). A role-only delta, an empty delta, and **empty `tool_calls`** (`[]`, `[null]`, `[{}]`) are not tokens: they stay on the wire so the gateway's received hash matches the executor's served hash, but they do not open a chunk, do not fill one, and do not add to the token count (`c_i = 0`). A hybrid JSON object with both `"error"` and `choices` content is an error event (`c_i = 0`), not an answer, including `"error":0` and `"object":"Error"`. A `data:` line that is not a decodable JSON object is not a content token (`c_i = 0`). It is hashed into the event chain, so it cannot drop out of a signature, and it does not advance `Join` or `SignEvery`. **Normative classifier:** [sse-event-token-classification.md](./sse-event-token-classification.md) / `gatewayprotocol/sseclass` — every honest node uses the same `c_i` grammar. A newline-free line the sink drops past 1,064,960 bytes is classified from a reduced copy; no current writer produces that line ([Newline-free line past the scan cap](./sse-event-token-classification.md#newline-free-line-past-the-scan-cap)).
 
 A wire chunk is sent only once the next content token has already arrived. That next token is not part of the chunk. It opens the following one.
 
@@ -17,7 +17,7 @@ A wire chunk is sent only once the next content token has already arrived. That 
 
 `Join` holds tokens, so it is capped at 64. The cap stays 64. Post-content stall is content-token throughput, not silence between frames; Join does not widen `engine_inter_chunk_stall_ms`. There is no 280s long-response exemption; Finish-await holds samples for completed `Won` and `Lost` until Finish or the execution vote; a tripped under-floor signal cancels a departed crowned winner’s drain early (`DecodeStalled`) while a completed `TerminalWon` stays Success.
 
-Mid-event spills at 16 KiB (and 1 MiB folded lines) emit **unsigned** transport frames with empty `event_token_counts`. The unfinished event is hashed once when its blank line arrives.
+Mid-event spills at 16 KiB (and 1 MiB folded lines) emit **unsigned** transport frames with empty `event_token_counts`. The unfinished event is hashed once when its blank line arrives. A complete line is classified from its full bytes and then dropped. A newline-free line past 1,064,960 bytes is classified from `StreamLine`'s reduced copy, which can disagree with the full line; no current writer reaches it ([Newline-free line past the scan cap](./sse-event-token-classification.md#newline-free-line-past-the-scan-cap)).
 
 ## How it is signed now
 
@@ -104,7 +104,7 @@ Someone who already knows which inference this is can check the signature withou
 | `sig` | executor signature over the message above | 64 bytes |
 | `escrow_id`, `inference_id` | inside the signed protobuf, supplied by the vote or the request | string, uint64 |
 
-`ChatFrameEvidence` in `devshard/transport/chat_frame_sign.go` holds those values. `Preimage()` returns the signed bytes. Two checks stay separate:
+`ChatFrameEvidence` in `devshard/transport/chat_frame_evidence.go` holds those values. `Preimage()` returns the signed bytes. Two checks stay separate:
 
 | Call | Meaning |
 | --- | --- |
@@ -173,11 +173,11 @@ No SignEvery checkpoint before the tail, because 61 content tokens are never rea
 | Domain | `devshard.chatframe.v1` in `devshard/types/signed_preimage.go` | Unchanged (wire not shipped under the old chunk preimage). |
 | Event / chain hash | `ChatFrameEventHash`, `ChatFrameEventHasher`, `ChatFrameCombine` in `devshard/types` | Event: `len‖"devshard.chatframe.event.v1"` then the raw event bytes (no length prefix on the event). Combine: length-prefixed domain `combine.v1`, then `len‖prev`, then each `len‖h_i`. `prev` and each `h_i` are 32 bytes; other lengths are rejected. Seed stays `devshard.chatframe.v1`. |
 | Schedule | `ChatFrameSchedule.Join` and `SignEvery` in `devshard/host/host.go`. Session / chain params via `HostRequest.ChatFrames`. Client HTTP headers are ignored. | The sink applies both. `sign()` takes the cumulative content-token count the preimage binds. |
-| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_gzip.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery`. One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
+| Cutting and signing | `ChatFrameSink` in `devshard/transport/chat_frame_sink.go` | Role-only deltas, empty deltas, comments, finish/usage events, and protocol envelopes stay on the wire and are hashed into the event chain with count 0; they do not open or fill a chunk and do not move `Join` / `SignEvery`. One content token is held back. SignEvery content tokens and the tail are signed. Spills are unsigned. |
 | SSE blank line | `gatewayprotocol/sseframe.IndexEventEnd` | Shared by sink, live `NoteEvent`, filters, and evidence recount: only `\n\n` / `\r\n\r\n`. |
 | SSE → `c_i` | `gatewayprotocol/sseclass` | Shared content-token classifier; [spec](./sse-event-token-classification.md). |
 | Evidence | `ChatFrameEvidence` (sig check); `ChatFrameEventCountEvidence` | `Verify` checks `sig`. Count lies open one finished event + sibling hashes. Live mismatch → log + challenge path; gateway does not slash alone. |
-| Live completeness | `ChatFrameVerifier.close` / `verify` in `devshard/transport/chat_frame_sign.go` | Signed stream with an unsigned finished tail is incomplete coverage (`Invalid`). Cursor bound to event-end offsets. Unsigned stream is not a failure. |
+| Live completeness | `ChatFrameVerifier.close` / `verify` in `devshard/transport/chat_frame_verifier_close.go` | Signed stream with an unsigned finished tail is incomplete coverage (`Invalid`). Cursor bound to event-end offsets. Unsigned stream is not a failure. |
 
 Gzip stays level 2, one member across flushes. The warm-key check at the end of the stream stays.
 

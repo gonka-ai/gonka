@@ -7,15 +7,11 @@ import (
 	"devshard/user"
 )
 
-func chatFrameSchedule(enabled bool, cfg types.SessionConfig, joinOverride uint32) *host.ChatFrameSchedule {
+func chatFrameSchedule(enabled bool, cfg types.SessionConfig) *host.ChatFrameSchedule {
 	if !enabled {
 		return nil
 	}
-	join := cfg.ChatFrameJoin
-	if joinOverride != chatframe.Unset {
-		join = joinOverride
-	}
-	schedule := chatframe.Schedule(join, cfg.ChatFrameSignEvery)
+	schedule := chatframe.Schedule(cfg.ChatFrameJoin, cfg.ChatFrameSignEvery)
 	return &schedule
 }
 
@@ -24,6 +20,6 @@ func (s nonceStream) applyChatFrames(params user.InferenceParams) user.Inference
 	if !ok {
 		return params
 	}
-	params.ChatFrames = chatFrameSchedule(params.ChatFramesEnabled, reader.SessionConfig(), params.ChatFrameJoinOverride)
+	params.ChatFrames = chatFrameSchedule(params.ChatFramesEnabled, reader.SessionConfig())
 	return params
 }

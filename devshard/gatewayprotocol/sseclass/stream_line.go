@@ -11,9 +11,11 @@ import (
 const streamStringKeep = 64
 
 // streamStructCap bounds the reduced line, counting bytes outside string
-// values. Past this the line is reported as content: a valid object whose
-// structure alone exceeds the cap (many small keys, no long string) can
-// disagree with FoldLine. A role-only line with one long string stays small.
+// values. Past this Fold classifies the stand-in "data: x", which is not a
+// content token. The full line can still be one when its structure alone
+// exceeds the cap (many small keys, no long string). A role-only line with
+// one long string stays small. The residual is in
+// docs/sse-event-token-classification.md.
 const streamStructCap = 64 << 10
 
 const (

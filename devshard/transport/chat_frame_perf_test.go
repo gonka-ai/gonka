@@ -14,6 +14,9 @@ import (
 	"devshard/signing"
 )
 
+// Test flow:
+//  1. Queue a signature and event counts, then overwrite the caller's buffers before verify.
+//  2. Assert the verifier still accepts the copied signature and counts.
 func TestChatFrameVerifier_FrameCopiesSigBuffer(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	ev := []byte(vllmTokenEvent(1, "hello"))
@@ -52,6 +55,9 @@ func TestChatFrameVerifier_FrameCopiesSigBuffer(t *testing.T) {
 	require.Equal(t, uint64(1), check.ContentTokens)
 }
 
+// Test flow:
+//  1. Compress two streams through pooled gzip writers, including a double Close.
+//  2. Assert each stream inflates to its own bytes and a write after Close fails.
 func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 	runStream := func(t *testing.T, parts []string) string {
 		t.Helper()

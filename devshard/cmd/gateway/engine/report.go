@@ -37,6 +37,7 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 		c.deps.Fleet.recordFirstToken(attempt, event.At)
 	case AttemptChunk:
 		attempt.touchContent(event.At)
+		c.slideDepartedSilence(attempt)
 	case AttemptUnderFloor:
 		attempt.underFloorSince = event.At
 		c.armDepartedSlowOutput(attempt)
@@ -184,9 +185,7 @@ func (c *raceCoordinator) armDepartedSlowOutput(attempt *liveAttempt) {
 	attempt.slowOutputDue = due
 }
 
-// armSilentDepartedWinner schedules a trip when the crowned winner produced content then went
-// quiet: with no further chunks, outputWindow never re-evaluates, so under-floor would never
-// arm from AttemptUnderFloor. Earliest detect is firstContent+1m; trip after +30s grace.
+// armSilentDepartedWinner schedules a trip when the crowned winner produced content and then went quiet after the client left.
 func (c *raceCoordinator) armSilentDepartedWinner(attempt *liveAttempt) {
 	if attempt.slowTripped || !attempt.slowOutputDue.IsZero() || attempt.firstContent.IsZero() {
 		return
@@ -194,11 +193,27 @@ func (c *raceCoordinator) armSilentDepartedWinner(attempt *liveAttempt) {
 	if c.clientGoneAt.IsZero() || attempt != c.winner {
 		return
 	}
-	detect := attempt.firstContent.Add(outputRateWindow)
-	if attempt.underFloorSince.IsZero() {
-		attempt.underFloorSince = detect
+	c.slideDepartedSilence(attempt)
+}
+
+// slideDepartedSilence keeps a departed winner's stall one quiet minute plus the grace after its last content.
+// A later chunk moves that deadline. A winner already under the floor keeps the grace armDepartedSlowOutput set.
+func (c *raceCoordinator) slideDepartedSilence(attempt *liveAttempt) {
+	if attempt.slowTripped || c.clientGoneAt.IsZero() || attempt != c.winner || attempt.firstContent.IsZero() {
+		return
 	}
-	c.armDepartedSlowOutput(attempt)
+	if !attempt.underFloorSince.IsZero() {
+		return
+	}
+	anchor := attempt.lastContent
+	if anchor.IsZero() {
+		anchor = attempt.firstContent
+	}
+	due := anchor.Add(outputRateWindow + outputUnderFloorGrace)
+	if due.Before(c.clientGoneAt) {
+		due = c.clientGoneAt
+	}
+	attempt.slowOutputDue = due
 }
 
 func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {

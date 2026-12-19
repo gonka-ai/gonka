@@ -6,7 +6,6 @@ import (
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
-	"devshard/gatewayprotocol/chatframe"
 	"devshard/user"
 )
 
@@ -37,6 +36,5 @@ func (s *Server) chatInferenceParams(_ *http.Request, normalized filters.Result,
 		StartedAt:                    s.now().Unix(),
 		LogprobsOptimizationOverride: logprobsOptimization,
 		ChatFramesEnabled:            chatFramesForRequest(server, rand.IntN(chatFramesSampleUniverse)),
-		ChatFrameJoinOverride:        chatframe.Unset,
 	}
 }

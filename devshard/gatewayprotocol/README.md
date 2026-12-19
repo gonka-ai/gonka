@@ -9,6 +9,8 @@ A protocol change is made here, once. Each package's README says how the gateway
 | Package | Owns | May import |
 | --- | --- | --- |
 | [`chatframe`](./chatframe/README.md) | the join and sign-every schedule a host applies to a chat stream | `devshard/host`, `devshard/types` |
+| [`sseclass`](./sseclass/README.md) | the content-token class of one finished SSE event | `devshard/internal/jsonshape`, `github.com/goccy/go-json` |
+| [`sseframe`](./sseframe/README.md) | the blank line that ends an SSE event | standard library |
 | [`probe`](./probe/README.md) | the token budget of a probe: its reservation and its declared input length | `devshard/state`, `devshard/user`, standard library |
 | [`settlement`](./settlement/README.md) | the settle message, the slot order of its lists, the signatures it posts, the settlement root | `devshard/state`, `devshard/types`, standard library |
 | [`settlementwire`](./settlementwire/README.md) | the mapping from the settle message to `MsgSettleDevshardEscrow` and its marshalling | `settlement`, `github.com/productscience/inference/x/inference/types`, `google.golang.org/protobuf/encoding/protowire`, standard library |
@@ -19,8 +21,8 @@ Forbidden in every package of the tree: `devshard/cmd/...`, `sync`, `sync/atomic
 
 ## Who may import the tree
 
-Only `devshard/cmd/gateway/...` and the tree itself. Hosts never link it: `devshardd` and `devshard-host` do not import it, directly or through a gateway package, which `go list -deps ./cmd/devshardd ./cmd/devshard-host | grep gatewayprotocol` shows by printing nothing.
+`devshard/cmd/gateway/...`, `devshard/transport/...`, and the tree itself. `transport` imports `sseclass` and `sseframe`, so `devshardd` and `devshard-host` link those two packages. The guard's importer list is that same set.
 
 ## The guard
 
-`guard_test.go` enforces both directions. Every directory with production Go files has a row in its layer table and a `README.md`, every row has such a directory, and each import is in the row or the standard library and not forbidden. Every production file of the `devshard` module that imports the tree is under one of the allowed importers. The guard does not see a host binary that imports a gateway package; the `go list -deps` check above covers that.
+`guard_test.go` enforces both directions. Every directory with production Go files has a row in its layer table and a `README.md`, every row has such a directory, and each import is in the row or the standard library and not forbidden. Every production file of the `devshard` module that imports the tree is under one of the allowed importers. Host binaries reach the tree only through `transport`.

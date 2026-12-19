@@ -144,15 +144,14 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 	return loose.tighten(), true
 }
 
-// scanChunk decodes each finished SSE event once. Upstream-error payloads do
-// not contribute ContentSource or ContentEvents. Packed data: lines in one
-// \n\n event increment ContentEvents at most once. A data payload that is not
-// a JSON object, or an object that does not unmarshal, is counted in
-// UnreadablePayloads and does not crown or credit throughput.
+// scanChunk decodes each finished SSE event once. ContentEvents follows sseclass.ContentToken, so a protocol envelope and a payload that is not a JSON object stay at 0. An upstream error does not crown. A data payload that is not a JSON object, or an object that does not unmarshal, is counted in UnreadablePayloads.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan
 	filters.ForEachSSEEvent(events, func(event []byte) bool {
-		eventHasContent := false
+		class := sseclass.Classify(event)
+		if class.Kind == sseclass.Content {
+			scan.ContentEvents++
+		}
 		filters.EachSSEDataPayload(event, func(payload []byte) bool {
 			if _, isErr := filters.DecodeUpstreamError(payload); isErr {
 				return false
@@ -176,17 +175,17 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			if prompt > 0 {
 				scan.UsagePromptTokens = prompt
 			}
+			counts := class.Kind == sseclass.Content || class.Kind == sseclass.Finish
 			for _, choice := range decodedEvent.Choices {
 				finishReason := finishReasonString(choice.FinishReason)
 				if finishReason != "" {
 					scan.FinishReason = finishReason
 				}
-				source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
-				if scan.ContentSource == "" {
-					scan.ContentSource = source
-				}
-				if contentTokenSource(source) {
-					eventHasContent = true
+				if counts {
+					source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+					if scan.ContentSource == "" {
+						scan.ContentSource = source
+					}
 				}
 				if !scan.LogprobsDecoded {
 					scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
@@ -195,9 +194,6 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			}
 			return false
 		})
-		if eventHasContent {
-			scan.ContentEvents++
-		}
 		return false
 	})
 	return scan
@@ -223,16 +219,6 @@ func choiceSource(delta, message renderedParts, finishReason string, stopStandsI
 		return sourceStopWithTokens
 	}
 	return ""
-}
-
-func contentTokenSource(source string) bool {
-	switch source {
-	case sourceDeltaContent, sourceDeltaReasoning, sourceDeltaReasoningContent, sourceDeltaToolCalls,
-		sourceMessageContent, sourceMessageReasoning, sourceMessageReasoningContent, sourceMessageToolCalls:
-		return true
-	default:
-		return false
-	}
 }
 
 func finishReasonString(raw json.RawMessage) string {

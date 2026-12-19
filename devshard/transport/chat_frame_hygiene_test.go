@@ -18,6 +18,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Send a chat frame whose chunk is not gzip and whose signature is the wrong size.
+//  2. Assert parseChatStream fails and the frame check still records the invalid signature.
 func TestParseChatStream_PreSSEFailureKeepsTheFrameCheck(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
@@ -44,6 +47,9 @@ func TestParseChatStream_PreSSEFailureKeepsTheFrameCheck(t *testing.T) {
 	require.NotEmpty(t, res.ChatFrames.Invalid)
 }
 
+// Test flow:
+//  1. Read the same non-gzip signed frame through PeerConn.Send.
+//  2. Assert the send fails and the chat-frame check is kept on the result.
 func TestParseChatStream_PreSSEFailureThroughSend(t *testing.T) {
 	peer := testutil.MustGenerateKey(t)
 	hostAddr := testutil.MustGenerateKey(t).Address()
@@ -84,6 +90,9 @@ func TestParseChatStream_PreSSEFailureThroughSend(t *testing.T) {
 	require.NotEmpty(t, res.ChatFrames.Invalid)
 }
 
+// Test flow:
+//  1. Write a role-only line past 1 MiB in 32 KiB pieces, then close.
+//  2. Assert the oversized role line is not a content token and the stream verifies.
 func TestChatFrameSink_OversizeRoleLineIsNotAToken(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	var frames []sentFrame
@@ -143,6 +152,9 @@ func TestChatFrameSink_OversizeRoleLineIsNotAToken(t *testing.T) {
 	require.False(t, ev.CountMismatch())
 }
 
+// Test flow:
+//  1. Write a content line, then a role-only line past 1 MiB in the same event.
+//  2. Assert the earlier content still counts and the oversized role line does not.
 func TestChatFrameSink_OversizeRoleLineKeepsTheContentBeforeIt(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	var frames []sentFrame
@@ -174,6 +186,9 @@ func TestChatFrameSink_OversizeRoleLineKeepsTheContentBeforeIt(t *testing.T) {
 	require.Equal(t, uint64(1), check.ContentTokens)
 }
 
+// Test flow:
+//  1. Write a content line with no blank line, FlushNow, then finish the event and [DONE].
+//  2. Assert the unfinished event is kept and the stream verifies.
 func TestChatFrameSink_FlushNowKeepsAnUnfinishedEvent(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	var frames []sentFrame
@@ -192,6 +207,9 @@ func TestChatFrameSink_FlushNowKeepsAnUnfinishedEvent(t *testing.T) {
 	require.False(t, check.TokenCountMismatch)
 }
 
+// Test flow:
+//  1. On an unsigned sink, write a CRLF-terminated event, then an event that ends in CR LF LF.
+//  2. Assert the CRLF event flushes, and CR LF LF does not count as a finished event.
 func TestChatFrameSink_UnsignedCRLFFlushesAtTheEvent(t *testing.T) {
 	var n int
 	sink := NewChatFrameSink(func(chunk []byte) error {
@@ -216,6 +234,9 @@ func TestChatFrameSink_UnsignedCRLFFlushesAtTheEvent(t *testing.T) {
 	require.Equal(t, 2, n)
 }
 
+// Test flow:
+//  1. Set the gzip coalesce cut to MaxInt32+1.
+//  2. Assert the stored cut clamps to the coalesce maximum.
 func TestSetChatGzipCoalesce_ClampsAboveInt32(t *testing.T) {
 	prev := chatGzipCut()
 	t.Cleanup(func() { SetChatGzipCoalesce(prev) })

@@ -201,6 +201,22 @@ func TestOddErrorSpellingsDoNotCrown(t *testing.T) {
 }
 
 // Test flow:
+//  1. Classify a protocol envelope that also carries choices content, and a form-feed-prefixed content object.
+//  2. Assert neither crowns and neither increments ContentEvents.
+func TestProtocolAndFormFeedDoNotCrown(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"data: {\"devshard_receipt\":{},\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+		"data: \f{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+	} {
+		signal := classifyChunk([]byte(body), false)
+		if signal.crownsWinner() || signal.ContentEvents != 0 {
+			t.Fatalf("%q crown=%v events=%d, want neither", body, signal.crownsWinner(), signal.ContentEvents)
+		}
+	}
+}
+
+// Test flow:
 //  1. Scan data: not-json, data: NaN, and a broken { object, each as its own finished event.
 //  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
 //  3. Assert a real content event, [DONE], and a role-only delta do not set UnreadablePayloads.

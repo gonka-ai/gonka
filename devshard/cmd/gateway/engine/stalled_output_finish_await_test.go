@@ -69,6 +69,40 @@ func TestDepartedCrownedWinnerStallCancelsDrainWithDecodeStalled(t *testing.T) {
 }
 
 // Test flow:
+//  1. A crowned winner's first content was two minutes ago and its last content was one second ago.
+//  2. The client leaves.
+//  3. The stall deadline is the last content plus one minute and the 30s grace, not the moment of departure.
+//  4. A winner already under the floor keeps that grace, and a later chunk does not slide it.
+func TestDepartedSilenceFollowsTheLastContent(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	attempt := &liveAttempt{
+		firstContent: now.Add(-2 * time.Minute),
+		lastContent:  now.Add(-time.Second),
+	}
+	coordinator := &raceCoordinator{winner: attempt, clientGoneAt: now}
+	coordinator.armSilentDepartedWinner(attempt)
+	want := attempt.lastContent.Add(outputRateWindow + outputUnderFloorGrace)
+	if !attempt.slowOutputDue.Equal(want) {
+		t.Fatalf("slowOutputDue = %v, want %v", attempt.slowOutputDue, want)
+	}
+
+	under := &liveAttempt{
+		firstContent:    now.Add(-2 * time.Minute),
+		lastContent:     now,
+		underFloorSince: now.Add(-20 * time.Second),
+	}
+	held := &raceCoordinator{winner: under, clientGoneAt: now}
+	held.armDepartedSlowOutput(under)
+	kept := under.slowOutputDue
+	under.touchContent(now)
+	held.slideDepartedSilence(under)
+	if !under.slowOutputDue.Equal(kept) {
+		t.Fatalf("under-floor deadline moved from %v to %v", kept, under.slowOutputDue)
+	}
+}
+
+// Test flow:
 //  1. Run a two-host race: winner finishes its nonce; loser streams [DONE] with the nonce still open.
 //  2. Park timeout votes; assert FinishAwaited holds the loser — no sample and no finish-landed journal yet.
 //  3. Mark the loser's nonce finished and call OnFinishApplied (Engine record path).

@@ -3,7 +3,7 @@
 ## What it owns
 
 - `Classify` / `FoldLine`: the `c_i` grammar for a finished SSE event. A content token is 0 or 1.
-- `StreamLine`: the same class for a line that arrives in pieces, without retaining the whole line.
+- `StreamLine`: a reduced stand-in for a line that arrives in pieces, without retaining the whole line. It matches `FoldLine` while the JSON outside strings stays within 64 KiB. Past that cap the stand-in is `data: x` (`c_i = 0`). The sink uses it only for a newline-free line it has dropped; the residual is in the spec.
 
 ## Who calls it
 
