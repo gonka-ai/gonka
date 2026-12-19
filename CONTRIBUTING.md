@@ -63,7 +63,7 @@ New Issues should be routed into the project triage flow in GitHub Projects (whe
 - Then wait for repository maintainers or release managers to review it and assign the next status (for example: Accepted, Needs info, Needs external review, Declined).  
 
 ### Issue templates (recommended structure)
-Use templates for Issues when submitting bug reports or optimization suggestions. For complex work, maintainers may request a design doc before approving implementation.
+Use the issue templates (bug report, feature request or task) when opening an Issue. For complex work, maintainers may request a design doc before approving implementation.
 Reactions are a prioritization signal, not a hard requirement. They help maintainers prioritize when time is limited and capture demand from users who do not comment.
 
 ### How maintainers triage Issues
@@ -179,6 +179,7 @@ Once a Proposal has enough clarity and support, break it into scoped Issues with
 - Create a pull request
 	- Push your changes and open a pull request against the main branch.
 	- Link related Issue(s) and Discussion(s) (if any).
+	- Fill in the pull request template. GitHub loads the default one; for a feature or a bug fix, add `?template=feature.md` or `?template=bugfix.md` to the address of the new pull request page, or run `gh pr create --template feature.md`.
 	- Include a clear summary: what changed, why, and what to review, e.g.:
 		- What problem does this solve?
 		- How do you know this is a real problem?
