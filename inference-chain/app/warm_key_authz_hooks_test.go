@@ -423,10 +423,29 @@ func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
 				require.NotEqual(t, "warm_key_granted", ev.Type)
 			}
 			// A replacement clears the expired index entry. A fresh grant
-			// skips the index entirely until the participant is selected.
+			// skips the index entirely.
 			indexed, err := k.WarmKeyLive.Has(ctx, collections.Join(owner, key))
 			require.NoError(t, err)
 			require.Equal(t, tc.prune, indexed)
+
+			if tc.prune {
+				t.Run("revoke before rejoining", func(t *testing.T) {
+					// Keep the new grant intact for the re-selection path below.
+					revokeCtx, _ := ctx.CacheContext()
+					before, err := k.WarmKeyLogEntries(revokeCtx, owner)
+					require.NoError(t, err)
+					require.NoError(t, testApp.AuthzKeeper.DeleteGrant(revokeCtx, key, owner, marker.MsgTypeURL()))
+					found, err := k.WarmKeyLive.Has(revokeCtx, collections.Join(owner, key))
+					require.NoError(t, err)
+					require.False(t, found)
+					after, err := k.WarmKeyLogEntries(revokeCtx, owner)
+					require.NoError(t, err)
+					require.Equal(t, before, after)
+					for _, ev := range revokeCtx.EventManager().Events() {
+						require.NotEqual(t, "warm_key_revoked", ev.Type)
+					}
+				})
+			}
 
 			ctx = ctx.WithBlockHeight(102)
 			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+2, owner)))
