@@ -253,10 +253,15 @@ Example:
 	return cmd
 }
 
+// PreserveSDKFlagDefaults marks commands migrated from AutoCLI that must keep
+// the SDK defaults for offline generation and keyring selection.
+const PreserveSDKFlagDefaults = "inference.preserve-sdk-flag-defaults"
+
 func RegisterBridgeKeyLinkCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "register-bridge-key-link [eth-pub-key] [gonka-pub-key] [eth-signature] [nonce]",
-		Short: "Link an Ethereum public key to this Gonka account for bridge credits",
+		Annotations: map[string]string{PreserveSDKFlagDefaults: "true"},
+		Use:         "register-bridge-key-link [eth-pub-key] [gonka-pub-key] [eth-signature] [nonce]",
+		Short:       "Link an Ethereum public key to this Gonka account for bridge credits",
 		Long: `Link an Ethereum public key to this Gonka account for bridge credits.
 
 Pass the 65-byte Ethereum signature (r || s || v) as 130 hex digits with an
