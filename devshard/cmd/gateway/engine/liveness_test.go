@@ -204,9 +204,7 @@ func (r *livenessRace) finishLosers(t *testing.T) RaceOutcome {
 	if extra := len(r.sim.metrics.races); extra != 0 {
 		t.Fatal("the race reported before the loser grace: an attempt was cancelled")
 	}
-	// The handoff await rearms Completed+LoserGrace; do not require that
-	// absolute instant to equal servedAt+grace.
-	r.sim.clock.fireNear(t, livenessGrace, "the loser grace")
+	r.sim.clock.fireNear(t, livenessGrace)
 	reported := r.sim.reported(t)
 	r.sim.settleAll()
 	return reported
@@ -440,7 +438,7 @@ func TestAWrittenOffHostThatSendsContentBeforeTheReplacementIsCrowned(t *testing
 	race.served(t)
 	close(releaseThird)
 	race.assertPicks(t, 3)
-	sim.clock.fireNear(t, livenessGrace, "the loser grace")
+	sim.clock.fireNear(t, livenessGrace)
 	reported := sim.reported(t)
 
 	if reported.WinnerNonce != livenessNonceA || len(reported.Attempts) != 3 {

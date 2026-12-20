@@ -44,7 +44,7 @@ func TestDepartedCrownedWinnerStallCancelsDrainWithDecodeStalled(t *testing.T) {
 	}
 
 	tripAfter := outputRateWindow + outputUnderFloorGrace
-	sim.clock.fireNear(t, tripAfter, "silent departed under-floor trip")
+	sim.clock.fireNear(t, tripAfter)
 
 	reported := sim.reported(t)
 	attempt := attemptFor(t, reported, 10)

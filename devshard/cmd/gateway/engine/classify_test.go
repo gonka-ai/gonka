@@ -330,8 +330,8 @@ func TestPaddedDoneIsUnreadable(t *testing.T) {
 
 // Test flow:
 //  1. Build a table of SSE chunk bodies covering OpenAI-shaped errors (nested and flat, with and without a type, a null or string code, a bare-string message, a bare string with a sibling error_type), non-error inputs, and an error riding alongside content.
-//  2. Run `errorPayload` on each case's body.
-//  3. Assert ok is true exactly when the case names a wantSource.
+//  2. Run `scanChunk` on each case's body and read its Error.
+//  3. Assert Error.present is true exactly when the case names a wantSource.
 //  4. Assert the returned failure's Source, Code, Type, and Message match the case's expectations.
 func TestErrorPayload(t *testing.T) {
 	t.Parallel()
@@ -422,9 +422,9 @@ func TestErrorPayload(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			failure, ok := errorPayload([]byte(testCase.body))
-			if ok != (testCase.wantSource != "") {
-				t.Fatalf("errorPayload ok = %v, want %v", ok, testCase.wantSource != "")
+			failure := scanChunk([]byte(testCase.body), false).Error
+			if failure.present() != (testCase.wantSource != "") {
+				t.Fatalf("Error.present = %v, want %v", failure.present(), testCase.wantSource != "")
 			}
 			if failure.Source != testCase.wantSource {
 				t.Errorf("Source = %q, want %q", failure.Source, testCase.wantSource)
@@ -444,17 +444,17 @@ func TestErrorPayload(t *testing.T) {
 
 // Test flow:
 //  1. Build one SSE chunk carrying an error event.
-//  2. Extract its failure with `errorPayload`.
+//  2. Extract its failure with `scanChunk`.
 //  3. Overwrite every byte of the original chunk buffer.
 //  4. Assert the extracted Payload still reads the original error text, unaffected by the mutation.
 func TestErrorPayloadCopiesTheEventBytes(t *testing.T) {
 	t.Parallel()
 	body := []byte(`data: {"error":{"message":"boom","type":"server_error"}}` + "\n\n")
 
-	failure, ok := errorPayload(body)
+	failure := scanChunk(body, false).Error
 
-	if !ok {
-		t.Fatal("errorPayload found nothing")
+	if !failure.present() {
+		t.Fatal("scanChunk found no error")
 	}
 	want := `{"error":{"message":"boom","type":"server_error"}}`
 	if failure.Payload != want {

@@ -280,11 +280,6 @@ func sseErrorFromPayload(payload []byte) (sseError, bool) {
 	}, true
 }
 
-func errorPayload(events []byte) (sseError, bool) {
-	failure := scanChunk(events, false).Error
-	return failure, failure.present()
-}
-
 func jsonArrayHasElements(raw json.RawMessage) bool {
 	return sseclass.JSONArrayHasElements(raw)
 }

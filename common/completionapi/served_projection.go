@@ -8,8 +8,6 @@ import (
 	"hash"
 )
 
-const doneLine = DataPrefix + "[DONE]"
-
 type envelopeHasher struct {
 	digest    hash.Hash
 	lineCount int

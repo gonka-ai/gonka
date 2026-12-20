@@ -22,9 +22,7 @@ func CutDataPayload(line string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if strings.HasPrefix(payload, " ") {
-		payload = payload[1:]
-	}
+	payload = strings.TrimPrefix(payload, " ")
 	return payload, true
 }
 
