@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/productscience/inference/app"
+	inferencemodule "github.com/productscience/inference/x/inference/module"
 )
 
 // NewRootCmd creates a new root command for inferenced. It is called once in the main function.
@@ -112,9 +113,11 @@ func overwriteFlagDefaults(c *cobra.Command, defaults map[string]string) {
 			_ = f.Value.Set(val)
 		}
 	}
-	for key, val := range defaults {
-		set(c.Flags(), key, val)
-		set(c.PersistentFlags(), key, val)
+	if c.Annotations[inferencemodule.PreserveSDKFlagDefaults] != "true" {
+		for key, val := range defaults {
+			set(c.Flags(), key, val)
+			set(c.PersistentFlags(), key, val)
+		}
 	}
 	for _, c := range c.Commands() {
 		overwriteFlagDefaults(c, defaults)
