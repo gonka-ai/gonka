@@ -144,6 +144,15 @@ type catchUpTurn chan struct{}
 
 func (turn catchUpTurn) take() { turn <- struct{}{} }
 
+func (turn catchUpTurn) takeCtx(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case turn <- struct{}{}:
+		return nil
+	}
+}
+
 func (turn catchUpTurn) tryTake() bool {
 	select {
 	case turn <- struct{}{}:
@@ -151,6 +160,37 @@ func (turn catchUpTurn) tryTake() bool {
 	default:
 		return false
 	}
+}
+
+// sendCatchUpOnTurn runs one host's chunked catch-up under that host's turn.
+// honorRefusal skips a host whose last refusal backoff is still running, which
+// is how the finalize paths stay inside the same 1 s→30 s bound as lagging sync.
+func (s *Session) sendCatchUpOnTurn(ctx context.Context, hostIdx int, client HostClient, through uint64, honorRefusal bool) error {
+	if honorRefusal {
+		if refusal := s.hostCatchUpRefusal(hostIdx).standing(s.clock()); refusal != nil {
+			logging.Info("catch-up skipped, host refusal still standing", "subsystem", "finalize",
+				"escrow", s.escrowID, "host", s.HostLabel(hostIdx), "host_idx", hostIdx, "error", refusal)
+			return refusal
+		}
+	}
+	turn := s.hostCatchUpLock(hostIdx)
+	if err := turn.takeCtx(ctx); err != nil {
+		return err
+	}
+	defer turn.give()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if honorRefusal {
+		if refusal := s.hostCatchUpRefusal(hostIdx).standing(s.clock()); refusal != nil {
+			logging.Info("catch-up skipped, host refusal still standing", "subsystem", "finalize",
+				"escrow", s.escrowID, "host", s.HostLabel(hostIdx), "host_idx", hostIdx, "error", refusal)
+			return refusal
+		}
+	}
+	err := s.sendCatchUpThrough(ctx, hostIdx, client, through)
+	s.hostCatchUpRefusal(hostIdx).record(ctx, err, s.clock())
+	return err
 }
 
 func (turn catchUpTurn) give() { <-turn }

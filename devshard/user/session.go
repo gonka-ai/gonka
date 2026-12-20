@@ -2655,7 +2655,7 @@ func (s *Session) drainOversizedBacklog(ctx context.Context, hostIdx int, catchU
 func (s *Session) sendCatchUp(ctx context.Context, hostIdx int) error {
 	client, release := s.finalizeClient(hostIdx)
 	defer release()
-	return s.sendCatchUpWith(ctx, hostIdx, client)
+	return s.sendCatchUpOnTurn(ctx, hostIdx, client, math.MaxUint64, true)
 }
 
 // sendCatchUpWith sends existing diffs to a host using the provided client.
@@ -2664,7 +2664,7 @@ func (s *Session) sendCatchUp(ctx context.Context, hostIdx int) error {
 // there's no point sending later chunks if the host couldn't apply earlier ones.
 // Returns non-nil only on processResponse errors; dead hosts are silently skipped.
 func (s *Session) sendCatchUpWith(ctx context.Context, hostIdx int, client HostClient) error {
-	return s.sendCatchUpThrough(ctx, hostIdx, client, math.MaxUint64)
+	return s.sendCatchUpOnTurn(ctx, hostIdx, client, math.MaxUint64, false)
 }
 
 // sendCatchUpThrough is sendCatchUpWith stopped at min(through, s.nonce). A journal gap rewinds the host once to the earliest retained diff and replays through the same chunked path.
@@ -2695,7 +2695,7 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 			logging.Warn("catch-up context cancelled", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
-			return nil
+			return fmt.Errorf("catch-up replay incomplete: %w", err)
 		}
 
 		chunk, readErr := s.diffRange(from, min(from+catchUpChunkSize-1, nonce))
@@ -2712,7 +2712,11 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 		}
 		chunkNonce := chunk[len(chunk)-1].Nonce
 
-		logging.Info("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
+		logChunk := logging.Info
+		if rewound {
+			logChunk = logging.Debug
+		}
+		logChunk("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum, "of", totalChunks,
 			"diffs_in_chunk", len(chunk),
@@ -2721,16 +2725,19 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 
 		resp, err := s.sendCatchUpChunk(ctx, hostIdx, client, chunk)
 		if err != nil {
-			if !rewound && ctx.Err() == nil && transport.IsReconcileGap(err) && s.RewindHostCatchUp(hostIdx, "host is missing the journal prefix") {
-				rewound = true
+			if !rewound && ctx.Err() == nil && transport.IsReconcileGap(err) {
 				s.mu.Lock()
+				moved := s.rewindHostCatchUpLocked(hostIdx, "host is missing the journal prefix")
 				restartFrom := s.hostSyncNonce[hostIdx] + 1
 				s.mu.Unlock()
-				if restartFrom < from {
-					from = restartFrom
-					chunkNum = 0
-					totalChunks = (nonce - from + catchUpChunkSize) / catchUpChunkSize
-					continue
+				if moved {
+					rewound = true
+					if restartFrom < from {
+						from = restartFrom
+						chunkNum = 0
+						totalChunks = (nonce - from + catchUpChunkSize) / catchUpChunkSize
+						continue
+					}
 				}
 			}
 			logging.Warn("catch-up chunk failed", "subsystem", "finalize", "escrow", s.escrowID,
@@ -2739,7 +2746,7 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 			return fmt.Errorf("catch-up chunk %d to host %s: %w", chunkNum, hostLabel, err)
 		}
 
-		logging.Info("catch-up chunk response", "subsystem", "finalize", "escrow", s.escrowID,
+		logChunk("catch-up chunk response", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum,
 			"resp_nonce", resp.Nonce, "has_sig", resp.StateSig != nil)
@@ -2814,7 +2821,7 @@ func (s *Session) CatchUpAllHosts(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for i, target := range hosts {
 		wg.Go(func() {
-			if err := s.sendCatchUpWith(ctx, target.idx, finalizeClients[target.idx]); err != nil {
+			if err := s.sendCatchUpOnTurn(ctx, target.idx, finalizeClients[target.idx], math.MaxUint64, true); err != nil {
 				perHost[i] = fmt.Errorf("host %s: %w", s.HostLabel(target.idx), err)
 			}
 		})
@@ -3619,6 +3626,12 @@ func (s *Session) forgetHostState(hostIdx int, err error) {
 func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.rewindHostCatchUpLocked(hostIdx, cause)
+}
+
+// rewindHostCatchUpLocked is RewindHostCatchUp with s.mu already held, so a gap
+// can rewind and re-read the restart nonce in one locked step.
+func (s *Session) rewindHostCatchUpLocked(hostIdx int, cause string) bool {
 	cursor, tracked := s.hostSyncNonce[hostIdx]
 	if hostIdx < 0 || hostIdx >= len(s.group) || !tracked || cursor == 0 {
 		return false
@@ -3974,7 +3987,7 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 				}
 				fetchCancel()
 
-				if err := s.sendCatchUpWith(collectCtx, h.idx, finClients[h.idx]); err != nil {
+				if err := s.sendCatchUpOnTurn(collectCtx, h.idx, finClients[h.idx], math.MaxUint64, true); err != nil {
 					logging.Warn("collect signatures: send catch-up error", "subsystem", "finalize", "escrow", s.escrowID,
 						"nonce", nonce, "host", h.idx, "attempt", attempt, "error", err)
 					if errors.Is(err, ErrHostAbsentFromChain) {
