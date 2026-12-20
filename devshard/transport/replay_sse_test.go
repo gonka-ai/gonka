@@ -87,6 +87,9 @@ func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 		require.Equal(t, 1, strings.Count(forwarded, "[DONE]"))
 	})
 
+	// Test flow:
+	//  1. Replay a stored stream whose first event is pretty JSON with content "hi", and whose second event holds a finish line and a meta line joined by an embedded blank line.
+	//  2. Assert each stored event stays one SSE event, the content event counts 1, and the second line counts 0 because sanitizing leaves a payload that is not one JSON object. A non-JSON line counts 0.
 	t.Run("embedded_newlines_in_streamed_event_do_not_split_framing", func(t *testing.T) {
 		stored, err := stdjson.Marshal(completionapi.SerializedStreamedResponse{
 			Events: []string{
@@ -101,8 +104,8 @@ func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 
 		require.Empty(t, check.Invalid)
 		require.False(t, check.TokenCountMismatch)
-		require.Equal(t, uint64(2), check.TokenCount)
-		require.Equal(t, uint64(2), check.ContentTokens)
+		require.Equal(t, uint64(1), check.TokenCount)
+		require.Equal(t, uint64(1), check.ContentTokens)
 		require.Equal(t, 1, strings.Count(forwarded, "[DONE]"))
 		require.Contains(t, forwarded, `"content":"hi"`)
 		require.Contains(t, forwarded, `"devshard_meta"`, "embedded newline must not split into a protocol meta event")
@@ -150,14 +153,17 @@ func TestReplaySSEBody_PrettyJSONCompactsEmbeddedNewlines(t *testing.T) {
 		require.Contains(t, res.ReceivedResponseHashes, sha256.Sum256(stripped))
 	})
 
+	// Test flow:
+	//  1. Replay a stored body that is plain text with embedded newlines and no JSON.
+	//  2. Assert the newlines stay inside one SSE event, and TokenCount and ContentTokens are 0. A non-JSON line counts 0.
 	t.Run("non_json_body_with_newlines_sanitized", func(t *testing.T) {
 		raw := []byte("line one\r\n\r\nline two\nline three")
 
 		forwarded, _, check := replaySignedAndVerify(t, raw, nil)
 
 		require.Empty(t, check.Invalid)
-		require.Equal(t, uint64(1), check.TokenCount)
-		require.Equal(t, uint64(1), check.ContentTokens)
+		require.Equal(t, uint64(0), check.TokenCount)
+		require.Equal(t, uint64(0), check.ContentTokens)
 		require.False(t, check.TokenCountMismatch)
 		events := strings.Split(strings.TrimSuffix(forwarded, "\n\n"), "\n\n")
 		require.Len(t, events, 2, "embedded newlines must not split SSE framing: %q", forwarded)
