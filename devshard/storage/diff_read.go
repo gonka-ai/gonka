@@ -1,10 +1,9 @@
 package storage
 
 import (
+	"devshard/types"
 	"encoding/json"
 	"fmt"
-
-	"devshard/types"
 )
 
 // diffScanner is the row cursor shared by database/sql and pgx.
@@ -36,12 +35,12 @@ func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
 	for rows.Next() {
 		var nonce uint64
 		var txsProto, userSig, postStateRoot, stateHash []byte
-		var warmJSON, headerJSON *string
+		var headerJSON *string
 		var createdAt int64
-		if err := rows.Scan(&nonce, &txsProto, &userSig, &postStateRoot, &stateHash, &warmJSON, &createdAt, &headerJSON); err != nil {
+		if err := rows.Scan(&nonce, &txsProto, &userSig, &postStateRoot, &stateHash, &createdAt, &headerJSON); err != nil {
 			return nil, err
 		}
-		rec, err := diffRecordFromStored(nonce, txsProto, userSig, postStateRoot, stateHash, warmJSON, createdAt, headerJSON)
+		rec, err := diffRecordFromStored(nonce, txsProto, userSig, postStateRoot, stateHash, createdAt, headerJSON)
 		if err != nil {
 			return nil, err
 		}
@@ -50,7 +49,7 @@ func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
 	return recs, rows.Err()
 }
 
-func diffRecordFromStored(nonce uint64, txsProto, userSig, postStateRoot, stateHash []byte, warmJSON *string, createdAt int64, headerJSON *string) (types.DiffRecord, error) {
+func diffRecordFromStored(nonce uint64, txsProto, userSig, postStateRoot, stateHash []byte, createdAt int64, headerJSON *string) (types.DiffRecord, error) {
 	txs, err := unmarshalTxs(txsProto)
 	if err != nil {
 		return types.DiffRecord{}, fmt.Errorf("corrupt diff row at nonce %d: %w", nonce, err)
@@ -71,13 +70,6 @@ func diffRecordFromStored(nonce uint64, txsProto, userSig, postStateRoot, stateH
 	}
 	rec.HeaderTimes = rows
 	rec.HeaderTimesKnown = known
-	if warmJSON != nil {
-		wk := make(map[uint32]string)
-		if err := json.Unmarshal([]byte(*warmJSON), &wk); err != nil {
-			return types.DiffRecord{}, fmt.Errorf("unmarshal warm keys: %w", err)
-		}
-		rec.WarmKeyDelta = wk
-	}
 	return rec, nil
 }
 

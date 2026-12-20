@@ -2,11 +2,11 @@
 
 ## Scope
 
-The host and gateway keep a historical grant view. The rotation package can
-plan and validate binding changes using this view. The existing session
-state machine still rejects the new transactions. Activation needs an
-authenticated mainnet checkpoint for every diff (#2271). This extraction
-does not change the live state root, snapshot format or inference-chain.
+The gateway proposes binding changes at each authenticated mainnet
+checkpoint (#2271). Hosts check these changes independently. The state
+root commits to the binding history so replay can verify older signatures.
+This changes the protocol and snapshot format. Deploy matching v7 binaries
+for new sessions. Do not mix versions within an escrow.
 
 ## Example
 
@@ -60,15 +60,18 @@ A missing or invalid response height produces a warning once per log copy.
    can sign at its first nonce. Publish the new history only if the entire
    diff succeeds. Recreate the view at each signed nonce during replay.
 
-## Activation work
+## History and rollout
 
-Connect the authenticated checkpoint to gateway composition, host apply and
-persisted replay together. Commit the ordered history to the state root and
-validate it on snapshot restoration. Before activation, bound the number
-of historical entries per slot and enforce the same limit during planning,
-apply and snapshot restoration. Apply the same rule to gossip, delayed
-signatures and HA retries. A separate admission check (#2279) is needed
-for newly submitted work that claims an older checkpoint.
+Each slot can record up to 128 bindings over the lifetime of an escrow.
+Revoking a binding leaves its entry available for replay. A full history
+still allows revocations but cannot accept another binding. Planning,
+application and snapshot restoration enforce the same limit.
 
-Run `go test ./warmkeys ./bridge ./hostevents ./signing ./types ./state` from
-`devshard` to exercise the example and the activation guard.
+The host validates the roster, binding order and grant references before
+installing a snapshot. A failed restore leaves the previous session intact.
+Live HA signing, gossip and recovery require the companion change. Before
+rollout, check newly submitted work against a fresh tip (#2279) to prevent
+the sender from selecting an old checkpoint after revocation.
+
+Run `go test ./warmkeys ./bridge ./hostevents ./signing ./types ./state ./user`
+from `devshard`.

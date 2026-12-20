@@ -6,6 +6,12 @@ import (
 	"sort"
 )
 
+// MaxBindingsPerSlot bounds the lifetime history hashed and restored for a
+// single escrow slot. Revocation is still possible when the limit is reached.
+const MaxBindingsPerSlot = 128
+
+var ErrWarmKeyLimit = errors.New("warm key binding history is full")
+
 // WarmKeyBinding is one warm key bound to a slot for a range of diff nonces.
 // It comes from a MsgWarmKeyBind applied at FromNonce and ends at the nonce
 // of the MsgWarmKeyRevoke that ends it; RevokedAtNonce is zero while the key
@@ -71,6 +77,9 @@ func (h WarmKeyHistory) Bind(slot uint32, addr string, nonce, grantID uint64) er
 		return fmt.Errorf("uninitialized warm key history")
 	}
 	entries := h[slot]
+	if len(entries) >= MaxBindingsPerSlot {
+		return fmt.Errorf("%w: slot %d", ErrWarmKeyLimit, slot)
+	}
 	if last, ok := latestEntryNonce(entries); ok && nonce < last {
 		return fmt.Errorf("%w: slot %d nonce %d after %d", ErrWarmKeyNonce, slot, nonce, last)
 	}

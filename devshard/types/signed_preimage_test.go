@@ -36,6 +36,7 @@ var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgMainnetHeight":          {}, // signed inside DiffContent
 	"devshard.v1.MainnetCheckpointProto":    {}, // committed by state root
 	"devshard.v1.MsgWarmKeyBind":            {},
+	"devshard.v1.WarmKeyBindingProto":       {}, // committed by the snapshot
 	"devshard.v1.MsgWarmKeyRevoke":          {},
 	"devshard.v1.MsgStartInference":         {},
 	"devshard.v1.MsgConfirmStart":           {},

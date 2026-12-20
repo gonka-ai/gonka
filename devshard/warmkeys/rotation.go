@@ -119,11 +119,16 @@ func (v *View) Plan(history signing.WarmKeyHistory) ([]*types.DevshardTx, error)
 			msg := &types.MsgWarmKeyRevoke{SlotId: slot, Address: b.Addr, GrantId: b.GrantID}
 			changes = append(changes, &types.DevshardTx{Tx: &types.DevshardTx_WarmKeyRevoke{WarmKeyRevoke: msg}})
 		}
+		remaining := signing.MaxBindingsPerSlot - len(history[slot])
 		for _, id := range v.live[cold] {
+			if remaining <= 0 {
+				break
+			}
 			e := v.grants[cold][id]
 			if id <= last[e.Grantee] {
 				continue
 			}
+			remaining--
 			msg := &types.MsgWarmKeyBind{SlotId: slot, Address: e.Grantee, GrantId: id}
 			changes = append(changes, &types.DevshardTx{Tx: &types.DevshardTx_WarmKeyBind{WarmKeyBind: msg}})
 		}

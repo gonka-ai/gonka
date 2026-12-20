@@ -303,7 +303,6 @@ type EscrowStateProto struct {
 	FinalizeNonce               uint64                           `protobuf:"varint,8,opt,name=finalize_nonce,json=finalizeNonce,proto3" json:"finalize_nonce,omitempty"`
 	Inferences                  map[uint64]*InferenceRecordProto `protobuf:"bytes,9,rep,name=inferences,proto3" json:"inferences,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	HostStats                   map[uint32]*HostStatsProto       `protobuf:"bytes,10,rep,name=host_stats,json=hostStats,proto3" json:"host_stats,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	WarmKeys                    map[uint32]string                `protobuf:"bytes,11,rep,name=warm_keys,json=warmKeys,proto3" json:"warm_keys,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	LatestNonce                 uint64                           `protobuf:"varint,12,opt,name=latest_nonce,json=latestNonce,proto3" json:"latest_nonce,omitempty"`
 	SealedAcc                   []byte                           `protobuf:"bytes,13,opt,name=sealed_acc,json=sealedAcc,proto3" json:"sealed_acc,omitempty"`
 	// Height-sync escrow commit (hashed into the state root). The turn tracker
@@ -318,8 +317,11 @@ type EscrowStateProto struct {
 	HeightSyncTurnSlots           uint64                  `protobuf:"varint,19,opt,name=height_sync_turn_slots,json=heightSyncTurnSlots,proto3" json:"height_sync_turn_slots,omitempty"`
 	HeightSyncTurnReason          string                  `protobuf:"bytes,20,opt,name=height_sync_turn_reason,json=heightSyncTurnReason,proto3" json:"height_sync_turn_reason,omitempty"`
 	MainnetCheckpoint             *MainnetCheckpointProto `protobuf:"bytes,30,opt,name=mainnet_checkpoint,json=mainnetCheckpoint,proto3" json:"mainnet_checkpoint,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// Every warm-key binding ever applied, in slot order and binding order
+	// (hashed into the state root). See docs/warm-keys-v7.md.
+	WarmKeyHistory []*WarmKeyBindingProto `protobuf:"bytes,21,rep,name=warm_key_history,json=warmKeyHistory,proto3" json:"warm_key_history,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EscrowStateProto) Reset() {
@@ -422,13 +424,6 @@ func (x *EscrowStateProto) GetHostStats() map[uint32]*HostStatsProto {
 	return nil
 }
 
-func (x *EscrowStateProto) GetWarmKeys() map[uint32]string {
-	if x != nil {
-		return x.WarmKeys
-	}
-	return nil
-}
-
 func (x *EscrowStateProto) GetLatestNonce() uint64 {
 	if x != nil {
 		return x.LatestNonce
@@ -499,6 +494,92 @@ func (x *EscrowStateProto) GetMainnetCheckpoint() *MainnetCheckpointProto {
 	return nil
 }
 
+func (x *EscrowStateProto) GetWarmKeyHistory() []*WarmKeyBindingProto {
+	if x != nil {
+		return x.WarmKeyHistory
+	}
+	return nil
+}
+
+// WarmKeyBindingProto is one entry of the warm-key history: address bound to
+// slot_id from from_nonce by the chain log entry grant_id, ended at
+// revoked_at_nonce (0 while live).
+type WarmKeyBindingProto struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SlotId         uint32                 `protobuf:"varint,1,opt,name=slot_id,json=slotId,proto3" json:"slot_id,omitempty"`
+	Address        string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	FromNonce      uint64                 `protobuf:"varint,3,opt,name=from_nonce,json=fromNonce,proto3" json:"from_nonce,omitempty"`
+	GrantId        uint64                 `protobuf:"varint,4,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
+	RevokedAtNonce uint64                 `protobuf:"varint,5,opt,name=revoked_at_nonce,json=revokedAtNonce,proto3" json:"revoked_at_nonce,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WarmKeyBindingProto) Reset() {
+	*x = WarmKeyBindingProto{}
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WarmKeyBindingProto) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WarmKeyBindingProto) ProtoMessage() {}
+
+func (x *WarmKeyBindingProto) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WarmKeyBindingProto.ProtoReflect.Descriptor instead.
+func (*WarmKeyBindingProto) Descriptor() ([]byte, []int) {
+	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *WarmKeyBindingProto) GetSlotId() uint32 {
+	if x != nil {
+		return x.SlotId
+	}
+	return 0
+}
+
+func (x *WarmKeyBindingProto) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *WarmKeyBindingProto) GetFromNonce() uint64 {
+	if x != nil {
+		return x.FromNonce
+	}
+	return 0
+}
+
+func (x *WarmKeyBindingProto) GetGrantId() uint64 {
+	if x != nil {
+		return x.GrantId
+	}
+	return 0
+}
+
+func (x *WarmKeyBindingProto) GetRevokedAtNonce() uint64 {
+	if x != nil {
+		return x.RevokedAtNonce
+	}
+	return 0
+}
+
 // FloorIndexProto is the derived height-sync floor. It is not hashed into the
 // state root. Entries are ordered by nonce and hold a running maximum height; a
 // reader that cannot confirm that must discard the blob rather than answer F(m)
@@ -518,7 +599,7 @@ type FloorIndexEntryProto struct {
 
 func (x *FloorIndexEntryProto) Reset() {
 	*x = FloorIndexEntryProto{}
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[4]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -530,7 +611,7 @@ func (x *FloorIndexEntryProto) String() string {
 func (*FloorIndexEntryProto) ProtoMessage() {}
 
 func (x *FloorIndexEntryProto) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[4]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -543,7 +624,7 @@ func (x *FloorIndexEntryProto) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FloorIndexEntryProto.ProtoReflect.Descriptor instead.
 func (*FloorIndexEntryProto) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{4}
+	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *FloorIndexEntryProto) GetNonce() uint64 {
@@ -591,7 +672,7 @@ type FloorIndexProto struct {
 
 func (x *FloorIndexProto) Reset() {
 	*x = FloorIndexProto{}
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[5]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -603,7 +684,7 @@ func (x *FloorIndexProto) String() string {
 func (*FloorIndexProto) ProtoMessage() {}
 
 func (x *FloorIndexProto) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[5]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -616,7 +697,7 @@ func (x *FloorIndexProto) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FloorIndexProto.ProtoReflect.Descriptor instead.
 func (*FloorIndexProto) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{5}
+	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *FloorIndexProto) GetEntries() []*FloorIndexEntryProto {
@@ -649,7 +730,7 @@ type StateSnapshotProto struct {
 
 func (x *StateSnapshotProto) Reset() {
 	*x = StateSnapshotProto{}
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[6]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -661,7 +742,7 @@ func (x *StateSnapshotProto) String() string {
 func (*StateSnapshotProto) ProtoMessage() {}
 
 func (x *StateSnapshotProto) ProtoReflect() protoreflect.Message {
-	mi := &file_devshard_v1_snapshot_proto_msgTypes[6]
+	mi := &file_devshard_v1_snapshot_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -674,7 +755,7 @@ func (x *StateSnapshotProto) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StateSnapshotProto.ProtoReflect.Descriptor instead.
 func (*StateSnapshotProto) Descriptor() ([]byte, []int) {
-	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{6}
+	return file_devshard_v1_snapshot_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *StateSnapshotProto) GetState() *EscrowStateProto {
@@ -741,7 +822,7 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"\x04hash\x18\x02 \x01(\fR\x04hash\x120\n" +
 	"\x14next_validators_hash\x18\x03 \x01(\fR\x12nextValidatorsHash\x12$\n" +
 	"\x0etime_unix_nano\x18\x04 \x01(\x03R\ftimeUnixNano\x12\x19\n" +
-	"\bchain_id\x18\x05 \x01(\tR\achainId\"\xcd\n" +
+	"\bchain_id\x18\x05 \x01(\tR\achainId\"\x98\n" +
 	"\n" +
 	"\x10EscrowStateProto\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12D\n" +
@@ -757,8 +838,7 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"inferences\x12K\n" +
 	"\n" +
 	"host_stats\x18\n" +
-	" \x03(\v2,.devshard.v1.EscrowStateProto.HostStatsEntryR\thostStats\x12H\n" +
-	"\twarm_keys\x18\v \x03(\v2+.devshard.v1.EscrowStateProto.WarmKeysEntryR\bwarmKeys\x12!\n" +
+	" \x03(\v2,.devshard.v1.EscrowStateProto.HostStatsEntryR\thostStats\x12!\n" +
 	"\flatest_nonce\x18\f \x01(\x04R\vlatestNonce\x12\x1d\n" +
 	"\n" +
 	"sealed_acc\x18\r \x01(\fR\tsealedAcc\x127\n" +
@@ -769,16 +849,21 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"\x12height_sync_turn_k\x18\x12 \x01(\x04R\x0fheightSyncTurnK\x123\n" +
 	"\x16height_sync_turn_slots\x18\x13 \x01(\x04R\x13heightSyncTurnSlots\x125\n" +
 	"\x17height_sync_turn_reason\x18\x14 \x01(\tR\x14heightSyncTurnReason\x12R\n" +
-	"\x12mainnet_checkpoint\x18\x1e \x01(\v2#.devshard.v1.MainnetCheckpointProtoR\x11mainnetCheckpoint\x1a`\n" +
+	"\x12mainnet_checkpoint\x18\x1e \x01(\v2#.devshard.v1.MainnetCheckpointProtoR\x11mainnetCheckpoint\x12J\n" +
+	"\x10warm_key_history\x18\x15 \x03(\v2 .devshard.v1.WarmKeyBindingProtoR\x0ewarmKeyHistory\x1a`\n" +
 	"\x0fInferencesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x127\n" +
 	"\x05value\x18\x02 \x01(\v2!.devshard.v1.InferenceRecordProtoR\x05value:\x028\x01\x1aY\n" +
 	"\x0eHostStatsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x121\n" +
-	"\x05value\x18\x02 \x01(\v2\x1b.devshard.v1.HostStatsProtoR\x05value:\x028\x01\x1a;\n" +
-	"\rWarmKeysEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x1b.devshard.v1.HostStatsProtoR\x05value:\x028\x01J\x04\b\v\x10\f\"\xac\x01\n" +
+	"\x13WarmKeyBindingProto\x12\x17\n" +
+	"\aslot_id\x18\x01 \x01(\rR\x06slotId\x12\x18\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1d\n" +
+	"\n" +
+	"from_nonce\x18\x03 \x01(\x04R\tfromNonce\x12\x19\n" +
+	"\bgrant_id\x18\x04 \x01(\x04R\agrantId\x12(\n" +
+	"\x10revoked_at_nonce\x18\x05 \x01(\x04R\x0erevokedAtNonce\"\x89\x01\n" +
 	"\x14FloorIndexEntryProto\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\x04R\x05nonce\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x12\n" +
@@ -822,12 +907,12 @@ var file_devshard_v1_snapshot_proto_goTypes = []any{
 	(*SlotAssignmentProto)(nil),    // 1: devshard.v1.SlotAssignmentProto
 	(*MainnetCheckpointProto)(nil), // 2: devshard.v1.MainnetCheckpointProto
 	(*EscrowStateProto)(nil),       // 3: devshard.v1.EscrowStateProto
-	(*FloorIndexEntryProto)(nil),   // 4: devshard.v1.FloorIndexEntryProto
-	(*FloorIndexProto)(nil),        // 5: devshard.v1.FloorIndexProto
-	(*StateSnapshotProto)(nil),     // 6: devshard.v1.StateSnapshotProto
-	nil,                            // 7: devshard.v1.EscrowStateProto.InferencesEntry
-	nil,                            // 8: devshard.v1.EscrowStateProto.HostStatsEntry
-	nil,                            // 9: devshard.v1.EscrowStateProto.WarmKeysEntry
+	(*WarmKeyBindingProto)(nil),    // 4: devshard.v1.WarmKeyBindingProto
+	(*FloorIndexEntryProto)(nil),   // 5: devshard.v1.FloorIndexEntryProto
+	(*FloorIndexProto)(nil),        // 6: devshard.v1.FloorIndexProto
+	(*StateSnapshotProto)(nil),     // 7: devshard.v1.StateSnapshotProto
+	nil,                            // 8: devshard.v1.EscrowStateProto.InferencesEntry
+	nil,                            // 9: devshard.v1.EscrowStateProto.HostStatsEntry
 	nil,                            // 10: devshard.v1.StateSnapshotProto.CommittedEntriesEntry
 	nil,                            // 11: devshard.v1.StateSnapshotProto.SealedNoncesEntry
 	nil,                            // 12: devshard.v1.StateSnapshotProto.HostSyncNonceEntry
@@ -837,16 +922,16 @@ var file_devshard_v1_snapshot_proto_goTypes = []any{
 var file_devshard_v1_snapshot_proto_depIdxs = []int32{
 	0,  // 0: devshard.v1.EscrowStateProto.config:type_name -> devshard.v1.SessionConfigProto
 	1,  // 1: devshard.v1.EscrowStateProto.group:type_name -> devshard.v1.SlotAssignmentProto
-	7,  // 2: devshard.v1.EscrowStateProto.inferences:type_name -> devshard.v1.EscrowStateProto.InferencesEntry
-	8,  // 3: devshard.v1.EscrowStateProto.host_stats:type_name -> devshard.v1.EscrowStateProto.HostStatsEntry
-	9,  // 4: devshard.v1.EscrowStateProto.warm_keys:type_name -> devshard.v1.EscrowStateProto.WarmKeysEntry
-	2,  // 5: devshard.v1.EscrowStateProto.mainnet_checkpoint:type_name -> devshard.v1.MainnetCheckpointProto
-	4,  // 6: devshard.v1.FloorIndexProto.entries:type_name -> devshard.v1.FloorIndexEntryProto
+	8,  // 2: devshard.v1.EscrowStateProto.inferences:type_name -> devshard.v1.EscrowStateProto.InferencesEntry
+	9,  // 3: devshard.v1.EscrowStateProto.host_stats:type_name -> devshard.v1.EscrowStateProto.HostStatsEntry
+	2,  // 4: devshard.v1.EscrowStateProto.mainnet_checkpoint:type_name -> devshard.v1.MainnetCheckpointProto
+	4,  // 5: devshard.v1.EscrowStateProto.warm_key_history:type_name -> devshard.v1.WarmKeyBindingProto
+	5,  // 6: devshard.v1.FloorIndexProto.entries:type_name -> devshard.v1.FloorIndexEntryProto
 	3,  // 7: devshard.v1.StateSnapshotProto.state:type_name -> devshard.v1.EscrowStateProto
 	10, // 8: devshard.v1.StateSnapshotProto.committed_entries:type_name -> devshard.v1.StateSnapshotProto.CommittedEntriesEntry
 	11, // 9: devshard.v1.StateSnapshotProto.sealed_nonces:type_name -> devshard.v1.StateSnapshotProto.SealedNoncesEntry
 	12, // 10: devshard.v1.StateSnapshotProto.host_sync_nonce:type_name -> devshard.v1.StateSnapshotProto.HostSyncNonceEntry
-	5,  // 11: devshard.v1.StateSnapshotProto.height_sync_floor:type_name -> devshard.v1.FloorIndexProto
+	6,  // 11: devshard.v1.StateSnapshotProto.height_sync_floor:type_name -> devshard.v1.FloorIndexProto
 	13, // 12: devshard.v1.EscrowStateProto.InferencesEntry.value:type_name -> devshard.v1.InferenceRecordProto
 	14, // 13: devshard.v1.EscrowStateProto.HostStatsEntry.value:type_name -> devshard.v1.HostStatsProto
 	14, // [14:14] is the sub-list for method output_type

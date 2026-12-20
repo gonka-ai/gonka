@@ -151,7 +151,6 @@ func TestHistoryNeverFallsBackToCurrentGrantOrLegacySigner(t *testing.T) {
 	require.NoError(t, h.Bind(1, "other", 1, 2))
 	actors := SlotActors{
 		SlotKeys: map[uint32]string{0: "cold", 1: "cold"},
-		WarmKeys: map[uint32]string{0: "legacy"},
 		History:  h, Nonce: 1,
 		AcceptWarm: func(uint32, string, string) bool { return true },
 	}

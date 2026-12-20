@@ -358,6 +358,7 @@ func buildHostManager(
 		payloadStore,
 		chainRuntime.identity,
 	)
+	manager.SetWarmKeyGrantSource(chainBridge)
 	manager.SetAvailabilityProvider(availabilityTracker)
 	manager.SetMaxNonceProvider(runtimeparams.MaxNonceFromSnapshot(chainParams))
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))

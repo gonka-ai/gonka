@@ -2,6 +2,7 @@ package warmkeys
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -159,4 +160,31 @@ func TestLiveRevokeRequiresConsentForExactBinding(t *testing.T) {
 	}
 	_, err = At(src, "E", group, 4, 12, time.Unix(52, 0))
 	require.ErrorIs(t, err, bridge.ErrWarmKeyViewBehind)
+}
+
+func TestSlotHistoryLimitStillAllowsRevocation(t *testing.T) {
+	cold := key(t).Address()
+	group := []types.SlotAssignment{{SlotID: 0, ValidatorAddress: cold}}
+	var entries []bridge.WarmKeyEntry
+	for i := 1; i <= signing.MaxBindingsPerSlot+1; i++ {
+		entries = append(entries, bridge.WarmKeyEntry{ID: uint64(i), Granter: cold, Grantee: fmt.Sprintf("warm-%d", i), GrantedAtHeight: 1})
+	}
+	entries[0].RevokedAtHeight = 2
+	source := bridge.NewWarmKeyLogCopy(chainLog{entries: entries, through: 2}, time.Minute)
+	v, err := At(source, "escrow", group, 1, 1, time.Unix(1, 0))
+	require.NoError(t, err)
+	changes, err := v.Plan(nil)
+	require.NoError(t, err)
+	require.Len(t, changes, signing.MaxBindingsPerSlot)
+	history, err := v.Apply(nil, changes, nil)
+	require.NoError(t, err)
+	v, err = At(source, "escrow", group, 2, 2, time.Unix(2, 0))
+	require.NoError(t, err)
+	changes, err = v.Plan(history)
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	require.NotNil(t, changes[0].GetWarmKeyRevoke())
+	history, err = v.Apply(history, changes, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, history.Bind(0, "later", 3, 999), signing.ErrWarmKeyLimit)
 }
