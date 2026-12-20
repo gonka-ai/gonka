@@ -623,10 +623,10 @@ github.com/golangci/revgrep v0.5.3 h1:3tL7c1XBMtWHHqVpS5ChmiAAoe4PF/d5+ULzV9sLAz
 github.com/golangci/revgrep v0.5.3/go.mod h1:U4R/s9dlXZsg8uJmaR1GrloUr14D7qDl8gi2iPXJH8k=
 github.com/golangci/unconvert v0.0.0-20240309020433-c5143eacb3ed h1:IURFTjxeTfNFP0hTEi1YKjB/ub8zkpaOqFFMApi2EAs=
 github.com/golangci/unconvert v0.0.0-20240309020433-c5143eacb3ed/go.mod h1:XLXN8bNw4CGRPaqgl3bv/lhz7bsGPh4/xSaMTbo2vkQ=
-github.com/gonka-ai/cometbft v0.40.1-gonka.1 h1:zJ6GLpPx2PtxHwwIyoWEVK8lAP/VelolKCaU+gwciyI=
-github.com/gonka-ai/cometbft v0.40.1-gonka.1/go.mod h1:3z+Aq3BSkwNKw+Z40yPUTxtSRIpQa0w2PyCwyaxxHeU=
-github.com/gonka-ai/cosmos-sdk v0.55.2-ps1 h1:wwSGK9iBe6l12+0niepIivv0+UMexx6pB1tstOAmRrc=
-github.com/gonka-ai/cosmos-sdk v0.55.2-ps1/go.mod h1:gYu6v10aqn1ovDFhb7Yk4Z7gmUSfY3aDCN4KQAAmBeU=
+github.com/gonka-ai/cometbft v0.40.1-gonka.3 h1:AoTpS2r7F1eLbU57pJ2hixGEqu9mlPlqD89VWYbgYW0=
+github.com/gonka-ai/cometbft v0.40.1-gonka.3/go.mod h1:3z+Aq3BSkwNKw+Z40yPUTxtSRIpQa0w2PyCwyaxxHeU=
+github.com/gonka-ai/cosmos-sdk v0.55.2-ps3 h1:u5siwKCIki3+DOfa941PPyVgB2YUL41BYH3r1aAW714=
+github.com/gonka-ai/cosmos-sdk v0.55.2-ps3/go.mod h1:gYu6v10aqn1ovDFhb7Yk4Z7gmUSfY3aDCN4KQAAmBeU=
 github.com/gonka-ai/cosmos-sdk/store/v2 v2.0.0-ps2 h1:BEv+BjNtOqASC58aYrGbcXOi3L/ccmdUK08PAmBtoW4=
 github.com/gonka-ai/cosmos-sdk/store/v2 v2.0.0-ps2/go.mod h1:ZkDZSkPGRu0eV9lB5kCQU3bpPKQnoObXsuDL1+GXrh4=
 github.com/google/btree v0.0.0-20180813153112-4030bb1f1f0c/go.mod h1:lNA+9X1NB3Zf8V7Ke586lFgjr2dZNuvo3lPJSGZ5JPQ=
