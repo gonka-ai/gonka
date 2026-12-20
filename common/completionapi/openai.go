@@ -144,7 +144,12 @@ func (u *Usage) IsEmpty() bool {
 }
 
 const (
-	DataPrefix = "data: "
+	DataPrefix    = ssedata.DataPrefix
+	DataField     = ssedata.DataField
+	EventField    = ssedata.EventField
+	IDField       = ssedata.IDField
+	RetryField    = ssedata.RetryField
+	CommentPrefix = ssedata.CommentPrefix
 )
 
 // CutDataPayload returns the payload of a data line after data: and one optional leading space.

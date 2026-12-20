@@ -40,7 +40,7 @@ func assembleSSEBody(body []byte) []byte {
 	var merged map[string]any
 	var complete []byte
 	framed, assembled, truncated := false, 0, false
-	forEachSSEEvent(body, func(event []byte) bool {
+	ForEachSSEEvent(body, func(event []byte) bool {
 		if assembled >= maxAssembledEvents {
 			truncated = true
 			return true

@@ -90,7 +90,7 @@ func (s *StreamLine) Fold(prev LineFold) LineFold {
 		}
 		return FoldLine(prev, DataPrefix)
 	case lineStateDone:
-		if s.doneMatched == len(doneToken) {
+		if s.doneMatched == len(DoneToken) {
 			return FoldLine(prev, []byte(streamDoneLine))
 		}
 		return FoldLine(prev, []byte(streamIgnoreLine))
@@ -101,10 +101,10 @@ func (s *StreamLine) Fold(prev LineFold) LineFold {
 
 func (s *StreamLine) feedPrefix(chunk []byte) []byte {
 	for len(chunk) > 0 {
-		if s.prefixMatched < len(dataField) && chunk[0] == dataField[s.prefixMatched] {
+		if s.prefixMatched < len(DataField) && chunk[0] == DataField[s.prefixMatched] {
 			s.prefixMatched++
 			chunk = chunk[1:]
-			if s.prefixMatched == len(dataField) {
+			if s.prefixMatched == len(DataField) {
 				s.state = lineStateOptionalSpace
 				return chunk
 			}
@@ -154,8 +154,8 @@ func (s *StreamLine) feedPayload(chunk []byte) []byte {
 
 func (s *StreamLine) feedDone(chunk []byte) []byte {
 	for len(chunk) > 0 {
-		if s.doneMatched < len(doneToken) {
-			if chunk[0] != doneToken[s.doneMatched] {
+		if s.doneMatched < len(DoneToken) {
+			if chunk[0] != DoneToken[s.doneMatched] {
 				s.forceIgnore()
 				return nil
 			}

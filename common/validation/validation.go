@@ -177,11 +177,11 @@ func replayDataLines(body []byte) ([]string, bool) {
 	for _, raw := range strings.Split(string(body), "\n") {
 		line := strings.TrimRight(raw, "\r")
 		switch {
-		case line == "", strings.HasPrefix(line, ":"):
+		case line == "", strings.HasPrefix(line, completionapi.CommentPrefix):
 			continue
-		case strings.HasPrefix(line, "data:"):
+		case strings.HasPrefix(line, completionapi.DataField):
 			lines = append(lines, line)
-		case strings.HasPrefix(line, "event:"), strings.HasPrefix(line, "id:"), strings.HasPrefix(line, "retry:"):
+		case strings.HasPrefix(line, completionapi.EventField), strings.HasPrefix(line, completionapi.IDField), strings.HasPrefix(line, completionapi.RetryField):
 			continue
 		case len(lines) == 0:
 			return nil, false

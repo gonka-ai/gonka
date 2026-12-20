@@ -104,7 +104,7 @@ func scanResponse(body []byte, judgeAnswer bool) responseScan {
 		return scan
 	}
 	framed := false
-	forEachSSEEvent(body, func(raw []byte) bool {
+	ForEachSSEEvent(body, func(raw []byte) bool {
 		eventFramed, payload, heldPayload := framedDecodedEvent(raw)
 		if !eventFramed {
 			return false

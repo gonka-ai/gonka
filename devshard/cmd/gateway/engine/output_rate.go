@@ -148,17 +148,21 @@ func (w *outputWindow) evaluate(at time.Time) {
 		if w.strikes >= outputUnderFloorStrikesToTrip {
 			w.tripped = true
 		}
-		if !w.tripped && !w.underFloorSince.IsZero() && !at.Before(w.underFloorSince.Add(outputUnderFloorGrace)) {
+		if !w.tripped && w.graceElapsed(at) {
 			w.tripped = true
 		}
 	case under && w.underFloor:
-		if !w.underFloorSince.IsZero() && !at.Before(w.underFloorSince.Add(outputUnderFloorGrace)) {
+		if w.graceElapsed(at) {
 			w.tripped = true
 		}
 	case !under && w.underFloor:
 		w.underFloor = false
 		w.underFloorSince = time.Time{}
 	}
+}
+
+func (w *outputWindow) graceElapsed(at time.Time) bool {
+	return !w.underFloorSince.IsZero() && !at.Before(w.underFloorSince.Add(outputUnderFloorGrace))
 }
 
 func (w *outputWindow) underFloorReading(at time.Time) (under, ok bool) {

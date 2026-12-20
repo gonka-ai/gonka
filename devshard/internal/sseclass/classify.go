@@ -130,7 +130,7 @@ func FoldLine(f LineFold, line []byte) LineFold {
 	if !decoded {
 		return f
 	}
-	if isErrorFieldPresent(ch.Error) || objectIsError(ch.Object) {
+	if ErrorValuePresent(ch.Error) || objectIsError(ch.Object) {
 		f.Class.Failed = true
 		if f.Class.Kind != Content {
 			f.Class.Kind = Terminal
@@ -165,12 +165,7 @@ func PayloadIsError(payload []byte) bool {
 		return false
 	}
 	ch, decoded := decodeChunk(payload)
-	return decoded && (isErrorFieldPresent(ch.Error) || objectIsError(ch.Object))
-}
-
-// ErrorValuePresent reports a JSON error value other than absent, null, "", or false.
-func ErrorValuePresent(raw []byte) bool {
-	return isErrorFieldPresent(raw)
+	return decoded && (ErrorValuePresent(ch.Error) || objectIsError(ch.Object))
 }
 
 func decodeChunk(payload []byte) (chunk, bool) {
@@ -243,7 +238,8 @@ func jsonPresent(raw json.RawMessage) bool {
 	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes)
 }
 
-func isErrorFieldPresent(raw json.RawMessage) bool {
+// ErrorValuePresent reports a JSON error value other than absent, null, "", or false.
+func ErrorValuePresent(raw []byte) bool {
 	b := bytes.TrimSpace(raw)
 	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes) && !bytes.Equal(b, jsonFalseBytes)
 }

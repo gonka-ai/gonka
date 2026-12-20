@@ -59,7 +59,7 @@ func terminatorOnlyEvent(event []byte) bool {
 // DropUpstreamErrorEvents removes every event whose joined payload carries an upstream error and reports the first one it removed.
 func DropUpstreamErrorEvents(events []byte) (kept []byte, first UpstreamError, dropped bool) {
 	kept, consumed := events, 0
-	forEachSSEEvent(events, func(event []byte) bool {
+	ForEachSSEEvent(events, func(event []byte) bool {
 		failure, carried := eventFailure(event)
 		switch {
 		case carried && !dropped:
@@ -92,7 +92,7 @@ func TrimSSEDone(events []byte) []byte {
 		return events
 	}
 	var kept []byte
-	forEachSSEEvent(events, func(event []byte) bool {
+	ForEachSSEEvent(events, func(event []byte) bool {
 		if !terminatorOnlyEvent(event) {
 			kept = append(kept, event...)
 		}
@@ -116,11 +116,11 @@ func HasSSEDone(events []byte) bool {
 
 func looksLikeSSE(body []byte) bool {
 	trimmed := bytes.TrimSpace(body)
-	return bytes.HasPrefix(trimmed, []byte("data:")) ||
-		bytes.HasPrefix(trimmed, []byte("event:")) ||
-		bytes.HasPrefix(trimmed, []byte("id:")) ||
-		bytes.HasPrefix(trimmed, []byte("retry:")) ||
-		bytes.HasPrefix(trimmed, []byte(":"))
+	return bytes.HasPrefix(trimmed, sseclass.DataField) ||
+		bytes.HasPrefix(trimmed, sseclass.EventField) ||
+		bytes.HasPrefix(trimmed, sseclass.IDField) ||
+		bytes.HasPrefix(trimmed, sseclass.RetryField) ||
+		bytes.HasPrefix(trimmed, sseclass.CommentPrefix)
 }
 
 func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
@@ -172,7 +172,7 @@ func rebuildEvent(event, payload []byte) []byte {
 					rewritten = append(rewritten, '\n')
 				}
 				segments++
-				rewritten = append(rewritten, sseDataPrefix...)
+				rewritten = append(rewritten, sseclass.DataPrefix...)
 				rewritten = append(rewritten, segment...)
 			}
 			rewritten = append(rewritten, event[offset+len(line):lineEnd]...)
@@ -185,10 +185,6 @@ func rebuildEvent(event, payload []byte) []byte {
 
 // ForEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
 func ForEachSSEEvent(stream []byte, visit func(event []byte) bool) {
-	forEachSSEEvent(stream, visit)
-}
-
-func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	for rest := stream; len(rest) > 0; {
 		offset := indexEventEnd(rest)
 		if offset < 0 {

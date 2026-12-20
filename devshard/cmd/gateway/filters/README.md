@@ -398,7 +398,7 @@ A lower bound is enough for the race: it only asks whether the request could fit
 
 ### `data:` prefix
 
-Parse uses `sseclass.CutDataPayload`: a line that starts with `data:`, with one optional space after the colon stripped. The cut lives in `common/ssedata`. Emit still writes `sseDataPrefix` (`"data: "`). Live `handleSSELine` uses `completionapi.CutDataPayload`, the same rule.
+Parse uses `sseclass.CutDataPayload`: a line that starts with `data:`, with one optional space after the colon stripped. The cut and the SSE field names live in `common/ssedata`; `sseclass` and `completionapi` wrap them. Emit still writes `sseclass.DataPrefix` (`"data: "`). Live `handleSSELine` uses `completionapi.CutDataPayload`, the same rule.
 
 ### Reading events
 

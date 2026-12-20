@@ -26,9 +26,7 @@ var (
 	sseLineSeparator      = []byte("\n")
 	sseEventSeparator     = []byte("\n\n")
 	sseEventSeparatorCRLF = []byte("\r\n\r\n")
-	sseDataPrefix         = []byte("data: ")
-
-	SSEDoneEvent = []byte("data: [DONE]\n\n")
+	SSEDoneEvent          = []byte(string(sseclass.DataPrefix) + string(sseclass.DoneToken) + "\n\n")
 
 	NoResponseDataBody = []byte(`{"error":{"message":"no response data"}}`)
 

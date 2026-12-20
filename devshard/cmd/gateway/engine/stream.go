@@ -42,6 +42,13 @@ func (w *winnerWriter) bindClientHold(now func() time.Time, onHold func(time.Dur
 	w.now, w.onHold = now, onHold
 }
 
+func (w *winnerWriter) clientHoldStarted() time.Time {
+	if w.now == nil {
+		return time.Time{}
+	}
+	return w.now()
+}
+
 func (w *winnerWriter) chargeClientHold(started time.Time) {
 	if w.onHold == nil || w.now == nil || started.IsZero() {
 		return
@@ -83,10 +90,7 @@ func (w *winnerWriter) Write(chunk []byte, hasContent bool) error {
 // Flush needs no gate of its own: an uncrowned attempt has no client to reach.
 func (w *winnerWriter) Flush() {
 	if flusher, ok := w.client.(http.Flusher); ok {
-		var started time.Time
-		if w.now != nil {
-			started = w.now()
-		}
+		started := w.clientHoldStarted()
 		flusher.Flush()
 		w.chargeClientHold(started)
 	}
@@ -130,10 +134,7 @@ func (w *winnerWriter) forward(chunk []byte) error {
 	if w.client == nil {
 		return nil
 	}
-	var started time.Time
-	if w.now != nil {
-		started = w.now()
-	}
+	started := w.clientHoldStarted()
 	if len(prefix) > 0 {
 		if _, err := w.client.Write(prefix); err != nil {
 			w.chargeClientHold(started)

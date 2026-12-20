@@ -7,13 +7,18 @@ import (
 )
 
 const (
-	dataField  = "data:"
-	doneMarker = "[DONE]"
+	DataField     = "data:"
+	DataPrefix    = "data: "
+	EventField    = "event:"
+	IDField       = "id:"
+	RetryField    = "retry:"
+	CommentPrefix = ":"
+	DoneMarker    = "[DONE]"
 )
 
 // CutDataPayload returns the payload of a data line after data: and one optional leading space.
 func CutDataPayload(line string) (string, bool) {
-	payload, ok := strings.CutPrefix(line, dataField)
+	payload, ok := strings.CutPrefix(line, DataField)
 	if !ok {
 		return "", false
 	}
@@ -25,7 +30,7 @@ func CutDataPayload(line string) (string, bool) {
 
 // CutDataPayloadBytes returns the payload of a data line after data: and one optional leading space.
 func CutDataPayloadBytes(line []byte) ([]byte, bool) {
-	payload, ok := bytes.CutPrefix(line, []byte(dataField))
+	payload, ok := bytes.CutPrefix(line, []byte(DataField))
 	if !ok {
 		return nil, false
 	}
@@ -37,12 +42,12 @@ func CutDataPayloadBytes(line []byte) ([]byte, bool) {
 
 // IsExactDonePayload reports payload == "[DONE]" with no surrounding trim.
 func IsExactDonePayload(payload []byte) bool {
-	return bytes.Equal(payload, []byte(doneMarker))
+	return bytes.Equal(payload, []byte(DoneMarker))
 }
 
 // IsExactDonePayloadString reports payload == "[DONE]" with no surrounding trim.
 func IsExactDonePayloadString(payload string) bool {
-	return payload == doneMarker
+	return payload == DoneMarker
 }
 
 // TrimJSONLeft strips leading JSON whitespace (SP / HT / LF / CR).

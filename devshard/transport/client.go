@@ -866,9 +866,9 @@ func (c *HTTPClient) handleSSELine(
 	data, isData := completionapi.CutDataPayload(line)
 	if !isData {
 		received.Add(line)
-		if line != "" && !strings.HasPrefix(line, ":") && !streamLogs.unexpectedLine {
+		if line != "" && !strings.HasPrefix(line, completionapi.CommentPrefix) && !streamLogs.unexpectedLine {
 			switch {
-			case strings.HasPrefix(line, "event:"), strings.HasPrefix(line, "id:"), strings.HasPrefix(line, "retry:"):
+			case strings.HasPrefix(line, completionapi.EventField), strings.HasPrefix(line, completionapi.IDField), strings.HasPrefix(line, completionapi.RetryField):
 			default:
 				streamLogs.unexpectedLine = true
 				lineLen, lineHex := sseLineBytesForLog(line)

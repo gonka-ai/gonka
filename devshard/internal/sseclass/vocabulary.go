@@ -1,5 +1,7 @@
 package sseclass
 
+import "common/ssedata"
+
 // Kind is the schedule class of one finished SSE event.
 type Kind int
 
@@ -12,12 +14,16 @@ const (
 	Finish
 )
 
-// DataPrefix is the "data: " form this stack writes; Classify accepts a data line with or without one space after the colon.
+// DataPrefix is the "data: " form this stack writes; DataField, EventField, IDField, RetryField, CommentPrefix, and DoneToken are the SSE field names and the exact terminator payload. Classify accepts a data line with or without one space after the colon.
 var (
-	DataPrefix = []byte("data: ")
-	dataField  = []byte("data:")
+	DataPrefix    = []byte(ssedata.DataPrefix)
+	DataField     = []byte(ssedata.DataField)
+	EventField    = []byte(ssedata.EventField)
+	IDField       = []byte(ssedata.IDField)
+	RetryField    = []byte(ssedata.RetryField)
+	CommentPrefix = []byte(ssedata.CommentPrefix)
+	DoneToken     = []byte(ssedata.DoneMarker)
 
-	doneToken         = []byte("[DONE]")
 	devshardPrefix    = []byte("devshard_")
 	unicodeEscape     = []byte(`\u`)
 	jsonNullBytes     = []byte("null")

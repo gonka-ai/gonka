@@ -178,11 +178,7 @@ func (c *raceCoordinator) armDepartedSlowOutput(attempt *liveAttempt) {
 		attempt.slowOutputDue = time.Time{}
 		return
 	}
-	due := attempt.underFloorSince.Add(outputUnderFloorGrace)
-	if due.Before(c.clientGoneAt) {
-		due = c.clientGoneAt
-	}
-	attempt.slowOutputDue = due
+	attempt.slowOutputDue = c.dueAfterClientGone(attempt.underFloorSince.Add(outputUnderFloorGrace))
 }
 
 // armSilentDepartedWinner schedules a trip when the crowned winner produced content and then went quiet after the client left.
@@ -209,11 +205,18 @@ func (c *raceCoordinator) slideDepartedSilence(attempt *liveAttempt) {
 	if anchor.IsZero() {
 		anchor = attempt.firstContent
 	}
-	due := anchor.Add(outputRateWindow + outputUnderFloorGrace)
+	attempt.slowOutputDue = c.dueAfterClientGone(anchor.Add(outputRateWindow + outputUnderFloorGrace))
+}
+
+func (c *raceCoordinator) dueAfterClientGone(due time.Time) time.Time {
 	if due.Before(c.clientGoneAt) {
-		due = c.clientGoneAt
+		return c.clientGoneAt
 	}
-	attempt.slowOutputDue = due
+	return due
+}
+
+func (attempt *liveAttempt) slowOutputArmed() bool {
+	return !attempt.done && !attempt.slowTripped && !attempt.slowOutputDue.IsZero()
 }
 
 func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {

@@ -204,7 +204,7 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 func (c *raceCoordinator) fireSlowOutput() {
 	now := c.deps.Now()
 	for _, attempt := range c.attempts {
-		if attempt.done || attempt.slowTripped || attempt.slowOutputDue.IsZero() {
+		if !attempt.slowOutputArmed() {
 			continue
 		}
 		if now.Before(attempt.slowOutputDue) {
@@ -297,7 +297,7 @@ func (c *raceCoordinator) plan() deadlinePlan {
 	}
 	var slowDue []time.Time
 	for _, attempt := range c.attempts {
-		if attempt.done || attempt.slowTripped || attempt.slowOutputDue.IsZero() {
+		if !attempt.slowOutputArmed() {
 			continue
 		}
 		slowDue = append(slowDue, attempt.slowOutputDue)
