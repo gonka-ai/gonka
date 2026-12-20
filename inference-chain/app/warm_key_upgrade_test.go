@@ -56,6 +56,7 @@ func testWarmKeyLogV7ChainUpgrade(t *testing.T, withHook bool) {
 		testApp.IBCKeeper.ChannelKeeper,
 		testApp.BankKeeper,
 		testApp.DistrKeeper,
+		testApp.InferenceKeeper,
 	)
 	to, err := handler(ctx, upgradetypes.Plan{Name: v0_2_18.UpgradeName, Height: 500}, from)
 	require.NoError(t, err)

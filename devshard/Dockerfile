@@ -1,4 +1,4 @@
-FROM golang:1.26.11-alpine3.23 AS devshardctl-builder
+FROM golang:1.26.12-alpine3.24 AS devshardctl-builder
 
 ARG DEVSHARD_VERSION=dev
 
@@ -31,7 +31,7 @@ COPY --from=devshardctl-builder /devshardctl /usr/local/bin/devshardctl
 EXPOSE 8080
 ENTRYPOINT ["devshardctl"]
 
-FROM golang:1.26.11-alpine3.23 AS builder
+FROM golang:1.26.12-alpine3.24 AS builder
 
 ARG GOOS
 ARG GOARCH=amd64

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/x/inference/types"
 )
 
 // productionVersionMap is the x/upgrade version map from the Gonka mainnet
@@ -76,10 +77,12 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 				channelEnd("transfer", "channel-0", "ics20-1"),
 				channelEnd("icahost", "channel-7", `{"fee_version":"ics29-1","app_version":"ics27-1"}`),
 			}}
-			handler := CreateUpgradeHandler(manager, cfg, k, channels, &fakeBank{}, &fakeDistr{})
+			fees := &fakeFeeParams{}
+			handler := CreateUpgradeHandler(manager, cfg, k, channels, &fakeBank{}, &fakeDistr{}, fees)
 
 			to, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, from)
 			require.NoError(t, err)
+			require.Contains(t, fees.params.FeeParams.EnabledFeeGroups, types.FeeGroupGovernance)
 			require.NotContains(t, to, "capability")
 			require.NotContains(t, to, "feeibc")
 			_, plainKept := channels.saved["transfer/channel-0"]
