@@ -200,3 +200,38 @@ func TestPayloadIsError(t *testing.T) {
 		}
 	}
 }
+
+// Test flow:
+//  1. Rewrite bodies that carry NaN, Infinity, and -Infinity outside strings, including a string that itself mentions those barewords.
+//  2. Assert each bareword outside a string becomes null, the string is unchanged, and -Infinity is not read as Infinity.
+//  3. Assert a body whose only NaN sits inside a string is left unchanged.
+func TestReplaceNonFiniteNumbersRewritesBarewordsOutsideStrings(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{name: "nan", in: `{"logprob":NaN}`, want: `{"logprob":null}`, ok: true},
+		{name: "infinity", in: `{"logprob":Infinity}`, want: `{"logprob":null}`, ok: true},
+		{name: "negative infinity", in: `{"logprob":-Infinity}`, want: `{"logprob":null}`, ok: true},
+		{name: "string keeps the bareword", in: `{"note":"NaN and -Infinity","logprob":NaN}`, want: `{"note":"NaN and -Infinity","logprob":null}`, ok: true},
+		{name: "only inside a string", in: `{"note":"NaN"}`, ok: false},
+		{name: "none", in: `{"logprob":0}`, ok: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, ok := ReplaceNonFiniteNumbers([]byte(testCase.in))
+			if ok != testCase.ok {
+				t.Fatalf("ReplaceNonFiniteNumbers(%q) ok=%v, want %v", testCase.in, ok, testCase.ok)
+			}
+			if !ok {
+				return
+			}
+			if string(got) != testCase.want {
+				t.Fatalf("ReplaceNonFiniteNumbers(%q) = %q, want %q", testCase.in, got, testCase.want)
+			}
+		})
+	}
+}

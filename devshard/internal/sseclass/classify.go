@@ -210,7 +210,7 @@ func decodeChunk(payload []byte) (chunk, bool) {
 		return chunk{}, false
 	}
 	if !stdjson.Valid(payload) {
-		normalized, replaced := replaceNonFiniteJSONNumbers(payload)
+		normalized, replaced := ReplaceNonFiniteNumbers(payload)
 		if !replaced || !stdjson.Valid(normalized) {
 			return chunk{}, false
 		}
@@ -307,7 +307,8 @@ func JSONArrayHasElements(raw json.RawMessage) bool {
 
 var nonFiniteJSONLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}
 
-func replaceNonFiniteJSONNumbers(body []byte) ([]byte, bool) {
+// ReplaceNonFiniteNumbers rewrites NaN, Infinity, and -Infinity outside strings to null.
+func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
 	carries := false
 	for _, literal := range nonFiniteJSONLiterals {
 		if bytes.Contains(body, literal) {

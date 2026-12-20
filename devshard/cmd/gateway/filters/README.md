@@ -333,7 +333,7 @@ A host reports how much of the prompt its prefix cache served in `usage.prompt_t
 
 A backend writes `NaN`, `Infinity` and `-Infinity` as barewords for a probability of zero or an overflow. None is valid JSON, so a body carrying one parses nowhere: the buffered path would forward it with every internal field intact, and the streaming path would drop the event and the client's answer with it.
 
-`ReplaceNonFiniteNumbers` rewrites them to `null` outside string literals. It returns `ok = false` when the body carries none, so the ordinary path allocates nothing, and it matches the longest literal first so `-Infinity` is not read as a minus sign followed by `Infinity`.
+[`sseclass.ReplaceNonFiniteNumbers`](../../../internal/sseclass) rewrites them to `null` outside string literals. It returns `ok = false` when nothing outside a string was rewritten, so the ordinary path allocates nothing, and it matches the longest literal first so `-Infinity` is not read as a minus sign followed by `Infinity`.
 
 When that rescue fires, the caller must receive the re-encoded bytes even if no field was deleted. Handed the original, everything downstream meets the barewords again: the completion-to-chunks conversion fails on them and forwards a response a streaming client renders nothing from, while the attempt is crowned on its content and the nonce is paid for.
 

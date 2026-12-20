@@ -130,7 +130,7 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 		return event, true
 	}
 	// A host writes NaN/Infinity as barewords; without this its content and usage read as absent.
-	if normalized, replaced := filters.ReplaceNonFiniteNumbers(payload); replaced {
+	if normalized, replaced := sseclass.ReplaceNonFiniteNumbers(payload); replaced {
 		payload = normalized
 		event = streamedEvent{}
 		if strictjson.Unmarshal(payload, &event) == nil {
