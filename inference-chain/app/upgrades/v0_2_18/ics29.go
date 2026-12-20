@@ -21,7 +21,8 @@ const feeIBCModuleName = "feeibc"
 // ics29FeeVersion is the only fee version this chain ever negotiated.
 const ics29FeeVersion = "ics29-1"
 
-// ChannelVersionKeeper reads and writes IBC channel ends.
+// ChannelVersionKeeper reads and writes IBC channel ends. The upgrade handler
+// uses it to unwrap ICS-29 versions and to reopen channels left mid-upgrade.
 type ChannelVersionKeeper interface {
 	GetAllChannels(ctx sdk.Context) []channeltypes.IdentifiedChannel
 	SetChannel(ctx sdk.Context, portID, channelID string, channel channeltypes.Channel)
@@ -46,13 +47,15 @@ type upgradeLogger interface {
 // Without it, ICA parses the wrapper as ICS-27 metadata and the packet fails.
 // The scan runs at upgrade height, so a channel opened by the old binary in
 // the block before the halt is included.
-func unwrapICS29ChannelVersions(ctx sdk.Context, keeper ChannelVersionKeeper, logger upgradeLogger) error {
+//
+// The scan never fails. Counterparties and x/wasm contracts choose the version
+// string stored on a channel end, so an error here would let a single crafted
+// channel abort the upgrade. A version that is not ICS-29 metadata is left
+// unchanged.
+func unwrapICS29ChannelVersions(ctx sdk.Context, keeper ChannelVersionKeeper, logger upgradeLogger) {
 	rewritten := 0
 	for _, identified := range keeper.GetAllChannels(ctx) {
-		appVersion, wrapped, err := unwrapICS29Version(identified.Version)
-		if err != nil {
-			return fmt.Errorf("channel %s/%s: %w", identified.PortId, identified.ChannelId, err)
-		}
+		appVersion, wrapped := unwrapICS29Version(identified.Version)
 		if !wrapped {
 			continue
 		}
@@ -71,47 +74,53 @@ func unwrapICS29ChannelVersions(ctx sdk.Context, keeper ChannelVersionKeeper, lo
 		)
 	}
 	logger.LogInfo("ICS-29 channel version scan complete", types.Upgrades, "rewritten", rewritten)
-	return nil
 }
 
-// unwrapICS29Version reports the inner app version when version is ICS-29
-// metadata. A plain ics20-1 or ics27-1 version is left unchanged. Metadata
-// that claims to be ICS-29 but is not valid fails the upgrade.
-func unwrapICS29Version(version string) (string, bool, error) {
-	trimmed := strings.TrimSpace(version)
-	if !strings.HasPrefix(trimmed, "{") {
-		return "", false, nil
+// unwrapICS29Version reports the inner application version when version is
+// ICS-29 metadata, and whether it was.
+//
+// A version is unwrapped when the ibc-go v8 fee middleware would parse it as
+// fee metadata (29-fee MetadataFromVersion, a gogoproto jsonpb decode) with
+// fee_version ics29-1 and a non-empty app_version. On a fee-enabled channel
+// the result is the app version the middleware reported. Like jsonpb, the
+// decode reads only the first JSON value, accepts the camelCase field names
+// too (camelCase wins when both are present), reads null as an empty string,
+// and rejects unknown fields. Anything else is reported as not wrapped.
+func unwrapICS29Version(version string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.NewDecoder(strings.NewReader(version)).Decode(&fields); err != nil {
+		return "", false
 	}
+	feeVersion, ok := takeJSONString(fields, "fee_version", "feeVersion")
+	if !ok || feeVersion != ics29FeeVersion {
+		return "", false
+	}
+	appVersion, ok := takeJSONString(fields, "app_version", "appVersion")
+	if !ok || appVersion == "" || len(fields) > 0 {
+		return "", false
+	}
+	return appVersion, true
+}
 
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
-		return "", false, nil
+// takeJSONString removes a field, under either spelling, from fields and
+// returns its value. As in jsonpb, the camelCase key wins when both are
+// present, and a missing field or null is the empty string. It reports false
+// when the value is not a JSON string.
+func takeJSONString(fields map[string]json.RawMessage, name, camelName string) (string, bool) {
+	value, found := fields[name]
+	if camelValue, ok := fields[camelName]; ok {
+		value, found = camelValue, true
 	}
-	feeRaw, ok := raw["fee_version"]
-	if !ok {
-		return "", false, nil
+	delete(fields, name)
+	delete(fields, camelName)
+	if !found || string(value) == "null" {
+		return "", true
 	}
-
-	var feeVersion string
-	if err := json.Unmarshal(feeRaw, &feeVersion); err != nil {
-		return "", false, fmt.Errorf("fee_version is not a string")
+	var s string
+	if err := json.Unmarshal(value, &s); err != nil {
+		return "", false
 	}
-	if feeVersion != ics29FeeVersion {
-		return "", false, fmt.Errorf("unsupported ICS-29 fee_version %q", feeVersion)
-	}
-
-	appRaw, ok := raw["app_version"]
-	if !ok {
-		return "", false, fmt.Errorf("ICS-29 metadata is missing app_version")
-	}
-	var appVersion string
-	if err := json.Unmarshal(appRaw, &appVersion); err != nil {
-		return "", false, fmt.Errorf("app_version is not a string")
-	}
-	if appVersion == "" {
-		return "", false, fmt.Errorf("ICS-29 metadata has an empty app_version")
-	}
-	return appVersion, true, nil
+	return s, true
 }
 
 // sweepFeeIBCBalance sends whatever is still on the ICS-29 module account to

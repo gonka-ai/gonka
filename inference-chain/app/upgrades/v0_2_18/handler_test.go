@@ -83,7 +83,7 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 				channelEnd("icahost", "channel-7", `{"fee_version":"ics29-1","app_version":"ics27-1"}`),
 			}}
 			fees := &fakeFeeParams{}
-			handler := CreateUpgradeHandler(manager, cfg, discardLogger{}, channels, &fakeBank{}, &fakeDistr{}, fees)
+			handler := CreateUpgradeHandler(manager, cfg, discardLogger{}, channels, emptyTransferStore(), &fakeBank{}, &fakeDistr{}, fees)
 
 			to, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, from)
 			require.NoError(t, err)

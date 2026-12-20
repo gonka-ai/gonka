@@ -1,0 +1,249 @@
+package v0_2_18_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"cosmossdk.io/log/v2"
+	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	dbm "github.com/cosmos/cosmos-db"
+	"github.com/cosmos/cosmos-sdk/baseapp"
+	"github.com/cosmos/cosmos-sdk/client/flags"
+	"github.com/cosmos/cosmos-sdk/server"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
+	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
+	v10 "github.com/cosmos/ibc-go/v11/modules/core/04-channel/migrations/v10"
+	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
+	host "github.com/cosmos/ibc-go/v11/modules/core/24-host"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/productscience/inference/app"
+	"github.com/productscience/inference/app/upgrades/v0_2_18"
+	inferencemodule "github.com/productscience/inference/x/inference/module"
+)
+
+// This test runs the registered v0.2.18 upgrade handler on the real app over
+// IBC state that v0.2.17 accepts from any account, written in the ibc-go v8
+// encoding that mainnet stores. Only the ibc and transfer modules are behind,
+// so RunMigrations runs exactly the ibc-go v11 migrations: ibc 6 -> 8 and
+// transfer 5 -> 6.
+
+const (
+	guardsTestChainID = "v0218-ibc-guards-test"
+	wasmPort          = "wasm.gonka1contract"
+
+	// ICS-27 metadata of an interchain account channel, shaped like the
+	// mainnet ones.
+	icaVersion = `{"version":"ics27-1","controller_connection_id":"connection-localhost","host_connection_id":"connection-localhost","address":"gonka1interchainaccount","encoding":"proto3","tx_type":"sdk_multi_msg"}`
+
+	// Versions the current v0.2.18 handler aborts the upgrade on. An x/wasm
+	// contract returns the first from its channel-open callback. A
+	// counterparty sends the second in the ACK of a fee channel: the v8 fee
+	// middleware accepts the camelCase field name and stores the version as
+	// sent.
+	contractVersion = `{"fee_version":"ics29-2","app_version":"ics20-1"}`
+	camelAckVersion = `{"fee_version":"ics29-1","appVersion":"ics20-1"}`
+)
+
+// feeWrappedICAVersion is icaVersion as the ICS-29 fee middleware stored it.
+var feeWrappedICAVersion = `{"fee_version":"ics29-1","app_version":` + strconv.Quote(icaVersion) + `}`
+
+// mainnetDenomTraces are the denom traces stored on mainnet on 2026-12-19.
+var mainnetDenomTraces = [][2]string{
+	{"transfer/channel-0", "uaxl"},
+	{"transfer/channel-0", "uusdc"},
+	{"transfer/channel-0", "uusdt"},
+	{"transfer/channel-2", "uaxl"},
+	{"transfer/channel-3/transfer/channel-10/transfer/channel-208", "uusdc"},
+	{"transfer/channel-3/transfer/channel-10/transfer/channel-208", "uusdt"},
+	{"transfer/channel-3/transfer/channel-2", "uusdc"},
+	{"transfer/channel-3/transfer/channel-2", "uusdt"},
+	{"transfer/channel-5", "erc20/tether/usdt"},
+	{"transfer/channel-5/transfer/channel-1", "factory/osmo1dnjr753vam6d35ktapv36fgfr7gw57e5lewkyu/ctfhote6ae2a90d1836ef1"},
+	{"transfer/channel-8", "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a"},
+}
+
+func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
+	testApp, ctx := newGuardsTestApp(t)
+	cdc := testApp.AppCodec()
+	ibcStore := ctx.KVStore(testApp.GetKey(ibcexported.StoreKey))
+	legacyTraces := prefix.NewStore(ctx.KVStore(testApp.GetKey(transfertypes.StoreKey)), transfertypes.DenomTraceKey)
+
+	setV8Channel := func(port, channel string, state v10.State, version string) {
+		end := v10.Channel{
+			State:          state,
+			Ordering:       v10.UNORDERED,
+			Counterparty:   v10.Counterparty{PortId: port, ChannelId: "channel-0"},
+			ConnectionHops: []string{"connection-0"},
+			Version:        version,
+		}
+		if state == v10.INIT {
+			end.Counterparty.ChannelId = ""
+		}
+		if state == v10.FLUSHING || state == v10.FLUSHCOMPLETE {
+			// An upgrade in flight: the upgrade sequence on the channel end
+			// and the proposed upgrade, here a move to another connection.
+			end.UpgradeSequence = 1
+			upgrade := v10.Upgrade{Fields: v10.UpgradeFields{
+				Ordering:       v10.UNORDERED,
+				ConnectionHops: []string{"connection-1"},
+				Version:        version,
+			}}
+			ibcStore.Set(v10.ChannelUpgradeKey(port, channel), cdc.MustMarshal(&upgrade))
+		}
+		ibcStore.Set(host.ChannelKey(port, channel), cdc.MustMarshal(&end))
+	}
+
+	// Channels shaped like the mainnet ones.
+	setV8Channel("transfer", "channel-0", v10.OPEN, "ics20-1")
+	setV8Channel("icacontroller-gonka1owner", "channel-6", v10.OPEN, feeWrappedICAVersion)
+	// Channels a counterparty or a contract can create.
+	setV8Channel("transfer", "channel-10", v10.FLUSHING, "ics20-1")
+	setV8Channel("icahost", "channel-11", v10.FLUSHCOMPLETE, feeWrappedICAVersion)
+	setV8Channel("transfer", "channel-12", v10.OPEN, camelAckVersion)
+	setV8Channel(wasmPort, "channel-13", v10.INIT, contractVersion)
+
+	// The mainnet traces, and the two kinds a counterparty can store through
+	// a transfer: received denominations "uatom/channel-1" (empty base) and
+	// "!!/07-tendermint-0/uatom" (a hop v11 rejects).
+	for _, tr := range append([][2]string{
+		{"transfer/channel-10/uatom/channel-1", ""},
+		{"transfer/channel-10", "!!/07-tendermint-0/uatom"},
+	}, mainnetDenomTraces...) {
+		key := sha256.Sum256([]byte(tr[0] + "/" + tr[1]))
+		legacyTraces.Set(key[:], legacyDenomTraceBytes(tr[0], tr[1]))
+	}
+
+	current := testApp.ModuleManager.GetVersionMap()
+	behind := func(modules ...string) module.VersionMap {
+		vm := module.VersionMap{}
+		for name, version := range current {
+			vm[name] = version
+		}
+		for _, name := range modules {
+			switch name {
+			case ibcexported.ModuleName:
+				vm[name] = 6 // mainnet
+			case transfertypes.ModuleName:
+				vm[name] = 5 // mainnet
+			}
+		}
+		return vm
+	}
+
+	// Without the guards the ibc-go v11 migrations cannot run over this state:
+	// the channel migration returns an error and the transfer migration panics.
+	cacheCtx, _ := ctx.CacheContext()
+	_, err := testApp.ModuleManager.RunMigrations(cacheCtx, testApp.Configurator(), behind(ibcexported.ModuleName))
+	require.ErrorContains(t, err, "FLUSHING or FLUSHCOMPLETE")
+
+	cacheCtx, _ = ctx.CacheContext()
+	require.Panics(t, func() {
+		_, _ = testApp.ModuleManager.RunMigrations(cacheCtx, testApp.Configurator(), behind(transfertypes.ModuleName))
+	})
+
+	// The registered handler, run the way x/upgrade runs it at the upgrade
+	// height.
+	require.True(t, testApp.UpgradeKeeper.HasHandler(v0_2_18.UpgradeName))
+	require.NoError(t, testApp.UpgradeKeeper.SetModuleVersionMap(ctx, behind(ibcexported.ModuleName, transfertypes.ModuleName)))
+	require.NoError(t, testApp.UpgradeKeeper.ApplyUpgrade(ctx, upgradetypes.Plan{
+		Name:   v0_2_18.UpgradeName,
+		Height: ctx.BlockHeight(),
+	}))
+
+	vm, err := testApp.UpgradeKeeper.GetModuleVersionMap(ctx)
+	require.NoError(t, err)
+	require.Equal(t, current[ibcexported.ModuleName], vm[ibcexported.ModuleName])
+	require.Equal(t, current[transfertypes.ModuleName], vm[transfertypes.ModuleName])
+
+	channels := testApp.IBCKeeper.ChannelKeeper
+	for _, want := range []struct {
+		port, channel string
+		state         channeltypes.State
+		version       string
+	}{
+		{"transfer", "channel-0", channeltypes.OPEN, "ics20-1"},
+		{"icacontroller-gonka1owner", "channel-6", channeltypes.OPEN, icaVersion},
+		{"transfer", "channel-10", channeltypes.OPEN, "ics20-1"},
+		{"icahost", "channel-11", channeltypes.OPEN, icaVersion},
+		{"transfer", "channel-12", channeltypes.OPEN, "ics20-1"},
+		{wasmPort, "channel-13", channeltypes.INIT, contractVersion},
+	} {
+		got, found := channels.GetChannel(ctx, want.port, want.channel)
+		require.True(t, found, "%s/%s", want.port, want.channel)
+		require.Equal(t, want.state, got.State, "%s/%s", want.port, want.channel)
+		require.Equal(t, want.version, got.Version, "%s/%s", want.port, want.channel)
+	}
+
+	// Every mainnet trace was migrated and keeps its IBC denom. No legacy
+	// trace is left.
+	for _, tr := range mainnetDenomTraces {
+		full := tr[0] + "/" + tr[1]
+		migrated, found := testApp.TransferKeeper.GetDenom(ctx, transfertypes.ExtractDenomFromPath(full).Hash())
+		require.True(t, found, full)
+		hash := sha256.Sum256([]byte(full))
+		require.Equal(t, "ibc/"+strings.ToUpper(hex.EncodeToString(hash[:])), migrated.IBCDenom(), full)
+	}
+	iter := legacyTraces.Iterator(nil, nil)
+	defer iter.Close()
+	require.False(t, iter.Valid(), "legacy denom traces left after the upgrade")
+}
+
+// newGuardsTestApp builds the app on an empty in-memory store, the same way
+// the v0.2.17 app tests do. No genesis is run: the test writes the state it
+// reads.
+func newGuardsTestApp(t *testing.T) (*app.App, sdk.Context) {
+	t.Helper()
+
+	inferencemodule.IgnoreDuplicateDenomRegistration = true
+
+	cacheEnabled := sdk.IsAddrCacheEnabled()
+	sdk.SetAddrCacheEnabled(false)
+	t.Cleanup(func() { sdk.SetAddrCacheEnabled(cacheEnabled) })
+
+	config := sdk.GetConfig()
+	config.SetBech32PrefixForAccount("gonka", "gonkapub")
+	config.SetBech32PrefixForValidator("gonkavaloper", "gonkavaloperpub")
+	config.SetBech32PrefixForConsensusNode("gonkavalcons", "gonkavalconspub")
+
+	appOptions := make(simtestutil.AppOptionsMap, 0)
+	appOptions[flags.FlagHome] = t.TempDir()
+	appOptions[server.FlagInvCheckPeriod] = uint(0)
+
+	testApp, err := app.New(
+		log.NewNopLogger(), dbm.NewMemDB(), true, appOptions, []wasmkeeper.Option(nil),
+		baseapp.SetChainID(guardsTestChainID),
+	)
+	require.NoError(t, err)
+
+	ctx := testApp.BaseApp.NewUncachedContext(false, cmtproto.Header{
+		ChainID: guardsTestChainID, Height: 100, Time: time.Unix(1_700_000_000, 0),
+	})
+	return testApp, ctx
+}
+
+// legacyDenomTraceBytes encodes an ibc-go v8 DenomTrace (field 1 = path,
+// field 2 = base_denom) the way the v8 transfer keeper stores it.
+func legacyDenomTraceBytes(path, base string) []byte {
+	var bz []byte
+	if path != "" {
+		bz = protowire.AppendTag(bz, 1, protowire.BytesType)
+		bz = protowire.AppendString(bz, path)
+	}
+	if base != "" {
+		bz = protowire.AppendTag(bz, 2, protowire.BytesType)
+		bz = protowire.AppendString(bz, base)
+	}
+	return bz
+}
