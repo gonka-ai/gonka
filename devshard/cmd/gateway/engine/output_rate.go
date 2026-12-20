@@ -3,12 +3,15 @@ package engine
 import "time"
 
 // Content-token throughput: one-minute window, floor of ten tokens.
+// The ring holds one slot more than the window, so a write in second R leaves
+// second R-60 in place and the trailing minute stays [R-60, R).
 // SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode.
 // See README, "Content-token throughput".
 const (
 	outputTokensPerMinuteFloor    = 10
 	outputRateWindow              = time.Minute
 	outputRateWindowSeconds       = 60
+	outputRateRingSlots           = 61
 	outputUnderFloorGrace         = 30 * time.Second
 	outputUnderFloorStrikesToTrip = 3
 )
@@ -21,7 +24,7 @@ type outputSlot struct {
 
 type outputWindow struct {
 	origin  time.Time
-	slots   [outputRateWindowSeconds]outputSlot
+	slots   [outputRateRingSlots]outputSlot
 	sample  int
 	sampled bool
 	closed  time.Time
@@ -47,9 +50,9 @@ func (s *attemptState) noteOutputTokens(at time.Time, n int) {
 	if s.output.origin.IsZero() {
 		s.output.origin = hostAt
 	}
-	// Finalize+evaluate before add so a boundary write cannot overwrite the
-	// prior minute's slots before the under-floor reading is taken; evaluate
-	// again after add so a recovering burst can clear under-floor.
+	// Finalize and evaluate before add so a boundary write cannot overwrite the
+	// prior minute before that minute is sampled. Evaluate again after add:
+	// the extra ring slot keeps second R-60, so this reading still sees [R-60, R).
 	s.output.finalize(hostAt)
 	s.output.evaluate(hostAt)
 	s.output.add(hostAt, n)
@@ -70,7 +73,7 @@ func (w *outputWindow) add(at time.Time, n int) {
 	// Relative to the origin, so a wall-clock step back cannot mis-bucket a token.
 	// A time before the origin (a clock step or a zero test clock) lands in second 0.
 	rel := max(int64(at.Sub(w.origin)/time.Second), 0)
-	index := int(rel % outputRateWindowSeconds)
+	index := int(rel % outputRateRingSlots)
 	if !w.slots[index].used || w.slots[index].second != rel {
 		w.slots[index] = outputSlot{second: rel, count: n, used: true}
 		return

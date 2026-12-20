@@ -476,3 +476,40 @@ func TestOutputWindow_BoundaryNoOverwriteSubSecondMonotonicAndNoPanic(t *testing
 		}
 	})
 }
+
+// Test flow:
+//  1. Feed 1 token at 0s, 10 at 30s, 5 at 90s, and 6 at 140s, so the closed minute [60, 120) is under the floor and the host is under-floor.
+//  2. At 150s add 1 token. Assert the trailing minute [90, 150) still holds 11 tokens after that write, under-floor is clear, and SlowOutput has not tripped.
+//  3. Finalize and evaluate again at 150s, as outcome does, and assert the same 11-token clear reading.
+func TestARecoveredHostKeepsTheTrailingMinuteAfterTheWrite(t *testing.T) {
+	t.Parallel()
+	t0 := rateEpoch()
+	state := &attemptState{}
+	state.noteOutputTokens(t0, 1)
+	state.noteOutputTokens(t0.Add(30*time.Second), 10)
+	state.noteOutputTokens(t0.Add(90*time.Second), 5)
+	state.noteOutputTokens(t0.Add(140*time.Second), 6)
+	if !state.output.underFloor || state.output.slow() || state.output.sample != 5 {
+		t.Fatalf("at 140s: underFloor=%v tripped=%v sample=%d, want under-floor not yet tripped with sample 5",
+			state.output.underFloor, state.output.slow(), state.output.sample)
+	}
+
+	at := t0.Add(150 * time.Second)
+	state.noteOutputTokens(at, 1)
+	tokens, ok := state.output.rateAt(at)
+	if !ok || tokens != 11 {
+		t.Fatalf("trailing minute at 150s = %d ok=%v, want 11 tokens in [90, 150)", tokens, ok)
+	}
+	if state.output.underFloor || state.output.slow() {
+		t.Fatalf("at 150s: underFloor=%v tripped=%v, want clear after the host recovered",
+			state.output.underFloor, state.output.slow())
+	}
+
+	state.output.finalize(at)
+	state.output.evaluate(at)
+	tokens, ok = state.output.rateAt(at)
+	if !ok || tokens != 11 || state.output.underFloor || state.output.slow() {
+		t.Fatalf("same-second outcome reading: tokens=%d ok=%v underFloor=%v tripped=%v, want 11 and clear",
+			tokens, ok, state.output.underFloor, state.output.slow())
+	}
+}
