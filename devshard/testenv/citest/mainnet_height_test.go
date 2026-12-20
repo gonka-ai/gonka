@@ -40,14 +40,14 @@ func TestMainnetHeightProofV7Stand(t *testing.T) {
 	harness.WaitGatewayChatReady(t, chatClient, eps.GatewayHTTP, 3*time.Minute, stack)
 	t.Cleanup(func() {
 		if t.Failed() {
-			harness.DumpComposeLogs(t, stack, "devshardctl", "versiond-0", "versiond-1", "versiond-2", "mock-chain", "mock-dapi")
+			harness.DumpComposeLogs(t, stack, "gateway", "versiond-0", "versiond-1", "versiond-2", "mock-chain", "mock-dapi")
 		}
 	})
 	chat := func(text string) {
 		harness.PostGatewayChatCompletion(t, chatClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, harness.ChatCompletionRequest{Model: config.PrimaryModelID(cfg), Messages: []harness.ChatMessage{{Role: "user", Content: text}}, MaxTokens: 16})
 	}
 	chat("authenticate the first v7 mainnet checkpoint")
-	initial := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, harness.TestenvAdminAPIKey)
+	initial := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, harness.TestenvAdminAPIKey, harness.GetGatewayEscrowID(t, client, eps.GatewayHTTP))
 	require.NotZero(t, initial.LatestNonce)
 	// The durable journal, unlike a height-sync envelope, survives restart.
 	raw := stack.ComposeExec(t, "devshard-postgres", "env", "PGPASSWORD="+cfg.Postgres.Password, "psql", "-U", cfg.Postgres.User, "-d", cfg.Postgres.Database, "-At", "-c",
@@ -61,11 +61,11 @@ func TestMainnetHeightProofV7Stand(t *testing.T) {
 	require.NotNil(t, checkpoint)
 	require.Positive(t, checkpoint.Height)
 	require.NotEmpty(t, checkpoint.LightBlocks)
-	harness.RestartService(t, stack, "devshardctl")
+	harness.RestartService(t, stack, "gateway")
 	eps = stack.Endpoints(t, cfg)
 	harness.WaitGatewayChatReady(t, chatClient, eps.GatewayHTTP, 3*time.Minute, stack)
 	chat("replay the authenticated v7 checkpoint after restart")
-	final := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, harness.TestenvAdminAPIKey)
+	final := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, harness.TestenvAdminAPIKey, harness.GetGatewayEscrowID(t, client, eps.GatewayHTTP))
 	require.Equal(t, initial.EscrowID, final.EscrowID)
 	require.Greater(t, final.LatestNonce, initial.LatestNonce)
 }
