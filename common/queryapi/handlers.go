@@ -27,11 +27,28 @@ type ChainClient interface {
 // Handlers implements gen.ServerInterface using a chain gRPC client.
 type Handlers struct {
 	chain ChainClient
+
+	// Answers shared between callers; see sharedRead. They belong to this
+	// Handlers, so a process builds one Handlers and keeps it.
+	allParticipants          *sharedRead[gen.ParticipantsResponse]
+	currentEpochParticipants *sharedRead[epochAnswer]
+	epochParticipants        *sharedRead[epochAnswer]
+	currentEpochNumber       *sharedRead[uint64]
 }
 
 // NewHandlers creates a Handlers. c must not be nil.
 func NewHandlers(c ChainClient) *Handlers {
-	return &Handlers{chain: c}
+	h := &Handlers{
+		chain:                    c,
+		allParticipants:          newSharedRead[gen.ParticipantsResponse](allParticipantsRead),
+		currentEpochParticipants: newSharedRead[epochAnswer](currentEpochParticipantsRead),
+		epochParticipants:        newSharedRead[epochAnswer](epochParticipantsRead),
+		currentEpochNumber:       newSharedRead[uint64](currentEpochNumberRead),
+	}
+	h.allParticipants.lifetime = participantsLifetime
+	h.currentEpochParticipants.lifetime = epochAnswerLifetime
+	h.epochParticipants.lifetime = epochAnswerLifetime
+	return h
 }
 
 var _ gen.ServerInterface = (*Handlers)(nil)
