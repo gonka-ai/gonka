@@ -7,8 +7,6 @@ import (
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authzkeeper "github.com/cosmos/cosmos-sdk/x/authz/keeper"
-
-	"github.com/productscience/inference/x/inference/types"
 )
 
 // WarmKeyGrantHookHandlers keeps the warm-key log in sync with authz writes.
@@ -27,16 +25,7 @@ func (k *Keeper) afterWarmKeyGrantSaved(ctx context.Context, e authzkeeper.Grant
 	if err != nil {
 		return err
 	}
-	if tracked {
-		_, err = k.RecordWarmKeyGrant(ctx, e.Granter, e.Grantee, e.Current.Expiration)
-		return err
-	}
-	// Outside the selected sets, only a replacement can retire a binding
-	// logged before the participant left. Authz sends no delete on overwrite.
-	if e.Previous == nil {
-		return nil
-	}
-	_, err = k.endCurrentWarmKey(ctx, e.Granter, e.Grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED)
+	_, err = k.applyWarmKeyGrant(ctx, e.Granter, e.Grantee, e.Current.Expiration, e.Previous != nil, tracked)
 	return err
 }
 
