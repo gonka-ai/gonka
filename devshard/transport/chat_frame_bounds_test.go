@@ -76,7 +76,7 @@ func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {
 	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 	require.NoError(t, err)
-	defer cs.Close()
+	defer func() { require.NoError(t, cs.Close()) }()
 
 	rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
 	_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, nil, nil)
@@ -250,7 +250,7 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 		client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 		cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 		require.NoError(t, err)
-		defer cs.Close()
+		defer func() { require.NoError(t, cs.Close()) }()
 
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 		rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
@@ -290,7 +290,7 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 		client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 		cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 		require.NoError(t, err)
-		defer cs.Close()
+		defer func() { require.NoError(t, cs.Close()) }()
 
 		cfg := DefaultClientConfig()
 		cfg.MaxSSEStreamBytes = 4 << 10

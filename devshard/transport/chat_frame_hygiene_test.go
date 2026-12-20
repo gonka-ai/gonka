@@ -38,7 +38,7 @@ func TestParseChatStream_PreSSEFailureKeepsTheFrameCheck(t *testing.T) {
 	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 	require.NoError(t, err)
-	defer cs.Close()
+	defer func() { require.NoError(t, cs.Close()) }()
 
 	rpc := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1", config: DefaultClientConfig()}}
 	res, err := rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)

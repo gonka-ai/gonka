@@ -10,7 +10,7 @@ import (
 //  1. Classify events that mix content with [DONE], pad [DONE], prefix a content object with form-feed, send a bareword or a broken object, carry an error beside content, or prefix a content object with JSON space.
 //  2. Assert each event's Kind matches the table.
 //  3. Assert ContentToken is true only when that Kind is Content.
-func TestClassify_H3Differentials(t *testing.T) {
+func TestClassifyDifferentialRows(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -130,7 +130,7 @@ func TestIsExactDonePayload(t *testing.T) {
 //  2. Assert those arrays have no elements.
 //  3. Ask the same check on arrays whose objects carry id, index, or a function name, including an array that also holds null.
 //  4. Assert those arrays have elements.
-func TestJSONArrayHasElements_H4EmptyToolCalls(t *testing.T) {
+func TestJSONArrayHasElementsRejectsEmptyToolCalls(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		raw  string
@@ -167,7 +167,7 @@ func TestJSONArrayHasElements_H4EmptyToolCalls(t *testing.T) {
 //  4. Assert none of those count as a content token.
 //  5. Classify a tool_calls array whose object carries an id.
 //  6. Assert that event is a content token.
-func TestClassify_H4HybridAndEmptyToolCalls(t *testing.T) {
+func TestClassifyHybridErrorPayloadsAndEmptyToolCalls(t *testing.T) {
 	t.Parallel()
 	hybrid := []byte(`data: {"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n")
 	got := Classify(hybrid)

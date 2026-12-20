@@ -10,8 +10,6 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-const chatFramesSampleUniverse = 100
-
 // The content type of a streamed reply.
 const contentTypeEventStream = "text/event-stream"
 

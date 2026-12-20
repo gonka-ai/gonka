@@ -3506,7 +3506,7 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 		cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 		require.NoError(t, err)
-		defer cs.Close()
+		defer func() { require.NoError(t, cs.Close()) }()
 
 		rpc := &RPCClient{HTTPClient: &HTTPClient{escrowID: "escrow-1", config: cfg}}
 		return rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)
@@ -3699,7 +3699,7 @@ func TestChatFrameSink_NonContentFlushesBeforeEventWindow(t *testing.T) {
 	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 	require.NoError(t, err)
-	defer cs.Close()
+	defer func() { require.NoError(t, cs.Close()) }()
 
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
 		return addr == key.Address()
@@ -3733,7 +3733,7 @@ func replaySignedChatFrames(t *testing.T, frames []sentFrame, allow func(string)
 	client := rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL)
 	cs, err := client.Chat(ctx, connect.NewRequest(&rpcpb.SignedEnvelope{}))
 	require.NoError(t, err)
-	defer cs.Close()
+	defer func() { require.NoError(t, cs.Close()) }()
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allow)
 	rpc := &RPCClient{HTTPClient: &HTTPClient{config: DefaultClientConfig()}}
 	_, err = rpc.parseChatStream(ctx, 1, cs, io.Discard, nil, v, nil)

@@ -17,7 +17,7 @@ func chatFramesForRequest(server config.Server, draw int) bool {
 		return false
 	}
 	percent := server.ChatFramesSamplePercent
-	if percent >= chatFramesSampleUniverse {
+	if percent >= config.MaxChatFramesSamplePercent {
 		return true
 	}
 	if percent <= 0 {
@@ -35,6 +35,6 @@ func (s *Server) chatInferenceParams(_ *http.Request, normalized filters.Result,
 		MaxTokens:                    outputTokens,
 		StartedAt:                    s.now().Unix(),
 		LogprobsOptimizationOverride: logprobsOptimization,
-		ChatFramesEnabled:            chatFramesForRequest(server, rand.IntN(chatFramesSampleUniverse)),
+		ChatFramesEnabled:            chatFramesForRequest(server, rand.IntN(config.MaxChatFramesSamplePercent)),
 	}
 }

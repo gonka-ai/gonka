@@ -20,7 +20,7 @@ func outsideWeightRateRange(tokensPer10000Weight float64) bool {
 	return notFinite(tokensPer10000Weight) || tokensPer10000Weight < 0 || tokensPer10000Weight > maxTokensPer10000Weight
 }
 
-// MaxContextTokens is the longest context a model may be priced at, and MinDrainTimeoutSeconds the shortest drain. See capacity.md, "The participant limiter: IOCW", and race.md, "Client departure and the drain".
+// MaxContextTokens is the longest context a model may be priced at, MinDrainTimeoutSeconds the shortest drain, and MaxChatFramesSamplePercent the largest chat-frame sample. See capacity.md, "The participant limiter: IOCW", and race.md, "Client departure and the drain".
 const (
 	MaxContextTokens       = 100_000_000
 	MinDrainTimeoutSeconds = 1_200
@@ -48,7 +48,7 @@ const (
 	maxTCPPort     = 65535
 	maxMatchWaitMS = 5_000
 
-	maxChatFramesSamplePercent = 100
+	MaxChatFramesSamplePercent = 100
 )
 
 // ErrInvalid marks a configuration the operator got wrong, so the surface answers 400 rather than 502; ErrAPIKeyModelWithoutKey marks a model on the api_key tier while no client key is active.
@@ -111,8 +111,8 @@ func (c *Config) validateServer(complain func(format string, args ...any)) {
 	if c.Server.SessionRetentionEpochs < 0 {
 		complain("session_retention_epochs: %d must be >= 0", c.Server.SessionRetentionEpochs)
 	}
-	if c.Server.ChatFramesSamplePercent < 0 || c.Server.ChatFramesSamplePercent > maxChatFramesSamplePercent {
-		complain("chat_frames_sample_percent: %d must be between 0 and %d", c.Server.ChatFramesSamplePercent, maxChatFramesSamplePercent)
+	if c.Server.ChatFramesSamplePercent < 0 || c.Server.ChatFramesSamplePercent > MaxChatFramesSamplePercent {
+		complain("chat_frames_sample_percent: %d must be between 0 and %d", c.Server.ChatFramesSamplePercent, MaxChatFramesSamplePercent)
 	}
 	if c.HeightSync.QuietSettleDelayMS < 1 {
 		complain("quiet_settle_delay_ms: %d must be >= 1", c.HeightSync.QuietSettleDelayMS)
