@@ -18,7 +18,8 @@ import (
 )
 
 // errChainReadBusy is returned when a read would have to start a new chain
-// query and every slot for that is taken.
+// query and every slot for that is taken, and when a caller has waited
+// callerWait for a load that is still running.
 var errChainReadBusy = errors.New("chain queries busy")
 
 // sharedReadConfig sets how one sharedRead behaves.
@@ -32,9 +33,18 @@ type sharedReadConfig struct {
 	// retry: after a failed load, callers get that error for this long before
 	// another load is tried.
 	retry time.Duration
-	// loadLimit bounds one load. The load runs detached from its caller, so
-	// this is what stops a hung chain query.
+	// loadLimit is the deadline of one load's context. The load runs detached
+	// from its caller, so this is the only deadline it has. Over gRPC it ends
+	// the query. Over CometBFT RPC, which the API container always uses and
+	// edge-api uses as its fallback, the SDK client does not pass the context
+	// to the call: a call in progress runs until the node answers or the
+	// connection drops, and only a check between two calls sees the deadline.
 	loadLimit time.Duration
+	// callerWait is how long a caller waits for a load before it is told the
+	// chain is busy. The load goes on and its answer is stored for the next
+	// caller. This is what bounds a caller when the node is slow. 0 leaves the
+	// caller waiting for as long as its own request lives.
+	callerWait time.Duration
 	// slots is how many loads may run at once, over all keys.
 	slots int
 	// slotWait is how long a load waits for a slot before it gives up as busy.
@@ -151,12 +161,25 @@ func (s *sharedRead[V]) get(ctx context.Context, key string, load func(context.C
 		return zero, recentFailure
 	}
 
+	// A nil channel never fires: without callerWait only the load and the
+	// caller's own context end the wait.
+	var waited <-chan time.Time
+	if s.cfg.callerWait > 0 {
+		wait := time.NewTimer(s.cfg.callerWait)
+		defer wait.Stop()
+		waited = wait.C
+	}
+
 	select {
 	case r := <-s.startLoad(ctx, key, load):
 		if r.Err != nil {
 			return zero, r.Err
 		}
 		return r.Val.(V), nil
+	case <-waited:
+		// The load is not stopped and no second one is started: the next
+		// caller joins it or finds its answer.
+		return zero, errChainReadBusy
 	case <-ctx.Done():
 		return zero, ctx.Err()
 	}

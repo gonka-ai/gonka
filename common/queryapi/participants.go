@@ -20,11 +20,16 @@ import (
 // longer than a block, see participantsLifetime, and the response carries the
 // block height it was read at. While a new scan runs, callers get the previous
 // answer.
+//
+// A caller with no answer to reuse waits for the scan for 20 seconds, twice
+// what the scan takes on a healthy node, and is then told the chain is busy.
+// The scan goes on and its answer is there for the next caller.
 var allParticipantsRead = sharedReadConfig{
 	fresh:      participantsKeepMax,
 	usable:     2 * participantsKeepMax,
 	retry:      5 * time.Second,
 	loadLimit:  2 * time.Minute,
+	callerWait: 20 * time.Second,
 	slots:      1,
 	slotWait:   2 * time.Second,
 	maxWaiting: 1,
@@ -83,6 +88,12 @@ func (h *Handlers) scanParticipants(ctx context.Context) (gen.ParticipantsRespon
 
 	qc := h.chain.InferenceQueryClient()
 	for {
+		// Over CometBFT RPC the client does not pass the context to the call,
+		// so the scan checks it itself before each page. Past the deadline it
+		// stops here and sends the node no further page.
+		if err := ctx.Err(); err != nil {
+			return gen.ParticipantsResponse{}, err
+		}
 		resp, err := qc.ParticipantsWithBalances(ctx,
 			&inferencetypes.QueryParticipantsWithBalancesRequest{
 				Pagination: &query.PageRequest{Key: nextKey, Limit: 1000},

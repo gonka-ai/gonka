@@ -181,13 +181,15 @@ const (
 
 // The epoch participants answer costs the node five or six queries, one with a proof.
 // It is kept for about one block, which bounds how stale the excluded list can
-// be, and callers that miss together wait for one load.
+// be, and callers that miss together wait for one load. A load takes well
+// under a second on a healthy node; a caller waits 10 seconds for it.
 var (
 	currentEpochParticipantsRead = sharedReadConfig{
 		fresh:      6 * time.Second,
 		usable:     6 * time.Second,
 		retry:      time.Second,
 		loadLimit:  30 * time.Second,
+		callerWait: 10 * time.Second,
 		slots:      1,
 		slotWait:   2 * time.Second,
 		maxWaiting: 1,
@@ -201,6 +203,7 @@ var (
 		usable:     6 * time.Second,
 		retry:      time.Second,
 		loadLimit:  30 * time.Second,
+		callerWait: 10 * time.Second,
 		slots:      8,
 		slotWait:   2 * time.Second,
 		maxWaiting: 16,
@@ -214,6 +217,7 @@ var (
 		usable:     6 * time.Second,
 		retry:      time.Second,
 		loadLimit:  10 * time.Second,
+		callerWait: 5 * time.Second,
 		slots:      1,
 		slotWait:   2 * time.Second,
 		maxWaiting: 1,

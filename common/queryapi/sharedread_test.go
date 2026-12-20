@@ -11,10 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/labstack/echo/v4"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	"common/chain"
 	"common/queryapi/gen"
 )
 
@@ -233,6 +237,38 @@ func TestSharedRead_LoadIsBoundedByLoadLimit(t *testing.T) {
 		return 0, ctx.Err()
 	})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestSharedRead_CallerStopsWaitingAfterCallerWait(t *testing.T) {
+	cfg := testReadConfig
+	cfg.callerWait = 30 * time.Millisecond
+	s, _ := testSharedRead(cfg)
+
+	// A load that does not look at its context, as a query over CometBFT RPC
+	// does not: the load limit cannot end it.
+	var loads atomic.Int64
+	release := make(chan struct{})
+	load := func(context.Context) (int, error) {
+		loads.Add(1)
+		<-release
+		return 7, nil
+	}
+
+	_, err := s.get(context.Background(), "k", load)
+	require.ErrorIs(t, err, errChainReadBusy)
+
+	// The next caller joins the same load and is let go the same way.
+	_, err = s.get(context.Background(), "k", load)
+	require.ErrorIs(t, err, errChainReadBusy)
+	require.Equal(t, int64(1), loads.Load(), "no second load behind one that is stuck")
+
+	// When the load ends, its answer is there for the next caller.
+	close(release)
+	require.Eventually(t, func() bool {
+		v, err := s.get(context.Background(), "k", load)
+		return err == nil && v == 7
+	}, time.Second, time.Millisecond)
+	require.Equal(t, int64(1), loads.Load())
 }
 
 func TestSharedRead_FailureIsReturnedUntilRetry(t *testing.T) {
@@ -621,6 +657,50 @@ func TestParticipantsLifetime_FollowsTheScanTime(t *testing.T) {
 			require.Equal(t, c.usable, usable)
 		})
 	}
+}
+
+// endlessParticipants answers every page with one more page to read, and does
+// not look at the context, as a query over CometBFT RPC does not.
+type endlessParticipants struct {
+	chain.InferenceClient
+
+	pages     atomic.Int64
+	afterPage func()
+}
+
+func (f *endlessParticipants) ParticipantsWithBalances(context.Context, *inferencetypes.QueryParticipantsWithBalancesRequest, ...grpc.CallOption) (*inferencetypes.QueryParticipantsWithBalancesResponse, error) {
+	f.pages.Add(1)
+	if f.afterPage != nil {
+		defer f.afterPage()
+	}
+	return &inferencetypes.QueryParticipantsWithBalancesResponse{
+		BlockHeight: 100,
+		Pagination:  &query.PageResponse{NextKey: []byte("more")},
+	}, nil
+}
+
+type endlessChain struct {
+	settledChain
+	participants *endlessParticipants
+}
+
+func (c *endlessChain) InferenceQueryClient() chain.InferenceClient { return c.participants }
+
+func TestScanParticipants_StopsAtItsDeadlineBetweenPages(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The deadline passes while the third page is being read.
+	c := &endlessChain{participants: &endlessParticipants{}}
+	c.participants.afterPage = func() {
+		if c.participants.pages.Load() == 3 {
+			cancel()
+		}
+	}
+
+	_, err := NewHandlers(c).scanParticipants(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, int64(3), c.participants.pages.Load(), "no page is asked for after the deadline")
 }
 
 func TestSharedReadError_BusyIs503WithRetryAfter(t *testing.T) {
