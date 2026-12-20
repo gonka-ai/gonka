@@ -8,6 +8,8 @@ import (
 	"decentralized-api/participant"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2628,7 +2630,7 @@ func TestSameRegistration(t *testing.T) {
 	require.True(t, sameRegistration(node, 2))
 }
 
-func TestReconcile_SkipsStaleSnapshotAfterReregister(t *testing.T) {
+func newReconcileTestBroker() *Broker {
 	phaseTracker := &chainphase.ChainPhaseTracker{}
 	phaseTracker.Update(
 		chainphase.BlockInfo{Height: 1, Hash: "hash-1"},
@@ -2637,7 +2639,7 @@ func TestReconcile_SkipsStaleSnapshotAfterReregister(t *testing.T) {
 		true,
 		nil,
 	)
-	b := &Broker{
+	return &Broker{
 		nodes:                make(map[string]*NodeWithState),
 		nodeWorkGroup:        NewNodeWorkGroup(),
 		phaseTracker:         phaseTracker,
@@ -2646,6 +2648,10 @@ func TestReconcile_SkipsStaleSnapshotAfterReregister(t *testing.T) {
 		configManager:        &apiconfig.ConfigManager{},
 		mlNodeClientFactory:  mlnodeclient.NewMockClientFactory(),
 	}
+}
+
+func TestReconcile_SkipsStaleSnapshotAfterReregister(t *testing.T) {
+	b := newReconcileTestBroker()
 
 	oldNode := createTestNodeWithStatus("n1", types.HardwareNodeStatus_UNKNOWN)
 	oldNode.State.IntendedStatus = types.HardwareNodeStatus_INFERENCE
@@ -2670,7 +2676,7 @@ func TestReconcile_SkipsStaleSnapshotAfterReregister(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		b.reconcile(*phaseTracker.GetCurrentEpochState())
+		b.reconcile(*b.phaseTracker.GetCurrentEpochState())
 		close(done)
 	}()
 
@@ -2722,23 +2728,7 @@ func TestClearReconcileIfSeq_IgnoresReplacement(t *testing.T) {
 }
 
 func TestReconcile_DispatchesWhenRegistrationSeqMatches(t *testing.T) {
-	phaseTracker := &chainphase.ChainPhaseTracker{}
-	phaseTracker.Update(
-		chainphase.BlockInfo{Height: 1, Hash: "hash-1"},
-		&types.Epoch{Index: 100, PocStartBlockHeight: 100},
-		&types.EpochParams{},
-		true,
-		nil,
-	)
-	b := &Broker{
-		nodes:                make(map[string]*NodeWithState),
-		nodeWorkGroup:        NewNodeWorkGroup(),
-		phaseTracker:         phaseTracker,
-		highPriorityCommands: make(chan Command, 8),
-		lowPriorityCommands:  make(chan Command, 8),
-		configManager:        &apiconfig.ConfigManager{},
-		mlNodeClientFactory:  mlnodeclient.NewMockClientFactory(),
-	}
+	b := newReconcileTestBroker()
 
 	node := createTestNodeWithStatus("n1", types.HardwareNodeStatus_UNKNOWN)
 	node.State.IntendedStatus = types.HardwareNodeStatus_INFERENCE
@@ -2749,10 +2739,80 @@ func TestReconcile_DispatchesWhenRegistrationSeqMatches(t *testing.T) {
 	b.nodes["n1"] = node
 	b.nodeWorkGroup.AddWorker("n1", worker)
 
-	b.reconcile(*phaseTracker.GetCurrentEpochState())
+	b.reconcile(*b.phaseTracker.GetCurrentEpochState())
 
 	require.NotNil(t, node.State.ReconcileInfo)
 	require.Equal(t, uint64(1), node.State.DeploymentGeneration)
+}
+
+func TestReconcile_RetriesInferenceAfterMLNodeRestartPending(t *testing.T) {
+	var starts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/state":
+			w.Write([]byte(`{"state":"STOPPED"}`))
+		case "/api/v1/stop":
+			w.Write([]byte(`{}`))
+		case "/api/v1/inference/up":
+			if starts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte(`{"detail":"GPU access lost. MLNode restart pending."}`))
+				return
+			}
+			w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	b := newReconcileTestBroker()
+	node := createTestNodeWithStatus("n1", types.HardwareNodeStatus_STOPPED)
+	node.State.RegistrationSeq = 1
+	node.State.IntendedStatus = types.HardwareNodeStatus_INFERENCE
+	node.Node.Models = map[string]ModelArgs{"model1": {}}
+	node.State.EpochModels["model1"] = types.Model{Id: "model1"}
+	node.State.EpochMLNodes["model1"] = types.MLNodeInfo{NodeId: node.Node.Id}
+	client := mlnodeclient.NewNodeClient(server.URL, server.URL)
+	worker := NewNodeWorkerWithClient(node.Node.Id, node, client, b)
+	defer worker.Shutdown()
+	b.nodes[node.Node.Id] = node
+	b.nodeWorkGroup.AddWorker(node.Node.Id, worker)
+
+	// Drive individual reconciliation passes without waiting for the periodic timer.
+	reconcileOnce := func() NodeResult {
+		t.Helper()
+		b.reconcileIfSynced("test")
+		select {
+		case cmd := <-b.highPriorityCommands:
+			update := cmd.(UpdateNodeResultCommand)
+			b.executeCommand(update)
+			require.True(t, <-update.Response)
+			require.Nil(t, node.State.ReconcileInfo)
+			return update.Result
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for inference result")
+			return NodeResult{}
+		}
+	}
+
+	first := reconcileOnce()
+	require.False(t, first.DeploymentApplied)
+	require.Equal(t, types.HardwareNodeStatus_FAILED, node.State.CurrentStatus)
+	require.Contains(t, node.State.FailureReason, "HTTP 503")
+	require.Equal(t, types.HardwareNodeStatus_INFERENCE, node.State.IntendedStatus)
+	require.Equal(t, int32(1), starts.Load())
+
+	retry := reconcileOnce()
+	require.True(t, retry.DeploymentApplied)
+	require.Equal(t, "model1", retry.DeploymentModelID)
+	require.Equal(t, types.HardwareNodeStatus_INFERENCE, node.State.CurrentStatus)
+	require.Empty(t, node.State.FailureReason)
+	require.Equal(t, int32(2), starts.Load())
+
+	b.reconcileIfSynced("test")
+	require.Nil(t, node.State.ReconcileInfo, "a healthy deployment should not be dispatched again")
 }
 
 func testRegisterNodeConfig(id, host string, inferencePort, pocPort int) apiconfig.InferenceNodeConfig {

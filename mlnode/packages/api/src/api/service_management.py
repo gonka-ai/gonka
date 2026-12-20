@@ -55,6 +55,17 @@ def handle_conflicts(request: Request):
             )
         )
 
+def check_gpu_restart(request: Request):
+    if getattr(request.app.state, "gpu_restart_pending", False):
+        raise HTTPException(status_code=503, detail="GPU access lost. MLNode restart pending.")
+
+
 async def check_service_conflicts(request: Request):
+    # Only block new managers. A running service must still be able to
+    # report status, finish work and stop while a restart is pending.
+    if request.url.path.removeprefix(API_PREFIX) in {
+        "/train/start", "/pow/init", "/pow/init/generate", "/pow/init/validate",
+    }:
+        check_gpu_restart(request)
     await update_service_state(request)
     handle_conflicts(request)
