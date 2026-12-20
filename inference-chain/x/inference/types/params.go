@@ -6,6 +6,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/pkg/errors"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/shopspring/decimal"
 )
 
@@ -37,6 +38,7 @@ var (
 	KeyGracePeriodEndEpochDP     = []byte("GracePeriodEndEpochDP")
 	KeyGracePeriodPerTokenPrice  = []byte("GracePeriodPerTokenPrice")
 )
+
 // NewParams creates a new Params instance
 func NewParams() Params {
 	return Params{}
@@ -93,8 +95,8 @@ const (
 	DefaultDevshardTokenPrice          uint64 = 1
 	DefaultDevshardMaxNonce            uint32 = 1_000_000
 	DefaultDevshardRequestsEnabled     bool   = true
-	DefaultDevshardCreateDevshardFee   uint64 = 10_000
-	DefaultDevshardFeePerNonce         uint64 = 1_000
+	DefaultDevshardCreateDevshardFee   uint64 = devshardfees.DefaultCreateFee
+	DefaultDevshardFeePerNonce         uint64 = devshardfees.DefaultFeePerNonce
 	DefaultDevshardRefusalTimeout      int64  = 60
 	DefaultDevshardExecutionTimeout    int64  = 32 * 60
 	DefaultDevshardValidationRate      uint32 = 1000

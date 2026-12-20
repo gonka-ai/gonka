@@ -1127,7 +1127,8 @@ func TestSettleDevshardEscrow_AssignedExcludesServiceNonces(t *testing.T) {
 	creator := sdk.AccAddress(make([]byte, 20))
 	creator[0] = 0x25
 	escrow := types.DevshardEscrow{Id: 1, Creator: creator.String(), Amount: 5000,
-		Slots: []string{addrs[0], addrs[0], addrs[1], addrs[1]}, EpochIndex: 5}
+		Slots: []string{addrs[0], addrs[0], addrs[1], addrs[1]}, EpochIndex: 5,
+		CreateDevshardFee: 10, FeePerNonce: 7}
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
 	stats := []*types.DevshardSettlementHostStats{
@@ -1137,7 +1138,7 @@ func TestSettleDevshardEscrow_AssignedExcludesServiceNonces(t *testing.T) {
 		{SlotId: 3, Assigned: 0},
 	}
 	msg := buildSettlementTestDataWithVersion(t, escrow,
-		[]*dcrdsecp.PrivateKey{keys[0], keys[0], keys[1], keys[1]}, stats, 0, 100, "v7")
+		[]*dcrdsecp.PrivateKey{keys[0], keys[0], keys[1], keys[1]}, stats, 10+4*7, 100, "v7")
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		Return(nil)

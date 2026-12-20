@@ -7,6 +7,7 @@ import (
 	"math"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -26,6 +27,10 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 
 	if msg.Amount < ep.MinAmount || msg.Amount > ep.MaxAmount {
 		return nil, fmt.Errorf("escrow amount %d out of range [%d, %d]", msg.Amount, ep.MinAmount, ep.MaxAmount)
+	}
+	createFee, feePerNonce := devshardfees.Resolve(ep.CreateDevshardFee, ep.FeePerNonce)
+	if msg.Amount < createFee {
+		return nil, fmt.Errorf("escrow amount %d is below create fee %d", msg.Amount, createFee)
 	}
 
 	epochIndex, ok := k.GetEffectiveEpochIndex(goCtx)
@@ -111,8 +116,8 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 		Settled:                   false,
 		TokenPrice:                ep.TokenPrice,
 		ModelId:                   msg.ModelId,
-		CreateDevshardFee:         ep.CreateDevshardFee,
-		FeePerNonce:               ep.FeePerNonce,
+		CreateDevshardFee:         createFee,
+		FeePerNonce:               feePerNonce,
 		InferenceSealGraceNonces:  types.DevshardInferenceSealGraceNoncesForCreate(ep, uint32(len(slots))),
 		InferenceSealGraceSeconds: types.DevshardInferenceSealGraceSecondsForCreate(ep),
 		AutoSealEveryNNonces:      types.DevshardAutoSealEveryNNoncesForCreate(ep),

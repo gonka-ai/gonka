@@ -344,6 +344,73 @@ func TestCreateDevshardEscrow_ChatFrameZeroParamsUseCompiledDefaults(t *testing.
 	require.Equal(t, uint32(61), escrow.ChatFrameSignEvery)
 }
 
+// Test flow:
+//  1. Create escrows under default, omitted and custom fee parameters.
+//  2. Verify each escrow stores the resolved effective fees.
+//  3. Change governance fee parameters and verify the stored escrow fees remain frozen.
+func TestCreateDevshardEscrow_SnapshotsEffectiveFees(t *testing.T) {
+	for _, tc := range []struct {
+		name                                        string
+		createFee, feePerNonce, wantCreate, wantFee uint64
+	}{
+		{name: "defaults", createFee: 10_000, feePerNonce: 1_000, wantCreate: 10_000, wantFee: 1_000},
+		{name: "both omitted", wantCreate: 10_000, wantFee: 1_000},
+		{name: "create fee omitted", feePerNonce: 19, wantCreate: 10_000, wantFee: 19},
+		{name: "start fee omitted", createFee: 12_345, wantCreate: 12_345, wantFee: 1_000},
+		{name: "custom fees", createFee: 12_345, feePerNonce: 19, wantCreate: 12_345, wantFee: 19},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ms, ctx, mocks := setupDevshardEscrowTest(t)
+			setupEpochGroupForDevshard(ctx, k, 5, testDevshardModelID, makeDevshardAddrs(1, 20))
+			params, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			params.DevshardEscrowParams.CreateDevshardFee = tc.createFee
+			params.DevshardEscrowParams.FeePerNonce = tc.feePerNonce
+			require.NoError(t, params.DevshardEscrowParams.Validate())
+			require.NoError(t, k.SetParams(ctx, params))
+
+			creator := sdk.AccAddress(make([]byte, 20))
+			creator[0] = 0xFF
+			mocks.BankKeeper.EXPECT().
+				SendCoinsFromAccountToModule(gomock.Any(), creator, types.ModuleName, gomock.Any(), gomock.Any()).
+				Return(nil)
+			resp, err := ms.CreateDevshardEscrow(ctx, &types.MsgCreateDevshardEscrow{
+				Creator: creator.String(), Amount: 7_000_000_000, ModelId: testDevshardModelID,
+			})
+			require.NoError(t, err)
+			escrow, found := k.GetDevshardEscrow(ctx, resp.EscrowId)
+			require.True(t, found)
+			require.Equal(t, tc.wantCreate, escrow.CreateDevshardFee)
+			require.Equal(t, tc.wantFee, escrow.FeePerNonce)
+
+			params.DevshardEscrowParams.CreateDevshardFee = 99_999
+			params.DevshardEscrowParams.FeePerNonce = 3
+			require.NoError(t, k.SetParams(ctx, params))
+			frozen, found := k.GetDevshardEscrow(ctx, resp.EscrowId)
+			require.True(t, found)
+			require.Equal(t, escrow.CreateDevshardFee, frozen.CreateDevshardFee)
+			require.Equal(t, escrow.FeePerNonce, frozen.FeePerNonce)
+		})
+	}
+}
+
+func TestCreateDevshardEscrow_RejectsAmountBelowCreateFee(t *testing.T) {
+	k, ms, ctx, _ := setupDevshardEscrowTest(t)
+	setupEpochGroupForDevshard(ctx, k, 5, testDevshardModelID, makeDevshardAddrs(1, 20))
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.DevshardEscrowParams.MinAmount = 1
+	require.NoError(t, params.DevshardEscrowParams.Validate())
+	require.NoError(t, k.SetParams(ctx, params))
+
+	creator := sdk.AccAddress(make([]byte, 20))
+	creator[0] = 0xFF
+	_, err = ms.CreateDevshardEscrow(ctx, &types.MsgCreateDevshardEscrow{
+		Creator: creator.String(), Amount: 1, ModelId: testDevshardModelID,
+	})
+	require.ErrorContains(t, err, "below create fee")
+}
+
 func TestCreateDevshardEscrow_ModelIDRequired(t *testing.T) {
 	k, ms, ctx, _ := setupDevshardEscrowTest(t)
 
