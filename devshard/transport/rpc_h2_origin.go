@@ -128,18 +128,6 @@ func (p *rpch2ClientPool) get(h2URL *url.URL, serverName string, dial func(conte
 	return tr
 }
 
-func (p *rpch2ClientPool) reset() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, tr := range p.m {
-		tr.CloseIdleConnections()
-	}
-	p.m = make(map[string]*http2.Transport)
-}
-
 var rpch2Clients = newRPCH2ClientPool()
 
 func newRPCH2Transport(dial func(context.Context, string, string) (net.Conn, error), h2c bool, serverName string, readIdle, ping, probe time.Duration) *http2.Transport {

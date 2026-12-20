@@ -1002,7 +1002,7 @@ func TestFinishAwaitedHoldsWonAndLost(t *testing.T) {
 
 // Test flow:
 //  1. Build a TerminalStalled attempt past five minutes with content and an open nonce.
-//  2. Assert Verdict is DecodeStalled (no long-response exemption; ).
+//  2. Assert Verdict is DecodeStalled and the sample is recorded.
 func TestStalledLoserIsDecodeStalledWithoutLongResponseExempt(t *testing.T) {
 	t.Parallel()
 	stalled := failedAttempt(TerminalStalled)
@@ -1014,8 +1014,8 @@ func TestStalledLoserIsDecodeStalledWithoutLongResponseExempt(t *testing.T) {
 	if !moves || verdict != limits.DecodeStalled {
 		t.Fatalf("Verdict = (%v, %v), want (DecodeStalled, true)", verdict, moves)
 	}
-	if race(stalled).sampleExemption(stalled) == ExemptLongResponse {
-		t.Fatal("sampleExemption = ExemptLongResponse, want no duration barrier")
+	if exemption := race(stalled).sampleExemption(stalled); exemption != SampleRecorded {
+		t.Fatalf("sampleExemption() = %v, want SampleRecorded", exemption)
 	}
 }
 

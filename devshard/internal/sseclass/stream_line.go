@@ -5,74 +5,66 @@ import (
 	"unicode/utf8"
 )
 
-// streamStringKeep is how many raw bytes of a JSON string are copied into the
-// stand-in. Classification only cares that a string is empty or not, and the
-// keys and short values that decide the class are shorter than this.
-const streamStringKeep = 64
-
-// streamStructCap bounds the reduced line, counting bytes outside string
-// values. Past this Fold classifies the stand-in "data: x", which is not a
-// content token. The full line can still be one when its structure alone
-// exceeds the cap (many small keys, no long string). A role-only line with
-// one long string stays small. The residual is in
-// docs/sse-event-token-classification.md.
-const streamStructCap = 64 << 10
+type lineState byte
 
 const (
-	stPrefix byte = iota
-	stPayload
-	stDone
-	stJSON
-	stCopyStr
-	stSkipStr
-	stDrop
+	streamStringKeep    = 64
+	streamStructCap     = 64 << 10
+	unicodeEscapeDigits = 4
+	streamIgnoreLine    = "data: x"
+	streamDoneLine      = "data: [DONE]"
+	streamObjectStart   = "data: {"
+
+	lineStatePrefix     lineState = 0
+	lineStatePayload    lineState = 1
+	lineStateDone       lineState = 2
+	lineStateJSON       lineState = 3
+	lineStateCopyString lineState = 4
+	lineStateSkipString lineState = 5
+	lineStateDropped    lineState = 6
 )
 
-// StreamLine reduces one SSE line as its bytes arrive, then classifies the
-// stand-in with FoldLine. The stand-in keeps the line's structure and drops
-// the tail of long strings, so a newline-free line past the scan cap matches
-// the verifier without retaining the line. Fold combines the line with the
-// class of earlier lines in the same event.
+// StreamLine reduces one SSE line as its bytes arrive, then classifies the stand-in with FoldLine.
 type StreamLine struct {
-	out     []byte
-	structN int
-	state   byte
-	force   bool
+	standIn        []byte
+	structureBytes int
+	state          lineState
+	forcedIgnore   bool
 
-	pre   int
-	sawWS bool
-	doneN int
+	prefixMatched int
+	sawWhitespace bool
+	doneMatched   int
 
-	strBody int
-	strGot  int
-	escape  bool
-	uLeft   int
-	lastWS  bool
+	stringStart       int
+	stringBytesCopied int
+	inEscape          bool
+	unicodeDigitsLeft int
+	lastWasWhitespace bool
 }
 
 // Reset clears the reducer for another line and keeps its buffer.
 func (s *StreamLine) Reset() {
-	out := s.out[:0]
+	standIn := s.standIn[:0]
 	*s = StreamLine{}
-	s.out = out
+	s.standIn = standIn
 }
 
 // Write consumes the next bytes of the line, without its terminator.
-func (s *StreamLine) Write(p []byte) {
-	for len(p) > 0 && s.state != stDrop {
+func (s *StreamLine) Write(chunk []byte) {
+	for len(chunk) > 0 && s.state != lineStateDropped {
 		switch s.state {
-		case stPrefix:
-			p = s.feedPrefix(p)
-		case stPayload:
-			p = s.feedPayload(p)
-		case stDone:
-			p = s.feedDone(p)
-		case stJSON:
-			p = s.feedJSON(p)
-		case stCopyStr:
-			p = s.copyString(p)
-		case stSkipStr:
-			p = s.skipString(p)
+		case lineStatePrefix:
+			chunk = s.feedPrefix(chunk)
+		case lineStatePayload:
+			chunk = s.feedPayload(chunk)
+		case lineStateDone:
+			chunk = s.feedDone(chunk)
+		case lineStateJSON:
+			chunk = s.feedJSON(chunk)
+		case lineStateCopyString:
+			chunk = s.copyString(chunk)
+		case lineStateSkipString:
+			chunk = s.skipString(chunk)
 		default:
 			return
 		}
@@ -81,242 +73,242 @@ func (s *StreamLine) Write(p []byte) {
 
 // Fold classifies the bytes written so far, folded into prev.
 func (s *StreamLine) Fold(prev LineFold) LineFold {
-	if s.force {
-		return FoldLine(prev, []byte("data: x"))
+	if s.forcedIgnore {
+		return FoldLine(prev, []byte(streamIgnoreLine))
 	}
 	switch s.state {
-	case stPrefix, stDrop:
+	case lineStatePrefix, lineStateDropped:
 		return prev
-	case stPayload:
-		if s.sawWS {
-			return FoldLine(prev, []byte("data: x"))
+	case lineStatePayload:
+		if s.sawWhitespace {
+			return FoldLine(prev, []byte(streamIgnoreLine))
 		}
 		return FoldLine(prev, DataPrefix)
-	case stDone:
-		if s.doneN == len(doneToken) {
-			return FoldLine(prev, []byte("data: [DONE]"))
+	case lineStateDone:
+		if s.doneMatched == len(doneToken) {
+			return FoldLine(prev, []byte(streamDoneLine))
 		}
-		return FoldLine(prev, []byte("data: x"))
+		return FoldLine(prev, []byte(streamIgnoreLine))
 	default:
-		return FoldLine(prev, s.out)
+		return FoldLine(prev, s.standIn)
 	}
 }
 
-func (s *StreamLine) feedPrefix(p []byte) []byte {
-	for len(p) > 0 {
-		if s.pre < len(DataPrefix) && p[0] == DataPrefix[s.pre] {
-			s.pre++
-			p = p[1:]
-			if s.pre == len(DataPrefix) {
-				s.state = stPayload
-				return p
+func (s *StreamLine) feedPrefix(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		if s.prefixMatched < len(DataPrefix) && chunk[0] == DataPrefix[s.prefixMatched] {
+			s.prefixMatched++
+			chunk = chunk[1:]
+			if s.prefixMatched == len(DataPrefix) {
+				s.state = lineStatePayload
+				return chunk
 			}
 			continue
 		}
-		s.state = stDrop
+		s.state = lineStateDropped
 		return nil
 	}
 	return nil
 }
 
-func (s *StreamLine) feedPayload(p []byte) []byte {
-	for len(p) > 0 {
-		b := p[0]
-		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-			s.sawWS = true
-			p = p[1:]
+func (s *StreamLine) feedPayload(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		next := chunk[0]
+		if next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+			s.sawWhitespace = true
+			chunk = chunk[1:]
 			continue
 		}
-		if b == '{' {
-			if !s.appendStruct([]byte("data: {")) {
+		if next == '{' {
+			if !s.appendStructure([]byte(streamObjectStart)) {
 				return nil
 			}
-			s.state = stJSON
-			return p[1:]
+			s.state = lineStateJSON
+			return chunk[1:]
 		}
-		if !s.sawWS && b == '[' {
-			s.state = stDone
-			return p
+		if !s.sawWhitespace && next == '[' {
+			s.state = lineStateDone
+			return chunk
 		}
-		s.forceContent()
+		s.forceIgnore()
 		return nil
 	}
 	return nil
 }
 
-func (s *StreamLine) feedDone(p []byte) []byte {
-	for len(p) > 0 {
-		if s.doneN < len(doneToken) {
-			if p[0] != doneToken[s.doneN] {
-				s.forceContent()
+func (s *StreamLine) feedDone(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		if s.doneMatched < len(doneToken) {
+			if chunk[0] != doneToken[s.doneMatched] {
+				s.forceIgnore()
 				return nil
 			}
-			s.doneN++
-			p = p[1:]
+			s.doneMatched++
+			chunk = chunk[1:]
 			continue
 		}
-		s.forceContent()
+		s.forceIgnore()
 		return nil
 	}
 	return nil
 }
 
-func (s *StreamLine) feedJSON(p []byte) []byte {
-	for len(p) > 0 {
-		b := p[0]
-		if b == '"' {
-			if !s.appendStruct([]byte{'"'}) {
+func (s *StreamLine) feedJSON(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		next := chunk[0]
+		if next == '"' {
+			if !s.appendStructure([]byte{'"'}) {
 				return nil
 			}
-			s.strBody = len(s.out)
-			s.strGot = 0
-			s.escape = false
-			s.uLeft = 0
-			s.lastWS = false
-			s.state = stCopyStr
-			return p[1:]
+			s.stringStart = len(s.standIn)
+			s.stringBytesCopied = 0
+			s.inEscape = false
+			s.unicodeDigitsLeft = 0
+			s.lastWasWhitespace = false
+			s.state = lineStateCopyString
+			return chunk[1:]
 		}
-		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-			if !s.lastWS {
-				if !s.appendStruct([]byte{' '}) {
+		if next == ' ' || next == '\t' || next == '\n' || next == '\r' {
+			if !s.lastWasWhitespace {
+				if !s.appendStructure([]byte{' '}) {
 					return nil
 				}
-				s.lastWS = true
+				s.lastWasWhitespace = true
 			}
-			p = p[1:]
+			chunk = chunk[1:]
 			continue
 		}
-		s.lastWS = false
-		if !s.appendStruct([]byte{b}) {
+		s.lastWasWhitespace = false
+		if !s.appendStructure([]byte{next}) {
 			return nil
 		}
-		p = p[1:]
+		chunk = chunk[1:]
 	}
 	return nil
 }
 
-func (s *StreamLine) copyString(p []byte) []byte {
-	for len(p) > 0 {
-		b := p[0]
-		if s.uLeft > 0 {
-			s.out = append(s.out, b)
-			s.strGot++
-			s.uLeft--
-			p = p[1:]
-			if s.uLeft == 0 && s.strGot >= streamStringKeep {
+func (s *StreamLine) copyString(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		next := chunk[0]
+		if s.unicodeDigitsLeft > 0 {
+			s.standIn = append(s.standIn, next)
+			s.stringBytesCopied++
+			s.unicodeDigitsLeft--
+			chunk = chunk[1:]
+			if s.unicodeDigitsLeft == 0 && s.stringBytesCopied >= streamStringKeep {
 				s.beginSkip()
-				return p
+				return chunk
 			}
 			continue
 		}
-		if s.escape {
-			s.escape = false
-			s.out = append(s.out, b)
-			s.strGot++
-			p = p[1:]
-			if b == 'u' {
-				s.uLeft = 4
+		if s.inEscape {
+			s.inEscape = false
+			s.standIn = append(s.standIn, next)
+			s.stringBytesCopied++
+			chunk = chunk[1:]
+			if next == 'u' {
+				s.unicodeDigitsLeft = unicodeEscapeDigits
 				continue
 			}
-			if s.strGot >= streamStringKeep {
+			if s.stringBytesCopied >= streamStringKeep {
 				s.beginSkip()
-				return p
+				return chunk
 			}
 			continue
 		}
-		if b == '"' {
-			if !s.appendStruct([]byte{'"'}) {
+		if next == '"' {
+			if !s.appendStructure([]byte{'"'}) {
 				return nil
 			}
-			s.state = stJSON
-			return p[1:]
+			s.state = lineStateJSON
+			return chunk[1:]
 		}
-		if b == '\\' {
-			if s.strGot >= streamStringKeep {
+		if next == '\\' {
+			if s.stringBytesCopied >= streamStringKeep {
 				s.beginSkip()
-				return p
+				return chunk
 			}
-			s.escape = true
-			s.out = append(s.out, b)
-			s.strGot++
-			p = p[1:]
+			s.inEscape = true
+			s.standIn = append(s.standIn, next)
+			s.stringBytesCopied++
+			chunk = chunk[1:]
 			continue
 		}
-		if s.strGot >= streamStringKeep {
+		if s.stringBytesCopied >= streamStringKeep {
 			s.beginSkip()
-			return p
+			return chunk
 		}
-		s.out = append(s.out, b)
-		s.strGot++
-		p = p[1:]
+		s.standIn = append(s.standIn, next)
+		s.stringBytesCopied++
+		chunk = chunk[1:]
 	}
 	return nil
 }
 
 func (s *StreamLine) beginSkip() {
-	b := s.out[s.strBody:]
-	for len(b) > 0 && !utf8.FullRune(b) {
-		b = b[:len(b)-1]
+	tail := s.standIn[s.stringStart:]
+	for len(tail) > 0 && !utf8.FullRune(tail) {
+		tail = tail[:len(tail)-1]
 	}
-	s.out = s.out[:s.strBody+len(b)]
-	s.escape = false
-	s.uLeft = 0
-	s.state = stSkipStr
+	s.standIn = s.standIn[:s.stringStart+len(tail)]
+	s.inEscape = false
+	s.unicodeDigitsLeft = 0
+	s.state = lineStateSkipString
 }
 
-func (s *StreamLine) skipString(p []byte) []byte {
-	for len(p) > 0 {
-		if s.uLeft > 0 {
-			p = p[1:]
-			s.uLeft--
+func (s *StreamLine) skipString(chunk []byte) []byte {
+	for len(chunk) > 0 {
+		if s.unicodeDigitsLeft > 0 {
+			chunk = chunk[1:]
+			s.unicodeDigitsLeft--
 			continue
 		}
-		if s.escape {
-			b := p[0]
-			p = p[1:]
-			s.escape = false
-			if b == 'u' {
-				s.uLeft = 4
+		if s.inEscape {
+			next := chunk[0]
+			chunk = chunk[1:]
+			s.inEscape = false
+			if next == 'u' {
+				s.unicodeDigitsLeft = unicodeEscapeDigits
 			}
 			continue
 		}
-		q := bytes.IndexByte(p, '"')
-		bs := bytes.IndexByte(p, '\\')
-		cut := len(p)
-		if q >= 0 {
-			cut = q
+		quoteAt := bytes.IndexByte(chunk, '"')
+		backslashAt := bytes.IndexByte(chunk, '\\')
+		cutAt := len(chunk)
+		if quoteAt >= 0 {
+			cutAt = quoteAt
 		}
-		if bs >= 0 && bs < cut {
-			cut = bs
+		if backslashAt >= 0 && backslashAt < cutAt {
+			cutAt = backslashAt
 		}
-		if cut == len(p) {
+		if cutAt == len(chunk) {
 			return nil
 		}
-		if p[cut] == '\\' {
-			s.escape = true
-			p = p[cut+1:]
+		if chunk[cutAt] == '\\' {
+			s.inEscape = true
+			chunk = chunk[cutAt+1:]
 			continue
 		}
-		if !s.appendStruct([]byte{'"'}) {
+		if !s.appendStructure([]byte{'"'}) {
 			return nil
 		}
-		s.state = stJSON
-		return p[cut+1:]
+		s.state = lineStateJSON
+		return chunk[cutAt+1:]
 	}
 	return nil
 }
 
-func (s *StreamLine) appendStruct(b []byte) bool {
-	if s.structN+len(b) > streamStructCap {
-		s.forceContent()
+func (s *StreamLine) appendStructure(part []byte) bool {
+	if s.structureBytes+len(part) > streamStructCap {
+		s.forceIgnore()
 		return false
 	}
-	s.out = append(s.out, b...)
-	s.structN += len(b)
+	s.standIn = append(s.standIn, part...)
+	s.structureBytes += len(part)
 	return true
 }
 
-func (s *StreamLine) forceContent() {
-	s.force = true
-	s.state = stDrop
+func (s *StreamLine) forceIgnore() {
+	s.forcedIgnore = true
+	s.state = lineStateDropped
 }

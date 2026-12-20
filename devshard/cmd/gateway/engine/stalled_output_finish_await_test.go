@@ -189,7 +189,7 @@ func TestLostAttemptSampleIsDecidedWhenItsFinishApplies(t *testing.T) {
 
 // Test flow:
 //  1. Build a truncated attempt with content, confirmed start, open nonce, and elapsed ≥ former 280s barrier.
-//  2. Assert Verdict is TransportFault, sample is recorded unresponsive, and ExemptLongResponse is unused.
+//  2. Assert Verdict is TransportFault and the sample is recorded unresponsive.
 func TestLongTruncatedStreamIsTransportFaultWithoutLongResponseExempt(t *testing.T) {
 	t.Parallel()
 	truncated := failedAttempt(TerminalStreamTruncated)
@@ -201,9 +201,6 @@ func TestLongTruncatedStreamIsTransportFaultWithoutLongResponseExempt(t *testing
 	truncated.Completed = testEpoch.Add(280 * time.Second)
 
 	outcome := race(truncated)
-	if exemption := outcome.sampleExemption(truncated); exemption == ExemptLongResponse {
-		t.Fatal("sampleExemption = ExemptLongResponse, want barrier gone for long truncates")
-	}
 	verdict, moves := outcome.Verdict(truncated)
 	if !moves || verdict != limits.TransportFault {
 		t.Fatalf("Verdict = (%v, %v), want (TransportFault, true)", verdict, moves)

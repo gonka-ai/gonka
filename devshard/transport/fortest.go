@@ -5,6 +5,8 @@ package transport
 import (
 	"context"
 	"crypto/x509"
+	"errors"
+	"sync"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -14,6 +16,39 @@ import (
 // transport identity or timeouts must call this first.
 func ResetRPCH2ClientPoolForTest() {
 	rpch2Clients.reset()
+}
+
+func (p *rpch2ClientPool) reset() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, tr := range p.m {
+		tr.CloseIdleConnections()
+	}
+	p.m = make(map[string]*http2.Transport)
+}
+
+// remember models a sibling's confirmed protocol miss.
+func (c *h2MissCache) remember(key string) {
+	if gen, ok := c.begin(key); ok {
+		c.finish(key, gen, errors.New("http2: unexpected ALPN protocol"))
+	}
+}
+
+// skipRPCH2 is whether this InferenceUrl host missed HTTP/2 inside the miss TTL.
+func skipRPCH2(inferenceURL string) bool {
+	return rpch2Miss.skip(inferenceHostKey(inferenceURL))
+}
+
+// rememberRPCH2Miss pins this InferenceUrl host to HTTP/1.1 for the miss TTL.
+func rememberRPCH2Miss(inferenceURL string) {
+	rpch2Miss.remember(inferenceHostKey(inferenceURL))
+}
+
+func resetUnwiredRPCWarnForTest() {
+	unwiredRPCWarnOnce = sync.Once{}
 }
 
 // SetH2TLSRootCAsForTest installs RootCAs on the h2 TLS client so tests can

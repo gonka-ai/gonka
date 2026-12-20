@@ -342,31 +342,7 @@ func (c *h2MissCache) finish(key string, generation uint64, err error) {
 	c.entries[key] = e
 }
 
-// remember is used by tests to model a sibling's confirmed protocol miss.
-func (c *h2MissCache) remember(key string) {
-	if gen, ok := c.begin(key); ok {
-		c.finish(key, gen, errors.New("http2: unexpected ALPN protocol"))
-	}
-}
-
-func (c *h2MissCache) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries = make(map[string]h2MissEntry)
-}
-
 var rpch2Miss = newH2MissCache(DefaultRPCH2MissTTL, nil)
-
-// skipRPCH2 is whether this InferenceUrl host missed HTTP/2 inside the
-// miss TTL. Attach then goes straight to HTTP/1.1.
-func skipRPCH2(inferenceURL string) bool {
-	return rpch2Miss.skip(inferenceHostKey(inferenceURL))
-}
-
-// rememberRPCH2Miss pins this InferenceUrl host to HTTP/1.1 for the miss TTL.
-func rememberRPCH2Miss(inferenceURL string) {
-	rpch2Miss.remember(inferenceHostKey(inferenceURL))
-}
 
 // h2MissLog is one Warn per InferenceUrl host per miss TTL. Later misses in
 // that window are Debug. Several PeerConns can miss the same host together;

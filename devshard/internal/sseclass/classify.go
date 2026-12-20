@@ -16,18 +16,6 @@ import (
 	"devshard/internal/jsonshape"
 )
 
-// Kind is the schedule class of one finished SSE event.
-type Kind int
-
-const (
-	Ignore Kind = iota
-	Content
-	Terminal
-	Protocol
-	// Finish is finish_reason or usage with no content token; joins [DONE].
-	Finish
-)
-
 // Class is one finished SSE event after all of its data: lines are folded.
 type Class struct {
 	Kind   Kind
@@ -43,20 +31,7 @@ type LineFold struct {
 	Stop      bool
 }
 
-var (
-	DataPrefix        = []byte("data: ")
-	doneToken         = []byte("[DONE]")
-	devshardPrefix    = []byte("devshard_")
-	unicodeEscape     = []byte(`\u`)
-	jsonNullBytes     = []byte("null")
-	jsonEmptyStrBytes = []byte(`""`)
-	jsonFalseBytes    = []byte("false")
-	receiptField      = "devshard_receipt"
-	metaField         = "devshard_meta"
-)
-
-// ContentToken reports whether a finished SSE event counts as one content
-// token for SignEvery / event_token_counts (c_i = 1).
+// ContentToken reports whether a finished SSE event counts as one content token.
 func ContentToken(event []byte) bool {
 	return Classify(event).Kind == Content
 }
@@ -81,9 +56,7 @@ func (f LineFold) Resolved() Class {
 	return out
 }
 
-// FoldBytes folds every '\n'-delimited line without copying to a string.
-// A trailing '\r' before '\n' (CRLF) is stripped so payloads match
-// handleSSELine's TrimRight(..., "\r\n") and exact [DONE] stays Terminal.
+// FoldBytes folds every newline-delimited line and strips a trailing carriage return.
 func FoldBytes(f LineFold, data []byte) LineFold {
 	for len(data) > 0 {
 		var line []byte
@@ -127,9 +100,7 @@ func (d delta) carriesOutput() bool {
 	return JSONArrayHasElements(d.ToolCalls)
 }
 
-// FoldLine updates the class with one SSE line (terminator already stripped).
-// Content wins over a later [DONE] or error in the same event. [DONE]/error do
-// not stop scanning remaining data: lines for content.
+// FoldLine updates the class with one SSE line whose terminator is already stripped.
 func FoldLine(f LineFold, line []byte) LineFold {
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
@@ -141,7 +112,6 @@ func FoldLine(f LineFold, line []byte) LineFold {
 	if len(data) == 0 {
 		return f
 	}
-	// Exact [DONE] only — no TrimSpace (align with handleSSELine / hasher).
 	if IsExactDonePayload(data) {
 		f.Class.Done = true
 		if f.Class.Kind != Content {
@@ -155,8 +125,6 @@ func FoldLine(f LineFold, line []byte) LineFold {
 		}
 		return f
 	}
-	// A payload that is not a decodable JSON object does not change the class.
-	// Junk, top-level null/NaN/Infinity, and a broken object are c_i = 0.
 	ch, decoded := decodeChunk(data)
 	if !decoded {
 		return f
@@ -235,7 +203,6 @@ func OpensAsJSONObject(payload []byte) bool {
 }
 
 // TrimJSONSpace strips only JSON insignificant whitespace (SP / HT / LF / CR).
-// It does not strip form-feed or other Unicode spaces (unlike bytes.TrimSpace).
 func TrimJSONSpace(b []byte) []byte {
 	for len(b) > 0 {
 		switch b[0] {
@@ -248,8 +215,7 @@ func TrimJSONSpace(b []byte) []byte {
 	return b
 }
 
-// IsProtocolEnvelope reports a JSON object with top-level devshard_receipt or
-// devshard_meta (literal or \u-escaped key).
+// IsProtocolEnvelope reports a JSON object with top-level devshard_receipt or devshard_meta.
 func IsProtocolEnvelope(raw []byte) bool {
 	raw = TrimJSONSpace(raw)
 	if !bytes.Contains(raw, devshardPrefix) && !bytes.Contains(raw, unicodeEscape) {
@@ -284,12 +250,10 @@ func objectIsError(raw json.RawMessage) bool {
 	if json.Unmarshal(bytes.TrimSpace(raw), &s) != nil {
 		return false
 	}
-	return strings.EqualFold(s, "error")
+	return strings.EqualFold(s, errorObject)
 }
 
-// JSONArrayHasElements reports a tool_calls (or similar) array that carries at
-// least one real call: a non-null JSON object with at least one field.
-// [] / [null] / [{}] are not content (c_i = 0).
+// JSONArrayHasElements reports a tool_calls array that carries at least one real call.
 func JSONArrayHasElements(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
@@ -310,8 +274,6 @@ func JSONArrayHasElements(raw json.RawMessage) bool {
 	}
 	return false
 }
-
-var nonFiniteJSONLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}
 
 // ReplaceNonFiniteNumbers rewrites NaN, Infinity, and -Infinity outside strings to null.
 func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
@@ -335,7 +297,7 @@ func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
 			continue
 		}
 		if n := matchNonFiniteJSONLiteral(body[i:]); n > 0 {
-			out = append(out, "null"...)
+			out = append(out, jsonNullBytes...)
 			i += n
 			replaced = true
 			continue

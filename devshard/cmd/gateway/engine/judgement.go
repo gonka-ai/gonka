@@ -16,7 +16,6 @@ const (
 	ExemptStateDivergent
 	ExemptLocalFault
 	ExemptGatewayPressure
-	ExemptLongResponse // retained for metric/label compatibility; unused
 	ExemptPoCSuppressed
 	ExemptRequestTooLarge
 	ExemptEscrowLookupLimited
