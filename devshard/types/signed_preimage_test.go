@@ -17,6 +17,7 @@ import (
 // must be listed here; TestAllDevshardProtoMessagesClassified will fail until
 // it is classified as signed or unsigned.
 var signedProtoFullNames = map[string]struct{}{
+	"devshard.v1.WarmKeyRevokeAuthorization": {},
 	"devshard.v1.DiffContent":                {},
 	"devshard.v1.ExecutorReceiptContent":     {},
 	"devshard.v1.TimeoutVoteContent":         {},
@@ -34,6 +35,8 @@ var signedProtoFullNames = map[string]struct{}{
 var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgMainnetHeight":          {}, // signed inside DiffContent
 	"devshard.v1.MainnetCheckpointProto":    {}, // committed by state root
+	"devshard.v1.MsgWarmKeyBind":            {},
+	"devshard.v1.MsgWarmKeyRevoke":          {},
 	"devshard.v1.MsgStartInference":         {},
 	"devshard.v1.MsgConfirmStart":           {},
 	"devshard.v1.MsgTimeoutInference":       {},

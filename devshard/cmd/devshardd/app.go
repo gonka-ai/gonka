@@ -502,6 +502,7 @@ func startHostEventsWarm(
 		IncludeEscrow:  cfg.HostEventsEnabled,
 		BlocksVerified: true,
 		Escrow:         sink,
+		TrustWarmFeed:  mlClient != nil,
 		Warm:           chainBridge.WarmKeys(),
 		Holes:          holes,
 	}
