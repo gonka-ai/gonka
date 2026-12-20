@@ -200,7 +200,7 @@ func TestAReadOnlySessionRaisesTheFloorAtTheStampsOwnTime(t *testing.T) {
 		t.Fatalf("Close() = %v, want nil", err)
 	}
 
-	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, sourceBlockTimes{})(context.Background(), headerTimeEscrowID)
+	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, sourceBlockTimes{}, nil)(context.Background(), headerTimeEscrowID)
 
 	if err != nil {
 		t.Fatalf("read-only session open = %v, want nil", err)
@@ -240,7 +240,7 @@ func TestSessionsOpenAndReopenWithChainGRPCDownAndRPCHealthy(t *testing.T) {
 	}
 
 	thirdRPC := &healthyRPCOracle{hash: hash}
-	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, heights.NewHeaderTimes(&heights.Oracle{BlockOracle: grpc}, nil, thirdRPC))(context.Background(), headerTimeEscrowID)
+	readOnly, err := readOnlySessions(fixture.rows, fixture.storageRoot, heights.NewHeaderTimes(&heights.Oracle{BlockOracle: grpc}, nil, thirdRPC), nil)(context.Background(), headerTimeEscrowID)
 	if err != nil {
 		t.Fatalf("read-only session open = %v, want nil", err)
 	}
