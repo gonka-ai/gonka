@@ -53,5 +53,5 @@ Answer each check that your change reaches in the PR under "Compatibility and up
 
 - A new boolean environment variable MUST be named `DEVSHARD_..._ENABLED`, like `DEVSHARD_HOST_EVENTS_ENABLED` in `cmd/devshardd/config.go`.
 - In a package with a `vocabulary.go` (`cmd/devshardd/inference/vocabulary.go`, and `user/vocabulary.go` on the release branches), new wire strings and typed enums MUST go there.
-- Comment density, error style and lock discipline follow the surrounding package. The gateway's stricter comment rules do not apply to host code.
+- Comment density, error style and lock discipline follow the surrounding package. The extra comment rules of `cmd/gateway/AGENTS.md` do not apply to host code; the root comment rules do.
 - A changed protocol behaviour MUST update its doc under `docs/` in the same change.

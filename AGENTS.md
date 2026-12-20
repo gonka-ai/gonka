@@ -1,6 +1,6 @@
 # Agent guidelines for gonka
 
-Gonka is a decentralized AI inference network. This file says how the pieces fit together, how a change moves from issue to merged pull request (PR), and the rules you could not guess from the code. A component with rules of its own has a nested `AGENTS.md`; read it before you change a file under that directory, because a rule it states is not repeated here. When two files disagree, the one nearer to the file you change wins, and an explicit request from the person running you overrides both. [`CONTRIBUTING.md`](./CONTRIBUTING.md) is the human process (base branches, proposals, review, governance).
+Gonka is a decentralized AI inference network. This file says how the pieces fit together, how a change goes from issue to merged pull request (PR) and what the code does not tell you. A component with rules of its own has a nested `AGENTS.md`; read it before you change a file under that directory; its rules are not repeated here. When two files disagree, the one nearer to the file you change wins, and an explicit request from the person running you overrides both. [`CONTRIBUTING.md`](./CONTRIBUTING.md) is the human process (base branches, proposals, review, governance).
 
 Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after a rule names the workflow that checks it; every other rule is on you.
 
@@ -9,18 +9,18 @@ Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after 
 - The chain (`inference-chain`, a Cosmos SDK application) registers participants and runs epochs. In an epoch each participant proves its compute (proof of compute, PoC): its ML nodes run the PoC computation, its API node commits and submits the result, other participants validate samples, and `ComputeNewWeights` turns the validated results into the next epoch's weights.
 - Every participant runs an API node (`decentralized-api`) beside its chain node. It sends the participant's transactions, follows chain events and epoch phases, manages the participant's ML nodes, and serves `GET /versions`, the approved devshard versions from the chain plus local overrides, which `versiond` polls.
 - An ML node (`mlnode`) is a GPU server that runs inference and the PoC computation. The API node calls its `/api/v1` HTTP API.
-- Inference requests are not chain transactions; they run inside devshard sessions (`devshard`). A user locks coins in an escrow with `MsgCreateDevshardEscrow`; the chain picks the escrow's host slots from the epoch's participants by weight and freezes the token price, fees and timeouts on it. Each request is a signed diff that every host applies, serves on an ML node borrowed from its API node and signs ([`devshard/AGENTS.md`](./devshard/AGENTS.md), "What devshard does").
+- Inference requests are not chain transactions; they run inside devshard sessions (`devshard`). A user locks coins in an escrow with `MsgCreateDevshardEscrow`; the chain picks the escrow's host slots from the epoch's participants by weight and freezes the token price, fees and timeouts on it. Each request is a signed diff that every host applies, serves on an ML node borrowed from its API node and signs (`devshard/AGENTS.md`, "What devshard does").
 - Settlement closes the escrow with `MsgSettleDevshardEscrow`. `VerifyDevshardSettlement` accepts it only from the escrow's creator, with a quorum of slot signatures (2n/3+1), for an approved devshard version; each host is paid its cost plus a share of the fees and the rest is refunded to the user.
-- Each approved devshard version runs as its own child process of `versiond` (`versioned/`), reached on `/devshard/<version>/...` through `versiond-router`, and versions change with governance, without a chain upgrade ([`devshard/docs/upgrade.md`](./devshard/docs/upgrade.md)).
+- Each approved devshard version runs as its own child process of `versiond` (`versioned/`), reached on `/devshard/<version>/...` through `versiond-router`, and versions change with governance, without a chain upgrade (`devshard/docs/upgrade.md`).
 - The user side of a session is `devshard/user`, which `devshard/cmd/devshardctl` wraps as a local proxy; the gateway (`devshard/cmd/gateway`, on the devshard release branches) is the production user, an OpenAI-compatible service that owns escrows and races each request across several hosts.
 
 ## Workflow
 
-1. Find the issue, or open one with the template that fits: `.github/ISSUE_TEMPLATE/bug_report.md`, `feature_request.yml` or `task.yml`. First search open issues and PRs for the same symbol (`gh issue list` and `gh pr list --state open`, each with `--repo gonka-ai/gonka --search "<symbol>"`) and name any overlap in the PR. A protocol or architecture change MUST link its proposal discussion.
+1. Find the issue, or open one with the template that fits in `.github/ISSUE_TEMPLATE/` (`bug_report.md`, `feature_request.yml`, `task.yml`). First search open issues and PRs for the same symbol (`gh issue list` and `gh pr list --state open`, each with `--repo gonka-ai/gonka --search "<symbol>"`) and name any overlap in the PR. A protocol or architecture change MUST link its proposal discussion.
 2. Write the design (approach, files and functions, edge cases, the tests that prove it) before you read anyone else's attempt; then compare with open PRs and take the better idea from either side.
 3. Branch from the base `CONTRIBUTING.md` names (`main`, the current `upgrade-vX.Y.Z` branch when maintainers ask, or the devshard release branch the issue names, for example `devshard/v7`) and confirm the code you will change exists there.
 4. Change the code with its tests and docs. Run the gates of every module you changed and read their output.
-5. Use the PR template that fits: `gh pr create --template bugfix.md` for a bug fix, `--template feature.md` for a feature, the default `pull_request_template.md` otherwise (files in `.github/PULL_REQUEST_TEMPLATE/` and `.github/`). Fill each section from the examples in the template's comments and delete one that does not apply; never write "N/A" and never leave one empty.
+5. Use the PR template that fits: `gh pr create --template bugfix.md` for a bug fix, `--template feature.md` for a feature, the default `pull_request_template.md` otherwise (in `.github/PULL_REQUEST_TEMPLATE/` and `.github/`). Fill each section from the examples in the template's comments and delete one that does not apply; never write "N/A" and never leave one empty.
 6. The "Linked issue" section holds only issue references, one per line. Write `Refs #<n>`: GitHub applies a closing keyword only to a PR into the default branch, and an issue whose fix ships in an upgrade stays open until the upgrade is released. Write `Closes #<n>` only for a PR into `main` whose change needs no release.
 7. The gates pass before review. Do not push, open a PR, or post a review or comment unless the person running you asked for that action.
 
@@ -32,8 +32,8 @@ Rules use the words MUST, SHOULD and MAY as RFC 2119 defines them. `(CI)` after 
 | `decentralized-api/` | the API node beside each chain node | Go | [`decentralized-api/AGENTS.md`](./decentralized-api/AGENTS.md) |
 | `devshard/` | host daemon, sessions, signing, storage and settlement of escrows | Go | [`devshard/AGENTS.md`](./devshard/AGENTS.md) |
 | `devshard/cmd/gateway/` | the gateway, on the devshard release branches | Go | [`devshard/cmd/gateway/AGENTS.md`](./devshard/cmd/gateway/AGENTS.md) |
-| `devshard/gatewayprotocol/` | protocol rules shared by the gateway, hosts and the chain, on the devshard release branches | Go | [`devshard/gatewayprotocol/AGENTS.md`](./devshard/gatewayprotocol/AGENTS.md) |
-| `common/` | Go module that `decentralized-api` and `devshard` import through `replace` directives | Go | this file |
+| `devshard/gatewayprotocol/` | protocol rules shared by gateway, hosts and chain, on the devshard release branches | Go | [`devshard/gatewayprotocol/AGENTS.md`](./devshard/gatewayprotocol/AGENTS.md) |
+| `common/` | Go module imported by `decentralized-api` and `devshard` through `replace` directives | Go | this file |
 | `mlnode/` | the ML node, Poetry packages under `packages/` | Python | [`mlnode/AGENTS.md`](./mlnode/AGENTS.md) |
 | `testermint/` | integration tests on a local chain, API nodes and mock ML nodes in Docker | Kotlin | [`testermint/AGENTS.md`](./testermint/AGENTS.md) |
 | `proposals/` | design specs, one directory per area | Markdown | this file |
@@ -50,6 +50,7 @@ Each module's `AGENTS.md` lists its gates under "Build and test": run the touche
 ## Comments
 
 - A comment states a contract or a non-obvious local reason, in one line, at most three. Names and structure carry the rest. A new exported Go identifier SHOULD have a doc comment that starts with its name; a function returning a boolean "reports whether".
+- A Go declaration block is commented above the block, never inside it: no comment between the entries of a `const (...)`, `var (...)` or `type (...)` block, and none on a struct field. When one entry needs explaining, the block's comment or the entry's name says it; when that takes more than three lines, it goes to the doc that owns the area. Generated code is exempt.
 - One thought is one line. Do not hard-wrap it at 80 or 120 columns, and do not split it into several short sentences.
 
   Bad, wrapped early:
@@ -77,7 +78,7 @@ A doc is for a reader who has not read the code and has to understand a part of 
 
 ### Where docs live
 
-- `proposals/<area>/`: design specs and proposals (the problem, the approach, the alternatives, the rollout), usually starting with `README.md`, with plans and reports beside them (`proposals/poc/`, `proposals/mlnode-upgrade/`). `proposals/governance-artifacts/update-vX.Y.Z/` holds the files of one governance upgrade proposal and is not a place for design.
+- `proposals/<area>/`: design specs and proposals (the problem, the approach, the alternatives, the rollout), usually starting with `README.md`, with plans and reports beside them. `proposals/governance-artifacts/update-vX.Y.Z/` holds the files of one governance upgrade proposal and is not a place for design.
 - `docs/` at the root: network-wide documents. Operator guides (`join_chain.md`, `upgrades.md`, `release.md`, `voting.md`), the protocol and the tokenomics (`gonka_poc.md`, `tokenomics.md`, `security-model.md`), module specs in `docs/specs/<module>/`, decision records in `docs/adr/`, `docs/observability/` and the chat API in `docs/chat-api/`.
 - Component docs: `devshard/docs/` and `devshard/testenv/docs/`, `devshard/cmd/gateway/docs/` (release branches) and `mlnode/docs/`; each component's `AGENTS.md` says what they hold.
 - Package and directory `README.md` files beside the code, such as `devshard/e2e/`, `devshard/testenv/`, `testermint/`, `local-test-net/` and `genesis/`.
@@ -126,11 +127,11 @@ The PR template's checklist asks for this; fix a doc you find wrong in code you 
 
 ## Consensus-critical changes
 
-A change is consensus-critical when it changes what the chain stores, computes in a transaction, BeginBlock or EndBlock, or verifies from a signature. Its rules are in [`inference-chain/AGENTS.md`](./inference-chain/AGENTS.md): "Determinism", "Upgrades, migrations and parameters" and "Protobuf and signed bytes". The signed-bytes checks are in [`devshard/AGENTS.md`](./devshard/AGENTS.md), "Protocol checks".
+A change is consensus-critical when it changes what the chain stores, computes in a transaction, BeginBlock or EndBlock, or verifies from a signature. Its rules are in `inference-chain/AGENTS.md`: "Determinism", "Upgrades, migrations and parameters" and "Protobuf and signed bytes". The signed-bytes checks are in `devshard/AGENTS.md`, "Protocol checks".
 
 ## Changes that cross versions
 
-Each file that owns a version boundary states its rule: devshard major versions and rolling builds in [`devshard/AGENTS.md`](./devshard/AGENTS.md) ("Versions"), the chain and API node upgrading together in [`decentralized-api/AGENTS.md`](./decentralized-api/AGENTS.md), and the ML node API keeping its previous version during a rollout in [`mlnode/AGENTS.md`](./mlnode/AGENTS.md) and the dual-version rollout in `CONTRIBUTING.md`.
+Each file that owns a version boundary states its rule: devshard major versions and rolling builds in `devshard/AGENTS.md` ("Versions"), the chain and API node upgrading together in `decentralized-api/AGENTS.md`, and the ML node API keeping its previous version in `mlnode/AGENTS.md` and `CONTRIBUTING.md` (dual-version rollout).
 
 ## Commits
 

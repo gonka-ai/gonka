@@ -36,7 +36,7 @@ golangci-lint run --default=none --enable=mnd --tests=false ./...   # magic-numb
 ## Code
 
 - Environment variables are strict `GATEWAY_*` names read in the `env` package. A boolean switch is named `..._ENABLED`, one that is on by default is turned off with `false`, and none ends in `_DISABLED`. A new knob also touches `config/defaults.go`, `config/build.go`, `config/validate.go` and the docs listed below.
-- Comments: none on unexported identifiers, struct fields or inside function bodies. An exported identifier gets at most one doc line, starting with its name and ending in a period. No comment inside a `const (...)` or `var (...)` block; one before the block, or none. Reasoning goes into the package `README.md` or `docs/`. A comment naming a CVE or a security reason stays next to the code it guards.
+- Comments: none on unexported identifiers or inside function bodies. An exported identifier gets at most one doc line, starting with its name and ending in a period. Reasoning goes into the package `README.md` or `docs/`. A comment naming a CVE or a security reason stays next to the code it guards.
 - No magic values: a number with a meaning is a named constant used at every return and comparison; a bare `""` or `0` meaning "none" or "unknown" on a named type is a named constant declared with the type's other values. The struct literal in `config/defaults.go` is exempt, and so is a division by 2 that is the arithmetic itself.
 - Adjacent top-level `const` and `var` declarations form one block each; wire strings and typed enums live in the package's `vocabulary.go`.
 - A production file over 500 lines MUST be split along the seam its declarations already have; test files may be longer.
