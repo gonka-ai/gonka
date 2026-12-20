@@ -217,6 +217,27 @@ func TestProtocolAndFormFeedDoNotCrown(t *testing.T) {
 }
 
 // Test flow:
+//  1. Scan a content object whose data payload begins with space, tab, carriage return, or a mix of those.
+//  2. Assert each of those events stays readable and counts one content event.
+//  3. Scan the same object after a form-feed and assert ContentEvents stays 0.
+func TestAContentObjectAfterJSONWhitespaceStaysReadable(t *testing.T) {
+	t.Parallel()
+	object := `{"choices":[{"delta":{"content":"hi"}}]}`
+	readable := []string{" ", "\t", "\r", " \t\r"}
+	for _, prefix := range readable {
+		body := "data: " + prefix + object + "\n\n"
+		scan := scanChunk([]byte(body), false)
+		if scan.UnreadablePayloads != 0 || scan.ContentEvents != 1 {
+			t.Errorf("scanChunk(%q) unreadable=%d events=%d, want 0 and 1", body, scan.UnreadablePayloads, scan.ContentEvents)
+		}
+	}
+	formFeed := "data: \f" + object + "\n\n"
+	if scan := scanChunk([]byte(formFeed), false); scan.ContentEvents != 0 {
+		t.Errorf("scanChunk(%q) events=%d, want 0", formFeed, scan.ContentEvents)
+	}
+}
+
+// Test flow:
 //  1. Scan data: not-json, data: NaN, and a broken { object, each as its own finished event.
 //  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
 //  3. Assert a real content event, [DONE], and a role-only delta do not set UnreadablePayloads.

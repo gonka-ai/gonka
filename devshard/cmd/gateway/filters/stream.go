@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"devshard/internal/sseclass"
 )
 
 // See README.md, "SSE framing" and "Folding a stream into one body".
@@ -157,7 +159,7 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	}
 	// Top-level NaN/Infinity rewrites to null. That null is not a chat event.
 	// A non-finite number inside a value that decoded to something else is rewritten below.
-	if changed && decoded == nil && !opensAsObject(payload) {
+	if changed && decoded == nil && !sseclass.OpensAsJSONObject(payload) {
 		return nil, true
 	}
 	changed = stripDecodedFields(decoded, intent) || changed
@@ -188,12 +190,6 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 		return event, false
 	}
 	return rebuildEvent(event, filtered), false
-}
-
-// opensAsObject reports a payload whose first byte after space or tab is '{'.
-func opensAsObject(payload []byte) bool {
-	payload = bytes.TrimLeft(payload, " \t")
-	return len(payload) > 0 && payload[0] == '{'
 }
 
 var rewriteTriggers = slices.Concat(clientStrippedFields, []string{"message", cachedTokensField})

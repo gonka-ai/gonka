@@ -205,10 +205,10 @@ func ErrorValuePresent(raw []byte) bool {
 }
 
 func decodeChunk(payload []byte) (chunk, bool) {
-	payload = TrimJSONSpace(payload)
-	if len(payload) == 0 || payload[0] != '{' {
+	if !OpensAsJSONObject(payload) {
 		return chunk{}, false
 	}
+	payload = TrimJSONSpace(payload)
 	if !stdjson.Valid(payload) {
 		normalized, replaced := ReplaceNonFiniteNumbers(payload)
 		if !replaced || !stdjson.Valid(normalized) {
@@ -226,6 +226,12 @@ func decodeChunk(payload []byte) (chunk, bool) {
 // IsExactDonePayload reports data: payload == "[DONE]" with no surrounding trim.
 func IsExactDonePayload(data []byte) bool {
 	return bytes.Equal(data, doneToken)
+}
+
+// OpensAsJSONObject reports a payload whose first byte after JSON whitespace is '{'.
+func OpensAsJSONObject(payload []byte) bool {
+	payload = TrimJSONSpace(payload)
+	return len(payload) > 0 && payload[0] == '{'
 }
 
 // TrimJSONSpace strips only JSON insignificant whitespace (SP / HT / LF / CR).

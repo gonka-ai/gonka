@@ -44,7 +44,7 @@ A **later** finished event that is only an error does not rewrite an earlier con
 
 **Multi-line events.** Content **wins** over a later `[DONE]` in the same event. A later `data: [DONE]` does **not** stop scanning remaining `data:` lines for content. Flags `Done` / `Failed` may still be set. A later `data:` that is only an error object, with no content line, stays Terminal.
 
-**Whitespace.** `[DONE]` is an **exact** match after `data: ` (same as live `handleSSELine` and `ReceivedResponseHasher`). Line terminators are LF or CRLF: a trailing `\r` before `\n` is part of the terminator, not the payload. Only SP/HT/LF/CR are stripped before requiring `{` for JSON. Form-feed / NBSP-padded “`[DONE]`” is **not** terminal.
+**Whitespace.** `[DONE]` is an **exact** match after `data: ` (same as live `handleSSELine` and `ReceivedResponseHasher`). Line terminators are LF or CRLF: a trailing `\r` before `\n` is part of the terminator, not the payload. Only SP/HT/LF/CR are stripped before requiring `{` for JSON. `sseclass.OpensAsJSONObject` is that check; the race `UnreadablePayloads` scan and the client rewriter call it too. Form-feed / NBSP-padded “`[DONE]`” is **not** terminal.
 
 **Live forward.** After an exact `data: [DONE]` event has been observed, further inference `data:` lines are **not** forwarded to the client. Protocol envelopes (`devshard_receipt` / `devshard_meta`, including the mempool tail after `[DONE]`) are still drained and applied.
 

@@ -156,7 +156,7 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			if _, isErr := filters.DecodeUpstreamError(payload); isErr {
 				return false
 			}
-			if !jsonObjectPayload(payload) {
+			if !sseclass.OpensAsJSONObject(payload) {
 				scan.UnreadablePayloads++
 				return false
 			}
@@ -197,14 +197,6 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		return false
 	})
 	return scan
-}
-
-// jsonObjectPayload reports a payload whose first non-whitespace byte is '{'.
-// Whitespace is the JSON set only, matching sseclass.TrimJSONSpace. EachSSEDataPayload
-// has already skipped an empty line and an exact [DONE].
-func jsonObjectPayload(payload []byte) bool {
-	trimmed := sseclass.TrimJSONSpace(payload)
-	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 // choiceSource names the field that carried something renderable, empty when the choice rendered nothing.

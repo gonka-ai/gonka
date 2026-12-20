@@ -202,6 +202,37 @@ func TestPayloadIsError(t *testing.T) {
 }
 
 // Test flow:
+//  1. Ask OpensAsJSONObject on a plain object, the same object after each JSON whitespace byte, an object after form-feed, an array, empty bytes, and a bareword.
+//  2. Assert only the JSON-whitespace prefixes and the plain object open as objects.
+func TestOpensAsJSONObjectRequiresABraceAfterJSONWhitespace(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "plain object", in: `{"ok":true}`, want: true},
+		{name: "space", in: ` {"ok":true}`, want: true},
+		{name: "tab", in: "\t{\"ok\":true}", want: true},
+		{name: "line feed", in: "\n{\"ok\":true}", want: true},
+		{name: "carriage return", in: "\r{\"ok\":true}", want: true},
+		{name: "mixed JSON whitespace", in: " \t\r\n{\"ok\":true}", want: true},
+		{name: "form feed", in: "\f{\"ok\":true}", want: false},
+		{name: "array", in: `[{"ok":true}]`, want: false},
+		{name: "empty", in: ``, want: false},
+		{name: "bareword", in: `NaN`, want: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := OpensAsJSONObject([]byte(testCase.in))
+			if got != testCase.want {
+				t.Fatalf("OpensAsJSONObject(%q) = %v, want %v", testCase.in, got, testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Rewrite bodies that carry NaN, Infinity, and -Infinity outside strings, including a string that itself mentions those barewords.
 //  2. Assert each bareword outside a string becomes null, the string is unchanged, and -Infinity is not read as Infinity.
 //  3. Assert a body whose only NaN sits inside a string is left unchanged.

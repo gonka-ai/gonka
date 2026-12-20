@@ -495,6 +495,31 @@ func TestStreamRewriter_CloseKeepsUnterminatedNonDataLine(t *testing.T) {
 }
 
 // Test flow:
+//  1. Rewrite a content object whose data payload begins with a carriage return and carries NaN, and rewrite a carriage-return-prefixed NaN.
+//  2. Assert the object is forwarded with NaN rewritten, and the top-level NaN is dropped.
+func TestStreamRewriter_AJSONWhitespacePrefixKeepsTheObjectRule(t *testing.T) {
+	object := "data: \r{\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"logprob\":NaN}\n\n"
+	got, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte(object + "data: [DONE]\n\n"))
+	if err != nil {
+		t.Fatalf("Write(object) = %v", err)
+	}
+	if !bytes.Contains(got, []byte(`"content":"hi"`)) || bytes.Contains(got, []byte("NaN")) {
+		t.Fatalf("Write(object) = %q, want the content object with NaN rewritten", got)
+	}
+
+	dropped, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte("data: \rNaN\n\ndata: [DONE]\n\n"))
+	if err != nil {
+		t.Fatalf("Write(NaN) = %v", err)
+	}
+	if bytes.Contains(dropped, []byte("NaN")) || bytes.Contains(dropped, []byte("null")) {
+		t.Fatalf("Write(NaN) = %q, want the top-level NaN dropped", dropped)
+	}
+	if !bytes.HasSuffix(dropped, []byte("data: [DONE]\n\n")) {
+		t.Fatalf("Write(NaN) = %q, want [DONE]", dropped)
+	}
+}
+
+// Test flow:
 //  1. Rewrite data: not-json, data: NaN, and a broken { object, each followed by [DONE].
 //  2. Assert the rewriter forwards nothing of the undecodable payload and keeps [DONE].
 func TestStreamRewriter_DropsAnUndecodableDataLine(t *testing.T) {
