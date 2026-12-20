@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"devshard/gatewayprotocol/sseclass"
 	"devshard/host"
+	"devshard/internal/sseclass"
 )
 
 // ChatFrameSink writes SSE bytes as gzip frames and signs finished events.

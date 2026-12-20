@@ -1,8 +1,8 @@
 # SSE event → content-token classification
 
 **Status:** normative for chat-frame attestation **and** gateway race crowning / `outputWindow` content events.  
-**Code:** [`gatewayprotocol/sseclass`](../gatewayprotocol/sseclass) (single `c_i` implementation). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
-**Blank-line framing:** [`gatewayprotocol/sseframe`](../gatewayprotocol/sseframe) (`\n\n` / `\r\n\r\n` only).  
+**Code:** [`internal/sseclass`](../internal/sseclass) (single `c_i` implementation). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
+**Blank-line framing:** [`internal/sseframe`](../internal/sseframe) (`\n\n` / `\r\n\r\n` only).  
 **Security:** one shared grammar for what hosts sign. Hybrid error+choices, packed `data:` lines, empty `tool_calls`, and a payload that is not a decodable JSON object are not content tokens.
 
 Honest executors, gateways, and challengers must agree on `c_i` for each finished SSE event. Signing, live recount, evidence `CountMismatch`, race crowning, and throughput sampling call **this** grammar — not a private copy. They agree on every line a current writer finishes. A newline-free line the sink drops past its scan cap is classified from a reduced copy, and no current writer produces that line ([Newline-free line past the scan cap](#newline-free-line-past-the-scan-cap)).

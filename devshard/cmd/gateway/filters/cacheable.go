@@ -10,7 +10,7 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/internal/strictjson"
-	"devshard/gatewayprotocol/sseclass"
+	"devshard/internal/sseclass"
 )
 
 // UpstreamError is the OpenAI-compatible error shape extracted from a response body or SSE event.

@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"devshard/gatewayprotocol/sseclass"
-	"devshard/gatewayprotocol/sseframe"
 	"devshard/host"
+	"devshard/internal/sseclass"
+	"devshard/internal/sseframe"
 	"devshard/internal/testutil"
 	"devshard/transport"
 )

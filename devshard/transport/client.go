@@ -24,11 +24,11 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/bridge"
-	"devshard/gatewayprotocol/sseclass"
-	"devshard/gatewayprotocol/sseframe"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/jsonshape"
+	"devshard/internal/sseclass"
+	"devshard/internal/sseframe"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/signing"

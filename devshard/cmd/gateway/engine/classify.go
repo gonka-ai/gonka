@@ -9,7 +9,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
-	"devshard/gatewayprotocol/sseclass"
+	"devshard/internal/sseclass"
 )
 
 // finishReasonStop lets generated tokens stand in for content.

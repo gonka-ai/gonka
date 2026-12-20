@@ -3,7 +3,7 @@ package filters
 import (
 	"bytes"
 
-	"devshard/gatewayprotocol/sseframe"
+	"devshard/internal/sseframe"
 )
 
 // eachSSELine visits every "data: " line's trimmed payload, terminator included, stopping when visit says so.
@@ -182,7 +182,7 @@ func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 }
 
 // indexEventEnd returns the offset past the first finished-event blank line, or -1.
-// Shared with transport attestation via gatewayprotocol/sseframe (strict `\n\n` / `\r\n\r\n` only).
+// Shared with transport attestation via internal/sseframe (strict `\n\n` / `\r\n\r\n` only).
 func indexEventEnd(buf []byte) int {
 	return sseframe.IndexEventEnd(buf)
 }

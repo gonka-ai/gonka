@@ -10,7 +10,7 @@ When a request enables chat frames, the registry fills join and sign-every from 
 
 ## What it does not own
 
-Whether a request enables frames or signatures. The process switch and sample (client chat-frame headers are ignored). The signed message, the event-hash chain, and the content-token classifier (`c_i`) — those stay on the host transport / [`sseclass`](../sseclass) ([spec](../../docs/sse-event-token-classification.md)).
+Whether a request enables frames or signatures. The process switch and sample (client chat-frame headers are ignored). The signed message, the event-hash chain, and the content-token classifier (`c_i`) — those stay on the host transport / [`sseclass`](../../internal/sseclass) ([spec](../../docs/sse-event-token-classification.md)).
 
 ## Imports
 

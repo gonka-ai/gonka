@@ -1,8 +1,8 @@
 package transport
 
 import (
-	"devshard/gatewayprotocol/sseclass"
-	"devshard/gatewayprotocol/sseframe"
+	"devshard/internal/sseclass"
+	"devshard/internal/sseframe"
 )
 
 type sseKind = sseclass.Kind
