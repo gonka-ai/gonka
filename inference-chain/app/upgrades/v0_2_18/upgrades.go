@@ -3,7 +3,8 @@
 // The capability, crisis, nft, params, and ICS-29 fee stores are deleted
 // before this handler runs. The handler unwraps ICS-29 channel versions,
 // sweeps the feeibc module account into the community pool, stamps unpolicied
-// approved devshard versions as derived, and writes tape thresholds.
+// approved devshard versions as derived, and writes tape thresholds and
+// usage allowances.
 //
 // The capability module is not registered in this binary. Do not read it from
 // the module manager: a production version map that omits the entry must not
@@ -50,6 +51,7 @@ func CreateUpgradeHandler(
 			return fromVM, err
 		}
 		setTapeThresholds(ctx, k)
+		setUsageAllowances(ctx, k)
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
