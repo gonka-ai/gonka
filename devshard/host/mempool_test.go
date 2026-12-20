@@ -45,11 +45,11 @@ func TestMempool_InferenceTxsKeepsLocalFinishFirst(t *testing.T) {
 	oversized.GetFinishInference().ResponseHash = make([]byte, types.MaxHostTxBytes)
 	m.AddTx(oversized)
 
-	got := m.inferenceTxs(inferenceID, 2)
+	got := m.inferenceTxs(inferenceID, 2, nil)
 	require.Len(t, got, 2)
 	require.Same(t, local, got[0])
 	require.NotSame(t, local, got[1])
-	require.NotContains(t, m.inferenceTxs(inferenceID, 5), oversized)
+	require.NotContains(t, m.inferenceTxs(inferenceID, 5, nil), oversized)
 	require.Len(t, m.Txs(), 5)
 }
 

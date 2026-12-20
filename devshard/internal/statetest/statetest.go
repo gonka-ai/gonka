@@ -87,3 +87,19 @@ func StartAt(header *blocks.Header) *types.DevshardTx {
 	start.ObservedHeight, start.ObservedBlockHash, start.ObservedTimeMs = uint64(header.Height), header.BlockHash, header.Time.UnixMilli()
 	return tx
 }
+
+// StartFloorPair produces a heartbeat and the signed acknowledgment for
+// the following diff. Include both in the journal before the first v7 start.
+func StartFloorPair(t *testing.T, header *blocks.Header, signer signing.Signer, slots uint64) (*types.DevshardTx, *types.DevshardTx) {
+	t.Helper()
+	hb := &types.MsgHeartbeat{SlotsNum: slots, Reason: string(heightsync.ReasonQuietSession)}
+	ack := &types.MsgHeightAck{SlotId: 0, RefNonce: 1, ObservedHeight: uint64(header.Height), ObservedBlockHash: header.BlockHash, ObservedTimeMs: header.Time.UnixMilli(), SyncState: types.SyncState_SYNCED, PeerSeen: []byte{1}}
+	require.NoError(t, heightsync.SignAck(signer, ack))
+	return &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: hb}}, &types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: ack}}
+}
+
+func StartAtNonce(header *blocks.Header, nonce uint64) *types.DevshardTx {
+	tx := StartAt(header)
+	tx.GetStartInference().InferenceId = nonce
+	return tx
+}

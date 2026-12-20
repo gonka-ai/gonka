@@ -698,7 +698,11 @@ func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutReques
 
 	resp := &VerifyTimeoutResponse{Accept: accept}
 	if accept {
-		sig, voterSlot, sErr := signTimeoutVote(s.host.EscrowID(), req.InferenceID, reason, s.host.Signer(), s.host.PrimarySlot())
+		slot, slotErr := s.host.SigningSlot()
+		if slotErr != nil {
+			return nil, slotErr
+		}
+		sig, voterSlot, sErr := signTimeoutVote(s.host.EscrowID(), req.InferenceID, reason, s.host.Signer(), slot)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -814,7 +818,11 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 
 	resp := &VerifyErrorMissResponse{Accept: accept, RejectCause: rejectCause}
 	if accept {
-		sig, voterSlot, sErr := signErrorMissVote(s.host.EscrowID(), req.InferenceID, s.host.Signer(), s.host.PrimarySlot(), responseHash)
+		slot, slotErr := s.host.SigningSlot()
+		if slotErr != nil {
+			return nil, slotErr
+		}
+		sig, voterSlot, sErr := signErrorMissVote(s.host.EscrowID(), req.InferenceID, s.host.Signer(), slot, responseHash)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -894,8 +902,11 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	}
 
 	payload := PayloadFromJSON(req.Payload)
+	wantEvidence := payload != nil || len(wires) == 0
+	v7 := types.RequiresMainnetHeightProof(s.host.ProtocolVersion())
 	receipt, _, err := s.host.ChallengeReceiptWire(ctx, req.InferenceID, payload, wires, predecoded)
-	if err != nil {
+	pending := v7 && wantEvidence && errors.Is(err, types.ErrHeaderPending)
+	if err != nil && !pending {
 		return nil, err
 	}
 
@@ -903,7 +914,7 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 	// and building it takes the host lock. An execution vote sends no diffs
 	// and reads this mempool, so that call still builds it.
 	var mempoolBytes [][]byte
-	if payload != nil || len(wires) == 0 {
+	if wantEvidence && !v7 {
 		txs, recoveryErr := s.host.RecoveryTxList(req.InferenceID, receipt)
 		if recoveryErr != nil {
 			return nil, recoveryErr
@@ -912,8 +923,27 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 		if err != nil {
 			return nil, err
 		}
+	} else if wantEvidence {
+		recoveryTxs, readErr := s.host.RecoveryMempoolFor(req.InferenceID)
+		if readErr != nil && !errors.Is(readErr, types.ErrHeaderPending) {
+			return nil, readErr
+		}
+		pending = pending || errors.Is(readErr, types.ErrHeaderPending)
+		// Receipt and ConfirmStart are one proof. Use an existing surviving
+		// authorized signature, including one imported from another HA key.
+		receipt = nil
+		for _, tx := range recoveryTxs {
+			if msg := tx.GetConfirmStart(); msg != nil {
+				receipt = msg.ExecutorSig
+				break
+			}
+		}
+		mempoolBytes, err = DevshardTxsToBytes(recoveryTxs)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return &ChallengeReceiptResponse{Receipt: receipt, Mempool: mempoolBytes}, nil
+	return &ChallengeReceiptResponse{Receipt: receipt, Mempool: mempoolBytes, EvidencePending: pending}, nil
 }
 
 func mapVerifyHTTP(c echo.Context, err error) error {

@@ -69,9 +69,39 @@ application and snapshot restoration enforce the same limit.
 
 The host validates the roster, binding order and grant references before
 installing a snapshot. A failed restore leaves the previous session intact.
-Live HA signing, gossip and recovery require the companion change. Before
-rollout, check newly submitted work against a fresh tip (#2279) to prevent
+Before rollout, check newly submitted work against a fresh tip (#2279) to prevent
 the sender from selecting an old checkpoint after revocation.
 
 Run `go test ./warmkeys ./bridge ./hostevents ./signing ./types ./state ./user`
 from `devshard`.
+
+## Rotation across running replicas
+
+A participant can run two hosts against one Postgres store while changing
+keys. Grant the replacement key first and wait for its binding to appear in
+the gateway's `/devshard/{id}/v1/debug/state` response. During the overlap,
+each replica signs with its own key. Once the new replica serves requests,
+retire the previous key. A restart is not required for a replica to learn
+that its signing permissions have changed.
+
+For new host messages, a replica chooses an authorized slot of its participant.
+If the message names a specific executor slot, it must be authorized for that
+slot. For a state signature, the replica uses the signed nonce to choose the
+slot it advertises to peers. An unavailable grant lookup keeps a queued
+proposal local until the host can check it again. A definitive revocation
+removes the invalid proposal. A valid alternative signature can still prove
+the same work.
+
+When publication is interrupted after execution, the host retries the
+completed result. Concurrent challenges share a storage-only recovery after
+restart. A partial response can carry both evidence and `evidence_pending`.
+A verifier checks the evidence it needs for the challenged inference. The
+flag alone cannot postpone a due timeout.
+
+Run the rotation scenario from `devshard` with Docker and a Linux v7
+`build/devshardd` built with the `devshard_testenv` tag at the repository root.
+
+```sh
+TESTENV_CITEST=1 go test -tags testenvci -timeout 30m -count=1 \
+  -run '^TestWarmKeyRotationAcrossHAReplayAndSnapshot$' ./testenv/citest
+```

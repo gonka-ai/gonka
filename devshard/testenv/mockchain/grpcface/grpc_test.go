@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"common/chain"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 func startTestServer(t *testing.T, st *store.Store) *chain.Client {
@@ -137,4 +139,13 @@ func TestMockChainGRPC_BridgeEscrowRoundTrip(t *testing.T) {
 	_, err = hex.DecodeString(resp.Escrow.AppHash)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.Escrow.Slots)
+}
+
+func TestWarmKeyLogReturnsCoverageHeight(t *testing.T) {
+	st := seed.Defaults()
+	client := startTestServer(t, st)
+	var header metadata.MD
+	_, err := client.InferenceQueryClient().WarmKeyLog(t.Context(), &inferencetypes.QueryWarmKeyLogRequest{Granter: "participant"}, grpc.Header(&header))
+	require.NoError(t, err)
+	require.Equal(t, []string{strconv.FormatInt(st.BlockHeight, 10)}, header.Get("x-cosmos-block-height"))
 }

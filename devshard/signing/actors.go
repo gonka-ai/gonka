@@ -79,6 +79,10 @@ func (a SlotActors) Allows(slotID uint32, recovered string) bool {
 	if a.History.allows(a.SlotKeys, slotID, recovered, a.Nonce, a.BindingAllowed) {
 		return a.RefuseWarm == nil || !a.RefuseWarm(slotID, recovered, key)
 	}
+	// A stale live cache must not override a failed checkpoint lookup.
+	if a.AuthorizationError != nil && a.AuthorizationError(slotID, recovered) != nil {
+		return false
+	}
 	if (a.History != nil && !a.LocalAdmission) || a.AcceptWarm == nil || a.History.RevokedOn(slotID, recovered, a.Nonce) {
 		return false
 	}
