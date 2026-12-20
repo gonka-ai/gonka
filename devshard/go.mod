@@ -4,8 +4,8 @@ go 1.26.12
 
 replace (
 	common => ../common
-	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.40.1-gonka.1
-	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.55.2-ps1
+	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.40.1-gonka.3
+	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.55.2-ps3
 	github.com/cosmos/cosmos-sdk/store/v2 => github.com/gonka-ai/cosmos-sdk/store/v2 v2.0.0-ps2
 	github.com/productscience/inference => ../inference-chain
 )
