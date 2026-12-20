@@ -23,7 +23,7 @@ DEVSHARD_E2E_POSTGRES_IMAGE ?= postgres:18.1-bookworm
 # bumping this on every release protocol version change.
 DEVSHARD_E2E_VERSION ?= $(DEVSHARD_VERSION)
 DOCKER_BUILD ?= DOCKER_BUILDKIT=1 docker build
-DEVSHARD_E2E_GO_IMAGE ?= golang:1.26.11-alpine3.23
+DEVSHARD_E2E_GO_IMAGE ?= golang:1.26.12-alpine3.24
 DEVSHARD_E2E_GO_TMPFS_SIZE ?= 1g
 DEVSHARD_E2E_GOTESTSUM ?= $(DEVSHARD_GOTESTSUM)
 

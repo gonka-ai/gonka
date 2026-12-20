@@ -1,10 +1,9 @@
 module edge-api
 
-go 1.26.11
+go 1.26.12
 
 replace (
 	common => ../common
-	github.com/CosmWasm/wasmd => github.com/gonka-ai/wasmd v0.70.6-gonka.1
 	github.com/cometbft/cometbft => github.com/gonka-ai/cometbft v0.40.1-gonka.1
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.55.2-ps1
 	github.com/cosmos/cosmos-sdk/store/v2 => github.com/gonka-ai/cosmos-sdk/store/v2 v2.0.0-ps2
@@ -35,7 +34,7 @@ require (
 	filippo.io/keygen v0.0.0-20260114151900-8e2790ea4c5b // indirect
 	github.com/99designs/go-keychain v0.0.0-20191008050251-8e49817e8af4 // indirect
 	github.com/99designs/keyring v1.2.2 // indirect
-	github.com/CosmWasm/wasmd v0.70.6 // indirect
+	github.com/CosmWasm/wasmd v0.80.0 // indirect
 	github.com/CosmWasm/wasmvm/v3 v3.0.10 // indirect
 	github.com/DataDog/datadog-go v4.8.3+incompatible // indirect
 	github.com/DataDog/zstd v1.5.7 // indirect
@@ -73,7 +72,7 @@ require (
 	github.com/cosmos/gogogateway v1.2.0 // indirect
 	github.com/cosmos/gogoproto v1.7.2 // indirect
 	github.com/cosmos/iavl v1.2.9 // indirect
-	github.com/cosmos/ibc-go/v11 v11.2.0 // indirect
+	github.com/cosmos/ibc-go/v11 v11.3.0 // indirect
 	github.com/cosmos/ics23/go v0.11.0 // indirect
 	github.com/cosmos/ledger-cosmos-go v1.0.1 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
