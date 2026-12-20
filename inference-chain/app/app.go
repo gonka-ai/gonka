@@ -256,7 +256,7 @@ func New(
 
 	// Register before InitChain. The authz keeper shares the hook slot
 	// with the copy used by the message server.
-	app.AuthzKeeper.SetGrantHooks(app.InferenceKeeper.WarmKeyAuthzHooks())
+	app.AuthzKeeper.SetGrantHookHandlers(app.InferenceKeeper.WarmKeyGrantHookHandlers())
 
 	app.CollateralKeeper.SetRequiredCollateralProvider(app.InferenceKeeper)
 	app.CollateralKeeper.SetMaintenanceChecker(&app.InferenceKeeper)

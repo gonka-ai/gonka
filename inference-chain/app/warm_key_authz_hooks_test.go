@@ -389,3 +389,60 @@ func TestWarmKeyLogParticipantLifecycle(t *testing.T) {
 	require.Equal(t, second.String(), log[2].Grantee)
 	require.Equal(t, uint64(3), log[2].Id)
 }
+
+func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		prune bool
+	}{
+		{"expired grant still stored", false},
+		{"expired grant pruned", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testApp := createTestApp(t)
+			k := testApp.InferenceKeeper
+			ctx := warmKeyCtx(testApp).WithBlockHeight(100)
+			owner := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+			key := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+			marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
+			markWarmKeyParticipant(t, testApp, ctx, owner)
+			expires := ctx.BlockTime().Add(time.Hour)
+			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, &expires))
+
+			epoch, err := k.EffectiveEpochIndex.Get(ctx)
+			require.NoError(t, err)
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+1))
+			ctx = ctx.WithBlockHeight(101).WithBlockTime(expires.Add(time.Second))
+			if tc.prune {
+				require.NoError(t, testApp.AuthzKeeper.DequeueAndDeleteExpiredGrants(ctx, 0))
+			}
+			ctx = ctx.WithEventManager(sdk.NewEventManager())
+			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, nil))
+			for _, ev := range ctx.EventManager().Events() {
+				require.NotEqual(t, "warm_key_revoked", ev.Type)
+				require.NotEqual(t, "warm_key_granted", ev.Type)
+			}
+			// A replacement clears the expired index entry. A fresh grant
+			// skips the index entirely until the participant is selected.
+			indexed, err := k.WarmKeyLive.Has(ctx, collections.Join(owner, key))
+			require.NoError(t, err)
+			require.Equal(t, tc.prune, indexed)
+
+			ctx = ctx.WithBlockHeight(102)
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+2, owner)))
+			n, err := k.SeedNewWarmKeys(ctx, epoch+1)
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			log, err := k.WarmKeyLogEntries(ctx, owner)
+			require.NoError(t, err)
+			require.Len(t, log, 2)
+			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[0].End)
+			require.Equal(t, expires.UnixNano(), log[0].ExpiresAtUnix)
+			require.Equal(t, int64(102), log[1].GrantedAtHeight)
+			require.Zero(t, log[1].ExpiresAtUnix)
+			id, err := k.WarmKeyLive.Get(ctx, collections.Join(owner, key))
+			require.NoError(t, err)
+			require.Equal(t, log[1].Id, id)
+		})
+	}
+}
