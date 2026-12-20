@@ -28,6 +28,11 @@ func NewHeaderTimes(follower *Oracle, chainClient *chain.Client, verified blocks
 		opts = append(opts, headertime.WithProofOracle(verified))
 		if follower != nil && follower.BlockOracle != nil {
 			opts = append(opts, headertime.WithLatestOracle(follower.BlockOracle))
+		} else if chainClient != nil {
+			// The commit verifier may keep returning its cached bootstrap header
+			// when no follower is configured. Only use gRPC to select a target.
+			// Proof verification remains anchored to the verified oracle.
+			opts = append(opts, headertime.WithLatestOracle(direct.NewFromChain(chainClient)))
 		}
 		opts = append(opts, headertime.WithFiller(headertime.OracleFiller(verified, headertime.OriginChain, true)))
 		src := headertime.New(opts...)
