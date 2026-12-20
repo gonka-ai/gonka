@@ -13,6 +13,7 @@ import (
 
 	json "github.com/goccy/go-json"
 
+	"common/ssedata"
 	"devshard/internal/jsonshape"
 )
 
@@ -105,7 +106,7 @@ func FoldLine(f LineFold, line []byte) LineFold {
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
 	}
-	data, ok := bytes.CutPrefix(line, DataPrefix)
+	data, ok := CutDataPayload(line)
 	if !ok {
 		return f
 	}
@@ -176,7 +177,7 @@ func decodeChunk(payload []byte) (chunk, bool) {
 	if !OpensAsJSONObject(payload) {
 		return chunk{}, false
 	}
-	payload = TrimJSONSpace(payload)
+	payload = TrimJSONLeft(payload)
 	if !stdjson.Valid(payload) {
 		normalized, replaced := ReplaceNonFiniteNumbers(payload)
 		if !replaced || !stdjson.Valid(normalized) {
@@ -191,33 +192,35 @@ func decodeChunk(payload []byte) (chunk, bool) {
 	return ch, true
 }
 
+// CutDataPayload returns the payload of a data line after data: and one optional leading space.
+func CutDataPayload(line []byte) ([]byte, bool) {
+	return ssedata.CutDataPayloadBytes(line)
+}
+
 // IsExactDonePayload reports data: payload == "[DONE]" with no surrounding trim.
 func IsExactDonePayload(data []byte) bool {
-	return bytes.Equal(data, doneToken)
+	return ssedata.IsExactDonePayload(data)
 }
 
 // OpensAsJSONObject reports a payload whose first byte after JSON whitespace is '{'.
 func OpensAsJSONObject(payload []byte) bool {
-	payload = TrimJSONSpace(payload)
+	payload = TrimJSONLeft(payload)
 	return len(payload) > 0 && payload[0] == '{'
 }
 
-// TrimJSONSpace strips only JSON insignificant whitespace (SP / HT / LF / CR).
+// TrimJSONLeft strips leading JSON insignificant whitespace (SP / HT / LF / CR).
+func TrimJSONLeft(b []byte) []byte {
+	return ssedata.TrimJSONLeft(b)
+}
+
+// TrimJSONSpace strips leading and trailing JSON whitespace (SP / HT / LF / CR).
 func TrimJSONSpace(b []byte) []byte {
-	for len(b) > 0 {
-		switch b[0] {
-		case ' ', '\t', '\n', '\r':
-			b = b[1:]
-		default:
-			return b
-		}
-	}
-	return b
+	return ssedata.TrimJSONSpace(b)
 }
 
 // IsProtocolEnvelope reports a JSON object with top-level devshard_receipt or devshard_meta.
 func IsProtocolEnvelope(raw []byte) bool {
-	raw = TrimJSONSpace(raw)
+	raw = TrimJSONLeft(raw)
 	if !bytes.Contains(raw, devshardPrefix) && !bytes.Contains(raw, unicodeEscape) {
 		return false
 	}

@@ -49,6 +49,8 @@ func replaySignedAndVerify(t *testing.T, body []byte, schedule *host.ChatFrameSc
 //  4. Assert the token count is 3 and the replay appends one [DONE].
 //  5. Replay a stored event whose JSON contains blank lines, and a later event that joins a finish line to a meta line.
 //  6. Assert each stored event stays one SSE event, the content counts 1, and the joined lines count 0.
+//  7. Replay a stored event written without a space after data: whose JSON contains blank lines.
+//  8. Assert that event is compacted to one canonical data line and still counts 1.
 func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 	t.Run("single_token_with_finish_and_done", func(t *testing.T) {
 		stored := []byte(`{"events":["data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}","data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}","data: [DONE]"]}`)
@@ -114,6 +116,26 @@ func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 		require.Contains(t, forwarded, `"content":"hi"`)
 		require.Contains(t, forwarded, `"devshard_meta"`, "embedded newline must not split into a protocol meta event")
 		require.Equal(t, 3, strings.Count(forwarded, "\n\n"), "each stored event must remain one SSE event: %q", forwarded)
+	})
+
+	t.Run("missing_space_embedded_newlines_compact_to_one_event", func(t *testing.T) {
+		stored, err := stdjson.Marshal(completionapi.SerializedStreamedResponse{
+			Events: []string{
+				"data:{\n\n  \"choices\": [\n    {\"delta\": {\"content\": \"hi\"}}\n  ]\n}",
+				"data: [DONE]",
+			},
+		})
+		require.NoError(t, err)
+
+		forwarded, _, check := replaySignedAndVerify(t, stored, nil)
+
+		require.Empty(t, check.Invalid)
+		require.False(t, check.TokenCountMismatch)
+		require.Equal(t, uint64(1), check.TokenCount)
+		require.Equal(t, uint64(1), check.ContentTokens)
+		require.Contains(t, forwarded, `"content":"hi"`)
+		require.True(t, strings.HasPrefix(forwarded, completionapi.DataPrefix))
+		require.Equal(t, 2, strings.Count(forwarded, "\n\n"), "the compacted event and [DONE] must stay two SSE events: %q", forwarded)
 	})
 }
 

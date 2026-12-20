@@ -27,7 +27,6 @@ import (
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/jsonshape"
-	"devshard/internal/sseclass"
 	"devshard/internal/sseframe"
 	"devshard/logging"
 	"devshard/observability"
@@ -864,15 +863,12 @@ func (c *HTTPClient) handleSSELine(
 			logging.Warn("sse_write_failed", "subsystem", "transport", "escrow", c.escrowID, "event", event, "error", err)
 		}
 	}
-	if !strings.HasPrefix(line, "data: ") {
+	data, isData := completionapi.CutDataPayload(line)
+	if !isData {
 		received.Add(line)
 		if line != "" && !strings.HasPrefix(line, ":") && !streamLogs.unexpectedLine {
 			switch {
 			case strings.HasPrefix(line, "event:"), strings.HasPrefix(line, "id:"), strings.HasPrefix(line, "retry:"):
-			case strings.HasPrefix(line, "data:"):
-				streamLogs.unexpectedLine = true
-				lineLen, lineHex := sseLineBytesForLog(line)
-				logging.Warn("sse_data_line_missing_space", "subsystem", "transport", "escrow", c.escrowID, "line_prefix", truncate(line, 120), "line_len", lineLen, "line_hex", lineHex)
 			default:
 				streamLogs.unexpectedLine = true
 				lineLen, lineHex := sseLineBytesForLog(line)
@@ -881,9 +877,8 @@ func (c *HTTPClient) handleSSELine(
 		}
 		return nil
 	}
-	data := strings.TrimPrefix(line, "data: ")
 	// Exact [DONE] only — shared with sseclass / ReceivedResponseHasher.
-	if sseclass.IsExactDonePayload([]byte(data)) {
+	if completionapi.IsExactDonePayload(data) {
 		*sawTerminator = true
 		if sawDone != nil {
 			*sawDone = true

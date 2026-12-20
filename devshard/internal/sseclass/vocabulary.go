@@ -12,9 +12,10 @@ const (
 	Finish
 )
 
-// DataPrefix is the "data: " prefix FoldLine requires; the other strings are the tokens and JSON spellings Classify matches.
+// DataPrefix is the "data: " form this stack writes; Classify accepts a data line with or without one space after the colon.
 var (
 	DataPrefix = []byte("data: ")
+	dataField  = []byte("data:")
 
 	doneToken         = []byte("[DONE]")
 	devshardPrefix    = []byte("devshard_")

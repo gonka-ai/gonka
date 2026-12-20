@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
-	"strings"
 )
 
 const doneLine = DataPrefix + "[DONE]"
@@ -67,11 +66,12 @@ func (hasher *ReceivedResponseHasher) Add(line string) {
 	if line == "" {
 		return
 	}
+	payload, isData := CutDataPayload(line)
 	if hasher.envelope.lineCount == 0 {
-		hasher.isBareBody = strings.HasPrefix(line, DataPrefix) && line != doneLine
-		hasher.firstBody = strings.TrimPrefix(line, DataPrefix)
+		hasher.isBareBody = isData && !IsExactDonePayload(payload)
+		hasher.firstBody = payload
 	}
-	if line == doneLine {
+	if isData && IsExactDonePayload(payload) {
 		hasher.isComplete = true
 	} else {
 		hasher.bodyLineCount++

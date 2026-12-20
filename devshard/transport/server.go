@@ -569,7 +569,7 @@ func ReplaySSEBodyForRequest(w http.ResponseWriter, body []byte, stripLogprobs b
 			if line == "" {
 				continue
 			}
-			if line == completionapi.DataPrefix+"[DONE]" {
+			if payload, isData := completionapi.CutDataPayload(line); isData && completionapi.IsExactDonePayload(payload) {
 				done = true
 			}
 			if _, err := fmt.Fprintf(w, "%s\n\n", line); err != nil {
@@ -625,7 +625,7 @@ func sanitizeSSELine(line string) string {
 	if !strings.ContainsAny(line, "\r\n") {
 		return line
 	}
-	if rest, ok := strings.CutPrefix(line, completionapi.DataPrefix); ok {
+	if rest, ok := completionapi.CutDataPayload(line); ok {
 		var compact bytes.Buffer
 		if err := stdjson.Compact(&compact, []byte(rest)); err == nil {
 			return completionapi.DataPrefix + compact.String()

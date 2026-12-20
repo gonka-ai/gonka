@@ -27,7 +27,6 @@ var (
 	sseEventSeparator     = []byte("\n\n")
 	sseEventSeparatorCRLF = []byte("\r\n\r\n")
 	sseDataPrefix         = []byte("data: ")
-	sseDoneMarker         = []byte("[DONE]")
 
 	SSEDoneEvent = []byte("data: [DONE]\n\n")
 
@@ -113,7 +112,6 @@ func (r *StreamRewriter) LastOutputMayCarryUpstreamError() bool {
 	return r.lastOutputMayCarryError
 }
 
-// rewriteEvent returns the event as the client must read it, forwarding only what the decoded payload allows. See README.md, "Rewriting an event".
 func rewriteEvent(event []byte, intent LogprobIntent, keepUsage bool, promptTokens uint64) (rewritten []byte, malformed, provenErrorFree bool) {
 	dataLines, payload, held := eventPayload(event)
 	if !held {
@@ -145,8 +143,7 @@ func stripWithoutDecoding(payload []byte, intent LogprobIntent, keepUsage bool) 
 }
 
 func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent LogprobIntent, keepUsage bool, promptTokens uint64) (rewritten []byte, malformed bool) {
-	// Exact [DONE] is the stream terminator, not a chat event.
-	if bytes.Equal(payload, sseDoneMarker) {
+	if dataLines == 1 && sseclass.IsExactDonePayload(payload) {
 		return event, false
 	}
 	decoded, changed, outcome := decodePayload(payload)
@@ -154,11 +151,8 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	case decodeShapeExceeded:
 		return nil, true
 	case decodeMalformed:
-		// Junk and a broken object alike. A client cannot read either, so neither is forwarded.
 		return nil, true
 	}
-	// Top-level NaN/Infinity rewrites to null. That null is not a chat event.
-	// A non-finite number inside a value that decoded to something else is rewritten below.
 	if changed && decoded == nil && !sseclass.OpensAsJSONObject(payload) {
 		return nil, true
 	}
@@ -244,13 +238,11 @@ func colonAfter(payload []byte, closing int) (int, bool) {
 	return len(payload) - len(rest), true
 }
 
-// chunkHousekeepingFields are what the final usage event carries besides its usage.
 var chunkHousekeepingFields = map[string]bool{
 	"id": true, "object": true, "created": true, "model": true, "system_fingerprint": true,
 	"service_tier": true, "choices": true,
 }
 
-// onlyHousekeepingLeft: testing for empty choices instead would delete a host's error event, which carries none either.
 func onlyHousekeepingLeft(decoded map[string]any) bool {
 	for field := range decoded {
 		if !chunkHousekeepingFields[field] {
@@ -261,7 +253,6 @@ func onlyHousekeepingLeft(decoded map[string]any) bool {
 	return len(choices) == 0
 }
 
-// dropUsage deletes a usage the client never asked for from what the strip decoded, emptied for an event left with none.
 func dropUsage(decoded any) (dropped, emptied bool) {
 	event, isObject := decoded.(map[string]any)
 	if !isObject {

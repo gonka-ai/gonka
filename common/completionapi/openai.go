@@ -3,6 +3,8 @@ package completionapi
 import (
 	"encoding/json"
 	"sort"
+
+	"common/ssedata"
 )
 
 type Response struct {
@@ -141,7 +143,24 @@ func (u *Usage) IsEmpty() bool {
 	return u.PromptTokens == 0 && u.CompletionTokens == 0
 }
 
-const DataPrefix = "data: "
+const (
+	DataPrefix = "data: "
+)
+
+// CutDataPayload returns the payload of a data line after data: and one optional leading space.
+func CutDataPayload(line string) (string, bool) {
+	return ssedata.CutDataPayload(line)
+}
+
+// IsExactDonePayload reports payload == "[DONE]" with no surrounding trim.
+func IsExactDonePayload(payload string) bool {
+	return ssedata.IsExactDonePayloadString(payload)
+}
+
+// TrimJSONSpace strips leading and trailing JSON whitespace (SP / HT / LF / CR).
+func TrimJSONSpace(payload string) string {
+	return ssedata.TrimJSONSpaceString(payload)
+}
 
 type SerializedStreamedResponse struct {
 	Events []string `json:"events"`

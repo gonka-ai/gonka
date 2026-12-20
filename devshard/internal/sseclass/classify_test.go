@@ -92,6 +92,31 @@ func TestClassifyDifferentialRows(t *testing.T) {
 			ev:   "data:  {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
 			kind: Content,
 		},
+		{
+			name: "content without a space after data is Content",
+			ev:   "data:{\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+			kind: Content,
+		},
+		{
+			name: "DONE without a space after data is Terminal",
+			ev:   "data:[DONE]\n\n",
+			kind: Terminal,
+		},
+		{
+			name: "receipt without a space after data is Protocol",
+			ev:   "data:{\"devshard_receipt\":{}}\n\n",
+			kind: Protocol,
+		},
+		{
+			name: "error without a space after data is Terminal",
+			ev:   "data:{\"error\":{\"message\":\"boom\"}}\n\n",
+			kind: Terminal,
+		},
+		{
+			name: "database field is not a data line",
+			ev:   "database:{\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+			kind: Ignore,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -189,6 +214,71 @@ func TestClassifyHybridErrorPayloadsAndEmptyToolCalls(t *testing.T) {
 	real := []byte(`data: {"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}` + "\n\n")
 	if !ContentToken(real) {
 		t.Fatal("real tool_calls must be c_i=1")
+	}
+}
+
+// Test flow:
+//  1. Cut payloads from data lines with a space, without a space, with two spaces, with an empty payload, and from a line that is not a data field.
+//  2. Assert the cut strips one optional space and rejects a line that does not start with data:.
+func TestCutDataPayloadStripsOneOptionalSpace(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		line    string
+		payload string
+		ok      bool
+	}{
+		{name: "space", line: `data: {"ok":true}`, payload: `{"ok":true}`, ok: true},
+		{name: "no space", line: `data:{"ok":true}`, payload: `{"ok":true}`, ok: true},
+		{name: "two spaces", line: `data:  {"ok":true}`, payload: ` {"ok":true}`, ok: true},
+		{name: "empty with space", line: `data: `, payload: ``, ok: true},
+		{name: "empty without space", line: `data:`, payload: ``, ok: true},
+		{name: "done without space", line: `data:[DONE]`, payload: `[DONE]`, ok: true},
+		{name: "other field", line: `event: message`, ok: false},
+		{name: "database", line: `database: x`, ok: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := CutDataPayload([]byte(testCase.line))
+			if ok != testCase.ok {
+				t.Fatalf("CutDataPayload(%q) ok=%v, want %v", testCase.line, ok, testCase.ok)
+			}
+			if ok && string(got) != testCase.payload {
+				t.Fatalf("CutDataPayload(%q) = %q, want %q", testCase.line, got, testCase.payload)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Classify a missing-space content line, a missing-space empty tool_calls line, a missing-space real tool call, and a hybrid error with content.
+//  2. Assert content and the real tool call count, and the empty tool calls and the hybrid do not.
+//  3. Classify ten missing-space content lines packed into one finished event.
+//  4. Assert that event is still one content token.
+func TestClassifyAcceptsDataLinesWithoutASpace(t *testing.T) {
+	t.Parallel()
+	if !ContentToken([]byte(`data:{"choices":[{"delta":{"content":"a"}}]}` + "\n\n")) {
+		t.Fatal("missing-space content must count")
+	}
+	if ContentToken([]byte(`data:{"choices":[{"delta":{"tool_calls":[]}}]}` + "\n\n")) {
+		t.Fatal("missing-space empty tool_calls must not count")
+	}
+	if !ContentToken([]byte(`data:{"choices":[{"delta":{"tool_calls":[{"id":"1"}]}}]}` + "\n\n")) {
+		t.Fatal("missing-space real tool_calls must count")
+	}
+	hybrid := []byte(`data:{"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n")
+	if Classify(hybrid).Kind != Terminal || ContentToken(hybrid) {
+		t.Fatal("missing-space hybrid must be Terminal")
+	}
+	line := `data:{"choices":[{"delta":{"content":"a"}}]}` + "\n"
+	packed := ""
+	for range 10 {
+		packed += line
+	}
+	packed += "\n"
+	if !ContentToken([]byte(packed)) {
+		t.Fatal("packed missing-space content must still count once")
 	}
 }
 

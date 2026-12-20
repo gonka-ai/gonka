@@ -240,7 +240,7 @@ func TestAContentObjectAfterJSONWhitespaceStaysReadable(t *testing.T) {
 // Test flow:
 //  1. Scan data: not-json, data: NaN, and a broken { object, each as its own finished event.
 //  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
-//  3. Assert a real content event, [DONE], and a role-only delta do not set UnreadablePayloads.
+//  3. Assert a real content event, exact [DONE] with and without a space, and a role-only delta do not set UnreadablePayloads.
 func TestUnreadableDataDoesNotCrown(t *testing.T) {
 	t.Parallel()
 	cases := []string{
@@ -261,6 +261,7 @@ func TestUnreadableDataDoesNotCrown(t *testing.T) {
 	readable := []string{
 		`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n",
 		"data: [DONE]\n\n",
+		"data:[DONE]\n\n",
 		`data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n",
 	}
 	for _, body := range readable {
@@ -274,7 +275,9 @@ func TestUnreadableDataDoesNotCrown(t *testing.T) {
 //  1. Scan ten content data lines packed into one finished event.
 //  2. Assert the event counts one content event and still crowns.
 //  3. Scan a content line written as data: with no space after the colon.
-//  4. Assert that line counts no content event.
+//  4. Assert that line counts one content event and can crown.
+//  5. Scan a missing-space payload that is not a JSON object.
+//  6. Assert UnreadablePayloads is 1 and the host does not crown.
 func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 	t.Parallel()
 	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")
@@ -291,8 +294,37 @@ func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 		t.Fatal("packed real content must still crown once")
 	}
 	missing := []byte(`data:{"choices":[{"delta":{"content":"x"}}]}` + "\n\n")
-	if scanChunk(missing, false).ContentEvents != 0 {
-		t.Fatal("missing-space data: must not count")
+	missingScan := scanChunk(missing, false)
+	if missingScan.ContentEvents != 1 {
+		t.Fatal("missing-space data: must count")
+	}
+	if !classifyChunk(missing, false).crownsWinner() {
+		t.Fatal("missing-space content must crown")
+	}
+	unreadable := []byte("data:not-json\n\n")
+	unreadableScan := scanChunk(unreadable, false)
+	if unreadableScan.UnreadablePayloads != 1 || unreadableScan.ContentEvents != 0 {
+		t.Fatalf("missing-space junk unreadable=%d events=%d, want 1 and 0", unreadableScan.UnreadablePayloads, unreadableScan.ContentEvents)
+	}
+	if classifyChunk(unreadable, false).crownsWinner() {
+		t.Fatal("missing-space junk must not crown")
+	}
+}
+
+// Test flow:
+//  1. Scan a padded [DONE] marker, a tab-padded marker, and a form-feed-padded marker, each as its own finished event.
+//  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
+func TestPaddedDoneIsUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{"data:  [DONE]\n\n", "data:\t[DONE]\n\n", "data: \f[DONE]\n\n"} {
+		scan := scanChunk([]byte(body), false)
+		if scan.ContentSource != "" || scan.ContentEvents != 0 || scan.UnreadablePayloads != 1 {
+			t.Errorf("%q content=%q events=%d unreadable=%d, want no crown and one unreadable payload",
+				body, scan.ContentSource, scan.ContentEvents, scan.UnreadablePayloads)
+		}
+		if classifyChunk([]byte(body), false).crownsWinner() {
+			t.Errorf("%q crowned", body)
+		}
 	}
 }
 

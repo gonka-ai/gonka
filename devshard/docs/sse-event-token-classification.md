@@ -1,7 +1,7 @@
 # SSE event → content-token classification
 
 **Status:** normative for chat-frame attestation **and** gateway race crowning / `outputWindow` content events.  
-**Code:** [`internal/sseclass`](../internal/sseclass) (single `c_i` implementation). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
+**Code:** [`internal/sseclass`](../internal/sseclass) (single `c_i` implementation). The `data:` cut and exact `[DONE]` check live in [`common/ssedata`](../../common/ssedata). Race uses the same predicates (`JSONArrayHasElements`, error vs content) in `engine/classify.go`.  
 **Blank-line framing:** [`internal/sseframe`](../internal/sseframe) (`\n\n` / `\r\n\r\n` only).  
 **Security:** one shared grammar for what hosts sign. Hybrid error+choices, packed `data:` lines, empty `tool_calls`, and a payload that is not a decodable JSON object are not content tokens.
 
@@ -9,7 +9,7 @@ Honest executors, gateways, and challengers must agree on `c_i` for each finishe
 
 ## One finished event
 
-An event is the bytes from the previous blank line through the next shared terminator (`sseframe.IndexEventEnd`). Classification runs on the event’s `data: ` lines (prefix `data: ` with a space). Other SSE fields (`:`, `event:`, …) do not change `c_i`.
+An event is the bytes from the previous blank line through the next shared terminator (`sseframe.IndexEventEnd`). Classification runs on the event’s `data:` lines. One optional space after the colon is stripped; a second space stays in the payload. Other SSE fields (`:`, `event:`, …) do not change `c_i`.
 
 **Cap.** One finished event is at most **one** content token: `c_i ∈ {0,1}` and engine `ContentEvents` increments by at most **1** for that event, even if several `data:` lines sit inside the same `\n\n`. Packed lines must not clear the 10 tok/min floor by themselves.
 
@@ -44,9 +44,9 @@ A **later** finished event that is only an error does not rewrite an earlier con
 
 **Multi-line events.** Content **wins** over a later `[DONE]` in the same event. A later `data: [DONE]` does **not** stop scanning remaining `data:` lines for content. Flags `Done` / `Failed` may still be set. A later `data:` that is only an error object, with no content line, stays Terminal.
 
-**Whitespace.** `[DONE]` is an **exact** match after `data: ` (same as live `handleSSELine` and `ReceivedResponseHasher`). Line terminators are LF or CRLF: a trailing `\r` before `\n` is part of the terminator, not the payload. Only SP/HT/LF/CR are stripped before requiring `{` for JSON. `sseclass.OpensAsJSONObject` is that check; the race `UnreadablePayloads` scan and the client rewriter call it too. Form-feed / NBSP-padded “`[DONE]`” is **not** terminal.
+**Whitespace.** `[DONE]` is an **exact** match after `data:` and one optional space (same as live `handleSSELine`, `ReceivedResponseHasher`, `HasSSEDone`, and `IsDoneLine`). `data:[DONE]` and `data: [DONE]` are terminal. `data:  [DONE]` is not. Line terminators are LF or CRLF: a trailing `\r` before `\n` is part of the terminator, not the payload. Only SP/HT/LF/CR are stripped before requiring `{` for JSON. `sseclass.OpensAsJSONObject` is that check; the race `UnreadablePayloads` scan and the client rewriter call it too. Form-feed / NBSP-padded “`[DONE]`” is **not** terminal.
 
-**Live forward.** After an exact `data: [DONE]` event has been observed, further inference `data:` lines are **not** forwarded to the client. Protocol envelopes (`devshard_receipt` / `devshard_meta`, including the mempool tail after `[DONE]`) are still drained and applied.
+**Live forward.** After an exact `[DONE]` payload has been observed, further inference `data:` lines are **not** forwarded to the client. Protocol envelopes (`devshard_receipt` / `devshard_meta`, including the mempool tail after `[DONE]`) are still drained and applied.
 
 ## Race vs attestation
 
@@ -101,7 +101,7 @@ A line of any length on those paths is classified from its full bytes, in `flush
 | `ChatFrameVerifier` / `ContentTokens` / evidence | live recount + `CountMismatch` |
 | `HTTPClient.handleSSELine` | exact `[DONE]`; stop forward after done |
 | Gateway engine | skip error payloads in `scanChunk` (`DecodeUpstreamError` follows `sseclass.PayloadIsError`); count undecodable data payloads without crowning; `FinishReason` as `json.RawMessage`; `JSONArrayHasElements` from `sseclass` |
-| `filters/sse.go` | `"data: "` prefix; `DropUpstreamErrorEvents` agrees with Terminal |
+| `filters/sse.go` | `data:` prefix with one optional space; skip only an exact `[DONE]` with no further trim; `DropUpstreamErrorEvents` agrees with Terminal |
 
 ## Tests
 

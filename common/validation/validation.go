@@ -175,7 +175,7 @@ var (
 func replayDataLines(body []byte) ([]string, bool) {
 	var lines []string
 	for _, raw := range strings.Split(string(body), "\n") {
-		line := strings.TrimSpace(raw)
+		line := strings.TrimRight(raw, "\r")
 		switch {
 		case line == "", strings.HasPrefix(line, ":"):
 			continue
@@ -193,7 +193,11 @@ func replayDataLines(body []byte) ([]string, bool) {
 }
 
 func replayDataPayload(line string) string {
-	return strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	payload, isData := completionapi.CutDataPayload(line)
+	if !isData {
+		return ""
+	}
+	return payload
 }
 
 func replayStreamErrorStatus(code json.RawMessage) int {
@@ -256,7 +260,7 @@ func NormalizeReplayStream(statusCode int, body []byte) (int, []byte, error) {
 		}
 		return 0, nil, fmt.Errorf("%w: %s", errReplayStreamFailed, payload)
 	}
-	if replayDataPayload(lines[len(lines)-1]) != "[DONE]" {
+	if !completionapi.IsExactDonePayload(replayDataPayload(lines[len(lines)-1])) {
 		return 0, nil, errReplayStreamIncomplete
 	}
 	if _, err := parseReplayResponse(body); err != nil {

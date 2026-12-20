@@ -2943,9 +2943,10 @@ func TestChatFrame_RejectsSumUint64Overflow(t *testing.T) {
 }
 
 // Test flow:
-//  1. Sign and verify events whose data prefix has no space, and events that smuggle a second payload in the envelope.
-//  2. Assert those lines are not content tokens and a claimed content count mismatches.
-func TestChatFrameVerifier_RejectsDataMissingSpaceAndEnvelopeSmuggling(t *testing.T) {
+//  1. Sign and verify events whose data prefix has no space, then a missing-space [DONE] with no finish, and events that smuggle a second payload in the envelope.
+//  2. Assert the missing-space content lines are content tokens, the claimed count matches, the client receives those events, and missing-space [DONE] is terminal.
+//  3. Assert envelope smuggling is still not a content token.
+func TestChatFrameVerifier_AcceptsDataMissingSpaceAndRejectsEnvelopeSmuggling(t *testing.T) {
 	t.Run("missing space after data prefix", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
 		events := []string{
@@ -2972,23 +2973,36 @@ func TestChatFrameVerifier_RejectsDataMissingSpaceAndEnvelopeSmuggling(t *testin
 		require.NoError(t, err)
 		v.Close()
 
-		require.Equal(t, "data: [DONE]\n\n", forwarded.String())
+		require.Contains(t, forwarded.String(), `data:{"choices":[{"delta":{"content":"hidden1"}}]}`)
+		require.Contains(t, forwarded.String(), `data:{"choices":[{"delta":{"content":"hidden2"}}]}`)
+		require.Contains(t, forwarded.String(), "data: [DONE]")
 		check := v.Check()
 		require.Empty(t, check.Invalid)
 		require.Equal(t, uint64(1), check.Signed)
-		require.True(t, check.TokenCountMismatch)
+		require.False(t, check.TokenCountMismatch)
 		require.Equal(t, uint64(2), check.TokenCount)
-		require.Zero(t, check.ContentTokens)
-		require.Zero(t, ContentTokens([]byte(body.String())))
+		require.Equal(t, uint64(2), check.ContentTokens)
+		require.Equal(t, 2, ContentTokens([]byte(body.String())))
 
-		// data:[DONE] without space must not be treated as [DONE] or trigger DoneWithoutFinish.
 		rawDoneNoSpace := []byte("data:[DONE]\n\n")
 		vDone := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(string) bool { return true })
 		vDone.Write(rawDoneNoSpace)
 		vDone.NoteEvent(rawDoneNoSpace)
 		vDone.Close()
-		require.False(t, vDone.Check().DoneWithoutFinish)
-		require.Equal(t, sseIgnore, classifySSE(rawDoneNoSpace))
+		require.True(t, vDone.Check().DoneWithoutFinish)
+		require.Equal(t, sseTerminal, classifySSE(rawDoneNoSpace))
+	})
+
+	t.Run("missing space done stops later content", func(t *testing.T) {
+		body := `data:{"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" +
+			"data:[DONE]\n\n" +
+			`data:{"choices":[{"delta":{"content":"late"}}]}` + "\n\n"
+		var forwarded bytes.Buffer
+		_, err := (&HTTPClient{}).parseSSEResponse(context.Background(), 1, strings.NewReader(body), &forwarded, nil)
+		require.NoError(t, err)
+		require.Contains(t, forwarded.String(), `data:{"choices":[{"delta":{"content":"hi"}}]}`)
+		require.Contains(t, forwarded.String(), "data:[DONE]")
+		require.NotContains(t, forwarded.String(), "late")
 	})
 
 	t.Run("protocol envelope smuggling", func(t *testing.T) {

@@ -47,6 +47,12 @@ func TestStreamLineMatchesFoldLine(t *testing.T) {
 		`data: `,
 		`data:    `,
 		`data:`,
+		`data:{"choices":[{"delta":{"content":"a"}}]}`,
+		`data:[DONE]`,
+		`data:{"devshard_receipt":{}}`,
+		`data:{"error":{"message":"x"}}`,
+		`data:{"choices":[{"delta":{"tool_calls":[]}}]}`,
+		`database:{"choices":[{"delta":{"content":"a"}}]}`,
 	}
 	for _, line := range lines {
 		for _, n := range []int{1, 3, len(line)} {

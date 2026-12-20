@@ -35,8 +35,8 @@ func (c *countingLogger) count(msg string) int {
 }
 
 // Test flow:
-//  1. Parse a thousand repeats of a data line with no space, a non-object receipt, an empty receipt object, and a non-object meta line.
-//  2. Assert each of sse_data_line_missing_space, sse_devshard_receipt, sse_receipt_unmarshal_failed, and sse_meta_unmarshal_failed is logged once.
+//  1. Parse a thousand repeats of an unexpected line, a non-object receipt, an empty receipt object, and a non-object meta line.
+//  2. Assert each of sse_unexpected_line, sse_devshard_receipt, sse_receipt_unmarshal_failed, and sse_meta_unmarshal_failed is logged once.
 func TestParseSSEResponseLogsEachFloodOnce(t *testing.T) {
 	logger := &countingLogger{}
 	logging.SetLogger(logger)
@@ -44,7 +44,7 @@ func TestParseSSEResponseLogsEachFloodOnce(t *testing.T) {
 
 	var body strings.Builder
 	for range 1000 {
-		body.WriteString("data:x\n")
+		body.WriteString("not-sse\n")
 		body.WriteString("data: {\"devshard_receipt\":1}\n")
 		body.WriteString("data: {\"devshard_receipt\":{}}\n")
 		body.WriteString("data: {\"devshard_meta\":1}\n")
@@ -53,7 +53,7 @@ func TestParseSSEResponseLogsEachFloodOnce(t *testing.T) {
 	_, _ = client.parseSSEResponse(context.Background(), 1, strings.NewReader(body.String()), nil, nil)
 
 	for _, msg := range []string{
-		"sse_data_line_missing_space",
+		"sse_unexpected_line",
 		"sse_devshard_receipt",
 		"sse_receipt_unmarshal_failed",
 		"sse_meta_unmarshal_failed",

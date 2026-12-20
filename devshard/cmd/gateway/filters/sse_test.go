@@ -1,6 +1,9 @@
 package filters
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // Test flow:
 //  1. Ask whether a buffer of two finished events ends, and whether one that stops mid-event does.
@@ -76,6 +79,7 @@ func TestDropUpstreamErrorEventsKeepsOnlyTheEventsWithoutAnError(t *testing.T) {
 		{name: "an error split across two data lines", events: contentEvent + "data: {\"error\":\ndata: {\"message\":\"revoked\",\"code\":401}}\n\n", want: contentEvent, wantDropped: true, wantMessage: "revoked"},
 		{name: "an empty error object", events: `data: {"error":{}}` + "\n\n" + contentEvent, want: contentEvent, wantDropped: true},
 		{name: "two errors", events: `data: {"error":"first"}` + "\n\n" + contentEvent + `data: {"error":"second"}` + "\n\n", want: contentEvent, wantDropped: true, wantMessage: "first"},
+		{name: "an error without a space after data", events: contentEvent + `data:{"error":{"message":"revoked","code":401}}` + "\n\ndata: [DONE]\n\n", want: contentEvent + "data: [DONE]\n\n", wantDropped: true, wantMessage: "revoked"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -88,9 +92,9 @@ func TestDropUpstreamErrorEventsKeepsOnlyTheEventsWithoutAnError(t *testing.T) {
 }
 
 // Test flow:
-//  1. Define a table of streamed buffers: no terminator, the terminator last, the terminator alone, the terminator first with content after it, and the terminator framed with CRLF.
+//  1. Define a table of streamed buffers: no terminator, the terminator last, the terminator without a space, the terminator alone, a padded marker, the terminator first with content after it, the terminator framed with CRLF, and content packed with the terminator in one event.
 //  2. Trim the terminator from each buffer.
-//  3. Assert every `[DONE]` event is gone, every other event is kept in order, and a buffer with no terminator comes back unchanged.
+//  3. Assert every terminator-only exact `[DONE]` event is gone, a padded marker stays, a packed content event stays, every other event is kept in order, and a buffer with no terminator comes back unchanged.
 func TestTrimSSEDoneDropsEveryTerminatorAndKeepsTheRest(t *testing.T) {
 	const contentEvent = `data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n"
 	testCases := []struct {
@@ -100,9 +104,12 @@ func TestTrimSSEDoneDropsEveryTerminatorAndKeepsTheRest(t *testing.T) {
 	}{
 		{name: "no terminator", events: contentEvent, want: contentEvent},
 		{name: "the terminator last", events: contentEvent + "data: [DONE]\n\n", want: `data: {"choices":[{"delta":{"content":"hi"}}]}`},
+		{name: "the terminator without a space", events: contentEvent + "data:[DONE]\n\n", want: `data: {"choices":[{"delta":{"content":"hi"}}]}`},
 		{name: "the terminator alone", events: "data: [DONE]\n\n", want: ""},
+		{name: "a padded marker is not the terminator", events: contentEvent + "data:  [DONE]\n\n", want: contentEvent + "data:  [DONE]\n\n"},
 		{name: "the terminator first with content after it", events: "data: [DONE]\n\n" + contentEvent, want: `data: {"choices":[{"delta":{"content":"hi"}}]}`},
 		{name: "the terminator framed with CRLF", events: contentEvent + "data: [DONE]\r\n\r\n" + contentEvent, want: contentEvent + `data: {"choices":[{"delta":{"content":"hi"}}]}`},
+		{name: "content packed with the terminator", events: `data: {"choices":[{"delta":{"content":"hi"}}]}` + "\ndata: [DONE]\n\n", want: `data: {"choices":[{"delta":{"content":"hi"}}]}` + "\ndata: [DONE]"},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -183,5 +190,34 @@ func assertClearedOutputCarriesNoError(t *testing.T, rewriter *StreamRewriter, o
 	}
 	if _, failure, dropped := DropUpstreamErrorEvents(output); dropped {
 		t.Fatalf("the rewriter cleared %q, which carries the upstream error %+v", output, failure)
+	}
+}
+
+// Test flow:
+//  1. Visit the data payloads of an exact terminator, a missing-space terminator, a padded marker, a tab-padded marker, and a content line.
+//  2. Assert only the exact terminators are skipped, and every other payload is visited as cut.
+func TestEachSSEDataPayloadVisitsAPaddedMarker(t *testing.T) {
+	testCases := []struct {
+		name   string
+		events string
+		want   []string
+	}{
+		{name: "the terminator", events: "data: [DONE]\n\n"},
+		{name: "the terminator without a space", events: "data:[DONE]\n\n"},
+		{name: "two spaces before the marker", events: "data:  [DONE]\n\n", want: []string{" [DONE]"}},
+		{name: "a tab before the marker", events: "data:\t[DONE]\n\n", want: []string{"\t[DONE]"}},
+		{name: "a content line", events: "data: {\"id\":\"x\"}\n\n", want: []string{`{"id":"x"}`}},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var visited []string
+			EachSSEDataPayload([]byte(testCase.events), func(payload []byte) bool {
+				visited = append(visited, string(payload))
+				return false
+			})
+			if !slices.Equal(visited, testCase.want) {
+				t.Fatalf("EachSSEDataPayload(%q) visited %q, want %q", testCase.events, visited, testCase.want)
+			}
+		})
 	}
 }

@@ -12,8 +12,7 @@ import (
 	"devshard/internal/sseclass"
 )
 
-// finishReasonStop lets generated tokens stand in for content.
-// A log line keeps at most maxLoggedFinishReason bytes of a peer finish reason.
+// finishReasonStop stands in for content on an empty-answer route; LoggedFinishReason keeps at most maxLoggedFinishReason bytes. See README.md, "Classification and reassembly".
 const (
 	finishReasonStop      = "stop"
 	maxLoggedFinishReason = 64
@@ -36,23 +35,14 @@ func (e sseError) present() bool { return e.Source != "" }
 
 type chunkSignal struct {
 	chunkScan
-	Error sseError
 }
 
-// crownsWinner admits content and nothing else. Hybrid error+choices payloads
-// never set ContentSource. A later error event in the same write does not
-// un-crown earlier content in that write. See race.md and sse-event-token-classification.md.
 func (s chunkSignal) crownsWinner() bool { return s.ContentSource != "" }
 
 func classifyChunk(events []byte, emptyAnswerCountsTokens bool) chunkSignal {
-	signal := chunkSignal{chunkScan: scanChunk(events, emptyAnswerCountsTokens)}
-	if failure, ok := errorPayload(events); ok {
-		signal.Error = failure
-	}
-	return signal
+	return chunkSignal{chunkScan: scanChunk(events, emptyAnswerCountsTokens)}
 }
 
-// chunkScan is what one pass over a chunk answers.
 type chunkScan struct {
 	ContentSource         string
 	UsageCompletionTokens int64
@@ -61,20 +51,16 @@ type chunkScan struct {
 	LogprobsDecoded       bool
 	FinishReason          string
 	ContentEvents         int
-	// UnreadablePayloads counts data: payloads this pass could not read.
-	// Attestation scores each as 0 as well. The race does not crown them
-	// and does not credit them toward throughput.
-	UnreadablePayloads int
+	UnreadablePayloads    int
+	Error                 sseError
 }
 
-// streamedEvent is every field one pass over an event reads, in the one shape the decoder is asked for.
 type streamedEvent struct {
 	Choices []streamedChoice `json:"choices"`
 	Usage   *streamedUsage   `json:"usage"`
 }
 
 type streamedChoice struct {
-	// RawMessage so a non-string finish_reason does not fail the whole event.
 	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
 	Message      renderedParts    `json:"message"`
@@ -95,7 +81,6 @@ type streamedUsage struct {
 	PromptTokens     int64 `json:"prompt_tokens"`
 }
 
-// looseEvent is the same event with the parts a host can type against the schema left raw, so a wrong type in one of them costs that answer alone rather than every answer the event carries.
 type looseEvent struct {
 	Choices []struct {
 		FinishReason json.RawMessage `json:"finish_reason"`
@@ -106,7 +91,6 @@ type looseEvent struct {
 	Usage json.RawMessage `json:"usage"`
 }
 
-// tighten decodes each raw part on its own and drops the ones that do not fit their shape.
 func (loose looseEvent) tighten() streamedEvent {
 	event := streamedEvent{Choices: make([]streamedChoice, 0, len(loose.Choices))}
 	var usage streamedUsage
@@ -123,13 +107,11 @@ func (loose looseEvent) tighten() streamedEvent {
 	return event
 }
 
-// decodeEvent reads an event, falling back to the shapes that tolerate what a host got wrong: barewords for a non-finite number, then raw parts for a field typed against the schema.
 func decodeEvent(payload []byte) (streamedEvent, bool) {
 	var event streamedEvent
 	if strictjson.Unmarshal(payload, &event) == nil {
 		return event, true
 	}
-	// A host writes NaN/Infinity as barewords; without this its content and usage read as absent.
 	if normalized, replaced := sseclass.ReplaceNonFiniteNumbers(payload); replaced {
 		payload = normalized
 		event = streamedEvent{}
@@ -144,7 +126,6 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 	return loose.tighten(), true
 }
 
-// scanChunk decodes each finished SSE event once. ContentEvents follows sseclass.ContentToken, so a protocol envelope and a payload that is not a JSON object stay at 0. An upstream error does not crown. A data payload that is not a JSON object, or an object that does not unmarshal, is counted in UnreadablePayloads.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan
 	filters.ForEachSSEEvent(events, func(event []byte) bool {
@@ -153,7 +134,10 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			scan.ContentEvents++
 		}
 		filters.EachSSEDataPayload(event, func(payload []byte) bool {
-			if _, isErr := filters.DecodeUpstreamError(payload); isErr {
+			if failure, isErr := sseErrorFromPayload(payload); isErr {
+				if !scan.Error.present() {
+					scan.Error = failure
+				}
 				return false
 			}
 			if !sseclass.OpensAsJSONObject(payload) {
@@ -199,7 +183,6 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	return scan
 }
 
-// choiceSource names the field that carried something renderable, empty when the choice rendered nothing.
 func choiceSource(delta, message renderedParts, finishReason string, stopStandsInForContent bool) string {
 	if source, ok := delta.source(deltaLabels); ok {
 		return source
@@ -232,7 +215,6 @@ func LoggedFinishReason(reason string) string {
 	return strings.ToValidUTF8(reason, "")
 }
 
-// namesDecodedTokens reports whether one choice's logprobs name any token by its decoded text instead of its id.
 func (l streamedLogprobs) namesDecodedTokens() bool {
 	for _, entry := range l.Content {
 		if !isTokenID(entry.Token) {
@@ -259,7 +241,6 @@ type renderedParts struct {
 	ToolCalls        json.RawMessage `json:"tool_calls"`
 }
 
-// sourceLabels are one shape's four labels, resolved at compile time rather than built per chunk.
 type sourceLabels struct {
 	content          string
 	reasoning        string
@@ -281,28 +262,27 @@ func (p renderedParts) source(labels sourceLabels) (string, bool) {
 	return "", false
 }
 
-// errorPayload extracts the first OpenAI-compatible error, deliberately without a byte-wise pre-filter. See README, "Classification and reassembly".
+func sseErrorFromPayload(payload []byte) (sseError, bool) {
+	upstream, ok := filters.DecodeUpstreamError(payload)
+	if !ok {
+		return sseError{}, false
+	}
+	source := "error"
+	if upstream.Type != "" {
+		source = "error." + upstream.Type
+	}
+	return sseError{
+		Source:  source,
+		Code:    upstream.Code,
+		Type:    upstream.Type,
+		Message: upstream.Message,
+		Payload: string(payload),
+	}, true
+}
+
 func errorPayload(events []byte) (sseError, bool) {
-	var found sseError
-	filters.EachSSEDataPayload(events, func(payload []byte) bool {
-		upstream, ok := filters.DecodeUpstreamError(payload)
-		if !ok {
-			return false
-		}
-		source := "error"
-		if upstream.Type != "" {
-			source = "error." + upstream.Type
-		}
-		found = sseError{
-			Source:  source,
-			Code:    upstream.Code,
-			Type:    upstream.Type,
-			Message: upstream.Message,
-			Payload: string(payload),
-		}
-		return true
-	})
-	return found, found.present()
+	failure := scanChunk(events, false).Error
+	return failure, failure.present()
 }
 
 func jsonArrayHasElements(raw json.RawMessage) bool {

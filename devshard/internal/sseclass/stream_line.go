@@ -15,13 +15,14 @@ const (
 	streamDoneLine      = "data: [DONE]"
 	streamObjectStart   = "data: {"
 
-	lineStatePrefix     lineState = 0
-	lineStatePayload    lineState = 1
-	lineStateDone       lineState = 2
-	lineStateJSON       lineState = 3
-	lineStateCopyString lineState = 4
-	lineStateSkipString lineState = 5
-	lineStateDropped    lineState = 6
+	lineStatePrefix        lineState = 0
+	lineStateOptionalSpace lineState = 1
+	lineStatePayload       lineState = 2
+	lineStateDone          lineState = 3
+	lineStateJSON          lineState = 4
+	lineStateCopyString    lineState = 5
+	lineStateSkipString    lineState = 6
+	lineStateDropped       lineState = 7
 )
 
 // StreamLine reduces one SSE line as its bytes arrive, then classifies the stand-in with FoldLine.
@@ -55,6 +56,8 @@ func (s *StreamLine) Write(chunk []byte) {
 		switch s.state {
 		case lineStatePrefix:
 			chunk = s.feedPrefix(chunk)
+		case lineStateOptionalSpace:
+			chunk = s.feedOptionalSpace(chunk)
 		case lineStatePayload:
 			chunk = s.feedPayload(chunk)
 		case lineStateDone:
@@ -79,6 +82,8 @@ func (s *StreamLine) Fold(prev LineFold) LineFold {
 	switch s.state {
 	case lineStatePrefix, lineStateDropped:
 		return prev
+	case lineStateOptionalSpace:
+		return FoldLine(prev, DataPrefix)
 	case lineStatePayload:
 		if s.sawWhitespace {
 			return FoldLine(prev, []byte(streamIgnoreLine))
@@ -96,11 +101,11 @@ func (s *StreamLine) Fold(prev LineFold) LineFold {
 
 func (s *StreamLine) feedPrefix(chunk []byte) []byte {
 	for len(chunk) > 0 {
-		if s.prefixMatched < len(DataPrefix) && chunk[0] == DataPrefix[s.prefixMatched] {
+		if s.prefixMatched < len(dataField) && chunk[0] == dataField[s.prefixMatched] {
 			s.prefixMatched++
 			chunk = chunk[1:]
-			if s.prefixMatched == len(DataPrefix) {
-				s.state = lineStatePayload
+			if s.prefixMatched == len(dataField) {
+				s.state = lineStateOptionalSpace
 				return chunk
 			}
 			continue
@@ -109,6 +114,17 @@ func (s *StreamLine) feedPrefix(chunk []byte) []byte {
 		return nil
 	}
 	return nil
+}
+
+func (s *StreamLine) feedOptionalSpace(chunk []byte) []byte {
+	if len(chunk) == 0 {
+		return nil
+	}
+	if chunk[0] == ' ' {
+		chunk = chunk[1:]
+	}
+	s.state = lineStatePayload
+	return chunk
 }
 
 func (s *StreamLine) feedPayload(chunk []byte) []byte {
