@@ -357,11 +357,12 @@ func TestRPCClient_Send_UnauthenticatedRetriesOnce(t *testing.T) {
 	require.Len(t, admission.results, 2)
 }
 
+// Test flow:
+//  1. Stream a receipt and one content token, then end the Chat as Unauthenticated.
+//  2. Assert Send does not open a second Chat, does not refund the peer budget, and delivers the receipt once.
+//  3. Ask for a frame verifier with an empty prompt hash and assert that request is rejected.
+//  4. Ask for a frame verifier with no prompt and assert signing stays off.
 func TestRPCClient_Send_MidStreamUnauthenticatedDoesNotRetry(t *testing.T) {
-	// Test flow:
-	// 1. Attempt 0 streams a receipt and one content token, then ends Unauthenticated.
-	// 2. Send does not open a second Chat, does not refund the peer budget, and delivers the receipt once.
-	// 3. A signer hook with an empty prompt hash is rejected before any Chat.
 	body := "data: {\"devshard_receipt\":{\"nonce\":1}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
 	var raw bytes.Buffer
 	zw := gzip.NewWriter(&raw)

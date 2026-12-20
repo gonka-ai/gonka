@@ -5,7 +5,7 @@ import "time"
 // Content-token throughput: one-minute window, floor of ten tokens.
 // The ring holds one slot more than the window, so a write in second R leaves
 // second R-60 in place and the trailing minute stays [R-60, R).
-// SlowOutput trips after 30s sustained under-floor or the 3rd under-floor episode.
+// SlowOutput trips after outputUnderFloorGrace sustained under-floor, or after outputUnderFloorStrikesToTrip under-floor episodes.
 // See README, "Content-token throughput".
 const (
 	outputTokensPerMinuteFloor    = 10

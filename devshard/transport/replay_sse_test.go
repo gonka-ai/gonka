@@ -42,6 +42,13 @@ func replaySignedAndVerify(t *testing.T, body []byte, schedule *host.ChatFrameSc
 	return forwarded.String(), res, v.Check()
 }
 
+// Test flow:
+//  1. Replay a stored stream of one content event, a finish event, and [DONE].
+//  2. Assert the verifier accepts it, the token count is 1, and the forwarded body is the events rather than the stored envelope.
+//  3. Replay three content events and a finish event with no [DONE].
+//  4. Assert the token count is 3 and the replay appends one [DONE].
+//  5. Replay a stored event whose JSON contains blank lines, and a later event that joins a finish line to a meta line.
+//  6. Assert each stored event stays one SSE event, the content counts 1, and the joined lines count 0.
 func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 	t.Run("single_token_with_finish_and_done", func(t *testing.T) {
 		stored := []byte(`{"events":["data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}","data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}","data: [DONE]"]}`)
@@ -87,9 +94,6 @@ func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 		require.Equal(t, 1, strings.Count(forwarded, "[DONE]"))
 	})
 
-	// Test flow:
-	//  1. Replay a stored stream whose first event is pretty JSON with content "hi", and whose second event holds a finish line and a meta line joined by an embedded blank line.
-	//  2. Assert each stored event stays one SSE event, the content event counts 1, and the second line counts 0 because sanitizing leaves a payload that is not one JSON object. A non-JSON line counts 0.
 	t.Run("embedded_newlines_in_streamed_event_do_not_split_framing", func(t *testing.T) {
 		stored, err := stdjson.Marshal(completionapi.SerializedStreamedResponse{
 			Events: []string{
@@ -113,6 +117,13 @@ func TestReplaySSEBody_SerializedStreamedResponse(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Replay a pretty-printed completion whose content contains blank lines.
+//  2. Assert the replay is one data event and [DONE], the token count is 1, and the compacted payload keeps the content newlines.
+//  3. Replay a stored body that is plain text with embedded newlines and no JSON.
+//  4. Assert the newlines stay inside one SSE event, and TokenCount and ContentTokens are 0.
+//  5. Replay a JSON object whose events array holds null, and a completion that also carries an events field.
+//  6. Assert neither body is read as a stored stream envelope, and the completion still counts one token.
 func TestReplaySSEBody_PrettyJSONCompactsEmbeddedNewlines(t *testing.T) {
 	t.Run("pretty_printed_json_with_blank_lines", func(t *testing.T) {
 		pretty := []byte("{\n\n  \"id\": \"chatcmpl-1\",\n  \"object\": \"chat.completion\",\n\n  \"choices\": [\n    {\n      \"index\": 0,\n      \"message\": {\n        \"role\": \"assistant\",\n        \"content\": \"hello\\n\\nworld\"\n      },\n      \"finish_reason\": \"stop\"\n    }\n  ]\n}\n")
@@ -153,9 +164,6 @@ func TestReplaySSEBody_PrettyJSONCompactsEmbeddedNewlines(t *testing.T) {
 		require.Contains(t, res.ReceivedResponseHashes, sha256.Sum256(stripped))
 	})
 
-	// Test flow:
-	//  1. Replay a stored body that is plain text with embedded newlines and no JSON.
-	//  2. Assert the newlines stay inside one SSE event, and TokenCount and ContentTokens are 0. A non-JSON line counts 0.
 	t.Run("non_json_body_with_newlines_sanitized", func(t *testing.T) {
 		raw := []byte("line one\r\n\r\nline two\nline three")
 

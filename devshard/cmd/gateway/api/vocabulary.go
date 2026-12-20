@@ -10,14 +10,6 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-// Legacy request header names. The gateway ignores these for all callers.
-// Enablement comes from GATEWAY_CHAT_FRAMES_ENABLED and /v1/admin/settings;
-// Join comes from the frozen session.
-const (
-	ChatFramesHeader    = "X-Devshard-Chat-Frames"
-	ChatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
-)
-
 const chatFramesSampleUniverse = 100
 
 // The content type of a streamed reply.
@@ -140,7 +132,7 @@ const (
 	hostExcerptSeparator       = ": "
 )
 
-// The reason a refused request's log line carries when the limiter did not turn it away. See../docs/observability.md, "The request record".
+// The reason a refused request's log line carries when the limiter did not turn it away. See ../docs/observability.md, "The request record".
 const (
 	refusalAccessDenied       = "access_denied"
 	refusalBodyShareFull      = "body_share_full"

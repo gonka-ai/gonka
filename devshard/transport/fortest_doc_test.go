@@ -11,6 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Import the transport package with the default build tags and without devshard_test.
+//  2. Parse every Go file in that build.
+//  3. Assert no exported function name contains ForTest.
 func TestForTestSymbolsStayOutOfTheDefaultBuild(t *testing.T) {
 	ctx := build.Default
 	tags := make([]string, 0, len(ctx.BuildTags))

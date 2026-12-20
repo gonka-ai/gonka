@@ -182,8 +182,8 @@ type SessionConfig struct {
 	ChatFrameJoin uint32
 	// ChatFrameSignEvery is how many content tokens share one signature.
 	// Frozen from the escrow at bind. The integer is a token count, not a
-	// chunk count: 61 is the old "every 13 chunks at Join 5" cadence.
-	// A stored value below 11 is raised to 11 when the schedule is applied.
+	// chunk count. A stored value below MinChatFrameSignEvery is raised to
+	// it when the schedule is applied.
 	ChatFrameSignEvery uint32
 }
 

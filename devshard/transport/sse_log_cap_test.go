@@ -34,6 +34,9 @@ func (c *countingLogger) count(msg string) int {
 	return c.n[msg]
 }
 
+// Test flow:
+//  1. Parse a thousand repeats of a data line with no space, a non-object receipt, an empty receipt object, and a non-object meta line.
+//  2. Assert each of sse_data_line_missing_space, sse_devshard_receipt, sse_receipt_unmarshal_failed, and sse_meta_unmarshal_failed is logged once.
 func TestParseSSEResponseLogsEachFloodOnce(t *testing.T) {
 	logger := &countingLogger{}
 	logging.SetLogger(logger)

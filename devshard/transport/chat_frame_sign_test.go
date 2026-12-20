@@ -3651,11 +3651,11 @@ func TestChatFrameVerifier_ReportsMismatchedEventIndex(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Write 16,385 keepalive comments, one content token, and [DONE] on a signed sink.
+//  2. Assert frames leave before [DONE], and the open event window never exceeds the verifier ceiling.
+//  3. Replay the frames and assert the verifier accepts the stream.
 func TestChatFrameSink_NonContentFlushesBeforeEventWindow(t *testing.T) {
-	// Test flow:
-	// 1. Write 16,385 keepalive comments, one content token, and [DONE] on a signed sink.
-	// 2. Frames leave before [DONE], and the open event window never exceeds the verifier ceiling.
-	// 3. The verifier accepts the stream.
 	key := testutil.MustGenerateKey(t)
 	var frames []sentFrame
 	sink := newRecordingSink(&frames)
@@ -3741,11 +3741,11 @@ func replaySignedChatFrames(t *testing.T, frames []sentFrame, allow func(string)
 	return v.Check()
 }
 
+// Test flow:
+//  1. Sign one 1.5 MiB answer and [DONE]. Frame records the signature before that chunk is decompressed.
+//  2. Sign one content token, then enough empty deltas to pass 16,384 events, then a second token and [DONE].
+//  3. Replay both through parseChatStream and assert the verifier accepts them.
 func TestChatFrameSink_LargeFrameStillVerifies(t *testing.T) {
-	// Test flow:
-	// 1. Sign one 1.5 MiB answer and [DONE]. Frame records the signature before that chunk is decompressed.
-	// 2. Sign one content token, then enough empty deltas to pass 16,384 events, then a second token and [DONE].
-	// 3. Replay both through parseChatStream and assert the verifier accepts them.
 	t.Run("non-streaming answer", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
 		var frames []sentFrame

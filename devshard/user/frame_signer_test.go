@@ -389,6 +389,9 @@ func TestFrameSignerAllowedAny_CancelledContextUnblocksInFlightWait(t *testing.T
 	require.True(t, <-doneFirst)
 }
 
+// Test flow:
+//  1. Ask warm-key authorization on a cancellable context and on an uncancellable context, with a lookup that fails once and then succeeds.
+//  2. Assert the first answer is false, the second answer is true, and the lookup ran twice.
 func TestWarmKeyAuthorized_LookupErrorIsNotCached(t *testing.T) {
 	cancellable, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -413,6 +416,10 @@ func TestWarmKeyAuthorized_LookupErrorIsNotCached(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Start a warm-key lookup that blocks, then cancel its context.
+//  2. Assert the cancelled call returns false without waiting for the lookup to finish.
+//  3. Release the lookup and assert a later authorization of the same warm key succeeds.
 func TestWarmKeyAuthorized_CancelUnblocksTheLookup(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

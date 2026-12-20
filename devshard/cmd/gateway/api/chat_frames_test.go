@@ -10,8 +10,13 @@ import (
 	"devshard/user"
 )
 
+const (
+	chatFramesHeader    = "X-Devshard-Chat-Frames"
+	chatFrameJoinHeader = "X-Devshard-Chat-Frame-Join"
+)
+
 // Test flow:
-//  1. Post chats with and without legacy chat-frame headers, including a process
+//  1. Post chats with and without chat-frame headers, including a process
 //     default that is off and a zero sample percent.
 //  2. Read the inference parameters the race was handed.
 //  3. Assert enablement comes only from GATEWAY_CHAT_FRAMES_ENABLED + sampling; client
@@ -26,15 +31,15 @@ func TestChatFrameScheduleIgnoresClientHeaders(t *testing.T) {
 	}{
 		{name: "process on keeps frames enabled", process: true, enabled: true},
 		{name: "a zero sample signs no request while the process is on", process: true, sample: int64Pointer(0), enabled: false},
-		{name: "enable header cannot turn a process that is off back on", process: false, headers: map[string]string{ChatFramesHeader: "on"}, enabled: false},
-		{name: "enable header t is ignored while the process is off", process: false, headers: map[string]string{ChatFramesHeader: "t"}, enabled: false},
-		{name: "disable header cannot turn a process that is on off", process: true, headers: map[string]string{ChatFramesHeader: "off"}, enabled: true},
-		{name: "disable header f is ignored while the process is on", process: true, headers: map[string]string{ChatFramesHeader: "f"}, enabled: true},
-		{name: "an unrecognized enable header is ignored", process: true, headers: map[string]string{ChatFramesHeader: "maybe"}, enabled: true},
-		{name: "a positive join header is ignored", process: true, headers: map[string]string{ChatFrameJoinHeader: "80"}, enabled: true},
+		{name: "enable header cannot turn a process that is off back on", process: false, headers: map[string]string{chatFramesHeader: "on"}, enabled: false},
+		{name: "enable header t is ignored while the process is off", process: false, headers: map[string]string{chatFramesHeader: "t"}, enabled: false},
+		{name: "disable header cannot turn a process that is on off", process: true, headers: map[string]string{chatFramesHeader: "off"}, enabled: true},
+		{name: "disable header f is ignored while the process is on", process: true, headers: map[string]string{chatFramesHeader: "f"}, enabled: true},
+		{name: "an unrecognized enable header is ignored", process: true, headers: map[string]string{chatFramesHeader: "maybe"}, enabled: true},
+		{name: "a positive join header is ignored", process: true, headers: map[string]string{chatFrameJoinHeader: "80"}, enabled: true},
 		{name: "join and frames headers together are ignored", process: true, headers: map[string]string{
-			ChatFramesHeader:    "off",
-			ChatFrameJoinHeader: "1",
+			chatFramesHeader:    "off",
+			chatFrameJoinHeader: "1",
 		}, enabled: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -30,8 +30,7 @@ const (
 	// after the first. Must match inference-chain DefaultDevshardChatFrameJoin.
 	DefaultChatFrameJoin uint32 = 5
 	// DefaultChatFrameSignEvery is how many content tokens share one signature.
-	// 61 preserves the old ~13-chunk cadence under Join=5 (1 + 12×5). The
-	// escrow stores this token count; it is not a chunk count and is not scaled by Join.
+	// The escrow stores this token count; it is not a chunk count and is not scaled by Join.
 	DefaultChatFrameSignEvery uint32 = 61
 	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
 	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.

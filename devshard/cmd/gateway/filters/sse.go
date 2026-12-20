@@ -62,7 +62,7 @@ func SSEEventTerminated(events []byte) bool {
 	return sseframe.EndsWithEvent(events)
 }
 
-// TrimSSEDone drops every [DONE] event so the gateway writes its own. See../api/README.md, "Streaming the reply".
+// TrimSSEDone drops every [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
 func TrimSSEDone(events []byte) []byte {
 	if !HasSSEDone(events) {
 		return events

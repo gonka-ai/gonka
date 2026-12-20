@@ -270,6 +270,11 @@ func TestUnreadableDataDoesNotCrown(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Scan ten content data lines packed into one finished event.
+//  2. Assert the event counts one content event and still crowns.
+//  3. Scan a content line written as data: with no space after the colon.
+//  4. Assert that line counts no content event.
 func TestPackedDataLinesAndMissingSpace(t *testing.T) {
 	t.Parallel()
 	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")

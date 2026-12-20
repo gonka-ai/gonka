@@ -90,6 +90,10 @@ type attemptSink struct {
 	onHold     func(time.Duration)
 }
 
+func (s *attemptSink) bindClientHold(now func() time.Time, onHold func(time.Duration)) {
+	s.now, s.onHold = now, onHold
+}
+
 func (s *attemptSink) Write(chunk []byte) (int, error) {
 	s.winner.bindClientHold(s.now, s.onHold)
 	if err := s.winner.Write(chunk, s.hasContent); err != nil {

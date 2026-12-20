@@ -175,10 +175,15 @@ func TestCarryBufferRetainedTailShrinkRefunds(t *testing.T) {
 	assertUsage(t, budget, "alice", 2, 2)
 }
 
+// Test flow:
+//  1. Take a one-megabyte line and then its newline, ten times, and assert each buffer drops its held backing array.
+//  2. Assert the budget is back to zero.
+//  3. Take a one-megabyte line and then the short tail "ab", ten times, and assert each buffer shrinks below the held-capacity floor and keeps "ab".
+//  4. Release those buffers and assert the budget is back to zero.
 func TestCarryBufferDropsTheBackingArrayWhenTheLineEnds(t *testing.T) {
-	const meg = 1 << 20
-	budget := testBudget(meg+16, 2*meg, 2*meg)
-	chunk := bytes.Repeat([]byte("a"), meg)
+	const megabyte = 1 << 20
+	budget := testBudget(megabyte+16, 2*megabyte, 2*megabyte)
+	chunk := bytes.Repeat([]byte("a"), megabyte)
 	for i := range 10 {
 		buf := newCarryBuffer(budget, "alice")
 		if _, dropped := buf.Take(chunk); dropped {

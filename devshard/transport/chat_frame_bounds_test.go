@@ -22,11 +22,12 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Queue one signed frame whose event counts already fill the window.
+//  2. Queue sixty-three more frames with the same counts.
+//  3. Assert retained counts stay at one window, 128 KiB, and the extra frames are invalid.
+//  4. Queue a frame past the stream byte ceiling and assert it is invalid and queues nothing.
 func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
-	// Test flow:
-	// 1. Queue one signed frame whose event counts already fill the window.
-	// 2. Sixty-three more frames with the same counts must not be copied.
-	// 3. Retained counts stay at one window, 128 KiB.
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
 	sig := make([]byte, signing.CompactSignatureSize)
 	counts := make([]uint64, maxEventsPerSignature)
@@ -47,11 +48,11 @@ func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
 	require.Empty(t, past.pending)
 }
 
+// Test flow:
+//  1. Send one gzip chunk that yields a decompressed byte.
+//  2. Send sixty-four empty frames after it.
+//  3. Assert the stream fails closed even though each empty frame resets the consecutive counter.
 func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {
-	// Test flow:
-	// 1. One gzip chunk yields a decompressed byte.
-	// 2. Sixty-four empty frames follow.
-	// 3. The stream fails closed even though each empty frame resets the consecutive counter.
 	gzipHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
 	oneByte := append(append([]byte{}, gzipHeader...), 0x00, 0x01, 0x00, 0xfe, 0xff, ':')
 

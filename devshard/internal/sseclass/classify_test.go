@@ -6,6 +6,10 @@ import (
 	json "github.com/goccy/go-json"
 )
 
+// Test flow:
+//  1. Classify events that mix content with [DONE], pad [DONE], prefix a content object with form-feed, send a bareword or a broken object, carry an error beside content, or prefix a content object with JSON space.
+//  2. Assert each event's Kind matches the table.
+//  3. Assert ContentToken is true only when that Kind is Content.
 func TestClassify_H3Differentials(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -103,6 +107,11 @@ func TestClassify_H3Differentials(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask IsExactDonePayload on the bytes [DONE].
+//  2. Assert they match.
+//  3. Ask the same check on [DONE] with a leading space and with a trailing space.
+//  4. Assert neither padded payload matches.
 func TestIsExactDonePayload(t *testing.T) {
 	t.Parallel()
 	if !IsExactDonePayload([]byte("[DONE]")) {
@@ -116,6 +125,11 @@ func TestIsExactDonePayload(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask JSONArrayHasElements on empty input, null, empty arrays, arrays of null or empty objects, and arrays of strings.
+//  2. Assert those arrays have no elements.
+//  3. Ask the same check on arrays whose objects carry id, index, or a function name, including an array that also holds null.
+//  4. Assert those arrays have elements.
 func TestJSONArrayHasElements_H4EmptyToolCalls(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -146,6 +160,13 @@ func TestJSONArrayHasElements_H4EmptyToolCalls(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Classify an event that carries an error object beside content.
+//  2. Assert the kind is Terminal and ContentToken is false.
+//  3. Classify tool_calls arrays that are empty, hold null, or hold an empty object.
+//  4. Assert none of those count as a content token.
+//  5. Classify a tool_calls array whose object carries an id.
+//  6. Assert that event is a content token.
 func TestClassify_H4HybridAndEmptyToolCalls(t *testing.T) {
 	t.Parallel()
 	hybrid := []byte(`data: {"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n")
@@ -171,6 +192,11 @@ func TestClassify_H4HybridAndEmptyToolCalls(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask PayloadIsError on objects whose error value is a number, true, an array, a blank string, or an object, and on an object spelled object Error.
+//  2. Assert each of those is an error.
+//  3. Ask the same check on error false, error null, an empty error string, a chat chunk, a non-JSON payload, and a receipt object that also carries an error.
+//  4. Assert none of those is an error.
 func TestPayloadIsError(t *testing.T) {
 	t.Parallel()
 	errors := []string{

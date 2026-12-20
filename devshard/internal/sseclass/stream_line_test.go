@@ -5,6 +5,10 @@ import (
 	"testing"
 )
 
+// Test flow:
+//  1. Write each sample line into StreamLine one byte at a time, three bytes at a time, and as one write.
+//  2. Fold the streamed line from an empty prior fold.
+//  3. Assert that fold equals FoldLine on the whole line.
 func TestStreamLineMatchesFoldLine(t *testing.T) {
 	lines := []string{
 		`data: {"choices":[{"delta":{"role":"assistant"}}]}`,
@@ -68,6 +72,10 @@ func TestStreamLineMatchesFoldLine(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Fold a content line, then write a long role line and a long comment line into StreamLine three bytes at a time.
+//  2. Fold each streamed line onto the content fold.
+//  3. Assert that fold equals FoldLine of the same line onto the same prior fold.
 func TestStreamLineFoldsIntoTheEvent(t *testing.T) {
 	prev := FoldLine(LineFold{}, []byte(`data: {"choices":[{"delta":{"content":"a"}}]}`))
 	lines := []string{
@@ -93,6 +101,10 @@ func TestStreamLineFoldsIntoTheEvent(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Write a role line whose padding is one megabyte into StreamLine in 32 KiB pieces.
+//  2. Fold the streamed line from an empty prior fold.
+//  3. Assert that fold equals FoldLine on the same whole line.
 func TestStreamLineLongRoleMatchesFoldLine(t *testing.T) {
 	line := []byte(`data: {"choices":[{"delta":{"role":"assistant","pad":"` + strings.Repeat("x", 1<<20) + `"}}]}`)
 	var s StreamLine
@@ -104,7 +116,6 @@ func TestStreamLineLongRoleMatchesFoldLine(t *testing.T) {
 		s.Write(line[:take])
 		line = line[take:]
 	}
-	// line was consumed; rebuild the original for FoldLine.
 	full := []byte(`data: {"choices":[{"delta":{"role":"assistant","pad":"` + strings.Repeat("x", 1<<20) + `"}}]}`)
 	got := s.Fold(LineFold{})
 	want := FoldLine(LineFold{}, full)

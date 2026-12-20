@@ -103,9 +103,9 @@ const (
 	AttemptReceipt
 	AttemptContent
 	AttemptChunk
-	AttemptUnderFloor // content-token rate went under floor; race may arm a 30s trip
-	AttemptSlowOutput // under-floor trip; cancel departed crowned drain
-	AttemptRateOK     // rate recovered above floor before trip
+	AttemptUnderFloor
+	AttemptSlowOutput
+	AttemptRateOK
 	AttemptDone
 )
 
@@ -184,8 +184,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	})
 	state := &attemptState{sendTime: spec.Now()}
 	if sink, ok := spec.Sink.(*attemptSink); ok {
-		sink.now = spec.Now
-		sink.onHold = func(held time.Duration) { state.clientHold += held }
+		sink.bindClientHold(spec.Now, func(held time.Duration) { state.clientHold += held })
 	}
 	spec.emit(AttemptEvent{Kind: AttemptDispatched, Nonce: nonce, At: state.sendTime})
 
@@ -368,7 +367,7 @@ func (spec AttemptSpec) emit(event AttemptEvent) bool {
 	}
 }
 
-// finish hands a held Finish to the race, or releases it when no race is left to take it. See../docs/race.md, "Error misses".
+// finish hands a held Finish to the race, or releases it when no race is left to take it. See ../docs/race.md, "Error misses".
 func (spec AttemptSpec) finish(event AttemptEvent) {
 	delivered := spec.emit(event)
 	if event.Outcome == nil {

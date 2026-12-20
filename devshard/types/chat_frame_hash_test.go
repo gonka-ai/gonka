@@ -7,10 +7,12 @@ import (
 	"testing"
 )
 
+// Test flow:
+//  1. Build a seed for inference id 40 and a 32-byte prompt.
+//  2. Ask Combine to use the seed's domain tag as a prev that is not 32 bytes, with sibling bytes that used to collide with that seed.
+//  3. Assert Combine rejects the short prev.
+//  4. Combine a 32-byte prev under the Combine domain and assert the digest differs from the seed.
 func TestChatFrameCombine_DoesNotCollideWithSeed(t *testing.T) {
-	// Former Seed↔Combine collision: inferenceID == 8+len(promptHash) with a
-	// 32-byte prompt, and Combine fed DomainChatFrame as prev plus crafted
-	// siblings. Domain tags make digests differ; non-32B prev is rejected.
 	prompt := make([]byte, sha256.Size)
 	prompt[0] = 0xab
 	const escrow = "escrow-collide"
@@ -27,7 +29,6 @@ func TestChatFrameCombine_DoesNotCollideWithSeed(t *testing.T) {
 		t.Fatal("Seed must not equal a rejected Combine digest")
 	}
 
-	// Even with a 32-byte prev, Combine's domain differs from Seed's.
 	prev32 := make([]byte, sha256.Size)
 	copy(prev32, []byte(DomainChatFrame))
 	combined := ChatFrameCombine(prev32, [][]byte{make([]byte, sha256.Size)})
@@ -39,6 +40,9 @@ func TestChatFrameCombine_DoesNotCollideWithSeed(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Hash one content event with ChatFrameEventHash and with raw SHA-256.
+//  2. Assert the two digests differ and the event hash is 32 bytes.
 func TestChatFrameEventHash_DiffersFromRawSHA256(t *testing.T) {
 	event := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n")
 	raw := sha256.Sum256(event)
@@ -51,6 +55,9 @@ func TestChatFrameEventHash_DiffersFromRawSHA256(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Write a short content event, a 70,000-byte event, and a keepalive event into ChatFrameEventHasher in 13-byte pieces.
+//  2. Assert each streamed digest equals ChatFrameEventHash of the same bytes.
 func TestChatFrameEventHasher_MatchesEventHash(t *testing.T) {
 	events := [][]byte{
 		[]byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"),
@@ -70,6 +77,9 @@ func TestChatFrameEventHasher_MatchesEventHash(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask Combine to fold a prev shorter than 32 bytes, an event hash shorter than 32 bytes, and an event hash longer than 32 bytes.
+//  2. Assert each call returns no digest.
 func TestChatFrameCombine_RejectsNon32ByteDigests(t *testing.T) {
 	ok := make([]byte, sha256.Size)
 	if ChatFrameCombine(ok[:31], [][]byte{ok}) != nil {

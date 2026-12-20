@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// Test flow:
+//  1. Ask IndexEventEnd for an LF blank line, a CRLF blank line, the first of two LF events, a line with no blank line, mixed line endings, a multi-CR ending, and empty input.
+//  2. Assert the index is the end of the first strict LF or CRLF event, and -1 when the buffer has no such ending.
 func TestIndexEventEnd_StrictLFAndCRLF(t *testing.T) {
 	cases := []struct {
 		name string
@@ -29,6 +32,13 @@ func TestIndexEventEnd_StrictLFAndCRLF(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask EndsWithEvent on an LF event, a CRLF event, mixed line endings, and a single newline.
+//  2. Assert only the strict LF and CRLF endings close the event.
+//  3. Ask the same check on a long run of comment lines, then on that run followed by a blank line.
+//  4. Assert the comments alone do not end the event and the blank line does.
+//  5. Ask the same check on two finished events and on a finished event followed by a partial line.
+//  6. Assert the finished pair ends the buffer and the partial line does not.
 func TestEndsWithEvent(t *testing.T) {
 	if !EndsWithEvent([]byte("data: x\n\n")) {
 		t.Fatal("LF event should end")
@@ -42,7 +52,6 @@ func TestEndsWithEvent(t *testing.T) {
 	if EndsWithEvent([]byte("data: x\n")) {
 		t.Fatal("a single newline must not end the event")
 	}
-	// A long run of comment lines has no blank line at the tail.
 	comments := bytes.Repeat([]byte(":x\n"), 1000)
 	if EndsWithEvent(comments) {
 		t.Fatal("comment lines must not end the event")

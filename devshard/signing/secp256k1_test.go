@@ -82,6 +82,11 @@ func TestAddressFromPubKey_Compressed(t *testing.T) {
 	require.Equal(t, signer.Address(), addr)
 }
 
+// Test flow:
+//  1. Ask AddressFromPubKey for a 33-byte key that is not a curve point.
+//  2. Assert the call returns an error.
+//  3. Ask the same call for a real compressed public key.
+//  4. Assert the address matches the signer that owns that key.
 func TestAddressFromPubKey_RejectsOffCurveCompressed(t *testing.T) {
 	_, err := AddressFromPubKey(make([]byte, 33))
 	require.Error(t, err)

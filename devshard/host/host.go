@@ -87,9 +87,10 @@ type ChatFrameSchedule struct {
 	// chunk. Zero is the default.
 	Join uint32 `json:"join,omitempty"`
 	// SignEvery is how many content tokens share one signature. Zero is the
-	// default. Values below 11 are raised to 11 so a window of the shortest
-	// content events still clears the verifier's 512-byte cadence. The tail
-	// is signed even when this many tokens have not been counted.
+	// default. A value below types.MinChatFrameSignEvery is raised to it so a
+	// window of the shortest content events still clears the verifier's
+	// 512-byte cadence. The tail is signed even when this many tokens have
+	// not been counted.
 	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 

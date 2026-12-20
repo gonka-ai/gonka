@@ -122,6 +122,11 @@ func (p *failAfterProcessor) ProcessStreamedResponse(line string) (string, error
 	return line, nil
 }
 
+// Test flow:
+//  1. Proxy a text stream whose processor fails after the first content event, once after a finished event and once in the middle of an event.
+//  2. Assert the proxy returns the processor error and the signed sink still closes.
+//  3. Assert the forwarded SSE keeps the first content, carries a stream-processing error event, and does not include the processor's private error text.
+//  4. On the mid-event case, classify the content event and the error event separately and assert the error event is Terminal and does not contain the content.
 func TestProxyTextStream_ProcessorErrorStaysInsideSSE(t *testing.T) {
 	secret := errors.New("raw-internal-detail-should-not-leak")
 	cases := []struct {

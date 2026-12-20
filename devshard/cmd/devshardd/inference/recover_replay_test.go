@@ -14,6 +14,15 @@ import (
 	devshardpkg "devshard"
 )
 
+// Test flow:
+//  1. Recover a stored stream that carries logprobs, with logprob stripping on.
+//  2. Assert the replay drops logprobs, writes one [DONE], and hashes to the served body.
+//  3. Recover the same stream with logprob stripping off.
+//  4. Assert the replay keeps logprobs and hashes to the stored body.
+//  5. Recover pretty JSON whose content contains the text events and a blank line.
+//  6. Assert the replay is one data frame and [DONE], and the content text survives.
+//  7. Recover a completion that carries an events field beside the message.
+//  8. Assert the replay keeps the whole completion as one frame.
 func TestRecoverStoredExecutionReplaysAHardenedBody(t *testing.T) {
 	stored := storedLogprobStream(t)
 
