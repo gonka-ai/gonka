@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"common/chain"
 	"common/chainoracle/blocks"
 	"common/chainoracle/blocks/observer"
 
@@ -18,7 +19,9 @@ import (
 	"devshard/signing"
 	"devshard/state"
 	"devshard/types"
+	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -316,4 +319,36 @@ func TestGatewayHeaderTimesBuildFirstV7Proof(t *testing.T) {
 			require.Equal(t, cfg.MainnetAnchorHash, sm.MainnetCheckpoint().Hash)
 		})
 	}
+}
+
+// advancingTipConn serves only the latest block. A proof or historical time
+// lookup sent here instead of to the verified oracle fails the test.
+type advancingTipConn struct {
+	grpc.ClientConnInterface
+	height int64
+}
+
+func (c *advancingTipConn) Invoke(_ context.Context, method string, _ any, reply any, _ ...grpc.CallOption) error {
+	response, ok := reply.(*cmtservice.GetLatestBlockResponse)
+	if !ok {
+		return fmt.Errorf("unexpected chain request %s", method)
+	}
+	response.SdkBlock = &cmtservice.Block{Header: cmtservice.Header{Height: c.height, Time: time.Unix(c.height, 0)}}
+	return nil
+}
+
+func TestGatewayAdvancesProofTargetWithoutHeightFollower(t *testing.T) {
+	conn := &advancingTipConn{height: headerTimeHeight}
+	hash := []byte{0xab}
+	verified := verifiedAtFixedTime{hash: hash, unixMs: headerTimeUnixMs}
+	source := NewHeaderTimes(nil, chain.NewFromConn(conn), verified)
+	for range 2 {
+		header, err := source.Latest(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, conn.height, header.Height)
+		conn.height++
+	}
+	got, err := source.AwaitHeaderTimeMs(t.Context(), headerTimeHeight, hash)
+	require.NoError(t, err)
+	require.EqualValues(t, headerTimeUnixMs, got)
 }
