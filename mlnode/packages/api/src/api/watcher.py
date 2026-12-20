@@ -5,7 +5,7 @@ from typing import List
 
 from fastapi import FastAPI
 
-from api.gpu.probe import check_gpu_access
+from api.gpu.probe import accessible_gpu_ids
 from common.logger import create_logger
 from common.manager import IManager, ManagerState
 
@@ -16,30 +16,33 @@ MAX_UNHEALTHY_COUNT = 3
 
 async def watch_gpu_access(app: FastAPI, interval: int = 60):
     """Monitor new processes separately from the two-second manager checks."""
-    seen_access = False
+    expected = set()
     failures = 0
     while True:
         try:
-            accessible = await asyncio.to_thread(check_gpu_access)
-        except (OSError, subprocess.SubprocessError) as exc:
+            devices = await asyncio.to_thread(accessible_gpu_ids)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             logger.warning("Could not run GPU access probe: %s", exc)
             # An inconclusive probe neither confirms loss nor proves recovery.
             failures = 0
         else:
-            if accessible:
+            # Establish the assignment on the first successful probe. Losing
+            # one of those GPUs matters even if another is still accessible.
+            if devices and expected.issubset(devices):
                 if failures or app.state.gpu_access_lost:
                     logger.info("GPU access restored for new processes")
-                seen_access = True
+                if not expected:
+                    expected = devices
                 failures = 0
                 app.state.gpu_access_lost = False
                 app.state.gpu_restart_pending = False
             else:
                 failures += 1
-                logger.error("New process cannot access GPUs via NVML (failure %d)", failures)
+                logger.error("New process cannot access expected GPUs via NVML (failure %d)", failures)
                 if failures >= MAX_UNHEALTHY_COUNT:
                     app.state.gpu_access_lost = True
                     # Avoid a restart loop on a host that never had access.
-                    app.state.gpu_restart_pending = seen_access
+                    app.state.gpu_restart_pending = bool(expected)
         await asyncio.sleep(interval)
 
 

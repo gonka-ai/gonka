@@ -9,6 +9,7 @@ from api.inference.manager import (
     InferenceInitRequest,
 )
 
+from api.service_management import check_gpu_restart
 from common.logger import create_logger
 
 logger = create_logger(__name__)
@@ -33,8 +34,7 @@ def _manager_for_start(request: Request) -> InferenceManager:
 
     # DAPI can request a new model immediately after stop, before the next
     # watcher tick can restart the idle container.
-    if getattr(request.app.state, "gpu_restart_pending", False):
-        raise HTTPException(status_code=503, detail="GPU access lost. MLNode restart pending.")
+    check_gpu_restart(request)
     return manager
 
 

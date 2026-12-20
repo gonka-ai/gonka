@@ -45,13 +45,15 @@ original files.
 ### GPU health
 
 MLNode images containing the GPU watcher check NVML in a fresh process every
-60 seconds. After three consecutive GPU access failures, the management
+60 seconds. The first successful probe records accessible GPU UUIDs, ignoring
+devices denied to the container. Losing even one of those GPUs counts as a
+failure. After three consecutive GPU access failures, the management
 `/health` and `/livez` endpoints return HTTP 503 with `gpu.available=false`
 (after the five-second cache expires). `/readyz` still reflects serving readiness.
 If a previous probe succeeded, the watcher exits once all services are stopped
 so Compose can restart the container. It does not interrupt active inference,
-PoC or training. A new inference start requested while a restart is pending
-returns HTTP 503. Retry after the container restarts. If access never worked, check the host and device configuration.
+PoC or training. While a restart is pending, new inference and training starts
+and PoW initialization return HTTP 503. Retry after the container restarts. If access never worked, check the host and device configuration.
 The Compose override alone does not upgrade an older MLNode image.
 
 ## MiniMax PREFILL preset
