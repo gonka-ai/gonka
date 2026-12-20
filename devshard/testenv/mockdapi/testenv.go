@@ -46,7 +46,7 @@ type BlockAppendRequest struct {
 	Header           []byte `json:"header"`
 }
 
-func mountTestenvProxy(g *echo.Group, admin *adminface.Client, refresh func(context.Context) error, versions *versionStore, hostEvents *hostEventRing) {
+func mountTestenvProxy(g *echo.Group, admin *adminface.Client, refresh func(context.Context) error, versions *versionStore, hostEvents *hostEventRing, publishWarmKeys func(context.Context, string) error) {
 	g.POST("/testenv/params", func(c echo.Context) error {
 		if admin == nil || admin.BaseURL() == "" {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "mock-chain testenv admin not configured")
@@ -105,6 +105,9 @@ func mountTestenvProxy(g *echo.Group, admin *adminface.Client, refresh func(cont
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		if err := admin.PatchGrantees(c.Request().Context(), req); err != nil {
+			return echo.NewHTTPError(http.StatusBadGateway, err.Error())
+		}
+		if err := publishWarmKeys(c.Request().Context(), req.GranterAddress); err != nil {
 			return echo.NewHTTPError(http.StatusBadGateway, err.Error())
 		}
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})

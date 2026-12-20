@@ -276,7 +276,7 @@ func (s *Service) serveHTTPOn(ctx context.Context, lis net.Listener) error {
 		phaseCfg.Source = s.gatewayPhaseState
 	}
 	gatewayphase.Mount(e.Group(""), phaseCfg)
-	mountTestenvProxy(e.Group(""), s.admin, s.RefreshRuntimeConfig, s.versions, s.hostEvents)
+	mountTestenvProxy(e.Group(""), s.admin, s.RefreshRuntimeConfig, s.versions, s.hostEvents, s.publishWarmKeyLog)
 	mountHostPools(e.Group(""), s.nodeManager.hosts)
 	s.httpEcho = e
 	e.Server.BaseContext = func(net.Listener) context.Context { return ctx }
