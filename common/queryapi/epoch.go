@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	cryptotypes "github.com/cometbft/cometbft/proto/tendermint/crypto"
 	comettypes "github.com/cometbft/cometbft/types"
@@ -73,19 +74,152 @@ func (h *Handlers) GetEpoch(ctx echo.Context, epoch string) error {
 // Changes:
 //   - Chain query uses CometServiceClient.ABCIQuery (gRPC) instead of the old Tendermint RPC helper.
 //   - Participant addresses are returned as bech32 consensus addresses instead of hex-uppercase.
+//   - The answer is shared between callers: for one block while the epoch can
+//     still change, for an hour once it is past; see sharedRead.
 func (h *Handlers) GetEpochParticipants(ctx echo.Context, epochString string) error {
-	qc := h.chain.InferenceQueryClient()
-	epoch, err := getEpochFromParam(ctx.Request().Context(), epochString, qc)
+	reqCtx := ctx.Request().Context()
+
+	// "current" has its own read, so requests for many different epoch
+	// numbers cannot take the slot it needs.
+	if epochString == "current" {
+		answer, err := h.currentEpochParticipants.get(reqCtx, epochString, func(loadCtx context.Context) (epochAnswer, error) {
+			epoch, err := getEpochFromParam(loadCtx, epochString, h.chain.InferenceQueryClient())
+			if err != nil {
+				logging.Error("Failed to resolve epoch from context", inferencetypes.Server, "error", err)
+				return epochAnswer{}, err
+			}
+			resp, complete, err := h.getEpochParticipants(loadCtx, epoch)
+			if err != nil {
+				return epochAnswer{}, err
+			}
+			return epochAnswer{resp: resp, complete: complete}, nil
+		})
+		if err != nil {
+			return sharedReadError(ctx, err)
+		}
+		return ctx.JSON(http.StatusOK, answer.resp)
+	}
+
+	// A number is parsed without a chain query, and the parsed value is the
+	// key, so "7" and "007" are one entry.
+	epoch, err := getEpochFromParam(reqCtx, epochString, nil)
 	if err != nil {
 		logging.Error("Failed to resolve epoch from context", inferencetypes.Server, "error", err)
 		return err
 	}
-	resp, err := h.getEpochParticipants(ctx.Request().Context(), epoch)
-	if err != nil {
-		return grpcErrorToHTTP(err)
+	if epoch == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "Epoch enumeration starts with 1")
 	}
-	return ctx.JSON(http.StatusOK, resp)
+	answer, err := h.epochParticipants.get(reqCtx, strconv.FormatUint(epoch, 10), func(loadCtx context.Context) (epochAnswer, error) {
+		// The order matters. The epoch must already be past before its data
+		// is read. Asked the other way round, an epoch that ends between the
+		// two reads would look past with data read while it was current, and
+		// an exclusion recorded in its last block would be missing for an hour.
+		past := h.isPastEpoch(loadCtx, epoch)
+		resp, complete, err := h.getEpochParticipants(loadCtx, epoch)
+		if err != nil {
+			return epochAnswer{}, err
+		}
+		return epochAnswer{resp: resp, complete: complete, settled: past && complete}, nil
+	})
+	if err != nil {
+		return sharedReadError(ctx, err)
+	}
+	return ctx.JSON(http.StatusOK, answer.resp)
 }
+
+// epochAnswer is what is stored for an epoch.
+type epochAnswer struct {
+	resp *gen.ActiveParticipantWithProof
+	// complete: the block, the proof and the excluded list were all loaded.
+	complete bool
+	// settled: an epoch that was below the current one before its data was
+	// read, loaded in full. In block processing the chain writes active
+	// participants once, before the epoch starts, and records exclusions under
+	// the current epoch only, so this answer does not change any more.
+	// Upgrade handlers have rewritten stored active participants; pastEpochKeep
+	// bounds how long an answer from before such an upgrade can stay.
+	settled bool
+}
+
+// epochAnswerLifetime is how long one epoch's answer is kept: an hour for a
+// settled one, a second for an incomplete one so that the missing part is
+// asked for again soon, the config's one block for the rest.
+func epochAnswerLifetime(a epochAnswer, _ time.Duration) (fresh, usable time.Duration, ok bool) {
+	switch {
+	case a.settled:
+		return pastEpochKeep, pastEpochKeep, true
+	case !a.complete:
+		return incompleteEpochKeep, incompleteEpochKeep, true
+	}
+	return 0, 0, false
+}
+
+// isPastEpoch reports whether epoch is below the chain's current epoch. When
+// the current epoch cannot be read the answer is false, which only means the
+// epoch's answer is kept for the short time.
+func (h *Handlers) isPastEpoch(ctx context.Context, epoch uint64) bool {
+	current, err := h.currentEpochNumber.get(ctx, "number", func(loadCtx context.Context) (uint64, error) {
+		resp, err := h.chain.InferenceQueryClient().GetCurrentEpoch(loadCtx, &inferencetypes.QueryGetCurrentEpochRequest{})
+		if err != nil {
+			return 0, err
+		}
+		return resp.Epoch, nil
+	})
+	return err == nil && epoch < current
+}
+
+const (
+	// pastEpochKeep is how long a settled epoch's answer is kept. The answer
+	// would stay correct for longer; an hour bounds how long a wrong one
+	// could stay.
+	pastEpochKeep = time.Hour
+	// incompleteEpochKeep is how long an answer with a missing part is kept.
+	// It is still shared by callers that arrive together.
+	incompleteEpochKeep = time.Second
+)
+
+// The epoch participants answer costs the node five or six queries, one with a proof.
+// It is kept for about one block, which bounds how stale the excluded list can
+// be, and callers that miss together wait for one load.
+var (
+	currentEpochParticipantsRead = sharedReadConfig{
+		fresh:      6 * time.Second,
+		usable:     6 * time.Second,
+		retry:      time.Second,
+		loadLimit:  30 * time.Second,
+		slots:      1,
+		slotWait:   2 * time.Second,
+		maxWaiting: 1,
+		maxKeys:    1,
+	}
+	// Numbered epochs share eight loads at a time and a short waiting line, so
+	// a run over many epoch numbers is refused instead of queued on the node.
+	// One answer is about 1 MB, so 32 of them are held at most.
+	epochParticipantsRead = sharedReadConfig{
+		fresh:      6 * time.Second,
+		usable:     6 * time.Second,
+		retry:      time.Second,
+		loadLimit:  30 * time.Second,
+		slots:      8,
+		slotWait:   2 * time.Second,
+		maxWaiting: 16,
+		maxKeys:    32,
+	}
+	// The current epoch's number, read to tell a past epoch from the current
+	// one. A stale number is the lower one, so it can only make an epoch look
+	// current for a few seconds longer, never past too early.
+	currentEpochNumberRead = sharedReadConfig{
+		fresh:      6 * time.Second,
+		usable:     6 * time.Second,
+		retry:      time.Second,
+		loadLimit:  10 * time.Second,
+		slots:      1,
+		slotWait:   2 * time.Second,
+		maxWaiting: 1,
+		maxKeys:    1,
+	}
+)
 
 func getEpochFromParam(ctx context.Context, e string, qc chain.InferenceClient) (uint64, error) {
 	if e == "" {
@@ -107,9 +241,13 @@ func getEpochFromParam(ctx context.Context, e string, qc chain.InferenceClient) 
 	return currEpoch.Epoch, nil
 }
 
-func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen.ActiveParticipantWithProof, error) {
+// getEpochParticipants loads one epoch's answer. complete is false when a part
+// the handler treats as optional is missing: the block, the proof, or the
+// excluded list. Such an answer is returned to the caller as before, but it
+// must not be kept as settled.
+func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen.ActiveParticipantWithProof, bool, error) {
 	if epoch == 0 {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "Epoch enumeration starts with 1")
+		return nil, false, echo.NewHTTPError(http.StatusBadRequest, "Epoch enumeration starts with 1")
 	}
 
 	// First query without proof to read CreatedAtBlockHeight from the value.
@@ -126,20 +264,20 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 	if err != nil {
 		valueErr = err
 		logging.Error("Failed to query active participants", inferencetypes.Participants, "error", err)
-		return nil, err
+		return nil, false, err
 	}
 	if valueResult.Code != 0 {
 		logging.Error("ABCI query failed", inferencetypes.Participants, "code", valueResult.Code, "log", valueResult.Log)
-		return nil, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
+		return nil, false, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
 	}
 	if len(valueResult.Value) == 0 {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
+		return nil, false, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
 	}
 
 	var activeParticipants inferencetypes.ActiveParticipants
 	if err := proto.Unmarshal(valueResult.Value, &activeParticipants); err != nil {
 		logging.Error("Failed to unmarshal active participants", inferencetypes.Participants, "error", err)
-		return nil, err
+		return nil, false, err
 	}
 	logging.Debug("Active participants retrieved", inferencetypes.Participants,
 		"epoch", epoch,
@@ -161,11 +299,11 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 	if err != nil {
 		proofErr = err
 		logging.Error("Failed to query active participants with proof", inferencetypes.Participants, "error", err)
-		return nil, err
+		return nil, false, err
 	}
 	if result.Code != 0 {
 		logging.Error("ABCI proof query failed", inferencetypes.Participants, "code", result.Code, "log", result.Log)
-		return nil, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
+		return nil, false, echo.NewHTTPError(http.StatusNotFound, "active participants not found for epoch")
 	}
 
 	heightP1 := activeParticipants.CreatedAtBlockHeight + 1
@@ -210,7 +348,7 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 	})
 	if err != nil {
 		logging.Error("Failed to get validators", inferencetypes.Participants, "error", err)
-		return nil, err
+		return nil, false, err
 	}
 
 	// Derive participant addresses from validator keys.
@@ -231,7 +369,7 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 	validators, err := validatorsToRawJSON(valsResp.Validators)
 	if err != nil {
 		logging.Error("Failed to encode validators", inferencetypes.Participants, "error", err)
-		return nil, err
+		return nil, false, err
 	}
 
 	// Legacy dapi returned the native comet types.Block via encoding/json
@@ -256,6 +394,8 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 		proofOps = &raw
 	}
 
+	excluded, excludedLoaded := h.getExcludedParticipants(ctx, epoch)
+
 	return &gen.ActiveParticipantWithProof{
 		ActiveParticipants:      activeParticipantsJSON,
 		Addresses:               addresses,
@@ -263,17 +403,19 @@ func (h *Handlers) getEpochParticipants(ctx context.Context, epoch uint64) (*gen
 		ProofOps:                proofOps,
 		Validators:              validators,
 		Block:                   block,
-		ExcludedParticipants:    h.getExcludedParticipants(ctx, epoch),
-	}, nil
+		ExcludedParticipants:    excluded,
+	}, block != nil && proofOps != nil && excludedLoaded, nil
 }
 
-func (h *Handlers) getExcludedParticipants(ctx context.Context, epoch uint64) []gen.ExcludedParticipant {
+// getExcludedParticipants returns the excluded list. A failed query is not an
+// error for the caller: the list is empty and loaded is false.
+func (h *Handlers) getExcludedParticipants(ctx context.Context, epoch uint64) (list []gen.ExcludedParticipant, loaded bool) {
 	excluded, err := h.chain.InferenceQueryClient().ExcludedParticipants(ctx,
 		&inferencetypes.QueryExcludedParticipantsRequest{EpochIndex: epoch},
 	)
 	if err != nil {
 		logging.Error("Failed to get excluded participants", inferencetypes.Participants, "error", err)
-		return []gen.ExcludedParticipant{}
+		return []gen.ExcludedParticipant{}, false
 	}
 
 	result := make([]gen.ExcludedParticipant, len(excluded.Items))
@@ -285,7 +427,7 @@ func (h *Handlers) getExcludedParticipants(ctx context.Context, epoch uint64) []
 		}
 	}
 	logging.Debug("Retrieved excluded participants", inferencetypes.Participants, "count", len(result))
-	return result
+	return result, true
 }
 
 func validatorKeyToAddress(validatorKey string) (string, error) {

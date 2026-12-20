@@ -4,10 +4,15 @@ import (
 	"common/logging"
 	"context"
 	"decentralized-api/cosmosclient"
+	"errors"
 	"fmt"
+	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/productscience/inference/x/inference/types"
+	"golang.org/x/sync/singleflight"
 )
 
 // EpochModelThreshold is a per-model inference validation threshold for an epoch,
@@ -18,7 +23,22 @@ type EpochModelThreshold struct {
 	Exponent int32
 }
 
-const maxCachedEpochs = 2
+const (
+	cachedEpochSpan   = 2
+	epochFetchTimeout = 30 * time.Second
+	// maxEpochFetches caps concurrent chain queries so a hung chain plus the warm
+	// loop cannot accumulate outstanding fetches without bound.
+	maxEpochFetches = 6
+	// epochFetchAbandon reclaims a slot whose query is stuck despite cancellation,
+	// so capacity recovers without a restart.
+	epochFetchAbandon = time.Minute
+	// maxAbandonedEpochFetches caps stuck queries whose slot was reclaimed, so a
+	// chain that ignores cancellation cannot accumulate queries without bound.
+	maxAbandonedEpochFetches = 64
+)
+
+// ErrEpochFetchTimeout is returned when the chain did not answer an epoch group query in time.
+var ErrEpochFetchTimeout = errors.New("epoch group data query timed out")
 
 type cachedEpochData struct {
 	data       *types.EpochGroupData
@@ -32,8 +52,11 @@ type EpochGroupDataCache struct {
 	cachedEpochIndex uint64
 	cachedGroupData  *types.EpochGroupData
 
-	// Multi-epoch cache for GetEpochGroupData (max 2 epochs)
+	// Multi-epoch cache for GetEpochGroupData
 	epochCache map[uint64]*cachedEpochData
+	fetches    singleflight.Group
+	fetchSlots chan struct{} // bounds concurrent chain queries
+	abandoned  atomic.Int64  // stuck queries whose slot was reclaimed
 
 	recorder cosmosclient.CosmosMessageClient
 }
@@ -42,6 +65,7 @@ func NewEpochGroupDataCache(recorder cosmosclient.CosmosMessageClient) *EpochGro
 	return &EpochGroupDataCache{
 		recorder:   recorder,
 		epochCache: make(map[uint64]*cachedEpochData),
+		fetchSlots: make(chan struct{}, maxEpochFetches),
 	}
 }
 
@@ -81,13 +105,8 @@ func (c *EpochGroupDataCache) GetCurrentEpochGroupData(currentEpochIndex uint64)
 	return c.cachedGroupData, nil
 }
 
-// GetEpochGroupData returns epoch group data for specific epoch.
-// Uses cache, queries chain only on cache miss. Keeps max 2 epochs.
-//
-// Entries with an empty ValidationWeights set are not treated as authoritative:
-// refreshModelValidationThresholds can populate the cache at epoch start before
-// members are assigned, and a sticky empty cache would make IsActiveParticipant
-// permanently return false (breaking confirmation PoC validation).
+// GetEpochGroupData returns epoch group data, querying the chain on a cache miss.
+// An empty member set is never cached: members may not be assigned yet at epoch start.
 func (c *EpochGroupDataCache) GetEpochGroupData(ctx context.Context, epochIndex uint64) (*types.EpochGroupData, error) {
 	c.mu.RLock()
 	if cached, ok := c.epochCache[epochIndex]; ok && len(cached.addressSet) > 0 {
@@ -96,14 +115,92 @@ func (c *EpochGroupDataCache) GetEpochGroupData(ctx context.Context, epochIndex 
 	}
 	c.mu.RUnlock()
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// Double-check after acquiring write lock
-	if cached, ok := c.epochCache[epochIndex]; ok && len(cached.addressSet) > 0 {
-		return cached.data, nil
+	key := strconv.FormatUint(epochIndex, 10)
+	result := c.fetches.DoChan(key, func() (interface{}, error) {
+		// Cap concurrent queries; a stuck one's slot is reclaimed after
+		// epochFetchAbandon so the warm loop cannot pile up fetches without bound.
+		hold, ok := c.acquireFetchSlot()
+		if !ok {
+			return nil, ErrEpochFetchTimeout
+		}
+		defer hold.release()
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), epochFetchTimeout)
+		defer cancel()
+		return c.fetchEpochGroupData(qctx, epochIndex)
+	})
+	timeout := time.NewTimer(epochFetchTimeout)
+	defer timeout.Stop()
+	select {
+	case res := <-result:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*types.EpochGroupData), nil
+	case <-timeout.C:
+		// A hung query must not block later attempts for this epoch.
+		c.fetches.Forget(key)
+		return nil, fmt.Errorf("epoch group data epoch=%d: %w", epochIndex, ErrEpochFetchTimeout)
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
+}
 
+// epochFetchHold owns one fetch slot and frees it when the query returns, or
+// after epochFetchAbandon if the query is stuck, whichever comes first.
+type epochFetchHold struct {
+	cache     *EpochGroupDataCache
+	timer     *time.Timer
+	mu        sync.Mutex
+	released  bool
+	abandoned bool
+}
+
+func (c *EpochGroupDataCache) acquireFetchSlot() (*epochFetchHold, bool) {
+	select {
+	case c.fetchSlots <- struct{}{}:
+	default:
+		return nil, false
+	}
+	h := &epochFetchHold{cache: c}
+	h.mu.Lock()
+	h.timer = time.AfterFunc(epochFetchAbandon, h.abandon)
+	h.mu.Unlock()
+	return h, true
+}
+
+// abandon frees a stuck query's slot so fetches recover, but only while fewer than
+// maxAbandonedEpochFetches are outstanding; otherwise it holds the slot and retries,
+// bounding the queries a cancellation-ignoring chain can accumulate.
+func (h *epochFetchHold) abandon() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released {
+		return
+	}
+	if h.cache.abandoned.Add(1) > maxAbandonedEpochFetches {
+		h.cache.abandoned.Add(-1)
+		h.timer.Reset(epochFetchAbandon)
+		return
+	}
+	h.released, h.abandoned = true, true
+	<-h.cache.fetchSlots
+}
+
+func (h *epochFetchHold) release() {
+	h.timer.Stop()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.released {
+		h.released = true
+		<-h.cache.fetchSlots
+	}
+	if h.abandoned {
+		h.abandoned = false
+		h.cache.abandoned.Add(-1)
+	}
+}
+
+func (c *EpochGroupDataCache) fetchEpochGroupData(ctx context.Context, epochIndex uint64) (*types.EpochGroupData, error) {
 	logging.Debug("Fetching epoch group data", types.Config, "epochIndex", epochIndex)
 
 	queryClient := c.recorder.NewInferenceQueryClient()
@@ -114,21 +211,25 @@ func (c *EpochGroupDataCache) GetEpochGroupData(ctx context.Context, epochIndex 
 		return nil, err
 	}
 
-	// Prune if needed (keep max 2 epochs)
-	if len(c.epochCache) >= maxCachedEpochs {
-		c.pruneOldest(epochIndex)
-	}
-
 	// Build address set for O(1) lookups
 	addressSet := make(map[string]struct{}, len(resp.EpochGroupData.ValidationWeights))
 	for _, vw := range resp.EpochGroupData.ValidationWeights {
 		addressSet[vw.MemberAddress] = struct{}{}
 	}
 
+	// An empty member set is not authoritative and must not displace cached epochs.
+	if len(addressSet) == 0 {
+		return &resp.EpochGroupData, nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.epochCache[epochIndex] = &cachedEpochData{
 		data:       &resp.EpochGroupData,
 		addressSet: addressSet,
 	}
+	c.pruneLocked()
 
 	logging.Debug("Cached epoch group data", types.Config,
 		"epochIndex", epochIndex,
@@ -137,7 +238,40 @@ func (c *EpochGroupDataCache) GetEpochGroupData(ctx context.Context, epochIndex 
 	return &resp.EpochGroupData, nil
 }
 
-// IsActiveParticipant checks if address is active at given epoch. O(1) lookup.
+// HasEpochMembers reports whether the member set of the epoch is cached.
+func (c *EpochGroupDataCache) HasEpochMembers(epochIndex uint64) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	cached, ok := c.epochCache[epochIndex]
+	return ok && len(cached.addressSet) > 0
+}
+
+// IsCachedActiveParticipant checks the cached epochs only and never queries the chain.
+func (c *EpochGroupDataCache) IsCachedActiveParticipant(address string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, cached := range c.epochCache {
+		if _, ok := cached.addressSet[address]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// LookupActiveParticipant answers from cache only. cached=false means the epoch's
+// members are not loaded, and the caller must not fall back to a chain query.
+func (c *EpochGroupDataCache) LookupActiveParticipant(epochIndex uint64, address string) (active, cached bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e, ok := c.epochCache[epochIndex]
+	if !ok || len(e.addressSet) == 0 {
+		return false, false
+	}
+	_, active = e.addressSet[address]
+	return active, true
+}
+
+// IsActiveParticipant checks if address is active at given epoch.
 func (c *EpochGroupDataCache) IsActiveParticipant(ctx context.Context, epochIndex uint64, address string) (bool, error) {
 	c.mu.RLock()
 	if cached, ok := c.epochCache[epochIndex]; ok && len(cached.addressSet) > 0 {
@@ -147,18 +281,15 @@ func (c *EpochGroupDataCache) IsActiveParticipant(ctx context.Context, epochInde
 	}
 	c.mu.RUnlock()
 
-	// Cache miss or empty (pre-member) entry — fetch / refresh first
-	_, err := c.GetEpochGroupData(ctx, epochIndex)
+	// Cache miss: answer from the fetched data, which may be too old to stay cached.
+	data, err := c.GetEpochGroupData(ctx, epochIndex)
 	if err != nil {
 		return false, err
 	}
-
-	// Now check again
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if cached, ok := c.epochCache[epochIndex]; ok {
-		_, exists := cached.addressSet[address]
-		return exists, nil
+	for _, vw := range data.ValidationWeights {
+		if vw.MemberAddress == address {
+			return true, nil
+		}
 	}
 	return false, nil
 }
@@ -199,10 +330,16 @@ func (c *EpochGroupDataCache) GetModelValidationThresholds(ctx context.Context, 
 	return out, nil
 }
 
-// pruneOldest removes epochs older than currentEpoch - 1
-func (c *EpochGroupDataCache) pruneOldest(currentEpoch uint64) {
+// pruneLocked keeps the newest cached epoch and the cachedEpochSpan epochs before it.
+func (c *EpochGroupDataCache) pruneLocked() {
+	var newest uint64
 	for epochId := range c.epochCache {
-		if epochId < currentEpoch-1 {
+		if epochId > newest {
+			newest = epochId
+		}
+	}
+	for epochId := range c.epochCache {
+		if epochId+cachedEpochSpan < newest {
 			delete(c.epochCache, epochId)
 			logging.Debug("Pruned old epoch from cache", types.Config, "epochId", epochId)
 		}
