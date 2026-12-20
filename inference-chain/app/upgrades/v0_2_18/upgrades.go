@@ -25,6 +25,7 @@ func CreateUpgradeHandler(
 	channelKeeper ChannelVersionKeeper,
 	bank BalanceKeeper,
 	distr CommunityPoolFunder,
+	fees FeeParamsKeeper,
 ) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 		logger.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
@@ -39,6 +40,12 @@ func CreateUpgradeHandler(
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
+			return toVM, err
+		}
+
+		// After the migrations, so that a fee tree a migration writes is the
+		// one the group is added to.
+		if err := enableGovernanceFeeGroup(ctx, fees, logger); err != nil {
 			return toVM, err
 		}
 

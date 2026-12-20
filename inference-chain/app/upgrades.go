@@ -86,6 +86,7 @@ func (app *App) setupUpgradeHandlers() {
 		app.IBCKeeper.ChannelKeeper,
 		app.BankKeeper,
 		app.DistrKeeper,
+		app.InferenceKeeper,
 	))
 }
 
