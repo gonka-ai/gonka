@@ -3,6 +3,7 @@ package app_test
 import (
 	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -218,6 +220,11 @@ func TestWarmKeyLogFollowsAuthzWrites(t *testing.T) {
 		grantee := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 		ctx := warmKeyCtx(testApp)
 		markWarmKeyParticipant(t, testApp, ctx, holder)
+		// Authz uses distinct keys for these URLs. Only the routed one is a marker.
+		slashless := strings.TrimPrefix(inferencetypes.WarmKeyGrantMarkerTypeURL, "/")
+		require.Nil(t, testApp.MsgServiceRouter().HandlerByTypeURL(slashless))
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, holder, authz.NewGenericAuthorization(slashless), nil))
+		require.Empty(t, warmKeyEntries(t, testApp, holder))
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, holder, authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend"), nil))
 		require.Empty(t, warmKeyEntries(t, testApp, holder))
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, holder, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil))
@@ -388,4 +395,121 @@ func TestWarmKeyLogParticipantLifecycle(t *testing.T) {
 	require.Len(t, log, 3)
 	require.Equal(t, second.String(), log[2].Grantee)
 	require.Equal(t, uint64(3), log[2].Id)
+}
+
+func TestWarmKeyFreshGrantSkipsLiveIndex(t *testing.T) {
+	testApp := createTestApp(t)
+	k := testApp.InferenceKeeper
+	ctx := warmKeyCtx(testApp).WithBlockHeight(100)
+	owner := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	key := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
+	markWarmKeyParticipant(t, testApp, ctx, owner)
+
+	// Count Get and Has calls without charging for bytes or writes.
+	save := func(ctx sdk.Context) uint64 {
+		t.Helper()
+		metered := ctx.WithKVGasConfig(storetypes.GasConfig{ReadCostFlat: 1, HasCost: 1}).
+			WithGasMeter(storetypes.NewInfiniteGasMeter())
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(metered, key, owner, marker, nil))
+		return metered.GasMeter().GasConsumed()
+	}
+	// The SDK reads the grant. Inference reads epoch, membership and next ID.
+	const freshReads = uint64(4)
+	first, _ := ctx.CacheContext()
+	require.Equal(t, freshReads, save(first))
+	expires := ctx.BlockTime().Add(time.Hour)
+	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, &expires))
+	ctx = ctx.WithBlockHeight(101).WithBlockTime(expires.Add(time.Second))
+	require.NoError(t, testApp.AuthzKeeper.DequeueAndDeleteExpiredGrants(ctx, 0))
+	ctx = ctx.WithEventManager(sdk.NewEventManager())
+	require.Equal(t, freshReads, save(ctx))
+	log, err := k.WarmKeyLogEntries(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, log, 2)
+	require.Equal(t, expires.UnixNano(), log[0].ExpiresAtUnix)
+	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[0].End)
+	id, err := k.WarmKeyLive.Get(ctx, collections.Join(owner, key))
+	require.NoError(t, err)
+	require.Equal(t, log[1].Id, id)
+	for _, ev := range ctx.EventManager().Events() {
+		require.NotEqual(t, "warm_key_revoked", ev.Type)
+	}
+	require.Equal(t, freshReads+2, save(ctx), "replacement also reads the index and previous entry")
+}
+
+func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		prune bool
+	}{
+		{"expired grant still stored", false},
+		{"expired grant pruned", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testApp := createTestApp(t)
+			k := testApp.InferenceKeeper
+			ctx := warmKeyCtx(testApp).WithBlockHeight(100)
+			owner := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+			key := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+			marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
+			markWarmKeyParticipant(t, testApp, ctx, owner)
+			expires := ctx.BlockTime().Add(time.Hour)
+			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, &expires))
+
+			epoch, err := k.EffectiveEpochIndex.Get(ctx)
+			require.NoError(t, err)
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+1))
+			ctx = ctx.WithBlockHeight(101).WithBlockTime(expires.Add(time.Second))
+			if tc.prune {
+				require.NoError(t, testApp.AuthzKeeper.DequeueAndDeleteExpiredGrants(ctx, 0))
+			}
+			ctx = ctx.WithEventManager(sdk.NewEventManager())
+			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, nil))
+			for _, ev := range ctx.EventManager().Events() {
+				require.NotEqual(t, "warm_key_revoked", ev.Type)
+				require.NotEqual(t, "warm_key_granted", ev.Type)
+			}
+			// A replacement clears the expired index entry. A fresh grant
+			// skips the index entirely.
+			indexed, err := k.WarmKeyLive.Has(ctx, collections.Join(owner, key))
+			require.NoError(t, err)
+			require.Equal(t, tc.prune, indexed)
+
+			if tc.prune {
+				t.Run("revoke before rejoining", func(t *testing.T) {
+					// Keep the new grant intact for the re-selection path below.
+					revokeCtx, _ := ctx.CacheContext()
+					before, err := k.WarmKeyLogEntries(revokeCtx, owner)
+					require.NoError(t, err)
+					require.NoError(t, testApp.AuthzKeeper.DeleteGrant(revokeCtx, key, owner, marker.MsgTypeURL()))
+					found, err := k.WarmKeyLive.Has(revokeCtx, collections.Join(owner, key))
+					require.NoError(t, err)
+					require.False(t, found)
+					after, err := k.WarmKeyLogEntries(revokeCtx, owner)
+					require.NoError(t, err)
+					require.Equal(t, before, after)
+					for _, ev := range revokeCtx.EventManager().Events() {
+						require.NotEqual(t, "warm_key_revoked", ev.Type)
+					}
+				})
+			}
+
+			ctx = ctx.WithBlockHeight(102)
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+2, owner)))
+			n, err := k.SeedNewWarmKeys(ctx, epoch+1)
+			require.NoError(t, err)
+			require.Equal(t, 1, n)
+			log, err := k.WarmKeyLogEntries(ctx, owner)
+			require.NoError(t, err)
+			require.Len(t, log, 2)
+			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[0].End)
+			require.Equal(t, expires.UnixNano(), log[0].ExpiresAtUnix)
+			require.Equal(t, int64(102), log[1].GrantedAtHeight)
+			require.Zero(t, log[1].ExpiresAtUnix)
+			id, err := k.WarmKeyLive.Get(ctx, collections.Join(owner, key))
+			require.NoError(t, err)
+			require.Equal(t, log[1].Id, id)
+		})
+	}
 }

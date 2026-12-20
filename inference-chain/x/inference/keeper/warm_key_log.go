@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"cosmossdk.io/collections"
@@ -41,24 +40,37 @@ const (
 	AttributeKeyWarmKeyEnd       = "end"
 )
 
-// IsWarmKeyMarker reports whether msgTypeURL is the warm-key grant marker.
+// IsWarmKeyMarker must match the exact authz store key. A slashless URL
+// would have a different Previous grant but share the same warm-key index.
 func IsWarmKeyMarker(msgTypeURL string) bool {
-	return strings.TrimPrefix(msgTypeURL, "/") == strings.TrimPrefix(types.WarmKeyGrantMarkerTypeURL, "/")
+	return msgTypeURL == types.WarmKeyGrantMarkerTypeURL
 }
 
-// RecordWarmKeyGrant appends a live entry for a grant of the marker from
-// granter to grantee at the current height. A live entry for the same pair is
-// ended as REPLACED first: authz keeps one grant per (granter, grantee,
-// message type), so a second MsgGrant overwrites the first, and the log keeps
-// both with the new one ordered after the old by id. An expired pair's index
-// row is removed without changing its historical entry or emitting an end.
+// RecordWarmKeyGrant records a grant without an authz event. Always check
+// for an existing binding when the caller cannot rule out a replacement.
 func (k Keeper) RecordWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time) (types.WarmKeyLogEntry, error) {
-	expiresAtUnix, err := warmKeyExpiryUnixNano(expiration)
-	if err != nil {
-		return types.WarmKeyLogEntry{}, err
+	return k.applyWarmKeyGrant(ctx, granter, grantee, expiration, true, true)
+}
+
+// A replacement can retire a binding even after the participant leaves.
+// Fresh grants skip the index read. After authz pruning, the new index
+// value overwrites any expired pointer without modifying the old entry.
+func (k Keeper) applyWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time, replacing, tracked bool) (types.WarmKeyLogEntry, error) {
+	var expiresAtUnix int64
+	if tracked {
+		var err error
+		expiresAtUnix, err = warmKeyExpiryUnixNano(expiration)
+		if err != nil {
+			return types.WarmKeyLogEntry{}, err
+		}
 	}
-	if _, err := k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
-		return types.WarmKeyLogEntry{}, err
+	if replacing {
+		if _, err := k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
+			return types.WarmKeyLogEntry{}, err
+		}
+	}
+	if !tracked {
+		return types.WarmKeyLogEntry{}, nil
 	}
 	return k.appendWarmKeyGrant(ctx, granter, grantee, expiresAtUnix)
 }
