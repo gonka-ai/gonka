@@ -859,6 +859,18 @@ func TestVerifyDevshardSettlement_NilParams(t *testing.T) {
 	require.Contains(t, err.Error(), "params is required")
 }
 
+func TestVerifyDevshardSettlement_NilHostStatsElement(t *testing.T) {
+	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator"}
+	msg := &types.MsgSettleDevshardEscrow{
+		Settler:                     "gonka1creator",
+		EscrowId:                    1,
+		StateRootAndProtocolVersion: settlementVersion,
+		HostStats:                   []*types.DevshardSettlementHostStats{nil},
+	}
+	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+	require.Error(t, err)
+}
+
 func TestVerifyDevshardSettlement_ApprovedVersionsRejectUnknown(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 

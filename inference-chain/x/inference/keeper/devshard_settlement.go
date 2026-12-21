@@ -193,6 +193,9 @@ func deterministicMarshal(msg interface {
 func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats) ([]byte, error) {
 	entries := make([]*types.DevshardHostStatsProto, len(hostStats))
 	for i, hs := range hostStats {
+		if hs == nil {
+			return nil, fmt.Errorf("nil host stats at index %d", i)
+		}
 		entries[i] = &types.DevshardHostStatsProto{
 			SlotId:               hs.SlotId,
 			Missed:               hs.Missed,
