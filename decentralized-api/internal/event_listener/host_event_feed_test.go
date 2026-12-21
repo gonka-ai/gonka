@@ -1062,3 +1062,75 @@ func TestEscrowMembership_EmptyAddressSkipsLookup(t *testing.T) {
 	require.False(t, resolved)
 	require.Equal(t, int32(0), q.calls.Load())
 }
+
+// hangBlockResultsRPC is a TmHTTPClient whose BlockResults waits until hang is
+// closed or ctx is done. Header and Status still answer, so a walk reaches
+// BlockResults and then sits there.
+type hangBlockResultsRPC struct {
+	*feedRPC
+	hang <-chan struct{}
+}
+
+func (c *hangBlockResultsRPC) BlockResults(ctx context.Context, height *int64) (*coretypes.ResultBlockResults, error) {
+	select {
+	case <-c.hang:
+		return c.feedRPC.BlockResults(ctx, height)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func newHangFeed(t *testing.T, hang <-chan struct{}) (*HostEventFeed, *apiconfig.HostEventRing) {
+	t.Helper()
+	rpc := &hangBlockResultsRPC{feedRPC: newFeedRPC(), hang: hang}
+	ring := apiconfig.NewHostEventRing(4096, 7)
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, rpc)
+	cache := newBlockResultsCache(rpc, blockResultsCacheSize)
+	bo.results = cache
+	f := &HostEventFeed{
+		bo:        bo,
+		ring:      ring,
+		results:   cache,
+		epochs:    &epochBook{src: defaultEpochs()},
+		localAddr: func() string { return "host-a" },
+		notify:    make(chan struct{}, 1),
+		sem:       make(chan struct{}, escrowLookupParallel),
+	}
+	bo.feedNotify = f.notify
+	f.rpcDeadline = 150 * time.Millisecond
+	return f, ring
+}
+
+func TestHostEventFeed_HungBlockResultsReturnsWithinDeadlineAndStalls(t *testing.T) {
+	const height int64 = 10
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	f, _ := newHangFeed(t, hang)
+	f.bo.updateStatus(height, true)
+	f.emitted.Store(height - 1)
+
+	bound := 2 * time.Second
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		done <- f.emitHeight(t.Context(), height)
+	}()
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(bound):
+		t.Fatal("emitHeight hung on BlockResults")
+	}
+	require.Less(t, time.Since(start), bound)
+	require.False(t, f.Stalled())
+
+	for i := 2; i <= hostEventChainFailRetries; i++ {
+		walkStart := time.Now()
+		require.True(t, f.walk(t.Context()))
+		require.Less(t, time.Since(walkStart), bound, "walk %d", i)
+		if i < hostEventChainFailRetries {
+			require.False(t, f.Stalled(), "failure %d", i)
+		}
+	}
+	require.True(t, f.Stalled())
+}

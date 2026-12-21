@@ -278,3 +278,36 @@ func TestHostEventFeed_SyncStatusWithoutNewBlockStallsRPC(t *testing.T) {
 	require.Contains(t, err.Error(), "height 6")
 	require.Less(t, time.Since(start), time.Second)
 }
+
+func TestHostEventFeed_HungBlockResultsStallMakesGetHostEventsUnavailable(t *testing.T) {
+	const height int64 = 10
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	f, ring := newHangFeed(t, hang)
+	f.bo.updateStatus(height, true)
+	f.emitted.Store(height - 1)
+
+	bound := 2 * time.Second
+	for i := 1; i <= hostEventChainFailRetries; i++ {
+		walkStart := time.Now()
+		require.True(t, f.walk(t.Context()))
+		require.Less(t, time.Since(walkStart), bound, "walk %d", i)
+	}
+	require.True(t, f.Stalled())
+	require.Equal(t, height-1, f.EmittedHeight())
+	require.Equal(t, height, f.TipHeight())
+
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(f),
+	)
+	start := time.Now()
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+		Generation:     ring.Generation(),
+		MaxWaitSeconds: 5,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "height 10")
+	require.Less(t, time.Since(start), time.Second)
+}
