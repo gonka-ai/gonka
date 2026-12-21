@@ -31,6 +31,8 @@ const (
 	hostEventEarliestRefresh  = 30 * time.Second
 	hostEventHeaderBatch      = 20
 	hostEventRPCDeadline      = 10 * time.Second
+	hostEventStoreDeadline    = 15 * time.Second
+	hostEventBootDeadline     = 30 * time.Second
 	blockModeBegin            = "BeginBlock"
 	blockModeEnd              = "EndBlock"
 )
@@ -322,6 +324,13 @@ func (f *HostEventFeed) rpcCallCtx(ctx context.Context) (context.Context, contex
 	return context.WithTimeout(ctx, d)
 }
 
+func storeCallCtx(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		d = hostEventStoreDeadline
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 // builtHeight is one height whose chain reads already succeeded. A failed
 // commit retries these rows and does not fetch the height again.
 type builtHeight struct {
@@ -516,7 +525,7 @@ func (f *HostEventFeed) drainNotify() {
 // new generation at the tip. An unfinished boot runs again before the first
 // append. The 500-block handler jump is not used.
 func (f *HostEventFeed) walk(ctx context.Context) bool {
-	if f == nil || f.bo == nil || f.ring == nil || !f.bo.caughtUp.Load() {
+	if f == nil || f.bo == nil || f.ring == nil {
 		return false
 	}
 	tip := f.bo.currentBlockHeight.Load()
@@ -528,10 +537,15 @@ func (f *HostEventFeed) walk(ctx context.Context) bool {
 		return true
 	}
 	if f.bootPending.Load() {
-		bootHostEventFeed(ctx, f)
+		bootCtx, cancel := storeCallCtx(ctx, hostEventBootDeadline)
+		bootHostEventFeed(bootCtx, f)
+		cancel()
 		if f.bootPending.Load() {
 			return true
 		}
+	}
+	if !f.bo.caughtUp.Load() {
+		return false
 	}
 	if f.emitted.Load() == 0 {
 		f.emitted.Store(tip - 1)
@@ -711,7 +725,9 @@ func (f *HostEventFeed) holdWriter(ctx context.Context) bool {
 	if f.store == nil {
 		return true
 	}
-	if err := f.store.HoldWriter(ctx); err != nil {
+	storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+	defer cancel()
+	if err := f.store.HoldWriter(storeCtx); err != nil {
 		logging.Warn("host_event_feed: writer lock", types.EventProcessing, "error", err)
 		f.noteWriterLost(err)
 		return false

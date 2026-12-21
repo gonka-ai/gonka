@@ -24,8 +24,11 @@ var tapeThresholds = []struct {
 func setTapeThresholds(ctx context.Context, k keeper.Keeper) error {
 	n := 0
 	for _, t := range tapeThresholds {
-		model, found := k.GetGovernanceModel(ctx, t.modelID)
-		if !found {
+		model, err := k.LookupGovernanceModel(ctx, t.modelID)
+		if err != nil {
+			return err
+		}
+		if model == nil {
 			k.LogWarn("skipping tape thresholds: model not found", types.Upgrades, "model", t.modelID)
 			continue
 		}

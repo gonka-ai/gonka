@@ -167,7 +167,8 @@ A genesis-guardian operator turns it **on** or **off** with
 `MsgSetApplySampledPassCount` under the genesis-guardian permission.
 `MsgUpdateParams` preserves the two switches (`apply_sampled_pass_count` and
 `heightsync_timeout_clock`); a request whose values differ from stored is
-rejected.
+rejected. Each flip emits `apply_sampled_pass_count_set` or
+`heightsync_timeout_clock_set` (D1, 2026-12-21).
 
 The policy row is keyed by name and survives delete, so a later re-approval
 with omitted `pass_count` cannot silently flip scoring. Chain upgrades stamp

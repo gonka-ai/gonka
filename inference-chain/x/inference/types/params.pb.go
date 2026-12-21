@@ -3029,13 +3029,14 @@ type DevshardEscrowParams struct {
 	// SAMPLED names keep derived for SPRT punishment and log sampled
 	// (warn if derived exceeds the SPRT cap). When true, SAMPLED names apply
 	// sampled for SPRT. Per-name pass_count still selects settlement
-	// verification. MsgUpdateParams does not change this field; use
-	// MsgSetApplySampledPassCount.
+	// verification. MsgUpdateParams preserves this field and rejects a
+	// differing value; use MsgSetApplySampledPassCount.
 	ApplySampledPassCount bool `protobuf:"varint,19,opt,name=apply_sampled_pass_count,json=applySampledPassCount,proto3" json:"apply_sampled_pass_count,omitempty"`
 	// When true, new escrows use stamp/header-time timeout clocks.
 	// When false (default), refusal and execution use wall started_at /
 	// confirmed_at. Frozen onto DevshardEscrow at create. MsgUpdateParams
-	// does not change this field; use MsgSetHeightsyncTimeoutClock.
+	// preserves this field and rejects a differing value; use
+	// MsgSetHeightsyncTimeoutClock.
 	HeightsyncTimeoutClock bool `protobuf:"varint,20,opt,name=heightsync_timeout_clock,json=heightsyncTimeoutClock,proto3" json:"heightsync_timeout_clock,omitempty"`
 	// chat_frame_join is how many content tokens share one gzip chunk after the
 	// first chunk. Snapshotted onto DevshardEscrow at create. 0 = compiled default.

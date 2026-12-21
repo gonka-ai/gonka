@@ -103,7 +103,10 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 		}
 
 		elem.ProposedBy = k.GetAuthority()
-		k.SetModel(ctx, &elem)
+		if err := k.SetModel(ctx, &elem); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
 	}
 
 	// Set all bridge contract addresses from genesis

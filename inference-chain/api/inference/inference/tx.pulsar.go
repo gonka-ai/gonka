@@ -43029,9 +43029,10 @@ type MsgUpdateParams struct {
 	// authority is the address that controls the module (defaults to x/gov unless overwritten).
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	// NOTE: All parameters must be supplied.
-	// DevshardEscrowParams.apply_sampled_pass_count and heightsync_timeout_clock
-	// are ignored here; the stored values are kept. Change them with
-	// MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
+	// DevshardEscrowParams is required. apply_sampled_pass_count and
+	// heightsync_timeout_clock must match the stored values; a differing
+	// request is rejected. Change them with MsgSetApplySampledPassCount
+	// and MsgSetHeightsyncTimeoutClock.
 	// devshard_requests_enabled is still replaced. An omitted value is stored
 	// as false; use MsgSetDevshardRequestsEnabled to change only that switch.
 	Params *Params `protobuf:"bytes,2,opt,name=params,proto3" json:"params,omitempty"`

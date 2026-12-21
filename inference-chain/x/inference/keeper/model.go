@@ -2,8 +2,10 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"sort"
 
+	"cosmossdk.io/collections"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -22,6 +24,18 @@ func (k Keeper) GetGovernanceModel(ctx context.Context, id string) (*types.Model
 		return nil, false
 	}
 	return &v, true
+}
+
+// LookupGovernanceModel distinguishes a missing model from a store read error.
+func (k Keeper) LookupGovernanceModel(ctx context.Context, id string) (*types.Model, error) {
+	v, err := k.Models.Get(ctx, id)
+	if err != nil {
+		if errors.Is(err, collections.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &v, nil
 }
 
 func (k Keeper) GetGovernanceModels(ctx context.Context) ([]*types.Model, error) {
