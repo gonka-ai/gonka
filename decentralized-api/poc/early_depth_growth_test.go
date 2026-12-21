@@ -29,7 +29,7 @@ func verifyStoredEntries(entries []artifacts.ProofEntry, root []byte, count, dep
 		for _, b := range e.Proof {
 			p.Proof = append(p.Proof, base64.StdEncoding.EncodeToString(b))
 		}
-		a, err := verifyProofItem(root, count, depth, "p", p)
+		a, err := verifyProofItem(root, count, depth, "p", p, 0)
 		if err != nil {
 			return nil, err
 		}

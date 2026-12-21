@@ -1,6 +1,11 @@
 import asyncio
+import base64
+import binascii
+import hashlib
 import os
-from typing import Dict, List, Optional, Set
+import re
+from collections import OrderedDict
+from typing import Dict, List, Optional, Sequence, Set
 
 import uvicorn
 import httpx
@@ -29,6 +34,25 @@ vllm_healthy: Dict[int, bool] = {}
 HEALTH_FAIL_STREAK: int = 3
 vllm_health_fail_streak: Dict[int, int] = {}
 vllm_counts: Dict[int, int] = {}
+# Prefix routing (X-Session-Key / X-Prefix-Hashes): candidates are instances within
+# PREFIX_MAX_LEAD connections of the least loaded; each keeps an LRU of the hashes sent to it.
+PREFIX_MAX_LEAD: int = 4
+PREFIX_MAX_HASHES: int = 512
+
+
+def _prefix_index_capacity(default: int = 31250) -> int:
+    """INFERENCE_PREFIX_INDEX_CAPACITY as a positive int; anything else -> default."""
+    try:
+        capacity = int(os.getenv("INFERENCE_PREFIX_INDEX_CAPACITY", default))
+    except ValueError:
+        return default
+    return capacity if capacity > 0 else default
+
+
+PREFIX_INDEX_CAPACITY: int = _prefix_index_capacity()
+vllm_prefix_index: Dict[int, "OrderedDict[bytes, None]"] = {}
+_SESSION_KEY_RE = re.compile(r"[0-9a-f]{64}")
+
 poc_status_by_port: Dict[int, str] = {}  # PoC status: "IDLE", "GENERATING", "STOPPED", or ""
 pow_generate_rr_index: int = 0
 vllm_pick_lock = asyncio.Lock()
@@ -73,8 +97,12 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
     if shutdown_event.is_set():
         return Response(status_code=503, content=b"Service is shutting down")
     
+    prefix_hashes = _parse_prefix_hashes(request.headers.get("x-prefix-hashes"))
     try:
-        port = await _pick_vllm_backend()
+        port = await _pick_vllm_backend(
+            _parse_session_key(request.headers.get("x-session-key")),
+            prefix_hashes,
+        )
     except RuntimeError:
         return Response(status_code=503, content=b"No vLLM backend available")
     
@@ -88,19 +116,36 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
         return Response(status_code=503, content=b"vLLM client not initialized")
     
     try:
+        # Read the body first so the disconnect watcher below owns receive().
+        body = await request.body()
         context_manager = vllm_client.stream(
             request.method,
             url,
             params=request.query_params,
             headers=headers,
-            content=request.stream(),
+            content=body,
             timeout=httpx.Timeout(None, read=900),
         )
-        upstream = await context_manager.__aenter__()
+        # A non-streaming response has no headers until generation ends, so a
+        # client that leaves meanwhile would keep the vLLM request alive.
+        # Closing the upstream connection makes vLLM abort it.
+        upstream_task = asyncio.ensure_future(context_manager.__aenter__())
+        client_gone = asyncio.ensure_future(_wait_client_disconnect(request))
+        await asyncio.wait({upstream_task, client_gone}, return_when=asyncio.FIRST_COMPLETED)
+        client_gone.cancel()
+        if not upstream_task.done():
+            upstream_task.cancel()
+            await asyncio.gather(upstream_task, return_exceptions=True)
+            await _release_vllm_backend(port)
+            return Response(status_code=499)
+        upstream = upstream_task.result()
     except Exception as exc:
         logger.exception(f"Failed to connect to vLLM backend: {exc}")
         await _release_vllm_backend(port)
         return Response(status_code=502, content=b"vLLM connection failed")
+    
+    if prefix_hashes and 200 <= upstream.status_code < 300:
+        _remember_prefix(port, prefix_hashes)
     
     resp_headers = {
         k: v for k, v in upstream.headers.items()
@@ -121,7 +166,12 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
                 yield chunk
                 
         except asyncio.CancelledError:
-            logger.info(f"Stream cancelled for port {port} during shutdown")
+            # Starlette cancels the stream when the client disconnects; that is
+            # routine and not a shutdown.
+            if shutdown_event.is_set():
+                logger.info(f"Stream cancelled for port {port} during shutdown")
+            else:
+                logger.debug(f"Stream cancelled for port {port}: client disconnected")
             raise
         
         except Exception as exc:
@@ -147,13 +197,85 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
     )
 
 
-async def _pick_vllm_backend() -> int:
-    """Least-connections picker for vLLM backends."""
+async def _wait_client_disconnect(request: Request) -> None:
+    """Return once the client disconnects; never return if it cannot be watched."""
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    except Exception:
+        await asyncio.Event().wait()
+
+
+def _parse_session_key(value: Optional[str]) -> Optional[str]:
+    """The 64-lowercase-hex session key, or None when absent or malformed."""
+    if value is None or not _SESSION_KEY_RE.fullmatch(value):
+        return None
+    return value
+
+
+def _parse_prefix_hashes(value: Optional[str]) -> Optional[List[bytes]]:
+    """Opaque 8-byte block hashes from base64, or None when absent or malformed (never raises)."""
+    if not value or len(value) > (PREFIX_MAX_HASHES * 8 + 2) // 3 * 4:
+        return None
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not raw or len(raw) % 8 or len(raw) > PREFIX_MAX_HASHES * 8:
+        return None
+    return [raw[i:i + 8] for i in range(0, len(raw), 8)]
+
+
+def _rendezvous_score(session_key: str, port: int) -> int:
+    """Same ranking as the broker's rendezvousScore: sha256(key, 0, node id), first 8 bytes."""
+    digest = hashlib.sha256(session_key.encode() + b"\0" + str(port).encode()).digest()
+    return int.from_bytes(digest[:8], "big")
+
+
+def _prefix_match_len(port: int, hashes: Sequence[bytes]) -> int:
+    """Number of leading hashes that instance `port` has already been sent."""
+    index = vllm_prefix_index.get(port)
+    if not index:
+        return 0
+    n = 0
+    for h in hashes:
+        if h not in index:
+            break
+        n += 1
+    return n
+
+
+def _remember_prefix(port: int, hashes: Sequence[bytes]) -> None:
+    index = vllm_prefix_index.setdefault(port, OrderedDict())
+    for h in reversed(hashes):
+        index[h] = None
+        index.move_to_end(h)
+    while len(index) > PREFIX_INDEX_CAPACITY:
+        index.popitem(last=False)
+
+
+async def _pick_vllm_backend(
+    session_key: Optional[str] = None,
+    prefix_hashes: Optional[Sequence[bytes]] = None,
+) -> int:
+    """Least-connections picker; with a session key and/or prefix hashes it prefers, among
+    instances within PREFIX_MAX_LEAD of the least loaded, the longest prefix match, then the
+    rendezvous winner for the key."""
     async with vllm_pick_lock:
         live = [p for p, ok in vllm_healthy.items() if ok]
         if not live:
             raise RuntimeError("no vLLM backend")
-        port = min(live, key=lambda p: vllm_counts.get(p, 0))
+        if not session_key and not prefix_hashes:
+            port = min(live, key=lambda p: vllm_counts.get(p, 0))
+        else:
+            bound = min(vllm_counts.get(p, 0) for p in live) + PREFIX_MAX_LEAD
+            candidates = [p for p in live if vllm_counts.get(p, 0) <= bound]
+            port = min(candidates, key=lambda p: (
+                -(_prefix_match_len(p, prefix_hashes) if prefix_hashes else 0),
+                -(_rendezvous_score(session_key, p) if session_key else 0),
+                vllm_counts.get(p, 0),
+                p,
+            ))
         vllm_counts[port] += 1
         return port
 
@@ -266,10 +388,11 @@ async def _health_check_vllm(interval: float = 2.0):
 
 def setup_vllm_proxy(backend_ports: List[int]):
     """Setup vLLM proxy with given backend ports."""
-    global vllm_backend_ports, vllm_counts, vllm_setup_generation
+    global vllm_backend_ports, vllm_counts, vllm_setup_generation, vllm_prefix_index
     vllm_backend_ports = backend_ports
     vllm_setup_generation += 1
     vllm_counts = {p: 0 for p in vllm_backend_ports}
+    vllm_prefix_index = {}  # a vLLM (re)start empties its KV cache
     vllm_healthy.update({p: False for p in vllm_backend_ports})
     poc_status_by_port.update({p: "" for p in vllm_backend_ports})
     logger.info("vLLM proxy setup with %d backends: %s", len(backend_ports), backend_ports)
