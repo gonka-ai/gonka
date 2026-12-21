@@ -157,12 +157,14 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 	recorder.AssertNumberOfCalls(t, "SubmitPoCChallengeStoreCommitWithTimeout", 1)
 
 	count, root := artifactStore.GetFlushedRoot()
+	_, _, treeDepth, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	ch.Commits = []*types.PoCV2StoreCommit{{
 		ParticipantAddress: addr,
 		ModelId:            "model-a",
 		Count:              count,
 		RootHash:           root,
-		TreeDepth:          artifactStore.FlushedDepth(),
+		TreeDepth:          treeDepth,
 	}}
 	OpenChallenges.Replace(addr, []*types.OpenPoCChallenge{ch}, 0)
 	tracker.Update(

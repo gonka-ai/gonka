@@ -776,15 +776,6 @@ func (s *SMSTArtifactStore) GetFlushedSnapshot() (count uint32, root []byte, dep
 	return s.publishedCount, bytes.Clone(snapshot.root), snapshot.depth, nil
 }
 
-func (s *SMSTArtifactStore) FlushedDepth() uint32 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed {
-		return 0
-	}
-	return s.flushedRoots[s.publishedCount].depth
-}
-
 func (s *SMSTArtifactStore) GetFlushedRoot() (count uint32, root []byte) {
 	count, root, _, _ = s.GetFlushedSnapshot()
 	return
