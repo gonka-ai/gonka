@@ -24,7 +24,7 @@ import (
 // brokerAcquirer is the subset of broker.Broker used by this server.
 // broker.Broker satisfies this interface directly.
 type brokerAcquirer interface {
-	AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string) (lockID, endpoint, nodeID string, err error)
+	AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string, sessionKey string, prefixHashes []uint64) (lockID, endpoint, nodeID string, err error)
 	ReleaseMLNode(lockID string, outcome broker.InferenceResult) (nodeID string, err error)
 	TriggerStatusQuery(bypassDebounce bool)
 	GetNodes() ([]broker.NodeResponse, error)
@@ -80,8 +80,26 @@ func NewServer(b brokerAcquirer, configManager *apiconfig.ConfigManager, phaseTr
 	return s
 }
 
+// validSessionKey reports whether key is exactly 64 lowercase hex characters, the digest a gateway sends.
+// It must match the mlnode proxy's _SESSION_KEY_RE.
+func validSessionKey(key string) bool {
+	if len(key) != 64 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if c := key[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) AcquireMLNode(ctx context.Context, req *gen.AcquireMLNodeRequest) (*gen.AcquireMLNodeResponse, error) {
-	lockID, endpoint, nodeID, err := s.broker.AcquireMLNode(ctx, req.Model, req.ExcludedNodes)
+	sessionKey := req.GetSessionKey()
+	if !validSessionKey(sessionKey) {
+		sessionKey = ""
+	}
+	lockID, endpoint, nodeID, err := s.broker.AcquireMLNode(ctx, req.Model, req.ExcludedNodes, sessionKey, req.GetPrefixBlockHashes())
 	if err == nil {
 		if s.escrowLoad != nil {
 			s.escrowLoad.Record(req.GetEscrowId())
