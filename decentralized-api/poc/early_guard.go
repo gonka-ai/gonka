@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -271,9 +272,16 @@ func earlyShareKey(participant, modelID string) string {
 // in [1, MaxTreeDepth], "unknown" when absent, and "invalid" otherwise.
 func earlyDepthState(depth *uint32) string {
 	if depth == nil {
+		return earlyDepthStateNull(sql.NullInt64{})
+	}
+	return earlyDepthStateNull(sql.NullInt64{Int64: int64(*depth), Valid: true})
+}
+
+func earlyDepthStateNull(depth sql.NullInt64) string {
+	if !depth.Valid {
 		return "unknown"
 	}
-	if *depth < 1 || *depth > artifacts.MaxTreeDepth {
+	if depth.Int64 < 1 || depth.Int64 > int64(artifacts.MaxTreeDepth) {
 		return "invalid"
 	}
 	return ""

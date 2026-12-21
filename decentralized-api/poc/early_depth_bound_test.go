@@ -2,7 +2,9 @@ package poc
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"decentralized-api/poc/artifacts"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 type depthBoundFetcher struct{}
@@ -187,6 +190,35 @@ func TestEarlyNullableDepthPredicate(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestEvaluateUnscannableCheckpointDepth(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "guard.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := earlyshare.NewStore(db)
+	require.NoError(t, store.EnsureSchema(ctx))
+	depth := uint32(24)
+	require.NoError(t, store.UpsertCheckpoints(ctx, []earlyshare.Checkpoint{
+		{StageHeight: 100, ParticipantAddress: "p", ModelID: "m", EarlyCount: 2, EarlyRootHash: []byte{1}, EarlyTreeDepth: &depth, CheckpointBlockHeight: 110},
+		{StageHeight: 100, ParticipantAddress: "q", ModelID: "m", EarlyCount: 4, EarlyRootHash: []byte{2}, EarlyTreeDepth: &depth, CheckpointBlockHeight: 110},
+	}))
+	require.NoError(t, store.MarkStageCaptured(ctx, 100, 110, 111, map[string]int{"m": 2}))
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce, RequireInclusionProof: true}, store)
+	for _, value := range []string{"-1", "'abc'", "4294967296"} {
+		t.Run(value, func(t *testing.T) {
+			_, err := db.Exec(`UPDATE poc_early_checkpoints SET early_tree_depth = ` + value + ` WHERE participant_address = 'p'`)
+			require.NoError(t, err)
+			ds := g.Evaluate(ctx, 100, true, []*types.PoCV2StoreCommitWithAddress{
+				{ParticipantAddress: "p", ModelId: "m", Count: 3},
+				{ParticipantAddress: "q", ModelId: "m", Count: 5},
+			}, map[string]map[string]int64{"m": {"p": 10, "q": 90}}, map[string]bool{"p|m": true, "q|m": true})
+			require.NotNil(t, ds)
+			require.Equal(t, "early checkpoint depth invalid", ds["p|m"].metadataError)
+			require.Empty(t, ds["q|m"].metadataError)
 		})
 	}
 }

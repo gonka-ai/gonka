@@ -12,6 +12,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
+	"strconv"
 )
 
 // Checkpoint is one early commitment captured for a (stage, participant, model).
@@ -185,6 +187,7 @@ FROM poc_early_checkpoints WHERE stage_height = ?`, stageHeight)
 	var out []Checkpoint
 	for rows.Next() {
 		var c Checkpoint
+		var depth scannedEarlyTreeDepth
 		if err := rows.Scan(
 			&c.StageHeight,
 			&c.ParticipantAddress,
@@ -193,13 +196,69 @@ FROM poc_early_checkpoints WHERE stage_height = ?`, stageHeight)
 			&c.EarlyRootHash,
 			&c.CheckpointBlockHeight,
 			&c.CapturedAtBlockHeight,
-			&c.EarlyTreeDepth,
+			&depth,
 		); err != nil {
 			return nil, err
 		}
+		c.EarlyTreeDepth = depth.ptr()
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// scannedEarlyTreeDepth reads early_tree_depth as sql.NullInt64 when the SQLite
+// value is an integer, and marks non-integer values so GetCheckpoints can still
+// return the row.
+type scannedEarlyTreeDepth struct {
+	null sql.NullInt64
+	bad  bool
+}
+
+func (s *scannedEarlyTreeDepth) Scan(src any) error {
+	s.null = sql.NullInt64{}
+	s.bad = false
+	if src == nil {
+		return nil
+	}
+	switch v := src.(type) {
+	case int64:
+		s.null = sql.NullInt64{Int64: v, Valid: true}
+	case float64:
+		if v != math.Trunc(v) || v < math.MinInt64 || v > math.MaxInt64 {
+			s.bad = true
+			return nil
+		}
+		s.null = sql.NullInt64{Int64: int64(v), Valid: true}
+	case []byte:
+		return s.Scan(string(v))
+	case string:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			s.bad = true
+			return nil
+		}
+		s.null = sql.NullInt64{Int64: n, Valid: true}
+	default:
+		var n sql.NullInt64
+		if err := n.Scan(src); err != nil {
+			s.bad = true
+			return nil
+		}
+		s.null = n
+	}
+	return nil
+}
+
+func (s scannedEarlyTreeDepth) ptr() *uint32 {
+	if s.bad || (s.null.Valid && (s.null.Int64 < 0 || s.null.Int64 > math.MaxUint32)) {
+		invalid := uint32(0)
+		return &invalid
+	}
+	if !s.null.Valid {
+		return nil
+	}
+	depth := uint32(s.null.Int64)
+	return &depth
 }
 
 // HasCompletedCapture reports whether a completed capture run exists for the

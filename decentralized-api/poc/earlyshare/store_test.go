@@ -204,3 +204,39 @@ func TestLegacyCheckpointDepthMigration(t *testing.T) {
 		t.Fatal("invalid zero conflated with unknown")
 	}
 }
+
+func TestStoreCheckpointRoundTripUnscannableDepth(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "unscannable.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	s := NewStore(db)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	depth := uint32(24)
+	cps := []Checkpoint{
+		{StageHeight: 10, ParticipantAddress: "p", ModelID: "m", EarlyCount: 2, EarlyRootHash: []byte{1}, EarlyTreeDepth: &depth, CheckpointBlockHeight: 3, CapturedAtBlockHeight: 4},
+		{StageHeight: 10, ParticipantAddress: "q", ModelID: "m", EarlyCount: 4, EarlyRootHash: []byte{2}, EarlyTreeDepth: &depth, CheckpointBlockHeight: 3, CapturedAtBlockHeight: 4},
+	}
+	if err := s.UpsertCheckpoints(ctx, cps); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"-1", "'abc'", "4294967296"} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := db.Exec(`UPDATE poc_early_checkpoints SET early_tree_depth = ` + value + ` WHERE participant_address = 'p'`); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.GetCheckpoints(ctx, 10)
+			if err != nil {
+				t.Fatalf("GetCheckpoints: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("got %d checkpoints, want 2", len(got))
+			}
+		})
+	}
+}
