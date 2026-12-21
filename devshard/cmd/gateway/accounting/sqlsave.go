@@ -12,12 +12,12 @@ import (
 )
 
 const (
-	insertEscrow = `INSERT INTO accounting_escrows (escrow_id, model, creation_epoch, latest_nonce, fee_per_nonce, retired)
-		 VALUES (?, ?, ?, ?, ?, ?)`
+	insertEscrow = `INSERT INTO accounting_escrows (escrow_id, model, creation_epoch, latest_nonce, finalize_nonce, fee_per_nonce, retired)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
 	insertSlot      = `INSERT INTO accounting_slots (escrow_id, slot_id, validator_address) VALUES (?, ?, ?)`
 	insertHostStats = `INSERT INTO accounting_host_stats
-		 (escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`
+		 (escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations, assigned)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	insertSlotActivity = `INSERT INTO accounting_slot_activity
 		 (escrow_id, slot_id, challenged, validations, timeouts_applied, rejected)
 		 VALUES (?, ?, ?, ?, ?, ?)`
@@ -179,7 +179,8 @@ func writeBuckets[Bucket ~uint8](ctx context.Context, statement *sql.Stmt, ident
 func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot) error {
 	identity := escrow.Metadata.EscrowID
 	if _, err := writers.escrow.ExecContext(ctx,
-		identity, escrow.Metadata.Model, escrow.Metadata.CreationEpoch, escrow.LatestNonce, escrow.FeePerNonce, escrow.Retired,
+		identity, escrow.Metadata.Model, escrow.Metadata.CreationEpoch,
+		escrow.LatestNonce, escrow.FinalizeNonce, escrow.FeePerNonce, escrow.Retired,
 	); err != nil {
 		return fmt.Errorf("writing escrow %s: %w", identity, err)
 	}
@@ -192,7 +193,7 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 		stats := escrow.HostStats[slotID]
 		if _, err := writers.hostStats.ExecContext(ctx,
 			identity, slotID, stats.Missed, stats.Invalid, stats.Cost,
-			stats.RequiredValidations, stats.CompletedValidations,
+			stats.RequiredValidations, stats.CompletedValidations, stats.Assigned,
 		); err != nil {
 			return fmt.Errorf("writing host stats for slot %d of %s: %w", slotID, identity, err)
 		}

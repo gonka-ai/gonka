@@ -2,8 +2,7 @@
 
 This package contains Docker-backed end-to-end tests for `devshard`. The tests run real HTTP between the gateway (`cmd/gateway`) and `devshard-host` containers, use a local mock chain, and include Postgres in the smoke environment.
 
-The Go tests own the service topology through `testcontainers-go`. The
-`docker-compose.e2e.yml` file only starts the Go test runner container.
+The Go tests own the service topology through `testcontainers-go`. The `docker-compose.e2e.yml` file only starts the Go test runner container.
 
 ## Topology
 
@@ -75,7 +74,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
 - `timeout_test.go`: refused-executor timeout votes, timeout transaction
   application, recovery, and finalization.
-- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
+- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. The host reports a structured `reconcile_gap` response when catch-up starts beyond its missing prefix. The gateway rewinds that host's cursor once and replays its retained history through the existing chunked catch-up. Stored sessions can replay from nonce 1 even after the in-memory prefix has been trimmed; a missing retained prefix or another gap ends the attempt with an error.
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
 - `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.

@@ -26,7 +26,7 @@ func TestAssignedSettlementRuntimeToChain(t *testing.T) {
 
 	keys := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	payload := &state.SettlementPayload{
-		EscrowID: "42", StateRootAndProtocolVersion: "v7", Nonce: 100,
+		EscrowID: "42", StateRootAndProtocolVersion: "v7", Nonce: 100, Fees: 14_000,
 		RestHash: make([]byte, 32),
 		HostStats: map[uint32]*types.HostStats{
 			0: {Assigned: 0},
@@ -82,7 +82,7 @@ func TestAssignedSettlementRuntimeToChain(t *testing.T) {
 	chainHash, err := keeper.ComputeDevshardHostStatsHash(msg.HostStats)
 	require.NoError(t, err)
 	require.Equal(t, hash, chainHash)
-	escrow := chainTypes.DevshardEscrow{Id: 42, Creator: slots[0], Amount: 10000, Slots: slots}
+	escrow := chainTypes.DevshardEscrow{Id: 42, Creator: slots[0], Amount: 100_000, Slots: slots}
 	limits := &chainTypes.DevshardEscrowParams{MaxNonce: chainTypes.DefaultDevshardMaxNonce}
 	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, &msg, limits, nil, nil))
 	for _, hs := range msg.HostStats {

@@ -7,6 +7,7 @@ import (
 	"math"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -94,6 +95,7 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 		return nil, fmt.Errorf("failed to lock funds: %w", err)
 	}
 
+	createFee, feePerNonce := devshardfees.Resolve(ep.CreateDevshardFee, ep.FeePerNonce)
 	escrow := &types.DevshardEscrow{
 		Creator:                   msg.Creator,
 		Amount:                    msg.Amount,
@@ -103,8 +105,8 @@ func (k msgServer) CreateDevshardEscrow(goCtx context.Context, msg *types.MsgCre
 		Settled:                   false,
 		TokenPrice:                ep.TokenPrice,
 		ModelId:                   msg.ModelId,
-		CreateDevshardFee:         ep.CreateDevshardFee,
-		FeePerNonce:               ep.FeePerNonce,
+		CreateDevshardFee:         createFee,
+		FeePerNonce:               feePerNonce,
 		InferenceSealGraceNonces:  types.DevshardInferenceSealGraceNoncesForCreate(ep, uint32(len(slots))),
 		InferenceSealGraceSeconds: types.DevshardInferenceSealGraceSecondsForCreate(ep),
 		AutoSealEveryNNonces:      types.DevshardAutoSealEveryNNoncesForCreate(ep),

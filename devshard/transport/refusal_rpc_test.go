@@ -350,6 +350,7 @@ func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.
 			StartedAt:    1000,
 		},
 	}
+	st.HostStats[1].Assigned = 1
 	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())
 	require.NoError(t, err)
 	require.NoError(t, sm.RestoreStateWithFloor(st, floor))

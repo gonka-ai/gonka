@@ -233,7 +233,7 @@ func (r *Registry) buildSettlement(escrowID string, session EscrowSession) (sett
 	}, nil
 }
 
-// settlementUnverifiable reports what the chain would refuse. See README.md, "Settlement and inspection".
+// settlementUnverifiable checks local roots and signatures; TxClient checks accounting against chain escrow terms before broadcast.
 func settlementUnverifiable(payload state.SettlementPayload, snapshot types.EscrowState) error {
 	if len(snapshot.Group) == 0 {
 		return nil

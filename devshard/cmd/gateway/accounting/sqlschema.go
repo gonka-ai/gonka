@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // The tables mirror the in-memory shape; a write replaces the rows of the escrows it carries in one transaction.
@@ -15,12 +16,13 @@ CREATE TABLE IF NOT EXISTS accounting_meta (
 	value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_escrows (
-	escrow_id      TEXT PRIMARY KEY,
-	model          TEXT    NOT NULL,
-	creation_epoch INTEGER NOT NULL,
-	latest_nonce   INTEGER NOT NULL,
-	fee_per_nonce  INTEGER NOT NULL,
-	retired        INTEGER NOT NULL
+	escrow_id        TEXT PRIMARY KEY,
+	model            TEXT    NOT NULL,
+	creation_epoch   INTEGER NOT NULL,
+	latest_nonce     INTEGER NOT NULL,
+	finalize_nonce   INTEGER NOT NULL,
+	fee_per_nonce    INTEGER NOT NULL,
+	retired          INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS accounting_limiter_rejections (
 	epoch  INTEGER NOT NULL,
@@ -164,6 +166,7 @@ CREATE TABLE IF NOT EXISTS accounting_input_counts (
 
 var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
+		{"accounting_host_stats", "assigned", "INTEGER NOT NULL DEFAULT 0", "0"},
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
 	}
@@ -202,7 +205,11 @@ const (
 )
 
 func discardOutdatedSchema(db *sql.DB) error {
-	if currentSchema(db) {
+	current, err := currentSchema(db)
+	if err != nil {
+		return fmt.Errorf("reading accounting schema: %w", err)
+	}
+	if current {
 		return nil
 	}
 	for _, table := range clearedTables {
@@ -213,24 +220,54 @@ func discardOutdatedSchema(db *sql.DB) error {
 	return nil
 }
 
-// An unreadable version says nothing about the tables beside it, so they are discarded rather than trusted.
-func currentSchema(db *sql.DB) bool {
-	var stored string
-	if err := db.QueryRow(selectMeta, metaSchemaVersion).Scan(&stored); err != nil {
-		return false
+func currentSchema(db *sql.DB) (bool, error) {
+	var present bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'accounting_meta')`).Scan(&present); err != nil {
+		return false, err
 	}
-	if stored != strconv.Itoa(SchemaVersion) {
-		return false
-	}
-	for _, probe := range []string{
-		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_counters LIMIT 0`,
-		`SELECT terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded FROM accounting_nonces LIMIT 0`,
-	} {
-		if _, err := db.Exec(probe); err != nil {
-			return false
+	if !present {
+		var existing bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name IN ('accounting_escrows', 'accounting_counters', 'accounting_nonces'))`).Scan(&existing); err != nil {
+			return false, err
+		}
+		if !existing {
+			return true, nil
+		}
+	} else {
+		var stored string
+		if err := db.QueryRow(selectMeta, metaSchemaVersion).Scan(&stored); err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+		} else if stored != strconv.Itoa(SchemaVersion) {
+			return false, nil
 		}
 	}
-	return true
+	var obsoleteProtocolColumn bool
+	if err := db.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info('accounting_escrows') WHERE name = 'protocol_version'`).Scan(&obsoleteProtocolColumn); err != nil {
+		return false, err
+	}
+	if obsoleteProtocolColumn {
+		return false, nil
+	}
+	for _, probe := range []struct {
+		table   string
+		columns []string
+	}{
+		{"accounting_escrows", []string{"finalize_nonce"}},
+		{"accounting_counters", []string{"terminal", "phase", "slow_receipt", "slow_chunk", "clock_drifted", "slow_decode", "logprobs_decoded"}},
+		{"accounting_nonces", []string{"terminal", "phase", "slow_receipt", "slow_chunk", "clock_drifted", "slow_decode", "logprobs_decoded"}},
+	} {
+		query := `SELECT COUNT(*) FROM pragma_table_info('` + probe.table + `') WHERE name IN ('` + strings.Join(probe.columns, "', '") + `')`
+		var count int
+		if err := db.QueryRow(query).Scan(&count); err != nil {
+			return false, err
+		}
+		if count != len(probe.columns) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func addMissingColumns(db *sql.DB) error {

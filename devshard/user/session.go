@@ -537,10 +537,7 @@ type Session struct {
 	// heightSyncDefaultMinPublish. Tests may override via TestingOnly*.
 	heightSyncMinPublishNs atomic.Int64
 
-	// quietSettle publishes a leftover receipt and Finish once the session
-	// has had no PrepareInference for quietSettleDelay. A following chat
-	// carries those txs in its Start diff, so this timer must not be the
-	// per-inference composer: that would be a second FeePerNonce.
+	// quietSettle flushes leftover receipt and Finish after quietSettleDelay without a new Start to carry them.
 	quietSettleDelay  time.Duration
 	quietSettle       *time.Timer
 	quietSettleClosed bool
@@ -2658,7 +2655,7 @@ func (s *Session) drainOversizedBacklog(ctx context.Context, hostIdx int, catchU
 func (s *Session) sendCatchUp(ctx context.Context, hostIdx int) error {
 	client, release := s.finalizeClient(hostIdx)
 	defer release()
-	return s.sendCatchUpWith(ctx, hostIdx, client)
+	return s.sendCatchUpOnTurn(ctx, hostIdx, client, math.MaxUint64, true)
 }
 
 // sendCatchUpWith sends existing diffs to a host using the provided client.
@@ -2667,10 +2664,10 @@ func (s *Session) sendCatchUp(ctx context.Context, hostIdx int) error {
 // there's no point sending later chunks if the host couldn't apply earlier ones.
 // Returns non-nil only on processResponse errors; dead hosts are silently skipped.
 func (s *Session) sendCatchUpWith(ctx context.Context, hostIdx int, client HostClient) error {
-	return s.sendCatchUpThrough(ctx, hostIdx, client, math.MaxUint64)
+	return s.sendCatchUpOnTurn(ctx, hostIdx, client, math.MaxUint64, false)
 }
 
-// sendCatchUpThrough is sendCatchUpWith stopped at min(through, s.nonce).
+// sendCatchUpThrough is sendCatchUpWith stopped at min(through, s.nonce). A journal gap rewinds the host once to the earliest retained diff and replays through the same chunked path.
 func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client HostClient, through uint64) error {
 	s.mu.Lock()
 	nonce := min(s.nonce, through)
@@ -2691,13 +2688,14 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 	// Each chunk is read when it is sent, so the catch-up never holds more
 	// than one chunk of diffs.
 	chunkNum := 0
+	rewound := false
 	for from <= nonce {
 		chunkNum++
 		if err := ctx.Err(); err != nil {
 			logging.Warn("catch-up context cancelled", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
-			return nil
+			return fmt.Errorf("catch-up replay incomplete: %w", err)
 		}
 
 		chunk, readErr := s.diffRange(from, min(from+catchUpChunkSize-1, nonce))
@@ -2714,7 +2712,11 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 		}
 		chunkNonce := chunk[len(chunk)-1].Nonce
 
-		logging.Info("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
+		logChunk := logging.Info
+		if rewound {
+			logChunk = logging.Debug
+		}
+		logChunk("catch-up chunk", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum, "of", totalChunks,
 			"diffs_in_chunk", len(chunk),
@@ -2723,13 +2725,28 @@ func (s *Session) sendCatchUpThrough(ctx context.Context, hostIdx int, client Ho
 
 		resp, err := s.sendCatchUpChunk(ctx, hostIdx, client, chunk)
 		if err != nil {
+			if !rewound && ctx.Err() == nil && transport.IsReconcileGap(err) {
+				s.mu.Lock()
+				moved := s.rewindHostCatchUpLocked(hostIdx, "host is missing the journal prefix")
+				restartFrom := s.hostSyncNonce[hostIdx] + 1
+				s.mu.Unlock()
+				if moved {
+					rewound = true
+					if restartFrom < from {
+						from = restartFrom
+						chunkNum = 0
+						totalChunks = (nonce - from + catchUpChunkSize) / catchUpChunkSize
+						continue
+					}
+				}
+			}
 			logging.Warn("catch-up chunk failed", "subsystem", "finalize", "escrow", s.escrowID,
 				"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 				"chunk", chunkNum, "error", err)
 			return fmt.Errorf("catch-up chunk %d to host %s: %w", chunkNum, hostLabel, err)
 		}
 
-		logging.Info("catch-up chunk response", "subsystem", "finalize", "escrow", s.escrowID,
+		logChunk("catch-up chunk response", "subsystem", "finalize", "escrow", s.escrowID,
 			"nonce", nonce, "host", hostLabel, "host_idx", hostIdx,
 			"chunk", chunkNum,
 			"resp_nonce", resp.Nonce, "has_sig", resp.StateSig != nil)
@@ -2804,7 +2821,7 @@ func (s *Session) CatchUpAllHosts(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for i, target := range hosts {
 		wg.Go(func() {
-			if err := s.sendCatchUpWith(ctx, target.idx, finalizeClients[target.idx]); err != nil {
+			if err := s.sendCatchUpOnTurn(ctx, target.idx, finalizeClients[target.idx], math.MaxUint64, true); err != nil {
 				perHost[i] = fmt.Errorf("host %s: %w", s.HostLabel(target.idx), err)
 			}
 		})
@@ -3491,7 +3508,7 @@ func (s *Session) TokenPrice() uint64 {
 	return s.sm.Config().TokenPrice
 }
 
-// FeePerNonce reads the fee the escrow pays for every nonce it advances while active.
+// FeePerNonce reads the frozen fee paid once per applied Start.
 func (s *Session) FeePerNonce() uint64 {
 	return s.sm.Config().FeePerNonce
 }
@@ -3609,6 +3626,12 @@ func (s *Session) forgetHostState(hostIdx int, err error) {
 func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.rewindHostCatchUpLocked(hostIdx, cause)
+}
+
+// rewindHostCatchUpLocked is RewindHostCatchUp with s.mu already held, so a gap
+// can rewind and re-read the restart nonce in one locked step.
+func (s *Session) rewindHostCatchUpLocked(hostIdx int, cause string) bool {
 	cursor, tracked := s.hostSyncNonce[hostIdx]
 	if hostIdx < 0 || hostIdx >= len(s.group) || !tracked || cursor == 0 {
 		return false
@@ -3964,7 +3987,7 @@ func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, 
 				}
 				fetchCancel()
 
-				if err := s.sendCatchUpWith(collectCtx, h.idx, finClients[h.idx]); err != nil {
+				if err := s.sendCatchUpOnTurn(collectCtx, h.idx, finClients[h.idx], math.MaxUint64, true); err != nil {
 					logging.Warn("collect signatures: send catch-up error", "subsystem", "finalize", "escrow", s.escrowID,
 						"nonce", nonce, "host", h.idx, "attempt", attempt, "error", err)
 					if errors.Is(err, ErrHostAbsentFromChain) {
@@ -4171,22 +4194,15 @@ func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.Devshar
 	return diff, fmt.Errorf("send pending diff nonce %d to any host: %w", diff.Nonce, lastErr)
 }
 
-// DefaultQuietSettleDelay is how long a leftover receipt waits for the next
-// Start diff in production. Sparse traffic should absorb leftovers into a
-// later Start rather than burn FeePerNonce every few seconds.
+// DefaultQuietSettleDelay lets the next Start carry a leftover receipt before composing a separate diff.
 //
-// Testenv sets DEVSHARD_QUIET_SETTLE_DELAY=5s (TestQuietSettleDelay) so
-// WaitGatewaySessionSettled (90s) still sees the hold release.
+// Testenv uses TestQuietSettleDelay so the flush completes within WaitGatewaySessionSettled's 90s budget.
 const DefaultQuietSettleDelay = 5 * time.Minute
 
 // TestQuietSettleDelay is the citest / unit-harness quiet-settle wait.
 const TestQuietSettleDelay = 5 * time.Second
 
-// ArmQuietSettle schedules one compose of unpinned pending txs when no
-// PrepareInference follows. The next Start diff is the per-inference
-// composer and cancels this timer, so a chat does not pay a second
-// FeePerNonce for its receipt and Finish. Heartbeat on and off share this
-// path: the cadence drains only when a span is actually due.
+// ArmQuietSettle schedules a free flush of unpinned pending txs; the next Start cancels it and carries those txs instead.
 func (s *Session) ArmQuietSettle() {
 	if s == nil {
 		return
@@ -4255,15 +4271,9 @@ func (s *Session) hasUnpinnedPendingLocked() bool {
 	return len(candidates) > 0
 }
 
-// DrainUnpinnedPending commits queued host txs that are not pinned for an
-// error-miss, then sends each diff to a reachable host. The height-sync
-// heartbeat calls it before a span, and the quiet settle calls it when no
-// later Start diff arrived to carry the receipt. A completed request does
-// not: that nonce would be a second FeePerNonce for the same inference.
+// DrainUnpinnedPending commits and sends host txs not pinned for an error-miss, before a height-sync span or on quiet settle.
 //
-// The commit happens before the send. A host that does not answer leaves the
-// gateway ledger updated; the next catch-up carries the diff. Pinned finishes
-// stay queued. An empty queue does not advance the nonce.
+// Commit precedes send, so catch-up carries the diff if delivery fails. Pinned finishes stay queued; an empty queue does not advance the nonce.
 func (s *Session) DrainUnpinnedPending(ctx context.Context) error {
 	if s == nil {
 		return nil

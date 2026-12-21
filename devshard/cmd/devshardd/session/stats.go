@@ -76,6 +76,7 @@ type statsHostStats struct {
 	CompletedValidations uint32 `json:"completed_validations"`
 	Validated            uint32 `json:"validated"`
 	Finished             uint32 `json:"finished"`
+	Assigned             uint64 `json:"assigned,omitempty"`
 }
 
 // statsValidationTotals aggregates per-slot observability rows; uint64 avoids wrap
@@ -376,6 +377,7 @@ func statsHostStatsFromState(src map[uint32]*types.HostStats) map[uint32]statsHo
 			CompletedValidations: stats.CompletedValidations,
 			Validated:            stats.Validated,
 			Finished:             stats.Finished,
+			Assigned:             stats.Assigned,
 		}
 	}
 	return dst

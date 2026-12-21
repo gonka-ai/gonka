@@ -191,7 +191,6 @@ func (n *Recorder) takeReadingIfRoutable(escrows EscrowSource, state registry.Es
 	return session, true
 }
 
-// What one sweep reads off an escrow: the watermark, what the chain charges per nonce, the chain's per-slot stats, and every nonce's money.
 func (n *Recorder) observeEscrowState(escrowID string, escrowState types.EscrowState) {
 	n.report(n.service.Book.ObserveLatestNonce(escrowID, escrowState.LatestNonce))
 	n.report(n.service.Book.ObserveCharging(escrowID, escrowState.Config.FeePerNonce, escrowState.FinalizeNonce))

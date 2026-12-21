@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,7 +220,14 @@ func (c *fakeChain) Escrow(_ context.Context, escrowID uint64) (chain.EscrowInfo
 	if !known || record.pruned {
 		return chain.EscrowInfo{}, false, nil
 	}
-	return chain.EscrowInfo{EscrowID: strconv.FormatUint(escrowID, 10), Balance: record.amount, EpochIndex: record.epochIndex}, true, nil
+	return chain.EscrowInfo{
+		EscrowID:          strconv.FormatUint(escrowID, 10),
+		Balance:           record.amount,
+		EpochIndex:        record.epochIndex,
+		Slots:             slices.Clone(record.slots),
+		CreateDevshardFee: c.shape.params.CreateDevshardFee,
+		FeePerNonce:       c.shape.params.FeePerNonce,
+	}, true, nil
 }
 
 func (c *fakeChain) fundEscrow(creator, model string, amount uint64) uint64 {

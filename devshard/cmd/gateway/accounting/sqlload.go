@@ -91,12 +91,12 @@ func (s *Store) readEscrows(ctx context.Context) (map[string]*EscrowSnapshot, []
 	escrows := make(map[string]*EscrowSnapshot)
 	var order []string
 	err := s.eachRow(ctx,
-		`SELECT escrow_id, model, creation_epoch, latest_nonce, fee_per_nonce, retired
+		`SELECT escrow_id, model, creation_epoch, latest_nonce, finalize_nonce, fee_per_nonce, retired
 		 FROM accounting_escrows ORDER BY escrow_id`, "escrows",
 		func(rows *sql.Rows) error {
 			var stored EscrowSnapshot
 			if err := rows.Scan(&stored.Metadata.EscrowID, &stored.Metadata.Model,
-				&stored.Metadata.CreationEpoch, &stored.LatestNonce, &stored.FeePerNonce, &stored.Retired); err != nil {
+				&stored.Metadata.CreationEpoch, &stored.LatestNonce, &stored.FinalizeNonce, &stored.FeePerNonce, &stored.Retired); err != nil {
 				return err
 			}
 			stored.HostStats = make(map[uint32]types.HostStats)
@@ -133,14 +133,14 @@ func (s *Store) readSlots(ctx context.Context, escrows map[string]*EscrowSnapsho
 
 func (s *Store) readHostStats(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return s.eachRow(ctx,
-		`SELECT escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations
+		`SELECT escrow_id, slot_id, missed, invalid, cost, required_validations, completed_validations, assigned
 		 FROM accounting_host_stats`, "host stats",
 		func(rows *sql.Rows) error {
 			var escrowID string
 			var slotID uint32
 			var stats types.HostStats
 			if err := rows.Scan(&escrowID, &slotID, &stats.Missed, &stats.Invalid, &stats.Cost,
-				&stats.RequiredValidations, &stats.CompletedValidations); err != nil {
+				&stats.RequiredValidations, &stats.CompletedValidations, &stats.Assigned); err != nil {
 				return err
 			}
 			if escrow, known := escrows[escrowID]; known {

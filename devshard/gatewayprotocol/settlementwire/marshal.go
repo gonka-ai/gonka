@@ -9,11 +9,16 @@ import (
 
 // Marshal encodes message as the MsgSettleDevshardEscrow that settler signs.
 func Marshal(settler string, message settlement.Message) ([]byte, error) {
+	return ToProto(settler, message).Marshal()
+}
+
+// ToProto maps the same fields for preflight validation and transaction encoding.
+func ToProto(settler string, message settlement.Message) *inferencetypes.MsgSettleDevshardEscrow {
 	hostStats := make([]*inferencetypes.DevshardSettlementHostStats, 0, len(message.HostStats))
 	for _, hostStat := range message.HostStats {
 		hostStats = append(hostStats, chainHostStat(hostStat))
 	}
-	return (&inferencetypes.MsgSettleDevshardEscrow{
+	return &inferencetypes.MsgSettleDevshardEscrow{
 		Settler:                     settler,
 		EscrowId:                    message.EscrowID,
 		StateRoot:                   message.StateRoot,
@@ -23,7 +28,7 @@ func Marshal(settler string, message settlement.Message) ([]byte, error) {
 		Signatures:                  chainSignatures(message.SlotSignatures),
 		Fees:                        message.Fees,
 		StateRootAndProtocolVersion: message.Version,
-	}).Marshal()
+	}
 }
 
 func chainHostStat(hostStat settlement.HostStat) *inferencetypes.DevshardSettlementHostStats {

@@ -10,6 +10,7 @@ import (
 
 	"devshard"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/storage"
@@ -112,6 +113,11 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 			// Ordinary 503: no header_pending tag (challenge/apply no longer need it).
 			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 				"HandleInference: header pending", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
+		}
+		if errors.Is(err, host.ErrReconcileGap) {
+			call.Sink.Header().Set(HeaderDevshardError, DevshardErrorReconcileGap)
+			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
+				"HandleInference: missing journal prefix", echo.NewHTTPError(http.StatusPreconditionFailed, err.Error()).SetInternal(err))
 		}
 		return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 			"HandleInference: handle request", inferenceHTTPError(err))

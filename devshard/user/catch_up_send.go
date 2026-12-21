@@ -144,6 +144,15 @@ type catchUpTurn chan struct{}
 
 func (turn catchUpTurn) take() { turn <- struct{}{} }
 
+func (turn catchUpTurn) takeCtx(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case turn <- struct{}{}:
+		return nil
+	}
+}
+
 func (turn catchUpTurn) tryTake() bool {
 	select {
 	case turn <- struct{}{}:
@@ -151,6 +160,37 @@ func (turn catchUpTurn) tryTake() bool {
 	default:
 		return false
 	}
+}
+
+// sendCatchUpOnTurn runs one host's chunked catch-up under that host's turn.
+// honorRefusal skips a host whose last refusal backoff is still running, which
+// is how the finalize paths stay inside the same 1 s→30 s bound as lagging sync.
+func (s *Session) sendCatchUpOnTurn(ctx context.Context, hostIdx int, client HostClient, through uint64, honorRefusal bool) error {
+	if honorRefusal {
+		if refusal := s.hostCatchUpRefusal(hostIdx).standing(s.clock()); refusal != nil {
+			logging.Info("catch-up skipped, host refusal still standing", "subsystem", "finalize",
+				"escrow", s.escrowID, "host", s.HostLabel(hostIdx), "host_idx", hostIdx, "error", refusal)
+			return refusal
+		}
+	}
+	turn := s.hostCatchUpLock(hostIdx)
+	if err := turn.takeCtx(ctx); err != nil {
+		return err
+	}
+	defer turn.give()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if honorRefusal {
+		if refusal := s.hostCatchUpRefusal(hostIdx).standing(s.clock()); refusal != nil {
+			logging.Info("catch-up skipped, host refusal still standing", "subsystem", "finalize",
+				"escrow", s.escrowID, "host", s.HostLabel(hostIdx), "host_idx", hostIdx, "error", refusal)
+			return refusal
+		}
+	}
+	err := s.sendCatchUpThrough(ctx, hostIdx, client, through)
+	s.hostCatchUpRefusal(hostIdx).record(ctx, err, s.clock())
+	return err
 }
 
 func (turn catchUpTurn) give() { <-turn }
@@ -286,7 +326,7 @@ func (s *Session) sendCatchUpChunk(ctx context.Context, hostIdx int, client Host
 // status and no Connect code a host sends. A host that answers, storage_busy
 // included, is applying its backlog at its own pace and is not one.
 func catchUpHostUnreachable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || transport.IsStorageBusy(err) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || transport.IsStorageBusy(err) || transport.IsReconcileGap(err) {
 		return false
 	}
 	var status *transport.UpstreamStatusError
@@ -305,7 +345,7 @@ func catchUpHostUnreachable(err error) bool {
 // same. A divergence, fork, other 4xx, or a host absent from the chain would
 // fail the same way again.
 func catchUpChunkRetryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || errors.Is(err, ErrHostAbsentFromChain) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || errors.Is(err, ErrHostAbsentFromChain) || transport.IsReconcileGap(err) {
 		return false
 	}
 	if state.IsPostStateRootMismatchError(err) ||

@@ -3,6 +3,7 @@ package accounting
 import (
 	"cmp"
 	"maps"
+	"math/bits"
 	"slices"
 	"strings"
 )
@@ -60,6 +61,7 @@ func (b *Book) query(admitted []string, filter QueryFilter, detailed bool) []Par
 			sortCountersWithinEscrows(record.Counters)
 			record.Findings = findingsFor(*record)
 		}
+		record.reportInferenceFee()
 		aggregated = append(aggregated, *record)
 	}
 	return aggregated
@@ -144,7 +146,9 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 
 	ordered := make([]EpochSummary, 0, len(summaries))
 	for _, epoch := range slices.Sorted(maps.Keys(summaries)) {
-		ordered = append(ordered, *summaries[epoch])
+		summary := summaries[epoch]
+		summary.reportInferenceFee()
+		ordered = append(ordered, *summary)
 	}
 	return ordered
 }
@@ -311,7 +315,6 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 				InputTokens:        money[slotID].Input,
 				OutputTokens:       e.produced[slotID],
 				ServiceNonces:      serviceBySlot[slotID],
-				ServiceFee:         serviceBySlot[slotID].fee(e.feePerNonce),
 				FirstContentTiming: e.firstContent[slotID],
 				ResponseTiming:     e.response[slotID],
 			},
@@ -334,12 +337,20 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 			slot.ChainCost = stats.Cost
 			slot.RequiredValidations, slot.CompletedValidations = stats.RequiredValidations, stats.CompletedValidations
 		}
+		slot.AssignedInferences = e.hostStats[slotID].Assigned
+		high, inferenceFee := bits.Mul64(slot.AssignedInferences, e.feePerNonce)
+		slot.InferenceFeeOverflow = high != 0
+		if !slot.InferenceFeeOverflow {
+			slot.inferenceFee = inferenceFee
+		}
+
 		accounted := aggregate.counted + slot.Pending + slot.InFlight + serviceBySlot[slotID].total()
 		if accounted > slot.Assigned {
 			slot.Overcounted = accounted - slot.Assigned
 		} else {
 			slot.Unobserved = slot.Assigned - accounted
 		}
+		slot.reportInferenceFee()
 		records = append(records, slot)
 	}
 	return records

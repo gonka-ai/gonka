@@ -20,7 +20,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-const settlementVersion = "dev"
+const settlementVersion = "v6"
 
 // devshardSettlementRootTagV2 matches devshard's v2 state-root tag
 // (devshard v2 state-root tag). Used only
@@ -960,7 +960,7 @@ func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
 // from root/signature verification. Service nonces must not inflate v7 work.
 func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 	keys, slots := generateDevshardKeys(t, 3)
-	escrow := types.DevshardEscrow{Id: 1, Creator: slots[0], Amount: 10000, Slots: slots}
+	escrow := types.DevshardEscrow{Id: 1, Creator: slots[0], Amount: 10000, Slots: slots, CreateDevshardFee: 10, FeePerNonce: 7}
 	for _, tc := range []struct {
 		name, version             string
 		assigned                  uint64
@@ -984,7 +984,7 @@ func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 				{SlotId: 1, Assigned: tc.assigned, Missed: tc.missed, Invalid: tc.invalid, Finished: tc.finished},
 				{SlotId: 2},
 			}
-			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, tc.version)
+			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 10+7*tc.assigned, 10, tc.version)
 			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
@@ -994,7 +994,7 @@ func TestVerifyDevshardSettlement_Assigned(t *testing.T) {
 		})
 	}
 	stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: 1}, {SlotId: 2}}
-	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 10, "v7")
+	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 17, 10, "v7")
 	msg.HostStats[1].Assigned = 2
 	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "state_root mismatch")
 }

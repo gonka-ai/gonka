@@ -207,7 +207,8 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 		return chain.SettleEscrowResult{}, ErrDevshardBusy
 	}
 
-	if ended := m.endedOnChain(ctx, record); ended != nil {
+	onChain, ended := m.endedOnChain(ctx, record)
+	if ended != nil {
 		return chain.SettleEscrowResult{}, fmt.Errorf("settling escrow %s: %w", record.EscrowID, ended)
 	}
 
@@ -231,7 +232,7 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 	recordHash := func(txHash string) error {
 		return m.store.WithRetry(ctx, func() error { return m.store.SetDevshardSettleTxHash(ctx, record.EscrowID, txHash) })
 	}
-	result, err := m.tx.SettleEscrow(ctx, signer, input, recordHash)
+	result, err := m.tx.SettleEscrow(ctx, signer, input, onChain, recordHash)
 	if err != nil {
 		failure := fmt.Errorf("settling escrow %s: %w", record.EscrowID, err)
 		if errors.Is(err, chain.ErrTxRejected) {
@@ -291,16 +292,19 @@ func (m *Manager) sweepBeforeFinalize(ctx context.Context, escrowID string, forc
 }
 
 // endedOnChain fails open: only the chain answering that the escrow is already settled, or absent once its epoch can have been pruned, counts. See escrows.md, "Settlement and retirement".
-func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) error {
+func (m *Manager) endedOnChain(ctx context.Context, record store.DevshardRecord) (*chain.EscrowInfo, error) {
 	onChain, found, err := m.tx.GetEscrow(ctx, record.EscrowID)
 	answered := err == nil
 	switch {
 	case answered && !found && m.prunableOnChain(record):
-		return ErrEscrowPruned
+		return nil, ErrEscrowPruned
 	case answered && onChain.Settled:
-		return ErrEscrowSettledOnChain
+		return nil, ErrEscrowSettledOnChain
 	}
-	return nil
+	if answered && found {
+		return &onChain, nil
+	}
+	return nil, nil
 }
 
 func nothingLeftToSettle(err error) bool {

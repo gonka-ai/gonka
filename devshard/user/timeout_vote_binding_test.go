@@ -332,7 +332,7 @@ func TestApplyTimeout_SingleSpoofedVoteRejectsWholeTx(t *testing.T) {
 	after := poisoned.SnapshotState()
 	require.Equal(t, types.StatusPending, after.Inferences[id].Status, "inference not timed out")
 	require.Equal(t, before.LatestNonce+1, after.LatestNonce, "nonce still consumed")
-	require.Equal(t, before.Balance-config.FeePerNonce, after.Balance, "fee still charged")
+	require.Equal(t, before.Balance, after.Balance, "a diff without Start pays no inference fee")
 }
 
 func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
@@ -381,7 +381,11 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 	})
 }
 
-func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
+// Test flow:
+//  1. Collect sufficient refusal votes and restrict the diff byte budget to the timeout transaction size.
+//  2. Queue unrelated invalid validation messages and attempt the timeout vote.
+//  3. Verify the timeout applies in one new nonce without a fee and leaves the unrelated messages pending.
+func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOneFreeNonce(t *testing.T) {
 	f := newTimeoutVoteFixture(t)
 	f.dropHostReceipts()
 	s := f.session
@@ -419,7 +423,7 @@ func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
 	after := s.sm.SnapshotState()
 	require.Equal(t, types.StatusTimedOut, after.Inferences[f.id].Status)
 	require.Equal(t, before.LatestNonce+1, after.LatestNonce)
-	require.Equal(t, before.Config.FeePerNonce, after.Fees-before.Fees)
+	require.Equal(t, before.Fees, after.Fees)
 	require.Equal(t, invalid, s.PendingTxs())
 }
 

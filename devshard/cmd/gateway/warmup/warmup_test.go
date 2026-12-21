@@ -450,7 +450,7 @@ func TestTheWarmupNonceIsSettledAsAProbe(t *testing.T) {
 
 // Test flow:
 //  1. Stamp the chain snapshot with a known epoch and warm an escrow whose probe succeeds.
-//  2. Assert the ledger opened exactly one escrow, stamped with the escrow ID, model, and the epoch it was created in.
+//  2. Assert the ledger opened exactly one escrow, stamped with the escrow ID, model and the epoch it was created in.
 //  3. Assert the opened escrow carries the slots the session's group reports.
 func TestTheProbeOpensTheEscrowItIsAboutToRecordAgainst(t *testing.T) {
 	warmup, ledger, _ := newWarmupUnderTest(stubSession{}, nil)

@@ -1,27 +1,17 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
-
-	"github.com/productscience/inference/devshardversion"
 
 	"devshard/types"
 )
 
-// validateAssignedSnapshot rejects missing v7 accounting rather than silently
-// treating an old prototype's nonempty history as zero work. Legacy snapshots
-// keep their original roots and do not acquire an Assigned counter.
+// ErrInvalidSnapshotFees means snapshot restore rejected the fees before changing state.
+var ErrInvalidSnapshotFees = errors.New("invalid snapshot fees")
+
 func validateAssignedSnapshot(st *types.EscrowState) error {
-	exact := devshardversion.UsesAssignedCount(st.StateRootAndProtocolVersion)
-	if !exact {
-		for _, hs := range st.HostStats {
-			if hs != nil && hs.Assigned != 0 {
-				return fmt.Errorf("assigned count requires devshard v7 or later")
-			}
-		}
-		return nil
-	}
 	live := make(map[uint32]uint64)
 	for _, rec := range st.Inferences {
 		if rec != nil {
@@ -43,12 +33,20 @@ func validateAssignedSnapshot(st *types.EscrowState) error {
 		}
 		total = next
 	}
-	if exact && total == 0 {
+	if total == 0 {
 		for _, b := range st.SealedAcc {
 			if b != 0 {
 				return fmt.Errorf("sealed v7 history is missing assigned counts; use a new v7 escrow")
 			}
 		}
+	}
+	hi, inferenceFees := bits.Mul64(total, st.Config.FeePerNonce)
+	expectedFees, carry := bits.Add64(inferenceFees, st.Config.CreateDevshardFee, 0)
+	if hi != 0 || carry != 0 {
+		return fmt.Errorf("%w: %w", ErrInvalidSnapshotFees, types.ErrCostOverflow)
+	}
+	if st.Fees != expectedFees {
+		return fmt.Errorf("%w: %d does not match assigned inferences: expected %d", ErrInvalidSnapshotFees, st.Fees, expectedFees)
 	}
 	return nil
 }

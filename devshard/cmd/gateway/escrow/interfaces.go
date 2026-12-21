@@ -15,7 +15,7 @@ import (
 // Satisfied by *chain.TxClient. See README.md, "What this package expects of others".
 type escrowTxClient interface {
 	CreateEscrow(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(txHash string) error) (chain.CreateEscrowResult, error)
-	SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, onPrepared func(txHash string) error) (chain.SettleEscrowResult, error)
+	SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, knownEscrow *chain.EscrowInfo, onPrepared func(txHash string) error) (chain.SettleEscrowResult, error)
 	TxCommitted(ctx context.Context, txHash string) (bool, error)
 	GetTxEscrowID(ctx context.Context, txHash string) (escrowID uint64, found bool, err error)
 	GetEscrow(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)

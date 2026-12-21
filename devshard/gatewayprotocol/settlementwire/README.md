@@ -2,7 +2,7 @@
 
 ## What it owns
 
-`Marshal` maps the settlement message and settler address onto the generated `MsgSettleDevshardEscrow`. The generated types encode `Validated`, `Finished` and `Assigned` as fields 7, 8 and 11 of each host-stats entry and omit zero-valued counters.
+`ToProto` maps the settlement message and settler address onto the generated `MsgSettleDevshardEscrow` for preflight validation. `Marshal` encodes that same mapping. The generated types encode `Validated`, `Finished` and `Assigned` as fields 7, 8 and 11 of each host-stats entry and omit zero-valued counters.
 
 ## What it does not own
 
@@ -14,4 +14,4 @@ The transaction around the message (the `Any` wrapper, body, auth info, sign doc
 
 ## Imports
 
-`devshard/gatewayprotocol/settlement`, `github.com/productscience/inference/x/inference/types` and the standard library. It is the one package in the tree that imports chain types.
+`devshard/gatewayprotocol/settlement`, `github.com/productscience/inference/x/inference/types` and the standard library. This package owns the mapping from gateway settlements to chain settlement types.

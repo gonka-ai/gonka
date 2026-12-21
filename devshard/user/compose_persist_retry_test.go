@@ -40,6 +40,15 @@ func setupStoredSession(t testing.TB, store storage.Storage) *Session {
 
 func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint64) *Session {
 	t.Helper()
+	return setupStoredSessionWithConfig(t, store, balance, testutil.DefaultConfig(3))
+}
+
+func setupStoredSessionWithConfig(t testing.TB, store storage.Storage, balance uint64, config types.SessionConfig, versions ...string) *Session {
+	t.Helper()
+	version := testutil.SessionVersion()
+	if len(versions) > 0 {
+		version = versions[0]
+	}
 	numHosts := 3
 	hosts := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range hosts {
@@ -47,12 +56,11 @@ func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint6
 	}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
-	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.SessionVersion(),
+		Version:        version,
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -62,14 +70,14 @@ func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint6
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		hostStore := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, balance)
-		sm, err := state.NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, hostStore)
+		sm, err := state.NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, hostStore, state.WithStateRootAndProtocolVersion(version))
 		require.NoError(t, err)
 		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}
 
-	userSM, err := state.NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, store)
+	userSM, err := state.NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, store, state.WithStateRootAndProtocolVersion(version))
 	require.NoError(t, err)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier, WithStorage(store))
 	require.NoError(t, err)
@@ -80,7 +88,10 @@ func TestSession_ComposeDiff_PersistRetryThenSuccess(t *testing.T) {
 	inner := storage.NewMemory()
 	store := &flakyUserAppendStore{Storage: inner}
 	store.failsLeft.Store(2)
-	session := setupStoredSession(t, store)
+	config := testutil.DefaultConfig(3)
+	config.FeePerNonce = 7
+	session := setupStoredSessionWithConfig(t, store, 100000, config, "dev")
+	before := session.sm.SnapshotState()
 
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -92,6 +103,12 @@ func TestSession_ComposeDiff_PersistRetryThenSuccess(t *testing.T) {
 	require.NotNil(t, prepared)
 	require.Equal(t, uint64(1), session.Nonce())
 	require.Equal(t, int32(3), store.calls.Load())
+	after := session.sm.SnapshotState()
+	require.Equal(t, before.Fees+config.FeePerNonce, after.Fees, "append retries must charge only once")
+	require.Equal(t, before.Balance-(params.InputLength+params.MaxTokens)*config.TokenPrice-config.FeePerNonce, after.Balance)
+	require.Equal(t, uint64(1), after.HostStats[1].Assigned)
+	require.Zero(t, after.HostStats[0].Assigned)
+	require.Zero(t, after.HostStats[2].Assigned)
 	require.Equal(t, beforeRetry+1, promtestutil.ToFloat64(observability.DiffPersistRetryForTest("success")))
 
 	meta, err := inner.GetSessionMeta("escrow-1")
@@ -105,7 +122,10 @@ func TestSession_ComposeDiff_PersistIgnoresCallerCancel(t *testing.T) {
 	inner := storage.NewMemory()
 	store := &flakyUserAppendStore{Storage: inner}
 	store.failsLeft.Store(2)
-	session := setupStoredSession(t, store)
+	config := testutil.DefaultConfig(3)
+	config.FeePerNonce = 7
+	session := setupStoredSessionWithConfig(t, store, 100000, config, "dev")
+	before := session.sm.SnapshotState()
 
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -118,13 +138,22 @@ func TestSession_ComposeDiff_PersistIgnoresCallerCancel(t *testing.T) {
 	require.NotNil(t, prepared)
 	require.Equal(t, uint64(1), session.Nonce())
 	require.Equal(t, int32(3), store.calls.Load())
+	after := session.sm.SnapshotState()
+	require.Equal(t, before.Fees+config.FeePerNonce, after.Fees, "append retries must charge only once")
+	require.Equal(t, before.Balance-(params.InputLength+params.MaxTokens)*config.TokenPrice-config.FeePerNonce, after.Balance)
+	require.Equal(t, uint64(1), after.HostStats[1].Assigned)
+	require.Zero(t, after.HostStats[0].Assigned)
+	require.Zero(t, after.HostStats[2].Assigned)
 }
 
 func TestSession_ComposeDiff_PersistFirst_FailureLeavesSequencerUnchanged(t *testing.T) {
 	inner := storage.NewMemory()
 	store := &flakyUserAppendStore{Storage: inner}
 	store.failsLeft.Store(100)
-	session := setupStoredSession(t, store)
+	config := testutil.DefaultConfig(3)
+	config.FeePerNonce = 7
+	session := setupStoredSessionWithConfig(t, store, 100000, config, "dev")
+	before := session.sm.SnapshotState()
 
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -134,6 +163,7 @@ func TestSession_ComposeDiff_PersistFirst_FailureLeavesSequencerUnchanged(t *tes
 	_, err := session.PrepareInference(context.Background(), params)
 	require.Error(t, err)
 	require.ErrorIs(t, err, storage.ErrPersistExhausted)
+	require.Equal(t, before, session.sm.SnapshotState(), "failed persistence must roll back fees, reservation and assignments")
 	require.Equal(t, uint64(0), session.Nonce(), "persist-first must not advance sequencer on persist fail")
 	require.Equal(t, int32(storage.DefaultPersistMaxAttempts), store.calls.Load())
 	require.Equal(t, beforeExhausted+1, promtestutil.ToFloat64(observability.DiffPersistRetryForTest("exhausted")))
@@ -148,6 +178,12 @@ func TestSession_ComposeDiff_PersistFirst_FailureLeavesSequencerUnchanged(t *tes
 	prepared, err := session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), prepared.diff.Nonce)
+	after := session.sm.SnapshotState()
+	require.Equal(t, before.Fees+config.FeePerNonce, after.Fees, "healing the store must charge exactly one Start")
+	require.Equal(t, before.Balance-(params.InputLength+params.MaxTokens)*config.TokenPrice-config.FeePerNonce, after.Balance)
+	require.Equal(t, uint64(1), after.HostStats[1].Assigned)
+	require.Zero(t, after.HostStats[0].Assigned)
+	require.Zero(t, after.HostStats[2].Assigned)
 	require.Equal(t, uint64(1), session.Nonce())
 	meta, err = inner.GetSessionMeta("escrow-1")
 	require.NoError(t, err)

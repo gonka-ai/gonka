@@ -178,9 +178,13 @@ func TestSettleHappyPathOrderAndClearsPendingOnSuccess(t *testing.T) {
 	log := &callLog{}
 	testStore.calls = log
 	settlementSource := &fakeSettlementSource{busy: false, calls: log, buildInput: settlement.Message{EscrowID: 2}}
+	terms := chain.EscrowInfo{EscrowID: "2", Balance: 12345, CreateDevshardFee: 10, FeePerNonce: 7}
+	var receivedTerms *chain.EscrowInfo
 	txClient := &fakeTxClient{
-		calls:        log,
-		settleTxHash: "SETTLE-TX",
+		settlementEscrowFn: func(escrow *chain.EscrowInfo) { receivedTerms = escrow },
+		getEscrowFn:        func(context.Context, string) (chain.EscrowInfo, bool, error) { return terms, true, nil },
+		calls:              log,
+		settleTxHash:       "SETTLE-TX",
 		settleEscrowFn: func(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message) (chain.SettleEscrowResult, error) {
 			return chain.SettleEscrowResult{EscrowID: input.EscrowID}, nil
 		},
@@ -198,6 +202,9 @@ func TestSettleHappyPathOrderAndClearsPendingOnSuccess(t *testing.T) {
 		t.Fatalf("settle() = %v, want nil", err)
 	}
 
+	if got := receivedTerms; got == nil || got.EscrowID != terms.EscrowID || got.Balance != terms.Balance || got.CreateDevshardFee != terms.CreateDevshardFee || got.FeePerNonce != terms.FeePerNonce {
+		t.Fatalf("SettleEscrow terms = %+v, want %+v", got, terms)
+	}
 	want := []string{
 		"ParkForSettlement", "Retire", "IsBusy", "GetEscrow",
 		"Finalize", "BuildSettlement", "SettleEscrow", `SetDevshardSettleTxHash("SETTLE-TX")`,
