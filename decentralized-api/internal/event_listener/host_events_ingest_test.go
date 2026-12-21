@@ -2,6 +2,7 @@ package event_listener
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -152,6 +153,12 @@ func TestHostEvents_ParsersReadPayloads(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestHandleMaintenanceLifecycleEventsStubGone(t *testing.T) {
+	src, err := os.ReadFile("maintenance_events.go")
+	require.NoError(t, err)
+	require.NotContains(t, string(src), "func (el *EventListener) handleMaintenanceLifecycleEvents")
+}
+
 func TestHostEvents_HandlersAndNewBlockDoNotAppend(t *testing.T) {
 	el, ring := testListenerWithRing(t, WithParticipantAddress("host-a"))
 	el.configManager = &apiconfig.ConfigManager{}
@@ -200,15 +207,6 @@ func TestHostEvents_HandlersAndNewBlockDoNotAppend(t *testing.T) {
 			}
 		}
 	}
-	el.handleMaintenanceLifecycleEvents(&chainevents.JSONRPCResponse{
-		Result: chainevents.Result{
-			Data: chainevents.Data{Type: newBlockEventType},
-			Events: map[string][]string{
-				"maintenance_canceled.reservation_id": {"11"},
-				"maintenance_canceled.participant":    {"host-a"},
-			},
-		},
-	}, "test")
 	require.NoError(t, (&WarmKeyGrantedEventHandler{}).Handle(txEvent(map[string][]string{
 		"warm_key_granted.grant_id": {"x"},
 		"warm_key_granted.granter":  {"gonka1cold"},
