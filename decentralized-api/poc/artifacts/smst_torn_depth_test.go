@@ -127,6 +127,66 @@ func TestSMSTTornDepthTypeErrorBackfillRepair(t *testing.T) {
 	}
 }
 
+// TestSMSTTornDepthRepairCounterIgnoresUnrelatedBackfill opens a store whose
+// journal has one torn depth line whose count is not in the replay, plus one
+// legacy line that backfill re-appends. The repair counter must stay put:
+// the torn count was never replayed (L19).
+func TestSMSTTornDepthRepairCounterIgnoresUnrelatedBackfill(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenSMST(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int32{1, 2, 3} {
+		if err := s.AddWithNode(n, []byte("vector"), "node"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	_, root, _, err := s.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "flushed_roots.jsonl")
+	rootHex := hex.EncodeToString(root)
+	journal := fmt.Sprintf("{\"count\":99,\"root\":\"%s\",\"depth\":\"24\"}\n{\"count\":3,\"root\":\"%s\"}\n", rootHex, rootHex)
+	if err := os.WriteFile(path, []byte(journal), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	before := flushedRootTornDepthRepairs.Load()
+	reopened, err := OpenSMST(dir)
+	if err != nil {
+		t.Fatalf("OpenSMST: %v", err)
+	}
+	defer reopened.Close()
+
+	gotCount, gotRoot, gotDepth, err := reopened.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCount != 3 || gotDepth != smstDefaultDepth || !bytes.Equal(gotRoot, root) {
+		t.Fatalf("recovered tuple count=%d depth=%d", gotCount, gotDepth)
+	}
+	if flushedRootTornDepthRepairs.Load() != before {
+		t.Fatalf("repair counter %d, want %d (torn count 99 was not replayed)", flushedRootTornDepthRepairs.Load(), before)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"depth":24`)) {
+		t.Fatalf("legacy backfill did not re-append replayed depth: %s", data)
+	}
+}
+
 func TestSMSTPersistedDepthOutOfRangeStillFatal(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenSMST(dir)
