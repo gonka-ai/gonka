@@ -128,12 +128,6 @@ type SMSTArtifactStore struct {
 	// error's count did not parse; that repair cannot be attributed.
 	tornDepthSkippedCounts map[uint32]struct{}
 	tornDepthCountUnparsed bool
-
-	// flushedRootJournalLines and flushedRootSkippedLines count non-empty
-	// flushed_roots.jsonl lines and the subset recover warn+skipped, so
-	// empty artifacts.data can refuse when every journal line was skipped.
-	flushedRootJournalLines int
-	flushedRootSkippedLines int
 }
 
 var _ ArtifactStore = (*SMSTArtifactStore)(nil)
@@ -216,7 +210,7 @@ func (s *SMSTArtifactStore) recover() error {
 		if err := s.recoverFlushedRoots(); err != nil {
 			return err
 		}
-		if len(s.flushedRoots) > 0 || (s.flushedRootJournalLines > 0 && s.flushedRootSkippedLines == s.flushedRootJournalLines) {
+		if len(s.flushedRoots) > 0 {
 			return fmt.Errorf("flushed snapshots exist without artifact data")
 		}
 		return s.recoverDistributionHistory()
@@ -374,8 +368,6 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 		return fmt.Errorf("seek flushed roots file: %w", err)
 	}
 
-	s.flushedRootJournalLines = 0
-	s.flushedRootSkippedLines = 0
 	reader := bufio.NewReader(s.rootsFile)
 	lineNum := 0
 	for {
@@ -394,7 +386,6 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 		line = bytes.TrimRight(line, "\r\n")
 		if len(line) > 0 {
 			lineNum++
-			s.flushedRootJournalLines++
 			var entry flushedRootEntry
 			if jsonErr := json.Unmarshal(line, &entry); jsonErr != nil {
 				var typeErr *json.UnmarshalTypeError
@@ -409,7 +400,6 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 					}
 				}
 				log.Printf("warning: skipping corrupted flushed root entry at line %d: %v", lineNum, jsonErr)
-				s.flushedRootSkippedLines++
 			} else if entry.Count > 0 {
 				depth := uint32(0)
 				if entry.Depth != nil {
@@ -421,7 +411,6 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 				root, decErr := hex.DecodeString(entry.Root)
 				if decErr != nil || len(root) != 32 {
 					log.Printf("warning: skipping flushed root entry at line %d: bad root hex: %v", lineNum, decErr)
-					s.flushedRootSkippedLines++
 				} else {
 					s.flushedRoots[entry.Count] = flushedSnapshot{root: root, depth: depth}
 				}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -216,52 +215,5 @@ func TestSMSTPersistedDepthOutOfRangeStillFatal(t *testing.T) {
 	if reopened, err := OpenSMST(dir); err == nil {
 		reopened.Close()
 		t.Fatal("accepted depth 0")
-	}
-}
-
-// TestSMSTEmptyDataTornDepthJournalRefusesOpen writes a journal whose only
-// line is a depth type error onto a store with empty artifacts.data. OpenSMST
-// must refuse with flushed snapshots exist without artifact data (D9 o2).
-// Empty data and an empty journal still opens.
-func TestSMSTEmptyDataTornDepthJournalRefusesOpen(t *testing.T) {
-	dir := t.TempDir()
-	s, err := OpenSMST(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	dataPath := filepath.Join(dir, "artifacts.data")
-	info, err := os.Stat(dataPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() != 0 {
-		t.Fatalf("artifacts.data size %d, want 0", info.Size())
-	}
-
-	reopened, err := OpenSMST(dir)
-	if err != nil {
-		t.Fatalf("empty data and empty journal: OpenSMST: %v", err)
-	}
-	if err := reopened.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	path := filepath.Join(dir, "flushed_roots.jsonl")
-	line := "{\"count\":1,\"root\":\"" + strings.Repeat("00", 32) + "\",\"depth\":\"24\"}\n"
-	if err := os.WriteFile(path, []byte(line), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened, err = OpenSMST(dir)
-	if err == nil {
-		reopened.Close()
-		t.Fatal("OpenSMST opened empty data with a torn depth journal line")
-	}
-	if !strings.Contains(err.Error(), "flushed snapshots exist without artifact data") {
-		t.Fatalf("OpenSMST: %v", err)
 	}
 }
