@@ -3671,6 +3671,7 @@ var xxx_messageInfo_MsgSetDevshardRequestsEnabledResponse proto.InternalMessageI
 // without replacing the rest of Params. Authority is the module governance
 // account.
 type MsgSetApplySampledPassCount struct {
+	// authority is the address that controls the module (defaults to x/gov unless overwritten).
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	Enabled   bool   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
 }
@@ -3762,6 +3763,7 @@ var xxx_messageInfo_MsgSetApplySampledPassCountResponse proto.InternalMessageInf
 // without replacing the rest of Params. New escrows freeze the value at create.
 // Authority is the module governance account.
 type MsgSetHeightsyncTimeoutClock struct {
+	// authority is the address that controls the module (defaults to x/gov unless overwritten).
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	Enabled   bool   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
 }
