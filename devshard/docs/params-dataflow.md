@@ -75,15 +75,7 @@ The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does 
 `DevshardEscrowParams.apply_sampled_pass_count` is consumed at
 `MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
 `false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
-Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams`
-(full params replace — keep every existing escrow field):
-
-```json
-"devshard_escrow_params": {
-  "...all existing escrow fields...": "...",
-  "apply_sampled_pass_count": true
-}
-```
+A genesis-guardian operator turns `apply_sampled_pass_count` **on** for **SAMPLED** names with `MsgSetApplySampledPassCount`. `MsgUpdateParams` preserves the two switches (`apply_sampled_pass_count` and `heightsync_timeout_clock`); a request whose values differ from stored is rejected.
 
 See [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
