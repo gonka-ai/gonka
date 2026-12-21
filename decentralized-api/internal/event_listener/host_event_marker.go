@@ -64,12 +64,9 @@ func writeHeadMarkerFile(path string, m headMarker) error {
 		return err
 	}
 	ok = true
-	dirf, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer dirf.Close()
-	return dirf.Sync()
+	// The rename is atomic. A lost directory entry degrades to "no marker",
+	// which boot already handles. The store commit stays the durability anchor.
+	return nil
 }
 
 func readHeadMarker(path string) (headMarker, bool, error) {
