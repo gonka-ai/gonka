@@ -167,8 +167,11 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 			continue
 		}
 		if c.TreeDepth < 1 || c.TreeDepth > artifacts.MaxTreeDepth {
+			// Persist the chain's raw depth. Evaluate classifies this
+			// participant as invalid → metadataError → abstain; other
+			// participants keep the guard. prepareDepthsLocked backfills
+			// only nil, so this raw value is never replaced.
 			logging.Warn("EarlyShareGuard: invalid checkpoint depth", types.PoC, "stage", stageHeight, "depth", c.TreeDepth)
-			return
 		}
 		depth := c.TreeDepth
 		checkpoints = append(checkpoints, earlyshare.Checkpoint{
