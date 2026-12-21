@@ -30,6 +30,7 @@ const (
 	hostEventChainFailRetries = 3
 	hostEventEarliestRefresh  = 30 * time.Second
 	hostEventHeaderBatch      = 20
+	hostEventRPCDeadline      = 10 * time.Second
 	blockModeBegin            = "BeginBlock"
 	blockModeEnd              = "EndBlock"
 )
@@ -134,6 +135,8 @@ func (el *EventListener) latestEpoch() (uint64, int64, bool) {
 }
 
 func (el *EventListener) epochStart(ctx context.Context, index uint64) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostEventRPCDeadline)
+	defer cancel()
 	qc := el.transactionRecorder.NewInferenceQueryClient()
 	if qc == nil {
 		return 0, fmt.Errorf("epoch %d: no query client", index)
@@ -308,6 +311,15 @@ type HostEventFeed struct {
 	earliestMaxAge time.Duration
 	retryMin       time.Duration
 	retryMax       time.Duration
+	rpcDeadline    time.Duration
+}
+
+func (f *HostEventFeed) rpcCallCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := hostEventRPCDeadline
+	if f != nil && f.rpcDeadline > 0 {
+		d = f.rpcDeadline
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // builtHeight is one height whose chain reads already succeeded. A failed
@@ -625,6 +637,8 @@ func (f *HostEventFeed) earliest(ctx context.Context) (int64, error) {
 	if f.bo.tmClient == nil {
 		return 0, fmt.Errorf("no tendermint client")
 	}
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	st, err := f.bo.tmClient.Status(ctx)
 	if err != nil || st == nil {
 		if err == nil {
@@ -730,7 +744,9 @@ func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmtt
 			hi = tip
 		}
 		if hi > height {
-			res, err := f.bo.tmClient.BlockchainInfo(ctx, height, hi)
+			callCtx, cancel := f.rpcCallCtx(ctx)
+			res, err := f.bo.tmClient.BlockchainInfo(callCtx, height, hi)
+			cancel()
 			if err == nil {
 				f.rememberHeaders(res)
 				if h, ok := f.hdrs[height]; ok {
@@ -740,6 +756,8 @@ func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmtt
 			}
 		}
 	}
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	hdrRes, err := f.bo.tmClient.Header(ctx, &height)
 	if err != nil || hdrRes == nil || hdrRes.Header == nil {
 		if err == nil {
@@ -767,6 +785,8 @@ func (f *HostEventFeed) rememberHeaders(res *coretypes.ResultBlockchainInfo) {
 }
 
 func (f *HostEventFeed) blockResults(ctx context.Context, height int64) (*coretypes.ResultBlockResults, error) {
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	if f.results != nil {
 		return f.results.Get(ctx, height)
 	}
