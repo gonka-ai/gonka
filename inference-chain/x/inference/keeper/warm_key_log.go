@@ -113,8 +113,10 @@ func (k Keeper) appendWarmKeyGrant(ctx context.Context, granter, grantee sdk.Acc
 	return entry, nil
 }
 
-// authz accepts dates beyond the log's int64 Unix nanosecond range (2262).
-// Cap those dates in the log and event only. Zero means no expiration.
+// authz accepts dates beyond the log's int64 Unix nanosecond range (2262)
+// and dates at or before the Unix epoch. Cap those dates in the log and
+// event only. Zero (nil) means no expiration; an explicit expiration is
+// clamped to [1, MaxInt64] so epoch-0 stores as 1 ns and stays expired.
 func warmKeyExpiryUnixNano(expiration *time.Time) (int64, error) {
 	if expiration == nil {
 		return 0, nil
@@ -122,8 +124,8 @@ func warmKeyExpiryUnixNano(expiration *time.Time) (int64, error) {
 	if expiration.After(time.Unix(0, math.MaxInt64)) {
 		return math.MaxInt64, nil
 	}
-	if expiration.Before(time.Unix(0, math.MinInt64)) || expiration.Equal(time.Unix(0, 0)) {
-		return 0, fmt.Errorf("warm-key expiration %s is not representable as a nonzero int64 Unix nanosecond timestamp", expiration.Format(time.RFC3339Nano))
+	if expiration.Before(time.Unix(0, 1)) {
+		return 1, nil
 	}
 	return expiration.UnixNano(), nil
 }

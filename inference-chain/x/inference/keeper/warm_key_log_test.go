@@ -302,37 +302,35 @@ func TestWarmKeyLogExpiryUnixNanoseconds(t *testing.T) {
 func TestWarmKeyLogExpiryRange(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	granter, grantee := warmKeyTestAddr(1), warmKeyTestAddr(2)
-	ctx = ctx.WithBlockHeight(5).WithBlockTime(time.Unix(50, 0))
+	ctx = ctx.WithBlockHeight(5).WithBlockTime(time.Unix(0, 0))
 	max := time.Unix(0, math.MaxInt64)
 	entry, err := k.RecordWarmKeyGrant(ctx, granter, grantee, &max)
 	require.NoError(t, err)
 	require.Equal(t, int64(math.MaxInt64), entry.ExpiresAtUnix)
-	beforeEvents := append(sdk.Events(nil), ctx.EventManager().Events()...)
+	// Epoch-0 and earlier clamp to 1 ns so 0 stays "no expiration".
+	epoch := time.Unix(0, 0)
+	clamped, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(6), granter, grantee, &epoch)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), clamped.ExpiresAtUnix)
+	require.Equal(t, uint64(2), clamped.Id)
 
-	for _, unsupported := range []time.Time{time.Unix(0, math.MinInt64).Add(-time.Nanosecond), time.Unix(0, 0)} {
-		_, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(6), granter, grantee, &unsupported)
-		require.ErrorContains(t, err, "not representable")
-		entries, err := k.WarmKeyLogEntries(ctx, granter)
-		require.NoError(t, err)
-		require.Equal(t, []types.WarmKeyLogEntry{entry}, entries)
-		live, err := k.WarmKeyLive.Get(ctx, collections.Join(granter, grantee))
-		require.NoError(t, err)
-		require.Equal(t, entry.Id, live)
-		next, err := k.WarmKeyLogNextID.Get(ctx, granter)
-		require.NoError(t, err)
-		require.Equal(t, uint64(2), next)
-		require.Equal(t, beforeEvents, ctx.EventManager().Events())
-	}
+	belowMin := time.Unix(0, math.MinInt64).Add(-time.Nanosecond)
+	early, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(7), granter, grantee, &belowMin)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), early.ExpiresAtUnix)
+	require.Equal(t, uint64(3), early.Id)
 
 	// A new grant must replace the old one even when both map to the same timestamp.
 	aboveMax := max.Add(time.Nanosecond)
-	next, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(6), granter, grantee, &aboveMax)
+	next, err := k.RecordWarmKeyGrant(ctx.WithBlockHeight(8), granter, grantee, &aboveMax)
 	require.NoError(t, err)
 	require.Equal(t, int64(math.MaxInt64), next.ExpiresAtUnix)
-	require.Equal(t, uint64(2), next.Id)
+	require.Equal(t, uint64(4), next.Id)
 	entries, err := k.WarmKeyLogEntries(ctx, granter)
 	require.NoError(t, err)
 	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, entries[0].End)
+	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, entries[1].End)
+	require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, entries[2].End)
 }
 
 func TestWarmKeyLogSeedClampsFarFutureExpiration(t *testing.T) {
