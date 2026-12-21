@@ -145,3 +145,48 @@ func TestEarlyDepthBoundTable(t *testing.T) {
 		require.LessOrEqual(t, depth, uint32(32))
 	})
 }
+
+// TestEarlyNullableDepthPredicate pins non-NULL invalid depths through Evaluate
+// and prepareDepthsLocked's re-read. First and last values are invalid.
+func TestEarlyNullableDepthPredicate(t *testing.T) {
+	ctx := context.Background()
+	const stage = int64(100)
+	for _, depth := range []uint32{0, 1, 32, 33} {
+		d := depth
+		t.Run(fmt.Sprintf("Evaluate/%d", d), func(t *testing.T) {
+			s := newFakeStore()
+			s.captured[stage] = true
+			s.checkpoints[stage] = []earlyshare.Checkpoint{{
+				StageHeight: stage, ParticipantAddress: "p", ModelID: "m",
+				EarlyCount: 2, EarlyRootHash: []byte{1}, EarlyTreeDepth: &d,
+			}}
+			prev := earlyshare.GuardState{ParticipantAddress: "p", ModelID: "m", ConsecutiveMisses: 2, UpdatedStageHeight: 90}
+			s.state["p|m"] = prev
+			g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce, RequireInclusionProof: true}, s)
+			ds := g.Evaluate(ctx, stage, true, []*types.PoCV2StoreCommitWithAddress{{ParticipantAddress: "p", ModelId: "m", Count: 3}}, map[string]map[string]int64{"m": {"p": 100}}, map[string]bool{"p|m": true})
+			if d < 1 || d > 32 {
+				require.Equal(t, "early checkpoint depth invalid", ds["p|m"].metadataError)
+				require.Equal(t, prev, s.state["p|m"])
+				return
+			}
+			require.Empty(t, ds["p|m"].metadataError)
+		})
+		t.Run(fmt.Sprintf("reread/%d", d), func(t *testing.T) {
+			s := newFakeStore()
+			s.captured[stage] = true
+			stored := d
+			s.checkpoints[stage] = []earlyshare.Checkpoint{{
+				StageHeight: stage, ParticipantAddress: "p", ModelID: "m",
+				EarlyCount: 2, EarlyRootHash: []byte{1}, EarlyTreeDepth: &stored, CheckpointBlockHeight: 110,
+			}}
+			g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, s)
+			err := g.PrepareDepths(ctx, nil, stage)
+			if d < 1 || d > 32 {
+				require.Error(t, err)
+				require.Equal(t, d, *s.checkpoints[stage][0].EarlyTreeDepth)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

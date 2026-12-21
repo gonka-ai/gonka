@@ -267,6 +267,18 @@ func earlyShareKey(participant, modelID string) string {
 	return participant + "|" + modelID
 }
 
+// earlyDepthState classifies a nullable early-tree depth: "" when the value is
+// in [1, MaxTreeDepth], "unknown" when absent, and "invalid" otherwise.
+func earlyDepthState(depth *uint32) string {
+	if depth == nil {
+		return "unknown"
+	}
+	if *depth < 1 || *depth > artifacts.MaxTreeDepth {
+		return "invalid"
+	}
+	return ""
+}
+
 // Evaluate computes per-participant guard decisions for a stage and advances the
 // miss-streak state for the assigned participants. It returns nil when the guard
 // is disabled or the stage cannot be evaluated (fail open).
@@ -378,10 +390,10 @@ func (g *EarlyShareGuard) Evaluate(
 				d.share = float64(cp.EarlyCount) / float64(fc)
 				d.requireInclusion = g.cfg.RequireInclusionProof && cp.EarlyCount > 0
 				if d.requireInclusion {
-					switch {
-					case cp.EarlyTreeDepth == nil:
+					switch earlyDepthState(cp.EarlyTreeDepth) {
+					case "unknown":
 						d.metadataError = "early checkpoint depth unknown"
-					case *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > artifacts.MaxTreeDepth:
+					case "invalid":
 						d.metadataError = "early checkpoint depth invalid"
 					default:
 						d.earlyDepth = *cp.EarlyTreeDepth
@@ -500,7 +512,8 @@ func (g *EarlyShareGuard) checkInclusion(
 	if dec.earlyCount == 0 || len(dec.earlyRoot) == 0 {
 		return earlyGuardPass, "" // nothing to compare; handled elsewhere
 	}
-	if dec.earlyDepth < 1 || dec.earlyDepth > artifacts.MaxTreeDepth {
+	earlyDepth := dec.earlyDepth
+	if earlyDepthState(&earlyDepth) != "" {
 		return earlyGuardAbstainRetry, "early checkpoint depth missing or invalid"
 	}
 	leafIndices := sampleLeafIndices(
@@ -682,7 +695,7 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		repaired := make([]earlyshare.Checkpoint, 0, len(byHeight[height]))
 		for _, cp := range byHeight[height] {
 			c := commits[earlyShareKey(cp.ParticipantAddress, cp.ModelID)]
-			if c == nil || c.Count != cp.EarlyCount || !bytes.Equal(c.RootHash, cp.EarlyRootHash) || c.TreeDepth < 1 || c.TreeDepth > artifacts.MaxTreeDepth {
+			if c == nil || c.Count != cp.EarlyCount || !bytes.Equal(c.RootHash, cp.EarlyRootHash) || earlyDepthState(&c.TreeDepth) != "" {
 				continue
 			}
 			depth := c.TreeDepth
@@ -700,7 +713,7 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		}
 	}
 	for _, cp := range cps {
-		if cp.EarlyTreeDepth == nil || *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > artifacts.MaxTreeDepth {
+		if earlyDepthState(cp.EarlyTreeDepth) != "" {
 			return fmt.Errorf("stage %d checkpoint depth incomplete or invalid for %s/%s", stage, cp.ParticipantAddress, cp.ModelID)
 		}
 	}
