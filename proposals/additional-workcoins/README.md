@@ -73,7 +73,10 @@ A future protocol can use a different measure of work. Mainnet must be able to d
 At account settlement, add each active host's gross shares across pools. Apply the work coin burn rate once to that sum. Add the net amount to the host's regular WorkCoins. The host uses the existing payment path. No additional claim is required.
 
 The chain sends rounding residue, shares without an eligible recipient, and pools with no work to governance. It removes the pool records in the same transaction.
-If account settlement fails, the chain closes funding and keeps the pool records for recovery by a chain upgrade. It does not retry the payments in the next epoch.
+
+If the chain cannot distribute the pools, it logs the error and continues regular settlement. It rolls back all payments, burns, and governance transfers from those pools.
+
+If additional payments or regular settlement fail, the chain closes funding and keeps the pool records for recovery by a chain upgrade. It does not retry the payments in the next epoch.
 
 ### Verify the calculation
 

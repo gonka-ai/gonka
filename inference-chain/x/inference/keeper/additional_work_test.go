@@ -79,20 +79,50 @@ func TestAdditionalWorkCoins(t *testing.T) {
 	params.TokenomicsParams.WorkCoinsBurnRateBps = 1000
 	require.NoError(t, k.SetParams(ctx, params))
 	bank := m.BankKeeper.EXPECT()
-	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", coins, "additional_work_remainder").Times(2)
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", coins, "additional_work_remainder").Times(3)
 	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), "bitcoin_reward_to_governance:epoch=5").AnyTimes()
 	m.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
 	burn, _ := types.GetCoins(100)
-	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(errors.New("burn failed"))
-	_, err = k.SettleAccounts(ctx, 5, 0)
-	require.ErrorContains(t, err, "burn failed")
-	open, err := k.WorkOpenEpoch.Has(ctx)
+	before, err := k.AdditionalWork.Iterate(ctx, nil)
 	require.NoError(t, err)
-	require.False(t, open)
-	_, err = ms.FundAdditionalWorkCoins(ctx, &fund)
-	require.ErrorContains(t, err, "closed")
-	// Replay in the test to verify the entire pool survived rollback.
-	// Production retains failed rows for an upgrade, without automatic retry.
+	rows, err := before.KeyValues()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name          string
+		burnErr       error
+		secondBalance int64
+	}{
+		{"burn failure", errors.New("burn failed"), 64},
+		{"second host overflows after burn", nil, math.MaxInt64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failedCtx, _ := ctx.CacheContext()
+			second, ok := k.GetParticipant(failedCtx, hosts[1])
+			require.True(t, ok)
+			second.CoinBalance = tc.secondBalance
+			require.NoError(t, k.SetParticipant(failedCtx, second))
+			bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(tc.burnErr)
+			bank.MintCoins(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any())
+			_, err := k.SettleAccounts(failedCtx, 5, 0)
+			require.NoError(t, err)
+			for i, want := range []uint64{44, uint64(tc.secondBalance)} {
+				amount, ok := k.GetSettleAmount(failedCtx, hosts[i])
+				require.True(t, ok)
+				require.Equal(t, want, amount.WorkCoins)
+			}
+			data, found := k.GetTokenomicsData(failedCtx)
+			require.True(t, found)
+			require.Zero(t, data.TotalBurned)
+			after, err := k.AdditionalWork.Iterate(failedCtx, nil)
+			require.NoError(t, err)
+			retained, err := after.KeyValues()
+			require.NoError(t, err)
+			require.Equal(t, rows, retained)
+			_, err = ms.FundAdditionalWorkCoins(failedCtx, &fund)
+			require.ErrorContains(t, err, "closed")
+		})
+	}
+
 	bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins")
 	bank.MintCoins(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any()).Return(nil)
 	_, err = k.SettleAccounts(ctx, 5, 0)

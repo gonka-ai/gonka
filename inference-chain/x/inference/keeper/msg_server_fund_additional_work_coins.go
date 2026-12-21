@@ -89,7 +89,7 @@ func (k msgServer) FundAdditionalWorkCoins(ctx context.Context, msg *types.MsgFu
 
 // Run once in the account settlement cache, before either claim or direct payout.
 // Entries are ordered by pool. Only approved markets and settled slots create rows.
-func (k Keeper) applyAdditionalWorkCoins(ctx context.Context, epoch uint64, participants []types.Participant, amounts []*SettleResult, rate uint32) error {
+func (k Keeper) applyAdditionalWorkCoins(ctx sdk.Context, epoch uint64, participants []types.Participant, amounts []*SettleResult, rate uint32) error {
 	it, err := k.AdditionalWork.Iterate(ctx, collections.NewPrefixedTripleRange[uint64, string, string](epoch))
 	if err != nil {
 		return err
@@ -101,6 +101,7 @@ func (k Keeper) applyAdditionalWorkCoins(ctx context.Context, epoch uint64, part
 	if len(rows) == 0 {
 		return nil
 	}
+	ctx, commit := ctx.CacheContext()
 	recipients := make(map[string]*types.SettleAmount, len(amounts))
 	for i, a := range amounts {
 		if a.Error == nil && participants[i].Status == types.ParticipantStatus_ACTIVE {
@@ -159,17 +160,23 @@ func (k Keeper) applyAdditionalWorkCoins(ctx context.Context, epoch uint64, part
 	if err != nil {
 		return err
 	}
+	// The cache cannot roll back changes to the in-memory settlement amounts.
+	for _, result := range amounts {
+		a := result.Settle
+		extra := net[a.Participant]
+		if extra > uint64(math.MaxInt64-a.GetTotalCoins()) {
+			return fmt.Errorf("combined work payment exceeds int64")
+		}
+	}
 	for _, result := range amounts {
 		a := result.Settle
 		extra := net[a.Participant]
 		if extra == 0 {
 			continue
 		}
-		if extra > uint64(math.MaxInt64-a.GetTotalCoins()) {
-			return fmt.Errorf("combined work payment exceeds int64")
-		}
 		a.WorkCoins += extra
 		k.SafeLogSubAccountTransactionUint(ctx, types.ModuleName, a.Participant, types.OwedSubAccount, extra, "additional_work_coins")
 	}
+	commit()
 	return nil
 }
