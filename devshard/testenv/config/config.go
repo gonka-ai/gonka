@@ -119,9 +119,10 @@ type MockChainCfg struct {
 
 // MockDapiCfg is the listen addresses of cmd/mockdapi.
 type MockDapiCfg struct {
-	GRPCPort int    `yaml:"grpc_port"`
-	HTTPPort int    `yaml:"http_port"`
-	Host     string `yaml:"host"`
+	AnnounceVersion bool   `yaml:"announce_version,omitempty"`
+	GRPCPort        int    `yaml:"grpc_port"`
+	HTTPPort        int    `yaml:"http_port"`
+	Host            string `yaml:"host"`
 }
 
 // MockOpenAICfg is the listen addresses of cmd/mockopenai.
@@ -153,6 +154,7 @@ type MockOpenAINodeCfg struct {
 
 // VersiondCfg holds versiond supervisor defaults for compose.
 type VersiondCfg struct {
+	Image                    string `yaml:"image,omitempty"`
 	Mode                     string `yaml:"mode"` // single | multi — see VersiondModeSingle/Multi
 	VersionName              string `yaml:"version_name"`
 	HostBinaryMount          string `yaml:"host_binary_mount"`
@@ -167,17 +169,20 @@ type VersiondCfg struct {
 
 // VersiondRouterCfg is the sticky HAProxy router in front of versiond instances.
 type VersiondRouterCfg struct {
-	Host string `yaml:"host"`
-	Port int    `yaml:"port"`
-	IP   string `yaml:"ip"`
+	Image string `yaml:"image,omitempty"`
+	Host  string `yaml:"host"`
+	Port  int    `yaml:"port"`
+	IP    string `yaml:"ip"`
 }
 
 // GatewayCfg is the gateway service.
 type GatewayCfg struct {
-	Host      string `yaml:"host"`
-	Port      int    `yaml:"port"`
-	StatsPort int    `yaml:"stats_port"`
-	IP        string `yaml:"ip"`
+	PoCRequestMode string `yaml:"poc_request_mode,omitempty"`
+	Host           string `yaml:"host"`
+	Port           int    `yaml:"port"`
+	StatsPort      int    `yaml:"stats_port"`
+	IP             string `yaml:"ip"`
+	Image          string `yaml:"image,omitempty"`
 }
 
 // PostgresCfg is optional shared storage for devshardd children.

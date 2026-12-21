@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/labstack/echo/v4"
 )
@@ -57,6 +58,9 @@ type Source func(ctx context.Context) (State, error)
 // default, so 1 gave zero capacity; this gives 5000. Equal weights keep routing even.
 const participantPoCWeight = 10_000_000
 
+// ParticipantNodeID is the stable synthetic ID shared by participant replies and preserved snapshots.
+func ParticipantNodeID(address string) string { return address + "-node" }
+
 func (p Participant) render() map[string]any {
 	models := p.Models
 	if len(models) == 0 {
@@ -66,7 +70,7 @@ func (p Participant) render() map[string]any {
 	for range models {
 		nodes = append(nodes, map[string]any{
 			"ml_nodes": []any{map[string]any{
-				"node_id":             p.Address + "-node",
+				"node_id":             ParticipantNodeID(p.Address),
 				"timeslot_allocation": []bool{true, p.Preserved},
 				"poc_weight":          fmt.Sprintf("%d", p.PoCWeight),
 			}},
@@ -77,18 +81,6 @@ func (p Participant) render() map[string]any {
 		"inference_url": p.InferenceURL,
 		"models":        models,
 		"ml_nodes":      nodes,
-	}
-}
-
-func (p Participant) renderSourced() map[string]any {
-	return map[string]any{
-		"index":         p.Address,
-		"inference_url": p.InferenceURL,
-		"ml_nodes": []any{map[string]any{"ml_nodes": []any{map[string]any{
-			"node_id":             p.Address + "-ml",
-			"timeslot_allocation": []bool{true, false},
-			"poc_weight":          fmt.Sprintf("%d", participantPoCWeight),
-		}}}},
 	}
 }
 
@@ -150,12 +142,16 @@ func Mount(g *echo.Group, mounted Config) {
 		if schedule != nil {
 			step = schedule.Current()
 		}
+		anchor := cfg.PoCStartBlockHeight
+		if step.EpisodeAnchorHeight > 0 && step.Phase != PhaseInference {
+			anchor = step.EpisodeAnchorHeight
+		}
 		body := map[string]any{
 			"block_height": fmt.Sprintf("%d", cfg.BlockHeight),
 			"phase":        step.Phase,
 			"latest_epoch": map[string]any{
 				"index":                  fmt.Sprintf("%d", cfg.EpochIndex),
-				"poc_start_block_height": fmt.Sprintf("%d", cfg.PoCStartBlockHeight),
+				"poc_start_block_height": fmt.Sprintf("%d", anchor),
 			},
 			"epoch_stages": map[string]any{
 				"epoch_index":        fmt.Sprintf("%d", cfg.EpochIndex),
@@ -169,9 +165,13 @@ func Mount(g *echo.Group, mounted Config) {
 			"is_confirmation_poc_active": step.ConfirmationPoCActive(),
 		}
 		if schedule != nil && step.ConfirmationPoCActive() {
+			trigger := step.EpisodeAnchorHeight
+			if trigger == 0 {
+				trigger = cfg.BlockHeight
+			}
 			body["active_confirmation_poc_event"] = map[string]any{
 				"phase":          step.ConfirmationPoCPhase,
-				"trigger_height": fmt.Sprintf("%d", cfg.BlockHeight),
+				"trigger_height": fmt.Sprintf("%d", trigger),
 			}
 		}
 		return c.JSON(http.StatusOK, body)
@@ -184,13 +184,24 @@ func Mount(g *echo.Group, mounted Config) {
 		participants := make([]any, 0, len(cfg.Participants))
 		for _, participant := range cfg.Participants {
 			if mounted.Source != nil && mounted.Live == nil {
-				participants = append(participants, participant.renderSourced())
-			} else {
-				participants = append(participants, participant.render())
+				step := schedule.Current()
+				if len(participant.Models) == 0 {
+					participant.Models = step.Models
+				}
+				// Snapshot episodes keep this epoch response stable; preservation is read over gRPC.
+				participant.Preserved = step.EpisodeAnchorHeight == 0 && slices.Contains(step.PreservedParticipants, participant.Address)
+				participant.PoCWeight = participantPoCWeight
 			}
+			rendered := participant.render()
+			if mounted.Source != nil && mounted.Live == nil && len(participant.Models) == 0 {
+				// A fabricated model would make the gateway reject the scenario model with zero capacity.
+				delete(rendered, "models")
+			}
+			participants = append(participants, rendered)
 		}
 		return c.JSON(http.StatusOK, map[string]any{
 			"active_participants": map[string]any{
+				"epoch_id":     fmt.Sprintf("%d", cfg.EpochIndex),
 				"participants": participants,
 			},
 		})
