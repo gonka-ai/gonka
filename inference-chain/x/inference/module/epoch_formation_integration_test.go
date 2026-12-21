@@ -671,10 +671,14 @@ type formationWarmKeyGrants struct {
 	noopAuthzKeeper
 	grants  map[string][]*authz.GrantAuthorization
 	queried []string
+	err     error
 }
 
 func (g *formationWarmKeyGrants) GranterGrants(_ context.Context, req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
 	g.queried = append(g.queried, req.Granter)
+	if g.err != nil {
+		return nil, g.err
+	}
 	return &authz.QueryGranterGrantsResponse{Grants: g.grants[req.Granter]}, nil
 }
 
@@ -699,4 +703,19 @@ func TestOnEndOfPoCValidationStage_SeedsWarmKeysForNewParticipants(t *testing.T)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, f.delegator, entries[0].Grantee)
+}
+
+func TestOnEndOfPoCValidationStage_WarmKeySeedErrorFailsBlock(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	f.addFreshPoC(t, 100)
+	veteran, err := sdk.AccAddressFromBech32(f.veteran)
+	require.NoError(t, err)
+	require.NoError(t, f.keeper.ActiveParticipantsSet.Set(f.ctx, collections.Join(f.currentEpoch.Index, veteran)))
+	source := &formationWarmKeyGrants{err: context.Canceled}
+	f.module.keeper.AuthzKeeper = source
+
+	err = f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "seed warm keys")
+	require.Contains(t, source.queried, f.newcomer)
 }
