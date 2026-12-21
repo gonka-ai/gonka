@@ -838,11 +838,6 @@ func (s *SMSTArtifactStore) GetFlushedSnapshot() (count uint32, root []byte, dep
 	return s.publishedCount, bytes.Clone(snapshot.root), snapshot.depth, nil
 }
 
-func (s *SMSTArtifactStore) GetFlushedRoot() (count uint32, root []byte) {
-	count, root, _, _ = s.GetFlushedSnapshot()
-	return
-}
-
 func (s *SMSTArtifactStore) Count() uint32 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

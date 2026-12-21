@@ -156,7 +156,10 @@ func TestManagedArtifactStore_GetStoreForServingDoesNotUnloadGeneratePin(t *test
 	if err != nil {
 		t.Fatalf("GetStoreForServing(100): %v", err)
 	}
-	count, _ := served.GetFlushedRoot()
+	count, _, _, err := served.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot: %v", err)
+	}
 	if count != 1 {
 		t.Fatalf("expected flushed count 1, got %d", count)
 	}

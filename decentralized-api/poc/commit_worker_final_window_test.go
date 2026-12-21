@@ -54,7 +54,8 @@ func newFinalWindowWorker(t *testing.T, height int64) (*CommitWorker, *finalWind
 	for _, model := range []string{"model-a", "model-b"} {
 		a, err := store.GetOrCreateStore(100, model)
 		require.NoError(t, err)
-		_, root := a.GetFlushedRoot()
+		_, root, _, err := a.GetFlushedSnapshot()
+		require.NoError(t, err)
 		server.commitRoots["100|participant_addr|"+model] = root
 	}
 	client, cleanup := newCommitWorkerQueryClient(t, server)

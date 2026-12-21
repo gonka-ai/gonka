@@ -40,7 +40,8 @@ func growChallengeModel(t *testing.T, w *CommitWorker, model string, count uint3
 	t.Helper()
 	s, err := w.store.GetOrCreateStore(500, model)
 	require.NoError(t, err)
-	current, _ := s.GetFlushedRoot()
+	current, _, _, err := s.GetFlushedSnapshot()
+	require.NoError(t, err)
 	for n := current + 1; n <= count; n++ {
 		require.NoError(t, s.AddWithNode(int32(n), []byte(fmt.Sprint(n)), "node-1"))
 	}

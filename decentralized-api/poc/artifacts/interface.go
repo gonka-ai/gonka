@@ -25,10 +25,6 @@ type ArtifactStore interface {
 
 	GetFlushedSnapshot() (count uint32, root []byte, depth uint32, err error)
 
-	// GetFlushedRoot returns the root and count of ONLY persisted artifacts.
-	// Safe to report externally - survives process crashes.
-	GetFlushedRoot() (count uint32, root []byte)
-
 	// GetNodeDistributionAt returns node distribution at a specific count.
 	// Returns exact=true if found in history, exact=false if simulated.
 	// Simulated distribution is scaled proportionally and sums to count.

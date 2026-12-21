@@ -467,7 +467,8 @@ func TestCommitWorker_AdmissionSuccessStaysPendingUntilChainMatch(t *testing.T) 
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("test-vector"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	count, root := artifactStore.GetFlushedRoot()
+	count, root, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{
 		commitCounts: map[string]uint32{},
@@ -659,7 +660,8 @@ func TestCommitWorker_HigherCountWaitsUntilPreviousConfirmed(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, firstRoot := artifactStore.GetFlushedRoot()
+	firstCount, firstRoot, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{
 		commitCounts: map[string]uint32{},
@@ -702,7 +704,8 @@ func TestCommitWorker_HigherCountWaitsUntilPreviousConfirmed(t *testing.T) {
 	key := commitKey{stage: pocHeight, modelID: "model-a"}
 	pending, ok := worker.pending[key]
 	assert.True(t, ok)
-	count, _ := artifactStore.GetFlushedRoot()
+	count, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	assert.Equal(t, count, pending.state.count)
 	assert.Greater(t, pending.state.count, firstCount)
 }
@@ -721,7 +724,8 @@ func TestCommitWorker_HigherCountDoesNotReplaceWhileTimeoutLive(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{commitCounts: map[string]uint32{}}
 	queryClient, cleanup := newCommitWorkerQueryClient(t, queryServer)
@@ -753,7 +757,8 @@ func TestCommitWorker_HigherCountDoesNotReplaceWhileTimeoutLive(t *testing.T) {
 	worker.tick()
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, _ := artifactStore.GetFlushedRoot()
+	latestCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	for h := int64(111); h <= 113; h++ {
 		setCommitWorkerHeight(tracker, h)
@@ -790,10 +795,12 @@ func TestCommitWorker_ReplacesPendingOnlyAfterTimeoutHeight(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, latestRoot := artifactStore.GetFlushedRoot()
+	latestCount, latestRoot, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
 	mockRecorder.On("SubmitPoCV2StoreCommitWithTimeout", mock.AnythingOfType("*types.MsgPoCV2StoreCommit"), mock.Anything).Return(nil).Once()
@@ -845,7 +852,8 @@ func TestCommitWorker_LostTxDoesNotFreezeModelUntilDeadline(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	// The chain never records the first tx.
 	queryServer := &commitWorkerQueryServer{commitCounts: map[string]uint32{}}
@@ -875,7 +883,8 @@ func TestCommitWorker_LostTxDoesNotFreezeModelUntilDeadline(t *testing.T) {
 	worker.tick()
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, _ := artifactStore.GetFlushedRoot()
+	latestCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	// Exchange deadline in this tracker is 250; the window is still open at 114.
 	for h := int64(111); h <= 114; h++ {

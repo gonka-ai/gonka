@@ -156,8 +156,7 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 	worker.tick()
 	recorder.AssertNumberOfCalls(t, "SubmitPoCChallengeStoreCommitWithTimeout", 1)
 
-	count, root := artifactStore.GetFlushedRoot()
-	_, _, treeDepth, err := artifactStore.GetFlushedSnapshot()
+	count, root, treeDepth, err := artifactStore.GetFlushedSnapshot()
 	require.NoError(t, err)
 	ch.Commits = []*types.PoCV2StoreCommit{{
 		ParticipantAddress: addr,

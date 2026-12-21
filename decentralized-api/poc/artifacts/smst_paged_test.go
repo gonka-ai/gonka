@@ -1184,7 +1184,10 @@ func TestSMSTPagedFlushPersistRetry(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected suffix persist error")
 	}
-	flushed, _ := paged.GetFlushedRoot()
+	flushed, _, _, err := paged.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot after failed flush: %v", err)
+	}
 	if flushed != limit {
 		t.Fatalf("failed flush published %d, want previous %d", flushed, limit)
 	}
