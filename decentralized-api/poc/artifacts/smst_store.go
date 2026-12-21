@@ -378,9 +378,21 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 			if jsonErr := json.Unmarshal(line, &entry); jsonErr != nil {
 				var typeErr *json.UnmarshalTypeError
 				if errors.As(jsonErr, &typeErr) && typeErr.Field == "depth" {
-					return fmt.Errorf("invalid persisted depth at root record %d: %w", lineNum, jsonErr)
+					// The commitment itself is intact: keep it like a legacy line
+					// without depth, so replay verifies the root and backfill
+					// persists the replayed depth. Skipping the line would lose
+					// a committed count.
+					root, decErr := hex.DecodeString(entry.Root)
+					if entry.Count == 0 || decErr != nil || len(root) != 32 {
+						return fmt.Errorf("invalid persisted depth at root record %d: %w", lineNum, jsonErr)
+					}
+					log.Printf("warning: unreadable depth in flushed root entry at line %d (count %d), recomputing it from artifacts: %v", lineNum, entry.Count, jsonErr)
+					if _, ok := s.flushedRoots[entry.Count]; !ok {
+						s.flushedRoots[entry.Count] = flushedSnapshot{root: root}
+					}
+				} else {
+					log.Printf("warning: skipping corrupted flushed root entry at line %d: %v", lineNum, jsonErr)
 				}
-				log.Printf("warning: skipping corrupted flushed root entry at line %d: %v", lineNum, jsonErr)
 			} else if entry.Count > 0 {
 				depth := uint32(0)
 				if entry.Depth != nil {

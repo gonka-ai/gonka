@@ -454,8 +454,12 @@ func BenchmarkSMSTLegacyDepthRecovery(b *testing.B) {
 	}
 }
 
+// A depth that parses but is out of range refuses the open. A depth that does
+// not parse as uint32 is recomputed from the artifacts.
 func TestSMSTInvalidDepthIsNotLegacy(t *testing.T) {
-	for _, value := range []string{"0", "33", "-1", "4294967296", `"24"`} {
+	for value, repaired := range map[string]bool{
+		"0": false, "33": false, "-1": true, "4294967296": true, `"24"`: true,
+	} {
 		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
 			s := openSMSTWithRAMLimit(t, dir, 1_000_000)
@@ -475,9 +479,20 @@ func TestSMSTInvalidDepthIsNotLegacy(t *testing.T) {
 				t.Fatal(err)
 			}
 			reopened, err := OpenSMST(dir)
-			if err == nil {
-				reopened.Close()
-				t.Fatal("invalid depth accepted as legacy missing metadata")
+			if !repaired {
+				if err == nil {
+					reopened.Close()
+					t.Fatal("invalid depth accepted as legacy missing metadata")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenSMST: %v", err)
+			}
+			defer reopened.Close()
+			count, _, depth, err := reopened.GetFlushedSnapshot()
+			if err != nil || count != 1 || depth != smstDefaultDepth {
+				t.Fatalf("repaired tuple count=%d depth=%d: %v", count, depth, err)
 			}
 		})
 	}
