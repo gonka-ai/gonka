@@ -131,7 +131,8 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
     stage in `decentralized-api/poc/artifacts/managed_store.go` (`PruneStore` /
     cleanup loop), also call the Phase 2 `DeleteStage(stage_height)` for the same
     stage. This guarantees early-guard rows live exactly as long as that stage's
-    artifacts.
+    artifacts. `DeleteStage` does not wait for an in-flight capture; a capture
+    that finishes after prune may persist the pruned stage (R-D2, 2026-12-21).
 
 ## Phase 8 — Tests
 

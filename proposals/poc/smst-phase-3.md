@@ -70,7 +70,7 @@ Verification reconstructs the root by hashing from leaf to root:
 
 `SMSTArtifactStore` implements the full `ArtifactStore` interface:
 - Add/AddWithNode - insert with duplicate rejection
-- GetRoot/GetRootAt/GetFlushedRoot - root hashes
+- GetRoot/GetRootAt/GetFlushedRoot - root hashes. `GetRoot` returns the root hash and the hashed leaf count; recover fails when that count disagrees with the tree count (R-D1, 2026-12-21).
 - GetArtifact - retrieval by dense index
 - GetProof - proof generation
 - Node distribution tracking
@@ -84,6 +84,6 @@ Verification reconstructs the root by hashing from leaf to root:
 - Dense index navigation
 - Root consistency (insertion order independent)
 - Depth expansion
-- Store basics and recovery
+- Store basics and recovery. A flushed-root journal line whose `depth` does not parse keeps its count and root: replay verifies the root and recomputes the depth, and recover refuses to open when the artifact data is missing or shorter than a committed count (D5, 2026-12-22).
 - Proof generation and verification
 - Proof encoding/decoding
