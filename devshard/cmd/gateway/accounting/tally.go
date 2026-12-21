@@ -4,8 +4,8 @@ import "math/bits"
 
 // The three levels are the same shape, so each is the sum of the rows below it. See README.md.
 type nonceTotals struct {
-	AssignedInferences    uint64                    `json:"assigned_inferences,omitempty"`
-	InferenceFee          uint64                    `json:"inference_fee,omitempty"`
+	AssignedInferences    uint64                    `json:"assigned_inferences"`
+	InferenceFee          *uint64                   `json:"inference_fee,omitempty"`
 	InferenceFeeOverflow  bool                      `json:"inference_fee_overflow,omitempty"`
 	Assigned              uint64                    `json:"assigned_nonces"`
 	Dispositions          map[Disposition]uint64    `json:"dispositions"`
@@ -30,17 +30,27 @@ type nonceTotals struct {
 	ServiceNonces         map[ServicePurpose]uint64 `json:"service_nonces"`
 	FirstContentTiming
 	ResponseTiming
+	inferenceFee uint64
+}
+
+func (t *nonceTotals) reportInferenceFee() {
+	if t.InferenceFeeOverflow {
+		t.InferenceFee = nil
+		return
+	}
+	fee := t.inferenceFee
+	t.InferenceFee = &fee
 }
 
 func (t *nonceTotals) add(other nonceTotals) {
 	t.Assigned += other.Assigned
 	t.AssignedInferences += other.AssignedInferences
-	inferenceFee, carry := bits.Add64(t.InferenceFee, other.InferenceFee, 0)
+	inferenceFee, carry := bits.Add64(t.inferenceFee, other.inferenceFee, 0)
 	t.InferenceFeeOverflow = t.InferenceFeeOverflow || other.InferenceFeeOverflow || carry != 0
 	if t.InferenceFeeOverflow {
-		t.InferenceFee = 0
+		t.inferenceFee = 0
 	} else {
-		t.InferenceFee = inferenceFee
+		t.inferenceFee = inferenceFee
 	}
 	t.ChainCost += other.ChainCost
 	t.ReservedCost += other.ReservedCost

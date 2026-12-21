@@ -209,7 +209,7 @@ func TestSettleEscrowValidatesInput(t *testing.T) {
 			transport := newFakeTransport()
 			client := newFakeTxClient(t, transport)
 
-			_, err := client.SettleEscrow(t.Context(), testCase.signer, testCase.input, nil)
+			_, err := client.SettleEscrow(t.Context(), testCase.signer, testCase.input, nil, nil)
 
 			if err == nil {
 				t.Fatal("want a validation error, got nil")
@@ -242,7 +242,7 @@ func TestSettleEscrowWaitsForTheTransactionToCommit(t *testing.T) {
 	client := newFakeTxClient(t, transport)
 	input := fixedSettlementFull()
 
-	result, err := client.SettleEscrow(t.Context(), signer, input, nil)
+	result, err := client.SettleEscrow(t.Context(), signer, input, nil, nil)
 	if err != nil {
 		t.Fatalf("SettleEscrow: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestSettleEscrowFailsWhenTheChainRejectsTheCommittedTransaction(t *testing.
 	}
 	client := newFakeTxClient(t, transport)
 
-	_, err := client.SettleEscrow(t.Context(), fixedSigner(t), fixedSettlementFull(), nil)
+	_, err := client.SettleEscrow(t.Context(), fixedSigner(t), fixedSettlementFull(), nil, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "settlement window closed") {
 		t.Fatalf("SettleEscrow = %v, want the chain's rejection", err)
@@ -460,7 +460,7 @@ func TestASettleBroadcastIsNarratedBeforeItsCommitIsAwaited(t *testing.T) {
 		t.Fatalf("NewTxClient: %v", err)
 	}
 
-	result, err := client.SettleEscrow(t.Context(), signer, fixedSettlementFull(), nil)
+	result, err := client.SettleEscrow(t.Context(), signer, fixedSettlementFull(), nil, nil)
 
 	if err != nil {
 		t.Fatalf("SettleEscrow: %v", err)

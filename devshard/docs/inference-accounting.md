@@ -20,13 +20,13 @@ The chain reuses `devshardversion.UsesAssignedCount` to select accounting rules.
 
 For inference accounting, settlement must contain each slot exactly once and satisfy `fees = create_devshard_fee + sum(assigned) * fee_per_nonce`, with checked arithmetic. Existing routing bounds, missed/invalid bounds, Finished checks, pass-count policies, hashes and signature verification remain in force. Host-stat hashing uses the upstream schema, including Assigned at field 11, without a separate version argument.
 
-The pure `types.ValidateDevshardSettlementAccounting` shares slot coverage, assignment bounds, missed/invalid bounds, fee identity and total-debit checks between the chain verifier and gateway. Before signing or recording a broadcast intent, the gateway reads frozen escrow terms from the chain and validates the same protobuf mapping it will encode. Invalid accounting and unavailable escrow data abort the transaction locally, including for manually loaded settlement files.
+The pure `types.ValidateDevshardSettlementAccounting` shares slot coverage, assignment bounds, missed/invalid bounds, fee identity and total-debit checks between the chain verifier and gateway. Before signing or recording a broadcast intent, the gateway reuses previously read frozen escrow terms, or queries them when absent, and builds one protobuf message for validation and encoding. Invalid accounting and unavailable escrow data abort the gateway transaction locally.
 
 ## Gateway accounting
 
 The v7 gateway serves its matching protocol and exposes the signed Assigned value as `assigned_inferences`, separately from the `assigned_nonces` diff count. `inference_fee` reports Start fees. Protocol miss and invalid findings use signed Start counts. A zero Assigned counter means zero Starts and never falls back to nonce assignments.
 
-Slot fees and aggregated fees use checked uint64 arithmetic. If a fee overflows, the report omits its numeric `inference_fee` and sets `inference_fee_overflow: true`; the flag propagates to participant and epoch totals. Representable totals, including zero Starts, keep their existing JSON shape.
+Slot fees and aggregated fees use checked uint64 arithmetic. If a fee overflows, the report omits its numeric `inference_fee` and sets `inference_fee_overflow: true`; the flag propagates to participant and epoch totals. Reports always include `assigned_inferences`, and representable fees always include `inference_fee`, including explicit zeros for service-only sessions.
 
 The gateway persists Assigned in `accounting_host_stats.assigned`, and stores the first finalize nonce in `accounting_escrows`. The accounting schema version is 11; opening a database with an incompatible version or missing required columns follows the existing store policy and discards its cached ledger.
 

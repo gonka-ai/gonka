@@ -1,6 +1,7 @@
 package accounting
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,8 @@ func TestInferenceAccounting_SignedCountsAndFreeServiceSurviveRestart(t *testing
 	recordServiceNonce(t, book, 6, ServiceFlush)
 	before := recordFor(t, book, "p1")
 	require.Equal(t, uint64(1), before.AssignedInferences)
-	require.Equal(t, uint64(7), before.InferenceFee)
+	require.NotNil(t, before.InferenceFee)
+	require.Equal(t, uint64(7), *before.InferenceFee)
 	require.Equal(t, uint64(3), before.Assigned, "diff accounting remains available separately")
 	restored := saveAndReload(t, book, openTestStore(t))
 	after := recordFor(t, restored, "p1")
@@ -73,10 +75,20 @@ func TestInferenceAccounting_ServiceOnlyEscrowHasNoInferenceFees(t *testing.T) {
 	for nonce := uint64(1); nonce <= 100; nonce++ {
 		require.NoError(t, book.RecordServiceNonce(testEscrow, nonce, ServiceHeartbeat))
 	}
-	records := saveAndReload(t, book, openTestStore(t)).Query(QueryFilter{})
+	restored := saveAndReload(t, book, openTestStore(t))
+	records := restored.Query(QueryFilter{})
 	require.Len(t, records, 1)
 	record := records[0]
 	require.Equal(t, uint64(100), record.Assigned)
 	require.Zero(t, record.AssignedInferences)
-	require.Zero(t, record.InferenceFee)
+	require.NotNil(t, record.InferenceFee)
+	require.Zero(t, *record.InferenceFee)
+	for _, report := range []any{record, record.Slots[0], restored.Epochs(QueryFilter{})[0]} {
+		data, err := json.Marshal(report)
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &fields))
+		require.JSONEq(t, "0", string(fields["assigned_inferences"]))
+		require.JSONEq(t, "0", string(fields["inference_fee"]))
+	}
 }

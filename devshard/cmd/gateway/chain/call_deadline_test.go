@@ -83,23 +83,23 @@ func TestEveryTransportCallEndsAtTheCallTimeout(t *testing.T) {
 		call  func(ctx context.Context, client *TxClient) error
 	}{
 		{name: "settle reading the chain id", hangs: "ChainID", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil, nil)
 			return err
 		}},
 		{name: "settle reading escrow terms", hangs: "Escrow", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil, nil)
 			return err
 		}},
 		{name: "settle reading the account", hangs: "Account", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil, nil)
 			return err
 		}},
 		{name: "settle broadcasting", hangs: "Broadcast", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil, nil)
 			return err
 		}},
 		{name: "settle awaiting its commit", hangs: "Tx", call: func(ctx context.Context, client *TxClient) error {
-			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil)
+			_, err := client.SettleEscrow(ctx, signer, fixedSettlementFull(), nil, nil)
 			return err
 		}},
 		{name: "create reading the spendable balance", hangs: "SpendableBalance", call: func(ctx context.Context, client *TxClient) error {

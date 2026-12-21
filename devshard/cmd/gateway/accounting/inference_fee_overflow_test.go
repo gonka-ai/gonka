@@ -45,16 +45,12 @@ func requireInferenceFeeReport(t *testing.T, report any, fee uint64, overflow bo
 		require.True(t, reported, "overflow must be explicit in the JSON report")
 		require.JSONEq(t, "true", string(fields["inference_fee_overflow"]))
 		_, numericFeeReported := fields["inference_fee"]
-		require.False(t, numericFeeReported, "an unavailable or zero fee must not have a numeric JSON value")
+		require.False(t, numericFeeReported, "an overflowing fee must not have a numeric JSON value")
 		return
 	}
 	_, overflowReported := fields["inference_fee_overflow"]
 	require.False(t, overflowReported, "a representable fee must not have an overflow flag")
-	if fee == 0 {
-		_, numericFeeReported := fields["inference_fee"]
-		require.False(t, numericFeeReported, "an unavailable or zero fee must not have a numeric JSON value")
-		return
-	}
+
 	var actual uint64
 	require.NoError(t, json.Unmarshal(fields["inference_fee"], &actual))
 	require.Equal(t, fee, actual)

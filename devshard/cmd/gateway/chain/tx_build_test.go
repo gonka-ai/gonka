@@ -182,7 +182,7 @@ func TestBuildCreateEscrowTxEmptyChainIDErrors(t *testing.T) {
 func TestBuildSettleEscrowTxStructural(t *testing.T) {
 	signer := fixedSigner(t)
 	input := fixedSettlementFull()
-	txBytes, err := buildSettleEscrowTx(fixedSigning(signer, fixedChainID), fixedSettler, input)
+	txBytes, err := buildSettleEscrowTx(fixedSigning(signer, fixedChainID), settlementwire.ToProto(fixedSettler, input))
 	if err != nil {
 		t.Fatalf("buildSettleEscrowTx: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestBuildSettleEscrowTxStructural(t *testing.T) {
 //  1. Call buildSettleEscrowTx with an empty chain id.
 //  2. Assert it returns an error.
 func TestBuildSettleEscrowTxEmptyChainIDErrors(t *testing.T) {
-	_, err := buildSettleEscrowTx(fixedSigning(fixedSigner(t), ""), fixedSettler, fixedSettlementFull())
+	_, err := buildSettleEscrowTx(fixedSigning(fixedSigner(t), ""), settlementwire.ToProto(fixedSettler, fixedSettlementFull()))
 	if err == nil {
 		t.Fatal("want error for empty chain id, got nil")
 	}

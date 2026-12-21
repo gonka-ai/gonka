@@ -87,7 +87,7 @@ func TestSettleEscrowRejectsInvalidAccountingBeforeBroadcast(t *testing.T) {
 			transport.escrow, transport.escrowRaw = escrow, true
 			commitEveryBroadcast(transport)
 			prepared := false
-			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, func(string) error { prepared = true; return nil })
+			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, nil, func(string) error { prepared = true; return nil })
 			require.ErrorContains(t, err, tc.want)
 			require.False(t, prepared)
 			require.Empty(t, transport.broadcasts())
@@ -111,7 +111,7 @@ func TestSettleEscrowAcceptsVersionedAccounting(t *testing.T) {
 			transport := newFakeTransport()
 			transport.escrow, transport.escrowRaw = escrow, true
 			commitEveryBroadcast(transport)
-			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, nil)
+			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, nil, nil)
 			require.NoError(t, err)
 			require.Len(t, transport.broadcasts(), 1)
 		})
@@ -133,13 +133,54 @@ func TestSettleEscrowRequiresTheEscrowReadBeforeBroadcast(t *testing.T) {
 			transport.escrowErr = tc.failure
 			commitEveryBroadcast(transport)
 			prepared := false
-			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, func(string) error { prepared = true; return nil })
+			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, nil, func(string) error { prepared = true; return nil })
 			require.Error(t, err)
 			if tc.failure != nil {
 				require.True(t, errors.Is(err, tc.failure))
 			}
 			require.False(t, prepared)
 			require.Empty(t, transport.broadcasts())
+		})
+	}
+}
+
+// Test flow:
+//  1. Supply previously read escrow terms and make any additional escrow query fail.
+//  2. Settle valid, invalid-fee and mismatched-escrow payloads through the transaction client.
+//  3. Verify preflight uses the supplied terms and only a valid payload reaches preparation and broadcast.
+func TestSettleEscrowReusesPreviouslyReadTerms(t *testing.T) {
+	for _, testCase := range []struct {
+		name                   string
+		wrongFees, wrongEscrow bool
+		want                   string
+	}{
+		{name: "valid"},
+		{name: "fee mismatch", wrongFees: true, want: "fees do not match"},
+		{name: "different escrow", wrongEscrow: true, want: "does not match settlement escrow"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			escrow, input := accountingSettlement(t)
+			if testCase.wrongFees {
+				input.Fees++
+			}
+			if testCase.wrongEscrow {
+				escrow.EscrowID = "456"
+			}
+			transport := newFakeTransport()
+			transport.escrowErr = errTransportRefused
+			commitEveryBroadcast(transport)
+			prepared := false
+			_, err := newFakeTxClient(t, transport).SettleEscrow(t.Context(), fixedSigner(t), input, &escrow, func(string) error { prepared = true; return nil })
+			if testCase.want != "" {
+				require.ErrorContains(t, err, testCase.want)
+				require.False(t, prepared)
+				require.Empty(t, transport.broadcasts())
+			} else {
+				require.NoError(t, err)
+				require.True(t, prepared)
+				require.Len(t, transport.broadcasts(), 1)
+			}
+			require.Zero(t, transport.escrowReads)
 		})
 	}
 }

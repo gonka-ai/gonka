@@ -2,6 +2,7 @@ package user
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -95,4 +96,68 @@ func TestRecoverSession_InferenceAccountingSnapshotAndTail(t *testing.T) {
 	assertAccounting(3, []uint64{1, 1, 1})
 	start(recovered)
 	assertAccounting(4, []uint64{1, 2, 1})
+}
+
+// Test flow:
+//  1. Save a snapshot of an applied Start and corrupt its fees.
+//  2. Recover with the full journal and with the first diff missing.
+//  3. Verify full replay restores the original root and a missing diff stops recovery.
+func TestRecoverSession_ReplaysJournalAfterInvalidSnapshotFees(t *testing.T) {
+	for _, missingDiff := range []bool{false, true} {
+		name := "complete journal"
+		if missingDiff {
+			name = "missing diff"
+		}
+		t.Run(name, func(t *testing.T) {
+			const escrowID = "escrow-1"
+			store := storage.NewMemory()
+			config := testutil.DefaultConfig(3)
+			config.CreateDevshardFee, config.FeePerNonce = 10, 7
+			live := setupStoredSessionWithConfig(t, store, 100000, config, "dev")
+			_, err := live.PrepareInference(t.Context(), InferenceParams{
+				Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100,
+				MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+			})
+			require.NoError(t, err)
+			require.NoError(t, live.FlushSnapshot())
+			nonce, data, err := store.LoadSnapshot(escrowID)
+			require.NoError(t, err)
+			var snapshot sessionSnapshot
+			require.NoError(t, json.Unmarshal(data, &snapshot))
+			snapshot.State.Fees++
+			data, err = json.Marshal(snapshot)
+			require.NoError(t, err)
+			wantRoot, err := live.sm.ComputeStateRoot()
+			require.NoError(t, err)
+			require.NoError(t, live.Close())
+			require.NoError(t, store.SaveSnapshot(escrowID, nonce, data))
+
+			var journal storage.Storage = store
+			if missingDiff {
+				journal = missingSnapshotFeeDiff{Storage: store}
+			}
+			spy := &replaySpyStore{Storage: journal}
+			recovered, sm, err := RecoverSession(spy, live.signer, live.verifier, escrowID, "dev", live.group, live.clients)
+			if missingDiff {
+				require.ErrorIs(t, err, ErrLocalStateUnrecoverable)
+				require.Nil(t, recovered)
+			} else {
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, recovered.Close()) })
+				gotRoot, err := sm.ComputeStateRoot()
+				require.NoError(t, err)
+				require.Equal(t, wantRoot, gotRoot)
+				require.Equal(t, uint64(17), sm.SnapshotState().Fees)
+			}
+			ranges := spy.diffRanges()
+			require.NotEmpty(t, ranges)
+			require.Equal(t, [2]uint64{1, nonce}, ranges[0])
+		})
+	}
+}
+
+type missingSnapshotFeeDiff struct{ storage.Storage }
+
+func (missingSnapshotFeeDiff) GetDiffs(string, uint64, uint64) ([]types.DiffRecord, error) {
+	return nil, nil
 }

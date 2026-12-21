@@ -61,6 +61,7 @@ func (b *Book) query(admitted []string, filter QueryFilter, detailed bool) []Par
 			sortCountersWithinEscrows(record.Counters)
 			record.Findings = findingsFor(*record)
 		}
+		record.reportInferenceFee()
 		aggregated = append(aggregated, *record)
 	}
 	return aggregated
@@ -145,7 +146,9 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 
 	ordered := make([]EpochSummary, 0, len(summaries))
 	for _, epoch := range slices.Sorted(maps.Keys(summaries)) {
-		ordered = append(ordered, *summaries[epoch])
+		summary := summaries[epoch]
+		summary.reportInferenceFee()
+		ordered = append(ordered, *summary)
 	}
 	return ordered
 }
@@ -338,7 +341,7 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 		high, inferenceFee := bits.Mul64(slot.AssignedInferences, e.feePerNonce)
 		slot.InferenceFeeOverflow = high != 0
 		if !slot.InferenceFeeOverflow {
-			slot.InferenceFee = inferenceFee
+			slot.inferenceFee = inferenceFee
 		}
 
 		accounted := aggregate.counted + slot.Pending + slot.InFlight + serviceBySlot[slotID].total()
@@ -347,6 +350,7 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 		} else {
 			slot.Unobserved = slot.Assigned - accounted
 		}
+		slot.reportInferenceFee()
 		records = append(records, slot)
 	}
 	return records

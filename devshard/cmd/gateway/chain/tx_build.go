@@ -7,8 +7,6 @@ import (
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 
-	"devshard/gatewayprotocol/settlement"
-	"devshard/gatewayprotocol/settlementwire"
 	"devshard/signing"
 )
 
@@ -72,8 +70,8 @@ func buildCreateEscrowTx(parameters txSigning, amount uint64, modelID string) ([
 	})
 }
 
-func buildSettleEscrowTx(parameters txSigning, settler string, input settlement.Message) ([]byte, error) {
+func buildSettleEscrowTx(parameters txSigning, input *inferencetypes.MsgSettleDevshardEscrow) ([]byte, error) {
 	return parameters.signMessage(actionSettleEscrow, settleEscrowMsgTypeURL, func() ([]byte, error) {
-		return settlementwire.Marshal(settler, input)
+		return input.Marshal()
 	})
 }

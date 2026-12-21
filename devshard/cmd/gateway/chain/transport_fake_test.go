@@ -29,9 +29,10 @@ type fakeTransport struct {
 	txErr  error
 	txCall int
 
-	escrow    EscrowInfo
-	escrowRaw bool
-	escrowErr error
+	escrow      EscrowInfo
+	escrowRaw   bool
+	escrowErr   error
+	escrowReads int
 
 	onTx func(call int)
 }
@@ -107,6 +108,9 @@ func (f *fakeTransport) Tx(_ context.Context, txHash string) (TxResult, bool, er
 }
 
 func (f *fakeTransport) Escrow(context.Context, uint64) (EscrowInfo, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.escrowReads++
 	if f.escrowErr != nil {
 		return EscrowInfo{}, false, f.escrowErr
 	}

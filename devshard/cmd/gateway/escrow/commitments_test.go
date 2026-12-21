@@ -20,14 +20,15 @@ import (
 
 // fakeTxClient stubs escrowTxClient.
 type fakeTxClient struct {
-	createEscrowFn  func(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error)
-	getTxEscrowIDFn func(ctx context.Context, txHash string) (uint64, bool, error)
-	settleEscrowFn  func(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message) (chain.SettleEscrowResult, error)
-	getEscrowFn     func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
-	txCommittedFn   func(txHash string) (bool, error)
-	settleTxHash    string
-	createCalls     int
-	calls           *callLog
+	settlementEscrowFn func(*chain.EscrowInfo)
+	createEscrowFn     func(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error)
+	getTxEscrowIDFn    func(ctx context.Context, txHash string) (uint64, bool, error)
+	settleEscrowFn     func(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message) (chain.SettleEscrowResult, error)
+	getEscrowFn        func(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
+	txCommittedFn      func(txHash string) (bool, error)
+	settleTxHash       string
+	createCalls        int
+	calls              *callLog
 }
 
 func (f *fakeTxClient) CreateEscrow(ctx context.Context, signer *signing.Secp256k1Signer, amount uint64, modelID string, onPrepared func(string) error) (chain.CreateEscrowResult, error) {
@@ -35,7 +36,10 @@ func (f *fakeTxClient) CreateEscrow(ctx context.Context, signer *signing.Secp256
 	return f.createEscrowFn(ctx, signer, amount, modelID, onPrepared)
 }
 
-func (f *fakeTxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, onPrepared func(string) error) (chain.SettleEscrowResult, error) {
+func (f *fakeTxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, knownEscrow *chain.EscrowInfo, onPrepared func(string) error) (chain.SettleEscrowResult, error) {
+	if f.settlementEscrowFn != nil {
+		f.settlementEscrowFn(knownEscrow)
+	}
 	if f.calls != nil {
 		f.calls.record("SettleEscrow")
 	}

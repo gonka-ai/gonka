@@ -12,6 +12,7 @@ import (
 
 	"devshard/cmd/gateway/internal/safemath"
 	"devshard/gatewayprotocol/settlement"
+	"devshard/gatewayprotocol/settlementwire"
 	"devshard/signing"
 )
 
@@ -231,7 +232,7 @@ func (c *TxClient) createCost(amount uint64) uint64 {
 }
 
 // SettleEscrow validates accounting against frozen escrow terms before signing, broadcasting and awaiting commit. See README.md, "Transaction encoding".
-func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, onPrepared func(txHash string) error) (SettleEscrowResult, error) {
+func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Signer, input settlement.Message, knownEscrow *EscrowInfo, onPrepared func(txHash string) error) (SettleEscrowResult, error) {
 	if signer == nil {
 		return SettleEscrowResult{}, fmt.Errorf("signer is required")
 	}
@@ -239,14 +240,15 @@ func (c *TxClient) SettleEscrow(ctx context.Context, signer *signing.Secp256k1Si
 		return SettleEscrowResult{}, fmt.Errorf("escrow_id is required")
 	}
 	settler := signer.Address()
-	if err := c.validateSettlementAccounting(ctx, settler, input); err != nil {
+	message := settlementwire.ToProto(settler, input)
+	if err := c.validateSettlementAccounting(ctx, message, knownEscrow); err != nil {
 		return SettleEscrowResult{}, err
 	}
 	parameters, err := c.signingFor(ctx, signer)
 	if err != nil {
 		return SettleEscrowResult{}, err
 	}
-	txBytes, err := buildSettleEscrowTx(parameters, settler, input)
+	txBytes, err := buildSettleEscrowTx(parameters, message)
 	if err != nil {
 		return SettleEscrowResult{}, err
 	}

@@ -1,11 +1,15 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
 
 	"devshard/types"
 )
+
+// ErrInvalidSnapshotFees means snapshot restore rejected the fees before changing state.
+var ErrInvalidSnapshotFees = errors.New("invalid snapshot fees")
 
 func validateAssignedSnapshot(st *types.EscrowState) error {
 	live := make(map[uint32]uint64)
@@ -35,6 +39,14 @@ func validateAssignedSnapshot(st *types.EscrowState) error {
 				return fmt.Errorf("sealed v7 history is missing assigned counts; use a new v7 escrow")
 			}
 		}
+	}
+	hi, inferenceFees := bits.Mul64(total, st.Config.FeePerNonce)
+	expectedFees, carry := bits.Add64(inferenceFees, st.Config.CreateDevshardFee, 0)
+	if hi != 0 || carry != 0 {
+		return fmt.Errorf("%w: %w", ErrInvalidSnapshotFees, types.ErrCostOverflow)
+	}
+	if st.Fees != expectedFees {
+		return fmt.Errorf("%w: %d does not match assigned inferences: expected %d", ErrInvalidSnapshotFees, st.Fees, expectedFees)
 	}
 	return nil
 }

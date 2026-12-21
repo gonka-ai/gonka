@@ -1,6 +1,7 @@
 package state
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -113,4 +114,58 @@ func TestAssignedSurvivesSealingAndSettlementRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	require.Equal(t, st.HostStats, restored.SnapshotState().HostStats)
+}
+
+// Test flow:
+//  1. Snapshot two applied Starts and prepare fee mismatches and uint64 boundary cases.
+//  2. Restore each snapshot through the public recovery path with its height floor.
+//  3. Verify invalid fees and overflow leave the current state unchanged, while exact totals restore successfully.
+func TestSnapshotRestoreValidatesInferenceFees(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		mutate   func(*types.EscrowState)
+		invalid  bool
+		overflow bool
+	}{
+		{name: "valid"},
+		{name: "fee too low", mutate: func(st *types.EscrowState) { st.Fees-- }, invalid: true},
+		{name: "fee too high", mutate: func(st *types.EscrowState) { st.Fees++ }, invalid: true},
+		{name: "product overflow", mutate: func(st *types.EscrowState) { st.Config.FeePerNonce = 1 << 63; st.Fees = st.Config.CreateDevshardFee }, invalid: true, overflow: true},
+		{name: "addition overflow", mutate: func(st *types.EscrowState) {
+			st.Config.CreateDevshardFee = math.MaxUint64
+			st.Config.FeePerNonce = 1
+			st.Fees = 1
+		}, invalid: true, overflow: true},
+		{name: "largest valid total", mutate: func(st *types.EscrowState) {
+			st.Config.CreateDevshardFee = 1
+			st.Config.FeePerNonce = math.MaxUint64 / 2
+			st.Fees = math.MaxUint64
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			sm, _ := newInferenceAccountingSM(t, 10000, "v7")
+			for nonce := uint64(1); nonce <= 2; nonce++ {
+				_, err := sm.ApplyLocal(nonce, []*types.DevshardTx{inferenceStart(nonce)})
+				require.NoError(t, err)
+			}
+			before := sm.SnapshotState()
+			st := sm.SnapshotState()
+			if testCase.mutate != nil {
+				testCase.mutate(&st)
+			}
+			floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())
+			require.NoError(t, err)
+			err = sm.RestoreStateWithFloor(&st, floor)
+			if testCase.invalid {
+				require.ErrorContains(t, err, "fee")
+				if testCase.overflow {
+					require.ErrorIs(t, err, types.ErrCostOverflow)
+				}
+				require.Equal(t, before, sm.SnapshotState())
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, st.Fees, sm.SnapshotState().Fees)
+			}
+		})
+	}
 }
