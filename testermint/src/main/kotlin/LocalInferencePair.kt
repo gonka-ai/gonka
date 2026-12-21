@@ -719,6 +719,8 @@ data class LocalInferencePair(
                 "Join validators (join1/join2) not yet on chain; " +
                     "waiting past SET_NEW_VALIDATORS before inference routing"
             )
+            // SetComputeValidators runs the block after the stage, and its CometBFT
+            // validator update is emitted one block after that (stage + 2).
             return waitForStage(EpochStage.SET_NEW_VALIDATORS, offset = 2)
         }
 
@@ -1037,7 +1039,12 @@ data class LocalInferencePair(
         deposit = 1000000
     )
 
-    fun runProposal(cluster: LocalCluster, proposal: GovernanceMessage, noVoters: List<String> = emptyList()): String =
+    fun runProposal(
+        cluster: LocalCluster,
+        proposal: GovernanceMessage,
+        noVoters: List<String> = emptyList(),
+        blocksAfterVotingEnd: Int = 2,
+    ): String =
         wrapLog("runProposal", true) {
             logSection("Submitting and funding proposal")
             val govParams = this.node.getGovParams().params
@@ -1085,7 +1092,14 @@ data class LocalInferencePair(
             while (Instant.now().isBefore(votingPeriodEnd)) {
                 Thread.sleep(1000)
             }
-            cluster.allPairs.first().node.waitForNextBlock(2)
+            val votingEndTime = this.node.getGovernanceProposals().proposals.first { it.id == proposalId }.votingEndTime
+            // Gov tallies the proposal in the first block whose time reaches its voting end.
+            this.node.waitForState("proposal $proposalId voting end $votingEndTime") {
+                !Instant.parse(it.syncInfo.latestBlockTime).isBefore(votingEndTime)
+            }
+            if (blocksAfterVotingEnd > 0) {
+                cluster.allPairs.first().node.waitForNextBlock(blocksAfterVotingEnd)
+            }
 
             proposalId
         }
