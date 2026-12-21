@@ -38,7 +38,7 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 					stats = stats[:3]
 				}
 				msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.fees, 20, version)
-				err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+				err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED)
 				if tc.want != "" {
 					require.ErrorContains(t, err, tc.want)
 					return
@@ -46,7 +46,7 @@ func TestVerifyDevshardSettlement_InferenceAccounting(t *testing.T) {
 				require.NoError(t, err)
 				if tc.assigned != 0 {
 					msg.HostStats[1].Assigned++
-					require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "state_root mismatch")
+					require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED), "state_root mismatch")
 				}
 			})
 		}
@@ -61,10 +61,10 @@ func TestVerifyDevshardSettlement_LegacyRejectsAssignedField(t *testing.T) {
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 10000, Slots: slots}
 	stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1}, {SlotId: 2}, {SlotId: 3}}
 	msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 20, "v6")
-	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil))
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED))
 	stats[1].Assigned = 1
 	msg = buildSettlementTestDataWithVersion(t, escrow, keys, stats, 0, 20, "v6")
-	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil), "requires devshard v7")
+	require.ErrorContains(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED), "requires devshard v7")
 }
 
 // Test flow:
@@ -90,7 +90,7 @@ func TestVerifyDevshardSettlement_InferenceFeeArithmeticLimits(t *testing.T) {
 			}
 			stats := []*types.DevshardSettlementHostStats{{SlotId: 0}, {SlotId: 1, Assigned: tc.assigned}, {SlotId: 2}, {SlotId: 3}}
 			msg := buildSettlementTestDataWithVersion(t, escrow, keys, stats, tc.submittedFees, 20, "v7")
-			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+			err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED)
 			if tc.overflow {
 				require.ErrorContains(t, err, "fees do not match assigned inferences")
 			} else {
