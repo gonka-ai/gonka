@@ -605,7 +605,10 @@ func (c *feedRPC) BlockchainInfo(ctx context.Context, minHeight, maxHeight int64
 	for h := minHeight; h <= maxHeight; h++ {
 		hdr := testHeader(h)
 		c.headers[h] = hdr
-		metas = append(metas, &cmttypes.BlockMeta{Header: *hdr})
+		metas = append(metas, &cmttypes.BlockMeta{
+			BlockID: cmttypes.BlockID{Hash: hdr.Hash()},
+			Header:  *hdr,
+		})
 	}
 	return &coretypes.ResultBlockchainInfo{LastHeight: maxHeight, BlockMetas: metas}, nil
 }
@@ -973,4 +976,39 @@ func waitGoroutines(t *testing.T, before int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	require.LessOrEqual(t, runtime.NumGoroutine(), before+1)
+}
+
+func TestEventsForHeight_UnrelatedEventsAllocateNoMaps(t *testing.T) {
+	events := make([]abcitypes.Event, 200)
+	for i := range events {
+		events[i] = abciEvent("transfer", "", "sender", "a", "recipient", "b")
+	}
+	res := &coretypes.ResultBlockResults{
+		TxsResults: []*abcitypes.ExecTxResult{{Events: events}},
+	}
+	f := &HostEventFeed{}
+	got := f.eventsForHeight(t.Context(), res)
+	require.Empty(t, got)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = f.eventsForHeight(t.Context(), res)
+	})
+	require.Zero(t, allocs)
+}
+
+type countingEscrow struct {
+	calls atomic.Int32
+}
+
+func (c *countingEscrow) GetEscrow(context.Context, string) (*EscrowSlotInfo, error) {
+	c.calls.Add(1)
+	return &EscrowSlotInfo{EscrowID: "1", Slots: []string{"host-a"}}, nil
+}
+
+func TestEscrowMembership_EmptyAddressSkipsLookup(t *testing.T) {
+	q := &countingEscrow{}
+	holds, resolved := escrowMembership(t.Context(), q, "", "1")
+	require.False(t, holds)
+	require.False(t, resolved)
+	require.Equal(t, int32(0), q.calls.Load())
 }

@@ -276,7 +276,7 @@ type HostEventFeed struct {
 	pruned         bool
 	prunedEpoch    uint64
 	built          *builtHeight
-	hdrs           map[int64]*cmttypes.Header
+	hdrs           map[int64]cachedHeader
 	earliestMaxAge time.Duration
 	retryMin       time.Duration
 	retryMax       time.Duration
@@ -633,7 +633,7 @@ func (f *HostEventFeed) emitHeight(ctx context.Context, height int64) bool {
 		f.noteChainFail(height)
 		return false
 	}
-	hdr, err := f.headerFor(ctx, height, f.bo.currentBlockHeight.Load())
+	hdr, hash, err := f.headerFor(ctx, height, f.bo.currentBlockHeight.Load())
 	if err != nil || hdr == nil {
 		logging.Warn("host_event_feed: Header", types.EventProcessing, "height", height, "error", err)
 		f.noteChainFail(height)
@@ -646,7 +646,7 @@ func (f *HostEventFeed) emitHeight(ctx context.Context, height int64) bool {
 		return false
 	}
 	events := f.eventsForHeight(ctx, res)
-	blockEv, err := blockHostEvent(hdr, epoch)
+	blockEv, err := blockHostEvent(hdr, hash, epoch)
 	if err != nil {
 		logging.Warn("host_event_feed: block payload", types.EventProcessing, "height", height, "error", err)
 		return false
@@ -682,10 +682,15 @@ func (f *HostEventFeed) noteWriterLost(err error) {
 	}
 }
 
-func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmttypes.Header, error) {
+type cachedHeader struct {
+	hdr  *cmttypes.Header
+	hash []byte
+}
+
+func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmttypes.Header, []byte, error) {
 	if h, ok := f.hdrs[height]; ok {
 		delete(f.hdrs, height)
-		return h, nil
+		return h.hdr, h.hash, nil
 	}
 	if tip > height {
 		hi := height + hostEventHeaderBatch - 1
@@ -698,7 +703,7 @@ func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmtt
 				f.rememberHeaders(res)
 				if h, ok := f.hdrs[height]; ok {
 					delete(f.hdrs, height)
-					return h, nil
+					return h.hdr, h.hash, nil
 				}
 			}
 		}
@@ -708,9 +713,9 @@ func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmtt
 		if err == nil {
 			err = fmt.Errorf("empty header")
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return hdrRes.Header, nil
+	return hdrRes.Header, hdrRes.Header.Hash(), nil
 }
 
 func (f *HostEventFeed) rememberHeaders(res *coretypes.ResultBlockchainInfo) {
@@ -718,14 +723,14 @@ func (f *HostEventFeed) rememberHeaders(res *coretypes.ResultBlockchainInfo) {
 		return
 	}
 	if f.hdrs == nil {
-		f.hdrs = make(map[int64]*cmttypes.Header, len(res.BlockMetas))
+		f.hdrs = make(map[int64]cachedHeader, len(res.BlockMetas))
 	}
 	for _, meta := range res.BlockMetas {
 		if meta == nil || meta.Header.Height == 0 {
 			continue
 		}
 		hdr := meta.Header
-		f.hdrs[hdr.Height] = &hdr
+		f.hdrs[hdr.Height] = cachedHeader{hdr: &hdr, hash: append([]byte(nil), meta.BlockID.Hash...)}
 	}
 }
 
@@ -766,7 +771,9 @@ func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.Resu
 		}
 		pending = append(pending, f.parseABCI(ev)...)
 	}
-	f.filterEscrow(ctx, pending)
+	if len(pending) > 0 {
+		f.filterEscrow(ctx, pending)
+	}
 	out := make([]apiconfig.HostEvent, 0, len(pending))
 	for _, p := range pending {
 		if p.ev.Kind == 0 {
@@ -778,11 +785,11 @@ func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.Resu
 }
 
 func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
-	attrs := attrsOf(ev)
 	var parsed []apiconfig.HostEvent
 	var err error
 	switch ev.Type {
 	case escrowCreatedEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseEscrowCreated(attrs)
@@ -790,6 +797,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case escrowSettledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseEscrowSettled(attrs)
@@ -797,6 +805,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case maintenanceScheduledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseMaintenanceScheduled(attrs)
@@ -804,6 +813,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case maintenanceCanceledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseMaintenanceCanceled(attrs)
@@ -811,9 +821,9 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case warmKeyGrantedEvent:
-		parsed, err = parseWarmKeyEvents(attrs, warmKeyGrantedEvent, apiconfig.HostEventKindWarmKeyGranted)
+		parsed, err = parseWarmKeyEvents(attrsOf(ev), warmKeyGrantedEvent, apiconfig.HostEventKindWarmKeyGranted)
 	case warmKeyRevokedEvent:
-		parsed, err = parseWarmKeyEvents(attrs, warmKeyRevokedEvent, apiconfig.HostEventKindWarmKeyRevoked)
+		parsed, err = parseWarmKeyEvents(attrsOf(ev), warmKeyRevokedEvent, apiconfig.HostEventKindWarmKeyRevoked)
 	default:
 		return nil
 	}
@@ -926,17 +936,16 @@ func attrsOf(ev abcitypes.Event) map[string][]string {
 	return out
 }
 
-func blockHostEvent(hdr *cmttypes.Header, epoch uint64) (apiconfig.HostEvent, error) {
+func blockHostEvent(hdr *cmttypes.Header, hash []byte, epoch uint64) (apiconfig.HostEvent, error) {
 	raw, err := gogoproto.Marshal(hdr.ToProto())
 	if err != nil {
 		return apiconfig.HostEvent{}, err
 	}
-	sum := hdr.Hash()
 	return apiconfig.HostEvent{
 		Kind: apiconfig.HostEventKindBlock,
 		Block: &apiconfig.BlockPayload{
 			Height:           hdr.Height,
-			Hash:             append([]byte(nil), sum...),
+			Hash:             append([]byte(nil), hash...),
 			HeaderTimeUnixMs: hdr.Time.UnixMilli(),
 			EpochIndex:       epoch,
 			Header:           raw,
