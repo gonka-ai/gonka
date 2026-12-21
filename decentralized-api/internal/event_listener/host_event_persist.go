@@ -133,6 +133,7 @@ func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 		}
 	}
 	f.ring.ResetGeneration(next)
+	f.hdrs = nil
 	f.stalled.Store(false)
 	return true
 }
