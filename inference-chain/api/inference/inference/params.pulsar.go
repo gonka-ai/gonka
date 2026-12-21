@@ -34238,6 +34238,8 @@ type DevshardApprovedVersion struct {
 	// How settlement host stats become SPRT passes. Omitted JSON is UNSPECIFIED:
 	// keep the stored policy, DERIVED for an already-approved name with no
 	// policy row, or SAMPLED for a new name. An explicit value overwrites.
+	// Write-only: Put stamps this field from the policy store. Settlement
+	// scoring reads PassCountFor, which consults the version-policy row.
 	PassCount DevshardPassCount `protobuf:"varint,4,opt,name=pass_count,json=passCount,proto3,enum=inference.inference.DevshardPassCount" json:"pass_count,omitempty"`
 }
 

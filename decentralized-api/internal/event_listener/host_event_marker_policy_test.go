@@ -13,7 +13,7 @@ const (
 	markerEveryK         = 64
 )
 
-// TestHostEventFeed_HeadMarkerEvery64OrCaughtUp is the M5 regression:
+// TestHostEventFeed_HeadMarkerEvery64OrCaughtUp checks the marker write policy:
 // catch up 1 000 heights with a 10 ms writeHead and require the marker
 // write count to drop from 1 000 to ≤ 1 000/K + 1, while completeBoot
 // still restores every committed height after a simulated crash at each

@@ -25,7 +25,7 @@ import (
 )
 
 // blockingHeadStore delays Head so construction that boots synchronously
-// cannot return inside the review's 50 ms budget.
+// cannot return inside a 50 ms budget.
 type blockingHeadStore struct {
 	HostEventStore
 	delay time.Duration
