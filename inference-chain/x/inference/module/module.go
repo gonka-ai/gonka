@@ -975,6 +975,9 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		am.LogError("onEndOfPoCValidationStage: Unable to set active participants", types.EpochGroup, "error", err.Error())
 		return nil
 	}
+	// Fail closed: a seed error fails the block. The neighbouring
+	// SetActiveParticipants error is logged and swallowed; this ledger is
+	// consensus-relevant, so EndBlock must not continue with a split log.
 	if _, err := am.keeper.SeedNewWarmKeys(ctx, effectiveEpoch.Index); err != nil {
 		return fmt.Errorf("seed warm keys for epoch %d: %w", upcomingEpoch.Index, err)
 	}

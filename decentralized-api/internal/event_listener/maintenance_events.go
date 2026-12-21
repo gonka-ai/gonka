@@ -41,11 +41,6 @@ func (e *MaintenanceCanceledEventHandler) Handle(event *chainevents.JSONRPCRespo
 	return nil
 }
 
-// handleMaintenanceLifecycleEvents used to append BeginBlock cancels from the
-// NewBlock socket. The host-event feed reads those from BlockResults instead.
-func (el *EventListener) handleMaintenanceLifecycleEvents(event *chainevents.JSONRPCResponse, workerName string) {
-}
-
 func parseMaintenanceScheduled(ev map[string][]string) (apiconfig.HostEvent, bool, error) {
 	raw := firstAttr(ev, maintenanceScheduledEvent+".reservation_id")
 	if raw == "" {

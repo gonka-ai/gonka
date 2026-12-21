@@ -6,6 +6,7 @@ import (
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -51,6 +52,10 @@ func TestSetApplySampledPassCount(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
 	require.Equal(t, clockBefore, got.DevshardEscrowParams.HeightsyncTimeoutClock)
+	events := eventsOfType(wctx, keeper.EventTypeApplySampledPassCountSet)
+	require.Len(t, events, 1)
+	require.Equal(t, testutil.Validator, attr(events[0], keeper.AttributeKeyDevshardSwitchAuthority))
+	require.Equal(t, "true", attr(events[0], keeper.AttributeKeyDevshardSwitchEnabled))
 
 	_, err = ms.SetApplySampledPassCount(wctx, &types.MsgSetApplySampledPassCount{
 		Authority: testutil.Validator,
@@ -79,6 +84,12 @@ func TestSetHeightsyncTimeoutClock(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrInvalidSigner)
 
 	_, err = ms.SetHeightsyncTimeoutClock(wctx, &types.MsgSetHeightsyncTimeoutClock{
+		Authority: k.GetAuthority(),
+		Enabled:   true,
+	})
+	require.ErrorIs(t, err, types.ErrInvalidSigner)
+
+	_, err = ms.SetHeightsyncTimeoutClock(wctx, &types.MsgSetHeightsyncTimeoutClock{
 		Authority: testutil.Validator,
 		Enabled:   true,
 	})
@@ -87,6 +98,10 @@ func TestSetHeightsyncTimeoutClock(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.DevshardEscrowParams.HeightsyncTimeoutClock)
 	require.Equal(t, sampledBefore, got.DevshardEscrowParams.ApplySampledPassCount)
+	events := eventsOfType(wctx, keeper.EventTypeHeightsyncTimeoutClockSet)
+	require.Len(t, events, 1)
+	require.Equal(t, testutil.Validator, attr(events[0], keeper.AttributeKeyDevshardSwitchAuthority))
+	require.Equal(t, "true", attr(events[0], keeper.AttributeKeyDevshardSwitchEnabled))
 
 	_, err = ms.SetHeightsyncTimeoutClock(wctx, &types.MsgSetHeightsyncTimeoutClock{
 		Authority: testutil.Validator,

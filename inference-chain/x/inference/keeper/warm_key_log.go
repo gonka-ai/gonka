@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"cosmossdk.io/collections"
@@ -41,24 +40,37 @@ const (
 	AttributeKeyWarmKeyEnd       = "end"
 )
 
-// IsWarmKeyMarker reports whether msgTypeURL is the warm-key grant marker.
+// IsWarmKeyMarker must match the exact authz store key. A slashless URL
+// would have a different Previous grant but share the same warm-key index.
 func IsWarmKeyMarker(msgTypeURL string) bool {
-	return strings.TrimPrefix(msgTypeURL, "/") == strings.TrimPrefix(types.WarmKeyGrantMarkerTypeURL, "/")
+	return msgTypeURL == types.WarmKeyGrantMarkerTypeURL
 }
 
-// RecordWarmKeyGrant appends a live entry for a grant of the marker from
-// granter to grantee at the current height. A live entry for the same pair is
-// ended as REPLACED first: authz keeps one grant per (granter, grantee,
-// message type), so a second MsgGrant overwrites the first, and the log keeps
-// both with the new one ordered after the old by id. An expired pair's index
-// row is removed without changing its historical entry or emitting an end.
+// RecordWarmKeyGrant records a grant without an authz event. Always check
+// for an existing binding when the caller cannot rule out a replacement.
 func (k Keeper) RecordWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time) (types.WarmKeyLogEntry, error) {
-	expiresAtUnix, err := warmKeyExpiryUnixNano(expiration)
-	if err != nil {
-		return types.WarmKeyLogEntry{}, err
+	return k.applyWarmKeyGrant(ctx, granter, grantee, expiration, true, true)
+}
+
+// A replacement can retire a binding even after the participant leaves.
+// Fresh grants skip the index read. After authz pruning, the new index
+// value overwrites any expired pointer without modifying the old entry.
+func (k Keeper) applyWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time, replacing, tracked bool) (types.WarmKeyLogEntry, error) {
+	var expiresAtUnix int64
+	if tracked {
+		var err error
+		expiresAtUnix, err = warmKeyExpiryUnixNano(expiration)
+		if err != nil {
+			return types.WarmKeyLogEntry{}, err
+		}
 	}
-	if _, err := k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
-		return types.WarmKeyLogEntry{}, err
+	if replacing {
+		if _, err := k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED); err != nil {
+			return types.WarmKeyLogEntry{}, err
+		}
+	}
+	if !tracked {
+		return types.WarmKeyLogEntry{}, nil
 	}
 	return k.appendWarmKeyGrant(ctx, granter, grantee, expiresAtUnix)
 }
@@ -101,8 +113,10 @@ func (k Keeper) appendWarmKeyGrant(ctx context.Context, granter, grantee sdk.Acc
 	return entry, nil
 }
 
-// authz accepts dates beyond the log's int64 Unix nanosecond range (2262).
-// Cap those dates in the log and event only. Zero means no expiration.
+// authz accepts dates beyond the log's int64 Unix nanosecond range (2262)
+// and dates at or before the Unix epoch. Cap those dates in the log and
+// event only. Zero (nil) means no expiration; an explicit expiration is
+// clamped to [1, MaxInt64] so epoch-0 stores as 1 ns and stays expired.
 func warmKeyExpiryUnixNano(expiration *time.Time) (int64, error) {
 	if expiration == nil {
 		return 0, nil
@@ -110,8 +124,8 @@ func warmKeyExpiryUnixNano(expiration *time.Time) (int64, error) {
 	if expiration.After(time.Unix(0, math.MaxInt64)) {
 		return math.MaxInt64, nil
 	}
-	if expiration.Before(time.Unix(0, math.MinInt64)) || expiration.Equal(time.Unix(0, 0)) {
-		return 0, fmt.Errorf("warm-key expiration %s is not representable as a nonzero int64 Unix nanosecond timestamp", expiration.Format(time.RFC3339Nano))
+	if expiration.Before(time.Unix(0, 1)) {
+		return 1, nil
 	}
 	return expiration.UnixNano(), nil
 }
@@ -141,6 +155,12 @@ func (k Keeper) endCurrentWarmKey(ctx context.Context, granter, grantee sdk.AccA
 // Like authz, a grant expires strictly after its expiration instant.
 func warmKeyExpired(entry types.WarmKeyLogEntry, now time.Time) bool {
 	return entry.ExpiresAtUnix != 0 && now.After(time.Unix(0, entry.ExpiresAtUnix))
+}
+
+// authzGrantExpired matches authz: a grant with an expiration is expired
+// only when now is strictly after that instant. A nil expiration never expires.
+func authzGrantExpired(expiration *time.Time, now time.Time) bool {
+	return expiration != nil && expiration.Before(now)
 }
 
 // WarmKeyLogEntries returns every entry of granter in id order.

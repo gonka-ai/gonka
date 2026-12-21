@@ -507,7 +507,7 @@ func (s *dbStore) eventsForHeight(ctx context.Context, tx *sql.Tx, height int64)
 		return nil, err
 	}
 	defer rows.Close()
-	return scanEvents(rows)
+	return scanEvents(rows, 0)
 }
 
 func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.HostEventKind, limit int) ([]apiconfig.HostEvent, uint64, error) {
@@ -539,7 +539,7 @@ func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.H
 		return nil, generation, err
 	}
 	defer rows.Close()
-	events, err := scanEvents(rows)
+	events, err := scanEvents(rows, limit)
 	if err != nil {
 		return nil, generation, err
 	}
@@ -612,7 +612,8 @@ func (s *dbStore) Prune(ctx context.Context, currentEpoch uint64) (err error) {
 	// Keep the current epoch and the previous one. The chain removes devshard
 	// escrows through currentEpoch-2, so epoch N-2 must not stay in the feed.
 	// A restart replays those ESCROW_CREATED rows and GetEscrow returns not found.
-	if currentEpoch < 2 {
+	cutoff := oldestRetainedEpoch(currentEpoch)
+	if cutoff == 0 {
 		s.mu.Unlock()
 		return nil
 	}
@@ -632,7 +633,7 @@ func (s *dbStore) Prune(ctx context.Context, currentEpoch uint64) (err error) {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM host_events WHERE writer = ? AND epoch_index < ?`), s.writer, currentEpoch-1); err != nil {
+	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM host_events WHERE writer = ? AND epoch_index < ?`), s.writer, cutoff); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -666,7 +667,7 @@ func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {
 	if err != nil {
 		return HostEventSnapshot{}, err
 	}
-	tail, err := scanEvents(rows)
+	tail, err := scanEvents(rows, hotTailRows)
 	_ = rows.Close()
 	if err != nil {
 		return HostEventSnapshot{}, err
@@ -925,8 +926,11 @@ func (s *dbStore) ph(n int) string {
 	return "?"
 }
 
-func scanEvents(rows *sql.Rows) ([]apiconfig.HostEvent, error) {
-	var out []apiconfig.HostEvent
+func scanEvents(rows *sql.Rows, capHint int) ([]apiconfig.HostEvent, error) {
+	if capHint < 0 {
+		capHint = 0
+	}
+	out := make([]apiconfig.HostEvent, 0, capHint)
 	for rows.Next() {
 		var (
 			ev      apiconfig.HostEvent

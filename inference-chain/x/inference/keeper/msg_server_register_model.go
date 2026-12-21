@@ -14,7 +14,7 @@ func (k msgServer) RegisterModel(goCtx context.Context, msg *types.MsgRegisterMo
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	k.SetModel(ctx, &types.Model{
+	model := &types.Model{
 		ProposedBy:             msg.ProposedBy,
 		Id:                     msg.Id,
 		UnitsOfComputePerToken: msg.UnitsOfComputePerToken,
@@ -26,7 +26,16 @@ func (k msgServer) RegisterModel(goCtx context.Context, msg *types.MsgRegisterMo
 		ValidationThreshold:    msg.ValidationThreshold,
 		TapeFlipRate:           msg.TapeFlipRate,
 		TapeEndGapLimit:        msg.TapeEndGapLimit,
-	})
+	}
+	if existing, found := k.GetGovernanceModel(ctx, msg.Id); found {
+		if model.TapeFlipRate == nil {
+			model.TapeFlipRate = existing.TapeFlipRate
+		}
+		if model.TapeEndGapLimit == nil {
+			model.TapeEndGapLimit = existing.TapeEndGapLimit
+		}
+	}
+	k.SetModel(ctx, model)
 
 	return &types.MsgRegisterModelResponse{}, nil
 }

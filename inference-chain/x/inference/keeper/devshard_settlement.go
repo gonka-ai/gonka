@@ -18,8 +18,6 @@ import (
 )
 
 const (
-	DevshardGroupSize   = 16
-	DevshardQuorumSlots = 2*DevshardGroupSize/3 + 1
 	// DevshardSettlementPhase is the phase byte appended to the state root preimage.
 	// The chain hardcodes 0x02 (Settlement) so only fully-finalized devshard states
 	// can pass verification. States at phase Active (0x00) or Finalizing (0x01)
@@ -54,9 +52,8 @@ type WarmKeyChecker func(granter, grantee string) (bool, error)
 // If isWarmKey is non-nil, mismatched signatures are checked against authz grants.
 // params must be non-nil (includes MaxNonce). approved is the store allowlist;
 // empty is permissive (tests / dev). passCount is the scoring policy from the
-// version-policy store; omit it in tests to default via passCountFromApproved
-// (DERIVED when the allowlist is empty or the name is missing).
-func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleDevshardEscrow, params *types.DevshardEscrowParams, approved []*types.DevshardApprovedVersion, isWarmKey WarmKeyChecker, passCount ...types.DevshardPassCount) error {
+// version-policy store.
+func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleDevshardEscrow, params *types.DevshardEscrowParams, approved []*types.DevshardApprovedVersion, isWarmKey WarmKeyChecker, passCount types.DevshardPassCount) error {
 	if params == nil {
 		return fmt.Errorf("devshard escrow params is required")
 	}
@@ -163,11 +160,7 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		return err
 	}
 	slotCount := uint64(len(escrow.Slots))
-	resolvedPassCount := passCountFromApproved(approved, msg.StateRootAndProtocolVersion)
-	if len(passCount) > 0 {
-		resolvedPassCount = passCount[0]
-	}
-	passPolicy := DevshardPassPolicyFor(resolvedPassCount, escrow.ValidationRate)
+	passPolicy := DevshardPassPolicyFor(passCount, escrow.ValidationRate)
 	for _, hs := range msg.HostStats {
 		assigned, err := types.DevshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
 		if err != nil {
@@ -195,6 +188,9 @@ func deterministicMarshal(msg interface {
 func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats) ([]byte, error) {
 	entries := make([]*types.DevshardHostStatsProto, len(hostStats))
 	for i, hs := range hostStats {
+		if hs == nil {
+			return nil, fmt.Errorf("nil host stats at index %d", i)
+		}
 		entries[i] = &types.DevshardHostStatsProto{
 			SlotId:               hs.SlotId,
 			Missed:               hs.Missed,
@@ -219,15 +215,6 @@ func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats
 	}
 	hash := sha256.Sum256(data)
 	return hash[:], nil
-}
-
-func passCountFromApproved(approved []*types.DevshardApprovedVersion, version string) types.DevshardPassCount {
-	for _, v := range approved {
-		if v != nil && v.Name == version {
-			return v.PassCount
-		}
-	}
-	return types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED
 }
 
 // recoverCosmosAddress recovers a Cosmos bech32 address from a secp256k1 signature.
@@ -271,7 +258,7 @@ func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) (b
 
 	blockTime := sdk.UnwrapSDKContext(ctx).BlockTime()
 	for _, grant := range resp.Grants {
-		if grant.Expiration == nil || !grant.Expiration.Before(blockTime) {
+		if !authzGrantExpired(grant.Expiration, blockTime) {
 			return true, nil
 		}
 	}

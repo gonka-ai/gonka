@@ -605,7 +605,10 @@ func (c *feedRPC) BlockchainInfo(ctx context.Context, minHeight, maxHeight int64
 	for h := minHeight; h <= maxHeight; h++ {
 		hdr := testHeader(h)
 		c.headers[h] = hdr
-		metas = append(metas, &cmttypes.BlockMeta{Header: *hdr})
+		metas = append(metas, &cmttypes.BlockMeta{
+			BlockID: cmttypes.BlockID{Hash: hdr.Hash()},
+			Header:  *hdr,
+		})
 	}
 	return &coretypes.ResultBlockchainInfo{LastHeight: maxHeight, BlockMetas: metas}, nil
 }
@@ -750,6 +753,56 @@ func (m mapEpochs) EpochStart(ctx context.Context, index uint64) (int64, error) 
 	return st, nil
 }
 
+type countingEpochs struct {
+	inner mapEpochs
+	mu    sync.Mutex
+	calls map[uint64]int
+}
+
+func (c *countingEpochs) LatestEpoch() (uint64, int64, bool) {
+	return c.inner.LatestEpoch()
+}
+
+func (c *countingEpochs) EpochStart(ctx context.Context, index uint64) (int64, error) {
+	c.mu.Lock()
+	if c.calls == nil {
+		c.calls = make(map[uint64]int)
+	}
+	c.calls[index]++
+	c.mu.Unlock()
+	return c.inner.EpochStart(ctx, index)
+}
+
+func (c *countingEpochs) startCalls(index uint64) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls[index]
+}
+
+func TestEpochBook_CachesMissingNextEpochForTheObservedTip(t *testing.T) {
+	const start int64 = 100
+	const n = 1000
+	src := &countingEpochs{inner: mapEpochs{
+		latestIdx: 1, latestStart: start, ok: true,
+		starts: map[uint64]int64{1: start},
+	}}
+	book := &epochBook{src: src}
+	ctx := context.Background()
+	tip := start + n - 1
+	for h := start; h < start+n; h++ {
+		got, err := book.label(ctx, h, tip)
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), got)
+	}
+	require.Equal(t, 1, src.startCalls(2), "EpochStart(idx+1) under one tip")
+
+	src.inner.starts[2] = start + n
+	got, err := book.label(ctx, start+n, start+n)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), got)
+	require.Equal(t, 2, src.startCalls(2), "re-probe when the tip advances")
+}
+
 func TestEpochBook_LabelReadsANewerEpochFromTheChain(t *testing.T) {
 	book := &epochBook{src: mapEpochs{
 		latestIdx: 3, latestStart: 300, ok: true,
@@ -757,15 +810,15 @@ func TestEpochBook_LabelReadsANewerEpochFromTheChain(t *testing.T) {
 	}}
 	ctx := context.Background()
 
-	got, err := book.label(ctx, 350)
+	got, err := book.label(ctx, 350, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), got)
 
-	got, err = book.label(ctx, 400)
+	got, err = book.label(ctx, 400, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(4), got)
 
-	got, err = book.label(ctx, 500)
+	got, err = book.label(ctx, 500, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), got)
 }
@@ -775,7 +828,7 @@ func TestEpochBook_LabelRetriesWhenTheNextEpochQueryFails(t *testing.T) {
 		latestIdx: 3, latestStart: 300, ok: true,
 		errOn: map[uint64]error{4: errors.New("epoch down")},
 	}}
-	_, err := book.label(context.Background(), 400)
+	_, err := book.label(context.Background(), 400, 400)
 	require.Error(t, err)
 }
 
@@ -803,6 +856,35 @@ func TestHostEventFeed_LabelsTheEpochTheChainHasStarted(t *testing.T) {
 	f.walk(t.Context())
 	require.Empty(t, ringEvents(t, ring))
 	require.Equal(t, int64(399), f.emitted.Load())
+}
+
+func rememberHeaderBatch(f *HostEventFeed, n int) {
+	metas := make([]*cmttypes.BlockMeta, 0, n)
+	for h := int64(1); h <= int64(n); h++ {
+		hdr := testHeader(h)
+		metas = append(metas, &cmttypes.BlockMeta{Header: *hdr})
+	}
+	f.rememberHeaders(&coretypes.ResultBlockchainInfo{LastHeight: int64(n), BlockMetas: metas})
+}
+
+func TestHostEventFeed_JumpAndNewGenerationClearHeaderBatch(t *testing.T) {
+	epochs := mapEpochs{latestIdx: 1, latestStart: 1, ok: true}
+
+	t.Run("jumpToTip", func(t *testing.T) {
+		f, _, _ := newTestFeed(t, newFeedRPC(), epochs, nil)
+		rememberHeaderBatch(f, 20)
+		require.Equal(t, 20, len(f.hdrs))
+		require.True(t, f.jumpToTip(t.Context(), 40))
+		require.Equal(t, 0, len(f.hdrs))
+	})
+
+	t.Run("startNewGeneration", func(t *testing.T) {
+		f, _, _ := newTestFeed(t, newFeedRPC(), epochs, nil)
+		rememberHeaderBatch(f, 20)
+		require.Equal(t, 20, len(f.hdrs))
+		require.True(t, f.startNewGeneration(t.Context()))
+		require.Equal(t, 0, len(f.hdrs))
+	})
 }
 
 type scriptEscrow struct {
@@ -944,4 +1026,111 @@ func waitGoroutines(t *testing.T, before int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	require.LessOrEqual(t, runtime.NumGoroutine(), before+1)
+}
+
+func TestEventsForHeight_UnrelatedEventsAllocateNoMaps(t *testing.T) {
+	events := make([]abcitypes.Event, 200)
+	for i := range events {
+		events[i] = abciEvent("transfer", "", "sender", "a", "recipient", "b")
+	}
+	res := &coretypes.ResultBlockResults{
+		TxsResults: []*abcitypes.ExecTxResult{{Events: events}},
+	}
+	f := &HostEventFeed{}
+	got := f.eventsForHeight(t.Context(), res)
+	require.Empty(t, got)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = f.eventsForHeight(t.Context(), res)
+	})
+	require.Zero(t, allocs)
+}
+
+type countingEscrow struct {
+	calls atomic.Int32
+}
+
+func (c *countingEscrow) GetEscrow(context.Context, string) (*EscrowSlotInfo, error) {
+	c.calls.Add(1)
+	return &EscrowSlotInfo{EscrowID: "1", Slots: []string{"host-a"}}, nil
+}
+
+func TestEscrowMembership_EmptyAddressSkipsLookup(t *testing.T) {
+	q := &countingEscrow{}
+	holds, resolved := escrowMembership(t.Context(), q, "", "1")
+	require.False(t, holds)
+	require.False(t, resolved)
+	require.Equal(t, int32(0), q.calls.Load())
+}
+
+// hangBlockResultsRPC is a TmHTTPClient whose BlockResults waits until hang is
+// closed or ctx is done. Header and Status still answer, so a walk reaches
+// BlockResults and then sits there.
+type hangBlockResultsRPC struct {
+	*feedRPC
+	hang <-chan struct{}
+}
+
+func (c *hangBlockResultsRPC) BlockResults(ctx context.Context, height *int64) (*coretypes.ResultBlockResults, error) {
+	select {
+	case <-c.hang:
+		return c.feedRPC.BlockResults(ctx, height)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func newHangFeed(t *testing.T, hang <-chan struct{}) (*HostEventFeed, *apiconfig.HostEventRing) {
+	t.Helper()
+	rpc := &hangBlockResultsRPC{feedRPC: newFeedRPC(), hang: hang}
+	ring := apiconfig.NewHostEventRing(4096, 7)
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, rpc)
+	cache := newBlockResultsCache(rpc, blockResultsCacheSize)
+	bo.results = cache
+	f := &HostEventFeed{
+		bo:        bo,
+		ring:      ring,
+		results:   cache,
+		epochs:    &epochBook{src: defaultEpochs()},
+		localAddr: func() string { return "host-a" },
+		notify:    make(chan struct{}, 1),
+		sem:       make(chan struct{}, escrowLookupParallel),
+	}
+	bo.feedNotify = f.notify
+	f.rpcDeadline = 150 * time.Millisecond
+	return f, ring
+}
+
+func TestHostEventFeed_HungBlockResultsReturnsWithinDeadlineAndStalls(t *testing.T) {
+	const height int64 = 10
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	f, _ := newHangFeed(t, hang)
+	f.bo.updateStatus(height, true)
+	f.emitted.Store(height - 1)
+
+	bound := 2 * time.Second
+	start := time.Now()
+	done := make(chan bool, 1)
+	go func() {
+		done <- f.emitHeight(t.Context(), height)
+	}()
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(bound):
+		t.Fatal("emitHeight hung on BlockResults")
+	}
+	require.Less(t, time.Since(start), bound)
+	require.False(t, f.Stalled())
+
+	for i := 2; i <= hostEventChainFailRetries; i++ {
+		walkStart := time.Now()
+		require.True(t, f.walk(t.Context()))
+		require.Less(t, time.Since(walkStart), bound, "walk %d", i)
+		if i < hostEventChainFailRetries {
+			require.False(t, f.Stalled(), "failure %d", i)
+		}
+	}
+	require.True(t, f.Stalled())
 }

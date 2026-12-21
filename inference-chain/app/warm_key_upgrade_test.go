@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ func testWarmKeyLogV7ChainUpgrade(t *testing.T, withHook bool) {
 	other := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, warm, granter, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), &expiration))
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, other, granter, authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend"), nil))
+	slashless := strings.TrimPrefix(inferencetypes.WarmKeyGrantMarkerTypeURL, "/")
+	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, other, granter, authz.NewGenericAuthorization(slashless), nil))
 	outsider := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, warm, outsider, authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL), nil))
 	// The grants predate selection, so neither has a journal entry.

@@ -119,11 +119,11 @@ func escrowMembership(ctx context.Context, q escrowQuerier, addr, escrowID strin
 	if q == nil {
 		return false, false
 	}
-	info, err := q.GetEscrow(ctx, escrowID)
-	if err != nil || info == nil {
+	if addr == "" {
 		return false, false
 	}
-	if addr == "" {
+	info, err := q.GetEscrow(ctx, escrowID)
+	if err != nil || info == nil {
 		return false, false
 	}
 	for _, slot := range info.Slots {

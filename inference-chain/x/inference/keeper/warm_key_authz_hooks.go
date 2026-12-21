@@ -3,37 +3,38 @@ package keeper
 import (
 	"context"
 	"errors"
-	"time"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-
-	"github.com/productscience/inference/x/inference/types"
+	authzkeeper "github.com/cosmos/cosmos-sdk/x/authz/keeper"
 )
 
-// WarmKeyAuthzHooks records warm-key marker grants and revocations in the
-// log when the authz keeper calls SaveGrant or DeleteGrant.
-type WarmKeyAuthzHooks struct{ k *Keeper }
+// WarmKeyGrantHookHandlers keeps the warm-key log in sync with authz writes.
+func (k *Keeper) WarmKeyGrantHookHandlers() authzkeeper.GrantHookHandlers {
+	return authzkeeper.GrantHookHandlers{
+		AfterGrantSaved:   k.afterWarmKeyGrantSaved,
+		AfterGrantDeleted: k.afterWarmKeyGrantDeleted,
+	}
+}
 
-// WarmKeyAuthzHooks returns the hooks installed on the authz keeper.
-func (k *Keeper) WarmKeyAuthzHooks() WarmKeyAuthzHooks { return WarmKeyAuthzHooks{k: k} }
-
-// AfterGrantSaved only appends marker grants for selected participants.
-func (h WarmKeyAuthzHooks) AfterGrantSaved(ctx context.Context, grantee, granter sdk.AccAddress, msgTypeURL string, expiration *time.Time) error {
-	if !IsWarmKeyMarker(msgTypeURL) {
+func (k *Keeper) afterWarmKeyGrantSaved(ctx context.Context, e authzkeeper.GrantSavedEvent) error {
+	if !IsWarmKeyMarker(e.MsgTypeURL) {
 		return nil
 	}
-	active, err := h.k.tracksWarmKeys(ctx, granter)
+	tracked, err := k.tracksWarmKeys(ctx, e.Granter)
 	if err != nil {
 		return err
 	}
-	if !active {
-		// SaveGrant overwrites the previous grant without a delete hook.
-		// Retire an old binding even if the participant left the active set.
-		_, err = h.k.endCurrentWarmKey(ctx, granter, grantee, types.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED)
-		return err
+	_, err = k.applyWarmKeyGrant(ctx, e.Granter, e.Grantee, e.Current.Expiration, e.Previous != nil, tracked)
+	return err
+}
+
+// Authz prunes expired grants without calling the delete handler.
+func (k *Keeper) afterWarmKeyGrantDeleted(ctx context.Context, e authzkeeper.GrantDeletedEvent) error {
+	if !IsWarmKeyMarker(e.MsgTypeURL) {
+		return nil
 	}
-	_, err = h.k.RecordWarmKeyGrant(ctx, granter, grantee, expiration)
+	_, err := k.RecordWarmKeyRevoke(ctx, e.Granter, e.Grantee)
 	return err
 }
 
@@ -53,14 +54,4 @@ func (k Keeper) tracksWarmKeys(ctx context.Context, granter sdk.AccAddress) (boo
 		return active, err
 	}
 	return k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch+1, granter))
-}
-
-// AfterGrantDeleted ends the live log entry for a marker revoke. Expiry never
-// reaches here: authz deletes an expired grant without calling DeleteGrant.
-func (h WarmKeyAuthzHooks) AfterGrantDeleted(ctx context.Context, grantee, granter sdk.AccAddress, msgTypeURL string) error {
-	if !IsWarmKeyMarker(msgTypeURL) {
-		return nil
-	}
-	_, err := h.k.RecordWarmKeyRevoke(ctx, granter, grantee)
-	return err
 }

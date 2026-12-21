@@ -95,7 +95,7 @@ func TestCreateDevshardEscrow_HappyPath(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, creator.String(), escrow.Creator)
 	require.Equal(t, amount, escrow.Amount)
-	require.Len(t, escrow.Slots, keeper.DevshardGroupSize)
+	require.Len(t, escrow.Slots, int(types.DefaultDevshardGroupSize))
 	require.Equal(t, uint64(5), escrow.EpochIndex)
 	require.Equal(t, testDevshardModelID, escrow.ModelId)
 	require.False(t, escrow.Settled)
@@ -471,7 +471,7 @@ func TestCreateDevshardEscrow_CurrentBlockHashDeterminesSlots(t *testing.T) {
 		require.True(t, query.Found, "escrow must be queryable in the create transaction")
 		require.NotNil(t, query.Escrow)
 		require.Equal(t, hex.EncodeToString(info.Hash), query.Escrow.AppHash)
-		require.Equal(t, calculations.GetSlotsFromSorted(hex.EncodeToString(info.Hash), fmt.Sprintf("devshard_escrow:%d", resp.EscrowId), testDevshardModelID, sorted, total, keeper.DevshardGroupSize), query.Escrow.Slots)
+		require.Equal(t, calculations.GetSlotsFromSorted(hex.EncodeToString(info.Hash), fmt.Sprintf("devshard_escrow:%d", resp.EscrowId), testDevshardModelID, sorted, total, int(types.DefaultDevshardGroupSize)), query.Escrow.Slots)
 		var created bool
 		for _, event := range branch.EventManager().Events() {
 			if event.Type == "devshard_escrow_created" {
