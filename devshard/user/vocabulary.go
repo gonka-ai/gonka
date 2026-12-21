@@ -22,6 +22,7 @@ const (
 type UsageChallengeDetail string
 
 const (
+	UsageChallengeDetailVersionUnsupported     UsageChallengeDetail = "version_unsupported"
 	UsageChallengeDetailSessionNotActive       UsageChallengeDetail = "session_not_active"
 	UsageChallengeDetailSessionClosed          UsageChallengeDetail = "session_closed"
 	UsageChallengeDetailNonceCapReached        UsageChallengeDetail = "nonce_cap_reached"
@@ -57,7 +58,7 @@ const (
 // IsUsageChallengeDetail reports one of the details above, so a metric can keep its label set bounded.
 func IsUsageChallengeDetail(detail UsageChallengeDetail) bool {
 	switch detail {
-	case UsageChallengeDetailSessionNotActive, UsageChallengeDetailSessionClosed,
+	case UsageChallengeDetailVersionUnsupported, UsageChallengeDetailSessionNotActive, UsageChallengeDetailSessionClosed,
 		UsageChallengeDetailNonceCapReached, UsageChallengeDetailInsufficientFee, UsageChallengeDetailInferenceSealed,
 		UsageChallengeDetailInferenceNotFinished, UsageChallengeDetailAlreadyOpened, UsageChallengeDetailMLVoteApplied,
 		UsageChallengeDetailNoVerifier, UsageChallengeDetailHoldUnavailable, UsageChallengeDetailScheduleUnavailable,

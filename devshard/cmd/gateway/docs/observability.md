@@ -123,7 +123,7 @@ Follow one inference by `escrow` and `nonce`. Use `diff_nonce` to locate the app
 | Line and `action` | What it records |
 | --- | --- |
 | `usage challenge opening`, `triggered` | a possible dispute with `reason` `stream_unbound` or `empty_stream`. When present, `output_tokens` is the declared Finish count and `stream_hashes` counts the comparable hashes observed. |
-| `usage challenge opening`, `applied` or `skipped` | a committed opening carries `diff_nonce`; a skipped opening carries the disposition in `outcome`, for example `poc_explains_empty_stream` or `hold_unavailable` |
+| `usage challenge opening`, `applied` or `skipped` | a committed opening carries `diff_nonce`; a skipped opening carries the disposition in `outcome`, for example `poc_explains_empty_stream`, `hold_unavailable`, or `version_unsupported` for a session below v7 |
 | `usage challenge poll`, `answered` or `inconclusive` | an applied individual answer, or an inconclusive answer in an individual vote, group batch or history batch. `outcome` names the signed result. `vote_reason` can explain an inconclusive answer, such as `terminal_error` or `payload_expired` |
 | `usage challenge poll`, `batch` or `history` | a committed group batch reports `invalidated` or `below_threshold`, which includes equality. `history` records a batch marked as ML-closed |
 | `usage challenge poll`, `refused` | an RPC may report `rpc_unimplemented` or `rpc_invalid_argument` with the verifier address in the journal's `host` field, or a poll may be unable to register or apply answers. A refused signed answer keeps its `outcome` and carries the refusal in `detail` |

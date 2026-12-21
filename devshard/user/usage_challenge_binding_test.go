@@ -333,7 +333,7 @@ func TestUsageChallengeAdmissionRefusals(t *testing.T) {
 		prepare   func(*testing.T, *Session, uint64, *usageChallengeSink)
 		want      string
 	}{
-
+		{name: "old session", version: "v6", hostCount: 3, want: "version_unsupported"},
 		{name: "no other verifier", version: "v7", hostCount: 1, want: "no_verifier"},
 		{name: "hold rejected", version: "v7", hostCount: 3, prepare: func(_ *testing.T, _ *Session, _ uint64, sink *usageChallengeSink) {
 			sink.refused = true
@@ -482,7 +482,7 @@ func TestUsageChallengeEarlyMLDeferralOnlySharesSessionPhase(t *testing.T) {
 		wantHeld   bool
 	}{
 		{name: "active despite fee and cap", version: "v7", wantHeld: true},
-
+		{name: "old version", version: "v6"},
 		{name: "finalizing", version: "v7", finalizing: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

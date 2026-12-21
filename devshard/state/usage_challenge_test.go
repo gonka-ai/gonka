@@ -38,7 +38,7 @@ func TestApplyDiff_UsageChallenge(t *testing.T) {
 	const floorMs int64 = 1_700_000_000_000
 	hash := []byte{0xaa}
 
-	for _, version := range []string{"v6", "v7", "v7-dev", "v8"} {
+	for _, version := range []string{"v6", "v7", "v8"} {
 		t.Run(version, func(t *testing.T) {
 			d := newProtocolFloorDriver(t, version)
 			d.sm.SetHeaderTimes(headertime.New())
@@ -67,6 +67,13 @@ func TestApplyDiff_UsageChallenge(t *testing.T) {
 
 			open := usageChallengeTx(id, streamUnbound)
 			diff := testutil.SignDiff(t, d.user, escrowID, nonce, []*types.DevshardTx{open})
+			if version == "v6" {
+				_, err := d.sm.ApplyDiff(diff)
+				require.Error(t, err)
+				require.Equal(t, nonce, d.next())
+				return
+			}
+
 			withoutOpening, err := d.sm.ValidateDiff(testutil.SignDiff(t, d.user, escrowID, nonce, nil))
 			require.NoError(t, err)
 			root, err := d.sm.ApplyDiff(diff)
@@ -114,6 +121,7 @@ func usageChallengeFinish(t *testing.T, d *floorDriver, id uint64) *types.Devsha
 func TestUsageChallengeRejectionsAreAtomic(t *testing.T) {
 	tests := []struct {
 		name        string
+		version     string
 		singleOwner bool
 		started     bool
 		setup       func(*testing.T, *floorDriver, uint64)
@@ -143,11 +151,16 @@ func TestUsageChallengeRejectionsAreAtomic(t *testing.T) {
 			require.Equal(t, types.StatusFinished, rec.Status)
 			require.True(t, rec.ValidatedBy.IsSet(0))
 		}, reason: streamUnbound, wantErr: types.ErrInvalidTransition},
+		{name: "v6", version: "v6", reason: streamUnbound, wantErr: types.ErrProtocolVersionMismatch},
+		{name: "non-numeric version", version: "v7-dev", reason: streamUnbound, wantErr: types.ErrProtocolVersionMismatch},
 		{name: "only executor address", singleOwner: true, reason: streamUnbound, wantErr: types.ErrNoUsageChallengeVerifier},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			const version = types.DevshardStateRootAndProtocolVersion
+			version := tt.version
+			if version == "" {
+				version = types.DevshardStateRootAndProtocolVersion
+			}
 			d := newProtocolFloorDriver(t, version)
 			if tt.singleOwner {
 				for i := range d.hosts {

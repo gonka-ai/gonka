@@ -24,6 +24,9 @@ func (sm *StateMachine) applyUsageChallenge(msg *types.MsgUsageChallenge, diffNo
 	if sm.state.Phase != types.PhaseActive {
 		return types.ErrSessionFinalizing
 	}
+	if !types.SupportsUsageChallenge(sm.state.StateRootAndProtocolVersion) {
+		return fmt.Errorf("%w: usage challenge in session %s", types.ErrProtocolVersionMismatch, sm.state.StateRootAndProtocolVersion)
+	}
 	switch msg.Reason {
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:

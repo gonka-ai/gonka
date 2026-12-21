@@ -83,6 +83,8 @@ func (s *Session) usageChallengePollStepLocked(id uint64) (state.UsageChallengeS
 
 func (s *Session) usageChallengeSessionLocked() UsageChallengePollResult {
 	switch {
+	case !types.SupportsUsageChallenge(s.sm.ProtocolVersion()):
+		return UsageChallengePollResult{Outcome: UsageChallengePollDone, Detail: UsageChallengeDetailVersionUnsupported}
 	case s.sm.Phase() != types.PhaseActive:
 		return UsageChallengePollResult{Outcome: UsageChallengePollDone, Detail: UsageChallengeDetailSessionNotActive}
 	default:

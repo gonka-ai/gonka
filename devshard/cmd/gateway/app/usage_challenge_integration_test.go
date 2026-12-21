@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"common/completionapi"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"devshard/chainoracle/blocks/headertime"
@@ -20,7 +21,10 @@ import (
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/internal/logcapture"
+	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/metrics"
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -87,7 +91,15 @@ func TestGatewayAttemptOpensUsageChallengeOnHost(t *testing.T) {
 //  1. Recover a session and submit challenge evidence.
 //  2. Check handling against the recovered version.
 func TestGatewayUsageChallengeUsesRecoveredSessionVersion(t *testing.T) {
-	checkUsageChallengeShadowAttempts(t, "v7")
+	for _, version := range []string{"v6", "v6.1", "v7"} {
+		t.Run(version, func(t *testing.T) {
+			if version == "v7" {
+				checkUsageChallengeShadowAttempts(t, version)
+				return
+			}
+			synctest.Test(t, func(t *testing.T) { runUsageChallengeAttempt(t, false, version, false, false) })
+		})
+	}
 }
 
 func checkUsageChallengeShadowAttempts(t *testing.T, recoverVersion string) {
@@ -216,10 +228,26 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 	finishes := &finishNotice{}
 	var bindings []user.ServedBinding
 	schedule := timeouts.New(timeouts.Config{})
+	var reportUsageChallenge func(user.UsageChallengeEvent)
+	var telemetry *metrics.Metrics
+	var logs *logcapture.Recorder
+	var events *journal.Journal
+	if version == "v6" || version == "v6.1" {
+		telemetry, logs = metrics.New(), &logcapture.Recorder{}
+		events = journal.New(journal.Settings{Lines: logs})
+		t.Cleanup(func() { require.NoError(t, events.Close()) })
+		observer := usageChallengeObservations{
+			recorder: metrics.NewUsageChallengeRecorder(telemetry),
+			bindings: metrics.NewServedBindingRecorder(telemetry),
+			events:   events,
+		}
+		reportUsageChallenge = observer.report
+	}
 	escrows := registry.New(registry.Deps{
 		ServingSessions: opening(registry.NewSessionHandle(session, machine)),
 		Membership:      capacity,
 		Timeouts:        schedule,
+		UsageChallenges: reportUsageChallenge,
 		ServedBindings: func(id, _, _ string, nonce uint64, verdict user.ServedBinding) {
 			finishes.OnFinishApplied(id, nonce)
 			if nonce == wantNonce {
@@ -268,6 +296,50 @@ func runUsageChallengeAttempt(t *testing.T, bound bool, recoverVersion string, w
 	}
 
 	require.NoError(t, session.DrainUnpinnedPending(ctx))
+	if reportUsageChallenge != nil {
+		require.Equal(t, []user.ServedBinding{user.ServedBindingMismatch}, bindings)
+		due, applied, failed := schedule.Flush(ctx, escrowID, 0)
+		require.Zero(t, due)
+		require.Zero(t, applied)
+		require.Zero(t, failed)
+		require.False(t, escrows.IsBusy(escrowID))
+		records, err := store.GetDiffs(escrowID, wantNonce, session.Nonce())
+		require.NoError(t, err)
+		require.NotEmpty(t, records)
+		for _, record := range records {
+			for _, tx := range record.Txs {
+				require.Nil(t, tx.GetUsageChallenge())
+				require.Nil(t, tx.GetUsageChallengeVote())
+				require.Nil(t, tx.GetUsageChallengeVotes())
+			}
+		}
+		record, live := machine.Inference(wantNonce)
+		require.True(t, live)
+		require.False(t, record.UsageChallenged)
+		require.Equal(t, types.StatusFinished, record.Status)
+		require.Positive(t, record.ActualCost)
+		for slot, stats := range machine.ExportState().HostStats {
+			want := types.HostStats{}
+			if slot == record.ExecutorSlot {
+				want.Finished = 1
+				want.Cost = record.ActualCost
+			}
+			require.Equal(t, want, *stats, "slot %d", slot)
+		}
+		events.Flush()
+		entries := logs.All()
+		require.Len(t, entries, 2)
+		require.Equal(t, "usage challenge opening", entries[1].Msg)
+		require.Equal(t, []any{"escrow", escrowID, "nonce", wantNonce, "reason", "stream_unbound", "action", "skipped", "outcome", "version_unsupported"}, entries[1].Fields)
+		const expected = `
+# HELP devshard_gateway_usage_challenge_openings_total Gateway usage challenge opening events by reason, stage and outcome.
+# TYPE devshard_gateway_usage_challenge_openings_total counter
+devshard_gateway_usage_challenge_openings_total{outcome="",reason="stream_unbound",stage="triggered"} 1
+devshard_gateway_usage_challenge_openings_total{outcome="version_unsupported",reason="stream_unbound",stage="skipped"} 1
+`
+		require.NoError(t, promtest.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected), "devshard_gateway_usage_challenge_openings_total"))
+		return
+	}
 	var openings []types.Diff
 	diffs := session.Diffs()
 	if recoverVersion != "" {

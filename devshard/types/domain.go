@@ -62,6 +62,19 @@ func StampRequiresTime(version string) bool {
 	return ok && fok && n >= floor
 }
 
+// UsageChallengeProtocolVersion is the first state-root tag on which
+// MsgUsageChallenge applies. Hosts of an earlier tag do not know the
+// transaction, so opening one there would split the session.
+const UsageChallengeProtocolVersion = "v7"
+
+// SupportsUsageChallenge reports whether a session at version accepts
+// MsgUsageChallenge. v7 and later do. v6 and non-numeric tags do not.
+func SupportsUsageChallenge(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(UsageChallengeProtocolVersion)
+	return ok && fok && n >= floor
+}
+
 func stateRootVersionOrdinal(version string) (int, bool) {
 	version = strings.TrimSpace(version)
 	if len(version) < 2 || (version[0] != 'v' && version[0] != 'V') {

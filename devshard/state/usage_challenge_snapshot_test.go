@@ -41,10 +41,9 @@ func restoreUsageChallengeSnapshot(t *testing.T, sm *StateMachine, data []byte) 
 }
 
 // Test flow:
-//  1. Restore a finished record under each session tag.
-//  2. Reject votes without an opening and apply the opening without inspecting the tag.
-//  3. Replay the persisted opening on a fresh replica and compare the resulting root and record.
-func TestUsageChallengeRestoredAdmissionUsesRecordState(t *testing.T) {
+//  1. Restore a finished record under each session tag before v7.
+//  2. Reject the opening and votes without an opening on both apply paths, leaving the state unchanged.
+func TestRestoredLegacySessionsRejectUsageChallengeTransactions(t *testing.T) {
 	for _, version := range []string{"v6", "v6.1"} {
 		t.Run(version, func(t *testing.T) {
 			d := newProtocolFloorDriver(t, version)
@@ -53,9 +52,8 @@ func TestUsageChallengeRestoredAdmissionUsesRecordState(t *testing.T) {
 			id := startUsageChallengeInference(t, d, d.applyStore)
 			d.applyStore(usageChallengeFinish(t, d, id))
 
-			snapshot := usageChallengeSnapshot(t, d.sm)
 			restored := newUsageChallengeReplica(t, d, d.sm.inferenceStore)
-			restoreUsageChallengeSnapshot(t, restored, snapshot)
+			restoreUsageChallengeSnapshot(t, restored, usageChallengeSnapshot(t, d.sm))
 			require.Equal(t, version, restored.ProtocolVersion())
 			require.Equal(t, d.sm.ExportState(), restored.ExportState())
 			rec, live := restored.Inference(id)
@@ -77,6 +75,7 @@ func TestUsageChallengeRestoredAdmissionUsesRecordState(t *testing.T) {
 				want    error
 				message string
 			}{
+				{"open", usageChallengeTx(id, streamUnbound), types.ErrProtocolVersionMismatch, "usage challenge in session " + version},
 				{"individual vote", usageVoteTx(id, vote), types.ErrInvalidTransition, "usage challenge requires an open finished inference"},
 				{"batch", usageVotesTx(id, false, vote), types.ErrInvalidTransition, "usage challenge requires an open finished inference"},
 			} {
@@ -94,21 +93,6 @@ func TestUsageChallengeRestoredAdmissionUsesRecordState(t *testing.T) {
 					require.Equal(t, d.sm.ExportState(), restored.ExportState())
 				})
 			}
-			opening := testutil.SignDiff(t, d.user, "escrow-1", nonce, []*types.DevshardTx{usageChallengeTx(id, streamUnbound)})
-			root, err := restored.ApplyDiff(opening)
-			require.NoError(t, err)
-			opened, found := restored.Inference(id)
-			require.True(t, found)
-			require.True(t, opened.UsageChallenged)
-
-			replica := newUsageChallengeReplica(t, d, d.sm.inferenceStore)
-			restoreUsageChallengeSnapshot(t, replica, snapshot)
-			replayedRoot, err := replica.ApplyLocalPersistedRecord(types.DiffRecord{Diff: opening, StateHash: root})
-			require.NoError(t, err)
-			require.Equal(t, root, replayedRoot)
-			replayed, found := replica.Inference(id)
-			require.True(t, found)
-			require.Equal(t, opened, replayed)
 		})
 	}
 }
