@@ -256,7 +256,10 @@ func (s *SMSTArtifactStore) recover() error {
 		offset += uint64(n)
 
 		if _, ok := committed[s.smst.Count()]; ok {
-			rootHash, _ := s.smst.GetRoot() // hashes the tree before capture
+			rootHash, hashedCount := s.smst.GetRoot() // hashes the tree before capture
+			if hashedCount != s.smst.Count() {
+				return fmt.Errorf("recover: GetRoot count %d does not match tree count %d", hashedCount, s.smst.Count())
+			}
 			if err := s.recordRecoveredSnapshot(s.smst.Count(), rootHash, uint32(s.smst.Depth())); err != nil {
 				return err
 			}
@@ -271,7 +274,10 @@ func (s *SMSTArtifactStore) recover() error {
 	}
 	s.flushedLeafCount = s.smst.Count()
 	s.flushedDataOffset = offset
-	rootHash, _ := s.smst.GetRoot()
+	rootHash, hashedCount := s.smst.GetRoot()
+	if hashedCount != s.smst.Count() {
+		return fmt.Errorf("recover: GetRoot count %d does not match tree count %d", hashedCount, s.smst.Count())
+	}
 	if err := s.recordRecoveredSnapshot(s.flushedLeafCount, rootHash, uint32(s.smst.Depth())); err != nil {
 		return err
 	}
