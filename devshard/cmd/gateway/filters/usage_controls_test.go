@@ -6,7 +6,11 @@ import (
 	"testing"
 )
 
+// Test flow:
+//  1. Normalize requests with unsupported token bans or biases.
+//  2. Check the refusal status, reason and troubleshooting link and verify input preservation.
 func TestUsageControlsRejectedByNormalization(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		fields string
@@ -22,19 +26,11 @@ func TestUsageControlsRejectedByNormalization(t *testing.T) {
 		{"wrapped bad words", `"extra_body":{"bad_words":["keep"]}`, "banning tokens is not supported", "#reject-token-bans"},
 		{"wrong bad words type", `"bad_words":{}`, "banning tokens is not supported", "#reject-token-bans"},
 		{"bad words checked before bias", `"logit_bias":{"2":100},"bad_words":["keep"]`, "banning tokens is not supported", "#reject-token-bans"},
-		{"allowed ids", `"allowed_token_ids":[2]`, `parameter "allowed_token_ids" is currently rejected`, ""},
-		{"empty allowed ids", `"allowed_token_ids":[]`, `parameter "allowed_token_ids" is currently rejected`, ""},
-		{"null allowed ids", `"allowed_token_ids":null`, `parameter "allowed_token_ids" is currently rejected`, ""},
-		{"zero truncation", `"truncate_prompt_tokens":0`, `parameter "truncate_prompt_tokens" is currently rejected`, ""},
-		{"null truncation", `"truncate_prompt_tokens":null`, `parameter "truncate_prompt_tokens" is currently rejected`, ""},
-		{"reasoning true", `"include_reasoning":true`, `parameter "include_reasoning" is currently rejected`, ""},
-		{"reasoning false", `"include_reasoning":false`, `parameter "include_reasoning" is currently rejected`, ""},
-		{"reasoning null", `"include_reasoning":null`, `parameter "include_reasoning" is currently rejected`, ""},
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			original := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],` + test.fields + "}"
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			original := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],` + testCase.fields + "}"
 			body := []byte(original)
 			_, err := NormalizeRequest(body, Options{})
 			if string(body) != original {
@@ -43,23 +39,27 @@ func TestUsageControlsRejectedByNormalization(t *testing.T) {
 			if status := ErrorStatus(err, http.StatusOK); status != http.StatusBadRequest {
 				t.Fatalf("NormalizeRequest status = %d (%v), want 400", status, err)
 			}
-			if !strings.Contains(err.Error(), test.reason) {
-				t.Errorf("NormalizeRequest error = %q, want %q", err, test.reason)
+			if !strings.Contains(err.Error(), testCase.reason) {
+				t.Errorf("NormalizeRequest error = %q, want %q", err, testCase.reason)
 			}
-			if test.anchor != "" && !strings.Contains(err.Error(), "docs/chat-api/troubleshooting.md"+test.anchor) {
-				t.Errorf("NormalizeRequest error = %q, want troubleshooting anchor %s", err, test.anchor)
+			if testCase.anchor != "" && !strings.Contains(err.Error(), "docs/chat-api/troubleshooting.md"+testCase.anchor) {
+				t.Errorf("NormalizeRequest error = %q, want troubleshooting anchor %s", err, testCase.anchor)
 			}
-			if test.anchor != "" && !strings.Contains(err.Error(), "re-tokenizing the answer text") {
+			if testCase.anchor != "" && !strings.Contains(err.Error(), "re-tokenizing the answer text") {
 				t.Errorf("NormalizeRequest error = %q, want an explanation of the token count check", err)
 			}
 		})
 	}
 }
 
+// Test flow:
+//  1. Normalize requests with an empty bias map and empty or blank banned strings.
+//  2. Check that the result omits both fields and the original body stays intact.
 func TestEmptyUsageControlsAreDroppedByNormalization(t *testing.T) {
-	for _, badWords := range []string{`[]`, `[""," \t\n"]`} {
-		t.Run(badWords, func(t *testing.T) {
-			original := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"logit_bias":{},"bad_words":` + badWords + "}"
+	t.Parallel()
+	for _, testCase := range []string{`[]`, `[""," \t\n"]`} {
+		t.Run(testCase, func(t *testing.T) {
+			original := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"logit_bias":{},"bad_words":` + testCase + "}"
 			body := []byte(original)
 			result, err := NormalizeRequest(body, Options{})
 			if err != nil {

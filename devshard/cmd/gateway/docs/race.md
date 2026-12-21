@@ -319,7 +319,7 @@ The verdict arrives when the stream hashes and the applied Finish can be compare
 
 The same observer tells the engine the Finish applied, whatever the verdict, which decides a won or lost attempt's held sample (below). The observer runs under the session's lock, which is why it only touches the perf tracker, the engine's held finishes, the journal's non-blocking emit and the counter, none of which ever calls back into a session.
 
-The attempt measures choice 0 in the same SSE pass used for classification. See [Token-count verification](../../../docs/inference-lifecycle.md#token-count-verification) for how the session uses that measurement when the Finish applies.
+The attempt measures choice 0 from [the chunks or folded reply the client receives](../engine/README.md#classification-and-reassembly). See [Token-count verification](../../../docs/inference-lifecycle.md#token-count-verification) for how the session uses that measurement when the Finish applies.
 
 ### A won or lost attempt's sample waits for its finish
 

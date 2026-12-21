@@ -10,8 +10,12 @@ import (
 	"devshard/user"
 )
 
+// Test flow:
+//  1. Submit token bans and biases to the chat handler.
+//  2. Check the refusal and troubleshooting link and verify that no race starts.
 func TestChatRejectsUsageControlsBeforeDispatch(t *testing.T) {
-	for _, test := range []struct {
+	t.Parallel()
+	for _, testCase := range []struct {
 		name   string
 		fields string
 		reason string
@@ -19,13 +23,10 @@ func TestChatRejectsUsageControlsBeforeDispatch(t *testing.T) {
 	}{
 		{"logit bias", `"logit_bias":{"2":100}`, "biasing tokens is not supported", "docs/chat-api/troubleshooting.md#reject-logit-bias"},
 		{"bad words", `"bad_words":["  ","keep"]`, "banning tokens is not supported", "docs/chat-api/troubleshooting.md#reject-token-bans"},
-		{"allowed ids", `"allowed_token_ids":[]`, `parameter "allowed_token_ids" is currently rejected`, "docs/chat-api/README.md"},
-		{"truncation", `"truncate_prompt_tokens":null`, `parameter "truncate_prompt_tokens" is currently rejected`, "docs/chat-api/README.md"},
-		{"include reasoning", `"include_reasoning":false`, `parameter "include_reasoning" is currently rejected`, "docs/chat-api/README.md"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			live := newHarness(t)
-			body := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],` + test.fields + "}"
+			body := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],` + testCase.fields + "}"
 			reply := live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
 			if reply.Code != http.StatusBadRequest {
 				t.Fatalf("chat status = %d, want 400", reply.Code)
@@ -37,18 +38,22 @@ func TestChatRejectsUsageControlsBeforeDispatch(t *testing.T) {
 			if err := json.Unmarshal(reply.Body.Bytes(), &envelope); err != nil {
 				t.Fatalf("decode refusal: %v", err)
 			}
-			if message := envelope.Error.Message; !strings.Contains(message, test.reason) || !strings.Contains(message, test.link) {
-				t.Errorf("chat rejection = %q, want reason %q and link %q", message, test.reason, test.link)
+			if message := envelope.Error.Message; !strings.Contains(message, testCase.reason) || !strings.Contains(message, testCase.link) {
+				t.Errorf("chat rejection = %q, want reason %q and link %q", message, testCase.reason, testCase.link)
 			}
 		})
 	}
 }
 
+// Test flow:
+//  1. Submit empty token controls through the chat handler.
+//  2. Verify the dispatched prompt omits the controls and the client receives the reply.
 func TestChatDispatchesWithoutEmptyUsageControls(t *testing.T) {
-	for _, badWords := range []string{`[]`, `[""," \t\n"]`} {
-		t.Run(badWords, func(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []string{`[]`, `[""," \t\n"]`} {
+		t.Run(testCase, func(t *testing.T) {
 			live := newHarness(t)
-			body := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"logit_bias":{},"bad_words":` + badWords + "}"
+			body := `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"logit_bias":{},"bad_words":` + testCase + "}"
 			reply := live.request(t, http.MethodPost, "/v1/chat/completions", body, nil)
 			if reply.Code != http.StatusOK || !strings.Contains(reply.Body.String(), `"id":"resp"`) {
 				t.Fatalf("chat response = %d %s, want 200 with the executor reply", reply.Code, reply.Body.String())

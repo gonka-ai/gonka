@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -9,10 +8,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"devshard/user"
+	"devshard/cmd/gateway/filters"
 )
 
+// Test flow:
+//  1. Stream reordered choices, UTF-8 reasoning and split tool arguments.
+//  2. Check the decoded bytes, distinct named calls and top-level argument keys of choice zero.
 func TestAttemptMeasuresServedTextFromChoiceZero(t *testing.T) {
+	t.Parallel()
 	const argumentHead = `{"a":`
 	const argumentTail = `{"nested":"x:y"},"b":true}`
 	const rawArguments = `{"b":0}`
@@ -24,7 +27,7 @@ func TestAttemptMeasuresServedTextFromChoiceZero(t *testing.T) {
 
 	got := measureAttemptText(t, chunks, "", nil, 1<<20)
 
-	want := user.ServedText{
+	want := ServedText{
 		Measured:  true,
 		Bytes:     uint64(len("é💡猫fαg") + len(argumentHead) + len(argumentTail) + len(rawArguments)),
 		ToolCalls: 2,
@@ -33,47 +36,54 @@ func TestAttemptMeasuresServedTextFromChoiceZero(t *testing.T) {
 	require.Equal(t, want, got, "served text must count decoded UTF-8 bytes and tool fragments of choice zero")
 }
 
-// The client filter turns a present message into the chunks a streaming client reads and drops the delta beside it.
+// Test flow:
+//  1. Deliver whole replies with and without competing deltas.
+//  2. Check the bytes and tools the message contributes to the client stream.
 func TestAttemptMeasuresAWholeReplyFromItsMessage(t *testing.T) {
-	for _, tc := range []struct {
+	t.Parallel()
+	for _, testCase := range []struct {
 		name, event string
-		want        user.ServedText
+		want        ServedText
 	}{
 		{
 			name:  "message alone",
 			event: `{"choices":[{"index":0,"message":{"role":"assistant","content":"é","reasoning":"💡","tool_calls":[{"function":{"name":"f","arguments":"{\"a\":0}"}}]},"finish_reason":"stop"}]}`,
-			want:  user.ServedText{Measured: true, Bytes: uint64(len(`é💡f{"a":0}`)), ToolCalls: 1, Arguments: 1},
+			want:  ServedText{Measured: true, Bytes: uint64(len(`é💡f{"a":0}`)), ToolCalls: 1, Arguments: 1},
 		},
 		{
 			name:  "message beside a delta",
 			event: `{"choices":[{"index":0,"delta":{"content":"dropped"},"message":{"content":"sent"}}]}`,
-			want:  user.ServedText{Measured: true, Bytes: 4},
+			want:  ServedText{Measured: true, Bytes: 4},
 		},
 		{
 			name:  "null message beside a delta",
 			event: `{"choices":[{"index":0,"delta":{"content":"sent"},"message":null}]}`,
-			want:  user.ServedText{Measured: true, Bytes: 4},
+			want:  ServedText{Measured: true, Bytes: 4},
 		},
 		{
 			name:  "message of another choice",
 			event: `{"choices":[{"index":1,"message":{"content":"ignore"}}]}`,
-			want:  user.ServedText{Measured: true},
+			want:  ServedText{Measured: true},
 		},
 		{
 			name:  "message in an event with a field typed against the schema",
 			event: `{"choices":[{"index":0,"message":{"content":"sent"}}],"usage":false}`,
-			want:  user.ServedText{Measured: true, Bytes: 4},
+			want:  ServedText{Measured: true, Bytes: 4},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := measureAttemptText(t, []string{"data: " + tc.event + "\n"}, "", nil, 1<<20)
+		t.Run(testCase.name, func(t *testing.T) {
+			got := measureAttemptText(t, []string{"data: " + testCase.event + "\n"}, "", nil, 1<<20)
 
-			require.Equal(t, tc.want, got, "served text must count what the streaming client was sent")
+			require.Equal(t, testCase.want, got, "served text must count what the streaming client was sent")
 		})
 	}
 }
 
+// Test flow:
+//  1. Send split, truncated and oversized events with and without a transport error.
+//  2. Check the retained byte count and whether the attempt reports measurement loss.
 func TestAttemptMeasuresSplitAndInterruptedSSETails(t *testing.T) {
+	t.Parallel()
 	const initial = `data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n"
 	const head = `data: {"choices":[{"index":0,"delta":{"con`
 	const tail = `tent":"é"}}]}`
@@ -94,28 +104,38 @@ func TestAttemptMeasuresSplitAndInterruptedSSETails(t *testing.T) {
 		{name: "invalid event", chunks: []string{head + "\n", initial}, limit: 1 << 20, bytes: 2, unmeasured: true},
 		{name: "carry overflow", chunks: []string{initial, "data: ", strings.Repeat("x", 20)}, limit: 16, bytes: 2, unmeasured: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := measureAttemptText(t, tt.chunks, tt.transportTail, tt.err, tt.limit)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := measureAttemptText(t, testCase.chunks, testCase.transportTail, testCase.err, testCase.limit)
 
-			require.Equal(t, user.ServedText{Measured: true, Unmeasured: tt.unmeasured, Bytes: tt.bytes}, got,
+			require.Equal(t, ServedText{Measured: true, Unmeasured: testCase.unmeasured, Bytes: testCase.bytes}, got,
 				"served text must preserve counted bytes and report any measurement loss")
 		})
 	}
 }
 
+// Test flow:
+//  1. Deliver text with an unreadable tool name and malformed usage.
+//  2. Check that fallback retains the text and reports lost tool data.
 func TestAttemptMarksToolFieldLossAfterSSEFallback(t *testing.T) {
+	t.Parallel()
 	chunk := `data: {"choices":[{"index":0,"delta":{"content":"hi","tool_calls":[{"function":{"name":7}}]}}],"usage":false}` + "\n"
 
 	got := measureAttemptText(t, []string{chunk}, "", nil, 1<<20)
 
-	require.Equal(t, user.ServedText{Measured: true, Unmeasured: true, Bytes: 2}, got,
+	require.Equal(t, ServedText{Measured: true, Unmeasured: true, Bytes: 2}, got,
 		"served text must report a lost tool field even when fallback decoded the event")
 }
 
+// Test flow:
+//  1. Stream distinct named calls up to and just beyond the fold limit.
+//  2. Check retained calls and keys and require measurement loss only beyond the limit.
+//  3. Fold the same events and check that dropping an excess index still reports loss.
 func TestAttemptMarksToolCallMeasurementLimit(t *testing.T) {
-	for _, count := range []int{1024, 1025} {
-		t.Run(fmt.Sprint(count), func(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []int{filters.MaxIndexedElements, filters.MaxIndexedElements + 1} {
+		t.Run(fmt.Sprint(testCase), func(t *testing.T) {
+			count := testCase
 			chunks := make([]string, 0, count)
 			for index := range count {
 				chunks = append(chunks, fmt.Sprintf(`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":%d,"function":{"name":"f","arguments":"{\"a\":0}"}}]}}]}`+"\n", index))
@@ -123,13 +143,22 @@ func TestAttemptMarksToolCallMeasurementLimit(t *testing.T) {
 
 			got := measureAttemptText(t, chunks, "", nil, 16)
 
-			require.Equal(t, user.ServedText{Measured: true, Unmeasured: count > 1024, Bytes: uint64(8 * count), ToolCalls: 1024, Arguments: 1024}, got,
+			require.Equal(t, ServedText{Measured: true, Unmeasured: count > filters.MaxIndexedElements, Bytes: uint64(8 * count), ToolCalls: filters.MaxIndexedElements, Arguments: filters.MaxIndexedElements}, got,
 				"served text must report loss when a distinct call exceeds the tool measurement limit")
+
+			folder := filters.NewBodyFolder(filters.LogprobIntent{}, 1)
+			for _, chunk := range chunks {
+				_, err := folder.Write([]byte(chunk + "\n"))
+				require.NoError(t, err)
+			}
+			folded := measureFoldedText(folder.Body(), got)
+			require.Equal(t, count > filters.MaxIndexedElements, folded.Unmeasured)
+			require.Equal(t, uint64(filters.MaxIndexedElements), folded.ToolCalls)
 		})
 	}
 }
 
-func measureAttemptText(t *testing.T, chunks []string, transportTail string, err error, limit int64) user.ServedText {
+func measureAttemptText(t *testing.T, chunks []string, transportTail string, err error, limit int64) ServedText {
 	t.Helper()
 	reply := &servedStreamResponse{transportTail: transportTail}
 	dispatch := &fakeDispatcher{receipt: true, chunks: chunks, response: reply, err: err}
@@ -139,7 +168,7 @@ func measureAttemptText(t *testing.T, chunks []string, transportTail string, err
 		sink:             &attemptSink{},
 	}
 	fixture.spec.Events = make(chan AttemptEvent, len(chunks)+5)
-	runAttempt(context.Background(), fixture.spec)
+	runAttempt(t.Context(), fixture.spec)
 
 	require.Equal(t, 1, reply.bindings)
 	return reply.facts.Text

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 )
 
 const (
-	usageRenderPath           = "/v1/chat/completions/render"
 	usageRenderTimeout        = 10 * time.Second
 	usageRenderReleaseTimeout = 5 * time.Second
 	usageRenderResponseLimit  = 32 << 20
@@ -26,11 +26,10 @@ func (e *Engine) Serves(model string) bool {
 	return e != nil && e.mlClient != nil && e.capacity.Serves(model)
 }
 
-// renderUsage counts either a prompt or an assistant turn with one node lease.
-// The two requests for the turn use the endpoint returned for that lease.
 func (e *Engine) renderUsage(ctx context.Context, model, escrowID string, prompt, emptyTurn, fullTurn []byte) (input, output uint64, err error) {
+	// See devshard/docs/inference-lifecycle.md.
 	if !e.Serves(model) {
-		return 0, 0, errUsageNoRender
+		return 0, 0, errUsageNoCapacity
 	}
 	deadline := time.Now().Add(usageRenderTimeout)
 	if checkDeadline, ok := ctx.Deadline(); ok {
@@ -41,9 +40,9 @@ func (e *Engine) renderUsage(ctx context.Context, model, escrowID string, prompt
 	renderCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if err := renderCtx.Err(); err != nil {
-		return 0, 0, err
+		return 0, 0, fmt.Errorf("%w: %w", errUsageRenderNotStarted, err)
 	}
-	acq, err := e.acquireNode(renderCtx, model, nil, escrowID)
+	lease, err := e.acquireNode(renderCtx, model, nil, escrowID)
 	if err != nil {
 		return 0, 0, classifyUsageRenderAcquire(err)
 	}
@@ -52,12 +51,12 @@ func (e *Engine) renderUsage(ctx context.Context, model, escrowID string, prompt
 	defer func() {
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageRenderReleaseTimeout)
 		defer cancel()
-		if err := e.releaseNode(releaseCtx, acq, outcome); err != nil {
-			logging.WarnCtx(releaseCtx, "release render node failed", "node_id", acq.NodeId, "error", err)
+		if err := e.releaseNode(releaseCtx, lease, outcome); err != nil {
+			logging.WarnCtx(releaseCtx, "release render node failed", "node_id", lease.NodeId, "error", err)
 		}
 	}()
 
-	endpoint := strings.TrimRight(acq.Endpoint, "/") + usageRenderPath
+	endpoint := strings.TrimRight(lease.Endpoint, "/") + usageRenderPath
 	if prompt != nil {
 		input, outcome, err = e.postUsageRender(renderCtx, endpoint, prompt)
 		return input, 0, err
@@ -75,32 +74,32 @@ func (e *Engine) renderUsage(ctx context.Context, model, escrowID string, prompt
 }
 
 func (e *Engine) postUsageRender(ctx context.Context, endpoint string, body []byte) (uint64, mlnodegen.ReleaseOutcome, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, mlnodegen.ReleaseOutcome_TRANSPORT_ERROR, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := e.httpClient.Do(req)
+	request.Header.Set(usageContentTypeHeader, usageJSONMediaType)
+	response, err := e.httpClient.Do(request)
 	if err != nil {
 		return 0, mlnodegen.ReleaseOutcome_TRANSPORT_ERROR, err
 	}
-	defer resp.Body.Close()
+	defer response.Body.Close()
 	outcome := mlnodegen.ReleaseOutcome_SUCCESS
-	if resp.StatusCode >= http.StatusInternalServerError {
+	if response.StatusCode >= http.StatusInternalServerError {
 		outcome = mlnodegen.ReleaseOutcome_TRANSPORT_ERROR
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, usageRenderResponseLimit+1))
+	raw, err := io.ReadAll(io.LimitReader(response.Body, usageRenderResponseLimit+1))
 	if err != nil {
 		return 0, mlnodegen.ReleaseOutcome_TRANSPORT_ERROR, err
 	}
 	if len(raw) > usageRenderResponseLimit {
 		return 0, outcome, fmt.Errorf("render response exceeds %d bytes", usageRenderResponseLimit)
 	}
-	if err := classifyUsageRenderResponse(resp.StatusCode, raw); err != nil {
+	if err := classifyUsageRenderResponse(response.StatusCode, raw); err != nil {
 		return 0, outcome, err
 	}
 	var result struct {
-		TokenIDs []uint64 `json:"token_ids"`
+		TokenIDs []usageRenderTokenID `json:"token_ids"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return 0, outcome, fmt.Errorf("decode render response: %w", err)
@@ -112,4 +111,15 @@ func (e *Engine) postUsageRender(ctx context.Context, endpoint string, body []by
 		return 0, mlnodegen.ReleaseOutcome_TRANSPORT_ERROR, err
 	}
 	return uint64(len(result.TokenIDs)), outcome, nil
+}
+
+type usageRenderTokenID uint64
+
+func (token *usageRenderTokenID) UnmarshalJSON(data []byte) error {
+	value, err := strconv.ParseUint(string(data), 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid render token ID: %w", err)
+	}
+	*token = usageRenderTokenID(value)
+	return nil
 }

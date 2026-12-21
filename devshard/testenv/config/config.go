@@ -113,6 +113,18 @@ type EpochGroupBinding struct {
 	ValidationExponent  int32  `yaml:"validation_threshold_exponent"`
 	HfRepo              string `yaml:"hf_repo"`
 	HfCommit            string `yaml:"hf_commit"`
+
+	UsageAllowance *UsageAllowance `yaml:"usage_allowance,omitempty"`
+}
+
+// UsageAllowance maps the epoch model's token allowances to their YAML names.
+type UsageAllowance struct {
+	ServiceTokens  uint32 `yaml:"service_tokens"`
+	ToolCallHeader uint32 `yaml:"tool_call_header"`
+	ArgumentHeader uint32 `yaml:"argument_header"`
+	PromptTemplate uint32 `yaml:"prompt_template"`
+	InputSpread    uint32 `yaml:"input_spread"`
+	ThinkingKwarg  string `yaml:"thinking_kwarg"`
 }
 
 // MockChainCfg is the listen addresses of cmd/mockchain.

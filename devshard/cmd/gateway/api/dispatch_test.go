@@ -768,7 +768,7 @@ func TestSendBindsTheReceivedStreamToItsFinish(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Send = %v, want nil", err)
 			}
-			response.(hostReply).BindServedStream(user.ServedStreamFacts{}, user.UsageChallengeEligible)
+			response.(hostReply).BindServedStream(engine.ServedStreamFacts{}, user.UsageChallengeEligible)
 			response.ReleaseFinish()
 			if err := session.SendPendingDiff(context.Background()); err != nil {
 				t.Fatalf("SendPendingDiff = %v, want nil", err)
@@ -869,4 +869,20 @@ func TestAResponseCarriesTheFinishItsReplyCarriedForItsNonce(t *testing.T) {
 	}
 	response.ReleaseFinish()
 	withoutOwn.ReleaseFinish()
+}
+
+// Test flow:
+//  1. Return a readable interrupted line with and without a completed response hash.
+//  2. Verify that only an unfinished reply supplies its tail for classification.
+func TestHostReplyExcludesInterruptedDataAfterFinalMetadata(t *testing.T) {
+	t.Parallel()
+	tail := []byte("data: {}")
+	reply := hostReply{reply: &host.HostResponse{ReceivedStreamTail: tail}}
+	if got := reply.ReceivedStreamTail(); !bytes.Equal(got, tail) {
+		t.Fatalf("ReceivedStreamTail() = %q, want %q", got, tail)
+	}
+	reply.reply.ReceivedResponseHashes = [][sha256.Size]byte{sha256.Sum256([]byte("complete"))}
+	if got := reply.ReceivedStreamTail(); len(got) != 0 {
+		t.Fatalf("ReceivedStreamTail() = %q, want no tail after a completed hash", got)
+	}
 }

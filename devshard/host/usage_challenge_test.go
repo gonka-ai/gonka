@@ -446,66 +446,69 @@ func TestVerifyUsageChallengeRetryAndReplyReserve(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Report a temporary render failure and advance through the cooldown.
+//  2. Recover or expire at the cutoff and verify the host signs and replays the final result.
 func TestVerifyUsageChallengeSignsTheRenderFailureAfterRetry(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		reason      types.UsageChallengeInconclusiveReason
 		retryFailed bool
 	}{
-		{name: "busy recovers", reason: 6},
-		{name: "backend failure recovers", reason: 9},
-		{name: "busy expires", reason: 6, retryFailed: true},
-		{name: "unavailable expires", reason: 7, retryFailed: true},
-		{name: "ambiguous refusal expires", reason: 8, retryFailed: true},
-		{name: "backend failure expires", reason: 9, retryFailed: true},
+		{name: "busy recovers", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY},
+		{name: "backend failure recovers", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED},
+		{name: "busy expires", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY, retryFailed: true},
+		{name: "unavailable expires", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE, retryFailed: true},
+		{name: "ambiguous refusal expires", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS, retryFailed: true},
+		{name: "backend failure expires", reason: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED, retryFailed: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const verifier = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER
 				base := time.Now()
 				cutoff := base.Add(2 * validationCooldown)
 				var elapsed atomic.Int64
 				var calls atomic.Int32
-				f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+				fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
 					deadline, ok := ctx.Deadline()
 					if !ok || !deadline.Equal(cutoff) {
 						return devshard.UsageChallengeResult{}, errors.New("verifier lost its delivery reserve")
 					}
 					if calls.Add(1) == 1 {
-						return devshard.UsageChallengeResult{Outcome: verifier, Reason: tt.reason}, errors.New("temporary render failure")
+						return devshard.UsageChallengeResult{Outcome: verifier, Reason: testCase.reason}, errors.New("temporary render failure")
 					}
-					if tt.retryFailed {
+					if testCase.retryFailed {
 						elapsed.Store(int64(2 * validationCooldown))
 						return devshard.UsageChallengeResult{}, context.DeadlineExceeded
 					}
 					return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
 				})
-				f.host.answerNow = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+				fixture.host.answerNow = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
 				waits := make(chan time.Duration, 2)
 				tick := make(chan time.Time, 1)
-				f.host.answerAfter = func(duration time.Duration) <-chan time.Time {
+				fixture.host.answerAfter = func(duration time.Duration) <-chan time.Time {
 					waits <- duration
 					return tick
 				}
 				ctx, cancel := context.WithDeadline(context.Background(), cutoff.Add(usageChallengeReplyReserve))
 				defer cancel()
-				reply := callUsageTestHost(f.host, ctx, 1)
+				reply := callUsageTestHost(fixture.host, ctx, 1)
 				require.Equal(t, validationCooldown, <-waits)
 				elapsed.Store(int64(validationCooldown))
 				tick <- base.Add(validationCooldown)
 				result := <-reply
 				require.NoError(t, result.err)
 				require.EqualValues(t, 2, calls.Load())
-				if tt.retryFailed {
+				if testCase.retryFailed {
 					require.Equal(t, verifier, result.vote.Outcome)
-					require.Equal(t, tt.reason, result.vote.Reason, "signed vote must retain the render failure at the cutoff")
+					require.Equal(t, testCase.reason, result.vote.Reason, "signed vote must retain the render failure at the cutoff")
 				} else {
 					require.Equal(t, usageTestValid, result.vote.Outcome)
 					require.Zero(t, result.vote.Reason)
 				}
-				_, err := f.host.sm.VerifyUsageChallengeVote(1, result.vote)
+				_, err := fixture.host.sm.VerifyUsageChallengeVote(1, result.vote)
 				require.NoError(t, err)
-				replay, err := f.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+				replay, err := fixture.host.VerifyUsageChallenge(ctx, 1, nil, nil)
 				require.NoError(t, err)
 				require.True(t, proto.Equal(result.vote, replay))
 				require.EqualValues(t, 2, calls.Load())

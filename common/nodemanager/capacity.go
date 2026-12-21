@@ -266,9 +266,7 @@ func (c *Cache) HasObservedCapacity() bool {
 	return c.observed && !c.unsupported
 }
 
-// Serves reports whether observed capacity permits trying to acquire a node
-// for model. With no observations, Acquire decides. Slot availability is
-// independent of model membership.
+// Serves reports whether the latest successful poll lists the model regardless of free slots, deferring to Acquire when capacity is unknown or stale.
 func (c *Cache) Serves(model string) bool {
 	if model == "" {
 		return false

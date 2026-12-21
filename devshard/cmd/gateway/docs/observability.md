@@ -144,13 +144,13 @@ The scheduler and user session also write direct diagnostics outside the journal
 | `user/usage_challenge_lifecycle.go`, Debug | `usage challenge diff broadcast deferred to catch-up` or `usage challenge history broadcast deferred to catch-up` | The session committed the diff locally. Catch-up can deliver that nonce to lagging hosts without paying for a duplicate. |
 | `user/usage_challenge_lifecycle.go`, Warn | `usage challenge history not sent before close` | The closing session could not commit pending history and stops the flush. The ML verdict stands. |
 
-The gateway logs `escrow usage allowance unavailable` with the escrow,
-model, epoch and error when both reads fail while opening a routing session.
+The gateway logs `escrow usage allowance unavailable` with the escrow, model, epoch and error when both reads fail while opening a routing session.
 
-The verifier host logs `checked inference usage` when a check produces an
-outcome, including a retryable result. Match `escrow_id` and `inference_id`
-to the gateway's escrow and nonce. One signed answer can follow several
-log entries.
+The verifier logs `render unavailable for usage challenge` with `model` and `error` for `NO_RENDER`. Check the MLNode client and model capacity if no node serves the model. For a missing route, check the endpoint and image. Only the recognized disabled scale-out response adds `start supported vLLM versions with --enable-scale-out` to the warning. Follow the [render check](../../../docs/upgrade.md#mlnode-render-for-cpu-usage-checks) before changing any flags.
+
+`release render node failed` gives `node_id` and `error` when releasing a render lease fails. Check the node manager's availability and lease state for that node. The failure leaves the verifier's result unchanged.
+
+The verifier host logs `checked inference usage` when a check produces an outcome, including a retryable result. Match `escrow_id` and `inference_id` to the gateway's escrow and nonce. One signed answer can follow several log entries.
 
 | Fields | Meaning |
 | --- | --- |
@@ -159,14 +159,7 @@ log entries.
 | `ratio_input`, `ratio_output` | Claim divided by the corresponding render count. A zero denominator gives zero. The log also uses zero for measurements a check skipped or did not reach. |
 | `outcome`, `fault`, `inconclusive_reason`, `deviation` | Check result and the reason or signed difference it would carry. A retryable outcome can change before the host signs. |
 
-For known honest answers with a measured render, group by model and
-compare `ratio_output` with the multiplier of two. Use the original
-request and the epoch allowance to include the fixed terms and find the
-remaining room under the [render bounds](../../../docs/inference-lifecycle.md#verifier-counts-and-answers).
-For input, compare `claimed_input - rendered_input` with the model's
-`InputSpread`. For a byte-bound trigger, subtract `token_bound` from
-`claimed_tokens` to see how far the signed count was over. The verifier
-logs cover disputes, so these ratios describe that sample.
+For known honest answers with a measured render, group by model and compare `ratio_output` with the multiplier of two. Use the original request and the epoch allowance to include the fixed terms and find the remaining room under the [render bounds](../../../docs/inference-lifecycle.md#verifier-counts-and-answers). For input, compare `claimed_input - rendered_input` with the model's `InputSpread`. For a byte-bound trigger, subtract `token_bound` from `claimed_tokens` to see how far the signed count was over. The verifier logs cover disputes, so these ratios describe that sample.
 
 See [verifier RPC observability](../../../docs/verify-timeout-observability.md) for identifying an in-flight `VerifyUsageChallenge` call.
 

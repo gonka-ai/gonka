@@ -205,6 +205,16 @@ type entryFlags struct {
 	isReserve bool
 }
 
+type openingModelKey struct{}
+
+// OpeningModel returns the model selected for publication, or the stored model for a direct open.
+func OpeningModel(ctx context.Context, stored string) string {
+	if model, ok := ctx.Value(openingModelKey{}).(string); ok {
+		return model
+	}
+	return stored
+}
+
 func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryFlags, listing *Listing) error {
 	switch {
 	case escrowID == "":
@@ -228,7 +238,7 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 		return nil
 	}
 
-	session, err := r.openServingSession(ctx, escrowID)
+	session, err := r.openServingSession(context.WithValue(ctx, openingModelKey{}, model), escrowID)
 	if err != nil {
 		return fmt.Errorf("opening serving session for escrow %s: %w", escrowID, err)
 	}

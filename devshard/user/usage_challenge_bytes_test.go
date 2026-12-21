@@ -2,6 +2,7 @@ package user
 
 import (
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 
@@ -9,9 +10,13 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Bind streams before or after their signed Finish and vary the competing evidence.
+//  2. Check the counts supplied to the comparison and the resulting opening priority.
 func TestUsageByteChallengePairsWithItsFinish(t *testing.T) {
+	t.Parallel()
 	const output = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		streamFirst bool
 		hash        [32]byte
@@ -25,67 +30,85 @@ func TestUsageByteChallengePairsWithItsFinish(t *testing.T) {
 		{name: "empty has priority", hash: tamperedSum, empty: true, want: usageEmpty},
 		{name: "executor error proved", hash: storedSum, errorProved: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
-			id := prepareNonce(t, s)
-			facts := ServedStreamFacts{
-				Hashes: [][32]byte{tt.hash}, Empty: tt.empty, ProvesExecutorError: tt.errorProved,
-				JudgeUsage: func(rec *types.InferenceRecord, input, outputTokens uint64) UsageChallengeComparison {
-					require.Equal(t, "llama", rec.Model)
-					require.Equal(t, uint64(testutil.TestMaxTokens), rec.MaxTokens)
-					require.Zero(t, input)
-					require.Equal(t, uint64(1), outputTokens)
-					return UsageChallengeComparison{Reason: output}
-				},
-			}
-			if tt.streamFirst {
-				s.BindServedStream(id, facts, UsageChallengeEligible)
-			}
-			require.Empty(t, sink.challengeEvents)
-			queueUsageChallengeFinish(t, s, hosts, id, 1)
-			composeUsageChallengeTestDiff(t, s)
-			if !tt.streamFirst {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				session, hosts, sink := newUsageChallengeSession(t, bindingVersion, bindingGroupSize)
+				var observedModel string
+				var observedMaximum, observedInput, observedOutput uint64
+				nonce := prepareNonce(t, session)
+				facts := ServedStreamFacts{
+					Hashes: [][32]byte{testCase.hash}, Empty: testCase.empty, ProvesExecutorError: testCase.errorProved,
+					JudgeUsage: func(record *types.InferenceRecord, input, outputTokens uint64) UsageChallengeComparison {
+						observedModel, observedMaximum = record.Model, record.MaxTokens
+						observedInput, observedOutput = input, outputTokens
+						return UsageChallengeComparison{Reason: output}
+					},
+				}
+				if testCase.streamFirst {
+					session.BindServedStream(nonce, facts, UsageChallengeEligible)
+				}
 				require.Empty(t, sink.challengeEvents)
-				s.BindServedStream(id, facts, UsageChallengeEligible)
-			}
-			diff := composeUsageChallengeTestDiff(t, s)
-			if tt.want == 0 {
-				require.Empty(t, diff.Txs)
-				return
-			}
-			require.Len(t, diff.Txs, 1, "paired stream and Finish must queue one opening")
-			require.Equal(t, id, diff.Txs[0].GetUsageChallenge().GetInferenceId())
-			require.Equal(t, tt.want, diff.Txs[0].GetUsageChallenge().GetReason())
+				queueUsageChallengeFinish(t, session, hosts, nonce, 1)
+				composeUsageChallengeTestDiff(t, session)
+				if !testCase.streamFirst {
+					require.Empty(t, sink.challengeEvents)
+					session.BindServedStream(nonce, facts, UsageChallengeEligible)
+				}
+				diff := composeUsageChallengeTestDiff(t, session)
+				if testCase.want == output {
+					require.Equal(t, "llama", observedModel)
+					require.Equal(t, uint64(testutil.TestMaxTokens), observedMaximum)
+					require.Zero(t, observedInput)
+					require.Equal(t, uint64(1), observedOutput)
+				}
+				if testCase.want == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED {
+					require.Empty(t, diff.Txs)
+					return
+				}
+				require.Len(t, diff.Txs, 1, "paired stream and Finish must queue one opening")
+				require.Equal(t, nonce, diff.Txs[0].GetUsageChallenge().GetInferenceId())
+				require.Equal(t, testCase.want, diff.Txs[0].GetUsageChallenge().GetReason())
+			})
 		})
 	}
 }
 
+// Test flow:
+//  1. Queue a signed Finish and an ML validation for a challenged stream.
+//  2. Drain both and verify the opening precedes validation and releases the hold.
 func TestUsageByteChallengeDefersMLUntilAfterFinish(t *testing.T) {
-	const reason = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES
-	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
-	id := prepareNonce(t, s)
-	s.BindServedStream(id, ServedStreamFacts{
-		Hashes: [][32]byte{storedSum},
-		JudgeUsage: func(_ *types.InferenceRecord, _, output uint64) UsageChallengeComparison {
-			require.Equal(t, uint64(1), output, "uses the candidate Finish counts before commit")
-			return UsageChallengeComparison{Reason: reason}
-		},
-	}, UsageChallengeEligible)
-	queueUsageChallengeFinish(t, s, hosts, id, 1)
-	validator := uint32((executorOf(t, s, id) + 1) % len(hosts))
-	v := &types.MsgValidation{InferenceId: id, EscrowId: s.escrowID, ValidatorSlot: validator, Valid: true}
-	v.ProposerSig = testutil.SignProposerTx(t, hosts[validator], v)
-	s.mu.Lock()
-	s.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: v}})
-	span, err := s.drainUnpinnedPendingLocked()
-	s.mu.Unlock()
-	require.NoError(t, err)
-	require.Len(t, span, 2, "finish and opening before ML need two diffs")
-	require.Len(t, span[0].diff.Txs, 2)
-	require.NotNil(t, span[0].diff.Txs[1].GetFinishInference())
-	require.Len(t, span[1].diff.Txs, 2)
-	require.Equal(t, reason, span[1].diff.Txs[0].GetUsageChallenge().GetReason())
-	require.NotNil(t, span[1].diff.Txs[1].GetValidation())
-	require.Equal(t, 1, sink.releases)
-	require.Zero(t, sink.registrations)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const reason = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES
+		var observedOutput uint64
+		session, hosts, sink := newUsageChallengeSession(t, bindingVersion, bindingGroupSize)
+		nonce := prepareNonce(t, session)
+		session.BindServedStream(nonce, ServedStreamFacts{
+			Hashes: [][32]byte{storedSum},
+			JudgeUsage: func(_ *types.InferenceRecord, _, output uint64) UsageChallengeComparison {
+				observedOutput = output
+				return UsageChallengeComparison{Reason: reason}
+			},
+		}, UsageChallengeEligible)
+		queueUsageChallengeFinish(t, session, hosts, nonce, 1)
+		validator := uint32((executorOf(t, session, nonce) + 1) % len(hosts))
+		validation := &types.MsgValidation{InferenceId: nonce, EscrowId: session.escrowID, ValidatorSlot: validator, Valid: true}
+		validation.ProposerSig = testutil.SignProposerTx(t, hosts[validator], validation)
+		span, err := func() ([]composedDiff, error) {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			session.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_Validation{Validation: validation}})
+			return session.drainUnpinnedPendingLocked()
+		}()
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), observedOutput, "uses the candidate Finish counts before commit")
+		require.Len(t, span, 2, "finish and opening before ML need two diffs")
+		require.Len(t, span[0].diff.Txs, 2)
+		require.NotNil(t, span[0].diff.Txs[1].GetFinishInference())
+		require.Len(t, span[1].diff.Txs, 2)
+		require.Equal(t, reason, span[1].diff.Txs[0].GetUsageChallenge().GetReason())
+		require.NotNil(t, span[1].diff.Txs[1].GetValidation())
+		require.Equal(t, 1, sink.releases)
+		require.Zero(t, sink.registrations)
+	})
 }

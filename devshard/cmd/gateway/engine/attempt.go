@@ -185,7 +185,7 @@ type attemptState struct {
 type prefixHolder interface{ releasePrefix() }
 
 type servedStreamBinder interface {
-	BindServedStream(user.ServedStreamFacts, user.UsageChallengeDecision)
+	BindServedStream(ServedStreamFacts, user.UsageChallengeDecision)
 }
 
 type attemptStreamBinder interface {
@@ -232,7 +232,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	state.classify(ctx, spec, err)
 	if err != nil && (response != nil || !state.receiptTime.IsZero()) {
 		if reply, ok := response.(interface{ ReceivedStreamTail() []byte }); ok {
-			if tail := reply.ReceivedStreamTail(); len(tail) > 0 {
+			if tail := reply.ReceivedStreamTail(); len(tail) > 0 && !state.hostTerminated {
 				state.recordServed(spec.Classifier.Classify(tail))
 			}
 		}
@@ -243,8 +243,9 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 
 	releaseSlot()
 	outcome := state.outcome(spec)
-	state.bindServedStream(spec, response, *outcome, startedInInference)
-	holdFinishForClaim(response, outcome)
+	if !state.bindServedStream(spec, response, *outcome, startedInInference) {
+		holdFinishForClaim(response, outcome)
+	}
 	spec.finish(AttemptEvent{
 		Kind:      AttemptDone,
 		Nonce:     nonce,
@@ -254,16 +255,16 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	})
 }
 
-func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, disposition AttemptOutcome, startedInInference bool) {
-	var bind func(user.ServedStreamFacts, user.UsageChallengeDecision)
+func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, disposition AttemptOutcome, startedInInference bool) (deferred bool) {
+	var bind func(ServedStreamFacts, user.UsageChallengeDecision)
 	if reply, ok := response.(servedStreamBinder); ok {
 		bind = reply.BindServedStream
 	} else if target, ok := spec.Dispatch.(attemptStreamBinder); ok && !s.receiptTime.IsZero() {
-		bind = func(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
-			target.BindAttemptStream(spec.Nonce.Nonce(), facts, decision)
+		bind = func(facts ServedStreamFacts, decision user.UsageChallengeDecision) {
+			target.BindAttemptStream(spec.Nonce.Nonce(), facts.ServedStreamFacts, decision)
 		}
 	} else {
-		return
+		return false
 	}
 	decision := user.UsageChallengeEligible
 	switch {
@@ -277,16 +278,26 @@ func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, dis
 			decision = user.UsageChallengePhaseAborted
 		}
 	}
-	text := classifierServedText(spec.Classifier)
+	text := readServedText(spec.Classifier)
 	text.Unmeasured = text.Unmeasured || s.servedUnmeasured
-	bind(user.ServedStreamFacts{
+	facts := ServedStreamFacts{Text: text, ServedStreamFacts: user.ServedStreamFacts{
 		Empty:               !s.servedChoiceZeroContent && !s.servedUnmeasured,
-		Text:                text,
 		TokensBurned:        s.servedTokensBurned,
 		ProvesExecutorError: s.provesExecutorError,
 		StartedAt:           s.sendTime,
 		CompletedAt:         s.completed,
-	}, decision)
+	}}
+	if sink, ok := spec.Sink.(*attemptSink); ok && response != nil && disposition.Terminal == TerminalLost {
+		if sink.bindFoldedReply(spec.Escrow, func(body []byte) {
+			defer response.ReleaseFinish()
+			facts.Text = measureFoldedText(body, text)
+			bind(facts, decision)
+		}) {
+			return true
+		}
+	}
+	bind(facts, decision)
+	return false
 }
 
 func holdFinishForClaim(response Response, outcome *AttemptOutcome) {

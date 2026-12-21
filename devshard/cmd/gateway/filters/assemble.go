@@ -17,6 +17,8 @@ const (
 	noText        = ""
 
 	maxIndexedElements = 256
+	// MaxIndexedElements bounds the indexed elements retained by a fold.
+	MaxIndexedElements = maxIndexedElements
 	maxTopLevelFields  = 64
 	maxAssembledEvents = 65_536
 )

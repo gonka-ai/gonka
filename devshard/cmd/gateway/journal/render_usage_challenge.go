@@ -7,6 +7,7 @@ import (
 
 const (
 	noChallengeDiff  = 0
+	noTokenClaim     = 0
 	noChallengeField = ""
 )
 
@@ -31,7 +32,7 @@ func (j *Journal) UsageChallengeOpening(line UsageChallengeLine) {
 		}
 		if event.Stage == user.UsageChallengeTriggered && event.HasEvidence {
 			fields = append(fields, logkey.OutputTokens, event.DeclaredOutputTokens, logkey.StreamHashes, event.StreamHashes)
-			if event.ClaimedTokens != 0 {
+			if event.ClaimedTokens != noTokenClaim {
 				fields = append(fields, logkey.ClaimedTokens, event.ClaimedTokens, logkey.TokenBound, event.TokenBound)
 			}
 		}

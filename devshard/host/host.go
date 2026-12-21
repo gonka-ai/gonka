@@ -2327,7 +2327,7 @@ func VerifyPayloadForSession(p *InferencePayload, promptHash []byte, model strin
 	if err := verifyPayloadWorkload(p, prompt); err != nil {
 		return err
 	}
-	return nil
+	return types.VerifyUsageControls(p.Prompt)
 }
 
 // verifyPayloadWorkload binds signed accounting fields to the prompt body the

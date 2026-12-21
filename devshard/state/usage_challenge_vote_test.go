@@ -216,21 +216,25 @@ func TestUsageChallengeAssignedOutcomes(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Apply each signed inconclusive reason individually and inside a group vote.
+//  2. Check yield or closure, zero vote weight and unchanged payment.
 func TestUsageChallengeAppliesSignedRenderReasonsWithoutWeight(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		reason  types.UsageChallengeInconclusiveReason
 		outcome types.UsageChallengeOutcome
 	}{
-		{"no render", 5, cpuVerifier},
-		{"render busy", 6, cpuVerifier},
-		{"render unavailable", 7, cpuVerifier},
-		{"ambiguous refusal", 8, cpuVerifier},
-		{"render failed", 9, cpuVerifier},
-		{"truncated tool argument", 10, cpuRecord},
+		{"allowance unavailable", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE, cpuVerifier},
+		{"no render", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER, cpuVerifier},
+		{"render busy", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY, cpuVerifier},
+		{"render unavailable", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE, cpuVerifier},
+		{"ambiguous refusal", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS, cpuVerifier},
+		{"render failed", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED, cpuVerifier},
+		{"truncated tool argument", types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT, cpuRecord},
 	} {
 		for _, group := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/group=%t", tt.name, group), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/group=%t", testCase.name, group), func(t *testing.T) {
 				d := usageVoteDriver(t, group)
 				id, rec := openUsageVote(t, d)
 				address := rec.UsageChallengeQueue[0]
@@ -239,7 +243,7 @@ func TestUsageChallengeAppliesSignedRenderReasonsWithoutWeight(t *testing.T) {
 					slot = 0
 				}
 				vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
-					VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Reason: tt.reason,
+					VoterSlot: slot, Method: cpuMethod, Outcome: testCase.outcome, Reason: testCase.reason,
 				}, slot)
 				tx := usageVoteTx(id, vote)
 				if group {
@@ -256,8 +260,8 @@ func TestUsageChallengeAppliesSignedRenderReasonsWithoutWeight(t *testing.T) {
 				require.Equal(t, rec.ActualCost, got.ActualCost)
 				require.Equal(t, rec.VotesValid, got.VotesValid)
 				require.Equal(t, rec.VotesInvalid, got.VotesInvalid)
-				if !group && tt.outcome == cpuVerifier {
-					require.Equal(t, []types.UsageChallengeYield{{Address: address, FloorTimeMs: usageChallengeFloorTimeMs, Reason: tt.reason}}, got.UsageChallengeYields)
+				if !group && testCase.outcome == cpuVerifier {
+					require.Equal(t, []types.UsageChallengeYield{{Address: address, FloorTimeMs: usageChallengeFloorTimeMs, Reason: testCase.reason}}, got.UsageChallengeYields)
 					require.Zero(t, got.UsageChallengeClosure)
 				} else {
 					require.Equal(t, closedCPU, got.UsageChallengeClosure)
@@ -267,12 +271,15 @@ func TestUsageChallengeAppliesSignedRenderReasonsWithoutWeight(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Sign a positive inflation deviation, mutate it and then sign zero and negative values.
+//  2. Check signature binding and rejection of negative deviations.
 func TestUsageChallengeVerifiesASignedUsageInflationDeviation(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
 	slot := usageVoteSlot(t, d, rec.UsageChallengeQueue[0])
 	vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
-		VoterSlot: slot, Method: cpuMethod, Outcome: cpuViolation, Fault: 5, Deviation: 4,
+		VoterSlot: slot, Method: cpuMethod, Outcome: cpuViolation, Fault: types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED, Deviation: 4,
 	}, slot)
 	_, err := d.sm.VerifyUsageChallengeVote(id, vote)
 	require.NoError(t, err, "signed usage inflation with a positive deviation must verify")
@@ -499,12 +506,14 @@ func TestUsageChallengeBatchWeightAndRefund(t *testing.T) {
 		weightedVote types.UsageChallengeOutcome
 		otherVote    types.UsageChallengeOutcome
 		lastVote     types.UsageChallengeOutcome
+		otherFault   types.UsageChallengeFault
 		want         types.InferenceStatus
 	}{
-		{"threshold", cpuViolation, cpuValid, cpuVerifier, types.StatusFinished},
-		{"record inconclusive at threshold", cpuViolation, cpuRecord, cpuValid, types.StatusFinished},
-		{"above threshold", cpuViolation, cpuViolation, cpuRecord, types.StatusInvalidated},
-		{"zero weight", cpuVerifier, cpuValid, cpuRecord, types.StatusFinished},
+		{"threshold", cpuViolation, cpuValid, cpuVerifier, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED, types.StatusFinished},
+		{"record inconclusive at threshold", cpuViolation, cpuRecord, cpuValid, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED, types.StatusFinished},
+		{"above threshold", cpuViolation, cpuViolation, cpuRecord, emptyFault, types.StatusInvalidated},
+		{"inflation above threshold", cpuViolation, cpuViolation, cpuRecord, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED, types.StatusInvalidated},
+		{"zero weight", cpuVerifier, cpuValid, cpuRecord, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED, types.StatusFinished},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := usageVoteDriver(t, true)
@@ -514,7 +523,7 @@ func TestUsageChallengeBatchWeightAndRefund(t *testing.T) {
 			first := signedUsageVote(t, d, id, rec, 0, tt.weightedVote)
 			second := signedUsageVote(t, d, id, rec, 2, tt.otherVote)
 			if tt.otherVote == cpuViolation {
-				second.Fault = emptyFault
+				second.Fault = tt.otherFault
 				signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, second, 2)
 			}
 			last := signedUsageVote(t, d, id, rec, 4, tt.lastVote)

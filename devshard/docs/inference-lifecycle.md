@@ -451,7 +451,7 @@ The verifier uses the ML validation payload retrieval path on the CPU. It fetche
 | Executor-attributed temporary availability failure, including a repeated rate limit, still unresolved at the check cutoff | `VIOLATION` / `PAYLOAD_UNAVAILABLE` at the cutoff |
 | Oversized payload or `GetPayload` reports not found within the epoch window | `VIOLATION` / `PAYLOAD_UNAVAILABLE` immediately |
 | `GetPayload` reports not found and the verifier's phase is more than one epoch past the requested epoch | `INCONCLUSIVE_RECORD` / `PAYLOAD_EXPIRED` |
-| The check has no verdict when the reply reserve starts, including after a local fetch failure | `INCONCLUSIVE_VERIFIER` / `VERIFIER_FETCH` |
+| The reply reserve starts without a verdict | `INCONCLUSIVE_VERIFIER` with the last [classified failure](#verifier-counts-and-answers). The default is `VERIFIER_FETCH` when no failure has been classified. |
 
 The executor stores payloads by phase epoch. Its phase advances at PoC start, while the roster epoch advances when the new validators take over. A lookup also checks the next partition to cover that gap. A not-found reply within the epoch window establishes a final missing-payload fault. A peer-readiness timeout can also count as a retryable availability fault after that window. The [payload retention](#3-payload-retention-is-epoch-scoped-not-per-inference) lasts longer than the access window. Once the executor knows its current roster epoch, new `Attach` calls and unbound `GetPayload` calls are limited to escrows from that epoch and the previous one.
 
@@ -463,12 +463,7 @@ The verifier stores its signed answer before returning it. Repeated polls reuse 
 
 #### Gateway byte bounds
 
-The engine measures choice 0 during its SSE pass and reports whether the
-attempt is eligible. The dispatch adapter reads request terms from the
-prepared upstream body and supplies the comparison. The shared `user`
-session takes the first applicable reason in this table. It leaves a
-proved error bound to the Finish to the error-miss path and skips the
-byte checks for other proved errors.
+The gateway measures choice 0 as delivered to the client. The dispatch adapter reads request terms from the prepared upstream body and supplies the comparison. The shared `user` session runs the comparison when it has both the stream facts and the signed Finish, in time to [order an opening before pending ML votes](#opening-a-dispute) when the opening gates pass. It takes the first applicable reason in this table. It leaves a proved error bound to the Finish to the error-miss path and skips the byte checks for other proved errors.
 
 | Opening reason | Gateway observation |
 |---|---|
@@ -480,51 +475,25 @@ byte checks for other proved errors.
 
 | Term or bound | Value |
 |---|---|
-| Answer bytes | UTF-8 bytes of content, reasoning (`reasoning_content` if `reasoning` is empty), function names and arguments. If a host returns a whole completion to a streaming request, the gateway measures the `message` it converts to chunks. |
-| Tool markup | `named calls × ToolCallHeader + top-level argument keys × ArgumentHeader`. The gateway tracks calls by index, up to 1,024. |
+| Answer bytes | UTF-8 bytes of content, reasoning (`reasoning_content` if `reasoning` is empty), function names and arguments. The gateway measures the [chunks sent to a streaming client or the folded reply](../cmd/gateway/engine/README.md#classification-and-reassembly), including the bytes of arguments sent as an object. |
+| Tool markup | `named calls × ToolCallHeader + top-level argument keys × ArgumentHeader`. The gateway tracks calls by index up to the fold limit (`filters.MaxIndexedElements`, currently 256). Exceeding it loses the measurement. |
 | Stop bytes | Byte length of the longest request `stop` string, or zero. |
 | Output bound | `2 × (answer bytes + ServiceTokens + stop bytes + tool markup)`, capped by the inference record's `MaxTokens` when positive. Without a model allowance, use only a positive `MaxTokens`. |
 | Input bound | `2 × (InputLength + PromptTemplate)`. `InputLength` is the normalized request body's byte length saved in the inference record. |
 
-Text tokens contribute at least one byte once a character is complete.
-For the input bound, each message must have string or null content, or
-a list of text parts. A complete bound stream with counts within the
-applicable bounds can still carry inflated usage. See [Token allowances
-for a new model](upgrade.md#token-allowances-for-a-new-model)
-for the epoch snapshot and built-in defaults. If both allowance reads
-fail while opening a routing session, the gateway serves the escrow
-without an allowance. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges)
-for the warning and trigger fields.
+Text tokens contribute at least one byte once a character is complete. For the input bound, each message must have string or null content, or a list of text parts. A complete bound stream with counts within the applicable bounds can still carry inflated usage. See [Token allowances for a new model](upgrade.md#token-allowances-for-a-new-model) for the epoch snapshot and built-in defaults. If both allowance reads fail while opening a routing session, the gateway serves the escrow without an allowance. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges) for the warning and trigger fields.
 
 #### Verifier counts and answers
 
-Assigned and group verifiers run the same checks for every opening
-reason. After payload verification, the verifier does the following.
+Assigned and group verifiers run the same checks for every opening reason. The executor checks the signed request with `VerifyPayloadForSession` before signing a receipt. A non-empty `logit_bias` or `bad_words`, any `allowed_token_ids` or `truncate_prompt_tokens`, or `include_reasoning: false` causes a refusal. Verifiers repeat that check on a refusal claim. Execution, sampled ML replay and CPU counting use the signed values of these fields.
 
-1. Apply the terminal error rule in [Payload check](#payload-check).
-   Reconstruct choice 0 from stored SSE deltas or the completion's
-   `message`. Count its logprob positions and apply the empty-answer rule.
-2. Compare signed output with the position count, then with the effective
-   output cap. Reject a claim more than three tokens above the positions
-   or above a positive cap. The three-token slack also applies in ML
-   validation. Read `max_tokens` first, then
-   `max_completion_tokens`, with the executor's 5,000-token default when
-   neither supplies a number. Require the arguments of every tool call
-   before the last to form a complete JSON object.
-3. Read the epoch's model allowance. Concurrent checks share a read for
-   the same epoch and model. The verifier caches successful reads and can
-   retry a failed one. Without an allowance, the verifier skips render and
-   keeps the result of the preceding checks. Sampled ML validation can
-   still check both usage claims.
-4. For eligible output, render the history with an empty assistant turn,
-   then with the reconstructed turn. Send both requests to
-   `POST /v1/chat/completions/render` on the verifier's MLNode. Count the
-   `token_ids` in each reply and subtract the empty count, with a floor
-   of zero. Compare signed output with the output render bound below.
-5. For a text-only request, render the prompt and compare signed input
-   with the input render bound below. The verifier renders each request
-   with the model's chat template and tokenizer on the CPU, without
-   generating tokens or running the model on the GPU.
+After payload verification, the verifier follows these steps.
+
+1. Apply the terminal error rule in [Payload check](#payload-check). Reconstruct choice 0 from the stored completion's `message` or from each SSE event's `delta` or `message`. When both are present in an event, count the visible content, reasoning and tool calls once if they agree. A difference gives `VIOLATION` / `MALFORMED_PAYLOAD`. The same fault applies to a negative tool call index or a non-string `function.arguments` value such as an object. The verifier applies no separate limit on the number of calls. Count logprob positions and apply the empty-answer rule.
+2. Compare signed output with the position count, then with the effective output cap. Reject a claim more than three tokens above the positions or above a positive cap. The three-token slack also applies in ML validation. Read `max_tokens` first, then `max_completion_tokens`, with the executor's 5,000-token default when neither supplies a number. Require the arguments of every tool call before the last to form a complete JSON object.
+3. Read the epoch's model allowance. Concurrent checks share a read for the same epoch and model. The allowance resolver keeps each successful result across epoch changes and can retry a failed read. Without an allowance, the verifier skips render and keeps the result of the preceding checks. Sampled ML validation can still check both usage claims.
+4. For eligible output, render the history with an empty assistant turn, then with the reconstructed turn. Send both requests to `POST /v1/chat/completions/render` on the verifier's MLNode. Check that each `token_ids` array contains only unsigned 64-bit integers. Count the IDs in each reply and subtract the empty count, with a floor of zero. Compare signed output with the output render bound below.
+5. For a text-only request, render the prompt and compare signed input with the input render bound below. The verifier renders each request with the model's chat template and tokenizer on the CPU, without generating tokens or running the model on the GPU.
 
 ```mermaid
 flowchart TD
@@ -548,76 +517,48 @@ flowchart TD
 
 | Check | Bound |
 |---|---|
-| Output render | `max(0, min_tokens) + 2 × rendered output + ServiceTokens + stop bytes + (tool calls × ToolCallHeader)`. If the request has tools and the answer has no call, add one `ToolCallHeader` and the byte length of the longest function name in the request. For `finish_reason: length`, subtract up to three trailing logprob positions without visible text from the claim before comparing. A cut can leave an unfinished UTF-8 character. |
+| Output render | `max(0, min_tokens) + 2 × rendered output + ServiceTokens + stop bytes + (tool calls × ToolCallHeader)`. If the request has tools and the answer has no call, add one `ToolCallHeader` and the byte length of the longest function name in the request. For `finish_reason: length`, subtract up to three trailing logprob positions without visible text from the claim before comparing. Any visible text ends that run of positions, even in an event without logprobs. A cut can leave an unfinished UTF-8 character. |
 | Input render | `rendered input + InputSpread`. |
 
-Execution, sampled ML replay and CPU render strip `logit_bias`,
-`bad_words`, `allowed_token_ids` and `truncate_prompt_tokens` from their
-request copy and set `include_reasoning: true` so the verifier can count
-generated reasoning. The stored prompt and its hash stay intact. Render
-also drops streaming settings, generation limits and `logprobs_mode`.
-For the output pair the verifier disables the generation
-prompt and clears `continue_final_message`. If the model has a
-`ThinkingKwarg`, the verifier sets it to `true` for the prompt, and for
-the output pair if the stored answer includes reasoning. It leaves a
-request that already sets the option or has non-object template kwargs
-as it is. Without the option, an ML node that does not reason by default
-would drop the reasoning of earlier turns from its count.
+The verifier drops streaming settings, generation limits and `logprobs_mode` from the render copy. For the output pair it disables the generation prompt and clears `continue_final_message`. If the model has a `ThinkingKwarg`, the verifier sets it to `true` for the prompt, and for the output pair if the stored answer includes reasoning. It treats missing or null `chat_template_kwargs` as an empty object and preserves an explicitly set option or any other non-object value. Without the option, an ML node that does not reason by default would drop the reasoning of earlier turns from its count.
 
-For the output pair, the verifier acquires one MLNode lease and shares up
-to 10 seconds across acquisition and both requests. Prompt render has
-its own lease and budget. The node's proxy can choose a different vLLM
-process for each HTTP request. Each render response has a 32 MiB read cap.
-The verifier attempts to release each acquired lease once even after
-cancellation, with up to five seconds on a separate context. It logs a
-release failure.
+For the output pair, the verifier acquires one MLNode lease and shares up to 10 seconds across acquisition and both requests. Prompt render has its own lease and budget. The node's proxy can choose a different vLLM process for each HTTP request. Each render response has a 32 MiB read cap. The verifier attempts to release each acquired lease once even after cancellation, with up to five seconds on a separate context. It [logs a release failure](../cmd/gateway/docs/observability.md#usage-challenges) and keeps the check result.
 
-The output multiplier of two gives room for different token splits.
-Synthetic answers that split 25% of multibyte tokens into bytes gave
-claim-to-render ratios of 1.76–1.94. At 50% the ratios were 2.49–2.66.
-Bytewise guided JSON gave 2.67–3.08. The verifier skips output render for
-requests with any of these constraints.
+The output multiplier of two gives room for different token splits. Synthetic answers that split 25% of multibyte tokens into bytes gave claim-to-render ratios of 1.76–1.94. At 50% the ratios were 2.49–2.66. Bytewise guided JSON gave 2.67–3.08. The verifier skips output render for requests with any of these constraints.
 
 - `response_format.type` is `json_object`, `json_schema` or `structural_tag`.
-- `structured_outputs.json_object` is `true`, or `structured_outputs` has
-  a non-null `json`, `regex`, `choice`, `grammar` or `structural_tag` field.
+- `structured_outputs.json_object` is `true`, or `structured_outputs` has a non-null `json`, `regex`, `choice`, `grammar` or `structural_tag` field.
 - `tool_choice` is `required` or names a function.
 
-The earlier checks and eligible input render still apply. See
-[Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges)
-for measuring how often sampled answers approach the bounds.
+The earlier checks and eligible input render still apply. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges) for measuring how often sampled answers approach the bounds.
 
-Tool parsers can buffer an unfinished object, number or nullable string.
-The generated tokens then contribute to the claim even when the parser
-omits the argument. DeepSeek-V4 can close the JSON after dropping the
-unfinished argument and report `tool_calls` both for a cut and for a
-complete call. For an open final string whose schema permits a string,
-the verifier tries to close the string and its object in the render copy.
-It drops an incomplete escape and keeps the original stored body.
-A parser serves nothing of a call until its name is complete. An answer
-cut before that has counted tokens and no tool call. The bound for a
-request with tools therefore leaves room for the markup and the name of
-one call.
+Tool parsers can buffer an unfinished object, number or nullable string. The generated tokens then contribute to the claim even when the parser omits the argument. DeepSeek-V4 can close the JSON after dropping the unfinished argument and report `tool_calls` both for a cut and for a complete call.
+
+The verifier can repair an open string in the last call only when the top-level property's `type` is `"string"` or a type array containing `"string"` and no other type except `"null"`. A union with another type or an `anyOf` alone does not qualify. To match the partial JSON parser, the verifier drops a dangling backslash and checks for incomplete `\u`, `\U` and `\x` escapes in that order. It preserves trailing string whitespace and the spelling and order of completed fields, then closes the string and its object. It checks that the result parses as JSON because vLLM parses the arguments before applying the template. This changes only the render copy. An ineligible or failed repair of an incomplete last call leaves the output check inconclusive when output render applies and the other checks pass.
+
+A parser serves nothing of a call until its name is complete. An answer cut before that has counted tokens and no tool call. The bound for a request with tools therefore leaves room for the markup and the name of one call.
 
 | Check result | Signed answer |
 |---|---|
 | A position, cap or input claim exceeds its bound, output without tool calls exceeds its render bound, or an earlier tool call lacks a complete JSON object for its arguments | `VIOLATION` / `USAGE_INFLATED` |
 | Output with tool calls exceeds its render bound, or a request eligible for output render has a last call the verifier cannot prepare, and the other checks pass | `INCONCLUSIVE_RECORD` / `TRUNCATED_TOOL_ARGUMENT`. The record remains marked and eligible for sampled ML validation. |
-| The verifier has no MLNode client, its node has no render route or returns the recognized disabled scale-out reply, or a successful capacity poll found no node serving the model | Immediate `INCONCLUSIVE_VERIFIER` / `NO_RENDER`. A failed or unsupported capacity poll still permits a lease attempt. |
-| The verifier hits a busy node, an unavailable node manager, a temporary HTTP failure such as 502/503, a model 404 from an active handler, an unrecognized 403/404 or a failed chain allowance read | Retry the check within the [verifier window](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing), reusing the verified body. If the window runs out, sign `INCONCLUSIVE_VERIFIER` with the last classified reason. An unrecognized 403/404 gives `RENDER_AMBIGUOUS`. A failed allowance read gives `ALLOWANCE_UNAVAILABLE`. |
+| The verifier has no MLNode client, its node returns the missing-route HTTP 404 (`detail: "Not Found"` without an error object) or the disabled scale-out HTTP 403 (`PermissionDeniedError` with the vLLM scale-out message), or a successful capacity poll found no node serving the model | Immediate `INCONCLUSIVE_VERIFIER` / `NO_RENDER`. A failed or unsupported capacity poll still permits a lease attempt. |
+| A retryable failure occurs | Retry within the [verifier window](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing), reusing the verified body. If the window runs out, sign `INCONCLUSIVE_VERIFIER` with the last classified reason below. |
 | All applicable checks pass and no exception above applies | `VALID` |
 
-For `USAGE_INFLATED`, signed `deviation` is the claim minus the measured
-count or effective output cap, whichever tripped the check. It uses the
-full claim even when the render comparison discounts trailing positions.
-For incomplete earlier arguments the baseline is zero. The difference
-saturates at the largest signed 64-bit integer. An input claim of 109
-against a render count of 12 and `InputSpread` of 96 is one token above
-the bound and has `deviation` of 97.
+| Retryable failure | Reason |
+|---|---|
+| The chain allowance read failed. | `ALLOWANCE_UNAVAILABLE` |
+| The node manager reported no free node during acquisition (`ErrNoNodesAvailable` or gRPC `ResourceExhausted`). | `RENDER_BUSY` |
+| The node manager was unavailable during acquisition (`ErrUnavailable` or gRPC `Unavailable`). | `RENDER_UNAVAILABLE` |
+| HTTP 403 or 404 matched none of the recognized replies. | `RENDER_AMBIGUOUS` |
+| Other acquisition or render failure, including a timeout during the operation, transport or read error, HTTP 404 rejecting the model (`NotFoundError` with `param: "model"`), other HTTP errors such as 502 or 503, oversized body, invalid JSON or invalid `token_ids`. | `RENDER_FAILED` |
 
-See [CPU challenge states](#cpu-challenge-states) for assigned yields and
-closure, and [Batch and payment](../cmd/gateway/docs/gateway-timeouts.md#batch-and-payment)
-for how group votes can return the charge to escrow.
+Running out of time before a new acquisition begins preserves the last classified failure. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges) for the warnings and recovery steps.
+
+For `USAGE_INFLATED`, signed `deviation` is the claim minus the measured count or effective output cap, whichever tripped the check. It uses the full claim even when the render comparison discounts trailing positions. For incomplete earlier arguments the baseline is zero. The difference saturates at the largest signed 64-bit integer. An input claim of 109 against a render count of 12 and `InputSpread` of 96 is one token above the bound and has `deviation` of 97. The vote counts as a violation. Its weight and the amount returned on invalidation are independent of `deviation`.
+
+See [CPU challenge states](#cpu-challenge-states) for assigned yields and closure, and [Batch and payment](../cmd/gateway/docs/gateway-timeouts.md#batch-and-payment) for how group votes can return the charge to escrow.
 
 ### ML closure and signed history
 

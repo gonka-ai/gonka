@@ -13,7 +13,7 @@ import (
 
 type servedStreamResponse struct {
 	fakeResponse
-	facts         user.ServedStreamFacts
+	facts         ServedStreamFacts
 	decision      user.UsageChallengeDecision
 	bindings      int
 	transportTail string
@@ -21,7 +21,7 @@ type servedStreamResponse struct {
 
 func (r *servedStreamResponse) ReceivedStreamTail() []byte { return []byte(r.transportTail) }
 
-func (r *servedStreamResponse) BindServedStream(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
+func (r *servedStreamResponse) BindServedStream(facts ServedStreamFacts, decision user.UsageChallengeDecision) {
 	r.facts, r.decision = facts, decision
 	r.bindings++
 }

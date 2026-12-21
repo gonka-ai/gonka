@@ -306,22 +306,11 @@ with a local override can still run a version absent from `approved_versions`.
 
 ### MLNode render for CPU usage checks
 
-A verifier counts tokens through the MLNode's
-`POST /v1/chat/completions/render` route. The route uses the CPU and
-generates nothing.
+A verifier counts tokens through the MLNode's `POST /v1/chat/completions/render` route. The route uses the CPU and generates nothing.
 
-MLNode 3.0.16 and 3.1.0 serve the route without a setting. MLNode 4.0.0
-runs vLLM 0.30, which needs `--enable-scale-out`. The MLNode runner adds
-the flag for vLLM 0.30 and later and removes a conflicting one from
-`models.<model-id>.args`, so you do not set it yourself. If the runner
-cannot read the vLLM version, it logs a warning, and you add the flag to
-the arguments. To pick up the
-runner, deploy the updated `MLNODE_IMAGE` and start vLLM again through
-`POST /api/v1/inference/up`.
+MLNode 3.0.16 and 3.1.0 serve the route without a setting. MLNode 4.0.0 runs vLLM 0.30, which needs `--enable-scale-out`. Deploy the updated `MLNODE_IMAGE` and start vLLM again through `POST /api/v1/inference/up`. The [MLNode runner](../../mlnode/packages/api/README.md#render-endpoint-for-usage-checks) sets the flag for compatible versions. If detection fails, confirm that the configured interpreter has vLLM 0.30 or later before adding the flag manually. Older releases reject it.
 
-To check a node, send it a chat request from its private network. The join
-deployment publishes the inference port as `INFERENCE_PORT`, 5050 by
-default.
+To check a node, send it a chat request from its private network. The join deployment publishes the inference port as `INFERENCE_PORT`, 5050 by default.
 
 ```sh
 curl -sS -i 'http://127.0.0.1:5050/v1/chat/completions/render' \
@@ -329,47 +318,29 @@ curl -sS -i 'http://127.0.0.1:5050/v1/chat/completions/render' \
   -d '{"model":"deepseek-ai/DeepSeek-V4-Flash-0731","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-HTTP 200 with a JSON `token_ids` array means the route works. A 404 that
-names the model means the node serves it under another name. A verifier
-without the route cannot count and passes the check to the next host. See
-[Verifier counts and answers](inference-lifecycle.md#verifier-counts-and-answers)
-for how it treats other replies.
+HTTP 200 with a JSON array of token IDs in `token_ids` means the route works. If HTTP 404 names the model, check that the model is loaded and available and that the request matches its served name. A missing route gives `NO_RENDER`. See [Verifier counts and answers](inference-lifecycle.md#verifier-counts-and-answers) for how a verifier treats other replies.
 
 ### Token allowances for a new model
 
-The gateway and CPU verifiers read `Model.usage_allowance` from the escrow
-epoch's model snapshot, which also supplies `validation_threshold`. A
-snapshot allowance with positive `service_tokens` takes precedence over
-the built-in table. A missing field or zero `service_tokens` uses the
-table. Existing escrows keep their epoch snapshot.
+The gateway and CPU verifiers read `Model.usage_allowance` from the escrow epoch's model snapshot, which also supplies `validation_threshold`. A snapshot allowance with positive `service_tokens` takes precedence over the built-in table. A missing field or zero `service_tokens` uses the table. If the table has no entry either, the model has no allowance. A failed snapshot query follows the [lookup failure rules](inference-lifecycle.md#token-count-verification). Existing escrows keep their epoch snapshot.
 
-To add a model, measure its six values, then put them in the governance
-proposal that registers it. This needs no devshard release.
+Registering an allowance requires a chain release that accepts `MsgRegisterModel.usage_allowance` and stores it in the model record. This devshard release can read the field, but the chain registration code in this tree cannot write it. Until the chain supports registration, the snapshot and built-in fallback above apply.
 
-1. Pick one ML node of every MLNode version that will serve the model.
-   Two versions can turn the same request into different prompts, and one
-   node cannot show that.
+1. Pick one ML node of every MLNode version that will serve the model. Two versions can turn the same request into different prompts, and one node cannot show that.
 2. Check that each node answers the [render request](#mlnode-render-for-cpu-usage-checks).
-3. From a machine that reaches the nodes, run the script from the
-   repository root with Python 3:
+3. From a machine that reaches the nodes, run the following Python 3 command at the repository root.
 
    ```sh
    scripts/measure-usage-allowance.py <model ID> http://<node A>:5050 http://<node B>:5050
    ```
 
-   The script sends short requests and prints the values as JSON. It
-   stops with an error if an honest answer would exceed a limit built
-   from those values.
-4. Copy the `usage_allowance` object into the `MsgRegisterModel` message.
+4. On a chain that supports allowance registration, copy the `usage_allowance` object from the script's JSON output into the governance proposal's `MsgRegisterModel` message.
 
-The values apply from the first epoch whose snapshot has the new record.
-Register the model again without the field to return to the built-in
-table.
+The values apply from the first epoch whose snapshot has the new record. Register the model again without the field to return to the built-in table.
 
-**Without a GPU.** Five of the six values come from the tokenizer and
-the chat template, so a CPU render server is enough. It downloads no
-weights. Use the vLLM version of the ML node and the parser arguments
-the model is served with:
+The script requests short answers on each node. It renders every answer on every node, subtracting the empty assistant turn from the full turn with a floor of zero. It takes the largest difference between the generating node's completion count and any node's rendered turn, with a minimum of one, then adds six for `service_tokens`. For each generated prompt it subtracts the smallest verifier count from the largest count reported by the generator or any verifier, just as it does for the fixed histories. The reported byte size uses the compact UTF-8 request for the default gateway profile with upstream streaming, usage reporting and automatic tool selection when tools are present. Other profiles can change the request. The script limits each generation reply to 50 MiB and each render reply to 32 MiB. These samples estimate the allowances. The script does not check the resulting values against the gateway or verifier bounds.
+
+**Without a GPU.** A CPU render server needs no weights. Use the vLLM version of the ML node and the parser arguments the model is served with.
 
 ```sh
 docker run --rm -p 5050:8000 --entrypoint vllm vllm/vllm-openai-cpu:v0.30.0-x86_64 \
@@ -379,11 +350,7 @@ docker run --rm -p 5050:8000 --entrypoint vllm vllm/vllm-openai-cpu:v0.30.0-x86_
 scripts/measure-usage-allowance.py <model ID> http://127.0.0.1:5050 --render-only
 ```
 
-`service_tokens` is a guess in this mode, because it depends on what the
-model generates. For Qwen3-0.6B the guess was 8 and the measured value
-was 11. Measure it on one node with weights before you submit the
-proposal. If the stock image does not know the model, use an ML node
-with a GPU.
+`--render-only` skips generation and the comparisons involving generated requests. It estimates `input_spread` from the fixed histories alone and uses a guess for `service_tokens`. For Qwen3-0.6B the guess was 8 and the measured value was 11. Run the full measurement on the serving versions with weights before submitting the proposal.
 
 | Field | What it covers |
 |---|---|
@@ -391,7 +358,7 @@ with a GPU.
 | `tool_call_header` | Markup around one tool call. The client gets the name and the arguments without it. |
 | `argument_header` | Markup around one top-level argument, beyond what the visible bytes already cover. |
 | `prompt_template` | Tokens the chat template adds to a short request, such as role markers and a default system prompt. |
-| `input_spread` | The largest difference between MLNode versions in the prompt count of one request. The script stops if the difference grows with the conversation, because no fixed value would cover it. |
+| `input_spread` | The largest observed prompt count difference across nodes, plus eight tokens. For the fixed histories the script stops if the spread for ten tool calls exceeds the spread for one call by more than three tokens. This comparison covers only those two histories. |
 | `thinking_kwarg` | The template option that turns reasoning on. Set it when some versions reason by default and others do not. Most models leave it empty. |
 
 The built-in table has the models the network serves now:
@@ -402,13 +369,13 @@ The built-in table has the models the network serves now:
 | `MiniMaxAI/MiniMax-M2.7` | 8 | 9 | 0 | 64 | 38 | empty |
 | `zai-org/GLM-5.3-Flash` | 8 | 0 | 0 | 32 | 8 | empty |
 
-DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by
-default and 3.0.16 does not. With `thinking` set, the prompt counts differ
-only by the 79-token preamble the newer versions add, and `input_spread`
-covers that.
+DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by default and 3.0.16 does not. With `thinking` set, the prompt counts differ only by the 79-token preamble the newer versions add, and `input_spread` covers that.
 
-See [Token-count verification](inference-lifecycle.md#token-count-verification)
-for what the gateway and verifiers can check without a model allowance.
+DeepSeek-V4 wraps each argument in a DSML parameter block of about 16 tokens. A short argument such as `"a":0,` occupies six visible bytes, which cover only 12 tokens under the [gateway byte bound](inference-lifecycle.md#gateway-byte-bounds). `argument_header` covers the gap.
+
+In a reconstruction of MLNode 3.0.14, MiniMax-M2.7 counted a tool loop 30 tokens longer than later builds, with each additional call adding two to four tokens to the difference.
+
+See [Token-count verification](inference-lifecycle.md#token-count-verification) for what the gateway and verifiers can check without a model allowance.
 
 ## What versiond manages
 

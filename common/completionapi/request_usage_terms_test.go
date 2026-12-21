@@ -7,8 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Decode requests with different message shapes and UTF-8 stop values.
+//  2. Check text eligibility and the byte length of the longest stop string.
 func TestPromptTextAndLongestStop(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name string
 		body string
 		text bool
@@ -43,11 +46,11 @@ func TestPromptTextAndLongestStop(t *testing.T) {
 			body: `{"messages":{}}`,
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			var body map[string]any
-			require.NoError(t, json.Unmarshal([]byte(tt.body), &body))
-			require.Equal(t, tt.text, PromptIsText(body))
-			require.Equal(t, tt.stop, LongestStopBytes(body))
+			require.NoError(t, json.Unmarshal([]byte(testCase.body), &body))
+			require.Equal(t, testCase.text, PromptIsText(body))
+			require.Equal(t, testCase.stop, LongestStopBytes(body))
 		})
 	}
 }

@@ -5,11 +5,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/cmd/gateway/engine"
 	"devshard/types"
-	"devshard/user"
 )
 
-func TestServedUsageByteReason(t *testing.T) {
+// Test flow:
+//  1. Compare input and output claims with the request terms and each model allowance.
+//  2. Check equality, excess, missing measurements and the order of reasons.
+func TestCompareServedUsageBytes(t *testing.T) {
+	t.Parallel()
 	const (
 		deepSeek   = "deepseek-ai/DeepSeek-V4-Flash-0731"
 		miniMax    = "MiniMaxAI/MiniMax-M2.7"
@@ -18,7 +22,7 @@ func TestServedUsageByteReason(t *testing.T) {
 		input      = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES
 		unmeasured = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED
 	)
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		model       string
 		maxTokens   uint64
@@ -57,19 +61,23 @@ func TestServedUsageByteReason(t *testing.T) {
 		{name: "non-streamed executor response skips output", model: deepSeek, nonStreamed: true, output: 37},
 		{name: "non-streamed response still checks text input", model: deepSeek, nonStreamed: true, input: 457, output: 37, want: input},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := &types.InferenceRecord{Model: tt.model, MaxTokens: tt.maxTokens, InputLength: 100}
-			text := user.ServedText{Measured: !tt.unmeasured, Unmeasured: tt.unmeasured, Bytes: 10, ToolCalls: tt.calls, Arguments: tt.arguments}
-			terms := servedRequestTerms{stopBytes: tt.stopBytes, streamed: !tt.nonStreamed, textOnly: !tt.nonText}
-			allowance, _ := types.UsageAllowanceFor(tt.model)
-			got := servedUsageByteReason(rec, tt.input, tt.output, text, terms, allowance)
-			require.Equal(t, tt.want, got.Reason, "served usage reason for declared input %d and output %d", tt.input, tt.output)
+		t.Run(testCase.name, func(t *testing.T) {
+			record := &types.InferenceRecord{Model: testCase.model, MaxTokens: testCase.maxTokens, InputLength: 100}
+			text := engine.ServedText{Measured: !testCase.unmeasured, Unmeasured: testCase.unmeasured, Bytes: 10, ToolCalls: testCase.calls, Arguments: testCase.arguments}
+			terms := servedRequestTerms{stopBytes: testCase.stopBytes, streamed: !testCase.nonStreamed, textOnly: !testCase.nonText}
+			allowance, _ := types.UsageAllowanceFor(testCase.model)
+			got := compareServedUsageBytes(record, testCase.input, testCase.output, text, terms, allowance)
+			require.Equal(t, testCase.want, got.Reason, "served usage reason for declared input %d and output %d", testCase.input, testCase.output)
 		})
 	}
 }
 
-func TestRequestTextTerms(t *testing.T) {
-	for _, tt := range []struct {
+// Test flow:
+//  1. Read prepared requests with different stop values and message shapes.
+//  2. Check the longest stop length and eligibility for each byte bound.
+func TestReadRequestTextTerms(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
 		name string
 		body string
 		want servedRequestTerms
@@ -82,8 +90,8 @@ func TestRequestTextTerms(t *testing.T) {
 			want: servedRequestTerms{streamed: true}},
 		{name: "malformed body", body: `{"stream":true,`},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, requestTextTerms([]byte(tt.body)), "terms read from dispatched body")
+		t.Run(testCase.name, func(t *testing.T) {
+			require.Equal(t, testCase.want, readRequestTextTerms([]byte(testCase.body)), "terms read from dispatched body")
 		})
 	}
 }

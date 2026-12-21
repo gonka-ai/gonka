@@ -11,6 +11,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Cut a Unicode escape in a string after completed fields and an escaped key.
+//  2. Check the render request preserves the earlier fields, original spelling and trailing spaces.
 func TestUsageRenderRepairsTheOpenArgumentAfterCompletedFields(t *testing.T) {
 	const prompt = `{"messages":[{"role":"user","content":"find it"}],"tools":[{"type":"function","function":{"name":"find","parameters":{"properties":{"query":{"type":"string"}}}}}]}`
 	const arguments = `{"filters" : {"x":"a:b"}, "qu\u0065ry" : "猫  \u12`

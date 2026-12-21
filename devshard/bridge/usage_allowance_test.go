@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"common/chain"
@@ -16,6 +17,9 @@ import (
 	"google.golang.org/grpc"
 )
 
+// Test flow:
+//  1. Query each bridge with a populated, missing or unavailable model snapshot.
+//  2. Check the exact ten-second lookup deadline, field mapping, fallback and query errors.
 func TestBridgesReadUsageAllowanceFromEpochModel(t *testing.T) {
 	const knownModel = "deepseek-ai/DeepSeek-V4-Flash-0731"
 	const newModel = "org/new-model"
@@ -31,7 +35,7 @@ func TestBridgesReadUsageAllowanceFromEpochModel(t *testing.T) {
 	defaults, found := types.UsageAllowanceFor(knownModel)
 	require.True(t, found)
 	unavailable := errors.New("chain query failed")
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name     string
 		model    string
 		snapshot *inferencetypes.Model
@@ -48,64 +52,73 @@ func TestBridgesReadUsageAllowanceFromEpochModel(t *testing.T) {
 		{name: "missing snapshot", model: knownModel, wantErr: true},
 		{name: "no chain answer", model: knownModel, queryErr: unavailable, wantErr: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			for _, name := range []string{"gateway", "host"} {
 				t.Run(name, func(t *testing.T) {
-					conn := usageAllowanceConn{invoke: func(ctx context.Context, req *inferencetypes.QueryGetEpochGroupDataRequest) (*inferencetypes.QueryGetEpochGroupDataResponse, error) {
-						require.EqualValues(t, epochID, req.EpochIndex)
-						require.Equal(t, tt.model, req.ModelId)
-						deadline, ok := ctx.Deadline()
-						require.True(t, ok)
-						require.Positive(t, time.Until(deadline))
-						require.LessOrEqual(t, time.Until(deadline), 10*time.Second)
-						return &inferencetypes.QueryGetEpochGroupDataResponse{
-							EpochGroupData: inferencetypes.EpochGroupData{ModelSnapshot: tt.snapshot},
-						}, tt.queryErr
-					}}
-					client := chain.NewFromConn(conn)
-					read := bridge.NewGRPCBridge(client).GetUsageAllowance
-					if name == "host" {
-						read = hostbridge.NewChainBridge(client, nil).GetUsageAllowance
-					}
-					got, err := read(t.Context(), epochID, tt.model)
-					if tt.wantErr {
-						require.Error(t, err)
-						if tt.queryErr != nil {
-							require.ErrorIs(t, err, tt.queryErr)
+					synctest.Test(t, func(t *testing.T) {
+						conn := usageAllowanceConn{invoke: func(ctx context.Context, request *inferencetypes.QueryGetEpochGroupDataRequest) (*inferencetypes.QueryGetEpochGroupDataResponse, error) {
+							require.EqualValues(t, epochID, request.EpochIndex)
+							require.Equal(t, testCase.model, request.ModelId)
+							deadline, ok := ctx.Deadline()
+							require.True(t, ok)
+							require.Equal(t, time.Now().Add(10*time.Second), deadline)
+							return &inferencetypes.QueryGetEpochGroupDataResponse{
+								EpochGroupData: inferencetypes.EpochGroupData{ModelSnapshot: testCase.snapshot},
+							}, testCase.queryErr
+						}}
+						client := chain.NewFromConn(conn)
+						read := bridge.NewGRPCBridge(client).GetUsageAllowance
+						if name == "host" {
+							read = hostbridge.NewChainBridge(client, nil).GetUsageAllowance
 						}
-					} else {
-						require.NoError(t, err)
-					}
-					require.Equal(t, tt.want, got)
+						got, err := read(t.Context(), epochID, testCase.model)
+						if testCase.wantErr {
+							require.Error(t, err)
+							if testCase.queryErr != nil {
+								require.ErrorIs(t, err, testCase.queryErr)
+							}
+						} else {
+							require.NoError(t, err)
+						}
+						require.Equal(t, testCase.want, got)
+					})
 				})
 			}
 		})
 	}
 }
 
+// Test flow:
+//  1. Give each bridge a caller deadline shorter than its own lookup timeout.
+//  2. Check the query keeps the caller deadline and returns an error on an empty snapshot.
 func TestBridgesUseCallerDeadlineForUsageAllowance(t *testing.T) {
 	for _, name := range []string{"gateway", "host"} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			want, _ := ctx.Deadline()
-			conn := usageAllowanceConn{invoke: func(ctx context.Context, _ *inferencetypes.QueryGetEpochGroupDataRequest) (*inferencetypes.QueryGetEpochGroupDataResponse, error) {
-				got, ok := ctx.Deadline()
-				require.True(t, ok)
-				require.Equal(t, want, got)
-				return &inferencetypes.QueryGetEpochGroupDataResponse{}, nil
-			}}
-			client := chain.NewFromConn(conn)
-			read := bridge.NewGRPCBridge(client).GetUsageAllowance
-			if name == "host" {
-				read = hostbridge.NewChainBridge(client, nil).GetUsageAllowance
-			}
-			_, err := read(ctx, 42, "org/model")
-			require.Error(t, err)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				want, _ := ctx.Deadline()
+				conn := usageAllowanceConn{invoke: func(ctx context.Context, _ *inferencetypes.QueryGetEpochGroupDataRequest) (*inferencetypes.QueryGetEpochGroupDataResponse, error) {
+					got, ok := ctx.Deadline()
+					require.True(t, ok)
+					require.Equal(t, want, got)
+					return &inferencetypes.QueryGetEpochGroupDataResponse{}, nil
+				}}
+				client := chain.NewFromConn(conn)
+				read := bridge.NewGRPCBridge(client).GetUsageAllowance
+				if name == "host" {
+					read = hostbridge.NewChainBridge(client, nil).GetUsageAllowance
+				}
+				_, err := read(ctx, 42, "org/model")
+				require.Error(t, err)
+			})
 		})
 	}
 }
 
+// Test flow:
+//  1. Return a nil reply from the epoch query.
+//  2. Check that the bridge reports an error.
 func TestQueryUsageAllowanceRequiresReply(t *testing.T) {
 	_, err := bridge.QueryUsageAllowance(t.Context(), missingUsageAllowanceReply{}, 42, "deepseek-ai/DeepSeek-V4-Flash-0731")
 	require.Error(t, err)

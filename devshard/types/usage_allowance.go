@@ -1,37 +1,22 @@
 package types
 
-// UsageAllowance is how far an honest answer of a model may count past what the gateway and the
-// voters can see of it. The numbers come from answers recorded through vLLM's own serving code on the ML node builds
-// the network runs (3.0.16, 3.1.0, 4.0.0). The zero value stands for a model without an allowance.
+// UsageAllowance bounds model-specific token differences. See devshard/docs/upgrade.md.
 type UsageAllowance struct {
-	// ServiceTokens are generated tokens no client sees: the stop token that closes the turn and the
-	// markup the template puts around it.
+	// ServiceTokens covers the stop token and hidden turn markup.
 	ServiceTokens uint64
-	// ToolCallHeader is the markup a tool parser strips from each call before the client gets its
-	// name and arguments.
+	// ToolCallHeader covers markup removed from each call.
 	ToolCallHeader uint64
-	// ArgumentHeader is the markup a tool parser strips from each top-level argument of a call, past
-	// what the argument's own bytes cover. DeepSeek-V4 writes each argument as a DSML parameter
-	// block of about 16 tokens; a short non-string argument (`"a":0,`) is 6 bytes, and the bound's
-	// factor of 2 leaves 4 tokens of it uncovered.
+	// ArgumentHeader covers hidden markup per top-level argument.
 	ArgumentHeader uint64
-	// PromptTemplate bounds the prompt tokens the chat template adds to a request of a few bytes:
-	// role markers, a default system prompt, a reasoning preamble.
+	// PromptTemplate bounds the overhead of the chat template.
 	PromptTemplate uint64
-	// InputSpread is how many prompt tokens honest builds may differ by on one request. DeepSeek-V4
-	// on 3.1.0 and 4.0.0 adds a reasoning-effort preamble of 79 tokens that 3.0.16 does not,
-	// so a voter's render of another build can be that far from an honest claim. MiniMax-M2.7
-	// counts a tool loop 30 tokens longer on a reconstruction of 3.0.14 than on the later builds,
-	// and every further call adds two to four.
+	// InputSpread bounds the difference in prompt counts across builds.
 	InputSpread uint64
-	// ThinkingKwarg is the chat template option that turns the model's reasoning on, for a model
-	// whose builds differ in the mode they default to. DeepSeek-V4 reasons by default on 3.1.0 and
-	// 4.0.0 and answers in chat mode on 3.0.16, whose template then drops the reasoning of a turn.
+	// ThinkingKwarg names the template option that enables reasoning.
 	ThinkingKwarg string
 }
 
-// Known reports an allowance a model can be counted with: every turn ends in a stop token, so a
-// real one has service tokens.
+// Known reports whether the model has an allowance for token counting.
 func (a UsageAllowance) Known() bool { return a.ServiceTokens != 0 }
 
 var usageAllowances = map[string]UsageAllowance{
@@ -40,8 +25,7 @@ var usageAllowances = map[string]UsageAllowance{
 	"zai-org/GLM-5.3-Flash":              {ServiceTokens: 8, PromptTemplate: 32, InputSpread: 8},
 }
 
-// UsageAllowanceFor is the allowance of a model; a model the table does not know has none, and
-// the checks that need it are not applied to it.
+// UsageAllowanceFor returns the built-in allowance and reports whether the model is listed.
 func UsageAllowanceFor(model string) (UsageAllowance, bool) {
 	allowance, ok := usageAllowances[model]
 	return allowance, ok

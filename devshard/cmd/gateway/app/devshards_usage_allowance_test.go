@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -18,7 +17,7 @@ import (
 )
 
 type allowanceQuery struct {
-	ctx   context.Context
+	done  <-chan struct{}
 	epoch uint64
 	model string
 }
@@ -36,7 +35,7 @@ type allowanceReply struct {
 }
 
 func (c *servingAllowanceChain) GetUsageAllowance(ctx context.Context, epoch uint64, model string) (types.UsageAllowance, error) {
-	c.attempts = append(c.attempts, allowanceQuery{ctx, epoch, model})
+	c.attempts = append(c.attempts, allowanceQuery{ctx.Done(), epoch, model})
 	if c.stalling != nil {
 		select {
 		case c.stalling <- struct{}{}:
@@ -52,12 +51,16 @@ func (c *servingAllowanceChain) GetUsageAllowance(ctx context.Context, epoch uin
 	return reply.value, reply.err
 }
 
+// Test flow:
+//  1. Open serving sessions with a sequence of allowance replies.
+//  2. Check the epoch, model, cancellation signal, retries and warning.
+//  3. Read the pinned result twice and verify there is no further query.
 func TestServingSessionReadsAndPinsUsageAllowance(t *testing.T) {
 	const epoch = 41
 	value := types.UsageAllowance{ServiceTokens: 7, ToolCallHeader: 11, PromptTemplate: 19}
 	success := allowanceReply{value: value}
 	unavailable := allowanceReply{value: value, err: errors.New("chain unavailable")}
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		replies     []allowanceReply
 		want        types.UsageAllowance
@@ -70,17 +73,17 @@ func TestServingSessionReadsAndPinsUsageAllowance(t *testing.T) {
 		{name: "both queries fail", replies: []allowanceReply{unavailable, unavailable}, shouldWarn: true},
 		{name: "settled escrow", escrowEnded: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newHeaderTimeFixture(t)
 			fixture.chain.escrow.EpochID = epoch
 			fixture.chain.escrow.ModelID = "different-chain-model"
-			fixture.chain.escrow.Settled = tc.escrowEnded
-			chain := &servingAllowanceChain{settledChain: fixture.chain, replies: tc.replies}
+			fixture.chain.escrow.Settled = testCase.escrowEnded
+			chain := &servingAllowanceChain{settledChain: fixture.chain, replies: testCase.replies}
 			logs := logcapture.Install(t)
 			ctx := t.Context()
 			open := servingSessions(fixture.rows, fixture.storageRoot, chain, config.HeightSync{}, nil, nil, nil, "/devshard/v7", nil, nil)
 			handle, err := open(ctx, headerTimeEscrowID)
-			if tc.escrowEnded {
+			if testCase.escrowEnded {
 				require.ErrorIs(t, err, bridge.ErrEscrowSettled)
 				require.Nil(t, handle)
 				require.Empty(t, chain.attempts)
@@ -88,16 +91,16 @@ func TestServingSessionReadsAndPinsUsageAllowance(t *testing.T) {
 			}
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, handle.Close()) })
-			require.Len(t, chain.attempts, len(tc.replies))
+			require.Len(t, chain.attempts, len(testCase.replies))
 			for _, attempt := range chain.attempts {
-				require.Equal(t, allowanceQuery{ctx, epoch, fixture.rows[0].Model}, attempt)
+				require.Equal(t, allowanceQuery{ctx.Done(), epoch, fixture.rows[0].Model}, attempt)
 			}
 			for range 2 {
-				require.Equal(t, tc.want, handle.UsageAllowance())
+				require.Equal(t, testCase.want, handle.UsageAllowance())
 			}
-			require.Len(t, chain.attempts, len(tc.replies), "using the handle must not query the chain again")
+			require.Len(t, chain.attempts, len(testCase.replies), "using the handle must not query the chain again")
 			warning, warned := logs.Find("escrow usage allowance unavailable")
-			require.Equal(t, tc.shouldWarn, warned)
+			require.Equal(t, testCase.shouldWarn, warned)
 			if warned {
 				require.Equal(t, "warn", warning.Level)
 				require.Equal(t, headerTimeEscrowID, logcapture.Field(warning, logkey.Escrow))
@@ -108,9 +111,12 @@ func TestServingSessionReadsAndPinsUsageAllowance(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Publish a session with and without support for usage challenges.
+//  2. Change the chain reply and verify the session retains its opening allowance.
 func TestPublishingEscrowReadsUsageAllowanceOnlyForUsageChallenge(t *testing.T) {
 	value := types.UsageAllowance{ServiceTokens: 7, ToolCallHeader: 11, PromptTemplate: 19}
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		version string
 		reads   int
 		want    types.UsageAllowance
@@ -118,10 +124,10 @@ func TestPublishingEscrowReadsUsageAllowanceOnlyForUsageChallenge(t *testing.T) 
 		{version: "v6"},
 		{version: "v7", reads: 1, want: value},
 	} {
-		t.Run(tc.version, func(t *testing.T) {
+		t.Run(testCase.version, func(t *testing.T) {
 			fixture := newHeaderTimeFixture(t)
 			row := &fixture.rows[0]
-			row.RoutePrefix = "/devshard/" + tc.version
+			row.RoutePrefix = "/devshard/" + testCase.version
 			allowanceChain := &servingAllowanceChain{settledChain: fixture.chain, replies: []allowanceReply{{value: value}}}
 			escrows := registry.New(registry.Deps{
 				ServingSessions: servingSessions(fixture.rows, fixture.storageRoot, allowanceChain, config.HeightSync{}, nil, nil, nil, "/devshard/v7", nil, nil),
@@ -131,16 +137,20 @@ func TestPublishingEscrowReadsUsageAllowanceOnlyForUsageChallenge(t *testing.T) 
 			require.NoError(t, escrows.Add(t.Context(), row.EscrowID, row.Model))
 			session, published := escrows.RoutableSession(row.EscrowID)
 			require.True(t, published)
-			require.Equal(t, tc.version, session.ProtocolVersion())
-			require.Len(t, allowanceChain.attempts, tc.reads, "model allowance queries on route publication")
-			require.Equal(t, tc.want, session.UsageAllowance())
+			require.Equal(t, testCase.version, session.ProtocolVersion())
+			require.Len(t, allowanceChain.attempts, testCase.reads, "model allowance queries on route publication")
+			require.Equal(t, testCase.want, session.UsageAllowance())
 			allowanceChain.replies[0].value = types.UsageAllowance{ServiceTokens: 99}
-			require.Equal(t, tc.want, session.UsageAllowance(), "the route retains the opening allowance")
-			require.Len(t, allowanceChain.attempts, tc.reads)
+			require.Equal(t, testCase.want, session.UsageAllowance(), "the route retains the opening allowance")
+			require.Len(t, allowanceChain.attempts, testCase.reads)
 		})
 	}
 }
 
+// Test flow:
+//  1. Publish and retire a serving session, then stall the allowance source.
+//  2. Sweep the retired escrow and verify that the temporary session makes no query.
+//  3. Republish with a new allowance and verify the serving session reads it once.
 func TestRetiredEscrowSweepDoesNotWaitForUsageAllowance(t *testing.T) {
 	fixture := newHeaderTimeFixture(t)
 	row := fixture.rows[0]
@@ -164,7 +174,7 @@ func TestRetiredEscrowSweepDoesNotWaitForUsageAllowance(t *testing.T) {
 
 	allowanceChain.attempts = nil
 	allowanceChain.stalling = make(chan struct{}, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
@@ -183,4 +193,14 @@ func TestRetiredEscrowSweepDoesNotWaitForUsageAllowance(t *testing.T) {
 	require.Len(t, rehydrated, 1)
 	require.Zero(t, <-rehydrated)
 	require.False(t, escrows.HoldsSession(row.EscrowID))
+
+	allowanceChain.stalling = nil
+	refreshed := types.UsageAllowance{ServiceTokens: 11}
+	allowanceChain.replies = []allowanceReply{{value: refreshed}}
+	require.NoError(t, escrows.Add(t.Context(), row.EscrowID, row.Model))
+	session, published := escrows.RoutableSession(row.EscrowID)
+	require.True(t, published)
+	require.Len(t, allowanceChain.attempts, 1)
+	require.Equal(t, row.Model, allowanceChain.attempts[0].model)
+	require.Equal(t, refreshed, session.UsageAllowance())
 }

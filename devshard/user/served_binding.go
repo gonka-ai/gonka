@@ -69,12 +69,16 @@ func (s *Session) BindServedStream(nonce uint64, facts ServedStreamFacts, decisi
 	s.bindServedPairLocked(nonce, stream, finish.hashes)
 }
 
-func (s *Session) bindAppliedFinishLocked(finish *types.MsgFinishInference) {
-	nonce := finish.InferenceId
-	hashes := servedFinishHashes{
+func projectServedFinish(finish *types.MsgFinishInference) servedFinishHashes {
+	return servedFinishHashes{
 		responseHash: finish.ResponseHash, servedHash: finish.ServedHash,
 		inputTokens: finish.InputTokens, outputTokens: finish.OutputTokens,
 	}
+}
+
+func (s *Session) bindAppliedFinishLocked(finish *types.MsgFinishInference) {
+	nonce := finish.InferenceId
+	hashes := projectServedFinish(finish)
 	stream, isReceived := s.receivedStreams[nonce]
 	if !isReceived {
 		if s.appliedFinishHashes == nil {

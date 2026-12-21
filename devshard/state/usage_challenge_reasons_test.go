@@ -8,6 +8,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Pair an unavailable allowance with every CPU outcome.
+//  2. Check only a verifier-side inconclusive vote has a valid shape.
 func TestUsageChallengeAllowanceUnavailableRequiresVerifierOutcome(t *testing.T) {
 	for _, outcome := range []types.UsageChallengeOutcome{
 		types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID,
@@ -29,9 +32,11 @@ func TestUsageChallengeAllowanceUnavailableRequiresVerifierOutcome(t *testing.T)
 	}
 }
 
+// Test flow:
+//  1. Open a challenge against a signed finish using each byte reason and invalid controls.
+//  2. Check valid openings preserve the charge and invalid openings leave the record unchanged.
 func TestApplyDiffUsageChallengeByteReasons(t *testing.T) {
 	for _, reason := range []types.UsageChallengeReason{
-		streamUnbound,
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES,
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES,
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED,
@@ -39,23 +44,23 @@ func TestApplyDiffUsageChallengeByteReasons(t *testing.T) {
 		types.UsageChallengeReason(999),
 	} {
 		t.Run(reason.String(), func(t *testing.T) {
-			d := usageVoteDriver(t, false)
-			id := startUsageChallengeInference(t, d, d.applyStore)
-			d.applyStore(usageChallengeFinish(t, d, id))
-			before, live := d.sm.Inference(id)
+			driver := usageVoteDriver(t, false)
+			id := startUsageChallengeInference(t, driver, driver.applyStore)
+			driver.applyStore(usageChallengeFinish(t, driver, id))
+			before, live := driver.sm.Inference(id)
 			require.True(t, live)
 			require.Equal(t, types.StatusFinished, before.Status)
-			err := d.apply(usageChallengeTx(id, reason))
-			if reason == 0 || reason == 999 {
+			err := driver.apply(usageChallengeTx(id, reason))
+			if reason == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED || reason == 999 {
 				require.ErrorIs(t, err, types.ErrInvalidTransition)
 				require.ErrorContains(t, err, "unknown usage challenge reason")
-				after, live := d.sm.Inference(id)
+				after, live := driver.sm.Inference(id)
 				require.True(t, live)
 				require.Equal(t, before, after)
 				return
 			}
 			require.NoError(t, err, "signed diff must open the dispute for reason %d", reason)
-			after, live := d.sm.Inference(id)
+			after, live := driver.sm.Inference(id)
 			require.True(t, live)
 			require.True(t, after.UsageChallenged)
 			require.Equal(t, reason, after.UsageChallengeReason)
@@ -65,6 +70,9 @@ func TestApplyDiffUsageChallengeByteReasons(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Apply each byte opening and submit a valid or violation vote from the assigned verifier.
+//  2. Check CPU closure or group admission followed by ML closure, preserving the original accounting.
 func TestUsageChallengeByteReasonsKeepCPUAndMLTransitions(t *testing.T) {
 	for _, reason := range []types.UsageChallengeReason{
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES,
@@ -72,38 +80,38 @@ func TestUsageChallengeByteReasonsKeepCPUAndMLTransitions(t *testing.T) {
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED,
 	} {
 		t.Run(reason.String(), func(t *testing.T) {
-			for _, tt := range []struct {
+			for _, testCase := range []struct {
 				name    string
 				outcome types.UsageChallengeOutcome
 			}{
 				{name: "assigned CPU valid", outcome: cpuValid},
 				{name: "assigned CPU violation then first ML vote", outcome: cpuViolation},
 			} {
-				t.Run(tt.name, func(t *testing.T) {
-					d := usageVoteDriver(t, false)
-					id := startUsageChallengeInference(t, d, d.applyStore)
-					d.applyStore(usageChallengeFinish(t, d, id))
-					d.applyStore(usageChallengeTx(id, reason))
-					before, rec, live := d.sm.SnapshotWithInference(id)
+				t.Run(testCase.name, func(t *testing.T) {
+					driver := usageVoteDriver(t, false)
+					id := startUsageChallengeInference(t, driver, driver.applyStore)
+					driver.applyStore(usageChallengeFinish(t, driver, id))
+					driver.applyStore(usageChallengeTx(id, reason))
+					before, rec, live := driver.sm.SnapshotWithInference(id)
 					require.True(t, live)
 					require.NotEmpty(t, rec.UsageChallengeQueue)
-					slot := usageVoteSlot(t, d, rec.UsageChallengeQueue[0])
-					vote := signedUsageVote(t, d, id, rec, slot, tt.outcome)
-					d.applyStore(usageVoteTx(id, vote))
-					after, checked, live := d.sm.SnapshotWithInference(id)
+					slot := usageVoteSlot(t, driver, rec.UsageChallengeQueue[0])
+					vote := signedUsageVote(t, driver, id, rec, slot, testCase.outcome)
+					driver.applyStore(usageVoteTx(id, vote))
+					after, checked, live := driver.sm.SnapshotWithInference(id)
 					require.True(t, live)
 					require.Equal(t, before.Balance, after.Balance)
 					require.Equal(t, before.HostStats, after.HostStats)
 					require.Equal(t, rec.ActualCost, checked.ActualCost)
 					require.Equal(t, types.StatusFinished, checked.Status)
-					if tt.outcome == cpuValid {
+					if testCase.outcome == cpuValid {
 						require.Equal(t, closedCPU, checked.UsageChallengeClosure)
 						return
 					}
 					require.Zero(t, checked.UsageChallengeClosure)
 					require.Equal(t, usageChallengeFloorTimeMs, checked.UsageChallengeGroupAdmittedAtMs)
-					d.applyStore(validationTx(t, d.hosts, "escrow-1", id, slot, true))
-					closed, live := d.sm.Inference(id)
+					driver.applyStore(validationTx(t, driver.hosts, "escrow-1", id, slot, true))
+					closed, live := driver.sm.Inference(id)
 					require.True(t, live)
 					require.Equal(t, closedML, closed.UsageChallengeClosure)
 				})

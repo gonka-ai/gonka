@@ -209,10 +209,7 @@ func (s *Session) deferMLUntilFinishLocked(pending, held []*types.DevshardTx) ([
 		if !waiting || stream.decision != UsageChallengeEligible {
 			continue
 		}
-		hashes := servedFinishHashes{
-			responseHash: finish.ResponseHash, servedHash: finish.ServedHash,
-			inputTokens: finish.InputTokens, outputTokens: finish.OutputTokens,
-		}
+		hashes := projectServedFinish(finish)
 		reason := s.servedUsageChallengeReasonLocked(finish.InferenceId, stream.facts, hashes, judgeServedBinding(stream.facts.Hashes, hashes)).Reason
 		if reason == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED || usageChallengeAwaitsPoC(reason, finish.OutputTokens) ||
 			len(s.sm.UsageChallengeTargets(finish.ExecutorSlot)) == 0 {

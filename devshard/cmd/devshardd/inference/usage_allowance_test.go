@@ -29,11 +29,14 @@ func (read usageAllowanceSourceFunc) GetUsageAllowance(ctx context.Context, epoc
 	return read(ctx, epochID, model)
 }
 
+// Test flow:
+//  1. Check identical claims with default and epoch-specific allowances.
+//  2. Repeat with the same model and epoch and check the verdict and single lookup key.
 func TestUsageChallengeUsesSnapshotAllowanceForRender(t *testing.T) {
 	const valid = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID
 	const violation = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION
 	answer := fmt.Sprintf(usageAllowanceTestAnswer, usageTestLogprobs(20))
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name                string
 		model               string
 		input, output       uint64
@@ -47,44 +50,45 @@ func TestUsageChallengeUsesSnapshotAllowanceForRender(t *testing.T) {
 		{name: "model absent from table", model: "org/new-model", output: 12,
 			allowance: types.UsageAllowance{ServiceTokens: 7}, tableOutcome: valid, chain: violation},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			req := faultReq(7)
-			req.Model, req.InputTokens, req.OutputTokens = tt.model, tt.input, tt.output
-			tableValidator, _ := usageCountValidator(t, usageAllowanceTestPrompt, answer, tt.model, 12, 2)
-			table, err := tableValidator.CheckUsageChallenge(t.Context(), req)
+		t.Run(testCase.name, func(t *testing.T) {
+			request := faultReq(7)
+			request.Model, request.InputTokens, request.OutputTokens = testCase.model, testCase.input, testCase.output
+			tableValidator, _ := usageCountValidator(t, usageAllowanceTestPrompt, answer, testCase.model, 12, 2)
+			table, err := tableValidator.CheckUsageChallenge(t.Context(), request)
 			require.NoError(t, err)
-			require.Equal(t, tt.tableOutcome, table.Outcome)
+			require.Equal(t, testCase.tableOutcome, table.Outcome)
 
-			validator, renders := usageCountValidator(t, usageAllowanceTestPrompt, answer, tt.model, 12, 2)
-			var reads int
+			validator, renders := usageCountValidator(t, usageAllowanceTestPrompt, answer, testCase.model, 12, 2)
+			var reads []thresholdCacheKey
 			validator.SetUsageAllowanceSource(usageAllowanceSourceFunc(func(_ context.Context, epochID uint64, model string) (types.UsageAllowance, error) {
-				reads++
-				require.Equal(t, req.EpochID, epochID)
-				require.Equal(t, req.Model, model)
-				return tt.allowance, nil
+				reads = append(reads, thresholdCacheKey{epochID: epochID, model: model})
+				return testCase.allowance, nil
 			}))
-			result, err := validator.CheckUsageChallenge(t.Context(), req)
+			result, err := validator.CheckUsageChallenge(t.Context(), request)
 			require.NoError(t, err)
-			require.Equal(t, tt.chain, result.Outcome)
-			if tt.chain == violation {
+			require.Equal(t, testCase.chain, result.Outcome)
+			if testCase.chain == violation {
 				require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_USAGE_INFLATED, result.Fault)
 			}
 			require.NotEmpty(t, renders)
 
-			req.InferenceID++
+			request.InferenceID++
 			for len(renders) > 0 {
 				<-renders
 			}
-			result, err = validator.CheckUsageChallenge(t.Context(), req)
+			result, err = validator.CheckUsageChallenge(t.Context(), request)
 			require.NoError(t, err)
-			require.Equal(t, tt.chain, result.Outcome)
-			require.Equal(t, 1, reads, "two disputes in an epoch must share a successful read")
+			require.Equal(t, testCase.chain, result.Outcome)
+			require.Equal(t, []thresholdCacheKey{{epochID: request.EpochID, model: request.Model}}, reads, "two disputes in an epoch must share a successful read")
 		})
 	}
 }
 
+// Test flow:
+//  1. Supply conclusive evidence or end the check during payload retrieval.
+//  2. Check the resulting fault or context error without querying the model.
 func TestUsageChallengeDoesNotReadAllowanceForEarlyVerdicts(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name, prompt, response string
 		model                  string
 		claim                  uint64
@@ -107,55 +111,58 @@ func TestUsageChallengeDoesNotReadAllowanceForEarlyVerdicts(t *testing.T) {
 				if end != nil {
 					window.finish(end)
 				}
-				return []byte(tt.prompt), []byte(tt.response), nil
+				return []byte(testCase.prompt), []byte(testCase.response), nil
 			}, nil, nil)
 			validator.SetUsageAllowanceSource(usageAllowanceSourceFunc(func(context.Context, uint64, string) (types.UsageAllowance, error) {
 				t.Error("early verdict must not read the chain")
 				return types.UsageAllowance{}, errors.New("unexpected read")
 			}))
-			req := faultReq(10)
-			req.Model, req.OutputTokens = usageCountTestModel, tt.claim
-			if tt.model != "" {
-				req.Model = tt.model
-				_, known := types.UsageAllowanceFor(req.Model)
+			request := faultReq(10)
+			request.Model, request.OutputTokens = usageCountTestModel, testCase.claim
+			if testCase.model != "" {
+				request.Model = testCase.model
+				_, known := types.UsageAllowanceFor(request.Model)
 				require.False(t, known, "model must have no built-in allowance")
 			}
-			result, err := validator.CheckUsageChallenge(window, req)
-			if end == context.Canceled || tt.fault == 0 {
+			result, err := validator.CheckUsageChallenge(window, request)
+			if end == context.Canceled || testCase.fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED {
 				require.ErrorIs(t, err, end)
 				require.Empty(t, result)
 				return
 			}
 			require.NoError(t, err)
 			require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, result.Outcome)
-			require.Equal(t, tt.fault, result.Fault)
+			require.Equal(t, testCase.fault, result.Fault)
 		}
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.fault != 0 {
+		t.Run(testCase.name, func(t *testing.T) {
+			if testCase.fault != types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED {
 				t.Run("live", func(t *testing.T) { check(t, nil) })
 			}
 			t.Run("deadline", func(t *testing.T) { check(t, context.DeadlineExceeded) })
-			t.Run("canceled", func(t *testing.T) { check(t, context.Canceled) })
+			if testCase.fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED {
+				t.Run("canceled", func(t *testing.T) { check(t, context.Canceled) })
+			}
 		})
 	}
 }
 
+// Test flow:
+//  1. Fail the first allowance lookup after a signed opening and optionally interrupt the initial payload fetch.
+//  2. Check the signed result at recovery or cutoff, payload reuse and caching of successful reads.
 func TestVerifyUsageChallengeRetriesAllowanceInTheSameRPC(t *testing.T) {
-	for _, name := range []string{"recovers before cutoff", "unavailable at cutoff", "executor gone after the first fetch", "payload fetch fails before the read"} {
+	for _, name := range []string{"recovers before cutoff", "unavailable at cutoff", "payload fetch fails before the read"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const epochID = 10
 				owner, verifier, executor := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
 				prompt := []byte(usageAllowanceTestPrompt)
 				answer := []byte(fmt.Sprintf(usageAllowanceTestAnswer, usageTestLogprobs(1)))
-				req := validateRequestFor(t, prompt, answer)
-				req.EscrowID, req.InferenceID, req.EpochID = "escrow-1", 1, epochID
-				req.Model, req.ExecutorAddress, req.OutputTokens = "org/new-model", executor.Address(), 1
+				request := validateRequestFor(t, prompt, answer)
+				request.EscrowID, request.InferenceID, request.EpochID = "escrow-1", 1, epochID
+				request.Model, request.ExecutorAddress, request.OutputTokens = "org/new-model", executor.Address(), 1
 				var fetches atomic.Int32
 				validator := newFaultTestValidator(11, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 					switch attempt := fetches.Add(1); {
-					case attempt > 1 && name == "executor gone after the first fetch":
-						return nil, nil, tagExecutorPayloadFault(errors.New("executor unavailable"))
 					case attempt == 1 && name == "payload fetch fails before the read":
 						return nil, nil, errors.New("chain query unavailable")
 					}
@@ -163,7 +170,7 @@ func TestVerifyUsageChallengeRetriesAllowanceInTheSameRPC(t *testing.T) {
 				}, nil, nil)
 				var reads atomic.Int32
 				validator.SetUsageAllowanceSource(usageAllowanceSourceFunc(func(_ context.Context, epoch uint64, model string) (types.UsageAllowance, error) {
-					if epoch != epochID || model != req.Model {
+					if epoch != epochID || model != request.Model {
 						t.Errorf("allowance lookup for epoch %d model %q", epoch, model)
 					}
 					if reads.Add(1) == 1 || name == "unavailable at cutoff" || name == "payload fetch fails before the read" {
@@ -172,9 +179,9 @@ func TestVerifyUsageChallengeRetriesAllowanceInTheSameRPC(t *testing.T) {
 					return types.UsageAllowance{}, nil
 				}))
 
-				sm, vote := checkFinishedUsage(t, req, validator, owner, verifier, executor,
+				machine, vote := checkFinishedUsage(t, request, validator, owner, verifier, executor,
 					types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND)
-				address, err := sm.VerifyUsageChallengeVote(req.InferenceID, vote)
+				address, err := machine.VerifyUsageChallengeVote(request.InferenceID, vote)
 				require.NoError(t, err)
 				require.Equal(t, verifier.Address(), address)
 				wantFetches := int32(1)
@@ -182,15 +189,12 @@ func TestVerifyUsageChallengeRetriesAllowanceInTheSameRPC(t *testing.T) {
 					wantFetches = 2
 				}
 				require.Equal(t, wantFetches, fetches.Load(), "a verified body serves every later attempt of the check")
-				if name == "recovers before cutoff" || name == "executor gone after the first fetch" {
+				if name == "recovers before cutoff" {
 					require.EqualValues(t, 2, reads.Load())
 					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, vote.Outcome)
 					require.Zero(t, vote.Reason)
-					if name == "executor gone after the first fetch" {
-						return
-					}
-					req.InferenceID++
-					_, next := checkFinishedUsage(t, req, validator, owner, verifier, executor,
+					request.InferenceID++
+					_, next := checkFinishedUsage(t, request, validator, owner, verifier, executor,
 						types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND)
 					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, next.Outcome)
 					require.EqualValues(t, 2, reads.Load(), "successful unknown-model answer must be cached")
@@ -205,6 +209,9 @@ func TestVerifyUsageChallengeRetriesAllowanceInTheSameRPC(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Look up models without allowances across two epochs, then repeat.
+//  2. Check each distinct key reached the source once.
 func TestUsageChallengeReadsAllowanceOncePerEpochAndModel(t *testing.T) {
 	answer := []byte(fmt.Sprintf(usageAllowanceTestAnswer, usageTestLogprobs(1)))
 	validator := newFaultTestValidator(42, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
@@ -219,15 +226,19 @@ func TestUsageChallengeReadsAllowanceOncePerEpochAndModel(t *testing.T) {
 	otherEpoch := thresholdCacheKey{epochID: 41, model: "org/new-model"}
 	otherModel := thresholdCacheKey{epochID: 42, model: "org/another-model"}
 	for _, key := range []thresholdCacheKey{first, otherEpoch, otherModel, first, otherEpoch, otherModel} {
-		req := faultReq(key.epochID)
-		req.Model, req.OutputTokens = key.model, 1
-		result, err := validator.CheckUsageChallenge(t.Context(), req)
+		request := faultReq(key.epochID)
+		request.Model, request.OutputTokens = key.model, 1
+		result, err := validator.CheckUsageChallenge(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, result.Outcome)
 	}
 	require.Equal(t, map[thresholdCacheKey]int{first: 1, otherEpoch: 1, otherModel: 1}, reads)
 }
 
+// Test flow:
+//  1. Block a lookup and start another check for the same key and checks for different keys.
+//  2. Cancel the first caller and let the shared lookup finish.
+//  3. Check independent lookups completed and the remaining waiter received a valid verdict.
 func TestUsageChallengeSharesConcurrentAllowanceReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const epochID, model = 42, "org/new-model"
@@ -254,19 +265,19 @@ func TestUsageChallengeSharesConcurrentAllowanceReads(t *testing.T) {
 			result devshardpkg.UsageChallengeResult
 			err    error
 		}
-		check := func(ctx context.Context, req devshardpkg.ValidateRequest, done chan<- checked) {
-			result, err := validator.CheckUsageChallenge(ctx, req)
+		check := func(ctx context.Context, request devshardpkg.ValidateRequest, done chan<- checked) {
+			result, err := validator.CheckUsageChallenge(ctx, request)
 			done <- checked{result, err}
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		first, second := make(chan checked, 1), make(chan checked, 1)
-		req := faultReq(epochID)
-		req.Model, req.OutputTokens, req.InferenceID = model, 1, 1
-		go check(ctx, req, first)
+		request := faultReq(epochID)
+		request.Model, request.OutputTokens, request.InferenceID = model, 1, 1
+		go check(ctx, request, first)
 		synctest.Wait()
-		req.InferenceID++
-		go check(t.Context(), req, second)
+		request.InferenceID++
+		go check(t.Context(), request, second)
 		synctest.Wait()
 		if got := reads.Load(); got != 1 {
 			t.Errorf("allowance reads while both checks are waiting = %d, want 1", got)
@@ -276,10 +287,10 @@ func TestUsageChallengeSharesConcurrentAllowanceReads(t *testing.T) {
 		}
 
 		for _, key := range []thresholdCacheKey{{epochID: epochID + 1, model: model}, {epochID: epochID, model: "org/another-model"}} {
-			req.InferenceID++
-			req.EpochID, req.Model = key.epochID, key.model
+			request.InferenceID++
+			request.EpochID, request.Model = key.epochID, key.model
 			done := make(chan checked, 1)
-			go check(t.Context(), req, done)
+			go check(t.Context(), request, done)
 			synctest.Wait()
 			select {
 			case got := <-done:

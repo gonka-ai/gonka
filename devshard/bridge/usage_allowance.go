@@ -14,8 +14,7 @@ type epochGroupQuerier interface {
 	EpochGroupData(context.Context, *inferencetypes.QueryGetEpochGroupDataRequest, ...grpc.CallOption) (*inferencetypes.QueryGetEpochGroupDataResponse, error)
 }
 
-// QueryUsageAllowance prefers the epoch's on-chain allowance over the built-in table. It returns
-// the zero value when neither has the model, and an error when the chain does not say.
+// QueryUsageAllowance prefers the epoch snapshot over built-in defaults, returns zero for unknown models and propagates query errors.
 func QueryUsageAllowance(ctx context.Context, query epochGroupQuerier, epochID uint64, modelID string) (types.UsageAllowance, error) {
 	snapshot, err := QueryModelSnapshot(ctx, query, epochID, modelID)
 	if err != nil {

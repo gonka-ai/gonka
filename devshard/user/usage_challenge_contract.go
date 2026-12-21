@@ -11,7 +11,6 @@ import (
 // ServedStreamFacts describes the attempt's stream independently of host scoring.
 type ServedStreamFacts struct {
 	Hashes              [][sha256.Size]byte
-	Text                ServedText
 	Empty               bool
 	TokensBurned        bool
 	ProvesExecutorError bool
@@ -25,17 +24,6 @@ type UsageChallengeComparison struct {
 	Reason        types.UsageChallengeReason
 	ClaimedTokens uint64
 	TokenBound    uint64
-}
-
-// ServedText is the local byte measurement of choice zero in one attempt.
-type ServedText struct {
-	// Measured indicates the attempt used a byte-counting classifier.
-	Measured bool
-	// Unmeasured indicates some of the data needed for a complete count was lost.
-	Unmeasured bool
-	Bytes      uint64
-	ToolCalls  uint64
-	Arguments  uint64
 }
 
 // UsageChallengePoCCheck identifies the participant and the interval of the empty attempt.

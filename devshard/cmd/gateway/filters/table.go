@@ -4,6 +4,8 @@ import (
 	"sort"
 
 	"common/completionapi"
+
+	"devshard/types"
 )
 
 type Stage int
@@ -108,7 +110,7 @@ var (
 			{Stage: StagePostLimits, Apply: clampFloat(penaltyMin, penaltyMax)},
 			{Stage: StagePostLimits, Apply: forceZeroPenalty()},
 		}},
-		{Name: "logit_bias", Rules: []StagedRule{
+		{Name: types.LogitBiasField, Rules: []StagedRule{
 			{Stage: StagePostLimits, Apply: requireTokenIDKeys()},
 			{Stage: StagePostLimits, Apply: rejectNonEmptyLogitBias()},
 		}},
@@ -135,7 +137,7 @@ var (
 			{Stage: StagePreValidation, Apply: validListLength(stopMaxEntries, stopMaxEntryLen)},
 		}},
 		{Name: "stop_token_ids"},
-		{Name: "bad_words", Rules: []StagedRule{
+		{Name: types.BadWordsField, Rules: []StagedRule{
 			{Stage: StagePreValidation, Apply: requireStringElements()},
 			{Stage: StagePreValidation, Apply: dropBlankStringListElements()},
 			{Stage: StagePreValidation, Apply: validListLength(badWordsMaxEntries, badWordsMaxEntryLen)},

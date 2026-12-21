@@ -64,18 +64,28 @@ func missRejectCauseLabel(cause string) string {
 }
 
 const (
-	challengeStreamUnbound        challengeLabel = "stream_unbound"
-	challengeEmptyStream          challengeLabel = "empty_stream"
-	challengeValid                challengeLabel = "valid"
-	challengeViolation            challengeLabel = "violation"
-	challengeInconclusiveVerifier challengeLabel = "inconclusive_verifier"
-	challengeInconclusiveRecord   challengeLabel = "inconclusive_record"
-	challengeVerifierFetch        challengeLabel = "verifier_fetch"
-	challengeFetchBlameDisabled   challengeLabel = "fetch_blame_disabled"
-	challengePayloadExpired       challengeLabel = "payload_expired"
-	challengeTerminalError        challengeLabel = "terminal_error"
-	challengeAbsent               challengeLabel = ""
-	challengeOther                challengeLabel = "other"
+	challengeStreamUnbound         challengeLabel = "stream_unbound"
+	challengeEmptyStream           challengeLabel = "empty_stream"
+	challengeValid                 challengeLabel = "valid"
+	challengeViolation             challengeLabel = "violation"
+	challengeInconclusiveVerifier  challengeLabel = "inconclusive_verifier"
+	challengeInconclusiveRecord    challengeLabel = "inconclusive_record"
+	challengeVerifierFetch         challengeLabel = "verifier_fetch"
+	challengeFetchBlameDisabled    challengeLabel = "fetch_blame_disabled"
+	challengePayloadExpired        challengeLabel = "payload_expired"
+	challengeTerminalError         challengeLabel = "terminal_error"
+	challengeOutputAboveBytes      challengeLabel = "output_above_bytes"
+	challengeInputAboveBytes       challengeLabel = "input_above_bytes"
+	challengeUnmeasured            challengeLabel = "unmeasured"
+	challengeNoRender              challengeLabel = "no_render"
+	challengeRenderBusy            challengeLabel = "render_busy"
+	challengeRenderUnavailable     challengeLabel = "render_unavailable"
+	challengeRenderAmbiguous       challengeLabel = "render_ambiguous"
+	challengeRenderFailed          challengeLabel = "render_failed"
+	challengeTruncatedToolArgument challengeLabel = "truncated_tool_argument"
+	challengeAllowanceUnavailable  challengeLabel = "allowance_unavailable"
+	challengeAbsent                challengeLabel = ""
+	challengeOther                 challengeLabel = "other"
 )
 
 type challengeLabel string
@@ -88,11 +98,11 @@ func UsageChallengeReasonLabel(reason types.UsageChallengeReason) challengeLabel
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
 		return challengeEmptyStream
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES:
-		return "output_above_bytes"
+		return challengeOutputAboveBytes
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES:
-		return "input_above_bytes"
+		return challengeInputAboveBytes
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED:
-		return "unmeasured"
+		return challengeUnmeasured
 	default:
 		return labelUnknown
 	}
@@ -128,19 +138,19 @@ func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR:
 		return challengeTerminalError
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER:
-		return "no_render"
+		return challengeNoRender
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY:
-		return "render_busy"
+		return challengeRenderBusy
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE:
-		return "render_unavailable"
+		return challengeRenderUnavailable
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS:
-		return "render_ambiguous"
+		return challengeRenderAmbiguous
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED:
-		return "render_failed"
+		return challengeRenderFailed
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT:
-		return "truncated_tool_argument"
+		return challengeTruncatedToolArgument
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE:
-		return "allowance_unavailable"
+		return challengeAllowanceUnavailable
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
 		return challengeAbsent
 	default:

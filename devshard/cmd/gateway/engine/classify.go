@@ -175,6 +175,13 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				scan.UsagePromptTokens = prompt
 			}
 			counts := class.Kind == sseclass.Content || class.Kind == sseclass.Finish
+			converted := false
+			for _, choice := range decodedEvent.Choices {
+				if choice.Message != nil {
+					converted = filters.ConvertsCompletion(payload)
+					break
+				}
+			}
 			for _, choice := range decodedEvent.Choices {
 				finishReason := finishReasonString(choice.FinishReason)
 				if finishReason != "" {
@@ -183,16 +190,15 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				index, err := choice.index()
 				scan.Unmeasured = scan.Unmeasured || err != nil || index < primaryChoiceIndex
 				primary := err == nil && index == primaryChoiceIndex
-				// The client is sent a message in place of the delta beside it, unless the message is empty; see filters/README.md, "A complete reply on a streaming request is rewritten into chunks".
-				message, served := renderedParts{}, choice.Delta
+				var message renderedParts
 				if choice.Message != nil {
 					message = *choice.Message
-					if _, rendered := message.source(messageLabels); rendered {
-						served = message
-					}
 				}
 				if primary {
-					scan.Unmeasured = scan.Unmeasured || !toolCallsReadable(choice.Delta.ToolCalls) || !toolCallsReadable(message.ToolCalls)
+					served := choice.Delta
+					if converted {
+						served = message
+					}
 					scan.recordServedParts(served)
 				}
 				if counts {

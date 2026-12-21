@@ -2,6 +2,11 @@ package filters
 
 import "devshard/cmd/gateway/internal/tokensource"
 
+const (
+	tokenBanMessage  = "banning tokens is not supported by the Gonka network because bans can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-token-bans)"
+	logitBiasMessage = "biasing tokens is not supported by the Gonka network because a bias can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-logit-bias)"
+)
+
 // The response fields the shape limits read before a payload is decoded. See README.md, "Response shape limits".
 const (
 	choicesField = "choices"

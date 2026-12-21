@@ -138,7 +138,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | `GATEWAY_MAX_CONSECUTIVE_BURNS` | 2 | nonces one escrow may burn in a row before the next one is sent over a full congestion window; `0` never forces a send ([`routing.md`](routing.md), "The forced send") |
 | `GATEWAY_MAX_BURNS_PER_REQUEST` | 16 | nonces one request may burn across all its attempts; an escrow whose walk to a usable host costs more burns than the request has left is not picked, and past it the next binding burns nothing and sends nothing; the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
 | `GATEWAY_DISPATCH_QUEUE_DEPTH` | 1 024 | waiters one escrow's dispatcher holds; past it an unpinned request walks to the next escrow, and when every escrow of the model is full it is refused busy (503); 1 to 65 536, read when an escrow's dispatcher starts |
-| `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)) |
+| `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)). When disabled for a non-streaming client, the gateway skips both the output byte bound and the positive `MaxTokens` cap in its [Finish comparison](../../../docs/inference-lifecycle.md#gateway-byte-bounds). The input check is independent of streaming. |
 | `GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE` | unset | forces the hosts' logprobs optimization on or off for every inference; unset leaves each host on its own default (`DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED`, on). The admin override `logprobs_optimization` takes precedence, and removing it falls back to this value |
 | `GATEWAY_REQUESTS_RETENTION_HOURS` / `GATEWAY_REQUESTS_RETENTION_MAX_ROWS` | 168 / 1 000 000 | how long and how many request records are kept; neither may be zero |
 | `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files ([`api/README.md`](../api/README.md), "Request capture") |
@@ -242,7 +242,7 @@ To pin a model to exact values across releases, PUT every knob that matters to y
 
 The chain names a new version with a new model id. Every setting is keyed by the exact id — filter settings, built-in bindings, `models` — so nothing carries over: the new id runs the `default` preset and is admin-only until it is configured. Configure it with one PUT that names the preset of the version it replaces, and give it its own block under `models` in `/v1/admin/settings`.
 
-The gateway pins the escrow epoch's model allowance when it opens a routing session. It skips the lookup for temporary settlement sessions. See [Token allowances for a new model](../../../docs/upgrade.md#token-allowances-for-a-new-model).
+The gateway pins the escrow epoch's model allowance when it opens a routing session on v7 or later. It skips the lookup for earlier versions and temporary settlement sessions. See [Token allowances for a new model](../../../docs/upgrade.md#token-allowances-for-a-new-model).
 
 ## Where to change what
 

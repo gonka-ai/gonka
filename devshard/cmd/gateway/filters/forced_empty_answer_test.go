@@ -2,6 +2,7 @@ package filters
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"testing"
 )
@@ -21,7 +22,7 @@ func TestARequestThatForcesAnEmptyAnswerRejectsLogitBias(t *testing.T) {
 				StopTokenVocabulary: fixedVocabulary(testVocabularySize),
 			}
 			biased := prefix + `"logit_bias":{"2":100},` + forcedEndOfSequenceFields + `}`
-			if _, err := NormalizeRequest([]byte(biased), options); ErrorStatus(err, 200) != 400 {
+			if _, err := NormalizeRequest([]byte(biased), options); ErrorStatus(err, http.StatusOK) != http.StatusBadRequest {
 				t.Fatalf("NormalizeRequest() error = %v, want 400 for logit_bias", err)
 			}
 			body := prefix + forcedEndOfSequenceFields + `}`

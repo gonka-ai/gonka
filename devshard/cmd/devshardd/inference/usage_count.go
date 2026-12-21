@@ -13,6 +13,15 @@ import (
 	"devshard/types"
 )
 
+const (
+	maxIncompleteUTF8Bytes = utf8.UTFMax - 1
+	outputTokenMultiplier  = 2
+	withheldToolCalls      = 1
+	shortUnicodeEscapeTail = 5
+	longUnicodeEscapeTail  = 9
+	hexEscapeTail          = 3
+)
+
 type usageAnswer struct {
 	content       string
 	reasoning     string
@@ -32,8 +41,6 @@ type usageAnswerParts struct {
 	callByIndex        map[int]*usageCall
 }
 
-// summarizeUsageAnswer uses the choices already decoded by the validation payload reader.
-// Delta fields contribute only to streamed answers, and message fields only to JSON answers.
 func summarizeUsageAnswer(body completionapi.CompletionResponse) (usageAnswer, error) {
 	var answer usageAnswer
 	var parts usageAnswerParts
@@ -49,25 +56,12 @@ func summarizeUsageAnswer(body completionapi.CompletionResponse) (usageAnswer, e
 				answer.finish = choice.FinishReason
 			}
 
-			var content string
-			var reasoning, reasoningContent, calls json.RawMessage
-			switch {
-			case streamed && choice.Delta != nil:
-				delta := choice.Delta
-				if delta.Content != nil {
-					content = *delta.Content
-				}
-				reasoning, reasoningContent, calls = delta.Reasoning, delta.ReasoningContent, delta.ToolCalls
-			case !streamed && choice.Message != nil:
-				message := choice.Message
-				content = message.Content
-				reasoning, reasoningContent, calls = message.Reasoning, message.ReasoningContent, message.ToolCalls
-			}
-			textBytes, err := parts.add(&answer, content, reasoning, reasoningContent, calls)
+			part, err := decodeUsageChoice(choice, streamed)
+			textBytes := parts.add(&answer, part)
 			if err != nil && reconstructionErr == nil {
 				reconstructionErr = err
 			}
-			if choice.Logprobs.Content != nil && textBytes > 0 {
+			if textBytes > 0 {
 				answer.trailingEmpty = 0
 			} else {
 				answer.trailingEmpty += positions
@@ -87,41 +81,12 @@ func summarizeUsageAnswer(body completionapi.CompletionResponse) (usageAnswer, e
 	return answer, reconstructionErr
 }
 
-func (p *usageAnswerParts) add(answer *usageAnswer, content string, reasoning, reasoningContent, calls json.RawMessage) (int, error) {
-	p.content.WriteString(content)
-	var thought string
-	if len(reasoning) != 0 {
-		if err := json.Unmarshal(reasoning, &thought); err != nil {
-			return 0, fmt.Errorf("decode answer reasoning: %w", err)
-		}
-	}
-	if thought == "" && len(reasoningContent) != 0 {
-		if err := json.Unmarshal(reasoningContent, &thought); err != nil {
-			return 0, fmt.Errorf("decode answer reasoning content: %w", err)
-		}
-	}
-	p.reasoning.WriteString(thought)
-	textBytes := len(content) + len(thought)
-	if len(calls) == 0 {
-		return textBytes, nil
-	}
-
-	var fragments []struct {
-		Index    *int   `json:"index"`
-		ID       string `json:"id"`
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	}
-	if err := json.Unmarshal(calls, &fragments); err != nil {
-		return 0, fmt.Errorf("decode answer tool calls: %w", err)
-	}
-	for i, fragment := range fragments {
-		index := i
-		if fragment.Index != nil {
-			index = *fragment.Index
-		}
+func (p *usageAnswerParts) add(answer *usageAnswer, part usageAnswerPart) int {
+	p.content.WriteString(part.content)
+	p.reasoning.WriteString(part.reasoning)
+	textBytes := len(part.content) + len(part.reasoning)
+	for i, fragment := range part.calls {
+		index := fragment.indexOrPosition(i)
 		if p.callByIndex == nil {
 			p.callByIndex = make(map[int]*usageCall)
 		}
@@ -135,30 +100,30 @@ func (p *usageAnswerParts) add(answer *usageAnswer, content string, reasoning, r
 			call.id = fragment.ID
 		}
 		call.name.WriteString(fragment.Function.Name)
-		call.arguments.WriteString(fragment.Function.Arguments)
+		call.arguments.WriteString(string(fragment.Function.Arguments))
 		textBytes += len(fragment.Function.Name) + len(fragment.Function.Arguments)
 	}
-	return textBytes, nil
+	return textBytes
 }
 
-func (a usageAnswer) excludedPositions() uint64 {
+func (a usageAnswer) countExcludedPositions() uint64 {
 	// A length cut can leave up to three bytes of an unfinished UTF-8 character.
-	if a.finish == "length" {
-		return min(a.trailingEmpty, 3)
+	if a.finish == usageLengthFinish {
+		return min(a.trailingEmpty, maxIncompleteUTF8Bytes)
 	}
 	return 0
 }
 
-func (a usageAnswer) brokenEarlierCall() bool {
+func (a usageAnswer) hasIncompleteEarlierCall() bool {
 	for i := 0; i+1 < len(a.calls); i++ {
-		if !wholeUsageArguments(a.calls[i].arguments.String()) {
+		if !areUsageArgumentsComplete(a.calls[i].arguments.String()) {
 			return true
 		}
 	}
 	return false
 }
 
-func wholeUsageArguments(arguments string) bool {
+func areUsageArgumentsComplete(arguments string) bool {
 	var object map[string]json.RawMessage
 	return json.Unmarshal([]byte(arguments), &object) == nil && object != nil
 }
@@ -171,17 +136,18 @@ type usageRenderPlan struct {
 	toolCalls, heldName         uint64
 }
 
-func (p usageRenderPlan) outputLimit(rendered uint64) uint64 {
-	return p.minTokens + 2*rendered + p.allowance.ServiceTokens + p.stopBytes + p.toolCalls*p.allowance.ToolCallHeader + p.heldName
+func (p usageRenderPlan) calculateOutputLimit(rendered uint64) uint64 {
+	return p.minTokens + outputTokenMultiplier*rendered + p.allowance.ServiceTokens + p.stopBytes + p.toolCalls*p.allowance.ToolCallHeader + p.heldName
 }
 
-func (p usageRenderPlan) inputLimit(rendered uint64) uint64 {
+func (p usageRenderPlan) calculateInputLimit(rendered uint64) uint64 {
 	return rendered + p.allowance.InputSpread
 }
 
 func prepareUsageRender(prompt []byte, answer usageAnswer, allowance types.UsageAllowance) (usageRenderPlan, error) {
+	// See devshard/docs/inference-lifecycle.md.
 	var body map[string]any
-	if json.Unmarshal(prepareExecutionPrompt(prompt), &body) != nil || body == nil {
+	if json.Unmarshal(prompt, &body) != nil || body == nil {
 		return usageRenderPlan{}, nil
 	}
 	if !allowance.Known() {
@@ -189,17 +155,17 @@ func prepareUsageRender(prompt []byte, answer usageAnswer, allowance types.Usage
 	}
 	plan := usageRenderPlan{allowance: allowance, toolCalls: uint64(len(answer.calls))}
 	constrained := completionapi.GrammarConstrained(body)
-	tools, _ := body["tools"].([]any)
+	tools, _ := body[usageToolsField].([]any)
 	if len(answer.calls) == 0 && len(tools) > 0 {
 		// A parser serves nothing of a call until its name is complete, so a cut there hides the markup and the name.
-		plan.toolCalls, plan.heldName = 1, longestToolName(tools)
+		plan.toolCalls, plan.heldName = withheldToolCalls, measureLongestToolName(tools)
 	}
 	repairAt := 0
 	if len(answer.calls) > 0 {
 		last := answer.calls[len(answer.calls)-1]
 		arguments := last.arguments.String()
-		if !wholeUsageArguments(arguments) {
-			name, keyEnd, found := openUsageArgument(arguments)
+		if !areUsageArgumentsComplete(arguments) {
+			name, keyEnd, found := findOpenUsageArgument(arguments)
 			if found && isUsageStringArgument(tools, last.name.String(), name) {
 				repairAt = keyEnd
 			} else {
@@ -209,23 +175,23 @@ func prepareUsageRender(prompt []byte, answer usageAnswer, allowance types.Usage
 		}
 	}
 	if answer.reasoning != "" && allowance.ThinkingKwarg != "" {
-		nameUsageThinking(body, allowance.ThinkingKwarg)
+		setMissingThinkingOption(body, allowance.ThinkingKwarg)
 	}
 	if minTokens := completionapi.MinTokensOf(body); minTokens > 0 {
 		plan.minTokens = uint64(minTokens)
 	}
 	plan.stopBytes = completionapi.LongestStopBytes(body)
 
-	for _, field := range []string{"stream", "stream_options", "max_tokens", "max_completion_tokens", "min_tokens", "logprobs_mode"} {
+	for _, field := range []string{usageStreamField, usageStreamOptionsField, usageMaxTokensField, usageMaxCompletionTokensField, usageMinTokensField, usageLogprobsModeField} {
 		delete(body, field)
 	}
-	messages, _ := body["messages"].([]any)
+	messages, _ := body[usageMessagesField].([]any)
 	if completionapi.PromptIsText(body) {
 		promptBody := body
 		if allowance.ThinkingKwarg != "" {
 			// The history may hold reasoning that a build in chat mode drops, whether or not the answer has any.
 			promptBody = maps.Clone(body)
-			nameUsageThinking(promptBody, allowance.ThinkingKwarg)
+			setMissingThinkingOption(promptBody, allowance.ThinkingKwarg)
 		}
 		var err error
 		plan.prompt, err = json.Marshal(promptBody)
@@ -241,10 +207,10 @@ func prepareUsageRender(prompt []byte, answer usageAnswer, allowance types.Usage
 		plan.cutToolArgument = true
 		return plan, nil
 	}
-	body["add_generation_prompt"] = false
-	delete(body, "continue_final_message")
-	withAssistant := append(append([]any(nil), messages...), map[string]any{"role": "assistant", "content": ""})
-	body["messages"] = withAssistant
+	body[usageAddGenerationPromptField] = false
+	delete(body, usageContinueFinalMessageField)
+	withAssistant := append(append([]any(nil), messages...), map[string]any{usageRoleField: usageAssistantRole, usageContentField: ""})
+	body[usageMessagesField] = withAssistant
 	plan.emptyTurn, err = json.Marshal(body)
 	if err != nil {
 		return plan, fmt.Errorf("encode empty render turn: %w", err)
@@ -257,28 +223,28 @@ func prepareUsageRender(prompt []byte, answer usageAnswer, allowance types.Usage
 	return plan, nil
 }
 
-func nameUsageThinking(body map[string]any, name string) {
-	kwargs, isObject := body["chat_template_kwargs"].(map[string]any)
-	if body["chat_template_kwargs"] != nil && !isObject {
+func setMissingThinkingOption(body map[string]any, name string) {
+	options, isObject := body[usageChatTemplateKwargsField].(map[string]any)
+	if body[usageChatTemplateKwargsField] != nil && !isObject {
 		return
 	}
-	if _, named := kwargs[name]; named {
+	if _, named := options[name]; named {
 		return
 	}
 	named := map[string]any{name: true}
-	maps.Copy(named, kwargs)
-	body["chat_template_kwargs"] = named
+	maps.Copy(named, options)
+	body[usageChatTemplateKwargsField] = named
 }
 
-func usageObject(value any) map[string]any {
+func asUsageObject(value any) map[string]any {
 	object, _ := value.(map[string]any)
 	return object
 }
 
 func (a usageAnswer) renderTurn(repairAt int) (map[string]any, error) {
-	turn := map[string]any{"role": "assistant", "content": a.content}
+	turn := map[string]any{usageRoleField: usageAssistantRole, usageContentField: a.content}
 	if a.reasoning != "" {
-		turn["reasoning"] = a.reasoning
+		turn[usageReasoningField] = a.reasoning
 	}
 	if len(a.calls) == 0 {
 		return turn, nil
@@ -287,7 +253,7 @@ func (a usageAnswer) renderTurn(repairAt int) (map[string]any, error) {
 	for i, call := range a.calls {
 		id := call.id
 		if id == "" {
-			id = "call_" + strconv.Itoa(i)
+			id = usageCallIDPrefix + strconv.Itoa(i)
 		}
 		arguments := call.arguments.String()
 		if repairAt > 0 && i == len(a.calls)-1 {
@@ -298,22 +264,21 @@ func (a usageAnswer) renderTurn(repairAt int) (map[string]any, error) {
 			}
 		}
 		calls = append(calls, map[string]any{
-			"id": id, "type": "function",
-			"function": map[string]any{"name": call.name.String(), "arguments": arguments},
+			usageIDField: id, usageTypeField: usageFunctionField,
+			usageFunctionField: map[string]any{usageNameField: call.name.String(), usageArgumentsField: arguments},
 		})
 	}
-	turn["tool_calls"] = calls
+	turn[usageToolCallsField] = calls
 	return turn, nil
 }
 
-// openUsageArgument finds the top-level key at the cut and where it ends.
-func openUsageArgument(arguments string) (string, int, bool) {
-	dec := json.NewDecoder(strings.NewReader(arguments))
-	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+func findOpenUsageArgument(arguments string) (string, int, bool) {
+	decoder := json.NewDecoder(strings.NewReader(arguments))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return "", 0, false
 	}
 	for {
-		token, err := dec.Token()
+		token, err := decoder.Token()
 		if err != nil {
 			return "", 0, false
 		}
@@ -321,18 +286,18 @@ func openUsageArgument(arguments string) (string, int, bool) {
 		if !isKey {
 			return "", 0, false
 		}
-		keyEnd := int(dec.InputOffset())
+		keyEnd := int(decoder.InputOffset())
 		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
+		if err := decoder.Decode(&value); err != nil {
 			return name, keyEnd, true
 		}
 	}
 }
 
-func longestToolName(tools []any) uint64 {
+func measureLongestToolName(tools []any) uint64 {
 	longest := 0
 	for _, tool := range tools {
-		name, _ := usageObject(usageObject(tool)["function"])["name"].(string)
+		name, _ := asUsageObject(asUsageObject(tool)[usageFunctionField])[usageNameField].(string)
 		longest = max(longest, len(name))
 	}
 	return uint64(longest)
@@ -341,24 +306,24 @@ func longestToolName(tools []any) uint64 {
 func isUsageStringArgument(tools []any, functionName, argument string) bool {
 	var argumentType any
 	for _, tool := range tools {
-		function := usageObject(usageObject(tool)["function"])
-		if function["name"] != functionName {
+		function := asUsageObject(asUsageObject(tool)[usageFunctionField])
+		if function[usageNameField] != functionName {
 			continue
 		}
-		parameters := usageObject(function["parameters"])
-		properties := usageObject(parameters["properties"])
-		argumentType = usageObject(properties[argument])["type"]
+		parameters := asUsageObject(function[usageParametersField])
+		properties := asUsageObject(parameters[usagePropertiesField])
+		argumentType = asUsageObject(properties[argument])[usageTypeField]
 	}
 	switch typed := argumentType.(type) {
 	case string:
-		return typed == "string"
+		return typed == usageStringType
 	case []any:
 		found := false
 		for _, entry := range typed {
 			switch entry {
-			case "string":
+			case usageStringType:
 				found = true
-			case "null":
+			case usageNullType:
 			default:
 				return false
 			}
@@ -368,10 +333,6 @@ func isUsageStringArgument(tools []any, functionName, argument string) bool {
 	return false
 }
 
-// repairUsageStringArguments applies partial_json_parser's open-string completion:
-// discard an unfinished escape and close the string and its enclosing object.
-// Trailing whitespace inside the string is kept. Completed fields retain their
-// original spelling and order; vLLM parses arguments before applying its template.
 func repairUsageStringArguments(arguments string, keyEnd int) (string, error) {
 	// Only JSON whitespace and the colon may separate the key from the unfinished value.
 	tail := strings.TrimLeft(arguments[keyEnd:], " \t\r\n")
@@ -396,12 +357,11 @@ func repairUsageStringArguments(arguments string, keyEnd int) (string, error) {
 			i++
 		}
 	}
-	// The partial parser drops incomplete escape tails in this order;
-	// complete but invalid escapes are rejected by the JSON parser below.
+	// Drop unfinished escapes in parser order and let JSON validation reject complete invalid escapes.
 	for _, escape := range []struct {
 		prefix string
 		width  int
-	}{{`\u`, 5}, {`\U`, 9}, {`\x`, 3}} {
+	}{{`\u`, shortUnicodeEscapeTail}, {`\U`, longUnicodeEscapeTail}, {`\x`, hexEscapeTail}} {
 		from := end
 		for n := 0; n < escape.width && from > start; n++ {
 			_, size := utf8.DecodeLastRuneInString(arguments[:from])

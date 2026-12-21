@@ -2,17 +2,30 @@ package engine
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 
 	json "github.com/goccy/go-json"
 
+	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/internal/strictjson"
 	"devshard/user"
 )
 
-func classifierServedText(classifier streamClassifier) user.ServedText {
-	if measured, ok := classifier.(interface{ servedText() user.ServedText }); ok {
-		return measured.servedText()
-	}
-	return user.ServedText{}
+const argumentObjectDepth = 1
+
+// ServedStreamFacts pairs session evidence with the text delivered by the gateway.
+type ServedStreamFacts struct {
+	user.ServedStreamFacts
+	Text ServedText
+}
+
+// ServedText is the local byte measurement of choice zero in one attempt.
+type ServedText struct {
+	Measured   bool
+	Unmeasured bool
+	Bytes      uint64
+	ToolCalls  uint64
+	Arguments  uint64
 }
 
 type streamedToolCall struct {
@@ -29,6 +42,17 @@ type toolCallFragment struct {
 	arguments string
 }
 
+type toolCallScan struct {
+	named     bool
+	arguments argumentScan
+}
+
+type argumentScan struct {
+	depth    int
+	inString bool
+	escaped  bool
+}
+
 func (s *chunkScan) recordServedParts(parts renderedParts) {
 	s.servedBytes += uint64(len(parts.Content))
 	if parts.Reasoning != "" {
@@ -36,15 +60,29 @@ func (s *chunkScan) recordServedParts(parts renderedParts) {
 	} else {
 		s.servedBytes += uint64(len(parts.ReasoningContent))
 	}
-	if !jsonArrayHasElements(parts.ToolCalls) {
-		return
-	}
-	var calls []streamedToolCall
-	if err := json.Unmarshal(parts.ToolCalls, &calls); err != nil {
+	s.scanToolCalls(parts.ToolCalls)
+}
+
+func (s *chunkScan) scanToolCalls(rawCalls json.RawMessage) {
+	if !toolCallsReadable(rawCalls) {
 		s.Unmeasured = true
 		return
 	}
-	for position, call := range calls {
+	if !jsonArrayHasElements(rawCalls) {
+		return
+	}
+	decoder := stdjson.NewDecoder(bytes.NewReader(rawCalls))
+	if _, err := decoder.Token(); err != nil {
+		s.Unmeasured = true
+		return
+	}
+	var encoded stdjson.RawMessage
+	for position := 0; decoder.More(); position++ {
+		var call streamedToolCall
+		if decoder.Decode(&encoded) != nil || strictjson.Unmarshal(encoded, &call) != nil {
+			s.Unmeasured = true
+			return
+		}
 		index := position
 		if call.Index != nil {
 			index = *call.Index
@@ -56,9 +94,9 @@ func (s *chunkScan) recordServedParts(parts renderedParts) {
 		var arguments string
 		raw := call.Function.Arguments
 		if len(raw) > 0 {
-			if json.Unmarshal(raw, &arguments) == nil {
+			if strictjson.Unmarshal(raw, &arguments) == nil {
 				s.servedBytes += uint64(len(arguments))
-			} else if !bytes.Equal(raw, []byte("null")) {
+			} else if !bytes.Equal(raw, []byte(jsonNullMarker)) {
 				s.servedBytes += uint64(len(raw))
 			}
 		}
@@ -68,56 +106,67 @@ func (s *chunkScan) recordServedParts(parts renderedParts) {
 	}
 }
 
-// maxMeasuredToolCalls bounds how many calls one attempt can track independently.
-const maxMeasuredToolCalls = 1024
-
-type toolCallScan struct {
-	named     bool
-	arguments argumentScan
-}
-
-func (c *sseClassifier) recordToolFragments(fragments []toolCallFragment) {
-	for _, fragment := range fragments {
-		call, exists := c.toolCalls[fragment.index]
-		if !exists && len(c.toolCalls) >= maxMeasuredToolCalls {
-			c.measurement.Unmeasured = true
-			continue
-		}
-		if c.toolCalls == nil {
-			c.toolCalls = make(map[int]toolCallScan)
-		}
-		if fragment.named && !call.named {
-			call.named = true
-			c.measurement.ToolCalls++
-		}
-		c.measurement.Arguments += call.arguments.feed(fragment.arguments)
-		c.toolCalls[fragment.index] = call
+func (c *sseClassifier) recordScan(scan chunkScan) {
+	c.measurement.Bytes += scan.servedBytes
+	for _, fragment := range scan.toolFragments {
+		c.recordToolFragment(fragment.index, fragment.named, fragment.arguments)
 	}
 }
 
-// argumentScan follows one call's streamed arguments far enough to count its top-level keys:
-// a colon outside strings at depth one.
-type argumentScan struct {
-	depth    int
-	inString bool
-	escaped  bool
+func measureFoldedText(body []byte, stream ServedText) ServedText {
+	if len(body) == 0 {
+		return stream
+	}
+	event, decoded := decodeEvent(body)
+	if !decoded {
+		stream.Unmeasured = true
+		return stream
+	}
+	var scan chunkScan
+	for _, choice := range event.Choices {
+		if index, err := choice.index(); err == nil && index == primaryChoiceIndex && choice.Message != nil {
+			scan.recordServedParts(*choice.Message)
+		}
+	}
+	var folded sseClassifier
+	folded.recordScan(scan)
+	text := folded.measureServedText()
+	text.Unmeasured = text.Unmeasured || scan.Unmeasured || stream.Unmeasured
+	return text
+}
+
+func (c *sseClassifier) recordToolFragment(index int, named bool, arguments string) {
+	call, exists := c.toolCalls[index]
+	if !exists && len(c.toolCalls) >= filters.MaxIndexedElements {
+		c.measurement.Unmeasured = true
+		return
+	}
+	if c.toolCalls == nil {
+		c.toolCalls = make(map[int]toolCallScan)
+	}
+	if named && !call.named {
+		call.named = true
+		c.measurement.ToolCalls++
+	}
+	c.measurement.Arguments += call.arguments.feed(arguments)
+	c.toolCalls[index] = call
 }
 
 func (a *argumentScan) feed(text string) (keys uint64) {
 	for i := range len(text) {
-		c := text[i]
+		character := text[i]
 		if a.inString {
 			switch {
 			case a.escaped:
 				a.escaped = false
-			case c == '\\':
+			case character == '\\':
 				a.escaped = true
-			case c == '"':
+			case character == '"':
 				a.inString = false
 			}
 			continue
 		}
-		switch c {
+		switch character {
 		case '"':
 			a.inString = true
 		case '{', '[':
@@ -125,10 +174,17 @@ func (a *argumentScan) feed(text string) (keys uint64) {
 		case '}', ']':
 			a.depth--
 		case ':':
-			if a.depth == 1 {
+			if a.depth == argumentObjectDepth {
 				keys++
 			}
 		}
 	}
 	return keys
+}
+
+func readServedText(classifier streamClassifier) ServedText {
+	if measured, ok := classifier.(interface{ measureServedText() ServedText }); ok {
+		return measured.measureServedText()
+	}
+	return ServedText{}
 }

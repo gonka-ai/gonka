@@ -85,8 +85,7 @@ type ValidateRequest struct {
 	Verified *VerifiedPayloads
 }
 
-// VerifiedPayloads is a stored prompt and response that matched the executor's
-// signature and the committed hashes.
+// VerifiedPayloads holds the stored prompt and response that matched the executor's signature and the committed hashes.
 type VerifiedPayloads struct {
 	Prompt   []byte
 	Response []byte

@@ -224,8 +224,8 @@ func TestArraysRequireTokenIDKeys(t *testing.T) {
 
 // Test flow:
 //  1. Call NormalizeRequest with a `logit_bias` entry whose key is invalid and whose value is also out of range.
-//  2. Assert normalization rejects the request with the bad-key error rather than silently dropping the value and passing.
-func TestArraysLogitBiasBadKeyRejectsDespiteDroppableValue(t *testing.T) {
+//  2. Assert the invalid key takes precedence over the nonempty bias refusal.
+func TestArraysLogitBiasChecksTheTokenKeyBeforeRefusingBias(t *testing.T) {
 	result, err := NormalizeRequest([]byte(`{"model":"model-a","messages":[{"role":"user","content":"hi"}],"logit_bias":{"nope":1e30}}`), Options{
 		DefaultMaxTokens: 3072,
 		MaxTokensCap:     4096,

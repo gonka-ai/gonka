@@ -80,9 +80,6 @@ func dropBlankStringListElements() RuleFunc {
 	}
 }
 
-const tokenBanMessage = "banning tokens is not supported by the Gonka network because bans can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-token-bans)"
-const logitBiasMessage = "biasing tokens is not supported by the Gonka network because a bias can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-logit-bias)"
-
 func rejectTokenBan() RuleFunc {
 	return func(ctx RuleContext) error {
 		value, exists := ctx.Document.Get(ctx.Param)

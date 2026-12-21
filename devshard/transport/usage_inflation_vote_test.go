@@ -34,6 +34,9 @@ func (v *inflatedUsageChallengeValidator) CheckUsageChallenge(context.Context, d
 	}, nil
 }
 
+// Test flow:
+//  1. Open a finished inference with each supported reason and have the selected verifier report inflation.
+//  2. Check the signed deviation and replay the stored vote without rerunning the verifier.
 func TestUsageInflationVoteIsIndependentOfOpeningReasonAndReplayed(t *testing.T) {
 	const escrowID, version = "escrow-1", "v7"
 	const balance, epoch = 1_000_000, 1
@@ -57,12 +60,12 @@ func TestUsageInflationVoteIsIndependentOfOpeningReasonAndReplayed(t *testing.T)
 				EscrowID: escrowID, EpochID: epoch, Version: version, CreatorAddr: owner.Address(),
 				Config: config, Group: group, InitialBalance: balance,
 			}))
-			sm, err := state.NewStateMachine(escrowID, config, group, balance, owner.Address(), signing.NewSecp256k1Verifier(), store,
+			machine, err := state.NewStateMachine(escrowID, config, group, balance, owner.Address(), signing.NewSecp256k1Verifier(), store,
 				state.WithVersion(version), state.WithHeaderTimes(headertime.New()),
 				state.WithHeartbeatConfig(heightsync.HeartbeatConfig{}))
 			require.NoError(t, err)
-			_, id := usageChallengeOpenDiffs(t, sm, owner, signers, reason)
-			record, ok := sm.Inference(id)
+			_, id := usageChallengeOpenDiffs(t, machine, owner, signers, reason)
+			record, ok := machine.Inference(id)
 			require.True(t, ok)
 			require.NotEmpty(t, record.UsageChallengeQueue)
 			slot := slices.IndexFunc(group, func(assignment types.SlotAssignment) bool {
@@ -70,7 +73,7 @@ func TestUsageInflationVoteIsIndependentOfOpeningReasonAndReplayed(t *testing.T)
 			})
 			require.NotEqual(t, -1, slot)
 			validator := new(inflatedUsageChallengeValidator)
-			verifier, err := host.NewHost(sm, signers[slot], nil, escrowID, group, nil,
+			verifier, err := host.NewHost(machine, signers[slot], nil, escrowID, group, nil,
 				host.WithStorage(store), host.WithEpochID(epoch), host.WithValidator(validator))
 			require.NoError(t, err)
 			t.Cleanup(verifier.Close)

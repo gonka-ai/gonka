@@ -23,6 +23,7 @@ from api.proxy import setup_vllm_proxy
 TERMINATION_TIMEOUT = 20
 WAIT_FOR_SERVER_TIMEOUT = 1200
 WAIT_FOR_SERVER_CHECK_INTERVAL = 3
+VERSION_PROBE_TIMEOUT = 30
 
 logger = create_logger(__name__)
 
@@ -50,16 +51,12 @@ def _int_env(name: str, default: int) -> int:
 
 
 def _query_vllm_version(python_path: str) -> Optional[str]:
-    """Installed vLLM version of the given interpreter, or None if unknown.
-
-    vLLM runs under its own interpreter, which may differ from this process.
-    """
     try:
         result = subprocess.run(
             [python_path, "-c", "import importlib.metadata as m; print(m.version('vllm'))"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=VERSION_PROBE_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -69,7 +66,6 @@ def _query_vllm_version(python_path: str) -> Optional[str]:
 
 
 def _major_minor(version: Optional[str]) -> Optional[tuple]:
-    """(major, minor) of a version like 0.30.0+cpu or 0.28.1.dev5; None if unparsable."""
     match = re.match(r"v?(\d+)\.(\d+)", (version or "").strip())
     return (int(match.group(1)), int(match.group(2))) if match else None
 
@@ -172,11 +168,23 @@ class VLLMRunner(IVLLMRunner):
     VLLM_PORT = int(os.getenv("INFERENCE_PORT", 5000))
     VLLM_HOST = "0.0.0.0"
     WORKER_EXTENSION_CLASS = "gonka_poc.worker.PoCWorkerExtension"
-    # From vLLM 0.30 the /v1/chat/completions/render route is registered only
-    # with --enable-scale-out; older releases reject the flag as unknown.
+    # vLLM 0.30 and later require scale-out for /v1/chat/completions/render and older releases reject the flag.
     SCALE_OUT_MIN_VLLM_VERSION = (0, 30)
+    SCALE_OUT_FLAG = "--enable-scale-out"
+    _versions: dict[str, Optional[str]] = {}
 
     MAX_INSTANCES = int(os.getenv("INFERENCE_MAX_INSTANCES", 128))
+
+    @classmethod
+    def _python_path(cls) -> str:
+        return os.getenv("VLLM_PYTHON_PATH", cls.VLLM_PYTHON_PATH)
+
+    @classmethod
+    def probe_version(cls) -> None:
+        """Check the serving interpreter once during API initialization, before accepting inference requests."""
+        python_path = cls._python_path()
+        if python_path not in cls._versions:
+            cls._versions[python_path] = _query_vllm_version(python_path)
 
     def __init__(
         self,
@@ -184,7 +192,7 @@ class VLLMRunner(IVLLMRunner):
         dtype: str = "auto",
         additional_args: Optional[List[str]] = None,
     ):
-        self.vllm_python_path = os.getenv("VLLM_PYTHON_PATH", self.VLLM_PYTHON_PATH)
+        self.vllm_python_path = self._python_path()
         self.model = model
         self.dtype = dtype
         self.additional_args = list(additional_args or [])
@@ -192,18 +200,19 @@ class VLLMRunner(IVLLMRunner):
             self.additional_args.extend(
                 ["--worker-extension-cls", self.WORKER_EXTENSION_CLASS]
             )
-        vllm_version = _query_vllm_version(self.vllm_python_path)
+        vllm_version = self._versions.get(self.vllm_python_path)
         major_minor = _major_minor(vllm_version)
         if major_minor is None:
             logger.warning(
-                "Could not determine vLLM version of %s (got %r) -- not adding --enable-scale-out",
+                "Could not determine vLLM version of %s (got %r) -- not adding %s",
                 self.vllm_python_path,
                 vllm_version,
+                self.SCALE_OUT_FLAG,
             )
         elif major_minor >= self.SCALE_OUT_MIN_VLLM_VERSION:
             # vLLM accepts dashes and underscores in CLI option names.
             scale_out_flags = {
-                "--enable-scale-out",
+                self.SCALE_OUT_FLAG,
                 "--no-enable-scale-out",
                 "--disable-scale-out",
             }
@@ -212,7 +221,7 @@ class VLLMRunner(IVLLMRunner):
                 for arg in self.additional_args
                 if arg.replace("_", "-") not in scale_out_flags
             ]
-            self.additional_args.append("--enable-scale-out")
+            self.additional_args.append(self.SCALE_OUT_FLAG)
         self.processes: List[subprocess.Popen] = []
         self._hb = {}
         self._hb_lock = threading.Lock()

@@ -346,8 +346,7 @@ func LongestStopBytes(requestMap map[string]interface{}) uint64 {
 	return 0
 }
 
-// PromptIsText reports every message content as a string, null, or a list of text parts. A message
-// that is not an object is not text: request preparation refuses it.
+// PromptIsText reports whether each message is an object with absent, null, string or text-part list content.
 func PromptIsText(requestMap map[string]interface{}) bool {
 	messages, isList := requestMap["messages"].([]any)
 	if !isList {

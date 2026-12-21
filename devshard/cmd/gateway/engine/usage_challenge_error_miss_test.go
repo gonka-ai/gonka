@@ -108,9 +108,9 @@ func (r errorMissReply) ReleaseFinish() {
 	}
 }
 
-func (r errorMissReply) BindServedStream(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
+func (r errorMissReply) BindServedStream(facts ServedStreamFacts, decision user.UsageChallengeDecision) {
 	facts.Hashes = [][32]byte{r.dispatch.boundHash}
-	r.dispatch.BindServedStream(r.id, facts, decision)
+	r.dispatch.BindServedStream(r.id, facts.ServedStreamFacts, decision)
 }
 
 type errorMissChallengeSink struct {

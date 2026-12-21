@@ -93,14 +93,14 @@ func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.Val
 	if limit, err := completionapi.EffectiveMaxTokens(prompt); err == nil && int64(limit) > 0 && req.OutputTokens > limit {
 		return inflatedUsageChallenge(req.OutputTokens, limit), nil
 	}
-	if answer.brokenEarlierCall() {
+	if answer.hasIncompleteEarlierCall() {
 		return inflatedUsageChallenge(req.OutputTokens, 0), nil
 	}
 	// The deadline keeps a verdict the body already proves and stops only the calls below.
 	if err := ctx.Err(); err != nil {
 		return devshardpkg.UsageChallengeResult{}, err
 	}
-	allowance, err := v.usageAllowance(ctx, epochID, req.Model)
+	allowance, err := v.allowances.resolve(ctx, epochID, req.Model)
 	if err != nil {
 		return devshardpkg.UsageChallengeResult{
 			Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
@@ -116,7 +116,7 @@ func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.Val
 		if err != nil {
 			return usageRenderFailure(req.Model, err)
 		}
-		if req.OutputTokens-min(req.OutputTokens, answer.excludedPositions()) > plan.outputLimit(renderOutput) {
+		if req.OutputTokens-min(req.OutputTokens, answer.countExcludedPositions()) > plan.calculateOutputLimit(renderOutput) {
 			if len(answer.calls) == 0 {
 				return inflatedUsageChallenge(req.OutputTokens, renderOutput), nil
 			}
@@ -129,7 +129,7 @@ func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.Val
 		if err != nil {
 			return usageRenderFailure(req.Model, err)
 		}
-		if req.InputTokens > plan.inputLimit(renderInput) {
+		if req.InputTokens > plan.calculateInputLimit(renderInput) {
 			return inflatedUsageChallenge(req.InputTokens, renderInput), nil
 		}
 	}

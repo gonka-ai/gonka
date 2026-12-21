@@ -11,8 +11,12 @@ import (
 	"devshard/cmd/gateway/filters"
 )
 
+// Test flow:
+//  1. Process a host event and rewrite it into a client stream.
+//  2. Read the primary choice and compare its visible bytes with the attempt measurement.
 func TestServedTextMatchesClientStream(t *testing.T) {
-	for _, tt := range []struct {
+	t.Parallel()
+	for _, testCase := range []struct {
 		name    string
 		payload string
 		text    string
@@ -43,14 +47,30 @@ func TestServedTextMatchesClientStream(t *testing.T) {
 			text:    `find{"query":"猫"}`,
 		},
 		{
+			name:    "role replaces delta",
+			payload: `{"choices":[{"index":0,"message":{"role":"assistant"},"delta":{"content":"hello"}}]}`,
+		},
+		{
+			name:    "empty content replaces delta",
+			payload: `{"choices":[{"index":0,"message":{"content":""},"delta":{"content":"hello"}}]}`,
+		},
+		{
+			name:    "finish replaces delta",
+			payload: `{"choices":[{"index":0,"message":{},"finish_reason":"stop","delta":{"content":"hello"}}]}`,
+		},
+		{
+			name:    "conversion of a second choice discards the first delta",
+			payload: `{"choices":[{"index":0,"delta":{"content":"hello"}},{"index":1,"message":{"role":"assistant"}}]}`,
+		},
+		{
 			name:    "empty message with nothing to convert beside delta",
 			payload: `{"choices":[{"index":0,"message":{},"delta":{"content":"猫"}}]}`,
 			text:    "猫",
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			host := completionapi.NewExecutorResponseProcessor("test", false)
-			line, err := host.ProcessStreamedResponse("data: " + tt.payload)
+			line, err := host.ProcessStreamedResponse("data: " + testCase.payload)
 			require.NoError(t, err)
 			event := line + "\n\n"
 
@@ -62,6 +82,7 @@ func TestServedTextMatchesClientStream(t *testing.T) {
 			require.Empty(t, tail, "the host sent a complete event")
 
 			var clientText strings.Builder
+			var sawChoice bool
 			filters.EachSSEDataPayload(client, func(payload []byte) bool {
 				var event struct {
 					Choices []struct {
@@ -80,7 +101,8 @@ func TestServedTextMatchesClientStream(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(payload, &event))
 				for _, choice := range event.Choices {
-					if choice.Index != 0 {
+					sawChoice = true
+					if choice.Index != primaryChoiceIndex {
 						continue
 					}
 					clientText.WriteString(choice.Delta.Content)
@@ -92,7 +114,8 @@ func TestServedTextMatchesClientStream(t *testing.T) {
 				}
 				return false
 			})
-			require.Equal(t, tt.text, clientText.String())
+			require.True(t, sawChoice)
+			require.Equal(t, testCase.text, clientText.String())
 
 			measured := measureAttemptText(t, []string{event}, "", nil, 1<<20)
 			require.True(t, measured.Measured)

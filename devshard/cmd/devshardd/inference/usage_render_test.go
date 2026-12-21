@@ -33,6 +33,10 @@ const (
 	usageRenderTestReply = `{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop","logprobs":{"content":[{"token":"hi"}]}}]}`
 )
 
+// Test flow:
+//  1. Render an empty and full turn with one lease and one deadline.
+//  2. Vary the second response, cancellation and expiry.
+//  3. Check the result and a single release with the expected outcome and independent deadline.
 func TestUsageRenderPairUnderOneLease(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -45,84 +49,94 @@ func TestUsageRenderPairUnderOneLease(t *testing.T) {
 		{name: "second call exhausts the shared deadline", waitForEnd: true},
 		{name: "second call is canceled", cancelInRun: true},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			parent := context.Background()
-			if tt.waitForEnd {
-				var cancelDeadline context.CancelFunc
-				parent, cancelDeadline = context.WithTimeout(parent, 5*time.Second+750*time.Millisecond)
-				defer cancelDeadline()
-			}
-			ctx, cancel := context.WithCancel(parent)
-			defer cancel()
-			var acquires, releases atomic.Int32
-			ml := startEngineMLClient(t, &engineMockNM{
-				acquireFunc: func(_ context.Context, req *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
-					acquires.Add(1)
-					assert.Equal(t, usageRenderTestModel, req.GetModel())
-					assert.Equal(t, "render-test-escrow", req.GetEscrowId())
-					return &nmgen.AcquireMLNodeResponse{Endpoint: "http://render.invalid/v7", NodeId: "render", LockId: "render-lease"}, nil
-				},
-				releaseFunc: func(ctx context.Context, req *nmgen.ReleaseMLNodeRequest) (*nmgen.ReleaseMLNodeResponse, error) {
-					releases.Add(1)
-					assert.Equal(t, "render-lease", req.GetLockId())
-					assert.NoError(t, ctx.Err(), "cleanup must have a live context")
-					deadline, ok := ctx.Deadline()
-					assert.True(t, ok, "cleanup must have a deadline")
-					assert.InDelta(t, 5, time.Until(deadline).Seconds(), 0.5, "cleanup timeout in seconds")
-					return &nmgen.ReleaseMLNodeResponse{}, nil
-				},
-			})
-			engine := newTestEngine(ml, nil, nil)
-			var requests int
-			var firstDeadline time.Time
-			engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(req *http.Request) (*http.Response, error) {
-				requests++
-				assert.Equal(t, "http://render.invalid/v7/v1/chat/completions/render", req.URL.String())
-				assert.Equal(t, http.MethodPost, req.Method)
-				deadline, ok := req.Context().Deadline()
-				assert.True(t, ok, "each render call must have a deadline")
-				if requests == 1 {
-					firstDeadline = deadline
-					if hostDeadline, ok := ctx.Deadline(); ok {
-						assert.Equal(t, hostDeadline.Add(-5*time.Second), deadline, "render must leave time for cleanup")
-					} else {
-						assert.InDelta(t, 10, time.Until(deadline).Seconds(), 0.5, "render timeout in seconds")
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parent := context.Background()
+				if testCase.waitForEnd {
+					var cancelDeadline context.CancelFunc
+					parent, cancelDeadline = context.WithTimeout(parent, 6*time.Second)
+					defer cancelDeadline()
+				}
+				ctx, cancel := context.WithCancel(parent)
+				defer cancel()
+				var acquires, releases atomic.Int32
+				nodeClient := newUsageNodeClient(&engineMockNM{
+					acquireFunc: func(_ context.Context, request *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
+						acquires.Add(1)
+						assert.Equal(t, usageRenderTestModel, request.GetModel())
+						assert.Equal(t, "render-test-escrow", request.GetEscrowId())
+						return &nmgen.AcquireMLNodeResponse{Endpoint: "http://render.invalid/v7", NodeId: "render", LockId: "render-lease"}, nil
+					},
+					releaseFunc: func(ctx context.Context, request *nmgen.ReleaseMLNodeRequest) (*nmgen.ReleaseMLNodeResponse, error) {
+						releases.Add(1)
+						assert.Equal(t, "render-lease", request.GetLockId())
+						want := nmgen.ReleaseOutcome_SUCCESS
+						if testCase.cancelInRun || testCase.waitForEnd || testCase.secondCode >= http.StatusInternalServerError {
+							want = nmgen.ReleaseOutcome_TRANSPORT_ERROR
+						}
+						assert.Equal(t, want, request.GetOutcome())
+						assert.NoError(t, ctx.Err(), "cleanup must have a live context")
+						deadline, ok := ctx.Deadline()
+						assert.True(t, ok, "cleanup must have a deadline")
+						assert.Equal(t, time.Now().Add(5*time.Second), deadline, "cleanup deadline")
+						return &nmgen.ReleaseMLNodeResponse{}, nil
+					},
+				})
+				engine := newTestEngine(nodeClient, nil, nil)
+				var requests int
+				var firstDeadline time.Time
+				engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(request *http.Request) (*http.Response, error) {
+					requests++
+					assert.Equal(t, "http://render.invalid/v7/v1/chat/completions/render", request.URL.String())
+					assert.Equal(t, http.MethodPost, request.Method)
+					deadline, ok := request.Context().Deadline()
+					assert.True(t, ok, "each render call must have a deadline")
+					if requests == 1 {
+						firstDeadline = deadline
+						if hostDeadline, ok := ctx.Deadline(); ok {
+							assert.Equal(t, hostDeadline.Add(-5*time.Second), deadline, "render must leave time for cleanup")
+						} else {
+							assert.Equal(t, time.Now().Add(10*time.Second), deadline, "render deadline")
+						}
+						return usageRenderTestResponse(http.StatusOK, strings.NewReader(`{"token_ids":[1,2]}`)), nil
 					}
-					return usageRenderTestResponse(http.StatusOK, strings.NewReader(`{"token_ids":[1,2]}`)), nil
+					assert.Equal(t, firstDeadline, deadline, "the second render must reuse the first deadline")
+					if testCase.cancelInRun {
+						cancel()
+					}
+					if testCase.cancelInRun || testCase.waitForEnd {
+						<-request.Context().Done()
+						return nil, request.Context().Err()
+					}
+					return usageRenderTestResponse(testCase.secondCode, strings.NewReader(`{"token_ids":[1,2,3]}`)), nil
+				})}
+				result, err := checkUsageRenderTest(ctx, engine, usageRenderTurnOnly)
+				require.Equal(t, 2, requests, "render requests")
+				require.Equal(t, int32(1), acquires.Load(), "the pair must use one lease")
+				require.Equal(t, int32(1), releases.Load(), "the lease must be released exactly once")
+				switch {
+				case testCase.cancelInRun:
+					require.ErrorIs(t, err, context.Canceled)
+				case testCase.waitForEnd || testCase.secondCode != http.StatusOK:
+					require.Error(t, err)
+					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.Outcome)
+					require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED, result.Reason)
+				default:
+					require.NoError(t, err)
+					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, result.Outcome)
 				}
-				assert.Equal(t, firstDeadline, deadline, "the second render must reuse the first deadline")
-				if tt.cancelInRun {
-					cancel()
-				}
-				if tt.cancelInRun || tt.waitForEnd {
-					<-req.Context().Done()
-					return nil, req.Context().Err()
-				}
-				return usageRenderTestResponse(tt.secondCode, strings.NewReader(`{"token_ids":[1,2,3]}`)), nil
-			})}
-			result, err := checkUsageRenderTest(ctx, engine, usageRenderTurnOnly)
-			require.Equal(t, 2, requests, "render requests")
-			require.Equal(t, int32(1), acquires.Load(), "the pair must use one lease")
-			require.Equal(t, int32(1), releases.Load(), "the lease must be released exactly once")
-			switch {
-			case tt.cancelInRun:
-				require.ErrorIs(t, err, context.Canceled)
-			case tt.waitForEnd || tt.secondCode != http.StatusOK:
-				require.Error(t, err)
-				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.Outcome)
-				require.Equal(t, "USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED", result.Reason.String())
-			default:
-				require.NoError(t, err)
-				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, result.Outcome)
-			}
+			})
 		})
 	}
 }
 
+// Test flow:
+//  1. Pad a valid prompt render to the response limit or one byte beyond it.
+//  2. Check the size verdict and release of the single lease.
 func TestUsageRenderInputResponseSize(t *testing.T) {
 	const renderLimit = 32 << 20
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		size    int
 		outcome types.UsageChallengeOutcome
@@ -130,9 +144,9 @@ func TestUsageRenderInputResponseSize(t *testing.T) {
 		{name: "exact limit", size: renderLimit, outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID},
 		{name: "one excess byte", size: renderLimit + 1, outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			var releases atomic.Int32
-			ml := startEngineMLClient(t, &engineMockNM{
+			nodeClient := newUsageNodeClient(&engineMockNM{
 				acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 					return &nmgen.AcquireMLNodeResponse{Endpoint: "http://render.invalid", NodeId: "render", LockId: "render-lease"}, nil
 				},
@@ -141,19 +155,19 @@ func TestUsageRenderInputResponseSize(t *testing.T) {
 					return &nmgen.ReleaseMLNodeResponse{}, nil
 				},
 			})
-			engine := newTestEngine(ml, nil, nil)
+			engine := newTestEngine(nodeClient, nil, nil)
 			var requests int
 			engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(*http.Request) (*http.Response, error) {
 				requests++
 				const value = `{"token_ids":[1,2,3]}`
-				padding := bytes.Repeat([]byte{' '}, tc.size-len(value))
+				padding := bytes.Repeat([]byte{' '}, testCase.size-len(value))
 				return usageRenderTestResponse(http.StatusOK, io.MultiReader(strings.NewReader(value), bytes.NewReader(padding))), nil
 			})}
 			result, err := checkUsageRenderTest(context.Background(), engine, usageRenderInputOnly)
-			require.Equal(t, tc.outcome, result.Outcome)
+			require.Equal(t, testCase.outcome, result.Outcome)
 			require.Equal(t, 1, requests, "render requests")
 			require.Equal(t, int32(1), releases.Load())
-			if tc.size > renderLimit {
+			if testCase.size > renderLimit {
 				require.ErrorContains(t, err, "render response exceeds 33554432 bytes")
 			} else {
 				require.NoError(t, err)
@@ -162,8 +176,11 @@ func TestUsageRenderInputResponseSize(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Vary the configured manager, observed capacity and acquisition result.
+//  2. Check whether acquisition runs and which verifier reason is returned.
 func TestUsageRenderModelAdmission(t *testing.T) {
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name       string
 		nodes      []*nmgen.NodeCapacityEntry
 		observe    bool
@@ -172,7 +189,6 @@ func TestUsageRenderModelAdmission(t *testing.T) {
 		wantCalls  int32
 		wantReason string
 	}{
-		{name: "another model", observe: true, nodes: []*nmgen.NodeCapacityEntry{{NodeId: "node", Model: "another-model", MaxConcurrent: 1}}, wantReason: "NO_RENDER"},
 		{name: "no configured nodes", observe: true, wantReason: "NO_RENDER"},
 		{name: "no NodeManager", noManager: true, wantReason: "NO_RENDER"},
 		{name: "observed busy model", observe: true, nodes: []*nmgen.NodeCapacityEntry{{NodeId: "node", Model: usageRenderTestModel, MaxConcurrent: 1, LockCount: 1}}, acquireErr: status.Error(codes.ResourceExhausted, "all nodes busy"), wantCalls: 1, wantReason: "RENDER_BUSY"},
@@ -184,37 +200,42 @@ func TestUsageRenderModelAdmission(t *testing.T) {
 		{name: "no observations", wantCalls: 1},
 		{name: "NodeManager unreachable", acquireErr: status.Error(codes.Unavailable, "unreachable"), wantCalls: 1, wantReason: "RENDER_UNAVAILABLE"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			cache := mlnodeclient.NewCache(nil, mlnodeclient.CacheOptions{})
-			if tc.observe {
-				cache.ApplyPollForTest(tc.nodes)
+			if testCase.observe {
+				cache.ApplyPollForTest(testCase.nodes)
 			}
-			var ml *mlnodeclient.Client
+			var nodeClient *mlnodeclient.Client
 			var acquires atomic.Int32
-			if !tc.noManager {
-				ml = startEngineMLClient(t, &engineMockNM{
+			if !testCase.noManager {
+				nodeClient = newUsageNodeClient(&engineMockNM{
 					acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 						acquires.Add(1)
-						if tc.acquireErr != nil {
-							return nil, tc.acquireErr
+						if testCase.acquireErr != nil {
+							return nil, testCase.acquireErr
 						}
 						return &nmgen.AcquireMLNodeResponse{Endpoint: "http://render.invalid", NodeId: "render", LockId: "render-lease"}, nil
 					},
 				})
 			}
-			engine := newTestEngine(ml, nil, cache)
+			engine := newTestEngine(nodeClient, nil, cache)
 			engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(*http.Request) (*http.Response, error) {
 				return usageRenderTestResponse(http.StatusOK, strings.NewReader(`{"token_ids":[1]}`)), nil
 			})}
+			records := captureUsageRenderLog(t)
 			result, err := checkUsageRenderTest(context.Background(), engine, usageRenderInputOnly)
-			require.Equal(t, tc.wantCalls, acquires.Load(), "node acquire calls")
-			if tc.wantReason == "" {
+			require.Equal(t, testCase.wantCalls, acquires.Load(), "node acquire calls")
+			if testCase.wantCalls == 0 {
+				require.Contains(t, records.String(), "no render capacity for model")
+				require.NotContains(t, records.String(), "--enable-scale-out")
+			}
+			if testCase.wantReason == "" {
 				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, result.Outcome)
 			} else {
 				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.Outcome)
-				require.Equal(t, "USAGE_CHALLENGE_INCONCLUSIVE_REASON_"+tc.wantReason, result.Reason.String())
+				require.Equal(t, "USAGE_CHALLENGE_INCONCLUSIVE_REASON_"+testCase.wantReason, result.Reason.String())
 			}
-			if tc.acquireErr != nil {
+			if testCase.acquireErr != nil {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
@@ -223,8 +244,11 @@ func TestUsageRenderModelAdmission(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Advance the capacity cache through initial, failed and recovered polls.
+//  2. Check retained observations and whether the verifier attempts a render.
 func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		listedModel string
 		polls       int
@@ -236,7 +260,7 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 		{name: "failed poll with model in retained list", listedModel: usageRenderTestModel, polls: 2, wantRender: 1},
 		{name: "recovered poll without model", listedModel: "another-model", polls: 3},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			var cache *mlnodeclient.Cache
 			synctest.Test(t, func(t *testing.T) {
 				var calls int
@@ -246,8 +270,8 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 						return nil, status.Error(codes.Unavailable, "capacity unavailable")
 					}
 					list := &nmgen.ListNodeCapacityResponse{}
-					if tt.listedModel != "" {
-						list.Nodes = []*nmgen.NodeCapacityEntry{{NodeId: "node", Model: tt.listedModel, MaxConcurrent: 1}}
+					if testCase.listedModel != "" {
+						list.Nodes = []*nmgen.NodeCapacityEntry{{NodeId: "node", Model: testCase.listedModel, MaxConcurrent: 1}}
 					}
 					return list, nil
 				})
@@ -257,14 +281,14 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 				defer cancel()
 				cache.Start(ctx)
 				synctest.Wait()
-				time.Sleep(time.Duration(tt.polls-1) * interval)
+				time.Sleep(time.Duration(testCase.polls-1) * interval)
 				synctest.Wait()
-				require.Equal(t, tt.polls, calls)
+				require.Equal(t, testCase.polls, calls)
 				require.True(t, cache.HasObservedCapacity())
-				if tt.listedModel != "" {
+				if testCase.listedModel != "" {
 					node, ok := cache.Get("node")
 					require.True(t, ok)
-					if tt.polls == 2 {
+					if testCase.polls == 2 {
 						require.Equal(t, mlnodeclient.SourceStale, node.Source)
 					} else {
 						require.Equal(t, mlnodeclient.SourceDAPI, node.Source)
@@ -273,14 +297,14 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 			})
 
 			var acquires atomic.Int32
-			ml := startEngineMLClient(t, &engineMockNM{
-				acquireFunc: func(_ context.Context, req *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
+			nodeClient := newUsageNodeClient(&engineMockNM{
+				acquireFunc: func(_ context.Context, request *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 					acquires.Add(1)
-					assert.Equal(t, usageRenderTestModel, req.Model)
+					assert.Equal(t, usageRenderTestModel, request.Model)
 					return &nmgen.AcquireMLNodeResponse{Endpoint: "http://render.invalid", NodeId: "node", LockId: "render-lease"}, nil
 				},
 			})
-			engine := newTestEngine(ml, nil, cache)
+			engine := newTestEngine(nodeClient, nil, cache)
 			var renders int
 			engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(*http.Request) (*http.Response, error) {
 				renders++
@@ -288,9 +312,9 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 			})}
 			result, err := checkUsageRenderTest(t.Context(), engine, usageRenderInputOnly)
 			require.NoError(t, err)
-			require.EqualValues(t, tt.wantRender, acquires.Load(), "node acquire calls")
-			require.Equal(t, tt.wantRender, renders, "render requests")
-			if tt.wantRender == 0 {
+			require.EqualValues(t, testCase.wantRender, acquires.Load(), "node acquire calls")
+			require.Equal(t, testCase.wantRender, renders, "render requests")
+			if testCase.wantRender == 0 {
 				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.Outcome)
 				require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER, result.Reason)
 			} else {
@@ -300,6 +324,9 @@ func TestUsageRenderCapacityAfterPollFailure(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Make the first node acquisition fail after a successful payload fetch.
+//  2. Retry with the verified bytes and check the successful verdict needs no second fetch.
 func TestUsageRenderRetryCountsTheVerifiedBody(t *testing.T) {
 	for _, failure := range []error{
 		status.Error(codes.ResourceExhausted, "all nodes busy"),
@@ -307,7 +334,7 @@ func TestUsageRenderRetryCountsTheVerifiedBody(t *testing.T) {
 	} {
 		t.Run(status.Code(failure).String(), func(t *testing.T) {
 			var acquires atomic.Int32
-			engine := newTestEngine(startEngineMLClient(t, &engineMockNM{
+			engine := newTestEngine(newUsageNodeClient(&engineMockNM{
 				acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 					if acquires.Add(1) == 1 {
 						return nil, failure
@@ -326,19 +353,36 @@ func TestUsageRenderRetryCountsTheVerifiedBody(t *testing.T) {
 				return []byte(usageRenderInputOnly), []byte(usageRenderTestReply), nil
 			}, nil, nil)
 			validator.engine = engine
-			req := faultReq(10)
-			req.Model, req.InputTokens, req.OutputTokens = usageRenderTestModel, 1, 1
-			req.Verified = new(devshardpkg.VerifiedPayloads)
+			request := faultReq(10)
+			request.Model, request.InputTokens, request.OutputTokens = usageRenderTestModel, 1, 1
+			request.Verified = new(devshardpkg.VerifiedPayloads)
 
-			_, err := validator.CheckUsageChallenge(t.Context(), req)
+			_, err := validator.CheckUsageChallenge(t.Context(), request)
 			require.Error(t, err, "the first attempt found no node")
-			result, err := validator.CheckUsageChallenge(t.Context(), req)
+			result, err := validator.CheckUsageChallenge(t.Context(), request)
 
 			require.NoError(t, err)
 			require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, result.Outcome, "an executor that answered once must not be blamed for a later refusal")
 			require.Equal(t, 1, fetches)
 		})
 	}
+}
+
+type usageNodeManagerClient struct {
+	nmgen.NodeManagerClient
+	server *engineMockNM
+}
+
+func (client usageNodeManagerClient) AcquireMLNode(ctx context.Context, request *nmgen.AcquireMLNodeRequest, _ ...grpc.CallOption) (*nmgen.AcquireMLNodeResponse, error) {
+	return client.server.AcquireMLNode(ctx, request)
+}
+
+func (client usageNodeManagerClient) ReleaseMLNode(ctx context.Context, request *nmgen.ReleaseMLNodeRequest, _ ...grpc.CallOption) (*nmgen.ReleaseMLNodeResponse, error) {
+	return client.server.ReleaseMLNode(ctx, request)
+}
+
+func newUsageNodeClient(server *engineMockNM) *mlnodeclient.Client {
+	return mlnodeclient.ClientForTest(usageNodeManagerClient{server: server})
 }
 
 type usageRenderCapacityClient func() (*nmgen.ListNodeCapacityResponse, error)
@@ -353,18 +397,18 @@ func checkUsageRenderTest(ctx context.Context, engine *Engine, prompt string) (d
 	}
 	validator := newFaultTestValidator(10, true, fetch, nil, nil)
 	validator.engine = engine
-	req := faultReq(10)
-	req.Model = usageRenderTestModel
-	req.EscrowID = "render-test-escrow"
-	req.InputTokens = 1
-	req.OutputTokens = 1
-	return validator.CheckUsageChallenge(ctx, req)
+	request := faultReq(10)
+	request.Model = usageRenderTestModel
+	request.EscrowID = "render-test-escrow"
+	request.InputTokens = 1
+	request.OutputTokens = 1
+	return validator.CheckUsageChallenge(ctx, request)
 }
 
 type usageRenderTestTransport func(*http.Request) (*http.Response, error)
 
-func (roundTrip usageRenderTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return roundTrip(req)
+func (roundTrip usageRenderTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
 }
 
 func usageRenderTestResponse(code int, body io.Reader) *http.Response {

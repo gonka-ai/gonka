@@ -13,6 +13,9 @@ import (
 )
 
 var (
+	errUsageRenderNotStarted  = errors.New("render deadline reached before acquisition")
+	errUsageNoCapacity        = errors.New("no render capacity for model")
+	errUsageRenderDisabled    = errors.New("scale-out render endpoint disabled")
 	errUsageNoRender          = errors.New("no render route for model")
 	errUsageRenderBusy        = errors.New("no ML node is free to render")
 	errUsageRenderUnavailable = errors.New("node manager unavailable for render")
@@ -35,9 +38,6 @@ func classifyUsageRenderResponse(status int, body []byte) error {
 	case http.StatusOK:
 		return nil
 	case http.StatusForbidden, http.StatusNotFound:
-		// The FastAPI route miss and vLLM's disabled scale-out stub have
-		// distinct shapes. The active renderer can also reject a model with 404.
-		const disabled = "Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them."
 		var reply struct {
 			Detail string `json:"detail"`
 			Error  *struct {
@@ -48,13 +48,13 @@ func classifyUsageRenderResponse(status int, body []byte) error {
 		}
 		if json.Unmarshal(body, &reply) == nil {
 			switch {
-			case status == http.StatusNotFound && reply.Detail == "Not Found" && reply.Error == nil:
+			case status == http.StatusNotFound && reply.Detail == usageMissingRoute && reply.Error == nil:
 				return fmt.Errorf("%w: HTTP %d", errUsageNoRender, status)
 			case status == http.StatusForbidden && reply.Error != nil &&
-				reply.Error.Type == "PermissionDeniedError" && reply.Error.Message == disabled:
-				return fmt.Errorf("%w: HTTP %d", errUsageNoRender, status)
+				reply.Error.Type == usagePermissionDenied && reply.Error.Message == usageRenderDisabledMessage:
+				return fmt.Errorf("%w: HTTP %d", errUsageRenderDisabled, status)
 			case status == http.StatusNotFound && reply.Error != nil &&
-				reply.Error.Type == "NotFoundError" && reply.Error.Param == "model":
+				reply.Error.Type == usageModelNotFound && reply.Error.Param == usageModelField:
 				return fmt.Errorf("render rejected the model: HTTP %d", status)
 			}
 		}
@@ -69,9 +69,14 @@ func usageRenderFailure(model string, err error) (devshardpkg.UsageChallengeResu
 		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
 	}
 	switch {
-	case errors.Is(err, errUsageNoRender):
-		logging.Warn("render unavailable for usage challenge: start supported vLLM versions with --enable-scale-out",
-			"model", model, "error", err)
+	case errors.Is(err, errUsageRenderNotStarted):
+		return devshardpkg.UsageChallengeResult{}, err
+	case errors.Is(err, errUsageNoCapacity), errors.Is(err, errUsageNoRender), errors.Is(err, errUsageRenderDisabled):
+		message := "render unavailable for usage challenge"
+		if errors.Is(err, errUsageRenderDisabled) {
+			message += ": start supported vLLM versions with --enable-scale-out"
+		}
+		logging.Warn(message, "model", model, "error", err)
 		result.Reason = types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER
 		return result, nil
 	case errors.Is(err, errUsageRenderBusy):

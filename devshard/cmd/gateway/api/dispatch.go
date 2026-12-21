@@ -148,15 +148,20 @@ func (r hostReply) FinishTx() []byte { return user.MarshalFinishTx(r.reply.Mempo
 
 func (r hostReply) ChatFrames() host.ChatFrameCheck { return r.reply.ChatFrames }
 
-func (r hostReply) ReceivedStreamTail() []byte { return r.reply.ReceivedStreamTail }
+func (r hostReply) ReceivedStreamTail() []byte {
+	if len(r.reply.ReceivedResponseHashes) != 0 {
+		return nil
+	}
+	return r.reply.ReceivedStreamTail
+}
 
-func (r hostReply) BindServedStream(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
+func (r hostReply) BindServedStream(facts engine.ServedStreamFacts, decision user.UsageChallengeDecision) {
 	facts.Hashes = r.reply.ReceivedResponseHashes
 	if decision == user.UsageChallengeEligible && (facts.Text.Measured || facts.Text.Unmeasured) {
-		text, terms, allowance := facts.Text, requestTextTerms(r.prompt), r.allowance
+		text, terms, allowance := facts.Text, readRequestTextTerms(r.prompt), r.allowance
 		facts.JudgeUsage = func(record *types.InferenceRecord, inputTokens, outputTokens uint64) user.UsageChallengeComparison {
-			return servedUsageByteReason(record, inputTokens, outputTokens, text, terms, allowance)
+			return compareServedUsageBytes(record, inputTokens, outputTokens, text, terms, allowance)
 		}
 	}
-	r.bindStream(r.nonce, facts, decision)
+	r.bindStream(r.nonce, facts.ServedStreamFacts, decision)
 }

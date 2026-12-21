@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,11 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// Test flow:
+//  1. Return controlled prompt and turn token counts for a valid answer.
+//  2. Check the verdict log records both claims, observed positions, render counts and ratios.
 func TestValidUsageChallengeLogsClaimAndRenderCounts(t *testing.T) {
 	const model = "MiniMaxAI/MiniMax-M2.7"
 	prompt := []byte(`{"model":"MiniMaxAI/MiniMax-M2.7","messages":[{"role":"user","content":"Hello"}]}`)
 	body := []byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"Hello there"},"logprobs":{"content":[{"token":"Hello"},{"token":" there"}]}}]}`)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var render struct {
 			Messages []struct {
 				Content string
@@ -37,25 +39,26 @@ func TestValidUsageChallengeLogsClaimAndRenderCounts(t *testing.T) {
 			count += 2
 		}
 		_ = json.NewEncoder(w).Encode(map[string][]int{"token_ids": make([]int, count)})
-	}))
-	t.Cleanup(server.Close)
-	ml := startEngineMLClient(t, &engineMockNM{
+	})
+	nodeClient := newUsageNodeClient(&engineMockNM{
 		acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
-			return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: "node", Endpoint: server.URL}, nil
+			return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: "node", Endpoint: "http://render.invalid"}, nil
 		},
 	})
-	v := newFaultTestValidator(10, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
+	validator := newFaultTestValidator(10, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return prompt, body, nil
 	}, nil, nil)
-	v.engine = newTestEngine(ml, nil, nil)
-	req := validateRequestFor(t, prompt, body)
-	req.Model, req.InputTokens, req.OutputTokens = model, 25, 3
+	validator.engine = newTestEngine(nodeClient, nil, nil)
+	validator.engine.httpClient = &http.Client{Transport: usageRenderTestTransport(func(request *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+		return recorder.Result(), nil
+	})}
+	request := validateRequestFor(t, prompt, body)
+	request.Model, request.InputTokens, request.OutputTokens = model, 25, 3
 
-	var log bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	got, err := v.CheckUsageChallenge(t.Context(), req)
+	log := captureUsageRenderLog(t)
+	got, err := validator.CheckUsageChallenge(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, got.Outcome)
 

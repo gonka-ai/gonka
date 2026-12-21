@@ -273,7 +273,7 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 			if retryError.CutoffResult.Outcome != types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED {
 				cutoffResult = retryError.CutoffResult
 			}
-		case result.Outcome == verifierFailure.Outcome && result.Reason != 0:
+		case result.Outcome == verifierFailure.Outcome && result.Reason != types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
 			cutoffResult = verifierFailure
 			cutoffResult.Reason = result.Reason
 		case errors.Is(err, context.DeadlineExceeded) && cutoffResult.Outcome == verifierFailure.Outcome &&

@@ -21,6 +21,7 @@ The only package that speaks HTTP to a client, and the one that decides what a f
 | `admin*.go` | the operator surface: escrows, overrides, quarantine, accounting resets |
 | `capture.go`, `inspect.go` | sampled request capture for diagnosis |
 | `dispatch.go`, `timeouts.go` | the adapters that join a registry session to the race and to the vote path |
+| `usage_bounds.go` | the upstream request terms and the comparison of signed Finish counts with the measured reply and request |
 
 ## Boundaries
 
@@ -81,11 +82,15 @@ Each `route` is one registered pattern. An empty label means the route is not in
 `Sessions` adapts the live escrows to the engine's two outbound boundaries: the target a race dispatches through, and the poster that settles the nonces the race left unfinished. The `escrows` interface it reads has two lookups that differ on a retired escrow — see `rules.md`, "4. Routing and settlement read the escrow set asymmetrically".
 
 - `Target` resolves one escrow per race, because an escrow can rotate out between the pick and the send. Its release keeps the escrow draining rather than closed until the race's vote is posted.
-- The target carries the session's allowance into served-stream binding. Dispatch needs no chain lookup for the [byte bounds](../../../docs/inference-lifecycle.md#token-count-verification).
+- The target carries the session's allowance into served-stream binding. The adapter captures `engine.ServedText` in `JudgeUsage` so the session can compare the signed counts with the [byte bounds](../../../docs/inference-lifecycle.md#gateway-byte-bounds) without a chain lookup. The comparison uses the signed input count even when the Finish is already in the session record.
 - `Send` hands the stream on unwrapped: the transport flushes each SSE line through an `http.Flusher` assertion on it, and a wrapper would leave a crowned winner's bytes in the server's buffer. `ProcessResponse` is applied for a reply that arrived beside an error too.
 - `divergedState` reads a post state root the escrow cannot accept from either side of the wire: the host reports it as a diff it could not apply, the session as a hash that differs from the local root.
 - `Poster` resolves the vote poster for one escrow and the params its race committed. A retired escrow still resolves: its committed nonces have no other settlement path.
 - `escrowVotes.payload` rebuilds what the host was asked for with `Payload` in [`devshard/gatewayprotocol/timeoutclaim`](../../../gatewayprotocol/timeoutclaim/README.md). The record is read on its own with `Inference`, never through `SnapshotState`: a vote comes when an escrow is already struggling, and a full state copy per vote is what it can least afford. The status views read the balance and the version the same way.
+
+The gateway can [tokenize the prompt](#the-request-row-carries-two-kinds-of-token-count) but lacks the executor's authoritative token sequence. A completed text character costs at most one token per byte even when the sampler spells it byte by byte. The bounds double the byte counts and allowances to leave room for different token splits. Output includes tokens the client never sees, such as a generated stop string, so the comparison uses the longest stop string in the upstream request. A positive `MaxTokens` caps the result and stands alone when the model has no allowance.
+
+The output comparison requires upstream streaming regardless of the client's mode. The input comparison allows for the chat template and applies only to text because an image can cost more tokens than its request bytes. A request body that fails to parse qualifies for neither comparison.
 
 ## Streaming the reply
 
