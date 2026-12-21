@@ -80,7 +80,7 @@ type logMockBroker struct {
 	releaseFunc func(lockID string, outcome broker.InferenceResult) (string, error)
 }
 
-func (m *logMockBroker) AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string) (string, string, string, error) {
+func (m *logMockBroker) AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string, _ string, _ []uint64) (string, string, string, error) {
 	return m.acquireFunc(ctx, model, skipNodeIDs)
 }
 func (m *logMockBroker) ReleaseMLNode(lockID string, outcome broker.InferenceResult) (string, error) {
