@@ -88,8 +88,7 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 			if err := k.cdc.UnpackAny(grant.Authorization, &auth); err != nil {
 				return count, err
 			}
-			generic, ok := auth.(*authz.GenericAuthorization)
-			if !ok || !IsWarmKeyMarker(generic.Msg) {
+			if !IsWarmKeyMarker(auth.MsgTypeURL()) {
 				continue
 			}
 			grantee, err := sdk.AccAddressFromBech32(grant.Grantee)

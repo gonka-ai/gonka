@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"cosmossdk.io/collections"
+	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
+	authzkeeper "github.com/cosmos/cosmos-sdk/x/authz/keeper"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -606,6 +609,100 @@ func TestWarmKeyLogSeedOnlyJoiningParticipantsAndReconcileAfterLastPage(t *testi
 	require.Equal(t, int64(600), log[1].RevokedAtHeight)
 	require.Equal(t, added.String(), log[2].Grantee)
 	require.Len(t, eventsOfType(ctx, keeper.EventTypeWarmKeyRevoked), 1)
+}
+
+// testWarmKeyMarkerAuthorization is a non-Generic authz.Authorization whose
+// MsgTypeURL is the warm-key marker. The chain registers no such type today;
+// the test registers it so hook and seed can be fed the same grant.
+type testWarmKeyMarkerAuthorization struct{}
+
+func (m *testWarmKeyMarkerAuthorization) Reset()         { *m = testWarmKeyMarkerAuthorization{} }
+func (m *testWarmKeyMarkerAuthorization) String() string { return "testWarmKeyMarkerAuthorization" }
+func (m *testWarmKeyMarkerAuthorization) ProtoMessage()  {}
+func (m *testWarmKeyMarkerAuthorization) XXX_MessageName() string {
+	return "inference.test.WarmKeyMarkerAuthorization"
+}
+func (m *testWarmKeyMarkerAuthorization) Marshal() ([]byte, error) { return []byte{}, nil }
+func (m *testWarmKeyMarkerAuthorization) Unmarshal([]byte) error   { return nil }
+func (m *testWarmKeyMarkerAuthorization) MsgTypeURL() string {
+	return types.WarmKeyGrantMarkerTypeURL
+}
+func (m *testWarmKeyMarkerAuthorization) Accept(context.Context, sdk.Msg) (authz.AcceptResponse, error) {
+	return authz.AcceptResponse{Accept: true}, nil
+}
+func (m *testWarmKeyMarkerAuthorization) ValidateBasic() error { return nil }
+
+func registerWarmKeyTestAuthorization(t *testing.T, cdc codec.BinaryCodec) {
+	t.Helper()
+	registry, ok := cdc.(interface {
+		InterfaceRegistry() codectypes.InterfaceRegistry
+	})
+	require.True(t, ok, "keeper codec must expose an interface registry")
+	registry.InterfaceRegistry().RegisterImplementations((*authz.Authorization)(nil), &testWarmKeyMarkerAuthorization{})
+}
+
+// Test flow:
+//  1. Register a test-only Authorization that returns the marker URL, then for a Generic marker grant
+//     and for that custom type: record the grant through the hook and seed the joining participant.
+//  2. Assert one live entry remains after both, so seed uses the same marker predicate as the hook.
+func TestWarmKeyLogHookAndSeedAgreeOnMarkerGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auth authz.Authorization
+	}{
+		{name: "generic", auth: authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL)},
+		{name: "custom marker authorization", auth: &testWarmKeyMarkerAuthorization{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ctx := keepertest.InferenceKeeper(t)
+			registerWarmKeyTestAuthorization(t, k.Codec())
+			granter, grantee := warmKeyTestAddr(1), warmKeyTestAddr(2)
+			ctx = ctx.WithBlockHeight(500).WithBlockTime(time.Unix(100, 0))
+			require.NoError(t, k.EffectiveEpochIndex.Set(ctx, 1))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(uint64(2), granter)))
+
+			msg, ok := tc.auth.(proto.Message)
+			require.True(t, ok)
+			require.Equal(t, types.WarmKeyGrantMarkerTypeURL, tc.auth.MsgTypeURL())
+			require.NoError(t, k.WarmKeyGrantHookHandlers().AfterGrantSaved(ctx, authzkeeper.GrantSavedEvent{
+				Granter:    granter,
+				Grantee:    grantee,
+				MsgTypeURL: tc.auth.MsgTypeURL(),
+				Current:    authz.Grant{},
+			}))
+			live, err := k.WarmKeyLive.Get(ctx, collections.Join(granter, grantee))
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), live)
+
+			anyAuth, err := codectypes.NewAnyWithValue(msg)
+			require.NoError(t, err)
+			k.AuthzKeeper = warmKeyQueries{read: func(req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+				require.Equal(t, granter.String(), req.Granter)
+				return &authz.QueryGranterGrantsResponse{
+					Grants: []*authz.GrantAuthorization{{
+						Granter:       granter.String(),
+						Grantee:       grantee.String(),
+						Authorization: anyAuth,
+					}},
+				}, nil
+			}}
+
+			n, err := k.SeedNewWarmKeys(ctx, 1)
+			require.NoError(t, err)
+			require.Zero(t, n, "the hook already recorded the grant")
+
+			entries, err := k.WarmKeyLogEntries(ctx, granter)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			require.Equal(t, grantee.String(), entries[0].Grantee)
+			require.Equal(t, types.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, entries[0].End)
+			require.Zero(t, entries[0].RevokedAtHeight)
+			id, err := k.WarmKeyLive.Get(ctx, collections.Join(granter, grantee))
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), id)
+			require.Empty(t, eventsOfType(ctx, keeper.EventTypeWarmKeyRevoked))
+		})
+	}
 }
 
 func TestWarmKeyLogIncompleteGrantReadDoesNotRevoke(t *testing.T) {
