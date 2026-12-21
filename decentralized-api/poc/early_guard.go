@@ -47,11 +47,28 @@ type EarlyShareGuard struct {
 	cfg   earlyshare.Config
 	store earlyShareStore
 
-	// captureMu collapses concurrent capture attempts for the retry window
-	// (the dispatcher may fire MaybeCapture on every block past the target).
-	captureMu             sync.Mutex
+	// mu protects stageLocks and the per-stage depth maps. Per-stage mutexes
+	// collapse concurrent capture/prepare attempts for one stage (the dispatcher
+	// may fire MaybeCapture on every block past the target) without coupling
+	// unrelated stages.
+	mu                    sync.Mutex
+	stageLocks            map[int64]*sync.Mutex
 	depthBackfillAttempts map[int64]map[int64]int
 	depthPrepared         map[int64]bool
+}
+
+func (g *EarlyShareGuard) stageLock(stage int64) *sync.Mutex {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stageLocks == nil {
+		g.stageLocks = make(map[int64]*sync.Mutex)
+	}
+	mu, ok := g.stageLocks[stage]
+	if !ok {
+		mu = &sync.Mutex{}
+		g.stageLocks[stage] = mu
+	}
+	return mu
 }
 
 // NewEarlyShareGuard builds a guard. Returns nil when the config is disabled or
@@ -85,10 +102,10 @@ func (g *EarlyShareGuard) DeleteStage(ctx context.Context, stageHeight int64) {
 	if g == nil || g.store == nil {
 		return
 	}
-	g.captureMu.Lock()
-	defer g.captureMu.Unlock()
+	g.mu.Lock()
 	delete(g.depthBackfillAttempts, stageHeight)
 	delete(g.depthPrepared, stageHeight)
+	g.mu.Unlock()
 	if err := g.store.DeleteStage(ctx, stageHeight); err != nil {
 		logging.Warn("EarlyShareGuard: failed to prune stage", types.PoC, "stage", stageHeight, "error", err)
 	}
@@ -108,10 +125,11 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 	if !g.Enabled() || g.store == nil {
 		return
 	}
-	if !g.captureMu.TryLock() {
-		return // another capture attempt for this process is already running
+	stageMu := g.stageLock(stageHeight)
+	if !stageMu.TryLock() {
+		return // another capture attempt for this stage is already running
 	}
-	defer g.captureMu.Unlock()
+	defer stageMu.Unlock()
 
 	done, err := g.store.HasCompletedCapture(ctx, stageHeight)
 	if err != nil {
@@ -179,10 +197,12 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 	// this stage must log the same digest; differing digests across
 	// validators indicate capture divergence (version skew, pruned state)
 	// and are the primary observe-mode health signal for the guard.
+	g.mu.Lock()
 	if g.depthPrepared == nil {
 		g.depthPrepared = make(map[int64]bool)
 	}
 	g.depthPrepared[stageHeight] = true
+	g.mu.Unlock()
 	logging.Info("EarlyShareGuard: captured early checkpoints", types.PoC,
 		"stage", stageHeight, "target", target, "capturedAt", capturedAt,
 		"commits", len(checkpoints), "digest", checkpointsDigest(checkpoints))
@@ -569,10 +589,11 @@ func (g *EarlyShareGuard) PrepareDepths(ctx context.Context, qc earlyShareQueryC
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !g.captureMu.TryLock() {
+	stageMu := g.stageLock(stage)
+	if !stageMu.TryLock() {
 		return fmt.Errorf("early checkpoint capture or depth preparation is in progress")
 	}
-	defer g.captureMu.Unlock()
+	defer stageMu.Unlock()
 	return g.prepareDepthsLocked(ctx, qc, stage)
 }
 
@@ -580,7 +601,10 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if g.depthPrepared[stage] {
+	g.mu.Lock()
+	ready := g.depthPrepared[stage]
+	g.mu.Unlock()
+	if ready {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -607,12 +631,14 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		heights = append(heights, height)
 	}
 	sort.Slice(heights, func(i, j int) bool { return heights[i] < heights[j] })
+	g.mu.Lock()
 	if g.depthBackfillAttempts == nil {
 		g.depthBackfillAttempts = make(map[int64]map[int64]int)
 	}
 	if g.depthBackfillAttempts[stage] == nil {
 		g.depthBackfillAttempts[stage] = make(map[int64]int)
 	}
+	g.mu.Unlock()
 	queried := false
 	queries := 0
 	for _, height := range heights {
@@ -622,10 +648,21 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		if queries == 4 {
 			break
 		}
-		if height <= 0 || qc == nil || g.depthBackfillAttempts[stage][height] >= 3 {
+		g.mu.Lock()
+		attempts := g.depthBackfillAttempts[stage][height]
+		g.mu.Unlock()
+		if height <= 0 || qc == nil || attempts >= 3 {
 			continue
 		}
+		g.mu.Lock()
+		if g.depthBackfillAttempts == nil {
+			g.depthBackfillAttempts = make(map[int64]map[int64]int)
+		}
+		if g.depthBackfillAttempts[stage] == nil {
+			g.depthBackfillAttempts[stage] = make(map[int64]int)
+		}
 		g.depthBackfillAttempts[stage][height]++
+		g.mu.Unlock()
 		queries++
 		queried = true
 		queryCtx := metadata.AppendToOutgoingContext(ctx, grpctypes.GRPCBlockHeightHeader, strconv.FormatInt(height, 10))
@@ -666,9 +703,11 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 			return fmt.Errorf("stage %d checkpoint depth incomplete or invalid for %s/%s", stage, cp.ParticipantAddress, cp.ModelID)
 		}
 	}
+	g.mu.Lock()
 	if g.depthPrepared == nil {
 		g.depthPrepared = make(map[int64]bool)
 	}
 	g.depthPrepared[stage] = true
+	g.mu.Unlock()
 	return nil
 }

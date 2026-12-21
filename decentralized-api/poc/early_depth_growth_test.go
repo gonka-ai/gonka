@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,17 +185,167 @@ func TestMissedEarlyCapturePreservesValidationBehavior(t *testing.T) {
 }
 
 func TestEarlyDepthPreparationDoesNotWaitForCapture(t *testing.T) {
-	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
-	g.captureMu.Lock()
-	defer g.captureMu.Unlock()
-	ctx := context.Background()
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, &syncFakeStore{fakeStore: newFakeStore()})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captureDone := make(chan struct{})
+	go func() {
+		defer close(captureDone)
+		g.MaybeCapture(context.Background(), &blockingCaptureQuery{started: started, release: release}, 100, 110, 110)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture did not start")
+	}
 	done := make(chan error, 1)
-	go func() { done <- g.PrepareDepths(ctx, nil, 100) }()
+	go func() { done <- g.PrepareDepths(context.Background(), nil, 100) }()
 	select {
 	case err := <-done:
 		require.Error(t, err)
 	case <-time.After(time.Second):
-		t.Fatal("depth preparation blocked on an unrelated capture")
+		t.Fatal("depth preparation blocked on an in-progress capture of the same stage")
+	}
+	close(release)
+	select {
+	case <-captureDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture did not finish after release")
+	}
+}
+
+type blockingCaptureQuery struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (q *blockingCaptureQuery) AllPoCV2StoreCommitsForStage(context.Context, *types.QueryAllPoCV2StoreCommitsForStageRequest, ...grpc.CallOption) (*types.QueryAllPoCV2StoreCommitsForStageResponse, error) {
+	select {
+	case <-q.started:
+	default:
+		close(q.started)
+	}
+	<-q.release
+	return &types.QueryAllPoCV2StoreCommitsForStageResponse{}, nil
+}
+
+type syncFakeStore struct {
+	mu sync.Mutex
+	*fakeStore
+}
+
+func (s *syncFakeStore) HasCompletedCapture(ctx context.Context, stage int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.HasCompletedCapture(ctx, stage)
+}
+func (s *syncFakeStore) UpsertCheckpoints(ctx context.Context, cps []earlyshare.Checkpoint) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.UpsertCheckpoints(ctx, cps)
+}
+func (s *syncFakeStore) MarkStageCaptured(ctx context.Context, stage int64, target, capturedAt int64, perModelCounts map[string]int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.MarkStageCaptured(ctx, stage, target, capturedAt, perModelCounts)
+}
+func (s *syncFakeStore) MarkCaptureRun(ctx context.Context, stage int64, modelID string, target, capturedAt int64, count int, status string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.MarkCaptureRun(ctx, stage, modelID, target, capturedAt, count, status)
+}
+func (s *syncFakeStore) GetCheckpoints(ctx context.Context, stage int64) ([]earlyshare.Checkpoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.GetCheckpoints(ctx, stage)
+}
+func (s *syncFakeStore) GetGuardState(ctx context.Context, participant, modelID string) (earlyshare.GuardState, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.GetGuardState(ctx, participant, modelID)
+}
+func (s *syncFakeStore) UpsertGuardState(ctx context.Context, st earlyshare.GuardState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.UpsertGuardState(ctx, st)
+}
+func (s *syncFakeStore) DeleteStage(ctx context.Context, stage int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.DeleteStage(ctx, stage)
+}
+
+func TestPrepareDepthsProceedsWhileOtherStageCaptures(t *testing.T) {
+	store := &syncFakeStore{fakeStore: newFakeStore()}
+	store.captured[200] = true
+	store.checkpoints[200] = []earlyshare.Checkpoint{{
+		StageHeight: 200, ParticipantAddress: "p", ModelID: "m",
+		EarlyCount: 2, EarlyRootHash: []byte{1}, EarlyTreeDepth: testEarlyDepth(24),
+		CheckpointBlockHeight: 210,
+	}}
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, store)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captureDone := make(chan struct{})
+	go func() {
+		defer close(captureDone)
+		g.MaybeCapture(context.Background(), &blockingCaptureQuery{started: started, release: release}, 100, 110, 110)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture(A) did not start")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- g.PrepareDepths(context.Background(), nil, 200) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err, "PrepareDepths(B) must proceed while MaybeCapture(A) holds stage A's lock")
+	case <-time.After(2 * time.Second):
+		t.Fatal("PrepareDepths(B) blocked while MaybeCapture(A) held the process-wide capture lock")
+	}
+
+	close(release)
+	select {
+	case <-captureDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture(A) did not finish after release")
+	}
+}
+
+func TestDeleteStageDoesNotWaitForCapture(t *testing.T) {
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, &syncFakeStore{fakeStore: newFakeStore()})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captureDone := make(chan struct{})
+	go func() {
+		defer close(captureDone)
+		g.MaybeCapture(context.Background(), &blockingCaptureQuery{started: started, release: release}, 100, 110, 110)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture did not start")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		g.DeleteStage(context.Background(), 100)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeleteStage blocked on an in-progress capture")
+	}
+
+	close(release)
+	select {
+	case <-captureDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MaybeCapture did not finish after release")
 	}
 }
 
