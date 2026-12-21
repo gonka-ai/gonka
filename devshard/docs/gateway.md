@@ -628,8 +628,11 @@ After all inferences are done:
 On-chain scoring of that payload (how `host_stats` become SPRT passes) is
 selected by the settlement protocol version tag, not by the gateway.
 `DevshardEscrowParams.apply_sampled_pass_count` is **off** by default and
-ignored for DERIVED versions; governance can turn it on for SAMPLED names
-with `MsgUpdateParams`. See
+ignored for DERIVED versions; a genesis-guardian operator can turn it on for
+SAMPLED names with `MsgSetApplySampledPassCount`. `MsgUpdateParams` preserves
+the two switches and rejects a request whose values differ from stored. Each
+flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set`
+(D1, 2026-12-21). See
 [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
 The proxy holds the session open until finalization. Once finalized, the session cannot accept new inferences.
@@ -667,3 +670,9 @@ If the client disconnects before the host finishes, the proxy keeps draining the
 The proxy uses speculative execution to reduce tail latency and route around unresponsive hosts.
 
 See `devshard/docs/speculative-proxy.md` for the detailed design and escalation rules.
+
+## Host-event store
+
+dapi requires a host-event store at startup. `DAPI_HOST_EVENTS_STORE` selects
+`sqlite` (the default, under `/root/.dapi/data`) or `postgres` (standard `PG*`
+connection variables). Startup fails if the store cannot be opened.
