@@ -575,7 +575,11 @@ func (f *HostEventFeed) catchUpTooOld(ctx context.Context, height int64) (bool, 
 	if current == 0 || height >= currentStart {
 		return false, nil
 	}
-	prevStart, err := f.epochs.start(ctx, current-1)
+	oldest := oldestRetainedEpoch(current)
+	if oldest >= current {
+		return false, nil
+	}
+	prevStart, err := f.epochs.start(ctx, oldest)
 	if err != nil {
 		return false, err
 	}
