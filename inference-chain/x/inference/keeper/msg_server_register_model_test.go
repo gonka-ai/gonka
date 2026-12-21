@@ -39,3 +39,25 @@ func TestMsgServer_RegisterModel_StoresTapeThresholds(t *testing.T) {
 	require.Equal(t, flipRate, model.TapeFlipRate)
 	require.Equal(t, endGapLimit, model.TapeEndGapLimit)
 }
+
+func TestMsgServer_RegisterModel_KeepsOmittedTapeThresholds(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	flipRate, endGapLimit := &types.Decimal{Value: 8, Exponent: -2}, &types.Decimal{Value: 10, Exponent: 0}
+
+	_, err := ms.RegisterModel(ctx, &types.MsgRegisterModel{
+		Authority: k.GetAuthority(), Id: "m", TapeFlipRate: flipRate, TapeEndGapLimit: endGapLimit,
+	})
+	require.NoError(t, err)
+
+	threshold := &types.Decimal{Value: 9, Exponent: -1}
+	_, err = ms.RegisterModel(ctx, &types.MsgRegisterModel{
+		Authority: k.GetAuthority(), Id: "m", ValidationThreshold: threshold,
+	})
+	require.NoError(t, err)
+
+	model, found := k.GetGovernanceModel(ctx, "m")
+	require.True(t, found)
+	require.Equal(t, flipRate, model.TapeFlipRate)
+	require.Equal(t, endGapLimit, model.TapeEndGapLimit)
+	require.Equal(t, threshold, model.ValidationThreshold)
+}
