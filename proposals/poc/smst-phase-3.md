@@ -36,7 +36,7 @@ hash = SHA256(0x01 || left_hash || right_hash || count_le32)
 
 ## Key Features
 
-Dynamic depth: Default depth is 24 (supports nonces up to 16.7M). Larger nonces automatically expand the tree depth up to 32.
+Dynamic depth: Default depth is 24 (supports nonces up to 16.7M). Larger nonces automatically expand the tree depth up to 32. The SMST commitment depth bound is the closed range `[1, 32]`; every DAPI site that validates a depth applies that same bound, exported as `artifacts.MaxTreeDepth` (D8, 2026-12-21).
 
 Duplicate prevention: Inserting the same nonce returns `ErrDuplicateNonce`. This is the core property that prevents the duplicate attack.
 

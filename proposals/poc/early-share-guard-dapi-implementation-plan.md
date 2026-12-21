@@ -15,9 +15,9 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
    PoC pruning (see Phase 7).
 2. Add that struct as a new field on `Config` in
    `decentralized-api/apiconfig/config.go` (next to `PoCParams`).
-3. Set defaults (guard disabled, `first_fraction = 1/3`, `threshold_ratio = 0.5`,
+3. Set defaults (guard `enforce`, `first_fraction = 1/3`, `threshold_ratio = 0.5`,
    `require_prefix_proof = true`) wherever config defaults are initialized in
-   `decentralized-api/apiconfig/config_manager.go`.
+   `decentralized-api/apiconfig/config_manager.go`. Amended 2026-12-21 (D7): the guard ships `enforce`; operators opt out via `early_share_guard.mode`.
 4. Confirm the new config round-trips through load/save in
    `decentralized-api/apiconfig/config_manager.go` (and its migration test if one
    asserts the full struct).
@@ -63,6 +63,11 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
     `decentralized-api/cosmosclient`.
 14. Store each returned commitment as a row in `poc_early_checkpoints` and write a
     `poc_early_capture_runs` row with status `completed` and the captured count.
+    After D4 (2026-12-21): persist the chain's raw `tree_depth` even when it is
+    outside `[1, 32]`; do not abort the stage capture.
+    After D8 (2026-12-21): classify checkpoint depth with one helper — `NULL` is
+    unknown, otherwise valid only in `[1, 32]`; an unscannable value is invalid
+    for that participant.
 15. On capture failure, retry until a deadline then mark the run skipped/failed so
     the guard later treats the stage as not captured (fail open).
 
@@ -143,6 +148,6 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
 
 ## Phase 9 — Rollout
 
-36. Ship with the guard `disabled` by default.
-37. Enable `observe` on testnet/mainnet and review logged pass/fail decisions
-    against known-good participants before switching to `enforce`.
+36. Ship with the guard `enforce` by default, with `require_inclusion_proof: true`. Operators opt out via `early_share_guard.mode`. Amended 2026-12-21 (D7).
+37. Operators who opt out to `observe` review logged pass/fail decisions
+    against known-good participants before returning to `enforce`. Amended 2026-12-21 (D7).

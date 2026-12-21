@@ -4,7 +4,7 @@
 
 Add a DAPI-only validation guard for PoC v2 / CPoC v2 that detects participants who deliver too little of their final PoC output during the first third of the generation window.
 
-The guard does not require chain changes. DAPI captures an early checkpoint by querying current on-chain PoC v2 commitments near the first-third boundary, stores those checkpoints locally, and later compares them with the final commitments used for validation. If DAPI misses the early checkpoint for a `(stage, model_id)`, the guard is skipped for that whole stage and normal PoC v2 validation continues.
+The guard does not require chain changes. DAPI captures an early checkpoint by querying current on-chain PoC v2 commitments near the first-third boundary, stores those checkpoints locally, and later compares them with the final commitments used for validation. If DAPI misses the early checkpoint for a `(stage, model_id)`, the guard is skipped for that whole stage and normal PoC v2 validation continues. A captured commit whose `tree_depth` is outside `[1, 32]` does not skip the stage: the checkpoint is stored with the chain's raw depth, that participant is classified invalid and abstains, and the other participants keep the guard (D4, 2026-12-21). Checkpoint depth uses one DAPI bound, `[1, 32]`, and one nullable-depth classification: `NULL` is unknown, otherwise valid only in that range (D8, 2026-12-21).
 
 ## Motivation
 
@@ -51,6 +51,10 @@ early_root_hash
 checkpoint_block_height
 captured_at_block_height
 ```
+
+`MaybeCapture` persists the chain commitment's raw `tree_depth`, including a value outside `[1, 32]`. `Evaluate` classifies that participant as invalid and abstains; the other participants keep the guard. The warning is kept. An invalid known depth is not silently replaced (D4, 2026-12-21).
+
+A persisted checkpoint depth is `NULL` for legacy-unknown, otherwise valid only in `[1, 32]`. Unknown and invalid are distinct outcomes and neither is silently replaced. One helper classifies every DAPI checkpoint-depth site; an unscannable stored value is invalid for that participant (D8, 2026-12-21).
 
 The early capture has no pre-known participant list: a participant appears in the early snapshot only if an early commit exists for them (which implies `early_count >= 1`). "Missing" is therefore a stage-level condition — if DAPI did not capture the early checkpoint for a `(stage, model_id)` at all, the guard is skipped for every participant in that stage and normal PoC v2 validation continues.
 
@@ -257,7 +261,7 @@ Add a DAPI worker that observes chain phase state and schedules one capture per 
 4. Store all returned commitments as local early checkpoints.
 5. Mark the capture run as completed.
 
-The worker should be idempotent. If DAPI restarts after capture, it should not overwrite an existing checkpoint set unless explicitly configured to do so.
+The worker should be idempotent. If DAPI restarts after capture, it should not overwrite an existing checkpoint set unless explicitly configured to do so. Capture still completes when one returned commit carries an out-of-range depth: that row is stored with the raw depth and classified per participant (D4, 2026-12-21).
 
 ### Validation path
 
@@ -279,14 +283,14 @@ Suggested DAPI config:
 
 ```yaml
 early_share_guard:
-  mode: disabled
+  mode: enforce
   first_fraction: 0.3333333333
   threshold_ratio: 0.5
   require_inclusion_proof: true
   inclusion_sample_size: 5
 ```
 
-The guard should default to disabled until tested on testnet/mainnet in observe-only mode.
+The guard ships `enforce` with `require_inclusion_proof: true`; operators opt out via `early_share_guard.mode`. Amended 2026-12-21 (D7).
 
 Recommended modes:
 
