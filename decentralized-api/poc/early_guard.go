@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"common/logging"
+	"decentralized-api/poc/artifacts"
 	"decentralized-api/poc/earlyshare"
 
 	grpctypes "github.com/cosmos/cosmos-sdk/types/grpc"
@@ -164,7 +165,7 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 		if c == nil {
 			continue
 		}
-		if c.TreeDepth < 1 || c.TreeDepth > 32 {
+		if c.TreeDepth < 1 || c.TreeDepth > artifacts.MaxTreeDepth {
 			logging.Warn("EarlyShareGuard: invalid checkpoint depth", types.PoC, "stage", stageHeight, "depth", c.TreeDepth)
 			return
 		}
@@ -380,7 +381,7 @@ func (g *EarlyShareGuard) Evaluate(
 					switch {
 					case cp.EarlyTreeDepth == nil:
 						d.metadataError = "early checkpoint depth unknown"
-					case *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > 32:
+					case *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > artifacts.MaxTreeDepth:
 						d.metadataError = "early checkpoint depth invalid"
 					default:
 						d.earlyDepth = *cp.EarlyTreeDepth
@@ -499,7 +500,7 @@ func (g *EarlyShareGuard) checkInclusion(
 	if dec.earlyCount == 0 || len(dec.earlyRoot) == 0 {
 		return earlyGuardPass, "" // nothing to compare; handled elsewhere
 	}
-	if dec.earlyDepth < 1 || dec.earlyDepth > 32 {
+	if dec.earlyDepth < 1 || dec.earlyDepth > artifacts.MaxTreeDepth {
 		return earlyGuardAbstainRetry, "early checkpoint depth missing or invalid"
 	}
 	leafIndices := sampleLeafIndices(
@@ -681,7 +682,7 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		repaired := make([]earlyshare.Checkpoint, 0, len(byHeight[height]))
 		for _, cp := range byHeight[height] {
 			c := commits[earlyShareKey(cp.ParticipantAddress, cp.ModelID)]
-			if c == nil || c.Count != cp.EarlyCount || !bytes.Equal(c.RootHash, cp.EarlyRootHash) || c.TreeDepth < 1 || c.TreeDepth > 32 {
+			if c == nil || c.Count != cp.EarlyCount || !bytes.Equal(c.RootHash, cp.EarlyRootHash) || c.TreeDepth < 1 || c.TreeDepth > artifacts.MaxTreeDepth {
 				continue
 			}
 			depth := c.TreeDepth
@@ -699,7 +700,7 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		}
 	}
 	for _, cp := range cps {
-		if cp.EarlyTreeDepth == nil || *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > 32 {
+		if cp.EarlyTreeDepth == nil || *cp.EarlyTreeDepth < 1 || *cp.EarlyTreeDepth > artifacts.MaxTreeDepth {
 			return fmt.Errorf("stage %d checkpoint depth incomplete or invalid for %s/%s", stage, cp.ParticipantAddress, cp.ModelID)
 		}
 	}

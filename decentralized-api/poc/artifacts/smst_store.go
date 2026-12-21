@@ -385,7 +385,7 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 				depth := uint32(0)
 				if entry.Depth != nil {
 					depth = *entry.Depth
-					if depth < 1 || depth > 32 {
+					if depth < 1 || depth > smstMaxDepth {
 						return fmt.Errorf("invalid persisted depth %d at count %d", depth, entry.Count)
 					}
 				}
@@ -620,7 +620,7 @@ func (s *SMSTArtifactStore) appendFlushedRootLocked(count uint32, root []byte, d
 	if count == 0 {
 		return nil
 	}
-	if s.rootsFile == nil || len(root) != 32 || depth < 1 || depth > 32 {
+	if s.rootsFile == nil || len(root) != 32 || depth < 1 || depth > smstMaxDepth {
 		return fmt.Errorf("missing or invalid flushed snapshot metadata")
 	}
 
@@ -770,7 +770,7 @@ func (s *SMSTArtifactStore) GetFlushedSnapshot() (count uint32, root []byte, dep
 		return 0, nil, 0, nil
 	}
 	snapshot, ok := s.flushedRoots[s.publishedCount]
-	if !ok || len(snapshot.root) != 32 || snapshot.depth < 1 || snapshot.depth > 32 {
+	if !ok || len(snapshot.root) != 32 || snapshot.depth < 1 || snapshot.depth > smstMaxDepth {
 		return 0, nil, 0, fmt.Errorf("missing or inconsistent flushed snapshot at count %d", s.publishedCount)
 	}
 	return s.publishedCount, bytes.Clone(snapshot.root), snapshot.depth, nil
