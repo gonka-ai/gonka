@@ -62,11 +62,14 @@ catalog; add it to `StatePrefixCatalog` so the attribution stays complete.
 
 ## Relationship to existing cleanup
 
-The known legacy prefixes were already cleared by earlier upgrade handlers:
-the `EpochGroupValidations` aggregate map in v0.2.11, and `TopMiner`, training
-state and the legacy PoC v2 prefixes in v0.2.12. Run
-`state-stats --legacy-only` on a snapshot to confirm those prefixes stay near
-zero. Use the full breakdown to see data targeted by the separate gradual pruning
+The v0.2.11 handler migrated the `EpochGroupValidations` aggregate map.
+The v0.2.12 handler cleared `TopMiner`, training state and legacy PoC v2 data.
+The additional `TrainingTask/kvRecord/value/` cleanup only applies to chains
+that still have to run v0.2.12. Mainnet has already executed both handlers,
+so this change leaves existing mainnet state untouched. Run
+`state-stats --legacy-only` on a snapshot to check for remaining data.
+
+Use the full breakdown to see data targeted by the separate gradual pruning
 PRs, including the older developer statistics in #1793. The five-epoch window
 in #1499 covers reward claims. Once older validation details are pruned, they
 will also disappear from list queries and individual lookups at the latest

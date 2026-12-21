@@ -3,15 +3,19 @@ package public
 import (
 	"bytes"
 	"common/logging"
+	"context"
 	"crypto/sha256"
+	"decentralized-api/internal/authzcache"
 	"decentralized-api/poc"
 	"decentralized-api/poc/artifacts"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -369,6 +373,16 @@ func (s *Server) preparePocProofRequest(
 		return nil, 0, nil, echo.NewHTTPError(http.StatusBadRequest, "timestamp out of acceptable window")
 	}
 
+	if _, err := types.CanonicalAccAddress(req.ValidatorAddress); err != nil {
+		return nil, 0, nil, echo.NewHTTPError(http.StatusBadRequest, "invalid validator_address")
+	}
+	if _, err := types.CanonicalAccAddress(req.ValidatorSignerAddress); err != nil {
+		return nil, 0, nil, echo.NewHTTPError(http.StatusBadRequest, "invalid validator_signer_address")
+	}
+	if signatureBytes, err := base64.StdEncoding.DecodeString(req.Signature); err != nil || len(signatureBytes) != 64 {
+		return nil, 0, nil, echo.NewHTTPError(http.StatusBadRequest, "invalid signature encoding")
+	}
+
 	signerPubkey, err := s.authzCache.GetPubKeyForSigner(
 		ctx.Request().Context(),
 		req.ValidatorAddress,
@@ -376,11 +390,7 @@ func (s *Server) preparePocProofRequest(
 		pocProofsMsgTypeUrl,
 	)
 	if err != nil {
-		logging.Error("Failed to get signer pubkey", types.Validation,
-			"validatorAddress", req.ValidatorAddress,
-			"validatorSignerAddress", req.ValidatorSignerAddress,
-			"error", err)
-		return nil, 0, nil, echo.NewHTTPError(http.StatusUnauthorized, "validator not found")
+		return nil, 0, nil, s.signerLookupError(ctx, err, req.ValidatorAddress)
 	}
 	if signerPubkey == "" {
 		logging.Warn("Signer not authorized for validator", types.Validation,
@@ -432,6 +442,110 @@ func (s *Server) preparePocProofRequest(
 	}
 
 	return rootHash, reqCount, stageStore, nil
+}
+
+// signerLookupError maps a failed signer lookup to 503 so that callers retry.
+func (s *Server) signerLookupError(ctx echo.Context, err error, validatorAddress string) error {
+	switch {
+	case errors.Is(err, authzcache.ErrLookupBusy):
+		ctx.Response().Header().Set(echo.HeaderRetryAfter, "1")
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "validator lookup busy")
+	case ctx.Request().Context().Err() != nil:
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "request cancelled")
+	case errors.Is(err, authzcache.ErrScanFailed):
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "validator lookup failed")
+	default:
+		logging.Error("Failed to get signer pubkey", types.Validation,
+			"validatorAddress", validatorAddress, "error", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "validator lookup failed")
+	}
+}
+
+const (
+	epochMembersWarmInterval = 5 * time.Second
+	recentEpochsBack         = 2
+)
+
+// isActiveValidator checks cached epoch member sets only; a missing set is fetched in the background.
+func (s *Server) isActiveValidator(address string) bool {
+	s.warmEpochMembers()
+	return s.epochGroupDataCache.IsCachedActiveParticipant(address)
+}
+
+func (s *Server) recentEpochs() []uint64 {
+	if s.phaseTracker == nil {
+		return nil
+	}
+	epochState := s.phaseTracker.GetCurrentEpochState()
+	if epochState == nil {
+		return nil
+	}
+	latest := epochState.LatestEpoch.EpochIndex
+	epochs := []uint64{latest}
+	for back := uint64(1); back <= recentEpochsBack && back <= latest; back++ {
+		epochs = append(epochs, latest-back)
+	}
+	return epochs
+}
+
+// warmEpochMembers fetches missing member sets in the background, one fetch per epoch at a time.
+func (s *Server) warmEpochMembers() {
+	for _, epoch := range s.recentEpochs() {
+		if s.epochGroupDataCache.HasEpochMembers(epoch) || !s.epochWarm.begin(epoch) {
+			continue
+		}
+		go func(epoch uint64) {
+			defer s.epochWarm.end(epoch)
+			if _, err := s.epochGroupDataCache.GetEpochGroupData(context.Background(), epoch); err != nil {
+				logging.Warn("Failed to warm epoch members", types.Validation, "epoch", epoch, "error", err)
+			}
+		}(epoch)
+	}
+}
+
+func (s *Server) warmEpochMembersLoop(ctx context.Context) {
+	ticker := time.NewTicker(epochMembersWarmInterval)
+	defer ticker.Stop()
+	for {
+		s.warmEpochMembers()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type epochWarmState struct {
+	mu       sync.Mutex
+	inFlight map[uint64]bool
+	lastTry  map[uint64]time.Time
+}
+
+func (w *epochWarmState) begin(epoch uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.inFlight[epoch] || time.Since(w.lastTry[epoch]) < epochMembersWarmInterval/2 {
+		return false
+	}
+	if w.inFlight == nil {
+		w.inFlight = make(map[uint64]bool)
+		w.lastTry = make(map[uint64]time.Time)
+	}
+	for known := range w.lastTry {
+		if known+recentEpochsBack < epoch {
+			delete(w.lastTry, known)
+		}
+	}
+	w.inFlight[epoch] = true
+	w.lastTry[epoch] = time.Now()
+	return true
+}
+
+func (w *epochWarmState) end(epoch uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.inFlight, epoch)
 }
 
 // getPocArtifactsState returns the current artifact store state for a given height.

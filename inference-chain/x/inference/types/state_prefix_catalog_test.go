@@ -54,6 +54,13 @@ func TestStatePrefixCatalogIncludesLatestCollectionPrefixes(t *testing.T) {
 		"PoCChallenges":                    []byte(PoCChallengePrefix),
 		"PoCChallengeCommits":              []byte(PoCChallengeCommitPrefix),
 		"PoCChallengeValidations":          []byte(PoCChallengeValidationPrefix),
+		"LatestPocStageRecipe":             []byte(LatestPocStageRecipePrefix),
+		"RetainedPocStageRecipe":           []byte(RetainedPocStageRecipePrefix),
+		"ConfirmationPoCCleanupCursor":     []byte(ConfirmationPoCCleanupCursorPrefix),
+		"BridgePendingByEpoch":             []byte(BridgePendingByEpochPrefix),
+		"BridgeRecheckEpochs":              []byte(BridgeRecheckEpochsPrefix),
+		"BridgeRecheckRestart":             []byte(BridgeRecheckRestartPrefix),
+		"BridgeKeyLinks":                   []byte(BridgeKeyLinksPrefix),
 	}
 	for name, prefix := range expected {
 		require.Equalf(t, prefix, byName[name], "catalog entry %q is missing or incorrect", name)

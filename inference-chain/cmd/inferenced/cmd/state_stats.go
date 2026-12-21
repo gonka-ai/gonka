@@ -10,12 +10,11 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"cosmossdk.io/log"
-	"cosmossdk.io/store/metrics"
-	"cosmossdk.io/store/rootmulti"
-	storetypes "cosmossdk.io/store/types"
+	"cosmossdk.io/log/v2"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/client/flags"
+	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	gogotypes "github.com/cosmos/gogoproto/types"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -152,7 +151,7 @@ func loadStateStatsStores(db dbm.DB, height int64) (*rootmulti.Store, []storetyp
 			return nil, nil, fmt.Errorf("invalid latest committed height %d", height)
 		}
 	}
-	cms := rootmulti.NewStore(db, log.NewNopLogger(), metrics.NewNoOpMetrics())
+	cms := rootmulti.NewStore(db, log.NewNopLogger())
 	info, err := cms.GetCommitInfo(height)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read commit info for height %d: %w", height, err)

@@ -108,6 +108,13 @@ func StatePrefixCatalog() []StatePrefix {
 		{Name: "PoCChallenges", Bytes: []byte(PoCChallengePrefix)},
 		{Name: "PoCChallengeCommits", Bytes: []byte(PoCChallengeCommitPrefix)},
 		{Name: "PoCChallengeValidations", Bytes: []byte(PoCChallengeValidationPrefix)},
+		{Name: "LatestPocStageRecipe", Bytes: []byte(LatestPocStageRecipePrefix)},
+		{Name: "RetainedPocStageRecipe", Bytes: []byte(RetainedPocStageRecipePrefix)},
+		{Name: "ConfirmationPoCCleanupCursor", Bytes: []byte(ConfirmationPoCCleanupCursorPrefix)},
+		{Name: "BridgePendingByEpoch", Bytes: []byte(BridgePendingByEpochPrefix)},
+		{Name: "BridgeRecheckEpochs", Bytes: []byte(BridgeRecheckEpochsPrefix)},
+		{Name: "BridgeRecheckRestart", Bytes: []byte(BridgeRecheckRestartPrefix)},
+		{Name: "BridgeKeyLinks", Bytes: []byte(BridgeKeyLinksPrefix)},
 
 		// Params and other raw string-key state.
 		{Name: "Params", Bytes: ParamsKey},

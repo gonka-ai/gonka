@@ -242,13 +242,12 @@ class ConfirmationPoCFailTests : TestermintTest() {
         logSection("Verifying Join1 is jailed (removed from bonded validators)")
         val join1Address = join1.node.getColdAddress()
         val validatorsAfterPoC = genesis.node.getValidators()
-        val join1ValidatorAfterPoC = validatorsAfterPoC.validators.find {
-            it.consensusPubkey.value == join1.node.getValidatorInfo().key
+        val join1ValidatorKey = join1.node.getValidatorInfo().key
+        // cosmos-sdk v0.55.0-ps1 deletes a validator that leaves the compute set
+        // (DeleteZeroPowerValidators), so it may be absent rather than UNBONDING.
+        assertThat(validatorsAfterPoC.validators).noneMatch {
+            it.consensusPubkey.value == join1ValidatorKey && it.statusEnum == StakeValidatorStatus.BONDED
         }
-        assertThat(join1ValidatorAfterPoC).isNotNull
-//        assertThat(join1ValidatorAfterPoC!!.status).isNotEqualTo(StakeValidatorStatus.BONDED.value)
-//        Logger.info("  Join1 is jailed (confirmation_weight=3 < alpha*regular_weight=5)")
-//        Logger.info("  Join1 validator status: ${join1ValidatorAfterPoC.status}")
 
         logSection("Waiting for NEXT epoch where confirmation weights will be applied")
         genesis.waitForStage(EpochStage.START_OF_POC)
