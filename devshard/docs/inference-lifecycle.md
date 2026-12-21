@@ -436,6 +436,8 @@ stateDiagram-v2
 
 A signed `INCONCLUSIVE_VERIFIER` yields at the current floor. If an RPC failure already advanced that verifier, the signed yield keeps the earlier time. Only the group can invalidate on CPU evidence. A batch needs a signed answer and rejects duplicate addresses and reports that also carry a vote from the same address. See [Host signature verification](signature-verification.md#2-the-preimage-layer).
 
+Once the group's invalidation is committed, the gateway removes the reply it cached for that inference, so an identical request starts a new race instead of getting the refunded answer again. See [Removing an entry](../cmd/gateway/api/README.md#removing-an-entry).
+
 ### Payload check
 
 The verifier uses the ML validation payload retrieval path on the CPU. It fetches the stored prompt and response, verifies the executor signature and the prompt, response and served-view hashes, then checks the response for logprob positions in choice 0. It uses no ML node or validation credit. The payload read cap scales with the declared output count up to 512 MiB. See [Payload fetch timing](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing).
