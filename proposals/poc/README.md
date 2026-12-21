@@ -32,10 +32,10 @@ Report: [report.md](./PoC_V2_Validation_Report.md)
 
 ## Merkle Tree (MMR, Off-chain Artifacts)
 
-PoC v2 artifacts are larger than v1, and we need enough total nonces per participant to allow meaningful sampling without pushing large payloads on-chain. The approach is to keep artifacts off-chain and store only an on-chain commit: `(root_hash, count)` (MMR root + leaf count).
+PoC v2 artifacts are larger than v1, and we need enough total nonces per participant to allow meaningful sampling without pushing large payloads on-chain. The approach is to keep artifacts off-chain and store only an on-chain commit: `(count, root_hash, tree_depth)` (leaf count, tree root, and SMST depth). The state endpoint `/v1/poc/artifacts/state` reports the same three fields.
 
 Validators:
-- Query the chain for all participants’ latest commits for the stage (`root_hash`, `count`) and validate each participant against their commit.
+- Query the chain for all participants’ latest commits for the stage (`count`, `root_hash`, `tree_depth`) and validate each participant against their commit.
 - Sample `leaf_index` values in `[0, count)`
 - Fetch `(artifact, proof)` from the participant API (`POST /v1/poc/proofs`) and verify against the committed `root_hash`.
 - Run statistical validation on the verified artifacts and submit results in batch (one `MsgSubmitPocValidationsV2` can include validations for multiple participants at the same stage height).
@@ -44,7 +44,7 @@ Validators:
 ┌────────────────────────────────────────────────────────────────────────┐
 │ Generation Phase                                                       │
 │   Participant generates artifacts → stores locally in MMR              │
-│   Periodically submits MsgPoCV2StoreCommit(root_hash, count) to chain  │
+│   Submits MsgPoCV2StoreCommit(count, root_hash, tree_depth) to chain   │
 └────────────────────────────────────────────────────────────────────────┘
          ↓
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -54,7 +54,7 @@ Validators:
          ↓
 ┌────────────────────────────────────────────────────────────────────────┐
 │ Validation Phase                                                       │
-│   Validator queries chain for commits (root_hash, count)               │
+│   Validator queries chain for commits (count, root_hash, tree_depth)   │
 │   Samples leaf_indices in [0, count) deterministically                 │
 │   Requests artifacts + proofs from participant API (/v1/poc/proofs)    │
 │   Verifies proofs → statistical validation → submits MsgSubmitPoc...V2 │
