@@ -28,10 +28,12 @@ func (g LockAvailableNode) GetResponseChannelCapacity() int {
 	return cap(g.Response)
 }
 
+// ReleaseNode frees one lock; PrefixHashes are added to the node's prefix index only when Outcome is a success.
 type ReleaseNode struct {
 	NodeId          string
 	RegistrationSeq uint64
 	Outcome         InferenceResult
+	PrefixHashes    []uint64
 	Response        chan bool
 }
 

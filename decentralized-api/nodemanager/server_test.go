@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const testSessionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // mockBroker implements brokerAcquirer for testing.
 type mockBroker struct {
 	acquireFunc   func(ctx context.Context, model string, skipNodeIDs []string) (string, string, string, error)
@@ -52,9 +54,9 @@ func TestAcquireMLNode_PassesSessionKeyToBroker(t *testing.T) {
 	}
 	srv := NewServer(mb, nil, nil)
 
-	resp, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", EscrowId: "7", SessionKey: "conv-42"})
+	resp, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", EscrowId: "7", SessionKey: testSessionKey})
 	require.NoError(t, err)
-	require.Equal(t, "conv-42", mb.gotSessionKey)
+	require.Equal(t, testSessionKey, mb.gotSessionKey)
 	require.Equal(t, "node-1", resp.NodeId)
 
 	_, err = srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4"})
@@ -74,21 +76,21 @@ func TestAcquireMLNode_PassesPrefixHashesToBroker(t *testing.T) {
 	}
 	srv := NewServer(mb, nil, nil)
 
-	_, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: "conv-42", PrefixBlockHashes: []uint64{7, 8, 9}})
+	_, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: testSessionKey, PrefixBlockHashes: []uint64{7, 8, 9}})
 	require.NoError(t, err)
-	require.Equal(t, "conv-42", mb.gotSessionKey)
+	require.Equal(t, testSessionKey, mb.gotSessionKey)
 	require.Equal(t, []uint64{7, 8, 9}, mb.gotPrefixes)
 
-	_, err = srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: "conv-42"})
+	_, err = srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: testSessionKey})
 	require.NoError(t, err)
 	require.Empty(t, mb.gotPrefixes)
 }
 
 // Test flow:
-// 1. Send AcquireMLNode with a session_key of exactly maxSessionKeyLen bytes and assert the broker received it unchanged.
-// 2. Send one with a key one byte longer and assert the broker received an empty key and the acquire still succeeded.
-// 3. Send one with a 1 MiB key and assert the same.
-func TestAcquireMLNode_DropsSessionKeyLongerThanCap(t *testing.T) {
+// 1. Send AcquireMLNode with a session_key of exactly 64 lowercase hex characters and assert the broker received it unchanged.
+// 2. Send keys that are not 64 lowercase hex characters: empty, 63 and 65 characters, uppercase hex, 64 non-hex characters, a short label and a 1 MiB string.
+// 3. Assert for each that the acquire still succeeded and the broker received an empty key.
+func TestAcquireMLNode_OnlyLowercaseHexSessionKeyIsPassed(t *testing.T) {
 	mb := &mockBroker{
 		acquireFunc: func(_ context.Context, _ string, _ []string) (string, string, string, error) {
 			return "lock-1", "http://node", "node-1", nil
@@ -96,16 +98,24 @@ func TestAcquireMLNode_DropsSessionKeyLongerThanCap(t *testing.T) {
 	}
 	srv := NewServer(mb, nil, nil)
 
-	atCap := strings.Repeat("k", maxSessionKeyLen)
-	_, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: atCap})
+	_, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: testSessionKey})
 	require.NoError(t, err)
-	require.Equal(t, atCap, mb.gotSessionKey)
+	require.Equal(t, testSessionKey, mb.gotSessionKey)
 
-	for _, tooLong := range []string{atCap + "k", strings.Repeat("k", 1<<20)} {
-		resp, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: tooLong})
+	rejected := []string{
+		"",
+		testSessionKey[:63],
+		testSessionKey + "a",
+		strings.ToUpper(testSessionKey),
+		strings.Repeat("g", 64),
+		"conv-42",
+		strings.Repeat("a", 1<<20),
+	}
+	for _, key := range rejected {
+		resp, err := srv.AcquireMLNode(context.Background(), &gen.AcquireMLNodeRequest{Model: "gpt4", SessionKey: key})
 		require.NoError(t, err)
 		require.Equal(t, "node-1", resp.NodeId)
-		require.Equal(t, "", mb.gotSessionKey)
+		require.Equal(t, "", mb.gotSessionKey, "key length %d", len(key))
 	}
 }
 

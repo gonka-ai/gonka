@@ -153,6 +153,55 @@ func TestPrefixRouting_IndexIsFedByTheBrokersOwnChoice(t *testing.T) {
 }
 
 // Test flow:
+// 1. Register two nodes and acquire a key with hashes 1-4 while skipping the top-ranked node, keeping the lock.
+// 2. Assert no node has an index while the request is in flight.
+// 3. Release the lock with an error outcome and assert no node has an index.
+// 4. Acquire the same request again and release it with success and assert only the chosen node indexed all four hashes.
+func TestPrefixRouting_OnlySuccessfulReleaseRecordsThePrefix(t *testing.T) {
+	b := newAffinityTestBroker(t, 2, 500)
+	ranked := rankedNodeIDs(b, "conversation")
+
+	lockID, nodeID := acquireWithPrefix(t, b, "conversation", hashRange(1, 4), ranked[0])
+	require.Equal(t, ranked[1], nodeID)
+	require.False(t, hasIndex(b, ranked[1]))
+
+	_, err := b.ReleaseMLNode(lockID, InferenceError{Message: "http status 502"})
+	require.NoError(t, err)
+	_, err = b.GetNodes()
+	require.NoError(t, err)
+	require.False(t, hasIndex(b, ranked[0]))
+	require.False(t, hasIndex(b, ranked[1]))
+
+	require.Equal(t, ranked[1], acquireWithPrefixAndRelease(t, b, "conversation", hashRange(1, 4), ranked[0]))
+	require.Equal(t, 4, indexedPrefix(b, ranked[1], hashRange(1, 4)))
+	require.False(t, hasIndex(b, ranked[0]))
+}
+
+// Test flow:
+// 1. Register two nodes and acquire a key with hashes 1-4 while skipping the top-ranked node.
+// 2. Backdate the lock past the lock TTL and evict expired locks.
+// 3. Assert the lock is gone and no node has an index.
+func TestPrefixRouting_ExpiredLockRecordsNothing(t *testing.T) {
+	b := newAffinityTestBroker(t, 2, 500)
+	ranked := rankedNodeIDs(b, "conversation")
+	lockID, _ := acquireWithPrefix(t, b, "conversation", hashRange(1, 4), ranked[0])
+
+	b.lockMapMu.Lock()
+	entry := b.lockMap[lockID]
+	entry.createdAt = time.Now().Add(-25 * time.Minute)
+	b.lockMap[lockID] = entry
+	b.lockMapMu.Unlock()
+	b.evictExpiredLocks()
+	_, err := b.GetNodes()
+	require.NoError(t, err)
+
+	_, err = b.ReleaseMLNode(lockID, InferenceSuccess{})
+	require.ErrorIs(t, err, ErrLockNotFound)
+	require.False(t, hasIndex(b, ranked[0]))
+	require.False(t, hasIndex(b, ranked[1]))
+}
+
+// Test flow:
 // 1. Register two nodes and acquire a key with 513 hashes and assert no node indexed any of them and the top-ranked node was chosen.
 // 2. Acquire the key with exactly 512 hashes and skip the top-ranked node and assert the chosen node indexed all 512.
 func TestPrefixRouting_MoreThanMaxHashesAreIgnored(t *testing.T) {
@@ -241,7 +290,7 @@ func TestPrefixRouting_RemovedOrMovedNodeLosesItsIndex(t *testing.T) {
 
 // Test flow:
 // 1. For each of a positive value, unset, empty, zero, negative, non-numeric and fractional INFERENCE_PREFIX_INDEX_CAPACITY, set the variable with t.Setenv (or unset it) before building the broker.
-// 2. Acquire a node with a hash list so the broker creates the node's prefix index.
+// 2. Acquire a node with a hash list and release it with success so the broker creates the node's prefix index.
 // 3. Assert the index capacity is the variable's value when it is a positive integer and prefixIndexCapacity (31250) otherwise.
 func TestPrefixRouting_IndexCapacityComesFromEnv(t *testing.T) {
 	cases := []struct {

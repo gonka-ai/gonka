@@ -80,13 +80,23 @@ func NewServer(b brokerAcquirer, configManager *apiconfig.ConfigManager, phaseTr
 	return s
 }
 
-// maxSessionKeyLen is twice the 64 hex characters of the digest a gateway sends; a longer key
-// is treated as absent so one request cannot make the broker hash megabytes per node.
-const maxSessionKeyLen = 128
+// validSessionKey reports whether key is exactly 64 lowercase hex characters, the digest a gateway sends.
+// It must match the mlnode proxy's _SESSION_KEY_RE.
+func validSessionKey(key string) bool {
+	if len(key) != 64 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if c := key[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 func (s *Server) AcquireMLNode(ctx context.Context, req *gen.AcquireMLNodeRequest) (*gen.AcquireMLNodeResponse, error) {
 	sessionKey := req.GetSessionKey()
-	if len(sessionKey) > maxSessionKeyLen {
+	if !validSessionKey(sessionKey) {
 		sessionKey = ""
 	}
 	lockID, endpoint, nodeID, err := s.broker.AcquireMLNode(ctx, req.Model, req.ExcludedNodes, sessionKey, req.GetPrefixBlockHashes())

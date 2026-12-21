@@ -628,8 +628,8 @@ async def test_pick_longer_prefix_match_beats_rendezvous(prefix_state):
     holder = next(p for p in PORTS if p != winner)
     prefix_state.vllm_prefix_index[holder] = OrderedDict((h, None) for h in _hashes(1, 2))
     assert await prefix_state._pick_vllm_backend(KEY_A, _hashes(1, 2, 3)) == holder
-    # the pick recorded the whole request for the holder
-    assert list(prefix_state.vllm_prefix_index[holder]) == _hashes(3, 2, 1)
+    # the pick alone records nothing; the request does once the upstream answers
+    assert list(prefix_state.vllm_prefix_index[holder]) == _hashes(1, 2)
 
 
 @pytest.mark.asyncio
@@ -652,13 +652,12 @@ async def test_pick_skips_unhealthy_instance(prefix_state):
 @pytest.mark.asyncio
 async def test_prefix_index_evicts_oldest_at_capacity(prefix_state):
     # Test flow:
-    # 1. With capacity 4, pick for the chain 1,2,3 and release the instance.
-    # 2. Pick again for the chain 1,4,5,6, which lands on the same instance.
+    # 1. With capacity 4, remember the chain 1,2,3 on one port.
+    # 2. Remember the chain 1,4,5,6 on the same port.
     # 3. Assert the index holds 4 hashes, the tails of the older chain are evicted and the re-seen root 1 is the most recent.
-    port = await prefix_state._pick_vllm_backend(None, _hashes(1, 2, 3))
-    await prefix_state._release_vllm_backend(port)
-    port = await prefix_state._pick_vllm_backend(None, _hashes(1, 4, 5, 6))
-    index = prefix_state.vllm_prefix_index[port]
+    prefix_state._remember_prefix(5001, _hashes(1, 2, 3))
+    prefix_state._remember_prefix(5001, _hashes(1, 4, 5, 6))
+    index = prefix_state.vllm_prefix_index[5001]
     assert list(index) == _hashes(6, 5, 4, 1)
     assert len(index) == 4
 
@@ -727,6 +726,88 @@ async def test_request_with_malformed_headers_still_routes(prefix_state, monkeyp
     assert response.body == b"vLLM client not initialized"
     assert prefix_state.vllm_counts == {5001: 2, 5002: 0, 5003: 1}
     assert prefix_state.vllm_prefix_index == {}
+
+
+def _proxied_request(prefix_state, hashes, enter, receive=None):
+    """A request carrying `hashes` whose upstream answer is produced by `enter`, with the backend counts at 0."""
+    request = MagicMock()
+    request.method = "POST"
+    request.query_params = {}
+    request.headers = {"x-prefix-hashes": _b64(*hashes)}
+    request.body = AsyncMock(return_value=b"{}")
+    if receive is not None:
+        request.receive = receive
+    cm = MagicMock()
+    cm.__aenter__ = enter
+    cm.__aexit__ = AsyncMock(return_value=None)
+    prefix_state.vllm_backend_ports = list(PORTS)
+    prefix_state.vllm_client = MagicMock()
+    prefix_state.vllm_client.stream.return_value = cm
+    return request
+
+
+def _upstream(status):
+    upstream = MagicMock()
+    upstream.status_code = status
+    upstream.headers = {}
+
+    async def no_chunks():
+        return
+        yield
+
+    upstream.aiter_raw = no_chunks
+    return upstream
+
+
+async def _drain(response):
+    async for _ in response.body_iterator:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 204])
+async def test_answered_request_records_its_prefix(prefix_state, status):
+    # Test flow:
+    # 1. Send a request with prefix hashes 1,2,3 whose upstream answers with a 2xx status.
+    # 2. Drain the response so the instance is released.
+    # 3. Assert exactly one instance holds the chain 1,2,3 and no instance is left locked.
+    request = _proxied_request(prefix_state, (1, 2, 3), AsyncMock(return_value=_upstream(status)))
+    response = await prefix_state._proxy_request_to_backend(request, "/v1/chat/completions")
+    await _drain(response)
+    holders = [p for p, idx in prefix_state.vllm_prefix_index.items() if list(idx) == _hashes(3, 2, 1)]
+    assert len(holders) == 1
+    assert list(prefix_state.vllm_prefix_index) == holders
+    assert prefix_state.vllm_counts == {p: 0 for p in PORTS}
+
+
+@pytest.mark.asyncio
+async def test_failed_request_records_nothing(prefix_state):
+    # Test flow:
+    # 1. Send requests with prefix hashes whose upstream answers 404 and then 500, draining each response.
+    # 2. Send one whose upstream connection raises and assert the proxy answers 502.
+    # 3. Send one whose client disconnects before the upstream answers and assert the proxy answers 499.
+    # 4. Assert no instance indexed any hash and every instance is released.
+    for status in (404, 500):
+        request = _proxied_request(prefix_state, (1, 2, 3), AsyncMock(return_value=_upstream(status)))
+        await _drain(await prefix_state._proxy_request_to_backend(request, "/v1/chat/completions"))
+
+    request = _proxied_request(prefix_state, (1, 2, 3), AsyncMock(side_effect=httpx.ConnectError("refused")))
+    response = await prefix_state._proxy_request_to_backend(request, "/v1/chat/completions")
+    assert response.status_code == 502
+
+    async def never_answers(*_):
+        await asyncio.Event().wait()
+
+    request = _proxied_request(
+        prefix_state, (1, 2, 3),
+        never_answers,
+        receive=AsyncMock(return_value={"type": "http.disconnect"}),
+    )
+    response = await prefix_state._proxy_request_to_backend(request, "/v1/chat/completions")
+    assert response.status_code == 499
+
+    assert prefix_state.vllm_prefix_index == {}
+    assert prefix_state.vllm_counts == {p: 0 for p in PORTS}
 
 
 @pytest.mark.parametrize("raw,expected", [

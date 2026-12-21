@@ -20,7 +20,7 @@ func prefixIndexCapacityFromEnv() int {
 	return n
 }
 
-// prefixIndex is a bounded LRU of the prompt block hashes the broker routed to one node. It has no
+// prefixIndex is a bounded LRU of the prompt block hashes of requests one node served successfully. It has no
 // lock of its own: the broker reads it under b.mu.RLock and writes it under b.mu.Lock.
 type prefixIndex struct {
 	capacity int

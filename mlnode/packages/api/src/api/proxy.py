@@ -97,10 +97,11 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
     if shutdown_event.is_set():
         return Response(status_code=503, content=b"Service is shutting down")
     
+    prefix_hashes = _parse_prefix_hashes(request.headers.get("x-prefix-hashes"))
     try:
         port = await _pick_vllm_backend(
             _parse_session_key(request.headers.get("x-session-key")),
-            _parse_prefix_hashes(request.headers.get("x-prefix-hashes")),
+            prefix_hashes,
         )
     except RuntimeError:
         return Response(status_code=503, content=b"No vLLM backend available")
@@ -142,6 +143,9 @@ async def _proxy_request_to_backend(request: Request, backend_path: str) -> Resp
         logger.exception(f"Failed to connect to vLLM backend: {exc}")
         await _release_vllm_backend(port)
         return Response(status_code=502, content=b"vLLM connection failed")
+    
+    if prefix_hashes and 200 <= upstream.status_code < 300:
+        _remember_prefix(port, prefix_hashes)
     
     resp_headers = {
         k: v for k, v in upstream.headers.items()
@@ -272,8 +276,6 @@ async def _pick_vllm_backend(
                 vllm_counts.get(p, 0),
                 p,
             ))
-            if prefix_hashes:
-                _remember_prefix(port, prefix_hashes)
         vllm_counts[port] += 1
         return port
 

@@ -169,6 +169,7 @@ type lockEntry struct {
 	nodeID          string
 	registrationSeq uint64
 	createdAt       time.Time
+	prefixHashes    []uint64
 }
 
 // GetParticipantAddress returns the current participant's address if available.
@@ -249,7 +250,7 @@ func (n *Node) PoCUrlWithVersion(version string) string {
 type NodeWithState struct {
 	Node  Node
 	State NodeState
-	// prefixes is created on the first routed request and dies with the node entry. Guarded by b.mu: read in getLeastBusyNode, written in lockAvailableNode.
+	// prefixes is created on the first successful release that carried prefix hashes and dies with the node entry. Guarded by b.mu: read in getLeastBusyNode, written in releaseNode.
 	prefixes *prefixIndex
 }
 
@@ -600,12 +601,6 @@ func (b *Broker) lockAvailableNode(command LockAvailableNode) {
 	if leastBusyNode != nil {
 		b.mu.Lock()
 		leastBusyNode.State.LockCount++
-		if len(command.PrefixHashes) > 0 {
-			if leastBusyNode.prefixes == nil {
-				leastBusyNode.prefixes = newPrefixIndex(b.prefixCapacity)
-			}
-			leastBusyNode.prefixes.add(command.PrefixHashes)
-		}
 		b.mu.Unlock()
 	}
 	logging.Debug("Locked node", types.Nodes, "node", leastBusyNode)
@@ -795,6 +790,12 @@ func (b *Broker) releaseNode(command ReleaseNode) {
 		} else {
 			node.State.LockCount--
 			released = true
+			if command.Outcome.IsSuccess() && len(command.PrefixHashes) > 0 {
+				if node.prefixes == nil {
+					node.prefixes = newPrefixIndex(b.prefixCapacity)
+				}
+				node.prefixes.add(command.PrefixHashes)
+			}
 		}
 	}
 	b.mu.Unlock()

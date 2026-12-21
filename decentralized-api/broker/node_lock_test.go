@@ -76,8 +76,8 @@ func TestReleaseMLNode_NodeBecomesAvailableAgain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "node1", nodeID)
 
-	// Small wait for the ReleaseNode command to be processed by the broker loop
-	time.Sleep(50 * time.Millisecond)
+	_, err = b.GetNodes()
+	require.NoError(t, err)
 
 	// Node should be available again
 	lockID2, _, _, err := b.AcquireMLNode(context.Background(), "model1", nil, "", nil)
@@ -119,8 +119,8 @@ func TestEvictExpiredLocks(t *testing.T) {
 	_, err = b.ReleaseMLNode(lockID, InferenceSuccess{})
 	require.ErrorIs(t, err, ErrLockNotFound)
 
-	// The eviction queues a ReleaseNode command; wait for the broker loop to process it.
-	time.Sleep(50 * time.Millisecond)
+	_, err = b.GetNodes()
+	require.NoError(t, err)
 	_, _, _, err = b.AcquireMLNode(context.Background(), "model1", nil, "", nil)
 	require.NoError(t, err)
 }
