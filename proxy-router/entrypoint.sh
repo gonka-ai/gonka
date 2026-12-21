@@ -367,6 +367,13 @@ case "$NGINX_MODE" in
             echo "proxy-router: HTTPS InferenceUrl requires SSL_CERT_SOURCE cert.pem and private.key for peer RPC on :443 (looked in $RPC_H2_CERT_DIR)" >&2
             exit 1
         fi
+        # This container runs as haproxy (uid 99). The certificate flows used to
+        # publish the key 0600 root-owned, which they can still do on an old
+        # host; say so here instead of failing on a bare cat of the key.
+        if [ ! -r "$key" ]; then
+            echo "proxy-router: cannot read $key as uid $(id -u); the peer RPC PEM on :443 bundles cert.pem and private.key, so the key must be readable by haproxy. Publish it 0640 with group 99, for example: chgrp 99 $key && chmod 0640 $key" >&2
+            exit 1
+        fi
         # nginx renewal later replaces cert.pem and private.key. watch_rpc_h2_cert
         # rebuilds this PEM and commits it on the admin socket.
         write_rpc_h2_pem "$cert" "$key" "$RPC_H2_PEM"
