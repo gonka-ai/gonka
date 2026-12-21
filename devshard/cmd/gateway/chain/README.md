@@ -63,7 +63,9 @@ When both sources fail, `LastError` names each, in the order they were asked: `p
 
 The fallback is found by type assertion on `ObserverConfig.Chain`, so a wrapper that does not forward it turns it off without a sound. The staleness refusal is unchanged: a snapshot whose last healthy poll is older than the configured maximum age is still refused.
 
-Every read the observer makes through the chain client — the two fallback reads, `Models`, `EscrowParams` and `PreservedNodes` — runs under its own deadline, `chainReadTimeout` (5 s). A node that accepts the connection and never answers then costs one read instead of the poll's whole budget, and the participants read behind it still lands. The two public API reads keep the HTTP client's timeout, so the budget holds when the API fails fast, which is what a restart or an error status does; an API that accepts connections and never answers can still use it up.
+Every regular read the observer makes through the chain client — the two fallback reads, `Models`, `EscrowParams` and `PreservedNodes` — runs under its own deadline, `chainReadTimeout` (5 s). A node that accepts the connection and never answers then costs one read instead of the poll's whole budget, and the participants read behind it still lands. The two public API reads keep the HTTP client's timeout, so the budget holds when the API fails fast, which is what a restart or an error status does; an API that accepts connections and never answers can still use it up.
+
+The observer also makes [on-demand challenge reads](#poc-activity-around-a-request) outside the regular poll.
 
 ### Which nodes count as preserved
 
@@ -100,6 +102,8 @@ Only a successful fetch replaces a miner's entry: a failed, throttled or aborted
 ### PoC activity around a request
 
 `PhaseObserver.WatchPoCActivity` supplies the phase reads and generating flag for the [zero-output opening check](../../../docs/inference-lifecycle.md#opening-a-dispute).
+
+For an empty stream with zero declared output, `WatchPoCActivity` waits up to three minutes for two successful phase polls begun after the attempt ended. Only recognized phases count. A successful phase read counts even if a later weight read fails. If the polls show no generation start during the observation window, the observer queries `OpenPoCChallenges` for the executor's generating flag. Overlapping queries share an in-flight call. The gRPC client limits a response to 4 MiB and bounds the record count by the minimum two bytes per encoded entry. Each read has the chain deadline and failed reads retry at the poll interval within the original watch deadline. Cancellation or expiry produces an unknown result and the gateway skips the opening. Stopping the observer cancels outstanding watches and waits for their callbacks.
 
 ### Folding the participants response
 

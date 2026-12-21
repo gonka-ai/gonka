@@ -65,7 +65,7 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestHarnessRestartLeavesTheOwedVotesToTheNextGateway` | a restart must sever the old process's sessions, as an exit does, without waiting for the votes the old process owed | the open session is severed, and the refusal vote the old gateway owed is posted by the restarted one |
 | `TestHarnessOperatorStepsActOnTheRunningGateway` | operator steps must reach the running gateway, not a copy | wallet funding, the operator's create, deactivate and settle, and a contradicted missing report each take effect |
 
-### Usage challenges — `usage_challenge_test.go`
+### Usage challenges — `usage_challenge_test.go` and [assigned retries](usage_challenge_retry_test.go)
 
 | Test | Why it exists | What it checks |
 | --- | --- | --- |
@@ -93,12 +93,11 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestUsageChallengeSkipsAStreamCutDuringPoC` | PoC generation that starts mid-stream can cut an honest host's stream, and the Finish may still arrive later | the late Finish is paid without a dispute when the stream was cut during epoch or confirmation PoC, and the same cut without PoC opens one |
 | `TestUsageChallengeChecksPoCBeforeDisputingAnEmptyZeroTokenFinish` | a host taken by proof of compute may honestly serve nothing and declare zero output tokens | no dispute opens until the gateway has read the phase twice after the cut, and none opens when the executor is generating for an open PoC challenge |
 
-### Usage challenges without a Finish and on replay — `usage_challenge_drain_test.go`
+### Usage challenges without a Finish — `usage_challenge_drain_test.go`
 
 | Test | Why it exists | What it checks |
 | --- | --- | --- |
 | `TestUsageChallengeLeavesADrainWithoutAFinishAlone` | settlement charges Started inferences that never got a Finish to dispute | the drained inferences are charged their reserved cost, with no Finish and no dispute |
-| `TestUsageChallengeJournalReplayHasTheLiveRoot` | hosts and the gateway compare state roots, so an open dispute must replay to the same state | a session recovered from the diffs alone has the live dispute, nonce and state root |
 
 ### Usage challenges at settlement — `usage_challenge_settlement_test.go`
 
@@ -112,7 +111,7 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 
 | Test | Why it exists | What it checks |
 | --- | --- | --- |
-| `TestUsageChallengeReturnsThePaymentForAnAnswerTheGatewayDidNotGet` | a host can stream one answer, sign a Finish for another and be charged for the signed one | once the other hosts find the violation, the executor keeps none of that payment and gets one Invalid |
+| `TestUsageChallengeReturnsThePaymentForAnAnswerTheGatewayDidNotGet` | the escrow pays the executor for a signed Finish that differs from the stream | scripted malformed-payload votes reverse that payment, increment the executor’s Invalid count once and leave the payer responsible for nonce fees |
 
 ### Assertions — `assertions_test.go`
 

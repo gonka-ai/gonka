@@ -10,21 +10,22 @@ import (
 	"devshard/types"
 )
 
-// UsageChallengeWindow bounds one check and sets the floor time before the
-// next queued verifier is admitted without a yield.
+// See devshard/docs/inference-lifecycle.md.
+
+// UsageChallengeWindow bounds one check and the wait for the next verifier without a yield.
 const UsageChallengeWindow = 3 * time.Minute
 
+// ErrUsageChallengeRPCFailure identifies an invalid verifier failure report.
 var ErrUsageChallengeRPCFailure = errors.New("invalid usage challenge RPC failure report")
 
-// IsUsageChallengeFloorUnavailable reports an error that passes once the floor and its time are carried.
+// IsUsageChallengeFloorUnavailable reports whether carrying the floor and time can resolve the error.
 func IsUsageChallengeFloorUnavailable(err error) bool {
 	return errors.Is(err, types.ErrFloorTimeMissing) ||
 		errors.Is(err, types.ErrFloorNotRestored) ||
 		errors.Is(err, types.ErrStampNotFloor)
 }
 
-// UsageChallengeMarks returns per-verifier marks and when individual admission
-// ends and the group takes over. Pending yields must already have a verified floor.
+// UsageChallengeMarks returns verifier and group admission times from floor-verified yields.
 func UsageChallengeMarks(rec *types.InferenceRecord, pending []types.UsageChallengeYield) (map[string]int64, int64) {
 	if rec == nil || rec.UsageChallengeOpenedAtMs <= 0 {
 		return nil, 0
@@ -45,8 +46,8 @@ func UsageChallengeMarks(rec *types.InferenceRecord, pending []types.UsageChalle
 	for _, address := range rec.UsageChallengeQueue {
 		marks[address] = mark
 		deadline := mark + min(UsageChallengeWindow.Milliseconds(), math.MaxInt64-mark)
-		if yieldedAt, ok := yields[address]; ok {
-			deadline = min(deadline, max(mark, yieldedAt))
+		if yieldedAt, ok := yields[address]; ok && yieldedAt >= mark {
+			deadline = min(deadline, yieldedAt)
 		}
 		mark = deadline
 	}
@@ -57,26 +58,29 @@ func UsageChallengeMarks(rec *types.InferenceRecord, pending []types.UsageChalle
 }
 
 func usageChallengeOpen(rec *types.InferenceRecord) bool {
-	return rec.UsageChallenged && rec.UsageChallengeClosure == 0
+	return rec.UsageChallenged && rec.UsageChallengeClosure == types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_UNSPECIFIED
 }
 
-// UsageChallengeInProgress reports a dispute that can still take votes.
+// UsageChallengeInProgress reports whether a dispute can still take votes.
 func UsageChallengeInProgress(rec *types.InferenceRecord) bool {
 	return rec.Status == types.StatusFinished && usageChallengeOpen(rec)
 }
 
-// UsageChallengeAnswerCloses reports an assigned verifier's outcome that ends the dispute without the group.
+// UsageChallengeAnswerCloses reports whether an assigned outcome ends the dispute without the group.
 func UsageChallengeAnswerCloses(outcome types.UsageChallengeOutcome) bool {
 	return outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID ||
 		outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD
 }
 
-// UsageChallengeAnswerOpensGroup reports an assigned answer that the whole group must confirm.
+// UsageChallengeAnswerOpensGroup reports whether the group must confirm an assigned answer.
 func UsageChallengeAnswerOpensGroup(outcome types.UsageChallengeOutcome) bool {
 	return outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION
 }
 
-func usageChallengeFinishedAndOpen(rec *types.InferenceRecord) error {
+func (sm *StateMachine) usageChallengeFinishedAndOpen(rec *types.InferenceRecord) error {
+	if sm.state.Phase != types.PhaseActive {
+		return types.ErrSessionFinalizing
+	}
 	if !UsageChallengeInProgress(rec) {
 		return fmt.Errorf("%w: usage challenge requires an open finished inference", types.ErrInvalidTransition)
 	}
@@ -91,7 +95,7 @@ func (sm *StateMachine) CanVerifyUsageChallenge(id uint64, address string, failu
 	if err != nil {
 		return err
 	}
-	if err := usageChallengeFinishedAndOpen(rec); err != nil {
+	if err := sm.usageChallengeFinishedAndOpen(rec); err != nil {
 		return err
 	}
 	if err := sm.usageChallengeVoterLocked(rec, address); err != nil {
@@ -110,7 +114,7 @@ func (sm *StateMachine) CanVerifyUsageChallenge(id uint64, address string, failu
 	if err != nil {
 		return err
 	}
-	if _, err := sm.usageChallengeRPCYieldsLocked(rec, failures, signed, index, diffNonce); err != nil {
+	if err := usageChallengeFailureOrder(rec, failures, index); err != nil {
 		return fmt.Errorf("%w: %w", ErrUsageChallengeRPCFailure, err)
 	}
 	return usageChallengeIndividualAdmission(rec, address, priorYield, floorTimeMs, marks[address], groupAt)
@@ -122,7 +126,7 @@ func (sm *StateMachine) usageChallengeWindowLocked(rec *types.InferenceRecord, f
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	yields, err := sm.usageChallengeRPCYieldsLocked(rec, failures, signed, -1, diffNonce)
+	yields, err := sm.usageChallengeRPCYieldsLocked(rec, failures, signed, diffNonce)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("%w: %w", ErrUsageChallengeRPCFailure, err)
 	}
@@ -202,7 +206,6 @@ func (sm *StateMachine) UsageChallengeOpening(id uint64) UsageChallengeOpeningSt
 	return status
 }
 
-// usageChallengeVerifier reports an address that may judge the executor's answer.
 func usageChallengeVerifier(address, executor string) bool {
 	return address != executor
 }
@@ -235,8 +238,7 @@ func (sm *StateMachine) usageChallengeTargetsLocked(executorSlot uint32) []Usage
 	return targets
 }
 
-// VerifyUsageChallengeVote checks the signed response without changing state.
-// It returns the voter's group address. Admission is checked when the vote is applied.
+// VerifyUsageChallengeVote checks the signature and returns the group address without checking admission.
 func (sm *StateMachine) VerifyUsageChallengeVote(id uint64, vote *types.UsageChallengeVote) (string, error) {
 	verify, err := sm.UsageChallengeVoteVerifier(id)
 	if err != nil {
@@ -245,8 +247,23 @@ func (sm *StateMachine) VerifyUsageChallengeVote(id uint64, vote *types.UsageCha
 	return verify(vote)
 }
 
-// UsageChallengeVoteVerifier captures the record binding before a check starts.
-// The verifier still checks the signer's authority when the vote is ready.
+// VerifyStoredUsageChallengeVote checks a saved answer against its live or sealed response.
+func (sm *StateMachine) VerifyStoredUsageChallengeVote(id uint64, vote *types.UsageChallengeVote) (string, error) {
+	address, err := sm.VerifyUsageChallengeVote(id, vote)
+	if !errors.Is(err, types.ErrInferenceSealed) {
+		return address, err
+	}
+	sm.mu.RLock()
+	escrowID := sm.state.EscrowID
+	record, found := sm.lookupSealedInferenceLocked(id)
+	sm.mu.RUnlock()
+	if !found {
+		return "", err
+	}
+	return sm.verifyUsageChallengeVote(id, escrowID, record.ExecutorSlot, record.ResponseHash, vote, sm.HostSignerAllowed)
+}
+
+// UsageChallengeVoteVerifier captures the record binding and checks signer authority when the vote is ready.
 func (sm *StateMachine) UsageChallengeVoteVerifier(id uint64) (func(*types.UsageChallengeVote) (string, error), error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -300,7 +317,7 @@ func (sm *StateMachine) usageChallengeVoterLocked(rec *types.InferenceRecord, ad
 	return nil
 }
 
-// UsageChallengeAnswerInconclusive reports an answer that blames nobody and explains itself with a reason.
+// UsageChallengeAnswerInconclusive reports whether the answer gives a reason without assigning blame.
 func UsageChallengeAnswerInconclusive(outcome types.UsageChallengeOutcome) bool {
 	return outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER ||
 		outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD
@@ -312,31 +329,42 @@ func validUsageChallengeVoteShape(vote *types.UsageChallengeVote) bool {
 	}
 	switch vote.Outcome {
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID:
-		return vote.Fault == 0 && vote.Deviation == 0 && vote.Reason == 0
+		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED && vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION:
 		switch vote.Fault {
 		case types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM,
 			types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD:
-			return vote.Reason == 0
+			return vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED
 		}
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
-		return vote.Fault == 0 && vote.Deviation == 0 &&
+		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED &&
 			(vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH ||
 				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED)
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD:
-		return vote.Fault == 0 && vote.Deviation == 0 &&
+		return vote.Fault == types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED &&
 			(vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED ||
 				vote.Reason == types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR)
 	}
 	return false
 }
 
-func (sm *StateMachine) usageChallengeRPCYieldsLocked(rec *types.InferenceRecord, failures []*types.UsageChallengeRPCFailure,
-	signed map[string]struct{}, beforeQueueIndex int, diffNonce uint64) ([]types.UsageChallengeYield, error) {
-	seen := make(map[string]struct{}, len(failures))
+func usageChallengeFailureOrder(rec *types.InferenceRecord, failures []*types.UsageChallengeRPCFailure, beforeQueueIndex int) error {
 	lastQueueIndex := -1
+	for _, failure := range failures {
+		index := slices.Index(rec.UsageChallengeQueue, failure.GetAddress())
+		if index <= lastQueueIndex || index >= beforeQueueIndex {
+			return fmt.Errorf("%w: RPC failure out of verifier order", types.ErrInvalidTransition)
+		}
+		lastQueueIndex = index
+	}
+	return nil
+}
+
+func (sm *StateMachine) usageChallengeRPCYieldsLocked(rec *types.InferenceRecord, failures []*types.UsageChallengeRPCFailure,
+	signed map[string]struct{}, diffNonce uint64) ([]types.UsageChallengeYield, error) {
+	seen := make(map[string]struct{}, len(failures))
 	var yields []types.UsageChallengeYield
 	for _, failure := range failures {
 		address := failure.GetAddress()
@@ -357,15 +385,10 @@ func (sm *StateMachine) usageChallengeRPCYieldsLocked(rec *types.InferenceRecord
 			return nil, fmt.Errorf("%w: unknown usage challenge RPC code %d", types.ErrInvalidTransition, failure.Code)
 		}
 		index := slices.Index(rec.UsageChallengeQueue, address)
-		if beforeQueueIndex >= 0 {
-			if index <= lastQueueIndex || index >= beforeQueueIndex {
-				return nil, fmt.Errorf("%w: RPC failure out of verifier order", types.ErrInvalidTransition)
-			}
-			lastQueueIndex = index
-		}
 
 		// Reports without a recoverable point remain in the diff history.
-		if index < 0 || failure.FloorAsOfNonce > diffNonce || usageChallengeYieldIndex(rec, address) >= 0 {
+		if index < 0 || rec.UsageChallengeOpenedAtNonce == 0 || failure.FloorAsOfNonce <= rec.UsageChallengeOpenedAtNonce ||
+			failure.FloorAsOfNonce > diffNonce || usageChallengeYieldIndex(rec, address) >= 0 {
 			continue
 		}
 		floorTimeMs, err := sm.usageChallengeFloorTimeLocked(failure.FloorAsOfNonce)
@@ -374,6 +397,12 @@ func (sm *StateMachine) usageChallengeRPCYieldsLocked(rec *types.InferenceRecord
 		}
 	}
 	return yields, nil
+}
+
+func usageChallengeEligibleYields(yields []types.UsageChallengeYield, marks map[string]int64) []types.UsageChallengeYield {
+	return slices.DeleteFunc(yields, func(report types.UsageChallengeYield) bool {
+		return report.FloorTimeMs < marks[report.Address]
+	})
 }
 
 func usageChallengeYieldIndex(rec *types.InferenceRecord, address string) int {
@@ -391,7 +420,7 @@ func usageChallengeIndividualVerifier(rec *types.InferenceRecord, address string
 }
 
 func usageChallengeIndividualAdmission(rec *types.InferenceRecord, address string, priorYield int, floorTimeMs, mark, groupAt int64) error {
-	if priorYield >= 0 && rec.UsageChallengeYields[priorYield].Reason != 0 {
+	if priorYield >= 0 && rec.UsageChallengeYields[priorYield].Reason != types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED {
 		return fmt.Errorf("%w: verifier %s already yielded", types.ErrInvalidTransition, address)
 	}
 	if floorTimeMs < mark || floorTimeMs >= groupAt {
@@ -402,139 +431,4 @@ func usageChallengeIndividualAdmission(rec *types.InferenceRecord, address strin
 
 func usageChallengeGroupAdmitted(floorTimeMs, groupAt int64) bool {
 	return groupAt > 0 && floorTimeMs >= groupAt
-}
-
-func (sm *StateMachine) applyUsageChallengeVote(msg *types.MsgUsageChallengeVote, diffNonce uint64) error {
-	if msg == nil {
-		return types.ErrEmptyTx
-	}
-	id := msg.InferenceId
-	rec, err := sm.usageChallengeRecordLocked(id)
-	if err != nil {
-		return err
-	}
-	if err := usageChallengeFinishedAndOpen(rec); err != nil {
-		return err
-	}
-	floorTimeMs, err := sm.usageChallengeFloorTimeLocked(diffNonce)
-	if err != nil {
-		return err
-	}
-	address, err := sm.verifyUsageChallengeVote(id, sm.state.EscrowID, rec.ExecutorSlot, rec.ResponseHash, msg.Vote, sm.hostSignerAllowedLocked)
-	if err != nil {
-		return err
-	}
-	index, priorYield, err := usageChallengeIndividualVerifier(rec, address)
-	if err != nil {
-		return err
-	}
-	yields, err := sm.usageChallengeRPCYieldsLocked(rec, msg.RpcFailures, map[string]struct{}{address: {}}, index, diffNonce)
-	if err != nil {
-		return err
-	}
-	marks, groupAt := UsageChallengeMarks(rec, yields)
-	if err := usageChallengeIndividualAdmission(rec, address, priorYield, floorTimeMs, marks[address], groupAt); err != nil {
-		return err
-	}
-
-	rec, _ = sm.inferenceForWriteLocked(id)
-	switch outcome := msg.Vote.Outcome; {
-	case UsageChallengeAnswerCloses(outcome):
-		rec.UsageChallengeClosure = types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU
-	case UsageChallengeAnswerOpensGroup(outcome):
-		rec.UsageChallengeGroupAdmittedAtMs = floorTimeMs
-	case outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
-		if priorYield >= 0 {
-			// The queue already moved on the RPC failure; keep that time.
-			prior := rec.UsageChallengeYields[priorYield]
-			prior.Reason = msg.Vote.Reason
-			rec.UsageChallengeYields = slices.Clone(rec.UsageChallengeYields)
-			rec.UsageChallengeYields[priorYield] = prior
-		} else {
-			yields = append(yields, types.UsageChallengeYield{Address: address, FloorTimeMs: floorTimeMs, Reason: msg.Vote.Reason})
-		}
-	}
-	if len(yields) != 0 {
-		// Replace the slice so a trial apply cannot write into the journal's pre-state.
-		rec.UsageChallengeYields = slices.Concat(rec.UsageChallengeYields, yields)
-	}
-	return sm.updateCommittedEntryLocked(id, rec)
-}
-
-func (sm *StateMachine) applyUsageChallengeVotes(msg *types.MsgUsageChallengeVotes, diffNonce uint64) error {
-	if msg == nil {
-		return types.ErrEmptyTx
-	}
-	id := msg.InferenceId
-	rec, err := sm.usageChallengeRecordLocked(id)
-	if err != nil {
-		return err
-	}
-	if msg.ClosedByMl {
-		if rec.UsageChallengeClosure != types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML {
-			return fmt.Errorf("%w: usage challenge history requires ML closure", types.ErrInvalidTransition)
-		}
-	} else if err := usageChallengeFinishedAndOpen(rec); err != nil {
-		return err
-	}
-	if len(msg.Votes) == 0 {
-		return fmt.Errorf("%w: empty usage challenge vote batch", types.ErrInvalidTransition)
-	}
-	floorTimeMs, err := sm.usageChallengeFloorTimeLocked(diffNonce)
-	if err != nil {
-		return err
-	}
-	signed := make(map[string]struct{}, len(msg.Votes))
-	for _, vote := range msg.Votes {
-		address, err := sm.verifyUsageChallengeVote(id, sm.state.EscrowID, rec.ExecutorSlot, rec.ResponseHash, vote, sm.hostSignerAllowedLocked)
-		if err != nil {
-			return err
-		}
-		if _, ok := signed[address]; ok {
-			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
-		}
-		signed[address] = struct{}{}
-	}
-	yields, err := sm.usageChallengeRPCYieldsLocked(rec, msg.RpcFailures, signed, -1, diffNonce)
-	if err != nil {
-		return err
-	}
-	if !msg.ClosedByMl {
-		_, groupAt := UsageChallengeMarks(rec, yields)
-		if !usageChallengeGroupAdmitted(floorTimeMs, groupAt) {
-			return fmt.Errorf("%w: usage challenge group is not admitted", types.ErrInvalidTransition)
-		}
-	}
-
-	rec, _ = sm.inferenceForWriteLocked(id)
-	if msg.ClosedByMl {
-		rec.UsageChallengeClosure = types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED
-	} else {
-		rec.UsageChallengeClosure = types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU
-		if len(yields) != 0 {
-			rec.UsageChallengeYields = slices.Concat(rec.UsageChallengeYields, yields)
-		}
-		if sm.usageChallengeViolationReached(msg.Votes, sm.state.Config.VoteThreshold) {
-			sm.invalidateInferenceLocked(id, rec)
-		}
-	}
-	return sm.updateCommittedEntryLocked(id, rec)
-}
-
-// UsageChallengeViolationReached reports votes that invalidate the inference. It takes verified votes
-// from distinct group addresses.
-func (sm *StateMachine) UsageChallengeViolationReached(votes []*types.UsageChallengeVote) bool {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	return sm.usageChallengeViolationReached(votes, sm.state.Config.VoteThreshold)
-}
-
-func (sm *StateMachine) usageChallengeViolationReached(votes []*types.UsageChallengeVote, threshold uint32) bool {
-	var weight uint32
-	for _, vote := range votes {
-		if vote.Outcome == types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION {
-			weight += sm.addressToSlotCount[sm.slotToAddress[vote.VoterSlot]]
-		}
-	}
-	return weight > threshold
 }

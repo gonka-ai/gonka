@@ -29,13 +29,16 @@ func usageChallengeTx(id uint64, reason types.UsageChallengeReason) *types.Devsh
 
 const streamUnbound = types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND
 
+// Test flow:
+//  1. Have slot zero sample the finished inference for ML validation.
+//  2. Apply an opening and check its challenge metadata, verifier queue and unchanged ML obligation.
 func TestApplyDiff_UsageChallenge(t *testing.T) {
 	const escrowID = "escrow-1"
 	const height uint64 = 100
 	const floorMs int64 = 1_700_000_000_000
 	hash := []byte{0xaa}
 
-	for _, version := range []string{"v6", "v7", "v8"} {
+	for _, version := range []string{"v6", "v7", "v7-dev", "v8"} {
 		t.Run(version, func(t *testing.T) {
 			d := newProtocolFloorDriver(t, version)
 			d.sm.SetHeaderTimes(headertime.New())
@@ -47,7 +50,6 @@ func TestApplyDiff_UsageChallenge(t *testing.T) {
 			require.NoError(t, d.apply(d.confirmWithTime(id, height, hash, floorMs)))
 			require.NoError(t, d.apply(finishWithTime(t, d, id, height, hash, floorMs)))
 
-			// Slot 0 samples this finished inference for ML validation.
 			mySlots := map[uint32]bool{0: true}
 			d.sm.SetOwedValidationPredicate(func(id uint64, rec *types.InferenceRecord, rate uint32) bool {
 				return OwedValidation(6, id, rec, mySlots, 1, 1, uint32(len(d.hosts)), rate)
@@ -65,13 +67,6 @@ func TestApplyDiff_UsageChallenge(t *testing.T) {
 
 			open := usageChallengeTx(id, streamUnbound)
 			diff := testutil.SignDiff(t, d.user, escrowID, nonce, []*types.DevshardTx{open})
-			if version == "v6" {
-				_, err := d.sm.ApplyDiff(diff)
-				require.Error(t, err)
-				require.Equal(t, nonce, d.next())
-				return
-			}
-
 			withoutOpening, err := d.sm.ValidateDiff(testutil.SignDiff(t, d.user, escrowID, nonce, nil))
 			require.NoError(t, err)
 			root, err := d.sm.ApplyDiff(diff)
@@ -113,10 +108,12 @@ func usageChallengeFinish(t *testing.T, d *floorDriver, id uint64) *types.Devsha
 	return finishWithTime(t, d, id, usageChallengeFloorHeight, usageChallengeFloorHash, usageChallengeFloorTimeMs)
 }
 
+// Test flow:
+//  1. Submit invalid challenge transactions.
+//  2. Verify rejection leaves the prior state unchanged.
 func TestUsageChallengeRejectionsAreAtomic(t *testing.T) {
 	tests := []struct {
 		name        string
-		version     string
 		singleOwner bool
 		started     bool
 		setup       func(*testing.T, *floorDriver, uint64)
@@ -146,16 +143,11 @@ func TestUsageChallengeRejectionsAreAtomic(t *testing.T) {
 			require.Equal(t, types.StatusFinished, rec.Status)
 			require.True(t, rec.ValidatedBy.IsSet(0))
 		}, reason: streamUnbound, wantErr: types.ErrInvalidTransition},
-		{name: "v6", version: "v6", reason: streamUnbound, wantErr: types.ErrProtocolVersionMismatch},
-		{name: "non-numeric version", version: "v7-dev", reason: streamUnbound, wantErr: types.ErrProtocolVersionMismatch},
 		{name: "only executor address", singleOwner: true, reason: streamUnbound, wantErr: types.ErrNoUsageChallengeVerifier},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			version := tt.version
-			if version == "" {
-				version = "v7"
-			}
+			const version = types.DevshardStateRootAndProtocolVersion
 			d := newProtocolFloorDriver(t, version)
 			if tt.singleOwner {
 				for i := range d.hosts {
@@ -241,6 +233,9 @@ func requireRejectedUsageChallenge(t *testing.T, d *floorDriver, open, other *ty
 	require.Equal(t, baseline.Root, got)
 }
 
+// Test flow:
+//  1. Apply challenge work alongside ML votes.
+//  2. Verify the ML vote effects survive.
 func TestUsageChallengePreservesMLVoteEffects(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -282,6 +277,7 @@ func TestUsageChallengePreservesMLVoteEffects(t *testing.T) {
 			rec.UsageChallenged = false
 			rec.UsageChallengeReason = 0
 			rec.UsageChallengeOpenedAtMs = 0
+			rec.UsageChallengeOpenedAtNonce = 0
 			rec.UsageChallengeQueue = nil
 			require.Equal(t, closedML, rec.UsageChallengeClosure)
 			rec.UsageChallengeClosure = 0
@@ -290,6 +286,9 @@ func TestUsageChallengePreservesMLVoteEffects(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Advance the carried time in the applied prefix.
+//  2. Verify the challenge uses the committed time.
 func TestUsageChallengeUsesCarriedPrefixTime(t *testing.T) {
 	t.Run("header map cannot supply missing time", func(t *testing.T) {
 		d := newProtocolFloorDriver(t, "v7")
@@ -350,6 +349,22 @@ func TestUsageChallengeUsesCarriedPrefixTime(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Assign the first three slots to the executor.
+//  2. Check that only the verifiers at indices three and four remain.
+func TestUsageChallengeTargetsExcludeAllExecutorSlots(t *testing.T) {
+	executor := testutil.MustGenerateKey(t)
+	keys := []*signing.Secp256k1Signer{executor, executor, executor, testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	sm := newSMWithKeys(t, testutil.MustGenerateKey(t), keys, "v7", nil, 0)
+	require.Equal(t, []UsageChallengeTarget{
+		{Address: keys[3].Address(), Index: 3},
+		{Address: keys[4].Address(), Index: 4},
+	}, sm.UsageChallengeTargets(1))
+}
+
+// Test flow:
+//  1. Construct the verifier queue from fixed inputs.
+//  2. Compare it with the expected ordering.
 func TestUsageChallengeQueueVector(t *testing.T) {
 	root, err := hex.DecodeString("8123456789abcdef000000000000000000000000000000000000000000000000")
 	require.NoError(t, err)
@@ -390,6 +405,9 @@ func TestUsageChallengeQueueVector(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Advance through challenge admission marks.
+//  2. Check the boundaries between verifier turns.
 func TestUsageChallengeMarks(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -413,7 +431,7 @@ func TestUsageChallengeMarks(t *testing.T) {
 		{"three verifiers", []string{"a", "b", "c"}, nil, nil, 0, map[string]int64{"a": 1000, "b": 181000, "c": 361000}, 541000},
 		{"before own mark", []string{"a", "b", "c"}, nil,
 			[]types.UsageChallengeYield{{Address: "b", FloorTimeMs: 2000, RPCCode: unimplemented}}, 0,
-			map[string]int64{"a": 1000, "b": 181000, "c": 181000}, 361000},
+			map[string]int64{"a": 1000, "b": 181000, "c": 361000}, 541000},
 		{"last yields at its mark", []string{"a", "b"}, []types.UsageChallengeYield{{Address: "b", FloorTimeMs: 181000, Reason: verifierFetch}}, nil,
 			0, map[string]int64{"a": 1000, "b": 181000}, 181000},
 		{"assigned violation", []string{"a", "b"}, nil, nil, 3000,

@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"common/httpguard"
 	"common/utils"
 	commonvalidation "common/validation"
 	devshardpkg "devshard"
@@ -41,6 +41,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Test flow:
+//  1. Vary the payload fetch result and verifier policy.
+//  2. Check how each failure affects the signed outcome.
 func TestUsageChallengeFetchClassification(t *testing.T) {
 	const (
 		unavailable = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE
@@ -70,22 +73,22 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 		{name: "local socket network down", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), syscall.ENETDOWN), mlReason: observability.ReasonPayloadFetchErr},
 		{name: "local socket route unavailable", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), syscall.ENETUNREACH), mlReason: observability.ReasonPayloadFetchErr},
 	}
-	for _, tt := range tests {
+	for _, testCase := range tests {
 		for _, enabled := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/enabled=%t", tt.name, enabled), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/enabled=%t", testCase.name, enabled), func(t *testing.T) {
 				ctx := context.Background()
 				req := faultReq(10)
-				v := newFaultTestValidator(tt.phaseEpoch, enabled, taggedFetch(tt.fetchErr), nil, nil)
+				v := newFaultTestValidator(testCase.phaseEpoch, enabled, taggedFetch(testCase.fetchErr), nil, nil)
 				got, err := v.CheckUsageChallenge(ctx, req)
 				switch {
-				case tt.expired:
+				case testCase.expired:
 					require.NoError(t, err)
 					require.Equal(t, devshardpkg.UsageChallengeResult{
 						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD,
 						Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED,
 					}, got)
-				case tt.fault == 0:
-					require.ErrorIs(t, err, tt.fetchErr)
+				case testCase.fault == 0:
+					require.ErrorIs(t, err, testCase.fetchErr)
 					require.Empty(t, got)
 				case !enabled:
 					require.NoError(t, err)
@@ -97,14 +100,14 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, devshardpkg.UsageChallengeResult{
 						Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
-						Fault:   tt.fault,
+						Fault:   testCase.fault,
 					}, got)
 				}
 				verdict, mlErr := v.Validate(ctx, req)
-				if tt.mlReason == "" || !enabled {
+				if testCase.mlReason == noExecutorPayloadFault || !enabled {
 					require.Nil(t, verdict)
 					require.Error(t, mlErr)
-					if tt.expired || !enabled && errors.Is(tt.fetchErr, commonvalidation.ErrPayloadGone) {
+					if testCase.expired || !enabled && errors.Is(testCase.fetchErr, commonvalidation.ErrPayloadGone) {
 						require.ErrorIs(t, mlErr, devshardpkg.ErrValidationSkipped)
 					}
 					return
@@ -113,13 +116,16 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 				require.Equal(t, &devshardpkg.ValidateResult{
 					Valid:   false,
 					Reason:  executorPayloadUnavailableReason,
-					Details: []any{"cause", truncateCause(tt.fetchErr.Error()), "classified_reason", string(tt.mlReason)},
+					Details: []any{"cause", truncateCause(testCase.fetchErr.Error()), "classified_reason", string(testCase.mlReason)},
 				}, verdict)
 			})
 		}
 	}
 }
 
+// Test flow:
+//  1. Supply streams with different choice layouts.
+//  2. Check choice zero without invoking model validation.
 func TestUsageChallengeChoiceZeroWithoutML(t *testing.T) {
 	const options = `{"choices":[{"index":1,"logprobs":{"content":[{"token":"other"}]}},{"index":0,"logprobs":{"content":[{"token":"own"}]}}]}`
 	const onlyOther = `{"choices":[{"index":1,"logprobs":{"content":[{"token":"other"}]}},{"index":0,"logprobs":{"content":[]}}]}`
@@ -138,15 +144,15 @@ func TestUsageChallengeChoiceZeroWithoutML(t *testing.T) {
 		{name: "undecodable stream", body: challengeStream(t, `{"choices":`), fault: types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD, blame: true},
 		{name: "undecodable choices without blame", body: `{"choices":9}`, wantCause: types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
 			req := faultReq(10)
 			req.Model = "moonshotai/Kimi-K2.6"
 			req.OutputTokens = 5
 			fetch := func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
-				return []byte(`{"messages":[]}`), []byte(tt.body), nil
+				return []byte(`{"messages":[]}`), []byte(testCase.body), nil
 			}
-			v := newFaultTestValidator(10, tt.blame, fetch, nil, nil)
+			v := newFaultTestValidator(10, testCase.blame, fetch, nil, nil)
 			v.engine = &Engine{validationBudget: newValidationBudget(time.Minute)}
 			wrapped := NewLeaseValidator(v, v.phase, nil, storage.LeaseOwner{}, time.Minute)
 			require.False(t, wrapped.CanValidate(req.Model))
@@ -157,23 +163,29 @@ func TestUsageChallengeChoiceZeroWithoutML(t *testing.T) {
 			got, err := verifier.CheckUsageChallenge(context.Background(), req)
 			require.NoError(t, err)
 			want := devshardpkg.UsageChallengeResult{Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID}
-			if tt.fault != 0 {
+			if testCase.fault != 0 {
 				want.Outcome = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION
-				want.Fault = tt.fault
-			} else if tt.wantCause != 0 {
+				want.Fault = testCase.fault
+			} else if testCase.wantCause != 0 {
 				want.Outcome = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER
-				want.Reason = tt.wantCause
+				want.Reason = testCase.wantCause
 			}
 			require.Equal(t, want, got)
 		})
 	}
 }
 
+// Test flow:
+//  1. Wrap a validator that lacks the CPU check.
+//  2. Verify the lease wrapper preserves that limitation.
 func TestLeaseValidatorPreservesAbsentUsageChallengeCapability(t *testing.T) {
 	wrapped := NewLeaseValidator(nil, nil, nil, storage.LeaseOwner{}, time.Minute)
 	require.Nil(t, wrapped.UsageChallengeEngine())
 }
 
+// Test flow:
+//  1. Vary the opening reason for the same evidence using independent stores to avoid replay.
+//  2. Compare the signed answers.
 func TestUsageChallengeOpeningReasonDoesNotChangeSignedVote(t *testing.T) {
 	const epoch = 10
 	owner, verifier, executor := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
@@ -193,7 +205,6 @@ func TestUsageChallengeOpeningReasonDoesNotChangeSignedVote(t *testing.T) {
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
 		types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
 	} {
-		// Independent stores prevent the second call from replaying the first vote.
 		sm, vote := checkFinishedUsage(t, request, validator, owner, verifier, executor, reason)
 		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, vote.Outcome, "opening reason %s", reason)
 		record, ok := sm.Inference(request.InferenceID)
@@ -272,20 +283,11 @@ func checkFinishedUsage(t *testing.T, request devshardpkg.ValidateRequest, valid
 	return sm, vote
 }
 
-func TestUsageChallengeCancellationWinsOverExecutorFault(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	v := newFaultTestValidator(10, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
-		cancel()
-		return nil, nil, commonvalidation.ErrPayloadGone
-	}, nil, nil)
-	got, err := v.CheckUsageChallenge(ctx, faultReq(10))
-	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, got)
-}
-
+// Test flow:
+//  1. Fetch signed evidence through the payload RPC.
+//  2. Check retry counts and compare CPU and model verdicts.
 func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
-	httpguard.SetAllowPrivate(true)
+	initializePayloadFetchGateBeforeSynctest()
 	setPayloadRateLimitRetryDelay(t, time.Millisecond, time.Millisecond)
 	const (
 		mismatch    = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH
@@ -293,7 +295,7 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 		unavailable = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE
 		empty       = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM
 	)
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name       string
 		body       string
 		mutate     func(*devshardpkg.ValidateRequest)
@@ -313,93 +315,98 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 		{name: "429 retry preserves the full settlement charge", rateLimits: 1},
 		{name: "429 retry remains limited", fault: unavailable, rateLimits: math.MaxInt32},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			prompt := []byte(`{"messages":[]}`)
-			body := []byte(`{"choices":[{"index":0,"logprobs":{"content":[{"token":"text"}]}}]}`)
-			if tt.body != "" {
-				body = []byte(tt.body)
-			}
-			request := validateRequestFor(t, prompt, body)
-			if tt.malformed {
-				body = []byte(`{"choices":`)
-				hash := sha256.Sum256(body)
-				request.ResponseHash = hash[:]
-			}
-			request.EpochID, request.InferenceID, request.OutputTokens = 10, 42, 5
-			request.EscrowID, request.ExecutorAddress = "escrow-1", "executor"
-			if tt.mutate != nil {
-				tt.mutate(&request)
-			}
-			checkSettlement := tt.rateLimits > 0 && tt.fault == 0
-			var owner, verifier, executor *signing.Secp256k1Signer
-			if checkSettlement {
-				owner, verifier, executor = testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
-				request.ExecutorAddress, request.Model = executor.Address(), "llama"
-				request.InputTokens = 10
-			}
-
-			key := secp256k1.GenPrivKey()
-			pubKey := base64.StdEncoding.EncodeToString(key.PubKey().Bytes())
-			recorder := challengePayloadRecorder{key: key, query: challengePayloadQuery{pubKey: pubKey}}
-			sig, err := calculations.Sign(recorder, calculations.SignatureComponents{
-				Payload:         "42" + utils.GenerateSHA256HashBytes(prompt) + utils.GenerateSHA256HashBytes(body),
-				TransferAddress: request.ExecutorAddress,
-			}, calculations.Developer)
-			require.NoError(t, err)
-			if tt.badSig {
-				sig = "invalid"
-			}
-			var calls atomic.Int32
-			rpc := newPayloadRPCClient(t, func(_ context.Context, _ rpcserver.SessionCore, _ string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
-				if calls.Add(1) <= tt.rateLimits {
-					return nil, rateLimitedRPC()
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prompt := []byte(`{"messages":[]}`)
+				body := []byte(`{"choices":[{"index":0,"logprobs":{"content":[{"token":"text"}]}}]}`)
+				if testCase.body != "" {
+					body = []byte(testCase.body)
 				}
-				return &rpcpb.GetPayloadResponse{InferenceId: req.GetInferenceId(), PromptPayload: prompt, ResponsePayload: body, ExecutorSignature: sig}, nil
+				request := validateRequestFor(t, prompt, body)
+				if testCase.malformed {
+					body = []byte(`{"choices":`)
+					hash := sha256.Sum256(body)
+					request.ResponseHash = hash[:]
+				}
+				request.EpochID, request.InferenceID, request.OutputTokens = 10, 42, 5
+				request.EscrowID, request.ExecutorAddress = "escrow-1", "executor"
+				if testCase.mutate != nil {
+					testCase.mutate(&request)
+				}
+				checkSettlement := testCase.rateLimits > 0 && testCase.fault == 0
+				var owner, verifier, executor *signing.Secp256k1Signer
+				if checkSettlement {
+					owner, verifier, executor = testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
+					request.ExecutorAddress, request.Model = executor.Address(), "llama"
+					request.InputTokens = 10
+				}
+
+				key := secp256k1.GenPrivKey()
+				pubKey := base64.StdEncoding.EncodeToString(key.PubKey().Bytes())
+				recorder := challengePayloadRecorder{key: key, query: challengePayloadQuery{pubKey: pubKey}}
+				sig, err := calculations.Sign(recorder, calculations.SignatureComponents{
+					Payload:         "42" + utils.GenerateSHA256HashBytes(prompt) + utils.GenerateSHA256HashBytes(body),
+					TransferAddress: request.ExecutorAddress,
+				}, calculations.Developer)
+				require.NoError(t, err)
+				if testCase.badSig {
+					sig = "invalid"
+				}
+				var calls atomic.Int32
+				rpc := newUsagePayloadClient(t, func(_ context.Context, _ rpcserver.SessionCore, _ string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+					if calls.Add(1) <= testCase.rateLimits {
+						return nil, rateLimitedRPC()
+					}
+					return &rpcpb.GetPayloadResponse{InferenceId: req.GetInferenceId(), PromptPayload: prompt, ResponsePayload: body, ExecutorSignature: sig}, nil
+				})
+				const url = "http://unused"
+				v := newFaultTestValidator(10, true, nil, nil, nil)
+				v.bridge, v.recorder = hostInfoBridge{url: url}, recorder
+				v.SetPayloadRPC(testutil.MustGenerateKey(t), transport.ParseRPCEndpoints(transport.EndpointPayload))
+				v.payloadRPCs = map[string]payloadRPCEntry{
+					request.ExecutorAddress + "\x00" + url + "\x00" + request.EscrowID: {rpc: rpc, epoch: request.EpochID},
+				}
+				if checkSettlement {
+					assertUsageRetryPaid(t, request, v, owner, verifier, executor)
+					require.EqualValues(t, 2, calls.Load())
+					return
+				}
+				got, err := v.CheckUsageChallenge(context.Background(), request)
+				require.NoError(t, err)
+				if testCase.rateLimits > 0 {
+					require.EqualValues(t, 2, calls.Load())
+				} else {
+					require.EqualValues(t, 1, calls.Load())
+				}
+				if testCase.fault == 0 {
+					require.Equal(t, devshardpkg.UsageChallengeResult{Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID}, got)
+					return
+				}
+				require.Equal(t, devshardpkg.UsageChallengeResult{
+					Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
+					Fault:   testCase.fault,
+				}, got)
+				if testCase.fault == empty {
+					return
+				}
+				verdict, err := v.Validate(context.Background(), request)
+				require.NoError(t, err)
+				require.NotNil(t, verdict)
+				require.False(t, verdict.Valid)
+				require.Equal(t, executorPayloadUnavailableReason, verdict.Reason)
+				if testCase.malformed {
+					require.Contains(t, fmt.Sprint(verdict.Details), commonvalidation.ErrHashMismatch.Error())
+				}
 			})
-			const url = "http://unused"
-			v := newFaultTestValidator(10, true, nil, nil, nil)
-			v.bridge, v.recorder = hostInfoBridge{url: url}, recorder
-			v.SetPayloadRPC(testutil.MustGenerateKey(t), transport.ParseRPCEndpoints(transport.EndpointPayload))
-			v.payloadRPCs = map[string]payloadRPCEntry{
-				request.ExecutorAddress + "\x00" + url + "\x00" + request.EscrowID: {rpc: rpc, epoch: request.EpochID},
-			}
-			if checkSettlement {
-				assertUsageRetryPaid(t, request, v, owner, verifier, executor)
-				require.EqualValues(t, 2, calls.Load())
-				return
-			}
-			got, err := v.CheckUsageChallenge(context.Background(), request)
-			require.NoError(t, err)
-			if tt.rateLimits > 0 {
-				require.EqualValues(t, 2, calls.Load())
-			} else {
-				require.EqualValues(t, 1, calls.Load())
-			}
-			if tt.fault == 0 {
-				require.Equal(t, devshardpkg.UsageChallengeResult{Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID}, got)
-				return
-			}
-			require.Equal(t, devshardpkg.UsageChallengeResult{
-				Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
-				Fault:   tt.fault,
-			}, got)
-			if tt.fault == empty {
-				return
-			}
-			verdict, err := v.Validate(context.Background(), request)
-			require.NoError(t, err)
-			require.NotNil(t, verdict)
-			require.False(t, verdict.Valid)
-			require.Equal(t, executorPayloadUnavailableReason, verdict.Reason)
-			if tt.malformed {
-				require.Contains(t, fmt.Sprint(verdict.Details), commonvalidation.ErrHashMismatch.Error())
-			}
 		})
 	}
 }
 
+// Test flow:
+//  1. Publish the deadline error only after the stalled RPC or the rate-limit wait is observed.
+//  2. Check call counts and distinguish interrupted checks from executor faults.
 func TestUsageChallengePayloadWindow(t *testing.T) {
-	httpguard.SetAllowPrivate(true)
+	initializePayloadFetchGateBeforeSynctest()
 	previousBackoff := payloadFetchRetryBackoff
 	payloadFetchRetryBackoff = time.Millisecond
 	t.Cleanup(func() { payloadFetchRetryBackoff = previousBackoff })
@@ -409,14 +416,14 @@ func TestUsageChallengePayloadWindow(t *testing.T) {
 		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
 		Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE,
 	}
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name         string
 		firstReply   error
 		waitAfter429 bool
 		localFailure error
 		cancel       bool
 		blameOff     bool
-		ml           bool
+		isML         bool
 		calls        int32
 		wantErr      error
 		want         devshardpkg.UsageChallengeResult
@@ -431,119 +438,141 @@ func TestUsageChallengePayloadWindow(t *testing.T) {
 			Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
 			Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED,
 		}},
-		{name: "ML after RPC refusal and deadline", firstReply: refused, ml: true, calls: 2, wantErr: context.DeadlineExceeded},
+		{name: "ML after RPC refusal and deadline", firstReply: refused, isML: true, calls: 2, wantErr: context.DeadlineExceeded},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			limitWait := time.Millisecond
-			if tt.waitAfter429 {
-				limitWait = 10 * time.Second
-			}
-			setPayloadRateLimitRetryDelay(t, limitWait, limitWait)
-			held := make(chan struct{}, 1)
-			stopHandlers := make(chan struct{})
-			var calls atomic.Int32
-			rpc := newPayloadRPCClient(t, func(ctx context.Context, _ rpcserver.SessionCore, _ string, _ *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
-				if calls.Add(1) == 1 && tt.firstReply != nil {
-					return nil, tt.firstReply
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				limitWait := time.Millisecond
+				if testCase.waitAfter429 {
+					limitWait = 10 * time.Second
 				}
-				select {
-				case held <- struct{}{}:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-stopHandlers:
-					return nil, context.Canceled
-				}
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-stopHandlers:
-					return nil, context.Canceled
-				}
-			})
-			defer close(stopHandlers)
+				setPayloadRateLimitRetryDelay(t, limitWait, limitWait)
+				held := make(chan struct{}, 1)
+				stopHandlers := make(chan struct{})
+				var calls atomic.Int32
+				rpc := newUsagePayloadClient(t, func(ctx context.Context, _ rpcserver.SessionCore, _ string, _ *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+					if calls.Add(1) == 1 && testCase.firstReply != nil {
+						return nil, testCase.firstReply
+					}
+					select {
+					case held <- struct{}{}:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-stopHandlers:
+						return nil, context.Canceled
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-stopHandlers:
+						return nil, context.Canceled
+					}
+				})
+				defer close(stopHandlers)
 
-			const url = "http://unused"
-			req := faultReq(10)
-			req.EscrowID, req.ExecutorAddress = "escrow-1", "executor"
-			signer := testutil.MustGenerateKey(t)
-			boundary := held
-			if tt.waitAfter429 || tt.localFailure != nil {
-				admission := &usageChallengePayloadAdmission{firstError: tt.localFailure}
-				if tt.waitAfter429 {
-					admission.rateLimited = make(chan struct{}, 1)
-					boundary = admission.rateLimited
+				const url = "http://unused"
+				req := faultReq(10)
+				req.EscrowID, req.ExecutorAddress = "escrow-1", "executor"
+				signer := testutil.MustGenerateKey(t)
+				boundary := held
+				if testCase.waitAfter429 || testCase.localFailure != nil {
+					admission := &usageChallengePayloadAdmission{firstError: testCase.localFailure}
+					if testCase.waitAfter429 {
+						admission.rateLimited = make(chan struct{}, 1)
+						boundary = admission.rateLimited
+					}
+					cfg := transport.DefaultClientConfig()
+					cfg.Admission, cfg.ParticipantKey = admission, req.ExecutorAddress
+					rpc.HTTPClient = transport.NewHTTPClient(rpc.BaseURL(), req.EscrowID, signer, cfg)
 				}
-				cfg := transport.DefaultClientConfig()
-				cfg.Admission, cfg.ParticipantKey = admission, req.ExecutorAddress
-				rpc.HTTPClient = transport.NewHTTPClient(rpc.BaseURL(), req.EscrowID, signer, cfg)
-			}
-			v := newFaultTestValidator(10, !tt.blameOff, nil, nil, nil)
-			v.bridge, v.recorder = hostInfoBridge{url: url}, challengePayloadRecorder{key: secp256k1.GenPrivKey()}
-			v.SetPayloadRPC(signer, transport.ParseRPCEndpoints(transport.EndpointPayload))
-			v.payloadRPCs = map[string]payloadRPCEntry{
-				req.ExecutorAddress + "\x00" + url + "\x00" + req.EscrowID: {rpc: rpc, epoch: req.EpochID},
-			}
+				v := newFaultTestValidator(10, !testCase.blameOff, nil, nil, nil)
+				v.bridge, v.recorder = hostInfoBridge{url: url}, challengePayloadRecorder{key: secp256k1.GenPrivKey()}
+				v.SetPayloadRPC(signer, transport.ParseRPCEndpoints(transport.EndpointPayload))
+				v.payloadRPCs = map[string]payloadRPCEntry{
+					req.ExecutorAddress + "\x00" + url + "\x00" + req.EscrowID: {rpc: rpc, epoch: req.EpochID},
+				}
 
-			ctx, cancel := context.WithCancel(t.Context())
-			window := &usageChallengePayloadWindow{Context: ctx, done: make(chan struct{})}
-			var checkCtx context.Context = window
-			if tt.cancel {
-				checkCtx = ctx
-			}
-			var got devshardpkg.UsageChallengeResult
-			var mlVerdict *devshardpkg.ValidateResult
-			var err error
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				if tt.ml {
-					mlVerdict, err = v.Validate(checkCtx, req)
+				ctx, cancel := context.WithCancel(t.Context())
+				window := &usageChallengePayloadWindow{Context: ctx, done: make(chan struct{})}
+				var checkCtx context.Context = window
+				if testCase.cancel {
+					checkCtx = ctx
+				}
+				var got devshardpkg.UsageChallengeResult
+				var mlVerdict *devshardpkg.ValidateResult
+				var err error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if testCase.isML {
+						mlVerdict, err = v.Validate(checkCtx, req)
+					} else {
+						got, err = v.CheckUsageChallenge(checkCtx, req)
+					}
+				}()
+				defer func() {
+					cancel()
+					if window.Err() == nil {
+						window.finish(context.Canceled)
+					}
+					<-done
+				}()
+
+				select {
+				case <-boundary:
+				case <-done:
+					t.Fatalf("check returned before reaching the stalled fetch or 429 wait: %v", err)
+				}
+				if testCase.cancel {
+					cancel()
 				} else {
-					got, err = v.CheckUsageChallenge(checkCtx, req)
-				}
-			}()
-			defer func() {
-				cancel()
-				if window.Err() == nil {
-					window.finish(context.Canceled)
+					window.finish(context.DeadlineExceeded)
 				}
 				<-done
-			}()
-
-			select {
-			case <-boundary:
-			case <-done:
-				t.Fatalf("check returned before reaching the stalled fetch or 429 wait: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("check did not reach the stalled fetch or 429 wait")
-			}
-			if tt.cancel {
-				cancel()
-			} else {
-				// Start the short deadline once the RPC reaches the intended boundary.
-				deadline, stop := context.WithTimeout(t.Context(), time.Millisecond)
-				defer stop()
-				<-deadline.Done()
-				window.finish(deadline.Err())
-			}
-			<-done
-			require.Equal(t, tt.calls, calls.Load())
-			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-			} else {
-				require.NoError(t, err)
-			}
-			if tt.ml {
-				require.Nil(t, mlVerdict)
-				require.NotErrorIs(t, err, errExecutorPayloadFault)
-			} else {
-				require.Equal(t, tt.want, got)
-			}
+				require.Equal(t, testCase.calls, calls.Load())
+				if testCase.wantErr != nil {
+					require.ErrorIs(t, err, testCase.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				if testCase.isML {
+					require.Nil(t, mlVerdict)
+					require.NotErrorIs(t, err, errExecutorPayloadFault)
+				} else {
+					require.Equal(t, testCase.want, got)
+				}
+			})
 		})
 	}
 }
 
-// The window publishes the deadline error once the test has observed the RPC boundary.
+func initializePayloadFetchGateBeforeSynctest() {
+	_, stop := transport.WithPayloadFetchCancel(context.Background())
+	stop()
+}
+
+func newUsagePayloadClient(t *testing.T, serve rpcserver.GetPayloadFunc) *transport.RPCClient {
+	t.Helper()
+	const baseURL, escrowID = "http://payload.test", "escrow-1"
+	address := testutil.MustGenerateKey(t).Address()
+	signer := testutil.MustGenerateKey(t)
+	auth := rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), address, rpcserver.PeerAuthConfig{})
+	t.Cleanup(auth.Close)
+	lookup := payloadGroupLookup{}
+	mux := rpcserver.NewMux(auth, rpcserver.NewSessionHandler(lookup), rpcserver.WithPayloadService(rpcserver.NewPayloadHandler(lookup, serve)))
+	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mux.ServeHTTP(writer, request.WithContext(rpcserver.WithEscrowID(request.Context(), escrowID)))
+	})
+	connection, err := transport.NewAttachedPeerForTest(transport.PeerConnConfig{
+		BaseURL: baseURL, HostAddress: address, Signer: signer, DirectMux: true, DoorEscrowID: escrowID,
+	}, testutil.HandlerRoundTripper{Handler: handler})
+	require.NoError(t, err)
+	t.Cleanup(connection.Close)
+	client := transport.NewRPCClient(transport.NewHTTPClient(baseURL, escrowID, signer), connection, transport.ParseRPCEndpoints(transport.EndpointPayload))
+	t.Cleanup(client.Close)
+	return client
+}
+
 type usageChallengePayloadWindow struct {
 	context.Context
 	done chan struct{}

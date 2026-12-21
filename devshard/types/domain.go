@@ -62,19 +62,6 @@ func StampRequiresTime(version string) bool {
 	return ok && fok && n >= floor
 }
 
-// UsageChallengeProtocolVersion is the first state-root tag on which
-// MsgUsageChallenge applies. Hosts of an earlier tag do not know the
-// transaction, so opening one there would split the session.
-const UsageChallengeProtocolVersion = "v7"
-
-// SupportsUsageChallenge reports whether a session at version accepts
-// MsgUsageChallenge. v7 and later do. v6 and non-numeric tags do not.
-func SupportsUsageChallenge(version string) bool {
-	n, ok := stateRootVersionOrdinal(version)
-	floor, fok := stateRootVersionOrdinal(UsageChallengeProtocolVersion)
-	return ok && fok && n >= floor
-}
-
 func stateRootVersionOrdinal(version string) (int, bool) {
 	version = strings.TrimSpace(version)
 	if len(version) < 2 || (version[0] != 'v' && version[0] != 'V') {
@@ -144,6 +131,7 @@ type InferenceRecord struct {
 
 	UsageChallenged                 bool                  `json:"usage_challenged,omitempty"`
 	UsageChallengeReason            UsageChallengeReason  `json:"usage_challenge_reason,omitempty"`
+	UsageChallengeOpenedAtNonce     uint64                `json:"usage_challenge_opened_at_nonce,omitempty"`
 	UsageChallengeOpenedAtMs        int64                 `json:"usage_challenge_opened_at_ms,omitempty"`
 	UsageChallengeQueue             []string              `json:"usage_challenge_queue,omitempty"`
 	UsageChallengeYields            []UsageChallengeYield `json:"usage_challenge_yields,omitempty"`
@@ -151,8 +139,7 @@ type InferenceRecord struct {
 	UsageChallengeClosure           UsageChallengeClosure `json:"usage_challenge_closure,omitempty"`
 }
 
-// UsageChallengeYield records when a verifier yielded its turn: on a signed
-// reason, or on an RPC failure that a later signed reason may join.
+// UsageChallengeYield records the turn time and a signed reason, an RPC failure or both.
 type UsageChallengeYield struct {
 	Address     string                           `json:"address"`
 	RPCCode     UsageChallengeRPCCode            `json:"rpc_code,omitempty"`
@@ -237,6 +224,7 @@ type EscrowState struct {
 	HostStats                   map[uint32]*HostStats
 	WarmKeys                    map[uint32]string // slot ID -> warm key address, lazily populated
 	LatestNonce                 uint64
+	LastDiffRoot                []byte `json:"last_diff_root,omitempty"`
 
 	// Height-sync forced turn + cadence swallow (hashed into state root).
 	HeightSyncForcedStart         uint64

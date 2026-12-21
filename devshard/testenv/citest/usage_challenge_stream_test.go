@@ -29,6 +29,9 @@ import (
 
 const usageCutMaxTokens = 32
 
+// Test flow:
+//  1. Interrupt the stream after the receipt and retain the executor's complete payload.
+//  2. Verify the signed CPU answer and the payment at settlement.
 func TestUsageChallengeCutStream(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	require.True(t, harness.ProxyOverlayFromEnv(), "use make citest-usage-challenge")
@@ -62,7 +65,6 @@ func (e usageTestEnv) cutStreamAndPay(t *testing.T) {
 	require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, events.assigned.GetOutcome())
 	require.Zero(t, events.assigned.GetFault())
 	require.Zero(t, events.assigned.GetReason())
-	require.Zero(t, events.assigned.GetDeviation())
 	verifier := e.requireUsageVoteSigner(t, events.finish, events.assigned)
 	require.Nil(t, events.batch)
 	require.Nil(t, events.validation)
@@ -70,8 +72,8 @@ func (e usageTestEnv) cutStreamAndPay(t *testing.T) {
 	paid := e.requirePaidUsageClosure(t, before, events.finish, types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU)
 	require.Len(t, paid.UsageQueue, 2)
 	require.Equal(t, paid.UsageQueue[0], verifier)
-	e.settleUsageNormally(t)
-	require.EqualValues(t, 1, e.requireSignedSettlement(t, paid, 1, 0).Finished)
+	expected := e.settleUsageNormally(t)
+	require.EqualValues(t, 1, e.requireSignedSettlement(t, expected, paid, 1, 0).Finished)
 }
 
 func (e usageTestEnv) cutUsageStream(t *testing.T, from uint64, beforeRelease func(nonce uint64)) {

@@ -41,7 +41,6 @@ import (
 	"devshard/cmd/gateway/warmup"
 	"devshard/heightsync"
 	"devshard/logging"
-	"devshard/signing"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -492,14 +491,4 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
-}
-
-type environmentSigner struct{}
-
-func (environmentSigner) SignerFor(privateKeyEnv string) (*signing.Secp256k1Signer, error) {
-	keyHex, err := env.PrivateKey(privateKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	return signing.SignerFromHex(keyHex)
 }

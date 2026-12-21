@@ -139,8 +139,7 @@ message UsageChallengeVote {
   UsageChallengeMethod method = 2;
   UsageChallengeOutcome outcome = 3;
   UsageChallengeFault fault = 4;
-  // The claimed count minus the measured count, when applicable.
-  int64 deviation = 5;
+  reserved 5;
   // Set only with an inconclusive outcome.
   UsageChallengeInconclusiveReason reason = 6;
   bytes signature = 7;

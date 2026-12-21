@@ -101,6 +101,7 @@ func (s *Store) Replace(other *Store) {
 	s.Params = other.Params
 	s.Epoch = other.Epoch
 	s.Participants = cloneParticipantMap(other.Participants)
+	s.openPoCChallenges = nil
 	s.Escrows = cloneEscrowMap(other.Escrows)
 	s.Grantees = cloneGranteeMap(other.Grantees)
 	s.EpochGroupData = cloneEpochGroupMap(other.EpochGroupData)

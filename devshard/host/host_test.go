@@ -397,12 +397,15 @@ func TestHost_DisabledAvailabilityRejectsCompletionButAllowsFinalize(t *testing.
 	require.Equal(t, uint64(1), resp.Nonce)
 }
 
+// Test flow:
+//  1. Disable the host's availability.
+//  2. Submit challenge work and check that admission fails.
 func TestHost_DisabledAvailabilityRejectsUsageChallengeWork(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	creator := testutil.MustGenerateKey(t)
 	h := newTestHost(t, 1, hosts, creator, 10000, 10)
 	h.availability = devshard.NewAvailabilityTracker(false, 100, 7)
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name string
 		tx   *types.DevshardTx
 	}{
@@ -410,8 +413,8 @@ func TestHost_DisabledAvailabilityRejectsUsageChallengeWork(t *testing.T) {
 		{"answer", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{InferenceId: 1}}}},
 		{"batch", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: 1}}}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			diff := testutil.SignDiff(t, creator, "escrow-1", 1, []*types.DevshardTx{tc.tx})
+		t.Run(testCase.name, func(t *testing.T) {
+			diff := testutil.SignDiff(t, creator, "escrow-1", 1, []*types.DevshardTx{testCase.tx})
 			_, err := h.HandleRequest(t.Context(), HostRequest{Diffs: []types.Diff{diff}})
 			require.ErrorIs(t, err, devshard.ErrRequestsDisabled)
 			require.Zero(t, h.SnapshotState().LatestNonce)

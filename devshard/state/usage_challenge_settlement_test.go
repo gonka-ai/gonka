@@ -2,16 +2,21 @@ package state
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Change only the second vote to cross the strict threshold with the same nonce count.
+//  2. Check fees, balance, payout, invalidation and execution counts.
 func TestUsageChallengeRefundPreservesExecutionCountersInSignedSettlement(t *testing.T) {
 	d := usageVoteDriver(t, true)
 	id, rec := openUsageVote(t, d)
@@ -19,8 +24,6 @@ func TestUsageChallengeRefundPreservesExecutionCountersInSignedSettlement(t *tes
 	snapshot := usageChallengeSnapshot(t, d.sm)
 	group := d.sm.ExportState().Group
 
-	// Both branches spend one nonce on the batch. The second vote is the
-	// only difference that can carry the weight past the strict threshold.
 	settle := func(second types.UsageChallengeOutcome) (*SettlementPayload, *types.EscrowState) {
 		t.Helper()
 		store := testutil.MustMemoryStore(t, "escrow-1", d.user.Address(), d.sm.Config(), group, 1_000_000)
@@ -77,6 +80,9 @@ func TestUsageChallengeRefundPreservesExecutionCountersInSignedSettlement(t *tes
 	}
 }
 
+// Test flow:
+//  1. Submit a negative ML vote while a challenge is open.
+//  2. Check the resulting vote and payment state.
 func TestUsageChallengeLeavesTheFirstNegativeMLVoteOnTheV7Path(t *testing.T) {
 	for _, positives := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d prior positive votes", positives), func(t *testing.T) {
@@ -122,9 +128,155 @@ func TestUsageChallengeLeavesTheFirstNegativeMLVoteOnTheV7Path(t *testing.T) {
 			dispute.UsageChallenged = false
 			dispute.UsageChallengeReason = 0
 			dispute.UsageChallengeOpenedAtMs = 0
+			dispute.UsageChallengeOpenedAtNonce = 0
 			dispute.UsageChallengeQueue = nil
 			dispute.UsageChallengeClosure = 0
 			require.Equal(t, want, got)
 		})
+	}
+}
+
+// Test flow:
+//  1. Prepare a signed violation batch and inject each inconsistent accounting boundary.
+//  2. Check the specific refund error and require the entire state, commitment and nonce to be preserved.
+//  3. Repeat with both ML transitions that share the same invalidation path.
+func TestUsageChallengeRejectsInvalidRefundArithmetic(t *testing.T) {
+	for _, boundary := range []struct {
+		name   string
+		reason string
+		mutate func(*types.EscrowState, *types.HostStats, uint64)
+	}{
+		{"insufficient cost", "insufficient executor cost", func(_ *types.EscrowState, stats *types.HostStats, cost uint64) { stats.Cost = cost - 1 }},
+		{"balance overflow", types.ErrCostOverflow.Error(), func(state *types.EscrowState, _ *types.HostStats, _ uint64) { state.Balance = math.MaxUint64 }},
+		{"counter overflow", "invalid inference count overflow", func(_ *types.EscrowState, stats *types.HostStats, _ uint64) { stats.Invalid = math.MaxUint32 }},
+	} {
+		t.Run(boundary.name, func(t *testing.T) {
+			driver := usageVoteDriver(t, false)
+			id, record := openUsageVote(t, driver)
+			require.Positive(t, record.ActualCost)
+			var votes []*types.UsageChallengeVote
+			for _, address := range record.UsageChallengeQueue {
+				slot := usageVoteSlot(t, driver, address)
+				votes = append(votes, signedUsageVote(t, driver, id, record, slot, cpuViolation))
+			}
+			driver.applyStore(usageVoteTx(id, votes[0]))
+			boundary.mutate(driver.sm.state, driver.sm.state.HostStats[record.ExecutorSlot], record.ActualCost)
+			checkRollback := func(transaction *types.DevshardTx) {
+				t.Helper()
+				before := driver.sm.ExportState()
+				entries := driver.sm.ExportCommittedEntries()
+				root, err := driver.sm.ComputeStateRoot()
+				require.NoError(t, err)
+				err = driver.apply(transaction)
+				require.Error(t, err)
+				require.ErrorContains(t, err, boundary.reason)
+				require.Equal(t, before, driver.sm.ExportState())
+				require.Equal(t, entries, driver.sm.ExportCommittedEntries())
+				after, err := driver.sm.ComputeStateRoot()
+				require.NoError(t, err)
+				require.Equal(t, root, after)
+			}
+			checkRollback(usageVotesTx(id, false, votes...))
+			threshold := driver.sm.VoteThreshold()
+			for _, vote := range votes[:threshold] {
+				driver.applyStore(validationTx(t, driver.hosts, "escrow-1", id, vote.VoterSlot, false))
+			}
+			deciding := votes[threshold].VoterSlot
+			checkRollback(validationTx(t, driver.hosts, "escrow-1", id, deciding, false))
+			checkRollback(voteTx(t, driver.hosts, "escrow-1", id, deciding, false))
+		})
+	}
+}
+
+// Test flow:
+//  1. Run paid and refunded disputes with each combination of zero and positive prices and fees.
+//  2. Count the payable transactions independently and reject a duplicate vote before settlement.
+//  3. Check every slot, fees, balance, returned charge and total funds after the settlement drain.
+func TestUsageChallengeSettlementConservesEscrow(t *testing.T) {
+	const (
+		escrow          = "escrow-1"
+		initialBalance  = uint64(1_000_000)
+		positivePrice   = uint64(3)
+		positiveFee     = uint64(7)
+		creationFee     = uint64(13)
+		floorNonces     = 2
+		inferenceNonces = 3
+		challengeNonces = 3
+		payableNonces   = floorNonces + inferenceNonces + challengeNonces
+	)
+	for _, price := range []uint64{0, positivePrice} {
+		for _, fee := range []uint64{0, positiveFee} {
+			for _, invalidate := range []bool{false, true} {
+				t.Run(fmt.Sprintf("price_%d_fee_%d_invalidate_%t", price, fee, invalidate), func(t *testing.T) {
+					driver := newProtocolFloorDriver(t, types.DevshardStateRootAndProtocolVersion)
+					group := testutil.MakeGroup(driver.hosts)
+					config := testutil.DefaultConfig(len(group))
+					config.TokenPrice = price
+					config.FeePerNonce = fee
+					config.CreateDevshardFee = creationFee
+					store := testutil.MustMemoryStore(t, escrow, driver.user.Address(), config, group, initialBalance)
+					machine, err := NewStateMachine(escrow, config, group, initialBalance, driver.user.Address(),
+						signing.NewSecp256k1Verifier(), store, WithVersion(types.DevshardStateRootAndProtocolVersion), WithHeaderTimes(headertime.New()))
+					require.NoError(t, err)
+					driver.sm = machine
+					driver.raiseStored(usageChallengeFloorHeight, usageChallengeFloorHash, usageChallengeFloorTimeMs)
+					id := startUsageChallengeInference(t, driver, driver.applyStore)
+					finish := usageChallengeFinish(t, driver, id)
+					usage := finish.GetFinishInference()
+					charge := price * (usage.InputTokens + usage.OutputTokens)
+					driver.applyStore(finish)
+					driver.applyStore(usageChallengeTx(id, streamUnbound))
+					record, found := machine.Inference(id)
+					require.True(t, found)
+					require.Equal(t, charge, record.ActualCost)
+					var votes []*types.UsageChallengeVote
+					for _, address := range record.UsageChallengeQueue {
+						slot := usageVoteSlot(t, driver, address)
+						votes = append(votes, signedUsageVote(t, driver, id, record, slot, cpuViolation))
+					}
+					driver.applyStore(usageVoteTx(id, votes[0]))
+					before := machine.ExportState()
+					require.ErrorIs(t, driver.apply(usageVotesTx(id, false, votes[0], votes[0])), types.ErrDuplicateVote)
+					require.Equal(t, before, machine.ExportState())
+					var refund uint64
+					var invalid uint32
+					if invalidate {
+						refund = charge
+						invalid = 1
+					} else {
+						votes = votes[:1]
+					}
+					driver.applyStore(usageVotesTx(id, false, votes...))
+					require.EqualValues(t, payableNonces, machine.LatestNonce())
+					require.Equal(t, before.Balance-fee+refund, machine.ExportState().Balance)
+					driver.applyStore(txFinalize())
+					for range group {
+						driver.applyStore()
+					}
+					settled := machine.ExportState()
+					require.Equal(t, types.PhaseSettlement, settled.Phase)
+					payload, err := BuildSettlement(escrow, *settled, nil, settled.LatestNonce)
+					require.NoError(t, err)
+					require.Len(t, payload.HostStats, len(group))
+					var payouts uint64
+					for _, assignment := range group {
+						stats := payload.HostStats[assignment.SlotID]
+						require.NotNil(t, stats)
+						if assignment.SlotID == usage.ExecutorSlot {
+							require.Equal(t, charge-refund, stats.Cost)
+							require.Equal(t, invalid, stats.Invalid)
+						} else {
+							require.Zero(t, stats.Cost)
+							require.Zero(t, stats.Invalid)
+						}
+						payouts += stats.Cost
+					}
+					expectedFees := creationFee + payableNonces*fee
+					require.Equal(t, expectedFees, payload.Fees)
+					require.Equal(t, initialBalance-expectedFees-charge+refund, settled.Balance)
+					require.Equal(t, initialBalance, payouts+payload.Fees+settled.Balance)
+				})
+			}
+		}
 	}
 }

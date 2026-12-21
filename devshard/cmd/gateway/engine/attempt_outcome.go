@@ -196,7 +196,7 @@ func (s *attemptState) missProof(spec AttemptSpec) *MissProof {
 	if !holds {
 		return nil
 	}
-	if s.terminal != TerminalErrorStream {
+	if s.terminal != TerminalErrorStream && (s.terminal != TerminalStreamTruncated || !s.servedError || s.receiptTime.IsZero()) {
 		if s.servedError {
 			_, s.provesExecutorError = prover.missProof()
 		}

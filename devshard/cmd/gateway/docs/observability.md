@@ -46,7 +46,7 @@ Three mechanisms withhold work from a host, each on its own trigger, and each is
 | `host denied the crown` (`engine/crown_strikes.go`) | three content-free answers in a row | **Warn** — the strike count. The host keeps drawing nonces and starts a second attempt beside itself, so this is a spend, not only a quality signal |
 | `host crowned again` (`engine/crown_strikes.go`) | one answer with content | — |
 
-One more line belongs to the same family, on the money side rather than the routing one: `execution timeouts swept` (`journal/render_escrow.go`), written by the pre-finalize flush when it found votes to post, carrying how many were due, applied and failed. Silence means that flush found nothing. `timeout sweep grace is ignored; votes post at their mark` (`journal/render_escrow.go`) is written once when `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` is set, carrying `grace_seconds`.
+One more line belongs to the same family, on the money side rather than the routing one: `execution timeouts swept` (`journal/render_escrow.go`), written by the pre-finalize flush when it found work to run, carrying how many steps were due, applied and failed. Each CPU challenge step contributes one to due, one to applied if `Applied` is set and one to failed only for `Retry`. A waiting step can count as applied if it committed an answer. Silence means that flush found nothing. `timeout sweep grace is ignored; votes post at their mark` (`journal/render_escrow.go`) is written once when `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` is set, carrying `grace_seconds`.
 
 A second money-side line, `escrow settled past unresolved nonces` (**Warn**, `escrow/settlement.go`), is written when a forced settle finalized while started nonces were still unresolved in the completion journal: the escrow, `unresolved` (how many) and `nonces` (which). Each of those nonces was paid to its executors without waiting for its execution timeout; the line is not written when none was unresolved, and an ordinary settle never writes it, because it defers instead ([operations.md](./operations.md), "The completion journal").
 
@@ -129,13 +129,20 @@ Follow one inference by `escrow` and `nonce`. Use `diff_nonce` to locate the app
 | `usage challenge poll`, `refused` | an RPC may report `rpc_unimplemented` or `rpc_invalid_argument` with the verifier address in the journal's `host` field, or a poll may be unable to register or apply answers. A refused signed answer keeps its `outcome` and carries the refusal in `detail` |
 | `usage challenge poll`, `finished` | terminal poll disposition in `outcome`: `cpu_closed`, `ml_closed`, `history_applied`, `history_rejected`, `no_signed_votes`, `inference_sealed`, `challenge_closed`, `nonce_cap_reached`, `insufficient_fee`, `session_not_active`, `vote_rejected`, `session_closed`, `gateway_stopped` or `panic` |
 
-Skipped and refused events without `diff_nonce` report local work.
-`finished` reports that the job left the schedule. To confirm a refund,
-look for an applied `batch` with `outcome=invalidated`.
+Skipped and refused events without `diff_nonce` report local work. `finished` reports that the job left the schedule. To confirm a refund, look for an applied `batch` with `outcome=invalidated`.
 
-The escrow dashboard's **CPU usage challenges** row shows gateway-wide
-event rates. The opening and poll counters have no model, escrow, nonce
-or participant labels.
+The escrow dashboard's **CPU usage challenges** row has two gateway-wide panels for openings and poll events. Neither counter has a model, escrow, nonce or participant label. The trigger panel reads the served-binding counter and honors the model filter.
+
+The scheduler and user session also write direct diagnostics outside the journal. Match them by escrow and nonce where available.
+
+| Producer and level | Line | Effect |
+| --- | --- | --- |
+| `timeouts/schedule_run.go`, Error | `usage challenge poll panicked` | `escrow`, `nonce` and `error` identify the recovered panic. The action stops and the journal reports `finished` with `outcome=panic`. |
+| `user/usage_challenge_poll.go`, Debug | `usage challenge check error` | The RPC to `verifier` failed for `inference_id`. An early failure code can advance the turn, otherwise the retry schedule applies. |
+| `user/usage_challenge_poll.go`, Warn | `rejected unverified usage challenge vote` | Check `signer`, `verifier`, `inference_id` and `error`. The discarded reply adds no weight. The verifier can be retried while eligible. |
+| `user/usage_challenge_recovery.go`, Warn | `could not restore assigned usage challenge vote` | A journal read failed. The group waits for the next poll before counting weight. |
+| `user/usage_challenge_lifecycle.go`, Debug | `usage challenge diff broadcast deferred to catch-up` or `usage challenge history broadcast deferred to catch-up` | The session committed the diff locally. Catch-up can deliver that nonce to lagging hosts without paying for a duplicate. |
+| `user/usage_challenge_lifecycle.go`, Warn | `usage challenge history not sent before close` | The closing session could not commit pending history and stops the flush. The ML verdict stands. |
 
 See [verifier RPC observability](../../../docs/verify-timeout-observability.md) for identifying an in-flight `VerifyUsageChallenge` call.
 
@@ -191,7 +198,7 @@ An escrow hands out nonces one at a time, so its throughput is the inverse of th
 
 ### Cardinality rules
 
-Route labels are **templated** (`/devshard/{id}/…`), never per-escrow, so cardinality does not grow with the escrow set. `/v1/admin/devshards/import` reports under the `/v1/admin/devshards/{id}` label so it lands in the same panel. A recorder keeps every label value it writes non-empty (`metrics/labels.go`, `metricLabel`): an empty label silently merges unrelated series, and a status with no recoverable code reports as `0` (`metrics/vocabulary.go`, `statusNoCode`) rather than as blank. The error-miss reject counter's `cause` is text a verifier host sends back, so a cause that is neither blank nor one of the five the host package defines reports as `other`. A collector, by contrast, passes its source's values through unchanged, empty ones included, with two exceptions: the host RPC-stats recorder folds the names a host reports to a fixed set ([`hostrpc/README.md`](../hostrpc/README.md)), and the height-sync collector labels an empty originator `unknown` and an empty devshard id by its escrow.
+Route labels are **templated** (`/devshard/{id}/…`), never per-escrow, so cardinality does not grow with the escrow set. `/v1/admin/devshards/import` reports under the `/v1/admin/devshards/{id}` label so it lands in the same panel. A recorder generally keeps the label values it writes non-empty (`metrics/labels.go`, `metricLabel`): an empty label silently merges unrelated series, and a status with no recoverable code reports as `0` (`metrics/vocabulary.go`, `statusNoCode`) rather than as blank. Challenge counters leave `outcome` and `vote_reason` empty when a stage has no corresponding value, for example triggered and applied openings have no outcome. Filter by stage before matching an empty label, because that matcher also selects series missing the label. The error-miss reject counter's `cause` is text a verifier host sends back, so a cause that is neither blank nor one of the five the host package defines reports as `other`. A collector, by contrast, passes its source's values through unchanged, empty ones included, with two exceptions: the host RPC-stats recorder folds the names a host reports to a fixed set ([`hostrpc/README.md`](../hostrpc/README.md)), and the height-sync collector labels an empty originator `unknown` and an empty devshard id by its escrow.
 
 ### Other families
 
@@ -231,7 +238,7 @@ The families no question above needs, with the help text each one exports.
 | `devshard_gateway_participant_prefill_seconds_per_input_token` | Receipt-to-first-content time divided by input tokens, by participant and model. |
 | `devshard_gateway_participant_receipt_seconds` | Time from inference send until receipt confirmation by participant and model. |
 | `devshard_gateway_participant_total_attempt_seconds` | Total inference attempt time by participant and model. |
-| `devshard_gateway_served_bindings_total` | Total served streams checked against the Finish their host signed, by verdict. `bound` and `mismatch` are the comparison; `stream_unbound` and `empty_stream` count CPU usage challenge triggers, so a stream can add one of each. |
+| `devshard_gateway_served_bindings_total` | Served-stream events by model and verdict. Filter to `bound` and `mismatch` for Finish comparisons. `stream_unbound` and `empty_stream` count challenge triggers. One stream can contribute both a comparison and a trigger. |
 | `devshard_gateway_usage_challenge_openings_total{reason,stage,outcome}` | Possible, applied and skipped CPU openings. Only `stage="applied"` counts openings committed in a diff. |
 | `devshard_gateway_usage_challenge_poll_events_total{reason,stage,outcome,vote_reason}` | CPU polling and applied results. An inconclusive answer can emit both an answer and an inconclusive event. Use `stage="batch",outcome="invalidated"` for applied CPU invalidations. |
 | `devshard_gateway_stream_log_replays_total` | Repeated streamed requests that took over a live stream log, counted when the takeover starts. Like a cache hit it runs no race; it is not counted in the cache hits. |

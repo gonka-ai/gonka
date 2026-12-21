@@ -24,6 +24,9 @@ func (s *pocActivityStub) WatchPoCActivity(window chain.PoCWindow, done func(cha
 	return s.started
 }
 
+// Test flow:
+//  1. Supply different chain activity results for an empty stream.
+//  2. Check the opening decision for each result.
 func TestEmptyStreamPoCDecidesFromChainFacts(t *testing.T) {
 	check := user.UsageChallengePoCCheck{Participant: "gonka1executor", StartedAt: time.Unix(10, 0), CompletedAt: time.Unix(20, 0)}
 	for _, tc := range []struct {

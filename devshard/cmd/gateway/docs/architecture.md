@@ -26,6 +26,7 @@ graph TD
     end
     subgraph state["network state"]
         REG["registry<br/>live escrows + sessions"]
+        TMO["timeouts<br/>vote and challenge schedule"]
         ESC["escrow<br/>rotation, settlement"]
         CHN["chain<br/>tx + phase snapshot"]
     end
@@ -56,6 +57,8 @@ graph TD
     ENG --> LIM
     ENG --> FIL
     REG --> SCH
+    REG --> TMO
+    MET --> TMO
     REG --> CHN
     ESC --> CHN
     ESC --> STO
@@ -78,7 +81,7 @@ graph TD
 
 `filters` depends on no layer package: it is pure, and its behaviour is pinned byte-for-byte against goldens. The rules a host, a verifier or the chain would judge, such as the settle message and its root, are not in a layer package either: `devshard/gatewayprotocol` holds them once, `api`, `chain`, `engine`, `escrow`, `registry` and `warmup` call it, and hosts never link it ([`gatewayprotocol/README.md`](../../../gatewayprotocol/README.md)). `env` is read once at startup and never again. Everything else reads an immutable `config` snapshot that is swapped whole on reconfiguration.
 
-The graph shows the layer packages, so the composition root, `app`, is not on it: `app` imports every box above and `app/compose.go` wires them, and the five adapters that hand one event to two readers — a race outcome to the metrics recorder and the nonce ledger, a warmup's vote to that same recorder without a race's line, a burn to its log line, its metric and the ledger, a shadow probe's result to its metric and its log line, a phase poll to a line only when something changed — live in `app/observers.go` rather than in a layer package. See the root [`app/README.md`](../app/README.md), "Two readers of one fact".
+The graph shows the layer packages, so the composition root, `app`, is not on it: `app` imports every box above and `app/compose.go` wires them, and the six adapters that hand one event to two readers — a race outcome to the metrics recorder and the nonce ledger, a warmup's vote to that same recorder without a race's line, a burn to its log line, its metric and the ledger, a shadow probe's result to its metric and its log line, a phase poll to a line only when something changed, and usage challenge events to the counters and journal — live in `app/observers.go` rather than in a layer package. See the root [`app/README.md`](../app/README.md), "Two readers of one fact".
 
 ## Every import
 
@@ -86,7 +89,7 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 
 - `accounting` imports `engine`, `filters`, `scheduler`
 - `api` imports `chain`, `config`, `engine`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`
-- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `hostrpc`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `warmup`
+- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `hostrpc`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `timeouts`, `tokenizer`, `warmup`
 - `chain` imports `internal/safemath`, `internal/strictjson`
 - `config` imports `chain`, `env`, `filters`
 - `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `perf`, `scheduler`
@@ -109,10 +112,11 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`, `timeouts`
 - `nonces` imports `accounting`, `chain`, `config`, `engine`, `internal/logkey`, `registry`, `scheduler`
 - `perf` imports `config`
-- `registry` imports `chain`, `scheduler`
+- `registry` imports `chain`, `scheduler`, `timeouts`
 - `scheduler` imports `chain`, `config`, `internal/tokensource`, `limits`
 - `shadow` imports `accounting`, `registry`, `scheduler`, `warmup`
 - `store` imports `config`, `internal/tokensource`
+- `timeouts` imports `internal/logkey`
 - `tokenizer` imports `internal/logkey`
 - `warmup` imports `accounting`, `chain`, `config`, `engine`, `registry`
 - `(root)` imports `app`

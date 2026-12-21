@@ -25,6 +25,10 @@ import (
 
 const usageEpochPayloadStatus = "DEVSHARD_TESTENV_PAYLOAD_HTTP_STATUS"
 
+// Test flow:
+//  1. Release a retained payload after an epoch change and verify the group's violation weight.
+//  2. Check the wide usage event survives parsing and the original charge remains in the audit record.
+//  3. Verify the refund in the balance and signed settlement.
 func TestUsageChallengeEpochBodyRetained(t *testing.T) {
 	env := bootUsageEpochTest(t)
 	before, opening, executor := env.openUsageChallengeBeforeEpoch(t, true)
@@ -36,19 +40,9 @@ func TestUsageChallengeEpochBodyRetained(t *testing.T) {
 	require.Less(t, events.assignedAt, events.batchAt)
 	require.False(t, events.batch.GetClosedByMl())
 	env.requireViolation(t, events.finish, events.assigned)
-	var weight uint32
-	seen := make(map[string]bool)
-	for _, vote := range events.batch.GetVotes() {
-		address := env.requireViolation(t, events.finish, vote)
-		require.False(t, seen[address])
-		seen[address] = true
-		weight += countUsageSlots(env.slots(), address)
-	}
-	threshold := types.ComputeVoteThreshold(len(env.slots()), env.config.Escrows[0].VoteThresholdFactor)
-	require.Greater(t, weight, threshold)
+	env.requireGroupViolation(t, events)
 	env.requireUsageEpochPayloadResult(t, executor, `status="ok"`, `reason="ok"`)
-	// The wide usage event is valid to the executor's uint64 parser. A
-	// gateway without loose event decoding cannot measure this bound stream.
+
 	stored := env.requireStoredUsageResponse(t, events.finish)
 	require.NotEmpty(t, stored.Resp.Data)
 	require.Equal(t, mockopenai.WideEmptyPromptTokens, stored.Resp.Data[len(stored.Resp.Data)-1].Usage.PromptTokens)
@@ -58,8 +52,6 @@ func TestUsageChallengeEpochBodyRetained(t *testing.T) {
 		map[string]string{"model": config.PrimaryModelID(env.config), "verdict": "bound"},
 		func(value float64) bool { return value == 1 }, heightsync.DefaultHeartbeatInterval)
 
-	// An invalidated record retains the original charge for audit; the refund
-	// is visible in the escrow balance and the signed settlement cost.
 	record := env.requireUsageEpochClosure(t, events.finish, usageTestInvalidated)
 	require.Equal(t, charge, record.ActualCost)
 	after := env.ledger(t)
@@ -67,16 +59,18 @@ func TestUsageChallengeEpochBodyRetained(t *testing.T) {
 	require.Equal(t, before.HostStats[slot].Invalid+1, after.HostStats[slot].Invalid)
 	require.Equal(t, before.HostStats[slot].Cost, after.HostStats[slot].Cost)
 	env.requireUsageEpochBalance(t, before, after, 0)
-	env.settleUsageNormally(t)
+	expected := env.settleUsageNormally(t)
 	record.ActualCost = 0
-	require.EqualValues(t, 1, env.requireSignedSettlement(t, record, 1, 1).Finished)
+	require.EqualValues(t, 1, env.requireSignedSettlement(t, expected, record, 1, 1).Finished)
 }
 
+// Test flow:
+//  1. Advance two epochs and return NotFound for the retained payload while Attach still works.
+//  2. Verify the signed expiration verdict and the original payment.
 func TestUsageChallengeEpochPayloadNotFound(t *testing.T) {
 	env := bootUsageEpochTest(t)
 	before, opening, executor := env.openUsageChallengeBeforeEpoch(t, false)
-	// At E+2 the executor still retains the session and the payload. Force
-	// its payload endpoint to return a real NotFound while Attach still works.
+
 	releaseAfter, charge := env.advanceUsageEpochAndReleasePayload(t, before, opening, executor, 2, `"404"`)
 
 	events := env.waitForUsageEvents(t, before.LatestNonce+1, 2*heightsync.DefaultHeartbeatInterval+state.UsageChallengeWindow,
@@ -93,8 +87,7 @@ func TestUsageChallengeEpochPayloadNotFound(t *testing.T) {
 	require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED, vote.GetReason())
 	require.Zero(t, vote.GetFault())
 	env.requireUsageVoteSigner(t, events.finish, vote)
-	// PAYLOAD_EXPIRED is only signed after GetPayload returns NotFound. A
-	// failed Attach cannot produce this signed verdict.
+
 	env.requireUsageEpochPayloadResult(t, executor, `status="error"`, `reason="payload_retrieve_err"`)
 
 	record := env.requireUsageEpochClosure(t, events.finish, "finished")
@@ -105,8 +98,8 @@ func TestUsageChallengeEpochPayloadNotFound(t *testing.T) {
 	require.Equal(t, before.HostStats[slot].Finished+1, after.HostStats[slot].Finished)
 	require.Equal(t, before.HostStats[slot].Cost+record.ActualCost, after.HostStats[slot].Cost)
 	env.requireUsageEpochBalance(t, before, after, record.ActualCost)
-	env.settleUsageNormally(t)
-	require.EqualValues(t, 1, env.requireSignedSettlement(t, record, 1, 0).Finished)
+	expected := env.settleUsageNormally(t)
+	require.EqualValues(t, 1, env.requireSignedSettlement(t, expected, record, 1, 0).Finished)
 }
 
 func bootUsageEpochTest(t *testing.T) usageTestEnv {
@@ -115,8 +108,7 @@ func bootUsageEpochTest(t *testing.T) usageTestEnv {
 	require.True(t, harness.ProxyOverlayFromEnv(), "use make citest-usage-challenge")
 	return bootUsageTestWithOptions(t, usageTestSamplingRate, 1, func(stack *harness.Stack, cfg *config.File) {
 		harness.PatchComposeEnvKey(t, stack.ComposePath, usageEpochPayloadStatus, `"429"`)
-		// Recreate the executor within the verifier's 30-second retry gap.
-		// Keep the default five-second announcement to the load balancer.
+		// Recreate the executor within the verifier's 30-second retry gap. Keep the default five-second announcement to the load balancer.
 		harness.PatchComposeEnvKey(t, stack.ComposePath, "VERSIOND_HOST_SHUTDOWN_BUDGET", `"8s"`)
 		for _, host := range cfg.Hosts {
 			harness.PatchComposeServiceInsertEnv(t, stack.ComposePath, host.ID, "VERSIOND_HOST_SHUTDOWN_BUDGET",
@@ -180,8 +172,7 @@ func (e usageTestEnv) advanceUsageEpochAndReleasePayload(t *testing.T, before ha
 		harness.PatchTestenvEpochAdvance(t, e.client, e.eps.MockDapiHTTP)
 	}
 	target := initial.EpochIndex + epochs
-	// Wait for the config that will seed the replacement child. An immediate
-	// long-poll wake can reflect a block from the catch-up before the epoch.
+	// Wait for the config that will seed the replacement child. An immediate long-poll wake can reflect a block from the catch-up before the epoch.
 	nm := gen.NewNodeManagerClient(harness.DialMockDAPI(t, e.eps.MockDapiGRPC))
 	minHeight := initial.NextPocStart + int64(epochs-1)*e.config.Epoch.EpochLength
 	require.True(t, harness.AssertEventually(t, state.UsageChallengeWindow, usageTestPollInterval, func() bool {

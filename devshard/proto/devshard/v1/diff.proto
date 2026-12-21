@@ -166,7 +166,7 @@ message UsageChallengeVoteContent {
   UsageChallengeMethod method = 4;
   UsageChallengeOutcome outcome = 5;
   UsageChallengeFault fault = 6;
-  int64 deviation = 7;
+  reserved 7;
   UsageChallengeInconclusiveReason reason = 8;
   bytes response_hash = 9;
 }

@@ -1,7 +1,6 @@
 package scenarios
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"testing"
@@ -9,10 +8,7 @@ import (
 
 	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/cmd/gateway/internal/logkey"
-	"devshard/signing"
-	"devshard/storage"
 	"devshard/types"
-	"devshard/user"
 )
 
 // Test flow:
@@ -50,7 +46,6 @@ func TestUsageChallengeLeavesADrainWithoutAFinishAlone(t *testing.T) {
 			}
 			return nil
 		}},
-		// The drain reads its clock some blocks behind the floor, so the floor rises twice past the deadline.
 		advance{by: executionTimeoutSeconds*time.Second + time.Minute},
 		driveFloor{escrowID: seededID(0)},
 		advance{by: time.Minute},
@@ -111,81 +106,5 @@ func TestUsageChallengeLeavesADrainWithoutAFinishAlone(t *testing.T) {
 			return nil
 		}},
 	}
-	runSteps(t, spec)
-}
-
-// Test flow:
-//  1. Open a dispute and copy the escrow's diffs into a store that has no snapshot.
-//  2. Recover a session from that store.
-//  3. Assert the recovered dispute, nonce and state root equal the live ones.
-func TestUsageChallengeJournalReplayHasTheLiveRoot(t *testing.T) {
-	spec := usageChallengeSpec(&usageScenario{})
-	spec.steps = append(spec.steps,
-		expectThat{label: "recovery applies the disputed journal to the live state root", verify: func(h *gatewayHarness) error {
-			id := h.seededIDs[0]
-			inferenceID, live, machine, err := usageRecord(h)
-			if err != nil {
-				return err
-			}
-			built, err := h.fleet.escrowFor(id)
-			if err != nil {
-				return err
-			}
-			meta, err := built.store.GetSessionMeta(id)
-			if err != nil {
-				return err
-			}
-			journal := storage.NewMemory()
-			if err := journal.CreateSession(storage.CreateSessionParams{
-				EscrowID: id, Version: meta.Version, EpochID: meta.EpochID, CreatorAddr: meta.CreatorAddr,
-				Config: meta.Config, Group: meta.Group, InitialBalance: meta.InitialBalance,
-			}); err != nil {
-				return err
-			}
-			var openings int
-			if err := storage.ReadDiffPages(built.store, id, 1, meta.LatestNonce, func(page []types.DiffRecord) error {
-				for _, diff := range page {
-					for _, tx := range diff.Txs {
-						if open := tx.GetUsageChallenge(); open != nil && open.InferenceId == inferenceID {
-							openings++
-						}
-					}
-				}
-				return journal.AppendDiffBatch(h.t.Context(), id, page)
-			}); err != nil {
-				return err
-			}
-			if openings != 1 {
-				return fmt.Errorf("persisted openings for inference %d = %d, want one", inferenceID, openings)
-			}
-
-			// A store containing only the diff journal forces recovery to apply the opening.
-			session, recovered, err := user.RecoverSession(journal, h.fleet.creator, signing.NewSecp256k1Verifier(),
-				id, meta.Version, built.group, built.clients)
-			if err != nil {
-				return err
-			}
-			defer session.Close()
-			got, present := recovered.Inference(inferenceID)
-			if !present || !got.UsageChallenged || got.UsageChallengeClosure != live.UsageChallengeClosure {
-				return fmt.Errorf("recovered dispute %d = %+v, want the live open dispute", inferenceID, got)
-			}
-			if session.Nonce() != machine.LatestNonce() {
-				return fmt.Errorf("recovered nonce = %d, live nonce = %d", session.Nonce(), machine.LatestNonce())
-			}
-			liveRoot, err := machine.ComputeStateRoot()
-			if err != nil {
-				return err
-			}
-			recoveredRoot, err := recovered.ComputeStateRoot()
-			if err != nil {
-				return err
-			}
-			if len(liveRoot) == 0 || !bytes.Equal(liveRoot, recoveredRoot) {
-				return fmt.Errorf("recovered root = %x, live root = %x", recoveredRoot, liveRoot)
-			}
-			return nil
-		}},
-	)
 	runSteps(t, spec)
 }

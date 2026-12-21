@@ -368,7 +368,12 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		session.StartHeartbeatLoop()
 	}
 	built.stopCadence = stopCadence
-	handle := registry.NewSessionHandle(session, machine, gate...)
+	handle, indexed := registry.NewSessionHandle(session, machine, gate...).(indexedEscrowSession)
+	if !indexed {
+		stopCadence()
+		built.open = false
+		return nil, fmt.Errorf("the session handle of %s offers no record reads", escrowID)
+	}
 	if nativeStore != nil {
 		nativeStore.closeSession = func() {
 			stopCadence()
@@ -376,13 +381,7 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		}
 		return handle, nil
 	}
-	indexedHandle, indexed := handle.(indexedEscrowSession)
-	if !indexed {
-		stopCadence()
-		built.open = false
-		return nil, fmt.Errorf("the session handle of %s offers no record reads", escrowID)
-	}
-	return fleetSessionHandle{indexedEscrowSession: indexedHandle, escrowID: escrowID, fleet: f, closed: closed, stopCadence: stopCadence}, nil
+	return fleetSessionHandle{indexedEscrowSession: handle, escrowID: escrowID, fleet: f, closed: closed, stopCadence: stopCadence}, nil
 }
 
 // startDrainCadence models composeHeartbeatSpan's drain of queued host txs and, on an armedFloor spec, runs the session's heartbeat every 24 s as production does; the harness sends the queued txs every 24 s in one diff.
@@ -589,7 +588,6 @@ func (e participantEngine) Execute(ctx context.Context, request devshardpkg.Exec
 	return answer.Execute(ctx, request)
 }
 
-// signStreamedAnswer makes the Finish commit to the stream writeStreamedAnswer sends, so an honest participant's answer binds.
 func signStreamedAnswer(answer *stub.InferenceEngine) error {
 	var stream bytes.Buffer
 	writeStreamedAnswer(&stream)
@@ -716,7 +714,7 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 		return nil, usage.interruptedStream.interrupt(ctx, hostNode, response.ExecutionJob)
 	}
 	var received bytes.Buffer
-	stream = io.MultiWriter(stream, &received)
+	stream = io.MultiWriter(&received, stream)
 	defer func() { response.ReceivedResponseHashes = receivedHashes(received.String()) }()
 	switch {
 	case response.ExecutionJob != nil:
@@ -746,7 +744,6 @@ func (c *fleetClient) sendInProcess(ctx context.Context, request host.HostReques
 	return response, nil
 }
 
-// receivedHashes hashes the stream line by line, as the HTTP client does while it parses the response.
 func receivedHashes(stream string) [][32]byte {
 	hasher := completionapi.NewReceivedResponseHasher()
 	for line := range strings.SplitSeq(stream, "\n") {

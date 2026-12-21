@@ -25,8 +25,7 @@ type MultiConfigOpts struct {
 	MLNodes        int    // 0 = default (1); >1 boots a multi mock-openai pool
 	VersionName    string // empty keeps the standard v2 profile
 	BinaryVersion  string // empty keeps the standard testenv build
-	// PostgresPerParticipant gives every on-chain identity its own Postgres, as
-	// separate operators have; false keeps one instance for the whole stack.
+	// PostgresPerParticipant gives every on-chain identity its own Postgres, as separate operators have; false keeps one instance for the whole stack.
 	PostgresPerParticipant bool
 	// RefusalTimeout and ExecutionTimeout are seconds; 0 = default. Both reach
 	// params and the seed escrow, so the escrow live at boot already has them.

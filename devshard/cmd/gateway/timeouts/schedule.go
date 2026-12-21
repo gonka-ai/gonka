@@ -7,32 +7,6 @@ import (
 	"time"
 )
 
-// Kind identifies scheduled work independently of the wire timeout reasons.
-type Kind uint8
-
-const (
-	Refused Kind = iota + 1
-	Execution
-	UsageChallenge
-)
-
-// Why the schedule itself ended an action.
-const (
-	DetailSessionClosed  = "session_closed"
-	DetailGatewayStopped = "gateway_stopped"
-	DetailPanic          = "panic"
-)
-
-// IsScheduleDetail reports a word the schedule itself ends an action with.
-func IsScheduleDetail(detail string) bool {
-	switch detail {
-	case DetailSessionClosed, DetailGatewayStopped, DetailPanic:
-		return true
-	default:
-		return false
-	}
-}
-
 // Outcome is what a Run asks the schedule to do with its action.
 type Outcome uint8
 
@@ -129,11 +103,15 @@ type entry struct {
 	cancelRun context.CancelFunc
 	tried     []func()
 	settled   []func()
+	finished  func(string)
 }
 
 func (e *entry) key() key { return key{nonce: e.action.Nonce, kind: e.action.Kind} }
 
 func (e *entry) addCallbacks(action Action) {
+	if e.finished == nil {
+		e.finished = action.Finished
+	}
 	if action.Tried != nil {
 		e.tried = append(e.tried, action.Tried)
 	}
@@ -370,8 +348,7 @@ func (s *Schedule) Register(action Action) bool {
 	return true
 }
 
-// RegisterIfAbsent keeps a known action, its retry state, and its callbacks.
-// A false return leaves ownership of the supplied callbacks with the caller.
+// RegisterIfAbsent accepts callback ownership only when it creates a new entry.
 func (s *Schedule) RegisterIfAbsent(action Action) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -395,12 +372,25 @@ func (s *Schedule) Handoff(from Kind, to Action) bool {
 		return false
 	}
 	var tried, settled []func()
+	var incoming func(string)
 	if old, known := l.entries[key{nonce: to.Nonce, kind: from}]; known && from != to.Kind {
 		tried, settled = old.tried, old.settled
 		old.tried, old.settled = nil, nil
+		incoming, old.finished = old.finished, nil
 		s.dropLocked(old)
 	}
 	s.registerLocked(l, to, tried, settled)
+	if incoming != nil {
+		destination := l.entries[key{nonce: to.Nonce, kind: to.Kind}]
+		if current := destination.finished; current != nil {
+			destination.finished = func(detail string) {
+				current(detail)
+				incoming(detail)
+			}
+		} else {
+			destination.finished = incoming
+		}
+	}
 	return true
 }
 
@@ -419,6 +409,9 @@ func (s *Schedule) registerLocked(l *lane, action Action, tried, settled []func(
 	case known && e.place == placeRunning:
 		next := action
 		e.next = &next
+		if e.finished == nil {
+			e.finished = action.Finished
+		}
 		e.cancelled = false
 	case known:
 		s.resetLocked(e, action)
@@ -438,7 +431,7 @@ func (s *Schedule) registerLocked(l *lane, action Action, tried, settled []func(
 
 // Cancel drops that action.
 func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
-	s.CancelWithDetail(escrowID, nonce, kind, "")
+	s.CancelWithDetail(escrowID, nonce, kind, noCancellationDetail)
 }
 
 // CancelWithDetail records why the action was removed before its Run finished.

@@ -134,6 +134,14 @@ func (c *TxCount) AddTx(b []byte) error {
 				return nil
 			}
 			list := [2]protowire.Number{num, n}
+			const (
+				usageChallengeVoteField  = 16
+				usageChallengeVotesField = 17
+				rpcFailuresField         = 3
+			)
+			if num == usageChallengeVotesField && n == rpcFailuresField {
+				list[0] = usageChallengeVoteField
+			}
 			if perList[list]++; perList[list] > MaxGroupSize {
 				return fmt.Errorf("%w: more than %d entries in one vote or sync_vector list", ErrDecodeLimit, MaxGroupSize)
 			}

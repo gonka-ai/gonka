@@ -26,8 +26,11 @@ func (r *servedStreamResponse) BindServedStream(facts user.ServedStreamFacts, de
 	r.bindings++
 }
 
+// Test flow:
+//  1. Measure streams with different choice layouts.
+//  2. Check choice zero drives the evidence while scoring stays unchanged.
 func TestAttemptMeasuresChoiceZeroWithoutChangingHostScoring(t *testing.T) {
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name          string
 		body          string
 		transportTail string
@@ -46,25 +49,29 @@ func TestAttemptMeasuresChoiceZeroWithoutChangingHostScoring(t *testing.T) {
 		{name: "truncated tail held by transport", transportTail: `data: {"choices":[{"index":0,"delta":`, err: io.ErrUnexpectedEOF},
 		{name: "overall transport limit left the rest unread", err: transport.ErrSSEStreamTooLarge},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reply := &servedStreamResponse{transportTail: tc.transportTail}
-			dispatch := &fakeDispatcher{receipt: true, chunks: []string{tc.body}, response: reply, err: tc.err}
+		t.Run(testCase.name, func(t *testing.T) {
+			reply := &servedStreamResponse{transportTail: testCase.transportTail}
+			dispatch := &fakeDispatcher{receipt: true, chunks: []string{testCase.body}, response: reply, err: testCase.err}
 			fixture := newAttemptFixture(dispatch, &fakeClassifier{})
 			fixture.spec.Classifier = newTestClassifier(false, nil)
-			runAttempt(context.Background(), fixture.spec)
+			runAttempt(t.Context(), fixture.spec)
 			outcome := doneEvent(t, fixture.drain()).Outcome
 
-			require.Equal(t, tc.chunks, outcome.ContentChunks)
-			require.Equal(t, tc.body, fixture.sink.String())
+			require.Equal(t, testCase.chunks, outcome.ContentChunks)
+			require.Equal(t, testCase.body, fixture.sink.String())
 			require.Equal(t, 1, reply.bindings)
-			require.Equal(t, tc.empty, reply.facts.Empty)
+			require.Equal(t, testCase.empty, reply.facts.Empty)
 			require.Equal(t, user.UsageChallengeEligible, reply.decision)
 		})
 	}
 }
 
+// Test flow:
+//  1. Decode an event with reordered choices.
+//  2. Compare the retained choice indices.
 func TestLooseSSEDecodePreservesReorderedChoiceIndices(t *testing.T) {
-	for _, tc := range []struct {
+	t.Parallel()
+	for _, testCase := range []struct {
 		name    string
 		choices string
 		primary bool
@@ -72,21 +79,23 @@ func TestLooseSSEDecodePreservesReorderedChoiceIndices(t *testing.T) {
 		{name: "only choice one rendered", choices: `[{"index":1,"message":{"content":"answer"}},{"index":0}]`},
 		{name: "choice zero rendered after choice one", choices: `[{"index":1},{"index":0,"message":{"content":"answer"}}]`, primary: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// A wrongly typed usage forces the fallback without changing either choice index.
-			body := []byte(`data: {"choices":` + tc.choices + `,"usage":false}` + "\n")
+		t.Run(testCase.name, func(t *testing.T) {
+			body := []byte(`data: {"choices":` + testCase.choices + `,"usage":false}` + "\n")
 			scan := scanChunk(body, false)
 			require.Equal(t, "message.content", scan.ContentSource)
-			require.Equal(t, tc.primary, scan.ChoiceZeroContent)
+			require.Equal(t, testCase.primary, scan.ChoiceZeroContent)
 			require.False(t, scan.Unmeasured)
 			require.True(t, scanChunk(body, true).Unmeasured)
 		})
 	}
 }
 
+// Test flow:
+//  1. Close the race report before the attempt finishes.
+//  2. Verify the late attempt still reports its challenge decision.
 func TestAttemptDecidesAfterRaceReportCloses(t *testing.T) {
 	t.Setenv("DEVSHARD_POC_REQUEST_MODE", "off")
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		receipt bool
 		phase   bool
@@ -96,33 +105,36 @@ func TestAttemptDecidesAfterRaceReportCloses(t *testing.T) {
 		{name: "PoC interrupted response", receipt: true, phase: true, want: user.UsageChallengePhaseAborted},
 		{name: "late Finish can still be matched", receipt: true, want: user.UsageChallengeEligible},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			reply := &servedStreamResponse{}
-			dispatch := &fakeDispatcher{receipt: tc.receipt, response: reply, err: context.Canceled}
+			dispatch := &fakeDispatcher{receipt: testCase.receipt, response: reply, err: context.Canceled}
 			fixture := newAttemptFixture(dispatch, &fakeClassifier{})
 			fixture.spec.Classifier = newTestClassifier(false, nil)
 			phaseReads := 0
 			fixture.spec.PoCGenerating = func() bool {
 				phaseReads++
-				return phaseReads > 1 && tc.phase
+				return phaseReads > 1 && testCase.phase
 			}
 			reported := make(chan struct{})
 			close(reported)
 			fixture.spec.Reported, fixture.spec.Events = reported, make(chan AttemptEvent)
-			runAttempt(context.Background(), fixture.spec)
+			runAttempt(t.Context(), fixture.spec)
 			require.Equal(t, 1, reply.bindings)
-			require.Equal(t, tc.want, reply.decision)
+			require.Equal(t, testCase.want, reply.decision)
 		})
 	}
 }
 
+// Test flow:
+//  1. Bind a stream containing an executor error.
+//  2. Check the error miss proof survives.
 func TestAttemptBindingKeepsTheWorkingErrorMissProof(t *testing.T) {
 	body := "data: {\"error\":{\"message\":\"broken\",\"type\":\"server_error\"}}\n\ndata: [DONE]\n\n"
 	reply := &servedStreamResponse{}
 	dispatch := &fakeDispatcher{receipt: true, chunks: []string{body}, response: reply}
 	fixture := newAttemptFixture(dispatch, &fakeClassifier{})
 	fixture.spec.Classifier = newTestClassifier(false, nil)
-	runAttempt(context.Background(), fixture.spec)
+	runAttempt(t.Context(), fixture.spec)
 	outcome := doneEvent(t, fixture.drain()).Outcome
 	steps := (RaceOutcome{Attempts: []AttemptOutcome{*outcome}}).TimeoutPlan()
 	require.Len(t, steps, 1)
@@ -142,6 +154,9 @@ func (d *responseLossDispatcher) BindAttemptStream(nonce uint64, facts user.Serv
 	d.nonce, d.facts, d.decision = nonce, facts, decision
 }
 
+// Test flow:
+//  1. Accept a receipt without a reply.
+//  2. Match a later Finish to that attempt.
 func TestAttemptWithReceiptAndNoReplyCanMatchALateFinish(t *testing.T) {
 	dispatch := &fakeDispatcher{
 		receipt: true, chunks: []string{`data: {"choices":[{"index":0,"delta":{"content":"answer"}}]}`},
@@ -151,7 +166,7 @@ func TestAttemptWithReceiptAndNoReplyCanMatchALateFinish(t *testing.T) {
 	fixture.spec.Classifier = newTestClassifier(false, nil)
 	target := &responseLossDispatcher{fakeDispatcher: dispatch}
 	fixture.spec.Dispatch = target
-	runAttempt(context.Background(), fixture.spec)
+	runAttempt(t.Context(), fixture.spec)
 
 	require.Equal(t, fixture.spec.Nonce.Nonce(), target.nonce)
 	require.Empty(t, target.facts.Hashes)

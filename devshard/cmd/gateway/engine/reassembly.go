@@ -1,8 +1,10 @@
 package engine
 
-import "bytes"
+import (
+	"bytes"
 
-var sseDataField = []byte("data:")
+	"devshard/internal/sseclass"
+)
 
 // sseClassifier joins one attempt's bounded reassembly to the SSE verdicts. See race.md, "Classification and reassembly".
 type sseClassifier struct {
@@ -41,8 +43,7 @@ func (c *sseClassifier) Flush() chunkFacts {
 	c.retained.retain(tail)
 	facts := c.facts(classifyChunk(tail, c.emptyAnswerCountsTokens))
 	trimmed := bytes.TrimSpace(tail)
-	// An interrupted data prefix reaches neither the payload scanner nor the error detector.
-	if len(trimmed) > 0 && bytes.HasPrefix(sseDataField, trimmed) {
+	if len(trimmed) > 0 && bytes.HasPrefix(sseclass.DataField, trimmed) {
 		facts.Unmeasured = true
 	}
 	return facts

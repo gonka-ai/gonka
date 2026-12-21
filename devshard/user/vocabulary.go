@@ -18,45 +18,46 @@ const (
 	TimeoutDetailVoteWeightShort       = "vote_weight_short"
 )
 
-// The words a usage challenge event and its poll use for why a step did not go on.
+// UsageChallengeDetail identifies the disposition of a challenge step.
+type UsageChallengeDetail string
+
 const (
-	UsageChallengeDetailVersionUnsupported     = "version_unsupported"
-	UsageChallengeDetailSessionNotActive       = "session_not_active"
-	UsageChallengeDetailSessionClosed          = "session_closed"
-	UsageChallengeDetailNonceCapReached        = "nonce_cap_reached"
-	UsageChallengeDetailInsufficientFee        = "insufficient_fee"
-	UsageChallengeDetailInferenceSealed        = "inference_sealed"
-	UsageChallengeDetailInferenceNotFinished   = "inference_not_finished"
-	UsageChallengeDetailAlreadyOpened          = "already_opened"
-	UsageChallengeDetailMLVoteApplied          = "ml_vote_applied"
-	UsageChallengeDetailNoVerifier             = "no_verifier"
-	UsageChallengeDetailHoldUnavailable        = "hold_unavailable"
-	UsageChallengeDetailScheduleUnavailable    = "schedule_unavailable"
-	UsageChallengeDetailOpeningRejected        = "opening_rejected"
-	UsageChallengeDetailPoCUnknown             = "poc_unknown"
-	UsageChallengeDetailPoCStopped             = "poc_stopped"
-	UsageChallengeDetailPoCExplainsEmptyStream = "poc_explains_empty_stream"
-	UsageChallengeDetailFloorUnknown           = "floor_unknown"
-	UsageChallengeDetailSessionBusy            = "session_busy"
-	UsageChallengeDetailMLHistoryPending       = "ml_history_pending"
-	UsageChallengeDetailRPCCanceled            = "rpc_canceled"
-	UsageChallengeDetailChallengeClosed        = "challenge_closed"
-	UsageChallengeDetailCPUClosed              = "cpu_closed"
-	UsageChallengeDetailMLClosed               = "ml_closed"
-	UsageChallengeDetailVoteRejected           = "vote_rejected"
-	UsageChallengeDetailNoSignedVotes          = "no_signed_votes"
-	UsageChallengeDetailBelowThreshold         = "below_threshold"
-	UsageChallengeDetailInvalidated            = "invalidated"
-	UsageChallengeDetailHistoryApplied         = "history_applied"
-	UsageChallengeDetailHistoryRejected        = "history_rejected"
-	UsageChallengeDetailRPCInvalidArgument     = "rpc_invalid_argument"
-	UsageChallengeDetailRPCUnimplemented       = "rpc_unimplemented"
+	UsageChallengeDetailSessionNotActive       UsageChallengeDetail = "session_not_active"
+	UsageChallengeDetailSessionClosed          UsageChallengeDetail = "session_closed"
+	UsageChallengeDetailNonceCapReached        UsageChallengeDetail = "nonce_cap_reached"
+	UsageChallengeDetailInsufficientFee        UsageChallengeDetail = "insufficient_fee"
+	UsageChallengeDetailInferenceSealed        UsageChallengeDetail = "inference_sealed"
+	UsageChallengeDetailInferenceNotFinished   UsageChallengeDetail = "inference_not_finished"
+	UsageChallengeDetailAlreadyOpened          UsageChallengeDetail = "already_opened"
+	UsageChallengeDetailMLVoteApplied          UsageChallengeDetail = "ml_vote_applied"
+	UsageChallengeDetailNoVerifier             UsageChallengeDetail = "no_verifier"
+	UsageChallengeDetailHoldUnavailable        UsageChallengeDetail = "hold_unavailable"
+	UsageChallengeDetailScheduleUnavailable    UsageChallengeDetail = "schedule_unavailable"
+	UsageChallengeDetailOpeningRejected        UsageChallengeDetail = "opening_rejected"
+	UsageChallengeDetailPoCUnknown             UsageChallengeDetail = "poc_unknown"
+	UsageChallengeDetailPoCStopped             UsageChallengeDetail = "poc_stopped"
+	UsageChallengeDetailPoCExplainsEmptyStream UsageChallengeDetail = "poc_explains_empty_stream"
+	UsageChallengeDetailFloorUnknown           UsageChallengeDetail = "floor_unknown"
+	UsageChallengeDetailSessionBusy            UsageChallengeDetail = "session_busy"
+	UsageChallengeDetailMLHistoryPending       UsageChallengeDetail = "ml_history_pending"
+	UsageChallengeDetailRPCCanceled            UsageChallengeDetail = "rpc_canceled"
+	UsageChallengeDetailChallengeClosed        UsageChallengeDetail = "challenge_closed"
+	UsageChallengeDetailCPUClosed              UsageChallengeDetail = "cpu_closed"
+	UsageChallengeDetailMLClosed               UsageChallengeDetail = "ml_closed"
+	UsageChallengeDetailVoteRejected           UsageChallengeDetail = "vote_rejected"
+	UsageChallengeDetailNoSignedVotes          UsageChallengeDetail = "no_signed_votes"
+	UsageChallengeDetailBelowThreshold         UsageChallengeDetail = "below_threshold"
+	UsageChallengeDetailInvalidated            UsageChallengeDetail = "invalidated"
+	UsageChallengeDetailHistoryApplied         UsageChallengeDetail = "history_applied"
+	UsageChallengeDetailHistoryRejected        UsageChallengeDetail = "history_rejected"
+	UsageChallengeDetailRPCInvalidArgument     UsageChallengeDetail = "rpc_invalid_argument"
+	UsageChallengeDetailRPCUnimplemented       UsageChallengeDetail = "rpc_unimplemented"
 )
 
 // IsUsageChallengeDetail reports one of the details above, so a metric can keep its label set bounded.
-func IsUsageChallengeDetail(detail string) bool {
+func IsUsageChallengeDetail(detail UsageChallengeDetail) bool {
 	switch detail {
-	case UsageChallengeDetailVersionUnsupported, UsageChallengeDetailSessionNotActive, UsageChallengeDetailSessionClosed,
+	case UsageChallengeDetailSessionNotActive, UsageChallengeDetailSessionClosed,
 		UsageChallengeDetailNonceCapReached, UsageChallengeDetailInsufficientFee, UsageChallengeDetailInferenceSealed,
 		UsageChallengeDetailInferenceNotFinished, UsageChallengeDetailAlreadyOpened, UsageChallengeDetailMLVoteApplied,
 		UsageChallengeDetailNoVerifier, UsageChallengeDetailHoldUnavailable, UsageChallengeDetailScheduleUnavailable,
@@ -72,3 +73,55 @@ func IsUsageChallengeDetail(detail string) bool {
 		return false
 	}
 }
+
+// UsageChallengeDecision is empty when the attempt can give rise to a dispute.
+type UsageChallengeDecision string
+
+const (
+	UsageChallengeEligible     UsageChallengeDecision = ""
+	UsageChallengeNoReceipt    UsageChallengeDecision = "no_receipt"
+	UsageChallengePhaseAborted UsageChallengeDecision = "poc_aborted"
+)
+
+// UsageChallengePoCResult describes whether proof of compute explains an empty attempt.
+type UsageChallengePoCResult uint8
+
+const (
+	UsageChallengePoCUnknown UsageChallengePoCResult = iota
+	UsageChallengePoCExplains
+	UsageChallengePoCDoesNotExplain
+)
+
+// UsageChallengeStage names the lifecycle step reported by the session.
+type UsageChallengeStage string
+
+const (
+	UsageChallengeTriggered    UsageChallengeStage = "triggered"
+	UsageChallengeApplied      UsageChallengeStage = "applied"
+	UsageChallengeSkipped      UsageChallengeStage = "skipped"
+	UsageChallengeAnswered     UsageChallengeStage = "answered"
+	UsageChallengeBatch        UsageChallengeStage = "batch"
+	UsageChallengeHistory      UsageChallengeStage = "history"
+	UsageChallengeFinished     UsageChallengeStage = "finished"
+	UsageChallengeInconclusive UsageChallengeStage = "inconclusive"
+	UsageChallengeRefused      UsageChallengeStage = "refused"
+)
+
+// UsageChallengePollOutcome identifies how the caller should schedule further work.
+type UsageChallengePollOutcome uint8
+
+const (
+	UsageChallengePollDone UsageChallengePollOutcome = iota
+	UsageChallengePollWait
+	UsageChallengePollNext
+	UsageChallengePollRepeat
+	UsageChallengePollReady
+)
+
+type verificationReason string
+
+const (
+	verificationUsageChallenge verificationReason   = "usage_challenge"
+	noUsageVerifier                                 = ""
+	noUsageDetail              UsageChallengeDetail = ""
+)

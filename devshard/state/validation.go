@@ -33,19 +33,14 @@ func deterministicHash(seed int64, inferenceID uint64) uint64 {
 	return binary.BigEndian.Uint64(sum[:8])
 }
 
-// maxUsageChallengeVerifiers caps how many addresses are asked one by one
-// before the whole group is.
 const maxUsageChallengeVerifiers = 4
 
-// usageChallengeQueue orders the addresses that check a challenged inference.
-// The root of the previous diff seeds the draw. Each address is weighted by
-// its slots and drawn once; the executor's address is excluded.
 func usageChallengeQueue(previousRoot []byte, inferenceID uint64, group []types.SlotAssignment, executorSlot uint32) ([]string, error) {
 	seed, err := DeriveSeed(previousRoot)
 	if err != nil {
 		return nil, err
 	}
-	h := deterministicHash(seed, inferenceID)
+	draw := deterministicHash(seed, inferenceID)
 	addresses := make(map[uint32]string, len(group))
 	for _, slot := range group {
 		addresses[slot.SlotID] = slot.ValidatorAddress
@@ -56,7 +51,7 @@ func usageChallengeQueue(previousRoot []byte, inferenceID uint64, group []types.
 	})
 	queue := make([]string, 0, min(maxUsageChallengeVerifiers, len(slots)))
 	for len(slots) > 0 && len(queue) < maxUsageChallengeVerifiers {
-		address := addresses[slots[h%uint64(len(slots))]]
+		address := addresses[slots[draw%uint64(len(slots))]]
 		queue = append(queue, address)
 		slots = slices.DeleteFunc(slots, func(slot uint32) bool {
 			return addresses[slot] == address

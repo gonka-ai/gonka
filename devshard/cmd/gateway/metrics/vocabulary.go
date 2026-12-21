@@ -63,60 +63,83 @@ func missRejectCauseLabel(cause string) string {
 	return missRejectOther
 }
 
-func UsageChallengeReasonLabel(reason types.UsageChallengeReason) string {
+const (
+	challengeStreamUnbound        challengeLabel = "stream_unbound"
+	challengeEmptyStream          challengeLabel = "empty_stream"
+	challengeValid                challengeLabel = "valid"
+	challengeViolation            challengeLabel = "violation"
+	challengeInconclusiveVerifier challengeLabel = "inconclusive_verifier"
+	challengeInconclusiveRecord   challengeLabel = "inconclusive_record"
+	challengeVerifierFetch        challengeLabel = "verifier_fetch"
+	challengeFetchBlameDisabled   challengeLabel = "fetch_blame_disabled"
+	challengePayloadExpired       challengeLabel = "payload_expired"
+	challengeTerminalError        challengeLabel = "terminal_error"
+	challengeAbsent               challengeLabel = ""
+	challengeOther                challengeLabel = "other"
+)
+
+type challengeLabel string
+
+// UsageChallengeReasonLabel returns a bounded label for the trigger.
+func UsageChallengeReasonLabel(reason types.UsageChallengeReason) challengeLabel {
 	switch reason {
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND:
-		return "stream_unbound"
+		return challengeStreamUnbound
 	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
-		return "empty_stream"
+		return challengeEmptyStream
 	default:
 		return labelUnknown
 	}
 }
 
-func UsageChallengeOutcomeLabel(outcome types.UsageChallengeOutcome) string {
+// UsageChallengeOutcomeLabel returns a bounded label for the CPU verdict.
+func UsageChallengeOutcomeLabel(outcome types.UsageChallengeOutcome) challengeLabel {
 	switch outcome {
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID:
-		return "valid"
+		return challengeValid
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION:
-		return "violation"
+		return challengeViolation
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
-		return "inconclusive_verifier"
+		return challengeInconclusiveVerifier
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD:
-		return "inconclusive_record"
+		return challengeInconclusiveRecord
 	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED:
-		return ""
+		return challengeAbsent
 	default:
 		return labelUnknown
 	}
 }
 
-func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason) string {
+// UsageChallengeVoteReasonLabel returns a bounded label for the reason for an inconclusive vote.
+func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason) challengeLabel {
 	switch reason {
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH:
-		return "verifier_fetch"
+		return challengeVerifierFetch
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED:
-		return "fetch_blame_disabled"
+		return challengeFetchBlameDisabled
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED:
-		return "payload_expired"
+		return challengePayloadExpired
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR:
-		return "terminal_error"
+		return challengeTerminalError
 	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
-		return ""
+		return challengeAbsent
 	default:
 		return labelUnknown
 	}
 }
 
-// Keep diagnostics outside the label vocabulary from adding unbounded series.
-func usageChallengePollOutcomeLabel(stage user.UsageChallengeStage, outcome types.UsageChallengeOutcome, detail string) string {
-	if outcome != 0 && (stage != user.UsageChallengeRefused || detail == "") {
-		return UsageChallengeOutcomeLabel(outcome)
+func usageChallengePollOutcomeLabel(stage user.UsageChallengeStage, outcome types.UsageChallengeOutcome, detail user.UsageChallengeDetail) string {
+	if outcome != types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED && (stage != user.UsageChallengeRefused || detail == user.UsageChallengeDetail(challengeAbsent)) {
+		return string(UsageChallengeOutcomeLabel(outcome))
 	}
-	if detail == "" || detail == labelUnknown || user.IsUsageChallengeDetail(detail) || timeouts.IsScheduleDetail(detail) {
-		return detail
+	return usageChallengeDetailLabel(detail)
+}
+
+func usageChallengeDetailLabel(detail user.UsageChallengeDetail) string {
+	if detail == user.UsageChallengeDetail(challengeAbsent) || detail == labelUnknown || user.IsUsageChallengeDetail(detail) || timeouts.IsScheduleDetail(string(detail)) {
+		return string(detail)
 	}
-	return "other"
+	return string(challengeOther)
 }
 
 // What a probe wave did.

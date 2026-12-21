@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -145,6 +144,9 @@ func raiseUsagePollTestFloor(t *testing.T, s *Session, keys []*signing.Secp256k1
 	require.Equal(t, stamp, floor)
 }
 
+// Test flow:
+//  1. Advance the floor or return an early admission code.
+//  2. Check when polling moves to the next verifier.
 func TestUsageChallengeAssignedPollChangesStepAtFloorOrEarlyCode(t *testing.T) {
 	for _, sample := range []struct {
 		name        string
@@ -214,6 +216,9 @@ func TestUsageChallengeAssignedPollChangesStepAtFloorOrEarlyCode(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Fail catch-up on an assigned turn.
+//  2. Verify the session retries the turn.
 func TestUsageChallengeAssignedCatchUpFailureRepeats(t *testing.T) {
 	for _, sample := range []struct {
 		name string
@@ -242,12 +247,15 @@ func TestUsageChallengeAssignedCatchUpFailureRepeats(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Return HTTP 404 before the floor point is available.
+//  2. Check the failure evidence uses the later point.
 func TestUsageChallengeAssignedHTTP404UsesTheLateFilledFloorPoint(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `version "v7" not found`, http.StatusNotFound)
-	}))
-	defer server.Close()
-	wire := rpcpbconnect.NewSessionServiceClient(server.Client(), server.URL+"/devshard/v7/sessions/escrow-1/rpc")
+	})
+	client := &http.Client{Transport: testutil.HandlerRoundTripper{Handler: handler}}
+	wire := rpcpbconnect.NewSessionServiceClient(client, "http://peer.example/devshard/v7/sessions/escrow-1/rpc")
 	s, keys := usagePollTestSession(t, 3)
 	id, rec := openUsagePollTest(t, s, keys)
 	first, second := rec.UsageChallengeQueue[0], rec.UsageChallengeQueue[1]
@@ -271,7 +279,6 @@ func TestUsageChallengeAssignedHTTP404UsesTheLateFilledFloorPoint(t *testing.T) 
 		require.NoError(t, s.sm.RestoreStateWithFloor(s.sm.ExportState(), floor))
 		_, err = s.sm.NextUsageChallengeStep(id, nil)
 		require.ErrorIs(t, err, types.ErrFloorTimeMissing)
-		// A later host claim fills the time of the same height and hash.
 		floor.Observe(asOf, []heightsync.FloorClaim{{
 			Signer: point.Author, Height: point.Height, Hash: point.Hash, TimeMs: point.TimeMs,
 		}})
@@ -319,6 +326,9 @@ func TestUsageChallengeAssignedHTTP404UsesTheLateFilledFloorPoint(t *testing.T) 
 	require.Equal(t, types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU, record.UsageChallengeClosure)
 }
 
+// Test flow:
+//  1. Queue an assigned poll with ordinary timeouts.
+//  2. Check the session schedules both through the same queue.
 func TestUsageChallengeAssignedPollSharesTimeoutQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -356,8 +366,9 @@ func TestUsageChallengeAssignedPollSharesTimeoutQueue(t *testing.T) {
 	})
 }
 
-// An obstacle met by the call can clear before its reply is handled. The
-// verifier was never asked, so the attempt is not spent.
+// Test flow:
+//  1. Introduce an obstacle during an assigned call.
+//  2. Verify the attempt is spent only after the verifier is actually called.
 func TestUsageChallengeAssignedObstacleDuringTheCallKeepsTheAttempt(t *testing.T) {
 	s, keys := usagePollTestSession(t, 3)
 	id, rec := openUsagePollTest(t, s, keys)
@@ -386,6 +397,9 @@ func TestUsageChallengeAssignedObstacleDuringTheCallKeepsTheAttempt(t *testing.T
 	require.Equal(t, UsageChallengePollRepeat, stop.Outcome, "a verifier that was asked and failed spends the attempt")
 }
 
+// Test flow:
+//  1. Advance the applied floor while a verifier replies.
+//  2. Check the late answer against the new turn.
 func TestUsageChallengeAssignedLateReplyFollowsAppliedFloor(t *testing.T) {
 	for _, group := range []bool{false, true} {
 		t.Run(map[bool]string{false: "inside individual phase", true: "after group admission"}[group], func(t *testing.T) {
@@ -428,6 +442,9 @@ func TestUsageChallengeAssignedLateReplyFollowsAppliedFloor(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Mix valid and invalid signatures in group replies.
+//  2. Check only verified answers contribute weight.
 func TestUsageChallengeGroupChecksSignaturesBeforeCountingWeight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 8)
@@ -485,6 +502,9 @@ func queueUsagePollTestML(t *testing.T, s *Session, keys []*signing.Secp256k1Sig
 	s.mu.Unlock()
 }
 
+// Test flow:
+//  1. Commit an ML decision while group checks are running.
+//  2. Verify recorded votes freeze and pending calls are canceled.
 func TestUsageChallengeMLCommitFreezesRecordedVotesAndCancelsGroup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -518,6 +538,9 @@ func TestUsageChallengeMLCommitFreezesRecordedVotesAndCancelsGroup(t *testing.T)
 	})
 }
 
+// Test flow:
+//  1. Return an answer without recording it before ML commits.
+//  2. Verify the history excludes that answer.
 func TestUsageChallengeMLCommitExcludesReturnedButUnrecordedAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -558,6 +581,9 @@ func TestUsageChallengeMLCommitExcludesReturnedButUnrecordedAnswer(t *testing.T)
 	})
 }
 
+// Test flow:
+//  1. Hold a verifier during a flush.
+//  2. Check a heartbeat can still commit ML.
 func TestUsageChallengeFlushLetsHeartbeatCommitMLWhileVerifierWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -612,6 +638,9 @@ func TestUsageChallengeFlushLetsHeartbeatCommitMLWhileVerifierWaits(t *testing.T
 	})
 }
 
+// Test flow:
+//  1. Return different signed assigned answers.
+//  2. Check which answers yield the turn or close the dispute.
 func TestUsageChallengeAssignedSignedYieldsOrCloses(t *testing.T) {
 	for _, outcome := range []types.UsageChallengeOutcome{
 		types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
@@ -645,6 +674,9 @@ func TestUsageChallengeAssignedSignedYieldsOrCloses(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Panic in a group worker with other calls pending.
+//  2. Verify the other calls are canceled.
 func TestUsageChallengeGroupWorkerPanicCancelsOtherCalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -672,6 +704,9 @@ func TestUsageChallengeGroupWorkerPanicCancelsOtherCalls(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Queue histories out of order and fill a diff.
+//  2. Check nonce ordering and deferral of excess history.
 func TestUsageChallengeHistoriesUseNonceOrderAndDeferWhenFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -720,6 +755,9 @@ func TestUsageChallengeHistoriesUseNonceOrderAndDeferWhenFull(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Compete for a pending history with Start and heartbeat.
+//  2. Verify ML history has priority.
 func TestUsageChallengeMLHistoryHasPriorityWhenStartAndHeartbeatCompete(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -767,6 +805,9 @@ func TestUsageChallengeMLHistoryHasPriorityWhenStartAndHeartbeatCompete(t *testi
 	})
 }
 
+// Test flow:
+//  1. Apply an assigned violation before group polling.
+//  2. Check the group restores that signed answer.
 func TestUsageChallengeGroupRestoresAppliedAssignedViolation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -800,6 +841,9 @@ func TestUsageChallengeGroupRestoresAppliedAssignedViolation(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Reach threshold while another verifier is pending.
+//  2. Verify cancellation excludes the later return.
 func TestUsageChallengeGroupThresholdCancelsAndExcludesLaterReturn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 5)
@@ -833,6 +877,9 @@ func TestUsageChallengeGroupThresholdCancelsAndExcludesLaterReturn(t *testing.T)
 	})
 }
 
+// Test flow:
+//  1. Return an answer before threshold cancellation.
+//  2. Verify the group retains it.
 func TestUsageChallengeGroupKeepsAnswerReturnedBeforeThresholdCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		verifier := &usagePollGatedVerifier{Verifier: signing.NewSecp256k1Verifier()}
@@ -887,6 +934,9 @@ func (v *usagePollGatedVerifier) RecoverAddress(message, signature []byte) (stri
 	return v.Verifier.RecoverAddress(message, signature)
 }
 
+// Test flow:
+//  1. Lose the current floor after a poll starts.
+//  2. Check the poll keeps its existing step.
 func TestUsageChallengeStartedPollKeepsItsStepWhileTheFloorIsUnknown(t *testing.T) {
 	s, keys := usagePollTestSession(t, 3)
 	id, rec := openUsagePollTest(t, s, keys)
@@ -918,7 +968,9 @@ func TestUsageChallengeStartedPollKeepsItsStepWhileTheFloorIsUnknown(t *testing.
 	require.Equal(t, 1, calls)
 }
 
-// A poll that ends on a temporary obstacle leaves the dispute open and the charge standing.
+// Test flow:
+//  1. Vary temporary and terminal obstacles.
+//  2. Check only temporary obstacles keep the poll waiting.
 func TestUsageChallengePollWaitsOnlyForATemporaryObstacle(t *testing.T) {
 	s, keys := usagePollTestSession(t, 3)
 	id, _ := openUsagePollTest(t, s, keys)
@@ -951,6 +1003,9 @@ func TestUsageChallengePollWaitsOnlyForATemporaryObstacle(t *testing.T) {
 	s.mu.Unlock()
 }
 
+// Test flow:
+//  1. Collect only RPC failures in the group.
+//  2. Verify no vote batch is composed.
 func TestUsageChallengeGroupOnlyRPCFailuresNeverComposes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -965,7 +1020,7 @@ func TestUsageChallengeGroupOnlyRPCFailuresNeverComposes(t *testing.T) {
 		before := s.Nonce()
 		result := s.PollUsageChallengeGroup(context.Background(), id, true)
 		require.Equal(t, UsageChallengePollDone, result.Outcome)
-		require.Equal(t, "no_signed_votes", result.Detail)
+		require.Equal(t, "no_signed_votes", string(result.Detail))
 		require.False(t, result.Applied)
 		require.Equal(t, before, s.Nonce())
 		rec, _ = s.sm.Inference(id)
@@ -973,6 +1028,9 @@ func TestUsageChallengeGroupOnlyRPCFailuresNeverComposes(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Leave one verifier unresolved.
+//  2. Check the group consumes a round.
 func TestUsageChallengeGroupSpendsARoundOnAnUnresolvedVerifier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -981,10 +1039,13 @@ func TestUsageChallengeGroupSpendsARoundOnAnUnresolvedVerifier(t *testing.T) {
 		unresolved := usagePollTestSlot(t, s, rec.UsageChallengeQueue[0])
 		verifier := usagePollTestSlot(t, s, rec.UsageChallengeQueue[1])
 		vote := usagePollTestVote(t, s, keys, id, verifier, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID)
+		var unresolvedCalls, answeredCalls int
 		s.clients[unresolved].(*usagePollClient).verify = func(context.Context, []types.Diff, []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+			unresolvedCalls++
 			return nil, ErrHostUnresolved
 		}
 		s.clients[verifier].(*usagePollClient).verify = func(context.Context, []types.Diff, []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+			answeredCalls++
 			return vote, nil
 		}
 		require.Equal(t, UsageChallengePollRepeat, s.PollUsageChallengeGroup(t.Context(), id, false).Outcome)
@@ -992,12 +1053,18 @@ func TestUsageChallengeGroupSpendsARoundOnAnUnresolvedVerifier(t *testing.T) {
 			"only the unresolved verifier is left to ask")
 		last := s.PollUsageChallengeGroup(t.Context(), id, true)
 		require.True(t, last.Applied)
+		const totalRounds = 3
+		require.Equal(t, totalRounds, unresolvedCalls)
+		require.Equal(t, 1, answeredCalls)
 		batch := s.diffs[len(s.diffs)-1].Txs[0].GetUsageChallengeVotes()
 		require.Len(t, batch.GetVotes(), 1)
 		require.True(t, proto.Equal(vote, batch.Votes[0]))
 	})
 }
 
+// Test flow:
+//  1. Collect an RPC failure alongside a below-threshold vote.
+//  2. Verify the batch retains the failure.
 func TestUsageChallengeGroupRecordsRPCFailureWithBelowThresholdAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1025,7 +1092,7 @@ func TestUsageChallengeGroupRecordsRPCFailureWithBelowThresholdAnswer(t *testing
 		require.Equal(t, types.StatusFinished, after.Inferences[id].Status)
 		require.Equal(t, before.HostStats[rec.ExecutorSlot], after.HostStats[rec.ExecutorSlot])
 		require.Equal(t, before.Balance, after.Balance)
-		require.Contains(t, usagePollTestSink(s).challenge, UsageChallengeEvent{
+		require.Contains(t, usagePollTestSink(s).challengeEvents, UsageChallengeEvent{
 			EscrowID: s.escrowID, Nonce: id, Reason: rec.UsageChallengeReason, Stage: UsageChallengeBatch,
 			DiffNonce: s.Nonce(), Detail: "below_threshold",
 		})
@@ -1034,6 +1101,9 @@ func TestUsageChallengeGroupRecordsRPCFailureWithBelowThresholdAnswer(t *testing
 
 func usagePollTestSink(s *Session) *usageChallengeSink { return s.timeoutSink.(*usageChallengeSink) }
 
+// Test flow:
+//  1. Apply an opening at the last active nonce.
+//  2. Check no verifier is polled.
 func TestUsageChallengeOpenedAtTheLastActiveNonceIsNotPolled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1050,17 +1120,22 @@ func TestUsageChallengeOpenedAtTheLastActiveNonceIsNotPolled(t *testing.T) {
 		sink := usagePollTestSink(s)
 		require.Zero(t, sink.registrations)
 		require.Equal(t, 1, sink.releases)
-		last := sink.challenge[len(sink.challenge)-1]
+		last := sink.challengeEvents[len(sink.challengeEvents)-1]
 		require.Equal(t, UsageChallengeRefused, last.Stage)
-		require.Equal(t, "nonce_cap_reached", last.Detail)
+		require.Equal(t, "nonce_cap_reached", string(last.Detail))
 		result := s.PollUsageChallengeAssigned(context.Background(), id)
 		require.Equal(t, UsageChallengePollResult{Outcome: UsageChallengePollDone, Detail: "nonce_cap_reached"}, result)
 	})
 }
 
+// Test flow:
+//  1. Commit one assigned violation and collect a second vote without reaching quorum.
+//  2. Exhaust the fee balance before the group can submit that vote.
+//  3. Check that only the unsubmitted vote is refused and polling ends.
 func TestUsageChallengePollEndsWhenTheFeeCannotBePaid(t *testing.T) {
+	const hostCount = 4
 	synctest.Test(t, func(t *testing.T) {
-		s, keys := usagePollTestSession(t, 3)
+		s, keys := usagePollTestSession(t, hostCount)
 		id, rec := openUsagePollTest(t, s, keys)
 		first := usagePollTestSlot(t, s, rec.UsageChallengeQueue[0])
 		vote := usagePollTestVote(t, s, keys, id, first, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION)
@@ -1068,6 +1143,13 @@ func TestUsageChallengePollEndsWhenTheFeeCannotBePaid(t *testing.T) {
 			return vote, nil
 		}
 		require.True(t, s.PollUsageChallengeAssigned(context.Background(), id).Applied)
+		second := usagePollTestSlot(t, s, rec.UsageChallengeQueue[1])
+		pending := usagePollTestVote(t, s, keys, id, second, vote.Outcome)
+		s.clients[second].(*usagePollClient).verify = func(context.Context, []types.Diff, []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+			return pending, nil
+		}
+		require.Equal(t, UsageChallengePollRepeat, s.PollUsageChallengeGroup(t.Context(), id, false).Outcome)
+		before := len(usagePollTestSink(s).challengeEvents)
 		floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, s.sm.ExportHeightSyncFloor())
 		require.NoError(t, err)
 		snapshot := s.sm.ExportState()
@@ -1077,16 +1159,16 @@ func TestUsageChallengePollEndsWhenTheFeeCannotBePaid(t *testing.T) {
 		s.PruneUsageChallengePolls()
 
 		sink := usagePollTestSink(s)
-		last := sink.challenge[len(sink.challenge)-1]
+		require.Len(t, sink.challengeEvents[before:], 1)
+		last := sink.challengeEvents[len(sink.challengeEvents)-1]
 		require.Equal(t, UsageChallengeRefused, last.Stage)
-		require.Equal(t, "insufficient_fee", last.Detail)
+		require.Equal(t, "insufficient_fee", string(last.Detail))
 		require.Equal(t, vote.Outcome, last.Outcome, "the collected answer is reported with the reason it was not submitted")
 		result := s.PollUsageChallengeGroup(context.Background(), id, true)
 		require.Equal(t, UsageChallengePollResult{Outcome: UsageChallengePollDone, Detail: "insufficient_fee"}, result)
 	})
 }
 
-// laggingVerifier applies catch-up chunks once its gate opens.
 type laggingVerifier struct {
 	*usagePollClient
 	gate  chan struct{}
@@ -1099,6 +1181,9 @@ func (c *laggingVerifier) Send(_ context.Context, req host.HostRequest, _ io.Wri
 	return &host.HostResponse{Nonce: req.Diffs[len(req.Diffs)-1].Nonce}, nil
 }
 
+// Test flow:
+//  1. Poll a verifier behind the current nonce.
+//  2. Check it catches up before answering.
 func TestUsageChallengePollCatchesUpALaggingVerifier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1129,7 +1214,9 @@ func TestUsageChallengePollCatchesUpALaggingVerifier(t *testing.T) {
 	})
 }
 
-// A host without the session can only be taught by diffs from the start of the chain.
+// Test flow:
+//  1. Contact a group verifier missing the escrow.
+//  2. Verify the session supplies the missing state.
 func TestUsageChallengeGroupTeachesAVerifierThatLostTheEscrow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1155,6 +1242,9 @@ func TestUsageChallengeGroupTeachesAVerifierThatLostTheEscrow(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Queue ML history in a temporary session.
+//  2. Verify the history is flushed before close.
 func TestUsageChallengeHistoryFlushBeforeATemporarySessionCloses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1189,6 +1279,9 @@ func TestUsageChallengeHistoryFlushBeforeATemporarySessionCloses(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Lose uncommitted history between temporary sessions.
+//  2. Check the payment remains intact at settlement.
 func TestUsageChallengeLostHistoryAcrossTemporarySessionsKeepsSettlementPayment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1268,6 +1361,9 @@ func TestUsageChallengeLostHistoryAcrossTemporarySessionsKeepsSettlementPayment(
 	})
 }
 
+// Test flow:
+//  1. Present the same ML history twice.
+//  2. Verify the duplicate consumes no nonce.
 func TestUsageChallengeRepeatedMLHistoryDoesNotChargeAnotherNonce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1304,6 +1400,9 @@ func TestUsageChallengeRepeatedMLHistoryDoesNotChargeAnotherNonce(t *testing.T) 
 	})
 }
 
+// Test flow:
+//  1. Collect a single reply from a multi-slot verifier.
+//  2. Check the group counts its entire weight.
 func TestUsageChallengeGroupCountsAllSlotsOfOneAnswer(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -1412,6 +1511,9 @@ func multiSlotUsagePollSession(t *testing.T, threshold uint32) (*Session, []*sig
 	return s, keys
 }
 
+// Test flow:
+//  1. Return an assigned answer already in the applied state.
+//  2. Verify it consumes no additional nonce.
 func TestUsageChallengeAlreadyAppliedAssignedAnswerDoesNotSpendAnotherNonce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1461,6 +1563,9 @@ func (c *usagePollErrorMissClient) VerifyErrorMiss(ctx context.Context, _ uint64
 	}
 }
 
+// Test flow:
+//  1. Fill the error miss queue before an assigned poll.
+//  2. Check the poll waits for a free slot.
 func TestUsageChallengeAssignedPollWaitsForErrorMissQueueSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)
@@ -1512,6 +1617,9 @@ func TestUsageChallengeAssignedPollWaitsForErrorMissQueueSlot(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Lower the active cap after collecting group replies.
+//  2. Check the session discards the pending answers.
 func TestUsageChallengeGroupDropsCollectedAnswersWhenActiveNonceCapFalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 4)
@@ -1541,7 +1649,7 @@ func TestUsageChallengeGroupDropsCollectedAnswersWhenActiveNonceCapFalls(t *test
 		nonce := s.Nonce()
 		before := s.sm.ExportState()
 		sink := usagePollTestSink(s)
-		eventStart := len(sink.challenge)
+		eventStart := len(sink.challengeEvents)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan UsageChallengePollResult, 1)
@@ -1575,7 +1683,7 @@ func TestUsageChallengeGroupDropsCollectedAnswersWhenActiveNonceCapFalls(t *test
 				Stage: UsageChallengeRefused, Detail: "nonce_cap_reached", Outcome: answer.Outcome, VoteReason: answer.Reason,
 			})
 		}
-		require.ElementsMatch(t, refused, sink.challenge[eventStart:])
+		require.ElementsMatch(t, refused, sink.challengeEvents[eventStart:])
 		require.Equal(t, nonce, s.Nonce())
 		after := s.sm.ExportState()
 		require.Equal(t, before.Balance, after.Balance)
@@ -1597,6 +1705,9 @@ func (c *usagePollSendRecorder) Send(_ context.Context, req host.HostRequest, _ 
 	return &host.HostResponse{Nonce: req.Nonce}, nil
 }
 
+// Test flow:
+//  1. Prepare a Start before ML history arrives.
+//  2. Verify the prepared diff remains unchanged.
 func TestUsageChallengeMLHistoryDoesNotChangeAnAlreadyPreparedStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, keys := usagePollTestSession(t, 3)

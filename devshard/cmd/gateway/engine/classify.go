@@ -16,6 +16,10 @@ import (
 const (
 	finishReasonStop      = "stop"
 	maxLoggedFinishReason = 64
+	primaryChoiceIndex    = 0
+	jsonNullMarker        = "null"
+	noErrorSource         = ""
+	noContentSource       = ""
 )
 
 var (
@@ -157,7 +161,6 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				scan.Unmeasured = true
 				return false
 			}
-			// Usage matters to an empty answer only where the profile counts its tokens.
 			scan.Unmeasured = scan.Unmeasured || emptyAnswerCountsTokens && decodedEvent.usageLost
 			tokens, prompt := int64(0), int64(0)
 			if decodedEvent.Usage != nil {
@@ -176,15 +179,15 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 					scan.FinishReason = finishReason
 				}
 				index, err := choice.index()
-				scan.Unmeasured = scan.Unmeasured || err != nil || index < 0
-				primary := err == nil && index == 0
+				scan.Unmeasured = scan.Unmeasured || err != nil || index < primaryChoiceIndex
+				primary := err == nil && index == primaryChoiceIndex
 				if primary {
 					scan.Unmeasured = scan.Unmeasured || !toolCallsReadable(choice.Delta.ToolCalls) || !toolCallsReadable(choice.Message.ToolCalls)
 				}
 				if counts {
 					source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
-					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != "" && source != sourceStopWithTokens
-					if scan.ContentSource == "" {
+					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != noContentSource && source != sourceStopWithTokens
+					if scan.ContentSource == noContentSource {
 						scan.ContentSource = source
 					}
 				}
@@ -200,10 +203,9 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	return scan
 }
 
-// Read the index independently so a malformed index does not discard content used by host scoring.
 func (c streamedChoice) index() (int, error) {
 	if len(c.Index) == 0 {
-		return 0, nil
+		return primaryChoiceIndex, nil
 	}
 	return strconv.Atoi(string(c.Index))
 }
@@ -311,5 +313,5 @@ func jsonArrayHasElements(raw json.RawMessage) bool {
 
 func toolCallsReadable(raw json.RawMessage) bool {
 	value := bytes.TrimSpace(raw)
-	return len(value) == 0 || value[0] == '[' || bytes.Equal(value, []byte("null"))
+	return len(value) == 0 || value[0] == '[' || bytes.Equal(value, []byte(jsonNullMarker))
 }

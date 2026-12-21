@@ -742,11 +742,11 @@ func (s *Postgres) Close() error {
 // for devshard Postgres; write paths must call ensurePartition instead of inline DDL.
 // The check + create is racy across multiple writers, but PG returns 42P07 (table
 // already exists) which we swallow.
-func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64) error {
+func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64, voteRepair ...pgx.Tx) error {
 	s.mu.RLock()
 	_, ok := s.knownEpochs[epochID]
 	s.mu.RUnlock()
-	if ok {
+	if ok && len(voteRepair) == 0 {
 		return nil
 	}
 
@@ -755,6 +755,12 @@ func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64) error {
 			`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM (%d) TO (%d)`,
 			partition, parent, epochID, epochID+1,
 		)
+		if len(voteRepair) != 0 {
+			if _, err := voteRepair[0].Exec(ctx, q); err != nil {
+				return fmt.Errorf("create partition %s: %w", partition, err)
+			}
+			return nil
+		}
 		_, err := s.pool.Exec(ctx, q)
 		if err != nil {
 			var pgErr *pgconn.PgError
@@ -766,6 +772,9 @@ func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64) error {
 		return nil
 	}
 
+	if len(voteRepair) != 0 {
+		return create(pgUsageChallengeVotesParent, pgUsageChallengeVotesPartition(epochID))
+	}
 	if err := create(pgSessionsParent, pgSessionsPartition(epochID)); err != nil {
 		return err
 	}
@@ -2267,8 +2276,8 @@ func (s *Postgres) PruneEpoch(epochID uint64) error {
 		pgSealedValidationObsPartition(epochID),
 		pgSealedValidationObsPartition(epochID),
 		pgValidationLeasesPartition(epochID),
-		pgUsageChallengeVotesPartition(epochID),
 		pgSessionsPartition(epochID),
+		pgUsageChallengeVotesPartition(epochID),
 	} {
 		_, err := s.pool.Exec(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, partition))
 		if err != nil {
@@ -2309,7 +2318,8 @@ func (s *Postgres) pruneBefore(cutoff uint64) error {
 		JOIN pg_inherits i ON i.inhrelid = c.oid
 		JOIN pg_class p ON p.oid = i.inhparent
 		WHERE p.relname IN ('devshard_sessions', 'devshard_diffs', 'devshard_signatures', 'devshard_snapshots', 'devshard_sealed_inferences', 'devshard_validation_leases', 'devshard_slot_validation_obs', 'devshard_inference_validation_obs', 'devshard_sealed_validation_obs', 'devshard_usage_challenge_votes')
-	`)
+		ORDER BY p.relname = $1
+	`, pgUsageChallengeVotesParent)
 	if err != nil {
 		return fmt.Errorf("list devshard partitions: %w", err)
 	}

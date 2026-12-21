@@ -144,7 +144,6 @@ func checkUsageChallengeAfterStreamCut(t *testing.T, cut usageStreamCut) {
 				return fmt.Errorf("interrupted nonce %d has statuses %v or already has a Finish", nonce, h.answeredStatuses())
 			}
 
-			// The receipt survived the stream. Let the host now publish a signed Finish through catch-up.
 			result, err := pending.host.RunExecution(ctx, pending.job)
 			if err != nil {
 				return err

@@ -11,6 +11,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Drive invalidation through tentative and committed CPU decisions.
+//  2. Verify the handler sees only the committed invalidation.
 func TestUsageChallengeInvalidationHandlerSeesOnlyCommittedCPUInvalidation(t *testing.T) {
 	const (
 		valid     = types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID

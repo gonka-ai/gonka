@@ -42,14 +42,14 @@ No Prometheus in this pass. Stage lines are enough to grep a production dump.
 
 ## Occupancy record
 
-On successful acquire, **before** `VerifyTimeout` / `VerifyErrorMiss`:
+On successful acquire, **before** `VerifyTimeout`, `VerifyErrorMiss` or `VerifyUsageChallenge`, the queue records the call. For `usage_challenge`, follow the [CPU poll events](../cmd/gateway/docs/observability.md#usage-challenges) separately from the timeout vote stages.
 
 ```go
 type inflightVerify struct {
     RequestID string    // logging.RequestID(ctx); empty if unset
     Escrow    string
     Nonce     uint64
-    Reason    string    // execution | refused | error
+    Reason    string    // execution | refused | error | usage_challenge
     SentAt    time.Time // when the HTTP call starts, not enqueue time
 }
 ```

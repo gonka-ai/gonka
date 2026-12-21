@@ -21,23 +21,23 @@ func (s *Session) SetUsageChallengePoC(check UsageChallengePoC) {
 }
 
 func (s *Session) openServedUsageChallengeLocked(nonce uint64, reason types.UsageChallengeReason, facts ServedStreamFacts, outputTokens uint64) {
-	if s.sm == nil || !s.timeoutLaneOpen || s.usageChallengeOpenings[nonce] != nil {
+	if s.sm == nil || !s.timeoutLaneOpen || s.usageSink() == nil || s.usageChallengeOpenings[nonce] != nil {
 		return
 	}
 	rec, live := s.sm.Inference(nonce)
 	trigger := UsageChallengeEvent{
 		EscrowID: s.escrowID, Nonce: nonce, Reason: reason, Stage: UsageChallengeTriggered,
-		DeclaredOutputTokens: outputTokens, StreamHashes: len(facts.Hashes),
+		HasEvidence: true, DeclaredOutputTokens: outputTokens, StreamHashes: len(facts.Hashes),
 	}
 	if live {
 		trigger.Model = rec.Model
 	}
-	s.timeoutSink.ReportUsageChallenge(trigger)
-	if detail := s.usageChallengeBlockReasonLocked(nonce); detail != "" {
+	s.usageSink().ReportUsageChallenge(trigger)
+	if detail := s.usageChallengeBlockReasonLocked(nonce); detail != noUsageDetail {
 		s.reportUsageChallengeLocked(nonce, reason, UsageChallengeSkipped, detail)
 		return
 	}
-	release, held := s.timeoutSink.HoldUsageChallenge(s.escrowID)
+	release, held := s.usageSink().HoldUsageChallenge(s.escrowID)
 	if !held {
 		s.reportUsageChallengeLocked(nonce, reason, UsageChallengeSkipped, UsageChallengeDetailHoldUnavailable)
 		return
@@ -68,7 +68,6 @@ func (s *Session) openServedUsageChallengeLocked(nonce uint64, reason types.Usag
 	}
 }
 
-// usageChallengeAwaitsPoC reports an answer that proof of compute may explain: nothing served and nothing charged for output.
 func usageChallengeAwaitsPoC(reason types.UsageChallengeReason, outputTokens uint64) bool {
 	return reason == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM && outputTokens == 0
 }
@@ -81,7 +80,7 @@ func (s *Session) finishUsageChallengePoC(nonce uint64, opening *usageChallengeO
 	}
 	switch result {
 	case UsageChallengePoCDoesNotExplain:
-		if detail := s.usageChallengeBlockReasonLocked(nonce); detail != "" {
+		if detail := s.usageChallengeBlockReasonLocked(nonce); detail != noUsageDetail {
 			s.discardUsageChallengeLocked(nonce, opening, detail)
 			return
 		}
@@ -94,9 +93,7 @@ func (s *Session) finishUsageChallengePoC(nonce uint64, opening *usageChallengeO
 }
 
 func (s *Session) queueUsageChallengeLocked(nonce uint64, opening *usageChallengeOpening) {
-	tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{
-		InferenceId: nonce, Reason: opening.reason,
-	}}}
+	tx := s.usageSink().UsageOpening(nonce, opening.reason)
 	if s.txKeyQueuedOrApplied(devshardTxKey(tx)) {
 		s.discardUsageChallengeLocked(nonce, opening, UsageChallengeDetailAlreadyOpened)
 		return
@@ -106,19 +103,18 @@ func (s *Session) queueUsageChallengeLocked(nonce uint64, opening *usageChalleng
 	s.armQuietSettleLocked()
 }
 
-// usageChallengeOpeningPendingLocked reports a queued opening that is still the current one for its inference.
 func (s *Session) usageChallengeOpeningPendingLocked(id uint64, tx *types.DevshardTx) bool {
 	opening := s.usageChallengeOpenings[id]
 	return opening != nil && opening.tx == tx
 }
 
-func (s *Session) usageChallengeBlockReasonLocked(nonce uint64) string {
+func (s *Session) usageChallengeBlockReasonLocked(nonce uint64) UsageChallengeDetail {
 	if result := s.usageChallengeFundsLocked(); result.Outcome != UsageChallengePollReady {
 		return result.Detail
 	}
 	switch s.sm.UsageChallengeOpening(nonce) {
 	case state.UsageChallengeCanOpen:
-		return ""
+		return noUsageDetail
 	case state.UsageChallengeSealed:
 		return UsageChallengeDetailInferenceSealed
 	case state.UsageChallengeAlreadyOpened:
@@ -134,7 +130,7 @@ func (s *Session) usageChallengeBlockReasonLocked(nonce uint64) string {
 	}
 }
 
-func (s *Session) discardUsageChallengeLocked(nonce uint64, opening *usageChallengeOpening, detail string) {
+func (s *Session) discardUsageChallengeLocked(nonce uint64, opening *usageChallengeOpening, detail UsageChallengeDetail) {
 	delete(s.usageChallengeOpenings, nonce)
 	s.reportUsageChallengeLocked(nonce, opening.reason, UsageChallengeSkipped, detail)
 	opening.release()
@@ -145,7 +141,7 @@ func (s *Session) pruneUsageChallengesLocked() {
 		return
 	}
 	for nonce, opening := range s.usageChallengeOpenings {
-		if detail := s.usageChallengeBlockReasonLocked(nonce); detail != "" {
+		if detail := s.usageChallengeBlockReasonLocked(nonce); detail != noUsageDetail {
 			s.discardUsageChallengeLocked(nonce, opening, detail)
 			delete(s.pendingTxKeys, devshardTxKey(opening.tx))
 		}
@@ -178,7 +174,7 @@ func (s *Session) noteUsageChallengeAppliedLocked(challenge *types.MsgUsageChall
 		return
 	}
 	delete(s.usageChallengeOpenings, nonce)
-	s.reportUsageChallengeLocked(nonce, challenge.Reason, UsageChallengeApplied, "")
+	s.reportUsageChallengeLocked(nonce, challenge.Reason, UsageChallengeApplied, noUsageDetail)
 	rec, _ := s.sm.Inference(nonce)
 	if s.registerUsagePollLocked(nonce, rec, opening.release) {
 		return
@@ -186,20 +182,18 @@ func (s *Session) noteUsageChallengeAppliedLocked(challenge *types.MsgUsageChall
 	opening.release()
 }
 
-func (s *Session) reportUsageChallengeLocked(nonce uint64, reason types.UsageChallengeReason, stage UsageChallengeStage, detail string) {
+func (s *Session) reportUsageChallengeLocked(nonce uint64, reason types.UsageChallengeReason, stage UsageChallengeStage, detail UsageChallengeDetail) {
 	event := UsageChallengeEvent{
 		EscrowID: s.escrowID, Nonce: nonce, Reason: reason, Stage: stage, Detail: detail,
 	}
 	if stage == UsageChallengeApplied {
 		event.DiffNonce = s.nonce
 	}
-	s.timeoutSink.ReportUsageChallenge(event)
+	s.usageSink().ReportUsageChallenge(event)
 }
 
-// An opening can only be staged after its Finish commits. Park ML for that
-// record for one diff when the facts are already sufficient to propose one.
 func (s *Session) deferMLUntilFinishLocked(pending, held []*types.DevshardTx) ([]*types.DevshardTx, []*types.DevshardTx) {
-	if len(s.receivedStreams) == 0 || !s.timeoutLaneOpen || s.usageChallengeSessionLocked().Outcome != UsageChallengePollReady ||
+	if len(s.receivedStreams) == 0 || !s.timeoutLaneOpen || s.usageSink() == nil || s.usageChallengeSessionLocked().Outcome != UsageChallengePollReady ||
 		!s.sm.UsageChallengeFloorKnown() {
 		return pending, held
 	}
@@ -213,8 +207,8 @@ func (s *Session) deferMLUntilFinishLocked(pending, held []*types.DevshardTx) ([
 		if !waiting || stream.decision != UsageChallengeEligible {
 			continue
 		}
-		reason := servedUsageChallengeReason(stream.facts, servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash})
-		if reason == 0 || usageChallengeAwaitsPoC(reason, finish.OutputTokens) ||
+		reason := servedUsageChallengeReason(stream.facts, judgeServedBinding(stream.facts.Hashes, servedFinishHashes{responseHash: finish.ResponseHash, servedHash: finish.ServedHash}))
+		if reason == types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNSPECIFIED || usageChallengeAwaitsPoC(reason, finish.OutputTokens) ||
 			len(s.sm.UsageChallengeTargets(finish.ExecutorSlot)) == 0 {
 			continue
 		}

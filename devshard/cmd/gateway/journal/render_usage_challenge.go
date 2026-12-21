@@ -1,47 +1,64 @@
 package journal
 
-import "devshard/cmd/gateway/internal/logkey"
+import (
+	"devshard/cmd/gateway/internal/logkey"
+	"devshard/user"
+)
 
-type UsageChallengeOpeningEvidence struct {
-	OutputTokens uint64
-	StreamHashes int
+const (
+	noChallengeDiff  = 0
+	noChallengeField = ""
+)
+
+// UsageChallengeLine carries an observation and the journal labels for its protocol values.
+type UsageChallengeLine struct {
+	Event      user.UsageChallengeEvent
+	Reason     UsageTriggerLabel
+	Outcome    UsageOutcomeLabel
+	VoteReason UsageVoteReasonLabel
 }
 
 // UsageChallengeOpening queues the trigger or disposition of a dispute opening.
-func (j *Journal) UsageChallengeOpening(escrowID string, nonce, diffNonce uint64, reason, stage, outcome string, evidence *UsageChallengeOpeningEvidence) {
+func (j *Journal) UsageChallengeOpening(line UsageChallengeLine) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
-		fields := []any{logkey.Escrow, escrowID, logkey.Nonce, nonce, logkey.Reason, reason, logkey.Action, stage}
-		if diffNonce != 0 {
-			fields = append(fields, logkey.DiffNonce, diffNonce)
+		event := line.Event
+		fields := []any{logkey.Escrow, event.EscrowID, logkey.Nonce, event.Nonce, logkey.Reason, string(line.Reason), logkey.Action, string(event.Stage)}
+		if event.DiffNonce != noChallengeDiff {
+			fields = append(fields, logkey.DiffNonce, event.DiffNonce)
 		}
-		if outcome != "" {
-			fields = append(fields, logkey.Outcome, outcome)
+		if event.Detail != noChallengeField {
+			fields = append(fields, logkey.Outcome, string(event.Detail))
 		}
-		if evidence != nil {
-			fields = append(fields, logkey.OutputTokens, evidence.OutputTokens, logkey.StreamHashes, evidence.StreamHashes)
+		if event.Stage == user.UsageChallengeTriggered && event.HasEvidence {
+			fields = append(fields, logkey.OutputTokens, event.DeclaredOutputTokens, logkey.StreamHashes, event.StreamHashes)
 		}
 		lines.Info("usage challenge opening", fields...)
 	})
 }
 
 // UsageChallengePoll records signed poll results and terminal dispositions.
-func (j *Journal) UsageChallengePoll(escrowID string, nonce, diffNonce uint64, reason, stage, outcome, voteReason, detail, verifier string) {
+func (j *Journal) UsageChallengePoll(line UsageChallengeLine) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
-		fields := []any{logkey.Escrow, escrowID, logkey.Nonce, nonce, logkey.Reason, reason, logkey.Action, stage}
-		if diffNonce != 0 {
-			fields = append(fields, logkey.DiffNonce, diffNonce)
+		event := line.Event
+		fields := []any{logkey.Escrow, event.EscrowID, logkey.Nonce, event.Nonce, logkey.Reason, string(line.Reason), logkey.Action, string(event.Stage)}
+		if event.DiffNonce != noChallengeDiff {
+			fields = append(fields, logkey.DiffNonce, event.DiffNonce)
 		}
-		if outcome != "" {
+		outcome, detail := string(line.Outcome), string(event.Detail)
+		if outcome == noChallengeField {
+			outcome, detail = detail, noChallengeField
+		}
+		if outcome != noChallengeField {
 			fields = append(fields, logkey.Outcome, outcome)
 		}
-		if voteReason != "" {
-			fields = append(fields, logkey.VoteReason, voteReason)
+		if line.VoteReason != noChallengeField {
+			fields = append(fields, logkey.VoteReason, string(line.VoteReason))
 		}
-		if detail != "" {
+		if detail != noChallengeField {
 			fields = append(fields, logkey.Detail, detail)
 		}
-		if verifier != "" {
-			fields = append(fields, logkey.Host, verifier)
+		if event.Verifier != noChallengeField {
+			fields = append(fields, logkey.Host, event.Verifier)
 		}
 		lines.Info("usage challenge poll", fields...)
 	})

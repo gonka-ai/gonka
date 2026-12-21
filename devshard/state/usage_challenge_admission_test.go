@@ -8,6 +8,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Open a dispute and advance the floor through the queue.
+//  2. Compare eligibility in assigned and group windows.
 func TestCanVerifyUsageChallengeAcrossAssignedAndGroupAdmission(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)

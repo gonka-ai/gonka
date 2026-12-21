@@ -237,20 +237,9 @@ A refusal that becomes `Started` while it waits is handed off by the confirm. It
 
 ## CPU usage challenges
 
-The gateway takes a vote hold before it queues the opening or checks PoC.
-If the hold is denied, it leaves the opening unqueued.
-After the opening applies, the schedule keeps one entry per escrow and
-inference nonce. It holds the escrow through assigned checks, group rounds
-and retries. When the job leaves, it releases its own hold. Other holds
-still count. See [CPU usage challenges](../../../docs/inference-lifecycle.md#7-cpu-usage-challenges)
-for admission and the signed transactions.
+The gateway takes a vote hold before it queues the opening or checks PoC. If the hold is denied, it leaves the opening unqueued. After the opening applies, the schedule keeps one entry per escrow and inference nonce. It holds the escrow through assigned checks, group rounds and retries. When the job leaves, it releases its own hold. Other holds still count. See [CPU usage challenges](../../../docs/inference-lifecycle.md#7-cpu-usage-challenges) for admission and the signed transactions.
 
-When a session reopens, the gateway registers open disputes from the
-applied state. It restores an applied assigned violation from the signed
-diffs before weighing the group. In-memory retry counts, unapplied votes
-and pending RPC failure reports start fresh. A session opened just for
-settlement runs CPU polls only in `Flush`. It also tries to send pending ML
-history before closing.
+When a session reopens, the gateway registers open disputes from the applied state. It restores an applied assigned violation from the signed diffs before weighing the group. In-memory retry counts, unapplied votes and pending RPC failure reports start fresh. A session opened just for settlement runs CPU polls only in `Flush`. It also tries to send pending ML history before closing. A fresh active diff containing this history costs a nonce and its fee without changing the verdict.
 
 ### Poll windows and retries
 
@@ -258,102 +247,35 @@ history before closing.
 |---|---|---|
 | PoC check before an `EMPTY_STREAM` opening with zero declared output | Up to 3 minutes | The phase observer retries failed challenge reads on its poll interval. |
 | Assigned verifier | Each turn has up to 3 minutes of applied floor time. The remaining window bounds the whole attempt, including queue and catch-up. | After an unanswered attempt, target 15 seconds from its start. After the second, target 30 seconds from its start. Retry only if the target and current time precede the end. After the third unanswered attempt, wait for the next floor mark. |
-| Group round | In parallel, each unanswered address gets up to 120 seconds to acquire a shared verifier slot, then catch-up and up to 3 minutes for the RPC. | Up to three counted rounds. Retry targets are 15 and 30 seconds after the respective previous round started. If the target has passed, wait `DriveEvery` after completion (1 second in the gateway). |
+| Group round | In parallel, each unanswered address gets up to 120 seconds to acquire a shared verifier slot, then up to 3 minutes for the verification RPC. | Up to three counted rounds. Retry targets are 15 and 30 seconds after the respective previous round started. If the target has passed, wait `DriveEvery` after completion (1 second in the gateway). |
 
-A failed `Attach`, such as a 404 from versiond for a missing session
-version, supplies no verifier reply. Once a verifier RPC returns a
-terminal code, the gateway can advance early under the [admission
-rules](../../../docs/inference-lifecycle.md#verifier-admission-and-messages).
-Unknown chain nonce limit, unknown floor, an unavailable session, or
-failure to restore an applied violation can defer work without consuming a
-round. Group rounds keep verified votes and terminal RPC failures between
-rounds, so the gateway asks only addresses still unanswered.
+A failed `Attach`, such as a 404 from versiond for a missing session version, supplies no verifier reply. Once a verifier RPC returns a terminal code, the gateway can advance early under the [admission rules](../../../docs/inference-lifecycle.md#verifier-admission-and-messages). Unknown chain nonce limit, unknown floor, an unavailable session, or failure to restore an applied violation can defer work without consuming a round. Group rounds keep verified votes and terminal RPC failures between rounds, so the gateway asks only addresses still unanswered.
 
-For four silent assigned verifiers and three full group RPC rounds, the
-baseline is 12 minutes of floor time plus 9 minutes of RPC time and two
-1-second retry gaps. With advancing floor and no other delays, that is
-about **21 minutes and 2 seconds** after opening. Allowing 2 minutes of
-queue wait for each group round makes that **27 minutes and 2 seconds**.
-The PoC check can add up to 3 minutes before the opening, bringing the same
-estimate to **30 minutes and 2 seconds** from the initial hold. Floor lag,
-catch-up, diff submission and shared scheduler load can add time. The
-scheduled floor push includes 5 seconds of slack. These estimates assume
-one running gateway and do not bound the hold in wall-clock time.
+For four silent assigned verifiers and three full group RPC rounds, the baseline is 12 minutes of floor time plus 9 minutes of RPC time and two 1-second retry gaps. With advancing floor and no other delays, that is about **21 minutes and 2 seconds** after opening. Allowing 2 minutes of queue wait for each group round makes that **27 minutes and 2 seconds**. The PoC check can add up to 3 minutes before the opening, bringing the same estimate to **30 minutes and 2 seconds** from the initial hold. Floor lag, diff submission and shared scheduler load can add time. The scheduled floor push includes 5 seconds of slack. These estimates assume one running gateway and do not bound the hold in wall-clock time.
 
 ### Nonce and fee limits
 
-An opening or a CPU verdict needs an Active nonce and enough balance to pay
-the diff fee. ML-closed history can also apply during finalization while
-the record is live.
-For a nonzero chain `max_nonce`, the Active cap is
-`max(0, max_nonce - (group size + 1))`. The rest is reserved for
-finalization. An opening on the last Active nonce can commit without
-leaving room for a poll. If the next nonce exceeds the cap or the fee
-cannot be paid, the gateway drops pending openings and stops polls. It
-can log a collected answer as refused if it loses room before committing
-the vote. New chain limits also trigger a check of published and draining
-sessions.
+An opening or a CPU verdict needs an Active nonce and enough balance to pay the diff fee. ML-closed history can also apply during finalization while the record is live. For a nonzero chain `max_nonce`, the Active cap is `max(0, max_nonce - (group size + 1))`. The rest is reserved for finalization. An opening on the last Active nonce can commit without leaving room for a poll. If the next nonce exceeds the cap or the fee cannot be paid, the gateway drops pending openings and stops polls. It can log a collected answer as refused if it loses room before committing the vote. When the chain cap changes, the registry checks published and draining sessions after releasing its lock because dropping a poll can release a hold and reacquire that lock.
 
 ### Batch and payment
 
-The gateway counts only signed `VIOLATION` answers. Each eligible address
-adds its full slot count once, including an assigned violation already
-applied. The session multiplies the full group size, including the
-executor's slots, by the escrow's frozen `vote_threshold_factor` and divides
-by 100, rounding down to get `VoteThreshold`. A zero factor uses half the
-group size, rounded down. Timeout and error-miss
-votes use the same threshold.
+The gateway counts only signed `VIOLATION` answers. Each eligible address adds its full slot count once, including an assigned violation already applied. The session multiplies the full group size, including the executor's slots, by the escrow's frozen `vote_threshold_factor` and divides by 100, rounding down to get `VoteThreshold`. A zero factor uses half the group size, rounded down. Timeout and error-miss votes use the same threshold.
 
-Once violation weight exceeds the threshold, the gateway cancels outstanding
-checks. It can also submit a batch when all targets have a signed answer or
-terminal RPC status, when the last counted round ends, or during a
-settlement sweep. The batch needs at least one signed answer.
+Once violation weight exceeds the threshold, the gateway cancels outstanding checks. It can also submit a batch when all targets have a signed answer or terminal RPC status, when the last counted round ends, or during a settlement sweep. The batch needs at least one signed answer.
 
-On invalidation the state machine subtracts `ActualCost` from the
-executor's cost with a floor of zero, credits it to escrow balance and
-increments `Invalid`. A batch at or below the threshold keeps the Finish
-charge.
+On invalidation the state machine debits `ActualCost` from the executor's cost, credits it to the escrow balance and increments `Invalid`. It rejects the operation if the debit would underflow or either increment would overflow. A batch at or below the threshold keeps the Finish charge.
 
-If polling ends without
-a signed answer, the gateway reports `no_signed_votes` and releases the
-hold. The record stays open in the applied state until closure or sealing.
-Sealing a still-open Finish keeps its signed charge.
+The group reports `no_signed_votes` when every target has resolved without a signed answer or it exhausts the counted rounds without one. A nonce limit, inability to pay the fee or shutdown ends the poll separately with `nonce_cap_reached`, `insufficient_fee`, `session_closed` or `gateway_stopped`. Leaving the schedule releases the hold. Without an applied decision, the dispute remains open until closure or sealing. Sealing a still-open Finish keeps its signed charge.
 
 ### Before finalize
 
-Ordinary settlement checks whether the escrow is busy. An opening that
-takes a hold after that check does not block the rest of that settlement.
-Manual force and automatic settlement inside the configured margin cross
-the busy check. The default margin is 600 blocks. The admin endpoint
-`POST /devshard/{id}/v1/finalize` checks busy and calls `Finalize` without
-a sweep.
+Ordinary settlement checks whether the escrow is busy. An opening that takes a hold after that check does not block the rest of that settlement. Manual force and automatic settlement inside the configured margin cross the busy check. See [`GATEWAY_ROTATION_SETTLE_MARGIN_BLOCKS`](configuration.md#the-knobs-that-decide-behaviour) for the default. The admin endpoint `POST /devshard/{id}/v1/finalize` checks busy and calls `Finalize` without a sweep.
 
-The settlement sweep runs at most one ready step per entry, in sequence,
-up to its configured budget. It honors the floor and `NotBefore`, but
-can run work ahead of its retry time. It polls a group only once the
-group is eligible under the applied floor. A ready group can submit that round's
-result under the [batch rule](#batch-and-payment). The sweep counts a step as
-failed only if it returns `Retry`. For example, a silent group with unanswered targets can request
-another round. Ordinary settlement then defers for up to 60 seconds from
-the first failure. Forced settlement can proceed after its one sweep if
-the sweep returns in time and without error. If it exhausts the manual
-`force` request's five-minute context, settlement returns an error before
-`Finalize`. Setting the [sweep budget](configuration.md#the-knobs-that-decide-behaviour)
-to zero skips the sweep. See the [runbook](runbook.md#settling-an-escrow-that-is-still-busy)
-for operator actions.
+The settlement sweep runs at most one ready step per entry, in sequence, up to its configured budget. It honors the floor and `NotBefore`, but can run work ahead of its retry time. It polls a group only once the group is eligible under the applied floor. A ready group can submit that round's result under the [batch rule](#batch-and-payment). The sweep counts a step as failed only if it returns `Retry`. For example, a silent group with unanswered targets can request another round. Ordinary settlement then defers for up to 60 seconds from the first failure. Forced settlement can proceed after its one sweep if the sweep returns in time and without error. If it exhausts the manual `force` request's five-minute context, settlement returns an error before `Finalize`. Setting the [sweep budget](configuration.md#the-knobs-that-decide-behaviour) to zero skips the sweep. See the [runbook](runbook.md#settling-an-escrow-that-is-still-busy) for operator actions.
 
 ### Payload fetch timing
 
-The verifier caps each check at 3 minutes or the caller's earlier
-deadline. It reserves the last 10 seconds to sign,
-store and return the vote. The payload path allows 10 seconds for peer
-readiness and 30 seconds per `GetPayload` call. An eligible answered
-fetch failure gets one retry after 500 ms. A rate limit gets one retry
-after 30 seconds or a longer `Retry-After` up to 60 seconds.
-`escrow_lookup_limited` waits 60 seconds. If the payload path returns an
-error without a verdict, the verifier can try again after up to 30 seconds
-within the remaining check time. See [Payload check](../../../docs/inference-lifecycle.md#payload-check)
-for the signed outcomes.
+The verifier caps each check at 3 minutes or the caller's earlier deadline. It reserves the last 10 seconds to sign, store and return the vote. The payload path allows 10 seconds for peer readiness and 30 seconds per `GetPayload` call. An eligible answered fetch failure gets one retry after 500 ms. A rate limit gets one retry after 30 seconds or a longer `Retry-After` up to 60 seconds. `escrow_lookup_limited` waits 60 seconds. If the payload path returns an error without a verdict, the verifier can try again after up to 30 seconds within the remaining check time. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the signed outcomes.
 
 ---
 

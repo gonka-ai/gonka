@@ -22,6 +22,7 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
 	"devshard/types"
+	"devshard/user"
 )
 
 // methodsThatWriteNoLine are the exported methods that write no line of their own.
@@ -144,15 +145,21 @@ func everyProducer() map[string]func(events *Journal) {
 		"HostCutOff": func(events *Journal) {
 			events.HostCutOff(hostAlpha, "qwen", "consecutive_transport_faults", 1, 5*time.Second)
 		},
-		"HostCutOffLifted":   func(events *Journal) { events.HostCutOffLifted(hostAlpha, "qwen", 0) },
-		"HostDeniedCrown":    func(events *Journal) { events.HostDeniedCrown(hostAlpha, "qwen", 3) },
-		"HostServedUnsigned": func(events *Journal) { events.HostServedUnsigned("7", "qwen", hostAlpha, 4) },
 		"UsageChallengeOpening": func(events *Journal) {
-			events.UsageChallengeOpening("7", 4, 0, "stream_unbound", "triggered", "", &UsageChallengeOpeningEvidence{OutputTokens: 7, StreamHashes: 2})
+			events.UsageChallengeOpening(UsageChallengeLine{
+				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, Stage: user.UsageChallengeTriggered, HasEvidence: true, DeclaredOutputTokens: 7, StreamHashes: 2},
+				Reason: "stream_unbound",
+			})
 		},
 		"UsageChallengePoll": func(events *Journal) {
-			events.UsageChallengePoll("7", 4, 10, "stream_unbound", "refused", "inconclusive_verifier", "verifier_fetch", "inference_sealed", "")
+			events.UsageChallengePoll(UsageChallengeLine{
+				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, DiffNonce: 10, Stage: user.UsageChallengeRefused, Detail: "inference_sealed"},
+				Reason: "stream_unbound", Outcome: "inconclusive_verifier", VoteReason: "verifier_fetch",
+			})
 		},
+		"HostCutOffLifted":      func(events *Journal) { events.HostCutOffLifted(hostAlpha, "qwen", 0) },
+		"HostDeniedCrown":       func(events *Journal) { events.HostDeniedCrown(hostAlpha, "qwen", 3) },
+		"HostServedUnsigned":    func(events *Journal) { events.HostServedUnsigned("7", "qwen", hostAlpha, 4) },
 		"HostCrownedAgain":      func(events *Journal) { events.HostCrownedAgain(hostAlpha, "qwen") },
 		"ExcludedHostServed":    func(events *Journal) { events.ExcludedHostServed("escrow-1", hostBravo) },
 		"ForcedSend":            func(events *Journal) { events.ForcedSend("escrow-1", hostBravo, 6) },

@@ -73,6 +73,10 @@ backend usage_solo_%d_h2
 	require.NoError(t, os.WriteFile(proxy, []byte(proxyConfig), 0o644))
 }
 
+// Test flow:
+//  1. Remove a verifier after Start picks the executor and block checks at the proxy.
+//  2. Observe both assigned windows and the three group rounds against the signed floor.
+//  3. Restore the third signer after polling ends and check settlement preserves the charge.
 func TestUsageChallengeSilentVerifiers(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	require.True(t, harness.ProxyOverlayFromEnv(), "use make citest-usage-challenge")
@@ -89,8 +93,7 @@ func TestUsageChallengeSilentVerifiers(t *testing.T) {
 
 	missing := identities[2]
 	var missingOrigin string
-	// Make a verifier unavailable after the Start has picked its executor.
-	// A routing filter before Start could consume an extra inference nonce.
+
 	env.cutUsageStream(t, before.LatestNonce+1, func(nonce uint64) {
 		if missing.Address == env.slots()[nonce%uint64(len(env.slots()))] {
 			missing = identities[1]
@@ -139,15 +142,15 @@ func TestUsageChallengeSilentVerifiers(t *testing.T) {
 
 	from := uint64(1)
 	appliedFloor := heightsync.NewFloorIndex()
-	var floor int64
+	floor := record.UsageChallengeOpenedAtMs
 	metricsURL := harness.GatewayMetricsURL(env.eps)
 	var calls int
 	var assignedSeen, failedAttachSeen bool
-	failedAttachAtOpening := env.silentProxyCount(t, "silent_usage_attaches", missingOrigin, "gpc0")
-	// Two assigned windows, then three counted group rounds with 15s and 30s retry
-	// marks. Each round can consume a full RPC window if a verifier is unreachable.
+	priorFailedAttaches := env.silentProxyCount(t, "silent_usage_attaches", missingOrigin, "gpc0")
+
 	budget := time.Duration(len(record.UsageChallengeQueue)+3)*state.UsageChallengeWindow + 45*time.Second + 2*heightsync.DefaultHeartbeatInterval
 	require.True(t, harness.AssertEventually(t, budget, 2*usageTestPollInterval, func() bool {
+		previousFloor, priorCalls := floor, calls
 		calls = env.silentProxyCount(t, "silent_usage_checks", verifierOrigin, "http_req_cnt")
 		failedAttaches := env.silentProxyCount(t, "silent_usage_attaches", missingOrigin, "gpc0")
 		if !env.readSilentUsageFloor(t, id, events.openAt, &from, appliedFloor) {
@@ -165,19 +168,20 @@ func TestUsageChallengeSilentVerifiers(t *testing.T) {
 		case floor < groupMark:
 			require.LessOrEqual(t, calls, 3, "the group cannot run before both individual windows expire")
 		}
-		if floor >= assignedMark && floor < assignedMark+windowMs && calls > 0 {
+		if previousFloor >= assignedMark && floor < assignedMark+windowMs && calls > priorCalls {
 			assignedSeen = true
 		}
-		if floor < missingMark {
-			failedAttachAtOpening = failedAttaches
-		}
-		if floor >= missingMark && floor < missingMark+windowMs && failedAttaches > failedAttachAtOpening {
+		if previousFloor >= missingMark && floor < missingMark+windowMs && failedAttaches > priorFailedAttaches {
 			failedAttachSeen = true
 		}
-		metrics := harness.ParseMetricsText(harness.FetchMetricsText(t, env.client, metricsURL))
-		finished, ok := harness.FindMetric(metrics, "devshard_gateway_usage_challenge_poll_events_total",
-			map[string]string{"reason": "stream_unbound", "stage": "finished", "outcome": "no_signed_votes"})
-		return ok && finished.Value > 0 && floor >= groupMark
+		priorFailedAttaches = failedAttaches
+		var completed bool
+		calls, completed = sampleSilentUsageCompletion(calls, floor, groupMark, func() string {
+			return harness.FetchMetricsText(t, env.client, metricsURL)
+		}, func() int {
+			return env.silentProxyCount(t, "silent_usage_checks", verifierOrigin, "http_req_cnt")
+		})
+		return completed
 	}), "silent poll did not end after its group rounds (floor=%d, group mark=%d, RPCs=%d)", floor, groupMark, calls)
 	require.True(t, assignedSeen, "the real verifier RPC must arrive during its individual floor window")
 	require.True(t, failedAttachSeen, "the missing version must still fail Attach during its individual floor window")
@@ -192,14 +196,12 @@ func TestUsageChallengeSilentVerifiers(t *testing.T) {
 	require.Equal(t, before.HostStats[slotKey].Cost+record.ActualCost, after.HostStats[slotKey].Cost)
 	require.Equal(t, before.Balance, after.Balance+record.ActualCost+fee*(after.LatestNonce-before.LatestNonce))
 
-	// Restore the third signer after the terminal group result. Finalize
-	// requires all three signatures and the configured sweep cannot rerun the poll.
 	harness.PatchTestenvVersions(t, env.client, env.eps.MockDapiHTTP, catalog.Versions)
 	require.True(t, harness.AssertEventually(t, 2*heightsync.DefaultHeartbeatInterval, time.Second, func() bool {
 		return harness.TryVersiondReady(env.stack, missing.ID, usageTestProtocol) == nil
 	}), "%s did not restore its v7 child for settlement", missing.ID)
-	env.settleUsageNormally(t)
-	settled := env.requireSignedSettlement(t, harness.GatewayDebugInference{
+	expected := env.settleUsageNormally(t)
+	settled := env.requireSignedSettlement(t, expected, harness.GatewayDebugInference{
 		ExecutorSlot: record.ExecutorSlot, ActualCost: record.ActualCost,
 	}, 1, 0)
 	require.EqualValues(t, 1, settled.Finished)
@@ -210,14 +212,12 @@ func configureSilentUsageVerifiers(t *testing.T, stack *harness.Stack, cfg *conf
 	identities := config.OnChainIdentityHosts(cfg)
 	require.Len(t, identities, 3)
 	configureUsageSoloProxy(t, stack, cfg, identities[1:]...)
-	// A child removed from the catalog keeps its open Watch until the drain
-	// timeout. The gateway attaches again only after that stream ends.
+	// A child removed from the catalog keeps its open Watch until the drain timeout. The gateway attaches again only after that stream ends.
 	for _, solo := range identities[1:] {
 		harness.PatchComposeServiceInsertEnv(t, stack.ComposePath, solo.ID, "VERSIOND_HOST_SHUTDOWN_BUDGET",
 			`VERSIOND_DRAIN_TIMEOUT: "2s"`, `VERSIOND_DRAIN_KILL_GRACE: "2s"`, `DEVSHARD_SHUTDOWN_GRACE: "2s"`)
 	}
-	// The catalog change removes the missing solo's child; the static router
-	// backend keeps serving the pooled participant while that happens.
+	// The catalog change removes the missing solo's child; the static router backend keeps serving the pooled participant while that happens.
 	harness.PatchComposeServiceEnv(t, stack.ComposePath, "versiond-router", "VERSIOND_VERSIONS", usageTestProtocol)
 
 	proxy := filepath.Join(stack.WorkDir, "proxy", "haproxy-rpc.cfg")
@@ -251,14 +251,7 @@ backend silent_usage_attaches
 
 func (e usageTestEnv) silentUsageRecord(t *testing.T, inference uint64) types.InferenceRecord {
 	t.Helper()
-	var body struct {
-		Inferences []struct {
-			Nonce  uint64                `json:"nonce"`
-			Record types.InferenceRecord `json:"record"`
-		} `json:"inferences"`
-	}
-	url := harness.GatewayEscrowURL(e.eps.GatewayHTTP, e.escrow, "/v1/debug/inferences")
-	require.NoError(t, harness.GetGatewayAdminJSON(e.client, url, &body))
+	body := e.usageRecords(t)
 	for _, entry := range body.Inferences {
 		if entry.Nonce == inference {
 			return entry.Record

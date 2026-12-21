@@ -2,21 +2,12 @@ package chain
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
 
 const pocActivityTimeout = 3 * time.Minute
-
-// PoCActivity is what the observer found out about proof of compute around one request.
-type PoCActivity uint8
-
-const (
-	PoCActivityUnknown PoCActivity = iota
-	PoCGenerationStarted
-	PoCParticipantChallenged
-	PoCActivityNone
-)
 
 // PoCWindow is the participant that served a request and when it ran.
 type PoCWindow struct {
@@ -55,8 +46,10 @@ func (g *pocGeneration) observe(active bool, at time.Time) {
 	g.active = active
 }
 
-// observe records a successful phase read even when the same refresh later fails to read weights.
 func (p *pocPhases) observe(startedAt time.Time, snapshot PhaseSnapshot) {
+	if !slices.Contains(AllEpochPhases(), snapshot.EpochPhase) {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.previous, p.latest = p.latest, startedAt
@@ -78,7 +71,7 @@ func (p *pocPhases) after(window PoCWindow) (ready, generationStarted bool, chan
 	return p.previous.After(window.CompletedAt), started, p.changed
 }
 
-// WatchPoCActivity starts a wait owned by the active phase observer. Stop joins its callback.
+// WatchPoCActivity starts a wait whose callback the active observer joins on stop.
 func (o *PhaseObserver) WatchPoCActivity(window PoCWindow, done func(PoCActivity)) bool {
 	o.lifecycleMu.Lock()
 	defer o.lifecycleMu.Unlock()
@@ -113,7 +106,7 @@ func (o *PhaseObserver) pocActivity(ctx context.Context, window PoCWindow) PoCAc
 
 func (o *PhaseObserver) pocChallengeActivity(ctx context.Context, participant string) PoCActivity {
 	reader, ok := o.chain.(pocChallengeReader)
-	if !ok || participant == "" {
+	if !ok || participant == noParticipant {
 		return PoCActivityUnknown
 	}
 	for ctx.Err() == nil {

@@ -14,6 +14,9 @@ import (
 	"devshard/user"
 )
 
+// Test flow:
+//  1. Report a trigger, a refusal and a committed opening.
+//  2. Check the journal diff nonce and the opening counters.
 func TestUsageChallengeOpeningReportsItsTriggerAndOutcome(t *testing.T) {
 	lines := &logcapture.Recorder{}
 	events := journal.New(journal.Settings{Lines: lines})
@@ -27,9 +30,10 @@ func TestUsageChallengeOpeningReportsItsTriggerAndOutcome(t *testing.T) {
 	refused := trigger
 	refused.Stage = user.UsageChallengeSkipped
 	refused.Detail = "hold_unavailable"
+	const openingDiff = uint64(9)
 	applied := user.UsageChallengeEvent{
 		EscrowID: "13", Nonce: 8, Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
-		Stage: user.UsageChallengeApplied,
+		Stage: user.UsageChallengeApplied, DiffNonce: openingDiff,
 	}
 
 	observer.report(trigger)
@@ -40,7 +44,7 @@ func TestUsageChallengeOpeningReportsItsTriggerAndOutcome(t *testing.T) {
 	require.Equal(t, []logcapture.Entry{
 		{Level: "info", Msg: "usage challenge opening", Fields: []any{"escrow", "12", "nonce", uint64(7), "reason", "empty_stream", "action", "triggered"}},
 		{Level: "info", Msg: "usage challenge opening", Fields: []any{"escrow", "12", "nonce", uint64(7), "reason", "empty_stream", "action", "skipped", "outcome", "hold_unavailable"}},
-		{Level: "info", Msg: "usage challenge opening", Fields: []any{"escrow", "13", "nonce", uint64(8), "reason", "stream_unbound", "action", "applied"}},
+		{Level: "info", Msg: "usage challenge opening", Fields: []any{"escrow", "13", "nonce", uint64(8), "reason", "stream_unbound", "action", "applied", "diff_nonce", openingDiff}},
 	}, lines.All())
 	const expected = `
 # HELP devshard_gateway_usage_challenge_openings_total Gateway usage challenge opening events by reason, stage and outcome.
@@ -52,6 +56,9 @@ devshard_gateway_usage_challenge_openings_total{outcome="hold_unavailable",reaso
 	require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected), "devshard_gateway_usage_challenge_openings_total"))
 }
 
+// Test flow:
+//  1. Report a trigger, votes and terminal dispositions.
+//  2. Compare journal evidence and independently gathered event counters.
 func TestUsageChallengePollEventsKeepCPUOutcomesSeparateFromOpeningsAndTimeouts(t *testing.T) {
 	lines := &logcapture.Recorder{}
 	events := journal.New(journal.Settings{Lines: lines})
@@ -64,12 +71,13 @@ func TestUsageChallengePollEventsKeepCPUOutcomesSeparateFromOpeningsAndTimeouts(
 	base := user.UsageChallengeEvent{
 		EscrowID: "8", Nonce: 2, Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND,
 	}
-	report := func(stage user.UsageChallengeStage, diffNonce uint64, outcome types.UsageChallengeOutcome, cause types.UsageChallengeInconclusiveReason, detail string) {
+	report := func(stage user.UsageChallengeStage, diffNonce uint64, outcome types.UsageChallengeOutcome, cause types.UsageChallengeInconclusiveReason, detail user.UsageChallengeDetail) {
 		event := base
 		event.Stage, event.DiffNonce, event.Outcome, event.VoteReason, event.Detail = stage, diffNonce, outcome, cause, detail
 		observer.report(event)
 	}
 	trigger := base
+	trigger.HasEvidence = true
 	trigger.Stage, trigger.Model, trigger.DeclaredOutputTokens, trigger.StreamHashes = user.UsageChallengeTriggered, "llama", 17, 1
 	observer.report(trigger)
 	report(user.UsageChallengeAnswered, 5, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, 0, "")
@@ -92,7 +100,7 @@ func TestUsageChallengePollEventsKeepCPUOutcomesSeparateFromOpeningsAndTimeouts(
 		{Level: "info", Msg: "usage challenge poll", Fields: []any{"escrow", "8", "nonce", uint64(2), "reason", "stream_unbound", "action", "refused", "outcome", "valid", "detail", "inference_sealed"}},
 	}, lines.All())
 	const expected = `
-# HELP devshard_gateway_served_bindings_total Total served streams checked against the Finish their host signed, by verdict.
+# HELP devshard_gateway_served_bindings_total Served binding events by verdict or challenge trigger. Filter by bound and mismatch to count comparisons.
 # TYPE devshard_gateway_served_bindings_total counter
 devshard_gateway_served_bindings_total{model="llama",verdict="stream_unbound"} 1
 # HELP devshard_gateway_usage_challenge_openings_total Gateway usage challenge opening events by reason, stage and outcome.
@@ -112,6 +120,9 @@ devshard_gateway_usage_challenge_poll_events_total{outcome="nonce_cap_reached",r
 		"devshard_gateway_served_bindings_total", "devshard_gateway_usage_challenge_openings_total", "devshard_gateway_usage_challenge_poll_events_total"))
 }
 
+// Test flow:
+//  1. Report refusals with and without a verifier.
+//  2. Check that only the journal identifies the verifier.
 func TestUsageChallengeRPCRefusalLogsVerifierWithoutMetricLabel(t *testing.T) {
 	lines := &logcapture.Recorder{}
 	events := journal.New(journal.Settings{Lines: lines})
@@ -138,4 +149,53 @@ devshard_gateway_usage_challenge_poll_events_total{outcome="nonce_cap_reached",r
 devshard_gateway_usage_challenge_poll_events_total{outcome="rpc_unimplemented",reason="stream_unbound",stage="refused",vote_reason=""} 1
 `
 	require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected), "devshard_gateway_usage_challenge_poll_events_total"))
+}
+
+// Test flow:
+//  1. Report a trigger with zero counts and one without evidence.
+//  2. Verify that the journal includes both counts only for the observed stream.
+func TestEmptyStreamEvidenceIsDistinctFromMissingEvidence(t *testing.T) {
+	t.Parallel()
+	lines := &logcapture.Recorder{}
+	events := journal.New(journal.Settings{Lines: lines})
+	observer := usageChallengeObservations{recorder: metrics.NewUsageChallengeRecorder(metrics.New()), events: events}
+	trigger := user.UsageChallengeEvent{
+		Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
+		Stage:  user.UsageChallengeTriggered, HasEvidence: true,
+	}
+	observer.report(trigger)
+	trigger.HasEvidence = false
+	observer.report(trigger)
+	require.NoError(t, events.Close())
+	entries := lines.All()
+	require.Len(t, entries, 2)
+	require.Equal(t, append(entries[1].Fields, "output_tokens", uint64(0), "stream_hashes", 0), entries[0].Fields)
+}
+
+// Test flow:
+//  1. Report two unrelated diagnostics and unknown protocol values.
+//  2. Check that neither detail produces a new series and that unknown values stay distinct from absence.
+func TestChallengeCountersBoundUnknownLabels(t *testing.T) {
+	t.Parallel()
+	const unknownValue = -1
+	telemetry := metrics.New()
+	events := journal.New(journal.Settings{Lines: &logcapture.Recorder{}})
+	observer := usageChallengeObservations{recorder: metrics.NewUsageChallengeRecorder(telemetry), events: events}
+	for _, diagnostic := range []user.UsageChallengeDetail{"first diagnostic", "second diagnostic"} {
+		observer.report(user.UsageChallengeEvent{Stage: user.UsageChallengeSkipped, Reason: unknownValue, Detail: diagnostic})
+		observer.report(user.UsageChallengeEvent{Stage: user.UsageChallengeRefused, Reason: unknownValue, Detail: diagnostic})
+	}
+	observer.report(user.UsageChallengeEvent{Stage: user.UsageChallengeAnswered, Outcome: unknownValue, VoteReason: unknownValue, Reason: unknownValue})
+	require.NoError(t, events.Close())
+	const expected = `
+# HELP devshard_gateway_usage_challenge_openings_total Gateway usage challenge opening events by reason, stage and outcome.
+# TYPE devshard_gateway_usage_challenge_openings_total counter
+devshard_gateway_usage_challenge_openings_total{outcome="other",reason="unknown",stage="skipped"} 2
+# HELP devshard_gateway_usage_challenge_poll_events_total Gateway usage challenge poll events by reason, stage, outcome and vote reason.
+# TYPE devshard_gateway_usage_challenge_poll_events_total counter
+devshard_gateway_usage_challenge_poll_events_total{outcome="other",reason="unknown",stage="refused",vote_reason=""} 2
+devshard_gateway_usage_challenge_poll_events_total{outcome="unknown",reason="unknown",stage="answered",vote_reason="unknown"} 1
+`
+	require.NoError(t, testutil.GatherAndCompare(telemetry.Registry(), strings.NewReader(expected),
+		"devshard_gateway_usage_challenge_openings_total", "devshard_gateway_usage_challenge_poll_events_total"))
 }

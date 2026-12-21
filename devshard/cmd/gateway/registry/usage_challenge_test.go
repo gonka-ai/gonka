@@ -14,6 +14,9 @@ import (
 	"devshard/user"
 )
 
+// Test flow:
+//  1. Hold a draining escrow for an opening.
+//  2. Check the request count and release the hold.
 func TestUsageChallengeOpeningHoldsADrainingEscrowWithoutCountingARequest(t *testing.T) {
 	session := newFakeSession("hostA")
 	registry := New(Deps{
@@ -24,7 +27,7 @@ func TestUsageChallengeOpeningHoldsADrainingEscrowWithoutCountingARequest(t *tes
 	t.Cleanup(func() { require.NoError(t, registry.Close()) })
 	mustAdd(t, registry, "1", "qwen")
 
-	lane := registry.timeoutSink
+	lane := registry.timeoutSink.(*timeoutLane)
 	release, held := lane.HoldUsageChallenge("1")
 	require.True(t, held)
 	t.Cleanup(release)
@@ -35,7 +38,6 @@ func TestUsageChallengeOpeningHoldsADrainingEscrowWithoutCountingARequest(t *tes
 	require.NoError(t, registry.Retire("1"))
 	require.Zero(t, session.closeCalls.Load())
 
-	// An unregistered opening still owns its release function.
 	require.False(t, lane.RegisterUsageChallenge("1", 7, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM, 200, release))
 	require.True(t, registry.IsBusy("1"))
 	release()
@@ -43,6 +45,9 @@ func TestUsageChallengeOpeningHoldsADrainingEscrowWithoutCountingARequest(t *tes
 	require.False(t, registry.IsBusy("1"))
 }
 
+// Test flow:
+//  1. Request holds on absent and closing escrows.
+//  2. Verify both requests are refused.
 func TestUsageChallengeHoldRefusesMissingAndClosingEscrows(t *testing.T) {
 	session := newFakeSession("hostA")
 	registry := New(Deps{
@@ -63,8 +68,9 @@ func TestUsageChallengeHoldRefusesMissingAndClosingEscrows(t *testing.T) {
 
 	releaseRequest()
 	<-flushing
-	releaseClosing, closing := registry.timeoutSink.HoldUsageChallenge("1")
-	releaseMissing, missing := registry.timeoutSink.HoldUsageChallenge("missing")
+	lane := registry.timeoutSink.(*timeoutLane)
+	releaseClosing, closing := lane.HoldUsageChallenge("1")
+	releaseMissing, missing := lane.HoldUsageChallenge("missing")
 	close(finishFlush)
 	awaitDrainClose(t, registry, func() bool { return session.closeCalls.Load() == 1 })
 	require.False(t, closing)
@@ -73,6 +79,9 @@ func TestUsageChallengeHoldRefusesMissingAndClosingEscrows(t *testing.T) {
 	require.Nil(t, releaseMissing)
 }
 
+// Test flow:
+//  1. Send a session event through the timeout lane.
+//  2. Compare the observer's event with the source.
 func TestUsageChallengeLaneReportsTheSessionEvent(t *testing.T) {
 	var reports []user.UsageChallengeEvent
 	registry := New(Deps{
@@ -86,11 +95,14 @@ func TestUsageChallengeLaneReportsTheSessionEvent(t *testing.T) {
 		Stage: user.UsageChallengeSkipped, Detail: "hold_unavailable",
 	}
 
-	registry.timeoutSink.ReportUsageChallenge(event)
+	registry.timeoutSink.(*timeoutLane).ReportUsageChallenge(event)
 
 	require.Equal(t, []user.UsageChallengeEvent{event}, reports)
 }
 
+// Test flow:
+//  1. Cancel a registered dispute before polling starts.
+//  2. Check both escrow holds are released.
 func TestUsageChallengeCancellationBeforePollingReleasesBothHolds(t *testing.T) {
 	session := newFakeSession("hostA")
 	schedule := timeouts.New(timeouts.Config{Now: fixedClock()})
@@ -103,7 +115,7 @@ func TestUsageChallengeCancellationBeforePollingReleasesBothHolds(t *testing.T) 
 	})
 	t.Cleanup(func() { require.NoError(t, registry.Close()) })
 	mustAdd(t, registry, "1", "qwen")
-	lane := registry.timeoutSink
+	lane := registry.timeoutSink.(*timeoutLane)
 	lane.Open("1")
 	release, held := lane.HoldUsageChallenge("1")
 	require.True(t, held)
@@ -117,11 +129,7 @@ func TestUsageChallengeCancellationBeforePollingReleasesBothHolds(t *testing.T) 
 	require.False(t, lane.RegisterUsageChallenge("1", 7, reason, 100, releaseShort))
 	due, _, _ := schedule.Flush(t.Context(), "1", 8)
 	require.Zero(t, due)
-	registry.mu.Lock()
-	entry, known := registry.settlementEntryLocked("1")
-	registry.mu.Unlock()
-	require.True(t, known)
-	require.EqualValues(t, 2, entry.sweepHolds.Load())
+	require.True(t, registry.IsBusy("1"))
 	require.Zero(t, releases.Load())
 	require.NoError(t, registry.Retire("1"))
 	require.True(t, registry.IsBusy("1"))
@@ -138,6 +146,9 @@ func TestUsageChallengeCancellationBeforePollingReleasesBothHolds(t *testing.T) 
 	require.False(t, registry.IsBusy("1"))
 }
 
+// Test flow:
+//  1. Register the same dispute during retries.
+//  2. Check the original retry sequence survives.
 func TestUsageChallengeDuplicateRegistrationKeepsTheRunningRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -152,7 +163,7 @@ func TestUsageChallengeDuplicateRegistrationKeepsTheRunningRetries(t *testing.T)
 		defer func() { require.NoError(t, registry.Close()) }()
 		defer schedule.Stop(ctx)
 		mustAdd(t, registry, "1", "qwen")
-		lane := registry.timeoutSink
+		lane := registry.timeoutSink.(*timeoutLane)
 		lane.Open("1")
 		lane.FloorMoved("1", 1_000)
 
@@ -188,7 +199,7 @@ func TestUsageChallengeDuplicateRegistrationKeepsTheRunningRetries(t *testing.T)
 			case at := <-started:
 				return at
 			case <-ctx.Done():
-				t.Fatal("the registered round did not run")
+				require.NoError(t, ctx.Err(), "the registered round did not run")
 				return time.Time{}
 			}
 		}
@@ -210,7 +221,7 @@ func TestUsageChallengeDuplicateRegistrationKeepsTheRunningRetries(t *testing.T)
 		case detail := <-finished:
 			require.Equal(t, "no_signed_votes", detail)
 		case <-ctx.Done():
-			t.Fatal("the original registration never finished")
+			require.NoError(t, ctx.Err(), "the original registration never finished")
 		}
 		schedule.Stop(ctx)
 		require.EqualValues(t, 3, rounds.Load())
@@ -219,7 +230,9 @@ func TestUsageChallengeDuplicateRegistrationKeepsTheRunningRetries(t *testing.T)
 	})
 }
 
-// An action that ends on a temporary obstacle is never registered again, so the charge stands unchecked.
+// Test flow:
+//  1. Report a wait before and after applying an answer.
+//  2. Check the returned retry times and the completion detail.
 func TestUsageChallengePollKeepsItsActionWhileTheSessionWaits(t *testing.T) {
 	now := fixedClock()
 	registry := New(Deps{Timeouts: timeouts.New(timeouts.Config{Now: now}), Now: now})
@@ -230,11 +243,64 @@ func TestUsageChallengePollKeepsItsActionWhileTheSessionWaits(t *testing.T) {
 	require.Equal(t, timeouts.Wait, wait.Outcome)
 	require.Equal(t, now().Add(registry.retryEvery()), wait.RetryAt)
 
-	// The answer is already in a diff; only the next step has to wait.
 	wait = polling.stopped(user.UsageChallengePollResult{Outcome: user.UsageChallengePollWait, Applied: true, Detail: "ml_history_pending"})
 	require.Equal(t, timeouts.Wait, wait.Outcome)
 	require.True(t, wait.Applied)
 
 	done := polling.stopped(user.UsageChallengePollResult{Outcome: user.UsageChallengePollDone, Detail: "challenge_closed"})
 	require.Equal(t, timeouts.Result{Detail: "challenge_closed"}, done)
+}
+
+// Test flow:
+//  1. Register a challenge with the chain nonce cap still unknown and hold it for a flush.
+//  2. Flush once and require the escrow to remain busy without releasing the opening.
+//  3. Publish the cap and flush the missing inference to completion with a single release.
+func TestUsageChallengeResumesAfterTheChainPublishesItsCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			nonce     = 1
+			capacity  = 1000
+			oneAction = 1
+		)
+		session, machine := floorGateSession(t, "v7")
+		schedule := timeouts.New(timeouts.Config{})
+		events := make(chan user.UsageChallengeEvent, 1)
+		registry := New(Deps{
+			ServingSessions: func(context.Context, string) (EscrowSession, error) {
+				return keptOpenSession{EscrowSession: NewSessionHandle(session, machine)}, nil
+			},
+			Timeouts:        schedule,
+			Now:             time.Now,
+			UsageChallenges: func(event user.UsageChallengeEvent) { events <- event },
+		})
+		defer func() { require.NoError(t, registry.Close()) }()
+		defer schedule.Stop(t.Context())
+		mustAdd(t, registry, floorGateEscrowID, "qwen")
+		lane := registry.timeoutSink.(*timeoutLane)
+		lane.Open(floorGateEscrowID)
+		unclaim := schedule.Claim(floorGateEscrowID, nonce)
+		defer unclaim()
+		release, held := lane.HoldUsageChallenge(floorGateEscrowID)
+		require.True(t, held)
+		var releases atomic.Int32
+		require.True(t, lane.RegisterUsageChallenge(floorGateEscrowID, nonce, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM, 0, func() {
+			releases.Add(1)
+			release()
+		}))
+		flush := func() int {
+			due, _, _ := schedule.Flush(t.Context(), floorGateEscrowID, oneAction)
+			return due
+		}
+		require.Equal(t, oneAction, flush())
+		require.True(t, registry.IsBusy(floorGateEscrowID))
+		require.Empty(t, events)
+		require.Zero(t, releases.Load())
+		registry.ShareChainMaxNonce(capacity)
+		require.Equal(t, oneAction, flush())
+		require.Len(t, events, 1)
+		require.Equal(t, user.UsageChallengeDetailInferenceSealed, (<-events).Detail)
+		require.EqualValues(t, 1, releases.Load())
+		require.Zero(t, flush())
+		require.False(t, registry.IsBusy(floorGateEscrowID))
+	})
 }

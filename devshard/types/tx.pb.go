@@ -1018,8 +1018,6 @@ type UsageChallengeVote struct {
 	Method    UsageChallengeMethod   `protobuf:"varint,2,opt,name=method,proto3,enum=devshard.v1.UsageChallengeMethod" json:"method,omitempty"`
 	Outcome   UsageChallengeOutcome  `protobuf:"varint,3,opt,name=outcome,proto3,enum=devshard.v1.UsageChallengeOutcome" json:"outcome,omitempty"`
 	Fault     UsageChallengeFault    `protobuf:"varint,4,opt,name=fault,proto3,enum=devshard.v1.UsageChallengeFault" json:"fault,omitempty"`
-	// The claimed count minus the measured count, when applicable.
-	Deviation int64 `protobuf:"varint,5,opt,name=deviation,proto3" json:"deviation,omitempty"`
 	// Set only with an inconclusive outcome.
 	Reason        UsageChallengeInconclusiveReason `protobuf:"varint,6,opt,name=reason,proto3,enum=devshard.v1.UsageChallengeInconclusiveReason" json:"reason,omitempty"`
 	Signature     []byte                           `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
@@ -1083,13 +1081,6 @@ func (x *UsageChallengeVote) GetFault() UsageChallengeFault {
 		return x.Fault
 	}
 	return UsageChallengeFault_USAGE_CHALLENGE_FAULT_UNSPECIFIED
-}
-
-func (x *UsageChallengeVote) GetDeviation() int64 {
-	if x != nil {
-		return x.Deviation
-	}
-	return 0
 }
 
 func (x *UsageChallengeVote) GetReason() UsageChallengeInconclusiveReason {
@@ -1627,16 +1618,15 @@ const file_devshard_v1_tx_proto_rawDesc = "" +
 	"\tsignature\x18\x03 \x01(\fR\tsignature\"q\n" +
 	"\x11MsgUsageChallenge\x12!\n" +
 	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x129\n" +
-	"\x06reason\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x06reason\"\xe7\x02\n" +
+	"\x06reason\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeReasonR\x06reason\"\xcf\x02\n" +
 	"\x12UsageChallengeVote\x12\x1d\n" +
 	"\n" +
 	"voter_slot\x18\x01 \x01(\rR\tvoterSlot\x129\n" +
 	"\x06method\x18\x02 \x01(\x0e2!.devshard.v1.UsageChallengeMethodR\x06method\x12<\n" +
 	"\aoutcome\x18\x03 \x01(\x0e2\".devshard.v1.UsageChallengeOutcomeR\aoutcome\x126\n" +
-	"\x05fault\x18\x04 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12\x1c\n" +
-	"\tdeviation\x18\x05 \x01(\x03R\tdeviation\x12E\n" +
+	"\x05fault\x18\x04 \x01(\x0e2 .devshard.v1.UsageChallengeFaultR\x05fault\x12E\n" +
 	"\x06reason\x18\x06 \x01(\x0e2-.devshard.v1.UsageChallengeInconclusiveReasonR\x06reason\x12\x1c\n" +
-	"\tsignature\x18\a \x01(\fR\tsignature\"\xbb\x01\n" +
+	"\tsignature\x18\a \x01(\fR\tsignatureJ\x04\b\x05\x10\x06\"\xbb\x01\n" +
 	"\x18UsageChallengeRPCFailure\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x126\n" +
 	"\x04code\x18\x02 \x01(\x0e2\".devshard.v1.UsageChallengeRPCCodeR\x04code\x12)\n" +

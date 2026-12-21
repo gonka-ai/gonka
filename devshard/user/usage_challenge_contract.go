@@ -1,6 +1,8 @@
 package user
 
 import (
+	"crypto/sha256"
+	"sync"
 	"time"
 
 	"devshard/types"
@@ -8,7 +10,7 @@ import (
 
 // ServedStreamFacts describes the attempt's stream independently of host scoring.
 type ServedStreamFacts struct {
-	Hashes              [][32]byte
+	Hashes              [][sha256.Size]byte
 	Empty               bool
 	TokensBurned        bool
 	ProvesExecutorError bool
@@ -16,83 +18,67 @@ type ServedStreamFacts struct {
 	CompletedAt         time.Time
 }
 
-// UsageChallengeDecision is empty when the attempt can give rise to a dispute.
-type UsageChallengeDecision string
-
-const (
-	UsageChallengeEligible     UsageChallengeDecision = ""
-	UsageChallengeNoReceipt    UsageChallengeDecision = "no_receipt"
-	UsageChallengePhaseAborted UsageChallengeDecision = "poc_aborted"
-)
-
+// UsageChallengePoCCheck identifies the participant and the interval of the empty attempt.
 type UsageChallengePoCCheck struct {
 	Participant string
 	StartedAt   time.Time
 	CompletedAt time.Time
 }
 
-type UsageChallengePoCResult uint8
-
-const (
-	UsageChallengePoCUnknown UsageChallengePoCResult = iota
-	UsageChallengePoCExplains
-	UsageChallengePoCDoesNotExplain
-)
-
-// UsageChallengePoC starts a bounded check and calls done once asynchronously,
-// including on cancellation. It returns false when shutdown prevents starting.
+// UsageChallengePoC reports whether it started a bounded check that calls done asynchronously once even on cancellation.
 type UsageChallengePoC interface {
 	CheckEmptyStream(check UsageChallengePoCCheck, done func(UsageChallengePoCResult)) bool
 }
 
+// UsageChallengeEvent reports the disposition of one attempt, opening or poll.
 type UsageChallengeEvent struct {
 	EscrowID   string
 	Nonce      uint64
 	DiffNonce  uint64
 	Reason     types.UsageChallengeReason
 	Stage      UsageChallengeStage
-	Detail     string
+	Detail     UsageChallengeDetail
 	Outcome    types.UsageChallengeOutcome
 	VoteReason types.UsageChallengeInconclusiveReason
 	Verifier   string
 
 	Model                string
+	HasEvidence          bool
 	DeclaredOutputTokens uint64
 	StreamHashes         int
 }
 
-type UsageChallengeStage string
-
-const (
-	UsageChallengeTriggered    UsageChallengeStage = "triggered"
-	UsageChallengeApplied      UsageChallengeStage = "applied"
-	UsageChallengeSkipped      UsageChallengeStage = "skipped"
-	UsageChallengeAnswered     UsageChallengeStage = "answered"
-	UsageChallengeBatch        UsageChallengeStage = "batch"
-	UsageChallengeHistory      UsageChallengeStage = "history"
-	UsageChallengeFinished     UsageChallengeStage = "finished"
-	UsageChallengeInconclusive UsageChallengeStage = "inconclusive"
-	UsageChallengeRefused      UsageChallengeStage = "refused"
-)
-
-type UsageChallengePollOutcome uint8
-
-const (
-	UsageChallengePollDone UsageChallengePollOutcome = iota
-	UsageChallengePollWait
-	UsageChallengePollNext
-	UsageChallengePollRepeat
-	UsageChallengePollReady
-)
-
-// UsageChallengePollResult reports readiness or the result of a polling operation.
-// NextMarkMs is used when waiting for a successor's protocol window.
-// For an assigned retry, NextMarkMs is the window end and AttemptFloorMs is
-// the applied floor at the start of that attempt.
+// UsageChallengePollResult carries readiness, the next mark or window end, and the starting floor of an assigned retry.
 type UsageChallengePollResult struct {
 	Outcome        UsageChallengePollOutcome
 	Applied        bool
 	NextMarkMs     int64
-	Detail         string
+	Detail         UsageChallengeDetail
 	AttemptFloorMs int64
+}
+
+type usageChallengeSession struct {
+	usageChallengePoC      UsageChallengePoC
+	usageChallengeOpenings map[uint64]*usageChallengeOpening
+	usageChallengePolls    map[uint64]*usageChallengePoll
+	usageChallengeRuns     sync.WaitGroup
+
+	usageChallengeInvalidated func(string, uint64)
+}
+
+// UsageChallengeSink supplies the gateway's challenge schedule and transaction builders independently of timeout support.
+type UsageChallengeSink interface {
+	HoldUsageChallenge(escrowID string) (release func(), ok bool)
+	RegisterUsageChallenge(escrowID string, nonce uint64, reason types.UsageChallengeReason, markMs int64, release func()) bool
+	CancelUsageChallenge(escrowID string, nonce uint64, detail string)
+	ReportUsageChallenge(event UsageChallengeEvent)
+	UsageOpening(uint64, types.UsageChallengeReason) *types.DevshardTx
+	UsageAnswer(uint64, *types.UsageChallengeVote, []*types.UsageChallengeRPCFailure) *types.DevshardTx
+	UsageFailures(*types.InferenceRecord, map[string]*types.UsageChallengeRPCFailure, string, bool) []*types.UsageChallengeRPCFailure
+	UsageBatch(uint64, *types.InferenceRecord, []*types.UsageChallengeVote, map[string]*types.UsageChallengeRPCFailure, bool) *types.DevshardTx
+}
+
+func (s *Session) usageSink() UsageChallengeSink {
+	sink, _ := s.timeoutSink.(UsageChallengeSink)
+	return sink
 }

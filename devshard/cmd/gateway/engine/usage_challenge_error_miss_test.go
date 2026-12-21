@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,7 @@ import (
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/gatewayprotocol/streamevidence"
+	"devshard/gatewayprotocol/usagechallenge"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
@@ -26,7 +28,6 @@ import (
 
 const usageErrorStream = "data: {\"error\":{\"message\":\"EngineCore encountered an issue\",\"type\":\"InternalServerError\"}}\n\ndata: [DONE]\n\n"
 
-// The in-process client normally emits a fixed successful SSE body, so send the stored error body instead.
 type errorStreamHostClient struct {
 	user.InProcessClient
 	server *transport.Server
@@ -112,7 +113,10 @@ func (r errorMissReply) BindServedStream(facts user.ServedStreamFacts, decision 
 	r.dispatch.BindServedStream(r.id, facts, decision)
 }
 
-type errorMissChallengeSink struct{ reports []user.UsageChallengeEvent }
+type errorMissChallengeSink struct {
+	usagechallenge.Builder
+	reports []user.UsageChallengeEvent
+}
 
 func (*errorMissChallengeSink) Open(string)                                                   {}
 func (*errorMissChallengeSink) FloorMoved(string, int64)                                      {}
@@ -128,9 +132,12 @@ func (s *errorMissChallengeSink) ReportUsageChallenge(event user.UsageChallengeE
 	s.reports = append(s.reports, event)
 }
 
+// Test flow:
+//  1. Deliver a provable error and its Finish in both orders.
+//  2. Verify the error miss proof prevents a usage dispute.
 func TestErrorMissProofPrecludesUsageChallengeInEitherFinishOrder(t *testing.T) {
-	t.Run("stream before applied Finish", func(t *testing.T) { runErrorMissWithFinishOrder(t, false) })
-	t.Run("applied Finish before stream binding", func(t *testing.T) { runErrorMissWithFinishOrder(t, true) })
+	t.Run("stream before applied Finish", func(t *testing.T) { synctest.Test(t, func(t *testing.T) { runErrorMissWithFinishOrder(t, false) }) })
+	t.Run("applied Finish before stream binding", func(t *testing.T) { synctest.Test(t, func(t *testing.T) { runErrorMissWithFinishOrder(t, true) }) })
 }
 
 func runErrorMissWithFinishOrder(t *testing.T, finishFirst bool) {

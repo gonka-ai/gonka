@@ -48,6 +48,8 @@ func TestPeerRPCOverlayHop(t *testing.T) {
 	proxyUp, err := stack.ServiceRunning("proxy")
 	require.NoError(t, err)
 	require.True(t, proxyUp, "overlay must start proxy")
+	const defaultIdleSeconds = "60"
+	requireProxyIdleTimeout(t, stack, defaultIdleSeconds)
 	nginxUp, err := stack.ServiceRunning("nginx")
 	require.NoError(t, err)
 	require.False(t, nginxUp, "testenv has no nginx")

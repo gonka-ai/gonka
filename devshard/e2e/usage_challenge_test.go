@@ -35,12 +35,14 @@ import (
 const (
 	tamperedUsageSlot   = 1
 	usageValidationRate = 1
-	// One quiet-settle interval delivers Finish, and the next carries the opening.
-	usageOpeningWait = 2*user.TestQuietSettleDelay + heightsync.DefaultHeartbeatInterval
-	// The first assigned verifier must answer within its window, including queueing.
-	usageAnswerWait = state.UsageChallengeWindow + heightsync.DefaultHeartbeatInterval
+	usageOpeningWait    = 2*user.TestQuietSettleDelay + heightsync.DefaultHeartbeatInterval
+	usageAnswerWait     = state.UsageChallengeWindow + heightsync.DefaultHeartbeatInterval
 )
 
+// Test flow:
+//  1. Request honest and altered streams and identify their nonces from wire events.
+//  2. Poll inference status for the applied opening and signed answer, then check the recorded state.
+//  3. Check host diffs and signed settlement costs against those nonces.
 func TestE2E_UsageChallengeClosesWithASignedAnswer(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		t.Run(timeoutClockSubtest(header), func(t *testing.T) {
@@ -60,8 +62,6 @@ func runUsageChallengeClosesWithASignedAnswer(t *testing.T, header bool) {
 	var honest []uint64
 	wantCosts := make(map[uint32]uint64)
 	wantBindings := testutil.ServedBindings{"bound": 0, "mismatch": 0}
-	// Traffic rotates through the three slots. Bootstrap and heartbeat may also
-	// consume nonces, so identify every observed attempt by the id on the wire.
 	for request := 0; request < 2*e2eHostCount && (disputed == 0 || len(honest) == 0); request++ {
 		stream := testutil.SendStreamingCompletion(t, client, env.clientURL, fmt.Sprintf("usage challenge %d", request))
 		nonce := usageStreamNonce(t, stream)
@@ -88,6 +88,7 @@ func runUsageChallengeClosesWithASignedAnswer(t *testing.T, header bool) {
 		record := waitUsageRecord(t, client, env.escrowURL(), nonce, usageOpeningWait, wantState, func(rec types.InferenceRecord) bool {
 			return rec.Status == types.StatusFinished && (!tampered || rec.UsageChallenged)
 		})
+		require.Equal(t, types.StatusFinished, record.Status)
 		require.Equal(t, tampered, record.UsageChallenged, "usage dispute state for nonce %d", nonce)
 		require.Positive(t, record.ActualCost, "Finish cost for nonce %d", nonce)
 		require.Equal(t, tampered, record.ExecutorSlot == tamperedUsageSlot, "executor of nonce %d", nonce)
@@ -100,6 +101,7 @@ func runUsageChallengeClosesWithASignedAnswer(t *testing.T, header bool) {
 	record := waitUsageRecord(t, client, env.escrowURL(), disputed, usageAnswerWait, "CPU close from an applied VerifyUsageChallenge answer", func(rec types.InferenceRecord) bool {
 		return rec.UsageChallengeClosure == types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU
 	})
+	require.Equal(t, types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU, record.UsageChallengeClosure)
 	require.Equal(t, types.StatusFinished, record.Status, "CPU-valid verification must preserve payment")
 	require.Zero(t, record.ValidatedBy.Count(), "a sampled ML vote would confound CPU closure")
 
@@ -281,7 +283,7 @@ func readUsageHostDiffs(t *testing.T, client *http.Client, hostURL string, throu
 
 func requireUsageHostDiffs(t *testing.T, diffs []types.Diff, nonce uint64, honest []uint64, record types.InferenceRecord) {
 	t.Helper()
-	require.Equal(t, types.UsageChallengeProtocolVersion, types.StartProtocolVersion(diffs))
+	require.Equal(t, types.DevshardStateRootAndProtocolVersion, types.StartProtocolVersion(diffs))
 	var finishAt, openedAt, answeredAt uint64
 	honestFinishes := make(map[uint64]bool)
 	for _, diff := range diffs {
@@ -328,7 +330,7 @@ func requireUsageVoteSignature(t *testing.T, nonce uint64, record types.Inferenc
 	preimage, err := types.CanonicalSignedBytes(&types.UsageChallengeVoteContent{
 		EscrowId: defaultEscrowID, InferenceId: nonce, VoterSlot: vote.VoterSlot,
 		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault,
-		Deviation: vote.Deviation, Reason: vote.Reason, ResponseHash: record.ResponseHash,
+		Reason: vote.Reason, ResponseHash: record.ResponseHash,
 	})
 	require.NoError(t, err)
 	signer, err := signing.NewSecp256k1Verifier().RecoverAddress(preimage, vote.Signature)
@@ -352,7 +354,7 @@ func requireUsageSettlement(t *testing.T, client *http.Client, env *e2eEnv, txHa
 	require.NotNil(t, tx.Settle)
 	require.Equal(t, uint64(1), tx.Settle.EscrowID)
 	require.Positive(t, tx.Settle.Nonce)
-	require.Equal(t, types.UsageChallengeProtocolVersion, tx.Settle.StateRootAndProtocolVersion)
+	require.Equal(t, types.DevshardStateRootAndProtocolVersion, tx.Settle.StateRootAndProtocolVersion)
 	require.ElementsMatch(t, []uint32{0, 1, 2}, tx.Settle.SignatureSlots)
 	root, err := hex.DecodeString(tx.Settle.StateRoot)
 	require.NoError(t, err)

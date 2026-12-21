@@ -9,6 +9,9 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Change one challenge field at a time.
+//  2. Compare each resulting state root with the original.
 func TestUsageChallengeFieldsAffectStateRoot(t *testing.T) {
 	record := types.InferenceRecord{Status: types.StatusFinished, ExecutorSlot: 2, Model: "model", ActualCost: 4}
 	root := func(t *testing.T, rec *types.InferenceRecord) []byte {
@@ -61,6 +64,9 @@ func TestUsageChallengeFieldsAffectStateRoot(t *testing.T) {
 	require.NotEqual(t, forward, root(t, &record))
 }
 
+// Test flow:
+//  1. Build a live record without challenge data.
+//  2. Compare its commitment with the legacy encoding.
 func TestUsageChallengeLegacyLiveRoot(t *testing.T) {
 	rec := &types.InferenceRecord{Status: types.StatusFinished, ExecutorSlot: 2, Model: "model", ActualCost: 4}
 	entry, err := marshalInferenceEntry(7, rec)

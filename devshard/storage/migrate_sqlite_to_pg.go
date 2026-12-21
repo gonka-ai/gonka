@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,19 +31,7 @@ type diffBatchAppender interface {
 	AppendDiffs(escrowID string, diffs []types.DiffRecord) error
 }
 
-// MigrateSQLiteSessions copies every escrow from an epoch-layout SQLite store
-// into dest (typically Postgres) through the public Storage API. Idempotent:
-// already-copied sessions are verified and missing diffs/signatures are
-// replayed; conflicting destination rows abort the migration.
-//
-// Escrows are migrated concurrently with a small worker pool
-// (DEVSHARD_MIGRATE_WORKERS, default 4). Diffs are read and written in chunks
-// (DEVSHARD_MIGRATE_DIFF_CHUNK, default 5000) to bound memory. Sealed inferences,
-// validation obs and usage challenge votes are copied after the journal.
-//
-// Returns the number of escrows successfully migrated (including ones that
-// were already fully present on dest). Boot must wait for this to finish
-// before serving traffic.
+// MigrateSQLiteSessions returns the count of verified or copied escrows and stops on a conflict before serving traffic. See devshard/docs/storage-design.md.
 func MigrateSQLiteSessions(src *SQLite, dest Storage) (int, error) {
 	if src == nil {
 		return 0, fmt.Errorf("migrate sqlite sessions: src is nil")
@@ -215,6 +204,14 @@ func migrateUsageChallengeVotes(src *SQLite, dest Storage, escrowID string, epoc
 	votes, ok := AsUsageChallengeVoteStore(dest)
 	if !ok {
 		return fmt.Errorf("storage %T does not support usage challenge votes", dest)
+	}
+	var participant string
+	if err := src.metaDB.QueryRowContext(ctx, sqliteUsageChallengeParticipant).Scan(&participant); err == nil {
+		if err := votes.BindUsageChallengeParticipant(ctx, escrowID, participant); err != nil {
+			return fmt.Errorf("bind migrated usage challenge votes: %w", err)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
 	for {
 		var id int64

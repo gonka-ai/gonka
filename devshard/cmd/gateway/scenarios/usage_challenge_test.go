@@ -36,12 +36,11 @@ import (
 
 type usageCheckMode uint8
 
-const usageScenarioMaxTokens = 64
-
 const (
 	usageCheckSilent usageCheckMode = iota
 	usageCheckViolation
 	usageCheckWaitForSeal
+	usageScenarioMaxTokens = 64
 )
 
 type usageScenario struct {
@@ -154,8 +153,6 @@ func (u *usageScenario) streamedNonce() uint64 {
 	return u.streamNonce
 }
 
-// The native registry handle owns the settlement lock. Keep the fleet's
-// close notification at the store boundary instead of wrapping that handle.
 type usageSessionStore struct {
 	*storage.Memory
 	closeSession func()
@@ -180,7 +177,7 @@ func (v usageScenarioValidator) CheckUsageChallenge(context.Context, devshard.Va
 	}
 	return devshard.UsageChallengeResult{
 		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
-		Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH,
+		Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD,
 	}, nil
 }
 
@@ -207,7 +204,6 @@ func (c *fleetClient) VerifyUsageChallenge(ctx context.Context, id uint64, diffs
 	if mode == usageCheckWaitForSeal && vote != nil && err == nil {
 		_, rec, found := c.inner.Host.SnapshotForTimeout(id)
 		if found && rec.UsageChallengeGroupAdmittedAtMs > 0 {
-			// A signed response can arrive as cancellation reaches transport.
 			<-ctx.Done()
 		}
 	}
@@ -250,6 +246,9 @@ func usageChallengeSpec(usage *usageScenario) testSpec {
 	return spec
 }
 
+// Test flow:
+//  1. Cache a replacement while the original Finish is outstanding.
+//  2. Deliver the original Finish and verify replay still serves the replacement.
 func TestUsageChallengeCacheReplaysTheReplacementWhileTheOriginalFinishIsLate(t *testing.T) {
 	replay := &usageReplayRace{}
 	var wire strings.Builder
@@ -275,7 +274,7 @@ func TestUsageChallengeCacheReplaysTheReplacementWhileTheOriginalFinishIsLate(t 
 			c.Engine.LoserGraceMS = 10_000
 		}},
 		expectThat{label: "cache the replacement, land the unreceipted original, and keep each charge and timing with its nonce", verify: func(h *gatewayHarness) error {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(h.t.Context(), 2*time.Minute)
 			defer cancel()
 			id := h.seededIDs[0]
 			gateway := h.currentGateway()
@@ -330,7 +329,6 @@ func TestUsageChallengeCacheReplaysTheReplacementWhileTheOriginalFinishIsLate(t 
 					return fmt.Errorf("attempt %d was not admitted: %w", index+1, ctx.Err())
 				}
 			}
-			// Give the replacement a nonzero response duration on the bubble clock.
 			advance{by: time.Second}.apply(h)
 			wantResponseMS := uint64(time.Since(replacementDispatch).Milliseconds())
 			releaseReplacement()
@@ -423,12 +421,24 @@ func TestUsageChallengeCacheReplaysTheReplacementWhileTheOriginalFinishIsLate(t 
 }
 
 func usageRecord(h *gatewayHarness) (uint64, types.InferenceRecord, *state.StateMachine, error) {
-	sm, open := h.fleet.userMachine(h.seededIDs[0])
+	machine, open := h.fleet.userMachine(h.seededIDs[0])
 	if open {
-		for nonce, rec := range sm.ExportState().Inferences {
-			if rec.UsageChallenged {
-				return nonce, *rec, sm, nil
+		var disputed uint64
+		var record *types.InferenceRecord
+		for nonce, candidate := range machine.ExportState().Inferences {
+			if !candidate.UsageChallenged {
+				continue
 			}
+			if record != nil {
+				return 0, types.InferenceRecord{}, nil, fmt.Errorf("multiple disputed inferences %d and %d", disputed, nonce)
+			}
+			disputed, record = nonce, candidate
+		}
+		if record != nil {
+			if expected := h.fleet.usageChallenge.streamedNonce(); disputed != expected {
+				return 0, types.InferenceRecord{}, nil, fmt.Errorf("disputed nonce = %d, want streamed nonce %d", disputed, expected)
+			}
+			return disputed, *record, machine, nil
 		}
 	}
 	return 0, types.InferenceRecord{}, nil, errors.New("no live disputed inference on the seeded escrow")
@@ -436,24 +446,24 @@ func usageRecord(h *gatewayHarness) (uint64, types.InferenceRecord, *state.State
 
 func expectSilentUsageRounds(usage *usageScenario, first func() int) expectThat {
 	return expectThat{label: "the group used three circles and the configured intervals", verify: func(h *gatewayHarness) error {
-		_, rec, sm, err := usageRecord(h)
+		_, record, machine, err := usageRecord(h)
 		if err != nil {
 			return err
 		}
-		cfg := sm.ExportState().Group
+		group := machine.ExportState().Group
 		addresses := make(map[string]bool)
-		for _, slot := range cfg {
+		for _, slot := range group {
 			addresses[slot.ValidatorAddress] = true
 		}
-		delete(addresses, cfg[rec.ExecutorSlot].ValidatorAddress)
+		delete(addresses, group[record.ExecutorSlot].ValidatorAddress)
 		trace := usage.trace()
 		start := first()
 		if start < 0 || start > len(trace) {
 			return fmt.Errorf("group check trace = %+v, invalid start offset %d", trace, start)
 		}
 		calls := trace[start:]
-		if len(calls) != 3*len(addresses) || rec.UsageChallengeClosure != 0 {
-			return fmt.Errorf("group check trace = %+v, closure = %v, want three groups with no signed answer", calls, rec.UsageChallengeClosure)
+		if len(calls) != 3*len(addresses) || record.UsageChallengeClosure != 0 {
+			return fmt.Errorf("group check trace = %+v, closure = %v, want three groups with no signed answer", calls, record.UsageChallengeClosure)
 		}
 		for round := range 3 {
 			group := calls[round*len(addresses) : (round+1)*len(addresses)]
@@ -475,8 +485,9 @@ func expectSilentUsageRounds(usage *usageScenario, first func() int) expectThat 
 	}}
 }
 
-// The live escrow stays busy while the withdrawn one consumes the remaining
-// verifier windows and group circles. A normal settle must honor that hold.
+// Test flow:
+//  1. Withdraw an escrow during group polling.
+//  2. Verify it stays busy through the last round.
 func TestUsageChallengeKeepsTheWithdrawnEscrowBusyUntilTheLastCircle(t *testing.T) {
 	usage := &usageScenario{}
 	spec := usageChallengeSpec(usage)
@@ -485,7 +496,7 @@ func TestUsageChallengeKeepsTheWithdrawnEscrowBusyUntilTheLastCircle(t *testing.
 		operatorDeactivates{escrowID: seededID(0)},
 		expectThat{label: "normal settlement is rejected while the withdrawn escrow still polls", verify: func(h *gatewayHarness) error {
 			id := h.seededIDs[0]
-			if _, err := h.currentGateway().Settle(context.Background(), id, false); !errors.Is(err, escrow.ErrDevshardBusy) {
+			if _, err := h.currentGateway().Settle(h.t.Context(), id, false); !errors.Is(err, escrow.ErrDevshardBusy) {
 				return fmt.Errorf("Settle(%s, false) = %w, want ErrDevshardBusy", id, err)
 			}
 			return nil
@@ -497,6 +508,9 @@ func TestUsageChallengeKeepsTheWithdrawnEscrowBusyUntilTheLastCircle(t *testing.
 	runSteps(t, spec)
 }
 
+// Test flow:
+//  1. Advance the chain to the first urgent settlement block.
+//  2. Check the challenge releases its hold.
 func TestUsageChallengeHoldYieldsAtTheFirstUrgentSettlementBlock(t *testing.T) {
 	usage := &usageScenario{}
 	spec := usageChallengeSpec(usage)
@@ -504,7 +518,7 @@ func TestUsageChallengeHoldYieldsAtTheFirstUrgentSettlementBlock(t *testing.T) {
 	spec.steps = append(spec.steps,
 		escrowHeld("CPU polling holds the seeded escrow"),
 		expectThat{label: "the first margin block forces a settlement that the previous block deferred", verify: func(h *gatewayHarness) error {
-			ctx := context.Background()
+			ctx := h.t.Context()
 			gateway := h.currentGateway()
 			manager, observer := gateway.Manager(), gateway.Observer()
 			manager.Stop()
@@ -544,7 +558,6 @@ func TestUsageChallengeHoldYieldsAtTheFirstUrgentSettlementBlock(t *testing.T) {
 				}
 				manager.Start(ctx)
 				synctest.Wait()
-				// Finalize lets the session start closing, so reading it back may take the next tick.
 				time.Sleep(escrow.TickInterval)
 				synctest.Wait()
 				manager.Stop()
@@ -559,8 +572,9 @@ func TestUsageChallengeHoldYieldsAtTheFirstUrgentSettlementBlock(t *testing.T) {
 	runStepsWith(t, spec, switchedToEpochEight)
 }
 
-// The signed open dispute survives a restart even after the former schedule
-// finished three empty circles. No local circle counter is replayed.
+// Test flow:
+//  1. Restart with an open group dispute.
+//  2. Check group retries begin again.
 func TestUsageChallengeRestartsItsGroupCirclesFromTheOpenDispute(t *testing.T) {
 	usage := &usageScenario{}
 	spec := usageChallengeSpec(usage)
@@ -581,14 +595,17 @@ func TestUsageChallengeRestartsItsGroupCirclesFromTheOpenDispute(t *testing.T) {
 	runSteps(t, spec)
 }
 
+// Test flow:
+//  1. Restart while a verifier check is outstanding.
+//  2. Verify cancellation and renewed polling of the open dispute.
 func TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute(t *testing.T) {
-	for _, stage := range []string{"assigned", "group", "retry"} {
-		t.Run(stage, func(t *testing.T) {
+	for _, testCase := range []string{"assigned", "group", "retry"} {
+		t.Run(testCase, func(t *testing.T) {
 			usage := &usageScenario{}
 			spec := usageChallengeSpec(usage)
 			verifiers := spec.groupSize - 1
 			assignedCalls := 3 * verifiers
-			blockAt := map[string]int{"assigned": 1, "group": assignedCalls + 1, "retry": assignedCalls + verifiers + 1}[stage]
+			blockAt := map[string]int{"assigned": 1, "group": assignedCalls + 1, "retry": assignedCalls + verifiers + 1}[testCase]
 			var calls atomic.Int64
 			var entered, cancelled chan usageCheckCall
 			var original usageCheckCall
@@ -614,7 +631,7 @@ func TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute(
 					select {
 					case original = <-entered:
 					case <-time.After(time.Duration(spec.groupSize) * 3 * time.Minute):
-						return fmt.Errorf("%s CPU check did not reach the gate", stage)
+						return fmt.Errorf("%s CPU check did not reach the gate", testCase)
 					}
 					synctest.Wait()
 					id, record, machine, err := usageRecord(h)
@@ -623,15 +640,15 @@ func TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute(
 					}
 					if original.inferenceID != id || record.UsageChallengeClosure != 0 ||
 						!h.currentGateway().Escrows().IsBusy(h.seededIDs[0]) || len(cancelled) != 0 {
-						return fmt.Errorf("%s poll is not active on open dispute %d", stage, id)
+						return fmt.Errorf("%s poll is not active on open dispute %d", testCase, id)
 					}
 					_, groupMark := state.UsageChallengeMarks(&record, nil)
 					floor, err := machine.TimeoutFloorMs()
 					if err != nil {
 						return err
 					}
-					if (floor >= groupMark) != (stage != "assigned") {
-						return fmt.Errorf("%s poll at floor %d, group mark %d", stage, floor, groupMark)
+					if (floor >= groupMark) != (testCase != "assigned") {
+						return fmt.Errorf("%s poll at floor %d, group mark %d", testCase, floor, groupMark)
 					}
 					beforeStop = len(usage.trace())
 					stopStarted = time.Now()
@@ -664,14 +681,14 @@ func TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute(
 					trace := usage.trace()[beforeRestart:]
 					wantCalls := 3 * verifiers
 					afterAssigned = beforeRestart
-					if stage == "assigned" {
+					if testCase == "assigned" {
 						wantCalls += assignedCalls
 						afterAssigned += assignedCalls
 					}
 					if id != original.inferenceID || len(trace) != wantCalls || record.UsageChallengeClosure != 0 {
 						return fmt.Errorf("recovered dispute %d, closure %v, %d calls, want open dispute %d and %d calls", id, record.UsageChallengeClosure, len(trace), original.inferenceID, wantCalls)
 					}
-					if stage == "assigned" && trace[0].address != original.address {
+					if testCase == "assigned" && trace[0].address != original.address {
 						return fmt.Errorf("recovered assigned verifier %s, want %s", trace[0].address, original.address)
 					}
 					for _, call := range trace {
@@ -689,8 +706,9 @@ func TestUsageChallengeRestartCancelsAnInFlightCheckAndStartsFromTheOpenDispute(
 	}
 }
 
-// A chain cap update can exhaust the active nonce reserve while the next
-// verifier is still waiting for its floor. Release that hold immediately.
+// Test flow:
+//  1. Lower the active nonce cap during polling.
+//  2. Verify the challenge releases its hold.
 func TestUsageChallengeReleasesItsHoldAtANewActiveNonceCap(t *testing.T) {
 	usage := &usageScenario{}
 	spec := usageChallengeSpec(usage)
@@ -736,10 +754,11 @@ func TestUsageChallengeReleasesItsHoldAtANewActiveNonceCap(t *testing.T) {
 	runSteps(t, spec)
 }
 
-// Use a withdrawn escrow so the rehydrated CPU check is eligible only inside
-// the real pre-finalize sweep. The chain charges the signed outcome.
+// Test flow:
+//  1. Force settlement with a limited sweep budget.
+//  2. Check only due usage work can run.
 func TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name        string
 		openGroup   bool
 		budget      int64
@@ -752,10 +771,10 @@ func TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows(t *testing.T) {
 		{name: "one signed answer", openGroup: true, budget: 8, wantCalls: 3, underQuorum: true},
 		{name: "zero sweep budget", openGroup: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			usage := &usageScenario{}
 			spec := usageChallengeSpec(usage)
-			if tt.openGroup {
+			if testCase.openGroup {
 				spec.steps = append(spec.steps,
 					advance{by: 12 * time.Minute},
 					expectSilentUsageRounds(usage, func() int { return 3 * (spec.groupSize - 1) }),
@@ -775,12 +794,12 @@ func TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows(t *testing.T) {
 						return err
 					}
 					_, groupAt := state.UsageChallengeMarks(&rec, nil)
-					if (floor >= groupAt) != tt.openGroup {
-						return fmt.Errorf("floor %d, group mark %d: group ready = %v, want %v", floor, groupAt, floor >= groupAt, tt.openGroup)
+					if (floor >= groupAt) != testCase.openGroup {
+						return fmt.Errorf("floor %d, group mark %d: group ready = %v, want %v", floor, groupAt, floor >= groupAt, testCase.openGroup)
 					}
 					disputeCost = rec.ActualCost
 					inferenceID = nonce
-					if tt.underQuorum {
+					if testCase.underQuorum {
 						responder = rec.UsageChallengeQueue[0]
 					}
 					for _, stats := range sm.SnapshotStateNoInferences().HostStats {
@@ -793,7 +812,7 @@ func TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows(t *testing.T) {
 					callsBeforeRestart = len(usage.trace())
 					return nil
 				}}},
-				reconfigure{change: func(c *config.Config) { c.TimeoutSweep.BudgetPerTick = tt.budget }},
+				reconfigure{change: func(c *config.Config) { c.TimeoutSweep.BudgetPerTick = testCase.budget }},
 				expectThat{label: "a withdrawn escrow has no background checks", verify: func(h *gatewayHarness) error {
 					if h.currentGateway().Escrows().HoldsSession(h.seededIDs[0]) || len(usage.trace()) != callsBeforeRestart {
 						return fmt.Errorf("withdrawn escrow still held or polled before the sweep")
@@ -803,21 +822,21 @@ func TestForceSettlementSweepsOnlyReadyUsageWorkWhenBudgetAllows(t *testing.T) {
 				}},
 				expectThat{label: "force settles after one sweep of the eligible step", verify: func(h *gatewayHarness) error {
 					id := h.seededIDs[0]
-					if _, err := h.currentGateway().Settle(context.Background(), id, true); err != nil {
+					if _, err := h.currentGateway().Settle(h.t.Context(), id, true); err != nil {
 						return err
 					}
 					record, _ := h.chain.escrowRecord(parseEscrowID(id))
 					wantCost := totalCost
-					if tt.wantRefund {
+					if testCase.wantRefund {
 						wantCost -= disputeCost
 					}
 					if !record.settled || record.settledCosts != wantCost {
 						return fmt.Errorf("settled = %v, signed cost = %d, want true and %d", record.settled, record.settledCosts, wantCost)
 					}
-					if got := len(usage.trace()) - callsBeforeRestart; got != tt.wantCalls {
-						return fmt.Errorf("sweep sent %d verifier calls, want %d", got, tt.wantCalls)
+					if got := len(usage.trace()) - callsBeforeRestart; got != testCase.wantCalls {
+						return fmt.Errorf("sweep sent %d verifier calls, want %d", got, testCase.wantCalls)
 					}
-					if tt.underQuorum {
+					if testCase.underQuorum {
 						built, err := h.fleet.escrowFor(id)
 						if err != nil {
 							return err
@@ -854,15 +873,36 @@ type silentUsageSettlement struct {
 func admittedSilentUsageSettlement(usage *usageScenario, disputes int) (testSpec, *silentUsageSettlement) {
 	spec := usageChallengeSpec(usage)
 	if disputes > 1 {
+		streams := make(map[uint64]struct{})
+		usage.onStreamNonce = func(nonce uint64) { streams[nonce] = struct{}{} }
 		spec.steps[0] = sendRequests{promptBytes: 200, maxTokens: usageScenarioMaxTokens, count: disputes, sequential: true}
+		spec.steps[len(spec.steps)-1] = expectThat{label: "every mismatched stream opened its own paid dispute", verify: func(h *gatewayHarness) error {
+			machine, open := h.fleet.userMachine(h.seededIDs[0])
+			if !open {
+				return errors.New("no live session on the seeded escrow")
+			}
+			usage.mu.Lock()
+			expected := maps.Clone(streams)
+			usage.mu.Unlock()
+			if len(expected) != disputes {
+				return fmt.Errorf("streamed nonces = %v, want %d distinct streams", expected, disputes)
+			}
+			for nonce := range expected {
+				record, live := machine.Inference(nonce)
+				if !live || !record.UsageChallenged || record.Status != types.StatusFinished || record.UsageChallengeClosure != 0 || record.ActualCost == 0 {
+					return fmt.Errorf("stream %d = %+v, want an open disputed Finish with a positive cost", nonce, record)
+				}
+			}
+			return nil
+		}}
 	}
 	fixture := &silentUsageSettlement{costs: make(map[uint64]uint64)}
 	spec.steps = append(spec.steps,
 		advance{by: 12 * time.Minute},
 		expectThat{label: "capture the signed open disputes after group admission", verify: func(h *gatewayHarness) error {
-			_, _, sm, err := usageRecord(h)
-			if err != nil {
-				return err
+			sm, open := h.fleet.userMachine(h.seededIDs[0])
+			if !open {
+				return errors.New("no live session on the seeded escrow")
 			}
 			floor, err := sm.TimeoutFloorMs()
 			if err != nil {
@@ -952,7 +992,7 @@ func TestForceSettlementPaysTheFullChargeAfterOneSilentGroupRound(t *testing.T) 
 	spec.steps = append(spec.steps,
 		expectThat{label: "force runs one admitted group round with no signed replies", verify: func(h *gatewayHarness) error {
 			id := h.seededIDs[0]
-			if _, err := h.currentGateway().Settle(context.Background(), id, true); err != nil {
+			if _, err := h.currentGateway().Settle(h.t.Context(), id, true); err != nil {
 				return err
 			}
 			calls := usage.trace()[fixture.checkStart:]
@@ -1109,7 +1149,7 @@ func TestUsageChallengeRetriesAnOverlongGroupRoundAfterTheDriveInterval(t *testi
 			}
 			voteDone = make(chan struct{})
 			blocker := usageTimeoutQueueBlocker{entered: make(chan struct{}), release: make(chan struct{})}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(rec.UsageChallengeQueue)+1)*rpcWindow)
+			ctx, cancel := context.WithTimeout(h.t.Context(), time.Duration(len(rec.UsageChallengeQueue)+1)*rpcWindow)
 			go func() {
 				defer close(voteDone)
 				defer cancel()
@@ -1231,8 +1271,9 @@ func TestUsageChallengeReleasesOnlyItsOwnHold(t *testing.T) {
 	runSteps(t, spec)
 }
 
-// Start an admitted group while its record is live. Hold the signed replies
-// until cancellation reaches the transport, as the floor crosses the seal.
+// Test flow:
+//  1. Deliver a batch as the inference seals.
+//  2. Check settlement preserves the original charge.
 func TestUsageChallengeBatchArrivingAtTheSealDoesNotChangeTheCharge(t *testing.T) {
 	usage := &usageScenario{mode: usageCheckWaitForSeal, sealDuringPoll: true}
 	spec := usageChallengeSpec(usage)
@@ -1250,9 +1291,6 @@ func TestUsageChallengeBatchArrivingAtTheSealDoesNotChangeTheCharge(t *testing.T
 			return nil
 		}},
 		escrowHeld("the group is waiting for its replies"),
-		// The seal clock trails the floor by some blocks, so client traffic raises the
-		// floor twice past the seal gate before the verifier calls time out.
-		// The limit stays above the 40 tokens every stub host signs.
 		advance{by: 80 * time.Second},
 		sendRequests{promptBytes: 200, maxTokens: usageScenarioMaxTokens * 2, count: 1},
 		advance{by: 30 * time.Second},
@@ -1272,8 +1310,9 @@ func TestUsageChallengeBatchArrivingAtTheSealDoesNotChangeTheCharge(t *testing.T
 	runSteps(t, spec)
 }
 
-// Host execution signs Finish even though this stream never emits its end.
-// The engine's normal backstop must bind the interrupted attempt to that Finish.
+// Test flow:
+//  1. Drive a finished stream into the backstop.
+//  2. Verify the attempt can open a dispute.
 func TestUsageChallengeOpensWhenAFinishedStreamHitsTheBackstop(t *testing.T) {
 	usage := &usageScenario{finishBeforeStreamEnds: true}
 	spec := usageChallengeSpec(usage)
@@ -1290,7 +1329,7 @@ func TestUsageChallengeOpensWhenAFinishedStreamHitsTheBackstop(t *testing.T) {
 			if !ok {
 				return fmt.Errorf("escrow %s has no serving session", escrowID)
 			}
-			if err := session.UserSession().SyncHosts(context.Background()); err != nil {
+			if err := session.UserSession().SyncHosts(h.t.Context()); err != nil {
 				return err
 			}
 			id = usage.streamedNonce()

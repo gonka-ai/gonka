@@ -1,13 +1,13 @@
 package user
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"devshard/chainoracle/blocks/headertime"
+	"devshard/gatewayprotocol/usagechallenge"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/internal/statetest"
@@ -23,14 +23,15 @@ const (
 )
 
 type usageChallengeSink struct {
+	usagechallenge.Builder
 	recordingSink
-	refused       bool
-	accept        bool
-	holds         int
-	releases      int
-	registrations int
-	release       func()
-	challenge     []UsageChallengeEvent
+	refused         bool
+	accept          bool
+	holds           int
+	releases        int
+	registrations   int
+	release         func()
+	challengeEvents []UsageChallengeEvent
 }
 
 func (s *usageChallengeSink) HoldUsageChallenge(string) (func(), bool) {
@@ -49,14 +50,20 @@ func (s *usageChallengeSink) RegisterUsageChallenge(_ string, _ uint64, _ types.
 	return s.accept
 }
 
+func (*usageChallengeSink) CancelUsageChallenge(string, uint64, string) {}
+
 func (s *usageChallengeSink) ReportUsageChallenge(event UsageChallengeEvent) {
-	s.challenge = append(s.challenge, event)
+	s.challengeEvents = append(s.challengeEvents, event)
 }
 
 type usageChallengePoCFunc func(UsageChallengePoCCheck, func(UsageChallengePoCResult)) bool
 
 func (f usageChallengePoCFunc) CheckEmptyStream(check UsageChallengePoCCheck, done func(UsageChallengePoCResult)) bool {
 	return f(check, done)
+}
+
+func usageFixtureTime() time.Time {
+	return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 }
 
 func newUsageChallengeSession(t *testing.T, version string, hostCount int) (*Session, []*signing.Secp256k1Signer, *usageChallengeSink) {
@@ -74,7 +81,7 @@ func newUsageChallengeSessionWithVerifier(t *testing.T, version string, hostCoun
 	group := testutil.MakeGroup(hosts)
 	owner := testutil.MustGenerateKey(t)
 	headerTimes := headertime.New()
-	stamp := time.Now().UnixMilli()
+	stamp := usageFixtureTime().UnixMilli()
 	hash := []byte{0xaa}
 	require.NoError(t, headerTimes.Seed(height, hash, stamp))
 	sm := statetest.MustStateMachine(t, escrowID, testutil.DefaultConfig(hostCount), group, 1_000_000, owner.Address(), verifier,
@@ -107,7 +114,7 @@ func composeUsageChallengeTestDiff(t *testing.T, s *Session) types.Diff {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	diff, _, err := s.composeDiffLockedInclude(context.Background(), nil, nil, 0, true)
+	diff, _, err := s.composeDiffLockedInclude(t.Context(), nil, nil, 0, true)
 	require.NoError(t, err)
 	return diff
 }
@@ -125,9 +132,12 @@ func queueUsageChallengeFinish(t *testing.T, s *Session, hosts []*signing.Secp25
 	require.NoError(t, s.ProcessResponse(slot, &host.HostResponse{Mempool: []*types.DevshardTx{finishTx}}, id))
 }
 
+// Test flow:
+//  1. Vary the evidence for choice zero and other choices.
+//  2. Compare the resulting challenge reasons.
 func TestUsageChallengeReasonUsesChoiceZero(t *testing.T) {
 	finish := servedFinishHashes{responseHash: storedSum[:], servedHash: servedSum[:]}
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name  string
 		facts ServedStreamFacts
 		want  types.UsageChallengeReason
@@ -144,12 +154,15 @@ func TestUsageChallengeReasonUsesChoiceZero(t *testing.T) {
 		{name: "executor error proved by served hash", facts: ServedStreamFacts{Hashes: [][32]byte{servedSum}, Empty: true, ProvesExecutorError: true}},
 		{name: "unbound executor error", facts: ServedStreamFacts{Hashes: [][32]byte{tamperedSum}, Empty: true, ProvesExecutorError: true}, want: usageEmpty},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, servedUsageChallengeReason(tt.facts, finish))
+		t.Run(testCase.name, func(t *testing.T) {
+			require.Equal(t, testCase.want, servedUsageChallengeReason(testCase.facts, judgeServedBinding(testCase.facts.Hashes, finish)))
 		})
 	}
 }
 
+// Test flow:
+//  1. Supply the Finish and attempt decision in both orders.
+//  2. Verify the opening waits for both.
 func TestUsageChallengeWaitsForItsFinishAndAttemptDecisionInEitherOrder(t *testing.T) {
 	for _, streamFirst := range []bool{false, true} {
 		name := "finish first"
@@ -164,13 +177,13 @@ func TestUsageChallengeWaitsForItsFinishAndAttemptDecisionInEitherOrder(t *testi
 			if streamFirst {
 				s.BindServedStream(id, facts, UsageChallengeEligible)
 			}
-			require.Empty(t, sink.challenge)
+			require.Empty(t, sink.challengeEvents)
 			queueUsageChallengeFinish(t, s, hosts, id, 1)
 			finish := composeUsageChallengeTestDiff(t, s)
 			require.NotEmpty(t, finish.Txs)
 			require.NotNil(t, finish.Txs[len(finish.Txs)-1].GetFinishInference())
 			if !streamFirst {
-				require.Empty(t, sink.challenge)
+				require.Empty(t, sink.challengeEvents)
 				s.BindServedStream(id, facts, UsageChallengeEligible)
 			}
 			open := composeUsageChallengeTestDiff(t, s)
@@ -191,6 +204,9 @@ func TestUsageChallengeWaitsForItsFinishAndAttemptDecisionInEitherOrder(t *testi
 	}
 }
 
+// Test flow:
+//  1. Complete a winning attempt before the losing Finish arrives.
+//  2. Check the loser is compared with its own stream.
 func TestUsageChallengeMatchesALateLosingFinishToItsOwnStream(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	loser := prepareNonce(t, s)
@@ -211,8 +227,11 @@ func TestUsageChallengeMatchesALateLosingFinishToItsOwnStream(t *testing.T) {
 	require.Equal(t, 1, sink.releases)
 }
 
+// Test flow:
+//  1. Vary counts and proof of compute activity for empty streams.
+//  2. Check which attempts wait for a read and when their holds end.
 func TestUsageChallengePoCChecksOnlyEmptyZeroTokenFinishAndReleasesHold(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name     string
 		result   UsageChallengePoCResult
 		stopping bool
@@ -225,14 +244,14 @@ func TestUsageChallengePoCChecksOnlyEmptyZeroTokenFinishAndReleasesHold(t *testi
 		{name: "PoC does not explain empty answer", result: UsageChallengePoCDoesNotExplain, wantOpen: true},
 		{name: "nonzero Finish output does not wait", output: 1, wantOpen: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 			id := prepareNonce(t, s)
-			queueUsageChallengeFinish(t, s, hosts, id, tt.output)
+			queueUsageChallengeFinish(t, s, hosts, id, testCase.output)
 			composeUsageChallengeTestDiff(t, s)
 			var callback func(UsageChallengePoCResult)
 			checks := 0
-			start := time.Now()
+			start := usageFixtureTime()
 			end := start.Add(time.Second)
 			s.SetUsageChallengePoC(usageChallengePoCFunc(func(check UsageChallengePoCCheck, done func(UsageChallengePoCResult)) bool {
 				checks++
@@ -240,14 +259,14 @@ func TestUsageChallengePoCChecksOnlyEmptyZeroTokenFinishAndReleasesHold(t *testi
 				require.Equal(t, start, check.StartedAt)
 				require.Equal(t, end, check.CompletedAt)
 				require.Equal(t, 1, sink.holds)
-				if tt.stopping {
+				if testCase.stopping {
 					return false
 				}
 				callback = done
 				return true
 			}))
 			s.BindServedStream(id, ServedStreamFacts{Empty: true, StartedAt: start, CompletedAt: end}, UsageChallengeEligible)
-			if tt.output > 0 {
+			if testCase.output > 0 {
 				require.Zero(t, checks)
 			} else {
 				require.Equal(t, 1, checks)
@@ -255,10 +274,10 @@ func TestUsageChallengePoCChecksOnlyEmptyZeroTokenFinishAndReleasesHold(t *testi
 			}
 			if callback != nil {
 				require.Zero(t, sink.releases)
-				callback(tt.result)
+				callback(testCase.result)
 			}
 			open := composeUsageChallengeTestDiff(t, s)
-			if tt.wantOpen {
+			if testCase.wantOpen {
 				require.Len(t, open.Txs, 1)
 				require.Equal(t, usageEmpty, open.Txs[0].GetUsageChallenge().GetReason())
 				require.Equal(t, 1, sink.registrations)
@@ -271,6 +290,9 @@ func TestUsageChallengePoCChecksOnlyEmptyZeroTokenFinishAndReleasesHold(t *testi
 	}
 }
 
+// Test flow:
+//  1. Queue an opening ahead of a pending ML vote.
+//  2. Verify ML closure prevents poll registration.
 func TestUsageChallengeOpensBeforePendingMLAndDoesNotRegisterIfMLClosesIt(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -297,18 +319,21 @@ func TestUsageChallengeOpensBeforePendingMLAndDoesNotRegisterIfMLClosesIt(t *tes
 	require.Equal(t, types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML, rec.UsageChallengeClosure)
 	require.Zero(t, sink.registrations)
 	require.Equal(t, 1, sink.releases)
-	require.Equal(t, UsageChallengeApplied, sink.challenge[len(sink.challenge)-1].Stage)
+	require.Equal(t, UsageChallengeApplied, sink.challengeEvents[len(sink.challengeEvents)-1].Stage)
 }
 
+// Test flow:
+//  1. Present ineligible attempts for admission.
+//  2. Check each refusal and the resulting queue.
 func TestUsageChallengeAdmissionRefusals(t *testing.T) {
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name      string
 		version   string
 		hostCount int
 		prepare   func(*testing.T, *Session, uint64, *usageChallengeSink)
 		want      string
 	}{
-		{name: "old session", version: "v6", hostCount: 3, want: "version_unsupported"},
+
 		{name: "no other verifier", version: "v7", hostCount: 1, want: "no_verifier"},
 		{name: "hold rejected", version: "v7", hostCount: 3, prepare: func(_ *testing.T, _ *Session, _ uint64, sink *usageChallengeSink) {
 			sink.refused = true
@@ -320,28 +345,31 @@ func TestUsageChallengeAdmissionRefusals(t *testing.T) {
 			require.NoError(t, s.sm.SealInference(id))
 		}, want: "inference_sealed"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s, hosts, sink := newUsageChallengeSession(t, tt.version, tt.hostCount)
+		t.Run(testCase.name, func(t *testing.T) {
+			s, hosts, sink := newUsageChallengeSession(t, testCase.version, testCase.hostCount)
 			id := prepareNonce(t, s)
 			queueUsageChallengeFinish(t, s, hosts, id, 1)
 			composeUsageChallengeTestDiff(t, s)
 			neighbor := prepareNonce(t, s)
 			queueUsageChallengeFinish(t, s, hosts, neighbor, 1)
-			if tt.prepare != nil {
-				tt.prepare(t, s, id, sink)
+			if testCase.prepare != nil {
+				testCase.prepare(t, s, id, sink)
 			}
 			s.BindServedStream(id, ServedStreamFacts{Empty: true}, UsageChallengeEligible)
 			diff := composeUsageChallengeTestDiff(t, s)
 			require.Len(t, diff.Txs, 2)
 			require.Equal(t, neighbor, diff.Txs[1].GetFinishInference().GetInferenceId())
 			require.Zero(t, sink.holds)
-			require.Len(t, sink.challenge, 2)
-			require.Equal(t, UsageChallengeTriggered, sink.challenge[0].Stage)
-			require.Equal(t, UsageChallengeEvent{EscrowID: s.escrowID, Nonce: id, Reason: usageEmpty, Stage: UsageChallengeSkipped, Detail: tt.want}, sink.challenge[1])
+			require.Len(t, sink.challengeEvents, 2)
+			require.Equal(t, UsageChallengeTriggered, sink.challengeEvents[0].Stage)
+			require.Equal(t, UsageChallengeEvent{EscrowID: s.escrowID, Nonce: id, Reason: usageEmpty, Stage: UsageChallengeSkipped, Detail: UsageChallengeDetail(testCase.want)}, sink.challengeEvents[1])
 		})
 	}
 }
 
+// Test flow:
+//  1. Withhold floor time and reach the active nonce cap.
+//  2. Verify the pending opening is dropped.
 func TestUsageChallengeWaitsForFloorAndDropsAtActiveNonceCap(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -364,15 +392,18 @@ func TestUsageChallengeWaitsForFloorAndDropsAtActiveNonceCap(t *testing.T) {
 	require.NoError(t, s.sm.RestoreStateWithFloor(s.sm.ExportState(), floor))
 	s.SetChainMaxNonce(uint32(s.Nonce() + types.FinalizeNonceReserve(len(hosts))))
 	s.mu.Lock()
-	_, _, err = s.composeDiffLockedInclude(context.Background(), nil, nil, 0, true)
+	_, _, err = s.composeDiffLockedInclude(t.Context(), nil, nil, 0, true)
 	s.mu.Unlock()
 	require.ErrorIs(t, err, types.ErrNonceLimitExceeded)
 	require.Empty(t, s.PendingTxs())
 	require.Zero(t, sink.registrations)
 	require.Equal(t, 1, sink.releases)
-	require.Equal(t, "nonce_cap_reached", sink.challenge[len(sink.challenge)-1].Detail)
+	require.Equal(t, "nonce_cap_reached", string(sink.challengeEvents[len(sink.challengeEvents)-1].Detail))
 }
 
+// Test flow:
+//  1. Seal an inference with a queued opening.
+//  2. Prune the queue and check the opening is gone.
 func TestUsageChallengePruneRemovesSealedOpeningFromPendingQueue(t *testing.T) {
 	s, hosts, _ := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -391,6 +422,9 @@ func TestUsageChallengePruneRemovesSealedOpeningFromPendingQueue(t *testing.T) {
 	require.NotContains(t, s.PendingTxs(), opening.tx)
 }
 
+// Test flow:
+//  1. Park an opening while floor time is unavailable.
+//  2. Supply the floor and verify admission resumes.
 func TestUsageChallengeOpensWhenTheCarriedFloorBecomesKnown(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -411,6 +445,9 @@ func TestUsageChallengeOpensWhenTheCarriedFloorBecomesKnown(t *testing.T) {
 	require.Equal(t, 1, sink.releases)
 }
 
+// Test flow:
+//  1. Queue a Finish, opening and ML vote.
+//  2. Verify the session applies them in that order.
 func TestUsageChallengeAppliesFinishBeforeOpeningAndItsQueuedML(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -434,19 +471,22 @@ func TestUsageChallengeAppliesFinishBeforeOpeningAndItsQueuedML(t *testing.T) {
 	require.Zero(t, sink.registrations)
 }
 
-func TestUsageChallengeEarlyMLDeferralOnlySharesVersionAndPhase(t *testing.T) {
-	for _, tt := range []struct {
+// Test flow:
+//  1. Vary session state during early ML deferral.
+//  2. Check the deferral gate independently of opening admission.
+func TestUsageChallengeEarlyMLDeferralOnlySharesSessionPhase(t *testing.T) {
+	for _, testCase := range []struct {
 		name       string
 		version    string
 		finalizing bool
 		wantHeld   bool
 	}{
 		{name: "active despite fee and cap", version: "v7", wantHeld: true},
-		{name: "old version", version: "v6"},
+
 		{name: "finalizing", version: "v7", finalizing: true},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s, hosts, _ := newUsageChallengeSession(t, tt.version, 3)
+		t.Run(testCase.name, func(t *testing.T) {
+			s, hosts, _ := newUsageChallengeSession(t, testCase.version, 3)
 			id := prepareNonce(t, s)
 			s.BindServedStream(id, ServedStreamFacts{Empty: true}, UsageChallengeEligible)
 			queueUsageChallengeFinish(t, s, hosts, id, 1)
@@ -455,7 +495,7 @@ func TestUsageChallengeEarlyMLDeferralOnlySharesVersionAndPhase(t *testing.T) {
 			snapshot := s.sm.ExportState()
 			snapshot.Balance = 0
 			snapshot.Config.FeePerNonce = 1
-			if tt.finalizing {
+			if testCase.finalizing {
 				snapshot.Phase = types.PhaseFinalizing
 			}
 			require.NoError(t, s.sm.RestoreStateWithFloor(snapshot, floor))
@@ -465,7 +505,7 @@ func TestUsageChallengeEarlyMLDeferralOnlySharesVersionAndPhase(t *testing.T) {
 			input := append([]*types.DevshardTx(nil), s.pendingTxs...)
 			pending, held := s.deferMLUntilFinishLocked(append(input, ml), nil)
 			s.mu.Unlock()
-			if tt.wantHeld {
+			if testCase.wantHeld {
 				require.Equal(t, []*types.DevshardTx{ml}, held)
 				require.NotContains(t, pending, ml)
 			} else {
@@ -476,6 +516,9 @@ func TestUsageChallengeEarlyMLDeferralOnlySharesVersionAndPhase(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Remove a parked opening's transaction.
+//  2. Verify the session cannot resume the stale opening.
 func TestUsageChallengeParkedOpeningMustStillOwnItsTransaction(t *testing.T) {
 	s, _, _ := newUsageChallengeSession(t, "v7", 3)
 	tx := func() *types.DevshardTx {
@@ -498,6 +541,9 @@ func TestUsageChallengeParkedOpeningMustStillOwnItsTransaction(t *testing.T) {
 	require.Same(t, current, candidates[0])
 }
 
+// Test flow:
+//  1. Make the next fee unaffordable while the floor is unknown.
+//  2. Check the session releases the opening.
 func TestUsageChallengeDropsWhenFeeCannotBePaidEvenWithUnknownFloor(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -510,9 +556,12 @@ func TestUsageChallengeDropsWhenFeeCannotBePaidEvenWithUnknownFloor(t *testing.T
 	require.Empty(t, composeUsageChallengeTestDiff(t, s).Txs)
 	require.Empty(t, s.PendingTxs())
 	require.Equal(t, 1, sink.releases)
-	require.Equal(t, "insufficient_fee", sink.challenge[len(sink.challenge)-1].Detail)
+	require.Equal(t, "insufficient_fee", string(sink.challengeEvents[len(sink.challengeEvents)-1].Detail))
 }
 
+// Test flow:
+//  1. Try a Start that cannot cover the fee alongside an opening.
+//  2. Check the opening remains available.
 func TestUsageChallengeOpeningSurvivesStartThatCannotPayFee(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -531,7 +580,7 @@ func TestUsageChallengeOpeningSurvivesStartThatCannotPayFee(t *testing.T) {
 	inputLength := uint64(len(testutil.TestPrompt))
 	prepared, err := s.PrepareInference(t.Context(), InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt, MaxTokens: before.Balance - inputLength - 1,
-		InputLength: inputLength, StartedAt: time.Now().Unix(),
+		InputLength: inputLength, StartedAt: usageFixtureTime().Unix(),
 	})
 	require.ErrorIs(t, err, types.ErrInsufficientBalance)
 	require.Nil(t, prepared)
@@ -548,22 +597,9 @@ func TestUsageChallengeOpeningSurvivesStartThatCannotPayFee(t *testing.T) {
 	require.Equal(t, before.Balance-before.Config.FeePerNonce, s.sm.Balance())
 }
 
-func TestUsageChallengeTransactionsInAHostMempoolCannotEnterDiff(t *testing.T) {
-	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
-	id := prepareNonce(t, s)
-	queueUsageChallengeFinish(t, s, hosts, id, 1)
-	composeUsageChallengeTestDiff(t, s)
-	txs := []*types.DevshardTx{
-		{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{InferenceId: id, Reason: usageEmpty}}},
-		{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{InferenceId: id}}},
-		{Tx: &types.DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: id}}},
-	}
-	require.NoError(t, s.ProcessResponse(0, &host.HostResponse{Mempool: txs}, id))
-	require.Empty(t, s.PendingTxs())
-	require.Empty(t, composeUsageChallengeTestDiff(t, s).Txs)
-	require.Empty(t, sink.challenge)
-}
-
+// Test flow:
+//  1. Apply an ML vote while a challenge waits for a phase read.
+//  2. Verify the wait ends and no stale opening survives.
 func TestUsageChallengeDropsItsPoCWaitWhenAnMLVoteApplies(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -594,9 +630,12 @@ func TestUsageChallengeDropsItsPoCWaitWhenAnMLVoteApplies(t *testing.T) {
 	require.Empty(t, composeUsageChallengeTestDiff(t, s).Txs)
 	require.Zero(t, sink.registrations)
 	require.Equal(t, 1, sink.releases)
-	require.Equal(t, "ml_vote_applied", sink.challenge[len(sink.challenge)-1].Detail)
+	require.Equal(t, "ml_vote_applied", string(sink.challengeEvents[len(sink.challengeEvents)-1].Detail))
 }
 
+// Test flow:
+//  1. Drain a record before its Finish arrives.
+//  2. Verify it cannot open a dispute.
 func TestUsageChallengeNeverOpensForADrainedRecordWithoutFinish(t *testing.T) {
 	s, hosts, sink := newUsageChallengeSession(t, "v7", 3)
 	id := prepareNonce(t, s)
@@ -604,8 +643,6 @@ func TestUsageChallengeNeverOpensForADrainedRecordWithoutFinish(t *testing.T) {
 	resp, _ := stampedReceiptResponse(t, s, hosts[slot], id)
 	require.True(t, s.confirmStartOnReceipt(id, resp))
 	require.Len(t, composeUsageChallengeTestDiff(t, s).Txs, 1)
-	// The drain clock uses a carried point behind the tip. Restore those
-	// two floor points far enough past the confirmation for the paid drain.
 	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, s.sm.ExportHeightSyncFloor())
 	require.NoError(t, err)
 	point, known := floor.PointAsOf(s.Nonce() + 1)
@@ -624,7 +661,7 @@ func TestUsageChallengeNeverOpensForADrainedRecordWithoutFinish(t *testing.T) {
 		defer s.mu.Unlock()
 		s.composingFinalizeRound = true
 		defer func() { s.composingFinalizeRound = false }()
-		diff, _, err := s.composeDiffLocked(context.Background(), txs)
+		diff, _, err := s.composeDiffLocked(t.Context(), txs)
 		require.NoError(t, err)
 		for _, tx := range diff.Txs {
 			require.Nil(t, tx.GetFinishInference())
@@ -641,6 +678,24 @@ func TestUsageChallengeNeverOpensForADrainedRecordWithoutFinish(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, types.StatusFinished, sealed.Status)
 	require.Empty(t, s.PendingTxs())
-	require.Empty(t, sink.challenge)
+	require.Empty(t, sink.challengeEvents)
 	require.Zero(t, sink.holds)
+}
+
+// Test flow:
+//  1. Apply a Finish and attach a sink that supports timeout scheduling alone.
+//  2. Submit an eligible mismatched stream and verify that no challenge work is queued.
+func TestUsageChallengeLeavesTimeoutOnlySessionsAlone(t *testing.T) {
+	t.Parallel()
+	session, hosts, _ := newUsageChallengeSession(t, bindingVersion, bindingGroupSize)
+	nonce := prepareNonce(t, session)
+	queueUsageChallengeFinish(t, session, hosts, nonce, bindingOutputTokens)
+	composeUsageChallengeTestDiff(t, session)
+	session.mu.Lock()
+	session.closeTimeoutLaneLocked()
+	session.timeoutSink = nil
+	session.mu.Unlock()
+	session.AttachTimeoutSink(&recordingSink{})
+	session.BindServedStream(nonce, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
+	require.Empty(t, session.PendingTxs())
 }

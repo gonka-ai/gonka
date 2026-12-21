@@ -81,12 +81,17 @@ func TestEscrowStateProtoRoundTrip(t *testing.T) {
 	require.Equal(t, state.HeightSyncTurnReason, roundTrip.HeightSyncTurnReason)
 }
 
+// Test flow:
+//  1. Encode and decode a record with challenge metadata.
+//  2. Compare the restored challenge fields.
 func TestUsageChallengeSnapshotCodec(t *testing.T) {
+	const openingNonce = 5
 	rec := &InferenceRecord{
 		Status:                          StatusFinished,
 		UsageChallenged:                 true,
 		UsageChallengeReason:            UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
 		UsageChallengeOpenedAtMs:        1000,
+		UsageChallengeOpenedAtNonce:     openingNonce,
 		UsageChallengeQueue:             []string{"host-b", "host-a"},
 		UsageChallengeGroupAdmittedAtMs: 3000,
 		UsageChallengeClosure:           UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED,

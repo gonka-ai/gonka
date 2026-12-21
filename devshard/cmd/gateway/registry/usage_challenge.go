@@ -9,6 +9,18 @@ import (
 	"devshard/user"
 )
 
+const noAssignedWindow int64 = 0
+
+type usageChallengePolling struct {
+	lane             *timeoutLane
+	escrowID         string
+	nonce            uint64
+	reason           types.UsageChallengeReason
+	rounds           int
+	assignedEndMs    int64
+	assignedFailures int
+}
+
 func pruneUsageChallengePolls(session EscrowSession) {
 	if live := session.UserSession(); live != nil {
 		live.PruneUsageChallengePolls()
@@ -17,7 +29,7 @@ func pruneUsageChallengePolls(session EscrowSession) {
 
 func (l *timeoutLane) RegisterUsageChallenge(escrowID string, nonce uint64, reason types.UsageChallengeReason, markMs int64, release func()) bool {
 	poll := usageChallengePolling{lane: l, escrowID: escrowID, nonce: nonce, reason: reason}
-	action := poll.action(markMs)
+	action := poll.buildAction(markMs)
 	if release != nil {
 		action.Tried = func() {
 			defer release()
@@ -31,17 +43,7 @@ func (l *timeoutLane) CancelUsageChallenge(escrowID string, nonce uint64, detail
 	l.schedule.CancelWithDetail(escrowID, nonce, timeouts.UsageChallenge, detail)
 }
 
-type usageChallengePolling struct {
-	lane             *timeoutLane
-	escrowID         string
-	nonce            uint64
-	reason           types.UsageChallengeReason
-	rounds           int
-	assignedEndMs    int64
-	assignedFailures int
-}
-
-func (p *usageChallengePolling) action(markMs int64) timeouts.Action {
+func (p *usageChallengePolling) buildAction(markMs int64) timeouts.Action {
 	return timeouts.Action{
 		EscrowID:    p.escrowID,
 		Nonce:       p.nonce,
@@ -52,14 +54,12 @@ func (p *usageChallengePolling) action(markMs int64) timeouts.Action {
 		Finished: func(detail string) {
 			p.lane.ReportUsageChallenge(user.UsageChallengeEvent{
 				EscrowID: p.escrowID, Nonce: p.nonce, Reason: p.reason,
-				Stage: user.UsageChallengeFinished, Detail: detail,
+				Stage: user.UsageChallengeFinished, Detail: user.UsageChallengeDetail(detail),
 			})
 		},
 	}
 }
 
-// settlesTemporarily reports a session rehydrated for one settlement. Its
-// checks run only inside that settlement's sweep.
 func (r *Registry) settlesTemporarily(escrowID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -83,7 +83,7 @@ func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 		return p.stopped(blocked)
 	}
 	if !step.Due() {
-		next := p.action(step.MarkMs)
+		next := p.buildAction(step.MarkMs)
 		return timeouts.Result{Outcome: timeouts.Wait, Next: &next}
 	}
 
@@ -101,12 +101,11 @@ func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 
 	switch result.Outcome {
 	case user.UsageChallengePollNext:
-		p.assignedEndMs = 0
-		next := p.action(result.NextMarkMs)
+		p.assignedEndMs = noAssignedWindow
+		next := p.buildAction(result.NextMarkMs)
 		return timeouts.Result{Applied: result.Applied, Next: &next}
 	case user.UsageChallengePollRepeat:
 		if !step.Group {
-			// The floor can cross another window while a retry waits on the wall clock.
 			if p.assignedEndMs != result.NextMarkMs {
 				p.assignedEndMs = result.NextMarkMs
 				p.assignedFailures = 0
@@ -115,7 +114,7 @@ func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 			retryAt := startedAt.Add(executionRetryDelay(p.assignedFailures))
 			endAt := startedAt.Add(state.UsageChallengeWindowRemaining(result.NextMarkMs, result.AttemptFloorMs))
 			if p.assignedFailures >= voteRoundLimit || !retryAt.Before(endAt) || !registry.voteNow().Before(endAt) {
-				next := p.action(result.NextMarkMs)
+				next := p.buildAction(result.NextMarkMs)
 				return timeouts.Result{Applied: result.Applied, Next: &next}
 			}
 			return timeouts.Result{Outcome: timeouts.Retry, Applied: result.Applied, RetryAt: retryAt}
@@ -123,7 +122,7 @@ func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 		p.rounds++
 		if p.rounds == voteRoundLimit {
 			live.ForgetUsageChallengePoll(p.nonce, user.UsageChallengeDetailNoSignedVotes)
-			return timeouts.Result{Applied: result.Applied, Detail: user.UsageChallengeDetailNoSignedVotes}
+			return timeouts.Result{Applied: result.Applied, Detail: string(user.UsageChallengeDetailNoSignedVotes)}
 		}
 		return timeouts.Result{Outcome: timeouts.Retry, Applied: result.Applied, RetryAt: startedAt.Add(executionRetryDelay(p.rounds))}
 	default:
@@ -133,7 +132,7 @@ func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 
 func (p *usageChallengePolling) stopped(result user.UsageChallengePollResult) timeouts.Result {
 	if result.Outcome != user.UsageChallengePollWait {
-		return timeouts.Result{Applied: result.Applied, Detail: result.Detail}
+		return timeouts.Result{Applied: result.Applied, Detail: string(result.Detail)}
 	}
 	wait := waitAgain(p.lane.registry.voteNow(), p.lane.registry.retryEvery())
 	wait.Applied = result.Applied

@@ -22,7 +22,14 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 	}
 
 	inferences := make(map[uint64]*InferenceRecordProto, len(state.Inferences))
+	var openings map[uint64]uint64
 	for id, rec := range state.Inferences {
+		if rec != nil && rec.UsageChallengeOpenedAtNonce != 0 {
+			if openings == nil {
+				openings = make(map[uint64]uint64)
+			}
+			openings[id] = rec.UsageChallengeOpenedAtNonce
+		}
 		inferences[id] = inferenceRecordToProto(id, rec)
 	}
 
@@ -74,6 +81,8 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 		HostStats:                     hostStats,
 		WarmKeys:                      warmKeys,
 		LatestNonce:                   state.LatestNonce,
+		LastDiffRoot:                  slices.Clone(state.LastDiffRoot),
+		UsageChallengeOpeningNonces:   openings,
 		SealedAcc:                     append([]byte(nil), state.SealedAcc...),
 		HeightSyncForcedStart:         state.HeightSyncForcedStart,
 		HeightSyncForcedEnd:           state.HeightSyncForcedEnd,
@@ -105,6 +114,7 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 	inferences := make(map[uint64]*InferenceRecord, len(msg.Inferences))
 	for id, rec := range msg.Inferences {
 		inferences[id] = inferenceRecordFromProto(rec)
+		inferences[id].UsageChallengeOpenedAtNonce = msg.UsageChallengeOpeningNonces[id]
 	}
 
 	hostStats := make(map[uint32]*HostStats, len(msg.HostStats))
@@ -162,6 +172,7 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 		HostStats:                     hostStats,
 		WarmKeys:                      warmKeys,
 		LatestNonce:                   msg.LatestNonce,
+		LastDiffRoot:                  slices.Clone(msg.LastDiffRoot),
 		SealedAcc:                     append([]byte(nil), msg.SealedAcc...),
 		HeightSyncForcedStart:         msg.GetHeightSyncForcedStart(),
 		HeightSyncForcedEnd:           msg.GetHeightSyncForcedEnd(),
@@ -203,15 +214,6 @@ func inferenceRecordToProto(id uint64, rec *InferenceRecord) *InferenceRecordPro
 	if rec == nil {
 		return &InferenceRecordProto{InferenceId: id}
 	}
-	var yields []*UsageChallengeYieldProto
-	for _, yield := range rec.UsageChallengeYields {
-		yields = append(yields, &UsageChallengeYieldProto{
-			Address:     yield.Address,
-			RpcCode:     yield.RPCCode,
-			Reason:      yield.Reason,
-			FloorTimeMs: yield.FloorTimeMs,
-		})
-	}
 	return &InferenceRecordProto{
 		InferenceId:          id,
 		Status:               uint32(rec.Status),
@@ -242,7 +244,7 @@ func inferenceRecordToProto(id uint64, rec *InferenceRecord) *InferenceRecordPro
 		UsageChallengeReason:            rec.UsageChallengeReason,
 		UsageChallengeOpenedAtMs:        rec.UsageChallengeOpenedAtMs,
 		UsageChallengeQueue:             slices.Clone(rec.UsageChallengeQueue),
-		UsageChallengeYields:            yields,
+		UsageChallengeYields:            UsageChallengeYieldsToProto(rec.UsageChallengeYields),
 		UsageChallengeGroupAdmittedAtMs: rec.UsageChallengeGroupAdmittedAtMs,
 		UsageChallengeClosure:           rec.UsageChallengeClosure,
 	}
@@ -251,15 +253,6 @@ func inferenceRecordToProto(id uint64, rec *InferenceRecord) *InferenceRecordPro
 func inferenceRecordFromProto(msg *InferenceRecordProto) *InferenceRecord {
 	if msg == nil {
 		return &InferenceRecord{}
-	}
-	var yields []UsageChallengeYield
-	for _, yield := range msg.UsageChallengeYields {
-		yields = append(yields, UsageChallengeYield{
-			Address:     yield.GetAddress(),
-			RPCCode:     yield.GetRpcCode(),
-			Reason:      yield.GetReason(),
-			FloorTimeMs: yield.GetFloorTimeMs(),
-		})
 	}
 	return &InferenceRecord{
 		Status:               InferenceStatus(msg.Status),
@@ -290,7 +283,7 @@ func inferenceRecordFromProto(msg *InferenceRecordProto) *InferenceRecord {
 		UsageChallengeReason:            msg.UsageChallengeReason,
 		UsageChallengeOpenedAtMs:        msg.UsageChallengeOpenedAtMs,
 		UsageChallengeQueue:             slices.Clone(msg.UsageChallengeQueue),
-		UsageChallengeYields:            yields,
+		UsageChallengeYields:            UsageChallengeYieldsFromProto(msg.UsageChallengeYields),
 		UsageChallengeGroupAdmittedAtMs: msg.UsageChallengeGroupAdmittedAtMs,
 		UsageChallengeClosure:           msg.UsageChallengeClosure,
 	}
@@ -316,4 +309,32 @@ func cloneUint64Map(src map[uint64]uint64) map[uint64]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+// UsageChallengeYieldsToProto converts the ordered yields shared by snapshots and commitments.
+func UsageChallengeYieldsToProto(values []UsageChallengeYield) []*UsageChallengeYieldProto {
+	var yields []*UsageChallengeYieldProto
+	for _, yield := range values {
+		yields = append(yields, &UsageChallengeYieldProto{
+			Address:     yield.Address,
+			RpcCode:     yield.RPCCode,
+			Reason:      yield.Reason,
+			FloorTimeMs: yield.FloorTimeMs,
+		})
+	}
+	return yields
+}
+
+// UsageChallengeYieldsFromProto converts the ordered yields shared by snapshots and commitments.
+func UsageChallengeYieldsFromProto(values []*UsageChallengeYieldProto) []UsageChallengeYield {
+	var yields []UsageChallengeYield
+	for _, yield := range values {
+		yields = append(yields, UsageChallengeYield{
+			Address:     yield.GetAddress(),
+			RPCCode:     yield.GetRpcCode(),
+			Reason:      yield.GetReason(),
+			FloorTimeMs: yield.GetFloorTimeMs(),
+		})
+	}
+	return yields
 }

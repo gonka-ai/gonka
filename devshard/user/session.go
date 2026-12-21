@@ -351,12 +351,7 @@ type Session struct {
 	appliedFinishHashes    map[uint64]waitingAppliedFinish
 	servedBindingsPrunedAt time.Time
 	servedBindingHandler   ServedBindingHandler
-	usageChallengePoC      UsageChallengePoC
-	usageChallengeOpenings map[uint64]*usageChallengeOpening
-	usageChallengePolls    map[uint64]*usageChallengePoll
-	usageChallengeRuns     sync.WaitGroup
-
-	usageChallengeInvalidated func(string, uint64)
+	usageChallengeSession
 
 	// pinnedFinishIDs holds inference IDs whose pending Finish and ErrorMiss
 	// must not be drained by a concurrent composeDiffLocked (heartbeat,
@@ -766,25 +761,35 @@ func WithTimeoutSink(sink TimeoutSink) SessionOption {
 	return func(s *Session) { s.timeoutSink = sink }
 }
 
+const (
+	historyPriority = iota - 1
+	confirmationPriority
+	finishPriority
+	challengePriority
+	validationPriority
+	validationVotePriority
+	defaultPriority
+)
+
 // txPriority returns a sort key for pending tx ordering.
 // The state machine requires ConfirmStart before FinishInference before Validation.
 func txPriority(tx *types.DevshardTx) int {
 	if tx.GetUsageChallengeVotes().GetClosedByMl() {
-		return -1
+		return historyPriority
 	}
 	switch tx.GetTx().(type) {
 	case *types.DevshardTx_ConfirmStart:
-		return 0
+		return confirmationPriority
 	case *types.DevshardTx_FinishInference:
-		return 1
+		return finishPriority
 	case *types.DevshardTx_UsageChallenge:
-		return 2
+		return challengePriority
 	case *types.DevshardTx_Validation:
-		return 3
+		return validationPriority
 	case *types.DevshardTx_ValidationVote:
-		return 4
+		return validationVotePriority
 	default:
-		return 5
+		return defaultPriority
 	}
 }
 
@@ -1647,7 +1652,7 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	s.noteTimeoutDiffLocked(vd.Applied)
 	s.noteUsageChallengeDiffLocked(diff, vd.UsageChallengeInvalidations())
 	s.pruneUsageChallengesLocked()
-	if len(s.usageChallengeOpenings) != 0 {
+	if len(s.usageChallengeOpenings) != 0 || s.usageChallengeHistoryPendingLocked() {
 		s.armQuietSettleLocked()
 	}
 	return diff, hostIdx, nil
@@ -2434,7 +2439,7 @@ func (s *Session) acceptConfirmStartLocked(hostIdx int, resp *host.HostResponse,
 	if rec.Status != types.StatusPending {
 		logging.Debug("dropped confirm for an inference already started", "subsystem", "session",
 			"escrow", s.escrowID, "nonce", msg.InferenceId, "source", source, "status", rec.Status)
-		return rec.Status == types.StatusStarted && s.sm.VerifyExecutorReceipt(msg) == nil
+		return (rec.Status == types.StatusStarted || rec.Status == types.StatusFinished) && s.sm.VerifyExecutorReceipt(msg) == nil
 	}
 	// The receipt callback queues a confirm; the final response and the host's
 	// mempool carry the same one again. An identical copy is dropped by the

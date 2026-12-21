@@ -317,7 +317,7 @@ func executorFaultVerdict(ctx context.Context, phase *chain.Phase, req devshardp
 		return nil
 	}
 	reason, _ := classifyExecutorPayloadFailure(phase, epochID, err)
-	if reason == "" {
+	if reason == noExecutorPayloadFault {
 		return nil
 	}
 
@@ -346,11 +346,6 @@ func executorFaultVerdict(ctx context.Context, phase *chain.Phase, req devshardp
 }
 
 func classifyExecutorPayloadFailure(phase *chain.Phase, epochID uint64, err error) (reason observability.Reason, expired bool) {
-	// phase follows LatestEpoch (moves at poc_start), the escrow epoch follows
-	// EffectiveEpoch (moves at set_new_validators), so escrows of epoch E keep
-	// serving at phase E+1 through the PoC window. The executor stores under
-	// its phase and the payload handler also looks up epochID+1, so at phase
-	// E+1 a 404 is never an honest prune.
 	inWindow := true
 	if phase != nil {
 		inWindow = phase.EpochID() <= epochID+1
@@ -358,7 +353,7 @@ func classifyExecutorPayloadFailure(phase *chain.Phase, epochID uint64, err erro
 	switch {
 	case errors.Is(err, commonvalidation.ErrPayloadGone):
 		if !inWindow {
-			return "", true
+			return noExecutorPayloadFault, true
 		}
 		return observability.ReasonPayloadNotFound, false
 	case errors.Is(err, commonvalidation.ErrPayloadTooLarge):
@@ -369,7 +364,7 @@ func classifyExecutorPayloadFailure(phase *chain.Phase, epochID uint64, err erro
 		}
 		return observability.ReasonPayloadFetchErr, false
 	default:
-		return "", false
+		return noExecutorPayloadFault, false
 	}
 }
 

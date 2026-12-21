@@ -47,6 +47,7 @@ type SettleTxView struct {
 	Signatures                  []SettleSignatureView `json:"signatures"`
 }
 
+// SettleSignatureView pairs a slot with its hex-encoded settlement signature.
 type SettleSignatureView struct {
 	SlotID    uint32 `json:"slot_id"`
 	Signature string `json:"signature"`

@@ -427,11 +427,7 @@ func (h *Host) Start() {
 	})
 }
 
-// Close cancels in-flight Validate and waits for workers to unwind. Cancel
-// aborts ML immediately; the wait is only so Release can DELETE the pending
-// lease while storage is still open. It is safe to call multiple times and
-// safe to call on hosts that were never started. Usage challenge checks stop
-// the same way.
+// Close cancels validation and usage checks and waits for workers to release pending leases while storage is open, including on repeated calls or before startup.
 func (h *Host) Close() {
 	h.validationCloseOnce.Do(func() {
 		h.usageChecks.stop()
@@ -934,7 +930,7 @@ func (h *Host) currentAvailability() devshard.AvailabilityStatus {
 
 // checkDiffNonceLimitLocked enforces chain max_nonce before applying a new diff.
 // Caller must hold h.mu.
-func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
+func (h *Host) checkDiffNonceLimitLocked(diff types.Diff, checkPhase bool) error {
 	currentNonce := h.sm.LatestNonce()
 	if diff.Nonce <= currentNonce {
 		return nil
@@ -947,7 +943,7 @@ func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
 	if diff.Nonce > max {
 		return fmt.Errorf("%w: nonce %d exceeds chain maximum %d", types.ErrNonceLimitExceeded, diff.Nonce, maxNonce)
 	}
-	if h.sm.Phase() != types.PhaseActive {
+	if !checkPhase || h.sm.Phase() != types.PhaseActive {
 		return nil
 	}
 	if !types.DiffHasActiveCompletionWork(diff) {

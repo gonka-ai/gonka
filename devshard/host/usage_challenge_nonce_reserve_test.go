@@ -10,9 +10,12 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Submit an opening, vote, batch or ML history at the last active nonce and reach state validation.
+//  2. Retry in the finalization reserve and verify rejection without advancing the nonce.
 func TestHostUsageChallengeTransactionsRespectActiveNonceReserve(t *testing.T) {
 	const maxNonce, activeCap = 8, 4
-	for _, tt := range []struct {
+	for _, testCase := range []struct {
 		name string
 		tx   *types.DevshardTx
 	}{
@@ -22,11 +25,14 @@ func TestHostUsageChallengeTransactionsRespectActiveNonceReserve(t *testing.T) {
 		{"individual vote", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{
 			UsageChallengeVote: &types.MsgUsageChallengeVote{InferenceId: 1},
 		}}},
+		{"ML history", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVotes{
+			UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: 1, ClosedByMl: true},
+		}}},
 		{"batch", &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVotes{
 			UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: 1},
 		}}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			hosts := []*signing.Secp256k1Signer{
 				testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t),
 			}
@@ -41,11 +47,9 @@ func TestHostUsageChallengeTransactionsRespectActiveNonceReserve(t *testing.T) {
 			for nonce := uint64(1); nonce < activeCap; nonce++ {
 				require.NoError(t, send(nonce))
 			}
-			// At the last active nonce, admission reaches the state machine.
-			require.ErrorIs(t, send(activeCap, tt.tx), types.ErrInferenceNotFound)
+			require.ErrorIs(t, send(activeCap, testCase.tx), types.ErrInferenceNotFound)
 			require.NoError(t, send(activeCap))
-			// The same transaction cannot consume a nonce reserved for finalization.
-			require.ErrorIs(t, send(activeCap+1, tt.tx), types.ErrNonceLimitExceeded)
+			require.ErrorIs(t, send(activeCap+1, testCase.tx), types.ErrNonceLimitExceeded)
 			require.EqualValues(t, activeCap, h.SnapshotState().LatestNonce)
 		})
 	}

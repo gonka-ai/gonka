@@ -13,12 +13,13 @@ import (
 	"devshard/types"
 )
 
+// CheckUsageChallenge verifies the committed payload using the escrow epoch, including epoch zero. See devshard/docs/inference-lifecycle.md.
 func (v *Validator) CheckUsageChallenge(ctx context.Context, req devshardpkg.ValidateRequest) (devshardpkg.UsageChallengeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return devshardpkg.UsageChallengeResult{}, err
 	}
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
-	epochID := resolveValidationEpoch(v.phase, req.EpochID)
+	epochID := req.EpochID
 	_, response, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
 	if err != nil {
 		return v.usageChallengeFetchFailure(ctx, epochID, err)
@@ -77,7 +78,7 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 			Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED,
 		}, nil
 	}
-	if reason == "" {
+	if reason == noExecutorPayloadFault {
 		return devshardpkg.UsageChallengeResult{}, fmt.Errorf("fetch challenge payloads: %w", err)
 	}
 	switch {
@@ -91,7 +92,8 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 }
 
 func isLocalChallengeFetchFailure(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.ENETUNREACH)
+	return errors.Is(err, context.Canceled) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)
 }
 
 func (v *Validator) usageChallengePayloadFault(fault types.UsageChallengeFault) devshardpkg.UsageChallengeResult {
@@ -136,6 +138,7 @@ func choiceZeroHasPositions(choices []completionapi.Choice) bool {
 
 var _ devshardpkg.UsageChallengeEngine = (*Validator)(nil)
 
+// UsageChallengeEngine returns the CPU checker when the wrapped validator supports it.
 func (c *LeaseValidator) UsageChallengeEngine() devshardpkg.UsageChallengeEngine {
 	engine, _ := c.validator.(devshardpkg.UsageChallengeEngine)
 	return engine

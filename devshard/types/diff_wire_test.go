@@ -114,24 +114,35 @@ func TestDecodeLimitsScaled(t *testing.T) {
 }
 
 func TestTxEntryFieldsMatchProto(t *testing.T) {
+	const (
+		singleVote    = "devshard.v1.MsgUsageChallengeVote.vote"
+		batchFailures = "devshard.v1.MsgUsageChallengeVotes.rpc_failures"
+	)
 	tx := (&DevshardTx{}).ProtoReflect().Descriptor().Fields()
 	want := map[protowire.Number][]protowire.Number{}
+	repeated := 0
 	for i := 0; i < tx.Len(); i++ {
 		m := tx.Get(i).Message()
 		for j := 0; j < m.Fields().Len(); j++ {
 			f := m.Fields().Get(j)
+			if !f.IsList() && f.FullName() != singleVote {
+				require.Nil(t, f.Message(), "%s is a message the count does not enter", f.FullName())
+				continue
+			}
 			if f.IsList() {
 				want[tx.Get(i).Number()] = append(want[tx.Get(i).Number()], f.Number())
-				require.NotNil(t, f.Message(), "%s is a packed scalar list", f.FullName())
-			}
-			if nested := f.Message(); nested != nil {
-				entry := nested.Fields()
-				for k := 0; k < entry.Len(); k++ {
-					require.False(t, entry.Get(k).IsList() || entry.Get(k).Message() != nil,
-						"%s holds nested fields the count does not reach", entry.Get(k).FullName())
+				if f.FullName() != batchFailures {
+					repeated++
 				}
+			}
+			require.NotNil(t, f.Message(), "%s is a packed scalar list", f.FullName())
+			entry := f.Message().Fields()
+			for k := 0; k < entry.Len(); k++ {
+				require.False(t, entry.Get(k).IsList() || entry.Get(k).Message() != nil,
+					"%s holds nested fields the count does not reach", entry.Get(k).FullName())
 			}
 		}
 	}
+	require.Equal(t, len(want), repeated, "one repeated field per wrapped message apart from batch rpc_failures")
 	require.Equal(t, want, txEntryFields)
 }

@@ -10,12 +10,15 @@ import (
 	"devshard/types"
 )
 
+// Test flow:
+//  1. Resolve a challenge across snapshot restore and replay.
+//  2. Seal the record and compare the resulting commitments.
 func TestUsageChallengeResolutionAcrossSnapshotReplayAndSeal(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		voteCount int
-		ml        bool
-		want      types.InferenceStatus
+		name       string
+		voteCount  int
+		closedByML bool
+		want       types.InferenceStatus
 	}{
 		{"under threshold", 1, false, types.StatusFinished},
 		{"over threshold", 3, false, types.StatusInvalidated},
@@ -34,13 +37,13 @@ func TestUsageChallengeResolutionAcrossSnapshotReplayAndSeal(t *testing.T) {
 			}
 			snapshot := usageChallengeSnapshot(t, d.sm)
 			snapshotNonce := d.sm.LatestNonce()
-			if tt.ml {
+			if tt.closedByML {
 				d.applyStore(validationTx(t, d.hosts, "escrow-1", id, votes[0].VoterSlot, false))
 			} else {
 				d.applyStore(usageVoteTx(id, votes[0]))
 			}
 			require.Equal(t, uint64(storage.DiffPageMaxNonces), d.sm.LatestNonce())
-			d.applyStore(usageVotesTx(id, tt.ml, votes...))
+			d.applyStore(usageVotesTx(id, tt.closedByML, votes...))
 
 			replay := func(sm *StateMachine, from uint64, apply func(types.DiffRecord) ([]byte, error)) {
 				t.Helper()

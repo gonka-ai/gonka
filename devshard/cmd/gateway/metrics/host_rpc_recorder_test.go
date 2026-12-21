@@ -93,6 +93,9 @@ func TestTheHostRPCRecorderKeepsLabelsNonEmptyAndForgetsHostsThatLeft(t *testing
 	expectAbsent(t, telemetry, "devshard_gateway_rpc_requests_last_minute")
 }
 
+// Test flow:
+//  1. Add challenge verification to the host snapshot.
+//  2. Check its own request counter and the remaining unrecognized traffic.
 func TestTheHostRPCRecorderLabelsUsageChallengeVerification(t *testing.T) {
 	telemetry := New()
 	recorder := NewHostRPCRecorder(telemetry)

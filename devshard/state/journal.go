@@ -69,8 +69,7 @@ type journalScalars struct {
 	heightSyncFloor *heightsync.FloorIndex
 }
 
-// SealedAcc and lastDiffRoot are replaced as whole slices, so keeping their
-// slice headers is enough.
+// SealedAcc and lastDiffRoot are replaced as whole slices, so keeping their slice headers is enough.
 func (sm *StateMachine) readScalarsLocked() journalScalars {
 	st := sm.state
 	return journalScalars{

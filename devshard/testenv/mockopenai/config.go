@@ -14,6 +14,7 @@ import (
 	"devshard/testenv/replay"
 )
 
+// WideEmptyPromptTokens fits an unsigned token count but exceeds the signed range.
 const WideEmptyPromptTokens uint64 = 10_000_000_000_000_000_000
 
 // Config wires the mock OpenAI HTTP server.

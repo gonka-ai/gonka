@@ -42,14 +42,18 @@ func (c *usageChallengeChecks) stop() {
 	}
 }
 
-func (c *usageChallengeChecks) jobFor(id uint64, deadline time.Time, run func(context.Context) ([]byte, error)) (*usageChallengeJob, error) {
+func (c *usageChallengeChecks) jobFor(id uint64, deadline time.Time, holds *answerHolds, run func(context.Context) ([]byte, error)) (*usageChallengeJob, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, context.Canceled
+		return nil, false, context.Canceled
 	}
 	if job := c.jobs[id]; job != nil {
-		return job, nil
+		return job, true, nil
+	}
+	release, err := holds.tryHoldUsageChallenge()
+	if err != nil {
+		return nil, false, err
 	}
 	if c.ctx == nil {
 		c.ctx, c.cancel = context.WithCancel(context.Background())
@@ -64,23 +68,20 @@ func (c *usageChallengeChecks) jobFor(id uint64, deadline time.Time, run func(co
 		defer cancel()
 		job.data, job.err = run(ctx)
 		c.mu.Lock()
+		release()
 		delete(c.jobs, id)
 		close(job.done)
 		c.mu.Unlock()
 	}()
-	return job, nil
+	return job, false, nil
 }
 
-// VerifyUsageChallenge returns this host's signed CPU vote for an authorized
-// gateway. A request can stop waiting without canceling the shared check.
+// VerifyUsageChallenge returns this host's signed CPU vote and lets each caller stop waiting independently.
+// See devshard/docs/inference-lifecycle.md.
 func (h *Host) VerifyUsageChallenge(ctx context.Context, inferenceID uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
 	if !h.completionRequestsEnabled() {
 		return nil, devshard.ErrRequestsDisabled
 	}
-	if !types.SupportsUsageChallenge(h.sm.ProtocolVersion()) {
-		return nil, ErrUsageChallengeUnsupported
-	}
-
 	deadline := h.VerifierNow().Add(state.UsageChallengeWindow)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -94,30 +95,42 @@ func (h *Host) VerifyUsageChallenge(ctx context.Context, inferenceID uint64, dif
 	if !ok {
 		return nil, errors.New("usage challenge vote storage is unavailable")
 	}
-	job, err := h.usageChecks.jobFor(inferenceID, deadline, func(checkCtx context.Context) ([]byte, error) {
-		return h.runUsageChallengeJob(checkCtx, store, inferenceID, diffs, failures)
-	})
-	if err != nil {
-		return nil, err
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-job.done:
-		if err := ctx.Err(); err != nil {
+	for {
+		job, joined, err := h.usageChecks.jobFor(inferenceID, deadline, &h.answerHolds, func(checkCtx context.Context) ([]byte, error) {
+			return h.runUsageChallengeJob(checkCtx, store, inferenceID, diffs, failures)
+		})
+		if err != nil {
 			return nil, err
 		}
-		if job.err != nil {
-			return nil, job.err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-job.done:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if job.err != nil {
+				if joined && (errors.Is(job.err, ErrUsageChallengeCatchUp) || errors.Is(job.err, ErrUsageChallengeInvalidFailures) || errors.Is(job.err, ErrUsageChallengeNotAdmitted)) {
+					continue
+				}
+				return nil, job.err
+			}
+			if len(job.data) == 0 {
+				return nil, errors.New("empty stored usage challenge vote")
+			}
+			vote := new(types.UsageChallengeVote)
+			if err := proto.Unmarshal(job.data, vote); err != nil {
+				return nil, fmt.Errorf("decode stored usage challenge vote: %w", err)
+			}
+			address, err := h.sm.VerifyStoredUsageChallengeVote(inferenceID, vote)
+			if err != nil {
+				return nil, fmt.Errorf("verify stored usage challenge vote: %w", err)
+			}
+			if address != h.slotToAddr[h.PrimarySlot()] {
+				return nil, fmt.Errorf("%w: stored usage challenge vote from %s", types.ErrInvalidVoteSig, address)
+			}
+			return vote, nil
 		}
-		if len(job.data) == 0 {
-			return nil, errors.New("empty stored usage challenge vote")
-		}
-		vote := new(types.UsageChallengeVote)
-		if err := proto.Unmarshal(job.data, vote); err != nil {
-			return nil, fmt.Errorf("decode stored usage challenge vote: %w", err)
-		}
-		return vote, nil
 	}
 }
 
@@ -170,6 +183,9 @@ func (h *Host) runUsageChallengeJob(ctx context.Context, store storage.UsageChal
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := store.BindUsageChallengeParticipant(ctx, h.escrowID, h.slotToAddr[h.PrimarySlot()]); err != nil {
+		return nil, fmt.Errorf("bind usage challenge participant: %w", err)
+	}
 	if kept, err := store.LoadUsageChallengeVote(ctx, h.escrowID, id); err != nil || kept != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -201,12 +217,6 @@ func (h *Host) runUsageChallengeJob(ctx context.Context, store storage.UsageChal
 	}
 	deadline, _ := ctx.Deadline()
 	cutoff := deadline.Add(-usageChallengeReplyReserve)
-	release, err := h.answerHolds.tryHoldUsageChallenge()
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
 	verdict, err := h.checkUsageChallenge(ctx, engine, req, cutoff)
 	if err != nil {
 		return nil, err
@@ -273,7 +283,6 @@ func (h *Host) signUsageChallengeVote(ctx context.Context, req devshard.Validate
 		Method:    types.UsageChallengeMethod_USAGE_CHALLENGE_METHOD_CPU,
 		Outcome:   result.Outcome,
 		Fault:     result.Fault,
-		Deviation: result.Deviation,
 		Reason:    result.Reason,
 		VoterSlot: slot,
 	}

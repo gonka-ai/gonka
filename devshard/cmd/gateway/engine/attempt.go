@@ -184,6 +184,14 @@ type attemptState struct {
 
 type prefixHolder interface{ releasePrefix() }
 
+type servedStreamBinder interface {
+	BindServedStream(user.ServedStreamFacts, user.UsageChallengeDecision)
+}
+
+type attemptStreamBinder interface {
+	BindAttemptStream(uint64, user.ServedStreamFacts, user.UsageChallengeDecision)
+}
+
 func runAttempt(ctx context.Context, spec AttemptSpec) {
 	defer spec.Classifier.Release()
 	releaseSlot := sync.OnceFunc(spec.ReleaseSlot)
@@ -223,7 +231,6 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	}
 	state.classify(ctx, spec, err)
 	if err != nil && (response != nil || !state.receiptTime.IsZero()) {
-		// A failed dispatch keeps its original scoring even when its tail can be measured.
 		if reply, ok := response.(interface{ ReceivedStreamTail() []byte }); ok {
 			if tail := reply.ReceivedStreamTail(); len(tail) > 0 {
 				state.recordServed(spec.Classifier.Classify(tail))
@@ -247,20 +254,11 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	})
 }
 
-type servedStreamBinder interface {
-	BindServedStream(user.ServedStreamFacts, user.UsageChallengeDecision)
-}
-
-type attemptStreamBinder interface {
-	BindAttemptStream(uint64, user.ServedStreamFacts, user.UsageChallengeDecision)
-}
-
 func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, disposition AttemptOutcome, startedInInference bool) {
 	var bind func(user.ServedStreamFacts, user.UsageChallengeDecision)
 	if reply, ok := response.(servedStreamBinder); ok {
 		bind = reply.BindServedStream
 	} else if target, ok := spec.Dispatch.(attemptStreamBinder); ok && !s.receiptTime.IsZero() {
-		// A receipt may outlive Send's reply; a later Finish still belongs to this nonce.
 		bind = func(facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
 			target.BindAttemptStream(spec.Nonce.Nonce(), facts, decision)
 		}
@@ -428,7 +426,7 @@ func (s *attemptState) recordServed(facts chunkFacts) {
 	s.servedChoiceZeroContent = s.servedChoiceZeroContent || facts.ChoiceZeroContent
 	s.servedUnmeasured = s.servedUnmeasured || facts.Unmeasured
 	s.servedTokensBurned = s.servedTokensBurned || facts.TokensBurned
-	s.servedError = s.servedError || facts.ErrorSource != ""
+	s.servedError = s.servedError || facts.ErrorSource != noErrorSource
 }
 
 func (spec AttemptSpec) emit(event AttemptEvent) bool {

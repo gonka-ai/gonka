@@ -38,6 +38,8 @@ Most of `compose` is a straight line. Six places are not:
 - **The journal and the nonce recorder are built around each other.** The journal takes the recorder as its ledger sink when it is built; the recorder receives the journal as an argument of `Start`, which `serve` calls once both exist; `diffJournal()` wraps it so a negative validation vote also reaches the response cache. `journalSettings` keeps a disabled recorder out of the journal's interface field.
 - **The capture and cache collectors are registered after the server**, which owns both sinks. Nothing evicts capture files, so the refusal count is the only signal that capture has turned itself off at its byte cap.
 
+The session factory is built before the API server that owns the reply cache. `replyInvalidationNotice` receives the server pointer after construction so a committed CPU invalidation can evict the cached reply for that escrow and nonce.
+
 ## Two readers of one fact
 
 Six small adapters exist because two subsystems want the same event for different reasons, and neither belongs inside the other:

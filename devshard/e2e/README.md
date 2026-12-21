@@ -73,6 +73,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
   streaming/non-streaming cache isolation.
 - `recovery_test.go`: SQLite volume restart and persistence scenarios.
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
+- `usage_challenge_test.go` checks that a substituted stream opens a dispute and the signed answer closes it under both timeout clocks. After building images, run `docker compose -f devshard/docker-compose.e2e.yml run --rm e2e-test go test ./e2e -run '^TestE2E_UsageChallengeClosesWithASignedAnswer$' -count=1 -v` from the repository root. The test waits for live gateway events, bindings and settlement. For real CPU payload checks use the [v7 testenv profile](../testenv/README.md#cpu-usage-challenge-profile).
 - `timeout_test.go`: refused-executor timeout votes, timeout transaction
   application, recovery, and finalization.
 - `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -77,6 +78,9 @@ func runUsageChallengeVoteRace(t *testing.T, writers ...UsageChallengeVoteStore)
 	return loaded
 }
 
+// Test flow:
+//  1. Store competing votes in memory.
+//  2. Verify the first answer remains authoritative.
 func TestMemoryUsageChallengeVoteFirstWrite(t *testing.T) {
 	store := NewMemory()
 	require.NoError(t, store.CreateSession(paramsForEpoch("usage-vote", 8)))
@@ -84,6 +88,9 @@ func TestMemoryUsageChallengeVoteFirstWrite(t *testing.T) {
 	runUsageChallengeVoteRace(t, votes, votes)
 }
 
+// Test flow:
+//  1. Open a second writer after session creation so its routing index includes the session, then race both writers.
+//  2. Reopen the store and check the winning answer.
 func TestSQLiteUsageChallengeVoteConcurrentAndReopened(t *testing.T) {
 	dir := t.TempDir()
 	open := func() *SQLite {
@@ -93,8 +100,6 @@ func TestSQLiteUsageChallengeVoteConcurrentAndReopened(t *testing.T) {
 		return db
 	}
 	store := open()
-	// SQLite builds its routing index at startup, so the second instance opens
-	// after the session is present.
 	require.NoError(t, store.CreateSession(paramsForEpoch("usage-vote", 8)))
 	peer := open()
 	winner := runUsageChallengeVoteRace(t, store, peer)
@@ -106,6 +111,9 @@ func TestSQLiteUsageChallengeVoteConcurrentAndReopened(t *testing.T) {
 	require.Equal(t, winner, got)
 }
 
+// Test flow:
+//  1. Open a SQLite epoch migrated through the header_times_json step.
+//  2. Verify vote storage works after migration.
 func TestSQLiteUsageChallengeVoteMigratesExistingEpoch(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -118,7 +126,6 @@ func TestSQLiteUsageChallengeVoteMigratesExistingEpoch(t *testing.T) {
 	legacy, err := sql.Open("sqlite", filepath.Join(dir, "epoch_8.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = legacy.Close() })
-	// The last step in the previous epoch schema added header_times_json.
 	const lastLegacyStep = 9
 	steps := SQLiteEpochMigrationSteps()
 	require.Equal(t, lastLegacyStep, steps[lastLegacyStep-1].ID)
@@ -197,6 +204,9 @@ func openUsageChallengePostgres(t *testing.T) *Postgres {
 	return db
 }
 
+// Test flow:
+//  1. Race PostgreSQL writes for one inference.
+//  2. Reopen the store and check the committed answer.
 func TestPostgresUsageChallengeVoteConcurrentAndReopened(t *testing.T) {
 	store := newTestPostgres(t)
 	peer := openUsageChallengePostgres(t)
@@ -210,12 +220,17 @@ func TestPostgresUsageChallengeVoteConcurrentAndReopened(t *testing.T) {
 	require.Equal(t, winner, got)
 }
 
+// Test flow:
+//  1. Use an existing PostgreSQL epoch without vote storage.
+//  2. Verify the first vote operation repairs the schema.
 func TestPostgresUsageChallengeVoteForExistingEpoch(t *testing.T) {
 	ctx := t.Context()
 	pool, cleanup := setupDevshardPostgresPool(t, nil)
 	t.Cleanup(cleanup)
 	steps := PostgresMigrationSteps()
-	require.NoError(t, migrate.ApplyPG(ctx, pool, steps[:len(steps)-1]))
+	voteMigration := slices.IndexFunc(steps, func(step migrate.Step) bool { return step.Name == pgUsageChallengeVotesParent })
+	require.Positive(t, voteMigration)
+	require.NoError(t, migrate.ApplyPG(ctx, pool, steps[:voteMigration]))
 	for _, parent := range postgresPartitionedParents {
 		if parent != pgUsageChallengeVotesParent {
 			_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s_epoch_8 PARTITION OF %s FOR VALUES FROM (8) TO (9)`, parent, parent))
@@ -261,14 +276,23 @@ func runUsageChallengeVotePrune(t *testing.T, store Storage) {
 	}
 }
 
+// Test flow:
+//  1. Store votes for different epochs in memory.
+//  2. Prune and check which answers remain.
 func TestMemoryUsageChallengeVotePrune(t *testing.T) {
 	runUsageChallengeVotePrune(t, NewMemory())
 }
 
+// Test flow:
+//  1. Write votes across SQLite epochs.
+//  2. Prune and check which answers remain.
 func TestSQLiteUsageChallengeVotePrune(t *testing.T) {
 	runUsageChallengeVotePrune(t, newTestSQLite(t))
 }
 
+// Test flow:
+//  1. Write votes across PostgreSQL epochs.
+//  2. Prune and check which answers remain.
 func TestPostgresUsageChallengeVotePrune(t *testing.T) {
 	store := newTestPostgres(t)
 	runUsageChallengeVotePrune(t, store)
@@ -281,6 +305,9 @@ func TestPostgresUsageChallengeVotePrune(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Use a hybrid store to save and read a reply.
+//  2. Check which backend holds the vote.
 func TestHybridRoutesUsageChallengeVotes(t *testing.T) {
 	ctx := t.Context()
 	old := newTestSQLite(t)
@@ -307,6 +334,9 @@ func TestHybridRoutesUsageChallengeVotes(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Migrate a SQLite session with a saved vote.
+//  2. Compare the answer at the destination.
 func TestMigrateSQLiteSessionsUsageChallengeVotes(t *testing.T) {
 	ctx := t.Context()
 	src := newTestSQLite(t)
@@ -359,6 +389,46 @@ func TestMigrateSQLiteSessionsUsageChallengeVotes(t *testing.T) {
 	require.Equal(t, second, got)
 }
 
+// Test flow:
+//  1. Migrate a saved vote from SQLite to PostgreSQL with a bound participant.
+//  2. Check the vote and participant binding on the first copy and after reopening and retrying.
+func TestMigrateSQLiteSessionsUsageChallengeVotesWithParticipant(t *testing.T) {
+	const epoch, inference = 8, 12
+	ctx := t.Context()
+	src := newTestSQLite(t)
+	require.NoError(t, src.CreateSession(paramsForEpoch("usage-vote", epoch)))
+	const participant = "participant"
+	require.NoError(t, src.BindUsageChallengeParticipant(ctx, "usage-vote", participant))
+	vote := usageChallengeVoteBytes(t, 1)
+	_, err := src.StoreUsageChallengeVote(ctx, "usage-vote", inference, epoch, vote)
+	require.NoError(t, err)
+
+	dst := newTestPostgres(t)
+	copyVotes := func() {
+		t.Helper()
+		count, err := MigrateSQLiteSessions(src, dst)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		stored, err := dst.LoadUsageChallengeVote(ctx, "usage-vote", inference)
+		require.NoError(t, err)
+		require.Equal(t, vote, stored)
+		require.ErrorIs(t, dst.BindUsageChallengeParticipant(ctx, "usage-vote", "other"), errUsageChallengeParticipant)
+		require.NoError(t, dst.BindUsageChallengeParticipant(ctx, "usage-vote", participant))
+	}
+	copyVotes()
+
+	require.NoError(t, src.Close())
+	require.NoError(t, dst.Close())
+	src, err = NewSQLite(src.baseDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = src.Close() })
+	dst = openUsageChallengePostgres(t)
+	copyVotes()
+}
+
+// Test flow:
+//  1. Cancel the storage context before accessing votes.
+//  2. Check the error and the saved state.
 func TestUsageChallengeVoteStoreCanceled(t *testing.T) {
 	store := NewMemory()
 	require.NoError(t, store.CreateSession(paramsForEpoch("usage-vote", 8)))
@@ -369,4 +439,57 @@ func TestUsageChallengeVoteStoreCanceled(t *testing.T) {
 	got, err := store.LoadUsageChallengeVote(t.Context(), "usage-vote", 12)
 	require.NoError(t, err)
 	require.Nil(t, got)
+}
+
+// Test flow:
+//  1. Bind a wrapped hybrid vote store and reopen its SQLite backend.
+//  2. Require replicas to keep the binding and reject another participant, including on another escrow.
+func TestUsageChallengeParticipantSurvivesReopen(t *testing.T) {
+	const (
+		firstEscrow  = "first"
+		secondEscrow = "second"
+		epoch        = 8
+		participant  = "participant"
+		other        = "other"
+	)
+	store := newTestSQLite(t)
+	require.NoError(t, store.CreateSession(paramsForEpoch(firstEscrow, epoch)))
+	require.NoError(t, store.CreateSession(paramsForEpoch(secondEscrow, epoch+1)))
+	router := newHybridRouter(store, nil, false, "")
+	votes := mustUsageChallengeVoteStore(t, NewObsRepairGate(router))
+	require.NoError(t, votes.BindUsageChallengeParticipant(t.Context(), firstEscrow, participant))
+	require.ErrorIs(t, votes.BindUsageChallengeParticipant(t.Context(), secondEscrow, other), errUsageChallengeParticipant)
+	require.NoError(t, store.Close())
+	reopened, err := NewSQLite(store.baseDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	require.NoError(t, reopened.BindUsageChallengeParticipant(t.Context(), secondEscrow, participant))
+	require.ErrorIs(t, reopened.BindUsageChallengeParticipant(t.Context(), firstEscrow, other), errUsageChallengeParticipant)
+}
+
+// Test flow:
+//  1. Race two participants for the first binding through separate PostgreSQL pools.
+//  2. Require both pools to keep the winner and reject the other participant.
+func TestPostgresUsageChallengeParticipantRace(t *testing.T) {
+	const escrow = "usage-vote"
+	stores := []*Postgres{newTestPostgres(t), openUsageChallengePostgres(t)}
+	participants := []string{"participant", "other"}
+	results := make(chan int, len(stores))
+	failures := make([]error, len(stores))
+	for index, store := range stores {
+		go func() {
+			failures[index] = store.BindUsageChallengeParticipant(t.Context(), escrow, participants[index])
+			results <- index
+		}()
+	}
+	winner, loser := <-results, <-results
+	if failures[winner] != nil {
+		winner, loser = loser, winner
+	}
+	require.NoError(t, failures[winner])
+	require.ErrorIs(t, failures[loser], errUsageChallengeParticipant)
+	for _, store := range stores {
+		require.NoError(t, store.BindUsageChallengeParticipant(t.Context(), escrow, participants[winner]))
+		require.ErrorIs(t, store.BindUsageChallengeParticipant(t.Context(), escrow, participants[loser]), errUsageChallengeParticipant)
+	}
 }

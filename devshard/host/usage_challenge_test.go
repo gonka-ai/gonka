@@ -37,7 +37,7 @@ func (usageTestVerifier) Validate(context.Context, devshard.ValidateRequest) (*d
 }
 
 type usageTestFixture struct {
-	h     *Host
+	host  *Host
 	warm  *signing.Secp256k1Signer
 	user  *signing.Secp256k1Signer
 	store *storage.Memory
@@ -72,7 +72,7 @@ func newUsageTestFixture(t *testing.T, count int, check usageTestVerifier, next 
 			Status: types.StatusFinished, ExecutorSlot: 2, Model: "llama",
 			PromptHash: testutil.TestPromptHash[:], ResponseHash: make([]byte, 32),
 			ServedHash: make([]byte, 32), InputTokens: 10, OutputTokens: 20,
-			UsageChallenged: true, UsageChallengeOpenedAtMs: 1000,
+			UsageChallenged: true, UsageChallengeOpenedAtMs: 1000, UsageChallengeOpenedAtNonce: saved.LatestNonce,
 			UsageChallengeQueue: queue,
 		}
 	}
@@ -85,7 +85,7 @@ func newUsageTestFixture(t *testing.T, count int, check usageTestVerifier, next 
 		WithValidator(check), WithStorage(store), WithEpochID(42))
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
-	return usageTestFixture{h: h, warm: warm, user: user, store: store}
+	return usageTestFixture{host: h, warm: warm, user: user, store: store}
 }
 
 type usageTestReply struct {
@@ -102,104 +102,105 @@ func callUsageTestHost(h *Host, ctx context.Context, id uint64) <-chan usageTest
 	return reply
 }
 
-func awaitUsageTestValue[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case value := <-ch:
-		return value
-	case <-time.After(5 * time.Second):
-		t.Fatal("usage challenge test timed out")
-		var zero T
-		return zero
-	}
-}
-
+// Test flow:
+//  1. Sign a vote and check the slot, state and mempool.
+//  2. Close the dispute, recover the host and verify exact replay without another check.
 func TestVerifyUsageChallengeReplaysAfterClosureAndHostRecovery(t *testing.T) {
-	requests := make(chan devshard.ValidateRequest, 2)
-	f := newUsageTestFixture(t, 1, func(_ context.Context, req devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		requests <- req
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
-	})
-	require.Equal(t, map[uint32]bool{1: true}, f.h.SlotIDs())
-	require.Equal(t, uint32(2), f.h.sm.AddressSlotCount(f.h.slotToAddr[1]))
-	before := f.h.sm.ExportState()
-	ctx := context.Background()
-	vote, err := f.h.VerifyUsageChallenge(ctx, 1, nil, nil)
-	require.NoError(t, err)
-	req := awaitUsageTestValue(t, requests)
-	require.Equal(t, uint64(1), req.InferenceID)
-	require.Equal(t, usageTestEscrow, req.EscrowID)
-	require.Equal(t, uint64(42), req.EpochID)
-	require.Equal(t, uint64(20), req.OutputTokens)
-	require.Equal(t, uint32(1), vote.VoterSlot)
-	require.Equal(t, usageTestValid, vote.Outcome)
-	address, err := f.h.sm.VerifyUsageChallengeVote(1, vote)
-	require.NoError(t, err)
-	require.Equal(t, f.h.slotToAddr[1], address)
-	require.Equal(t, before, f.h.sm.ExportState())
-	require.Empty(t, f.h.MempoolTxs())
+	synctest.Test(t, func(t *testing.T) {
+		requests := make(chan devshard.ValidateRequest, 2)
+		fixture := newUsageTestFixture(t, 1, func(_ context.Context, req devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			requests <- req
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		})
+		require.Equal(t, map[uint32]bool{1: true}, fixture.host.SlotIDs())
+		require.Equal(t, uint32(2), fixture.host.sm.AddressSlotCount(fixture.host.slotToAddr[1]))
+		before := fixture.host.sm.ExportState()
+		ctx := context.Background()
+		vote, err := fixture.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+		require.NoError(t, err)
+		req := <-requests
+		require.Equal(t, uint64(1), req.InferenceID)
+		require.Equal(t, usageTestEscrow, req.EscrowID)
+		require.Equal(t, uint64(42), req.EpochID)
+		require.Equal(t, uint64(20), req.OutputTokens)
+		require.Equal(t, uint32(1), vote.VoterSlot)
+		require.Equal(t, usageTestValid, vote.Outcome)
+		address, err := fixture.host.sm.VerifyUsageChallengeVote(1, vote)
+		require.NoError(t, err)
+		require.Equal(t, fixture.host.slotToAddr[1], address)
+		require.Equal(t, before, fixture.host.sm.ExportState())
+		require.Empty(t, fixture.host.MempoolTxs())
 
-	tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{
-		InferenceId: 1, Vote: vote,
-	}}}
-	diff := testutil.SignDiff(t, f.user, usageTestEscrow, f.h.sm.LatestNonce()+1, []*types.DevshardTx{tx})
-	f.h.ApplyCatchUpDiffs([]types.Diff{diff})
-	require.ErrorIs(t, f.h.sm.CanVerifyUsageChallenge(1, address, nil), types.ErrInvalidTransition)
-	f.h.Close()
-	recovered, err := NewHost(f.h.sm, f.warm, stub.NewInferenceEngine(), usageTestEscrow, f.h.Group(), nil, WithStorage(f.store), WithEpochID(42))
-	require.NoError(t, err)
-	t.Cleanup(recovered.Close)
-	gap := testutil.SignDiff(t, f.user, usageTestEscrow, recovered.sm.LatestNonce()+2, nil)
-	replay, err := recovered.VerifyUsageChallenge(ctx, 1, []types.Diff{gap}, nil)
-	require.NoError(t, err)
-	require.True(t, proto.Equal(vote, replay))
-	require.Empty(t, requests)
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{
+			InferenceId: 1, Vote: vote,
+		}}}
+		diff := testutil.SignDiff(t, fixture.user, usageTestEscrow, fixture.host.sm.LatestNonce()+1, []*types.DevshardTx{tx})
+		fixture.host.ApplyCatchUpDiffs([]types.Diff{diff})
+		require.ErrorIs(t, fixture.host.sm.CanVerifyUsageChallenge(1, address, nil), types.ErrInvalidTransition)
+		fixture.host.Close()
+		recovered, err := NewHost(fixture.host.sm, fixture.warm, stub.NewInferenceEngine(), usageTestEscrow, fixture.host.Group(), nil, WithStorage(fixture.store), WithEpochID(42))
+		require.NoError(t, err)
+		t.Cleanup(recovered.Close)
+		gap := testutil.SignDiff(t, fixture.user, usageTestEscrow, recovered.sm.LatestNonce()+2, nil)
+		replay, err := recovered.VerifyUsageChallenge(ctx, 1, []types.Diff{gap}, nil)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(vote, replay))
+		require.Empty(t, requests)
+	})
 }
 
+// Test flow:
+//  1. Restore a multi-slot participant and try a foreign warm key.
+//  2. Verify the accepted key signs for its original address weight.
 func TestRecoveredUsageChallengeKeepsAddressWeightAndRejectsForeignWarmKey(t *testing.T) {
-	check := usageTestVerifier(func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+	synctest.Test(t, func(t *testing.T) {
+		check := usageTestVerifier(func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		})
+		fixture := newUsageTestFixture(t, 1, check)
+		saved := fixture.host.sm.ExportState()
+		group := fixture.host.Group()
+		address := fixture.host.sm.SlotAddress(1)
+		weight := fixture.host.sm.AddressSlotCount(address)
+		require.EqualValues(t, 2, weight)
+		floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, fixture.host.sm.ExportHeightSyncFloor())
+		require.NoError(t, err)
+		fixture.host.Close()
+
+		sm, err := state.NewStateMachine(usageTestEscrow, saved.Config, group, 10_000, fixture.user.Address(),
+			signing.NewSecp256k1Verifier(), fixture.store, state.WithStateRootAndProtocolVersion("v7"))
+		require.NoError(t, err)
+		require.NoError(t, sm.RestoreStateWithFloor(saved, floor))
+
+		foreign := testutil.MustGenerateKey(t)
+		rejected, err := NewHost(sm, foreign, stub.NewInferenceEngine(), usageTestEscrow, group, nil)
+		require.ErrorIs(t, err, types.ErrHostNotInGroup)
+		require.Nil(t, rejected)
+		recovered, err := NewHost(sm, fixture.warm, stub.NewInferenceEngine(), usageTestEscrow, group, nil,
+			WithValidator(check), WithStorage(fixture.store), WithEpochID(42))
+		require.NoError(t, err)
+		t.Cleanup(recovered.Close)
+		require.Equal(t, map[uint32]bool{1: true}, recovered.SlotIDs())
+
+		vote, err := recovered.VerifyUsageChallenge(t.Context(), 1, nil, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, vote.VoterSlot)
+		gotAddress, err := sm.VerifyUsageChallengeVote(1, vote)
+		require.NoError(t, err)
+		require.Equal(t, address, gotAddress)
+		require.Equal(t, weight, sm.AddressSlotCount(gotAddress))
 	})
-	f := newUsageTestFixture(t, 1, check)
-	saved := f.h.sm.ExportState()
-	group := f.h.Group()
-	address := f.h.sm.SlotAddress(1)
-	weight := f.h.sm.AddressSlotCount(address)
-	require.EqualValues(t, 2, weight)
-	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, f.h.sm.ExportHeightSyncFloor())
-	require.NoError(t, err)
-	f.h.Close()
-
-	sm, err := state.NewStateMachine(usageTestEscrow, saved.Config, group, 10_000, f.user.Address(),
-		signing.NewSecp256k1Verifier(), f.store, state.WithStateRootAndProtocolVersion("v7"))
-	require.NoError(t, err)
-	require.NoError(t, sm.RestoreStateWithFloor(saved, floor))
-
-	foreign := testutil.MustGenerateKey(t)
-	rejected, err := NewHost(sm, foreign, stub.NewInferenceEngine(), usageTestEscrow, group, nil)
-	require.ErrorIs(t, err, types.ErrHostNotInGroup)
-	require.Nil(t, rejected)
-	recovered, err := NewHost(sm, f.warm, stub.NewInferenceEngine(), usageTestEscrow, group, nil,
-		WithValidator(check), WithStorage(f.store), WithEpochID(42))
-	require.NoError(t, err)
-	t.Cleanup(recovered.Close)
-	require.Equal(t, map[uint32]bool{1: true}, recovered.SlotIDs())
-
-	vote, err := recovered.VerifyUsageChallenge(t.Context(), 1, nil, nil)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, vote.VoterSlot)
-	gotAddress, err := sm.VerifyUsageChallengeVote(1, vote)
-	require.NoError(t, err)
-	require.Equal(t, address, gotAddress)
-	require.Equal(t, weight, sm.AddressSlotCount(gotAddress))
 }
 
+// Test flow:
+//  1. Start two callers on one pending check and cancel the first.
+//  2. Release the check and verify only the second caller receives the vote.
 func TestVerifyUsageChallengeSharesWorkAfterFirstCallerCancels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan struct{})
 		finish := make(chan struct{})
 		var calls atomic.Int32
-		f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+		fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
 			if calls.Add(1) == 1 {
 				close(started)
 			}
@@ -212,9 +213,9 @@ func TestVerifyUsageChallengeSharesWorkAfterFirstCallerCancels(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		first := callUsageTestHost(f.h, ctx, 1)
-		awaitUsageTestValue(t, started)
-		second := callUsageTestHost(f.h, context.Background(), 1)
+		first := callUsageTestHost(fixture.host, ctx, 1)
+		<-started
+		second := callUsageTestHost(fixture.host, context.Background(), 1)
 		synctest.Wait()
 		require.EqualValues(t, 1, calls.Load(), "both callers must wait for one unfinished check")
 		select {
@@ -223,145 +224,165 @@ func TestVerifyUsageChallengeSharesWorkAfterFirstCallerCancels(t *testing.T) {
 		default:
 		}
 		cancel()
-		canceled := awaitUsageTestValue(t, first)
+		canceled := <-first
 		require.ErrorIs(t, canceled.err, context.Canceled)
 		require.Nil(t, canceled.vote)
 		close(finish)
-		result := awaitUsageTestValue(t, second)
+		result := <-second
 		require.NoError(t, result.err)
 		require.Equal(t, usageTestValid, result.vote.Outcome)
 		require.EqualValues(t, 1, calls.Load())
 	})
 }
 
+// Test flow:
+//  1. Hold a check while a replica stores its answer.
+//  2. Release the check and compare its reply with the stored vote.
 func TestVerifyUsageChallengeReturnsOtherReplicaStoredVote(t *testing.T) {
-	started := make(chan struct{})
-	resume := make(chan struct{})
-	f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		close(started)
-		select {
-		case <-ctx.Done():
-			return devshard.UsageChallengeResult{}, ctx.Err()
-		case <-resume:
-			return devshard.UsageChallengeResult{
-				Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
-				Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM,
-			}, nil
-		}
-	})
-	winner := usageTestVerifier(func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
-	})
-	replica, err := NewHost(f.h.sm, f.warm, stub.NewInferenceEngine(), usageTestEscrow, f.h.Group(), nil,
-		WithValidator(winner), WithStorage(f.store), WithEpochID(42))
-	require.NoError(t, err)
-	t.Cleanup(replica.Close)
-	ctx := context.Background()
-	losingReply := callUsageTestHost(f.h, ctx, 1)
-	awaitUsageTestValue(t, started)
-	stored, err := replica.VerifyUsageChallenge(ctx, 1, nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, usageTestValid, stored.Outcome)
-	close(resume)
-	result := awaitUsageTestValue(t, losingReply)
-	require.NoError(t, result.err)
-	require.True(t, proto.Equal(stored, result.vote))
-}
-
-func TestVerifyUsageChallengeCloseCancelsAndWaitsForCheck(t *testing.T) {
-	started := make(chan struct{})
-	canceled := make(chan struct{})
-	unwind := make(chan struct{})
-	f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		close(started)
-		<-ctx.Done()
-		close(canceled)
-		select {
-		case <-unwind:
-		case <-time.After(5 * time.Second):
-		}
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
-	})
-	reply := callUsageTestHost(f.h, context.Background(), 1)
-	awaitUsageTestValue(t, started)
-	closed := make(chan struct{})
-	go func() {
-		f.h.Close()
-		close(closed)
-	}()
-	awaitUsageTestValue(t, canceled)
-	select {
-	case <-closed:
-		t.Error("host closed before CPU check unwound")
-	default:
-	}
-	close(unwind)
-	awaitUsageTestValue(t, closed)
-	result := awaitUsageTestValue(t, reply)
-	require.ErrorIs(t, result.err, context.Canceled)
-	require.Nil(t, result.vote)
-	data, err := f.store.LoadUsageChallengeVote(context.Background(), usageTestEscrow, 1)
-	require.NoError(t, err)
-	require.Nil(t, data)
-}
-
-func TestVerifyUsageChallengeCapsHeldChecks(t *testing.T) {
-	started := make(chan struct{}, maxConcurrentAnswers)
-	f := newUsageTestFixture(t, maxConcurrentAnswers, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		started <- struct{}{}
-		<-ctx.Done()
-		return devshard.UsageChallengeResult{}, ctx.Err()
-	})
-	release, err := f.h.TryHold(0, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
-	require.NoError(t, err)
-	defer release(false)
-	var replies []<-chan usageTestReply
-	for id := uint64(1); id < maxConcurrentAnswers; id++ {
-		replies = append(replies, callUsageTestHost(f.h, context.Background(), id))
-	}
-	for range maxConcurrentAnswers - 1 {
-		awaitUsageTestValue(t, started)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*usageChallengeReplyReserve)
-	defer cancel()
-	vote, err := f.h.VerifyUsageChallenge(ctx, maxConcurrentAnswers, nil, nil)
-	require.ErrorIs(t, err, ErrAnswerBusy)
-	require.Nil(t, vote)
-	_, err = f.h.TryHold(0, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
-	require.ErrorIs(t, err, ErrAnswerBusy)
-	f.h.Close()
-	for _, response := range replies {
-		require.ErrorIs(t, awaitUsageTestValue(t, response).err, context.Canceled)
-	}
-}
-
-func TestVerifyUsageChallengeFinishesAfterSealing(t *testing.T) {
-	started := make(chan struct{})
-	resume := make(chan struct{})
-	f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		close(started)
-		select {
-		case <-ctx.Done():
-			return devshard.UsageChallengeResult{}, ctx.Err()
-		case <-resume:
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		resume := make(chan struct{})
+		fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return devshard.UsageChallengeResult{}, ctx.Err()
+			case <-resume:
+				return devshard.UsageChallengeResult{
+					Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
+					Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM,
+				}, nil
+			}
+		})
+		winner := usageTestVerifier(func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
 			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
-		}
+		})
+		replica, err := NewHost(fixture.host.sm, fixture.warm, stub.NewInferenceEngine(), usageTestEscrow, fixture.host.Group(), nil,
+			WithValidator(winner), WithStorage(fixture.store), WithEpochID(42))
+		require.NoError(t, err)
+		t.Cleanup(replica.Close)
+		ctx := context.Background()
+		losingReply := callUsageTestHost(fixture.host, ctx, 1)
+		<-started
+		stored, err := replica.VerifyUsageChallenge(ctx, 1, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, usageTestValid, stored.Outcome)
+		close(resume)
+		result := <-losingReply
+		require.NoError(t, result.err)
+		require.True(t, proto.Equal(stored, result.vote))
 	})
-	reply := callUsageTestHost(f.h, context.Background(), 1)
-	awaitUsageTestValue(t, started)
-	require.NoError(t, f.h.sm.SealInference(1))
-	close(resume)
-	result := awaitUsageTestValue(t, reply)
-	require.NoError(t, result.err)
-	require.Equal(t, usageTestValid, result.vote.Outcome)
-	_, err := f.h.sm.VerifyUsageChallengeVote(1, result.vote)
-	require.ErrorIs(t, err, types.ErrInferenceSealed)
-
-	replay, err := f.h.VerifyUsageChallenge(context.Background(), 1, nil, nil)
-	require.NoError(t, err)
-	require.True(t, proto.Equal(result.vote, replay))
 }
 
+// Test flow:
+//  1. Close the host with a check in progress.
+//  2. Verify cancellation drains the check without persisting an answer.
+func TestVerifyUsageChallengeCloseCancelsAndWaitsForCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		canceled := make(chan struct{})
+		unwind := make(chan struct{})
+		fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			<-unwind
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		})
+		reply := callUsageTestHost(fixture.host, context.Background(), 1)
+		<-started
+		closed := make(chan struct{})
+		go func() {
+			fixture.host.Close()
+			close(closed)
+		}()
+		<-canceled
+		select {
+		case <-closed:
+			t.Error("host closed before CPU check unwound")
+		default:
+		}
+		close(unwind)
+		<-closed
+		result := <-reply
+		require.ErrorIs(t, result.err, context.Canceled)
+		require.Nil(t, result.vote)
+		data, err := fixture.store.LoadUsageChallengeVote(context.Background(), usageTestEscrow, 1)
+		require.NoError(t, err)
+		require.Nil(t, data)
+	})
+}
+
+// Test flow:
+//  1. Fill the host's outstanding check capacity.
+//  2. Verify busy responses and cancel the pending checks.
+func TestVerifyUsageChallengeCapsHeldChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{}, maxConcurrentAnswers)
+		fixture := newUsageTestFixture(t, maxConcurrentAnswers, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			return devshard.UsageChallengeResult{}, ctx.Err()
+		})
+		release, err := fixture.host.TryHold(0, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+		require.NoError(t, err)
+		defer release(false)
+		var replies []<-chan usageTestReply
+		for id := uint64(1); id < maxConcurrentAnswers; id++ {
+			replies = append(replies, callUsageTestHost(fixture.host, context.Background(), id))
+		}
+		for range maxConcurrentAnswers - 1 {
+			<-started
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*usageChallengeReplyReserve)
+		defer cancel()
+		vote, err := fixture.host.VerifyUsageChallenge(ctx, maxConcurrentAnswers, nil, nil)
+		require.ErrorIs(t, err, ErrAnswerBusy)
+		require.Nil(t, vote)
+		_, err = fixture.host.TryHold(0, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+		require.ErrorIs(t, err, ErrAnswerBusy)
+		fixture.host.Close()
+		for _, response := range replies {
+			require.ErrorIs(t, (<-response).err, context.Canceled)
+		}
+	})
+}
+
+// Test flow:
+//  1. Seal the record during an admitted check.
+//  2. Verify the answer completes and replays after sealing.
+func TestVerifyUsageChallengeFinishesAfterSealing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		resume := make(chan struct{})
+		fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				return devshard.UsageChallengeResult{}, ctx.Err()
+			case <-resume:
+				return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+			}
+		})
+		reply := callUsageTestHost(fixture.host, context.Background(), 1)
+		<-started
+		require.NoError(t, fixture.host.sm.SealInference(1))
+		close(resume)
+		result := <-reply
+		require.NoError(t, result.err)
+		require.Equal(t, usageTestValid, result.vote.Outcome)
+		_, err := fixture.host.sm.VerifyUsageChallengeVote(1, result.vote)
+		require.ErrorIs(t, err, types.ErrInferenceSealed)
+
+		replay, err := fixture.host.VerifyUsageChallenge(context.Background(), 1, nil, nil)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(result.vote, replay))
+	})
+}
+
+// Test flow:
+//  1. Retry a verifier failure with different amounts of time left.
+//  2. Check the retry count and verify the host signs during the reply reserve.
 func TestVerifyUsageChallengeRetryAndReplyReserve(t *testing.T) {
 	for _, expires := range []bool{false, true} {
 		name := "succeeds on retry"
@@ -369,160 +390,155 @@ func TestVerifyUsageChallengeRetryAndReplyReserve(t *testing.T) {
 			name = "cutoff signs verifier failure"
 		}
 		t.Run(name, func(t *testing.T) {
-			var calls atomic.Int32
-			f := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-				if calls.Add(1) == 1 {
-					return devshard.UsageChallengeResult{}, errors.New("temporary verifier failure")
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				fixture := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+					if calls.Add(1) == 1 {
+						return devshard.UsageChallengeResult{}, errors.New("temporary verifier failure")
+					}
+					return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+				})
+				start := time.Now()
+				cutoff := start.Add(2 * validationCooldown)
+				if expires {
+					cutoff = start.Add(validationCooldown)
 				}
-				return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+				ctx, cancel := context.WithDeadline(context.Background(), cutoff.Add(usageChallengeReplyReserve))
+				defer cancel()
+				result := <-callUsageTestHost(fixture.host, ctx, 1)
+				require.Equal(t, validationCooldown, time.Since(start))
+				require.NoError(t, result.err)
+				if expires {
+					require.EqualValues(t, 1, calls.Load())
+					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.vote.Outcome)
+					require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH, result.vote.Reason)
+				} else {
+					require.EqualValues(t, 2, calls.Load())
+					require.Equal(t, usageTestValid, result.vote.Outcome)
+				}
 			})
-			base := time.Now()
-			var elapsed atomic.Int64
-			f.h.answerNow = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
-			waits := make(chan time.Duration, 2)
-			tick := make(chan time.Time, 1)
-			f.h.answerAfter = func(duration time.Duration) <-chan time.Time {
-				waits <- duration
-				return tick
-			}
-			deadline := base.Add(2*validationCooldown + usageChallengeReplyReserve)
-			ctx, cancel := context.WithDeadline(context.Background(), deadline)
-			defer cancel()
-			reply := callUsageTestHost(f.h, ctx, 1)
-			require.Equal(t, validationCooldown, awaitUsageTestValue(t, waits))
-			advance := validationCooldown
-			if expires {
-				advance = 2 * validationCooldown
-			}
-			elapsed.Store(int64(advance))
-			tick <- base.Add(advance)
-			result := awaitUsageTestValue(t, reply)
-			require.NoError(t, result.err)
-			if expires {
-				require.EqualValues(t, 1, calls.Load())
-				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, result.vote.Outcome)
-				require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH, result.vote.Reason)
-			} else {
-				require.EqualValues(t, 2, calls.Load())
-				require.Equal(t, usageTestValid, result.vote.Outcome)
-			}
 		})
 	}
 
 	t.Run("cutoff signs completed violation", func(t *testing.T) {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		f := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-			close(started)
-			select {
-			case <-ctx.Done():
-				return devshard.UsageChallengeResult{}, ctx.Err()
-			case <-release:
+		synctest.Test(t, func(t *testing.T) {
+			fixture := newUsageTestFixture(t, 1, func(ctx context.Context, _ devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+				<-ctx.Done()
 				return devshard.UsageChallengeResult{
 					Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION,
 					Fault:   types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE,
 				}, nil
-			}
+			})
+			cutoff := time.Now().Add(2 * validationCooldown)
+			ctx, cancel := context.WithDeadline(t.Context(), cutoff.Add(usageChallengeReplyReserve))
+			defer cancel()
+			result := <-callUsageTestHost(fixture.host, ctx, 1)
+			require.Equal(t, cutoff, time.Now())
+			require.NoError(t, ctx.Err())
+			require.NoError(t, result.err)
+			require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, result.vote.Outcome)
+			require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE, result.vote.Fault)
+			address, err := fixture.host.sm.VerifyUsageChallengeVote(1, result.vote)
+			require.NoError(t, err)
+			require.Equal(t, fixture.host.sm.SlotAddress(1), address)
 		})
-		base := time.Now()
-		cutoff := base.Add(2 * validationCooldown)
-		var elapsed atomic.Int64
-		f.h.answerNow = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
-		ctx, cancel := context.WithDeadline(t.Context(), cutoff.Add(usageChallengeReplyReserve))
-		defer cancel()
-		reply := callUsageTestHost(f.h, ctx, 1)
-		awaitUsageTestValue(t, started)
-		elapsed.Store(int64(cutoff.Sub(base) + time.Nanosecond))
-		close(release)
-		result := awaitUsageTestValue(t, reply)
-		require.NoError(t, ctx.Err())
-		require.NoError(t, result.err)
-		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, result.vote.Outcome)
-		require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE, result.vote.Fault)
-		address, err := f.h.sm.VerifyUsageChallengeVote(1, result.vote)
-		require.NoError(t, err)
-		require.Equal(t, f.h.sm.SlotAddress(1), address)
 	})
 }
 
+// Test flow:
+//  1. Fail catch-up and then admit a request with too little time to check.
+//  2. Verify only the latter produces a stored signed answer.
 func TestVerifyUsageChallengeRejectsCatchUpFailureAndSignsInsufficientTime(t *testing.T) {
-	var calls atomic.Int32
-	next := testutil.MustGenerateKey(t)
-	f := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		calls.Add(1)
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
-	}, next)
-	gap := testutil.SignDiff(t, f.user, usageTestEscrow, f.h.sm.LatestNonce()+2, nil)
-	vote, err := f.h.VerifyUsageChallenge(context.Background(), 1, []types.Diff{gap}, nil)
-	require.ErrorIs(t, err, ErrUsageChallengeCatchUp)
-	require.Nil(t, vote)
-	require.ErrorIs(t, f.h.sm.CanVerifyUsageChallenge(1, next.Address(), nil), types.ErrInvalidTransition)
-	ctx, cancel := context.WithTimeout(context.Background(), usageChallengeReplyReserve/2)
-	defer cancel()
-	vote, err = f.h.VerifyUsageChallenge(ctx, 1, nil, nil)
-	require.NoError(t, err)
-	require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, vote.Outcome)
-	require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH, vote.Reason)
-	address, err := f.h.sm.VerifyUsageChallengeVote(1, vote)
-	require.NoError(t, err)
-	require.Equal(t, f.h.sm.SlotAddress(1), address)
-	data, err := f.store.LoadUsageChallengeVote(t.Context(), usageTestEscrow, 1)
-	require.NoError(t, err)
-	stored := new(types.UsageChallengeVote)
-	require.NoError(t, proto.Unmarshal(data, stored))
-	require.True(t, proto.Equal(vote, stored))
-	tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{
-		InferenceId: 1, Vote: vote,
-	}}}
-	diff := testutil.SignDiff(t, f.user, usageTestEscrow, f.h.sm.LatestNonce()+1, []*types.DevshardTx{tx})
-	f.h.ApplyCatchUpDiffs([]types.Diff{diff})
-	require.NoError(t, f.h.sm.CanVerifyUsageChallenge(1, next.Address(), nil))
-	require.Zero(t, calls.Load())
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		next := testutil.MustGenerateKey(t)
+		fixture := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			calls.Add(1)
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		}, next)
+		gap := testutil.SignDiff(t, fixture.user, usageTestEscrow, fixture.host.sm.LatestNonce()+2, nil)
+		vote, err := fixture.host.VerifyUsageChallenge(context.Background(), 1, []types.Diff{gap}, nil)
+		require.ErrorIs(t, err, ErrUsageChallengeCatchUp)
+		require.Nil(t, vote)
+		require.ErrorIs(t, fixture.host.sm.CanVerifyUsageChallenge(1, next.Address(), nil), types.ErrInvalidTransition)
+		ctx, cancel := context.WithTimeout(context.Background(), usageChallengeReplyReserve/2)
+		defer cancel()
+		vote, err = fixture.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, vote.Outcome)
+		require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH, vote.Reason)
+		address, err := fixture.host.sm.VerifyUsageChallengeVote(1, vote)
+		require.NoError(t, err)
+		require.Equal(t, fixture.host.sm.SlotAddress(1), address)
+		data, err := fixture.store.LoadUsageChallengeVote(t.Context(), usageTestEscrow, 1)
+		require.NoError(t, err)
+		stored := new(types.UsageChallengeVote)
+		require.NoError(t, proto.Unmarshal(data, stored))
+		require.True(t, proto.Equal(vote, stored))
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{
+			InferenceId: 1, Vote: vote,
+		}}}
+		diff := testutil.SignDiff(t, fixture.user, usageTestEscrow, fixture.host.sm.LatestNonce()+1, []*types.DevshardTx{tx})
+		fixture.host.ApplyCatchUpDiffs([]types.Diff{diff})
+		require.NoError(t, fixture.host.sm.CanVerifyUsageChallenge(1, next.Address(), nil))
+		require.Zero(t, calls.Load())
+	})
 }
 
+// Test flow:
+//  1. Pass an expired context to verification.
+//  2. Check that no work runs and no vote is stored.
 func TestVerifyUsageChallengeExpiredContextDoesNotSign(t *testing.T) {
-	var calls atomic.Int32
-	f := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		calls.Add(1)
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		fixture := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			calls.Add(1)
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		})
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		vote, err := fixture.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Nil(t, vote)
+		require.Zero(t, calls.Load())
+		data, err := fixture.store.LoadUsageChallengeVote(t.Context(), usageTestEscrow, 1)
+		require.NoError(t, err)
+		require.Nil(t, data)
 	})
-	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	vote, err := f.h.VerifyUsageChallenge(ctx, 1, nil, nil)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Nil(t, vote)
-	require.Zero(t, calls.Load())
-	data, err := f.store.LoadUsageChallengeVote(t.Context(), usageTestEscrow, 1)
-	require.NoError(t, err)
-	require.Nil(t, data)
 }
 
+// Test flow:
+//  1. Try verification before applying the opening.
+//  2. Apply the opening and confirm the host runs one check.
 func TestVerifyUsageChallengeAdmitsAfterApplyingOpening(t *testing.T) {
-	var calls atomic.Int32
-	f := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
-		calls.Add(1)
-		return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		fixture := newUsageTestFixture(t, 1, func(context.Context, devshard.ValidateRequest) (devshard.UsageChallengeResult, error) {
+			calls.Add(1)
+			return devshard.UsageChallengeResult{Outcome: usageTestValid}, nil
+		})
+		saved := fixture.host.sm.ExportState()
+		saved.Inferences[1].UsageChallenged = false
+		saved.Inferences[1].UsageChallengeOpenedAtMs = 0
+		saved.Inferences[1].UsageChallengeOpenedAtNonce = 0
+		saved.Inferences[1].UsageChallengeQueue = nil
+		floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, fixture.host.sm.ExportHeightSyncFloor())
+		require.NoError(t, err)
+		require.NoError(t, fixture.host.sm.RestoreStateWithFloor(saved, floor))
+
+		ctx := context.Background()
+		vote, err := fixture.host.VerifyUsageChallenge(ctx, 1, nil, nil)
+		require.ErrorIs(t, err, ErrUsageChallengeNotAdmitted)
+		require.Nil(t, vote)
+		require.Zero(t, calls.Load())
+
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{
+			InferenceId: 1, Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
+		}}}
+		diff := testutil.SignDiff(t, fixture.user, usageTestEscrow, saved.LatestNonce+1, []*types.DevshardTx{tx})
+		vote, err = fixture.host.VerifyUsageChallenge(ctx, 1, []types.Diff{diff}, nil)
+		require.NoError(t, err)
+		require.Equal(t, usageTestValid, vote.Outcome)
+		require.EqualValues(t, 1, calls.Load())
 	})
-	saved := f.h.sm.ExportState()
-	saved.Inferences[1].UsageChallenged = false
-	saved.Inferences[1].UsageChallengeOpenedAtMs = 0
-	saved.Inferences[1].UsageChallengeQueue = nil
-	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, f.h.sm.ExportHeightSyncFloor())
-	require.NoError(t, err)
-	require.NoError(t, f.h.sm.RestoreStateWithFloor(saved, floor))
-
-	ctx := context.Background()
-	vote, err := f.h.VerifyUsageChallenge(ctx, 1, nil, nil)
-	require.ErrorIs(t, err, ErrUsageChallengeNotAdmitted)
-	require.Nil(t, vote)
-	require.Zero(t, calls.Load())
-
-	tx := &types.DevshardTx{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{
-		InferenceId: 1, Reason: types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM,
-	}}}
-	diff := testutil.SignDiff(t, f.user, usageTestEscrow, saved.LatestNonce+1, []*types.DevshardTx{tx})
-	vote, err = f.h.VerifyUsageChallenge(ctx, 1, []types.Diff{diff}, nil)
-	require.NoError(t, err)
-	require.Equal(t, usageTestValid, vote.Outcome)
-	require.EqualValues(t, 1, calls.Load())
 }

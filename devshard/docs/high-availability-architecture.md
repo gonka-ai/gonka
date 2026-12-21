@@ -483,10 +483,7 @@ The crucial property for multi-instance:
   (`devshard/storage/leases.go`: `SQLite.Acquire` always grants;
   `AcquireOneStale`/`SetResult` do nothing), because there is no second instance
   to coordinate with.
-- **Postgres is a shared, multi-writer DB.** It provides the real
-  cross-instance validation-lease table (`devshard_validation_leases`) that
-  guarantees only one devshardd validates each `(escrow_id, inference_id)` pair.
-  CPU checks use the [CPU reply store](storage-design.md#cpu-usage-challenge-replies).
+- **Postgres is a shared, multi-writer DB.** It provides the real cross-instance validation-lease table (`devshard_validation_leases`) that guarantees only one devshardd validates each `(escrow_id, inference_id)` pair. Share the [CPU reply store](storage-design.md#cpu-usage-challenge-replies) only across replicas of one participant. Give each other identity its own database. The host checks the store's participant binding before looking up a vote and refuses to use a store bound to another address. The first signed vote occupies a key that has no participant component, so a foreign vote can block the local participant's reply.
 
 Postgres readiness is live, not a startup latch. Each devshardd probes its pool
 once per second; two consecutive failures remove that child from `/ready`, and

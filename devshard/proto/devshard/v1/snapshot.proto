@@ -56,6 +56,9 @@ message EscrowStateProto {
   uint64 height_sync_turn_k = 18;
   uint64 height_sync_turn_slots = 19;
   string height_sync_turn_reason = 20;
+  // Restore metadata derived from the applied prefix, outside the state root.
+  bytes last_diff_root = 21;
+  map<uint64, uint64> usage_challenge_opening_nonces = 22;
 }
 
 // FloorIndexProto is the derived height-sync floor. It is not hashed into the

@@ -40,7 +40,11 @@ func restoreUsageChallengeSnapshot(t *testing.T, sm *StateMachine, data []byte) 
 	sm.RestoreSealedNonces(sealed)
 }
 
-func TestRestoredLegacySessionsRejectUsageChallengeTransactions(t *testing.T) {
+// Test flow:
+//  1. Restore a finished record under each session tag.
+//  2. Reject votes without an opening and apply the opening without inspecting the tag.
+//  3. Replay the persisted opening on a fresh replica and compare the resulting root and record.
+func TestUsageChallengeRestoredAdmissionUsesRecordState(t *testing.T) {
 	for _, version := range []string{"v6", "v6.1"} {
 		t.Run(version, func(t *testing.T) {
 			d := newProtocolFloorDriver(t, version)
@@ -49,8 +53,9 @@ func TestRestoredLegacySessionsRejectUsageChallengeTransactions(t *testing.T) {
 			id := startUsageChallengeInference(t, d, d.applyStore)
 			d.applyStore(usageChallengeFinish(t, d, id))
 
+			snapshot := usageChallengeSnapshot(t, d.sm)
 			restored := newUsageChallengeReplica(t, d, d.sm.inferenceStore)
-			restoreUsageChallengeSnapshot(t, restored, usageChallengeSnapshot(t, d.sm))
+			restoreUsageChallengeSnapshot(t, restored, snapshot)
 			require.Equal(t, version, restored.ProtocolVersion())
 			require.Equal(t, d.sm.ExportState(), restored.ExportState())
 			rec, live := restored.Inference(id)
@@ -72,7 +77,6 @@ func TestRestoredLegacySessionsRejectUsageChallengeTransactions(t *testing.T) {
 				want    error
 				message string
 			}{
-				{"open", usageChallengeTx(id, streamUnbound), types.ErrProtocolVersionMismatch, "usage challenge in session " + version},
 				{"individual vote", usageVoteTx(id, vote), types.ErrInvalidTransition, "usage challenge requires an open finished inference"},
 				{"batch", usageVotesTx(id, false, vote), types.ErrInvalidTransition, "usage challenge requires an open finished inference"},
 			} {
@@ -90,10 +94,28 @@ func TestRestoredLegacySessionsRejectUsageChallengeTransactions(t *testing.T) {
 					require.Equal(t, d.sm.ExportState(), restored.ExportState())
 				})
 			}
+			opening := testutil.SignDiff(t, d.user, "escrow-1", nonce, []*types.DevshardTx{usageChallengeTx(id, streamUnbound)})
+			root, err := restored.ApplyDiff(opening)
+			require.NoError(t, err)
+			opened, found := restored.Inference(id)
+			require.True(t, found)
+			require.True(t, opened.UsageChallenged)
+
+			replica := newUsageChallengeReplica(t, d, d.sm.inferenceStore)
+			restoreUsageChallengeSnapshot(t, replica, snapshot)
+			replayedRoot, err := replica.ApplyLocalPersistedRecord(types.DiffRecord{Diff: opening, StateHash: root})
+			require.NoError(t, err)
+			require.Equal(t, root, replayedRoot)
+			replayed, found := replica.Inference(id)
+			require.True(t, found)
+			require.Equal(t, opened, replayed)
 		})
 	}
 }
 
+// Test flow:
+//  1. Process consecutive diffs through the available apply paths.
+//  2. Check that the queue seed comes from the snapshot nonce even when the store already contains the later opening.
 func TestUsageChallengePreviousDiffRootAcrossApplyPaths(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v7")
 	d.sm.SetHeaderTimes(headertime.New())
@@ -149,16 +171,16 @@ func TestUsageChallengePreviousDiffRootAcrossApplyPaths(t *testing.T) {
 	t.Run("batch validation and commit", func(t *testing.T) {
 		sm := newUsageChallengeReplica(t, d, store)
 		restoreUsageChallengeSnapshot(t, sm, beforeFinish)
-		vds, err := sm.ValidateDiffs([]types.Diff{finishDiff, openDiff})
+		validatedDiffs, err := sm.ValidateDiffs([]types.Diff{finishDiff, openDiff})
 		require.NoError(t, err)
-		require.Len(t, vds, 2)
+		require.Len(t, validatedDiffs, 2)
 		require.Equal(t, finishNonce-1, sm.LatestNonce())
 		require.Equal(t, beforeFinishRoot, sm.lastDiffRoot)
-		require.Equal(t, finishRoot, vds[0].Root)
-		require.Equal(t, wantRoot, vds[1].Root)
-		require.True(t, sm.CommitValidated(vds[0]))
+		require.Equal(t, finishRoot, validatedDiffs[0].Root)
+		require.Equal(t, wantRoot, validatedDiffs[1].Root)
+		require.True(t, sm.CommitValidated(validatedDiffs[0]))
 		require.Equal(t, finishRoot, sm.lastDiffRoot)
-		require.True(t, sm.CommitValidated(vds[1]))
+		require.True(t, sm.CommitValidated(validatedDiffs[1]))
 		assertApplied(t, sm)
 	})
 	t.Run("preview and commit", func(t *testing.T) {
@@ -181,7 +203,6 @@ func TestUsageChallengePreviousDiffRootAcrossApplyPaths(t *testing.T) {
 	t.Run("snapshot and rolled-back trials", func(t *testing.T) {
 		sm := newUsageChallengeReplica(t, d, store)
 		restoreUsageChallengeSnapshot(t, sm, afterFinish)
-		// The store also has the opening. The seed must still come from the snapshot nonce.
 		require.Equal(t, finishRoot, sm.lastDiffRoot)
 		probe, err := sm.ValidateDiff(openDiff)
 		require.NoError(t, err)
@@ -218,6 +239,9 @@ func TestUsageChallengePreviousDiffRootAcrossApplyPaths(t *testing.T) {
 	})
 }
 
+// Test flow:
+//  1. Restore a snapshot with a stored diff hash.
+//  2. Verify which hash supplies the next opening seed.
 func TestUsageChallengeRestorePrefersLastDiffHash(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v7")
 	d.sm.SetHeaderTimes(headertime.New())
@@ -239,16 +263,20 @@ func TestUsageChallengeRestorePrefersLastDiffHash(t *testing.T) {
 	data := usageChallengeSnapshot(t, d.sm)
 	withoutHash := last
 	withoutHash.StateHash = nil
+	transactions := []*types.DevshardTx{usageChallengeTx(id, streamUnbound)}
+	nonce := d.next()
+	expected, err := d.sm.ApplyLocal(nonce, transactions)
+	require.NoError(t, err)
+	opening := testutil.SignDiffWithRoot(t, d.user, "escrow-1", nonce, transactions, expected)
 
 	for _, tt := range []struct {
-		name     string
-		diffs    []types.DiffRecord
-		seedRoot []byte
+		name  string
+		diffs []types.DiffRecord
 	}{
-		{"complete journal", prefix, last.StateHash},
-		{"pruned prefix", []types.DiffRecord{last}, last.StateHash},
-		{"legacy diff without StateHash", append(append([]types.DiffRecord(nil), prefix[:len(prefix)-1]...), withoutHash), snapshotRoot},
-		{"snapshot floor only", nil, snapshotRoot},
+		{"complete journal", prefix},
+		{"pruned prefix", []types.DiffRecord{last}},
+		{"legacy diff without StateHash", append(append([]types.DiffRecord(nil), prefix[:len(prefix)-1]...), withoutHash)},
+		{"snapshot floor only", nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := testutil.MustMemoryStore(t, "escrow-1", d.user.Address(), d.sm.Config(), testutil.MakeGroup(d.hosts), 1_000_000)
@@ -257,18 +285,18 @@ func TestUsageChallengeRestorePrefersLastDiffHash(t *testing.T) {
 			}
 			sm := newUsageChallengeReplica(t, d, store)
 			restoreUsageChallengeSnapshot(t, sm, data)
-			require.Equal(t, tt.seedRoot, sm.lastDiffRoot)
+			require.Equal(t, last.StateHash, sm.lastDiffRoot)
 			before, err := sm.ComputeStateRoot()
 			require.NoError(t, err)
 			require.Equal(t, snapshotRoot, before)
 
 			record, ok := sm.Inference(id)
 			require.True(t, ok)
-			want, err := usageChallengeQueue(tt.seedRoot, id, testutil.MakeGroup(d.hosts), record.ExecutorSlot)
+			want, err := usageChallengeQueue(last.StateHash, id, testutil.MakeGroup(d.hosts), record.ExecutorSlot)
 			require.NoError(t, err)
-			diff := testutil.SignDiff(t, d.user, "escrow-1", sm.LatestNonce()+1, []*types.DevshardTx{usageChallengeTx(id, streamUnbound)})
-			_, err = sm.ApplyDiff(diff)
+			actual, err := sm.ApplyDiff(opening)
 			require.NoError(t, err)
+			require.Equal(t, expected, actual)
 			opened, ok := sm.Inference(id)
 			require.True(t, ok)
 			require.Equal(t, want, opened.UsageChallengeQueue)
@@ -285,7 +313,10 @@ func (s failUsageChallengeRootRead) DiffStateHash(string, uint64) ([]byte, bool,
 	return nil, false, s.err
 }
 
-func TestRestoreV6DoesNotReadDiffStateHash(t *testing.T) {
+// Test flow:
+//  1. Restore a prefix under a nondefault tag with an injected journal error.
+//  2. Require the error to propagate before installing the snapshot.
+func TestUsageChallengeRestoreReadsDiffHashRegardlessOfTag(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v6")
 	d.sm.SetHeaderTimes(headertime.New())
 	d.raiseStored(usageChallengeFloorHeight, usageChallengeFloorHash, usageChallengeFloorTimeMs)
@@ -295,11 +326,14 @@ func TestRestoreV6DoesNotReadDiffStateHash(t *testing.T) {
 		Storage: d.sm.inferenceStore,
 		err:     errors.New("state hash read failed"),
 	})
-	require.NoError(t, sm.RestoreStateWithFloor(snapshot, nil))
-	require.Equal(t, snapshot, sm.ExportState())
+	require.ErrorContains(t, sm.RestoreStateWithFloor(snapshot, nil), "state hash read failed")
+	require.Zero(t, sm.LatestNonce())
 	require.Empty(t, sm.lastDiffRoot)
 }
 
+// Test flow:
+//  1. Restore with an absent hash and with a failed read.
+//  2. Check which restore can proceed.
 func TestUsageChallengeRestoreDistinguishesReadFailureFromMissingHash(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v7")
 	d.sm.SetHeaderTimes(headertime.New())
@@ -311,6 +345,9 @@ func TestUsageChallengeRestoreDistinguishesReadFailureFromMissingHash(t *testing
 	require.Empty(t, sm.lastDiffRoot)
 }
 
+// Test flow:
+//  1. Copy a challenged inference through snapshots and accessors.
+//  2. Mutate the returned slices and verify the original is intact.
 func TestUsageChallengeSnapshotAndRecordCopies(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v7")
 	d.sm.SetHeaderTimes(headertime.New())
@@ -318,6 +355,10 @@ func TestUsageChallengeSnapshotAndRecordCopies(t *testing.T) {
 	id := startUsageChallengeInference(t, d, d.applyStore)
 	d.applyStore(usageChallengeFinish(t, d, id))
 	d.applyStore(usageChallengeTx(id, streamUnbound))
+	opened, found := d.sm.Inference(id)
+	require.True(t, found)
+	slot := usageVoteSlot(t, d, opened.UsageChallengeQueue[0])
+	d.applyStore(usageVoteTx(id, signedUsageVote(t, d, id, opened, slot, cpuVerifier)))
 	store := d.sm.inferenceStore
 	require.NoError(t, store.SaveSnapshot("escrow-1", d.sm.LatestNonce(), usageChallengeSnapshot(t, d.sm)))
 	nonce, data, err := store.LoadSnapshot("escrow-1")
@@ -328,6 +369,7 @@ func TestUsageChallengeSnapshotAndRecordCopies(t *testing.T) {
 	want, ok := d.sm.Inference(id)
 	require.True(t, ok)
 	require.NotEmpty(t, want.UsageChallengeQueue)
+	require.NotEmpty(t, want.UsageChallengeYields)
 	root, err := restored.ComputeStateRoot()
 	require.NoError(t, err)
 	require.Equal(t, d.sm.lastDiffRoot, root)
@@ -336,16 +378,24 @@ func TestUsageChallengeSnapshotAndRecordCopies(t *testing.T) {
 	require.True(t, ok)
 	_, copy2, ok := restored.SnapshotWithInference(id)
 	require.True(t, ok)
-	for _, rec := range []*types.InferenceRecord{copy1, copy2,
+	returned, ok := restored.GetInference(id)
+	require.True(t, ok)
+	exported := restored.ExportAllInferenceRecords()[id]
+	for _, rec := range []*types.InferenceRecord{copy1, copy2, &returned, &exported,
 		restored.ExportState().Inferences[id], restored.SnapshotState().Inferences[id], restored.SnapshotInferences()[id]} {
 		require.Equal(t, want, rec)
 		rec.UsageChallengeQueue[0] = "changed"
+		rec.UsageChallengeYields[0].Address = "changed"
 	}
 	got, ok := restored.Inference(id)
 	require.True(t, ok)
 	require.Equal(t, want, got)
 }
 
+// Test flow:
+//  1. Seal the finished inference after an ML vote.
+//  2. Journal the opening before the ML vote on a separate replica.
+//  3. Rebuild both sealed rows and verify the commitment stays stable.
 func TestUsageChallengeDoesNotChangeRebuiltSealedRow(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v7")
 	d.sm.SetHeaderTimes(headertime.New())
@@ -359,7 +409,6 @@ func TestUsageChallengeDoesNotChangeRebuiltSealedRow(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	// Journal the opening before the ML vote on a separate replica.
 	records, err := store.GetDiffs("escrow-1", 1, d.sm.LatestNonce())
 	require.NoError(t, err)
 	secondStore := testutil.MustMemoryStore(t, "escrow-1", d.user.Address(), d.sm.Config(), testutil.MakeGroup(d.hosts), 1_000_000)

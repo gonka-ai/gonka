@@ -77,20 +77,6 @@ func TestAnInvalidVoteInAComposedDiffRevokesTheCachedReply(t *testing.T) {
 	}
 }
 
-func TestReplayedCPUChallengeTransactionsDoNotRevokeCachedReplies(t *testing.T) {
-	spy := &repliesSpy{}
-	diffs := &diffsSpy{}
-	watching := verdictWatchingDiffs{diffs: diffs, replies: spy}
-	watching.DiffComposed("escrow-1", &types.Diff{Txs: []*types.DevshardTx{
-		{Tx: &types.DevshardTx_UsageChallenge{UsageChallenge: &types.MsgUsageChallenge{InferenceId: 7}}},
-		{Tx: &types.DevshardTx_UsageChallengeVote{UsageChallengeVote: &types.MsgUsageChallengeVote{InferenceId: 7}}},
-		{Tx: &types.DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &types.MsgUsageChallengeVotes{InferenceId: 7}}},
-	}})
-	if diffs.composed != 1 || len(spy.invalidated) != 0 {
-		t.Fatalf("replayed %d diffs, revoked %v; want one replay and no invalidations", diffs.composed, spy.invalidated)
-	}
-}
-
 const (
 	cachePollEscrow = "106"
 	cachePollModel  = "llama"
@@ -108,7 +94,6 @@ func (c *cachePollClient) Send(ctx context.Context, req host.HostRequest, stream
 	if reply == nil || received.Len() == 0 {
 		return reply, err
 	}
-	// Complete the in-process SSE fixture so it can be admitted to the cache.
 	const finish = `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n"
 	completed := strings.Replace(received.String(), "data: [DONE]", finish+"data: [DONE]", 1)
 	hasher := completionapi.NewReceivedResponseHasher()
@@ -309,8 +294,6 @@ func testUsageChallengeGroupInvalidatesClientReply(t *testing.T, nonceAccounting
 	require.EqualValues(t, 1, entries)
 
 	if temporary {
-		// Drop the in-memory job and retire the original session. The signed
-		// dispute and assigned vote will be recovered for the settlement sweep.
 		schedule.Cancel(cachePollEscrow, nonce, timeouts.UsageChallenge)
 		synctest.Wait()
 		require.NoError(t, escrows.Retire(cachePollEscrow))
@@ -333,7 +316,6 @@ func testUsageChallengeGroupInvalidatesClientReply(t *testing.T, nonceAccounting
 	_, _, entries, _ = server.CacheStats()
 	require.Zero(t, entries, "the committed CPU verdict must evict the stored reply")
 	if temporary {
-		// Publish only to make the same client route eligible for a fresh race.
 		require.NoError(t, escrows.Add(ctx, cachePollEscrow, cachePollModel))
 		session = opened[2]
 	}

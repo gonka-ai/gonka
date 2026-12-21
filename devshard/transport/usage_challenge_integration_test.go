@@ -45,6 +45,9 @@ func (v *usageChallengeRPCValidator) CheckUsageChallenge(context.Context, devsha
 	}, nil
 }
 
+// Test flow:
+//  1. Call verification before and after the opening reaches the host.
+//  2. Check admission and replay of the saved answer.
 func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 	const escrowID, version = "escrow-1", "v7"
 	const balance, epoch = 1_000_000, 1
@@ -100,13 +103,7 @@ func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 		t.Helper()
 		lookup := rpcserver.AdaptLookup(func(string) (*transport.Server, error) { return srv, nil })
 		address := srv.Host().Signer().Address()
-		httpServer, _ := startPeerRPCServer(t, address, rpcserver.PeerAuthConfig{}, lookup)
-		peer := newTestPeerConn(t, httpServer, address, caller, transport.PeerConnConfig{})
-		peer.Start()
-		waitPeerReady(t, peer)
-		client := transport.NewRPCClient(transport.NewHTTPClient(httpServer.URL, escrowID, caller, transport.DefaultClientConfig()),
-			peer, transport.ParseRPCEndpoints(transport.EndpointVerifyUsageChallenge))
-		t.Cleanup(client.Close)
+		client, _ := newUsageChallengeClient(t, address, caller, lookup, transport.DefaultClientConfig(), nil)
 		return client
 	}
 	signedVoteDiff := func(sm *state.StateMachine, vote *types.UsageChallengeVote, failures []*types.UsageChallengeRPCFailure) types.Diff {
@@ -199,7 +196,7 @@ func TestVerifyUsageChallengeRPCCatchUpAdmissionAndReplay(t *testing.T) {
 	require.Nil(t, rejected)
 	require.Zero(t, secondValidator.cpuCalls.Load())
 
-	asOf := diffs[len(diffs)-1].Nonce
+	asOf := secondState.LatestNonce() + 1
 	floor, ok := secondState.HeightSyncFloorPointAsOf(asOf)
 	require.True(t, ok)
 	require.Positive(t, floor.TimeMs)

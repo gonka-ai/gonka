@@ -369,8 +369,6 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 			return err
 		}
 		if f.WideEmptyUsage {
-			// Report the normal billable usage first. The extra event fits the
-			// executor's uint64 parser but overflows the gateway's int64 decoder.
 			if _, err := fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":0}}\n\n", WideEmptyPromptTokens); err != nil {
 				return err
 			}

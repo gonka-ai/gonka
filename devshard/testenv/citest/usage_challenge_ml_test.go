@@ -35,6 +35,10 @@ const (
 	usageMLCheckBudget = 2*state.UsageChallengeWindow + 2*heightsync.DefaultHeartbeatInterval
 )
 
+// Test flow:
+//  1. Use deterministic sampling keys to split the verifiers and hold the sampled peer without validation credit.
+//  2. Confirm the unsampled verifier fetches the payload and pause it during the rate limit retry.
+//  3. Earn credit in the second escrow and verify ML closes the challenge before the CPU answer.
 func TestUsageChallengeMLCloses(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	require.True(t, harness.ProxyOverlayFromEnv(), "use make citest-usage-challenge")
@@ -68,8 +72,7 @@ func TestUsageChallengeMLCloses(t *testing.T) {
 		mlSlot = (executorSlot + 2) % usageMLSlots
 		env.requireUsageMLSelection(t, id, cpuSlot, false)
 		env.requireUsageMLSelection(t, id, mlSlot, true)
-		// The sampled host has no validation credit yet, so its ML vote waits.
-		// Keep it silent on CPU as well, in case its turn comes first.
+
 		env.holdUsageVerifier(t, env.slots()[mlSlot])
 	})
 	nonce := strconv.FormatUint(id, 10)
@@ -83,8 +86,6 @@ func TestUsageChallengeMLCloses(t *testing.T) {
 	require.Positive(t, open.ActualCost)
 	require.ElementsMatch(t, []string{env.slots()[cpuSlot], env.slots()[mlSlot]}, open.UsageQueue)
 
-	// This escrow has just one inference, and the fault matches only the
-	// unsampled verifier. A fault at the executor therefore proves a CPU fetch.
 	require.True(t, harness.AssertEventually(t, usageMLCheckBudget, usageTestPollInterval, func() bool {
 		for _, executor := range usageIdentityServices(env.config, env.slots()[open.ExecutorSlot]) {
 			metrics, err := env.stack.ComposeExecOutputTimeout(5*time.Second, executor.ID,
@@ -96,13 +97,11 @@ func TestUsageChallengeMLCloses(t *testing.T) {
 		}
 		return false
 	}), "the assigned CPU verifier never reached the executor's targeted payload fault")
-	// The 429 starts the production 30s retry delay. During that delay give the
-	// other host its credit, then freeze the verifier until the ML vote applies.
+
 	creditChats := env.earnUsageMLCredit(t, env.slots()[mlSlot])
 	resumeCPU := env.pauseUsageIdentity(t, env.slots()[cpuSlot])
 	require.Nil(t, env.storedUsageVote(t, id, env.slots()[cpuSlot]), "CPU signed before ML was released")
-	// One quiet heartbeat starts the validation, the next ones collect and apply
-	// the vote. The CPU turn bounds the whole wait.
+
 	require.True(t, harness.AssertEventually(t, state.UsageChallengeWindow, usageTestPollInterval, func() bool {
 		return env.inferences(t)[nonce].UsageClosure != 0
 	}), "no applied ML vote closed the open dispute")
@@ -145,31 +144,25 @@ func TestUsageChallengeMLCloses(t *testing.T) {
 	require.Equal(t, open.ActualCost, paid.ActualCost)
 	require.EqualValues(t, 1, paid.VotesValid)
 	require.Zero(t, paid.VotesInvalid)
-	env.settleUsageNormally(t)
-	require.EqualValues(t, 1, env.requireSignedSettlement(t, paid, 1, 0).Finished)
+	expected := env.settleUsageNormally(t)
+	require.EqualValues(t, 1, env.requireSignedSettlement(t, expected, paid, 1, 0).Finished)
 }
 
-// Even at 100%, sampling is split by eligible slot weight. These test keys
-// supply one sampled and one unsampled peer throughout the startup prefix.
 func seedUsageMLVerifiers(t *testing.T, cfg *config.File) {
 	t.Helper()
 	hosts := config.OnChainIdentityHosts(cfg)
 	require.Len(t, hosts, usageMLSlots)
-	keys := [usageMLSlots]int{4572, 104167, 210521}
+	testSamplingPrivateKeys := [usageMLSlots]int{4572, 104167, 210521}
 	for i := range cfg.Hosts {
 		for slot, host := range hosts {
 			if cfg.Hosts[i].ID == host.ID {
-				cfg.Hosts[i].PrivateKeyHex = fmt.Sprintf("%064x", keys[slot])
+				cfg.Hosts[i].PrivateKeyHex = fmt.Sprintf("%064x", testSamplingPrivateKeys[slot])
 				break
 			}
 		}
 	}
 }
 
-// earnUsageMLCredit has one participant serve a request and returns how many
-// requests that took. A host spends a credit on each ML validation and has none
-// before it serves. The second escrow is practically unsampled, so the credit
-// is left for the target.
 func (e usageTestEnv) earnUsageMLCredit(t *testing.T, address string) uint64 {
 	t.Helper()
 	escrow := e.config.Escrows[1]
@@ -190,8 +183,6 @@ func (e usageTestEnv) earnUsageMLCredit(t *testing.T, address string) uint64 {
 
 const heldUsageVerifierACL = 7001
 
-// configureHeldUsageVerifier lets the test refuse CPU checks of one participant
-// while its other traffic, including heartbeats, keeps flowing.
 func configureHeldUsageVerifier(t *testing.T, stack *harness.Stack, cfg *config.File) {
 	t.Helper()
 	proxy := filepath.Join(stack.WorkDir, "proxy", "haproxy-rpc.cfg")

@@ -64,6 +64,8 @@ type sessionData struct {
 
 // Memory is an in-memory storage implementation for testing.
 type Memory struct {
+	usageChallengeParticipant string
+
 	mu               sync.RWMutex
 	sessions         map[string]*sessionData
 	validationLeases map[string]map[memoryLeaseKey]memoryLease

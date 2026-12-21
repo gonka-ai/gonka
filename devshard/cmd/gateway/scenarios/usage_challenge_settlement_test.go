@@ -28,7 +28,6 @@ import (
 //  2. Enable automatic settlement while every verifier stays silent, and assert it waits while its passes fail.
 //  3. Pass the retry window and assert one settlement broadcast, one call per verifier in each pass and full payment for the Finish.
 func TestAutomaticSettlementAfterRestartPaysOnceASilentGroupRunsOutOfRetries(t *testing.T) {
-	// One pass at start, then one per tick until a minute has gone by since the first failure.
 	const retryWindow, passes = 4 * escrow.TickInterval, 5
 	usage := &usageScenario{}
 	spec, fixture := admittedSilentUsageSettlement(usage, 1)
@@ -87,28 +86,11 @@ func TestAutomaticSettlementAfterRestartPaysOnceASilentGroupRunsOutOfRetries(t *
 }
 
 // Test flow:
-//  1. Force settlement of a disputed escrow and block its verifier RPC.
+//  1. Drive the floor manually while a claim blocks polling, then force settlement and block its verifier RPC.
 //  2. Assert another escrow still serves a request, and the escrow list and the schedule still answer.
 //  3. Cancel the settlement and assert a retry on the same session settles the escrow.
 func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 	const adminKey = "usage-scenario-admin"
-	watch, timedOut, stopWatch := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	defer close(stopWatch)
-	go func() {
-		select {
-		case <-watch:
-		case <-stopWatch:
-			return
-		}
-		// A mutex blocked inside synctest cannot be timed out by its virtual clock.
-		timer := time.NewTimer(20 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			close(timedOut)
-		case <-stopWatch:
-		}
-	}()
 	usage := &usageScenario{}
 	spec := usageChallengeSpec(usage)
 	other := spec.model
@@ -128,7 +110,7 @@ func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 			return nil
 		}},
 		advance{by: 12 * time.Minute},
-		driveFloor{escrowID: seededID(0)}, // The claim also stops the poll from raising the floor.
+		driveFloor{escrowID: seededID(0)},
 		reconfigure{change: func(c *config.Config) { c.TimeoutSweep.BudgetPerTick = 8 }},
 		expectThat{label: "only this escrow's sweep waits for the CPU RPC", verify: func(h *gatewayHarness) error {
 			defer releaseClaim()
@@ -140,7 +122,6 @@ func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 			schedule := gateway.Escrows().Schedule()
 			require.GreaterOrEqual(h.t, schedule.FloorMs(mainID), groupMark)
 
-			// Keep the drained session resident so the retry has to use the same finalizing lock.
 			session, release, held := gateway.Escrows().HoldSettlement(mainID)
 			require.True(h.t, held)
 			defer release()
@@ -158,13 +139,14 @@ func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 			}
 			usage.mu.Unlock()
 			ctx, cancel := context.WithTimeout(h.t.Context(), 20*time.Second)
-			defer cancel()
 			first := make(chan error, 1)
-			close(watch)
-			go func() {
+			var workers sync.WaitGroup
+			defer workers.Wait()
+			defer cancel()
+			workers.Go(func() {
 				_, err := gateway.Settle(ctx, mainID, true)
 				first <- err
-			}()
+			})
 			select {
 			case call := <-entered:
 				require.Equal(h.t, nonce, call.inferenceID)
@@ -172,30 +154,28 @@ func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 				h.t.Fatalf("settlement returned before the blocked CPU RPC: %v", err)
 			case <-ctx.Done():
 				h.t.Fatal("the CPU RPC did not enter the pre-settlement sweep")
-			case <-timedOut:
-				h.t.Fatal("the CPU RPC did not enter the pre-settlement sweep")
 			}
 
 			starts := h.fleet.inferencesStartedOn(otherID)
 			statuses := len(h.answeredStatuses())
 			answered := make(chan struct{})
-			go func() {
+			workers.Go(func() {
 				h.sendRequest(other.id, 200, 32, true)
 				close(answered)
-			}()
+			})
 			listed := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
+			workers.Go(func() {
 				req := httptest.NewRequest(http.MethodGet, "/v1/admin/devshards", nil)
 				req.Header.Set("Authorization", "Bearer "+adminKey)
 				resp := httptest.NewRecorder()
 				gateway.Handler().ServeHTTP(resp, req)
 				listed <- resp
-			}()
+			})
 			floor := make(chan int64, 1)
-			go func() { floor <- schedule.FloorMs(otherID) }()
+			workers.Go(func() { floor <- schedule.FloorMs(otherID) })
 			select {
 			case <-answered:
-			case <-timedOut:
+			case <-ctx.Done():
 				h.t.Fatal("the other escrow's request waited for the blocked CPU RPC")
 			}
 			gotStatuses := h.answeredStatuses()
@@ -214,13 +194,13 @@ func TestForceSettlementBlockedOnAVerifierHoldsOnlyItsOwnEscrow(t *testing.T) {
 				require.NoError(h.t, json.Unmarshal(response.Body.Bytes(), &list))
 				require.Contains(h.t, list.Devshards, listedEscrow{ID: mainID})
 				require.Contains(h.t, list.Devshards, listedEscrow{ID: otherID})
-			case <-timedOut:
+			case <-ctx.Done():
 				h.t.Fatal("listing escrows waited for the blocked CPU RPC")
 			}
 			select {
 			case got := <-floor:
 				require.Positive(h.t, got)
-			case <-timedOut:
+			case <-ctx.Done():
 				h.t.Fatal("reading the timeout schedule waited for the blocked CPU RPC")
 			}
 			require.Empty(h.t, first, "first settlement finished while the RPC was blocked")

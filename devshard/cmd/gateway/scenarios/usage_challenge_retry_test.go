@@ -17,8 +17,11 @@ import (
 	"devshard/user"
 )
 
+// Test flow:
+//  1. Vary the assigned verifier's replies across retries.
+//  2. Verify the attempt count and closing outcome.
 func TestUsageChallengeAssignedVerifierRetriesAndCloses(t *testing.T) {
-	for _, sample := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		down    time.Duration
 		latency time.Duration
@@ -32,25 +35,29 @@ func TestUsageChallengeAssignedVerifierRetriesAndCloses(t *testing.T) {
 		{name: "unimplemented", err: connect.NewError(connect.CodeUnimplemented, errors.New("RPC unimplemented")), offsets: []time.Duration{0, 0}, advance: true},
 		{name: "invalid argument", err: connect.NewError(connect.CodeInvalidArgument, errors.New("RPC rejected the request")), offsets: []time.Duration{0, 0}, advance: true},
 	} {
-		t.Run(sample.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			usage := &usageScenario{mode: usageCheckViolation, assignedValid: true}
+			entered := sync.OnceValue(func() chan struct{} { return make(chan struct{}) })
+			signal := sync.OnceFunc(func() { close(entered()) })
 			usage.beforeCheck = func(_ context.Context, call usageCheckCall) error {
+				signal()
 				first := usage.trace()[0]
-				if call.address != first.address || (!sample.advance && call.at.Sub(first.at) >= sample.down) {
+				if call.address != first.address || (!testCase.advance && call.at.Sub(first.at) >= testCase.down) {
 					return nil
 				}
-				time.Sleep(sample.latency)
-				return sample.err
+				time.Sleep(testCase.latency)
+				return testCase.err
 			}
 			spec := usageChallengeSpec(usage)
 			spec.steps = append(spec.steps[:1:1], expectThat{label: "a signed assigned answer closes the dispute in its window", verify: func(h *gatewayHarness) error {
-				for attempts := 0; len(usage.trace()) == 0; attempts++ {
-					if attempts == int(state.UsageChallengeWindow/time.Second) {
-						return errors.New("the first assigned verifier was never called")
-					}
-					time.Sleep(time.Second)
+				window, cancel := context.WithTimeout(h.t.Context(), state.UsageChallengeWindow)
+				defer cancel()
+				select {
+				case <-entered():
+				case <-window.Done():
+					return errors.New("the first assigned verifier was never called")
 				}
-				lastOffset := sample.offsets[len(sample.offsets)-1]
+				lastOffset := testCase.offsets[len(testCase.offsets)-1]
 				time.Sleep(lastOffset + 5*time.Second)
 				synctest.Wait()
 				id, rec, sm, err := usageRecord(h)
@@ -58,16 +65,16 @@ func TestUsageChallengeAssignedVerifierRetriesAndCloses(t *testing.T) {
 					return err
 				}
 				trace := usage.trace()
-				if len(trace) != len(sample.offsets) {
-					return fmt.Errorf("verifier trace = %+v, want %d assigned calls", trace, len(sample.offsets))
+				if len(trace) != len(testCase.offsets) {
+					return fmt.Errorf("verifier trace = %+v, want %d assigned calls", trace, len(testCase.offsets))
 				}
 				for i, call := range trace {
 					verifier := rec.UsageChallengeQueue[0]
-					if i > 0 && sample.advance {
+					if i > 0 && testCase.advance {
 						verifier = rec.UsageChallengeQueue[1]
 					}
-					if elapsed := call.at.Sub(trace[0].at); elapsed != sample.offsets[i] || call.address != verifier {
-						return fmt.Errorf("assigned call %d to %s at +%s, want %s at +%s", i+1, call.address, elapsed, verifier, sample.offsets[i])
+					if elapsed := call.at.Sub(trace[0].at); elapsed != testCase.offsets[i] || call.address != verifier {
+						return fmt.Errorf("assigned call %d to %s at +%s, want %s at +%s", i+1, call.address, elapsed, verifier, testCase.offsets[i])
 					}
 				}
 				if rec.UsageChallengeClosure != types.UsageChallengeClosure_USAGE_CHALLENGE_CLOSURE_CPU || rec.UsageChallengeGroupAdmittedAtMs != 0 {
@@ -102,15 +109,18 @@ func TestUsageChallengeAssignedVerifierRetriesAndCloses(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Keep the assigned verifiers silent.
+//  2. Check each assigned window and the subsequent group rounds.
 func TestUsageChallengeSilentAssignedVerifiersKeepTheirWindowsAndGroupRounds(t *testing.T) {
-	for _, sample := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		failure error
 	}{
 		{name: "no answer"},
 		{name: "unresolved address", failure: user.ErrHostUnresolved},
 	} {
-		t.Run(sample.name, func(t *testing.T) { runSilentAssignedVerifiers(t, sample.failure) })
+		t.Run(testCase.name, func(t *testing.T) { runSilentAssignedVerifiers(t, testCase.failure) })
 	}
 }
 
@@ -175,8 +185,11 @@ func runSilentAssignedVerifiers(t *testing.T, failure error) {
 	runSteps(t, spec)
 }
 
+// Test flow:
+//  1. Place the retry time outside the assigned window.
+//  2. Verify the schedule advances without another assigned call.
 func TestUsageChallengeAssignedVerifierDoesNotScheduleOutsideItsWindow(t *testing.T) {
-	for _, sample := range []struct {
+	for _, testCase := range []struct {
 		name    string
 		short   bool
 		elapsed bool
@@ -184,9 +197,9 @@ func TestUsageChallengeAssignedVerifierDoesNotScheduleOutsideItsWindow(t *testin
 		{name: "short window", short: true},
 		{name: "elapsed window", elapsed: true},
 	} {
-		t.Run(sample.name, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			usage := &usageScenario{}
-			if sample.elapsed {
+			if testCase.elapsed {
 				usage.beforeCheck = func(ctx context.Context, _ usageCheckCall) error {
 					<-ctx.Done()
 					return ctx.Err()
@@ -213,7 +226,7 @@ func TestUsageChallengeAssignedVerifierDoesNotScheduleOutsideItsWindow(t *testin
 				if err != nil {
 					return err
 				}
-				if sample.short {
+				if testCase.short {
 					end := time.UnixMilli(rec.UsageChallengeOpenedAtMs).Add(state.UsageChallengeWindow)
 					time.Sleep(time.Until(end.Add(-12 * time.Second)))
 				}
@@ -223,12 +236,12 @@ func TestUsageChallengeAssignedVerifierDoesNotScheduleOutsideItsWindow(t *testin
 				}
 				step, stop := built.session.UsageChallengePollStep(id)
 				remaining := time.Duration(step.EndMs-step.FloorMs) * time.Millisecond
-				if stop.Outcome != user.UsageChallengePollReady || step.Address != rec.UsageChallengeQueue[0] || remaining <= 0 || (remaining < 15*time.Second) != sample.short {
-					return fmt.Errorf("first verifier = %s (%s), remaining window %s, short window: %t", step.Address, stop.Detail, remaining, sample.short)
+				if stop.Outcome != user.UsageChallengePollReady || step.Address != rec.UsageChallengeQueue[0] || remaining <= 0 || (remaining < 15*time.Second) != testCase.short {
+					return fmt.Errorf("first verifier = %s (%s), remaining window %s, short window: %t", step.Address, stop.Detail, remaining, testCase.short)
 				}
 				release()
 				synctest.Wait()
-				if sample.elapsed {
+				if testCase.elapsed {
 					time.Sleep(remaining)
 					synctest.Wait()
 				}

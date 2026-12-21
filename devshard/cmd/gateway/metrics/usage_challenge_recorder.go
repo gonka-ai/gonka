@@ -3,7 +3,6 @@ package metrics
 import (
 	"github.com/prometheus/client_golang/prometheus"
 
-	"devshard/types"
 	"devshard/user"
 )
 
@@ -13,6 +12,7 @@ type UsageChallengeRecorder struct {
 	poll     *prometheus.CounterVec
 }
 
+// NewUsageChallengeRecorder registers opening and poll counters.
 func NewUsageChallengeRecorder(telemetry *Metrics) *UsageChallengeRecorder {
 	recorder := &UsageChallengeRecorder{
 		openings: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -28,10 +28,13 @@ func NewUsageChallengeRecorder(telemetry *Metrics) *UsageChallengeRecorder {
 	return recorder
 }
 
-func (r *UsageChallengeRecorder) Observed(reason, stage, outcome string) {
-	r.openings.WithLabelValues(reason, stage, outcome).Inc()
+// Observed counts one opening event.
+func (r *UsageChallengeRecorder) Observed(event user.UsageChallengeEvent) {
+	r.openings.WithLabelValues(string(UsageChallengeReasonLabel(event.Reason)), string(event.Stage), usageChallengeDetailLabel(event.Detail)).Inc()
 }
 
-func (r *UsageChallengeRecorder) PollObserved(reason string, stage user.UsageChallengeStage, outcome types.UsageChallengeOutcome, detail, voteReason string) {
-	r.poll.WithLabelValues(reason, string(stage), usageChallengePollOutcomeLabel(stage, outcome, detail), voteReason).Inc()
+// PollObserved counts one poll event without exposing free-form details.
+func (r *UsageChallengeRecorder) PollObserved(event user.UsageChallengeEvent) {
+	outcome := usageChallengePollOutcomeLabel(event.Stage, event.Outcome, event.Detail)
+	r.poll.WithLabelValues(string(UsageChallengeReasonLabel(event.Reason)), string(event.Stage), outcome, string(UsageChallengeVoteReasonLabel(event.VoteReason))).Inc()
 }

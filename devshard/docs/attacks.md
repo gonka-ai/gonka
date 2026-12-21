@@ -26,13 +26,7 @@ After `grace` nonces without inclusion, the executor withholds its state signatu
 
 ## Collusion in a CPU usage challenge
 
-The verifier queue is public, so an executor can know who will check it. An
-assigned verifier that colludes with the executor can close the dispute with a
-signed `VALID`, and the executor keeps its payment. The signed answer stays in
-the diff history, and sampled ML validation still applies to the inference. A
-colluding verifier cannot take an honest executor's payment: that needs group
-weight above `VoteThreshold`. See [CPU challenge
-states](inference-lifecycle.md#cpu-challenge-states).
+The verifier queue is public, so an executor can know who will check it. An assigned verifier that colludes with the executor can close the dispute with a signed `VALID`, and the executor keeps its payment. The signed answer stays in the diff history, and sampled ML validation still applies to the inference. After group admission, a violation batch invalidates the Finish when the distinct signers' combined slot weight exceeds `VoteThreshold`. One signer holding two of three slots exceeds a threshold of one on its own. Each address contributes its weight once. See [CPU challenge states](inference-lifecycle.md#cpu-challenge-states).
 
 
 ## Timeout clock manipulation

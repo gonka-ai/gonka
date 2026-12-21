@@ -810,7 +810,7 @@ func (sm *StateMachine) ExportAllInferenceRecords() map[uint64]types.InferenceRe
 
 	out := make(map[uint64]types.InferenceRecord, len(sm.state.Inferences)+len(sm.sealedNonces))
 	for id, rec := range sm.state.Inferences {
-		out[id] = *rec
+		out[id] = *copyInferenceRecord(rec)
 	}
 	for id := range sm.sealedNonces {
 		if _, live := out[id]; live {

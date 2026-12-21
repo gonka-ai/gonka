@@ -13,11 +13,7 @@ things. Each message type owns exactly one helper that builds its canonical
 bytes, and both the signer and the verifier call that helper. Nobody
 reconstructs the preimage by hand at a call site.
 
-**The identity** is "who was allowed to produce that signature for this slot."
-This is *not* message-specific, and it is the same rule for HeightAck, confirm,
-finish, timeout, error-miss and CPU usage challenge votes, repair requests and responses, gossip
-state signatures, and settlement. It lives in one place:
-`signing.SlotActors`.
+**The identity** is "who was allowed to produce that signature for this slot." This is *not* message-specific, and it is the same rule for HeightAck, confirm, finish, timeout, error-miss and CPU usage challenge votes, repair requests and responses, gossip state signatures, and settlement. It lives in one place: `signing.SlotActors`.
 
 The HeightAck bug that motivated this work was never a second crypto path. Both
 paths used the same `ecrecover`. The ack path had its own hand-written identity
@@ -40,7 +36,7 @@ Canonical bytes are built by these helpers, one per message family:
 | `MsgValidation` | `types.CanonicalSignedBytes` | `devshard.validation.v1` |
 | `MsgValidationVote` | `types.CanonicalSignedBytes` | `devshard.validationvote.v1` |
 | Timeout / error-miss votes | `types.CanonicalSignedBytes` | `devshard.timeoutvote.v1` / `devshard.errormissvote.v1` |
-| CPU usage challenge vote | `types.CanonicalSignedBytes` | `devshard.usagechallengevote.v1` |
+| CPU usage challenge vote | [`types.UsageChallengeVotePreimage`](../types/signed_preimage.go) via `types.CanonicalSignedBytes` | `devshard.usagechallengevote.v1` |
 | Finish proposer sig | `types.CanonicalSignedBytes` (no prefix) | (none; layout is unique among unprefixed signed protos) |
 | Executor receipt | deterministic proto of `ExecutorReceiptContent` | (none) |
 | State / gossip / settlement | deterministic proto of `StateSignatureContent` | (none) |
@@ -50,10 +46,7 @@ Protobuf does not encode the message type name. Two messages with the same field
 
 CI enforces this: `TestSignedProtoPreimagesAreNotInterchangeable` walks every `proto/devshard/v1` message, requires it to be classified as signed or not, and fails if two signed preimages in the same domain have equal or subset field layouts. `make test` runs it; the unit-test workflow also has a named step so a collision shows up as its own check.
 
-`UsageChallengeVoteContent` binds the escrow, inference, voter slot, method,
-outcome, fault, deviation, reason and committed response hash. The gateway
-checks the verified vote's address against the address it polled. Diff
-application verifies the signature again, also for [ML-closed history](inference-lifecycle.md#ml-closure-and-signed-history).
+[`UsageChallengeVoteContent`](../proto/devshard/v1/diff.proto) binds the escrow, inference, voter slot, method, outcome, fault, reason and committed response hash. The gateway checks the verified vote's address against the address it polled. Diff application verifies the signature again, also for [ML-closed history](inference-lifecycle.md#ml-closure-and-signed-history).
 
 
 Two rules apply to all of them:

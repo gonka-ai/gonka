@@ -11,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// UsageChallengeVoteStore persists opaque signed replies. A missing vote reads
-// as nil. Store returns the stored bytes, including when another writer won.
+// UsageChallengeVoteStore returns nil for a missing vote and the first stored signed reply to every writer.
+// See devshard/docs/storage-design.md.
 type UsageChallengeVoteStore interface {
+	BindUsageChallengeParticipant(ctx context.Context, escrowID, participant string) error
 	LoadUsageChallengeVote(ctx context.Context, escrowID string, inferenceID uint64) ([]byte, error)
 	StoreUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error)
 }
@@ -43,6 +44,7 @@ func (h *HybridStorage) usageChallengeVoteBackend(escrowID string) (UsageChallen
 	return votes, nil
 }
 
+// LoadUsageChallengeVote returns the stored signed reply or nil when absent.
 func (h *HybridStorage) LoadUsageChallengeVote(ctx context.Context, escrowID string, inferenceID uint64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -57,6 +59,7 @@ func (h *HybridStorage) LoadUsageChallengeVote(ctx context.Context, escrowID str
 	return votes.LoadUsageChallengeVote(ctx, escrowID, inferenceID)
 }
 
+// StoreUsageChallengeVote persists the first reply and returns the winning bytes.
 func (h *HybridStorage) StoreUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -68,6 +71,7 @@ func (h *HybridStorage) StoreUsageChallengeVote(ctx context.Context, escrowID st
 	return votes.StoreUsageChallengeVote(ctx, escrowID, inferenceID, epochID, data)
 }
 
+// LoadUsageChallengeVote returns the stored signed reply or nil when absent.
 func (m *Memory) LoadUsageChallengeVote(ctx context.Context, escrowID string, inferenceID uint64) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -80,6 +84,7 @@ func (m *Memory) LoadUsageChallengeVote(ctx context.Context, escrowID string, in
 	return nil, nil
 }
 
+// StoreUsageChallengeVote persists the first reply and returns the winning bytes.
 func (m *Memory) StoreUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -107,6 +112,7 @@ func (m *Memory) StoreUsageChallengeVote(ctx context.Context, escrowID string, i
 
 const sqliteLoadUsageChallengeVote = `SELECT data FROM usage_challenge_votes WHERE escrow_id = ? AND inference_id = ?`
 
+// LoadUsageChallengeVote returns the stored signed reply or nil when absent.
 func (s *SQLite) LoadUsageChallengeVote(ctx context.Context, escrowID string, inferenceID uint64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -126,6 +132,7 @@ func (s *SQLite) LoadUsageChallengeVote(ctx context.Context, escrowID string, in
 	return data, err
 }
 
+// StoreUsageChallengeVote persists the first reply and returns the winning bytes.
 func (s *SQLite) StoreUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -161,8 +168,12 @@ func (s *SQLite) StoreUsageChallengeVote(ctx context.Context, escrowID string, i
 	return stored, nil
 }
 
-const pgLoadUsageChallengeVote = `SELECT data FROM devshard_usage_challenge_votes WHERE epoch_id = $1 AND escrow_id = $2 AND inference_id = $3`
+const (
+	pgCheckViolation         = "23514"
+	pgLoadUsageChallengeVote = `SELECT data FROM devshard_usage_challenge_votes WHERE epoch_id = $1 AND escrow_id = $2 AND inference_id = $3`
+)
 
+// LoadUsageChallengeVote returns the stored signed reply or nil when absent.
 func (s *Postgres) LoadUsageChallengeVote(ctx context.Context, escrowID string, inferenceID uint64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, postgresOpTimeout)
 	defer cancel()
@@ -184,6 +195,7 @@ func (s *Postgres) LoadUsageChallengeVote(ctx context.Context, escrowID string, 
 	return data, err
 }
 
+// StoreUsageChallengeVote persists the first reply and returns the winning bytes.
 func (s *Postgres) StoreUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty usage challenge vote")
@@ -202,21 +214,44 @@ func (s *Postgres) StoreUsageChallengeVote(ctx context.Context, escrowID string,
 	}
 	stored, err := s.storeUsageChallengeVote(ctx, escrowID, inferenceID, epochID, data)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgCheckViolation {
 		return stored, err
 	}
 
-	// A session may predate the vote table: its epoch is known, so the partition was never created.
-	s.mu.Lock()
-	delete(s.knownEpochs, epochID)
-	s.mu.Unlock()
-	if err := s.ensurePartition(ctx, epochID); err != nil {
-		// A peer creating the same partition can win the catalog insert; the retry then finds it.
-		if !errors.As(err, &pgErr) || pgErr.Code != pgUniqueViolation {
-			return nil, err
-		}
+	tx, err := s.beginPartitionMaintenance(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var retained bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM devshard_sessions JOIN devshard_session_index USING (escrow_id, epoch_id)
+		WHERE epoch_id = $1 AND escrow_id = $2
+	)`, epochID, escrowID).Scan(&retained); err != nil {
+		return nil, err
+	}
+	if !retained {
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, escrowID)
+	}
+	if err := s.ensurePartition(ctx, epochID, tx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return s.storeUsageChallengeVote(ctx, escrowID, inferenceID, epochID, data)
+}
+
+func (s *Postgres) beginPartitionMaintenance(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE ONLY devshard_usage_challenge_votes IN ACCESS EXCLUSIVE MODE`); err != nil {
+		tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 func (s *Postgres) storeUsageChallengeVote(ctx context.Context, escrowID string, inferenceID, epochID uint64, data []byte) ([]byte, error) {

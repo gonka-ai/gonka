@@ -45,7 +45,7 @@ The race recorder's own label strings live in `vocabulary.go`, beside the packag
 
 ## CPU usage challenge labels
 
-The [usage challenge counters](../docs/observability.md#usage-challenges) use the bounded labels in `vocabulary.go`. The poll counter folds unfamiliar outcomes to `other`. The journal can retain the original value.
+The [usage challenge counters](../docs/observability.md#usage-challenges) use the bounded labels in `vocabulary.go`. An unknown reason, vote outcome or vote reason enum maps to `unknown`. Unspecified vote outcomes and vote reasons have empty labels when the event supplies no detail. Unrecognized detail strings map to `other`. The journal can retain the original value.
 
 ## How a collector reaches its source
 

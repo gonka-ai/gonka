@@ -78,7 +78,7 @@ func signUsageVote(t *testing.T, d *floorDriver, escrow string, id uint64, hash 
 	t.Helper()
 	content := &types.UsageChallengeVoteContent{
 		EscrowId: escrow, InferenceId: id, ResponseHash: hash, VoterSlot: vote.VoterSlot,
-		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault, Deviation: vote.Deviation, Reason: vote.Reason,
+		Method: vote.Method, Outcome: vote.Outcome, Fault: vote.Fault, Reason: vote.Reason,
 	}
 	data, err := types.CanonicalSignedBytes(content)
 	require.NoError(t, err)
@@ -117,6 +117,9 @@ func usageRPCFailure(address string, asOf uint64, timeMs int64) *types.UsageChal
 	return &types.UsageChallengeRPCFailure{Address: address, Code: unimplemented, FloorAsOfNonce: asOf, FloorTimeMs: timeMs}
 }
 
+// Test flow:
+//  1. Place the floor around the verifier admission marks.
+//  2. Check admission on each side of the boundaries.
 func TestUsageChallengeAdmissionAtFloorBoundaries(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -163,6 +166,9 @@ func TestUsageChallengeAdmissionAtFloorBoundaries(t *testing.T) {
 	require.Equal(t, types.StatusInvalidated, got.Status)
 }
 
+// Test flow:
+//  1. Submit each assigned verifier outcome.
+//  2. Check whether it closes the dispute or advances the queue.
 func TestUsageChallengeAssignedOutcomes(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -210,6 +216,9 @@ func TestUsageChallengeAssignedOutcomes(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Submit a signed terminal error.
+//  2. Verify the record closes with its original charge.
 func TestUsageChallengeTerminalErrorClosesRecordWithoutRefund(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -235,6 +244,9 @@ func TestUsageChallengeTerminalErrorClosesRecordWithoutRefund(t *testing.T) {
 	require.Empty(t, got.UsageChallengeYields)
 }
 
+// Test flow:
+//  1. Record an RPC failure and a signed yield.
+//  2. Restore the snapshot and check the queue position.
 func TestUsageChallengeRPCFailureAndSignedYieldAcrossSnapshot(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -242,7 +254,7 @@ func TestUsageChallengeRPCFailureAndSignedYieldAcrossSnapshot(t *testing.T) {
 	secondVote := signedUsageVote(t, d, id, rec, usageVoteSlot(t, d, second), cpuVerifier)
 	require.ErrorIs(t, d.apply(usageVoteTx(id, secondVote)), types.ErrInvalidTransition)
 
-	failure := usageRPCFailure(first, 3, usageChallengeFloorTimeMs)
+	failure := usageRPCFailure(first, d.next(), usageChallengeFloorTimeMs)
 	thirdVote := signedUsageVote(t, d, id, rec, usageVoteSlot(t, d, third), cpuValid)
 	require.ErrorIs(t, d.apply(usageVoteTx(id, thirdVote, failure)), types.ErrInvalidTransition)
 	snapshot := usageChallengeSnapshot(t, d.sm)
@@ -273,6 +285,9 @@ func TestUsageChallengeRPCFailureAndSignedYieldAcrossSnapshot(t *testing.T) {
 	require.Len(t, got.UsageChallengeYields, 2)
 }
 
+// Test flow:
+//  1. Follow a recorded RPC failure with a signed yield.
+//  2. Check the verifier contributes one yield.
 func TestUsageChallengeSignedYieldAfterRPCFailureIsRecordedOnce(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -300,6 +315,9 @@ func TestUsageChallengeSignedYieldAfterRPCFailureIsRecordedOnce(t *testing.T) {
 	require.ErrorIs(t, d.apply(late), types.ErrInvalidTransition)
 }
 
+// Test flow:
+//  1. Restore after one verifier yields.
+//  2. Apply the next yield and check early admission.
 func TestUsageChallengeEarlyAdmissionAfterSnapshotBetweenYields(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -322,13 +340,18 @@ func TestUsageChallengeEarlyAdmissionAfterSnapshotBetweenYields(t *testing.T) {
 	require.Equal(t, closedCPU, got.UsageChallengeClosure)
 }
 
+// Test flow:
+//  1. Reference an unavailable floor point in a failure.
+//  2. Verify the queue stays in place.
 func TestUsageChallengeUnrecoverableRPCPointDoesNotMoveQueue(t *testing.T) {
-	for _, name := range []string{"wrong time", "future nonce", "pruned prefix"} {
+	for _, name := range []string{"wrong time", "future nonce", "pruned prefix", "before opening at same floor"} {
 		t.Run(name, func(t *testing.T) {
 			d := usageVoteDriver(t, false)
 			id, rec := openUsageVote(t, d)
-			failure := usageRPCFailure(rec.UsageChallengeQueue[0], 3, usageChallengeFloorTimeMs)
+			failure := usageRPCFailure(rec.UsageChallengeQueue[0], d.next(), usageChallengeFloorTimeMs)
 			switch name {
+			case "before opening at same floor":
+				failure.FloorAsOfNonce = rec.UsageChallengeOpenedAtNonce
 			case "wrong time":
 				failure.FloorTimeMs++
 			case "future nonce":
@@ -358,6 +381,9 @@ func TestUsageChallengeUnrecoverableRPCPointDoesNotMoveQueue(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Submit invalid RPC failure evidence.
+//  2. Check the state machine refuses it.
 func TestUsageChallengeBadRPCFailures(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -389,6 +415,9 @@ func TestUsageChallengeBadRPCFailures(t *testing.T) {
 	d.applyStore(usageVoteTx(id, vote, makeFailure(first), secondFailure))
 }
 
+// Test flow:
+//  1. Vary the slot weight of group answers.
+//  2. Check the threshold and resulting refund.
 func TestUsageChallengeBatchWeightAndRefund(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
@@ -441,6 +470,10 @@ func TestUsageChallengeBatchWeightAndRefund(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Include a faulty vote in a group batch.
+//  2. Verify the entire batch is rejected even when a quorum precedes a bad trailing vote.
+//  3. Commit only the heartbeat and then apply the valid quorum on its own.
 func TestUsageChallengeBatchValidatesEveryVote(t *testing.T) {
 	d := usageVoteDriver(t, true)
 	id, rec := openUsageVote(t, d)
@@ -455,7 +488,6 @@ func TestUsageChallengeBatchValidatesEveryVote(t *testing.T) {
 		{"method", func(v *types.UsageChallengeVote) { v.Method = 0 }},
 		{"outcome", func(v *types.UsageChallengeVote) { v.Outcome = cpuValid }},
 		{"fault", func(v *types.UsageChallengeVote) { v.Fault = emptyFault }},
-		{"deviation", func(v *types.UsageChallengeVote) { v.Deviation = 1 }},
 		{"reason", func(v *types.UsageChallengeVote) { v.Reason = verifierFetch }},
 		{"slot", func(v *types.UsageChallengeVote) { v.VoterSlot = 100 }},
 	}
@@ -486,46 +518,47 @@ func TestUsageChallengeBatchValidatesEveryVote(t *testing.T) {
 	inconclusive.Reason = blameOff
 	require.ErrorIs(t, d.apply(usageVotesTx(id, false, weighted, inconclusive)), types.ErrInvalidVoteSig)
 	require.ErrorIs(t, d.apply(usageVotesTx(id, false)), types.ErrInvalidTransition)
-	// Even a quorum at the beginning of a batch cannot hide a bad trailing vote.
 	bad := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash,
 		&types.UsageChallengeVote{VoterSlot: 4, Method: cpuMethod, Outcome: cpuValid}, 2)
-	requireRejectedUsageChallenge(t, d, usageVotesTx(id, false, weighted, other, bad), txFinalize(), types.ErrInvalidVoteSig)
+	const noObservedHeight = 0
+	heartbeat := snapHeartbeat(d.turn+1, noObservedHeight, uint64(len(d.hosts)), nil)
+	requireRejectedUsageChallenge(t, d, usageVotesTx(id, false, weighted, other, bad), heartbeat, types.ErrInvalidVoteSig)
 	d.applyStore(usageVotesTx(id, false, weighted, other))
 }
 
+// Test flow:
+//  1. Vary signed vote fields by outcome.
+//  2. Check which combinations are accepted.
 func TestUsageChallengeSignedVoteShape(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
 	slot := usageVoteSlot(t, d, rec.UsageChallengeQueue[0])
 	for _, tt := range []struct {
-		name      string
-		outcome   types.UsageChallengeOutcome
-		fault     types.UsageChallengeFault
-		deviation int64
-		reason    types.UsageChallengeInconclusiveReason
-		valid     bool
+		name    string
+		outcome types.UsageChallengeOutcome
+		fault   types.UsageChallengeFault
+		reason  types.UsageChallengeInconclusiveReason
+		valid   bool
 	}{
-		{"valid", cpuValid, 0, 0, 0, true},
-		{"valid with fault", cpuValid, hashFault, 0, 0, false},
-		{"valid with deviation", cpuValid, 0, 1, 0, false},
-		{"valid with reason", cpuValid, 0, 0, expired, false},
-		{"violation", cpuViolation, emptyFault, -2, 0, true},
-		{"violation without fault", cpuViolation, 0, 0, 0, false},
-		{"violation with unknown fault", cpuViolation, 99, 0, 0, false},
-		{"violation with reason", cpuViolation, hashFault, 0, verifierFetch, false},
-		{"verifier failure", cpuVerifier, 0, 0, verifierFetch, true},
-		{"blame disabled", cpuVerifier, 0, 0, blameOff, true},
-		{"verifier with record reason", cpuVerifier, 0, 0, expired, false},
-		{"verifier with unknown reason", cpuVerifier, 0, 0, 99, false},
-		{"verifier with deviation", cpuVerifier, 0, 1, verifierFetch, false},
-		{"expired record", cpuRecord, 0, 0, expired, true},
-		{"record with verifier reason", cpuRecord, 0, 0, verifierFetch, false},
-		{"record with fault", cpuRecord, emptyFault, 0, expired, false},
-		{"unknown outcome", 99, 0, 0, 0, false},
+		{"valid", cpuValid, 0, 0, true},
+		{"valid with fault", cpuValid, hashFault, 0, false},
+		{"valid with reason", cpuValid, 0, expired, false},
+		{"violation", cpuViolation, emptyFault, 0, true},
+		{"violation without fault", cpuViolation, 0, 0, false},
+		{"violation with unknown fault", cpuViolation, 99, 0, false},
+		{"violation with reason", cpuViolation, hashFault, verifierFetch, false},
+		{"verifier failure", cpuVerifier, 0, verifierFetch, true},
+		{"blame disabled", cpuVerifier, 0, blameOff, true},
+		{"verifier with record reason", cpuVerifier, 0, expired, false},
+		{"verifier with unknown reason", cpuVerifier, 0, 99, false},
+		{"expired record", cpuRecord, 0, expired, true},
+		{"record with verifier reason", cpuRecord, 0, verifierFetch, false},
+		{"record with fault", cpuRecord, emptyFault, expired, false},
+		{"unknown outcome", 99, 0, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			vote := signUsageVote(t, d, "escrow-1", id, rec.ResponseHash, &types.UsageChallengeVote{
-				VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Fault: tt.fault, Deviation: tt.deviation, Reason: tt.reason,
+				VoterSlot: slot, Method: cpuMethod, Outcome: tt.outcome, Fault: tt.fault, Reason: tt.reason,
 			}, slot)
 			address, err := d.sm.VerifyUsageChallengeVote(id, vote)
 			if tt.valid {
@@ -538,6 +571,9 @@ func TestUsageChallengeSignedVoteShape(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Resolve a CPU challenge and supply history or ML votes.
+//  2. Check the effects on the closed record.
 func TestUsageChallengeHistoryAndMLAfterCPU(t *testing.T) {
 	for _, pass := range []bool{true, false} {
 		t.Run(fmt.Sprintf("ML valid %t", pass), func(t *testing.T) {
@@ -576,6 +612,9 @@ func TestUsageChallengeHistoryAndMLAfterCPU(t *testing.T) {
 	require.ErrorIs(t, d.apply(usageVotesTx(id, true, vote)), types.ErrInvalidTransition)
 }
 
+// Test flow:
+//  1. Supply RPC failures with a group batch.
+//  2. Verify they establish admission for the batch.
 func TestUsageChallengeBatchMayUseRPCFailuresForAdmission(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -597,11 +636,13 @@ func TestUsageChallengeBatchMayUseRPCFailuresForAdmission(t *testing.T) {
 	require.Equal(t, closedCPU, got.UsageChallengeClosure)
 }
 
+// Test flow:
+//  1. Record an assigned violation before the group answers.
+//  2. Verify its slot weight is counted only in the batch.
 func TestUsageChallengeAssignedViolationHasNoAdditionalBatchWeight(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
 	raiseUsageVoteFloor(d, usageChallengeFloorHeight+1, []byte{0xab}, usageChallengeFloorTimeMs+180_001)
-	d.applyStore(txFinalize())
 	votes := make([]*types.UsageChallengeVote, 0, len(rec.UsageChallengeQueue))
 	for _, address := range rec.UsageChallengeQueue {
 		votes = append(votes, signedUsageVote(t, d, id, rec, usageVoteSlot(t, d, address), cpuViolation))
@@ -617,6 +658,9 @@ func TestUsageChallengeAssignedViolationHasNoAdditionalBatchWeight(t *testing.T)
 	require.Equal(t, closedCPU, got.UsageChallengeClosure)
 }
 
+// Test flow:
+//  1. Preview a yield and change its slice.
+//  2. Verify the original queue state is intact.
 func TestUsageChallengeYieldPreviewOwnsItsSlice(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -638,6 +682,9 @@ func TestUsageChallengeYieldPreviewOwnsItsSlice(t *testing.T) {
 	require.Zero(t, spare[:2][1])
 }
 
+// Test flow:
+//  1. Submit votes against different record states.
+//  2. Check the corresponding admission errors.
 func TestUsageChallengeVoteRecordGates(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)
@@ -666,6 +713,9 @@ func TestUsageChallengeVoteRecordGates(t *testing.T) {
 	require.ErrorIs(t, d.apply(usageVotesTx(id, false, vote)), types.ErrInferenceSealed)
 }
 
+// Test flow:
+//  1. Submit a vote without current floor time.
+//  2. Verify it cannot be applied.
 func TestUsageChallengeVoteRequiresCurrentFloorTime(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -697,6 +747,9 @@ func TestUsageChallengeVoteRequiresCurrentFloorTime(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Verify a vote signed by a warm key.
+//  2. Check verification leaves the key binding unchanged.
 func TestVerifyUsageChallengeVoteDoesNotBindWarmKey(t *testing.T) {
 	d := usageVoteDriver(t, false)
 	id, rec := openUsageVote(t, d)

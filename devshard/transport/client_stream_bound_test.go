@@ -73,6 +73,9 @@ func TestParseSSE_UnexpectedEOFIsATruncatedStream(t *testing.T) {
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 }
 
+// Test flow:
+//  1. Interrupt the stream before the line ends.
+//  2. Verify the partial line remains available for measurement.
 func TestParseSSE_PreservesTheInterruptedLineForStreamMeasurement(t *testing.T) {
 	const prefix = "data: {\"choices\":[]}\n\n"
 	for _, tail := range []string{

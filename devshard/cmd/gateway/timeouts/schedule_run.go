@@ -171,7 +171,7 @@ func (s *Schedule) resetLocked(e *entry, action Action) {
 }
 
 func (s *Schedule) dropLocked(e *entry) {
-	s.dropWithDetailLocked(e, "")
+	s.dropWithDetailLocked(e, noCancellationDetail)
 }
 
 func (s *Schedule) dropWithDetailLocked(e *entry, detail string) {
@@ -185,7 +185,8 @@ func (s *Schedule) dropWithDetailLocked(e *entry, detail string) {
 	s.triedLocked(e)
 	s.callLocked(e.settled...)
 	e.settled = nil
-	if finished := e.action.Finished; finished != nil {
+	if finished := e.finished; finished != nil {
+		e.finished = nil
 		s.callLocked(func() { finished(detail) })
 	}
 	if e.place == placeRunning {

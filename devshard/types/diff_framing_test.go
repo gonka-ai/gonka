@@ -132,24 +132,27 @@ func TestCheckDiffContentFramingAllocsIgnoreTxCount(t *testing.T) {
 	require.Zero(t, manyAllocs)
 }
 
+// Test flow:
+//  1. Build challenge transactions with different list sizes.
+//  2. Check the diff framing budget.
 func TestUsageChallengeDiffListBudgets(t *testing.T) {
 	tests := []struct {
 		name   string
 		makeTx func(int) *DevshardTx
 	}{
-		{"individual RPC failures", func(n int) *DevshardTx {
+		{"individual RPC failures", func(entries int) *DevshardTx {
 			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVote{UsageChallengeVote: &MsgUsageChallengeVote{
-				RpcFailures: make([]*UsageChallengeRPCFailure, n),
+				RpcFailures: make([]*UsageChallengeRPCFailure, entries),
 			}}}
 		}},
-		{"batch RPC failures", func(n int) *DevshardTx {
+		{"batch RPC failures", func(entries int) *DevshardTx {
 			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &MsgUsageChallengeVotes{
-				RpcFailures: make([]*UsageChallengeRPCFailure, n),
+				RpcFailures: make([]*UsageChallengeRPCFailure, entries),
 			}}}
 		}},
-		{"batch votes", func(n int) *DevshardTx {
+		{"batch votes", func(entries int) *DevshardTx {
 			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &MsgUsageChallengeVotes{
-				Votes: make([]*UsageChallengeVote, n),
+				Votes: make([]*UsageChallengeVote, entries),
 			}}}
 		}},
 	}

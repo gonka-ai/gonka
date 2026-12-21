@@ -14,11 +14,6 @@ type TimeoutSink interface {
 	Handoff(escrowID string, nonce uint64, markMs int64, group []types.SlotAssignment, threshold uint32)
 	Cancel(escrowID string, nonce uint64, kind types.TimeoutReason)
 	Close(escrowID string)
-	HoldUsageChallenge(escrowID string) (release func(), ok bool)
-	// RegisterUsageChallenge takes ownership of release only when it accepts the opening.
-	RegisterUsageChallenge(escrowID string, nonce uint64, reason types.UsageChallengeReason, markMs int64, release func()) bool
-	CancelUsageChallenge(escrowID string, nonce uint64, detail string)
-	ReportUsageChallenge(event UsageChallengeEvent)
 }
 
 // AttachTimeoutSink opens one timeout lane on a recovered session. A second attach is ignored.
@@ -55,7 +50,9 @@ func (s *Session) openTimeoutLaneLocked() {
 	s.reportTimeoutFloorLocked()
 	for id, rec := range s.sm.SnapshotState().Inferences {
 		if rec == nil || rec.Status != types.StatusStarted {
-			s.registerUsagePollLocked(id, rec, nil)
+			if s.usageSink() != nil {
+				s.registerUsagePollLocked(id, rec, nil)
+			}
 			continue
 		}
 		s.handoffExecutionLocked(id, rec)

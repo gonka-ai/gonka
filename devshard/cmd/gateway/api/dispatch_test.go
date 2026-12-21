@@ -742,9 +742,9 @@ func TestSessionsSatisfyTheEngineDeps(t *testing.T) {
 
 // Test flow:
 //  1. Send a prepared nonce through a real session whose host reports the stream it served, once matching its Finish and once not.
-//  2. Hand back the attempt's stream facts, then release the Finish and send the pending diff so the Finish applies.
+//  2. Release the Finish and send the pending diff, so the Finish applies.
 //  3. Assert the session's served-binding handler hears bound for the matching stream and mismatch for the other.
-func TestAttemptReplyBindsTheReceivedStreamToItsFinish(t *testing.T) {
+func TestSendBindsTheReceivedStreamToItsFinish(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name     string

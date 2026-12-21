@@ -140,6 +140,8 @@ The chain observer and `phaseNarrator` keep deciding what moved, both on the obs
 
 ## Who may log directly
 
+The timeout scheduler sits outside the lifecycle narrator guard. It logs a recovered poll panic directly from `timeouts/schedule_run.go`. The journal records the [terminal poll event](../docs/observability.md#usage-challenges) separately.
+
 Lifecycle packages — `engine`, `scheduler`, `registry`, `escrow`, `perf`, `limits`, `chain`, `warmup`, `api` and `app/observers.go` — write no line themselves: a line written around the journal leaves out of order with the trace it belongs to and skips the lane that counts what was dropped. `guard_test.go` fails on any `logging.Info`, `Warn`, `Error` or `Debug` call there, under any import alias. `api/admin.go` and `api/errors.go` stay plain, because an operator's own action and a refused admin call belong to no lifecycle. Outside those packages `app/compose.go`, `app/lifecycle.go`, `app/devshards_sessions.go`, `app/runtime_params.go`, `app/session_retention.go`, `env/`, `nonces/` and `accounting/` log directly, none of them a lifecycle line — the refused warmup probe reaches the log through the journal's `renderProbeRefused`, not through `nonces` — and `internal/logkey/logkey_test.go` keeps checking their literal keys.
 
 `guard_test.go` also fails when a producer package imports `journal`; each declares the narrator interface it calls. `keys_test.go` drives every exported producer method once with its widest input and fails on a rendered key `internal/logkey` does not declare, and on a producer method added without a sample, so the check cannot skip a new line. Its journal has a ledger that refuses the probe, so the refused-probe line is checked as well.

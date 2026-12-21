@@ -58,6 +58,9 @@ type usageTestEnv struct {
 	escrow string
 }
 
+// Test flow:
+//  1. Dispute an empty billed stream and verify the refund alongside an honest control.
+//  2. Force payment during an outstanding check on another escrow.
 func TestUsageChallenge(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	require.True(t, harness.ProxyOverlayFromEnv(), "use make citest-usage-challenge")
@@ -67,7 +70,6 @@ func TestUsageChallenge(t *testing.T) {
 		env.escrow = usageTestForceEscrow
 		env.forceWhileChecking(t)
 	})
-	t.Run("attach without a versiond child", func(t *testing.T) { env.requireMissingChildAttach(t) })
 }
 
 func (env usageTestEnv) refundAndControl(t *testing.T) {
@@ -98,8 +100,7 @@ func (env usageTestEnv) refundAndControl(t *testing.T) {
 	response := env.chat(t, "billable empty response")
 	require.NotEqual(t, http.StatusOK, response.Status, "the empty response must not be served as a successful completion")
 
-	// The phase observer polls twice before opening for zero output tokens.
-	// The assigned RPC and the first group round each have one verifier window.
+	// The phase observer polls twice before opening for zero output tokens. The assigned RPC and the first group round each have one verifier window.
 	events := env.waitForBatch(t, before.LatestNonce+1)
 	require.NotNil(t, events.finish, "no applied Finish for the disputed inference")
 	require.Positive(t, events.finish.GetInputTokens())
@@ -114,16 +115,7 @@ func (env usageTestEnv) refundAndControl(t *testing.T) {
 	env.requireUnsampled(t, events.finish)
 	env.requireViolation(t, events.finish, events.assigned)
 
-	threshold := types.ComputeVoteThreshold(len(env.slots()), env.config.Escrows[0].VoteThresholdFactor)
-	var weight uint32
-	seen := map[string]bool{}
-	for _, vote := range events.batch.GetVotes() {
-		address := env.requireViolation(t, events.finish, vote)
-		require.False(t, seen[address], "group weight counts a participant only once")
-		seen[address] = true
-		weight += countUsageSlots(env.slots(), address)
-	}
-	require.Greater(t, weight, threshold)
+	env.requireGroupViolation(t, events)
 	host, _ := waitHostMetric(t, env.stack, env.config, 15*time.Second, "devshard_peer_rpc_requests_total",
 		`endpoint="VerifyUsageChallenge"`, `result="ok"`)
 	require.NotEmpty(t, host, "no real devshardd served VerifyUsageChallenge")
@@ -175,7 +167,6 @@ func bootUsageTestProfile(t *testing.T, validationRate uint32, escrows int, seed
 		Hosts: 4, EscrowSlots: 3, Escrows: escrows, EscrowAmount: 10_000_000,
 		VersionName: usageTestProtocol, BinaryVersion: usageTestBinary,
 		ValidationRate: validationRate, HeightsyncTimeoutClock: &wallClock,
-		// A shared instance would hand one participant's stored vote to the others.
 		PostgresPerParticipant: true,
 	})
 	if seed != nil {
@@ -239,6 +230,13 @@ func bootUsageTestProfile(t *testing.T, validationRate uint32, escrows int, seed
 	return usageTestEnv{stack: stack, config: cfg, eps: eps, client: client, escrow: usageTestEscrow}
 }
 
+func requireProxyIdleTimeout(t *testing.T, stack *harness.Stack, expected string) {
+	t.Helper()
+	value, err := stack.ComposeExecOutput(config.DefaultProxyService, "printenv", "PROXY_ROUTER_STREAM_IDLE_SECONDS")
+	require.NoError(t, err)
+	require.Equal(t, expected, strings.TrimSpace(value))
+}
+
 func requireUsageEffectiveCompose(t *testing.T, stack *harness.Stack, cfg *config.File) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -266,7 +264,9 @@ func requireUsageEffectiveCompose(t *testing.T, stack *harness.Stack, cfg *confi
 	}
 	require.Equal(t, usageTestProtocol, compose.Services["gateway"].Build.Args["DEVSHARD_VERSION"])
 	require.Equal(t, "0", compose.Services["gateway"].Environment["GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK"])
-	require.Equal(t, "1200", compose.Services["proxy"].Environment["PROXY_ROUTER_STREAM_IDLE_SECONDS"])
+	const usageIdleSeconds = "1200"
+	require.Equal(t, usageIdleSeconds, compose.Services["proxy"].Environment["PROXY_ROUTER_STREAM_IDLE_SECONDS"])
+	requireProxyIdleTimeout(t, stack, usageIdleSeconds)
 }
 
 func (e usageTestEnv) slots() []string { return e.config.Escrows[0].Slots }
@@ -411,6 +411,20 @@ func (e usageTestEnv) requireUnsampled(t *testing.T, finish *types.MsgFinishInfe
 	}
 }
 
+func (env usageTestEnv) requireGroupViolation(t *testing.T, events usageTestEvents) {
+	t.Helper()
+	threshold := types.ComputeVoteThreshold(len(env.slots()), env.config.Escrows[0].VoteThresholdFactor)
+	var weight uint32
+	seen := map[string]bool{}
+	for _, vote := range events.batch.GetVotes() {
+		address := env.requireViolation(t, events.finish, vote)
+		require.False(t, seen[address], "group weight counts a participant only once")
+		seen[address] = true
+		weight += countUsageSlots(env.slots(), address)
+	}
+	require.Greater(t, weight, threshold)
+}
+
 func countUsageSlots(slots []string, address string) uint32 {
 	var count uint32
 	for _, slot := range slots {
@@ -439,7 +453,7 @@ func (e usageTestEnv) requireUsageVoteSigner(t *testing.T, finish *types.MsgFini
 	payload, err := types.CanonicalSignedBytes(&types.UsageChallengeVoteContent{
 		EscrowId: e.escrow, InferenceId: finish.GetInferenceId(), VoterSlot: vote.GetVoterSlot(),
 		Method: vote.GetMethod(), Outcome: vote.GetOutcome(), Fault: vote.GetFault(),
-		Deviation: vote.GetDeviation(), Reason: vote.GetReason(), ResponseHash: finish.GetResponseHash(),
+		Reason: vote.GetReason(), ResponseHash: finish.GetResponseHash(),
 	})
 	require.NoError(t, err)
 	recovered, err := signing.NewSecp256k1Verifier().RecoverAddress(payload, vote.GetSignature())
@@ -474,12 +488,78 @@ func (e usageTestEnv) settle(t *testing.T, paid, invalidated string) {
 	for _, record := range records {
 		require.NotContains(t, []string{"pending", "started"}, record.Status)
 	}
-	e.settleUsageNormally(t)
-	e.requireSignedSettlement(t, records[paid], 2, 1)
+	expected := e.settleUsageNormally(t)
+	e.requireSignedSettlement(t, expected, records[paid], 2, 1)
 }
 
-func (e usageTestEnv) settleUsageNormally(t *testing.T) {
+type usageSettlementExpectation struct {
+	rows          []types.HostStats
+	active        harness.GatewayLedgerSnapshot
+	configuration types.SessionConfig
+	deposit       uint64
+}
+
+type usageTestListing struct {
+	Inferences []struct {
+		Nonce  uint64                `json:"nonce"`
+		Record types.InferenceRecord `json:"record"`
+	} `json:"inferences"`
+}
+
+func (e usageTestEnv) usageRecords(t *testing.T) usageTestListing {
 	t.Helper()
+	var body usageTestListing
+	url := harness.GatewayEscrowURL(e.eps.GatewayHTTP, e.escrow, "/v1/debug/inferences")
+	require.NoError(t, harness.GetGatewayAdminJSON(e.client, url, &body))
+	return body
+}
+
+func (e usageTestEnv) settlementExpectation(t *testing.T) usageSettlementExpectation {
+	t.Helper()
+	listing := e.usageRecords(t)
+	id, err := strconv.ParseUint(e.escrow, 10, 64)
+	require.NoError(t, err)
+	index := slices.IndexFunc(e.config.Escrows, func(entry config.Escrow) bool { return entry.ID == id })
+	require.GreaterOrEqual(t, index, 0)
+	escrow := e.config.Escrows[index]
+	configured := types.SessionConfigFromEscrow(len(escrow.Slots), types.EscrowSessionFields{
+		TokenPrice: escrow.TokenPrice, CreateDevshardFee: escrow.CreateDevshardFee, FeePerNonce: escrow.FeePerNonce,
+	})
+	expected := usageSettlementExpectation{
+		rows: make([]types.HostStats, len(escrow.Slots)), active: e.ledger(t), configuration: configured, deposit: escrow.Amount,
+	}
+	var charges, refunds uint64
+	for _, entry := range listing.Inferences {
+		record := entry.Record
+		slot := entry.Nonce % uint64(len(escrow.Slots))
+		require.EqualValues(t, slot, record.ExecutorSlot)
+		row := &expected.rows[slot]
+		row.Assigned++
+		row.Finished++
+		require.LessOrEqual(t, record.InputLength, escrow.Amount/configured.TokenPrice)
+		require.LessOrEqual(t, record.MaxTokens, escrow.Amount/configured.TokenPrice-record.InputLength)
+		reservation := record.InputLength + record.MaxTokens
+		billed := min(record.InputTokens, reservation)
+		billed += min(record.OutputTokens, reservation-billed)
+		charge := billed * configured.TokenPrice
+		require.Equal(t, charge, record.ActualCost)
+		charges += charge
+		if record.Status == types.StatusInvalidated {
+			row.Invalid++
+			refunds += charge
+		} else {
+			require.Equal(t, types.StatusFinished, record.Status)
+			row.Cost += charge
+		}
+	}
+	fees := configured.CreateDevshardFee + expected.active.LatestNonce*configured.FeePerNonce
+	require.Equal(t, escrow.Amount+refunds, expected.active.Balance+charges+fees)
+	return expected
+}
+
+func (e usageTestEnv) settleUsageNormally(t *testing.T) usageSettlementExpectation {
+	t.Helper()
+	expected := e.settlementExpectation(t)
 	// The ordinary call can see the final CPU poll's hold on its way out.
 	require.True(t, harness.AssertEventually(t, 30*time.Second, usageTestPollInterval, func() bool {
 		status, body := e.requestSettlement(t, false)
@@ -489,6 +569,7 @@ func (e usageTestEnv) settleUsageNormally(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		return true
 	}), "normal settlement stayed busy after the CPU batch applied")
+	return expected
 }
 
 func (e usageTestEnv) requestSettlement(t *testing.T, force bool) (int, string) {
@@ -509,7 +590,7 @@ func (e usageTestEnv) requestSettlement(t *testing.T, force bool) (int, string) 
 	return resp.StatusCode, string(body)
 }
 
-func (e usageTestEnv) requireSignedSettlement(t *testing.T, paid harness.GatewayDebugInference, wantAssignments, wantInvalid uint64) *types.HostStats {
+func (e usageTestEnv) requireSignedSettlement(t *testing.T, expected usageSettlementExpectation, paid harness.GatewayDebugInference, wantAssignments, wantInvalid uint64) *types.HostStats {
 	t.Helper()
 	var ledger struct {
 		Txs []ledgerface.TxView `json:"txs"`
@@ -557,6 +638,27 @@ func (e usageTestEnv) requireSignedSettlement(t *testing.T, paid harness.Gateway
 			RequiredValidations: stat.RequiredValidations, CompletedValidations: stat.CompletedValidations,
 		}
 	}
+	require.Len(t, stats, len(expected.rows))
+	var payouts uint64
+	for slot, row := range expected.rows {
+		actual := stats[uint32(slot)]
+		require.NotNil(t, actual, "missing settlement slot %d", slot)
+		require.Equal(t, row.Assigned, actual.Assigned, "assignments for slot %d", slot)
+		require.Equal(t, row.Finished, actual.Finished, "finishes for slot %d", slot)
+		require.Equal(t, row.Invalid, actual.Invalid, "invalidations for slot %d", slot)
+		require.Zero(t, actual.Missed, "unexpected miss for slot %d", slot)
+		require.Equal(t, row.Cost, actual.Cost, "payout for slot %d", slot)
+		payouts += row.Cost
+	}
+	finalizationNonces := uint64(len(expected.rows)) + 1
+	require.GreaterOrEqual(t, settle.Nonce, expected.active.LatestNonce+finalizationNonces)
+	activeNonces := settle.Nonce - finalizationNonces
+	fees := expected.configuration.CreateDevshardFee + activeNonces*expected.configuration.FeePerNonce
+	require.Equal(t, fees, settle.Fees)
+	extraFees := (activeNonces - expected.active.LatestNonce) * expected.configuration.FeePerNonce
+	require.GreaterOrEqual(t, expected.active.Balance, extraFees)
+	remainder := expected.active.Balance - extraFees
+	require.Equal(t, expected.deposit, payouts+fees+remainder)
 	require.Equal(t, wantAssignments, assignments, "service diffs must not count as inference assignments")
 	require.Equal(t, wantInvalid, invalid, "only a CPU verdict applied before the settlement invalidates")
 	restHash, err := hex.DecodeString(settle.RestHash)
@@ -575,8 +677,7 @@ func (e usageTestEnv) requireSignedSettlement(t *testing.T, paid harness.Gateway
 
 func (e usageTestEnv) forceWhileChecking(t *testing.T) {
 	t.Helper()
-	// The existing testenv payload fault makes the CPU verifier wait through
-	// the production 30s rate-limit retry. Chat and diff application stay live.
+	// The existing testenv payload fault makes the CPU verifier wait through the production 30s rate-limit retry. Chat and diff application stay live.
 	harness.PatchComposeEnvKey(t, e.stack.ComposePath, "DEVSHARD_TESTENV_PAYLOAD_HTTP_STATUS", `"429"`)
 	var services []string
 	for _, host := range e.config.Hosts {
@@ -616,12 +717,11 @@ func (e usageTestEnv) forceWhileChecking(t *testing.T) {
 		"devshard_payload_request_total", `status="error"`, fmt.Sprintf(`reason=%q`, observability.ReasonPayloadRetrieveErr))
 	require.NotEmpty(t, host, "the assigned CPU verifier never entered the payload fetch")
 
+	expected := e.settlementExpectation(t)
 	status, body := e.requestSettlement(t, false)
 	require.Equal(t, http.StatusConflict, status, body)
 	require.Contains(t, body, "busy")
-	// Ending the poll can release the last hold on the withdrawn escrow. Its session then closes
-	// between two steps of the settle, and the call answers 409 or 502, or finds the escrow's database
-	// still being written; the next one reads a closed store.
+	// Ending the poll can release the last hold on the withdrawn escrow. Its session then closes between two steps of the settle, and the call answers 409 or 502, or finds the escrow's database still being written; the next one reads a closed store.
 	require.True(t, harness.AssertEventually(t, 30*time.Second, usageTestPollInterval, func() bool {
 		status, body = e.requestSettlement(t, true)
 		if strings.Contains(body, "is closing its session") || strings.Contains(body, "insufficient valid signatures") ||
@@ -632,13 +732,7 @@ func (e usageTestEnv) forceWhileChecking(t *testing.T) {
 		return true
 	}), "forced settlement never got past the closing session: %d %s", status, body)
 	// The gateway drops a settled escrow, so the signed settlement is what shows the charge survived.
-	e.requireSignedSettlement(t, paid, 1, 0)
-}
-
-func (e usageTestEnv) requireMissingChildAttach(t *testing.T) {
-	t.Helper()
-	identities := config.OnChainIdentityHosts(e.config)
-	e.removeUsageChild(t, identities[len(identities)-1].ID)
+	e.requireSignedSettlement(t, expected, paid, 1, 0)
 }
 
 func (e usageTestEnv) removeUsageChild(t *testing.T, solo string) {

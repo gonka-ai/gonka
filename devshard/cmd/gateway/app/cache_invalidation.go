@@ -14,12 +14,29 @@ type cachedReplies interface {
 	InvalidateCachedReply(escrowID string, nonce uint64)
 }
 
-// The cache belongs to the API server, which is built after the session factory.
 type replyInvalidationNotice struct{ server atomic.Pointer[api.Server] }
+
+type verdictWatchingDiffs struct {
+	diffs   nonces.DiffJournal
+	replies cachedReplies
+}
 
 func (n *replyInvalidationNotice) InvalidateCachedReply(escrowID string, nonce uint64) {
 	if server := n.server.Load(); server != nil {
 		server.InvalidateCachedReply(escrowID, nonce)
+	}
+}
+
+func (g *gateway) diffJournal() nonces.DiffJournal {
+	return verdictWatchingDiffs{diffs: g.events, replies: g.replies}
+}
+
+func (watching verdictWatchingDiffs) DiffComposed(escrowID string, diff *types.Diff) {
+	watching.diffs.DiffComposed(escrowID, diff)
+	for _, transaction := range diff.Txs {
+		if validation := transaction.GetValidation(); validation != nil && !validation.Valid {
+			watching.replies.InvalidateCachedReply(escrowID, validation.InferenceId)
+		}
 	}
 }
 
@@ -33,23 +50,5 @@ func watchUsageChallengeReplies(serving registry.SessionFactory, replies cachedR
 			session.SetUsageChallengeInvalidatedHandler(replies.InvalidateCachedReply)
 		}
 		return opened, nil
-	}
-}
-
-type verdictWatchingDiffs struct {
-	diffs   nonces.DiffJournal
-	replies cachedReplies
-}
-
-func (g *gateway) diffJournal() nonces.DiffJournal {
-	return verdictWatchingDiffs{diffs: g.events, replies: g.replies}
-}
-
-func (watching verdictWatchingDiffs) DiffComposed(escrowID string, diff *types.Diff) {
-	watching.diffs.DiffComposed(escrowID, diff)
-	for _, transaction := range diff.Txs {
-		if validation := transaction.GetValidation(); validation != nil && !validation.Valid {
-			watching.replies.InvalidateCachedReply(escrowID, validation.InferenceId)
-		}
 	}
 }

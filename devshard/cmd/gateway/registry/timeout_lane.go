@@ -8,6 +8,7 @@ import (
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/timeouts"
 	"devshard/gatewayprotocol/timeoutclaim"
+	"devshard/gatewayprotocol/usagechallenge"
 	"devshard/state"
 	"devshard/types"
 	"devshard/user"
@@ -20,12 +21,12 @@ const (
 	driveEveryFloor    = time.Second
 )
 
-// executionRetryDelay doubles the pause after every round that closed nothing.
 func executionRetryDelay(failures int) time.Duration {
 	return executionRetryTick << (failures - 1)
 }
 
 type timeoutLane struct {
+	usagechallenge.Builder
 	schedule *timeouts.Schedule
 	registry *Registry
 }
@@ -218,7 +219,6 @@ func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Sessi
 	}
 }
 
-// acquireVoteSession holds the serving session and keeps finalize away from it until finish runs.
 func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, every time.Duration, shared bool) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
 	now := r.voteNow()
 	finish = func() {}

@@ -158,7 +158,7 @@ func (h *Host) applyDurableRecordLocked(rec types.DiffRecord) error {
 		return fmt.Errorf("%w: durable apply expected nonce %d, got %d",
 			types.ErrInvalidNonce, currentNonce+1, rec.Nonce)
 	}
-	if err := h.checkDiffNonceLimitLocked(rec.Diff); err != nil {
+	if err := h.checkDiffNonceLimitLocked(rec.Diff, true); err != nil {
 		return err
 	}
 

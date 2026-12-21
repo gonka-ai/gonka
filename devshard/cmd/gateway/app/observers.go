@@ -184,29 +184,23 @@ type usageChallengeObservations struct {
 }
 
 func (o usageChallengeObservations) report(event user.UsageChallengeEvent) {
-	reason := metrics.UsageChallengeReasonLabel(event.Reason)
-	stage := string(event.Stage)
+	line := journal.UsageChallengeLine{
+		Event:  event,
+		Reason: journal.UsageTriggerLabel(metrics.UsageChallengeReasonLabel(event.Reason)),
+	}
 	switch event.Stage {
 	case user.UsageChallengeTriggered, user.UsageChallengeApplied, user.UsageChallengeSkipped:
-		var evidence *journal.UsageChallengeOpeningEvidence
 		if event.Stage == user.UsageChallengeTriggered {
-			o.bindings.Observed(event.Model, reason)
-			if event.Model != "" || event.DeclaredOutputTokens != 0 || event.StreamHashes != 0 {
-				evidence = &journal.UsageChallengeOpeningEvidence{OutputTokens: event.DeclaredOutputTokens, StreamHashes: event.StreamHashes}
-			}
+			o.bindings.Observed(event.Model, string(line.Reason))
 		}
-		o.recorder.Observed(reason, stage, event.Detail)
-		o.events.UsageChallengeOpening(event.EscrowID, event.Nonce, event.DiffNonce, reason, stage, event.Detail, evidence)
+		o.recorder.Observed(event)
+		o.events.UsageChallengeOpening(line)
 	case user.UsageChallengeAnswered, user.UsageChallengeBatch, user.UsageChallengeHistory,
 		user.UsageChallengeFinished, user.UsageChallengeInconclusive, user.UsageChallengeRefused:
-		outcome := metrics.UsageChallengeOutcomeLabel(event.Outcome)
-		detail := event.Detail
-		if outcome == "" {
-			outcome, detail = detail, ""
-		}
-		voteReason := metrics.UsageChallengeVoteReasonLabel(event.VoteReason)
-		o.recorder.PollObserved(reason, event.Stage, event.Outcome, event.Detail, voteReason)
-		o.events.UsageChallengePoll(event.EscrowID, event.Nonce, event.DiffNonce, reason, stage, outcome, voteReason, detail, event.Verifier)
+		line.Outcome = journal.UsageOutcomeLabel(metrics.UsageChallengeOutcomeLabel(event.Outcome))
+		line.VoteReason = journal.UsageVoteReasonLabel(metrics.UsageChallengeVoteReasonLabel(event.VoteReason))
+		o.recorder.PollObserved(event)
+		o.events.UsageChallengePoll(line)
 	}
 }
 

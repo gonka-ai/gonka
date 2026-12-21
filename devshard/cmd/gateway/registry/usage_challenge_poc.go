@@ -5,7 +5,6 @@ import (
 	"devshard/user"
 )
 
-// pocActivityWatcher is satisfied by *chain.PhaseObserver.
 type pocActivityWatcher interface {
 	WatchPoCActivity(window chain.PoCWindow, done func(chain.PoCActivity)) bool
 }

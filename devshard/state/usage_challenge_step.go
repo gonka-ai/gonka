@@ -11,8 +11,7 @@ func UsageChallengeWindowRemaining(endMs, floorMs int64) time.Duration {
 	return time.Duration(endMs-floorMs) * time.Millisecond
 }
 
-// UsageChallengeStep describes the next check and its admission window at
-// the carried floor. Group checks have no individual window end.
+// UsageChallengeStep describes the next check at the carried floor with an end time for individual windows.
 type UsageChallengeStep struct {
 	Address string
 	MarkMs  int64
@@ -21,7 +20,7 @@ type UsageChallengeStep struct {
 	Group   bool
 }
 
-// Due reports that the carried floor has reached the step's mark.
+// Due reports whether the carried floor has reached the step's mark.
 func (step UsageChallengeStep) Due() bool { return step.FloorMs >= step.MarkMs }
 
 // NextUsageChallengeStep picks the active individual window or the group.
@@ -32,7 +31,7 @@ func (sm *StateMachine) NextUsageChallengeStep(id uint64, failures []*types.Usag
 	if err != nil {
 		return UsageChallengeStep{}, err
 	}
-	if err := usageChallengeFinishedAndOpen(rec); err != nil {
+	if err := sm.usageChallengeFinishedAndOpen(rec); err != nil {
 		return UsageChallengeStep{}, err
 	}
 	marks, groupAt, floor, err := sm.usageChallengeWindowLocked(rec, failures, nil, sm.state.LatestNonce+1)
@@ -57,8 +56,7 @@ func (sm *StateMachine) NextUsageChallengeStep(id uint64, failures []*types.Usag
 	return step, nil
 }
 
-// UsageChallengeFailure anchors an RPC failure to the applied prefix visible
-// when the call returns. An unknown point cannot shorten the protocol window.
+// UsageChallengeFailure anchors an RPC failure to the applied prefix visible when the call returns.
 func (sm *StateMachine) UsageChallengeFailure(address string, code types.UsageChallengeRPCCode) *types.UsageChallengeRPCFailure {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
