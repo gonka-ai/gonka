@@ -742,7 +742,9 @@ func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShare
 		}
 	}
 	for _, cp := range cps {
-		if earlyDepthState(cp.EarlyTreeDepth) != "" {
+		// invalid is classified by Evaluate and never backfilled; only
+		// unknown (absent) depths keep preparation incomplete.
+		if earlyDepthState(cp.EarlyTreeDepth) == "unknown" {
 			return fmt.Errorf("stage %d checkpoint depth incomplete or invalid for %s/%s", stage, cp.ParticipantAddress, cp.ModelID)
 		}
 	}

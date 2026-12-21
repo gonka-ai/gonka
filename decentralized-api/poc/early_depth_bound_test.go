@@ -122,17 +122,15 @@ func TestEarlyDepthBoundTable(t *testing.T) {
 			}}
 			g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, s)
 			err := g.PrepareDepths(ctx, nil, stage)
-			if depthInBound(depth) {
-				require.NoError(t, err)
-				require.Equal(t, *depth, *s.checkpoints[stage][0].EarlyTreeDepth)
+			if depth == nil {
+				require.Error(t, err)
+				require.Nil(t, s.checkpoints[stage][0].EarlyTreeDepth)
 				return
 			}
-			require.Error(t, err)
-			if depth == nil {
-				require.Nil(t, s.checkpoints[stage][0].EarlyTreeDepth)
-			} else {
-				require.Equal(t, *depth, *s.checkpoints[stage][0].EarlyTreeDepth)
-			}
+			// L14: a persisted invalid depth is classified by Evaluate and
+			// never backfilled; preparation treats it as ready.
+			require.NoError(t, err)
+			require.Equal(t, *depth, *s.checkpoints[stage][0].EarlyTreeDepth)
 		})
 	}
 
@@ -151,6 +149,8 @@ func TestEarlyDepthBoundTable(t *testing.T) {
 
 // TestEarlyNullableDepthPredicate pins non-NULL invalid depths through Evaluate
 // and prepareDepthsLocked's re-read. First and last values are invalid.
+// L14: the re-read treats a persisted invalid depth as prepared; Evaluate
+// still returns metadataError for that participant.
 func TestEarlyNullableDepthPredicate(t *testing.T) {
 	ctx := context.Background()
 	const stage = int64(100)
@@ -184,12 +184,8 @@ func TestEarlyNullableDepthPredicate(t *testing.T) {
 			}}
 			g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, s)
 			err := g.PrepareDepths(ctx, nil, stage)
-			if d < 1 || d > 32 {
-				require.Error(t, err)
-				require.Equal(t, d, *s.checkpoints[stage][0].EarlyTreeDepth)
-				return
-			}
 			require.NoError(t, err)
+			require.Equal(t, d, *s.checkpoints[stage][0].EarlyTreeDepth)
 		})
 	}
 }

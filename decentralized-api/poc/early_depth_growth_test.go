@@ -404,6 +404,33 @@ func TestEarlyDepthPreparationCachesReadyStages(t *testing.T) {
 	require.Error(t, g.PrepareDepths(context.Background(), nil, 100))
 }
 
+// TestRestartPrepareDepthsTreatsPersistedInvalidDepthAsReady is L14: after a
+// restart, a captured stage that holds one persisted depth-0 row must mark
+// preparation complete. The second MaybeCapture on the done-path must not
+// re-read checkpoints. Evaluate still classifies that participant as invalid.
+func TestRestartPrepareDepthsTreatsPersistedInvalidDepthAsReady(t *testing.T) {
+	ctx := context.Background()
+	const stage int64 = 100
+	s := &checkpointReadCounter{fakeStore: newFakeStore()}
+	s.captured[stage] = true
+	s.checkpoints[stage] = []earlyshare.Checkpoint{{
+		StageHeight: stage, ParticipantAddress: "p", ModelID: "m",
+		EarlyCount: 2, EarlyRootHash: []byte{1},
+		EarlyTreeDepth: testEarlyDepth(0), CheckpointBlockHeight: 110,
+	}}
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, s)
+
+	g.MaybeCapture(ctx, nil, stage, 999, 1000)
+	g.MaybeCapture(ctx, nil, stage, 999, 1001)
+
+	g.mu.Lock()
+	prepared := g.depthPrepared[stage]
+	g.mu.Unlock()
+	require.True(t, prepared, "depthPrepared must be set after restart preparation of a persisted invalid depth")
+	require.Equal(t, 1, s.reads, "second MaybeCapture must not re-read checkpoints")
+	require.Equal(t, uint32(0), *s.checkpoints[stage][0].EarlyTreeDepth)
+}
+
 type canceledDepthQuery struct{ calls int }
 
 func (q *canceledDepthQuery) AllPoCV2StoreCommitsForStage(ctx context.Context, _ *types.QueryAllPoCV2StoreCommitsForStageRequest, _ ...grpc.CallOption) (*types.QueryAllPoCV2StoreCommitsForStageResponse, error) {
