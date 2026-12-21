@@ -32,6 +32,8 @@ func expr(e ast.Expr) string {
 		return x.Name
 	case *ast.SelectorExpr:
 		switch code(x) {
+		case "math.MaxUint64":
+			return "umax"
 		case "math.MaxInt64":
 			return "max"
 		case "types.WorkCoinsBpsScale":
@@ -57,6 +59,38 @@ func guard(s ast.Stmt) string {
 }
 
 func query(v string) { fmt.Printf("(push)\n(assert %s)\n(check-sat)\n(pop)\n", v) }
+
+func verifyAdditions() {
+	f, err := parser.ParseFile(fs, "inference-chain/x/inference/keeper/arithmetic.go", nil, 0)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(`(push)
+ (define-fun umax () Int (- word 1))
+ (declare-const a Int)
+ (declare-const b Int)
+ (declare-const balance Int)
+ (assert (and (<= 0 a umax) (<= 0 b umax) (<= (- 0 max 1) balance max)))`)
+	condition := func(index int, signature, sum string) ast.Expr {
+		fn := f.Decls[index].(*ast.FuncDecl)
+		check(fn.Name.Name+strings.TrimPrefix(code(fn.Type), "func") == signature)
+		body := fn.Body.List
+		check(len(body) == 2 && code(body[1]) == "return "+sum+", false")
+		g := body[0].(*ast.IfStmt)
+		check(g.Init == nil && g.Else == nil && len(g.Body.List) == 1 && code(g.Body.List[0]) == "return 0, true")
+		return g.Cond
+	}
+	unsigned := condition(1, "checkedAdd(a, b uint64) (uint64, bool)", "a + b")
+	check(code(unsigned) == "a > math.MaxUint64-b")
+	query("(xor " + expr(unsigned) + " (> (+ a b) umax))")
+
+	signed := condition(2, "checkedAddInt64(balance int64, amount uint64) (int64, bool)", "balance + int64(amount)").(*ast.BinaryExpr)
+	check(signed.Op == token.LOR && code(signed.Y) == "balance > math.MaxInt64-int64(amount)")
+	query("(xor " + expr(signed.X) + " (> amount max))")
+	fmt.Println("(assert (not " + expr(signed.X) + "))")
+	query("(xor (> balance (- max amount)) (> (+ balance amount) max))")
+	fmt.Println("(pop)")
+}
 
 func main() {
 	f, err := parser.ParseFile(fs, "inference-chain/x/inference/keeper/work_coins.go", nil, 0)
@@ -93,6 +127,7 @@ func main() {
  (assert (<= 0 totalBurn totalGross max))
  (assert (<= 0 rateBps 4294967295))
  (assert (and (<= 0 amount) (< amount word)))`)
+	verifyAdditions()
 	def("scale", scale)
 	query("(xor " + guard(b[0]) + " (> rateBps 10000))")
 	fmt.Println("(assert (not " + guard(b[0]) + "))")

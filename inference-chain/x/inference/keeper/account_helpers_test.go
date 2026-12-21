@@ -25,3 +25,11 @@ func TestAddToCoinBalanceOverflow(t *testing.T) {
 		require.Equal(t, tc.earned, p.CurrentEpochStats.EarnedCoins)
 	}
 }
+
+func TestAddToCoinBalanceOverflowWithoutStats(t *testing.T) {
+	p := types.Participant{CoinBalance: math.MaxInt64}
+	err := (msgServer{}).AddToCoinBalance(context.Background(), &p, 1, "test")
+	require.ErrorIs(t, err, types.ErrArithmeticOverflow)
+	require.Equal(t, int64(math.MaxInt64), p.CoinBalance)
+	require.Nil(t, p.CurrentEpochStats)
+}

@@ -240,7 +240,7 @@ func TestDevshardBurnPruning(t *testing.T) {
 func TestWorkCoinsBurnTotalOverflow(t *testing.T) {
 	k, _, ctx, _ := setupDevshardEscrowTest(t)
 	require.NoError(t, k.SetTokenomicsData(ctx, types.TokenomicsData{TotalBurned: math.MaxUint64}))
-	require.Error(t, k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: 1}))
+	require.ErrorIs(t, k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: 1}), types.ErrArithmeticOverflow)
 	data, found := k.GetTokenomicsData(ctx)
 	require.True(t, found)
 	require.Equal(t, uint64(math.MaxUint64), data.TotalBurned)

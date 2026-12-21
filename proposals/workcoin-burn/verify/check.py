@@ -25,6 +25,6 @@ def check(name, model, count):
 source = subprocess.check_output(
     ["go", "run", str(here / "extract.go")], cwd=here.parents[2]
 )
-check("Go arithmetic", source, 4)
+check("Go arithmetic", source, 7)
 check("Distribution", (here.parent / "verification.smt2").read_bytes(), 3)
 check("DevShard", (here.parent / "devshard.smt2").read_bytes(), 2)
