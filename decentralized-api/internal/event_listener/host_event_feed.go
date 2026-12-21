@@ -555,6 +555,7 @@ func (f *HostEventFeed) jumpToTip(ctx context.Context, tip int64) bool {
 		return false
 	}
 	f.built = nil
+	f.hdrs = nil
 	f.emitted.Store(tip - 1)
 	return true
 }

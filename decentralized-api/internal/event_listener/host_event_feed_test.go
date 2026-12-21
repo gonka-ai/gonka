@@ -805,6 +805,35 @@ func TestHostEventFeed_LabelsTheEpochTheChainHasStarted(t *testing.T) {
 	require.Equal(t, int64(399), f.emitted.Load())
 }
 
+func rememberHeaderBatch(f *HostEventFeed, n int) {
+	metas := make([]*cmttypes.BlockMeta, 0, n)
+	for h := int64(1); h <= int64(n); h++ {
+		hdr := testHeader(h)
+		metas = append(metas, &cmttypes.BlockMeta{Header: *hdr})
+	}
+	f.rememberHeaders(&coretypes.ResultBlockchainInfo{LastHeight: int64(n), BlockMetas: metas})
+}
+
+func TestHostEventFeed_JumpAndNewGenerationClearHeaderBatch(t *testing.T) {
+	epochs := mapEpochs{latestIdx: 1, latestStart: 1, ok: true}
+
+	t.Run("jumpToTip", func(t *testing.T) {
+		f, _, _ := newTestFeed(t, newFeedRPC(), epochs, nil)
+		rememberHeaderBatch(f, 20)
+		require.Equal(t, 20, len(f.hdrs))
+		require.True(t, f.jumpToTip(t.Context(), 40))
+		require.Equal(t, 0, len(f.hdrs))
+	})
+
+	t.Run("startNewGeneration", func(t *testing.T) {
+		f, _, _ := newTestFeed(t, newFeedRPC(), epochs, nil)
+		rememberHeaderBatch(f, 20)
+		require.Equal(t, 20, len(f.hdrs))
+		require.True(t, f.startNewGeneration(t.Context()))
+		require.Equal(t, 0, len(f.hdrs))
+	})
+}
+
 type scriptEscrow struct {
 	delay    time.Duration
 	ours     map[string]bool
