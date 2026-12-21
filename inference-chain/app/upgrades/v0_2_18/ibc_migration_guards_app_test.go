@@ -14,6 +14,7 @@ import (
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/client/flags"
+	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/server"
 	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
@@ -51,9 +52,13 @@ const (
 	// contract returns the first from its channel-open callback. A
 	// counterparty sends the second in the ACK of a fee channel: the v8 fee
 	// middleware accepts the camelCase field name and stores the version as
-	// sent.
+	// sent. A contract can return the third as well: when the proposed
+	// version is not fee metadata, the v8 fee middleware passes the
+	// contract's version through as is and does not enable fees on the
+	// channel, so wasm reads the whole string.
 	contractVersion = `{"fee_version":"ics29-2","app_version":"ics20-1"}`
 	camelAckVersion = `{"fee_version":"ics29-1","appVersion":"ics20-1"}`
+	emptyAppVersion = `{"fee_version":"ics29-1","app_version":""}`
 )
 
 // feeWrappedICAVersion is icaVersion as the ICS-29 fee middleware stored it.
@@ -113,6 +118,7 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	setV8Channel("icahost", "channel-11", v10.FLUSHCOMPLETE, feeWrappedICAVersion)
 	setV8Channel("transfer", "channel-12", v10.OPEN, camelAckVersion)
 	setV8Channel(wasmPort, "channel-13", v10.INIT, contractVersion)
+	setV8Channel(wasmPort, "channel-14", v10.OPEN, emptyAppVersion)
 
 	// The mainnet traces, and the two kinds a counterparty can store through
 	// a transfer: received denominations "uatom/channel-1" (empty base) and
@@ -153,6 +159,36 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 		_, _ = testApp.ModuleManager.RunMigrations(cacheCtx, testApp.Configurator(), behind(transfertypes.ModuleName))
 	})
 
+	// reopenUpgradingChannels and dropUnconvertibleDenomTraces are each
+	// needed: with the other preparation steps applied in handler order,
+	// RunMigrations still fails the same way. With all three it passes.
+	channels := testApp.IBCKeeper.ChannelKeeper
+	transferStore := runtime.NewKVStoreService(testApp.GetKey(transfertypes.StoreKey))
+	steps := []struct {
+		name string
+		run  func(sdk.Context)
+	}{
+		{"unwrapICS29ChannelVersions", func(c sdk.Context) { v0_2_18.UnwrapICS29ChannelVersionsForTesting(c, channels) }},
+		{"reopenUpgradingChannels", func(c sdk.Context) { v0_2_18.ReopenUpgradingChannelsForTesting(c, channels) }},
+		{"dropUnconvertibleDenomTraces", func(c sdk.Context) { v0_2_18.DropUnconvertibleDenomTracesForTesting(c, transferStore) }},
+	}
+	migrateWithout := func(skip string) error {
+		stepCtx, _ := ctx.CacheContext()
+		for _, step := range steps {
+			if step.name != skip {
+				step.run(stepCtx)
+			}
+		}
+		_, err := testApp.ModuleManager.RunMigrations(stepCtx, testApp.Configurator(),
+			behind(ibcexported.ModuleName, transfertypes.ModuleName))
+		return err
+	}
+	require.ErrorContains(t, migrateWithout("reopenUpgradingChannels"), "FLUSHING or FLUSHCOMPLETE")
+	require.PanicsWithError(t, "base denomination cannot be blank: invalid denomination for cross-chain transfer", func() {
+		_ = migrateWithout("dropUnconvertibleDenomTraces")
+	})
+	require.NoError(t, migrateWithout(""))
+
 	// The registered handler, run the way x/upgrade runs it at the upgrade
 	// height.
 	require.True(t, testApp.UpgradeKeeper.HasHandler(v0_2_18.UpgradeName))
@@ -167,7 +203,6 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	require.Equal(t, current[ibcexported.ModuleName], vm[ibcexported.ModuleName])
 	require.Equal(t, current[transfertypes.ModuleName], vm[transfertypes.ModuleName])
 
-	channels := testApp.IBCKeeper.ChannelKeeper
 	for _, want := range []struct {
 		port, channel string
 		state         channeltypes.State
@@ -179,12 +214,20 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 		{"icahost", "channel-11", channeltypes.OPEN, icaVersion},
 		{"transfer", "channel-12", channeltypes.OPEN, "ics20-1"},
 		{wasmPort, "channel-13", channeltypes.INIT, contractVersion},
+		{wasmPort, "channel-14", channeltypes.OPEN, emptyAppVersion},
 	} {
 		got, found := channels.GetChannel(ctx, want.port, want.channel)
 		require.True(t, found, "%s/%s", want.port, want.channel)
 		require.Equal(t, want.state, got.State, "%s/%s", want.port, want.channel)
 		require.Equal(t, want.version, got.Version, "%s/%s", want.port, want.channel)
 	}
+
+	// wasm reads a channel's version with GetAppVersion of its ICS4Wrapper,
+	// the channel keeper (app/legacy.go). No fee middleware is left to strip a
+	// wrapper, so the contract still gets the whole string.
+	appVersion, found := channels.GetAppVersion(ctx, wasmPort, "channel-14")
+	require.True(t, found)
+	require.Equal(t, emptyAppVersion, appVersion)
 
 	// Every mainnet trace was migrated and keeps its IBC denom. No legacy
 	// trace is left.
