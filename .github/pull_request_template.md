@@ -35,6 +35,15 @@ Example: No change to signed bytes: the error is raised before any message is bu
 <!-- What could go wrong in production, what the change does not cover, follow-ups, and the measurement behind any performance parameter you chose.
 Example: Clients that matched on the old 500 text now see a different error. No known caller does. -->
 
+## QA after merge
+
+<!-- Every pull request keeps this section. Tick one box and write after the colon. QA needed: what to check, on which environment, and the expected result. QA not needed: the reason; after the merge, set the status "PR is merged, QA not needed" in the upgrade project. QA is tracked on this pull request in the upgrade project, not in a separate issue.
+Example:
+- [x] QA needed: on testnet, restart one host between two snapshots; its sessions keep voting and the host log shows no nonce mismatch. -->
+
+- [ ] QA needed:
+- [ ] QA not needed:
+
 ## Checklist
 
 - [ ] Build, vet, lint and tests of every changed module pass; commands and results are above

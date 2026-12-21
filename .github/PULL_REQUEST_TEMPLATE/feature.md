@@ -45,6 +45,15 @@ Example: New `DEVSHARD_HOST_DRAINING_ENABLED`, off by default, documented in dev
 <!-- What could go wrong in production, what the feature does not cover, follow-ups, and the measurement behind any performance parameter you chose.
 Example: A host left draining forever looks healthy to monitoring. Follow-up: an alert on drain age. -->
 
+## QA after merge
+
+<!-- Every pull request keeps this section. Tick one box and write after the colon. QA needed: what to check, on which environment, and the expected result. QA not needed: the reason; after the merge, set the status "PR is merged, QA not needed" in the upgrade project. QA is tracked on this pull request in the upgrade project, not in a separate issue.
+Example:
+- [x] QA needed: on testnet, restart one host between two snapshots; its sessions keep voting and the host log shows no nonce mismatch. -->
+
+- [ ] QA needed:
+- [ ] QA not needed:
+
 ## Checklist
 
 - [ ] Build, vet, lint and tests of every changed module pass; commands and results are above

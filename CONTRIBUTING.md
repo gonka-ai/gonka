@@ -178,7 +178,7 @@ Once a Proposal has enough clarity and support, break it into scoped Issues with
 	- Use clear and descriptive naming: `feature/xyz`, `bugfix/abc`, `refactor/component-name`.
 - Create a pull request
 	- Push your changes and open a pull request against the main branch.
-	- Link related Issue(s) and Discussion(s) (if any).
+	- Link related Issue(s) and Discussion(s) (if any) with `Refs #123`, not `Fixes #123`: issues stay open until the upgrade is live.
 	- Fill in the pull request template. GitHub loads the default one; for a feature or a bug fix, add `?template=feature.md` or `?template=bugfix.md` to the address of the new pull request page, or run `gh pr create --template feature.md`.
 	- Include a clear summary: what changed, why, and what to review, e.g.:
 		- What problem does this solve?
@@ -199,6 +199,8 @@ Once a Proposal has enough clarity and support, break it into scoped Issues with
 - Merge.
 	- PRs (involving protocol logic or architecture) must go through a governance voting process (described below). Voting follows a simple majority unless otherwise stated.
 	- Once approved, a maintainer will merge the PR.
+- After merge: QA
+	- QA is tracked on the PR itself in the upgrade project. There are no separate QA issues.
 
 **Optional: AI-assisted self-review (`ai-reviewer`)**
 
