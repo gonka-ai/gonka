@@ -153,9 +153,9 @@ func TestSettleDevshardEscrow_HappyPath(t *testing.T) {
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-	slots := make([]string, keeper.DevshardGroupSize)
-	for i := 0; i < keeper.DevshardGroupSize; i++ {
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := 0; i < int(types.DefaultDevshardGroupSize); i++ {
 		key, err := dcrdsecp.GeneratePrivateKey()
 		require.NoError(t, err)
 		keys[i] = key
@@ -179,13 +179,13 @@ func TestSettleDevshardEscrow_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 
 	costPerSlot := uint64(100_000_000) // 0.1 GNK per slot
-	hostStats := makeHostStats(keeper.DevshardGroupSize, costPerSlot)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot)
 	fees := uint64(200_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, fees)
 
 	// Expect refund to creator
 	// Refund is reduced by fees; exact amount is verified in mock callback.
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*100_000_000 - fees
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*100_000_000 - fees
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -208,8 +208,8 @@ func TestSettleDevshardEscrow_HappyPath(t *testing.T) {
 	for _, addr := range slots {
 		participant, found := k.GetParticipant(ctx, addr)
 		require.True(t, found)
-		require.Equal(t, int64(costPerSlot)+int64(fees/uint64(keeper.DevshardGroupSize)), participant.CoinBalance)
-		require.Equal(t, costPerSlot+fees/uint64(keeper.DevshardGroupSize), participant.CurrentEpochStats.EarnedCoins)
+		require.Equal(t, int64(costPerSlot)+int64(fees/uint64(types.DefaultDevshardGroupSize)), participant.CoinBalance)
+		require.Equal(t, costPerSlot+fees/uint64(types.DefaultDevshardGroupSize), participant.CurrentEpochStats.EarnedCoins)
 	}
 }
 
@@ -218,7 +218,7 @@ func TestSettleDevshardEscrow_WarmKeyGrantLookup(t *testing.T) {
 	blockTime := time.Unix(1_000, 0).UTC()
 	ctx = ctx.WithBlockTime(blockTime)
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
@@ -302,7 +302,7 @@ func TestSettleDevshardEscrow_AlreadySettled(t *testing.T) {
 		Id:      1,
 		Creator: creator.String(),
 		Settled: true,
-		Slots:   make([]string, keeper.DevshardGroupSize),
+		Slots:   make([]string, int(types.DefaultDevshardGroupSize)),
 	}
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
@@ -326,7 +326,7 @@ func TestSettleDevshardEscrow_WrongSettler(t *testing.T) {
 	escrow := types.DevshardEscrow{
 		Id:      1,
 		Creator: creator.String(),
-		Slots:   make([]string, keeper.DevshardGroupSize),
+		Slots:   make([]string, int(types.DefaultDevshardGroupSize)),
 	}
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
@@ -343,9 +343,9 @@ func TestSettleDevshardEscrow_ZeroCostSettlement(t *testing.T) {
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-	slots := make([]string, keeper.DevshardGroupSize)
-	for i := 0; i < keeper.DevshardGroupSize; i++ {
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := 0; i < int(types.DefaultDevshardGroupSize); i++ {
 		key, err := dcrdsecp.GeneratePrivateKey()
 		require.NoError(t, err)
 		keys[i] = key
@@ -368,7 +368,7 @@ func TestSettleDevshardEscrow_ZeroCostSettlement(t *testing.T) {
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
 
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 0) // all costs = 0
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 0) // all costs = 0
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	// No validator payments expected (all costs are 0)
@@ -702,7 +702,7 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementAllowedWithoutParticipantSt
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
@@ -723,13 +723,13 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementAllowedWithoutParticipantSt
 
 	costPerSlot := uint64(100_000_000)
 	fees := uint64(200_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), fees)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), fees)
 
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Eq("devshard_escrow_payment")).
 		Return(nil).
-		Times(keeper.DevshardGroupSize)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot - fees
+		Times(int(types.DefaultDevshardGroupSize))
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot - fees
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -764,9 +764,9 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementUsesClaimRecipient(t *testi
 	recipient := sdk.AccAddress(make([]byte, 20))
 	recipient[0] = 0x44
 
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-	slots := make([]string, keeper.DevshardGroupSize)
-	for i := 0; i < keeper.DevshardGroupSize; i++ {
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := 0; i < int(types.DefaultDevshardGroupSize); i++ {
 		keys[i] = key
 		slots[i] = participant.String()
 	}
@@ -788,14 +788,14 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementUsesClaimRecipient(t *testi
 	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, participant, escrow.EpochIndex, recipient.String()))
 
 	costPerSlot := uint64(100_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), 0)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), 0)
 
-	expectedPayout, err := types.GetCoins(int64(uint64(keeper.DevshardGroupSize) * costPerSlot))
+	expectedPayout, err := types.GetCoins(int64(uint64(types.DefaultDevshardGroupSize) * costPerSlot))
 	require.NoError(t, err)
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, recipient, expectedPayout, gomock.Eq("devshard_escrow_payment")).
 		Return(nil)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -818,9 +818,9 @@ func TestSettleDevshardEscrow_PreviousEpochBlockedClaimRecipientPaysParticipant(
 	participant := cosmosAddressFromDcrdKey(key)
 	blocked := authtypes.NewModuleAddress(authtypes.FeeCollectorName)
 
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-	slots := make([]string, keeper.DevshardGroupSize)
-	for i := 0; i < keeper.DevshardGroupSize; i++ {
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := 0; i < int(types.DefaultDevshardGroupSize); i++ {
 		keys[i] = key
 		slots[i] = participant.String()
 	}
@@ -842,14 +842,14 @@ func TestSettleDevshardEscrow_PreviousEpochBlockedClaimRecipientPaysParticipant(
 	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, participant, escrow.EpochIndex, blocked.String()))
 
 	costPerSlot := uint64(100_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), 0)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), 0)
 
-	expectedPayout, err := types.GetCoins(int64(uint64(keeper.DevshardGroupSize) * costPerSlot))
+	expectedPayout, err := types.GetCoins(int64(uint64(types.DefaultDevshardGroupSize) * costPerSlot))
 	require.NoError(t, err)
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, participant, expectedPayout, gomock.Eq("devshard_escrow_payment")).
 		Return(nil)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -871,7 +871,7 @@ func TestSettleDevshardEscrow_AfterAccountSettleDoesNotRollIntoNextEpochStats(t 
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 		require.NoError(t, k.SetEpochPerformanceSummary(ctx, types.EpochPerformanceSummary{
@@ -897,13 +897,13 @@ func TestSettleDevshardEscrow_AfterAccountSettleDoesNotRollIntoNextEpochStats(t 
 
 	costPerSlot := uint64(100_000_000)
 	fees := uint64(200_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), fees)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), fees)
 
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Eq("devshard_escrow_payment")).
 		Return(nil).
-		Times(keeper.DevshardGroupSize)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot - fees
+		Times(int(types.DefaultDevshardGroupSize))
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot - fees
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -932,7 +932,7 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
@@ -954,13 +954,13 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 
 	costPerSlot := uint64(100_000_000)
 	fees := uint64(200_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), fees)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), fees)
 
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Eq("devshard_escrow_payment")).
 		Return(nil).
-		Times(keeper.DevshardGroupSize)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot - fees
+		Times(int(types.DefaultDevshardGroupSize))
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot - fees
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -989,12 +989,12 @@ func TestSettleDevshardEscrow_CurrentEpochInactiveParticipantPaidImmediatelyWith
 	k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 5))
-	setActiveParticipantsForDevshardTest(t, k, ctx, 5, slots[:keeper.DevshardGroupSize-1]...)
+	setActiveParticipantsForDevshardTest(t, k, ctx, 5, slots[:int(types.DefaultDevshardGroupSize)-1]...)
 
 	creator := sdk.AccAddress(make([]byte, 20))
 	creator[0] = 0x41
@@ -1011,13 +1011,13 @@ func TestSettleDevshardEscrow_CurrentEpochInactiveParticipantPaidImmediatelyWith
 
 	costPerSlot := uint64(100_000_000)
 	fees := uint64(200_000_000)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, costPerSlot), fees)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), costPerSlot), fees)
 
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any(), gomock.Eq("devshard_escrow_payment")).
 		Return(nil).
 		Times(1)
-	expectedRefund := escrow.Amount - uint64(keeper.DevshardGroupSize)*costPerSlot - fees
+	expectedRefund := escrow.Amount - uint64(types.DefaultDevshardGroupSize)*costPerSlot - fees
 	mocks.BankKeeper.EXPECT().
 		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, creator, gomock.Any(), gomock.Eq("devshard_escrow_refund")).
 		DoAndReturn(func(_ context.Context, _ string, _ sdk.AccAddress, coins sdk.Coins, _ string) error {
@@ -1034,10 +1034,10 @@ func TestSettleDevshardEscrow_CurrentEpochInactiveParticipantPaidImmediatelyWith
 
 	activeParticipant, found := k.GetParticipant(ctx, slots[0])
 	require.True(t, found)
-	require.Equal(t, int64(costPerSlot)+int64(fees/uint64(keeper.DevshardGroupSize)), activeParticipant.CoinBalance)
-	require.Equal(t, costPerSlot+fees/uint64(keeper.DevshardGroupSize), activeParticipant.CurrentEpochStats.EarnedCoins)
+	require.Equal(t, int64(costPerSlot)+int64(fees/uint64(types.DefaultDevshardGroupSize)), activeParticipant.CoinBalance)
+	require.Equal(t, costPerSlot+fees/uint64(types.DefaultDevshardGroupSize), activeParticipant.CurrentEpochStats.EarnedCoins)
 
-	inactiveParticipant, found := k.GetParticipant(ctx, slots[keeper.DevshardGroupSize-1])
+	inactiveParticipant, found := k.GetParticipant(ctx, slots[int(types.DefaultDevshardGroupSize)-1])
 	require.True(t, found)
 	require.Equal(t, int64(0), inactiveParticipant.CoinBalance)
 	require.Equal(t, uint64(0), inactiveParticipant.CurrentEpochStats.EarnedCoins)
@@ -1051,7 +1051,7 @@ func TestSettleDevshardEscrow_OlderThanPreviousEpochRejected(t *testing.T) {
 	k, ms, ctx, _ := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	for _, addr := range slots {
 		setParticipantForDevshardTest(t, k, ctx, addr)
 	}
@@ -1070,7 +1070,7 @@ func TestSettleDevshardEscrow_OlderThanPreviousEpochRejected(t *testing.T) {
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
 
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, 0), 0)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), 0), 0)
 
 	_, err = ms.SettleDevshardEscrow(ctx, msg)
 	require.Error(t, err)
@@ -1087,7 +1087,7 @@ func TestSettleDevshardEscrow_AllowlistBlocks(t *testing.T) {
 		Id:      1,
 		Creator: creator.String(),
 		Amount:  7_000_000_000,
-		Slots:   make([]string, keeper.DevshardGroupSize),
+		Slots:   make([]string, int(types.DefaultDevshardGroupSize)),
 		Settled: false,
 	}
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)

@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math/big"
 	"slices"
 	"testing"
@@ -249,11 +252,11 @@ func makeHostStats(n int, costPerSlot uint64) []*types.DevshardSettlementHostSta
 func TestVerifyDevshardSettlement_HappyPath(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
@@ -287,11 +290,11 @@ func TestVerifyDevshardSettlement_VersionTooLong(t *testing.T) {
 func TestVerifyDevshardSettlement_InsufficientQuorum(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 	msg.Signatures = msg.Signatures[:10] // below quorum of 11
 
@@ -303,11 +306,11 @@ func TestVerifyDevshardSettlement_InsufficientQuorum(t *testing.T) {
 func TestVerifyDevshardSettlement_CostExceedsAmount(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 1_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 1_000_000_000) // 16 GNK total > 1 GNK
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 1_000_000_000) // 16 GNK total > 1 GNK
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
@@ -318,12 +321,12 @@ func TestVerifyDevshardSettlement_CostExceedsAmount(t *testing.T) {
 func TestVerifyDevshardSettlement_FeesExceedAmount(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 1_000_000_000, Slots: slots,
 	}
 	// cost + fees = 1_000_000_001
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 50_000_000) // total 800M
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 50_000_000) // total 800M
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 200_000_001)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
@@ -334,11 +337,11 @@ func TestVerifyDevshardSettlement_FeesExceedAmount(t *testing.T) {
 func TestVerifyDevshardSettlement_NonceExceedsLimit(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestDataWithNonce(t, escrow, keys, hostStats, 0, uint64(types.DefaultDevshardMaxNonce)+1)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
@@ -349,11 +352,11 @@ func TestVerifyDevshardSettlement_NonceExceedsLimit(t *testing.T) {
 func TestVerifyDevshardSettlement_MissedExceedsAssignedPerSlot(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	hostStats[0].Missed = 3
 	msg := buildSettlementTestDataWithNonce(t, escrow, keys, hostStats, 0, 32)
 
@@ -365,11 +368,11 @@ func TestVerifyDevshardSettlement_MissedExceedsAssignedPerSlot(t *testing.T) {
 func TestVerifyDevshardSettlement_InvalidExceedsCompletedPerSlot(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	hostStats[0].Missed = 1
 	hostStats[0].Invalid = 2
 	msg := buildSettlementTestDataWithNonce(t, escrow, keys, hostStats, 0, 32)
@@ -382,11 +385,11 @@ func TestVerifyDevshardSettlement_InvalidExceedsCompletedPerSlot(t *testing.T) {
 func TestVerifyDevshardSettlement_RemainderSlotMissedAllowed(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	hostStats[1].Missed = 2 // nonce 19 => slot 1 is one of the remainder slots
 	msg := buildSettlementTestDataWithNonce(t, escrow, keys, hostStats, 0, 19)
 
@@ -397,11 +400,11 @@ func TestVerifyDevshardSettlement_RemainderSlotMissedAllowed(t *testing.T) {
 func TestVerifyDevshardSettlement_NonRemainderSlotMissedRejected(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	hostStats[0].Missed = 2 // nonce 19 => slot 0 only gets nonce 16
 	msg := buildSettlementTestDataWithNonce(t, escrow, keys, hostStats, 0, 19)
 
@@ -413,7 +416,7 @@ func TestVerifyDevshardSettlement_NonRemainderSlotMissedRejected(t *testing.T) {
 func TestVerifyDevshardSettlement_InvalidSignature(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 
 	// Replace slot 0's address with a different key
 	wrongKey, err := dcrdsecp.GeneratePrivateKey()
@@ -423,7 +426,7 @@ func TestVerifyDevshardSettlement_InvalidSignature(t *testing.T) {
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	err = keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
@@ -439,16 +442,16 @@ func TestVerifyDevshardSettlement_WarmKeyAccepted(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
 	// Generate keys for signing (these are the "warm keys")
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 
 	// Generate different keys for the slot addresses (cold keys)
-	coldKeys, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	coldKeys, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	_ = coldKeys // cold keys are not used for signing, only for slot addresses
 
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 
 	// Build settlement with warm keys signing
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
@@ -475,13 +478,13 @@ func TestVerifyDevshardSettlement_WarmKeyAccepted(t *testing.T) {
 func TestVerifyDevshardSettlement_WarmKeyRejected(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
-	_, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
+	_, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
 
 	// Warm key checker that rejects all
@@ -507,12 +510,12 @@ func revokedWarmKeyChecker(warmKeys []*dcrdsecp.PrivateKey, coldSlots []string, 
 func TestVerifyDevshardSettlement_RevokedWarmKeySkipped(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
-	_, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
+	_, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
 
 	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, revokedWarmKeyChecker(warmKeys, coldSlots, 1))
@@ -522,12 +525,12 @@ func TestVerifyDevshardSettlement_RevokedWarmKeySkipped(t *testing.T) {
 func TestVerifyDevshardSettlement_RevokedWarmKeyBelowQuorum(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
-	_, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
+	_, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
 	msg.Signatures = msg.Signatures[:keeper.DevshardQuorumFor(len(coldSlots))]
 
@@ -539,12 +542,12 @@ func TestVerifyDevshardSettlement_RevokedWarmKeyBelowQuorum(t *testing.T) {
 func TestVerifyDevshardSettlement_SkippedSignatureKeepsHardErrors(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
-	_, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
+	_, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	checker := revokedWarmKeyChecker(warmKeys, coldSlots, 1)
 
 	dup := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
@@ -576,8 +579,8 @@ func TestVerifyDevshardSettlement_SkippedSignatureKeepsHardErrors(t *testing.T) 
 func TestVerifyDevshardSettlement_RevokedWarmKeyReplacement(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	warmKeys, _ := generateDevshardKeys(t, keeper.DevshardGroupSize)
-	coldKeys, coldSlots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	warmKeys, _ := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
+	coldKeys, coldSlots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: coldSlots}
 	hostStats := makeHostStats(len(coldSlots), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, warmKeys, hostStats, 0)
@@ -620,7 +623,7 @@ func TestVerifyDevshardSettlement_DuplicateSignerMultiSlot(t *testing.T) {
 	require.NoError(t, err)
 	addr := cosmosAddressFromDcrdKey(key).String()
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = addr
 	}
@@ -628,10 +631,10 @@ func TestVerifyDevshardSettlement_DuplicateSignerMultiSlot(t *testing.T) {
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 
 	// Sign all 16 slots with the same key -- each signature counts as 1 slot vote
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
 	for i := range keys {
 		keys[i] = key
 	}
@@ -675,11 +678,11 @@ func TestComputeDevshardHostStatsHash_Deterministic(t *testing.T) {
 func TestVerifyDevshardSettlement_DuplicateHostStatsSlotId(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	// Duplicate slot_id 0 by appending a copy.
 	hostStats = append(hostStats, &types.DevshardSettlementHostStats{
 		SlotId: 0, Cost: 100_000_000, RequiredValidations: 10, CompletedValidations: 9,
@@ -694,16 +697,16 @@ func TestVerifyDevshardSettlement_DuplicateHostStatsSlotId(t *testing.T) {
 func TestVerifyDevshardSettlement_DuplicateSlotId(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	// Replace all 11 signatures with copies of slot 0's signature
 	slot0Sig := msg.Signatures[0]
-	dupSigs := make([]*types.DevshardSlotSignature, keeper.DevshardQuorumSlots)
+	dupSigs := make([]*types.DevshardSlotSignature, keeper.DevshardQuorumFor(int(types.DefaultDevshardGroupSize)))
 	for i := range dupSigs {
 		dupSigs[i] = &types.DevshardSlotSignature{
 			SlotId:    slot0Sig.SlotId,
@@ -720,16 +723,16 @@ func TestVerifyDevshardSettlement_DuplicateSlotId(t *testing.T) {
 func TestVerifyDevshardSettlement_UnsortedHostStats(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
 
 	// Create host stats in reverse order
-	hostStats := make([]*types.DevshardSettlementHostStats, keeper.DevshardGroupSize)
-	for i := 0; i < keeper.DevshardGroupSize; i++ {
+	hostStats := make([]*types.DevshardSettlementHostStats, int(types.DefaultDevshardGroupSize))
+	for i := 0; i < int(types.DefaultDevshardGroupSize); i++ {
 		hostStats[i] = &types.DevshardSettlementHostStats{
-			SlotId:               uint32(keeper.DevshardGroupSize - 1 - i),
+			SlotId:               uint32(int(types.DefaultDevshardGroupSize) - 1 - i),
 			Cost:                 100_000_000,
 			RequiredValidations:  10,
 			CompletedValidations: 9,
@@ -748,13 +751,13 @@ func TestVerifyDevshardSettlement_UnsortedHostStats(t *testing.T) {
 func TestVerifyDevshardSettlement_AutoFinishedHostCosts(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	const escrowAmount = uint64(10_000)
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: escrowAmount, Slots: slots,
 	}
 
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 0)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 0)
 	hostStats[1].Cost = 150 // auto-finished Started inference at reserved cost
 	hostStats[2].Cost = 120 // normally finished inference
 
@@ -766,11 +769,11 @@ func TestVerifyDevshardSettlement_AutoFinishedHostCosts(t *testing.T) {
 func TestVerifyDevshardSettlement_ZeroCost(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 0) // zero cost
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 0) // zero cost
 
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
@@ -796,11 +799,11 @@ func TestComputeDevshardHostStatsHash_GoldenValue(t *testing.T) {
 func TestVerifyDevshardSettlement_WrongPhaseRejected(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 
 	// Build a valid message first
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
@@ -859,11 +862,11 @@ func TestVerifyDevshardSettlement_NilParams(t *testing.T) {
 func TestVerifyDevshardSettlement_ApprovedVersionsRejectUnknown(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
 	params := types.DefaultDevshardEscrowParams()
@@ -887,11 +890,11 @@ func TestVerifyDevshardSettlement_ApprovedVersionsRejectUnknown(t *testing.T) {
 func TestVerifyDevshardSettlement_V2_HappyPath(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestDataWithVersion(t, escrow, keys, hostStats, 0, 42, devshardSettlementRootTagV2)
 
 	params := types.DefaultDevshardEscrowParams()
@@ -913,11 +916,11 @@ func TestVerifyDevshardSettlement_V2_HappyPath(t *testing.T) {
 func TestVerifyDevshardSettlement_VersionTagBoundByStateRoot(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 	msg.StateRootAndProtocolVersion = devshardSettlementRootTagV2
 
@@ -941,6 +944,62 @@ func TestDevshardQuorumFor(t *testing.T) {
 		got := keeper.DevshardQuorumFor(tc.groupSize)
 		require.Equal(t, tc.want, got, "DevshardQuorumFor(%d)", tc.groupSize)
 	}
+}
+
+func TestDevshardSettlementDeadQuorumConstsRemoved(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "devshard_settlement.go", nil, 0)
+	require.NoError(t, err)
+
+	dead := map[string]struct{}{
+		"DevshardGroupSize":   {},
+		"DevshardQuorumSlots": {},
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range vs.Names {
+				if _, found := dead[name.Name]; found {
+					t.Errorf("production still exposes dead %s; settlement quorum must come from DevshardQuorumFor", name.Name)
+				}
+			}
+		}
+	}
+
+	groupSize := int(types.DefaultDevshardGroupSize)
+	require.Equal(t, 2*groupSize/3+1, keeper.DevshardQuorumFor(groupSize))
+}
+
+func TestVerifyDevshardSettlement_DefaultGroupUsesDevshardQuorumFor(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	groupSize := int(types.DefaultDevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, groupSize)
+	escrow := types.DevshardEscrow{
+		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots,
+	}
+	hostStats := makeHostStats(groupSize, 100_000_000)
+	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
+
+	quorum := keeper.DevshardQuorumFor(groupSize)
+	require.Equal(t, quorum, keeper.DevshardQuorumFor(len(slots)))
+
+	msg.Signatures = msg.Signatures[:quorum-1]
+	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "insufficient quorum")
+	require.Contains(t, err.Error(), fmt.Sprintf("need %d", quorum))
+
+	msg = buildSettlementTestData(t, escrow, keys, hostStats, 0)
+	msg.Signatures = msg.Signatures[:quorum]
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, nil))
 }
 
 // Verify signature format conversion roundtrip (go-ethereum <-> dcrd)
@@ -1014,11 +1073,11 @@ func TestComputeDevshardHostStatsHash_CancelledFailedChangeHash(t *testing.T) {
 func TestVerifyDevshardSettlement_SampledAcceptsLegacyInvalidWithoutFinished(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	hostStats[0].Invalid = 1
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
 
@@ -1049,11 +1108,11 @@ func TestVerifyDevshardSettlement_SampledAcceptsLegacyInvalidWithoutFinished(t *
 func TestVerifyDevshardSettlement_SampledChecksValidated(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
 	}
-	hostStats := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	hostStats := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	// nonce 42, 16 slots: slot 0 assigned = 2, so validated may not exceed 2*16.
 	hostStats[0].Validated = 33
 	msg := buildSettlementTestData(t, escrow, keys, hostStats, 0)
@@ -1071,12 +1130,12 @@ func TestVerifyDevshardSettlement_SampledChecksValidated(t *testing.T) {
 func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 
-	keys, slots := generateDevshardKeys(t, keeper.DevshardGroupSize)
+	keys, slots := generateDevshardKeys(t, int(types.DefaultDevshardGroupSize))
 	escrow := types.DevshardEscrow{
 		Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots, ValidationRate: 1000,
 	}
 	// nonce 42, 16 slots: slot 0 assigned = 2. missed = 0, so completed = 2.
-	atBound := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	atBound := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	atBound[0].Finished = 2
 	msg := buildSettlementTestData(t, escrow, keys, atBound, 0)
 	for _, passCount := range []types.DevshardPassCount{
@@ -1087,7 +1146,7 @@ func TestVerifyDevshardSettlement_FinishedBoundedByCompleted(t *testing.T) {
 		require.NoError(t, err, "finished equal to completed settles for %s", passCount)
 	}
 
-	over := makeHostStats(keeper.DevshardGroupSize, 100_000_000)
+	over := makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000)
 	over[0].Finished = 3
 	msg = buildSettlementTestData(t, escrow, keys, over, 0)
 	for _, passCount := range []types.DevshardPassCount{
