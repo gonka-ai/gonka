@@ -152,9 +152,10 @@ func (el *EventListener) epochStart(ctx context.Context, index uint64) (int64, e
 }
 
 type epochBook struct {
-	src    epochSource
-	mu     sync.Mutex
-	starts map[uint64]int64
+	src      epochSource
+	mu       sync.Mutex
+	starts   map[uint64]int64
+	negative map[uint64]int64
 }
 
 func (b *epochBook) start(ctx context.Context, index uint64) (int64, error) {
@@ -176,7 +177,7 @@ func (b *epochBook) start(ctx context.Context, index uint64) (int64, error) {
 // epoch N when the chain has already started N+1. A missing next epoch means
 // this one contains the height. Any other failure is returned so the height
 // is retried instead of stored under N.
-func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
+func (b *epochBook) label(ctx context.Context, height, tip int64) (uint64, error) {
 	if b == nil || b.src == nil {
 		return 0, fmt.Errorf("epoch label: no source")
 	}
@@ -186,7 +187,7 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 	}
 	b.put(idx, start)
 	for {
-		st, err := b.ensureStart(ctx, idx)
+		st, err := b.ensureStart(ctx, idx, height, tip)
 		if err != nil {
 			return 0, err
 		}
@@ -197,7 +198,7 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 			idx--
 			continue
 		}
-		next, err := b.ensureStart(ctx, idx+1)
+		next, err := b.ensureStart(ctx, idx+1, height, tip)
 		if err != nil {
 			if epochMissing(err) {
 				return idx, nil
@@ -214,12 +215,18 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 	}
 }
 
-func (b *epochBook) ensureStart(ctx context.Context, index uint64) (int64, error) {
+func (b *epochBook) ensureStart(ctx context.Context, index uint64, height, tip int64) (int64, error) {
 	if st, found := b.get(index); found {
 		return st, nil
 	}
+	if b.missingAt(index, height) {
+		return 0, fmt.Errorf("epoch %d: %w", index, status.Errorf(codes.NotFound, "missing epoch %d", index))
+	}
 	st, err := b.src.EpochStart(ctx, index)
 	if err != nil {
+		if epochMissing(err) {
+			b.putNegative(index, tip)
+		}
 		return 0, fmt.Errorf("epoch %d: %w", index, err)
 	}
 	b.put(index, st)
@@ -250,6 +257,26 @@ func (b *epochBook) get(index uint64) (int64, bool) {
 	defer b.mu.Unlock()
 	st, ok := b.starts[index]
 	return st, ok
+}
+
+// missingAt reports a NotFound already observed at a tip that covers height.
+// A miss at tip T is final for every height ≤ T.
+func (b *epochBook) missingAt(index uint64, height int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tip, ok := b.negative[index]
+	return ok && height <= tip
+}
+
+func (b *epochBook) putNegative(index uint64, tip int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.negative == nil {
+		b.negative = make(map[uint64]int64)
+	}
+	if prev, ok := b.negative[index]; !ok || tip > prev {
+		b.negative[index] = tip
+	}
 }
 
 // HostEventFeed is the only writer of the host-event ring. It walks heights
@@ -643,7 +670,7 @@ func (f *HostEventFeed) emitHeight(ctx context.Context, height int64) bool {
 		f.noteChainFail(height)
 		return false
 	}
-	epoch, err := f.epochs.label(ctx, height)
+	epoch, err := f.epochs.label(ctx, height, f.TipHeight())
 	if err != nil {
 		logging.Warn("host_event_feed: epoch", types.EventProcessing, "height", height, "error", err)
 		f.noteChainFail(height)
