@@ -47,6 +47,7 @@ func TestHostEventFeed_HeadMarkerEvery64OrCaughtUp(t *testing.T) {
 	for crashAt := int64(markerEveryK); crashAt < markerCatchUpHeights; crashAt += markerEveryK {
 		assertBootRestoresAfterCrash(t, crashAt)
 	}
+	assertBootRestoresAfterCrash(t, markerEveryK+1)
 }
 
 func assertBootRestoresAfterCrash(t *testing.T, crashAt int64) {
@@ -69,7 +70,13 @@ func assertBootRestoresAfterCrash(t *testing.T, crashAt int64) {
 	marker, hasMarker, err := readHeadMarker(markerPath(dir))
 	require.NoError(t, err)
 	require.True(t, hasMarker)
-	require.Equal(t, crashAt, marker.Height)
+	require.LessOrEqual(t, marker.Height, crashAt)
+	require.GreaterOrEqual(t, crashAt-marker.Height, int64(0))
+	if crashAt%markerEveryK == 0 {
+		require.Equal(t, crashAt, marker.Height)
+	} else {
+		require.Less(t, crashAt-marker.Height, int64(markerEveryK))
+	}
 
 	f2, _, ring2 := newTestFeed(t, rpc, defaultEpochs(), nil)
 	f2.store = s

@@ -27,7 +27,11 @@ func (k msgServer) RegisterModel(goCtx context.Context, msg *types.MsgRegisterMo
 		TapeFlipRate:           msg.TapeFlipRate,
 		TapeEndGapLimit:        msg.TapeEndGapLimit,
 	}
-	if existing, found := k.GetGovernanceModel(ctx, msg.Id); found {
+	existing, err := k.LookupGovernanceModel(ctx, msg.Id)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
 		if model.TapeFlipRate == nil {
 			model.TapeFlipRate = existing.TapeFlipRate
 		}
@@ -35,7 +39,9 @@ func (k msgServer) RegisterModel(goCtx context.Context, msg *types.MsgRegisterMo
 			model.TapeEndGapLimit = existing.TapeEndGapLimit
 		}
 	}
-	k.SetModel(ctx, model)
+	if err := k.SetModel(ctx, model); err != nil {
+		return nil, err
+	}
 
 	return &types.MsgRegisterModelResponse{}, nil
 }

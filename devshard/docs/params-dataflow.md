@@ -75,7 +75,7 @@ The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does 
 `DevshardEscrowParams.apply_sampled_pass_count` is consumed at
 `MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
 `false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
-A genesis-guardian operator turns `apply_sampled_pass_count` **on** for **SAMPLED** names with `MsgSetApplySampledPassCount`. `MsgUpdateParams` preserves the two switches (`apply_sampled_pass_count` and `heightsync_timeout_clock`); a request whose values differ from stored is rejected. Each flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set` (D1, 2026-12-21).
+Governance turns `apply_sampled_pass_count` **on** for **SAMPLED** names with `MsgSetApplySampledPassCount`. `MsgUpdateParams` preserves the two switches (`apply_sampled_pass_count` and `heightsync_timeout_clock`); a request whose values differ from stored is rejected. Each flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set`.
 
 See [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
@@ -223,7 +223,7 @@ Implementation details: [params-provider-adaptive-plan.md](./params-provider-ada
 | `max_nonce` | **Moved** | `MaxNonceProvider` |
 | `refusal_timeout`, `execution_timeout` | **Moved** | Live proxy + long-poll snapshot |
 | Escrow fees (`create_devshard_fee`, `fee_per_nonce`) | On-chain escrow | Lane A — not on `RuntimeConfig` |
-| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. A genesis-guardian operator flips it with `MsgSetApplySampledPassCount`; `MsgUpdateParams` preserves it and rejects a differing request. Each flip emits `apply_sampled_pass_count_set` (D1, 2026-12-21). See [upgrade.md](./upgrade.md#settlement-pass_count) |
+| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. Governance flips it with `MsgSetApplySampledPassCount`; `MsgUpdateParams` preserves it and rejects a differing request. Each flip emits `apply_sampled_pass_count_set`. See [upgrade.md](./upgrade.md#settlement-pass_count) |
 
 | Still direct chain | Why |
 |--------------------|-----|

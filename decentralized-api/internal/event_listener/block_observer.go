@@ -193,7 +193,9 @@ func (bo *BlockObserver) getStartProcessingBlock(ctx context.Context, currentBlo
 		return currentBlock - 1
 	}
 
-	status, err := bo.tmClient.Status(ctx)
+	statusCtx, cancel := context.WithTimeout(ctx, hostEventRPCDeadline)
+	defer cancel()
+	status, err := bo.tmClient.Status(statusCtx)
 	if err != nil || status == nil {
 		logging.Warn("Failed to fetch chain status, starting from recent block to avoid unavailable blocks", types.EventProcessing, "error", err)
 		return currentBlock - 1
@@ -272,7 +274,9 @@ func (bo *BlockObserver) processBlock(ctx context.Context, height int64) bool {
 		logging.Warn("BlockObserver tmClient is nil, skipping", types.EventProcessing)
 		return false
 	}
-	res, err := bo.blockResults(ctx, height)
+	callCtx, cancel := context.WithTimeout(ctx, hostEventRPCDeadline)
+	defer cancel()
+	res, err := bo.blockResults(callCtx, height)
 	if err != nil || res == nil {
 		logging.Warn("Failed to fetch BlockResults", types.EventProcessing, "height", height, "error", err)
 		return false

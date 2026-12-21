@@ -58,7 +58,7 @@ Governance writes `pass_count` on `MsgPutDevshardApprovedVersion`:
 
 The v0.2.18 handler stamps every already-approved name that has no policy row as `DERIVED`. Names approved before `pass_count` existed, including mainnet v4.1 and v4.2, stay `DERIVED`. The handler does not turn `apply_sampled_pass_count` on.
 
-`MsgUpdateParams` does not change `apply_sampled_pass_count` or `heightsync_timeout_clock`. An omitted proto3 bool would otherwise be stored as false. A request whose values differ from stored is rejected. Those switches use `MsgSetApplySampledPassCount` and `MsgSetHeightsyncTimeoutClock` under the genesis-guardian permission.
+`MsgUpdateParams` does not change `apply_sampled_pass_count` or `heightsync_timeout_clock`. An omitted proto3 bool would otherwise be stored as false. A request whose values differ from stored is rejected. Those switches use `MsgSetApplySampledPassCount` and `MsgSetHeightsyncTimeoutClock`, signed by the module governance account. Each flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set`.
 
 Store prefixes: version policies are prefix 120, the warm-key log is 121, and the live warm-key index is 122. Prefixes 117–119 belong to v0.2.17. Prefix 116 stays unused. The next-id counter is a string key, so seeding does not walk `stats/` records.
 
@@ -105,7 +105,7 @@ A revoked or expired grant used to reject the whole settlement even when the oth
 
 New escrows freeze these values at create:
 
-- `heightsync_timeout_clock`. False, the default, keeps legacy wall `started_at` / `confirmed_at`. True selects stamp and header time. Existing escrows without the field decode as false. Governance can flip the param for future creates. Live escrows stay on the clock they were created with.
+- `heightsync_timeout_clock`. False, the default, keeps legacy wall `started_at` / `confirmed_at`. True selects stamp and header time. Existing escrows without the field decode as false. Governance flips the param for future creates with `MsgSetHeightsyncTimeoutClock`. Live escrows stay on the clock they were created with.
 - `chat_frame_join` and `chat_frame_sign_every`. Zero falls back to the compiled defaults, 5 and 61. Values above the caps, 64 and 4096, fail validation. Sign-every is a content-token count, not a chunk count. These fields are set through `MsgUpdateParams`.
 - resolved create fee and per-nonce fee
 - `mainnet_anchor_height` and `mainnet_anchor_hash`, the creation block height and consensus hash. The runtime uses this pair as its initial trusted checkpoint for mainnet height proofs.

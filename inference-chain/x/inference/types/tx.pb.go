@@ -38,8 +38,9 @@ type MsgUpdateParams struct {
 	// authority is the address that controls the module (defaults to x/gov unless overwritten).
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	// NOTE: All parameters must be supplied.
-	// DevshardEscrowParams.apply_sampled_pass_count and heightsync_timeout_clock
-	// are ignored here; the stored values are kept. Change them with
+	// DevshardEscrowParams is required. apply_sampled_pass_count and
+	// heightsync_timeout_clock must match the stored values; a differing
+	// request is rejected. Governance changes them with
 	// MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
 	// devshard_requests_enabled is still replaced. An omitted value is stored
 	// as false; use MsgSetDevshardRequestsEnabled to change only that switch.
@@ -3667,7 +3668,8 @@ func (m *MsgSetDevshardRequestsEnabledResponse) XXX_DiscardUnknown() {
 var xxx_messageInfo_MsgSetDevshardRequestsEnabledResponse proto.InternalMessageInfo
 
 // MsgSetApplySampledPassCount sets DevshardEscrowParams.apply_sampled_pass_count
-// without replacing the rest of Params.
+// without replacing the rest of Params. Authority is the module governance
+// account.
 type MsgSetApplySampledPassCount struct {
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	Enabled   bool   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
@@ -3758,6 +3760,7 @@ var xxx_messageInfo_MsgSetApplySampledPassCountResponse proto.InternalMessageInf
 
 // MsgSetHeightsyncTimeoutClock sets DevshardEscrowParams.heightsync_timeout_clock
 // without replacing the rest of Params. New escrows freeze the value at create.
+// Authority is the module governance account.
 type MsgSetHeightsyncTimeoutClock struct {
 	Authority string `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	Enabled   bool   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`

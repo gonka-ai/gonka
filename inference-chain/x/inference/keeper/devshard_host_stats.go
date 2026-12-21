@@ -107,6 +107,9 @@ func DevshardSprtPassCap(finished uint64, validationRateBps uint32) uint64 {
 }
 
 func (p DevshardPassPolicy) checkSlot(hs *types.DevshardSettlementHostStats, completed, slotCount uint64) error {
+	if hs == nil {
+		return fmt.Errorf("nil host stats")
+	}
 	// finished is stored raw on the epoch aggregate. Bound it by completed
 	// (assignment minus misses) for every policy. Omitted
 	// finished is 0 and still settles.

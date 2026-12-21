@@ -50,6 +50,12 @@ func NewRpcClient(address string) (*cmtthttp.HTTP, error) {
 			case r := <-ch:
 				return r.conn, r.err
 			case <-ctx.Done():
+				go func() {
+					r := <-ch
+					if r.conn != nil {
+						_ = r.conn.Close()
+					}
+				}()
 				return nil, ctx.Err()
 			}
 		}

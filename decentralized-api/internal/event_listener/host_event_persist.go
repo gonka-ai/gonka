@@ -112,7 +112,9 @@ func (f *HostEventFeed) finishGeneration(ctx context.Context, generation uint64)
 func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 	next := nextGeneration(f.ring.Generation())
 	if f.store != nil {
-		head, err := f.store.Head(ctx)
+		storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+		defer cancel()
+		head, err := f.store.Head(storeCtx)
 		if err != nil {
 			f.stalled.Store(true)
 			logging.Warn("host_event_feed: head before new generation", types.EventProcessing, "error", err)
@@ -122,7 +124,7 @@ func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 			if head.Generation >= next {
 				next = nextGeneration(head.Generation)
 			}
-			if err := f.store.Reset(ctx, next); err != nil {
+			if err := f.store.Reset(storeCtx, next); err != nil {
 				f.stalled.Store(true)
 				logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
 				return false
@@ -151,11 +153,13 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 		f.stalled.Store(false)
 		return true
 	}
-	stored, err := f.store.AppendHeight(ctx, height, epoch, events, AppendExpect{
+	storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+	stored, err := f.store.AppendHeight(storeCtx, height, epoch, events, AppendExpect{
 		Generation: f.ring.Generation(),
 		NextSeq:    f.ring.Head() + 1,
 		PrevHeight: height - 1,
 	})
+	cancel()
 	if errors.Is(err, ErrFeedDiverged) {
 		logging.Warn("host_event_feed: store diverged from ring; new generation", types.EventProcessing, "height", height, "error", err)
 		if !f.startNewGeneration(ctx) {
@@ -185,17 +189,24 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 		}
 	}
 	// Ring rows at H imply emitted ≥ H when Bounds is read. Append the
-	// height in one lock so head is never inside H.
+	// height in one lock so head is never inside H. Clear stalled before
+	// the append so a reader that sees the new head does not also see
+	// Stalled() from the previous failure.
 	f.emitted.Store(height)
+	f.stalled.Store(false)
 	f.ring.AppendBatch(stored)
 	if f.epochs != nil && f.epochs.src != nil {
 		if idx, _, ok := f.epochs.src.LatestEpoch(); ok && (!f.pruned || idx != f.prunedEpoch) {
-			if err := f.store.Prune(ctx, idx); err != nil {
+			pruneCtx, pruneCancel := storeCallCtx(ctx, hostEventStoreDeadline)
+			if err := f.store.Prune(pruneCtx, idx); err != nil {
+				pruneCancel()
 				logging.Warn("host_event_feed: prune", types.EventProcessing, "error", err)
 			} else {
 				f.pruned = true
 				f.prunedEpoch = idx
-				if head, err := f.store.Head(ctx); err == nil && head.Seq < seq {
+				head, err := f.store.Head(pruneCtx)
+				pruneCancel()
+				if err == nil && head.Seq < seq {
 					if err := f.writeMarker(f.ring.Generation(), head.Seq, head.Height); err != nil {
 						logging.Warn("host_event_feed: head marker after prune", types.EventProcessing, "error", err)
 					}

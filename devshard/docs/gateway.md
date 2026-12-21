@@ -628,11 +628,11 @@ After all inferences are done:
 On-chain scoring of that payload (how `host_stats` become SPRT passes) is
 selected by the settlement protocol version tag, not by the gateway.
 `DevshardEscrowParams.apply_sampled_pass_count` is **off** by default and
-ignored for DERIVED versions; a genesis-guardian operator can turn it on for
+ignored for DERIVED versions; governance can turn it on for
 SAMPLED names with `MsgSetApplySampledPassCount`. `MsgUpdateParams` preserves
 the two switches and rejects a request whose values differ from stored. Each
-flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set`
-(D1, 2026-12-21). See
+flip emits `apply_sampled_pass_count_set` or `heightsync_timeout_clock_set`.
+See
 [upgrade.md Settlement pass_count](./upgrade.md#settlement-pass_count).
 
 The proxy holds the session open until finalization. Once finalized, the session cannot accept new inferences.

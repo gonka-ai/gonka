@@ -11,7 +11,7 @@ import (
 )
 
 func (k msgServer) SetHeightsyncTimeoutClock(goCtx context.Context, msg *types.MsgSetHeightsyncTimeoutClock) (*types.MsgSetHeightsyncTimeoutClockResponse, error) {
-	if err := k.CheckPermission(goCtx, msg, GuardianPermission); err != nil {
+	if err := k.CheckPermission(goCtx, msg, GovernancePermission); err != nil {
 		return nil, err
 	}
 

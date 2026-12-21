@@ -19,7 +19,7 @@ const (
 )
 
 func (k msgServer) SetApplySampledPassCount(goCtx context.Context, msg *types.MsgSetApplySampledPassCount) (*types.MsgSetApplySampledPassCountResponse, error) {
-	if err := k.CheckPermission(goCtx, msg, GuardianPermission); err != nil {
+	if err := k.CheckPermission(goCtx, msg, GovernancePermission); err != nil {
 		return nil, err
 	}
 

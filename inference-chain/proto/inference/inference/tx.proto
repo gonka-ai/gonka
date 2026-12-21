@@ -88,8 +88,9 @@ message MsgUpdateParams {
   // params defines the module parameters to update.
 
   // NOTE: All parameters must be supplied.
-  // DevshardEscrowParams.apply_sampled_pass_count and heightsync_timeout_clock
-  // are ignored here; the stored values are kept. Change them with
+  // DevshardEscrowParams is required. apply_sampled_pass_count and
+  // heightsync_timeout_clock must match the stored values; a differing
+  // request is rejected. Governance changes them with
   // MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
   // devshard_requests_enabled is still replaced. An omitted value is stored
   // as false; use MsgSetDevshardRequestsEnabled to change only that switch.
@@ -467,9 +468,11 @@ message MsgSetDevshardRequestsEnabled {
 message MsgSetDevshardRequestsEnabledResponse {}
 
 // MsgSetApplySampledPassCount sets DevshardEscrowParams.apply_sampled_pass_count
-// without replacing the rest of Params.
+// without replacing the rest of Params. Authority is the module governance
+// account.
 message MsgSetApplySampledPassCount {
   option (cosmos.msg.v1.signer) = "authority";
+  // authority is the address that controls the module (defaults to x/gov unless overwritten).
   string authority = 1;
   bool enabled = 2;
 }
@@ -478,8 +481,10 @@ message MsgSetApplySampledPassCountResponse {}
 
 // MsgSetHeightsyncTimeoutClock sets DevshardEscrowParams.heightsync_timeout_clock
 // without replacing the rest of Params. New escrows freeze the value at create.
+// Authority is the module governance account.
 message MsgSetHeightsyncTimeoutClock {
   option (cosmos.msg.v1.signer) = "authority";
+  // authority is the address that controls the module (defaults to x/gov unless overwritten).
   string authority = 1;
   bool enabled = 2;
 }
