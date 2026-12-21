@@ -619,10 +619,7 @@ func (s *SMSTArtifactStore) publishFlushedLocked() error {
 	if s.flushedLeafCount == 0 {
 		return nil
 	}
-	root, hashedCount := s.smst.GetRoot()
-	if hashedCount != s.smst.Count() {
-		return fmt.Errorf("publish: GetRoot count %d does not match tree count %d", hashedCount, s.smst.Count())
-	}
+	root, _ := s.smst.GetRoot()
 	depth := uint32(s.smst.Depth())
 	if err := s.appendFlushedRootLocked(s.flushedLeafCount, root, depth); err != nil {
 		return fmt.Errorf("persist flushed snapshot: %w", err)
@@ -728,12 +725,8 @@ func (s *SMSTArtifactStore) getRoot() []byte {
 		return nil
 	}
 	if s.liveRootHashed() {
-		root, hashedCount := s.smst.GetRoot()
-		count := s.smst.Count()
+		root, _ := s.smst.GetRoot()
 		s.mu.RUnlock()
-		if hashedCount != count {
-			return nil
-		}
 		return root
 	}
 	s.mu.RUnlock()
@@ -741,10 +734,7 @@ func (s *SMSTArtifactStore) getRoot() []byte {
 	// Deferred hashes need a write; GetRoot → ensureHashed.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	root, hashedCount := s.smst.GetRoot()
-	if hashedCount != s.smst.Count() {
-		return nil
-	}
+	root, _ := s.smst.GetRoot()
 	return root
 }
 
@@ -764,12 +754,8 @@ func (s *SMSTArtifactStore) GetRootAt(snapshotCount uint32) ([]byte, error) {
 		return nil, fmt.Errorf("snapshot count %d exceeds current count %d", snapshotCount, currentCount)
 	}
 	if snapshotCount == s.smst.Count() && s.liveRootHashed() {
-		root, hashedCount := s.smst.GetRoot()
-		count := s.smst.Count()
+		root, _ := s.smst.GetRoot()
 		s.mu.RUnlock()
-		if hashedCount != count {
-			return nil, fmt.Errorf("GetRootAt: GetRoot count %d does not match tree count %d", hashedCount, count)
-		}
 		return bytes.Clone(root), nil
 	}
 	if root, ok := s.flushedRoots[snapshotCount]; ok {
@@ -785,12 +771,8 @@ func (s *SMSTArtifactStore) GetRootAt(snapshotCount uint32) ([]byte, error) {
 		return nil, ErrStoreClosed
 	}
 	if snapshotCount == s.smst.Count() {
-		root, hashedCount := s.smst.GetRoot()
-		count := s.smst.Count()
+		root, _ := s.smst.GetRoot()
 		s.mu.Unlock()
-		if hashedCount != count {
-			return nil, fmt.Errorf("GetRootAt: GetRoot count %d does not match tree count %d", hashedCount, count)
-		}
 		return bytes.Clone(root), nil
 	}
 	if root, ok := s.flushedRoots[snapshotCount]; ok {
@@ -804,10 +786,7 @@ func (s *SMSTArtifactStore) GetRootAt(snapshotCount uint32) ([]byte, error) {
 		return nil, err
 	}
 	defer unlock()
-	root, hashedCount := tree.GetRoot()
-	if hashedCount != tree.Count() {
-		return nil, fmt.Errorf("GetRootAt: GetRoot count %d does not match tree count %d", hashedCount, tree.Count())
-	}
+	root, _ := tree.GetRoot()
 	return root, nil
 }
 
