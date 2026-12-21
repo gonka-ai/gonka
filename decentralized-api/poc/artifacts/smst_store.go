@@ -122,12 +122,9 @@ type SMSTArtifactStore struct {
 	suffixes        map[uint32]*suffixMeta
 	hot             map[uint32]*hotSuffix
 
-	// tornDepthSkippedCounts holds counts of skipped depth type-error lines
-	// whose count parsed, so backfill increments only when that count is
-	// re-appended. tornDepthCountUnparsed is set when a skipped depth type
-	// error's count did not parse; that repair cannot be attributed.
-	tornDepthSkippedCounts map[uint32]struct{}
-	tornDepthCountUnparsed bool
+	// tornDepthSkipped is set when recoverFlushedRoots skips a depth type
+	// error so backfill can Error-log and count the replay repair.
+	tornDepthSkipped bool
 }
 
 var _ ArtifactStore = (*SMSTArtifactStore)(nil)
@@ -390,14 +387,7 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 			if jsonErr := json.Unmarshal(line, &entry); jsonErr != nil {
 				var typeErr *json.UnmarshalTypeError
 				if errors.As(jsonErr, &typeErr) && typeErr.Field == "depth" {
-					if entry.Count > 0 {
-						if s.tornDepthSkippedCounts == nil {
-							s.tornDepthSkippedCounts = make(map[uint32]struct{})
-						}
-						s.tornDepthSkippedCounts[entry.Count] = struct{}{}
-					} else {
-						s.tornDepthCountUnparsed = true
-					}
+					s.tornDepthSkipped = true
 				}
 				log.Printf("warning: skipping corrupted flushed root entry at line %d: %v", lineNum, jsonErr)
 			} else if entry.Count > 0 {
@@ -453,7 +443,6 @@ func (s *SMSTArtifactStore) backfillFlushedRootsLocked() error {
 		}
 	}
 	repaired := false
-	repairedTorn := false
 	for count, snapshot := range s.flushedRoots {
 		root := snapshot.root
 		if count == 0 || root == nil {
@@ -466,14 +455,10 @@ func (s *SMSTArtifactStore) backfillFlushedRootsLocked() error {
 			return err
 		}
 		repaired = true
-		if _, ok := s.tornDepthSkippedCounts[count]; ok {
-			n := flushedRootTornDepthRepairs.Add(1)
-			log.Printf("error: repaired torn flushed-root depth from replay (repairs=%d)", n)
-			repairedTorn = true
-		}
 	}
-	if s.tornDepthCountUnparsed && repaired && !repairedTorn {
-		log.Printf("error: repaired torn flushed-root depth from replay (count unparsed, repairs=%d)", flushedRootTornDepthRepairs.Load())
+	if s.tornDepthSkipped && repaired {
+		n := flushedRootTornDepthRepairs.Add(1)
+		log.Printf("error: repaired torn flushed-root depth from replay (repairs=%d)", n)
 	}
 	return nil
 }
