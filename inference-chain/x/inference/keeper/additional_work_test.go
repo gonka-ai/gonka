@@ -1,16 +1,25 @@
 package keeper_test
 
 import (
+	"context"
 	"errors"
 	"math"
 	"testing"
 
+	"cosmossdk.io/collections"
+	"cosmossdk.io/core/store"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+type failedWorkEpochStore struct{ store.KVStore }
+
+func (failedWorkEpochStore) Delete([]byte) error {
+	return errors.New("cannot close work epoch")
+}
 
 func TestAdditionalWorkCoins(t *testing.T) {
 	k, ms, ctx, m := setupDevshardEscrowTest(t)
@@ -89,11 +98,13 @@ func TestAdditionalWorkCoins(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name          string
+		closeFails    bool
 		burnErr       error
 		secondBalance int64
 	}{
-		{"burn failure", errors.New("burn failed"), 64},
-		{"second host overflows after burn", nil, math.MaxInt64},
+		{name: "funding close failure", closeFails: true, secondBalance: 64},
+		{name: "burn failure", burnErr: errors.New("burn failed"), secondBalance: 64},
+		{name: "second host overflows after burn", secondBalance: math.MaxInt64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failedCtx, _ := ctx.CacheContext()
@@ -101,9 +112,17 @@ func TestAdditionalWorkCoins(t *testing.T) {
 			require.True(t, ok)
 			second.CoinBalance = tc.secondBalance
 			require.NoError(t, k.SetParticipant(failedCtx, second))
-			bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(tc.burnErr)
+			failedKeeper := k
+			if tc.closeFails {
+				schema := collections.NewSchemaBuilderFromAccessor(func(context.Context) store.KVStore {
+					return failedWorkEpochStore{}
+				})
+				failedKeeper.WorkOpenEpoch = collections.NewItem(schema, types.WorkOpenEpochPrefix, "work_open_epoch", collections.Uint64Value)
+			} else {
+				bank.BurnCoins(gomock.Any(), types.ModuleName, burn, "devshard_work_coins").Return(tc.burnErr)
+			}
 			bank.MintCoins(gomock.Any(), types.ModuleName, gomock.Any(), gomock.Any())
-			_, err := k.SettleAccounts(failedCtx, 5, 0)
+			_, err := failedKeeper.SettleAccounts(failedCtx, 5, 0)
 			require.NoError(t, err)
 			for i, want := range []uint64{44, uint64(tc.secondBalance)} {
 				amount, ok := k.GetSettleAmount(failedCtx, hosts[i])
@@ -118,8 +137,10 @@ func TestAdditionalWorkCoins(t *testing.T) {
 			retained, err := after.KeyValues()
 			require.NoError(t, err)
 			require.Equal(t, rows, retained)
-			_, err = ms.FundAdditionalWorkCoins(failedCtx, &fund)
-			require.ErrorContains(t, err, "closed")
+			if !tc.closeFails {
+				_, err = ms.FundAdditionalWorkCoins(failedCtx, &fund)
+				require.ErrorContains(t, err, "closed")
+			}
 		})
 	}
 
