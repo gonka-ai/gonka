@@ -135,7 +135,7 @@ func TestPruneDevshardData_UnsettledEscrowDistributesFunds(t *testing.T) {
 	addr4 := sdk.AccAddress(make([]byte, 20))
 	addr4[0] = 0x04
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := 0; i < 4; i++ {
 		slots[i] = addr1.String()
 	}
@@ -184,7 +184,7 @@ func TestPruneDevshardData_UnsettledDistributionAmounts(t *testing.T) {
 		addrs[i][0] = byte(i + 1)
 	}
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := 0; i < 4; i++ {
 		slots[i] = addrs[0].String()
 	}
@@ -231,7 +231,7 @@ func TestPruneDevshardData_UnsettledDistributionUsesClaimRecipient(t *testing.T)
 	recipient := sdk.AccAddress(make([]byte, 20))
 	recipient[0] = 0x09
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = participant.String()
 	}
@@ -265,7 +265,7 @@ func TestPruneDevshardData_UnsettledDistributionBlockedClaimRecipientPaysPartici
 	participant[0] = 0x01
 	blocked := authtypes.NewModuleAddress(authtypes.FeeCollectorName)
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = participant.String()
 	}
@@ -301,7 +301,7 @@ func TestPruneDevshardData_UnsettledDistributionOverriddenBlockedRecipientPaysPa
 	recipient[0] = 0x09
 	mock.BlockedAddrs.Set(recipient, true)
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = participant.String()
 	}
@@ -383,11 +383,11 @@ func TestPruneDevshardData_UnequalSlotsPaidPerSlot(t *testing.T) {
 	addrB := sdk.AccAddress(make([]byte, 20))
 	addrB[0] = 0x0B
 
-	slots := make([]string, keeper.DevshardGroupSize) // 16
+	slots := make([]string, int(types.DefaultDevshardGroupSize)) // 16
 	for i := 0; i < 12; i++ {
 		slots[i] = addrA.String()
 	}
-	for i := 12; i < keeper.DevshardGroupSize; i++ {
+	for i := 12; i < int(types.DefaultDevshardGroupSize); i++ {
 		slots[i] = addrB.String()
 	}
 

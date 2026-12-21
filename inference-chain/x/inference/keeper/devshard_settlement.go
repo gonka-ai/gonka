@@ -18,8 +18,6 @@ import (
 )
 
 const (
-	DevshardGroupSize   = 16
-	DevshardQuorumSlots = 2*DevshardGroupSize/3 + 1
 	// DevshardSettlementPhase is the phase byte appended to the state root preimage.
 	// The chain hardcodes 0x02 (Settlement) so only fully-finalized devshard states
 	// can pass verification. States at phase Active (0x00) or Finalizing (0x01)
