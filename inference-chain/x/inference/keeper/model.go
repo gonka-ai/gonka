@@ -7,9 +7,9 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-func (k Keeper) SetModel(ctx context.Context, model *types.Model) {
+func (k Keeper) SetModel(ctx context.Context, model *types.Model) error {
 	// store value via collections map (keyed by model.Id)
-	_ = k.Models.Set(ctx, model.Id, *model)
+	return k.Models.Set(ctx, model.Id, *model)
 }
 
 func (k Keeper) DeleteGovernanceModel(ctx context.Context, id string) {
