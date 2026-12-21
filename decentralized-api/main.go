@@ -270,10 +270,12 @@ func main() {
 	}
 	hostEventRing := apiconfig.NewHostEventRing(0, uint64(time.Now().UnixNano()))
 	const hostEventDataDir = "/root/.dapi/data"
-	hostStore, err := event_listener.NewHostEventStore(ctx, event_listener.HostEventStoreConfig{
+	storeCtx, storeCancel := context.WithTimeout(ctx, 15*time.Second)
+	hostStore, err := event_listener.NewHostEventStore(storeCtx, event_listener.HostEventStoreConfig{
 		Writer:  participantInfo.GetAddress(),
 		DataDir: hostEventDataDir,
 	})
+	storeCancel()
 	if err != nil {
 		log.Fatalf("Failed to open host event store: %v", err)
 	}

@@ -27,7 +27,6 @@ const (
 	escrowLookupParallel      = 8
 	hostEventRetryMin         = 200 * time.Millisecond
 	hostEventRetryMax         = 5 * time.Second
-	hostEventBootTimeout      = 30 * time.Second
 	hostEventChainFailRetries = 3
 	hostEventEarliestRefresh  = 30 * time.Second
 	hostEventHeaderBatch      = 20
@@ -313,9 +312,8 @@ func newHostEventFeed(el *EventListener) *HostEventFeed {
 		return writeHeadMarkerFile(f.markerPath, m)
 	}
 	if f.store != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), hostEventBootTimeout)
-		bootHostEventFeed(ctx, f)
-		cancel()
+		f.bootPending.Store(true)
+		f.stalled.Store(true)
 	}
 	return f
 }
