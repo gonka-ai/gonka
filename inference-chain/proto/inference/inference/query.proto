@@ -101,10 +101,6 @@ service Query {
     option (google.api.http).get = "/productscience/inference/inference/settle_amount";
 
   }
-  rpc EstimateModelReward (QueryEstimateModelRewardRequest) returns (QueryEstimateModelRewardResponse) {
-    option (google.api.http).get = "/productscience/inference/inference/estimate_model_reward";
-  }
-
   rpc EstimateBitcoinReward (QueryEstimateBitcoinRewardRequest) returns (QueryEstimateBitcoinRewardResponse) {
     option (google.api.http).get = "/productscience/inference/inference/estimate_bitcoin_reward/{participant}";
 
@@ -1398,17 +1394,4 @@ message QueryOpenPoCChallengesRequest {}
 
 message QueryOpenPoCChallengesResponse {
   repeated OpenPoCChallenge challenges = 1;
-}
-
-message QueryEstimateModelRewardRequest {
-  string model_id = 1;
-  uint64 nonces_per_minute = 2;
-  uint64 duration_seconds = 3;
-}
-
-message QueryEstimateModelRewardResponse {
-  uint64 epoch_index = 1;
-  uint64 weight = 2;
-  uint64 reward_coins = 3;
-  bool limited = 4;
 }

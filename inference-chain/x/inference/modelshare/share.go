@@ -18,15 +18,16 @@ func Fraction(value, part, total uint64) uint64 {
 }
 
 // Reduce scales a row to the budget exactly. Break equal remainder ties by ID.
-func Reduce(row map[string]uint64, budget uint64) {
+func Reduce(row map[string]uint64, budget uint64) bool {
 	var total uint64
 	for _, w := range row {
 		total += w
 	}
 	if total <= budget {
-		return
+		return false
 	}
 	apportion(row, budget, total)
+	return true
 }
 
 // Allocate splits a coin amount in proportion to the supplied weights.

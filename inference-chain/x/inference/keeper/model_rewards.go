@@ -42,7 +42,7 @@ func (incoming rewardAttribution) coins(limits []*types.ModelWeightLimit, full, 
 		}
 	}
 	// Outgoing transfers spend original earnings first. Preserve incoming
-	// delegation fees under the model that earned them regardless of address order.
+	// delegation fees under the model that earned them.
 	direct, fees := rewardAttribution{}, rewardAttribution{}
 	for host, row := range rows {
 		received := incoming[host]
@@ -51,7 +51,8 @@ func (incoming rewardAttribution) coins(limits []*types.ModelWeightLimit, full, 
 		for _, w := range received {
 			feeWeight += w
 		}
-		modelshare.Reduce(row, earned[host]-feeWeight)
+		// Split direct coins using the original model mix. Rounding the
+		// remaining weight first can erase a model on a small mixed host.
 		feeCoins := rewardShare(reward, feeWeight, total)
 		fees.credit(host, received, feeCoins)
 		direct.credit(host, row, rewardShare(reward, earned[host], total)-feeCoins)

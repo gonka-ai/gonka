@@ -19,62 +19,29 @@ type PowerCappingResult struct {
 // This applies to activeParticipants after ComputeNewWeights
 // Now delegates to the shared implementation in keeper package
 func ApplyPowerCapping(ctx context.Context, k keeper.Keeper, activeParticipants []*types.ActiveParticipant) *PowerCappingResult {
-	if len(activeParticipants) == 0 {
-		return &PowerCappingResult{
-			CappedParticipants: activeParticipants,
-			TotalPower:         0,
-			WasCapped:          false,
-		}
-	}
-
-	// Single participant needs no capping
-	if len(activeParticipants) == 1 {
-		return &PowerCappingResult{
-			CappedParticipants: activeParticipants,
-			TotalPower:         activeParticipants[0].Weight,
-			WasCapped:          false,
-		}
-	}
-
-	// Get power capping parameters
-	maxIndividualPowerPercentage := k.GetMaxIndividualPowerPercentage(ctx)
-	if maxIndividualPowerPercentage == nil || maxIndividualPowerPercentage.ToDecimal().IsZero() {
-		// If not set or set to 0, return participants unchanged (no capping)
-		totalPower := int64(0)
-		for _, participant := range activeParticipants {
-			totalPower += participant.Weight
-		}
-		return &PowerCappingResult{
-			CappedParticipants: activeParticipants,
-			TotalPower:         totalPower,
-			WasCapped:          false,
-		}
-	}
-
-	// Calculate total power before capping
-	totalPower := int64(0)
-	for _, participant := range activeParticipants {
-		totalPower += participant.Weight
-	}
-
-	// Use shared implementation from keeper package
-	cappedParticipants, wasCapped := keeper.ApplyPowerCappingForWeights(activeParticipants)
-
-	// Calculate new total power
-	newTotalPower := int64(0)
-	for _, participant := range cappedParticipants {
-		newTotalPower += participant.Weight
-	}
-
-	return &PowerCappingResult{
-		CappedParticipants: cappedParticipants,
-		TotalPower:         newTotalPower,
-		WasCapped:          wasCapped,
-	}
+	return applyPowerCapping(ctx, k, activeParticipants, nil)
 }
 
-// NOTE: Core capping algorithm moved to keeper.ApplyPowerCappingForWeights()
-// for code reuse between module (PoC weight calculation) and keeper (settlement).
+// Use the same reductions for real and trusted weight. The caller provides
+// a separate trust projection, so reconciliation only handles Weight.
+func applyPowerCapping(ctx context.Context, k keeper.Keeper, ps []*types.ActiveParticipant, allocation *modelAllocation) *PowerCappingResult {
+	result := &PowerCappingResult{CappedParticipants: ps}
+	enabled := false
+	if len(ps) > 1 {
+		limit := k.GetMaxIndividualPowerPercentage(ctx)
+		enabled = limit != nil && !limit.ToDecimal().IsZero()
+	}
+	if enabled {
+		result.CappedParticipants, result.WasCapped = keeper.ApplyPowerCappingForWeights(ps)
+	}
+	if allocation != nil {
+		allocation.adjust(result.CappedParticipants, enabled)
+	}
+	for _, p := range result.CappedParticipants {
+		result.TotalPower += p.Weight
+	}
+	return result
+}
 
 // ValidateCappingResults ensures power conservation and mathematical correctness
 // This function is kept for unit testing validation, not used in production code

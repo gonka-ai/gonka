@@ -358,12 +358,6 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "participant"}, {ProtoField: "model_id", Optional: true}},
 				},
 				{
-					RpcMethod:      "EstimateModelReward",
-					Use:            "estimate-model-reward [model-id] [nonces-per-minute] [duration-seconds]",
-					Short:          "Estimate epoch RewardCoins for a new, fully collateralized and confirmed single-GPU host on an active model",
-					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "model_id"}, {ProtoField: "nonces_per_minute"}, {ProtoField: "duration_seconds"}},
-				},
-				{
 					RpcMethod:      "EstimateBitcoinReward",
 					Use:            "estimate-bitcoin-reward [participant]",
 					Short:          "Estimate Bitcoin-style reward for a participant using the current reward snapshot",

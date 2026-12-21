@@ -50,8 +50,6 @@ message ConfirmationWeightScale {
   Decimal adaptive_step = 6;
   sint32 prev_sign = 7;
   bool exclude_from_confirmation = 8;
-  // Frozen absolute group ceiling for GPU estimates. Absent on legacy epochs.
-  ModelGroupCap group_cap = 9;
 }
 
 message ValidationWeight {
@@ -93,8 +91,4 @@ message ModelWeightLimit {
 message ModelWeightContribution {
   string participant = 1;
   int64 weight = 2;
-}
-
-message ModelGroupCap {
-  int64 weight = 1; // -1 for uncapped groups.
 }

@@ -105,7 +105,7 @@ func GetBitcoinSettleAmountsWithTransfers(
 				amount.Settle.RewardCoins = 0
 			}
 		}
-	} else if settleParams.TotalSubsidyPaid+bitcoinResult.Amount > settleParams.TotalSubsidySupply {
+	} else if bitcoinResult.Amount > settleParams.TotalSubsidySupply-settleParams.TotalSubsidyPaid {
 		// Approaching supply cap - mint only remaining amount and proportionally reduce rewards
 		originalAmount := bitcoinResult.Amount
 		bitcoinResult.Amount = settleParams.TotalSubsidySupply - settleParams.TotalSubsidyPaid
@@ -126,35 +126,13 @@ func GetBitcoinSettleAmountsWithTransfers(
 				}
 			}
 
-			// Any remainder due to integer division truncation (or downtime punishments already
-			// baked into settleResults) should go to governance.
-			remainder := uint64(bitcoinResult.Amount) - totalDistributed
-			if uint64(bitcoinResult.Amount) < totalDistributed {
-				remainder = 0
-			}
-
-			if len(epochGroupData.ModelWeightLimits) > 0 {
-				// The reduced remainder already includes the withheld model rewards.
-				bitcoinResult.GovernanceAmount = int64(remainder)
-			} else {
-				bitcoinResult.GovernanceAmount = saturatingAddUint64Max(bitcoinResult.GovernanceAmount, remainder)
-			}
+			// This remainder already includes missed and withheld rewards.
+			bitcoinResult.GovernanceAmount = bitcoinResult.Amount - int64(totalDistributed)
 		}
 	}
 	// If under cap, no adjustment needed - use full amount
 
 	return settleResults, bitcoinResult, err
-}
-
-func saturatingAddUint64Max(a int64, b uint64) int64 {
-	if a == math.MaxInt64 {
-		return math.MaxInt64
-	}
-	headroom := uint64(math.MaxInt64 - a) // safe because a >= 0
-	if b >= headroom {
-		return math.MaxInt64
-	}
-	return a + int64(b) // safe because b < headroom <= MaxInt64
 }
 
 func positiveUint64(v int64) uint64 {
@@ -165,8 +143,8 @@ func positiveUint64(v int64) uint64 {
 }
 
 func addUint64Saturating(a, b uint64) uint64 {
-	sum, carry := bits.Add64(a, b, 0)
-	if carry != 0 {
+	sum, overflow := checkedAdd(a, b)
+	if overflow {
 		return math.MaxUint64
 	}
 	return sum
@@ -225,15 +203,7 @@ func applyDelegationRewardPenalties(
 // All delegator-side reads use baseRewardable, a snapshot taken before any
 // transfer mutates the map. The current source balance clamps cumulative
 // outgoing transfers to the source's surviving rewardable weight.
-func applyDelegationRewardTransfers(
-	participantWeights map[string]uint64,
-	transfers []*types.DelegationRewardTransfer,
-	logger log.Logger,
-) {
-	transferRewards(participantWeights, transfers, nil, logger)
-}
-
-func transferRewards(participantWeights map[string]uint64, transfers []*types.DelegationRewardTransfer, incoming rewardAttribution, logger log.Logger) {
+func applyDelegationRewardTransfers(participantWeights map[string]uint64, transfers []*types.DelegationRewardTransfer, incoming rewardAttribution, logger log.Logger) {
 	if len(transfers) == 0 {
 		return
 	}
@@ -265,7 +235,8 @@ func transferRewards(participantWeights map[string]uint64, transfers []*types.De
 				if incoming[transfer.To] == nil {
 					incoming[transfer.To] = map[string]uint64{}
 				}
-				incoming[transfer.To][transfer.ModelId] += amount
+				fees := incoming[transfer.To]
+				fees[transfer.ModelId] = addUint64Saturating(fees[transfer.ModelId], amount)
 			}
 		}
 		logger.Info("Bitcoin Rewards: applied reward-only delegation transfer",
@@ -901,7 +872,7 @@ func CalculateParticipantBitcoinRewardsWithTransfers(
 	if len(epochGroupData.ModelWeightLimits) > 0 {
 		incoming = rewardAttribution{}
 	}
-	transferRewards(participantWeights, delegationRewardTransfers, incoming, logger)
+	applyDelegationRewardTransfers(participantWeights, delegationRewardTransfers, incoming, logger)
 	limitedRewards := incoming.coins(epochGroupData.ModelWeightLimits, participantFullWeights, participantWeights, totalFullWeight, fixedEpochReward)
 	logger.Info("Bitcoin Rewards: weights after delegation reward transfers", "participants", participantWeights)
 	// IMPORTANT: We intentionally DO NOT renormalize totalPoCWeightBeforeDowntime after downtime punishment,

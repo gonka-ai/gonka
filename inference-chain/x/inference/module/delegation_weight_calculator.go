@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	mathsdk "cosmossdk.io/math"
-	"github.com/productscience/inference/x/inference/keeper"
+
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -318,14 +318,14 @@ func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []s
 	return wc.computeConsensusWeights(eligibleModels, nil)
 }
 
-func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []string, allocation *keeper.ModelAllocation) (map[string]int64, []GroupSummary) {
+func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []string, allocation *modelAllocation) (map[string]int64, []GroupSummary) {
 	summaries := make([]GroupSummary, 0, len(eligibleModels))
 
 	// A sole eligible group has nothing to cap against; treating it as capped
 	// collapses its weight to 0 when N-1 was also single-group.
 	soleGroup := len(eligibleModels) == 1
 	if allocation == nil {
-		allocation = &keeper.ModelAllocation{Rows: map[string]map[string]uint64{}}
+		allocation = &modelAllocation{rows: map[string]map[string]uint64{}}
 	}
 
 	for _, modelID := range eligibleModels {
@@ -338,13 +338,9 @@ func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []s
 		if !soleGroup {
 			cap = wc.ComputeGroupCap(modelID)
 		}
-		raw := make(map[string]int64, len(g.Members))
-		for _, addr := range g.Members {
-			raw[addr] = g.MemberPocWeights[addr]
-		}
-		rawTotal, scaleFactor, ok := allocation.AddGroup(modelID, raw, g.ConsensusKoeff, cap)
+		rawTotal, scaleFactor, ok := allocation.addGroup(modelID, g, cap)
 		if !ok {
-			clear(allocation.Rows)
+			clear(allocation.rows)
 			return nil, nil
 		}
 		summaries = append(summaries, GroupSummary{
@@ -356,7 +352,8 @@ func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []s
 		})
 	}
 
-	return allocation.Cap(0), summaries
+	weights, _ := allocation.capModels(allocation.modelTotal())
+	return weights, summaries
 }
 
 // ComputeGroupVotingPowers resolves delegation for one model group and returns

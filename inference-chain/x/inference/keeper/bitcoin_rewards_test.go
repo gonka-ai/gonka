@@ -75,7 +75,7 @@ func TestApplyDelegationRewardTransfers_RewardOnlyTransfer(t *testing.T) {
 		},
 	}
 
-	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+	applyDelegationRewardTransfers(weights, transfers, nil, createTestLogger(t))
 
 	require.Equal(t, uint64(900), weights["alice"])
 	require.Equal(t, uint64(600), weights["bob"])
@@ -113,7 +113,7 @@ func TestApplyDelegationRewardTransfers_RewardOnlyDoesNotReviveZeroWeightDelegat
 		},
 	}
 
-	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+	applyDelegationRewardTransfers(weights, transfers, nil, createTestLogger(t))
 
 	require.Equal(t, uint64(900), weights["alice"])
 	require.Equal(t, uint64(0), weights["bob"])
@@ -133,7 +133,7 @@ func TestApplyDelegationRewardTransfers_RewardOnlyMultipleTransfersUseSourceSnap
 		{ModelId: "model2", From: "alice", To: "carol", Share: types.DecimalFromFloat(0.1)},
 	}
 
-	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+	applyDelegationRewardTransfers(weights, transfers, nil, createTestLogger(t))
 
 	require.Equal(t, uint64(800), weights["alice"])
 	require.Equal(t, uint64(600), weights["bob"])
@@ -169,7 +169,7 @@ func TestApplyDelegationRewardPenaltiesThenTransfers_PenaltyReducesTransferBase(
 	}
 
 	applyDelegationRewardPenalties(weights, penalties, createTestLogger(t))
-	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+	applyDelegationRewardTransfers(weights, transfers, nil, createTestLogger(t))
 
 	require.Equal(t, uint64(140), weights["alice"])
 	require.Equal(t, uint64(560), weights["bob"])

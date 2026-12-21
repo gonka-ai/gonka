@@ -751,7 +751,7 @@ func (am AppModule) runWeightPipeline(
 			eligible = append(eligible, model)
 		}
 	}
-	return am.calculateEpochWeights(ctx, participants, params, upcomingEpoch, previous, participation, keeper.NewModelAllocation(eligible)), nil
+	return am.calculateEpochWeights(ctx, participants, params, upcomingEpoch, previous, participation, newModelAllocation(eligible)), nil
 }
 
 func (am AppModule) calculateEpochWeights(
@@ -761,7 +761,7 @@ func (am AppModule) calculateEpochWeights(
 	upcomingEpoch types.Epoch,
 	previous *previousConfirmedWeights,
 	participation *epochParticipationState,
-	allocation *keeper.ModelAllocation,
+	allocation *modelAllocation,
 ) weightPipelineResult {
 	consensusWeights, groupSummaries := participation.calculator.computeConsensusWeights(participation.eligibleModels, allocation)
 	for _, participant := range participants {
@@ -803,20 +803,18 @@ func (am AppModule) calculateEpochWeights(
 	}
 
 	collateralErr := am.keeper.AdjustWeightsByCollateral(ctx, participants)
-	participants = am.applyEpochPowerCapping(ctx, participants)
-	allocation.Reconcile(ctx, am.keeper, participants, false)
+	participants = am.applyEpochPowerCapping(ctx, participants, allocation)
 
 	// Freeze the reward split before the stricter trust reductions.
-	limits := allocation.Snapshot()
+	limits := allocation.snapshot()
 	if hasPositiveWeight(participants) {
 		am.applyPreviousConfirmedWeightCap(ctx, participants, previous)
 		// A failed limited round must retry the eligible previous set before
 		// unconfirmed participants can acquire power.
-		if allocation == nil || previous == nil || previous.totalWeight == 0 {
+		if allocation == nil || !allocation.reduced || previous == nil || previous.totalWeight == 0 {
 			am.applyZeroTrustFallback(ctx, upcomingEpoch.Index, participants)
 		}
-		am.applyTrustPowerCapping(ctx, participants)
-		allocation.Reconcile(ctx, am.keeper, participants, true)
+		am.applyTrustPowerCapping(ctx, participants, allocation)
 	}
 
 	return weightPipelineResult{
@@ -1002,15 +1000,6 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		activeParticipants,
 		participationState.coefficients,
 	)
-
-	for _, summary := range pipeline.groupSummaries {
-		for _, scale := range confirmationWeightScales {
-			if scale.ModelId == summary.ModelID {
-				scale.GroupCap = &types.ModelGroupCap{Weight: summary.Cap}
-				break
-			}
-		}
-	}
 
 	emitWeightPipelineLogs(am, upcomingEpoch.Index, pipeline.groupSummaries,
 		participationState.eligibleModels, activeParticipants,
@@ -1640,9 +1629,9 @@ func (am AppModule) moveUpcomingToEffectiveGroup(ctx context.Context, blockHeigh
 
 // applyEpochPowerCapping applies universal power capping to activeParticipants after ComputeNewWeights
 // This system is applied universally regardless of network maturity
-func (am AppModule) applyEpochPowerCapping(ctx context.Context, activeParticipants []*types.ActiveParticipant) []*types.ActiveParticipant {
+func (am AppModule) applyEpochPowerCapping(ctx context.Context, activeParticipants []*types.ActiveParticipant, allocation *modelAllocation) []*types.ActiveParticipant {
 	// Apply universal power capping
-	result := ApplyPowerCapping(ctx, am.keeper, activeParticipants)
+	result := applyPowerCapping(ctx, am.keeper, activeParticipants, allocation)
 
 	// Log capping application results
 	originalTotal := int64(0)

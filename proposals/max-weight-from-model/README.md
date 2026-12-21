@@ -39,19 +39,17 @@ This simulation tests only the PoC limit with synthetic hardware. It excludes ex
 
 Keep dynamic coefficients unchanged. Apply the limits together after existing group caps. Reduce each affected model's contributions proportionally.
 
-Track each model's contribution through participant adjustments and reapply the limits to each new total. If a model reduction pushes a host above its individual limit, deduct the host's excess from the affected work first. For example, 150 of 1,000 PoC units can become 150 of 500 trusted units if other hosts lose weight. That would give the model 30% of trusted weight despite a 15% PoC limit.
+Spread the initial host adjustments for collateral, trust and individual power proportionally across its models. Then recheck both ceilings. If a model cut requires another host reduction, deduct that excess from the affected work first.
 
-At settlement, count each payment once against the model that earned it. Apply the reward limit after delegation transfers. Send any excess to governance with the existing undistributed rewards.
+If no positive allocation fits the current host count, remove the work with the tightest binding model limit and recount the remaining hosts.
 
-### Choosing a model
-
-Before committing a GPU, a host must be able to compare models using a native chain query. Given the GPU's estimated nonces per minute for each model, show the expected credited weight and RewardCoins per epoch after limits. Pin all queries to the same block height. Treat the GPU as a new, fully collateralized host with confirmed work. Show when a limit reduces the estimate. Exclude WorkCoins.
-
-Preserve the existing coefficient and participant reward queries. With limits disabled, reward estimates must match today's results for the same inputs. With limits enabled, estimates must use the same rules as settlement.
+At settlement, count delegation fees first. Split each host's direct RewardCoins by its credited model weights. Apply each model's remaining budget. Send any excess to governance with the existing undistributed rewards.
 
 ### Epoch fallback
 
-Keep the initial model uncapped when setting limits. Freeze limits at PoC start. Changes to the initial model or its limit do not change the limits for a PoC already in progress. If fresh PoC results cannot form an epoch, retry with eligible participants and measurements from the previous epoch. Apply the new epoch's limits to this retry.
+Freeze the percentages at PoC start. Keep the initial model uncapped. A limit that cuts no weight must preserve existing zero-trust recovery.
+
+If fresh PoC results cannot form an epoch, retry with eligible participants and measurements from the previous epoch. Apply the new epoch's limits to this retry.
 
 If the retry also fails, try the same participants once without the new model limits. All existing eligibility, group, collateral and trust rules still apply. Never reinstate excluded hosts.
 
