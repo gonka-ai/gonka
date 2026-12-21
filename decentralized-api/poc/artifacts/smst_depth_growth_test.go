@@ -455,8 +455,8 @@ func BenchmarkSMSTLegacyDepthRecovery(b *testing.B) {
 }
 
 func TestSMSTInvalidDepthIsNotLegacy(t *testing.T) {
-	for _, value := range []string{"0", "33"} {
-		t.Run("range/"+value, func(t *testing.T) {
+	for _, value := range []string{"0", "33", "-1", "4294967296", `"24"`} {
+		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
 			s := openSMSTWithRAMLimit(t, dir, 1_000_000)
 			if err := s.AddWithNode(1, []byte("vector"), ""); err != nil {
@@ -477,37 +477,7 @@ func TestSMSTInvalidDepthIsNotLegacy(t *testing.T) {
 			reopened, err := OpenSMST(dir)
 			if err == nil {
 				reopened.Close()
-				t.Fatal("out-of-range depth accepted")
-			}
-		})
-	}
-	for _, value := range []string{"-1", "4294967296", `"24"`} {
-		t.Run("type/"+value, func(t *testing.T) {
-			dir := t.TempDir()
-			s := openSMSTWithRAMLimit(t, dir, 1_000_000)
-			if err := s.AddWithNode(1, []byte("vector"), ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(dir, "flushed_roots.jsonl")
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data = bytes.ReplaceAll(data, []byte(`"depth":24`), []byte(`"depth":`+value))
-			if err := os.WriteFile(path, data, 0644); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := OpenSMST(dir)
-			if err != nil {
-				t.Fatalf("depth type error refused open: %v", err)
-			}
-			defer reopened.Close()
-			count, _, depth, snapErr := reopened.GetFlushedSnapshot()
-			if snapErr != nil || count != 1 || depth != smstDefaultDepth {
-				t.Fatalf("repaired tuple count=%d depth=%d: %v", count, depth, snapErr)
+				t.Fatal("invalid depth accepted as legacy missing metadata")
 			}
 		})
 	}

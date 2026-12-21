@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 )
 
 const (
@@ -30,10 +29,6 @@ var (
 	ErrCapacityExceeded    = errors.New("store capacity exceeded")
 	errSealedCut           = errors.New("smst sealed suffix cut")
 )
-
-// flushedRootTornDepthRepairs counts recoveries that skipped a torn `depth`
-// type error and re-appended the replayed depth (D5 o1).
-var flushedRootTornDepthRepairs atomic.Uint64
 
 type bufferedArtifact struct {
 	nonce  int32
@@ -121,10 +116,6 @@ type SMSTArtifactStore struct {
 	bitmap          nonceBitmap
 	suffixes        map[uint32]*suffixMeta
 	hot             map[uint32]*hotSuffix
-
-	// tornDepthSkipped is set when recoverFlushedRoots skips a depth type
-	// error so backfill can Error-log and count the replay repair.
-	tornDepthSkipped bool
 }
 
 var _ ArtifactStore = (*SMSTArtifactStore)(nil)
@@ -387,7 +378,7 @@ func (s *SMSTArtifactStore) recoverFlushedRoots() error {
 			if jsonErr := json.Unmarshal(line, &entry); jsonErr != nil {
 				var typeErr *json.UnmarshalTypeError
 				if errors.As(jsonErr, &typeErr) && typeErr.Field == "depth" {
-					s.tornDepthSkipped = true
+					return fmt.Errorf("invalid persisted depth at root record %d: %w", lineNum, jsonErr)
 				}
 				log.Printf("warning: skipping corrupted flushed root entry at line %d: %v", lineNum, jsonErr)
 			} else if entry.Count > 0 {
@@ -442,7 +433,6 @@ func (s *SMSTArtifactStore) backfillFlushedRootsLocked() error {
 			break
 		}
 	}
-	repaired := false
 	for count, snapshot := range s.flushedRoots {
 		root := snapshot.root
 		if count == 0 || root == nil {
@@ -454,11 +444,6 @@ func (s *SMSTArtifactStore) backfillFlushedRootsLocked() error {
 		if err := s.appendFlushedRootLocked(count, root, snapshot.depth); err != nil {
 			return err
 		}
-		repaired = true
-	}
-	if s.tornDepthSkipped && repaired {
-		n := flushedRootTornDepthRepairs.Add(1)
-		log.Printf("error: repaired torn flushed-root depth from replay (repairs=%d)", n)
 	}
 	return nil
 }
