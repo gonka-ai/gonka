@@ -1010,6 +1010,8 @@ func (s *SMSTArtifactStore) recaptureCommittedUppers() error {
 				return err
 			}
 
+			// Own emptyHash table: recapture may expandDepth, and snapshotView
+			// would share the live table's spare capacity.
 			tree = NewSMST(snap.depth)
 			tree.root, tree.leafCount, tree.cutHeight = snap.root, snap.count, snap.cutHeight
 			tree.deferredHash = s.smst.deferredHash
