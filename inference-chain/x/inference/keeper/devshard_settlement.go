@@ -272,7 +272,7 @@ func (k Keeper) HasWarmKeyGrant(ctx context.Context, granter, grantee string) (b
 
 	blockTime := sdk.UnwrapSDKContext(ctx).BlockTime()
 	for _, grant := range resp.Grants {
-		if grant.Expiration == nil || !grant.Expiration.Before(blockTime) {
+		if !authzGrantExpired(grant.Expiration, blockTime) {
 			return true, nil
 		}
 	}

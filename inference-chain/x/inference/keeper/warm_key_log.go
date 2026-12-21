@@ -157,6 +157,12 @@ func warmKeyExpired(entry types.WarmKeyLogEntry, now time.Time) bool {
 	return entry.ExpiresAtUnix != 0 && now.After(time.Unix(0, entry.ExpiresAtUnix))
 }
 
+// authzGrantExpired matches authz: a grant with an expiration is expired
+// only when now is strictly after that instant. A nil expiration never expires.
+func authzGrantExpired(expiration *time.Time, now time.Time) bool {
+	return expiration != nil && expiration.Before(now)
+}
+
 // WarmKeyLogEntries returns every entry of granter in id order.
 func (k Keeper) WarmKeyLogEntries(ctx context.Context, granter sdk.AccAddress) ([]types.WarmKeyLogEntry, error) {
 	var out []types.WarmKeyLogEntry

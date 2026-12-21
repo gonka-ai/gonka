@@ -81,7 +81,7 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 			return count, err
 		}
 		for _, grant := range page.Grants {
-			if grant.Expiration != nil && grant.Expiration.Before(now) {
+			if authzGrantExpired(grant.Expiration, now) {
 				continue
 			}
 			var auth authz.Authorization
