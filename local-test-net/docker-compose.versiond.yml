@@ -91,7 +91,7 @@ services:
     container_name: ${KEY_NAME}-versiond-3
 
   versiond-router:
-    image: ghcr.io/product-science/versiond-router:latest
+    image: ghcr.io/gonka-ai/versiond-router:latest
     build:
       context: .
       dockerfile: versiond-router/Dockerfile

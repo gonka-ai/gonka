@@ -303,6 +303,9 @@ func (m *ManagedArtifactStore) storeKey(pocStageStartHeight int64, modelID strin
 	if modelID == "" {
 		return storeKey{}, fmt.Errorf("model_id is required")
 	}
+	if modelID == "." || modelID == ".." {
+		return storeKey{}, fmt.Errorf("invalid model_id %q", modelID)
+	}
 	return storeKey{stage: pocStageStartHeight, modelID: modelID}, nil
 }
 
