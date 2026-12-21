@@ -50,6 +50,9 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		hasMarker = true
 		marker = headMarker{}
 	}
+	if hasMarker && mErr == nil {
+		f.markerHeight = marker.Height
+	}
 	if !hasMarker && head.Empty {
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
@@ -174,10 +177,12 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	if n := len(stored); n > 0 {
 		seq = stored[n-1].Seq
 	}
-	if err := f.writeMarker(f.ring.Generation(), seq, height); err != nil {
-		logging.Warn("host_event_feed: head marker", types.EventProcessing, "height", height, "error", err)
-		f.stalled.Store(true)
-		return false
+	if f.markerDue(height) {
+		if err := f.writeMarker(f.ring.Generation(), seq, height); err != nil {
+			logging.Warn("host_event_feed: head marker", types.EventProcessing, "height", height, "error", err)
+			f.stalled.Store(true)
+			return false
+		}
 	}
 	// Ring rows at H imply emitted ≥ H when Bounds is read. Append the
 	// height in one lock so head is never inside H.
@@ -202,15 +207,40 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	return true
 }
 
+// hostEventMarkerEvery is how many committed heights may pass between head
+// marker writes while the walk is still behind the tip.
+const hostEventMarkerEvery int64 = 64
+
+// markerDue reports whether this committed height must persist the head
+// marker: the walk is caught up, or K heights have passed since the last write.
+func (f *HostEventFeed) markerDue(height int64) bool {
+	if f.bo != nil {
+		if tip := f.bo.currentBlockHeight.Load(); tip > 0 && height >= tip {
+			return true
+		}
+	}
+	if f.markerHeight <= 0 {
+		return height >= hostEventMarkerEvery
+	}
+	return height-f.markerHeight >= hostEventMarkerEvery
+}
+
 func (f *HostEventFeed) writeMarker(generation, seq uint64, height int64) error {
 	if f.store == nil {
 		return nil
 	}
 	m := headMarker{Writer: f.writer, Generation: generation, Seq: seq, Height: height}
+	var err error
 	if f.writeHead != nil {
-		return f.writeHead(m)
+		err = f.writeHead(m)
+	} else {
+		err = writeHeadMarkerFile(f.markerPath, m)
 	}
-	return writeHeadMarkerFile(f.markerPath, m)
+	if err != nil {
+		return err
+	}
+	f.markerHeight = height
+	return nil
 }
 
 func bindGeneration(store HostEventStore, generation uint64) {

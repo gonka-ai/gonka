@@ -296,6 +296,7 @@ type HostEventFeed struct {
 	writer         string
 	markerPath     string
 	writeHead      func(headMarker) error
+	markerHeight   int64
 	stalled        atomic.Bool
 	bootPending    atomic.Bool
 	failHeight     int64
