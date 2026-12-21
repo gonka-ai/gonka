@@ -8,9 +8,6 @@
 #   tag push           release/v0.Y.Z[-postN] publishes 0.Y.Z[-postN]. The major
 #                      is fixed because mlnode tags (release/v3.Y.Z) share the
 #                      namespace.
-#   weekly schedule    Rebuilds the latest such tag to pick up base image and
-#                      system package updates, and publishes it as
-#                      0.Y.Z[-postN]-rYYYYMMDD.
 #   workflow_dispatch  Builds any ref under an explicit image tag. A release
 #                      version is accepted only for the commit of its tag.
 #
@@ -34,8 +31,6 @@ on:
     tags:
       - 'release/v0.[0-9]+.[0-9]+'
       - 'release/v0.[0-9]+.[0-9]+-post[0-9]+'
-  schedule:
-    - cron: '23 4 * * 2' # weekly, Tuesday
   workflow_dispatch:
     inputs:
       ref:
@@ -86,14 +81,6 @@ jobs:
             push)
               version=${REF_NAME#release/v}
               binary_version=$version
-              ;;
-            schedule)
-              tag=$(git tag --list 'release/v0.*' --sort=-v:refname \
-                | grep -m 1 -E "^release/v${release_version}\$" || true)
-              [ -n "$tag" ] || fail 'no release tag to rebuild'
-              revision=$(git rev-parse "refs/tags/$tag^{commit}")
-              binary_version=${tag#release/v}
-              version="${binary_version}-r$(date -u +%Y%m%d)"
               ;;
             *)
               version=$IN_VERSION
