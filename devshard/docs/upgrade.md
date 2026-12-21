@@ -279,6 +279,10 @@ Only the devshard binary. dapi is not managed by versiond.
 `devshardctl` is a client-side CLI shipped alongside each release for protocol
 compatibility. versiond does not manage it.
 
+dapi requires a host-event store at startup. `DAPI_HOST_EVENTS_STORE` selects
+`sqlite` (the default, under `/root/.dapi/data`) or `postgres` (standard `PG*`
+connection variables). Startup fails if the store cannot be opened.
+
 ## Temporary first release
 
 The first release does not implement the full target state. In particular, the

@@ -24,8 +24,9 @@ This branch lands the inference-chain half of devshard v7 on the `0.2.18` upgrad
 | [#2408](https://github.com/gonka-ai/gonka/pull/2408) | Tape thresholds on the model record |
 | [#2404](https://github.com/gonka-ai/gonka/pull/2404) | Warm-key log hardening and authz hooks |
 | [#2514](https://github.com/gonka-ai/gonka/pull/2514) | v7 fees from signed Start counts |
+| [#2531](https://github.com/gonka-ai/gonka/pull/2531) | Warm-key log hardening and authz grant hooks |
 
-Still open against this branch, and not included here: [#2470](https://github.com/gonka-ai/gonka/pull/2470) (token allowances) and [#2531](https://github.com/gonka-ai/gonka/pull/2531) (authz grant hooks). [#2294](https://github.com/gonka-ai/gonka/pull/2294) was closed; [#2424](https://github.com/gonka-ai/gonka/pull/2424) replaced it.
+Still open against this branch, and not included here: [#2470](https://github.com/gonka-ai/gonka/pull/2470) (token allowances). [#2294](https://github.com/gonka-ai/gonka/pull/2294) was closed; [#2424](https://github.com/gonka-ai/gonka/pull/2424) replaced it.
 
 Two source descriptions no longer match the branch. [#2424](https://github.com/gonka-ai/gonka/pull/2424) says the sign-every default is 13; the compiled default is 61. [#2174](https://github.com/gonka-ai/gonka/pull/2174) describes a post-handler writer and an EndBlock expiry walk; [#2404](https://github.com/gonka-ai/gonka/pull/2404) moved writes to authz hooks and left expiry on `expires_at`.
 
@@ -36,7 +37,7 @@ Settlement scoring is chosen per protocol name, `state_root_and_protocol_version
 Two counts are computed at settle:
 
 - derived: `assigned − missed − invalid`
-- sampled: `min(HostStats.validated, finished × validation_rate_bps / 10000 + 2)`
+- sampled: `min(HostStats.validated, 2 × finished × validation_rate_bps / 10000 + 2)`
 
 `finished` above `completed` is rejected for every policy. The sampled cap uses `finished`, bounded by `completed`.
 
@@ -69,17 +70,18 @@ Store prefixes: version policies are prefix 120, the warm-key log is 121, and th
 - `cancelled` (9) and `failed` (10)
 - `assigned` (11), for numeric protocol majors v7 and later
 
-A zero value stays omitted, so a settlement from a binary that does not send the new fields keeps the previous hash. A non-zero value changes the settlement hash the same way the devshard root changes. The settle CLI JSON carries the same fields. Epoch host-stat aggregation adds `validated` and `finished`. Cancelled, failed, and assigned participate in the settlement hash and in v7 accounting.
+A zero value stays omitted, so a settlement from a binary that does not send the new fields keeps the previous hash. A non-zero value changes the settlement hash the same way the devshard root changes. The settle CLI JSON carries the same fields. Epoch host-stat aggregation adds `validated` and `finished`. Cancelled and failed participate in the settlement hash; `assigned` also enters v7 accounting.
 
 `devshardversion.UsesAssignedCount` is true for numeric tags whose leading major is 7 or later (`v7`, `7.1`, `v7r2`). Named tags and tags below v7 keep legacy accounting.
 
 For a legacy tag, a nonzero `assigned` is rejected, and the nonce-derived per-slot count remains the assigned count used for miss and invalid bounds.
 
+`ValidateDevshardSettlementAccounting` requires strictly increasing `host_stats` slot ids for every tag, including legacy and named tags, so the existing remainder payout cannot be steered by permuting the list. The state root is already order-independent.
+
 For numeric v7 and later, `ValidateDevshardSettlementAccounting` requires:
 
 - stats for every slot
 - no duplicate slot ids
-- strictly increasing `host_stats` slot ids, so the existing remainder payout cannot be steered by permuting the list. The state root is already order-independent.
 - `assigned` no greater than the routing upper bound for that slot
 - `missed ≤ assigned` and `invalid ≤ assigned − missed`
 - `fees = create_devshard_fee + sum(assigned) × fee_per_nonce`, with checked arithmetic
@@ -140,6 +142,8 @@ A newly started epoch is labeled from the chain. The feed can wake before `Lates
 
 The feed writes the head marker when it is caught up, or every 64 committed heights, and does not fsync the directory. The store commit stays the durability anchor (D4, 2026-12-21).
 
+dapi requires a host-event store at startup. `DAPI_HOST_EVENTS_STORE` selects `sqlite` (the default) or `postgres`. Startup fails if the store cannot be opened.
+
 `inferenced init` on a new home sets `rpc.max_subscriptions_per_client` to 10, enough for NewBlock, the two escrow filters, and the two warm-key filters on one socket. Init against an existing `config.toml` leaves that file as it was.
 
 The devshard client that consumes this feed is not on this branch.
@@ -173,13 +177,16 @@ A whitespace-only worker key is rejected on both participant messages. The previ
 - `devshardctl` keeps the v0.2.17 phase-gate client stub and adds the warm-key query stub, so the tool still compiles.
 - The proto-generation workflow installs the Go version from `inference-chain/go.mod`, because Ignite runs `go mod tidy` with `GOTOOLCHAIN=local+path`.
 - The v0.2.18 handler also keeps the upgrade steps that arrived with `upgrade-v0.2.18`: unwrap ICS-29 channel versions, sweep the feeibc balance, run module migrations, and enable the governance fee group after those migrations.
+- Four join configs: `deploy/join/node-config-deepseekv4flash0731-B200-nvfp4-decode-max.json`, `...-B200-nvfp4-prefill-max.json`, `...-B300-nvfp4-decode-max.json`, and `...-B300-nvfp4-prefill-max.json`.
+- `CreateEmptyUpgradeHandler` no longer writes `vm["capability"]`. v0.2.18 unregisters the capability module, so the old type assertion would panic on nil.
+- The empty `handleMaintenanceLifecycleEvents` stub is deleted.
 
 ## Out of scope
 
 - Devshard runtime, gateway, and host binaries, including the consumers of chat-frame params, height-sync clocks, tape thresholds, assigned counts, and the host-event feed.
 - Turning `apply_sampled_pass_count` or `heightsync_timeout_clock` on.
-- Open pull requests still targeting this branch: #2470 and #2531.
+- Open pull requests still targeting this branch: #2470.
 
 ## Rollout
 
-Ship this chain support before creating v7 escrows with the gateway and host binaries that charge one fee per Start and sign `assigned` counts. After upgrade, a v7 settlement whose `Fees` still follow the old per-diff rule is rejected. Numeric tags below v7 keep legacy accounting. Leave `apply_sampled_pass_count` off until operators want sampled counts used for SPRT. Leave `heightsync_timeout_clock` off until stamp clocks are trusted for new escrows.
+Ship this chain support before creating v7 escrows with the gateway and host binaries that charge one fee per Start and sign `assigned` counts. After upgrade, a v7 settlement whose `Fees` still follow the old per-diff rule is rejected. After upgrade, `host_stats` slot ids must be strictly increasing for every tag, including legacy and named tags; a hand-built unsorted settlement that verified before the upgrade is rejected. Numeric tags below v7 keep legacy accounting. Leave `apply_sampled_pass_count` off until operators want sampled counts used for SPRT. Leave `heightsync_timeout_clock` off until stamp clocks are trusted for new escrows.

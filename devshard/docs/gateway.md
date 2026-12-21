@@ -668,3 +668,9 @@ If the client disconnects before the host finishes, the proxy keeps draining the
 The proxy uses speculative execution to reduce tail latency and route around unresponsive hosts.
 
 See `devshard/docs/speculative-proxy.md` for the detailed design and escalation rules.
+
+## Host-event store
+
+dapi requires a host-event store at startup. `DAPI_HOST_EVENTS_STORE` selects
+`sqlite` (the default, under `/root/.dapi/data`) or `postgres` (standard `PG*`
+connection variables). Startup fails if the store cannot be opened.
