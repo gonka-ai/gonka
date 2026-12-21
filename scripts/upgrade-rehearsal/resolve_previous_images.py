@@ -13,9 +13,9 @@ SERVICE_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 IMAGE_RE = re.compile(r"^\s+image:\s*([^#\s]+)")
 
 LOCAL_TARGETS = {
-    "node": "ghcr.io/product-science/inferenced",
-    "api": "ghcr.io/product-science/api",
-    "proxy": "ghcr.io/product-science/proxy:latest",
+    "node": "ghcr.io/gonka-ai/inferenced",
+    "api": "ghcr.io/gonka-ai/api",
+    "proxy": "ghcr.io/gonka-ai/proxy:latest",
     "versiond": "versiond:latest",
 }
 
