@@ -349,6 +349,39 @@ func TestDeleteStageDoesNotWaitForCapture(t *testing.T) {
 	}
 }
 
+func TestDeleteStageDropsUnusedStageLock(t *testing.T) {
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
+	const stage int64 = 100
+	_ = g.stageLock(stage)
+	g.mu.Lock()
+	_, present := g.stageLocks[stage]
+	g.mu.Unlock()
+	require.True(t, present, "stageLock should insert a mutex for the stage")
+
+	g.DeleteStage(context.Background(), stage)
+
+	g.mu.Lock()
+	_, present = g.stageLocks[stage]
+	g.mu.Unlock()
+	require.False(t, present, "DeleteStage must drop an unused stage mutex")
+}
+
+func TestDeleteStageKeepsHeldStageLock(t *testing.T) {
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
+	const stage int64 = 100
+	mu := g.stageLock(stage)
+	mu.Lock()
+	defer mu.Unlock()
+
+	g.DeleteStage(context.Background(), stage)
+
+	g.mu.Lock()
+	got, present := g.stageLocks[stage]
+	g.mu.Unlock()
+	require.True(t, present, "DeleteStage must not drop a mutex an in-flight capture still holds")
+	require.Same(t, mu, got)
+}
+
 type checkpointReadCounter struct {
 	*fakeStore
 	reads int

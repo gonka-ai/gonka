@@ -111,6 +111,24 @@ func (g *EarlyShareGuard) DeleteStage(ctx context.Context, stageHeight int64) {
 	if err := g.store.DeleteStage(ctx, stageHeight); err != nil {
 		logging.Warn("EarlyShareGuard: failed to prune stage", types.PoC, "stage", stageHeight, "error", err)
 	}
+	g.dropUnusedStageLock(stageHeight)
+}
+
+// dropUnusedStageLock removes the stage mutex after prune when no capture or
+// depth preparation still holds it. A held mutex stays so a later capture
+// cannot run concurrently with the in-flight one (L13 / R-D2).
+func (g *EarlyShareGuard) dropUnusedStageLock(stage int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	mu, ok := g.stageLocks[stage]
+	if !ok {
+		return
+	}
+	if !mu.TryLock() {
+		return
+	}
+	delete(g.stageLocks, stage)
+	mu.Unlock()
 }
 
 // MaybeCapture captures the early checkpoint for a stage if not already done.
