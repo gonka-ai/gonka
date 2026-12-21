@@ -147,6 +147,28 @@ func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 	}
 }
 
+func TestMsgUpdateParams_RejectsSwitchChange(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	require.NoError(t, k.SetParams(ctx, stored))
+	require.False(t, stored.DevshardEscrowParams.ApplySampledPassCount)
+
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "apply_sampled_pass_count / heightsync_timeout_clock are set by MsgSetApplySampledPassCount / MsgSetHeightsyncTimeoutClock")
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.ApplySampledPassCount)
+}
+
 func TestMsgUpdateParams_KeepsDevshardSwitchParams(t *testing.T) {
 	k, ms, ctx := setupMsgServer(t)
 	wctx := sdk.UnwrapSDKContext(ctx)
@@ -157,12 +179,12 @@ func TestMsgUpdateParams_KeepsDevshardSwitchParams(t *testing.T) {
 	stored.DevshardEscrowParams.HeightsyncTimeoutClock = true
 	require.NoError(t, k.SetParams(ctx, stored))
 
-	// A full replace that omits or clears the two dedicated switches must
-	// keep the stored values. devshard_requests_enabled is still replaced.
+	// A full replace that copies the stored dedicated switches may succeed.
+	// A differing switch value is rejected. devshard_requests_enabled is still replaced.
 	next := types.DefaultParams()
 	next.DevshardEscrowParams.DevshardRequestsEnabled = false
-	next.DevshardEscrowParams.ApplySampledPassCount = false
-	next.DevshardEscrowParams.HeightsyncTimeoutClock = false
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	next.DevshardEscrowParams.HeightsyncTimeoutClock = true
 	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
 		Authority: k.GetAuthority(),
 		Params:    next,
