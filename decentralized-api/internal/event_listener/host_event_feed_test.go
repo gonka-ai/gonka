@@ -753,6 +753,56 @@ func (m mapEpochs) EpochStart(ctx context.Context, index uint64) (int64, error) 
 	return st, nil
 }
 
+type countingEpochs struct {
+	inner mapEpochs
+	mu    sync.Mutex
+	calls map[uint64]int
+}
+
+func (c *countingEpochs) LatestEpoch() (uint64, int64, bool) {
+	return c.inner.LatestEpoch()
+}
+
+func (c *countingEpochs) EpochStart(ctx context.Context, index uint64) (int64, error) {
+	c.mu.Lock()
+	if c.calls == nil {
+		c.calls = make(map[uint64]int)
+	}
+	c.calls[index]++
+	c.mu.Unlock()
+	return c.inner.EpochStart(ctx, index)
+}
+
+func (c *countingEpochs) startCalls(index uint64) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls[index]
+}
+
+func TestEpochBook_CachesMissingNextEpochForTheObservedTip(t *testing.T) {
+	const start int64 = 100
+	const n = 1000
+	src := &countingEpochs{inner: mapEpochs{
+		latestIdx: 1, latestStart: start, ok: true,
+		starts: map[uint64]int64{1: start},
+	}}
+	book := &epochBook{src: src}
+	ctx := context.Background()
+	tip := start + n - 1
+	for h := start; h < start+n; h++ {
+		got, err := book.label(ctx, h, tip)
+		require.NoError(t, err)
+		require.Equal(t, uint64(1), got)
+	}
+	require.Equal(t, 1, src.startCalls(2), "EpochStart(idx+1) under one tip")
+
+	src.inner.starts[2] = start + n
+	got, err := book.label(ctx, start+n, start+n)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), got)
+	require.Equal(t, 2, src.startCalls(2), "re-probe when the tip advances")
+}
+
 func TestEpochBook_LabelReadsANewerEpochFromTheChain(t *testing.T) {
 	book := &epochBook{src: mapEpochs{
 		latestIdx: 3, latestStart: 300, ok: true,
@@ -760,15 +810,15 @@ func TestEpochBook_LabelReadsANewerEpochFromTheChain(t *testing.T) {
 	}}
 	ctx := context.Background()
 
-	got, err := book.label(ctx, 350)
+	got, err := book.label(ctx, 350, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), got)
 
-	got, err = book.label(ctx, 400)
+	got, err = book.label(ctx, 400, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(4), got)
 
-	got, err = book.label(ctx, 500)
+	got, err = book.label(ctx, 500, 500)
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), got)
 }
@@ -778,7 +828,7 @@ func TestEpochBook_LabelRetriesWhenTheNextEpochQueryFails(t *testing.T) {
 		latestIdx: 3, latestStart: 300, ok: true,
 		errOn: map[uint64]error{4: errors.New("epoch down")},
 	}}
-	_, err := book.label(context.Background(), 400)
+	_, err := book.label(context.Background(), 400, 400)
 	require.Error(t, err)
 }
 
