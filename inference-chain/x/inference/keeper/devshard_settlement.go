@@ -52,9 +52,8 @@ type WarmKeyChecker func(granter, grantee string) (bool, error)
 // If isWarmKey is non-nil, mismatched signatures are checked against authz grants.
 // params must be non-nil (includes MaxNonce). approved is the store allowlist;
 // empty is permissive (tests / dev). passCount is the scoring policy from the
-// version-policy store; omit it in tests to default via passCountFromApproved
-// (DERIVED when the allowlist is empty or the name is missing).
-func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleDevshardEscrow, params *types.DevshardEscrowParams, approved []*types.DevshardApprovedVersion, isWarmKey WarmKeyChecker, passCount ...types.DevshardPassCount) error {
+// version-policy store.
+func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleDevshardEscrow, params *types.DevshardEscrowParams, approved []*types.DevshardApprovedVersion, isWarmKey WarmKeyChecker, passCount types.DevshardPassCount) error {
 	if params == nil {
 		return fmt.Errorf("devshard escrow params is required")
 	}
@@ -161,11 +160,7 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 		return err
 	}
 	slotCount := uint64(len(escrow.Slots))
-	resolvedPassCount := passCountFromApproved(approved, msg.StateRootAndProtocolVersion)
-	if len(passCount) > 0 {
-		resolvedPassCount = passCount[0]
-	}
-	passPolicy := DevshardPassPolicyFor(resolvedPassCount, escrow.ValidationRate)
+	passPolicy := DevshardPassPolicyFor(passCount, escrow.ValidationRate)
 	for _, hs := range msg.HostStats {
 		assigned, err := types.DevshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, slotCount, hs)
 		if err != nil {
@@ -220,15 +215,6 @@ func ComputeDevshardHostStatsHash(hostStats []*types.DevshardSettlementHostStats
 	}
 	hash := sha256.Sum256(data)
 	return hash[:], nil
-}
-
-func passCountFromApproved(approved []*types.DevshardApprovedVersion, version string) types.DevshardPassCount {
-	for _, v := range approved {
-		if v != nil && v.Name == version {
-			return v.PassCount
-		}
-	}
-	return types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED
 }
 
 // recoverCosmosAddress recovers a Cosmos bech32 address from a secp256k1 signature.
