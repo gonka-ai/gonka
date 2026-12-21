@@ -45,3 +45,13 @@ paths = [
   '''(^|/)go\.sum$''',
   '''\.ipynb$''',
 ]
+
+# Fixed fake keys in tests and placeholders in config templates.
+[[allowlists]]
+description = "Test fixtures and config templates"
+targetRules = ["generic-api-key"]
+paths = [
+  '''_test\.go$''',
+  '''^testermint/src/test/''',
+  '''\.env\.template$''',
+]

@@ -1,16 +1,17 @@
 # Security checks in CI
 
 `.github/workflows/security.yml` runs security scanners on pull requests, on
-pushes to `main` and `upgrade-v*`, and on a schedule. This page explains what
+pushes to `main`, `upgrade-v*` and the devshard release branches
+(`devshard/v7`, `devshard-0.2.x-*`), and on a schedule. This page explains what
 each check looks for and what to do when it reports something.
 
 ## When checks run
 
 | Trigger | What runs |
 | --- | --- |
-| Pull request to `main` / `upgrade-v*` | Checks for the areas the PR touches (see the table below) |
-| Push to `main` / `upgrade-v*` | All per-change checks |
-| Nightly (02:17 UTC) | All per-change checks on `main`, plus image scans |
+| Pull request to one of these branches | Checks for the areas the PR touches (see the table below) |
+| Push to one of these branches | All per-change checks except golangci-lint |
+| Nightly (02:17 UTC) | All per-change checks on `main` except gitleaks and golangci-lint, plus image scans |
 | Weekly (Monday 03:43 UTC) | gitleaks over the full git history |
 | Manual (`workflow_dispatch`) | Everything |
 
@@ -21,9 +22,9 @@ each check looks for and what to do when it reports something.
 | Job | Tool | Looks for | Runs on a PR when it changes |
 | --- | --- | --- | --- |
 | Secrets | gitleaks | Keys, tokens and passwords in the commits of the PR or push. For a new branch or a force push: every commit not yet on the default branch. The job fails if the pushed commits cannot be determined | always |
-| Go (per module) | govulncheck | Known vulnerabilities in dependencies that the code actually calls | Go code, `go.mod`, `go.sum` |
-| Go (per module) | gosec | Insecure Go patterns | Go code, `go.mod`, `go.sum` |
-| Go lint, new findings | golangci-lint (`errcheck`, `staticcheck`) | Unhandled errors and bugs in code added by the PR | `inference-chain/` |
+| Go (per module) | govulncheck | Known vulnerabilities in dependencies that the code actually calls | Go code, `go.mod`, `go.sum` of the module or of a module it depends on (`common`, `inference-chain`) |
+| Go (per module) | gosec | Insecure Go patterns | same as govulncheck |
+| Go lint, new findings | golangci-lint (`errcheck`, `staticcheck`, `ineffassign`) | Unhandled errors and bugs in code added by the PR | `inference-chain/` |
 | Dependencies | osv-scanner | Known vulnerabilities in Python, Rust and npm lockfiles | a lockfile |
 | SAST | Semgrep | Insecure patterns in Go, Python and Kotlin, plus project rules in `.semgrep/` | source code, compose files |
 | Solidity | Slither | Smart-contract bugs in `BridgeContract.sol` | `proposals/ethereum-bridge-contact/` |
@@ -46,6 +47,8 @@ blocking, fix or suppress its existing findings, then set its switch to
 
 Semgrep (on pull requests) and golangci-lint report only what the PR
 introduces, so they can be switched to blocking without clearing a backlog.
+On push and nightly runs Semgrep scans the whole tree and stays report-only
+whatever `ENFORCE_SEMGREP` says.
 
 ## Project Semgrep rules
 
@@ -63,7 +66,7 @@ Rules in `.semgrep/` cover bug classes found in the security audit.
 | `exposed-ports.yml` | `gonka-compose-port-all-interfaces` | Ports published on every host interface in `deploy/` |
 
 The consensus rules apply to `inference-chain/x` and `inference-chain/app`
-only. When an audit or an incident finds a new bug class, add one rule for it.
+only, without queries (`query_*.go`) and client-side code. When an audit or an incident finds a new bug class, add one rule for it.
 
 ## Handling a finding
 

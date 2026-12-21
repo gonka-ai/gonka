@@ -15,10 +15,14 @@ on:
     branches:
       - main
       - 'upgrade-v**'
+      - 'devshard/v7'
+      - 'devshard-0.2.x-*'
   push:
     branches:
       - main
       - 'upgrade-v**'
+      - 'devshard/v7'
+      - 'devshard-0.2.x-*'
   schedule:
     - cron: '17 2 * * *' # nightly
     - cron: '43 3 * * 1' # weekly, Monday
@@ -69,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      go: ${{ steps.filter.outputs.go }}
+      go_modules: ${{ steps.filter.outputs.go_modules }}
       chain: ${{ steps.filter.outputs.chain }}
       deps: ${{ steps.filter.outputs.deps }}
       code: ${{ steps.filter.outputs.code }}
@@ -87,9 +91,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          areas="go chain deps code workflows docker solidity"
+          areas="chain deps code workflows docker solidity"
+          go_modules="common decentralized-api devshard edge-api inference-chain proxy-ssl versioned test-net-cloud/devshard-testing test-net-cloud/gonka-client-testing"
+          to_json() { printf '%s\n' "$@" | jq -Rnc '[inputs | select(. != "")]'; }
+
           if [ "$EVENT_NAME" != "pull_request" ]; then
             for a in $areas; do echo "$a=true" >> "$GITHUB_OUTPUT"; done
+            echo "go_modules=$(to_json $go_modules)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -99,8 +107,27 @@ jobs:
           match() { grep -qE "$1" "$RUNNER_TEMP/changed.txt" && echo true || echo false; }
           security_ci='^(\.github/workflows/security\.yml|\.github/scripts/(install-security-tool|security-report)\.sh)$'
 
+          # A module is scanned when it or a module it replaces in go.mod changes.
+          go_file='/.*(\.go|go\.mod|go\.sum)$'
+          if [ "$(match "$security_ci")" = true ]; then
+            selected="$go_modules"
+          else
+            selected=""
+            for m in $go_modules; do
+              deps="$m"
+              case "$m" in
+                common) deps="common inference-chain" ;;
+                decentralized-api|devshard|edge-api) deps="$m common inference-chain" ;;
+                test-net-cloud/devshard-testing) deps="$m inference-chain" ;;
+              esac
+              for d in $deps; do
+                if [ "$(match "^$d$go_file")" = true ]; then selected="$selected $m"; break; fi
+              done
+            done
+          fi
+
           {
-            echo "go=$(match "\.go\$|(^|/)go\.(mod|sum)\$|$security_ci")"
+            echo "go_modules=$(to_json $selected)"
             echo "chain=$(match "^inference-chain/.*(\.go|go\.mod|go\.sum|\.golangci.*\.yml)\$|$security_ci")"
             echo "deps=$(match "(^|/)(poetry\.lock|Cargo\.lock|package-lock\.json|gradle\.lockfile|requirements[^/]*\.txt)\$|$security_ci")"
             echo "code=$(match "\.(go|py|kt|kts|sol|rs|js|ts)\$|(^|/)docker-compose[^/]*\.ya?ml\$|^\.semgrep(ignore\$|/)|$security_ci")"
@@ -193,22 +220,13 @@ jobs:
   go-modules:
     name: Go (${{ matrix.module }})
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go_modules != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        module:
-          - common
-          - decentralized-api
-          - devshard
-          - edge-api
-          - inference-chain
-          - proxy-ssl
-          - versioned
-          - test-net-cloud/devshard-testing
-          - test-net-cloud/gonka-client-testing
+        module: ${{ fromJSON(needs.changes.outputs.go_modules) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,6 +243,8 @@ jobs:
           go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
       - name: govulncheck (known vulnerabilities reachable from the code)
+        timeout-minutes: 20
+        continue-on-error: ${{ env.ENFORCE_GOVULNCHECK != 'true' }}
         working-directory: ${{ matrix.module }}
         env:
           MODULE: ${{ matrix.module }}
@@ -235,6 +255,8 @@ jobs:
           bash "$GITHUB_WORKSPACE/.github/scripts/security-report.sh" "govulncheck: $MODULE" "$rc" "$ENFORCE_GOVULNCHECK" "$RUNNER_TEMP/govulncheck.txt"
       - name: gosec (insecure code patterns)
         if: always()
+        timeout-minutes: 20
+        continue-on-error: ${{ env.ENFORCE_GOSEC != 'true' }}
         working-directory: ${{ matrix.module }}
         env:
           MODULE: ${{ matrix.module }}
@@ -336,14 +358,17 @@ jobs:
             --sarif-output "$RUNNER_TEMP/semgrep.sarif"
           )
           # Pull requests: report only findings the change introduces.
+          # Push and nightly runs scan the whole tree, so they stay report-only.
+          enforce=false
           if [ "$EVENT_NAME" = "pull_request" ]; then
             args+=(--baseline-commit "$BASE_SHA")
+            enforce="$ENFORCE_SEMGREP"
           fi
 
           rc=0
           semgrep scan "${args[@]}" . > "$RUNNER_TEMP/semgrep.txt" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/semgrep.txt"
-          bash .github/scripts/security-report.sh "Semgrep" "$rc" "$ENFORCE_SEMGREP" "$RUNNER_TEMP/semgrep.txt"
+          bash .github/scripts/security-report.sh "Semgrep" "$rc" "$enforce" "$RUNNER_TEMP/semgrep.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -479,6 +504,9 @@ jobs:
           - id: proxy
             file: proxy/Dockerfile
             context: proxy
+          - id: proxy-router
+            file: proxy-router/Dockerfile
+            context: .
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
