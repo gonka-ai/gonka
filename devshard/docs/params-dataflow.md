@@ -223,7 +223,7 @@ Implementation details: [params-provider-adaptive-plan.md](./params-provider-ada
 | `max_nonce` | **Moved** | `MaxNonceProvider` |
 | `refusal_timeout`, `execution_timeout` | **Moved** | Live proxy + long-poll snapshot |
 | Escrow fees (`create_devshard_fee`, `fee_per_nonce`) | On-chain escrow | Lane A — not on `RuntimeConfig` |
-| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. See [upgrade.md](./upgrade.md#settlement-pass_count) |
+| `apply_sampled_pass_count` | Chain settlement only | **Off** by default. Ignored for DERIVED names. Off keeps derived SPRT on SAMPLED names and logs sampled; `true` applies sampled. A genesis-guardian operator flips it with `MsgSetApplySampledPassCount`; `MsgUpdateParams` preserves it. See [upgrade.md](./upgrade.md#settlement-pass_count) |
 
 | Still direct chain | Why |
 |--------------------|-----|

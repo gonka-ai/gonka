@@ -58,7 +58,7 @@ Governance writes `pass_count` on `MsgPutDevshardApprovedVersion`:
 
 The v0.2.18 handler stamps every already-approved name that has no policy row as `DERIVED`. Names approved before `pass_count` existed, including mainnet v4.1 and v4.2, stay `DERIVED`. The handler does not turn `apply_sampled_pass_count` on.
 
-`MsgUpdateParams` does not change `apply_sampled_pass_count` or `heightsync_timeout_clock`. An omitted proto3 bool would otherwise be stored as false. Those switches use `MsgSetApplySampledPassCount` and `MsgSetHeightsyncTimeoutClock`.
+`MsgUpdateParams` does not change `apply_sampled_pass_count` or `heightsync_timeout_clock`. An omitted proto3 bool would otherwise be stored as false. A request whose values differ from stored is rejected. Those switches use `MsgSetApplySampledPassCount` and `MsgSetHeightsyncTimeoutClock` under the genesis-guardian permission.
 
 Store prefixes: version policies are prefix 120, the warm-key log is 121, and the live warm-key index is 122. Prefixes 117–119 belong to v0.2.17. Prefix 116 stays unused. The next-id counter is a string key, so seeding does not walk `stats/` records.
 
