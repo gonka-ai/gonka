@@ -3,6 +3,7 @@ package event_listener
 import (
 	"context"
 	"errors"
+	"time"
 
 	"common/logging"
 	"decentralized-api/apiconfig"
@@ -182,38 +183,62 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	// height in one lock so head is never inside H.
 	f.emitted.Store(height)
 	f.ring.AppendBatch(stored)
-	if f.epochs != nil && f.epochs.src != nil {
-		if idx, _, ok := f.epochs.src.LatestEpoch(); ok && (!f.pruned || idx != f.prunedEpoch) {
-			// Readers must use the store until its new retention boundary has
-			// reached the ring. On failure, boot restores the durable tail before
-			// the next write; do not keep serving the stale ring prefix.
-			f.bootPending.Store(true)
-			if err := f.store.Prune(ctx, idx); err != nil {
-				logging.Warn("host_event_feed: prune", types.EventProcessing, "error", err)
-				f.stalled.Store(true)
-				return false
-			} else {
-				if oldest, empty, gen, err := f.store.Oldest(ctx); err != nil {
-					logging.Warn("host_event_feed: pruned window", types.EventProcessing, "error", err)
-					f.stalled.Store(true)
-					return false
-				} else if empty {
-					f.ring.DropBefore(gen, f.ring.Head()+1)
-				} else {
-					f.ring.DropBefore(gen, oldest)
-				}
-				f.pruned = true
-				f.prunedEpoch = idx
-				f.bootPending.Store(false)
-				if head, err := f.store.Head(ctx); err == nil && head.Seq < seq {
-					if err := f.writeMarker(f.ring.Generation(), head.Seq, head.Height); err != nil {
-						logging.Warn("host_event_feed: head marker after prune", types.EventProcessing, "error", err)
-					}
-				}
-			}
-		}
+	if !f.pruneIfDue(ctx) {
+		f.stalled.Store(true)
+		return false
 	}
 	f.stalled.Store(false)
+	return true
+}
+
+const (
+	pruneRetryMin = 10 * time.Second
+	pruneRetryMax = 5 * time.Minute
+)
+
+// pruneIfDue runs after publishing the height. A clean rollback leaves the
+// ring usable. Retry on the first new height after the delay, independently
+// of the much shorter retry loop for a failed append.
+func (f *HostEventFeed) pruneIfDue(ctx context.Context) bool {
+	if f.epochs == nil || f.epochs.src == nil || time.Now().Before(f.pruneRetryAt) {
+		return true
+	}
+	idx, _, ok := f.epochs.src.LatestEpoch()
+	if !ok || (f.pruned && idx == f.prunedEpoch) {
+		return true
+	}
+
+	// Readers use the store until the ring reflects the committed boundary.
+	// An uncertain commit or lost writer leaves bootPending set so walk
+	// reacquires the lock and restores the durable view before continuing.
+	f.bootPending.Store(true)
+	window, err := f.store.Prune(ctx, idx)
+	if errors.Is(err, errPruneDeferred) {
+		f.bootPending.Store(false)
+		f.pruneDelay = min(pruneRetryMax, max(pruneRetryMin, 2*f.pruneDelay))
+		f.pruneRetryAt = time.Now().Add(f.pruneDelay)
+		logging.Warn("host_event_feed: prune deferred", types.EventProcessing, "epoch", idx, "retry_after", f.pruneDelay, "error", err)
+		return true
+	}
+	if err != nil {
+		logging.Warn("host_event_feed: prune", types.EventProcessing, "error", err)
+		return false
+	}
+	if window.Generation != f.ring.Generation() {
+		logging.Warn("host_event_feed: generation changed during prune", types.EventProcessing, "generation", window.Generation)
+		return false
+	}
+	if window.OldestSeq == 0 {
+		f.ring.DropBefore(window.Generation, f.ring.Head()+1)
+		if err := f.writeMarker(window.Generation, 0, 0); err != nil {
+			logging.Warn("host_event_feed: head marker after prune", types.EventProcessing, "error", err)
+		}
+	} else {
+		f.ring.DropBefore(window.Generation, window.OldestSeq)
+	}
+	f.pruned, f.prunedEpoch = true, idx
+	f.pruneDelay, f.pruneRetryAt = 0, time.Time{}
+	f.bootPending.Store(false)
 	return true
 }
 

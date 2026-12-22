@@ -437,20 +437,22 @@ func TestHostEventFeed_PruneOnEpochChange(t *testing.T) {
 	require.True(t, found)
 }
 
-type postPruneReadFailure struct {
+// Simulate a lost commit response after the database applied the delete.
+type uncertainPruneStore struct {
 	HostEventStore
 	fail bool
 }
 
-func (s *postPruneReadFailure) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
-	if s.fail {
+func (s *uncertainPruneStore) Prune(ctx context.Context, epoch uint64) (PruneResult, error) {
+	window, err := s.HostEventStore.Prune(ctx, epoch)
+	if err == nil && s.fail {
 		s.fail = false
-		return 0, false, 0, errors.New("temporary post-prune read failure")
+		return PruneResult{}, errors.New("lost prune commit response")
 	}
-	return s.HostEventStore.Oldest(ctx)
+	return window, err
 }
 
-func TestHostEventFeed_RestoresPrunedWindowAfterReadFailure(t *testing.T) {
+func TestHostEventFeed_RestoresPrunedWindowAfterUncertainCommit(t *testing.T) {
 	epochs := &liveEpoch{idx: 1, start: 1}
 	f, bo, ring := newTestFeed(t, newFeedRPC(), epochs, nil)
 	s, _ := openFeedSQLite(t, f, "writer-prune-error")
@@ -459,7 +461,7 @@ func TestHostEventFeed_RestoresPrunedWindowAfterReadFailure(t *testing.T) {
 	bo.updateStatus(2, true)
 	require.False(t, f.walk(t.Context()))
 	cursor := ringEvents(t, ring)[0].Seq
-	wrapped := &postPruneReadFailure{HostEventStore: s, fail: true}
+	wrapped := &uncertainPruneStore{HostEventStore: s, fail: true}
 	f.store = wrapped
 	epochs.idx = 6
 	bo.updateStatus(3, true)
@@ -471,7 +473,7 @@ func TestHostEventFeed_RestoresPrunedWindowAfterReadFailure(t *testing.T) {
 	srv := nodemanager.NewServer(nil, nil, nil, nodemanager.WithHostEventRing(ring), nodemanager.WithHostEventLog(s), nodemanager.WithHostEventStatus(f))
 	resp, err := srv.GetHostEvents(t.Context(), &gen.GetHostEventsRequest{Cursor: cursor, Generation: ring.Generation(), Subscribe: []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK}})
 	require.NoError(t, err)
-	require.True(t, resp.NeedsReset, "a failed Oldest must not leave the pruned prefix readable from the ring")
+	require.True(t, resp.NeedsReset, "an uncertain commit must not leave the pruned prefix readable from the ring")
 
 	require.False(t, f.walk(t.Context()), "retry boot even when no new block arrives")
 	require.True(t, f.RingRestored())
@@ -1094,8 +1096,12 @@ func runHostEventStoreSuite(t *testing.T, open func(t *testing.T, writer string)
 			_, err := s.AppendHeight(t.Context(), h, epoch, []apiconfig.HostEvent{blockOnly(h, epoch)}, at(s, uint64(h), h-1))
 			require.NoError(t, err)
 		}
-		require.NoError(t, s.Prune(t.Context(), 0))
-		require.NoError(t, s.Prune(t.Context(), 5))
+		window, err := s.Prune(t.Context(), 0)
+		require.NoError(t, err)
+		require.Equal(t, PruneResult{OldestSeq: 1, Generation: s.generation}, window)
+		window, err = s.Prune(t.Context(), 5)
+		require.NoError(t, err)
+		require.Equal(t, PruneResult{OldestSeq: 2, Generation: s.generation}, window)
 		for height := int64(1); height <= 3; height++ {
 			_, found, _, err := s.ResolveBlock(t.Context(), height)
 			require.NoError(t, err)
@@ -1167,7 +1173,9 @@ func runHostEventStoreSuite(t *testing.T, open func(t *testing.T, writer string)
 
 		// Current epoch 10: the chain has removed escrows through epoch 8.
 		// Epoch 9 is the oldest row that stays.
-		require.NoError(t, s.Prune(t.Context(), 10))
+		window, err := s.Prune(t.Context(), 10)
+		require.NoError(t, err)
+		require.Equal(t, PruneResult{OldestSeq: 7, Generation: s.generation}, window)
 		_, found, _, err = s.ResolveBlock(t.Context(), 1)
 		require.NoError(t, err)
 		require.False(t, found)
@@ -1231,7 +1239,9 @@ func runHostEventStoreSuite(t *testing.T, open func(t *testing.T, writer string)
 		require.NoError(t, err)
 		_, err = b.AppendHeight(t.Context(), 7, 1, []apiconfig.HostEvent{blockOnly(7, 1)}, at(b, 1, 6))
 		require.NoError(t, err)
-		require.NoError(t, a.Prune(t.Context(), 10))
+		window, err := a.Prune(t.Context(), 10)
+		require.NoError(t, err)
+		require.Equal(t, PruneResult{Generation: a.generation}, window)
 
 		aSnap, err := a.Load(t.Context())
 		require.NoError(t, err)
@@ -1597,7 +1607,9 @@ func (d deadStore) Read(context.Context, uint64, []apiconfig.HostEventKind, int)
 func (d deadStore) ResolveBlock(context.Context, int64) (uint64, bool, uint64, error) {
 	return 0, false, 0, errors.New("unreadable")
 }
-func (d deadStore) Prune(context.Context, uint64) error { return errors.New("unreadable") }
+func (d deadStore) Prune(context.Context, uint64) (PruneResult, error) {
+	return PruneResult{}, errors.New("unreadable")
+}
 func (d deadStore) Load(context.Context) (HostEventSnapshot, error) {
 	return HostEventSnapshot{}, errors.New("unreadable")
 }

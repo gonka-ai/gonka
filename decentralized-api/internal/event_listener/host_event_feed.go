@@ -276,6 +276,8 @@ type HostEventFeed struct {
 	failCount      int
 	pruned         bool
 	prunedEpoch    uint64
+	pruneRetryAt   time.Time
+	pruneDelay     time.Duration
 	built          *builtHeight
 	hdrs           map[int64]*cmttypes.Header
 	earliestMaxAge time.Duration
