@@ -1525,7 +1525,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	if heightTx != nil {
 		prelude = []*types.DevshardTx{heightTx}
 	}
-	prelude = append(prelude, s.warmKeyProposalsAtLocked(nonce, heightTx.GetMainnetHeight())...)
+	changes, err := s.warmKeyProposalsAtLocked(nonce, heightTx.GetMainnetHeight())
+	if err != nil {
+		return types.Diff{}, 0, err
+	}
+	prelude = append(prelude, changes...)
 	budget := s.diffTxByteLimit
 	if budget == 0 {
 		budget = maxDiffTxBytes
@@ -3718,10 +3722,8 @@ func (s *Session) verifiedStateSignatureAddress(nonce uint64, postRoot, signatur
 	return recovered, nil
 }
 
-// warmKeyAuthorizedAt reports whether warm may sign for cold the state at
-// nonce: a binding in the history that covers that nonce, or a live grant in
-// the grant source for a key the gateway has not bound yet, minus a key whose
-// grant the source has seen end.
+// A v7 state signature needs a binding at the signed nonce and a grant
+// covering that nonce's authenticated checkpoint.
 func (s *Session) warmKeyAuthorizedAt(nonce uint64, warm, cold string) bool {
 	return s.sm.HostSignerAllowedAddrAt(cold, warm, nonce)
 }

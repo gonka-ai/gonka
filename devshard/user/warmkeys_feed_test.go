@@ -111,8 +111,17 @@ func TestV7FirstWarmReceiptAndBindShareDiffWithOfflineGrantQueries(t *testing.T)
 		InferenceId: msg.InferenceId, ExecutorSig: receipt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
 	}}}
 	gateway.addPendingFromHostLocked(0, nil, confirm)
+	gateway.SetWarmKeyGrantSource(unavailableGrants{gatewayGrants})
+	_, _, firstErr := gateway.composeDiffLocked(ctx, nil)
+	require.ErrorIs(t, firstErr, types.ErrHeaderPending)
+	require.ErrorIs(t, firstErr, bridge.ErrWarmKeyViewBehind)
+	require.Equal(t, initial.Nonce, gatewaySM.LatestNonce())
+	require.Equal(t, initial.Nonce, gateway.Nonce())
+	require.Empty(t, gatewaySM.WarmKeyHistory())
+	gateway.SetWarmKeyGrantSource(gatewayGrants)
 	diff, _, err := gateway.composeDiffLocked(ctx, nil)
 	require.NoError(t, err)
+	require.Equal(t, initial.Nonce+1, diff.Nonce)
 	require.Len(t, diff.Txs, 3)
 	require.Equal(t, atH.Height, diff.Txs[0].GetMainnetHeight().Height)
 	require.Equal(t, warm.Address(), diff.Txs[1].GetWarmKeyBind().Address)
@@ -130,4 +139,10 @@ func TestV7FirstWarmReceiptAndBindShareDiffWithOfflineGrantQueries(t *testing.T)
 	record, ok := hostSM.Inference(msg.InferenceId)
 	require.True(t, ok)
 	require.Equal(t, types.StatusStarted, record.Status)
+}
+
+type unavailableGrants struct{ *bridge.WarmKeyLogCopy }
+
+func (unavailableGrants) WarmKeyLogAtHeight(string, int64) (map[uint64]bridge.WarmKeyEntry, error) {
+	return nil, bridge.ErrWarmKeyViewBehind
 }

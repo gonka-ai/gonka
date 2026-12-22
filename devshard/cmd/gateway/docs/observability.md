@@ -4,7 +4,7 @@ Reference for what the gateway reports about itself: log lines, Prometheus metri
 
 ## Logs
 
-`warm keys: cannot plan rotation` records the escrow ID, authenticated height and error when the sequencer cannot plan the v7 binding changes. It proposes no changes for that diff. Check that the grant log covers the reported height. The next composition attempts to read it again.
+`warm keys: cannot plan rotation` records the escrow ID, authenticated height and error when the sequencer cannot plan the v7 binding changes. The gateway defers the entire diff, keeping its nonce and queued receipts for the next attempt. Check that the grant log covers the reported height.
 
 The gateway writes a line for every event that **moves money, changes what it will serve, or is an operator's own doing** — and for very little else. Failures on the money path are not logged separately: each is returned as an error naming its own step (`resolving signer for escrow X`, `building settlement for escrow X`) and the escrow tick logs the joined result once as `escrow tick failed`. A busy or in-flight settle is deferred to a later tick, not a failure, and is not part of it. A success has no such carrier, which is why the successful transitions are the ones written down.
 

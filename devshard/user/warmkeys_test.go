@@ -259,9 +259,8 @@ func TestSession_ProposesBindsAndRevokesFromTheGrantSource(t *testing.T) {
 }
 
 // Test flow:
-//  1. Make the grant source fail, send an inference, then restore it.
-//  2. Assert a failing source proposes nothing and refuses nothing (the session goes on with cold-key receipts
-//     refused, so the inference round fails), and the next compose after recovery proposes the binds.
+//  1. Plan legacy bindings during a grant source outage and again after recovery.
+//  2. Check that the second attempt proposes all three bindings.
 func TestSession_GrantSourceOutageProposesNothing(t *testing.T) {
 	session, _, _ := setupWarmKeySession(t, 3)
 	grants := session.warmKeySource.(*testutil.WarmKeyGrants)
