@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -51,6 +52,12 @@ func newEscrowWarmSink(b bridge.MainnetBridge, store devshardstorage.Storage, lo
 // WarmEscrow fetches escrow metadata from chain and caches it for lazy bind.
 func (s *escrowWarmSink) WarmEscrow(escrowID string) error {
 	info, err := s.bridge.GetEscrow(escrowID)
+	// The feed retains block epochs. An escrow from an earlier effective
+	// epoch may already be gone when we replay its cache hint.
+	if errors.Is(err, bridge.ErrEscrowNotFound) {
+		s.log.Debug("hostevents: skipping missing escrow during warmup", "escrow_id", escrowID)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("warm escrow %s: %w", escrowID, err)
 	}

@@ -115,6 +115,11 @@ func Run(ctx context.Context, cfg Config, sink Sink) {
 				"seq", seq,
 				"attempts", retries)
 			sink.RehydrateOpenEscrows()
+			// Dispatch stopped here. Ask for the rest of the page, including
+			// any settlements that followed the failed event.
+			cursor = seq
+			backoff, retrySeq, retries = 0, 0, 0
+			continue
 		}
 
 		cursor = resp.GetNextCursor()

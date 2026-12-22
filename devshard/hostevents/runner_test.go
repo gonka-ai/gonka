@@ -357,3 +357,38 @@ func TestRun_SkipsDispatchAfterMaxAttempts(t *testing.T) {
 	require.NotZero(t, rehydrate,
 		"a skipped settlement is unrecoverable from the ring, so the skip must fall back to a chain sweep")
 }
+
+func TestRun_SkipOnlyFailedEventInPage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	events := []*gen.HostEvent{
+		{Seq: 11, Kind: gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED, Escrow: &gen.EscrowPayload{EscrowId: 42}},
+		{Seq: 12, Kind: gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED, Escrow: &gen.EscrowPayload{EscrowId: 99}},
+	}
+	srv := &fakeHostEventsServer{}
+	srv.SetSticky(func(_ context.Context, req *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		// The global cursor also covers events outside the subscription.
+		resp := &gen.GetHostEventsResponse{Generation: 1, NextCursor: 14}
+		for _, ev := range events {
+			if ev.Seq > req.Cursor {
+				resp.Events = append(resp.Events, ev)
+			}
+		}
+		if req.Cursor >= resp.NextCursor {
+			cancel()
+		}
+		return resp, nil
+	})
+
+	// The first settlement fails on the initial attempt and its only retry.
+	sink := &flakySettleSink{failures: 2}
+	hostevents.Run(ctx, hostevents.Config{
+		Client:              dialFake(t, srv),
+		ErrorBackoffMin:     time.Millisecond,
+		MaxDispatchAttempts: 1,
+	}, sink)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	_, settled, _ := sink.snapshot()
+	require.Equal(t, []string{"99"}, settled)
+}
