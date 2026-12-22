@@ -207,11 +207,11 @@ func (p *duePoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 		Kind:     types.TimeoutReason_TIMEOUT_REASON_REFUSED,
 		Run: func(ctx context.Context) timeouts.Result {
 			_, _ = p.SettleTimeout(ctx, step)
-			call(pay)
 			return timeouts.Result{Outcome: timeouts.Done}
 		},
-		Tried:   func() { call(tried) },
-		Settled: func() { call(release) },
+		Tried:        func() { call(tried) },
+		Settled:      func() { call(release) },
+		NoLongerOwed: pay,
 	})
 }
 

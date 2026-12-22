@@ -25,4 +25,5 @@ const (
 	retentionSweepEvery    = time.Minute
 	owedVoteQueueDepth     = 1024
 	maxOwedVotePromptBytes = 1 << 20
+	owedVotePruneInterval  = 15 * time.Second
 )

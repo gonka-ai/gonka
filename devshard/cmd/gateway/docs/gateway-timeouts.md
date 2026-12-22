@@ -96,18 +96,20 @@ type Result struct {
     Outcome Outcome
     Applied bool
     RetryAt time.Time
+    Next    *Action   // with Done: the successor that takes the action's place
 }
 
 type Action struct {
-    EscrowID    string
-    Nonce       uint64
-    Kind        Kind
-    MarkMs      int64     // floor block time from which the vote may run; 0 is no floor gate
-    NotBefore   time.Time // wall instant before which it does not run; zero is none
-    Run         func(ctx context.Context) Result
-    HoldRetries bool      // hold the escrow until the action leaves, not only until its first try
-    Tried       func()    // once: after the first Run that does not Wait, or when it leaves untried
-    Settled     func()    // once: when the action leaves
+    EscrowID     string
+    Nonce        uint64
+    Kind         Kind
+    MarkMs       int64     // floor block time from which the vote may run; 0 is no floor gate
+    NotBefore    time.Time // wall instant before which it does not run; zero is none
+    Run          func(ctx context.Context) Result
+    HoldRetries  bool      // hold the escrow until the action leaves, not only until its first try
+    Tried        func()    // once: after the first Run that does not Wait, or when it leaves untried
+    Settled      func()    // once: when the action leaves
+    NoLongerOwed func()    // once: when neither this process nor the next will run the action again
 }
 
 type Lane struct {
@@ -136,7 +138,7 @@ func (s *Schedule) Stop(ctx context.Context)
 func Flushing(ctx context.Context) bool
 ```
 
-**Lock.** The schedule's lock is a leaf. It calls nothing while it holds it, so a session may call it under the session's own lock. `Run` and `Drive` run on goroutines the schedule starts, or on the `Flush` caller's. `Tried`, `Settled`, and `Hold` run in order on one callback goroutine, never on the caller's stack. `Hold` and the callbacks must not take the escrow's finalize lock, because `Flush` waits for them while its caller holds it.
+**Lock.** The schedule's lock is a leaf. It calls nothing while it holds it, so a session may call it under the session's own lock. `Run` and `Drive` run on goroutines the schedule starts, or on the `Flush` caller's. `Tried`, `Settled`, `NoLongerOwed`, and `Hold` run in order on one callback goroutine, never on the caller's stack. `Hold` and the callbacks must not take the escrow's finalize lock, because `Flush` waits for them while its caller holds it.
 
 **Lanes.** Each escrow has a lane: its floor, a heap of actions ordered by mark, and its `Drive` and `Hold`. `Register` for an escrow without a lane returns false and calls nothing. `FloorMoved` pops that lane's crossed actions only, oldest first. A floor of zero or less is unknown, and nothing crosses.
 
@@ -146,11 +148,11 @@ func Flushing(ctx context.Context) bool
 
 **Outcomes.**
 
-- `Done` drops the action and calls `Tried` and `Settled`.
+- `Done` drops the action and calls `NoLongerOwed`, `Tried` and `Settled`. With a successor in `Next` the entry stays: the successor takes the action's place with the callbacks still owed.
 - `Retry` calls `Tried` and runs it again at `RetryAt`, or `DriveEvery` from now.
 - `Wait` keeps it untried. With a `RetryAt` it runs again then. Without one it runs after the floor moves past what the schedule last saw.
 
-**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `Cancel` while it runs calls the callbacks at once and ignores the result. `Handoff(from, to)` drops the action of kind `from` and carries its uncalled callbacks to `to`. It is the refusal that became an execution: whoever waits on the vote owed for that nonce keeps waiting, and the hold does not lapse.
+**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `Cancel` while it runs calls the callbacks at once and ignores the result. `Handoff(from, to)` drops the action of kind `from`, calls its `NoLongerOwed`, and carries its uncalled `Tried` and `Settled` to `to`. It is the refusal that became an execution: whoever waits on the vote owed for that nonce keeps waiting, and the hold does not lapse.
 
 **Floor push.** A lane with a mark ahead and a known floor is pushed at `observedAt + (mark − floor) + DriveSlack`, then no sooner than `DriveEvery` (one heightsync block time) after the last push. At most one push per lane runs at a time. A quiet session therefore gets one push per mark, not one per nonce.
 
@@ -187,10 +189,11 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | `confirmed_before_vote` | `Wait` with `RetryAt`: the confirm is published and the hand-off follows |
 | Unvoteable | Not registered. A `Run` that still sees it returns `Done` and is not retried |
 | Execution vote failed | `Retry` at 15s, then 30s; the third failure (`voteRoundLimit`) is `Done` and reported as given up |
+| The caller's context ended during the refusal round | `Wait` with `RetryAt` one `DriveEvery` ahead. Not a round, the vote is still owed |
 | Refusal judged and not applied, wall clock | `Done`. The book is paid |
 | Refusal short of weight, header clock | `Retry` at 30s, then 60s. A feed that has not caught up is not the group's answer |
 | Recovery closed the nonce, no error | `Done`, reported skipped. The book is paid |
-| Refusal whose verifiers returned errors, escrow present | `Retry` at 30s, then 60s. The third failure chains a successor at `RefusalProofMarkMs` when the schedule floor is still below it, and the hold stays. The successor votes once the proof window closes. If the floor is already at that mark, the third failure is `Done`, reports the give-up and pays the book |
+| Refusal whose verifiers returned errors, escrow present | `Retry` at 30s, then 60s. The third failure chains a successor at `RefusalProofMarkMs` when the schedule floor is still below it, and the hold stays. The successor votes once the proof window closes, and the book is paid when it ends. If the floor is already at that mark, the third failure is `Done`, reports the give-up and pays the book |
 | Refusal, escrow gone | `Done` |
 
 The retry counter lives in the `Run` closure. A restart forgets it, so a vote resumed by the next process gets `voteRoundLimit` rounds again.
@@ -219,16 +222,18 @@ A retired escrow drains while it is busy or swept (`busyOrSwept`), and the lane 
 
 At settle, the race registers each step of `TimeoutPlan` through its `TimeoutPoster`. The poster builds the mark and the `Run`, because it owns the session. The race supplies the prompt and its callbacks. Steps are classified by the record's status, not by the race's `ReceiptTime`:
 
-- `Pending`: a refusal with the prompt, `HoldRetries`, `Tried` for the group's held finishes and held winners, and `Settled` for the race registration. The book is written for every such nonce, including one with a receipt whose confirm has not applied. Today that nonce gets an execution wait that `WaitTimeoutDeadline` turns into a refusal, and it is not in the book.
+- `Pending`: a refusal with the prompt, `HoldRetries`, `Tried` for the group's held finishes and held winners, `Settled` for the race registration, and `NoLongerOwed` for the book. The book is written for every such nonce, including one with a receipt whose confirm has not applied. Today that nonce gets an execution wait that `WaitTimeoutDeadline` turns into a refusal, and it is not in the book.
 - `Started`: an execution action with the same `Tried`, and with `Tried` also releasing the race registration. It replaces the session's action for that nonce and keeps its callbacks. An execution retry does not hold the escrow, as the sweep's backoff does not today.
 
-A refusal that becomes `Started` while it waits is handed off by the confirm. Its callbacks then fire when the execution vote is tried, which is when the race fires them today.
+A refusal that becomes `Started` while it waits is handed off by the confirm. Its `NoLongerOwed` pays the book at the hand-off; its `Tried` and `Settled` fire with the execution vote, which is when the race fires them today.
 
-**Owed-vote book.** `ReplayOwedVotes` keeps today's rule: a saved refusal is owed again only where `Targets.Target` holds its escrow, which means the escrow is registered and its session, and so its lane, is open. It registers the refusal with its prompt and `HoldRetries`, and the replay's race registration keeps holding that target until the action settles. Where the target is not held, or `Register` returns false, the book is paid and the vote dropped, as today. `Stop` drops an unposted refusal without paying the book, so the next boot registers it again.
+**Callbacks of an action that leaves early.** `Cancel` and `Close` call all three; a vote the group accepts closes its own nonce, so `Cancel` reaches it while it runs, and calls `NoLongerOwed` during a stop too. `Handoff` calls `NoLongerOwed` for the action it drops, because the refusal's prompt is not read again. `Stop` calls `Tried` and `Settled` for what it drops and leaves `NoLongerOwed` uncalled: the next process still owes that vote.
+
+**Owed-vote book.** The race writes a refusal into the book before it registers it, so a vote that ends at once finds its row, and the refusal's `NoLongerOwed` pays the book. Where the record turned `Started` in between, the poster registers the execution and pays the book; a vote the schedule does not take is paid by the race. A round its caller's context cut short is `Wait`, not a failure, so the vote stays registered and owed. `ReplayOwedVotes` keeps today's rule: a saved refusal is owed again only where `Targets.Target` holds its escrow, which means the escrow is registered and its session, and so its lane, is open. It registers the refusal with its prompt and `HoldRetries`, and the replay's race registration keeps holding that target until the action settles. Where the target is not held, or `Register` returns false, the book is paid and the vote dropped, as today. `Stop` drops an unposted refusal without paying the book, so the next boot registers it again.
 
 **What the race does not post.** A `Pending` nonce that `TimeoutPlan` skips (a phase abort) is not registered, as nobody votes it today. A `Started` nonce it skips keeps the session's execution action, which starts when the claim is released. That is the vote the sweep was posting after the grace. A miss claim stays on `settleQueue` and leaves the execution action registered. If the claim closes the nonce, the close cancels the action. If not, the action is still there.
 
-**Process stop.** The engine stops admitting races and waits for running races to register their votes and release their claims. Then the schedule stops: due votes post once, the rest drop, and every callback runs, which releases the race registrations. Sessions close last.
+**Process stop.** The engine stops admitting races and waits for running races to register their votes and release their claims. Then the schedule stops: due votes post once, the rest drop, and every `Tried` and `Settled` runs, which releases the race registrations. The `NoLongerOwed` of a vote it drops does not run. Sessions close last.
 
 ---
 
@@ -272,7 +277,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | --- | --- | --- |
 | `Pending` nonce committed | Race refusal task with the prompt, book written | Claimed at commit; at settle `Register(refused)`, `HoldRetries`, book written |
 | `Pending` nonce with a receipt, confirm not applied | Execution task; `WaitTimeoutDeadline` turns it into a refusal, not in the book | Refusal by status, in the book |
-| Receipt applies before the refusal mark | The wait loops into execution | `Handoff(refused, execution)` keeps the callbacks and the hold |
+| Receipt applies before the refusal mark | The wait loops into execution | `Handoff(refused, execution)` pays the book and keeps `Tried`, `Settled` and the hold |
 | Receipt applies while the refusal `Run` is in flight | `needsWait`, the race waits for execution | The refusal result is ignored. The `Handoff` already registered execution |
 | Refusal with a queued confirm | `confirmed_before_vote`, retried as a failed refusal | `TimeoutReady` publishes the confirm, then the hand-off |
 | Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | Silence and a connection or response timeout vote yes on the first round. Other collection failures `Retry` at 30s, then 60s; the third round chains a successor while the floor is below the proof-close mark, and gives up once the floor is there. A short vote retries only on the header clock; on the wall clock it is final |

@@ -29,17 +29,18 @@ type Result struct {
 	Next    *Action
 }
 
-// Action is one nonce's timeout vote, run once its mark and NotBefore have passed.
+// Action is one nonce's timeout vote, run once its mark and NotBefore have passed. See ../docs/gateway-timeouts.md, "The schedule", for its callbacks.
 type Action struct {
-	EscrowID    string
-	Nonce       uint64
-	Kind        Kind
-	MarkMs      int64
-	NotBefore   time.Time
-	Run         func(ctx context.Context) Result
-	HoldRetries bool
-	Tried       func()
-	Settled     func()
+	EscrowID     string
+	Nonce        uint64
+	Kind         Kind
+	MarkMs       int64
+	NotBefore    time.Time
+	Run          func(ctx context.Context) Result
+	HoldRetries  bool
+	Tried        func()
+	Settled      func()
+	NoLongerOwed func()
 }
 
 // Lane is the escrow callbacks the schedule uses to push the floor and hold the escrow.
@@ -92,19 +93,20 @@ type key struct {
 }
 
 type entry struct {
-	action    Action
-	lane      *lane
-	place     place
-	index     int
-	crossed   bool
-	retry     bool
-	retryAt   time.Time
-	attempted bool
-	holding   bool
-	cancelled bool
-	next      *Action
-	tried     []func()
-	settled   []func()
+	action       Action
+	lane         *lane
+	place        place
+	index        int
+	crossed      bool
+	retry        bool
+	retryAt      time.Time
+	attempted    bool
+	holding      bool
+	cancelled    bool
+	next         *Action
+	tried        []func()
+	settled      []func()
+	noLongerOwed []func()
 }
 
 func (e *entry) key() key { return key{nonce: e.action.Nonce, kind: e.action.Kind} }
@@ -115,6 +117,9 @@ func (e *entry) addCallbacks(action Action) {
 	}
 	if action.Settled != nil {
 		e.settled = append(e.settled, action.Settled)
+	}
+	if action.NoLongerOwed != nil {
+		e.noLongerOwed = append(e.noLongerOwed, action.NoLongerOwed)
 	}
 }
 
@@ -406,6 +411,7 @@ func (s *Schedule) Cancel(escrowID string, nonce uint64, kind Kind) {
 	if !known {
 		return
 	}
+	s.noLongerOwedLocked(e)
 	s.dropLocked(e)
 	s.laneDriveLocked(l)
 	s.rearmLocked()
