@@ -70,6 +70,16 @@ type StoreHead struct {
 	Empty      bool
 }
 
+// PruneResult describes the retained window at commit. OldestSeq is zero
+// when this writer has no rows left.
+type PruneResult struct {
+	OldestSeq  uint64
+	Generation uint64
+}
+
+// Only a known unchanged store with the writer still held can skip recovery.
+var errPruneDeferred = errors.New("host event pruning deferred")
+
 // HostEventStore is the catch-up window behind the memory ring.
 // Every operation is scoped to the writer the store was opened for.
 type HostEventStore interface {
@@ -82,7 +92,7 @@ type HostEventStore interface {
 	// Oldest is the smallest retained sequence. empty is true when this writer has no rows.
 	Oldest(ctx context.Context) (seq uint64, empty bool, generation uint64, err error)
 	ResolveBlock(ctx context.Context, height int64) (seq uint64, found bool, generation uint64, err error)
-	Prune(ctx context.Context, currentEpoch uint64) error
+	Prune(ctx context.Context, currentEpoch uint64) (PruneResult, error)
 	Load(ctx context.Context) (HostEventSnapshot, error)
 	Head(ctx context.Context) (StoreHead, error)
 	// FeedHead is Head for readers that only need the sequence and generation.
@@ -635,19 +645,18 @@ func (s *dbStore) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
 		return 0, true, 0, err
 	}
 	defer tx.Rollback()
+	window, err := s.oldest(ctx, tx)
+	return window.OldestSeq, window.OldestSeq == 0, window.Generation, err
+}
+
+func (s *dbStore) oldest(ctx context.Context, tx *sql.Tx) (PruneResult, error) {
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
-		return 0, true, 0, err
+		return PruneResult{}, err
 	}
-	var seq sql.NullInt64
-	err = tx.QueryRowContext(ctx, s.q(`SELECT MIN(seq) FROM host_events WHERE writer = ?`), s.writer).Scan(&seq)
-	if err != nil {
-		return 0, true, generation, err
-	}
-	if !seq.Valid || seq.Int64 <= 0 {
-		return 0, true, generation, nil
-	}
-	return uint64(seq.Int64), false, generation, nil
+	var seq uint64
+	err = tx.QueryRowContext(ctx, s.q(`SELECT COALESCE(MIN(seq), 0) FROM host_events WHERE writer = ?`), s.writer).Scan(&seq)
+	return PruneResult{OldestSeq: seq, Generation: generation}, err
 }
 
 func (s *dbStore) ResolveBlock(ctx context.Context, height int64) (uint64, bool, uint64, error) {
@@ -686,38 +695,53 @@ func resolveBlockSelect() string {
 	return fmt.Sprintf(`SELECT seq FROM host_events WHERE writer = ? AND kind = %d AND height = ? LIMIT 1`, apiconfig.HostEventKindBlock)
 }
 
-func (s *dbStore) Prune(ctx context.Context, currentEpoch uint64) (err error) {
+func (s *dbStore) Prune(ctx context.Context, currentEpoch uint64) (PruneResult, error) {
 	if s.onPrune != nil {
 		s.onPrune()
 	}
 	s.mu.Lock()
-	s.pruneCalls++
-	// Keep the current and previous block epochs. An escrow's effective
-	// epoch may differ, so consumers still handle absent escrow cache hints.
-	if currentEpoch < 2 {
-		s.mu.Unlock()
-		return nil
-	}
 	defer s.mu.Unlock()
+	s.pruneCalls++
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tx.Rollback()
-		if err != nil {
-			err = s.lost(err)
+		if s.conn == nil || errors.Is(err, ErrWriterLocked) {
+			return PruneResult{}, err
 		}
-	}()
+		return PruneResult{}, fmt.Errorf("%w: %w", errPruneDeferred, err)
+	}
+
+	window, err := s.pruneWindow(ctx, tx, currentEpoch)
+	if err != nil {
+		rollbackErr := tx.Rollback()
+		if rollbackErr != nil || sessionLost(err) {
+			s.dropConn()
+			s.reconnect = true
+			return PruneResult{}, errors.Join(err, rollbackErr)
+		}
+		return PruneResult{}, fmt.Errorf("%w: %w", errPruneDeferred, err)
+	}
+	if err := tx.Commit(); err != nil {
+		// Commit may have reached the server. Never publish an uncertain
+		// boundary or assume the pre-prune ring is still valid.
+		return PruneResult{}, s.lost(err)
+	}
+	return window, nil
+}
+
+func (s *dbStore) pruneWindow(ctx context.Context, tx *sql.Tx, currentEpoch uint64) (PruneResult, error) {
 	if s.dialect == "postgres" {
 		if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = on"); err != nil {
-			return err
+			return PruneResult{}, err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM host_events WHERE writer = ? AND epoch_index < ?`), s.writer, currentEpoch-1); err != nil {
-		return err
+	// Keep the current and previous block epochs. An escrow's effective
+	// epoch may differ, so consumers still handle absent escrow cache hints.
+	if currentEpoch >= 2 {
+		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM host_events WHERE writer = ? AND epoch_index < ?`), s.writer, currentEpoch-1); err != nil {
+			return PruneResult{}, err
+		}
 	}
-	return tx.Commit()
+	return s.oldest(ctx, tx)
 }
 
 func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {

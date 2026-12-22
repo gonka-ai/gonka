@@ -28,6 +28,25 @@ func TestHostEventStore_Postgres(t *testing.T) {
 		s.generation = 4
 		return s
 	})
+	t.Run("rollback preserves writer lock", func(t *testing.T) {
+		s, err := dialHostEventPostgres(t, dsn, "prune-rollback")
+		require.NoError(t, err)
+		_, err = s.AppendHeight(t.Context(), 1, 1, heightRows(1, 1), at(s, 1, 0))
+		require.NoError(t, err)
+		_, err = s.conn.ExecContext(t.Context(), "SET default_transaction_read_only = on")
+		require.NoError(t, err)
+		_, err = s.Prune(t.Context(), 4)
+		require.ErrorIs(t, err, errPruneDeferred)
+		_, err = dialHostEventPostgres(t, dsn, s.Writer())
+		require.ErrorIs(t, err, ErrWriterLocked)
+		_, err = s.conn.ExecContext(t.Context(), "SET default_transaction_read_only = off")
+		require.NoError(t, err)
+		_, err = s.AppendHeight(t.Context(), 2, 4, heightRows(2, 4), at(s, 4, 1))
+		require.NoError(t, err)
+		window, err := s.Prune(t.Context(), 4)
+		require.NoError(t, err)
+		require.Equal(t, uint64(4), window.OldestSeq)
+	})
 }
 
 func TestHostEventStore_PostgresSynchronousCommit(t *testing.T) {
