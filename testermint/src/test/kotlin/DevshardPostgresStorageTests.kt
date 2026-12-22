@@ -172,6 +172,7 @@ class DevshardPostgresStorageTests : TestermintTest() {
         var lastTickEpoch = firstEpoch
         while (genesis.getEpochData().latestEpoch.index < targetEpoch) {
             val tickUser = genesis.createFundedDevshardUser("devshard-pg-prune-tick-${tick++}")
+            genesis.waitForMidEpochWindow()
             val newEscrowId = genesis.createDevshardEscrowForUser(escrowAmount, tickUser.keyName, modelId = devshardEscrowModel)
             lastTickEpoch = genesis.node.queryDevshardEscrow(newEscrowId).escrow!!.epochIndex.toLong()
             val handle = genesis.startDevshardProxy(escrowId = newEscrowId, keyName = tickUser.keyName)

@@ -76,7 +76,6 @@ const (
 
 	// Routine host duties (bypass-exempt).
 	gasSubmitHardwareDiff = uint64(500_000) // observed max 435K
-	gasClaimRewards       = uint64(700_000) // scales w/ epoch inferences
 
 	// Other host operations.
 	gasSubmitSeed                   = uint64(80_000)
@@ -221,8 +220,6 @@ func lookupMsgGasHinted(msg sdk.Msg, hints GasHints) (uint64, bool) {
 		return gasMLNodeBase + totalNodes*gasMLNodePerNode, true
 	case *inferencetypes.MsgSubmitHardwareDiff:
 		return estimateHardwareDiffGas(m, hints), true
-	case *inferencetypes.MsgClaimRewards:
-		return gasClaimRewards, true
 	case *inferencetypes.MsgSubmitSeed:
 		return gasSubmitSeed, true
 	case *inferencetypes.MsgDeclarePoCIntent:

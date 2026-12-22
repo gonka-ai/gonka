@@ -1164,10 +1164,9 @@ data class LocalInferencePair(
                     " GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT=0" +
                     " GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=1000000" +
                     " GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=1000000" +
-                    // Isolate each escrow's gateway store in its own dir. The gateway
-                    // bootstraps DEVSHARD_ESCROW_ID from env only when no gateway.db
-                    // exists in the base dir; a shared base dir makes a second escrow's
-                    // proxy load the first escrow's persisted state instead.
+                    // Inheriting the API's PGHOST makes every test gateway load the first
+                    // escrow. Scope SQLite to the client process so hosts still use PostgreSQL.
+                    " DEVSHARD_STORAGE_MODE=sqlite" +
                     " DEVSHARD_STORAGE_DIR=/tmp/devshardctl-proxy-${escrowId}" +
                     // e2e hosts register docker-internal hostnames that resolve to
                     // private IPs, so the dial-time SSRF guard must be off here.

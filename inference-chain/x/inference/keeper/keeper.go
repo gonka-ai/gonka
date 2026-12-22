@@ -64,7 +64,10 @@ type (
 		// TODO(v0.2.11-cleanup): remove legacy aggregate map after upgrade migration period.
 		EpochGroupValidationsMap  collections.Map[collections.Pair[uint64, string], types.EpochGroupValidations]
 		EpochGroupValidationEntry collections.KeySet[collections.Triple[uint64, string, string]]
-		SettleAmounts             collections.Map[sdk.AccAddress, types.SettleAmount]
+		PendingPayouts            collections.Map[payoutKey, types.SettleAmount]
+		LastSettledEpoch          collections.Item[uint64]
+		// Participant-only records written before automatic payouts.
+		SettleAmounts collections.Map[sdk.AccAddress, types.SettleAmount]
 		// TODO(post v0.2.12): remove TopMiners and the key for it after upgrade clears the data
 		TopMiners                 collections.Map[sdk.AccAddress, types.TopMiner]
 		PartialUpgrades           collections.Map[uint64, types.PartialUpgrade]
@@ -145,8 +148,8 @@ type (
 		DelegationSnapshot               collections.Item[types.DelegationSnapshot]
 		BootstrapDelegationSnapshot      collections.Item[types.BootstrapDelegationSnapshot]
 		DelegationRewardTransferSnapshot collections.Item[types.DelegationRewardTransferSnapshot]
-		// Per-participant, per-epoch recipient overrides for MsgClaimRewards.
-		// Set by cold key via MsgSetClaimRecipients; retained after claim so
+		// Per-participant, per-epoch payout recipient overrides.
+		// Set by cold key via MsgSetClaimRecipients; retained after payment so
 		// late same-epoch payouts can resolve the same recipient, then pruned
 		// once the epoch is safely stale.
 		ClaimRecipients collections.Map[collections.Pair[sdk.AccAddress, uint64], string]
@@ -365,6 +368,15 @@ func NewKeeper(
 			types.EpochGroupValidationEntryPrefix,
 			"epoch_group_validation_entry",
 			collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey),
+		),
+		PendingPayouts: collections.NewMap(
+			sb, types.PendingPayoutPrefix, "pending_payouts",
+			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
+			codec.CollValue[types.SettleAmount](cdc),
+		),
+		LastSettledEpoch: collections.NewItem(
+			sb, types.LastSettledEpochPrefix, "last_settled_epoch",
+			collections.Uint64Value,
 		),
 		SettleAmounts: collections.NewMap(
 			sb,

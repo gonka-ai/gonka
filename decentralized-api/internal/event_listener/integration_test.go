@@ -189,15 +189,6 @@ func (m *MockRandomSeedManager) ChangeCurrentSeed() {
 	m.Called()
 }
 
-func (m *MockRandomSeedManager) GetSeedForEpoch(epochIndex uint64) apiconfig.SeedInfo {
-	m.Called()
-	return apiconfig.SeedInfo{}
-}
-
-func (m *MockRandomSeedManager) RequestMoney(epochIndex uint64) {
-	m.Called()
-}
-
 func (m *MockRandomSeedManager) CreateNewSeed(epochIndex uint64) (*apiconfig.SeedInfo, error) {
 	m.Called(epochIndex)
 	// Match the signature ListRandomSeeds returns after GenerateSeedInfo so
@@ -409,10 +400,8 @@ func createIntegrationTestSetup(reconcilialtionConfig *MlNodeReconciliationConfi
 
 	// Setup mock expectations for RandomSeedManager
 	mockSeedManager.On("ChangeCurrentSeed").Return()
-	mockSeedManager.On("RequestMoney").Return()
 	mockSeedManager.On("GenerateSeedInfo", mock.AnythingOfType("uint64")).Return()
 	mockSeedManager.On("CreateNewSeed", mock.AnythingOfType("uint64")).Return()
-	mockSeedManager.On("GetSeedForEpoch").Return(apiconfig.SeedInfo{})
 
 	var finalReconciliationConfig MlNodeReconciliationConfig
 	if reconcilialtionConfig == nil {

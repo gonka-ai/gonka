@@ -10,7 +10,7 @@ import (
 )
 
 // SetClaimRecipients batch-configures per-epoch payout recipient overrides for
-// MsgClaimRewards. Must be signed by the participant's own (cold) key — this
+// automatic payments. Must be signed by the participant's own (cold) key — this
 // message is intentionally NOT included in InferenceOperationKeyPerms so that
 // no authz grant is created for warm/operational keys.
 //
@@ -63,17 +63,14 @@ func (ms msgServer) applyClaimRecipientEntry(
 	if entry.Epoch <= currentEpoch {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "epoch %d is not in the future (current=%d)", entry.Epoch, currentEpoch)
 	}
-	if entry.Epoch > currentEpoch+MaxClaimRecipientLookahead {
+	if entry.Epoch-currentEpoch > MaxClaimRecipientLookahead {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "epoch %d exceeds max lookahead of %d from current epoch %d", entry.Epoch, MaxClaimRecipientLookahead, currentEpoch)
 	}
-	if entry.Recipient != "" {
-		if _, err := sdk.AccAddressFromBech32(entry.Recipient); err != nil {
-			return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid recipient for epoch %d: %s", entry.Epoch, err)
-		}
-	}
-
 	if entry.Recipient == "" {
 		return ms.RemoveClaimRecipientForEpoch(ctx, creatorAddr, entry.Epoch)
+	}
+	if err := ms.validatePayoutRecipient(entry.Recipient); err != nil {
+		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid recipient for epoch %d: %s", entry.Epoch, err)
 	}
 	return ms.SetClaimRecipientForEpoch(ctx, creatorAddr, entry.Epoch, entry.Recipient)
 }

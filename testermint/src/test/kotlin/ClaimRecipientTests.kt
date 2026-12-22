@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 @Timeout(value = 20, unit = TimeUnit.MINUTES)
 class ClaimRecipientTests : TestermintTest() {
     @Test
-    fun `claim rewards can be routed to configured recipient`() {
+    fun `automatic rewards reach configured recipient with API offline`() {
         val (cluster, genesis) = initCluster(config = claimRecipientConfig, reboot = true)
         cluster.allPairs.forEach { pair ->
             pair.waitForMlNodesToLoad()
@@ -36,29 +36,19 @@ class ClaimRecipientTests : TestermintTest() {
         while (genesis.getEpochData().latestEpoch.index < targetEpoch) {
             genesis.waitForNextEpoch()
         }
-        val rewardSeed = participantPair.api.getConfig().currentSeed
-
         genesis.markNeedsReboot()
         participantPair.stopApiContainer()
-        logSection("Stopped participant API to prevent auto-claim before manual verification")
-
-        genesis.waitForStage(EpochStage.CLAIM_REWARDS, offset = 2)
-        val claimResponse = participantPair.submitTransaction(
-            listOf(
-                "inference",
-                "claim-rewards",
-                rewardSeed.seed.toString(),
-                rewardSeed.epochIndex.toString(),
-            )
-        )
-        assertThat(claimResponse).isSuccess()
+        logSection("Wait for automatic payment with participant API offline")
+        while (genesis.getBalance(recipient) == recipientBalanceBefore) {
+            genesis.node.waitForNextBlock(1)
+        }
 
         val recipientBalanceAfter = genesis.getBalance(recipient)
         assertThat(recipientBalanceAfter)
-            .`as`("configured recipient receives the claim payout")
+            .`as`("configured recipient receives the automatic payout")
             .isGreaterThan(recipientBalanceBefore)
         assertThat(genesis.node.listClaimRecipients(participant).entries)
-            .`as`("recipient entry is retained after claim for late same-epoch payouts")
+            .`as`("recipient entry is retained after payment for late same-epoch payouts")
             .anyMatch { it.epoch == targetEpoch && it.recipient == recipient }
     }
 

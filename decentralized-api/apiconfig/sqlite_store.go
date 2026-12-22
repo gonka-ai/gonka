@@ -375,8 +375,8 @@ func SetActiveSeed(ctx context.Context, db *sql.DB, seedType string, info SeedIn
 	if _, err := tx.ExecContext(ctx, `UPDATE seed_info SET is_active = 0 WHERE type = ? AND is_active = 1`, seedType); err != nil {
 		return err
 	}
-	q := `INSERT INTO seed_info(type, seed, epoch_index, signature, claimed, is_active) VALUES(?, ?, ?, ?, ?, 1)`
-	if _, err := tx.ExecContext(ctx, q, seedType, info.Seed, info.EpochIndex, info.Signature, info.Claimed); err != nil {
+	q := `INSERT INTO seed_info(type, seed, epoch_index, signature, is_active) VALUES(?, ?, ?, ?, 1)`
+	if _, err := tx.ExecContext(ctx, q, seedType, info.Seed, info.EpochIndex, info.Signature); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -387,44 +387,15 @@ func GetActiveSeed(ctx context.Context, db *sql.DB, seedType string) (SeedInfo, 
 	if db == nil {
 		return SeedInfo{}, false, errors.New("db is nil")
 	}
-	row := db.QueryRowContext(ctx, `SELECT seed, epoch_index, signature, claimed FROM seed_info WHERE type = ? AND is_active = 1 ORDER BY id DESC LIMIT 1`, seedType)
+	row := db.QueryRowContext(ctx, `SELECT seed, epoch_index, signature FROM seed_info WHERE type = ? AND is_active = 1 ORDER BY id DESC LIMIT 1`, seedType)
 	var s SeedInfo
-	if err := row.Scan(&s.Seed, &s.EpochIndex, &s.Signature, &s.Claimed); err != nil {
+	if err := row.Scan(&s.Seed, &s.EpochIndex, &s.Signature); err != nil {
 		if err == sql.ErrNoRows {
 			return SeedInfo{}, false, nil
 		}
 		return SeedInfo{}, false, err
 	}
 	return s, true, nil
-}
-
-// MarkSeedClaimed sets claimed=true for current active seed of given type. ok=false if none.
-func MarkSeedClaimed(ctx context.Context, db *sql.DB, seedType string) (ok bool, err error) {
-	if db == nil {
-		return false, errors.New("db is nil")
-	}
-	res, err := db.ExecContext(ctx, `UPDATE seed_info SET claimed = 1 WHERE type = ? AND is_active = 1`, seedType)
-	if err != nil {
-		return false, err
-	}
-	affected, _ := res.RowsAffected()
-	return affected > 0, nil
-}
-
-// IsSeedClaimed reads claimed for active seed of given type. ok=false if none.
-func IsSeedClaimed(ctx context.Context, db *sql.DB, seedType string) (claimed bool, ok bool, err error) {
-	if db == nil {
-		return false, false, errors.New("db is nil")
-	}
-	row := db.QueryRowContext(ctx, `SELECT claimed FROM seed_info WHERE type = ? AND is_active = 1 ORDER BY id DESC LIMIT 1`, seedType)
-	var c bool
-	if err := row.Scan(&c); err != nil {
-		if err == sql.ErrNoRows {
-			return false, false, nil
-		}
-		return false, false, err
-	}
-	return c, true, nil
 }
 
 type BLSDealerOpening struct {

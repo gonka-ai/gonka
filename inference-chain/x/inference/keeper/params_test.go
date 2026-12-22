@@ -113,9 +113,10 @@ func TestVestingParameterValidation(t *testing.T) {
 			expectedError: false,
 		},
 		{
-			name:          "valid vesting period - large value",
-			vestingPeriod: uint64(1000000),
-			expectedError: false,
+			name:           "vesting period exceeds the per-payment work bound",
+			vestingPeriod:  uint64(1000000),
+			expectedError:  true,
+			expectedErrMsg: "vesting period exceeds",
 		},
 		{
 			name:           "invalid parameter type - string",
