@@ -400,6 +400,11 @@ func (p *Poller) Run(ctx context.Context) {
 			if p.IncludeEscrow && p.Escrow != nil {
 				p.Escrow.RehydrateOpenEscrows()
 			}
+			// Dispatch stopped here. Ask for the rest of the page, including
+			// any settlements that followed the failed event.
+			cursor = seq
+			backoff, retrySeq, retries = 0, 0, 0
+			continue
 		}
 		cursor = resp.GetNextCursor()
 		backoff, retrySeq, retries = 0, 0, 0
