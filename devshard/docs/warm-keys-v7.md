@@ -51,14 +51,19 @@ A missing or invalid response height produces a warning once per log copy.
    unchecked value from the gateway.
 2. On the gateway, `View.Plan` proposes changes in slot and grant order.
    A replacement retires the old grant before binding its successor.
-3. On each host, use `View.Apply` on the binding transactions in wire order.
+   If a configured log cannot establish coverage, composition stops before
+   spending the nonce. The next attempt includes the same queued receipts.
+   This matters for a first receipt that needs a new binding in the same diff.
+3. The state machine applies the binding transactions in wire order.
    A still-live grant requires consent signed by the participant or its
    bound key. The signature covers the escrow, slot, address and grant ID.
    A grant which the chain has ended or allowed to expire needs no consent.
-4. Check signatures with `View.Actors` and select eligible local slots with
-   `View.SigningSlots`. These checks use the staged history, so a new key
-   can sign at its first nonce. Publish the new history only if the entire
-   diff succeeds. Recreate the view at each signed nonce during replay.
+4. The host checks each candidate signing slot with `HostSlotActorsAt` for
+   the signed nonce. A key can sign at its first bound nonce. If it loses
+   all eligible slots, the host withholds the signature even during recovery.
+   A signature sent to peers names an authorized slot. Before marking a
+   nonce finalized, the host verifies stored signatures against its root and
+   counts each participant's weight once.
 
 ## History and rollout
 
@@ -67,10 +72,18 @@ Revoking a binding leaves its entry available for replay. A full history
 still allows revocations but cannot accept another binding. Planning,
 application and snapshot restoration enforce the same limit.
 
-The host validates the roster, binding order and grant references before
-installing a snapshot. A failed restore leaves the previous session intact.
-Live HA signing, gossip and recovery require the companion change. Before
-rollout, check newly submitted work against a fresh tip (#2279) to prevent
+Before installing a snapshot, the host checks the size, slot IDs and
+addresses of the entire original roster, including slots without warm keys.
+An invalid roster or binding history leaves the previous state intact.
+If the height-sync floor cannot be reconstructed, the installed state
+remains blocked until recovery succeeds.
+
+SQLite to PostgreSQL migration preserves the legacy `warm_keys_json` column
+verbatim and checks it on resume. V7 derives signing rights from the diff
+history and ignores this column.
+
+Live HA execution, validation and result recovery require the companion
+change. Before rollout, check newly submitted work against a fresh tip (#2279) to prevent
 the sender from selecting an old checkpoint after revocation.
 
 Run `go test ./warmkeys ./bridge ./hostevents ./signing ./types ./state ./user`
