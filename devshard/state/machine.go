@@ -835,8 +835,7 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	if err := sm.stageMainnetHeightLocked(txs); err != nil {
 		return nil, nil, nil, err
 	}
-	_, err = sm.prepareWarmHeightLocked(nonce, txs)
-	if err != nil {
+	if err := sm.prepareWarmHeightLocked(nonce, txs); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -1128,8 +1127,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	if err := sm.stageMainnetHeightLocked(txs); err != nil {
 		return nil, nil, err
 	}
-	_, err = sm.prepareWarmHeightLocked(nonce, txs)
-	if err != nil {
+	if err := sm.prepareWarmHeightLocked(nonce, txs); err != nil {
 		return nil, nil, err
 	}
 
@@ -1377,7 +1375,7 @@ func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *h
 	defer sm.mu.Unlock()
 	previous := sm.state
 	sm.state = restored
-	if _, err := sm.prepareWarmHeightLocked(restored.LatestNonce, nil); err != nil {
+	if err := sm.prepareWarmHeightLocked(restored.LatestNonce, nil); err != nil {
 		sm.state = previous
 		return err
 	}

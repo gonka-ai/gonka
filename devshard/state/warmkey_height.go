@@ -34,9 +34,9 @@ func (sm *StateMachine) SetWarmKeyHeightChecker(check WarmKeyHeightChecker) {
 // checkpoint and journaled for preview/rollback. It is not hashed and is
 // rebuilt from the chain on snapshot recovery. Completeness errors fail closed
 // on every apply path, including ApplyLocalPersisted.
-func (sm *StateMachine) prepareWarmHeightLocked(nonce uint64, txs []*types.DevshardTx) (func(), error) {
+func (sm *StateMachine) prepareWarmHeightLocked(nonce uint64, txs []*types.DevshardTx) error {
 	if !types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion) {
-		return func() {}, nil
+		return nil
 	}
 	checked := make(map[warmGrantKey]bool)
 	check := func(slot uint32, warm string, id uint64) error {
@@ -60,7 +60,7 @@ func (sm *StateMachine) prepareWarmHeightLocked(nonce uint64, txs []*types.Devsh
 		for _, b := range entries {
 			if bindingActive(b, nonce) {
 				if err := check(slot, b.Addr, b.GrantID); err != nil {
-					return nil, err
+					return err
 				}
 			}
 		}
@@ -68,13 +68,12 @@ func (sm *StateMachine) prepareWarmHeightLocked(nonce uint64, txs []*types.Devsh
 	for _, tx := range txs {
 		if b := tx.GetWarmKeyBind(); b != nil {
 			if err := check(b.SlotId, b.Address, b.GrantId); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	before := sm.warmHeightValidity
 	sm.warmHeightValidity = checked
-	return func() { sm.warmHeightValidity = before }, nil
+	return nil
 }
 
 func bindingActive(b signing.WarmKeyBinding, nonce uint64) bool {
@@ -162,9 +161,18 @@ func (sm *StateMachine) historicalWarmActors(actors signing.SlotActors, cp light
 // Snapshots skip the diffs which normally enforce these invariants. Use the
 // original escrow roster and check every grant identity, including ended keys.
 func (sm *StateMachine) validateWarmSnapshot(st *types.EscrowState) error {
+	if len(st.Group) != len(sm.slotToAddress) {
+		return fmt.Errorf("%w: snapshot has %d slots, expected %d", types.ErrInvalidGroup, len(st.Group), len(sm.slotToAddress))
+	}
+	for index, participant := range st.Group {
+		slot := uint32(index)
+		if participant.SlotID != slot || participant.ValidatorAddress != sm.slotToAddress[slot] {
+			return fmt.Errorf("%w: snapshot roster differs at slot %d", types.ErrInvalidGroup, slot)
+		}
+	}
 	for slot, entries := range st.WarmKeyHistory {
 		cold, ok := sm.slotToAddress[slot]
-		if !ok || int(slot) >= len(st.Group) || st.Group[slot].ValidatorAddress != cold || st.Group[slot].SlotID != slot {
+		if !ok {
 			return fmt.Errorf("%w: snapshot slot %d", types.ErrSlotNotInGroup, slot)
 		}
 		if len(entries) > signing.MaxBindingsPerSlot {
