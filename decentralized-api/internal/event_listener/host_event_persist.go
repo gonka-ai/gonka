@@ -194,6 +194,7 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	// Stalled() from the previous failure.
 	f.emitted.Store(height)
 	f.stalled.Store(false)
+	f.clearStatusStall()
 	f.ring.AppendBatch(stored)
 	if f.epochs != nil && f.epochs.src != nil {
 		if idx, _, ok := f.epochs.src.LatestEpoch(); ok && (!f.pruned || idx != f.prunedEpoch) {

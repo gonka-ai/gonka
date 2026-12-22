@@ -303,6 +303,9 @@ type HostEventFeed struct {
 	writeHead      func(headMarker) error
 	markerHeight   int64
 	stalled        atomic.Bool
+	statusStalled  atomic.Bool
+	statusFails    atomic.Int32
+	statusFailTip  atomic.Int64
 	bootPending    atomic.Bool
 	failHeight     int64
 	failCount      int
@@ -447,13 +450,64 @@ func (f *HostEventFeed) Run(ctx context.Context) {
 	}
 }
 
-// Stalled reports that the feed is waiting on the store, its writer lock, or
-// chain reads for the same height.
+// Stalled reports that the feed is waiting on the store, its writer lock,
+// chain reads for the same height, or repeated Status failures while the tip
+// has not moved.
 func (f *HostEventFeed) Stalled() bool {
 	if f == nil {
 		return false
 	}
-	return f.stalled.Load()
+	return f.stalled.Load() || f.statusStalled.Load()
+}
+
+// NoteStatusFailure records one failed sync-checker Status poll. After
+// hostEventChainFailRetries failures with the tip unchanged, the feed is
+// stalled and GetHostEvents waiters are woken. A tip that moved during the
+// streak means NewBlock is still arriving, so the streak is dropped.
+func (f *HostEventFeed) NoteStatusFailure() {
+	if f == nil {
+		return
+	}
+	tip := f.TipHeight()
+	if f.statusFails.Load() == 0 {
+		f.statusFailTip.Store(tip)
+	} else if tip > f.statusFailTip.Load() {
+		f.statusFails.Store(0)
+		f.statusFailTip.Store(tip)
+		return
+	}
+	n := f.statusFails.Add(1)
+	if n < hostEventChainFailRetries {
+		return
+	}
+	if n == hostEventChainFailRetries {
+		logging.Warn("host_event_feed: status polls stalled", types.EventProcessing, "tip", tip, "failures", n)
+	}
+	if f.statusStalled.CompareAndSwap(false, true) {
+		f.wakeReaders()
+	}
+}
+
+// NoteStatusOK clears the idle Status-failure stall. A store or chain-read
+// stall is left in place.
+func (f *HostEventFeed) NoteStatusOK() {
+	f.clearStatusStall()
+}
+
+func (f *HostEventFeed) clearStatusStall() {
+	if f == nil {
+		return
+	}
+	f.statusFails.Store(0)
+	f.statusFailTip.Store(0)
+	f.statusStalled.Store(false)
+}
+
+func (f *HostEventFeed) wakeReaders() {
+	if f == nil || f.ring == nil {
+		return
+	}
+	f.ring.WakeAll()
 }
 
 // EmittedHeight is the last height this feed committed, or 0 before the first one.

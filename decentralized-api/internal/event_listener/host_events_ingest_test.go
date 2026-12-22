@@ -250,6 +250,88 @@ func TestHostEvents_IngestVisibleViaGetHostEvents(t *testing.T) {
 	require.Equal(t, uint64(6), resp.Events[0].Escrow.EscrowId)
 }
 
+func TestHostEventFeed_IdleStatusFailuresStallRPC(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	ring := apiconfig.NewHostEventRing(64, 1)
+	feed := &HostEventFeed{bo: bo, ring: ring}
+	feed.emitted.Store(10)
+
+	for i := 0; i < hostEventChainFailRetries-1; i++ {
+		feed.NoteStatusFailure()
+		require.False(t, feed.Stalled(), "failure %d", i+1)
+	}
+	feed.NoteStatusFailure()
+	require.True(t, feed.Stalled())
+	require.Equal(t, int64(10), feed.TipHeight())
+	require.Equal(t, int64(10), feed.EmittedHeight())
+
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(feed),
+	)
+	start := time.Now()
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+		Generation:     1,
+		MaxWaitSeconds: 5,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "height 11")
+	require.Less(t, time.Since(start), time.Second)
+
+	feed.NoteStatusOK()
+	require.False(t, feed.Stalled())
+}
+
+func TestHostEventFeed_StatusFailuresIgnoredWhileTipMoves(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	feed := &HostEventFeed{bo: bo}
+
+	feed.NoteStatusFailure()
+	bo.currentBlockHeight.Store(11)
+	feed.NoteStatusFailure()
+	feed.NoteStatusFailure()
+	require.False(t, feed.Stalled())
+}
+
+func TestHostEventFeed_IdleStatusStallWakesLongPoll(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	ring := apiconfig.NewHostEventRing(64, 1)
+	feed := &HostEventFeed{bo: bo, ring: ring}
+	feed.emitted.Store(10)
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(feed),
+	)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+			Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+			Generation:     1,
+			MaxWaitSeconds: 5,
+		})
+		done <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for feed.Stalled() == false && time.Now().Before(deadline) {
+		feed.NoteStatusFailure()
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.True(t, feed.Stalled())
+
+	select {
+	case err := <-done:
+		require.Equal(t, codes.Unavailable, status.Code(err))
+	case <-time.After(2 * time.Second):
+		t.Fatal("long-poll stayed blocked after the idle status stall")
+	}
+}
+
 func TestHostEventFeed_SyncStatusWithoutNewBlockStallsRPC(t *testing.T) {
 	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
 	bo.currentBlockHeight.Store(5)

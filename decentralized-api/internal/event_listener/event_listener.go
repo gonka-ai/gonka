@@ -337,8 +337,10 @@ func (el *EventListener) startSyncStatusChecker() {
 		status, err := getStatus(chainNodeUrl)
 		if err != nil {
 			logging.Error("Error getting node status", types.EventProcessing, "error", err)
+			el.feed.NoteStatusFailure()
 			continue
 		}
+		el.feed.NoteStatusOK()
 		// The node is "synced" if it's NOT catching up.
 		isSynced := !status.SyncInfo.CatchingUp
 		wasAlreadySynced := el.isNodeSynced()
