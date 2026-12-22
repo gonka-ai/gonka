@@ -285,6 +285,9 @@ type DiffRecord struct {
 	// storage never writes these; apply ignores them. Not covered by UserSig.
 	HeaderTimes      []HeaderTimeRow
 	HeaderTimesKnown bool
+	// Opaque pre-v7 storage column, preserved across migrations only. It is
+	// never part of a wire diff, a state root or a decision about a signer.
+	LegacyWarmKeysJSON *string `json:"-"`
 }
 
 // SlotAssignment maps a slot to a validator in the session group.

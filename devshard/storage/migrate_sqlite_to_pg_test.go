@@ -200,3 +200,49 @@ func TestQuarantineSQLiteArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, arts)
 }
+
+// Test flow:
+//  1. Seed an old diff with a warm-key delta and one with SQL NULL.
+//  2. Verify both columns after migration and an idempotent retry.
+//  3. Change the source and reject a conflicting prefix on resume.
+func TestMigrateSQLiteSessionsPreservesLegacyWarmKeys(t *testing.T) {
+	t.Run("SQLite", func(t *testing.T) {
+		dst, err := NewSQLite(t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = dst.Close() })
+		checkLegacyWarmKeyMigration(t, dst)
+	})
+	t.Run("Postgres", func(t *testing.T) {
+		checkLegacyWarmKeyMigration(t, newTestPostgres(t))
+	})
+}
+
+func checkLegacyWarmKeyMigration(t *testing.T, dst Storage) {
+	t.Helper()
+	src, err := NewSQLite(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = src.Close() })
+	params := paramsForEpoch("esc-a", 3)
+	params.Version = "v6"
+	require.NoError(t, src.CreateSession(params))
+	require.NoError(t, src.AppendDiff("esc-a", makeDiffRecord(1)))
+	require.NoError(t, src.AppendDiff("esc-a", makeDiffRecord(2)))
+	const grant = `{"0":["warm"]}`
+	db := src.pools[3].writeDB
+	_, err = db.Exec("UPDATE diffs SET warm_keys_json=? WHERE nonce=1", grant)
+	require.NoError(t, err)
+	for range 2 {
+		_, err = MigrateSQLiteSessions(src, dst)
+		require.NoError(t, err)
+		records, err := dst.GetDiffs("esc-a", 1, 2)
+		require.NoError(t, err)
+		require.Len(t, records, 2)
+		require.NotNil(t, records[0].LegacyWarmKeysJSON)
+		require.Equal(t, grant, *records[0].LegacyWarmKeysJSON)
+		require.Nil(t, records[1].LegacyWarmKeysJSON)
+	}
+	_, err = db.Exec("UPDATE diffs SET warm_keys_json=NULL WHERE nonce=1")
+	require.NoError(t, err)
+	_, err = MigrateSQLiteSessions(src, dst)
+	require.ErrorContains(t, err, "migrated diff conflict")
+}

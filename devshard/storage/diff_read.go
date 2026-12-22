@@ -35,15 +35,16 @@ func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
 	for rows.Next() {
 		var nonce uint64
 		var txsProto, userSig, postStateRoot, stateHash []byte
-		var headerJSON *string
+		var headerJSON, warmJSON *string
 		var createdAt int64
-		if err := rows.Scan(&nonce, &txsProto, &userSig, &postStateRoot, &stateHash, &createdAt, &headerJSON); err != nil {
+		if err := rows.Scan(&nonce, &txsProto, &userSig, &postStateRoot, &stateHash, &createdAt, &headerJSON, &warmJSON); err != nil {
 			return nil, err
 		}
 		rec, err := diffRecordFromStored(nonce, txsProto, userSig, postStateRoot, stateHash, createdAt, headerJSON)
 		if err != nil {
 			return nil, err
 		}
+		rec.LegacyWarmKeysJSON = warmJSON
 		recs = append(recs, rec)
 	}
 	return recs, rows.Err()

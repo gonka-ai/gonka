@@ -14,6 +14,7 @@ func verifyMigratedDiff(escrowID string, expected, actual types.DiffRecord) erro
 		!bytes.Equal(expected.UserSig, actual.UserSig) ||
 		!bytes.Equal(expected.PostStateRoot, actual.PostStateRoot) ||
 		!bytes.Equal(expected.StateHash, actual.StateHash) ||
+		!sameLegacyWarmKeys(expected.LegacyWarmKeysJSON, actual.LegacyWarmKeysJSON) ||
 		expected.CreatedAt != actual.CreatedAt {
 		return fmt.Errorf("migrated diff conflict for %s nonce %d", escrowID, expected.Nonce)
 	}

@@ -45,15 +45,12 @@ func prepareDiffBatch(recs []types.DiffRecord) (*preparedDiffBatch, error) {
 		if err != nil {
 			return nil, err
 		}
-		// warm_keys_json is kept for the schema only: since v7 the warm-key
-		// history is consensus state carried by the diffs themselves.
-		var warmJSON *string
 		b.nonces = append(b.nonces, int64(rec.Nonce))
 		b.txs = append(b.txs, txsProto)
 		b.userSigs = append(b.userSigs, rec.UserSig)
 		b.posts = append(b.posts, rec.PostStateRoot)
 		b.hashes = append(b.hashes, rec.StateHash)
-		b.warm = append(b.warm, warmJSON)
+		b.warm = append(b.warm, rec.LegacyWarmKeysJSON)
 		b.created = append(b.created, rec.CreatedAt)
 		for slotID, sig := range rec.Signatures {
 			b.sigNonces = append(b.sigNonces, int64(rec.Nonce))

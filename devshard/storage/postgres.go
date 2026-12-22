@@ -1052,10 +1052,6 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		return err
 	}
 
-	// warm_keys_json is kept for the schema only: since v7 the warm-key
-	// history is consensus state carried by the diffs themselves.
-	var warmJSON *string
-
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -1069,7 +1065,7 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		    (epoch_id, escrow_id, nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT (epoch_id, escrow_id, nonce) DO NOTHING`,
-		epochID, escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON, rec.CreatedAt,
+		epochID, escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON, rec.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert diff: %w", err)
@@ -1088,7 +1084,7 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		}
 		if idErr := checkDiffReplayIdentityRaw(
 			escrowID, rec.Nonce,
-			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON,
+			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON,
 			haveTxs, haveUserSig, havePost, haveHash, haveWarm,
 		); idErr != nil {
 			return idErr
@@ -1134,7 +1130,6 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 	type preparedDiff struct {
 		rec      types.DiffRecord
 		txsProto []byte
-		warmJSON *string
 	}
 	prepared := make([]preparedDiff, 0, len(diffs))
 	var maxNonce uint64
@@ -1175,7 +1170,7 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 				p.rec.UserSig,
 				p.rec.PostStateRoot,
 				p.rec.StateHash,
-				p.warmJSON,
+				p.rec.LegacyWarmKeysJSON,
 				p.rec.CreatedAt,
 			}, nil
 		}),
@@ -1366,7 +1361,7 @@ func (s *Postgres) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx,
-		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, created_at, header_times_json
+		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, created_at, header_times_json, warm_keys_json
 		 FROM devshard_diffs
 		 WHERE epoch_id = $1 AND escrow_id = $2 AND nonce >= $3 AND nonce <= $4
 		 ORDER BY nonce`,
