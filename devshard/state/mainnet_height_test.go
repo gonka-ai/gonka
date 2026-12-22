@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"common/chainoracle/blocks"
@@ -118,6 +119,46 @@ func TestMainnetHeightLagRejectsBeforeCanonicalLookup(t *testing.T) {
 		require.ErrorIs(t, sm.CheckMainnetHeightFreshness(t.Context(), time.Now()), types.ErrHeaderPending)
 	}
 	require.Equal(t, 1, calls, "recovered stale diffs need no repeated live tip lookup")
+}
+
+func TestMainnetHeightRechecksSigningWindowAfterCanonicalLookup(t *testing.T) {
+	for _, scenario := range []string{"canceled", "expired", "at age limit"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sm, _, chain, _ := heightFixture(t)
+				tip, err := chain.Latest(t.Context())
+				require.NoError(t, err)
+				tx, err := sm.BuildMainnetHeightTx(t.Context())
+				require.NoError(t, err)
+				_, err = sm.ApplyLocal(1, []*types.DevshardTx{tx})
+				require.NoError(t, err)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				time.Sleep(time.Until(sm.MainnetCheckpoint().Time.Add(MainnetCheckpointMaxAge - time.Second)))
+				sm.headerTimes = nil
+				sm.mainnetHeights = deadlineHeightSource{MainnetHeightSource: chain, BlockOracle: chain, check: func(context.Context) {
+					switch scenario {
+					case "canceled":
+						cancel()
+					case "expired":
+						time.Sleep(2 * time.Second)
+					case "at age limit":
+						time.Sleep(time.Second)
+					}
+				}}
+				err = sm.CheckMainnetHeightFreshnessWithTip(ctx, time.Now(), func() *blocks.Header { return tip })
+				if scenario == "at age limit" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorIs(t, err, types.ErrHeaderPending)
+				if scenario == "canceled" {
+					require.ErrorIs(t, err, context.Canceled)
+				}
+			})
+		})
+	}
 }
 
 func TestMainnetHeightRechecksTipAfterCanonicalLookup(t *testing.T) {
