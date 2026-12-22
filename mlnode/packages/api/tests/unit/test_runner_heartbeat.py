@@ -32,7 +32,7 @@ class _Clock:
         self.t += dt
 
 
-def _metrics(iters=None, running=None, waiting=None, series=1):
+def _metrics(iters=None, running=None, waiting=None, deferred=None, series=1):
     lines = []
     for k in range(series):
         if iters is not None:
@@ -41,6 +41,10 @@ def _metrics(iters=None, running=None, waiting=None, series=1):
             lines.append(f'vllm:num_requests_running{{engine="{k}"}} {running}')
         if waiting is not None:
             lines.append(f'vllm:num_requests_waiting{{engine="{k}"}} {waiting}')
+        if deferred is not None:
+            lines.append(
+                f'vllm:num_requests_waiting_by_reason{{engine="{k}",reason="deferred"}} {deferred}'
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -143,6 +147,15 @@ def test_idle_engine_is_alive(runner):
     runner._clock.advance(500)  # way past grace
     _serve(runner, iters=100, running=0, waiting=0)  # counter frozen but no work
     assert runner.is_available() is True
+
+
+def test_grammar_wait_is_not_a_hang(runner, monkeypatch):
+    monkeypatch.setenv("MLNODE_HANG_GRACE_SEC", "120")
+    _serve(runner, iters=100, running=0, waiting=1, deferred=1)
+    assert runner.is_available() is True
+    runner._clock.advance(500)  # a structured-output grammar compiling for minutes
+    for _ in range(3):
+        assert runner.is_available() is True
 
 
 def test_real_hang_reports_unhealthy_after_consecutive(runner, monkeypatch):

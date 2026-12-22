@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/productscience/inference/testutil"
@@ -155,6 +156,7 @@ func TestBridgeExchange_EligibleVoteRecords(t *testing.T) {
 			Members: []*group.GroupMember{
 				{GroupId: 1, Member: &group.Member{Address: validator, Weight: "10"}},
 				{GroupId: 1, Member: &group.Member{Address: other.String(), Weight: "10"}},
+				{GroupId: 1, Member: &group.Member{Address: sdk.AccAddress([]byte("non_voting_member___")).String(), Weight: "80"}},
 			},
 		}, nil,
 	).AnyTimes()
@@ -364,6 +366,7 @@ func setupDecidingBridgeVote(t *testing.T, escrowBalance int64, expectRelease bo
 		Status: types.BridgeTransactionStatus_BRIDGE_PENDING,
 	}
 	k.SetBridgeTransaction(ctx, btx)
+	require.NoError(t, k.BridgePendingByEpoch.Set(ctx, collections.Join(epochIndex, btx.Id)))
 
 	msg := &types.MsgBridgeExchange{
 		OriginChain: "ethereum", ContractAddress: contract, OwnerAddress: recipient, Amount: "5",
@@ -381,6 +384,9 @@ func TestBridgeExchange_DecidingVoteReleaseFailureKeepsVote(t *testing.T) {
 	stored, found := k.GetBridgeTransactionByContent(ctx, btx)
 	require.True(t, found)
 	require.Equal(t, types.BridgeTransactionStatus_BRIDGE_PENDING, stored.Status)
+	indexed, err := k.BridgePendingByEpoch.Has(ctx, collections.Join(stored.EpochIndex, stored.Id))
+	require.NoError(t, err)
+	require.True(t, indexed)
 	has, err := k.HasBridgeTransactionValidator(ctx, stored, msg.Validator)
 	require.NoError(t, err)
 	require.True(t, has)
@@ -398,4 +404,7 @@ func TestBridgeExchange_DecidingVoteReleaseSuccessCompletes(t *testing.T) {
 	stored, found := k.GetBridgeTransactionByContent(ctx, btx)
 	require.True(t, found)
 	require.Equal(t, types.BridgeTransactionStatus_BRIDGE_COMPLETED, stored.Status)
+	indexed, err := k.BridgePendingByEpoch.Has(ctx, collections.Join(stored.EpochIndex, stored.Id))
+	require.NoError(t, err)
+	require.False(t, indexed)
 }

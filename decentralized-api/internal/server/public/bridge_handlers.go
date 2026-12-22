@@ -573,6 +573,7 @@ const (
 	bridgeSkipNotInTxEpoch     = "not_in_tx_epoch_group"
 	bridgeSkipNotActive        = "not_active_participant"
 	bridgeSkipContentMismatch  = "content_mismatch"
+	bridgeSkipVoided           = "transaction_voided"
 	bridgeRetryUncertain       = "uncertain_retry"
 
 	bridgeQuarantineMalformedContent = "malformed_content"
@@ -600,6 +601,8 @@ func classifyBridgeExchangeSubmit(err error) (bridgeSubmitAction, string) {
 		return bridgeSubmitSkip, bridgeSkipNotActive
 	case errContainsFold(err, types.ErrBridgeContentMismatch.Error()):
 		return bridgeSubmitSkip, bridgeSkipContentMismatch
+	case errContainsFold(err, types.ErrBridgeTransactionVoided.Error()):
+		return bridgeSubmitSkip, bridgeSkipVoided
 	default:
 		return bridgeSubmitRetry, bridgeRetryUncertain
 	}
