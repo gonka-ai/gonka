@@ -24,6 +24,25 @@ func (s *Backend) DeleteOwedVote(ctx context.Context, escrowID string, nonce uin
 	return err
 }
 
+// EraseDeletedOwedVotes rewrites the table into new files with the votes it keeps. See ../README.md, "Owed refusal votes".
+func (s *Backend) EraseDeletedOwedVotes(ctx context.Context) error {
+	ctx, cancel := s.database.bound(ctx)
+	defer cancel()
+	transaction, err := s.database.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	if _, err := transaction.ExecContext(ctx, `
+		LOCK TABLE owed_refusal_votes IN ACCESS EXCLUSIVE MODE;
+		CREATE TEMPORARY TABLE kept_refusal_votes ON COMMIT DROP AS SELECT * FROM owed_refusal_votes;
+		TRUNCATE owed_refusal_votes;
+		INSERT INTO owed_refusal_votes SELECT * FROM kept_refusal_votes;`); err != nil {
+		return err
+	}
+	return transaction.Commit()
+}
+
 // LoadOwedVotes returns every stored vote ordered by (escrow_id, nonce).
 func (s *Backend) LoadOwedVotes(ctx context.Context) ([]store.OwedVote, error) {
 	var votes []store.OwedVote

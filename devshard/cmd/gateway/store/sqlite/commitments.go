@@ -24,19 +24,8 @@ func (s *Backend) SaveCommitment(ctx context.Context, commitment store.Commitmen
 	if err != nil {
 		return fmt.Errorf("saving commitment %s: %w", commitment.TxHash, err)
 	}
-	if err := s.checkpoint(ctx); err != nil {
+	if err := checkpoint(ctx, s.db, checkpointFull); err != nil {
 		return fmt.Errorf("saving commitment %s: %w", commitment.TxHash, err)
-	}
-	return nil
-}
-
-func (s *Backend) checkpoint(ctx context.Context) error {
-	var busy, logFrames, checkpointedFrames int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(FULL)`).Scan(&busy, &logFrames, &checkpointedFrames); err != nil {
-		return fmt.Errorf("checkpointing: %w", err)
-	}
-	if busy != checkpointNotBusy {
-		return errCheckpointBusy
 	}
 	return nil
 }

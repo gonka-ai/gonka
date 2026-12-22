@@ -9,6 +9,7 @@ import (
 
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/timeouts"
+	"devshard/host"
 	"devshard/state"
 	"devshard/types"
 	"devshard/user"
@@ -133,6 +134,44 @@ func TestARefusalVoteGivesUpAndReportsItWhenTheFloorIsAtTheProofCloseMark(t *tes
 	require.Equal(t, voteRoundLimit, ended.Rounds)
 	require.True(t, ended.Exhausted)
 	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, ended.Kind)
+}
+
+type interruptedVoter struct {
+	erroringVoter
+	interrupt func()
+}
+
+func (v interruptedVoter) VerifyTimeout(ctx context.Context, nonce uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
+	v.interrupt()
+	return v.erroringVoter.VerifyTimeout(ctx, nonce, reason, payload, diffs, artifacts)
+}
+
+// Test flow:
+//  1. Publish an escrow whose verifiers' answers are cut off by the caller's context, and start a pending nonce whose refusal is due.
+//  2. Run the refusal more times than it has rounds, for an escrow the hosts hold and for one they report missing.
+//  3. Assert every run asks to wait and none gives up: a round the caller cut short is not the group's answer, so the vote is still owed.
+func TestARefusalCutOffByItsCallerIsStillOwed(t *testing.T) {
+	for name, escrowMissing := range map[string]bool{"escrow held": false, "escrow missing": true} {
+		t.Run(name, func(t *testing.T) {
+			interrupt := func() {}
+			escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+				return interruptedVoter{erroringVoter: erroringVoter{HostClient: voter.HostClient, slot: voter.slot}, interrupt: func() { interrupt() }}
+			})
+			log := &progressLog{}
+			escrow.registry.SetVoteReport(log.record)
+			nonce := pendingNonce(t, escrow)
+			raisePastRefusalMark(t, escrow)
+			run := escrow.registry.RefusalRun(longResponseEscrowID, nonce, []byte("prompt"), escrowMissing)
+
+			for range voteRoundLimit + 1 {
+				ctx, cancel := context.WithCancel(context.Background())
+				interrupt = cancel
+				require.Equal(t, timeouts.Wait, run(ctx).Outcome)
+			}
+
+			require.Equal(t, []VoteStage{VoteStarted}, log.stages())
+		})
+	}
 }
 
 // Test flow:

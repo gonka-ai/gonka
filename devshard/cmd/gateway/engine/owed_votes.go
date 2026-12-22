@@ -25,16 +25,14 @@ func owesRefusal(step TimeoutStep) bool {
 	return step.Post && step.Kind == SettleByVote && step.Event.Kind == TimeoutKindRefused
 }
 
-// oweScheduledRefusal writes the book for a refusal the schedule accepted.
-// The record decides: a Pending nonce is owed even when the race already has its receipt.
-func (e *Engine) oweScheduledRefusal(outcome RaceOutcome, params any, step TimeoutStep) {
-	if e.deps.OwedVotes == nil {
-		return
+func (e *Engine) oweScheduledRefusal(outcome RaceOutcome, params any, step TimeoutStep) (pay func()) {
+	if e.deps.OwedVotes != nil {
+		e.deps.OwedVotes.Owe(OwedVote{
+			EscrowID: outcome.EscrowID, Nonce: step.Nonce, StartedAt: step.StartedAt,
+			RequestID: outcome.RequestID, Participant: step.Event.Participant, Model: outcome.Model, Params: params,
+		})
 	}
-	e.deps.OwedVotes.Owe(OwedVote{
-		EscrowID: outcome.EscrowID, Nonce: step.Nonce, StartedAt: step.StartedAt,
-		RequestID: outcome.RequestID, Participant: step.Event.Participant, Model: outcome.Model, Params: params,
-	})
+	return e.payRefusal(outcome.EscrowID, step.Nonce)
 }
 
 func (e *Engine) oweRefusals(outcome RaceOutcome, params any, poster TimeoutPoster, steps []TimeoutStep) {

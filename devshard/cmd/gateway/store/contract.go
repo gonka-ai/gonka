@@ -84,10 +84,11 @@ type RequestRows interface {
 	DeleteRequestsBeyond(ctx context.Context, keepRows int64) error
 }
 
-// OwedVoteRows is the persistence under OwedVotes.
+// OwedVoteRows is the persistence under OwedVotes; EraseDeletedOwedVotes leaves in the table's files only the votes the table still keeps. See README.md, "Owed refusal votes".
 type OwedVoteRows interface {
 	SaveOwedVote(ctx context.Context, vote OwedVote) error
 	DeleteOwedVote(ctx context.Context, escrowID string, nonce uint64) error
+	EraseDeletedOwedVotes(ctx context.Context) error
 	LoadOwedVotes(ctx context.Context) ([]OwedVote, error)
 }
 
