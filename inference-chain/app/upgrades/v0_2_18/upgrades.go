@@ -25,6 +25,7 @@ func CreateUpgradeHandler(
 	configurator module.Configurator,
 	logger upgradeLogger,
 	channelKeeper ChannelVersionKeeper,
+	ibcStore corestore.KVStoreService,
 	transferStore corestore.KVStoreService,
 	bank BalanceKeeper,
 	distr CommunityPoolFunder,
@@ -36,12 +37,15 @@ func CreateUpgradeHandler(
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 
 		// Any account could create IBC state on v0.2.17 that would stop the
-		// ibc-go v11 migrations in RunMigrations. None of these steps fails:
+		// ibc-go v11 migrations in RunMigrations. None of these steps fails on
+		// state that v0.2.17 could store:
+		//   - cancel unfinished channel upgrades, before another step writes the channel end in the v11 format, which has no upgrade sequence;
 		//   - unwrap ICS-29 fee versions, leave every other version as is;
-		//   - reset channels left mid-upgrade to OPEN;
 		//   - remove denom traces the transfer migration cannot convert.
+		if err := reopenUpgradingChannels(sdkCtx, channelKeeper, ibcStore, logger); err != nil {
+			return fromVM, err
+		}
 		unwrapICS29ChannelVersions(sdkCtx, channelKeeper, logger)
-		reopenUpgradingChannels(sdkCtx, channelKeeper, logger)
 		dropUnconvertibleDenomTraces(sdkCtx, transferStore, logger)
 
 		if err := sweepFeeIBCBalance(ctx, bank, distr, logger); err != nil {

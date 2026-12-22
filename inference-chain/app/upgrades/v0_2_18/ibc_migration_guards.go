@@ -15,47 +15,59 @@ import (
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	v10 "github.com/cosmos/ibc-go/v11/modules/core/04-channel/migrations/v10"
 	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
+	host "github.com/cosmos/ibc-go/v11/modules/core/24-host"
 
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// reopenUpgradingChannels sets every channel that is in the middle of a
-// channel upgrade back to OPEN before the ibc-go v11 channel migration runs.
-//
-// ibc-go v11 removed channel upgrades and the FLUSHING and FLUSHCOMPLETE
-// states. Its channel migration (migrations/v10) fails if any channel is in
-// one of them. On v0.2.17 anyone with a counterparty can move an OPEN channel
-// to FLUSHING: MsgChannelUpgradeTry needs no authority and runs the upgrade
-// init step itself. Governance cannot cancel an upgrade in FLUSHCOMPLETE
-// without an error receipt from the counterparty. So the handler repairs this
-// state instead of expecting it to be absent.
-//
-// During an upgrade the channel end keeps its pre-upgrade fields; v8 writes
-// the new ones only when the upgrade opens. Setting the state back to OPEN
-// restores the channel as a v8 cancel does. The per-channel upgrade records
-// stay in the store: v11 does not read them, and the v10 migration deletes
-// only the "channelUpgrades" key itself, not the keys under it.
-func reopenUpgradingChannels(ctx sdk.Context, keeper ChannelVersionKeeper, logger upgradeLogger) {
-	reopened := 0
+// cancelledUpgradeMessage is the message ibc-go v8 stores in the error receipt of a cancelled channel upgrade.
+const cancelledUpgradeMessage = "ABCI code: 28: restored channel to pre-upgrade state"
+
+// reopenUpgradingChannels cancels every unfinished channel upgrade. The ibc-go v11 channel migration fails on a FLUSHING or FLUSHCOMPLETE channel, and on v0.2.17 any counterparty could leave one with MsgChannelUpgradeTry, which needs no authority.
+// As an ibc-go v8 cancel does, it restores OPEN with the pre-upgrade fields, deletes the upgrade records and stores an error receipt with the upgrade sequence.
+// A v8 counterparty in FLUSHCOMPLETE can cancel its side only with a proof of a receipt that has the same sequence.
+func reopenUpgradingChannels(ctx sdk.Context, keeper ChannelVersionKeeper, ibcStoreService corestore.KVStoreService, logger upgradeLogger) error {
+	ibcStore := runtime.KVStoreAdapter(ibcStoreService.OpenKVStore(ctx))
+	cancelled := 0
 	for _, identified := range keeper.GetAllChannels(ctx) {
-		if !isUpgradeFlushState(identified.State) {
+		portID, channelID := identified.PortId, identified.ChannelId
+		// A proposed upgrade leaves the channel OPEN. A CLOSED channel can keep its proposal and must stay CLOSED.
+		hasProposal := identified.State == channeltypes.OPEN && ibcStore.Has(v10.ChannelUpgradeKey(portID, channelID))
+		if !hasProposal && !isUpgradeFlushState(identified.State) {
 			continue
 		}
-		keeper.SetChannel(ctx, identified.PortId, identified.ChannelId, channeltypes.NewChannel(
+
+		// The v11 channel type has no upgrade sequence, so it is read from the stored v8 channel end.
+		var legacyChannel v10.Channel
+		if err := legacyChannel.Unmarshal(ibcStore.Get(host.ChannelKey(portID, channelID))); err != nil {
+			return fmt.Errorf("decode channel %s/%s: %w", portID, channelID, err)
+		}
+		receipt := v10.ErrorReceipt{Sequence: legacyChannel.UpgradeSequence, Message: cancelledUpgradeMessage}
+		receiptBytes, err := receipt.Marshal()
+		if err != nil {
+			return fmt.Errorf("encode upgrade error receipt for channel %s/%s: %w", portID, channelID, err)
+		}
+
+		keeper.SetChannel(ctx, portID, channelID, channeltypes.NewChannel(
 			channeltypes.OPEN,
 			identified.Ordering,
 			identified.Counterparty,
 			identified.ConnectionHops,
 			identified.Version,
 		))
-		reopened++
-		logger.LogInfo("reset channel from in-flight upgrade to OPEN", types.Upgrades,
-			"port", identified.PortId,
-			"channel", identified.ChannelId,
+		ibcStore.Delete(v10.ChannelUpgradeKey(portID, channelID))
+		ibcStore.Delete(v10.ChannelCounterpartyUpgradeKey(portID, channelID))
+		ibcStore.Set(v10.ChannelUpgradeErrorKey(portID, channelID), receiptBytes)
+		cancelled++
+		logger.LogInfo("cancelled unfinished channel upgrade", types.Upgrades,
+			"port", portID,
+			"channel", channelID,
 			"previous_state", v10.State(identified.State).String(),
+			"upgrade_sequence", legacyChannel.UpgradeSequence,
 		)
 	}
-	logger.LogInfo("channel upgrade-state scan complete", types.Upgrades, "reopened", reopened)
+	logger.LogInfo("channel upgrade-state scan complete", types.Upgrades, "cancelled", cancelled)
+	return nil
 }
 
 // isUpgradeFlushState reports whether state is one of the in-flight channel

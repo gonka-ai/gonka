@@ -96,6 +96,7 @@ func unwrapICS29Version(version string) (string, bool) {
 		return "", false
 	}
 	appVersion, ok := takeJSONString(fields, "app_version", "appVersion")
+	// Only a wasm channel can have an empty app_version. No packet callback reads its version, and a channel close is proven only while both ends store the same one, so the wrapper stays.
 	if !ok || appVersion == "" || len(fields) > 0 {
 		return "", false
 	}

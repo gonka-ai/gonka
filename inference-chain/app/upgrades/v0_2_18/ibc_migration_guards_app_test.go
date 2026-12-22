@@ -17,6 +17,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/server"
 	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
@@ -48,7 +49,7 @@ const (
 	// mainnet ones.
 	icaVersion = `{"version":"ics27-1","controller_connection_id":"connection-localhost","host_connection_id":"connection-localhost","address":"gonka1interchainaccount","encoding":"proto3","tx_type":"sdk_multi_msg"}`
 
-	// Versions the current v0.2.18 handler aborts the upgrade on. An x/wasm
+	// Versions a contract or a counterparty can store. An x/wasm
 	// contract returns the first from its channel-open callback. A
 	// counterparty sends the second in the ACK of a fee channel: the v8 fee
 	// middleware accepts the camelCase field name and stores the version as
@@ -85,40 +86,46 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	ibcStore := ctx.KVStore(testApp.GetKey(ibcexported.StoreKey))
 	legacyTraces := prefix.NewStore(ctx.KVStore(testApp.GetKey(transfertypes.StoreKey)), transfertypes.DenomTraceKey)
 
-	setV8Channel := func(port, channel string, state v10.State, version string) {
+	setV8Channel := func(port, channel string, state v10.State, version string, upgradeSequence uint64) {
 		end := v10.Channel{
-			State:          state,
-			Ordering:       v10.UNORDERED,
-			Counterparty:   v10.Counterparty{PortId: port, ChannelId: "channel-0"},
-			ConnectionHops: []string{"connection-0"},
-			Version:        version,
+			State:           state,
+			Ordering:        v10.UNORDERED,
+			Counterparty:    v10.Counterparty{PortId: port, ChannelId: "channel-0"},
+			ConnectionHops:  []string{"connection-0"},
+			Version:         version,
+			UpgradeSequence: upgradeSequence,
 		}
 		if state == v10.INIT {
 			end.Counterparty.ChannelId = ""
 		}
-		if state == v10.FLUSHING || state == v10.FLUSHCOMPLETE {
+		if upgradeSequence != 0 {
 			// An upgrade in flight: the upgrade sequence on the channel end
 			// and the proposed upgrade, here a move to another connection.
-			end.UpgradeSequence = 1
+			// FLUSHCOMPLETE also has the upgrade of the counterparty.
 			upgrade := v10.Upgrade{Fields: v10.UpgradeFields{
 				Ordering:       v10.UNORDERED,
 				ConnectionHops: []string{"connection-1"},
 				Version:        version,
 			}}
 			ibcStore.Set(v10.ChannelUpgradeKey(port, channel), cdc.MustMarshal(&upgrade))
+			if state == v10.FLUSHCOMPLETE {
+				ibcStore.Set(v10.ChannelCounterpartyUpgradeKey(port, channel), cdc.MustMarshal(&upgrade))
+			}
 		}
 		ibcStore.Set(host.ChannelKey(port, channel), cdc.MustMarshal(&end))
 	}
 
 	// Channels shaped like the mainnet ones.
-	setV8Channel("transfer", "channel-0", v10.OPEN, "ics20-1")
-	setV8Channel("icacontroller-gonka1owner", "channel-6", v10.OPEN, feeWrappedICAVersion)
+	setV8Channel("transfer", "channel-0", v10.OPEN, "ics20-1", 0)
+	setV8Channel("icacontroller-gonka1owner", "channel-6", v10.OPEN, feeWrappedICAVersion, 0)
 	// Channels a counterparty or a contract can create.
-	setV8Channel("transfer", "channel-10", v10.FLUSHING, "ics20-1")
-	setV8Channel("icahost", "channel-11", v10.FLUSHCOMPLETE, feeWrappedICAVersion)
-	setV8Channel("transfer", "channel-12", v10.OPEN, camelAckVersion)
-	setV8Channel(wasmPort, "channel-13", v10.INIT, contractVersion)
-	setV8Channel(wasmPort, "channel-14", v10.OPEN, emptyAppVersion)
+	setV8Channel("transfer", "channel-10", v10.FLUSHING, "ics20-1", 1)
+	setV8Channel("icahost", "channel-11", v10.FLUSHCOMPLETE, feeWrappedICAVersion, 5)
+	setV8Channel("transfer", "channel-12", v10.OPEN, camelAckVersion, 0)
+	setV8Channel(wasmPort, "channel-13", v10.INIT, contractVersion, 0)
+	setV8Channel(wasmPort, "channel-14", v10.OPEN, emptyAppVersion, 0)
+	// A channel with an upgrade that governance only proposed.
+	setV8Channel("transfer", "channel-15", v10.OPEN, "ics20-1", 2)
 
 	// The mainnet traces, and the two kinds a counterparty can store through
 	// a transfer: received denominations "uatom/channel-1" (empty base) and
@@ -163,13 +170,16 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	// needed: with the other preparation steps applied in handler order,
 	// RunMigrations still fails the same way. With all three it passes.
 	channels := testApp.IBCKeeper.ChannelKeeper
+	ibcStoreService := runtime.NewKVStoreService(testApp.GetKey(ibcexported.StoreKey))
 	transferStore := runtime.NewKVStoreService(testApp.GetKey(transfertypes.StoreKey))
 	steps := []struct {
 		name string
 		run  func(sdk.Context)
 	}{
+		{"reopenUpgradingChannels", func(c sdk.Context) {
+			require.NoError(t, v0_2_18.ReopenUpgradingChannelsForTesting(c, channels, ibcStoreService))
+		}},
 		{"unwrapICS29ChannelVersions", func(c sdk.Context) { v0_2_18.UnwrapICS29ChannelVersionsForTesting(c, channels) }},
-		{"reopenUpgradingChannels", func(c sdk.Context) { v0_2_18.ReopenUpgradingChannelsForTesting(c, channels) }},
 		{"dropUnconvertibleDenomTraces", func(c sdk.Context) { v0_2_18.DropUnconvertibleDenomTracesForTesting(c, transferStore) }},
 	}
 	migrateWithout := func(skip string) error {
@@ -215,6 +225,7 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 		{"transfer", "channel-12", channeltypes.OPEN, "ics20-1"},
 		{wasmPort, "channel-13", channeltypes.INIT, contractVersion},
 		{wasmPort, "channel-14", channeltypes.OPEN, emptyAppVersion},
+		{"transfer", "channel-15", channeltypes.OPEN, "ics20-1"},
 	} {
 		got, found := channels.GetChannel(ctx, want.port, want.channel)
 		require.True(t, found, "%s/%s", want.port, want.channel)
@@ -228,6 +239,22 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	appVersion, found := channels.GetAppVersion(ctx, wasmPort, "channel-14")
 	require.True(t, found)
 	require.Equal(t, emptyAppVersion, appVersion)
+
+	// Each cancelled upgrade left the error receipt that ibc-go v8 stores, here
+	// as literal v8 keys and bytes: field 1 is the upgrade sequence, field 2 the
+	// message. A v8 counterparty needs them to prove the cancel. No other
+	// upgrade record is left.
+	upgradeRecords := map[string]string{}
+	records := storetypes.KVStorePrefixIterator(ibcStore, []byte("channelUpgrades/"))
+	for ; records.Valid(); records.Next() {
+		upgradeRecords[string(records.Key())] = string(records.Value())
+	}
+	require.NoError(t, records.Close())
+	require.Equal(t, map[string]string{
+		"channelUpgrades/upgradeError/ports/transfer/channels/channel-10": "\x08\x01\x12\x34ABCI code: 28: restored channel to pre-upgrade state",
+		"channelUpgrades/upgradeError/ports/icahost/channels/channel-11":  "\x08\x05\x12\x34ABCI code: 28: restored channel to pre-upgrade state",
+		"channelUpgrades/upgradeError/ports/transfer/channels/channel-15": "\x08\x02\x12\x34ABCI code: 28: restored channel to pre-upgrade state",
+	}, upgradeRecords)
 
 	// Every mainnet trace was migrated and keeps its IBC denom. No legacy
 	// trace is left.

@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- F14: channels left mid-upgrade ---
+// --- channels left mid-upgrade ---
 
 func TestIsUpgradeFlushState(t *testing.T) {
 	require.True(t, isUpgradeFlushState(channeltypes.State(v10.FLUSHING)))
@@ -35,27 +35,74 @@ func TestIsUpgradeFlushState(t *testing.T) {
 	require.False(t, isUpgradeFlushState(channeltypes.CLOSED))
 }
 
+// Test flow:
+//  1. Store v8 channel ends, each with its own state and upgrade sequence, and the upgrade records of those with a proposal.
+//  2. Run reopenUpgradingChannels once over all of them.
+//  3. For each unfinished upgrade, check that the channel is OPEN with its other fields unchanged, the upgrade records are gone and the receipt has the upgrade sequence of that channel.
+//  4. Check that the OPEN channel without a proposal and the CLOSED channel are stored as before and have no receipt.
 func TestReopenUpgradingChannels(t *testing.T) {
-	flushing := channelEnd("transfer", "channel-7", "ics20-1")
-	flushing.State = channeltypes.State(v10.FLUSHING)
-	flushComplete := channelEnd("transfer", "channel-8", "ics20-1")
-	flushComplete.State = channeltypes.State(v10.FLUSHCOMPLETE)
+	ibcKey := storetypes.NewKVStoreKey(ibcexported.StoreKey)
+	ctx := testutil.DefaultContextWithKeys(
+		map[string]*storetypes.KVStoreKey{ibcexported.StoreKey: ibcKey},
+		nil, nil,
+	)
+	ibcStore := ctx.KVStore(ibcKey)
+	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
+	channelBytes := func(state v10.State, upgradeSequence uint64) []byte {
+		return cdc.MustMarshal(&v10.Channel{
+			State:           state,
+			Ordering:        v10.UNORDERED,
+			Counterparty:    v10.Counterparty{PortId: "transfer", ChannelId: "channel-0"},
+			ConnectionHops:  []string{"connection-0"},
+			Version:         "ics20-1",
+			UpgradeSequence: upgradeSequence,
+		})
+	}
+	testCases := []struct {
+		name            string
+		channelID       string
+		state           v10.State
+		upgradeSequence uint64
+		hasProposal     bool
+		isCancelled     bool
+	}{
+		{"open after a finished upgrade", "channel-1", v10.OPEN, 3, false, false},
+		{"open with a proposed upgrade", "channel-2", v10.OPEN, 4, true, true},
+		{"flushing", "channel-3", v10.FLUSHING, 1, true, true},
+		{"flush complete", "channel-4", v10.FLUSHCOMPLETE, 7, true, true},
+		{"closed with a proposal left over", "channel-5", v10.CLOSED, 5, true, false},
+	}
+	for _, testCase := range testCases {
+		ibcStore.Set(host.ChannelKey("transfer", testCase.channelID), channelBytes(testCase.state, testCase.upgradeSequence))
+		if testCase.hasProposal {
+			ibcStore.Set(v10.ChannelUpgradeKey("transfer", testCase.channelID), []byte("proposed upgrade"))
+			ibcStore.Set(v10.ChannelCounterpartyUpgradeKey("transfer", testCase.channelID), []byte("counterparty upgrade"))
+		}
+	}
 
-	keeper := &fakeChannelKeeper{channels: []channeltypes.IdentifiedChannel{
-		channelEnd("transfer", "channel-0", "ics20-1"), // OPEN, untouched
-		flushing,
-		flushComplete,
-	}}
+	require.NoError(t, reopenUpgradingChannels(
+		ctx, rawChannelKeeper{store: ibcStore, cdc: cdc}, runtime.NewKVStoreService(ibcKey), discardLogger{},
+	))
 
-	reopenUpgradingChannels(sdk.Context{}, keeper, discardLogger{})
-
-	_, openTouched := keeper.saved["transfer/channel-0"]
-	require.False(t, openTouched)
-	require.Equal(t, channeltypes.OPEN, keeper.saved["transfer/channel-7"].State)
-	require.Equal(t, channeltypes.OPEN, keeper.saved["transfer/channel-8"].State)
-	// The rest of the channel end is preserved.
-	require.Equal(t, "ics20-1", keeper.saved["transfer/channel-7"].Version)
-	require.Equal(t, []string{"connection-localhost"}, keeper.saved["transfer/channel-7"].ConnectionHops)
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			storedChannel := ibcStore.Get(host.ChannelKey("transfer", testCase.channelID))
+			storedReceipt := ibcStore.Get(v10.ChannelUpgradeErrorKey("transfer", testCase.channelID))
+			keepsProposal := testCase.hasProposal && !testCase.isCancelled
+			require.Equal(t, keepsProposal, ibcStore.Has(v10.ChannelUpgradeKey("transfer", testCase.channelID)))
+			require.Equal(t, keepsProposal, ibcStore.Has(v10.ChannelCounterpartyUpgradeKey("transfer", testCase.channelID)))
+			if !testCase.isCancelled {
+				require.Equal(t, channelBytes(testCase.state, testCase.upgradeSequence), storedChannel)
+				require.Nil(t, storedReceipt)
+				return
+			}
+			require.Equal(t, channelBytes(v10.OPEN, 0), storedChannel)
+			require.Equal(t, cdc.MustMarshal(&v10.ErrorReceipt{
+				Sequence: testCase.upgradeSequence,
+				Message:  cancelledUpgradeMessage,
+			}), storedReceipt)
+		})
+	}
 }
 
 // TestChannelMigrationHaltsOnFlushingAndGuardFixesIt runs the real ibc-go v11
@@ -87,7 +134,7 @@ func TestChannelMigrationHaltsOnFlushingAndGuardFixesIt(t *testing.T) {
 	require.ErrorContains(t, err, "FLUSHING or FLUSHCOMPLETE")
 
 	// Run the guard exactly as the upgrade handler does, over the same store.
-	reopenUpgradingChannels(ctx, rawChannelKeeper{store: rawStore, cdc: cdc}, discardLogger{})
+	require.NoError(t, reopenUpgradingChannels(ctx, rawChannelKeeper{store: rawStore, cdc: cdc}, svc, discardLogger{}))
 
 	// The migration now completes and yields an OPEN channel.
 	recorder := &recordingChannelKeeper{}
@@ -96,7 +143,7 @@ func TestChannelMigrationHaltsOnFlushingAndGuardFixesIt(t *testing.T) {
 	require.Equal(t, "ics20-1", recorder.saved["transfer/channel-7"].Version)
 }
 
-// --- F15: legacy denom traces ---
+// --- legacy denom traces ---
 
 // Traces a counterparty can store on v0.2.17 that the v11 transfer
 // migration panics on.
@@ -143,6 +190,10 @@ func TestCheckDenomTraceConverts(t *testing.T) {
 	require.NoError(t, checkDenomTraceConverts("transfer/channel-0/transfer/channel-3", "uatom"))
 	require.NoError(t, checkDenomTraceConverts("transfer/channel-0", "gamm/pool/1"))
 	require.NoError(t, checkDenomTraceConverts("", "ngonka"))
+
+	// The migration also panics when a trace converts to another IBC denom.
+	// v8 parses this hop itself and does not store such a trace.
+	require.ErrorContains(t, checkDenomTraceConverts("", "customport/channel-0/uatom"), "IBC denom would change")
 
 	// For the crafted traces the migration's own predicate fails, and the
 	// guard reports them.
@@ -195,11 +246,11 @@ func TestDropUnconvertibleDenomTraces(t *testing.T) {
 
 // --- helpers ---
 
-// emptyTransferStore returns a transfer store service backed by its own empty
-// in-memory store, whatever context the handler runs with.
-func emptyTransferStore() corestore.KVStoreService {
-	key := storetypes.NewKVStoreKey(transfertypes.StoreKey)
-	ctx := testutil.DefaultContextWithKeys(map[string]*storetypes.KVStoreKey{transfertypes.StoreKey: key}, nil, nil)
+// emptyStoreService returns a store service backed by its own empty in-memory
+// store, whatever context the handler runs with.
+func emptyStoreService(storeKey string) corestore.KVStoreService {
+	key := storetypes.NewKVStoreKey(storeKey)
+	ctx := testutil.DefaultContextWithKeys(map[string]*storetypes.KVStoreKey{storeKey: key}, nil, nil)
 	return fixedContextStoreService{ctx: ctx, service: runtime.NewKVStoreService(key)}
 }
 

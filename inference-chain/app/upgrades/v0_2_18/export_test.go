@@ -9,12 +9,12 @@ import (
 // The handler's IBC preparation steps, exposed so that the app test in package
 // v0_2_18_test can run them one at a time.
 
-func UnwrapICS29ChannelVersionsForTesting(ctx sdk.Context, keeper ChannelVersionKeeper) {
-	unwrapICS29ChannelVersions(ctx, keeper, discardLogger{})
+func ReopenUpgradingChannelsForTesting(ctx sdk.Context, keeper ChannelVersionKeeper, ibcStore corestore.KVStoreService) error {
+	return reopenUpgradingChannels(ctx, keeper, ibcStore, discardLogger{})
 }
 
-func ReopenUpgradingChannelsForTesting(ctx sdk.Context, keeper ChannelVersionKeeper) {
-	reopenUpgradingChannels(ctx, keeper, discardLogger{})
+func UnwrapICS29ChannelVersionsForTesting(ctx sdk.Context, keeper ChannelVersionKeeper) {
+	unwrapICS29ChannelVersions(ctx, keeper, discardLogger{})
 }
 
 func DropUnconvertibleDenomTracesForTesting(ctx sdk.Context, transferStore corestore.KVStoreService) {
