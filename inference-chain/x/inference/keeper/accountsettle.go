@@ -177,7 +177,10 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	}
 
 	// Close funding even if settlement fails and the chain advances.
-	workErr := k.WorkOpenEpoch.Remove(ctx)
+	closeErr := k.WorkOpenEpoch.Remove(ctx)
+	if closeErr != nil {
+		k.LogError("Failed to close work funding", types.Settle, "epoch", currentEpochIndex, "error", closeErr)
+	}
 
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
@@ -240,11 +243,13 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 
 	// Commit payouts and balance resets together.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
-	if workErr == nil {
-		workErr = k.applyAdditionalWorkCoins(cacheCtx, currentEpochIndex, allParticipants, amounts, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
-	}
-	if workErr != nil {
-		k.LogError("Skipping additional work coins", types.Settle, "epoch", currentEpochIndex, "error", workErr)
+	if closeErr == nil {
+		if err := k.applyAdditionalWorkCoins(
+			cacheCtx, currentEpochIndex, allParticipants, amounts,
+			params.TokenomicsParams.GetWorkCoinsBurnRateBps(),
+		); err != nil {
+			k.LogError("Failed to distribute additional work coins", types.Settle, "epoch", currentEpochIndex, "error", err)
+		}
 	}
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
