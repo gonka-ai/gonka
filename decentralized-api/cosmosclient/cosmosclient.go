@@ -19,7 +19,6 @@ import (
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	sdkclient "github.com/cosmos/cosmos-sdk/client"
 
-	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -29,6 +28,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/golang/protobuf/proto"
 	"github.com/ignite/cli/v28/ignite/pkg/cosmosclient"
 	inferenceapi "github.com/productscience/inference/api/inference/inference"
@@ -54,7 +54,7 @@ func NewInferenceCosmosClientWithRetry(
 	config *apiconfig.ConfigManager) (*InferenceCosmosClient, error) {
 	var client *InferenceCosmosClient
 	var err error
-	logging.Info("Connecting to cosmos sdk node", inferencetypes.System, "config", config, "height", config.GetHeight())
+	logging.Info("Connecting to cosmos sdk node", inferencetypes.System, "height", config.GetHeight())
 	for i := 0; i < maxRetries; i++ {
 		client, err = NewInferenceCosmosClient(ctx, addressPrefix, config)
 		if err == nil {

@@ -91,7 +91,7 @@ func (rsm *RandomSeedManagerImpl) RequestMoney(epochIndex uint64) {
 		return
 	}
 
-	logging.Info("IsSetNewValidatorsStage: sending ClaimRewards transaction", types.Claims, "seed", seed)
+	logging.Info("IsSetNewValidatorsStage: sending ClaimRewards transaction", types.Claims, "epochIndex", seed.EpochIndex)
 	err := rsm.transactionRecorder.ClaimRewards(&inference.MsgClaimRewards{
 		Seed:       seed.Seed,
 		EpochIndex: seed.EpochIndex,

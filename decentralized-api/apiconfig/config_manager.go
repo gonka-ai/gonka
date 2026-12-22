@@ -551,7 +551,9 @@ func (cm *ConfigManager) SetUpcomingSeed(seed SeedInfo) error {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
 	cm.currentConfig.UpcomingSeed = seed
-	logging.Info("Setting upcoming seed", types.Config, "seed", seed)
+	sanitizedSeed := seed
+	sanitizedSeed.Seed = 0
+	logging.Info("Setting upcoming seed", types.Config, "sanitizedSeed", sanitizedSeed)
 	return nil
 }
 
@@ -961,19 +963,19 @@ func (cm *ConfigManager) HydrateFromDB(_ context.Context) error {
 			cm.currentConfig.CurrentSeed = s
 			sanitizedS := s
 			sanitizedS.Seed = 0
-			logging.Info("Reading active seed from DB", types.Config, "sanitizedSeed", s)
+			logging.Info("Reading active seed from DB", types.Config, "sanitizedSeed", sanitizedS)
 		}
 		if s, ok, err := GetActiveSeed(ctx, db, "previous"); err == nil && ok {
 			cm.currentConfig.PreviousSeed = s
 			sanitizedS := s
 			sanitizedS.Seed = 0
-			logging.Info("Reading previous seed from DB", types.Config, "sanitizedSeed", s)
+			logging.Info("Reading previous seed from DB", types.Config, "sanitizedSeed", sanitizedS)
 		}
 		if s, ok, err := GetActiveSeed(ctx, db, "upcoming"); err == nil && ok {
 			cm.currentConfig.UpcomingSeed = s
 			sanitizedS := s
 			sanitizedS.Seed = 0
-			logging.Info("Reading upcoming seed from DB", types.Config, "sanitizedSeed", s)
+			logging.Info("Reading upcoming seed from DB", types.Config, "sanitizedSeed", sanitizedS)
 		}
 		if v, ok, err := KVGetInt64(ctx, db, kvKeyCurrentHeight); err == nil && ok {
 			logging.Info("Reading current height from DB", types.Config, "height", v)
@@ -1015,7 +1017,7 @@ func (cm *ConfigManager) HydrateFromDB(_ context.Context) error {
 		if ok, err := KVGetJSON(ctx, db, kvKeyMLNodeKeyConfig, &mk); err == nil && ok {
 			cm.currentConfig.MLNodeKeyConfig = mk
 			sanitizedMk := mk
-			mk.WorkerPrivateKey = ""
+			sanitizedMk.WorkerPrivateKey = ""
 			logging.Info("Reading MLNodeKeyConfig from DB", types.Config, "sanitizedConfig", sanitizedMk)
 		}
 	}
