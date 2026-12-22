@@ -79,6 +79,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
 - `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.
+- `gateway_chat_frames_test.go` checks the winning attempt's frame grouping and signed token counts for streaming and buffered completions. It covers the default schedule (5/61), a recovered escrow (2/11), zero sampling and the signing switch. A standalone `{"events":[...]}` response fixture sends each SSE line through the E2E host’s executor response processor.
 - `gateway_*_test.go`: gateway scenarios grouped by subject.
 - `testutil/`: HTTP clients, request helpers, assertions, and env defaults.
 

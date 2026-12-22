@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -26,6 +27,15 @@ func stubInferenceEngineFromEnv() (devshardpkg.InferenceEngine, error) {
 	}
 	if stubResponseBody != "" {
 		body := []byte(stubResponseBody)
+		// Only the single-key {"events":[...]} envelope is a recorded stream.
+		// Serve and hash each SSE event through the executor's processor.
+		var stream map[string][]string
+		if json.Unmarshal(body, &stream) == nil && len(stream) == 1 && len(stream["events"]) > 0 {
+			return processedStreamEngine{
+				events:                      stream["events"],
+				logprobsOptimizationEnabled: logprobsOptimizationEnabled(),
+			}, nil
+		}
 		responseHash := sha256.Sum256(body)
 		servedHash, err := stub.HashServedView(body)
 		if err != nil {
@@ -44,6 +54,7 @@ func stubInferenceEngineFromEnv() (devshardpkg.InferenceEngine, error) {
 }
 
 type processedStreamEngine struct {
+	events                      []string
 	terminalErrorMessage        string
 	logprobsOptimizationEnabled bool
 	tamperedStream              bool
@@ -58,7 +69,11 @@ func (e processedStreamEngine) Execute(_ context.Context, req devshardpkg.Execut
 		fmt.Sprintf("devshard-%s-%d", req.EscrowID, req.InferenceID), modified.AsksForLogprobs)
 	processor.SetLogprobsOptimization(req.LogprobsOptimizationOverride, e.logprobsOptimizationEnabled)
 
-	for _, event := range processedStreamEvents(e.terminalErrorMessage) {
+	events := e.events
+	if len(events) == 0 {
+		events = processedStreamEvents(e.terminalErrorMessage)
+	}
+	for _, event := range events {
 		forwarded, err := processor.ProcessStreamedResponse(event)
 		if err != nil {
 			return nil, fmt.Errorf("process stub event: %w", err)
