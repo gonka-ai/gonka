@@ -1,0 +1,262 @@
+package inference
+
+import (
+	"context"
+	"testing"
+
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/stretchr/testify/require"
+
+	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/x/inference/types"
+)
+
+type confirmationRound struct {
+	submittedWeights  map[string]int64
+	isValidated       bool
+	preservedMembers  []string
+	challengedMembers []string
+	raisedAlpha       float64
+}
+
+// Test flow:
+//  1. Epoch 1 has a veteran (weight 100, all model-a voting power) and a delegator (weight 49), each with one node.
+//  2. Run the confirmation PoC rounds of the case. A void round must leave members, weights and ratios as they were.
+//  3. Run the next PoC: voting powers come from the live group, a newcomer submits nonces and the veteran votes them valid.
+//  4. Form epoch 2. It must succeed and seat the newcomer.
+//  5. Check which rounds were void, why, and which members were still active after them.
+func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
+	const veteran, delegator = testutil.Validator, testutil.Validator2
+	const veteranWeight, delegatorWeight, newcomerWeight = int64(100), int64(49), int64(100)
+	fullWeights := map[string]int64{veteran: veteranWeight, delegator: delegatorWeight}
+	veteranPasses := confirmationRound{submittedWeights: map[string]int64{veteran: veteranWeight}, isValidated: true}
+	delegatorPasses := confirmationRound{submittedWeights: map[string]int64{delegator: delegatorWeight}, isValidated: true}
+	lowWeights := map[string]int64{veteran: veteranWeight / 10, delegator: delegatorWeight / 10}
+	reducedWeights := map[string]int64{veteran: veteranWeight * 6 / 10, delegator: delegatorWeight * 6 / 10}
+
+	for _, testCase := range []struct {
+		name              string
+		rounds            []confirmationRound
+		wantVoidReasons   []string
+		wantActiveMembers []string
+	}{
+		{
+			name:              "one member fails",
+			rounds:            []confirmationRound{veteranPasses},
+			wantVoidReasons:   []string{confirmationNotVoid},
+			wantActiveMembers: []string{veteran},
+		},
+		{
+			name:              "every member is preserved",
+			rounds:            []confirmationRound{{preservedMembers: []string{veteran, delegator}}},
+			wantVoidReasons:   []string{confirmationNotVoid},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "nobody submits nonces",
+			rounds:            []confirmationRound{{}},
+			wantVoidReasons:   []string{confirmationVoidNoAcceptedWeight},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "nobody validates",
+			rounds:            []confirmationRound{{submittedWeights: fullWeights}},
+			wantVoidReasons:   []string{confirmationVoidNoAcceptedWeight},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "each member is preserved in one of two empty rounds",
+			rounds:            []confirmationRound{{preservedMembers: []string{veteran}}, {preservedMembers: []string{delegator}}},
+			wantVoidReasons:   []string{confirmationVoidNoAcceptedWeight, confirmationVoidNoAcceptedWeight},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "every member falls below alpha",
+			rounds:            []confirmationRound{{submittedWeights: lowWeights, isValidated: true}},
+			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name: "every member repeats a reading that a raised alpha no longer accepts",
+			rounds: []confirmationRound{
+				{submittedWeights: reducedWeights, isValidated: true},
+				{submittedWeights: reducedWeights, isValidated: true, raisedAlpha: 0.9},
+			},
+			wantVoidReasons:   []string{confirmationNotVoid, confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "every member falls below alpha except a challenged one",
+			rounds:            []confirmationRound{{submittedWeights: lowWeights, isValidated: true, challengedMembers: []string{delegator}}},
+			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "the last member fails while a removed member passes",
+			rounds:            []confirmationRound{veteranPasses, delegatorPasses},
+			wantVoidReasons:   []string{confirmationNotVoid, confirmationVoidNoAcceptedWeight},
+			wantActiveMembers: []string{veteran},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+			fixture.enableConfirmationPoC(t, fullWeights)
+
+			voidReasons := []string{}
+			for sequence, round := range testCase.rounds {
+				before := fixture.confirmationState(t)
+				voidReason := fixture.runConfirmationRound(t, uint64(sequence), round)
+				if voidReason != confirmationNotVoid {
+					require.Equal(t, before, fixture.confirmationState(t))
+				}
+				voidReasons = append(voidReasons, voidReason)
+			}
+			activeMembers := []string{}
+			for _, participant := range fixture.confirmationState(t).participants {
+				if participant.Status == types.ParticipantStatus_ACTIVE {
+					activeMembers = append(activeMembers, participant.Index)
+				}
+			}
+
+			fixture.addFreshPoC(t, newcomerWeight)
+			pocStart := fixture.upcomingEpoch.PocStartBlockHeight
+			require.NoError(t, fixture.keeper.DeletePoCValidationSnapshot(fixture.ctx, pocStart))
+			fixture.module.captureValidationSnapshot(fixture.ctx, pocStart, pocStart, "regular PoC")
+			require.NoError(t, fixture.module.onEndOfPoCValidationStage(fixture.ctx, 250, 1_000))
+			formed, found := fixture.keeper.GetActiveParticipants(fixture.ctx, fixture.upcomingEpoch.Index)
+			require.True(t, found)
+			require.Len(t, formed.Participants, 1)
+			require.Equal(t, fixture.newcomer, formed.Participants[0].Index)
+
+			require.Equal(t, testCase.wantVoidReasons, voidReasons)
+			require.Equal(t, testCase.wantActiveMembers, activeMembers)
+		})
+	}
+}
+
+func (f *formationRecoveryFixture) enableConfirmationPoC(t *testing.T, weights map[string]int64) {
+	t.Helper()
+	f.setAlphaThreshold(t, 0.5)
+	require.NoError(t, f.keeper.PrecomputeSPRTValues(f.ctx))
+	f.keeper.BankKeeper = noopBookkeepingBankKeeper{}
+	f.module.keeper.BankKeeper = noopBookkeepingBankKeeper{}
+
+	active := types.ActiveParticipants{EpochId: f.currentEpoch.Index, CapWeightApplied: true}
+	for _, address := range []string{f.veteran, f.delegator} {
+		active.Participants = append(active.Participants, &types.ActiveParticipant{
+			Index:     address,
+			Weight:    weights[address],
+			CapWeight: weights[address],
+			Models:    []string{f.modelID},
+			MlNodes:   []*types.ModelMLNodes{{MlNodes: []*types.MLNodeInfo{{NodeId: confirmationNodeID(address), PocWeight: weights[address]}}}},
+		})
+	}
+	require.NoError(t, f.keeper.SetActiveParticipants(f.ctx, active))
+}
+
+func (f *formationRecoveryFixture) setAlphaThreshold(t *testing.T, alpha float64) {
+	t.Helper()
+	params, err := f.keeper.GetParams(f.ctx)
+	require.NoError(t, err)
+	params.ConfirmationPocParams.AlphaThreshold = types.DecimalFromFloat(alpha)
+	require.NoError(t, f.keeper.SetParams(f.ctx, params))
+}
+
+func (f *formationRecoveryFixture) runConfirmationRound(t *testing.T, sequence uint64, round confirmationRound) string {
+	t.Helper()
+	triggerHeight := f.currentEpoch.PocStartBlockHeight + 50 + int64(sequence)
+	eventContext := f.ctx.WithBlockHeight(triggerHeight).WithEventManager(sdk.NewEventManager())
+	if round.raisedAlpha > 0 {
+		f.setAlphaThreshold(t, round.raisedAlpha)
+	}
+	for _, address := range round.challengedMembers {
+		require.NoError(t, f.keeper.SetPoCChallenge(eventContext, types.PoCChallenge{EpochIndex: f.currentEpoch.Index, Target: address}))
+	}
+	preservedNodes := &types.ModelPreservedNodes{ModelId: f.modelID}
+	for _, address := range round.preservedMembers {
+		preservedNodes.Participants = append(preservedNodes.Participants, &types.ParticipantPreservedNodes{
+			ParticipantId: address,
+			NodeIds:       []string{confirmationNodeID(address)},
+		})
+	}
+	require.NoError(t, f.keeper.SetPreservedNodesSnapshot(eventContext, types.PreservedNodesSnapshot{
+		EpisodeAnchorHeight: triggerHeight,
+		ModelPreservedNodes: []*types.ModelPreservedNodes{preservedNodes},
+	}))
+	f.module.captureConfirmationValidationSnapshot(eventContext, triggerHeight, triggerHeight)
+	for address, weight := range round.submittedWeights {
+		require.NoError(t, f.keeper.SetPoCV2StoreCommit(eventContext, types.PoCV2StoreCommit{
+			ParticipantAddress:       address,
+			PocStageStartBlockHeight: triggerHeight,
+			Count:                    uint32(weight),
+			ModelId:                  f.modelID,
+		}))
+		require.NoError(t, f.keeper.SetMLNodeWeightDistribution(eventContext, types.MLNodeWeightDistribution{
+			ParticipantAddress:       address,
+			PocStageStartBlockHeight: triggerHeight,
+			ModelId:                  f.modelID,
+			Weights:                  []*types.MLNodeWeight{{NodeId: confirmationNodeID(address), Weight: uint32(weight)}},
+		}))
+		if round.isValidated {
+			require.NoError(t, f.keeper.SetPocValidationV2(eventContext, types.PoCValidationV2{
+				ParticipantAddress:          address,
+				ValidatorParticipantAddress: f.veteran,
+				PocStageStartBlockHeight:    triggerHeight,
+				ValidatedWeight:             weight,
+				ModelId:                     f.modelID,
+			}))
+		}
+	}
+
+	require.NoError(t, f.module.updateConfirmationWeights(eventContext, &types.ConfirmationPoCEvent{
+		EpochIndex:    f.currentEpoch.Index,
+		EventSequence: sequence,
+		TriggerHeight: triggerHeight,
+		Phase:         types.ConfirmationPoCPhase_CONFIRMATION_POC_COMPLETED,
+	}))
+
+	for _, event := range eventContext.EventManager().Events() {
+		if event.Type == confirmationVoidedEventType {
+			reason, found := event.GetAttribute(confirmationVoidedReasonAttribute)
+			require.True(t, found)
+			return reason.Value
+		}
+	}
+	return confirmationNotVoid
+}
+
+type confirmationState struct {
+	rootGroup    types.EpochGroupData
+	liveMembers  map[string]bool
+	participants []types.Participant
+}
+
+func (f *formationRecoveryFixture) confirmationState(t *testing.T) confirmationState {
+	t.Helper()
+	rootGroup, liveMembers, err := f.keeper.GetRootGroupDataWithLiveMembers(f.ctx)
+	require.NoError(t, err)
+	return confirmationState{
+		rootGroup:    rootGroup,
+		liveMembers:  liveMembers,
+		participants: f.keeper.GetParticipants(f.ctx, []string{f.veteran, f.delegator}),
+	}
+}
+
+func confirmationNodeID(address string) string {
+	return address + "-confirmation-node"
+}
+
+type noopBookkeepingBankKeeper struct {
+	types.BookkeepingBankKeeper
+}
+
+func (noopBookkeepingBankKeeper) MintCoins(context.Context, string, sdk.Coins, string) error {
+	return nil
+}
+
+func (noopBookkeepingBankKeeper) SendCoinsFromModuleToModule(context.Context, string, string, sdk.Coins, string) error {
+	return nil
+}
+
+func (noopBookkeepingBankKeeper) LogSubAccountTransaction(context.Context, string, string, string, sdk.Coin, string) {
+}
