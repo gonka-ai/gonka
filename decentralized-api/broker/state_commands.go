@@ -322,6 +322,7 @@ func NewSetNodesActualStatusCommand(statusUpdates []StatusUpdate) SetNodesActual
 	}
 }
 
+// StatusUpdate is the outcome of a status query; with KeepStatusTimestamp only InferenceHealth is recorded, so the next status scan is not postponed.
 type StatusUpdate struct {
 	NodeId                 string
 	RegistrationSeq        uint64
@@ -330,6 +331,8 @@ type StatusUpdate struct {
 	Timestamp              time.Time
 	MlNodeVersion          string
 	PoCValidationInference bool
+	InferenceHealth        inferenceHealthStreak
+	KeepStatusTimestamp    bool
 }
 
 func (c SetNodesActualStatusCommand) GetResponseChannelCapacity() int {
@@ -369,6 +372,11 @@ func (c SetNodesActualStatusCommand) Execute(b *Broker) {
 
 		if node.State.StatusTimestamp.After(update.Timestamp) {
 			logging.Info("Skipping status update: older than current", types.Nodes, "node_id", nodeId)
+			continue
+		}
+
+		node.State.inferenceHealth = update.InferenceHealth
+		if update.KeepStatusTimestamp {
 			continue
 		}
 

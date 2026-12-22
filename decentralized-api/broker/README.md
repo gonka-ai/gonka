@@ -20,6 +20,12 @@ The architecture is designed around the following key principles:
 
 ---
 
+### Inference health checks
+
+`nodeStatusQueryWorker` checks `/health` of every node that reports `INFERENCE` and is not running PoC inside it, with a timeout of `inferenceHealthRequestTimeout`. A node the broker already holds in `INFERENCE` is marked `FAILED` only after `inferenceHealthFailureLimit` failed checks in a row; a failure that follows the previous counted one by less than `inferenceHealthFailureSpacing` is not counted. A passing check or a finished reconciliation ends the run. Until the limit is reached the node keeps receiving requests. A node the broker does not yet hold in `INFERENCE` is marked `FAILED` on the first failed check. The log line `queryNodeStatus. Node inference health check failed` carries `consecutiveFailures` and `failureLimit`.
+
+---
+
 ### TODOs:
 
 - [ ] ...
