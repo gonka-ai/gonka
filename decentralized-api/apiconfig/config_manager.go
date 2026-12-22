@@ -47,20 +47,26 @@ type WriteCloserProvider interface {
 	GetWriter() WriteCloser
 }
 
+// configLoadStepTimeout is the context deadline of each single database step of the config load, so a slow step leaves the next one its full time.
+const configLoadStepTimeout = time.Minute
+
+func runConfigLoadStep(step func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), configLoadStepTimeout)
+	defer cancel()
+	return step(ctx)
+}
+
 func LoadDefaultConfigManager() (*ConfigManager, error) {
 	return LoadConfigManagerWithPaths(getConfigPath(), getSqlitePath(), os.Getenv("NODE_CONFIG_PATH"))
 }
 
 // LoadConfigManagerWithPaths allows tests to supply explicit paths.
 func LoadConfigManagerWithPaths(configPath, sqlitePath, nodeConfigPath string) (*ConfigManager, error) {
-	defaultDbCfg := SqliteConfig{
-		Path: sqlitePath,
-	}
+	return loadConfigManager(NewSQLiteDb(SqliteConfig{Path: sqlitePath}), configPath, sqlitePath, nodeConfigPath)
+}
 
-	db := NewSQLiteDb(defaultDbCfg)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := db.BootstrapLocal(ctx); err != nil {
+func loadConfigManager(db SqlDatabase, configPath, sqlitePath, nodeConfigPath string) (*ConfigManager, error) {
+	if err := runConfigLoadStep(db.BootstrapLocal); err != nil {
 		log.Printf("Error bootstrapping local SQLite DB: %+v", err)
 		return nil, err
 	}
@@ -79,7 +85,11 @@ func LoadConfigManagerWithPaths(configPath, sqlitePath, nodeConfigPath string) (
 		return nil, err
 	}
 
-	migrated, err := manager.migrateDynamicDataToDb(ctx)
+	var migrated bool
+	err = runConfigLoadStep(func(ctx context.Context) (err error) {
+		migrated, err = manager.migrateDynamicDataToDb(ctx)
+		return err
+	})
 	if err != nil {
 		log.Printf("Error migrating dynamic data to DB: %+v", err)
 		return nil, err
@@ -94,12 +104,14 @@ func LoadConfigManagerWithPaths(configPath, sqlitePath, nodeConfigPath string) (
 	}
 
 	// Hydrate in-memory dynamic state from DB once
-	if err := manager.HydrateFromDB(context.Background()); err != nil {
+	if err := runConfigLoadStep(manager.HydrateFromDB); err != nil {
 		log.Printf("Error hydrating dynamic data from DB: %+v", err)
 		return nil, err
 	}
 	// Load node config JSON into in-memory struct if it's the very first run
-	if err := manager.LoadNodeConfig(ctx, nodeConfigPath); err != nil {
+	if err := runConfigLoadStep(func(ctx context.Context) error {
+		return manager.LoadNodeConfig(ctx, nodeConfigPath)
+	}); err != nil {
 		log.Fatalf("error loading node config: %v", err)
 	}
 
@@ -758,7 +770,10 @@ func (cm *ConfigManager) LoadNodeConfig(ctx context.Context, nodeConfigPathOverr
 
 	// If already merged, skip
 	var merged bool
-	if ok, err := KVGetJSON(ctx, cm.sqlDb.GetDb(), kvKeyNodeConfigMerged, &merged); err == nil && ok && merged {
+	if _, err := KVGetJSON(ctx, cm.sqlDb.GetDb(), kvKeyNodeConfigMerged, &merged); err != nil {
+		return err
+	}
+	if merged {
 		logging.Info("Node config already merged. Skipping", types.Config)
 		return nil
 	}
@@ -947,9 +962,7 @@ func (cm *ConfigManager) migrateDynamicDataToDb(ctx context.Context) (bool, erro
 }
 
 // HydrateFromDB loads dynamic fields from DB into memory ONCE during startup.
-func (cm *ConfigManager) HydrateFromDB(_ context.Context) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+func (cm *ConfigManager) HydrateFromDB(ctx context.Context) error {
 	_ = cm.ensureDbReady(ctx)
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
@@ -1023,7 +1036,8 @@ func (cm *ConfigManager) HydrateFromDB(_ context.Context) error {
 			logging.Info("Reading MLNodeKeyConfig from DB", types.Config, "sanitizedConfig", sanitizedMk)
 		}
 	}
-	return nil
+	// Most reads above skip errors, so a context that ended partway must fail the load.
+	return ctx.Err()
 }
 
 // StartAutoFlush launches a background goroutine that periodically flushes dynamic fields to DB.
