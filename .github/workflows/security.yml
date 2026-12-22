@@ -15,13 +15,13 @@ on:
     branches:
       - main
       - 'upgrade-v**'
-      - 'devshard/v7'
+      - 'devshard/v**'
       - 'devshard-0.2.x-*'
   push:
     branches:
       - main
       - 'upgrade-v**'
-      - 'devshard/v7'
+      - 'devshard/v**'
       - 'devshard-0.2.x-*'
   schedule:
     - cron: '17 2 * * *' # nightly

@@ -2,7 +2,7 @@
 
 `.github/workflows/security.yml` runs security scanners on pull requests, on
 pushes to `main`, `upgrade-v*` and the devshard release branches
-(`devshard/v7`, `devshard-0.2.x-*`), and on a schedule. This page explains what
+(`devshard/v*`, `devshard-0.2.x-*`), and on a schedule. This page explains what
 each check looks for and what to do when it reports something.
 
 ## When checks run
