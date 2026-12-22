@@ -38,6 +38,8 @@ func CreateUpgradeHandler(
 			return fromVM, err
 		}
 
+		setLegacyModuleVersions(fromVM, logger)
+
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
 			return toVM, err
