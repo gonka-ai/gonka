@@ -227,7 +227,17 @@ jobs:
       fail-fast: false
       matrix:
         module: ${{ fromJSON(needs.changes.outputs.go_modules) }}
+    env:
+      # govulncheck on decentralized-api outgrows the runner's 16 GB and the
+      # runner is lost. Cap the Go heap and add swap for what remains.
+      GOMEMLIMIT: 12GiB
     steps:
+      - name: Add swap
+        run: |
+          sudo fallocate -l 12G /mnt/security-swap
+          sudo chmod 600 /mnt/security-swap
+          sudo mkswap /mnt/security-swap
+          sudo swapon /mnt/security-swap
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
