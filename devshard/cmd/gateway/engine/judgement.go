@@ -39,6 +39,11 @@ func (o RaceOutcome) responsive(a AttemptOutcome) bool {
 	return a.Confirmed && a.NonceFinished && !a.emptyStream()
 }
 
+// stalledMidAnswer reports a pause inside the answer that reached the stall limit, even though the host resumed.
+func (o RaceOutcome) stalledMidAnswer(a AttemptOutcome) bool {
+	return o.InterChunkStall > 0 && a.MaxAnswerPause >= o.InterChunkStall
+}
+
 // FinishAwaited reports a won or lost attempt whose perf sample and metric labels wait for its nonce's finish.
 // See race.md, "A won or lost attempt's sample waits for its finish".
 func (o RaceOutcome) FinishAwaited(a AttemptOutcome) bool {
@@ -109,7 +114,7 @@ func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
 	return perf.Sample{
 		ParticipantKey: a.Participant,
 		Model:          o.Model,
-		Responsive:     o.responsive(a),
+		Responsive:     o.responsive(a) && !o.stalledMidAnswer(a),
 		FirstContent:   a.FirstContentDelay(),
 
 		TimePerOutputToken: TimePerOutputToken(a),

@@ -338,6 +338,7 @@ func (c *raceCoordinator) raceFacts() RaceOutcome {
 		ClientStream:         c.request.ClientStream,
 		Decision:             c.decision,
 		PoCBypassActive:      c.pocBypass,
+		InterChunkStall:      c.deps.Policy.InterChunkStall,
 		Lifecycle:            Lifecycle{BalanceExhausted: c.balanceExhausted, ClientGone: departed && !refused, ReplyRefused: refused},
 
 		ModelContextLength: c.deps.ModelContextLength,
