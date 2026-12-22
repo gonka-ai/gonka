@@ -58,7 +58,7 @@ func StartFeed(parent *Oracle, cfg FeedConfig) (*Oracle, error) {
 
 	attachHeaderTimeCache(cfg.Source, cfg.StorageDir)
 	oracle.headerTimes = cfg.Source
-	verifier, _ := cfg.Verified.(*observer.Oracle)
+	verifier := commitObserver(cfg.Verified)
 	cometTrusted := seedGatewayMap(oracle.feedCtx, verifier, oracle.nodeManager, cfg.Source)
 
 	addr := strings.TrimSpace(cfg.NodeManagerAddr)

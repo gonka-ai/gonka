@@ -18,7 +18,7 @@ One `POST /v1/chat/completions`, from the socket to the settled nonce. Every ste
 | 8 | cache lookup | `cacheKeyFor` → `streamIndex.adopt` → `cache.get`, skipped by a `no-cache` or `no-store` request header | — (an adopted stream or a hit returns here, see [`api/README.md`](../api/README.md), "Resuming a stream"); a miss or a bypass behind a proof-of-compute refusal answers that 503 |
 | 9 | count the prompt once when `DEVSHARD_STATS_TOKENIZER` is on, take an admission slot and token budget; a request that has to wait holds its normalised body against `max_queued_request_bytes` until its wait ends | `countPrompt`, then `limiter.AcquireForModel` | 429; 503 when the bodies waiting at the limiter would pass `max_queued_request_bytes` |
 | 10 | does the chain phase still admit new work | `admission` again, on a fresh snapshot: the limiter can hold a request for minutes, and a block that began meanwhile must not get a nonce | 503 |
-| 11 | race it | `race` → `engine.Run` | see below |
+| 11 | race it | `race` → `engine.Run` checks the encoded request including proof and catch-up diffs before committing the nonce | 413 if oversized, otherwise see below |
 | 12 | release the slot | `limiterSlot` (`api/limiter_slot.go`): `limiter.ReleaseForModel` once the handler has returned and the race has run `engine.Request.OnFinished` | — |
 
 Steps 4–7 run **after** normalisation because the model name is only known once the body is parsed and the per-model profile applied.

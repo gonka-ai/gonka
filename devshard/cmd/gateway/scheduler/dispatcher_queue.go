@@ -120,7 +120,6 @@ func (d *dispatcher) drain() (time.Time, bool) {
 			}
 			continue
 		case err != nil:
-			// A rejected body leaves the nonce available to the next waiter.
 			if served, ok := offered.decision.(serve); ok && errors.Is(err, ErrRequestTooLarge) {
 				d.giveBack(offered.taken)
 				d.dequeue(served.waiter)
