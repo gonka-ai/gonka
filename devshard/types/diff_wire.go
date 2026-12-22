@@ -2,6 +2,7 @@ package types
 
 import (
 	"bytes"
+	"common/chainoracle/blocks/lightproof"
 	"errors"
 	"fmt"
 
@@ -15,7 +16,7 @@ import (
 const MaxDecodedTxs = 1 << 16
 
 // MaxDecodedTxEntries bounds the repeated entries inside those txs (timeout
-// and error-miss votes, heartbeat sync_vector), summed the same way. A full
+// and error-miss votes, heartbeat sync_vector, light blocks), summed the same way. A full
 // challenge page of heartbeat diffs honestly carries 8192 x MaxGroupSize.
 const MaxDecodedTxEntries = 1 << 20
 
@@ -99,6 +100,7 @@ var txEntryFields = map[protowire.Number]protowire.Number{
 	4:  3, // timeout_inference: MsgTimeoutInference.votes
 	14: 2, // error_miss: MsgErrorMiss.votes
 	10: 6, // heartbeat: MsgHeartbeat.sync_vector
+	17: 2, // mainnet_height: MsgMainnetHeight.light_blocks
 }
 
 // AddDiffContent counts a DiffContent encoding. It fails once either cap is
@@ -130,11 +132,15 @@ func (c *TxCount) AddTx(b []byte) error {
 			if n != inner {
 				return nil
 			}
-			if perList[num]++; perList[num] > MaxGroupSize {
-				return fmt.Errorf("%w: more than %d entries in one vote or sync_vector list", ErrDecodeLimit, MaxGroupSize)
+			limit := MaxGroupSize
+			if num == 17 {
+				limit = lightproof.MaxBlocks
+			}
+			if perList[num]++; perList[num] > limit {
+				return fmt.Errorf("%w: more than %d entries in one repeated field", ErrDecodeLimit, limit)
 			}
 			if c.Entries++; c.Entries > lim.Entries {
-				return fmt.Errorf("%w: more than %d vote or sync_vector entries in txs", ErrDecodeLimit, lim.Entries)
+				return fmt.Errorf("%w: more than %d repeated entries in txs", ErrDecodeLimit, lim.Entries)
 			}
 			return nil
 		})

@@ -23,3 +23,9 @@ func init() {
 func BuildStateRootProtocolVersion() string {
 	return buildStateRootProtocolVersion
 }
+
+// RequiresMainnetHeightProof gates the new consensus rule by the escrow's
+// frozen protocol version, never by a local runtime switch.
+func RequiresMainnetHeightProof(version string) bool {
+	return protocolV7OrLater(version)
+}
