@@ -109,14 +109,14 @@ func TestUnwrapICS29ChannelVersionsLeavesCraftedVersionsUntouched(t *testing.T) 
 }
 
 func TestSweepFeeIBCBalance(t *testing.T) {
-	bank := &fakeBank{balance: sdk.NewCoins(sdk.NewInt64Coin("ngonka", 25))}
+	bank := &fakeBank{spendable: sdk.NewCoins(sdk.NewInt64Coin("ngonka", 25))}
 	distr := &fakeDistr{}
 
 	require.NoError(t, sweepFeeIBCBalance(context.Background(), bank, distr, discardLogger{}))
 	require.Equal(t, "25ngonka", distr.amount.String())
 	require.True(t, distr.sender.Equals(authtypes.NewModuleAddress(feeIBCModuleName)))
 
-	bank.balance = sdk.NewCoins()
+	bank.spendable = sdk.NewCoins()
 	distr.amount = nil
 	distr.sender = nil
 	require.NoError(t, sweepFeeIBCBalance(context.Background(), bank, distr, discardLogger{}))
@@ -151,11 +151,11 @@ func channelEnd(portID, channelID, version string) channeltypes.IdentifiedChanne
 }
 
 type fakeBank struct {
-	balance sdk.Coins
+	spendable sdk.Coins
 }
 
-func (f *fakeBank) GetAllBalances(context.Context, sdk.AccAddress) sdk.Coins {
-	return f.balance
+func (f *fakeBank) SpendableCoins(context.Context, sdk.AccAddress) sdk.Coins {
+	return f.spendable
 }
 
 type fakeDistr struct {

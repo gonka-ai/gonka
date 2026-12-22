@@ -28,9 +28,9 @@ type ChannelVersionKeeper interface {
 	SetChannel(ctx sdk.Context, portID, channelID string, channel channeltypes.Channel)
 }
 
-// BalanceKeeper reads an account balance.
+// BalanceKeeper reads the coins an account can send.
 type BalanceKeeper interface {
-	GetAllBalances(ctx context.Context, addr sdk.AccAddress) sdk.Coins
+	SpendableCoins(ctx context.Context, addr sdk.AccAddress) sdk.Coins
 }
 
 // CommunityPoolFunder moves coins from an account into the community pool.
@@ -124,22 +124,22 @@ func takeJSONString(fields map[string]json.RawMessage, name, camelName string) (
 	return s, true
 }
 
-// sweepFeeIBCBalance sends whatever is still on the ICS-29 module account to
-// the community pool. The fee store is not consulted: those records are dropped
-// with the module, and the bank balance is the only value that can still be paid out.
+// sweepFeeIBCBalance sends the spendable coins of the ICS-29 module account to the community pool.
+// The fee store is not consulted: those records are dropped with the module, and the bank balance is the only value that can still be paid out.
+// Locked coins stay: while no account exists at the module address, anyone can create a vesting account there, and moving its locked coins would fail and stop the upgrade.
 func sweepFeeIBCBalance(ctx context.Context, bank BalanceKeeper, distr CommunityPoolFunder, logger upgradeLogger) error {
 	addr := authtypes.NewModuleAddress(feeIBCModuleName)
-	balance := bank.GetAllBalances(ctx, addr)
-	if balance.IsZero() {
-		logger.LogInfo("ICS-29 module account has no balance", types.Upgrades, "address", addr.String())
+	spendable := bank.SpendableCoins(ctx, addr)
+	if spendable.IsZero() {
+		logger.LogInfo("ICS-29 module account has no spendable balance", types.Upgrades, "address", addr.String())
 		return nil
 	}
-	if err := distr.FundCommunityPool(ctx, balance, addr); err != nil {
+	if err := distr.FundCommunityPool(ctx, spendable, addr); err != nil {
 		return fmt.Errorf("fund community pool from %s: %w", feeIBCModuleName, err)
 	}
 	logger.LogInfo("swept ICS-29 module account to the community pool", types.Upgrades,
 		"address", addr.String(),
-		"amount", balance.String(),
+		"amount", spendable.String(),
 	)
 	return nil
 }
