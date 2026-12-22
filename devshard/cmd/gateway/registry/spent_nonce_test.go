@@ -22,7 +22,7 @@ func TestAdvanceReportsANonceSpentOnAnUnpreparedRequest(t *testing.T) {
 		}
 		return nil, fmt.Errorf("read catch-up for host 1 nonce 5: %w: %w", user.ErrPreparedAfterCommit, errors.New("database is locked"))
 	}
-	stream := newNonceStream(session, "test-model", time.Now)
+	stream := newNonceStream(session, "test-model", func() time.Time { return time.Unix(1, 0) })
 
 	_, err := stream.Advance(func(scheduler.HostBinding) scheduler.NonceIntent {
 		return scheduler.NonceIntent{Commit: true, Params: user.InferenceParams{Model: "test-model"}}
@@ -49,7 +49,7 @@ func TestAdvanceClassifiesTheHostBodyLimitAtCommit(t *testing.T) {
 			}
 			return nil, fmt.Errorf("encoding proof: %w", transport.ErrChatRequestTooLarge)
 		}
-		stream := newNonceStream(session, "test-model", time.Now)
+		stream := newNonceStream(session, "test-model", func() time.Time { return time.Unix(1, 0) })
 		_, err := stream.Advance(func(scheduler.HostBinding) scheduler.NonceIntent {
 			return scheduler.NonceIntent{Commit: true, Params: user.InferenceParams{Model: "test-model"}}
 		})

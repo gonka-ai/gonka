@@ -1097,8 +1097,9 @@ func TestDispatcherFailsWaitersWhenTheSessionErrors(t *testing.T) {
 }
 
 // Test flow:
-//  1. Submit two waiters before starting a dispatcher whose advance fails after deciding, then start it; assert both fail with the depleted escrow's error and one slot stays admitted.
-//  2. Build a harness that swallows the commit, submit a stale request excluding `hostB`; assert it fails with `ErrNoAvailableHost` and one burn-budget trip is recorded.
+//  1. Reject an oversized request and assign its nonce to the second waiter.
+//  2. Fail an advance on a depleted escrow and check that both waiters get the error and one slot stays admitted.
+//  3. Build a harness that swallows the commit, submit a stale request excluding `hostB`; assert it fails with `ErrNoAvailableHost` and one burn-budget trip is recorded.
 func TestDispatcherLeavesNoWaiterWithoutAWakeUp(t *testing.T) {
 	t.Run("an oversized request leaves the same nonce for the next waiter", func(t *testing.T) {
 		test := newHarness(t, harnessConfig{holdStart: true})

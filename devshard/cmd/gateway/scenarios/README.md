@@ -6,6 +6,8 @@ The scenario tests run the real gateway — composed by [`app.Compose`](../app/c
 
 They exist because the escrow lifecycle fails in the seams between the planner, the scheduler, the hosts and the chain, where a unit test of one package cannot see. [`docs/escrows.md`](../docs/escrows.md) describes the escrow lifecycle as built.
 
+All escrows in a fleet share one signed chain across gateway restarts. Each pins the block at its own creation time. The mock chain advances on demand to the simulated clock so a background ticker cannot keep a scenario alive.
+
 ## Running them
 
 From `devshard/`:
