@@ -83,7 +83,7 @@ func TestHandlerMigratesLegacyModuleWithoutRecordedVersion(t *testing.T) {
 
 	fromVM := productionVersionMap()
 	delete(fromVM, ibcexported.ModuleName)
-	handler := CreateUpgradeHandler(manager, cfg, discardLogger{}, &fakeChannelKeeper{}, &fakeBank{}, &fakeDistr{}, &fakeFeeParams{})
+	handler := CreateUpgradeHandler(manager, cfg, discardLogger{}, &fakeChannelKeeper{}, emptyStoreService(ibcexported.StoreKey), emptyStoreService(transfertypes.StoreKey), &fakeBank{}, &fakeDistr{}, &fakeFeeParams{})
 
 	toVM, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, fromVM)
 
