@@ -939,6 +939,10 @@ func (cm *ConfigManager) migrateDynamicDataToDb(ctx context.Context) (bool, erro
 
 	// Mark migration as done
 	_ = KVSetJSON(ctx, cm.sqlDb.GetDb(), kvKeyConfigMigrated, true)
+	// Most writes above ignore errors, and on success the caller strips the dynamic fields from the YAML.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
