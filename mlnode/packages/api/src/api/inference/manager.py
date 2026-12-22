@@ -202,8 +202,10 @@ class InferenceManager(IManager):
             raise
     
     def _do_startup(self, init_request: InferenceInitRequest):
+        runner = None
         try:
             self.init_vllm(init_request)
+            runner = self.vllm_runner
             self._state = ManagerState.STARTING
             self._start()
             self._is_active = True
@@ -214,6 +216,11 @@ class InferenceManager(IManager):
                 self._state = ManagerState.STOPPED
                 return
             
+            # This thread outlives a stop, and its error must not fail the next startup.
+            if self.vllm_runner is not runner or self._state == ManagerState.STOPPING:
+                logger.info(f"Ignoring the error of a stopped startup: {e}")
+                raise
+
             logger.error(f"Failed to start {self.__class__.__name__}: {e}")
             self._exception = e
             self._state = ManagerState.FAILED
