@@ -59,8 +59,9 @@ func (msg *MsgGovernanceCancelBridgeOperation) GetSignersStrings() []string {
 }
 
 // Devshard escrow messages
-func (msg *MsgCreateDevshardEscrow) GetSignersStrings() []string { return []string{msg.Creator} }
-func (msg *MsgSettleDevshardEscrow) GetSignersStrings() []string { return []string{msg.Settler} }
+func (msg *MsgFundAdditionalWorkCoins) GetSignersStrings() []string { return []string{msg.Sender} }
+func (msg *MsgCreateDevshardEscrow) GetSignersStrings() []string    { return []string{msg.Creator} }
+func (msg *MsgSettleDevshardEscrow) GetSignersStrings() []string    { return []string{msg.Settler} }
 func (msg *MsgSetDevshardRequestsEnabled) GetSignersStrings() []string {
 	return []string{msg.Authority}
 }

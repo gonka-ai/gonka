@@ -7,10 +7,13 @@ import (
 
 	"cosmossdk.io/collections"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	"github.com/cosmos/cosmos-sdk/runtime"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/productscience/inference/app/upgrades/v0_2_18"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -57,6 +60,8 @@ func testWarmKeyLogV7ChainUpgrade(t *testing.T, withHook bool) {
 		testApp.Configurator(),
 		testApp.InferenceKeeper,
 		testApp.IBCKeeper.ChannelKeeper,
+		runtime.NewKVStoreService(testApp.GetKey(ibcexported.StoreKey)),
+		runtime.NewKVStoreService(testApp.GetKey(ibctransfertypes.StoreKey)),
 		testApp.BankKeeper,
 		testApp.DistrKeeper,
 		testApp.InferenceKeeper,

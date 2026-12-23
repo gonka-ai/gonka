@@ -58,6 +58,7 @@ service Msg {
   rpc ApproveIbcTokenForTrading        (MsgApproveIbcTokenForTrading) returns (MsgApproveIbcTokenForTradingResponse);
   rpc RegisterIbcTokenMetadata         (MsgRegisterIbcTokenMetadata) returns (MsgRegisterIbcTokenMetadataResponse);
   rpc CreateDevshardEscrow             (MsgCreateDevshardEscrow) returns (MsgCreateDevshardEscrowResponse);
+  rpc FundAdditionalWorkCoins(MsgFundAdditionalWorkCoins) returns (MsgFundAdditionalWorkCoinsResponse);
   rpc SettleDevshardEscrow             (MsgSettleDevshardEscrow) returns (MsgSettleDevshardEscrowResponse);
   rpc SetDevshardRequestsEnabled       (MsgSetDevshardRequestsEnabled) returns (MsgSetDevshardRequestsEnabledResponse);
   rpc SetApplySampledPassCount         (MsgSetApplySampledPassCount) returns (MsgSetApplySampledPassCountResponse);
@@ -443,6 +444,16 @@ message MsgCreateDevshardEscrow {
 message MsgCreateDevshardEscrowResponse {
   uint64 escrow_id = 1;
 }
+
+message MsgFundAdditionalWorkCoins {
+  option (cosmos.msg.v1.signer) = "sender";
+  string sender = 1;
+  string model_id = 2;
+  string protocol_version = 3;
+  uint64 epoch = 4;
+  uint64 amount = 5;
+}
+message MsgFundAdditionalWorkCoinsResponse {}
 
 message MsgSettleDevshardEscrow {
   option (cosmos.msg.v1.signer) = "settler";

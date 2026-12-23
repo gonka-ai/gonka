@@ -143,6 +143,8 @@ data class TokenomicsParams(
     val workVestingPeriod: Long? = null,
     @SerializedName("reward_vesting_period") 
     val rewardVestingPeriod: Long? = null,
+    @SerializedName("work_coins_burn_rate_bps")
+    val workCoinsBurnRateBps: Int = 0,
 )
 
 data class BitcoinRewardParams(

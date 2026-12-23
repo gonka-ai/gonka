@@ -50,6 +50,7 @@ const (
 	Msg_ApproveIbcTokenForTrading_FullMethodName        = "/inference.inference.Msg/ApproveIbcTokenForTrading"
 	Msg_RegisterIbcTokenMetadata_FullMethodName         = "/inference.inference.Msg/RegisterIbcTokenMetadata"
 	Msg_CreateDevshardEscrow_FullMethodName             = "/inference.inference.Msg/CreateDevshardEscrow"
+	Msg_FundAdditionalWorkCoins_FullMethodName          = "/inference.inference.Msg/FundAdditionalWorkCoins"
 	Msg_SettleDevshardEscrow_FullMethodName             = "/inference.inference.Msg/SettleDevshardEscrow"
 	Msg_SetDevshardRequestsEnabled_FullMethodName       = "/inference.inference.Msg/SetDevshardRequestsEnabled"
 	Msg_SetApplySampledPassCount_FullMethodName         = "/inference.inference.Msg/SetApplySampledPassCount"
@@ -106,6 +107,7 @@ type MsgClient interface {
 	ApproveIbcTokenForTrading(ctx context.Context, in *MsgApproveIbcTokenForTrading, opts ...grpc.CallOption) (*MsgApproveIbcTokenForTradingResponse, error)
 	RegisterIbcTokenMetadata(ctx context.Context, in *MsgRegisterIbcTokenMetadata, opts ...grpc.CallOption) (*MsgRegisterIbcTokenMetadataResponse, error)
 	CreateDevshardEscrow(ctx context.Context, in *MsgCreateDevshardEscrow, opts ...grpc.CallOption) (*MsgCreateDevshardEscrowResponse, error)
+	FundAdditionalWorkCoins(ctx context.Context, in *MsgFundAdditionalWorkCoins, opts ...grpc.CallOption) (*MsgFundAdditionalWorkCoinsResponse, error)
 	SettleDevshardEscrow(ctx context.Context, in *MsgSettleDevshardEscrow, opts ...grpc.CallOption) (*MsgSettleDevshardEscrowResponse, error)
 	SetDevshardRequestsEnabled(ctx context.Context, in *MsgSetDevshardRequestsEnabled, opts ...grpc.CallOption) (*MsgSetDevshardRequestsEnabledResponse, error)
 	SetApplySampledPassCount(ctx context.Context, in *MsgSetApplySampledPassCount, opts ...grpc.CallOption) (*MsgSetApplySampledPassCountResponse, error)
@@ -413,6 +415,15 @@ func (c *msgClient) CreateDevshardEscrow(ctx context.Context, in *MsgCreateDevsh
 	return out, nil
 }
 
+func (c *msgClient) FundAdditionalWorkCoins(ctx context.Context, in *MsgFundAdditionalWorkCoins, opts ...grpc.CallOption) (*MsgFundAdditionalWorkCoinsResponse, error) {
+	out := new(MsgFundAdditionalWorkCoinsResponse)
+	err := c.cc.Invoke(ctx, Msg_FundAdditionalWorkCoins_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *msgClient) SettleDevshardEscrow(ctx context.Context, in *MsgSettleDevshardEscrow, opts ...grpc.CallOption) (*MsgSettleDevshardEscrowResponse, error) {
 	out := new(MsgSettleDevshardEscrowResponse)
 	err := c.cc.Invoke(ctx, Msg_SettleDevshardEscrow_FullMethodName, in, out, opts...)
@@ -587,6 +598,7 @@ type MsgServer interface {
 	ApproveIbcTokenForTrading(context.Context, *MsgApproveIbcTokenForTrading) (*MsgApproveIbcTokenForTradingResponse, error)
 	RegisterIbcTokenMetadata(context.Context, *MsgRegisterIbcTokenMetadata) (*MsgRegisterIbcTokenMetadataResponse, error)
 	CreateDevshardEscrow(context.Context, *MsgCreateDevshardEscrow) (*MsgCreateDevshardEscrowResponse, error)
+	FundAdditionalWorkCoins(context.Context, *MsgFundAdditionalWorkCoins) (*MsgFundAdditionalWorkCoinsResponse, error)
 	SettleDevshardEscrow(context.Context, *MsgSettleDevshardEscrow) (*MsgSettleDevshardEscrowResponse, error)
 	SetDevshardRequestsEnabled(context.Context, *MsgSetDevshardRequestsEnabled) (*MsgSetDevshardRequestsEnabledResponse, error)
 	SetApplySampledPassCount(context.Context, *MsgSetApplySampledPassCount) (*MsgSetApplySampledPassCountResponse, error)
@@ -704,6 +716,9 @@ func (UnimplementedMsgServer) RegisterIbcTokenMetadata(context.Context, *MsgRegi
 }
 func (UnimplementedMsgServer) CreateDevshardEscrow(context.Context, *MsgCreateDevshardEscrow) (*MsgCreateDevshardEscrowResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateDevshardEscrow not implemented")
+}
+func (UnimplementedMsgServer) FundAdditionalWorkCoins(context.Context, *MsgFundAdditionalWorkCoins) (*MsgFundAdditionalWorkCoinsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FundAdditionalWorkCoins not implemented")
 }
 func (UnimplementedMsgServer) SettleDevshardEscrow(context.Context, *MsgSettleDevshardEscrow) (*MsgSettleDevshardEscrowResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SettleDevshardEscrow not implemented")
@@ -1321,6 +1336,24 @@ func _Msg_CreateDevshardEscrow_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_FundAdditionalWorkCoins_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgFundAdditionalWorkCoins)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).FundAdditionalWorkCoins(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Msg_FundAdditionalWorkCoins_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).FundAdditionalWorkCoins(ctx, req.(*MsgFundAdditionalWorkCoins))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Msg_SettleDevshardEscrow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(MsgSettleDevshardEscrow)
 	if err := dec(in); err != nil {
@@ -1721,6 +1754,10 @@ var Msg_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CreateDevshardEscrow",
 			Handler:    _Msg_CreateDevshardEscrow_Handler,
+		},
+		{
+			MethodName: "FundAdditionalWorkCoins",
+			Handler:    _Msg_FundAdditionalWorkCoins_Handler,
 		},
 		{
 			MethodName: "SettleDevshardEscrow",

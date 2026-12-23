@@ -65,3 +65,11 @@ func PlantActiveParticipantsForTest(k Keeper, ctx context.Context, record types.
 	store.Set(types.ActiveParticipantsFullKey(record.EpochId), bz)
 	return nil
 }
+
+func (k Keeper) SetRawDevshardEscrowForTest(ctx context.Context, id uint64, data []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.DevshardEscrowsPrefix, collections.Uint64Key, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, data)
+}

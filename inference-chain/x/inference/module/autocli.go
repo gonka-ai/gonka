@@ -480,6 +480,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "amount"}, {ProtoField: "destination_address"}, {ProtoField: "chain_id"}},
 				},
 				{
+					RpcMethod:      "FundAdditionalWorkCoins",
+					Use:            "fund-additional-work-coins [model-id] [protocol-version] [epoch] [amount]",
+					Short:          "Fund additional DevShard work coins in ngonka",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "model_id"}, {ProtoField: "protocol_version"}, {ProtoField: "epoch"}, {ProtoField: "amount"}},
+				},
+				{
 					RpcMethod:      "CreateDevshardEscrow",
 					Use:            "create-devshard-escrow [amount] [model-id]",
 					Short:          "Create a devshard escrow",

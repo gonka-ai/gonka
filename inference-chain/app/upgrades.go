@@ -6,12 +6,15 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	districutiontypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/productscience/inference/app/upgrades/v0_2_10"
 	"github.com/productscience/inference/app/upgrades/v0_2_11"
 	"github.com/productscience/inference/app/upgrades/v0_2_12"
@@ -79,6 +82,8 @@ func (app *App) setupUpgradeHandlers() {
 		app.Configurator(),
 		app.InferenceKeeper,
 		app.IBCKeeper.ChannelKeeper,
+		runtime.NewKVStoreService(app.GetKey(ibcexported.StoreKey)),
+		runtime.NewKVStoreService(app.GetKey(ibctransfertypes.StoreKey)),
 		app.BankKeeper,
 		app.DistrKeeper,
 		app.InferenceKeeper,

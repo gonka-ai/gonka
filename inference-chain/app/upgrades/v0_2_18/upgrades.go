@@ -1,8 +1,9 @@
 // Package v0_2_18 holds the v0.2.18 upgrade handler.
 //
 // The capability, crisis, nft, params, and ICS-29 fee stores are deleted
-// before this handler runs. The handler unwraps ICS-29 channel versions,
-// sweeps the feeibc module account into the community pool, stamps unpolicied
+// before this handler runs. The handler cancels unfinished channel upgrades,
+// unwraps ICS-29 channel versions, drops unconvertible denom traces, sweeps
+// the feeibc module account into the community pool, stamps unpolicied
 // approved devshard versions as derived, and writes tape thresholds.
 //
 // The capability module is not registered in this binary. Do not read it from
@@ -15,6 +16,8 @@ package v0_2_18
 
 import (
 	"context"
+
+	corestore "cosmossdk.io/core/store"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
@@ -29,6 +32,8 @@ func CreateUpgradeHandler(
 	configurator module.Configurator,
 	k keeper.Keeper,
 	channelKeeper ChannelVersionKeeper,
+	ibcStore corestore.KVStoreService,
+	transferStore corestore.KVStoreService,
 	bank BalanceKeeper,
 	distr CommunityPoolFunder,
 	fees FeeParamsKeeper,
@@ -37,9 +42,19 @@ func CreateUpgradeHandler(
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
 
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
-		if err := unwrapICS29ChannelVersions(sdkCtx, channelKeeper, k); err != nil {
+
+		// Any account could create IBC state on v0.2.17 that would stop the
+		// ibc-go v11 migrations in RunMigrations. None of these steps fails on
+		// state that v0.2.17 could store:
+		//   - cancel unfinished channel upgrades, before another step writes the channel end in the v11 format, which has no upgrade sequence;
+		//   - unwrap ICS-29 fee versions, leave every other version as is;
+		//   - remove denom traces the transfer migration cannot convert.
+		if err := reopenUpgradingChannels(sdkCtx, channelKeeper, ibcStore, k); err != nil {
 			return fromVM, err
 		}
+		unwrapICS29ChannelVersions(sdkCtx, channelKeeper, k)
+		dropUnconvertibleDenomTraces(sdkCtx, transferStore, k)
+
 		if err := sweepFeeIBCBalance(ctx, bank, distr, k); err != nil {
 			return fromVM, err
 		}
@@ -53,6 +68,8 @@ func CreateUpgradeHandler(
 		if err := setTapeThresholds(ctx, k); err != nil {
 			return fromVM, err
 		}
+
+		setLegacyModuleVersions(fromVM, k)
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {

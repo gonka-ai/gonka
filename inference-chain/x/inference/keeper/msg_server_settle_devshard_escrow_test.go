@@ -983,6 +983,10 @@ func TestSettleDevshardEscrow_PreviousEpochSettlementDoesNotRollIntoCurrentEpoch
 		require.Equal(t, uint64(0), participant.CurrentEpochStats.InvalidatedInferences)
 		require.Equal(t, uint64(0), participant.CurrentEpochStats.ValidatedInferences)
 	}
+	it, err := k.AdditionalWork.Iterate(ctx, nil)
+	require.NoError(t, err)
+	defer it.Close()
+	require.False(t, it.Valid(), "late settlements must not earn additional work coins")
 }
 
 func TestSettleDevshardEscrow_CurrentEpochInactiveParticipantPaidImmediatelyWithoutParticipantStateChange(t *testing.T) {

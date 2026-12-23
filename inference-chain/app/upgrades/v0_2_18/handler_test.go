@@ -7,7 +7,9 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/stretchr/testify/require"
 
 	keepertest "github.com/productscience/inference/testutil/keeper"
@@ -78,7 +80,11 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 				channelEnd("icahost", "channel-7", `{"fee_version":"ics29-1","app_version":"ics27-1"}`),
 			}}
 			fees := &fakeFeeParams{}
-			handler := CreateUpgradeHandler(manager, cfg, k, channels, &fakeBank{}, &fakeDistr{}, fees)
+			handler := CreateUpgradeHandler(
+				manager, cfg, k, channels,
+				emptyStoreService(ibcexported.StoreKey), emptyStoreService(transfertypes.StoreKey),
+				&fakeBank{}, &fakeDistr{}, fees,
+			)
 
 			to, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, from)
 			require.NoError(t, err)
