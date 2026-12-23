@@ -1,0 +1,36 @@
+; Partial payments cannot exceed the escrow.
+(set-logic ALL)
+(push)
+(declare-const escrow Int)
+(declare-const slots Int)
+(declare-const prefix Int)
+(declare-const share Int)
+(assert (<= 1 slots))
+(assert (<= 0 prefix slots))
+(assert (<= 0 share))
+(assert (<= (* share slots) escrow))
+(assert (> (* share prefix) escrow))
+(check-sat)
+(pop)
+
+; At most one distribution per escrow ID. Failed operations roll back.
+(declare-datatypes () ((State open unpaid settled removed)))
+(declare-const state State)
+(declare-const prune Bool)
+(declare-const success Bool)
+(declare-const countBefore Int)
+(define-fun invariant ((s State) (n Int)) Bool
+  (= n (ite (or (= s open) (= s unpaid)) 0 1)))
+(assert (invariant state countBefore))
+(define-fun distribute () Bool (and success (= state open)))
+(define-fun nextState () State
+  (ite (= state unpaid) unpaid
+    (ite success (ite prune removed (ite (= state open) settled state))
+      (ite (and prune (= state open)) unpaid state))))
+(define-fun countAfter () Int (+ countBefore (ite distribute 1 0)))
+(assert (not (and (invariant nextState countAfter)
+                  (<= countAfter 1)
+                  (=> (not success) (= countBefore countAfter))
+                  (=> (and prune (not success) (= state open)) (= nextState unpaid))
+                  (=> (= state unpaid) (= nextState unpaid)))))
+(check-sat)
