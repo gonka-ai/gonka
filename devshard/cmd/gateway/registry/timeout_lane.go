@@ -149,6 +149,8 @@ func (r *Registry) RefusalRun(escrowID string, nonce uint64, prompt []byte, escr
 		case voteSkipped(result):
 			report(VoteSkipped, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
+		case err != nil && ctx.Err() != nil:
+			return waitAgain(now, every)
 		case escrowMissing:
 			report(VoteGaveUp, failures+1, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}

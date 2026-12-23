@@ -94,10 +94,11 @@ type OwedVote struct {
 	Prompt      []byte
 }
 
-// OwedVoteStats counts the saves and deletes the writer shed or the database refused.
+// OwedVoteStats counts the saves the writer shed with what came after its drain, the saves the database refused, and the prunes it refused, each tried again.
 type OwedVoteStats struct {
-	Dropped int64
-	Failed  int64
+	Dropped     int64
+	Failed      int64
+	PruneFailed int64
 }
 
 // ModelFilterRow is one operator filter setting; the store keeps its knobs as the JSON the API decoded.

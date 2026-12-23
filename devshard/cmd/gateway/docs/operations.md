@@ -60,7 +60,7 @@ The `models` setting is also the list of models the gateway offers (`config.Conf
 
 ### Client API keys
 
-Client keys live in the `api_keys` table of the control-plane store, `gateway.db` in `sqlite` mode and the gateway's own database in `postgres` mode, **in plain text**: the storage directory or database and every archive and backup of it are as secret as the keys. They are managed through the admin API and apply on the next request, with no restart.
+Client keys live in the `api_keys` table of the control-plane store, `gateway.db` in `sqlite` mode and the gateway's own database in `postgres` mode, **in plain text**: the storage directory or database and every archive and backup of it are as secret as the keys. The same store holds prompts, of the refusal votes still owed and of the nonces in the completion journal ([`store/README.md`](../store/README.md), "Owed refusal votes" and "The completion journal"). They are managed through the admin API and apply on the next request, with no restart.
 
 | Call | What it does |
 | --- | --- |

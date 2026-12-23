@@ -38,15 +38,15 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 				releaseRace()
 				continue
 			}
-			kind := scheduler.VoteKind(step)
-			pay := e.payRefusal(outcome.EscrowID, step.Nonce)
+			pay := func() {}
+			if scheduler.VoteKind(step) == ScheduleRefusal {
+				pay = e.oweScheduledRefusal(outcome, params, step)
+			}
 			if scheduler.ScheduleVote(step, outcome.Lifecycle.EscrowMissing, tried, releaseRace, pay) {
-				if kind == ScheduleRefusal {
-					e.oweScheduledRefusal(outcome, params, step)
-				}
 				registration.releaseClaim(step.Nonce)
 				continue
 			}
+			pay()
 			tried()
 			releaseRace()
 		}

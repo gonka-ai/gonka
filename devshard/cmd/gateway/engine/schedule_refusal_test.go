@@ -90,9 +90,6 @@ func (p *refusalPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, p
 			if p.block != nil {
 				<-p.block
 			}
-			if kind == ScheduleRefusal {
-				call(pay)
-			}
 			return timeouts.Result{Outcome: timeouts.Done}
 		},
 		Tried: func() {
@@ -106,6 +103,7 @@ func (p *refusalPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, p
 				call(release)
 			}
 		},
+		NoLongerOwed: pay,
 	})
 }
 
@@ -217,6 +215,37 @@ func TestAnUnvoteableReplayedRefusalIsPaidAndNotRegistered(t *testing.T) {
 	require.Equal(t, 1, releases)
 	require.Len(t, sink.events, 1)
 	require.Equal(t, TimeoutReasonUnvoteable, sink.events[0].Reason)
+}
+
+type endingPoster struct {
+	refusalPoster
+	taken bool
+}
+
+func (p *endingPoster) ScheduleVote(_ TimeoutStep, _ bool, _, _, pay func()) bool {
+	if p.taken {
+		call(pay)
+	}
+	return p.taken
+}
+
+// Test flow:
+//  1. Settle a pending nonce through a poster whose vote is over before ScheduleVote returns, and through one whose schedule does not take it.
+//  2. Assert the book keeps nothing: a row written after its vote ended would never be deleted.
+func TestARefusalThatIsOverWhenItIsScheduledLeavesNothingInTheBook(t *testing.T) {
+	for name, taken := range map[string]bool{"the vote ended at once": true, "the schedule did not take it": false} {
+		t.Run(name, func(t *testing.T) {
+			races, _, _ := engineWithSchedule(t, &endingPoster{refusalPoster: refusalPoster{pending: map[uint64]bool{7: true}}, taken: taken})
+			book := &recordingVoteBook{}
+			races.deps.OwedVotes = book
+			attempt := unsettledAttempt()
+			attempt.Nonce = 7
+
+			races.settle(race(attempt), user.InferenceParams{Prompt: []byte("the prompt")}, races.admit())
+
+			require.Zero(t, book.keptCount())
+		})
+	}
 }
 
 // Test flow:

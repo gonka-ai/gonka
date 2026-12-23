@@ -111,7 +111,7 @@ func (p *clockedPoster) ScheduleVote(step TimeoutStep, escrowMissing bool, tried
 			if p.gate != nil {
 				<-p.gate
 			}
-			return p.outcome(ctx, step, escrowMissing, refusal, pay)
+			return p.outcome(ctx, step, escrowMissing, refusal)
 		},
 		Tried: func() {
 			call(tried)
@@ -124,10 +124,11 @@ func (p *clockedPoster) ScheduleVote(step TimeoutStep, escrowMissing bool, tried
 				call(release)
 			}
 		},
+		NoLongerOwed: pay,
 	})
 }
 
-func (p *clockedPoster) outcome(ctx context.Context, step TimeoutStep, escrowMissing, refusal bool, pay func()) timeouts.Result {
+func (p *clockedPoster) outcome(ctx context.Context, step TimeoutStep, escrowMissing, refusal bool) timeouts.Result {
 	var vote TimeoutVote
 	var err error
 	switch {
@@ -161,16 +162,10 @@ func (p *clockedPoster) outcome(ctx context.Context, step TimeoutStep, escrowMis
 		round := p.rounds
 		p.mu.Unlock()
 		if round >= refusedVoteRetries+1 {
-			if ctx.Err() == nil {
-				call(pay)
-			}
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
 		delay := refusedVoteFirstRetryDelay << (round - 1)
 		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: p.clock.Now().Add(delay)}
-	}
-	if ctx.Err() == nil {
-		call(pay)
 	}
 	return timeouts.Result{Outcome: timeouts.Done}
 }

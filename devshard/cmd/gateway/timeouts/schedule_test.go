@@ -830,6 +830,98 @@ func TestHandoffCarriesTheVoteOwedToTheNextKind(t *testing.T) {
 }
 
 // Test flow:
+//  1. Register a refusal with a NoLongerOwed callback on its own schedule, and end it in each way an action can leave a running schedule.
+//  2. Assert NoLongerOwed is called once, and only when the action has left: not after a try that waits, retries or chains a successor.
+func TestNoLongerOwedIsCalledOnceHoweverTheActionLeaves(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		outcomes []Outcome
+		chained  bool
+		leave    func(schedule *Schedule)
+	}{
+		{name: "its vote is done", outcomes: []Outcome{Done}},
+		{name: "its last retry is done", outcomes: []Outcome{Wait, Retry, Done}},
+		{name: "its successor is done", outcomes: []Outcome{Done, Done}, chained: true},
+		{name: "the nonce is closed", leave: func(schedule *Schedule) { schedule.Cancel("escrow", 1, refusal) }},
+		{name: "the escrow is closed", leave: func(schedule *Schedule) { schedule.Close("escrow") }},
+		{name: "the nonce is started", leave: func(schedule *Schedule) {
+			schedule.Handoff(refusal, gated("escrow", 1, execution, 9_000, nil))
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			schedule, clock := newTestSchedule(t, 8)
+			schedule.Open("escrow", Lane{})
+			schedule.FloorMoved("escrow", 1_000)
+			r := newRuns()
+			log := &callLog{}
+			owed := gated("escrow", 1, refusal, 5_000, r.blocking(1))
+			owed.NoLongerOwed = log.add("no longer owed")
+			require.True(t, schedule.Register(owed))
+
+			if testCase.leave != nil {
+				testCase.leave(schedule)
+			} else {
+				schedule.FloorMoved("escrow", 5_000)
+			}
+			for index, outcome := range testCase.outcomes {
+				r.next(t)
+				require.Empty(t, log.Calls(), "the action is still owed")
+				result := Result{Outcome: outcome, RetryAt: clock.Now().Add(time.Second)}
+				if testCase.chained && index == 0 {
+					successor := gated("escrow", 1, refusal, 6_000, r.blocking(1))
+					result.Next = &successor
+				}
+				r.result(1) <- result
+				idle(schedule)
+				schedule.FloorMoved("escrow", 6_000)
+				clock.advance(time.Second)
+				clock.fire()
+			}
+			idle(schedule)
+
+			require.Equal(t, []string{"no longer owed"}, log.Calls())
+		})
+	}
+}
+
+// Test flow:
+//  1. Register three actions that run and one its floor has not reached.
+//  2. Stop the schedule, close the first nonce as an applied vote does before its run returns, and let the running votes return: applied, given up, and failed with a retry due.
+//  3. Assert only the applied and the given-up votes are no longer owed: the next process still owes the other two.
+func TestStopLeavesOnlyUnansweredVotesOwed(t *testing.T) {
+	schedule, _ := newTestSchedule(t, 8)
+	schedule.Open("escrow", Lane{})
+	schedule.FloorMoved("escrow", 1_000)
+	r := newRuns()
+	log := &callLog{}
+	for nonce, name := range map[uint64]string{1: "applied", 2: "given up", 3: "failed", 4: "not due"} {
+		action := gated("escrow", nonce, refusal, 100, r.blocking(nonce))
+		if nonce == 4 {
+			action.MarkMs = 5_000
+		}
+		action.NoLongerOwed = log.add(name)
+		require.True(t, schedule.Register(action))
+	}
+	r.next(t)
+	r.next(t)
+	r.next(t)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		schedule.Stop(context.Background())
+	}()
+	when(t, schedule, func() bool { return schedule.stopping })
+	schedule.Cancel("escrow", 1, refusal)
+	r.result(1) <- Result{Outcome: Done, Applied: true}
+	r.result(2) <- Result{Outcome: Done}
+	r.result(3) <- Result{Outcome: Retry}
+	<-stopped
+
+	require.ElementsMatch(t, []string{"applied", "given up"}, log.Calls())
+}
+
+// Test flow:
 //  1. Claim a nonce twice, register an action for it whose mark is crossed, and one for another nonce.
 //  2. Release one claim, then the other, then release again.
 //  3. Assert the claimed action waits with its hold until the last release, the other one runs at once, and a second release changes nothing.

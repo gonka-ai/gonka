@@ -13,24 +13,36 @@ type recordingVoteBook struct {
 	mu   sync.Mutex
 	owed []uint64
 	paid []uint64
+	kept map[uint64]bool
 }
 
 func (b *recordingVoteBook) Owe(vote OwedVote) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.owed = append(b.owed, vote.Nonce)
+	if b.kept == nil {
+		b.kept = map[uint64]bool{}
+	}
+	b.kept[vote.Nonce] = true
 }
 
 func (b *recordingVoteBook) Paid(_ string, nonce uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.paid = append(b.paid, nonce)
+	delete(b.kept, nonce)
 }
 
 func (b *recordingVoteBook) snapshot() (owed, paid []uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.owed), slices.Clone(b.paid)
+}
+
+func (b *recordingVoteBook) keptCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.kept)
 }
 
 type heldEscrows struct {

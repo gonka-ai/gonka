@@ -1,19 +1,21 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 
 	"devshard/cmd/gateway/store"
 )
 
-// SaveOwedVote stores the vote's row; a repeated (escrow, nonce) is a no-op.
+// SaveOwedVote stores the vote's row, its prompt behind a page of zeros; a repeated (escrow, nonce) is a no-op. See ../README.md, "Owed refusal votes".
 func (s *Backend) SaveOwedVote(ctx context.Context, vote store.OwedVote) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO owed_refusal_votes (escrow_id, nonce, started_at, request_id, participant, model, prompt)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(escrow_id, nonce) DO NOTHING`,
-		vote.EscrowID, vote.Nonce, store.FormatTime(vote.StartedAt), vote.RequestID, vote.Participant, vote.Model, vote.Prompt)
+		vote.EscrowID, vote.Nonce, store.FormatTime(vote.StartedAt), vote.RequestID, vote.Participant, vote.Model, slices.Concat(pageOfZeros, vote.Prompt))
 	return err
 }
 
@@ -21,6 +23,11 @@ func (s *Backend) SaveOwedVote(ctx context.Context, vote store.OwedVote) error {
 func (s *Backend) DeleteOwedVote(ctx context.Context, escrowID string, nonce uint64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM owed_refusal_votes WHERE escrow_id = ? AND nonce = ?`, escrowID, nonce)
 	return err
+}
+
+// EraseDeletedOwedVotes empties the log; the deletes have already zeroed the prompts in the database file. See ../README.md, "Owed refusal votes".
+func (s *Backend) EraseDeletedOwedVotes(ctx context.Context) error {
+	return s.emptyLog(ctx)
 }
 
 // LoadOwedVotes returns every stored vote ordered by (escrow_id, nonce).
@@ -42,6 +49,7 @@ func (s *Backend) LoadOwedVotes(ctx context.Context) ([]store.OwedVote, error) {
 		if vote.StartedAt, err = store.ParseTime(startedAt); err != nil {
 			return nil, fmt.Errorf("parsing owed vote started_at %q: %w", startedAt, err)
 		}
+		vote.Prompt = bytes.TrimPrefix(vote.Prompt, pageOfZeros)
 		votes = append(votes, vote)
 	}
 	if err := result.Err(); err != nil {

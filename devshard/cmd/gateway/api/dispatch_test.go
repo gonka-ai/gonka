@@ -103,6 +103,11 @@ func prepareNonce(t *testing.T, session *user.Session) *user.PreparedInference {
 func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64) {
 	t.Helper()
 	signers := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	return newDueLiveSessionWithHosts(t, signers, make([]user.HostClient, len(signers)))
+}
+
+func newDueLiveSessionWithHosts(t *testing.T, signers []*signing.Secp256k1Signer, hostClients []user.HostClient) (*user.Session, *state.StateMachine, uint64) {
+	t.Helper()
 	group := testutil.MakeGroup(signers)
 	config := testutil.DefaultConfig(len(group))
 	creator := testutil.MustGenerateKey(t)
@@ -151,7 +156,7 @@ func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64
 		ObservedTimeMs:    int64(dueFloorHeight) * testutil.HeightClockBlockMs,
 	}}})
 	raiseFloor(dueFloorHeight + uint64(config.RefusalTimeout) + 1)
-	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.SessionVersion(), group, make([]user.HostClient, len(group)))
+	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.SessionVersion(), group, hostClients)
 	if err != nil {
 		t.Fatalf("RecoverSession = %v, want nil", err)
 	}

@@ -18,7 +18,7 @@ func owedVote(nonce uint64, promptBytes int) store.OwedVote {
 
 // Test flow:
 //  1. Open a store, owe three votes and pay the second.
-//  2. Close the store, which drains the writer, and open a new one on the same database.
+//  2. Close the store, which drains the writer, assert the database refused none of its writes, and open a new store on the same database.
 //  3. Assert the new store loads the first and third votes, every field and the prompt as written.
 func anOwedVoteOutlivesTheStoreUntilItIsPaid(t *testing.T, open Opener) {
 	gatewayStore := open()
@@ -32,6 +32,9 @@ func anOwedVoteOutlivesTheStoreUntilItIsPaid(t *testing.T, open Opener) {
 	owedVotes.Paid("301", 2)
 	if err := gatewayStore.Close(); err != nil {
 		t.Fatalf("Close() = %v, want nil", err)
+	}
+	if stats := owedVotes.Stats(); stats != (store.OwedVoteStats{}) {
+		t.Fatalf("Stats() after the drain = %+v, want every save, delete and erase taken", stats)
 	}
 
 	reopened := open()
