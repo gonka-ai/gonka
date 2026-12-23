@@ -377,24 +377,36 @@ func TestWarmKeyLogParticipantLifecycle(t *testing.T) {
 	save(second)
 	require.Len(t, entries(), 2)
 
-	// Outside the set, revoke and replacement still end earlier grants.
+	// The next epoch still follows grants: leftover escrows from the epoch
+	// the participant just left can stay open until settlement.
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+2))
 	ctx = ctx.WithBlockHeight(120)
 	require.NoError(t, testApp.AuthzKeeper.DeleteGrant(ctx, first, owner, marker))
 	save(second)
 	log := entries()
-	require.Len(t, log, 2)
+	require.Len(t, log, 3)
 	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, log[0].End)
 	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, log[1].End)
+	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[2].End)
+	require.Equal(t, second.String(), log[2].Grantee)
 
-	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+3, owner)))
-	n, err = k.SeedNewWarmKeys(ctx, epoch+2)
+	// Two epochs after the last selection, replacement still ends the live
+	// entry and does not record a new one.
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, epoch+3))
+	ctx = ctx.WithBlockHeight(130)
+	save(second)
+	log = entries()
+	require.Len(t, log, 3)
+	require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REPLACED, log[2].End)
+
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+4, owner)))
+	n, err = k.SeedNewWarmKeys(ctx, epoch+3)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	log = entries()
-	require.Len(t, log, 3)
-	require.Equal(t, second.String(), log[2].Grantee)
-	require.Equal(t, uint64(3), log[2].Id)
+	require.Len(t, log, 4)
+	require.Equal(t, second.String(), log[3].Grantee)
+	require.Equal(t, uint64(4), log[3].Id)
 }
 
 func TestWarmKeyFreshGrantSkipsLiveIndex(t *testing.T) {
@@ -438,7 +450,7 @@ func TestWarmKeyFreshGrantSkipsLiveIndex(t *testing.T) {
 	require.Equal(t, freshReads+2, save(ctx), "replacement also reads the index and previous entry")
 }
 
-func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
+func TestWarmKeyRegrantAfterExpiryInPreviousEpoch(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		prune bool
@@ -466,32 +478,32 @@ func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
 			}
 			ctx = ctx.WithEventManager(sdk.NewEventManager())
 			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, nil))
+			require.True(t, hasSDKEvent(ctx.EventManager().Events(), "warm_key_granted"))
 			for _, ev := range ctx.EventManager().Events() {
 				require.NotEqual(t, "warm_key_revoked", ev.Type)
-				require.NotEqual(t, "warm_key_granted", ev.Type)
 			}
-			// A replacement clears the expired index entry. A fresh grant
-			// skips the index entirely.
-			indexed, err := k.WarmKeyLive.Has(ctx, collections.Join(owner, key))
+			log, err := k.WarmKeyLogEntries(ctx, owner)
 			require.NoError(t, err)
-			require.Equal(t, tc.prune, indexed)
+			require.Len(t, log, 2)
+			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[0].End)
+			require.Equal(t, expires.UnixNano(), log[0].ExpiresAtUnix)
+			require.Equal(t, int64(101), log[1].GrantedAtHeight)
+			require.Zero(t, log[1].ExpiresAtUnix)
+			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[1].End)
+			id, err := k.WarmKeyLive.Get(ctx, collections.Join(owner, key))
+			require.NoError(t, err)
+			require.Equal(t, log[1].Id, id)
 
 			if tc.prune {
-				t.Run("revoke before rejoining", func(t *testing.T) {
-					// Keep the new grant intact for the re-selection path below.
+				t.Run("revoke while previous epoch still tracked", func(t *testing.T) {
 					revokeCtx, _ := ctx.CacheContext()
-					before, err := k.WarmKeyLogEntries(revokeCtx, owner)
-					require.NoError(t, err)
 					require.NoError(t, testApp.AuthzKeeper.DeleteGrant(revokeCtx, key, owner, marker.MsgTypeURL()))
 					found, err := k.WarmKeyLive.Has(revokeCtx, collections.Join(owner, key))
 					require.NoError(t, err)
 					require.False(t, found)
 					after, err := k.WarmKeyLogEntries(revokeCtx, owner)
 					require.NoError(t, err)
-					require.Equal(t, before, after)
-					for _, ev := range revokeCtx.EventManager().Events() {
-						require.NotEqual(t, "warm_key_revoked", ev.Type)
-					}
+					require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_REVOKED, after[1].End)
 				})
 			}
 
@@ -499,17 +511,20 @@ func TestWarmKeyRegrantAfterExpiryOutsideActiveSet(t *testing.T) {
 			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+2, owner)))
 			n, err := k.SeedNewWarmKeys(ctx, epoch+1)
 			require.NoError(t, err)
-			require.Equal(t, 1, n)
-			log, err := k.WarmKeyLogEntries(ctx, owner)
+			require.Zero(t, n)
+			log, err = k.WarmKeyLogEntries(ctx, owner)
 			require.NoError(t, err)
 			require.Len(t, log, 2)
-			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[0].End)
-			require.Equal(t, expires.UnixNano(), log[0].ExpiresAtUnix)
-			require.Equal(t, int64(102), log[1].GrantedAtHeight)
-			require.Zero(t, log[1].ExpiresAtUnix)
-			id, err := k.WarmKeyLive.Get(ctx, collections.Join(owner, key))
-			require.NoError(t, err)
-			require.Equal(t, log[1].Id, id)
+			require.Equal(t, inferencetypes.WarmKeyLogEnd_WARM_KEY_LOG_END_NONE, log[1].End)
 		})
 	}
+}
+
+func hasSDKEvent(events []sdk.Event, typ string) bool {
+	for _, ev := range events {
+		if ev.Type == typ {
+			return true
+		}
+	}
+	return false
 }

@@ -40,6 +40,8 @@ func (k *Keeper) afterWarmKeyGrantDeleted(ctx context.Context, e authzkeeper.Gra
 
 // Selection and activation happen in separate blocks. Once the incoming
 // set has been seeded, follow its changes too until the epoch switches.
+// A participant that leaves the set can still have open escrows through
+// the next epoch, so keep following grants for the previous epoch as well.
 func (k Keeper) tracksWarmKeys(ctx context.Context, granter sdk.AccAddress) (bool, error) {
 	epoch, err := k.EffectiveEpochIndex.Get(ctx)
 	if errors.Is(err, collections.ErrNotFound) {
@@ -53,5 +55,12 @@ func (k Keeper) tracksWarmKeys(ctx context.Context, granter sdk.AccAddress) (boo
 	if err != nil || active {
 		return active, err
 	}
-	return k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch+1, granter))
+	upcoming, err := k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch+1, granter))
+	if err != nil || upcoming {
+		return upcoming, err
+	}
+	if epoch == 0 {
+		return false, nil
+	}
+	return k.ActiveParticipantsSet.Has(ctx, collections.Join(epoch-1, granter))
 }

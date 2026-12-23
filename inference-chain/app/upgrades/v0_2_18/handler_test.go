@@ -60,8 +60,6 @@ func productionVersionMap() module.VersionMap {
 }
 
 func TestHandlerOnProductionVersionMap(t *testing.T) {
-	k, ctx := keepertest.InferenceKeeper(t)
-	ctx = ctx.WithBlockHeight(7110407)
 	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
 	cfg := module.NewConfigurator(cdc, nil, nil)
 	// The new binary has no capability module. An empty manager still runs
@@ -69,8 +67,25 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 	manager := module.NewManager()
 	require.NotContains(t, manager.Modules, "capability")
 
+	const (
+		unpoliciedVersion = "v4.1"
+		listedModel       = "zai-org/GLM-5.3-Flash"
+	)
+
 	for _, name := range []string{"with capability entry", "without capability entry"} {
 		t.Run(name, func(t *testing.T) {
+			k, ctx := keepertest.InferenceKeeper(t)
+			ctx = ctx.WithBlockHeight(7110407)
+			require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{
+				Name:   unpoliciedVersion,
+				Binary: "https://example.com/v4.1.zip",
+				Sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			}))
+			_, found, err := k.GetVersionPolicy(ctx, unpoliciedVersion)
+			require.NoError(t, err)
+			require.False(t, found)
+			require.NoError(t, k.SetModel(ctx, &types.Model{Id: listedModel}))
+
 			from := productionVersionMap()
 			if name == "without capability entry" {
 				delete(from, "capability")
@@ -94,6 +109,16 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 			_, plainKept := channels.saved["transfer/channel-0"]
 			require.False(t, plainKept)
 			require.Equal(t, "ics27-1", channels.saved["icahost/channel-7"].Version)
+
+			pol, found, err := k.GetVersionPolicy(ctx, unpoliciedVersion)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, pol.PassCount)
+
+			model, found := k.GetGovernanceModel(ctx, listedModel)
+			require.True(t, found)
+			require.Equal(t, &types.Decimal{Value: 9, Exponent: -2}, model.TapeFlipRate)
+			require.Equal(t, &types.Decimal{Value: 10, Exponent: 0}, model.TapeEndGapLimit)
 		})
 	}
 }
