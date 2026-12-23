@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -895,6 +896,8 @@ func buildSettlementJSON(p *state.SettlementPayload) (SettlementJSON, error) {
 	for slot, hs := range p.HostStats {
 		stats = append(stats, hostStatsJSONFromDomain(slot, hs))
 	}
+	// The chain accepts host_stats only in slot order, map iteration is random.
+	sort.Slice(stats, func(i, j int) bool { return stats[i].SlotID < stats[j].SlotID })
 
 	sigs := make([]SlotSignatureJSON, 0, len(p.Signatures))
 	for slot, sig := range p.Signatures {
