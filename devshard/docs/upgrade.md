@@ -216,6 +216,8 @@ Two strings, same governance slot:
 
 Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
 
+`v7` rejects a start whose model differs from the escrow `model_id`. This check ships in the first v7 release. v7 sessions and snapshots are created only by a host that already freezes `SessionConfig.Model` and writes it into the snapshot. A later same-name v7 binary roll recovers those sessions; it does not recover a session bound under another protocol name.
+
 Protocol name is what binds sessions and settlements. Binary build id is what
 distinguishes two artifacts that share the same protocol name (same-name SHA
 roll). Clients can poll stats during a roll and watch `binary_version` drift
