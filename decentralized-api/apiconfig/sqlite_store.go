@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -525,7 +526,24 @@ func DeleteBLSDealerOpeningsByEpoch(ctx context.Context, db *sql.DB, epochID uin
 	return err
 }
 
-// ExportAllDb returns a JSON-friendly dump of all user tables in the database.
+// These tables contain private BLS shares and seeds that must never be exported.
+var dbExportSecretTables = map[string]struct{}{
+	"bls_dealer_openings": {},
+}
+
+// These columns are left out of an exported table. An epoch seed decides which
+// inferences its validator must check, so it stays private until the claim reveals it.
+var dbExportSecretColumns = map[string]map[string]struct{}{
+	"seed_info": {"seed": {}},
+}
+
+// These fields are left out of a kv_config value. The worker private key pairs with
+// the worker key this participant registered on chain.
+var dbExportSecretKVFields = map[string]map[string]struct{}{
+	kvKeyMLNodeKeyConfig: {"worker_private": {}},
+}
+
+// ExportAllDb returns a JSON-friendly dump of the non-secret tables and columns in the database.
 // It introspects table schemas and converts values into Go primitives suitable for JSON encoding.
 func ExportAllDb(ctx context.Context, db *sql.DB) (map[string]any, error) {
 	tables, err := listUserTables(ctx, db)
@@ -534,6 +552,9 @@ func ExportAllDb(ctx context.Context, db *sql.DB) (map[string]any, error) {
 	}
 	out := make(map[string]any, len(tables))
 	for _, t := range tables {
+		if _, secret := dbExportSecretTables[t]; secret {
+			continue
+		}
 		rows, err := dumpTable(ctx, db, t)
 		if err != nil {
 			return nil, fmt.Errorf("dump table %s: %w", t, err)
@@ -602,6 +623,10 @@ func dumpTable(ctx context.Context, db *sql.DB, table string) ([]map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	cols = slices.DeleteFunc(cols, func(c columnInfo) bool {
+		_, secret := dbExportSecretColumns[table][c.name]
+		return secret
+	})
 	if len(cols) == 0 {
 		return []map[string]any{}, nil
 	}
@@ -695,12 +720,26 @@ func dumpTable(ctx context.Context, db *sql.DB, table string) ([]map[string]any,
 				rowMap[c.name] = v.String
 			}
 		}
+		if table == "kv_config" {
+			dropSecretKVFields(rowMap)
+		}
 		results = append(results, rowMap)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return results, nil
+}
+
+func dropSecretKVFields(row map[string]any) {
+	key, _ := row["key"].(string)
+	value, ok := row["value_json"].(map[string]any)
+	if !ok {
+		return
+	}
+	for field := range dbExportSecretKVFields[key] {
+		delete(value, field)
+	}
 }
 
 // KV helpers for dynamic config
