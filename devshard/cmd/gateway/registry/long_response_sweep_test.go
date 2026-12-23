@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"devshard/cmd/gateway/timeouts"
 	"devshard/host"
 	"devshard/internal/statetest"
 	"devshard/internal/testutil"
@@ -121,6 +122,17 @@ func startedTwoHoursAgo(t *testing.T, escrow longResponseEscrow) uint64 {
 	return startedConfirmedAt(t, escrow, time.Now().Add(-2*time.Hour).Unix(), false)
 }
 
+func startedTwoHoursAgoClaimed(t *testing.T, escrow longResponseEscrow, schedule *timeouts.Schedule) uint64 {
+	t.Helper()
+	confirmedAt := time.Now().Add(-2 * time.Hour).Unix()
+	baseHeight, _, _ := escrow.machine.HeightSyncFloorAsOf(escrow.machine.LatestNonce() + 1)
+	nonce := confirmStartedNonce(t, escrow, schedule, confirmedAt, false)
+	if age := time.Now().Unix() - confirmedAt; age > 0 {
+		raiseFloor(t, escrow, baseHeight+uint64(age))
+	}
+	return nonce
+}
+
 func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
 	t.Helper()
 	baseHeight, _, _ := escrow.machine.HeightSyncFloorAsOf(escrow.machine.LatestNonce() + 1)
@@ -134,15 +146,23 @@ func startedConfirmedAt(t *testing.T, escrow longResponseEscrow, confirmedAt int
 // confirmOnTheCurrentFloor confirms a nonce with the given wall time and leaves the floor where it is.
 func confirmOnTheCurrentFloor(t *testing.T, escrow longResponseEscrow, confirmedAt int64, delivered bool) uint64 {
 	t.Helper()
+	return confirmStartedNonce(t, escrow, nil, confirmedAt, delivered)
+}
+
+func confirmStartedNonce(t *testing.T, escrow longResponseEscrow, schedule *timeouts.Schedule, confirmedAt int64, delivered bool) uint64 {
+	t.Helper()
 	prepared, err := escrow.session.PrepareInferenceFn(func(user.HostBinding) (user.InferenceParams, bool, context.Context, error) {
 		return user.InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}, false, nil, nil
 	})
 	require.NoError(t, err)
+	nonce := prepared.Nonce()
+	if schedule != nil {
+		t.Cleanup(schedule.Claim(longResponseEscrowID, nonce))
+	}
 	if delivered {
 		_, err = escrow.session.SendOnly(context.Background(), prepared, io.Discard, nil)
 		require.NoError(t, err)
 	}
-	nonce := prepared.Nonce()
 	record, tracked := escrow.machine.GetInference(nonce)
 	require.True(t, tracked)
 	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{0xaa}, TimeMs: int64(record.StartedAtHeight) * testutil.HeightClockBlockMs, StartedAt: record.StartedAt, ConfirmedAt: confirmedAt}

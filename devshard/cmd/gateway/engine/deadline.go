@@ -46,6 +46,7 @@ type deadlinePlan struct {
 
 	PickStopped   bool
 	RetryRuledOut bool
+	SlowOutputDue []time.Time // per live attempt under-floor grace deadlines
 }
 
 // nextDeadline is the earliest armed deadline and what fires there, precedence breaking exact ties. See race.md, "Deadlines".
@@ -63,6 +64,7 @@ func nextDeadline(now time.Time, plan deadlinePlan) deadlineArm {
 		return arm
 	}
 	consider(plan.hardTimeout(), triggerHardTimeout)
+	consider(plan.slowOutputDeadline(), triggerSlowOutput)
 	if armed, ok := plan.escalation(now); ok {
 		consider(armed.Deadline, triggerEscalation)
 		if arm.Trigger == triggerEscalation {
@@ -101,6 +103,15 @@ func (p deadlinePlan) hardTimeout() time.Time {
 		case !attempt.LaunchTime.IsZero():
 			consider(attempt.LaunchTime.Add(p.Policy.HardTimeoutOrDefault()))
 		}
+	}
+	return earliest
+}
+
+// slowOutputDeadline is the earliest under-floor grace due on a live attempt.
+func (p deadlinePlan) slowOutputDeadline() time.Time {
+	var earliest time.Time
+	for _, at := range p.SlowOutputDue {
+		earliest = earlierSet(earliest, at)
 	}
 	return earliest
 }
@@ -184,6 +195,22 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 		// Nothing to do: the next plan sees the freed seat.
 	case triggerHardTimeout:
 		c.cancelAll()
+	case triggerSlowOutput:
+		c.fireSlowOutput()
+	}
+}
+
+// fireSlowOutput trips under-floor on the attempt whose grace elapsed and cancels a departed crowned drain.
+func (c *raceCoordinator) fireSlowOutput() {
+	now := c.deps.Now()
+	for _, attempt := range c.attempts {
+		if !attempt.slowOutputArmed() {
+			continue
+		}
+		if now.Before(attempt.slowOutputDue) {
+			continue
+		}
+		c.tripSlowOutput(attempt)
 	}
 }
 
@@ -268,6 +295,13 @@ func (c *raceCoordinator) plan() deadlinePlan {
 	for _, attempt := range c.attempts {
 		c.scratch = append(c.scratch, c.escalationAttempt(attempt))
 	}
+	var slowDue []time.Time
+	for _, attempt := range c.attempts {
+		if !attempt.slowOutputArmed() {
+			continue
+		}
+		slowDue = append(slowDue, attempt.slowOutputDue)
+	}
 	return deadlinePlan{
 		Policy:    c.deps.Policy,
 		Request:   c.escalationRequest(),
@@ -280,6 +314,7 @@ func (c *raceCoordinator) plan() deadlinePlan {
 
 		PickStopped:   c.picking() && c.pickStopped,
 		RetryRuledOut: c.retryRuledOut,
+		SlowOutputDue: slowDue,
 	}
 }
 

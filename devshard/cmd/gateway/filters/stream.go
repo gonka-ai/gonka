@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"devshard/internal/sseclass"
 )
 
 // See README.md, "SSE framing" and "Folding a stream into one body".
@@ -24,12 +26,7 @@ var (
 	sseLineSeparator      = []byte("\n")
 	sseEventSeparator     = []byte("\n\n")
 	sseEventSeparatorCRLF = []byte("\r\n\r\n")
-	sseDataPrefix         = []byte("data: ")
-	sseDoneMarker         = []byte("[DONE]")
-
-	sseDataParsePrefix = []byte("data:")
-
-	SSEDoneEvent = []byte("data: [DONE]\n\n")
+	SSEDoneEvent          = []byte(string(sseclass.DataPrefix) + string(sseclass.DoneToken) + "\n\n")
 
 	NoResponseDataBody = []byte(`{"error":{"message":"no response data"}}`)
 
@@ -113,7 +110,6 @@ func (r *StreamRewriter) LastOutputMayCarryUpstreamError() bool {
 	return r.lastOutputMayCarryError
 }
 
-// rewriteEvent returns the event as the client must read it, forwarding only what the decoded payload allows. See README.md, "Rewriting an event".
 func rewriteEvent(event []byte, intent LogprobIntent, keepUsage bool, promptTokens uint64) (rewritten []byte, malformed, provenErrorFree bool) {
 	dataLines, payload, held := eventPayload(event)
 	if !held {
@@ -145,11 +141,7 @@ func stripWithoutDecoding(payload []byte, intent LogprobIntent, keepUsage bool) 
 }
 
 func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent LogprobIntent, keepUsage bool, promptTokens uint64) (rewritten []byte, malformed bool) {
-	// A payload that opens as an object and does not parse would carry whatever it hides.
-	unreadable := func() ([]byte, bool) {
-		if bytes.HasPrefix(bytes.TrimLeft(payload, " \t"), []byte("{")) {
-			return nil, true
-		}
+	if dataLines == 1 && sseclass.IsExactDonePayload(payload) {
 		return event, false
 	}
 	decoded, changed, outcome := decodePayload(payload)
@@ -157,7 +149,10 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	case decodeShapeExceeded:
 		return nil, true
 	case decodeMalformed:
-		return unreadable()
+		return nil, true
+	}
+	if changed && decoded == nil && !sseclass.OpensAsJSONObject(payload) {
+		return nil, true
 	}
 	changed = stripDecodedFields(decoded, intent) || changed
 	if !keepUsage {
@@ -172,7 +167,7 @@ func rewriteDecodedEvent(event []byte, dataLines int, payload []byte, intent Log
 	if changed {
 		encoded, err := encodeCompact(decoded)
 		if err != nil {
-			return unreadable()
+			return nil, true
 		}
 		filtered = encoded
 	}
@@ -241,13 +236,11 @@ func colonAfter(payload []byte, closing int) (int, bool) {
 	return len(payload) - len(rest), true
 }
 
-// chunkHousekeepingFields are what the final usage event carries besides its usage.
 var chunkHousekeepingFields = map[string]bool{
 	"id": true, "object": true, "created": true, "model": true, "system_fingerprint": true,
 	"service_tier": true, "choices": true,
 }
 
-// onlyHousekeepingLeft: testing for empty choices instead would delete a host's error event, which carries none either.
 func onlyHousekeepingLeft(decoded map[string]any) bool {
 	for field := range decoded {
 		if !chunkHousekeepingFields[field] {
@@ -258,7 +251,6 @@ func onlyHousekeepingLeft(decoded map[string]any) bool {
 	return len(choices) == 0
 }
 
-// dropUsage deletes a usage the client never asked for from what the strip decoded, emptied for an event left with none.
 func dropUsage(decoded any) (dropped, emptied bool) {
 	event, isObject := decoded.(map[string]any)
 	if !isObject {

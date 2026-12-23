@@ -115,14 +115,14 @@ func TestAVotePastItsWallDeadlineIsPostedWithoutWaitingForTheFloor(t *testing.T)
 }
 
 // Test flow:
-//  1. Confirm a nonce past its mark on hosts that refuse every timeout.
+//  1. Claim a nonce, then confirm it past its mark on hosts that refuse every timeout, so the schedule does not post the vote.
 //  2. Run the execution vote twice.
 //  3. Assert the first retry waits one tick and the second waits two, and the record stays started.
 func TestARefusedVerifierRetriesWithTheBackoff(t *testing.T) {
-	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
 		return rejectingVoter{HostClient: voter.HostClient, slot: voter.slot}
 	})
-	nonce := startedTwoHoursAgo(t, escrow)
+	nonce := startedTwoHoursAgoClaimed(t, escrow, schedule)
 	run := escrow.registry.ExecutionRun(longResponseEscrowID, nonce, nil)
 	now := fixedClock()()
 

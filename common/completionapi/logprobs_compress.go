@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // Above this size, skipping a prompt-wide array's decode beats a second look at the bytes.
@@ -149,11 +148,12 @@ func slimStreamedLine(line string) (string, error) {
 }
 
 func streamedLineBody(line string) (string, bool) {
-	if !strings.HasPrefix(line, DataPrefix) {
+	payload, isData := CutDataPayload(line)
+	if !isData || IsExactDonePayload(payload) {
 		return "", false
 	}
-	body := strings.TrimSpace(strings.TrimPrefix(line, DataPrefix))
-	if body == "" || strings.HasPrefix(body, "[DONE]") {
+	body := TrimJSONSpace(payload)
+	if body == "" {
 		return "", false
 	}
 	return body, true

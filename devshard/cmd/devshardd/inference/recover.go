@@ -4,17 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"common/completionapi"
 	"common/logging"
 	"common/storage/payloads"
 	devshardpkg "devshard"
 	"devshard/observability"
+	"devshard/transport"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -52,7 +51,7 @@ func recoverStoredExecution(
 	// The bytes are stored and the finish is owed whether or not the caller
 	// is still reading.
 	if req.ResponseWriter != nil {
-		if err := writeStoredResponse(req.ResponseWriter, response); err != nil {
+		if err := writeStoredResponse(req.ResponseWriter, req, response); err != nil {
 			logging.Warn("The caller stopped reading the stored response, finishing the inference without it", types.Inferences,
 				"inference_id", req.InferenceID, "error", err)
 		}
@@ -151,47 +150,9 @@ func retrieveStoredPayload(ctx context.Context, reader PayloadReader, req devsha
 	return nil, nil, 0, nil
 }
 
-// writeStoredResponse sends a stored response as SSE. A streamed response is
-// stored as its event lines and is replayed line by line; a JSON response is
-// one data event.
-func writeStoredResponse(w http.ResponseWriter, response []byte) error {
-	var streamed completionapi.SerializedStreamedResponse
-	if err := json.Unmarshal(response, &streamed); err != nil || streamed.Events == nil {
-		if _, err := fmt.Fprintf(w, "%s%s\n\n", completionapi.DataPrefix, response); err != nil {
-			return err
-		}
-		return writeSSEDone(w)
-	}
-	done := false
-	for _, line := range streamed.Events {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if line == completionapi.DataPrefix+"[DONE]" {
-			done = true
-		}
-		if _, err := fmt.Fprintf(w, "%s\n\n", line); err != nil {
-			return err
-		}
-	}
-	if done {
-		flushWriter(w)
-		return nil
-	}
-	return writeSSEDone(w)
-}
-
-func writeSSEDone(w http.ResponseWriter) error {
-	if _, err := fmt.Fprintf(w, "%s[DONE]\n\n", completionapi.DataPrefix); err != nil {
-		return err
-	}
-	flushWriter(w)
-	return nil
-}
-
-func flushWriter(w http.ResponseWriter) {
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
+// writeStoredResponse sends a stored response as SSE through the same replay
+// the live cache uses: logprobs stripped unless this request asked for them,
+// a strict events envelope, and newlines kept inside one frame.
+func writeStoredResponse(w http.ResponseWriter, req devshardpkg.ExecuteRequest, response []byte) error {
+	return transport.ReplaySSEBodyForRequest(w, response, transport.StripStoredReplayLogprobs(req.Prompt, req.LogprobsOptimizationOverride))
 }

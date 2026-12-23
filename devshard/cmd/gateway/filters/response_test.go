@@ -941,7 +941,7 @@ func TestEveryRecordedStreamIsClassified(t *testing.T) {
 }
 
 // Test flow:
-//  1. Call CacheRefusal with a table of status/body pairs covering a finished success, an empty body, transient and non-momentary failures, unreadable bodies and choices, an unfinished answer, and a disallowed status both with a finished and an unfinished body.
+//  1. Call CacheRefusal with a table of status/body pairs covering a finished success, an empty body, transient and non-momentary failures, unreadable bodies and choices, a padded marker after a finished answer, an unfinished answer, and a disallowed status both with a finished and an unfinished body.
 //  2. Assert each case returns the matching named refusal reason (or CacheStorable).
 func TestCacheRefusalNamesWhyItRefused(t *testing.T) {
 	t.Parallel()
@@ -957,6 +957,7 @@ func TestCacheRefusalNamesWhyItRefused(t *testing.T) {
 		{name: "a transient failure", status: 200, body: `{"error":{"message":"service unavailable"}}`, want: CacheRefusedFailure},
 		{name: "a failure that names no moment, under a success status", status: 200, body: `{"error":{"message":"empty content stream"}}`, want: CacheRefusedFailure},
 		{name: "an event nobody can read", status: 200, body: "data: {\"choices\":[{\"index\":0,\n\n", want: CacheRefusedUnreadable},
+		{name: "a padded marker after a finished answer", status: 200, body: "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata:  [DONE]\n\n", want: CacheRefusedUnreadable},
 		{name: "a body nothing can read", status: 200, body: "<html>upstream is down</html>", want: CacheRefusedUnreadable},
 		{name: "choices no client could render", status: 200, body: `{"choices":"none"}`, want: CacheRefusedUnreadable},
 		{name: "the same, inside an event", status: 200, body: "data: {\"choices\":\"none\"}\n\n", want: CacheRefusedUnreadable},

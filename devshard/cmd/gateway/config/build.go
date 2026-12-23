@@ -25,6 +25,8 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Server.MaxConcurrentPromptCounts, values.MaxConcurrentPromptCounts)
 	overrideIfSet(&configuration.Server.StatsTokenizerEnabled, values.StatsTokenizerEnabled)
 	overrideIfSet(&configuration.Server.SessionRetentionEpochs, values.SessionRetentionEpochs)
+	overrideIfSet(&configuration.Server.ChatFramesEnabled, values.ChatFramesEnabled)
+	overrideIfSet(&configuration.Server.ChatFramesSamplePercent, values.ChatFramesSamplePercent)
 
 	overrideIfSet(&configuration.Chain.GRPCEndpoint, values.ChainGRPC)
 	overrideIfSet(&configuration.Chain.PublicAPIBaseURL, values.PublicAPI)
@@ -92,6 +94,8 @@ func Build(values env.Values, overrides Overrides, clientKeys ...string) (*Confi
 	overrideIfSet(&configuration.Limits.HostCutoff.BaseMS, overrides.HostCutoffMS)
 	overrideIfSet(&configuration.Limits.HostCutoff.MaxMS, overrides.HostCutoffMaxMS)
 	overrideIfSet(&configuration.Limits.Access, overrides.Access)
+	overrideIfSet(&configuration.Server.ChatFramesEnabled, overrides.ChatFramesEnabled)
+	overrideIfSet(&configuration.Server.ChatFramesSamplePercent, overrides.ChatFramesSamplePercent)
 
 	configuration.Server.APIKeys = append(slices.Clone(configuration.Server.EnvAPIKeys), clientKeys...)
 
