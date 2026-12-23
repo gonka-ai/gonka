@@ -60,6 +60,31 @@ func TestServingNodeFailsOnlyAfterConsecutiveHealthFailures(t *testing.T) {
 }
 
 // Test flow:
+// 1. Serve a node that reports poc_validation_inference, then drop the flag together with its first failed health check.
+// 2. Check the new flag is stored while the node stays in INFERENCE and keeps its status timestamp.
+// 3. Let the failure spacing pass between further scans and check the node is FAILED at the limit.
+func TestDroppedPocValidationInferenceDoesNotPostponeHealthChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, node, client := newHealthCheckedNode(t, types.HardwareNodeStatus_INFERENCE)
+		node.State.PoCValidationInference = true
+		client.PoCValidationInference = false
+		client.InferenceIsHealthy = false
+
+		scanStatus(t, b)
+
+		require.False(t, node.State.PoCValidationInference)
+		require.Equal(t, types.HardwareNodeStatus_INFERENCE, node.State.CurrentStatus)
+		require.Equal(t, time.Unix(0, 0), node.State.StatusTimestamp)
+
+		for failure := 2; failure <= inferenceHealthFailureLimit; failure++ {
+			time.Sleep(inferenceHealthFailureSpacing)
+			scanStatus(t, b)
+		}
+		require.Equal(t, types.HardwareNodeStatus_FAILED, node.State.CurrentStatus)
+	})
+}
+
+// Test flow:
 // 1. Fail the health check of a serving node more times than the limit without any time passing between the scans.
 // 2. Check the node stays in INFERENCE.
 // 3. Let the failure spacing pass between further scans and check the node is FAILED only at the limit.

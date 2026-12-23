@@ -1753,7 +1753,6 @@ func statusUpdateFor(nodeResp NodeResponse, result *statusQueryResult, timestamp
 		MlNodeVersion:          result.MlNodeVersion,
 		PoCValidationInference: result.PoCValidationInference,
 		InferenceHealth:        result.InferenceHealth,
-		KeepStatusTimestamp:    !stateChanged,
 	}, stateChanged || nodeResp.State.inferenceHealth != result.InferenceHealth
 }
 
