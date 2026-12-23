@@ -30,12 +30,24 @@ const (
 	hostEventChainFailRetries = 3
 	hostEventEarliestRefresh  = 30 * time.Second
 	hostEventHeaderBatch      = 20
-	hostEventRPCDeadline      = 10 * time.Second
 	hostEventStoreDeadline    = 15 * time.Second
 	hostEventBootDeadline     = 30 * time.Second
 	blockModeBegin            = "BeginBlock"
 	blockModeEnd              = "EndBlock"
 )
+
+// hostEventRPCDeadline bounds one chain read. Tests shorten it.
+var hostEventRPCDeadline = 10 * time.Second
+
+// syncStatusPollInterval is how often the sync checker polls Status. Tests shorten it.
+var syncStatusPollInterval = 5 * time.Second
+
+func chainQueryCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, hostEventRPCDeadline)
+}
 
 // blockResultsCache shares recent BlockResults between the handler walk and
 // the host-event feed. A height in flight is fetched once.

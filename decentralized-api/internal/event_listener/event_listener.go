@@ -208,7 +208,7 @@ func (el *EventListener) Start(ctx context.Context) {
 	el.openWsConnAndSubscribe()
 	defer el.ws.Close()
 
-	go el.startSyncStatusChecker()
+	go el.startSyncStatusChecker(ctx)
 
 	// Start processing of Tx events sourced by BlockObserver
 	el.processEvents(ctx, el.blockObserver.Queue)
@@ -326,14 +326,19 @@ func (el *EventListener) listen(ctx context.Context, blockQueue, mainQueue *Unbo
 	}
 }
 
-func (el *EventListener) startSyncStatusChecker() {
+func (el *EventListener) startSyncStatusChecker(ctx context.Context) {
 	chainNodeUrl := el.configManager.GetChainNodeConfig().Url
 	hasTriedVersionSync := false
 
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(syncStatusPollInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		status, err := getStatus(chainNodeUrl)
 		if err != nil {
 			logging.Error("Error getting node status", types.EventProcessing, "error", err)
