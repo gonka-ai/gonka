@@ -20,7 +20,6 @@
           "--enable-auto-tool-choice",
           "--tool-call-parser", "glm47",
           "--reasoning-parser", "glm45",
-          "--language-model-only",
           "--trust-remote-code"
         ]
       }
@@ -47,7 +46,6 @@
           "--enable-auto-tool-choice",
           "--tool-call-parser", "glm47",
           "--reasoning-parser", "glm45",
-          "--language-model-only",
           "--trust-remote-code"
         ]
       }
