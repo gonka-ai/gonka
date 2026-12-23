@@ -28,6 +28,8 @@ After `grace` nonces without inclusion, the executor withholds its state signatu
 
 The verifier queue is public, so an executor can know who will check it. An assigned verifier that colludes with the executor can close the dispute with a signed `VALID`, and the executor keeps its payment. The signed answer stays in the diff history, and sampled ML validation still applies to the inference. After group admission, a violation batch invalidates the Finish when the distinct signers' combined slot weight exceeds `VoteThreshold`. One signer holding two of three slots exceeds a threshold of one on its own. Each address contributes its weight once. See [CPU challenge states](inference-lifecycle.md#cpu-challenge-states).
 
+A participant that colludes with the executor can also end the dispute without being its verifier. Any group member other than the executor can apply a `MsgValidation` for the record. The state machine does not check that the sender was sampled, on v7's own ML path either: each host samples with its own secret seed, and v7 no longer reveals the seeds. This works at any stage of the dispute, also after a verifier signed a violation and the group was admitted. The record then stays `Finished` with the ML closure recorded, and only sampled ML validation still covers it, as on v7 without a dispute: a negative vote from an honest sampled validator moves it to `Challenged`. See [ML closure and signed history](inference-lifecycle.md#ml-closure-and-signed-history).
+
 
 ## Timeout clock manipulation
 
