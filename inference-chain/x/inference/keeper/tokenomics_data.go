@@ -43,7 +43,11 @@ func (k Keeper) AddTokenomicsData(ctx context.Context, tokenomicsData *types.Tok
 	if !found {
 		k.LogError("Tokenomics data not found", types.Tokenomics)
 	}
-	current.TotalBurned = current.TotalBurned + tokenomicsData.TotalBurned
+	totalBurned, overflow := checkedAdd(current.TotalBurned, tokenomicsData.TotalBurned)
+	if overflow {
+		return types.ErrArithmeticOverflow
+	}
+	current.TotalBurned = totalBurned
 	current.TotalFees = current.TotalFees + tokenomicsData.TotalFees
 	current.TotalSubsidies = current.TotalSubsidies + tokenomicsData.TotalSubsidies
 	current.TotalRefunded = current.TotalRefunded + tokenomicsData.TotalRefunded

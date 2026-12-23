@@ -223,6 +223,9 @@ func InferenceKeeperWithMock(
 		authorityBech32,
 	)
 
+	bankViewMock.EXPECT().BlockedAddr(gomock.Any()).DoAndReturn(func(addr sdk.AccAddress) bool {
+		return addr.Equals(authtypes.NewModuleAddress(authtypes.FeeCollectorName))
+	}).AnyTimes()
 	k := keeper.NewKeeper(
 		cdc,
 		runtime.NewKVStoreService(storeKey),
