@@ -61,6 +61,8 @@ service Msg {
   rpc FundAdditionalWorkCoins(MsgFundAdditionalWorkCoins) returns (MsgFundAdditionalWorkCoinsResponse);
   rpc SettleDevshardEscrow             (MsgSettleDevshardEscrow) returns (MsgSettleDevshardEscrowResponse);
   rpc SetDevshardRequestsEnabled       (MsgSetDevshardRequestsEnabled) returns (MsgSetDevshardRequestsEnabledResponse);
+  rpc SetApplySampledPassCount         (MsgSetApplySampledPassCount) returns (MsgSetApplySampledPassCountResponse);
+  rpc SetHeightsyncTimeoutClock        (MsgSetHeightsyncTimeoutClock) returns (MsgSetHeightsyncTimeoutClockResponse);
   rpc ScheduleMaintenance              (MsgScheduleMaintenance) returns (MsgScheduleMaintenanceResponse);
   rpc CancelMaintenance                (MsgCancelMaintenance) returns (MsgCancelMaintenanceResponse);
   rpc SetPoCDelegation                 (MsgSetPoCDelegation) returns (MsgSetPoCDelegationResponse);
@@ -87,6 +89,12 @@ message MsgUpdateParams {
   // params defines the module parameters to update.
 
   // NOTE: All parameters must be supplied.
+  // DevshardEscrowParams is required. apply_sampled_pass_count and
+  // heightsync_timeout_clock must match the stored values; a differing
+  // request is rejected. Governance changes them with
+  // MsgSetApplySampledPassCount and MsgSetHeightsyncTimeoutClock.
+  // devshard_requests_enabled is still replaced. An omitted value is stored
+  // as false; use MsgSetDevshardRequestsEnabled to change only that switch.
   Params params = 2 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
 }
 
@@ -217,6 +225,8 @@ message MsgRegisterModel {
   uint64  v_ram = 8;
   uint64  throughput_per_nonce = 9;
   Decimal validation_threshold = 10;
+  Decimal tape_flip_rate = 11;
+  Decimal tape_end_gap_limit = 12;
 }
 
 message MsgRegisterModelResponse {}
@@ -467,6 +477,30 @@ message MsgSetDevshardRequestsEnabled {
 }
 
 message MsgSetDevshardRequestsEnabledResponse {}
+
+// MsgSetApplySampledPassCount sets DevshardEscrowParams.apply_sampled_pass_count
+// without replacing the rest of Params. Authority is the module governance
+// account.
+message MsgSetApplySampledPassCount {
+  option (cosmos.msg.v1.signer) = "authority";
+  // authority is the address that controls the module (defaults to x/gov unless overwritten).
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetApplySampledPassCountResponse {}
+
+// MsgSetHeightsyncTimeoutClock sets DevshardEscrowParams.heightsync_timeout_clock
+// without replacing the rest of Params. New escrows freeze the value at create.
+// Authority is the module governance account.
+message MsgSetHeightsyncTimeoutClock {
+  option (cosmos.msg.v1.signer) = "authority";
+  // authority is the address that controls the module (defaults to x/gov unless overwritten).
+  string authority = 1;
+  bool enabled = 2;
+}
+
+message MsgSetHeightsyncTimeoutClockResponse {}
 
 // MsgScheduleMaintenance schedules a maintenance window for a participant.
 message MsgScheduleMaintenance {

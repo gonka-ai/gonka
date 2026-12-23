@@ -45,11 +45,6 @@ func CreateEmptyUpgradeHandler(
 		}
 		fmt.Printf("OrderMigrations: %v\n", mm.OrderMigrations)
 
-		// For some reason, the capability module doesn't have a version set, but it DOES exist, causing
-		// the `InitGenesis` to panic.
-		if _, ok := vm["capability"]; !ok {
-			vm["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
-		}
 		return mm.RunMigrations(ctx, configurator, vm)
 	}
 }
@@ -154,5 +149,12 @@ func (app *App) registerMigrations() {
 
 	app.Configurator().RegisterMigration(inferencetypes.ModuleName, 14, func(ctx sdk.Context) error {
 		return app.InferenceKeeper.MigrateFeeParamsToTree(ctx)
+	})
+
+	// Consensus version 16: the warm-key log. Only read grants from the
+	// selected participants, including an upcoming set already formed.
+	app.Configurator().RegisterMigration(inferencetypes.ModuleName, 15, func(ctx sdk.Context) error {
+		_, err := app.InferenceKeeper.SeedWarmKeyLog(ctx)
+		return err
 	})
 }

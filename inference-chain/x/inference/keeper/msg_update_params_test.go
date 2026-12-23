@@ -146,3 +146,77 @@ func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 		require.NoError(t, err, "accepted params must support the next regular PoC")
 	}
 }
+
+func TestMsgUpdateParams_RejectsSwitchChange(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	require.NoError(t, k.SetParams(ctx, stored))
+	require.False(t, stored.DevshardEscrowParams.ApplySampledPassCount)
+
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "apply_sampled_pass_count / heightsync_timeout_clock are set by MsgSetApplySampledPassCount / MsgSetHeightsyncTimeoutClock")
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.ApplySampledPassCount)
+}
+
+func TestMsgUpdateParams_KeepsDevshardSwitchParams(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	stored.DevshardEscrowParams.DevshardRequestsEnabled = true
+	stored.DevshardEscrowParams.ApplySampledPassCount = true
+	stored.DevshardEscrowParams.HeightsyncTimeoutClock = true
+	require.NoError(t, k.SetParams(ctx, stored))
+
+	// A full replace that copies the stored dedicated switches may succeed.
+	// A differing switch value is rejected. devshard_requests_enabled is still replaced.
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.DevshardRequestsEnabled = false
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	next.DevshardEscrowParams.HeightsyncTimeoutClock = true
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.NoError(t, err)
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.DevshardRequestsEnabled)
+	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
+	require.True(t, got.DevshardEscrowParams.HeightsyncTimeoutClock)
+}
+
+func TestMsgUpdateParams_RejectsOmittedDevshardEscrowParams(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	stored.DevshardEscrowParams.ApplySampledPassCount = true
+	require.NoError(t, k.SetParams(ctx, stored))
+
+	next := types.DefaultParams()
+	next.DevshardEscrowParams = nil
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "devshard escrow params are required")
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, got.DevshardEscrowParams)
+	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
+}
