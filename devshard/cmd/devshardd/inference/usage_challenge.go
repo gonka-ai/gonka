@@ -63,8 +63,16 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 	if ctxErr == context.DeadlineExceeded && !verificationFailed && !hashMismatch &&
 		!errors.Is(err, commonvalidation.ErrPayloadGone) && !errors.Is(err, commonvalidation.ErrPayloadTooLarge) {
 		var interrupted payloadFetchInterruptedError
-		if !isLocalChallengeFetchFailure(err) && errors.As(err, &interrupted) && !isLocalChallengeFetchFailure(interrupted.priorRefusal) {
-			return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE), nil
+		if !isLocalChallengeFetchFailure(err) {
+			if errors.Is(err, errExecutorPayloadFault) {
+				return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE), nil
+			}
+			if errors.As(err, &interrupted) && !isLocalChallengeFetchFailure(interrupted.priorRefusal) {
+				if interrupted.priorRefusal != nil {
+					return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE), nil
+				}
+				return devshardpkg.UsageChallengeResult{}, &devshardpkg.UsageChallengeRetryError{Cause: ctxErr}
+			}
 		}
 		return devshardpkg.UsageChallengeResult{}, ctxErr
 	}
@@ -86,8 +94,13 @@ func (v *Validator) usageChallengeFetchFailure(ctx context.Context, epochID uint
 		return v.usageChallengePayloadFault(verificationError.fault), nil
 	case hashMismatch:
 		return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH), nil
-	default:
+	case errors.Is(err, commonvalidation.ErrPayloadGone), errors.Is(err, commonvalidation.ErrPayloadTooLarge):
 		return v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE), nil
+	default:
+		return devshardpkg.UsageChallengeResult{}, &devshardpkg.UsageChallengeRetryError{
+			Cause:        err,
+			CutoffResult: v.usageChallengePayloadFault(types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE),
+		}
 	}
 }
 

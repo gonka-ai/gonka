@@ -155,6 +155,19 @@ type UsageChallengeEngine interface {
 	CheckUsageChallenge(ctx context.Context, req ValidateRequest) (UsageChallengeResult, error)
 }
 
+// UsageChallengeRetryError carries an executor availability verdict to use only at the check cutoff.
+// An unspecified CutoffResult preserves earlier availability evidence if payload retrieval was interrupted.
+type UsageChallengeRetryError struct {
+	Cause        error
+	CutoffResult UsageChallengeResult
+}
+
+// Error reports the underlying fetch failure.
+func (failure *UsageChallengeRetryError) Error() string { return failure.Cause.Error() }
+
+// Unwrap exposes the underlying fetch failure.
+func (failure *UsageChallengeRetryError) Unwrap() error { return failure.Cause }
+
 // UsageChallengeEngineProvider exposes the capability through a validator wrapper.
 // It returns nil when the wrapped validator lacks the capability.
 type UsageChallengeEngineProvider interface {

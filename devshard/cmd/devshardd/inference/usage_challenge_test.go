@@ -59,15 +59,15 @@ func TestUsageChallengeFetchClassification(t *testing.T) {
 		mlReason   observability.Reason
 		expired    bool
 	}{
-		{name: "executor failure", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), executorErr), fault: unavailable, mlReason: observability.ReasonPayloadFetchErr},
-		{name: "executor did not answer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered), fault: unavailable, mlReason: observability.ReasonPayloadFetchErr},
+		{name: "executor failure", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), executorErr), mlReason: observability.ReasonPayloadFetchErr},
+		{name: "executor did not answer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerPayloadUnanswered), mlReason: observability.ReasonPayloadFetchErr},
 		{name: "oversize", phaseEpoch: 10, fetchErr: commonvalidation.ErrPayloadTooLarge, fault: unavailable, mlReason: observability.ReasonPayloadTooLarge},
 		{name: "404 in same epoch", phaseEpoch: 10, fetchErr: commonvalidation.ErrPayloadGone, fault: unavailable, mlReason: observability.ReasonPayloadNotFound},
 		{name: "404 at next epoch", phaseEpoch: 11, fetchErr: commonvalidation.ErrPayloadGone, fault: unavailable, mlReason: observability.ReasonPayloadNotFound},
 		{name: "404 after retention", phaseEpoch: 12, fetchErr: commonvalidation.ErrPayloadGone, expired: true},
 		{name: "hash mismatch", phaseEpoch: 10, fetchErr: tagExecutorPayloadFault(commonvalidation.ErrHashMismatch), fault: mismatch, mlReason: observability.ReasonPayloadFetchErr},
 		{name: "429 before retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), ErrPayloadRateLimited)},
-		{name: "429 after retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), errors.Join(ErrPayloadRateLimited, errPayloadRateLimitRetried)), fault: unavailable, mlReason: observability.ReasonRateLimited},
+		{name: "429 after retry", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), errors.Join(ErrPayloadRateLimited, errPayloadRateLimitRetried)), mlReason: observability.ReasonRateLimited},
 		{name: "local peer", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), transport.ErrPeerNotReady)},
 		{name: "local chain network", phaseEpoch: 10, fetchErr: localChainErr},
 		{name: "local socket network down", phaseEpoch: 10, fetchErr: classifyPayloadFetchError(context.Background(), syscall.ENETDOWN), mlReason: observability.ReasonPayloadFetchErr},
@@ -280,6 +280,11 @@ func checkFinishedUsage(t *testing.T, request devshardpkg.ValidateRequest, valid
 	vote, err := h.VerifyUsageChallenge(ctx, request.InferenceID, []types.Diff{diff}, nil)
 	require.NoError(t, err, "opening reason %s", reason)
 	require.NotNil(t, vote)
+	data, err := store.LoadUsageChallengeVote(ctx, request.EscrowID, request.InferenceID)
+	require.NoError(t, err)
+	stored := new(types.UsageChallengeVote)
+	require.NoError(t, proto.Unmarshal(data, stored))
+	require.True(t, proto.Equal(vote, stored))
 	return sm, vote
 }
 
@@ -290,10 +295,9 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 	initializePayloadFetchGateBeforeSynctest()
 	setPayloadRateLimitRetryDelay(t, time.Millisecond, time.Millisecond)
 	const (
-		mismatch    = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH
-		malformed   = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD
-		unavailable = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE
-		empty       = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM
+		mismatch  = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH
+		malformed = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD
+		empty     = types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_EMPTY_STREAM
 	)
 	for _, testCase := range []struct {
 		name       string
@@ -313,7 +317,7 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 		{name: "executor signature", fault: mismatch, badSig: true},
 		{name: "malformed stored body", fault: malformed, malformed: true},
 		{name: "429 retry preserves the full settlement charge", rateLimits: 1},
-		{name: "429 retry remains limited", fault: unavailable, rateLimits: math.MaxInt32},
+		{name: "429 retry remains limited", rateLimits: math.MaxInt32},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -333,7 +337,7 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 				if testCase.mutate != nil {
 					testCase.mutate(&request)
 				}
-				checkSettlement := testCase.rateLimits > 0 && testCase.fault == 0
+				checkSettlement := testCase.rateLimits == 1
 				var owner, verifier, executor *signing.Secp256k1Signer
 				if checkSettlement {
 					owner, verifier, executor = testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
@@ -372,6 +376,17 @@ func TestUsageChallengeSignedPayloadRPC(t *testing.T) {
 					return
 				}
 				got, err := v.CheckUsageChallenge(context.Background(), request)
+				if testCase.rateLimits == math.MaxInt32 {
+					require.ErrorIs(t, err, ErrPayloadRateLimited)
+					require.Empty(t, got)
+					require.EqualValues(t, 2, calls.Load())
+					verdict, err := v.Validate(context.Background(), request)
+					require.NoError(t, err)
+					require.NotNil(t, verdict)
+					require.False(t, verdict.Valid)
+					require.Equal(t, executorPayloadUnavailableReason, verdict.Reason)
+					return
+				}
 				require.NoError(t, err)
 				if testCase.rateLimits > 0 {
 					require.EqualValues(t, 2, calls.Load())
@@ -556,7 +571,10 @@ func newUsagePayloadClient(t *testing.T, serve rpcserver.GetPayloadFunc) *transp
 	const baseURL, escrowID = "http://payload.test", "escrow-1"
 	address := testutil.MustGenerateKey(t).Address()
 	signer := testutil.MustGenerateKey(t)
-	auth := rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), address, rpcserver.PeerAuthConfig{})
+	// This peer attaches only once, so its token must cover a full usage challenge.
+	auth := rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), address, rpcserver.PeerAuthConfig{
+		SessionTTL: state.UsageChallengeWindow,
+	})
 	t.Cleanup(auth.Close)
 	lookup := payloadGroupLookup{}
 	mux := rpcserver.NewMux(auth, rpcserver.NewSessionHandler(lookup), rpcserver.WithPayloadService(rpcserver.NewPayloadHandler(lookup, serve)))

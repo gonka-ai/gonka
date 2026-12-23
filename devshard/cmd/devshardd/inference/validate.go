@@ -320,7 +320,8 @@ type payloadFetchInterruptedError struct {
 func (e payloadFetchInterruptedError) Unwrap() error { return e.error }
 
 func withPriorPayloadRefusal(ctx context.Context, err, refusal error) error {
-	if err != nil && refusal != nil && ctx.Err() != nil && !transport.OutboundPeersReleased() {
+	if err != nil && ctx.Err() != nil && !transport.OutboundPeersReleased() &&
+		(refusal != nil || errors.Is(classifyPayloadFetchError(context.WithoutCancel(ctx), err), errExecutorPayloadFault)) {
 		return payloadFetchInterruptedError{error: err, priorRefusal: refusal}
 	}
 	return err
@@ -440,6 +441,9 @@ func fetchSignedPayloads(
 		if payloadAttachTimedOut(ctx, waitCtx) {
 			return nil, tagExecutorPayloadFault(err)
 		}
+		if payloadAttachInterrupted(ctx, waitCtx, rpc) {
+			return nil, payloadFetchInterruptedError{error: err}
+		}
 		return nil, err
 	}
 	req := &rpcpb.GetPayloadRequest{
@@ -464,10 +468,14 @@ func fetchSignedPayloads(
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
 		timedOut := werr != nil && payloadAttachTimedOut(ctx, readyCtx) && !rpc.DoorRefused()
+		interrupted := werr != nil && payloadAttachInterrupted(ctx, readyCtx, rpc)
 		cancelReady()
 		if werr != nil {
 			if timedOut {
 				return nil, tagExecutorPayloadFault(err)
+			}
+			if interrupted {
+				return nil, payloadFetchInterruptedError{error: err}
 			}
 			return nil, err
 		}
@@ -479,6 +487,12 @@ func fetchSignedPayloads(
 // generation is this process stopping, not an executor that stayed silent.
 func payloadAttachTimedOut(ctx, waitCtx context.Context) bool {
 	return waitCtx.Err() != nil && ctx.Err() == nil && !transport.OutboundPeersReleased()
+}
+
+// payloadAttachInterrupted reports a readiness wait cut by the caller's deadline without a known door refusal or local peer release.
+func payloadAttachInterrupted(ctx, waitCtx context.Context, rpc *transport.RPCClient) bool {
+	return ctx.Err() == context.DeadlineExceeded && waitCtx.Err() == context.DeadlineExceeded &&
+		!transport.OutboundPeersReleased() && !rpc.DoorRefused()
 }
 
 func payloadResponseFromRPC(resp *rpcpb.GetPayloadResponse, err error) (*commonvalidation.PayloadResponse, error) {

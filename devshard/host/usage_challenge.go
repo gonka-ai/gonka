@@ -251,6 +251,11 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 	if err := ctx.Err(); err != nil {
 		return devshard.UsageChallengeResult{}, err
 	}
+	verifierFailure := devshard.UsageChallengeResult{
+		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
+		Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
+	}
+	cutoffResult := verifierFailure
 	for checkCtx.Err() == nil && h.VerifierNow().Before(cutoff) {
 		result, err := engine.CheckUsageChallenge(checkCtx, req)
 		if ctx.Err() != nil {
@@ -259,6 +264,14 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 		// A verdict reached at the cutoff still has the reply reserve.
 		if err == nil {
 			return result, nil
+		}
+		var retryError *devshard.UsageChallengeRetryError
+		if errors.As(err, &retryError) {
+			if retryError.CutoffResult.Outcome != types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED {
+				cutoffResult = retryError.CutoffResult
+			}
+		} else {
+			cutoffResult = verifierFailure
 		}
 		remaining := cutoff.Sub(h.VerifierNow())
 		if remaining <= 0 || checkCtx.Err() != nil {
@@ -272,10 +285,7 @@ func (h *Host) checkUsageChallenge(ctx context.Context, engine devshard.UsageCha
 	if err := ctx.Err(); err != nil {
 		return devshard.UsageChallengeResult{}, err
 	}
-	return devshard.UsageChallengeResult{
-		Outcome: types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER,
-		Reason:  types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH,
-	}, nil
+	return cutoffResult, nil
 }
 
 func (h *Host) signUsageChallengeVote(ctx context.Context, req devshard.ValidateRequest, slot uint32, result devshard.UsageChallengeResult) (*types.UsageChallengeVote, error) {

@@ -275,7 +275,7 @@ The settlement sweep runs at most one ready step per entry, in sequence, up to i
 
 ### Payload fetch timing
 
-The verifier caps each check at 3 minutes or the caller's earlier deadline. It reserves the last 10 seconds to sign, store and return the vote. The payload path allows 10 seconds for peer readiness and 30 seconds per `GetPayload` call. An eligible answered fetch failure gets one retry after 500 ms. A rate limit gets one retry after 30 seconds or a longer `Retry-After` up to 60 seconds. `escrow_lookup_limited` waits 60 seconds. If the payload path returns an error without a verdict, the verifier can try again after up to 30 seconds within the remaining check time. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the signed outcomes.
+The verifier caps each check at 3 minutes or the caller's earlier deadline. It reserves the last 10 seconds to sign, store and return the vote. The payload path allows 10 seconds for peer readiness and 30 seconds per `GetPayload` call. An eligible answered fetch failure gets one retry after 500 ms. A rate limit gets one retry after 30 seconds or a longer `Retry-After` up to 60 seconds. `escrow_lookup_limited` waits 60 seconds. If the payload path returns a retryable error, the verifier tries again after up to 30 seconds while check time remains. Retryable executor-attributed availability failures can produce a signed fault only at the check cutoff, when the reply reserve starts. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the signed outcomes.
 
 ---
 

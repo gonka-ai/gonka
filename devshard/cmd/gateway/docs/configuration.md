@@ -102,7 +102,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 
 ## Host-side CPU challenge checks
 
-Set `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` on the verifier host. It defaults to `true`. With `false`, a CPU check that would attribute a fetch, signature, hash or format fault to the executor returns `INCONCLUSIVE_VERIFIER` with `vote_reason="fetch_blame_disabled"`. The answer has zero violation weight. The switch leaves the check for an empty, verified response enabled. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the outcomes.
+Set `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` on the verifier host. It defaults to `true`. With `false`, a CPU check that would attribute a fetch, signature, hash or format fault to the executor returns `INCONCLUSIVE_VERIFIER` with `vote_reason="fetch_blame_disabled"`. Availability failures are retried until the cutoff under either setting. The answer has zero violation weight. The switch leaves the check for an empty, verified response enabled. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the outcomes.
 
 ## The rest of the variables
 

@@ -20,6 +20,7 @@ import (
 	commonvalidation "common/validation"
 	devshardpkg "devshard"
 	"devshard/internal/testutil"
+	"devshard/state"
 	"devshard/transport"
 	"devshard/transport/rpcpb"
 	"devshard/transport/rpcserver"
@@ -30,6 +31,198 @@ import (
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/stretchr/testify/require"
 )
+
+// Test flow:
+//  1. Return an availability error from GetPayload for a short outage, with signed evidence ready to serve afterwards.
+//  2. Run the host's assigned CPU check through the outage and verify the signed VALID reply.
+func TestUsageChallengeRecoversAfterExecutorOutage(t *testing.T) {
+	initializePayloadFetchGateBeforeSynctest()
+	const (
+		outageDuration = 20 * time.Second
+		outageMessage  = "executor temporarily unavailable"
+	)
+	for _, code := range []connect.Code{connect.CodeInternal, connect.CodeUnavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				vote, cutoff := checkUsageChallengePayloadOutage(t, true, func(context.Context) error {
+					if time.Since(started) < outageDuration {
+						return connect.NewError(code, errors.New(outageMessage))
+					}
+					return nil
+				})
+				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID, vote.Outcome)
+				require.False(t, time.Now().Before(started.Add(outageDuration)))
+				require.True(t, time.Now().Before(cutoff))
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. Fail every payload request throughout the host's verification window.
+//  2. Require the signed reply at the cutoff, with the fault attributed according to the fetch blame setting.
+func TestUsageChallengeSignsAvailabilityOnlyAtCutoff(t *testing.T) {
+	initializePayloadFetchGateBeforeSynctest()
+	const outageMessage = "executor unavailable"
+	for _, blameEnabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("blame=%t", blameEnabled), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				vote, cutoff := checkUsageChallengePayloadOutage(t, blameEnabled, func(context.Context) error {
+					return connect.NewError(connect.CodeInternal, errors.New(outageMessage))
+				})
+				require.Equal(t, cutoff, time.Now())
+				if blameEnabled {
+					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, vote.Outcome)
+					require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE, vote.Fault)
+				} else {
+					require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, vote.Outcome)
+					require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED, vote.Reason)
+				}
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. Receive executor errors on completed checks, then leave the final payload request at 152.5s unanswered until the 170s cutoff.
+//  2. Require the previous availability evidence to produce a signed violation at the cutoff.
+func TestUsageChallengeOutagePersistsDuringLastFetch(t *testing.T) {
+	initializePayloadFetchGateBeforeSynctest()
+	const (
+		refusalDuration = 150 * time.Second
+		outageMessage   = "executor unavailable"
+	)
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		var stalled atomic.Bool
+		var interruptedAt time.Time
+		vote, cutoff := checkUsageChallengePayloadOutage(t, true, func(ctx context.Context) error {
+			if time.Since(started) < refusalDuration {
+				return connect.NewError(connect.CodeInternal, errors.New(outageMessage))
+			}
+			stalled.Store(true)
+			<-ctx.Done()
+			interruptedAt = time.Now()
+			return ctx.Err()
+		})
+		require.Equal(t, cutoff, time.Now())
+		require.True(t, stalled.Load())
+		require.Equal(t, cutoff, interruptedAt)
+		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, vote.Outcome)
+		require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE, vote.Fault)
+	})
+}
+
+// Test flow:
+//  1. Keep the executor peer unready for the full check, so the payload fetch exhausts its readiness budget repeatedly.
+//  2. Require the signed availability violation at the cutoff even when the last readiness wait is cut short.
+func TestUsageChallengeSilentAttachUntilCutoff(t *testing.T) {
+	initializePayloadFetchGateBeforeSynctest()
+	const (
+		baseURL       = "http://payload.test"
+		escrowID      = "escrow-1"
+		claimedTokens = 1
+		responseJSON  = `{"choices":[]}`
+	)
+	synctest.Test(t, func(t *testing.T) {
+		signer := testutil.MustGenerateKey(t)
+		connection := transport.NewPeerConn(transport.PeerConnConfig{
+			BaseURL: baseURL, HostAddress: testutil.MustGenerateKey(t).Address(), Signer: signer, DirectMux: true, DoorEscrowID: escrowID,
+		})
+		t.Cleanup(connection.Close)
+		client := transport.NewRPCClient(transport.NewHTTPClient(baseURL, escrowID, signer), connection, transport.ParseRPCEndpoints(transport.EndpointPayload))
+		t.Cleanup(client.Close)
+		fetch := usageChallengeTestRPCFetch(client, challengePayloadRecorder{key: secp256k1.GenPrivKey()})
+		var cutoff time.Time
+		vote := verifyPayloadAnswer(t, []byte(responseJSON), claimedTokens, func(ctx context.Context, request devshardpkg.ValidateRequest, inferenceID string, epochID uint64) ([]byte, []byte, error) {
+			cutoff, _ = ctx.Deadline()
+			return fetch(ctx, request, inferenceID, epochID)
+		})
+		require.Equal(t, cutoff, time.Now())
+		require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION, vote.Outcome)
+		require.Equal(t, types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE, vote.Fault)
+	})
+}
+
+// Test flow:
+//  1. Observe an executor outage, then have the verifier's own network fail on subsequent checks.
+//  2. Require the final signed verifier failure at the cutoff.
+func TestUsageChallengeLocalFailureSupersedesAvailabilityRetry(t *testing.T) {
+	const (
+		epochID      = 10
+		inferenceID  = 1
+		escrowID     = "escrow-1"
+		model        = "model"
+		promptJSON   = `{"messages":[]}`
+		responseJSON = `{"choices":[]}`
+	)
+	for _, testCase := range []struct {
+		name         string
+		localFailure func(context.Context) error
+	}{
+		{name: "network down", localFailure: func(ctx context.Context) error { return classifyPayloadFetchError(ctx, syscall.ENETDOWN) }},
+		{name: "key lookup interrupted", localFailure: func(ctx context.Context) error {
+			<-ctx.Done()
+			return fmt.Errorf("resolve executor pubkeys: %w", ctx.Err())
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				owner, verifier, executor := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
+				request := validateRequestFor(t, []byte(promptJSON), []byte(responseJSON))
+				request.EscrowID, request.InferenceID, request.EpochID = escrowID, inferenceID, epochID
+				request.ExecutorAddress, request.Model = executor.Address(), model
+				var attempted bool
+				var cutoff time.Time
+				validator := newFaultTestValidator(epochID, true, func(ctx context.Context, _ devshardpkg.ValidateRequest, _ string, _ uint64) ([]byte, []byte, error) {
+					cutoff, _ = ctx.Deadline()
+					if !attempted {
+						attempted = true
+						return nil, nil, classifyPayloadFetchError(ctx, syscall.ECONNREFUSED)
+					}
+					return nil, nil, testCase.localFailure(ctx)
+				}, nil, nil)
+				machine, vote := checkFinishedUsage(t, request, validator, owner, verifier, executor, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM)
+				require.Equal(t, types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER, vote.Outcome)
+				require.Equal(t, types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH, vote.Reason)
+				require.Equal(t, cutoff, time.Now())
+				address, err := machine.VerifyUsageChallengeVote(inferenceID, vote)
+				require.NoError(t, err)
+				require.Equal(t, verifier.Address(), address)
+			})
+		})
+	}
+}
+
+func checkUsageChallengePayloadOutage(t *testing.T, blameEnabled bool, failure func(context.Context) error) (*types.UsageChallengeVote, time.Time) {
+	t.Helper()
+	const (
+		epochID       = 10
+		inferenceID   = 42
+		escrowID      = "escrow-1"
+		model         = "model"
+		claimedTokens = 1
+		promptJSON    = `{"messages":[]}`
+		responseJSON  = `{"choices":[{"index":0,"logprobs":{"content":[{"token":"text"}]}}]}`
+	)
+	owner, verifier, executor := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
+	prompt, response := []byte(promptJSON), []byte(responseJSON)
+	request := validateRequestFor(t, prompt, response)
+	request.EscrowID, request.InferenceID, request.EpochID = escrowID, inferenceID, epochID
+	request.ExecutorAddress, request.Model, request.OutputTokens = executor.Address(), model, claimedTokens
+	fetch := signedUsageChallengeTestFetch(t, request, prompt, response, false, failure)
+	var cutoff time.Time
+	validator := newFaultTestValidator(epochID, blameEnabled, func(ctx context.Context, request devshardpkg.ValidateRequest, inferenceID string, epochID uint64) ([]byte, []byte, error) {
+		cutoff, _ = ctx.Deadline()
+		return fetch(ctx, request, inferenceID, epochID)
+	}, nil, nil)
+	machine, vote := checkFinishedUsage(t, request, validator, owner, verifier, executor, types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM, state.UsageChallengeWindow)
+	address, err := machine.VerifyUsageChallengeVote(inferenceID, vote)
+	require.NoError(t, err)
+	require.Equal(t, verifier.Address(), address)
+	return vote, cutoff
+}
 
 // Test flow:
 //  1. Execute a terminal error stream and check its saved hashes.
@@ -259,7 +452,7 @@ func (a *usageChallengeLocalRetryAdmission) AllowRequest(string, string) error {
 	return a.failure
 }
 
-func signedUsageChallengeTestFetch(t *testing.T, request devshardpkg.ValidateRequest, prompt, body []byte, badSignature bool) payloadFetchFunc {
+func signedUsageChallengeTestFetch(t *testing.T, request devshardpkg.ValidateRequest, prompt, body []byte, badSignature bool, failures ...func(context.Context) error) payloadFetchFunc {
 	t.Helper()
 	key := secp256k1.GenPrivKey()
 	recorder := challengePayloadRecorder{
@@ -273,7 +466,12 @@ func signedUsageChallengeTestFetch(t *testing.T, request devshardpkg.ValidateReq
 	if badSignature {
 		signature = "invalid"
 	}
-	rpc := newUsagePayloadClient(t, func(_ context.Context, _ rpcserver.SessionCore, _ string, payloadRequest *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+	rpc := newUsagePayloadClient(t, func(ctx context.Context, _ rpcserver.SessionCore, _ string, payloadRequest *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
+		for _, failure := range failures {
+			if err := failure(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return &rpcpb.GetPayloadResponse{InferenceId: payloadRequest.GetInferenceId(), PromptPayload: prompt, ResponsePayload: body, ExecutorSignature: signature}, nil
 	})
 	return usageChallengeTestRPCFetch(rpc, recorder)
