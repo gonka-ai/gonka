@@ -334,7 +334,7 @@ other cause a verifier returns; `completeness` is `cancelled` / `drift` /
 
 An executor is paid for the token counts it signs in `MsgFinishInference`, up to the reservation. The gateway can dispute a Finish based on the received stream and [byte bounds](#token-count-verification). CPU verifiers, hosts of the escrow other than the executor, settle the dispute. They inspect the executor's stored body and count its tokens on the CPU of their own MLNode, without running the model.
 
-A dispute can cost the executor its payment when the body is unavailable, fails verification, lacks logprob positions for choice 0 (except for a terminal error with both token counts zero), or shows an inflated claim. CPU checks establish upper bounds on usage. Sampled ML replay still checks the counts and whether the model produced the text.
+A dispute can cost the executor its payment when the body is unavailable, fails verification, lacks logprob positions for choice 0 (except for a terminal error with both token counts zero), or shows an inflated claim. CPU checks establish upper bounds on usage. Sampled ML replay can check output similarity and look for inflated counts when replay usage is available.
 
 The gateway pairs the committed Finish with the facts from the attempt on the same nonce, in either order. The attempt reports those facts even if the race has already ended. If dispatch returns no reply after a receipt, the attempt still reports its facts for a late Finish. A Finish can also arrive before the stream ends. In that case the attempt can report a cut when it hits the [streaming backstop](../cmd/gateway/docs/race.md#escalation).
 
@@ -463,11 +463,11 @@ The verifier stores its signed answer before returning it. Repeated polls reuse 
 
 #### Gateway byte bounds
 
-The gateway measures choice 0 as delivered to the client. The dispatch adapter reads request terms from the prepared upstream body and supplies the comparison. The shared `user` session runs the comparison when it has both the stream facts and the signed Finish, in time to [order an opening before pending ML votes](#opening-a-dispute) when the opening gates pass. It takes the first applicable reason in this table. It leaves a proved error bound to the Finish to the error-miss path and skips the byte checks for other proved errors.
+The gateway measures choice 0 on each attempt's stream. A non-streaming winner can use the folded reply instead after a successful write. The dispatch adapter reads request terms from the prepared upstream body and supplies the comparison. The shared `user` session runs the comparison when it has both the stream facts and the signed Finish, in time to [order an opening before pending ML votes](#opening-a-dispute) when the opening gates pass. It takes the first applicable reason in this table. It leaves a proved error bound to the Finish to the error-miss path and skips the byte checks for other proved errors.
 
 | Opening reason | Gateway observation |
 |---|---|
-| `EMPTY_STREAM` | The measured choice 0 is empty and the attempt has no tokens-burned exemption. |
+| `EMPTY_STREAM` | The stream measurement succeeded, neither `delta` nor `message` carried anything renderable for choice 0, and the attempt has no tokens-burned exemption. |
 | `STREAM_UNBOUND` | No received hash matches the Finish. |
 | `UNMEASURED` | A hash matches and the gateway lost data needed for measurement, for example to an incomplete SSE event, a decode error or a size limit. |
 | `OUTPUT_ABOVE_BYTES` | The measurement succeeded, the upstream request had `stream: true`, and signed output exceeds the positive output bound below. |
@@ -476,12 +476,12 @@ The gateway measures choice 0 as delivered to the client. The dispatch adapter r
 | Term or bound | Value |
 |---|---|
 | Answer bytes | UTF-8 bytes of content, reasoning (`reasoning_content` if `reasoning` is empty), function names and arguments. The gateway measures the [chunks sent to a streaming client or the folded reply](../cmd/gateway/engine/README.md#classification-and-reassembly), including the bytes of arguments sent as an object. |
-| Tool markup | `named calls × ToolCallHeader + top-level argument keys × ArgumentHeader`. The gateway tracks calls by index up to the fold limit (`filters.MaxIndexedElements`, currently 256). Exceeding it loses the measurement. |
+| Tool markup | `named calls × ToolCallHeader + top-level keys in string arguments × ArgumentHeader`. The gateway tracks calls by index up to the fold limit (`filters.MaxIndexedElements`, currently 256). Exceeding it loses the measurement. |
 | Stop bytes | Byte length of the longest request `stop` string, or zero. |
-| Output bound | `2 × (answer bytes + ServiceTokens + stop bytes + tool markup)`, capped by the inference record's `MaxTokens` when positive. Without a model allowance, use only a positive `MaxTokens`. |
+| Output bound | `2 × (answer bytes + ServiceTokens + stop bytes + tool markup)`, capped by the inference record's `MaxTokens` when positive. Without a model allowance, only a positive effective `max_tokens` limits the output claim. |
 | Input bound | `2 × (InputLength + PromptTemplate)`. `InputLength` is the normalized request body's byte length saved in the inference record. |
 
-Text tokens contribute at least one byte once a character is complete. For the input bound, each message must have string or null content, or a list of text parts. A complete bound stream with counts within the applicable bounds can still carry inflated usage. See [Token allowances for a new model](upgrade.md#token-allowances-for-a-new-model) for the epoch snapshot and built-in defaults. If both allowance reads fail while opening a routing session, the gateway serves the escrow without an allowance. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges) for the warning and trigger fields.
+Text tokens contribute at least one byte once a character is complete. For the input bound, message content must be a string, null or a list of text parts. An assistant message with a call may omit content. A complete bound stream with counts within the applicable bounds can still carry inflated usage. See [Token allowances for a new model](upgrade.md#token-allowances-for-a-new-model) for the epoch snapshot and built-in defaults. If both attempts to read the model's allowance from the chain fail when a routing session opens, [`readEscrowUsageAllowance`](../cmd/gateway/app/devshards_sessions.go) returns an empty allowance even for a model in the built-in table. See [Usage challenges](../cmd/gateway/docs/observability.md#usage-challenges) for the warning and trigger fields.
 
 #### Verifier counts and answers
 
@@ -489,9 +489,9 @@ Assigned and group verifiers run the same checks for every opening reason. The e
 
 After payload verification, the verifier follows these steps.
 
-1. Apply the terminal error rule in [Payload check](#payload-check). Reconstruct choice 0 from the stored completion's `message` or from each SSE event's `delta` or `message`. When both are present in an event, count the visible content, reasoning and tool calls once if they agree. A difference gives `VIOLATION` / `MALFORMED_PAYLOAD`. The same fault applies to a negative tool call index or a non-string `function.arguments` value such as an object. The verifier applies no separate limit on the number of calls. Count logprob positions and apply the empty-answer rule.
+1. Apply the terminal error rule in [Payload check](#payload-check). Reconstruct choice 0 from the stored completion's `message` or from each SSE event's `delta` or `message`. When both are present in an event, count the visible content, reasoning and tool calls once if they agree. By default, a difference gives `VIOLATION` / `MALFORMED_PAYLOAD`. With fetch blame disabled it gives `INCONCLUSIVE_VERIFIER` / `FETCH_BLAME_DISABLED`. The same rule applies to a negative tool call index or a non-string `function.arguments` value such as an object. The verifier applies no separate limit on the number of calls. Count logprob positions and apply the empty-answer rule.
 2. Compare signed output with the position count, then with the effective output cap. Reject a claim more than three tokens above the positions or above a positive cap. The three-token slack also applies in ML validation. Read `max_tokens` first, then `max_completion_tokens`, with the executor's 5,000-token default when neither supplies a number. Require the arguments of every tool call before the last to form a complete JSON object.
-3. Read the epoch's model allowance. Concurrent checks share a read for the same epoch and model. The allowance resolver keeps each successful result across epoch changes and can retry a failed read. Without an allowance, the verifier skips render and keeps the result of the preceding checks. Sampled ML validation can still check both usage claims.
+3. Read the epoch's model allowance. Concurrent checks share a read for the same epoch and model. The allowance resolver keeps each successful result across epoch changes and can retry a failed read. If the read succeeds but the model has no allowance, the verifier skips render and keeps the result of the preceding checks. Sampled ML validation can still check both usage claims.
 4. For eligible output, render the history with an empty assistant turn, then with the reconstructed turn. Send both requests to `POST /v1/chat/completions/render` on the verifier's MLNode. Check that each `token_ids` array contains only unsigned 64-bit integers. Count the IDs in each reply and subtract the empty count, with a floor of zero. Compare signed output with the output render bound below.
 5. For a text-only request, render the prompt and compare signed input with the input render bound below. The verifier renders each request with the model's chat template and tokenizer on the CPU, without generating tokens or running the model on the GPU.
 

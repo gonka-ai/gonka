@@ -369,11 +369,11 @@ The built-in table has the models the network serves now:
 | `MiniMaxAI/MiniMax-M2.7` | 8 | 9 | 0 | 64 | 38 | empty |
 | `zai-org/GLM-5.3-Flash` | 8 | 0 | 0 | 32 | 8 | empty |
 
-DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by default and 3.0.16 does not. With `thinking` set, the prompt counts differ only by the 79-token preamble the newer versions add, and `input_spread` covers that.
+DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by default and 3.0.16 does not. With `thinking` set, the measured prompt counts differed by up to 79 tokens depending on the request. The built-in `input_spread` of 96 covers those samples.
 
 DeepSeek-V4 wraps each argument in a DSML parameter block of about 16 tokens. A short argument such as `"a":0,` occupies six visible bytes, which cover only 12 tokens under the [gateway byte bound](inference-lifecycle.md#gateway-byte-bounds). `argument_header` covers the gap.
 
-In a reconstruction of MLNode 3.0.14, MiniMax-M2.7 counted a tool loop 30 tokens longer than later builds, with each additional call adding two to four tokens to the difference.
+In a reconstruction of MLNode 3.0.14, MiniMax-M2.7 counted a tool loop 30 tokens longer than later builds, with each additional call adding two to four tokens to the difference. The [built-in `InputSpread`](../types/usage_allowance.go) of 38 covers that gap plus [eight tokens for safety](../../scripts/measure-usage-allowance.py). Sampled ML replay allows only three extra input tokens ([`TokenCountInflated`](../../common/validation/validation.go)) and has no exception for MiniMax.
 
 See [Token-count verification](inference-lifecycle.md#token-count-verification) for what the gateway and verifiers can check without a model allowance.
 

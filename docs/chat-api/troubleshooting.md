@@ -390,7 +390,7 @@ Every parameter that is stripped / rejected / normalized at the gateway is docum
 
 **What**: HTTP 400 on any of `allowed_token_ids`, `ignore_eos`, `use_beam_search`, `truncate_prompt_tokens`, `prompt_logprobs`.
 
-**Why**: These vLLM-native fields either pose safety or abuse risks or expose internal generation state: `allowed_token_ids` can constrain the output vocabulary in ways that bypass safety layers; `ignore_eos` lets a client request unbounded generation; `use_beam_search` is deprecated upstream; `truncate_prompt_tokens` could manipulate billing or quota accounting; `prompt_logprobs` leaks internal token-probability state. Conservative rejection is safer than partial support for any of these. Vocabulary constraints can change output tokenization. Prompt truncation also changes the input count a host can reproduce.
+**Why**: These vLLM-native fields either pose safety or abuse risks or expose internal generation state: `allowed_token_ids` can constrain the output vocabulary in ways that bypass safety layers; `ignore_eos` lets generation continue past the end-of-sequence token up to the output or context limit; `use_beam_search` is deprecated upstream; `truncate_prompt_tokens` could manipulate billing or quota accounting; `prompt_logprobs` leaks internal token-probability state. Conservative rejection is safer than partial support for any of these. Vocabulary constraints can change output tokenization. Prompt truncation also changes the input count a host can reproduce.
 
 **When to restore**: if a specific use case justifies one of these fields AND a validator with appropriate bounds is written.
 
