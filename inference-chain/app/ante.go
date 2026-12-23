@@ -359,6 +359,7 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		},
 		NetworkDutyFeeBypassDecorator{
 			InferenceKeeper: options.InferenceKeeper,
+			Codec:           options.Codec,
 			// Cap for fee-exempt duty transactions. Sized at 3x the DAPI's
 			// BatchGasLimit (1B, see decentralized-api/cosmosclient/tx_manager/
 			// tx_manager.go:58) to accommodate the largest legitimate batched
@@ -373,7 +374,7 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 			// before discretionary swap traffic.
 			Priority: 10_000_000,
 		},
-		ante.NewDeductFeeDecorator(options.AccountKeeper, options.BankKeeper, options.FeegrantKeeper, GonkaFeeChecker(options.InferenceKeeper)),
+		ante.NewDeductFeeDecorator(options.AccountKeeper, options.BankKeeper, options.FeegrantKeeper, GonkaFeeChecker(options.InferenceKeeper, options.Codec)),
 		FeeGroupRepeatedLenDecorator{InferenceKeeper: options.InferenceKeeper},
 		// Cheap mempool filters before signature verification (avoid crypto work on
 		// obviously invalid PoC txs). CheckTx ante failures discard
