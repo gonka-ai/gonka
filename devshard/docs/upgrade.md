@@ -122,6 +122,18 @@ version-mixing session cannot gather the threshold needed to settle.
 The bound version is recorded in shard state / storage (`sessions.version`).
 Use the `<version>` segment from `/devshard/<version>/*` for protocol traffic only.
 
+## Fixes across protocol versions
+
+The preferred path for a fix is to ship it in a new protocol version, approve
+that version, and then discard the previous one. Governance removes the old
+name from `approved_versions` after the voting window in which users settle
+in-flight sessions.
+
+A backport of the same fix onto a previous protocol version is an extra case.
+Use it only when that previous version must stay approved and the new version
+cannot yet take its traffic. A previous version that stays approved without a
+backport keeps its own rules until it is discarded.
+
 ## Deprecation
 
 In the target design, governance removes a version from `approved_versions`.
@@ -216,7 +228,7 @@ Two strings, same governance slot:
 
 Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
 
-`v7` rejects a start whose model differs from the escrow `model_id`. This check ships in the first v7 release. v7 sessions and snapshots are created only by a host that already freezes `SessionConfig.Model` and writes it into the snapshot. A later same-name v7 binary roll recovers those sessions; it does not recover a session bound under another protocol name.
+`v7` rejects a start whose model differs from the escrow `model_id`. This check ships in the first v7 release. Bind freeze and snapshot restore of `SessionConfig.Model` are session rules in [params-dataflow.md](./params-dataflow.md).
 
 Protocol name is what binds sessions and settlements. Binary build id is what
 distinguishes two artifacts that share the same protocol name (same-name SHA
