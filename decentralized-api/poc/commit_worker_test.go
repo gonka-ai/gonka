@@ -1,10 +1,14 @@
 package poc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -29,6 +34,7 @@ type commitWorkerQueryServer struct {
 	types.UnimplementedQueryServer
 	commitCounts        map[string]uint32
 	commitRoots         map[string][]byte
+	commitDepths        map[string]uint32
 	distributionOnChain map[string]bool
 	failCommitQuery     bool
 	commitQueryCalls    int
@@ -57,10 +63,15 @@ func (s *commitWorkerQueryServer) PoCV2StoreCommit(ctx context.Context, req *typ
 	if s.commitRoots != nil {
 		root = s.commitRoots[key]
 	}
+	depth := uint32(24)
+	if s.commitDepths != nil {
+		depth = s.commitDepths[key]
+	}
 	return &types.QueryPoCV2StoreCommitResponse{
-		Found:    count > 0,
-		Count:    count,
-		RootHash: root,
+		TreeDepth: depth,
+		Found:     count > 0,
+		Count:     count,
+		RootHash:  root,
 	}, nil
 }
 
@@ -456,7 +467,8 @@ func TestCommitWorker_AdmissionSuccessStaysPendingUntilChainMatch(t *testing.T) 
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("test-vector"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	count, root := artifactStore.GetFlushedRoot()
+	count, root, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{
 		commitCounts: map[string]uint32{},
@@ -648,7 +660,8 @@ func TestCommitWorker_HigherCountWaitsUntilPreviousConfirmed(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, firstRoot := artifactStore.GetFlushedRoot()
+	firstCount, firstRoot, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{
 		commitCounts: map[string]uint32{},
@@ -691,7 +704,8 @@ func TestCommitWorker_HigherCountWaitsUntilPreviousConfirmed(t *testing.T) {
 	key := commitKey{stage: pocHeight, modelID: "model-a"}
 	pending, ok := worker.pending[key]
 	assert.True(t, ok)
-	count, _ := artifactStore.GetFlushedRoot()
+	count, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	assert.Equal(t, count, pending.state.count)
 	assert.Greater(t, pending.state.count, firstCount)
 }
@@ -710,7 +724,8 @@ func TestCommitWorker_HigherCountDoesNotReplaceWhileTimeoutLive(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	queryServer := &commitWorkerQueryServer{commitCounts: map[string]uint32{}}
 	queryClient, cleanup := newCommitWorkerQueryClient(t, queryServer)
@@ -742,7 +757,8 @@ func TestCommitWorker_HigherCountDoesNotReplaceWhileTimeoutLive(t *testing.T) {
 	worker.tick()
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, _ := artifactStore.GetFlushedRoot()
+	latestCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	for h := int64(111); h <= 113; h++ {
 		setCommitWorkerHeight(tracker, h)
@@ -779,10 +795,12 @@ func TestCommitWorker_ReplacesPendingOnlyAfterTimeoutHeight(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, latestRoot := artifactStore.GetFlushedRoot()
+	latestCount, latestRoot, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
 	mockRecorder.On("SubmitPoCV2StoreCommitWithTimeout", mock.AnythingOfType("*types.MsgPoCV2StoreCommit"), mock.Anything).Return(nil).Once()
@@ -834,7 +852,8 @@ func TestCommitWorker_LostTxDoesNotFreezeModelUntilDeadline(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, artifactStore.AddWithNode(1, []byte("vec-1"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	firstCount, _ := artifactStore.GetFlushedRoot()
+	firstCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	// The chain never records the first tx.
 	queryServer := &commitWorkerQueryServer{commitCounts: map[string]uint32{}}
@@ -864,7 +883,8 @@ func TestCommitWorker_LostTxDoesNotFreezeModelUntilDeadline(t *testing.T) {
 	worker.tick()
 	assert.NoError(t, artifactStore.AddWithNode(2, []byte("vec-2"), "node-1"))
 	assert.NoError(t, artifactStore.Flush())
-	latestCount, _ := artifactStore.GetFlushedRoot()
+	latestCount, _, _, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 
 	// Exchange deadline in this tracker is 250; the window is still open at 114.
 	for h := int64(111); h <= 114; h++ {
@@ -1905,4 +1925,119 @@ func TestCommitWorker_RetryLogic(t *testing.T) {
 			assert.Equal(t, tt.expectRetry, shouldRetry)
 		})
 	}
+}
+
+func TestCommitPayloadDepthIdentity(t *testing.T) {
+	root := make([]byte, 32)
+	st := commitState{count: 2, rootHash: root, treeDepth: 24}
+	assert.True(t, sameCommitState(st, 2, root, 24))
+	assert.False(t, sameCommitState(st, 2, root, 25))
+	assert.False(t, sameCommitState(st, 2, nil, 24))
+	q := &commitWorkerQueryServer{commitCounts: map[string]uint32{"100|p|m": 2}, commitRoots: map[string][]byte{"100|p|m": root}, commitDepths: map[string]uint32{"100|p|m": 25}}
+	client, cleanup := newCommitWorkerQueryClient(t, q)
+	defer cleanup()
+	rec := &cosmosclient.MockCosmosMessageClient{}
+	rec.On("NewInferenceQueryClient").Return(client)
+	key := commitKey{100, "m"}
+	w := &CommitWorker{recorder: rec, participantAddress: "p", blockHeight: 110, pending: map[commitKey]pendingCommit{key: {state: st}}, lastCommitted: map[commitKey]commitState{}}
+	w.reconcilePending(100)
+	assert.Contains(t, w.pending, key, "different depth must not confirm the payload")
+	q.commitDepths["100|p|m"] = 24
+	w.blockHeight++
+	w.reconcilePending(100)
+	assert.Empty(t, w.pending)
+	assert.Equal(t, st, w.lastCommitted[key])
+	w.challengePending = map[commitKey]pendingCommit{key: {state: st}}
+	w.challengeLastCommitted = map[commitKey]commitState{}
+	ch := &types.OpenPoCChallenge{Challenge: &types.PoCChallenge{StartHeight: 100}, Commits: []*types.PoCV2StoreCommit{{ModelId: "m", Count: 2, RootHash: root, TreeDepth: 25}}}
+	w.reconcileChallengePending(ch)
+	assert.Contains(t, w.challengePending, key)
+	ch.Commits[0].TreeDepth = 24
+	w.reconcileChallengePending(ch)
+	assert.Empty(t, w.challengePending)
+}
+
+func TestCommitWorkerStoreRecoveryWarning(t *testing.T) {
+	for _, challenge := range []bool{false, true} {
+		name := "regular"
+		if challenge {
+			name = "challenge"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			modelDir := filepath.Join(dir, "100", "model-a")
+			store, err := artifacts.OpenSMST(modelDir)
+			require.NoError(t, err)
+			require.NoError(t, store.AddWithNode(1, []byte("vector"), ""))
+			require.NoError(t, store.Close())
+			rootPath := filepath.Join(modelDir, "flushed_roots.jsonl")
+			data, err := os.ReadFile(rootPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(rootPath, bytes.ReplaceAll(data, []byte(`"depth":24`), []byte(`"depth":0`)), 0644))
+			managed := artifacts.NewManagedArtifactStore(dir, 5)
+			defer managed.Close()
+			managed.ActivateStage(100)
+			recorder := &cosmosclient.MockCosmosMessageClient{}
+			worker := &CommitWorker{store: managed, recorder: recorder, participantAddress: "participant_addr", blockHeight: 110, tracker: commitWorkerTestTracker(110)}
+			var output bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			defer slog.SetDefault(previous)
+			if challenge {
+				defer OpenChallenges.Reset()
+				OpenChallenges.Replace(worker.participantAddress, []*types.OpenPoCChallenge{openCh(worker.participantAddress, 100, 2000, true, 1)}, 0)
+				worker.maybeSubmitChallengeCommit(worker.tracker.GetCurrentEpochState())
+			} else {
+				worker.maybeSubmitCommit(100, 250)
+			}
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(bytes.TrimSpace(output.Bytes()), &record), output.String())
+			require.Equal(t, "WARN", record["level"])
+			require.Equal(t, float64(100), record["pocHeight"])
+			require.Contains(t, record["error"], `model "model-a"`)
+			require.Contains(t, record["error"], "restore a consistent stage backup")
+			recorder.AssertNotCalled(t, "SubmitPoCV2StoreCommitWithTimeout", mock.Anything, mock.Anything)
+			recorder.AssertNotCalled(t, "SubmitPoCChallengeStoreCommitWithTimeout", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestCommitWorkerSubmitsHealthyModelWhenSiblingStoreRefuses(t *testing.T) {
+	dir := t.TempDir()
+	roots := make(map[string][]byte, 2)
+	for _, modelID := range []string{"model-a", "model-b"} {
+		modelDir := filepath.Join(dir, "100", modelID)
+		store, err := artifacts.OpenSMST(modelDir)
+		require.NoError(t, err)
+		require.NoError(t, store.AddWithNode(1, []byte(modelID), ""))
+		require.NoError(t, store.Flush())
+		_, root, _, err := store.GetFlushedSnapshot()
+		require.NoError(t, err)
+		roots[modelID] = append([]byte(nil), root...)
+		require.NoError(t, store.Close())
+	}
+
+	rootPath := filepath.Join(dir, "100", "model-a", "flushed_roots.jsonl")
+	original, err := os.ReadFile(rootPath)
+	require.NoError(t, err)
+	changed := bytes.ReplaceAll(original, []byte(fmt.Sprintf("%x", roots["model-a"])), bytes.Repeat([]byte("0"), 64))
+	require.False(t, bytes.Equal(changed, original), "fixture did not corrupt the root")
+	require.NoError(t, os.WriteFile(rootPath, changed, 0644))
+
+	managed := artifacts.NewManagedArtifactStore(dir, 5)
+	defer managed.Close()
+	managed.ActivateStage(100)
+
+	recorder := &cosmosclient.MockCosmosMessageClient{}
+	recorder.On("SubmitPoCV2StoreCommitWithTimeout", mock.MatchedBy(func(msg *types.MsgPoCV2StoreCommit) bool {
+		return msg != nil && msg.PocStageStartBlockHeight == 100 && len(msg.Entries) == 1 && msg.Entries[0].ModelId == "model-b"
+	}), mock.Anything).Return(nil).Once()
+
+	worker := &CommitWorker{
+		store:         managed,
+		recorder:      recorder,
+		lastCommitted: make(map[commitKey]commitState),
+	}
+	worker.maybeSubmitCommit(100, 0)
+	recorder.AssertExpectations(t)
 }

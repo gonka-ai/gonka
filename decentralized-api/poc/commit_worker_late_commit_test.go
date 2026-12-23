@@ -220,7 +220,8 @@ func growFinalWindowModels(t *testing.T, w *CommitWorker, count uint32) {
 	for _, model := range []string{"model-a", "model-b"} {
 		s, err := w.store.GetOrCreateStore(100, model)
 		require.NoError(t, err)
-		current, _ := s.GetFlushedRoot()
+		current, _, _, err := s.GetFlushedSnapshot()
+		require.NoError(t, err)
 		for n := current + 1; n <= count; n++ {
 			require.NoError(t, s.AddWithNode(int32(n), []byte(fmt.Sprint(n)), "node-1"))
 		}

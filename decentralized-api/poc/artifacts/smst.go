@@ -15,6 +15,8 @@ const (
 	// committed roots and must only happen at a coordinated protocol upgrade.
 	smstDefaultDepth = 24
 	smstMaxDepth     = 32
+	// MaxTreeDepth is the DAPI SMST depth bound, shared with the early-share guard.
+	MaxTreeDepth = smstMaxDepth
 	// smstParallelHashMinCount: only fan out ensureHashed work when both
 	// children need hashing and the subtree has at least this many leaves.
 	smstParallelHashMinCount = 256
