@@ -12,37 +12,20 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// contractMessageFilter keeps contracts from sending network-duty messages,
-// and messages whose type governance has blocked.
-//
-// The ante handler runs on the messages of a transaction. A message a contract
-// sends is created while the contract runs and goes straight to its handler,
-// so the ante checks on a network duty are skipped for it: the PoC period
-// checks, the MsgExec grant check, and the per-epoch cap on
-// MsgSubmitDealerPart. A participant could grant a contract authz for a duty
-// message and have the contract replay it without those checks.
-//
-// The blocked set is inferencetypes.IsNetworkDuty, the same list that exempts
-// a message from fees. There is no second list: a message is a network duty or
-// it is not. A contract therefore cannot claim a host's rewards either.
-//
-// Fee rules also run in ante, so they do not price a message a contract
-// sends. The filter therefore also refuses a message whose type URL starts
-// with a prefix in tx_admission_params.contract_blocked_msg_prefixes. That
-// list is a governance param, unlike the network-duty set.
+// contractMessageFilter keeps contracts from sending network-duty and blocked
+// messages. See proposals/transaction-fees/contract-message-filter.md.
 type contractMessageFilter struct {
 	next   wasmkeeper.Messenger
 	cdc    codec.Codec
 	params TxAdmissionParamsKeeper
 }
 
-// NewContractMessageFilter returns the decorator for
-// wasmkeeper.WithMessageHandlerDecorator. params may be nil, which leaves
-// only the network-duty check.
+// NewContractMessageFilter returns the wasmd decorator; nil params leave only the duty check.
 func NewContractMessageFilter(cdc codec.Codec, params TxAdmissionParamsKeeper) func(wasmkeeper.Messenger) wasmkeeper.Messenger {
 	return func(next wasmkeeper.Messenger) wasmkeeper.Messenger {
 		return contractMessageFilter{next: next, cdc: cdc, params: params}
@@ -55,22 +38,21 @@ func (f contractMessageFilter) DispatchMsg(
 	contractIBCPortID string,
 	msg wasmvmtypes.CosmosMsg,
 ) ([]sdk.Event, [][]byte, [][]*codectypes.Any, error) {
-	// A chain message reaches a contract's output only as Any. wasmvm decodes
-	// the older "stargate" spelling into the same field.
+	// A chain message reaches a contract's output only as Any.
 	if msg.Any != nil {
 		blocked, err := f.blockedPrefixes(ctx)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if err := f.rejectBlocked(msg.Any.TypeURL, msg.Any.Value, 0, blocked); err != nil {
+		remaining := codectypes.MaxUnpackAnySubCalls - outerExecSubCalls
+		if err := f.rejectBlocked(msg.Any.TypeURL, msg.Any.Value, 0, blocked, &remaining); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 	return f.next.DispatchMsg(ctx, contractAddr, contractIBCPortID, msg)
 }
 
-// blockedPrefixes reads the governed prefix list. The read is not metered, so
-// the gas of a contract message that passes is the same as without it.
+// blockedPrefixes reads the governed prefix list without metering gas.
 func (f contractMessageFilter) blockedPrefixes(ctx sdk.Context) ([]string, error) {
 	if f.params == nil {
 		return nil, nil
@@ -82,11 +64,8 @@ func (f contractMessageFilter) blockedPrefixes(ctx sdk.Context) ([]string, error
 	return params.TxAdmissionParams.BlockedContractMsgPrefixes(), nil
 }
 
-// rejectBlocked fails for a network-duty message, for a message whose
-// type URL starts with a blocked prefix, and for an authz MsgExec that
-// carries either at any depth up to maxFeeExecDepth. A MsgExec that cannot
-// be decoded, or is nested deeper than that, is rejected too.
-func (f contractMessageFilter) rejectBlocked(typeURL string, value []byte, depth int, blocked []string) error {
+// rejectBlocked fails for a duty or blocked message, also inside nested MsgExec.
+func (f contractMessageFilter) rejectBlocked(typeURL string, value []byte, depth int, blocked []string, remaining *int) error {
 	if f.isNetworkDuty(typeURL) {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "a contract cannot send network-duty message %s", typeURL)
 	}
@@ -101,6 +80,11 @@ func (f contractMessageFilter) rejectBlocked(typeURL string, value []byte, depth
 	if depth >= maxFeeExecDepth {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "MsgExec sent by a contract is nested deeper than %d", maxFeeExecDepth)
 	}
+	count, err := checkExecSize(value, *remaining)
+	if err != nil {
+		return err
+	}
+	*remaining -= count
 	var exec authz.MsgExec
 	if err := exec.Unmarshal(value); err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "cannot decode MsgExec sent by a contract: %v", err)
@@ -109,16 +93,55 @@ func (f contractMessageFilter) rejectBlocked(typeURL string, value []byte, depth
 		if inner == nil {
 			continue
 		}
-		if err := f.rejectBlocked(inner.TypeUrl, inner.Value, depth+1, blocked); err != nil {
+		if err := f.rejectBlocked(inner.TypeUrl, inner.Value, depth+1, blocked, remaining); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// isNetworkDuty resolves typeURL to its registered message type and asks
-// IsNetworkDuty. A type the chain does not know is not a duty; wasmd rejects
-// it when it decodes the message.
+// MsgExec.msgs in cosmos/authz/v1beta1/tx.proto.
+const execMsgsFieldNumber = 2
+
+// outerExecSubCalls is the outer MsgExec's share of the tree's sub-call budget.
+const outerExecSubCalls = 1
+
+// checkExecSize bounds a MsgExec before Unmarshal and returns its message count.
+func checkExecSize(value []byte, remaining int) (int, error) {
+	if len(value) > wasmkeeper.MaxAnyMsgValueSize {
+		return 0, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "MsgExec sent by a contract is %d bytes, more than %d", len(value), wasmkeeper.MaxAnyMsgValueSize)
+	}
+	count, err := countExecMsgs(value)
+	if err != nil {
+		return 0, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "cannot decode MsgExec sent by a contract: %v", err)
+	}
+	if count > remaining {
+		return 0, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "MsgExec sent by a contract carries %d messages, more than the %d left of the %d sub-calls for one contract message", count, remaining, codectypes.MaxUnpackAnySubCalls)
+	}
+	return count, nil
+}
+
+func countExecMsgs(value []byte) (int, error) {
+	count := 0
+	for len(value) > 0 {
+		num, typ, n := protowire.ConsumeTag(value)
+		if n < 0 {
+			return 0, protowire.ParseError(n)
+		}
+		value = value[n:]
+		n = protowire.ConsumeFieldValue(num, typ, value)
+		if n < 0 {
+			return 0, protowire.ParseError(n)
+		}
+		value = value[n:]
+		if num == execMsgsFieldNumber {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// isNetworkDuty reports whether typeURL is a network duty; an unknown type is not.
 func (f contractMessageFilter) isNetworkDuty(typeURL string) bool {
 	resolved, err := f.cdc.InterfaceRegistry().Resolve(typeURL)
 	if err != nil {
