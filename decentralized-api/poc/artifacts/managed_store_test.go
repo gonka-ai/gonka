@@ -273,6 +273,75 @@ func TestManagedArtifactStore_GetStoresForStage(t *testing.T) {
 	}
 }
 
+func TestManagedArtifactStore_GetStoresForStageSkipsUnopenableModel(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManagedArtifactStore(dir, 3)
+	m.ActivateStage(100)
+
+	roots := make(map[string][]byte, 2)
+	for _, modelID := range []string{"model-a", "model-b"} {
+		store, err := m.GetOrCreateStore(100, modelID)
+		if err != nil {
+			t.Fatalf("GetOrCreateStore(%q) failed: %v", modelID, err)
+		}
+		if err := store.AddWithNode(1, []byte(modelID), ""); err != nil {
+			t.Fatalf("Add failed for %q: %v", modelID, err)
+		}
+		if err := store.Flush(); err != nil {
+			t.Fatalf("Flush failed for %q: %v", modelID, err)
+		}
+		_, root, _, err := store.GetFlushedSnapshot()
+		if err != nil {
+			t.Fatalf("GetFlushedSnapshot(%q) failed: %v", modelID, err)
+		}
+		roots[modelID] = append([]byte(nil), root...)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	rootPath := filepath.Join(dir, "100", "model-a", "flushed_roots.jsonl")
+	original, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatalf("read flushed roots: %v", err)
+	}
+	changed := bytes.ReplaceAll(original, []byte(fmt.Sprintf("%x", roots["model-a"])), bytes.Repeat([]byte("0"), 64))
+	if bytes.Equal(changed, original) {
+		t.Fatal("fixture did not corrupt the root")
+	}
+	if err := os.WriteFile(rootPath, changed, 0644); err != nil {
+		t.Fatalf("write corrupted flushed roots: %v", err)
+	}
+
+	reopened := NewManagedArtifactStore(dir, 3)
+	defer reopened.Close()
+	reopened.ActivateStage(100)
+
+	stores, err := reopened.GetStoresForStage(100)
+	if err != nil {
+		t.Fatalf("GetStoresForStage failed: %v", err)
+	}
+	if len(stores) != 1 || stores[0].ModelID != "model-b" {
+		t.Fatalf("expected only model-b, got %+v", stores)
+	}
+	if _, err := reopened.GetStore(100, "model-a"); err == nil {
+		t.Fatal("corrupt model-a store opened")
+	}
+
+	serving, err := reopened.GetStoresForServing(100)
+	if err != nil {
+		t.Fatalf("GetStoresForServing failed: %v", err)
+	}
+	if len(serving) != 1 || serving[0].ModelID != "model-b" {
+		t.Fatalf("expected only model-b for serving, got %+v", serving)
+	}
+
+	reopened.DeactivateStage()
+	if _, err := reopened.GetStoresForStage(100); !errors.Is(err, ErrStageNotActive) {
+		t.Fatalf("expected ErrStageNotActive after deactivate, got %v", err)
+	}
+}
+
 func TestManagedArtifactStore_PruneStore(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagedArtifactStore(dir, 3)

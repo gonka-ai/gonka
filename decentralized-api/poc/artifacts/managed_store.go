@@ -515,7 +515,9 @@ func (m *ManagedArtifactStore) GetStoresForServing(pocStageStartHeight int64) ([
 	for _, modelID := range modelIDs {
 		store, err := m.GetStoreForServing(pocStageStartHeight, modelID)
 		if err != nil {
-			return nil, err
+			logging.Warn("ManagedArtifactStore: skip model store that failed to open for serving", types.PoC,
+				"pocHeight", pocStageStartHeight, "model", modelID, "error", err)
+			continue
 		}
 		stores = append(stores, StageModelStore{
 			ModelID: modelID,
@@ -535,7 +537,12 @@ func (m *ManagedArtifactStore) GetStoresForStage(pocStageStartHeight int64) ([]S
 	for _, modelID := range modelIDs {
 		store, err := m.GetStore(pocStageStartHeight, modelID)
 		if err != nil {
-			return nil, err
+			if errors.Is(err, ErrStageNotActive) {
+				return nil, err
+			}
+			logging.Warn("ManagedArtifactStore: skip model store that failed to open", types.PoC,
+				"pocHeight", pocStageStartHeight, "model", modelID, "error", err)
+			continue
 		}
 		stores = append(stores, StageModelStore{
 			ModelID: modelID,

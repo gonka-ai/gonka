@@ -2001,3 +2001,43 @@ func TestCommitWorkerStoreRecoveryWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestCommitWorkerSubmitsHealthyModelWhenSiblingStoreRefuses(t *testing.T) {
+	dir := t.TempDir()
+	roots := make(map[string][]byte, 2)
+	for _, modelID := range []string{"model-a", "model-b"} {
+		modelDir := filepath.Join(dir, "100", modelID)
+		store, err := artifacts.OpenSMST(modelDir)
+		require.NoError(t, err)
+		require.NoError(t, store.AddWithNode(1, []byte(modelID), ""))
+		require.NoError(t, store.Flush())
+		_, root, _, err := store.GetFlushedSnapshot()
+		require.NoError(t, err)
+		roots[modelID] = append([]byte(nil), root...)
+		require.NoError(t, store.Close())
+	}
+
+	rootPath := filepath.Join(dir, "100", "model-a", "flushed_roots.jsonl")
+	original, err := os.ReadFile(rootPath)
+	require.NoError(t, err)
+	changed := bytes.ReplaceAll(original, []byte(fmt.Sprintf("%x", roots["model-a"])), bytes.Repeat([]byte("0"), 64))
+	require.False(t, bytes.Equal(changed, original), "fixture did not corrupt the root")
+	require.NoError(t, os.WriteFile(rootPath, changed, 0644))
+
+	managed := artifacts.NewManagedArtifactStore(dir, 5)
+	defer managed.Close()
+	managed.ActivateStage(100)
+
+	recorder := &cosmosclient.MockCosmosMessageClient{}
+	recorder.On("SubmitPoCV2StoreCommitWithTimeout", mock.MatchedBy(func(msg *types.MsgPoCV2StoreCommit) bool {
+		return msg != nil && msg.PocStageStartBlockHeight == 100 && len(msg.Entries) == 1 && msg.Entries[0].ModelId == "model-b"
+	}), mock.Anything).Return(nil).Once()
+
+	worker := &CommitWorker{
+		store:         managed,
+		recorder:      recorder,
+		lastCommitted: make(map[commitKey]commitState),
+	}
+	worker.maybeSubmitCommit(100, 0)
+	recorder.AssertExpectations(t)
+}
