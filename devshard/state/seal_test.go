@@ -582,7 +582,7 @@ func TestFoldInferenceRecords_LateValidationOnChallengedMatchesLive(t *testing.T
 	require.Equal(t, wantBits, live.ValidatedBy)
 
 	st := sm.SnapshotState()
-	folded := sm.foldInferenceRecordsFromDiffs(st.Group, st.Config.TokenPrice, st.Config.VoteThreshold, journal)
+	folded := sm.foldInferenceRecordsFromDiffs(st.Group, st.Config.TokenPrice, st.Config.VoteThreshold, st.StateRootAndProtocolVersion, journal)
 	got := folded[inferenceID]
 	require.NotNil(t, got)
 	require.Equal(t, live.Status, got.Status)

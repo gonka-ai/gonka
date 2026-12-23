@@ -38,7 +38,7 @@ func (s *SessionTimeouts) Voteable(nonce uint64) bool {
 	if s.machine == nil {
 		return true
 	}
-	return quorum.Voteable(s.machine.SnapshotStateNoInferences().Group, s.machine.VoteThreshold(), nonce)
+	return quorum.Voteable(s.machine.SnapshotStateNoInferences().Group, s.machine.VoteThresholdFor(nonce), nonce)
 }
 
 // VoteDeadline is the moment the handler's own wait would end, read before the wait rather than inside it.

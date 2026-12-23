@@ -315,9 +315,9 @@ SHA-256 must equal the finish `ResponseHash` or `ServedHash`, and
 `not_error_body`.
 
 `applyErrorMiss` requires `StatusFinished` and accept votes whose
-slot-weighted count is greater than `VoteThreshold`. The pending
-finish stays pinned so Finish and ErrorMiss compose in one diff,
-Finish first:
+slot-weighted count is greater than the nonce's vote threshold
+(`VoteThresholdFor`). The pending finish stays pinned so Finish and
+ErrorMiss compose in one diff, Finish first:
 
 ```
 StatusStarted
