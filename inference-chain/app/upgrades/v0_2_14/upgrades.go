@@ -136,7 +136,9 @@ func CreateUpgradeHandler(
 		// Capability state can already exist even when the version map entry is
 		// missing. Set it explicitly so RunMigrations does not re-run InitGenesis.
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		// v0.2.13 introduced new DevshardEscrowParams fields but mainnet executed

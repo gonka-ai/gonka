@@ -65,6 +65,12 @@ func (msg *MsgSettleDevshardEscrow) GetSignersStrings() []string    { return []s
 func (msg *MsgSetDevshardRequestsEnabled) GetSignersStrings() []string {
 	return []string{msg.Authority}
 }
+func (msg *MsgSetApplySampledPassCount) GetSignersStrings() []string {
+	return []string{msg.Authority}
+}
+func (msg *MsgSetHeightsyncTimeoutClock) GetSignersStrings() []string {
+	return []string{msg.Authority}
+}
 
 // PoC delegation messages
 func (msg *MsgSetPoCDelegation) GetSignersStrings() []string    { return []string{msg.Sender} }

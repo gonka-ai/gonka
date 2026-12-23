@@ -169,9 +169,13 @@ func TestDevshardPruningBlockedRecipient(t *testing.T) {
 	coins := sdk.NewCoins(sdk.NewInt64Coin(types.BaseCoin, 10))
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, participant, coins, "devshard_escrow_unsettled_distribution")
 	require.NoError(t, pruneDevshard(k, ctx, 3))
+	stored, found, err := k.GetClaimRecipientForEpoch(ctx, participant, 1)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, blocked.String(), stored)
 	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant.String(), 1)
 	require.NoError(t, err)
-	require.Equal(t, blocked, recipient)
+	require.Equal(t, participant, recipient)
 }
 
 func TestDevshardPruningCorruptEscrow(t *testing.T) {

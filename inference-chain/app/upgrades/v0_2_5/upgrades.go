@@ -25,7 +25,9 @@ func CreateUpgradeHandler(
 
 		// Ensure capability module has a version to avoid InitGenesis panic.
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		err := setNewInvalidationParams(ctx, k, fromVM)
