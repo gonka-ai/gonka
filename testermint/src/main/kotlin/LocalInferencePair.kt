@@ -1141,6 +1141,7 @@ data class LocalInferencePair(
         routePrefix: String? = null,
         debugLogging: Boolean = false,
         model: String = defaultModel,
+        isolatedStorage: Boolean = false,
     ): DevshardProxyHandle =
         wrapLog("startDevshardProxy", true) {
             ensureDevshardctlInstalled()
@@ -1180,6 +1181,7 @@ data class LocalInferencePair(
                     // bootstraps DEVSHARD_ESCROW_ID from env only when no gateway.db
                     // exists in the base dir; a shared base dir makes a second escrow's
                     // proxy load the first escrow's persisted state instead.
+                    (if (isolatedStorage) " DEVSHARD_STORAGE_MODE=sqlite" else "") +
                     " DEVSHARD_STORAGE_DIR=/tmp/devshardctl-proxy-${escrowId}" +
                     // e2e hosts register docker-internal hostnames that resolve to
                     // private IPs, so the dial-time SSRF guard must be off here.

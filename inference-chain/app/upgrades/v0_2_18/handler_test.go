@@ -3,13 +3,8 @@ package v0_2_18
 import (
 	"testing"
 
-	"cosmossdk.io/log/v2"
-	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
-	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
-	store "github.com/cosmos/cosmos-sdk/store/v2"
-	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
@@ -17,6 +12,7 @@ import (
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/stretchr/testify/require"
 
+	keepertest "github.com/productscience/inference/testutil/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -64,9 +60,6 @@ func productionVersionMap() module.VersionMap {
 }
 
 func TestHandlerOnProductionVersionMap(t *testing.T) {
-	db := dbm.NewMemDB()
-	ms := store.NewCommitMultiStore(db, log.NewNopLogger())
-	ctx := sdk.NewContext(ms, cmtproto.Header{Height: 7110407}, false, log.NewNopLogger())
 	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
 	cfg := module.NewConfigurator(cdc, nil, nil)
 	// The new binary has no capability module. An empty manager still runs
@@ -74,8 +67,25 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 	manager := module.NewManager()
 	require.NotContains(t, manager.Modules, "capability")
 
+	const (
+		unpoliciedVersion = "v4.1"
+		listedModel       = "zai-org/GLM-5.3-Flash"
+	)
+
 	for _, name := range []string{"with capability entry", "without capability entry"} {
 		t.Run(name, func(t *testing.T) {
+			k, ctx := keepertest.InferenceKeeper(t)
+			ctx = ctx.WithBlockHeight(7110407)
+			require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{
+				Name:   unpoliciedVersion,
+				Binary: "https://example.com/v4.1.zip",
+				Sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			}))
+			_, found, err := k.GetVersionPolicy(ctx, unpoliciedVersion)
+			require.NoError(t, err)
+			require.False(t, found)
+			require.NoError(t, k.SetModel(ctx, &types.Model{Id: listedModel}))
+
 			from := productionVersionMap()
 			if name == "without capability entry" {
 				delete(from, "capability")
@@ -86,7 +96,7 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 			}}
 			fees := &fakeFeeParams{}
 			handler := CreateUpgradeHandler(
-				manager, cfg, discardLogger{}, channels,
+				manager, cfg, k, channels,
 				emptyStoreService(ibcexported.StoreKey), emptyStoreService(transfertypes.StoreKey),
 				&fakeBank{}, &fakeDistr{}, fees,
 			)
@@ -99,6 +109,16 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 			_, plainKept := channels.saved["transfer/channel-0"]
 			require.False(t, plainKept)
 			require.Equal(t, "ics27-1", channels.saved["icahost/channel-7"].Version)
+
+			pol, found, err := k.GetVersionPolicy(ctx, unpoliciedVersion)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, pol.PassCount)
+
+			model, found := k.GetGovernanceModel(ctx, listedModel)
+			require.True(t, found)
+			require.Equal(t, &types.Decimal{Value: 9, Exponent: -2}, model.TapeFlipRate)
+			require.Equal(t, &types.Decimal{Value: 10, Exponent: 0}, model.TapeEndGapLimit)
 		})
 	}
 }

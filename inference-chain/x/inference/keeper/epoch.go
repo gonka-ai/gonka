@@ -20,6 +20,11 @@ func (k Keeper) SetEffectiveEpochIndex(ctx context.Context, epoch uint64) error 
 		return err
 	}
 
+	// Funding starts at activation of a full epoch, never partway through an upgrade.
+	if err := k.WorkOpenEpoch.Set(sdkCtx, epoch); err != nil {
+		return err
+	}
+
 	if k.BlsKeeper != nil {
 		k.BlsKeeper.SetCurrentSigningEpochID(sdkCtx, epoch)
 	}

@@ -3273,7 +3273,9 @@ func CreateUpgradeHandler(
 		k.Logger().Info("starting upgrade to " + UpgradeName)
 
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		if err := setV0_2_7Params(ctx, k); err != nil {

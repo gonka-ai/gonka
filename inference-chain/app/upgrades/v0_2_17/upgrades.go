@@ -71,12 +71,6 @@ func CreateUpgradeHandler(
 			return nil, err
 		}
 
-		// Capability state can already exist even when the version map entry is
-		// missing. Set it explicitly so RunMigrations does not re-run InitGenesis.
-		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
-		}
-
 		// Canonical-account validation finishes before any audit write. Distribution
 		// and epoch-group rewrites then run before this block's epoch stage.
 		if err := k.RepairEpochValidationState(ctx); err != nil {

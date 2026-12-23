@@ -73,6 +73,8 @@ var (
 	fd_Model_v_ram                      protoreflect.FieldDescriptor
 	fd_Model_throughput_per_nonce       protoreflect.FieldDescriptor
 	fd_Model_validation_threshold       protoreflect.FieldDescriptor
+	fd_Model_tape_flip_rate             protoreflect.FieldDescriptor
+	fd_Model_tape_end_gap_limit         protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -91,6 +93,8 @@ func init() {
 	fd_Model_v_ram = md_Model.Fields().ByName("v_ram")
 	fd_Model_throughput_per_nonce = md_Model.Fields().ByName("throughput_per_nonce")
 	fd_Model_validation_threshold = md_Model.Fields().ByName("validation_threshold")
+	fd_Model_tape_flip_rate = md_Model.Fields().ByName("tape_flip_rate")
+	fd_Model_tape_end_gap_limit = md_Model.Fields().ByName("tape_end_gap_limit")
 }
 
 var _ protoreflect.Message = (*fastReflection_Model)(nil)
@@ -236,6 +240,18 @@ func (x *fastReflection_Model) Range(f func(protoreflect.FieldDescriptor, protor
 			return
 		}
 	}
+	if x.TapeFlipRate != nil {
+		value := protoreflect.ValueOfMessage(x.TapeFlipRate.ProtoReflect())
+		if !f(fd_Model_tape_flip_rate, value) {
+			return
+		}
+	}
+	if x.TapeEndGapLimit != nil {
+		value := protoreflect.ValueOfMessage(x.TapeEndGapLimit.ProtoReflect())
+		if !f(fd_Model_tape_end_gap_limit, value) {
+			return
+		}
+	}
 }
 
 // Has reports whether a field is populated.
@@ -277,6 +293,10 @@ func (x *fastReflection_Model) Has(fd protoreflect.FieldDescriptor) bool {
 		return x.ThroughputPerNonce != uint64(0)
 	case "inference.inference.Model.validation_threshold":
 		return x.ValidationThreshold != nil
+	case "inference.inference.Model.tape_flip_rate":
+		return x.TapeFlipRate != nil
+	case "inference.inference.Model.tape_end_gap_limit":
+		return x.TapeEndGapLimit != nil
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Model"))
@@ -319,6 +339,10 @@ func (x *fastReflection_Model) Clear(fd protoreflect.FieldDescriptor) {
 		x.ThroughputPerNonce = uint64(0)
 	case "inference.inference.Model.validation_threshold":
 		x.ValidationThreshold = nil
+	case "inference.inference.Model.tape_flip_rate":
+		x.TapeFlipRate = nil
+	case "inference.inference.Model.tape_end_gap_limit":
+		x.TapeEndGapLimit = nil
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Model"))
@@ -377,6 +401,12 @@ func (x *fastReflection_Model) Get(descriptor protoreflect.FieldDescriptor) prot
 	case "inference.inference.Model.validation_threshold":
 		value := x.ValidationThreshold
 		return protoreflect.ValueOfMessage(value.ProtoReflect())
+	case "inference.inference.Model.tape_flip_rate":
+		value := x.TapeFlipRate
+		return protoreflect.ValueOfMessage(value.ProtoReflect())
+	case "inference.inference.Model.tape_end_gap_limit":
+		value := x.TapeEndGapLimit
+		return protoreflect.ValueOfMessage(value.ProtoReflect())
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Model"))
@@ -425,6 +455,10 @@ func (x *fastReflection_Model) Set(fd protoreflect.FieldDescriptor, value protor
 		x.ThroughputPerNonce = value.Uint()
 	case "inference.inference.Model.validation_threshold":
 		x.ValidationThreshold = value.Message().Interface().(*Decimal)
+	case "inference.inference.Model.tape_flip_rate":
+		x.TapeFlipRate = value.Message().Interface().(*Decimal)
+	case "inference.inference.Model.tape_end_gap_limit":
+		x.TapeEndGapLimit = value.Message().Interface().(*Decimal)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.Model"))
@@ -456,6 +490,16 @@ func (x *fastReflection_Model) Mutable(fd protoreflect.FieldDescriptor) protoref
 			x.ValidationThreshold = new(Decimal)
 		}
 		return protoreflect.ValueOfMessage(x.ValidationThreshold.ProtoReflect())
+	case "inference.inference.Model.tape_flip_rate":
+		if x.TapeFlipRate == nil {
+			x.TapeFlipRate = new(Decimal)
+		}
+		return protoreflect.ValueOfMessage(x.TapeFlipRate.ProtoReflect())
+	case "inference.inference.Model.tape_end_gap_limit":
+		if x.TapeEndGapLimit == nil {
+			x.TapeEndGapLimit = new(Decimal)
+		}
+		return protoreflect.ValueOfMessage(x.TapeEndGapLimit.ProtoReflect())
 	case "inference.inference.Model.proposed_by":
 		panic(fmt.Errorf("field proposed_by of message inference.inference.Model is not mutable"))
 	case "inference.inference.Model.id":
@@ -517,6 +561,12 @@ func (x *fastReflection_Model) NewField(fd protoreflect.FieldDescriptor) protore
 	case "inference.inference.Model.throughput_per_nonce":
 		return protoreflect.ValueOfUint64(uint64(0))
 	case "inference.inference.Model.validation_threshold":
+		m := new(Decimal)
+		return protoreflect.ValueOfMessage(m.ProtoReflect())
+	case "inference.inference.Model.tape_flip_rate":
+		m := new(Decimal)
+		return protoreflect.ValueOfMessage(m.ProtoReflect())
+	case "inference.inference.Model.tape_end_gap_limit":
 		m := new(Decimal)
 		return protoreflect.ValueOfMessage(m.ProtoReflect())
 	default:
@@ -636,6 +686,14 @@ func (x *fastReflection_Model) ProtoMethods() *protoiface.Methods {
 			l = options.Size(x.ValidationThreshold)
 			n += 1 + l + runtime.Sov(uint64(l))
 		}
+		if x.TapeFlipRate != nil {
+			l = options.Size(x.TapeFlipRate)
+			n += 1 + l + runtime.Sov(uint64(l))
+		}
+		if x.TapeEndGapLimit != nil {
+			l = options.Size(x.TapeEndGapLimit)
+			n += 1 + l + runtime.Sov(uint64(l))
+		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
 		}
@@ -664,6 +722,34 @@ func (x *fastReflection_Model) ProtoMethods() *protoiface.Methods {
 		if x.unknownFields != nil {
 			i -= len(x.unknownFields)
 			copy(dAtA[i:], x.unknownFields)
+		}
+		if x.TapeEndGapLimit != nil {
+			encoded, err := options.Marshal(x.TapeEndGapLimit)
+			if err != nil {
+				return protoiface.MarshalOutput{
+					NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+					Buf:               input.Buf,
+				}, err
+			}
+			i -= len(encoded)
+			copy(dAtA[i:], encoded)
+			i = runtime.EncodeVarint(dAtA, i, uint64(len(encoded)))
+			i--
+			dAtA[i] = 0x7a
+		}
+		if x.TapeFlipRate != nil {
+			encoded, err := options.Marshal(x.TapeFlipRate)
+			if err != nil {
+				return protoiface.MarshalOutput{
+					NoUnkeyedLiterals: input.NoUnkeyedLiterals,
+					Buf:               input.Buf,
+				}, err
+			}
+			i -= len(encoded)
+			copy(dAtA[i:], encoded)
+			i = runtime.EncodeVarint(dAtA, i, uint64(len(encoded)))
+			i--
+			dAtA[i] = 0x72
 		}
 		if x.ValidationThreshold != nil {
 			encoded, err := options.Marshal(x.ValidationThreshold)
@@ -1144,6 +1230,78 @@ func (x *fastReflection_Model) ProtoMethods() *protoiface.Methods {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
 				}
 				iNdEx = postIndex
+			case 14:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field TapeFlipRate", wireType)
+				}
+				var msglen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					msglen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if msglen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + msglen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				if x.TapeFlipRate == nil {
+					x.TapeFlipRate = &Decimal{}
+				}
+				if err := options.Unmarshal(dAtA[iNdEx:postIndex], x.TapeFlipRate); err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				iNdEx = postIndex
+			case 15:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field TapeEndGapLimit", wireType)
+				}
+				var msglen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					msglen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if msglen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + msglen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				if x.TapeEndGapLimit == nil {
+					x.TapeEndGapLimit = &Decimal{}
+				}
+				if err := options.Unmarshal(dAtA[iNdEx:postIndex], x.TapeEndGapLimit); err != nil {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, err
+				}
+				iNdEx = postIndex
 			default:
 				iNdEx = preIndex
 				skippy, err := runtime.Skip(dAtA[iNdEx:])
@@ -1210,6 +1368,11 @@ type Model struct {
 	VRam                   uint64   `protobuf:"varint,11,opt,name=v_ram,json=vRam,proto3" json:"v_ram,omitempty"`
 	ThroughputPerNonce     uint64   `protobuf:"varint,12,opt,name=throughput_per_nonce,json=throughputPerNonce,proto3" json:"throughput_per_nonce,omitempty"`
 	ValidationThreshold    *Decimal `protobuf:"bytes,13,opt,name=validation_threshold,json=validationThreshold,proto3" json:"validation_threshold,omitempty"`
+	// devshard's seeded-sampling validation: the honest share of positions off
+	// the winner, and how far behind it the token that ends an answer may be,
+	// in logits. Unset keeps devshard's built-in value.
+	TapeFlipRate    *Decimal `protobuf:"bytes,14,opt,name=tape_flip_rate,json=tapeFlipRate,proto3" json:"tape_flip_rate,omitempty"`
+	TapeEndGapLimit *Decimal `protobuf:"bytes,15,opt,name=tape_end_gap_limit,json=tapeEndGapLimit,proto3" json:"tape_end_gap_limit,omitempty"`
 }
 
 func (x *Model) Reset() {
@@ -1323,6 +1486,20 @@ func (x *Model) GetValidationThreshold() *Decimal {
 	return nil
 }
 
+func (x *Model) GetTapeFlipRate() *Decimal {
+	if x != nil {
+		return x.TapeFlipRate
+	}
+	return nil
+}
+
+func (x *Model) GetTapeEndGapLimit() *Decimal {
+	if x != nil {
+		return x.TapeEndGapLimit
+	}
+	return nil
+}
+
 var File_inference_inference_model_proto protoreflect.FileDescriptor
 
 var file_inference_inference_model_proto_rawDesc = []byte{
@@ -1331,7 +1508,7 @@ var file_inference_inference_model_proto_rawDesc = []byte{
 	0x6f, 0x12, 0x13, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66,
 	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x1a, 0x20, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
 	0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x70, 0x61, 0x72, 0x61,
-	0x6d, 0x73, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x22, 0x94, 0x04, 0x0a, 0x05, 0x4d, 0x6f, 0x64,
+	0x6d, 0x73, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x22, 0xa3, 0x05, 0x0a, 0x05, 0x4d, 0x6f, 0x64,
 	0x65, 0x6c, 0x12, 0x1f, 0x0a, 0x0b, 0x70, 0x72, 0x6f, 0x70, 0x6f, 0x73, 0x65, 0x64, 0x5f, 0x62,
 	0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a, 0x70, 0x72, 0x6f, 0x70, 0x6f, 0x73, 0x65,
 	0x64, 0x42, 0x79, 0x12, 0x0e, 0x0a, 0x02, 0x69, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52,
@@ -1364,20 +1541,29 @@ var file_inference_inference_model_proto_rawDesc = []byte{
 	0x65, 0x73, 0x68, 0x6f, 0x6c, 0x64, 0x18, 0x0d, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x69,
 	0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
 	0x63, 0x65, 0x2e, 0x44, 0x65, 0x63, 0x69, 0x6d, 0x61, 0x6c, 0x52, 0x13, 0x76, 0x61, 0x6c, 0x69,
-	0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x68, 0x72, 0x65, 0x73, 0x68, 0x6f, 0x6c, 0x64, 0x42,
-	0xb8, 0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x42, 0x0a, 0x4d, 0x6f, 0x64,
-	0x65, 0x6c, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f,
-	0x73, 0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65,
-	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2,
-	0x02, 0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xca, 0x02, 0x13, 0x49, 0x6e,
-	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e,
-	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42, 0x4d, 0x65, 0x74, 0x61, 0x64,
-	0x61, 0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a,
-	0x3a, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74,
-	0x6f, 0x33,
+	0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x68, 0x72, 0x65, 0x73, 0x68, 0x6f, 0x6c, 0x64, 0x12,
+	0x42, 0x0a, 0x0e, 0x74, 0x61, 0x70, 0x65, 0x5f, 0x66, 0x6c, 0x69, 0x70, 0x5f, 0x72, 0x61, 0x74,
+	0x65, 0x18, 0x0e, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x1c, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65,
+	0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x44, 0x65,
+	0x63, 0x69, 0x6d, 0x61, 0x6c, 0x52, 0x0c, 0x74, 0x61, 0x70, 0x65, 0x46, 0x6c, 0x69, 0x70, 0x52,
+	0x61, 0x74, 0x65, 0x12, 0x49, 0x0a, 0x12, 0x74, 0x61, 0x70, 0x65, 0x5f, 0x65, 0x6e, 0x64, 0x5f,
+	0x67, 0x61, 0x70, 0x5f, 0x6c, 0x69, 0x6d, 0x69, 0x74, 0x18, 0x0f, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x1c, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x44, 0x65, 0x63, 0x69, 0x6d, 0x61, 0x6c, 0x52, 0x0f, 0x74,
+	0x61, 0x70, 0x65, 0x45, 0x6e, 0x64, 0x47, 0x61, 0x70, 0x4c, 0x69, 0x6d, 0x69, 0x74, 0x42, 0xb8,
+	0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x42, 0x0a, 0x4d, 0x6f, 0x64, 0x65,
+	0x6c, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73,
+	0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72,
+	0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02,
+	0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xca, 0x02, 0x13, 0x49, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61,
+	0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a,
+	0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f,
+	0x33,
 }
 
 var (
@@ -1399,11 +1585,13 @@ var file_inference_inference_model_proto_goTypes = []interface{}{
 }
 var file_inference_inference_model_proto_depIdxs = []int32{
 	1, // 0: inference.inference.Model.validation_threshold:type_name -> inference.inference.Decimal
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	1, // 1: inference.inference.Model.tape_flip_rate:type_name -> inference.inference.Decimal
+	1, // 2: inference.inference.Model.tape_end_gap_limit:type_name -> inference.inference.Decimal
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_inference_inference_model_proto_init() }
