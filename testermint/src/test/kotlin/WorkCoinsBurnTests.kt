@@ -6,12 +6,12 @@ import com.productscience.data.DevshardSettlementData
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
-class WorkCoinsBurnTests : DevshardVersiondTestBase() {
+abstract class WorkCoinsTestBase : DevshardVersiondTestBase() {
     private data class Supply(val amount: Balance)
 
-    private data class Snapshot(val height: Long, val supply: Long, val burned: Long, val fees: Long)
+    protected data class Snapshot(val height: Long, val supply: Long, val burned: Long, val fees: Long)
 
-    private fun LocalInferencePair.snapshot(): Snapshot {
+    protected fun LocalInferencePair.snapshot(): Snapshot {
         val height = getCurrentBlockHeight()
         val at = listOf("--height", height.toString())
         val supply = node.execAndParse<Supply>(listOf("query", "bank", "total-supply-of", "ngonka") + at)
@@ -21,7 +21,7 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         return Snapshot(height, supply.amount.amount, totals.tokenomicsData.totalBurned, totals.tokenomicsData.totalFees)
     }
 
-    private fun LocalInferencePair.assertBurn(before: Snapshot, expected: Long) {
+    protected fun LocalInferencePair.assertBurn(before: Snapshot, expected: Long) {
         val after = snapshot()
         assertThat(after.burned - before.burned).isEqualTo(expected)
         // Bank coinbase events include both per-block inflation and epoch rewards.
@@ -40,12 +40,14 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         assertThat(before.supply + minted - after.supply).isEqualTo(expected)
     }
 
-    private fun DevshardSettlementData.payments(slots: List<String>): Map<String, Long> =
+    protected fun DevshardSettlementData.payments(slots: List<String>): Map<String, Long> =
         hostStats.mapIndexed { i, stat ->
             val fee = fees / slots.size + if (i < fees % slots.size) 1 else 0
             slots[stat.slotId] to stat.cost + fee
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+}
 
+class WorkCoinsBurnTests : WorkCoinsTestBase() {
     private fun LocalInferencePair.settleNextEpoch(
         handle: LocalInferencePair.DevshardProxyHandle,
         user: DevshardTestUser,
@@ -143,5 +145,52 @@ class WorkCoinsBurnTests : DevshardVersiondTestBase() {
         assertThat(genesis.node.queryDevshardEscrow(id).found).isFalse()
         genesis.assertBurn(before, amount)
         assertThat(genesis.getBalance(user.address)).isEqualTo(user.fundAmount - amount)
+    }
+}
+
+class AdditionalWorkCoinsTests : WorkCoinsTestBase() {
+    @Test
+    fun `additional work coins burn at account settlement`() {
+        val version = prepareReleaseStyleDevsharddArtifact().approvedVersion
+        val config = versiondConfig(
+            genesisSpec = mergedGenesisSpec(devshardNoRestrictionsSpec, approvedVersionsSpec(listOf(version))),
+            env = overrideVersiondEnv,
+        )
+        val (cluster, genesis) = initCluster(config = config, reboot = true)
+        genesis.waitForNextEpoch()
+        waitForOverrideVersionedHealth(genesis)
+        cluster.stubDevshardChatResponse()
+        val params = genesis.getParams()
+        val updated = params.copy(tokenomicsParams = params.tokenomicsParams.copy(workCoinsBurnRateBps = 1000))
+        genesis.runProposal(cluster, UpdateParams(params = updated))
+        val user = genesis.createFundedDevshardUser("additional-work")
+        genesis.waitForNextInferenceWindow(windowSizeInBlocks = 10)
+        val amount = 7_000_000_000L
+        val id = genesis.createDevshardEscrowForUser(amount, user.keyName, modelId = devshardEscrowModel)
+        val escrow = genesis.node.queryDevshardEscrow(id).escrow!!
+        val pool = 1_000_000L
+        val tx = genesis.submitTransaction(
+            listOf("inference", "fund-additional-work-coins", devshardEscrowModel, version.name,
+                escrow.epochIndex.toString(), pool.toString())
+        )
+        assertThat(tx.code).isZero()
+        val handle = genesis.startDevshardProxy(
+            escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix, isolatedStorage = true
+        )
+        try {
+            genesis.waitForDevshardProxyWarmup(handle.proxyUrl)
+            assertThat(genesis.sendChatCompletion(handle.proxyUrl, defaultModel, "additional work")).isNotEmpty()
+            val before = genesis.snapshot()
+            val result = genesis.assertDevshardSettlement(handle, id, user, amount).parsed
+            val ordinaryBurn = result.payments(escrow.slots).values.sumOf { it / 10 }
+            val costs = result.hostStats.groupBy { escrow.slots[it.slotId] }.values.map { stats -> stats.sumOf { it.cost } }
+            val total = costs.sum()
+            assertThat(total).isPositive()
+            val extraBurn = costs.sumOf { pool * it / total / 10 }
+            genesis.waitForNextEpoch()
+            genesis.assertBurn(before, ordinaryBurn + extraBurn)
+        } finally {
+            genesis.stopDevshardProxy(id)
+        }
     }
 }

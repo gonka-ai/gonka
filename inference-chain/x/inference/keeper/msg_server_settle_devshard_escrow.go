@@ -190,6 +190,10 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		}
 	}
 
+	recordWork, err := k.workEpochOpen(goCtx, escrow.EpochIndex)
+	if err != nil {
+		return nil, err
+	}
 	// Aggregate host stats per validator per epoch (deterministic: iterate msg.HostStats by slot_id order)
 	seenValidators := make(map[string]bool)
 	for _, hs := range msg.HostStats {
@@ -204,6 +208,12 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 		assignedToSlot := uint64(0)
 		if treatAsCurrentEpochSettle[addr] {
 			var err error
+			if recordWork && hs.Cost > 0 {
+				key := additionalWorkKey(escrow.EpochIndex, escrow.ModelId, msg.StateRootAndProtocolVersion, addr)
+				if err := k.addWorkValue(goCtx, key, hs.Cost); err != nil {
+					return nil, err
+				}
+			}
 			assignedToSlot, err = devshardAssignedUpperBoundForSlot(msg.Nonce, totalSlots, hs.SlotId)
 			if err != nil {
 				return nil, fmt.Errorf("failed to derive assigned upper bound for slot %d: %w", hs.SlotId, err)
