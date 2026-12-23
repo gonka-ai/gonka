@@ -332,9 +332,9 @@ other cause a verifier returns; `completeness` is `cancelled` / `drift` /
 
 ## 7. CPU usage challenges
 
-An executor is paid for the token counts it signs in `MsgFinishInference`. Without a dispute, only a sampled ML replay checks them later. A CPU usage challenge lets the gateway dispute a Finish that its stream does not support. CPU verifiers, hosts of the escrow other than the executor, settle the dispute from the executor's stored body, without an ML node.
+An executor is paid for the token counts it signs in `MsgFinishInference`, up to the reservation. Without a dispute, only a sampled ML replay checks them later. A CPU usage challenge lets the gateway dispute a Finish that its stream does not support. CPU verifiers, hosts of the escrow other than the executor, settle the dispute from the executor's stored body, without an ML node.
 
-A dispute can cost the executor its payment when the stored body is unavailable, does not match the Finish, cannot be parsed or holds no generated tokens. It cannot show that the token counts are right or that the model produced the text. Sampled ML validation still covers both.
+A dispute can cost the executor its payment when the stored body is unavailable, does not match the Finish, cannot be parsed or lacks logprob positions for choice 0 (except for a terminal error with both token counts zero). It cannot show that the token counts are right or that the model produced the text. Sampled ML validation still covers both.
 
 The gateway pairs the committed Finish with the facts from the attempt on the same nonce, in either order. The attempt reports those facts even if the race has already ended. If dispatch returns no reply after a receipt, the attempt still reports its facts for a late Finish. A Finish can also arrive before the stream ends. In that case the attempt can report a cut when it hits the [streaming backstop](../cmd/gateway/docs/race.md#escalation).
 
@@ -379,7 +379,7 @@ The state machine checks the reason code and record state when it applies the op
 
 The public verifier queue uses the state root committed by the previous diff and the inference ID. Recovery reads `DiffStateHash` for the latest nonce and uses the snapshot's `LastDiffRoot` when the journal lacks that hash. A failed read or disagreement between the two roots fails recovery. When neither source provides a root, the state machine reconstructs it from the restored state.
 
-The queue selects addresses by slot weight. It uses the hash of the derived seed and ID modulo the remaining sorted slot count, then removes all slots of the selected address. It uses the same hash for each draw and selects up to four distinct addresses. All slots of the executor's address are excluded from both stages.
+The queue selects addresses by slot weight. It uses the hash of the derived seed and ID modulo the remaining sorted slot count, then removes all slots of the selected address. It uses the same hash for each draw and selects up to four distinct addresses in a deterministic order (`devshard/state/validation.go`, `usageChallengeQueue` and `maxUsageChallengeVerifiers`). The gateway asks them in turn. If one reports a violation or the queue runs out, the whole eligible group can vote (`devshard/state/usage_challenge_step.go`, `NextUsageChallengeStep`). All slots of the executor's address are excluded from both stages.
 
 Openings, ordinary votes and batches require an active session and cannot share a diff with finalization. The ML-closed history batch is exempt. The opening records the carried floor time. That time starts the first verifier's window. Each next window starts where the previous one ends, including an early yield. Until the group is admitted, an address whose mark has passed can still answer unless it already signed a yield. A late assigned reply received after group admission goes into the group batch at ordinary slot weight.
 
@@ -436,7 +436,7 @@ stateDiagram-v2
 
 A signed `INCONCLUSIVE_VERIFIER` yields at the current floor. If an RPC failure already advanced that verifier, the signed yield keeps the earlier time. Only the group can invalidate on CPU evidence. A batch needs a signed answer and rejects duplicate addresses and reports that also carry a vote from the same address. See [Host signature verification](signature-verification.md#2-the-preimage-layer).
 
-Once the group's invalidation is committed, the gateway removes the reply it cached for that inference, so an identical request starts a new race instead of getting the refunded answer again. See [Removing an entry](../cmd/gateway/api/README.md#removing-an-entry).
+Once the group's invalidation is committed, the gateway removes the reply it cached for that inference. An identical request can still resume a live stream or use another cached reply. Otherwise it starts a new race if admitted. See [Removing an entry](../cmd/gateway/api/README.md#removing-an-entry).
 
 ### Payload check
 
@@ -460,4 +460,4 @@ The verifier stores its signed answer before returning it. Repeated polls reuse 
 
 ### ML closure and signed history
 
-The first applied `MsgValidation` closes an open CPU dispute. A positive ML result leaves the record `Finished`. A negative one follows the usual ML path to `Challenged`. The gateway cancels CPU collection and queues any signed answers already collected in a `MsgUsageChallengeVotes` batch with `closed_by_ml` set. The batch authenticates the answers and records history while the record is live. A fresh active diff carrying history consumes a nonce and its fee. History preserves the ML verdict and the executor payment. Already applied CPU answers stay in their signed diffs.
+The first applied `MsgValidation` closes an open CPU dispute. A positive ML result leaves the record `Finished`. A negative one follows the usual ML path to `Challenged`. The gateway cancels CPU collection and queues any signed answers already collected in a `MsgUsageChallengeVotes` batch with `closed_by_ml` set. The batch authenticates the answers and records history while the record is live. Before a temporary session closes, the gateway tries to send pending history (`devshard/user/usage_challenge_lifecycle.go`, `FlushUsageChallengeHistory`). A fresh active diff carrying history consumes a nonce and its fee. History preserves the ML verdict and the executor payment. Already applied CPU answers stay in their signed diffs.

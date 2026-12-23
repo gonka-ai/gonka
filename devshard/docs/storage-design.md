@@ -113,7 +113,7 @@ window; if old files accumulate, startup work grows until pruning catches up.
 
 CPU checks share work for the same inference in one host session without taking the ML validation lease. SQLite keeps the first signed reply in `usage_challenge_votes` in the session's epoch file. Postgres keys `devshard_usage_challenge_votes` by `(epoch_id, escrow_id, inference_id)`. The store rejects writes with a different epoch. Both stores prune replies with the session epoch. SQLite-to-Postgres migration copies them with the session.
 
-Use a separate database for each participant. Replicas of one identity share the first committed reply. Replay requires the original record and a valid signature from that identity.
+Use a separate database for each participant. Replicas of one identity share the first committed reply. Host replicas sharing a PostgreSQL vote store must use the same participant address (`devshard/storage/usage_challenge_participant.go`, `BindUsageChallengeParticipant`). Replay requires the original record and a valid signature from that identity.
 
 Before looking up a vote, the host binds the store to its primary slot's participant address. A different participant fails this check even for another escrow. SQLite keeps the binding in the `usage_challenge_participant` table in `_meta.db`. Postgres keeps it in `devshard_storage_identity.usage_challenge_participant`, separate from the database lineage marker. Hybrid storage checks the backend that owns the escrow.
 
@@ -240,7 +240,7 @@ signatures, finalized/settled, snapshot, **sealed inferences**, and
 `_meta.db` / `epoch_*.db` are renamed to `*.migrated.<ts>` so the next boot
 does not re-attach them.
 
-`MigrateSQLiteSessions` copies sealed inferences and validation observations after the journal, then copies the [CPU replies](#cpu-usage-challenge-replies). Before copying votes it applies any existing SQLite participant binding to the destination. A retry checks the destination, fills missing diffs and signatures and counts complete escrows even if they were already present. A conflict aborts migration. Startup waits for migration to finish before serving traffic.
+`MigrateSQLiteSessions` copies sealed inferences and validation observations after the journal, then copies the [CPU replies](#cpu-usage-challenge-replies). Before copying votes it applies any existing SQLite participant binding to the destination. A retry checks the destination, fills missing diffs and signatures and counts complete escrows even if they were already present. A conflict aborts migration. This includes a different vote in PostgreSQL for the same epoch, escrow and inference (`devshard/storage/migrate_sqlite_to_pg.go`, `migrateUsageChallengeVotes`). Startup waits for migration to finish before serving traffic.
 
 The `.pg-bound` marker tracks whether Postgres currently holds sessions for the
 store, not whether it ever did. Its invariant is: **`<storeDir>/.pg-bound`

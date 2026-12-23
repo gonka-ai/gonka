@@ -237,7 +237,7 @@ A refusal that becomes `Started` while it waits is handed off by the confirm. It
 
 ## CPU usage challenges
 
-The gateway takes a vote hold before it queues the opening or checks PoC. If the hold is denied, it leaves the opening unqueued. After the opening applies, the schedule keeps one entry per escrow and inference nonce. It holds the escrow through assigned checks, group rounds and retries. When the job leaves, it releases its own hold. Other holds still count. See [CPU usage challenges](../../../docs/inference-lifecycle.md#7-cpu-usage-challenges) for admission and the signed transactions.
+The gateway takes a vote hold before it queues the opening or checks PoC. The PoC check can delay ordinary settlement by up to three minutes even if no dispute opens (`devshard/cmd/gateway/chain/poc_activity.go`, `pocActivityTimeout`). If the hold is denied, it leaves the opening unqueued. After the opening applies, the schedule keeps one entry per escrow and inference nonce. It holds the escrow through assigned checks, group rounds and retries. When the job leaves, it releases its own hold. Other holds still count. See [CPU usage challenges](../../../docs/inference-lifecycle.md#7-cpu-usage-challenges) for admission and the signed transactions.
 
 When a session reopens, the gateway registers open disputes from the applied state. It restores an applied assigned violation from the signed diffs before weighing the group. In-memory retry counts, unapplied votes and pending RPC failure reports start fresh. A session opened just for settlement runs CPU polls only in `Flush`. It also tries to send pending ML history before closing. A fresh active diff containing this history costs a nonce and its fee without changing the verdict.
 
@@ -294,7 +294,7 @@ The verifier caps each check at 3 minutes or the caller's earlier deadline. It r
 | Session open | Nothing; the next sweep scans | One pass over the records, the cost of one sweep pass |
 | Memory | A task and its closures per vote group | About 150 bytes per open nonce |
 
-A timeout vote still calls `VerifyTimeout` on every other host. Background timeout votes and CPU usage challenge steps share `MaxConcurrentTimeoutVotes`. A pre-finalize sweep uses its own budget and runs one step at a time within its escrow. CPU requests wait in the same per-address verifier queue as `VerifyTimeout` and `VerifyErrorMiss`.
+A timeout vote still calls `VerifyTimeout` on every other host. Background timeout votes and CPU usage challenge steps share `MaxConcurrentTimeoutVotes`. A pre-finalize sweep uses its own budget and runs one step at a time within its escrow. CPU requests wait in the same per-address verifier queue as `VerifyTimeout` and `VerifyErrorMiss`. On the host, CPU usage checks and timeout checks share a limit of 32 in flight per session (`devshard/host/timeout_answer.go`, `maxConcurrentAnswers`). Saved votes do not count toward this limit.
 
 ---
 

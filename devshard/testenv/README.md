@@ -54,9 +54,9 @@ From `devshard/testenv`, run `make citest-usage-challenge` with Docker Compose v
 
 Each scenario runs in a separate `testenvci` invocation with a 25-minute timeout and a shared 60-minute deadline. Set `USAGE_CHALLENGE_TESTS` to a space-separated subset of these names to select cases.
 
-- `TestUsageChallenge` checks a refund, an honest paid control, forced payment during a check and Attach without a child.
+- `TestUsageChallenge` checks a refund, an honest paid control and forced payment during a check. `TestUsageChallengeSilentVerifiers` checks Attach without a child.
 - `TestUsageChallengeCutStream` checks a cut transfer against an intact stored answer.
-- `TestUsageChallengeSilentVerifiers` follows assigned windows and group retries through a paid settlement. The test removes a verifier after Start picks the executor because a routing filter before Start could consume an extra inference nonce. Each of the three group rounds can take a full RPC window, with retry delays of 15 and 30 seconds.
+- `TestUsageChallengeSilentVerifiers` follows assigned windows and group retries through a paid settlement. The test removes a verifier after Start picks the executor because a routing filter before Start could consume an extra inference nonce. Each of the three group rounds can take a full RPC window. Retries target 15 and 30 seconds from the preceding round's start. If that target has passed, the schedule waits one drive interval.
 - `TestUsageChallengeMLCloses` uses fixed test sampling keys to select one ML verifier and one CPU verifier. The sampled host earns validation credit by serving on a second escrow while the other verifier is waiting to retry. The second escrow rarely samples a validation, leaving the credit available for the disputed inference.
 - `TestUsageChallengeEpochBodyRetained` reads retained evidence after an epoch change and checks the refund.
 - `TestUsageChallengeEpochPayloadNotFound` checks a signed expiration result after two epoch changes. The test keeps `Attach` working because only a `GetPayload` response of `NotFound` can produce `PAYLOAD_EXPIRED`.
