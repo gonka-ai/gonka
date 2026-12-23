@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -352,11 +353,13 @@ func TestDeleteStageDoesNotWaitForCapture(t *testing.T) {
 func TestDeleteStageDropsUnusedStageLock(t *testing.T) {
 	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
 	const stage int64 = 100
-	_ = g.stageLock(stage)
+	mu, ok := g.tryLockStage(stage)
+	require.True(t, ok)
+	mu.Unlock()
 	g.mu.Lock()
 	_, present := g.stageLocks[stage]
 	g.mu.Unlock()
-	require.True(t, present, "stageLock should insert a mutex for the stage")
+	require.True(t, present, "tryLockStage should insert a mutex for the stage")
 
 	g.DeleteStage(context.Background(), stage)
 
@@ -369,8 +372,8 @@ func TestDeleteStageDropsUnusedStageLock(t *testing.T) {
 func TestDeleteStageKeepsHeldStageLock(t *testing.T) {
 	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
 	const stage int64 = 100
-	mu := g.stageLock(stage)
-	mu.Lock()
+	mu, ok := g.tryLockStage(stage)
+	require.True(t, ok)
 	defer mu.Unlock()
 
 	g.DeleteStage(context.Background(), stage)
@@ -380,6 +383,112 @@ func TestDeleteStageKeepsHeldStageLock(t *testing.T) {
 	g.mu.Unlock()
 	require.True(t, present, "DeleteStage must not drop a mutex an in-flight capture still holds")
 	require.Same(t, mu, got)
+}
+
+// TestPruneBetweenLookupAndTryLockMustNotLetTwoCallersHoldAStageLock checks
+// that prune of a held stage mutex must not let a second caller acquire a
+// stage lock for the same stage until the first holder unlocks.
+func TestPruneBetweenLookupAndTryLockMustNotLetTwoCallersHoldAStageLock(t *testing.T) {
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, newFakeStore())
+	const stage int64 = 100
+
+	mu, ok := g.tryLockStage(stage)
+	require.True(t, ok, "tryLockStage must succeed for a free stage")
+
+	g.DeleteStage(context.Background(), stage)
+
+	g.mu.Lock()
+	got, present := g.stageLocks[stage]
+	g.mu.Unlock()
+	require.True(t, present, "DeleteStage must keep a held stage mutex")
+	require.Same(t, mu, got)
+
+	_, held := g.tryLockStage(stage)
+	require.False(t, held, "a second tryLockStage of the same stage must fail while the first still holds it")
+
+	mu.Unlock()
+
+	mu2, ok2 := g.tryLockStage(stage)
+	require.True(t, ok2, "tryLockStage must succeed after the first holder unlocks")
+	mu2.Unlock()
+}
+
+type inBodyCaptureStore struct {
+	*syncFakeStore
+	inBody    atomic.Int32
+	maxInBody atomic.Int32
+}
+
+func (s *inBodyCaptureStore) HasCompletedCapture(ctx context.Context, stage int64) (bool, error) {
+	n := s.inBody.Add(1)
+	for {
+		max := s.maxInBody.Load()
+		if n <= max || s.maxInBody.CompareAndSwap(max, n) {
+			break
+		}
+	}
+	time.Sleep(time.Millisecond)
+	defer s.inBody.Add(-1)
+	return s.syncFakeStore.HasCompletedCapture(ctx, stage)
+}
+
+type concurrentCaptureQuery struct{}
+
+func (q *concurrentCaptureQuery) AllPoCV2StoreCommitsForStage(context.Context, *types.QueryAllPoCV2StoreCommitsForStageRequest, ...grpc.CallOption) (*types.QueryAllPoCV2StoreCommitsForStageResponse, error) {
+	return &types.QueryAllPoCV2StoreCommitsForStageResponse{
+		Commits: []*types.PoCV2StoreCommitWithAddress{{
+			ParticipantAddress: "p", ModelId: "m", Count: 2, RootHash: []byte{1}, TreeDepth: 24,
+		}},
+	}, nil
+}
+
+// TestMaybeCaptureAndPrepareDepthsSerializeOneStageUnderPrune runs many
+// MaybeCapture and PrepareDepths calls on one stage while DeleteStage loops
+// on that stage, and checks that at most one capture body is inside at once.
+func TestMaybeCaptureAndPrepareDepthsSerializeOneStageUnderPrune(t *testing.T) {
+	store := &inBodyCaptureStore{syncFakeStore: &syncFakeStore{fakeStore: newFakeStore()}}
+	g := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce}, store)
+	q := &concurrentCaptureQuery{}
+	const stage int64 = 100
+	const workers = 8
+	const rounds = 40
+
+	stop := make(chan struct{})
+	var prune sync.WaitGroup
+	prune.Add(1)
+	go func() {
+		defer prune.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				g.DeleteStage(context.Background(), stage)
+			}
+		}
+	}()
+
+	var workersWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		workersWG.Add(2)
+		go func() {
+			defer workersWG.Done()
+			for j := 0; j < rounds; j++ {
+				g.MaybeCapture(context.Background(), q, stage, 110, 110)
+			}
+		}()
+		go func() {
+			defer workersWG.Done()
+			for j := 0; j < rounds; j++ {
+				_ = g.PrepareDepths(context.Background(), q, stage)
+			}
+		}()
+	}
+	workersWG.Wait()
+	close(stop)
+	prune.Wait()
+
+	require.LessOrEqual(t, store.maxInBody.Load(), int32(1), "at most one capture or depth-preparation body of a stage may be inside at once")
 }
 
 type checkpointReadCounter struct {

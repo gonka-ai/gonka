@@ -53,13 +53,21 @@ type EarlyShareGuard struct {
 	// collapse concurrent capture/prepare attempts for one stage (the dispatcher
 	// may fire MaybeCapture on every block past the target) without coupling
 	// unrelated stages.
+	//
+	// Lock order: a stage mutex is only TryLock'ed while mu is held, never
+	// Lock'ed. A holder of a stage mutex may take mu (prepareDepthsLocked
+	// does). That order is what keeps this deadlock-free, and the code alone
+	// does not show it.
 	mu                    sync.Mutex
 	stageLocks            map[int64]*sync.Mutex
 	depthBackfillAttempts map[int64]map[int64]int
 	depthPrepared         map[int64]bool
 }
 
-func (g *EarlyShareGuard) stageLock(stage int64) *sync.Mutex {
+// tryLockStage finds or creates the mutex for stage and TryLocks it in one
+// mu critical section. The returned mutex is only for the caller to Unlock
+// when the second result is true.
+func (g *EarlyShareGuard) tryLockStage(stage int64) (*sync.Mutex, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.stageLocks == nil {
@@ -70,7 +78,7 @@ func (g *EarlyShareGuard) stageLock(stage int64) *sync.Mutex {
 		mu = &sync.Mutex{}
 		g.stageLocks[stage] = mu
 	}
-	return mu
+	return mu, mu.TryLock()
 }
 
 // NewEarlyShareGuard builds a guard. Returns nil when the config is disabled or
@@ -145,8 +153,8 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 	if !g.Enabled() || g.store == nil {
 		return
 	}
-	stageMu := g.stageLock(stageHeight)
-	if !stageMu.TryLock() {
+	stageMu, ok := g.tryLockStage(stageHeight)
+	if !ok {
 		return // another capture attempt for this stage is already running
 	}
 	defer stageMu.Unlock()
@@ -634,8 +642,8 @@ func (g *EarlyShareGuard) PrepareDepths(ctx context.Context, qc earlyShareQueryC
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stageMu := g.stageLock(stage)
-	if !stageMu.TryLock() {
+	stageMu, ok := g.tryLockStage(stage)
+	if !ok {
 		return fmt.Errorf("early checkpoint capture or depth preparation is in progress")
 	}
 	defer stageMu.Unlock()
