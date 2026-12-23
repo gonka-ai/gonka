@@ -111,7 +111,9 @@ func CreateUpgradeHandler(
 		// Keep capability module version explicit to avoid re-running InitGenesis
 		// on chains where capability state already exists but version map is missing.
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		err := removeTopMiner(ctx, k)

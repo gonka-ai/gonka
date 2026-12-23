@@ -6,6 +6,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/pkg/errors"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/shopspring/decimal"
 )
 
@@ -94,12 +95,20 @@ const (
 	DefaultDevshardTokenPrice          uint64 = 1
 	DefaultDevshardMaxNonce            uint32 = 1_000_000
 	DefaultDevshardRequestsEnabled     bool   = true
-	DefaultDevshardCreateDevshardFee   uint64 = 10_000
-	DefaultDevshardFeePerNonce         uint64 = 1_000
+	DefaultDevshardCreateDevshardFee   uint64 = devshardfees.DefaultCreateFee
+	DefaultDevshardFeePerNonce         uint64 = devshardfees.DefaultFeePerNonce
 	DefaultDevshardRefusalTimeout      int64  = 60
 	DefaultDevshardExecutionTimeout    int64  = 32 * 60
 	DefaultDevshardValidationRate      uint32 = 1000
 	DefaultDevshardVoteThresholdFactor uint32 = 50
+	// Must match devshard/types.DefaultChatFrameJoin / SignEvery.
+	// SignEvery is content tokens between signatures. 61 is the old
+	// "every 13 chunks at Join 5" cadence (1 + 12×5), stored as tokens.
+	DefaultDevshardChatFrameJoin      uint32 = 5
+	DefaultDevshardChatFrameSignEvery uint32 = 61
+	// Caps must match devshard/transport MaxChatFrameJoin / SignEvery.
+	MaxDevshardChatFrameJoin      uint32 = 64
+	MaxDevshardChatFrameSignEvery uint32 = 4096
 
 	DefaultMaintenanceEnabled                         = false
 	DefaultMaintenanceMinScheduleLeadBlocks    uint64 = 100
@@ -567,6 +576,10 @@ func DefaultDevshardEscrowParams() *DevshardEscrowParams {
 		ExecutionTimeout:                 DefaultDevshardExecutionTimeout,
 		ValidationRate:                   DefaultDevshardValidationRate,
 		VoteThresholdFactor:              DefaultDevshardVoteThresholdFactor,
+		ApplySampledPassCount:            false,
+		HeightsyncTimeoutClock:           false,
+		ChatFrameJoin:                    DefaultDevshardChatFrameJoin,
+		ChatFrameSignEvery:               DefaultDevshardChatFrameSignEvery,
 	}
 }
 
@@ -688,6 +701,12 @@ func (p *DevshardEscrowParams) Validate() error {
 	}
 	if p.VoteThresholdFactor == 0 || p.VoteThresholdFactor > 100 {
 		return fmt.Errorf("devshard escrow vote_threshold_factor (%d) must be in (0, 100]", p.VoteThresholdFactor)
+	}
+	if p.ChatFrameJoin > MaxDevshardChatFrameJoin {
+		return fmt.Errorf("devshard escrow chat_frame_join (%d) must be <= %d", p.ChatFrameJoin, MaxDevshardChatFrameJoin)
+	}
+	if p.ChatFrameSignEvery > MaxDevshardChatFrameSignEvery {
+		return fmt.Errorf("devshard escrow chat_frame_sign_every (%d) must be <= %d", p.ChatFrameSignEvery, MaxDevshardChatFrameSignEvery)
 	}
 	return nil
 }
@@ -882,7 +901,6 @@ func validateParamDecimalExponents(p Params) error {
 	}
 	return nil
 }
-
 func validateEpochParams(i interface{}) error {
 	return nil
 }
@@ -1326,7 +1344,13 @@ func (p *ValidationParams) Validate() error {
 	return nil
 }
 
+const WorkCoinsBpsScale = 10_000
+
 func (p *TokenomicsParams) Validate() error {
+	if p.WorkCoinsBurnRateBps > WorkCoinsBpsScale {
+		return fmt.Errorf("work_coins_burn_rate_bps cannot exceed %d", WorkCoinsBpsScale)
+	}
+
 	// Check for nil Decimal fields first
 	if p.SubsidyReductionInterval == nil {
 		return fmt.Errorf("subsidy reduction interval cannot be nil")

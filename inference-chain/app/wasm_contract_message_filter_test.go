@@ -5,8 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
+	"github.com/cosmos/cosmos-sdk/baseapp"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
@@ -202,4 +205,34 @@ func TestContractMessageFilter_PassesNonChainMessages(t *testing.T) {
 			require.True(t, dispatched)
 		})
 	}
+}
+
+type fundingRouter struct{ called bool }
+
+func (r *fundingRouter) Handler(msg sdk.Msg) baseapp.MsgServiceHandler {
+	if _, ok := msg.(*inferencetypes.MsgFundAdditionalWorkCoins); !ok {
+		return nil
+	}
+	return func(sdk.Context, sdk.Msg) (*sdk.Result, error) {
+		r.called = true
+		return &sdk.Result{}, nil
+	}
+}
+
+func TestContractFundsOnlyItsOwnWorkCoins(t *testing.T) {
+	cdc := testMsgCodec(t)
+	router := new(fundingRouter)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	handler := wasmkeeper.NewSDKMessageHandler(cdc, router, wasmkeeper.DefaultEncoders(cdc, nil))
+	filter := NewContractMessageFilter(cdc, fixedParams{})(handler)
+	contract := sdk.AccAddress(make([]byte, 32))
+	sender, err := sdk.Bech32ifyAddressBytes("gonka", contract)
+	require.NoError(t, err)
+	msg := anyCosmosMsg(t, &inferencetypes.MsgFundAdditionalWorkCoins{Sender: sender, ModelId: "M", ProtocolVersion: "v6", Epoch: 42, Amount: 1000})
+	_, _, _, err = filter.DispatchMsg(ctx, sdk.AccAddress(make([]byte, 20)), "", msg)
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.False(t, router.called)
+	_, _, _, err = filter.DispatchMsg(ctx, contract, "", msg)
+	require.NoError(t, err)
+	require.True(t, router.called)
 }

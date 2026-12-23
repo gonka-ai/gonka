@@ -4,9 +4,12 @@ import (
 	"context"
 	"testing"
 
+	"cosmossdk.io/collections"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/authz"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/testutil"
@@ -662,4 +665,57 @@ func TestFailedDecodeTransitionRetainsProvenanceAndRetries(t *testing.T) {
 	changed, err = f.module.regularSchemeChanged(f.ctx, 3, 300)
 	require.NoError(t, err)
 	require.True(t, changed)
+}
+
+type formationWarmKeyGrants struct {
+	noopAuthzKeeper
+	grants  map[string][]*authz.GrantAuthorization
+	queried []string
+	err     error
+}
+
+func (g *formationWarmKeyGrants) GranterGrants(_ context.Context, req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+	g.queried = append(g.queried, req.Granter)
+	if g.err != nil {
+		return nil, g.err
+	}
+	return &authz.QueryGranterGrantsResponse{Grants: g.grants[req.Granter]}, nil
+}
+
+func TestOnEndOfPoCValidationStage_SeedsWarmKeysForNewParticipants(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	f.addFreshPoC(t, 100)
+	veteran, err := sdk.AccAddressFromBech32(f.veteran)
+	require.NoError(t, err)
+	require.NoError(t, f.keeper.ActiveParticipantsSet.Set(f.ctx, collections.Join(f.currentEpoch.Index, veteran)))
+	marker, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
+	require.NoError(t, err)
+	source := &formationWarmKeyGrants{grants: map[string][]*authz.GrantAuthorization{
+		f.newcomer: {{Grantee: f.delegator, Authorization: marker}},
+	}}
+	f.module.keeper.AuthzKeeper = source
+	require.NoError(t, f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000))
+	require.Contains(t, source.queried, f.newcomer)
+	require.NotContains(t, source.queried, f.veteran)
+	newcomer, err := sdk.AccAddressFromBech32(f.newcomer)
+	require.NoError(t, err)
+	entries, err := f.keeper.WarmKeyLogEntries(f.ctx, newcomer)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, f.delegator, entries[0].Grantee)
+}
+
+func TestOnEndOfPoCValidationStage_WarmKeySeedErrorFailsBlock(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	f.addFreshPoC(t, 100)
+	veteran, err := sdk.AccAddressFromBech32(f.veteran)
+	require.NoError(t, err)
+	require.NoError(t, f.keeper.ActiveParticipantsSet.Set(f.ctx, collections.Join(f.currentEpoch.Index, veteran)))
+	source := &formationWarmKeyGrants{err: context.Canceled}
+	f.module.keeper.AuthzKeeper = source
+
+	err = f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "seed warm keys")
+	require.Contains(t, source.queried, f.newcomer)
 }
