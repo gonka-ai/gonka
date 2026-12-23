@@ -91,6 +91,11 @@ func LoadConfigManagerWithPaths(configPath, sqlitePath, nodeConfigPath string) (
 			return nil, err
 		}
 		logging.Info("Saved static config after initial migration", types.Config)
+	} else if os.Getenv("KEYRING_PASSWORD") != "" {
+		// The environment provides the password, so the file no longer needs its copy.
+		if err := removeLegacyKeyringPassword(configPath); err != nil {
+			logging.Warn("Could not remove legacy keyring password from static config", types.Config, "error", err)
+		}
 	}
 
 	// Hydrate in-memory dynamic state from DB once
@@ -707,9 +712,11 @@ func readConfig(provider koanf.Provider) (Config, error) {
 		log.Printf("Loaded KEYRING_BACKEND: %+v", keyRingBackend)
 	}
 
-	if keyringPassword, found := os.LookupEnv("KEYRING_PASSWORD"); found {
+	if keyringPassword := os.Getenv("KEYRING_PASSWORD"); keyringPassword != "" {
 		config.ChainNode.KeyringPassword = keyringPassword
 		log.Printf("Loaded KEYRING_PASSWORD (value redacted)")
+	} else if config.ChainNode.KeyringPassword != "" {
+		log.Printf("Warning: KEYRING_PASSWORD environment variable not set - using chain_node.KeyringPassword from the config; move the password to KEYRING_PASSWORD")
 	} else {
 		log.Printf("Warning: KEYRING_PASSWORD environment variable not set - keyring operations may fail")
 	}
@@ -730,6 +737,10 @@ func writeConfig(config Config, writerProvider WriteCloserProvider) error {
 	if err != nil {
 		logging.Error("error loading config", types.Config, "error", err)
 		return err
+	}
+	// The file keeps the keyring password only while the environment does not provide it.
+	if os.Getenv("KEYRING_PASSWORD") != "" {
+		k.Delete("chain_node.KeyringPassword")
 	}
 	output, err := k.Marshal(parser)
 	if err != nil {
