@@ -174,6 +174,13 @@ class VLLMRunner(IVLLMRunner):
             for arg in self.additional_args
         ):
             self.additional_args.extend(["--scheduling-policy", "priority"])
+        # Without it vLLM leaves usage.prompt_tokens_details null, hiding prefix cache hits. vLLM reads underscores in option names as dashes.
+        if not any(
+            arg.replace("_", "-")
+            in ("--enable-prompt-tokens-details", "--no-enable-prompt-tokens-details")
+            for arg in self.additional_args
+        ):
+            self.additional_args.append("--enable-prompt-tokens-details")
         self.processes: List[subprocess.Popen] = []
         self._hb = {}
         self._hb_lock = threading.Lock()
