@@ -53,6 +53,10 @@ type Validator struct {
 	thresholds              ValidationThresholdResolver
 	vocabularySizes         VocabularyResolver
 	voteFalseOnFetchFailure bool
+	tapeMode                string
+	tapeSettings            TapeSettings
+	tapeChain               TapeChain
+	tapeChainModels         sync.Map
 	payloadHTTPClient       *http.Client
 	payloadSigner           signing.Signer
 	rpcEndpoints            transport.EndpointSet
@@ -71,7 +75,8 @@ type mlExecuteFunc func(ctx context.Context, model, escrowID string, body []byte
 // similarity pass threshold (long-poll snapshot first, chain fallback).
 // vocabularySizes bounds enforced token ids by the model's vocab before the replay reaches the ML node.
 // voteFalseOnFetchFailure converts executor-attributable payload failures into
-// Valid:false instead of abandoning the attempt.
+// Valid:false instead of abandoning the attempt. tapeMode is TapeVote, TapeShadow
+// or TapeOff.
 func NewValidator(
 	br bridge.MainnetBridge,
 	recorder PayloadAuthClient,
@@ -82,6 +87,7 @@ func NewValidator(
 	thresholds ValidationThresholdResolver,
 	vocabularySizes VocabularyResolver,
 	voteFalseOnFetchFailure bool,
+	tapeMode string,
 ) *Validator {
 	return &Validator{
 		bridge:                  br,
@@ -93,6 +99,7 @@ func NewValidator(
 		thresholds:              thresholds,
 		vocabularySizes:         vocabularySizes,
 		voteFalseOnFetchFailure: voteFalseOnFetchFailure,
+		tapeMode:                tapeMode,
 		payloadHTTPClient:       newPayloadFetchClient(),
 	}
 }
@@ -110,6 +117,12 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 	inferenceID := strconv.FormatUint(req.InferenceID, 10)
 
 	epochID := resolveValidationEpoch(v.phase, req.EpochID)
+	// Before any work: without the chain's thresholds a TapeVote validation
+	// waits for the retry.
+	tapeSettings, err := v.tapeSettingsOf(epochID, req.Model)
+	if err != nil {
+		return nil, devshardpkg.ErrValidationDeferred
+	}
 	promptPayload, responsePayload, err := v.fetchPayloadsFor(ctx, req, inferenceID, epochID)
 	if err != nil {
 		if verdict := executorFaultVerdict(ctx, v.phase, req, epochID, err, v.voteFalseOnFetchFailure); verdict != nil {
@@ -145,6 +158,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, observability.Classify(observability.ReasonOriginalParseErr, observability.WhereRuntimeValidate, fmt.Errorf("parse original response: %w", err))
 	}
 
+	logprobsMode := v.chainParams.LogprobsMode()
 	result, err := commonvalidation.ExecuteValidationWithPolicy(
 		ctx,
 		inferenceID,
@@ -154,7 +168,7 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 			return v.executeMLRequest(ctx, req.Model, req.EscrowID, body)
 		},
 		req.InputTokens, req.OutputTokens,
-		v.chainParams.LogprobsMode(),
+		logprobsMode,
 		v.vocabularySizes.Resolve(ctx, epochID, req.Model),
 		commonvalidation.DefaultShortOutputScoringPolicy.ForModel(req.Model),
 	)
@@ -167,7 +181,9 @@ func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateReques
 		return nil, observability.Classify(observability.ReasonValidationBuildErr, observability.WhereRuntimeValidate,
 			fmt.Errorf("evaluate validation result: %w", err))
 	}
-	return &devshardpkg.ValidateResult{Valid: valid}, nil
+	verdict := &devshardpkg.ValidateResult{Valid: valid}
+	v.judgeTape(req, tapeSettings, inferenceID, promptPayload, responsePayload, logprobsMode, result, verdict)
+	return verdict, nil
 }
 
 func (v *Validator) fetchPayloadsFor(ctx context.Context, req devshardpkg.ValidateRequest, inferenceID string, epochID uint64) ([]byte, []byte, error) {

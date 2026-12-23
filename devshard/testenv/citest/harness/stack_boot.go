@@ -170,7 +170,7 @@ func FirstSoloHostID(t *testing.T, cfg *config.File) string {
 }
 
 // BootHeightSyncLegacyDapiStack is BootHeightSyncStack with mock-dapi omitting
-// /block/* (stand-in for ghcr.io/product-science/api:0.2.15 built from this
+// /block/* (stand-in for ghcr.io/gonka-ai/api:0.2.15 built from this
 // branch). Real dapi cannot replace mock-dapi here: mock-chain is not CometBFT.
 func BootHeightSyncLegacyDapiStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()

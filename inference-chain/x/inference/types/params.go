@@ -120,6 +120,162 @@ const (
 	DefaultPoCChallengeMaxActiveChallenges uint32 = 4
 )
 
+// Epoch-validation admission defaults. Each number is a per-participant cap,
+// not a chain total. Live values are EpochValidationParams, set by genesis
+// and by the v0.2.17 upgrade, then changed with MsgUpdateParams.
+const (
+	// DefaultMaxPositiveDistributionRows caps positive weight rows stored
+	// for one participant and one model. Epoch 427's largest stored
+	// distribution had 39 such rows.
+	DefaultMaxPositiveDistributionRows = 256
+	// MaxValidationsPerMessage rejects one fee-exempt validation batch.
+	// One observed signer stored at most 40 votes in an epoch.
+	MaxValidationsPerMessage = 128
+	// DefaultMinEpochAcceptanceWeight is the historical raw-weight gate:
+	// a participant and model entered the next epoch when claimed weight
+	// was at least 1. Claimed weight is the store-commit count times the
+	// time-normalization factor, before dynamic model coefficients.
+	DefaultMinEpochAcceptanceWeight int64 = 1
+)
+
+// DefaultEpochValidationParams is the governance value written at genesis
+// and by the v0.2.17 upgrade.
+func DefaultEpochValidationParams() *EpochValidationParams {
+	return &EpochValidationParams{
+		MaxPositiveDistributionRows: DefaultMaxPositiveDistributionRows,
+		MaxValidationsPerMessage:    MaxValidationsPerMessage,
+		MinEpochAcceptanceWeight:    DefaultMinEpochAcceptanceWeight,
+	}
+}
+
+// PositiveDistributionRowLimit is the governed cap on stored positive
+// distribution rows for one participant and one model. A missing or zero
+// value uses the default so stored params from before the field existed
+// keep the same cap.
+func (p *EpochValidationParams) PositiveDistributionRowLimit() int {
+	if p == nil || p.MaxPositiveDistributionRows == 0 {
+		return DefaultMaxPositiveDistributionRows
+	}
+	return int(p.MaxPositiveDistributionRows)
+}
+
+// ValidationsPerMessageLimit is the governed cap on one validation batch.
+func (p *EpochValidationParams) ValidationsPerMessageLimit() int {
+	if p == nil || p.MaxValidationsPerMessage == 0 {
+		return MaxValidationsPerMessage
+	}
+	return int(p.MaxValidationsPerMessage)
+}
+
+// EpochAcceptanceWeightFloor is the governed minimum raw claimed weight for
+// one participant and one model to enter the next epoch. A field that is
+// still absent on stored params is read as the historical floor of 1.
+func (p *EpochValidationParams) EpochAcceptanceWeightFloor() int64 {
+	if p == nil || p.MinEpochAcceptanceWeight < 1 {
+		return DefaultMinEpochAcceptanceWeight
+	}
+	return p.MinEpochAcceptanceWeight
+}
+
+func (p *EpochValidationParams) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.MaxPositiveDistributionRows == 0 {
+		return fmt.Errorf("epoch_validation_params.max_positive_distribution_rows must be greater than 0")
+	}
+	if p.MaxValidationsPerMessage == 0 {
+		return fmt.Errorf("epoch_validation_params.max_validations_per_message must be greater than 0")
+	}
+	if p.MinEpochAcceptanceWeight < 1 {
+		return fmt.Errorf("epoch_validation_params.min_epoch_acceptance_weight must be at least 1")
+	}
+	return nil
+}
+
+// Transaction admission defaults. Live values are TxAdmissionParams, set by
+// genesis and by the v0.2.17 upgrade, then changed with MsgUpdateParams.
+const (
+	// DefaultMaxSignerAccountBytes is the largest stored size of an account
+	// that a transaction may name as signer, fee payer or fee granter.
+	//
+	// It has to stay above the largest account the vesting fee group lets a
+	// message create, plus what an account gains later: mainly its public
+	// key, about 530 bytes for a 7-key multisig. No code ties the two. If
+	// governance raises the vesting group's max_gas or lowers its msg_bytes
+	// rate, larger accounts can be created, and this limit must rise with
+	// them or such an account can never sign.
+	DefaultMaxSignerAccountBytes uint64 = 8192
+	// MinSignerAccountBytes is the lowest value governance may set. An
+	// ordinary account is stored in about 160 bytes and one with a 7-key
+	// multisig public key in about 700. A limit below those would reject
+	// every transaction, including the vote that raises it again.
+	MinSignerAccountBytes uint64 = 1024
+	// MaxContractBlockedMsgPrefixes and MaxContractBlockedMsgPrefixLen bound
+	// the list a contract message is matched against.
+	MaxContractBlockedMsgPrefixes   = 64
+	MaxContractBlockedMsgPrefixLen  = 256
+	defaultContractBlockedMsgPrefix = "/cosmos.vesting."
+)
+
+// DefaultTxAdmissionParams is the governance value written at genesis and by
+// the v0.2.17 upgrade. Contracts may not send vesting messages: the vesting
+// fee group's rules run in ante and do not see a message a contract sends.
+func DefaultTxAdmissionParams() *TxAdmissionParams {
+	return &TxAdmissionParams{
+		MaxSignerAccountBytes:      DefaultMaxSignerAccountBytes,
+		ContractBlockedMsgPrefixes: []string{defaultContractBlockedMsgPrefix},
+	}
+}
+
+// SignerAccountBytesLimit is the governed limit on the stored size of a
+// signer, fee payer or fee granter account. A missing or zero value uses the
+// default, so stored params from before the field existed have a limit.
+func (p *TxAdmissionParams) SignerAccountBytesLimit() uint64 {
+	if p == nil || p.MaxSignerAccountBytes == 0 {
+		return DefaultMaxSignerAccountBytes
+	}
+	return p.MaxSignerAccountBytes
+}
+
+// BlockedContractMsgPrefixes is the governed list of message type URL
+// prefixes a contract may not send. Missing params use the default list. An
+// empty list on stored params blocks nothing: that is a governance choice.
+func (p *TxAdmissionParams) BlockedContractMsgPrefixes() []string {
+	if p == nil {
+		return []string{defaultContractBlockedMsgPrefix}
+	}
+	return p.ContractBlockedMsgPrefixes
+}
+
+func (p *TxAdmissionParams) Validate() error {
+	if p == nil {
+		return nil
+	}
+	if p.MaxSignerAccountBytes < MinSignerAccountBytes {
+		return fmt.Errorf("tx_admission_params.max_signer_account_bytes %d must be at least %d",
+			p.MaxSignerAccountBytes, MinSignerAccountBytes)
+	}
+	if len(p.ContractBlockedMsgPrefixes) > MaxContractBlockedMsgPrefixes {
+		return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has %d entries, more than %d",
+			len(p.ContractBlockedMsgPrefixes), MaxContractBlockedMsgPrefixes)
+	}
+	seen := make(map[string]struct{}, len(p.ContractBlockedMsgPrefixes))
+	for i, prefix := range p.ContractBlockedMsgPrefixes {
+		if len(prefix) < 2 || prefix[0] != '/' {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] %q must start with / and name a type", i, prefix)
+		}
+		if len(prefix) > MaxContractBlockedMsgPrefixLen {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes[%d] is longer than %d bytes", i, MaxContractBlockedMsgPrefixLen)
+		}
+		if _, dup := seen[prefix]; dup {
+			return fmt.Errorf("tx_admission_params.contract_blocked_msg_prefixes has duplicate %q", prefix)
+		}
+		seen[prefix] = struct{}{}
+	}
+	return nil
+}
+
 // DefaultMinPunishableSegmentBlocks is the voted-segment floor. A clipped
 // challenge window shorter than this rotates without evaluate.
 // Same-block / minimum clipped duration is max(cutoff,1)+stage+exchange-1.
@@ -216,11 +372,13 @@ func DefaultParams() Params {
 			// Note: proto encoding does not preserve empty-vs-nil for repeated fields; keep nil to match round-trips.
 			AllowedTransferAddresses: nil, // nil = no restriction, all TAs allowed
 		},
-		DevshardEscrowParams: DefaultDevshardEscrowParams(),
-		MaintenanceParams:    DefaultMaintenanceParams(),
-		DelegationParams:     DefaultDelegationParams(),
-		FeeParams:            DefaultFeeParams(),
-		PocChallengeParams:   DefaultPoCChallengeParams(),
+		DevshardEscrowParams:  DefaultDevshardEscrowParams(),
+		MaintenanceParams:     DefaultMaintenanceParams(),
+		DelegationParams:      DefaultDelegationParams(),
+		FeeParams:             GenesisFeeParams(),
+		PocChallengeParams:    DefaultPoCChallengeParams(),
+		EpochValidationParams: DefaultEpochValidationParams(),
+		TxAdmissionParams:     DefaultTxAdmissionParams(),
 	}
 }
 
@@ -282,7 +440,7 @@ func DefaultPocParams() *PocParams {
 		PocDataPruningEpochThreshold: 1,
 		ModelParams:                  DefaultPoCModelParams(), // Deprecated, kept for backward compatibility
 		ModelId:                      "",                      // Model identifier for PoC
-		SeqLen:                       256,                     // Sequence length for PoC
+		SeqLen:                       1024,                    // Sequence length for PoC
 		StatTest:                     DefaultPoCStatTestParams(),
 		Models:                       []*PoCModelConfig{DefaultPoCModelConfig()},
 		ValidationVoteThresholdBps:   DefaultPocValidationVoteThresholdBps,
@@ -301,15 +459,18 @@ func DefaultPoCStatTestParams() *PoCStatTestParams {
 func DefaultPoCModelConfig() *PoCModelConfig {
 	return &PoCModelConfig{
 		ModelId:           "",
-		SeqLen:            256,
-		StatTest:          DefaultPoCStatTestParams(),
 		PenaltyStartEpoch: 0,
-		DynamicCoefficient: &DynamicCoefficientModelConfig{
-			CoeffMin:           DecimalFromFloat(1.0),
-			CoeffMax:           DecimalFromFloat(1.0),
-			RelativeDifficulty: DecimalFromFloat(1.0),
-			TargetShareBps:     10000,
-		},
+		Schemes: []*PocSchemeParams{{
+			Scheme:   PocScheme_POC_SCHEME_PREFILL,
+			SeqLen:   1024,
+			StatTest: DefaultPoCStatTestParams(),
+			DynamicCoefficient: &DynamicCoefficientModelConfig{
+				CoeffMin:           DecimalFromFloat(1.0),
+				CoeffMax:           DecimalFromFloat(1.0),
+				RelativeDifficulty: DecimalFromFloat(1.0),
+				TargetShareBps:     10000,
+			},
+		}, DefaultDecodeScheme()},
 	}
 }
 
@@ -669,6 +830,42 @@ func validateParamDecimalExponents(p Params) error {
 				}{fmt.Sprintf("poc_params.models[%d].dynamic_coefficient.relative_difficulty", i), dynamic.GetRelativeDifficulty()},
 			)
 		}
+		for j, block := range model.GetSchemes() {
+			if block == nil {
+				continue
+			}
+			prefix := fmt.Sprintf("poc_params.models[%d].schemes[%d]", i, j)
+			if dynamic := block.GetDynamicCoefficient(); dynamic != nil {
+				modelFields = append(modelFields,
+					struct {
+						name  string
+						value *Decimal
+					}{prefix + ".dynamic_coefficient.coeff_min", dynamic.GetCoeffMin()},
+					struct {
+						name  string
+						value *Decimal
+					}{prefix + ".dynamic_coefficient.coeff_max", dynamic.GetCoeffMax()},
+					struct {
+						name  string
+						value *Decimal
+					}{prefix + ".dynamic_coefficient.relative_difficulty", dynamic.GetRelativeDifficulty()},
+				)
+			}
+			modelFields = append(modelFields,
+				struct {
+					name  string
+					value *Decimal
+				}{prefix + ".stat_test.dist_threshold", block.GetStatTest().GetDistThreshold()},
+				struct {
+					name  string
+					value *Decimal
+				}{prefix + ".stat_test.p_mismatch", block.GetStatTest().GetPMismatch()},
+				struct {
+					name  string
+					value *Decimal
+				}{prefix + ".stat_test.p_value_threshold", block.GetStatTest().GetPValueThreshold()},
+			)
+		}
 		for _, field := range modelFields {
 			if err := check(field.name, field.value); err != nil {
 				return err
@@ -683,6 +880,7 @@ func validateParamDecimalExponents(p Params) error {
 			{"poc_params.dynamic_coefficient_params.step_min", dynamic.GetStepMin()},
 			{"poc_params.dynamic_coefficient_params.step_max", dynamic.GetStepMax()},
 			{"poc_params.dynamic_coefficient_params.bootstrap_step_max", dynamic.GetBootstrapStepMax()},
+			{"poc_params.dynamic_coefficient_params.weight_multiplier", dynamic.GetWeightMultiplier()},
 		}
 		for _, field := range dynamicFields {
 			if err := check(field.name, field.value); err != nil {
@@ -929,6 +1127,16 @@ func (p Params) Validate() error {
 		}
 	}
 
+	if p.EpochValidationParams != nil {
+		if err := p.EpochValidationParams.Validate(); err != nil {
+			return err
+		}
+	}
+
+	if err := p.TxAdmissionParams.Validate(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -943,6 +1151,10 @@ func (p *PocParams) Validate() error {
 		(p.ValidationVoteThresholdBps < 5000 || p.ValidationVoteThresholdBps > 10000) {
 		return fmt.Errorf("poc_params.validation_vote_threshold_bps must be 0 (default) or in [5000, 10000]")
 	}
+	requiredSchemes, err := activePocSchemes(p)
+	if err != nil {
+		return err
+	}
 	seen := make(map[string]bool)
 	for _, model := range p.GetModelConfigs() {
 		if model == nil {
@@ -954,9 +1166,12 @@ func (p *PocParams) Validate() error {
 			}
 			seen[model.ModelId] = true
 		}
-		if model.SeqLen < 0 {
-			return fmt.Errorf("poc_params.models.seq_len cannot be negative")
+		if err := model.validateSchemeBlocks(requiredSchemes); err != nil {
+			return err
 		}
+	}
+	if _, needDecode := requiredSchemes[PocScheme_POC_SCHEME_DECODE]; needDecode && p.PocScheme == PocScheme_POC_SCHEME_DECODE && len(p.GetModelConfigs()) == 0 {
+		return fmt.Errorf("DECODE requires at least one model with a DECODE scheme block")
 	}
 	if p.DynamicCoefficientParams != nil {
 		if err := p.validateDynamicCoefficientParams(); err != nil {
@@ -1011,47 +1226,77 @@ func (p *PocParams) validateDynamicCoefficientParams() error {
 	if stepMax.GT(bootstrapStepMax) {
 		return fmt.Errorf("poc_params.dynamic_coefficient_params.step_max must be <= bootstrap_step_max")
 	}
+	if params.WeightMultiplier != nil {
+		multiplier, err := validatePositiveDecimal(
+			"poc_params.dynamic_coefficient_params.weight_multiplier",
+			params.WeightMultiplier,
+		)
+		if err != nil {
+			return err
+		}
+		// Below the floor every effective coefficient rounds to zero; above the
+		// ceiling a participant's weight can overflow int64 in EndBlock.
+		if multiplier.LT(sdkmath.LegacyNewDecWithPrec(1, 2)) || multiplier.GT(sdkmath.LegacyNewDec(100)) {
+			return fmt.Errorf("poc_params.dynamic_coefficient_params.weight_multiplier must be within [0.01, 100]")
+		}
+	}
 
+	// Shares sum for the regular scheme. A scheme block that has a coefficient
+	// is that scheme's config. Until v0.2.17, PREFILL still reads the model
+	// field v0.2.16 wrote.
 	var targetTotal uint64
 	for i, model := range p.Models {
-		config := model.GetDynamicCoefficient()
-		if config == nil {
+		if model == nil {
 			continue
 		}
-
-		coeffMin, err := validatePositiveDecimal(
-			fmt.Sprintf("poc_params.models[%d].dynamic_coefficient.coeff_min", i),
-			config.CoeffMin,
-		)
-		if err != nil {
-			return err
+		for j, block := range model.GetSchemes() {
+			if block == nil || block.DynamicCoefficient == nil {
+				continue
+			}
+			prefix := fmt.Sprintf("poc_params.models[%d].schemes[%d].dynamic_coefficient", i, j)
+			if err := validateDynamicCoefficientConfig(prefix, block.DynamicCoefficient, params.TargetZoneBps); err != nil {
+				return err
+			}
 		}
-		coeffMax, err := validatePositiveDecimal(
-			fmt.Sprintf("poc_params.models[%d].dynamic_coefficient.coeff_max", i),
-			config.CoeffMax,
-		)
-		if err != nil {
-			return err
+		if model.DynamicCoefficient != nil {
+			prefix := fmt.Sprintf("poc_params.models[%d].dynamic_coefficient", i)
+			if err := validateDynamicCoefficientConfig(prefix, model.DynamicCoefficient, params.TargetZoneBps); err != nil {
+				return err
+			}
 		}
-		if coeffMin.GT(coeffMax) {
-			return fmt.Errorf("poc_params.models[%d].dynamic_coefficient.coeff_min must be <= coeff_max", i)
+		if config := model.DynamicCoefficientFor(p.PocScheme); config != nil {
+			targetTotal += uint64(config.TargetShareBps)
 		}
-		if _, err := validatePositiveDecimal(
-			fmt.Sprintf("poc_params.models[%d].dynamic_coefficient.relative_difficulty", i),
-			config.RelativeDifficulty,
-		); err != nil {
-			return err
-		}
-		if config.TargetShareBps > 10000 {
-			return fmt.Errorf("poc_params.models[%d].dynamic_coefficient.target_share_bps must be <= 10000", i)
-		}
-		if config.TargetShareBps > 0 && config.TargetShareBps <= params.TargetZoneBps {
-			return fmt.Errorf("poc_params.models[%d].dynamic_coefficient.target_share_bps must be greater than target_zone_bps", i)
-		}
-		targetTotal += uint64(config.TargetShareBps)
 	}
 	if targetTotal != 10000 {
 		return fmt.Errorf("poc_params dynamic target shares must sum to 10000 bps, got %d", targetTotal)
+	}
+	return nil
+}
+
+func validateDynamicCoefficientConfig(prefix string, config *DynamicCoefficientModelConfig, targetZoneBps uint32) error {
+	if config == nil {
+		return fmt.Errorf("%s cannot be nil", prefix)
+	}
+	coeffMin, err := validatePositiveDecimal(prefix+".coeff_min", config.CoeffMin)
+	if err != nil {
+		return err
+	}
+	coeffMax, err := validatePositiveDecimal(prefix+".coeff_max", config.CoeffMax)
+	if err != nil {
+		return err
+	}
+	if coeffMin.GT(coeffMax) {
+		return fmt.Errorf("%s.coeff_min must be <= coeff_max", prefix)
+	}
+	if _, err := validatePositiveDecimal(prefix+".relative_difficulty", config.RelativeDifficulty); err != nil {
+		return err
+	}
+	if config.TargetShareBps > 10000 {
+		return fmt.Errorf("%s.target_share_bps must be <= 10000", prefix)
+	}
+	if config.TargetShareBps > 0 && config.TargetShareBps <= targetZoneBps {
+		return fmt.Errorf("%s.target_share_bps must be greater than target_zone_bps", prefix)
 	}
 	return nil
 }

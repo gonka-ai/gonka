@@ -714,11 +714,11 @@ build-docker:
 	@DOCKER_BUILDKIT=1 docker build \
 		--platform $(DOCKER_PLATFORM) \
 		-f Dockerfile \
-		-t ghcr.io/product-science/proxy-router:$(VERSION) ..
+		-t ghcr.io/gonka-ai/proxy-router:$(VERSION) ..
 	@if [ "$(SET_LATEST)" = "1" ]; then \
-		docker tag ghcr.io/product-science/proxy-router:$(VERSION) \
-			ghcr.io/product-science/proxy-router:latest; \
-		docker tag ghcr.io/product-science/proxy-router:$(VERSION) proxy-router:latest; \
+		docker tag ghcr.io/gonka-ai/proxy-router:$(VERSION) \
+			ghcr.io/gonka-ai/proxy-router:latest; \
+		docker tag ghcr.io/gonka-ai/proxy-router:$(VERSION) proxy-router:latest; \
 	fi
 
 release:
@@ -726,7 +726,7 @@ release:
 	@docker buildx build \
 		--platform $(PLATFORMS) \
 		-f Dockerfile \
-		-t ghcr.io/product-science/proxy-router:$(VERSION) \
+		-t ghcr.io/gonka-ai/proxy-router:$(VERSION) \
 		--push ..
 
 .PHONY: test-rpc-upgrade

@@ -33,11 +33,11 @@ all: build-docker
 build-docker:
 	$(eval PLATFORM=$(if $(DOCKER_PLATFORM),$(DOCKER_PLATFORM),linux/arm64))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/edge-api-router:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/edge-api-router:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/edge-api-router:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/edge-api-router:latest; \
 		docker tag $(DOCKER_TAG) edge-api-router:latest; \
 	fi
 
@@ -48,6 +48,6 @@ release:
 	@docker buildx build \
 		--platform $(PLATFORMS) \
 		-f $(DOCKER_FILE) \
-		-t ghcr.io/product-science/edge-api-router:$(VERSION) \
+		-t ghcr.io/gonka-ai/edge-api-router:$(VERSION) \
 		--push \
 		.

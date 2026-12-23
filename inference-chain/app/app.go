@@ -287,6 +287,9 @@ func New(
 		panic(err)
 	}
 
+	// Drop SIGN_MODE_TEXTUAL before anything uses the TxConfig (ante handler, decoders, tx service).
+	app.txConfig = WithoutTextualSignMode(app.appCodec, app.txConfig)
+
 	app.CollateralKeeper.SetRequiredCollateralProvider(app.InferenceKeeper)
 	app.CollateralKeeper.SetMaintenanceChecker(&app.InferenceKeeper)
 
@@ -336,6 +339,7 @@ func New(
 	app.sm.RegisterStoreDecoders()
 
 	app.setAnteHandler(app.txConfig, nodeConfig, app.GetKey(wasmtypes.StoreKey))
+	app.setGroupGasPrepareProposal()
 
 	app.registerMigrations()
 

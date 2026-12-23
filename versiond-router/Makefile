@@ -105,7 +105,7 @@ test-join-versiond-healthcheck:
 		for _ in $$(seq 40); do \
 			if docker run --rm --network container:$$netns \
 				--entrypoint /bin/busybox \
-				ghcr.io/product-science/versiond:0.2.15 \
+				ghcr.io/gonka-ai/versiond:0.2.17 \
 				wget -q -O /dev/null http://127.0.0.1:8080/live \
 				>/dev/null 2>&1; then \
 				return 0; \
@@ -117,7 +117,7 @@ test-join-versiond-healthcheck:
 	run_healthcheck() { \
 		docker run --rm --network container:$$netns \
 			--entrypoint /bin/sh \
-			ghcr.io/product-science/versiond:0.2.15 \
+			ghcr.io/gonka-ai/versiond:0.2.17 \
 			-c "$$(cat "$$tmpdir/healthcheck.sh")"; \
 	}; \
 	start_server 200 503; \
@@ -2022,11 +2022,11 @@ all: build-docker
 build-docker:
 	$(eval PLATFORM=$(if $(DOCKER_PLATFORM),$(DOCKER_PLATFORM),linux/arm64))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/versiond-router:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/versiond-router:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/versiond-router:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/versiond-router:latest; \
 	fi
 
 release:
@@ -2036,6 +2036,6 @@ release:
 	@docker buildx build \
 		--platform $(PLATFORMS) \
 		-f $(DOCKER_FILE) \
-		-t ghcr.io/product-science/versiond-router:$(VERSION) \
+		-t ghcr.io/gonka-ai/versiond-router:$(VERSION) \
 		--push \
 		..
