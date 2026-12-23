@@ -114,22 +114,19 @@ func NewBlockObserverWithClient(manager *apiconfig.ConfigManager, client TmHTTPC
 	return bo
 }
 
-// UpdateStatus sets both height and caughtUp atomically and signals processing only if changed
+// updateStatus records the NewBlock height and caught-up flag, then wakes
+// both walks. NewBlock is published after apply, so a same-height call still
+// retries a walk that failed while results of that height were missing.
 func (bo *BlockObserver) updateStatus(newHeight int64, caughtUp bool) {
-	prevHeight := bo.currentBlockHeight.Load()
-	prevCaught := bo.caughtUp.Load()
-	changed := (newHeight != prevHeight) || (caughtUp != prevCaught)
-	if !changed {
-		return
-	}
 	bo.currentBlockHeight.Store(newHeight)
 	bo.caughtUp.Store(caughtUp)
 	wake(bo.notify)
 	wake(bo.feedNotify)
 }
 
-// noteLatest raises the observer tip when HTTP status is ahead of NewBlock.
-// A lower or equal height is ignored so a stale status cannot rewind the tip.
+// noteLatest raises the observer tip when a height known to be applied is
+// ahead of NewBlock. A lower or equal height is ignored so a stale status
+// cannot rewind the tip.
 func (bo *BlockObserver) noteLatest(height int64) {
 	if bo == nil || height <= 0 {
 		return
@@ -259,7 +256,7 @@ func (bo *BlockObserver) Process(ctx context.Context) {
 					break
 				}
 				if !bo.processBlock(ctx, nextHeight) {
-					// stop on fetch error; next status change will retry
+					// stop on fetch error; the next NewBlock or status wake retries
 					break
 				}
 				// Successfully enqueued events for nextHeight; advance lastQueried

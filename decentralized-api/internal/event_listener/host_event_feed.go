@@ -531,7 +531,7 @@ func (f *HostEventFeed) EmittedHeight() int64 {
 }
 
 // TipHeight is the observer's current chain height: NewBlock, or a higher
-// LatestBlockHeight from the sync checker.
+// applied height recovered from the sync checker.
 func (f *HostEventFeed) TipHeight() int64 {
 	if f == nil || f.bo == nil {
 		return 0

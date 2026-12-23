@@ -370,13 +370,14 @@ func (el *EventListener) startSyncStatusChecker(ctx context.Context) {
 }
 
 // recordSyncHeights stores the node's earliest height and raises the observer
-// tip when LatestBlockHeight is ahead of NewBlock.
+// tip from Status. LatestBlockHeight is visible after SaveBlock, before apply
+// has saved results, so the tip is raised only to latest-1.
 func (el *EventListener) recordSyncHeights(earliest, latest int64) {
 	if el.blockObserver == nil {
 		return
 	}
 	el.blockObserver.noteEarliest(earliest)
-	el.blockObserver.noteLatest(latest)
+	el.blockObserver.noteLatest(latest - 1)
 }
 
 func (el *EventListener) isNodeSynced() bool {

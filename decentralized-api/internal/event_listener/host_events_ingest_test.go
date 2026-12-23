@@ -340,10 +340,10 @@ func TestHostEventFeed_SyncStatusWithoutNewBlockStallsRPC(t *testing.T) {
 	el := &EventListener{blockObserver: bo}
 
 	el.recordSyncHeights(1, 15)
-	require.Equal(t, int64(15), feed.TipHeight())
+	require.Equal(t, int64(14), feed.TipHeight())
 	require.Equal(t, int64(1), bo.earliestBlock.Load())
 	el.recordSyncHeights(1, 10)
-	require.Equal(t, int64(15), feed.TipHeight())
+	require.Equal(t, int64(14), feed.TipHeight())
 
 	ring := apiconfig.NewHostEventRing(64, 1)
 	srv := nodemanager.NewServer(nil, nil, nil,
