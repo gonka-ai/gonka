@@ -322,14 +322,6 @@ func checkedMul(a, b uint64) (uint64, bool) {
 	return result, false
 }
 
-// checkedAdd returns a+b and true if the addition overflows uint64.
-func checkedAdd(a, b uint64) (uint64, bool) {
-	if a > ^uint64(0)-b {
-		return 0, true
-	}
-	return a + b, false
-}
-
 // MLNodeWeightDistribution handles submission of per-node weight distribution.
 func (k msgServer) MLNodeWeightDistribution(goCtx context.Context, msg *types.MsgMLNodeWeightDistribution) (*types.MsgMLNodeWeightDistributionResponse, error) {
 	// Bound the decoded message before permission, window, or store lookups.

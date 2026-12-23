@@ -75,6 +75,7 @@ var MessageFeeGroups = map[reflect.Type]string{
 	reflect.TypeOf((*blstypes.MsgSubmitPartialSignature)(nil)):            FeeGroupBLS,
 
 	// devshard
+	reflect.TypeOf((*MsgFundAdditionalWorkCoins)(nil)):    FeeGroupDevshard,
 	reflect.TypeOf((*MsgCreateDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSettleDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSetDevshardRequestsEnabled)(nil)): FeeGroupDevshard,

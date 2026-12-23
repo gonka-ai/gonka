@@ -146,6 +146,8 @@ var (
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
 	// 114, 115, and 117-119 are taken by v0.2.17.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
+	AdditionalWorkPrefix = collections.NewPrefix(147)
+	WorkOpenEpochPrefix  = collections.NewPrefix(148)
 	ParamsKey            = []byte("p_inference")
 )
 
