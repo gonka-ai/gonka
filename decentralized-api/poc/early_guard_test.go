@@ -420,7 +420,7 @@ func TestMaybeCapture(t *testing.T) {
 	})
 }
 
-// TestMaybeCapturePersistsOutOfRangeDepth is L1 / D4 o1: one commit with
+// TestMaybeCapturePersistsOutOfRangeDepth checks that one commit with
 // TreeDepth 0 must not abort the stage. Capture completes, both rows persist
 // with the chain's raw depths, a second MaybeCapture does not re-query, and
 // Evaluate returns metadataError only for the bad participant.

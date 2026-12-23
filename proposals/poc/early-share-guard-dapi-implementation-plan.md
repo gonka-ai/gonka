@@ -17,7 +17,7 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
    `decentralized-api/apiconfig/config.go` (next to `PoCParams`).
 3. Set defaults (guard `enforce`, `first_fraction = 1/3`, `threshold_ratio = 0.5`,
    `require_prefix_proof = true`) wherever config defaults are initialized in
-   `decentralized-api/apiconfig/config_manager.go`. Amended 2026-12-21 (D7): the guard ships `enforce`; operators opt out via `early_share_guard.mode`.
+   `decentralized-api/apiconfig/config_manager.go`. The guard ships `enforce`; operators opt out via `early_share_guard.mode`.
 4. Confirm the new config round-trips through load/save in
    `decentralized-api/apiconfig/config_manager.go` (and its migration test if one
    asserts the full struct).
@@ -63,9 +63,9 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
     `decentralized-api/cosmosclient`.
 14. Store each returned commitment as a row in `poc_early_checkpoints` and write a
     `poc_early_capture_runs` row with status `completed` and the captured count.
-    After D4 (2026-12-21): persist the chain's raw `tree_depth` even when it is
+    Persist the chain's raw `tree_depth` even when it is
     outside `[1, 32]`; do not abort the stage capture.
-    After D8 (2026-12-21): classify checkpoint depth with one helper — `NULL` is
+    Classify checkpoint depth with one helper — `NULL` is
     unknown, otherwise valid only in `[1, 32]`; an unscannable value is invalid
     for that participant.
 15. On capture failure, retry until a deadline then mark the run skipped/failed so
@@ -132,7 +132,7 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
     cleanup loop), also call the Phase 2 `DeleteStage(stage_height)` for the same
     stage. This guarantees early-guard rows live exactly as long as that stage's
     artifacts. `DeleteStage` does not wait for an in-flight capture; a capture
-    that finishes after prune may persist the pruned stage (R-D2, 2026-12-21).
+    that finishes after prune may persist the pruned stage.
 
 ## Phase 8 — Tests
 
@@ -149,6 +149,18 @@ All work is in `decentralized-api/` (DAPI). No chain changes.
 
 ## Phase 9 — Rollout
 
-36. Ship with the guard `enforce` by default, with `require_inclusion_proof: true`. Operators opt out via `early_share_guard.mode`. Amended 2026-12-21 (D7).
+36. Ship with the guard `enforce` by default, with `require_inclusion_proof: true`. Operators opt out via `early_share_guard.mode`.
 37. Operators who opt out to `observe` review logged pass/fail decisions
-    against known-good participants before returning to `enforce`. Amended 2026-12-21 (D7).
+    against known-good participants before returning to `enforce`.
+38. Upgrade DAPI outside the interval between a stage's early capture and its
+    validation, for every pending regular or confirmation stage. Upgrading
+    inside that interval can leave checkpoint rows without depth. If that
+    happens, backfill the original checkpoint heights from an archive node
+    before validation.
+39. Deploy the DAPI that stores each checkpoint's own depth and verifies early
+    inclusion proofs at that depth before activating the chain change that
+    allows commitment depth to grow. A validator still on the old DAPI verifies
+    those early proofs against the final tree depth, so after a host grows from
+    depth 24 to 25 the old DAPI treats the 24-element early proof as invalid.
+40. Switch chain admission at one coordinated upgrade height. No on-chain state
+    migration is required.

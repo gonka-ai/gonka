@@ -4,7 +4,7 @@
 
 Add a DAPI-only validation guard for PoC v2 / CPoC v2 that detects participants who deliver too little of their final PoC output during the first third of the generation window.
 
-The guard does not require chain changes. DAPI captures an early checkpoint by querying current on-chain PoC v2 commitments near the first-third boundary, stores those checkpoints locally, and later compares them with the final commitments used for validation. If DAPI misses the early checkpoint for a `(stage, model_id)`, the guard is skipped for that whole stage and normal PoC v2 validation continues. A captured commit whose `tree_depth` is outside `[1, 32]` does not skip the stage: the checkpoint is stored with the chain's raw depth, that participant is classified invalid and abstains, and the other participants keep the guard (D4, 2026-12-21). Checkpoint depth uses one DAPI bound, `[1, 32]`, and one nullable-depth classification: `NULL` is unknown, otherwise valid only in that range (D8, 2026-12-21).
+The guard does not require chain changes. DAPI captures an early checkpoint by querying current on-chain PoC v2 commitments near the first-third boundary, stores those checkpoints locally, and later compares them with the final commitments used for validation. If DAPI misses the early checkpoint for a `(stage, model_id)`, the guard is skipped for that whole stage and normal PoC v2 validation continues. A captured commit whose `tree_depth` is outside `[1, 32]` does not skip the stage: the checkpoint is stored with the chain's raw depth, that participant is classified invalid and abstains, and the other participants keep the guard. Checkpoint depth uses one DAPI bound, `[1, 32]`, and one nullable-depth classification: `NULL` is unknown, otherwise valid only in that range.
 
 ## Motivation
 
@@ -48,13 +48,16 @@ participant_address
 model_id
 early_count
 early_root_hash
+early_tree_depth
 checkpoint_block_height
 captured_at_block_height
 ```
 
-`MaybeCapture` persists the chain commitment's raw `tree_depth`, including a value outside `[1, 32]`. `Evaluate` classifies that participant as invalid and abstains; the other participants keep the guard. The warning is kept. An invalid known depth is not silently replaced (D4, 2026-12-21).
+`MaybeCapture` persists the chain commitment's raw `tree_depth`, including a value outside `[1, 32]`. `Evaluate` classifies that participant as invalid and abstains; the other participants keep the guard. The warning is kept. An invalid known depth is not silently replaced.
 
-A persisted checkpoint depth is `NULL` for legacy-unknown, otherwise valid only in `[1, 32]`. Unknown and invalid are distinct outcomes and neither is silently replaced. One helper classifies every DAPI checkpoint-depth site; an unscannable stored value is invalid for that participant (D8, 2026-12-21).
+A persisted checkpoint depth is `NULL` for legacy-unknown, otherwise valid only in `[1, 32]`. Unknown and invalid are distinct outcomes and neither is silently replaced. One helper classifies every DAPI checkpoint-depth site; an unscannable stored value is invalid for that participant.
+
+A completed capture from before this DAPI stored depth can still have `NULL` rows. `PrepareDepths` groups those rows by the original checkpoint height, queries that pinned historical stage, and fills depth only when participant, model, count, and root match. It backfills only missing depths. A persisted invalid depth is left as stored and is classified by `Evaluate`. If a depth is still missing after preparation, that participant abstains.
 
 The early capture has no pre-known participant list: a participant appears in the early snapshot only if an early commit exists for them (which implies `early_count >= 1`). "Missing" is therefore a stage-level condition — if DAPI did not capture the early checkpoint for a `(stage, model_id)` at all, the guard is skipped for every participant in that stage and normal PoC v2 validation continues.
 
@@ -157,8 +160,8 @@ The SMST commitment has no notion of insertion order: the root commits a set of 
 For each participant/model with an early checkpoint, DAPI verifies inclusion of a sampled subset of early leaves:
 
 1. Deterministically sample `early_inclusion_sample_size` dense indices from `[0, early_count)` using the existing seeded sampling (validator pubkey + fresh block hash), with a distinct early-inclusion seed domain. All indices target one snapshot; the prover serves them through a batch store API so the snapshot tree is resolved once for the whole request.
-2. Request proofs for those indices against `(early_root_hash, early_count)` via the existing `POST /v1/poc/proofs` endpoint. Verify each proof; this yields `(nonce, vector)` pairs cryptographically bound to the early root.
-3. Request proofs for those nonces against `(final_root_hash, final_count)` via the by-nonce endpoint (below). Verify each proof and check that the returned nonce equals the requested nonce and the returned vector byte-equals the early vector.
+2. Request proofs for those indices against `(early_root_hash, early_count)` via the existing `POST /v1/poc/proofs` endpoint. Verify each proof at the early commitment's own depth; this yields `(nonce, vector)` pairs cryptographically bound to the early root. The validator checks `len(proof)` against the stored early depth.
+3. Request proofs for those nonces against `(final_root_hash, final_count)` via the by-nonce endpoint (below). Verify each proof at the final commitment's depth and check that the returned nonce equals the requested nonce and the returned vector byte-equals the early vector.
 
 The normal final validation sample over `[0, final_count)` is unchanged and independent of this check.
 
@@ -180,7 +183,7 @@ The existing proofs endpoint is dense-index keyed, and the validator does not kn
 POST /v1/poc/proofs/by-nonce
 ```
 
-Same auth scheme, snapshot binding (`root_hash` + `count` validated via `GetRootAt`), and batch limit as `POST /v1/poc/proofs`, but with `nonces` instead of `leaf_indices`. It gets its own request signing payload with a `poc-proofs-by-nonce-v1` domain tag; without the tag, a signature over a leaf-index request could replay as a nonce request because both carry lists of 32-bit integers. For each found nonce the response carries `dense_index`, `nonce`, `vector`, and `proof`. Missing nonces are omitted; the client treats any omitted requested nonce as `ErrNonceAbsent`, a permanent inclusion failure.
+Same auth scheme, snapshot binding (`root_hash` + `count` validated via `GetRootAt`), and batch limit as `POST /v1/poc/proofs`, but with `nonces` instead of `leaf_indices`. The validator verifies the returned proof at the committed `tree_depth`. It gets its own request signing payload with a `poc-proofs-by-nonce-v1` domain tag; without the tag, a signature over a leaf-index request could replay as a nonce request because both carry lists of 32-bit integers. For each found nonce the response carries `dense_index`, `nonce`, `vector`, and `proof`. Missing nonces are omitted; the client treats any omitted requested nonce as `ErrNonceAbsent`, a permanent inclusion failure.
 
 The prover maps nonce to position: walking the nonce's bit path collects the proof siblings, and summing left-sibling counts on right turns yields the dense index. This is O(depth) and needs one new store method, `GetArtifactAndProofByNonce(nonce, snapshotCount)`.
 
@@ -228,6 +231,8 @@ CREATE TABLE IF NOT EXISTS poc_early_guard_state (
 );
 ```
 
+Schema migration adds a nullable `early_tree_depth` column to existing databases. `NULL` means the depth is unknown.
+
 Optional operational metadata:
 
 ```sql
@@ -246,7 +251,7 @@ CREATE TABLE IF NOT EXISTS poc_early_capture_runs (
 
 DAPI already prunes local PoC/CPoC data on a stage/epoch basis: the per-`(stage, model)` artifact store (`ManagedArtifactStore`) keeps only the most recent stages via its background cleanup loop (currently `retainCount = 10`), and `ManagedStorage` retains the last few epochs. The new tables follow the same model:
 
-- `poc_early_checkpoints` and `poc_early_capture_runs` are stage-keyed and ride the existing stage-based pruning. Their retention must be `<=` the artifact store's `retainCount`, since a checkpoint is useless once its stage's artifacts are gone. Simplest is to prune them in the same cleanup loop using the same `retainCount`. `DeleteStage` does not wait for an in-flight capture of that stage; a capture that finishes after prune may persist the pruned stage (R-D2, 2026-12-21).
+- `poc_early_checkpoints` and `poc_early_capture_runs` are stage-keyed and ride the existing stage-based pruning. Their retention must be `<=` the artifact store's `retainCount`, since a checkpoint is useless once its stage's artifacts are gone. Simplest is to prune them in the same cleanup loop using the same `retainCount`. `DeleteStage` does not wait for an in-flight capture of that stage; a capture that finishes after prune may persist the pruned stage.
 - `poc_early_guard_state` is intentionally longer-lived: it is keyed per `(participant_address, model_id)`, not per stage, and carries the cross-epoch miss streak. It is small and persists across epochs, with at most occasional GC for participants/models that no longer exist.
 
 ## DAPI flow
@@ -261,7 +266,7 @@ Add a DAPI worker that observes chain phase state and schedules one capture per 
 4. Store all returned commitments as local early checkpoints.
 5. Mark the capture run as completed.
 
-The worker should be idempotent. If DAPI restarts after capture, it should not overwrite an existing checkpoint set unless explicitly configured to do so. Capture still completes when one returned commit carries an out-of-range depth: that row is stored with the raw depth and classified per participant (D4, 2026-12-21).
+The worker should be idempotent. If DAPI restarts after capture, it should not overwrite an existing checkpoint set unless explicitly configured to do so. Capture still completes when one returned commit carries an out-of-range depth: that row is stored with the raw depth and classified per participant.
 
 ### Validation path
 
@@ -290,7 +295,7 @@ early_share_guard:
   inclusion_sample_size: 5
 ```
 
-The guard ships `enforce` with `require_inclusion_proof: true`; operators opt out via `early_share_guard.mode`. Amended 2026-12-21 (D7).
+The guard ships `enforce` with `require_inclusion_proof: true`; operators opt out via `early_share_guard.mode`.
 
 Recommended modes:
 
@@ -314,6 +319,16 @@ The guard should fail closed for invalid captured data:
 - `early_count > final_count`: vote no if the miss streak triggers; also skip the inclusion check.
 - an early or final inclusion proof fails verification: vote no.
 - the final tree does not contain a sampled early nonce with the same vector (mismatch or omitted by-nonce response): vote no.
+
+A captured row whose depth is missing after preparation, or whose stored depth is outside `[1, 32]`, makes that participant abstain. Other participants keep the guard.
+
+## Rollout
+
+Upgrade DAPI outside the interval between a stage's early capture and its validation, for every pending regular or confirmation stage. Upgrading inside that interval can leave checkpoint rows without depth. If that happens, backfill the original checkpoint heights from an archive node before validation.
+
+Deploy the DAPI that stores each checkpoint's own depth and verifies early inclusion proofs at that depth before activating the chain change that allows commitment depth to grow. A validator still on the old DAPI verifies those early proofs against the final tree depth, so after a host grows from depth 24 to 25 the old DAPI treats the 24-element early proof as invalid. The guard ships in `enforce` mode, so that mismatch votes no.
+
+All chain nodes must switch admission rules at the same coordinated upgrade height. No on-chain state migration is required.
 
 ## Limitations
 

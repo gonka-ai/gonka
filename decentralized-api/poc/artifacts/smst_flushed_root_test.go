@@ -2,10 +2,9 @@ package artifacts
 
 import "testing"
 
-// TestMissingPublishedSnapshotReturnsError pins L15: after
-// flushedRoots[publishedCount] is removed, the remaining flushed-state reader
-// must return an error. GetFlushedRoot used to swallow that error and report
-// (0, nil); GetFlushedSnapshot is the remaining reader.
+// TestMissingPublishedSnapshotReturnsError checks that after
+// flushedRoots[publishedCount] is removed, GetFlushedSnapshot returns an error
+// instead of reporting an empty snapshot.
 func TestMissingPublishedSnapshotReturnsError(t *testing.T) {
 	store, err := OpenSMST(t.TempDir())
 	if err != nil {

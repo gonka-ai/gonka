@@ -6,7 +6,7 @@ The PoC v2 initiative addresses two key objectives:
 
 1. Integrate the PoC procedure directly into vLLM, enabling an immediate switch from inference to PoC without offloading the model or loading a separate PoC model, so PoC can be triggered quickly with minimal phase-switch overhead and no dedicated setup.
 
-2. Migrate artifact storage off-chain using Merkle commitments (only the root hash + count is recorded on-chain) to reduce on-chain data volume.
+2. Migrate artifact storage off-chain using Merkle commitments (only the root hash, count, and tree depth are recorded on-chain) to reduce on-chain data volume.
 
 These changes maintain robustness against minimal model changes (e.g., quantization). In the current vLLM integration, inference and PoC can't be executed in the same forward pass, but PoC can be scheduled in the next forward pass.
 
@@ -37,7 +37,7 @@ PoC v2 artifacts are larger than v1, and we need enough total nonces per partici
 Validators:
 - Query the chain for all participants’ latest commits for the stage (`count`, `root_hash`, `tree_depth`) and validate each participant against their commit.
 - Sample `leaf_index` values in `[0, count)`
-- Fetch `(artifact, proof)` from the participant API (`POST /v1/poc/proofs`) and verify against the committed `root_hash`.
+- Fetch `(artifact, proof)` from the participant API (`POST /v1/poc/proofs`) and verify against the committed `root_hash` at the committed `tree_depth`.
 - Run statistical validation on the verified artifacts and submit results in batch (one `MsgSubmitPocValidationsV2` can include validations for multiple participants at the same stage height).
 
 ```
@@ -71,6 +71,8 @@ PoC v2 rollout requires coordinated updates across:
 `mlnode` can be upgraded independently (before or after the `api`/`node` upgrade), but must be upgraded before PoC v2 is enabled. It is backward compatible and can keep running PoC v1 while the network is still in v1 mode.
 
 `api` and `node` are updated together via a single on-chain upgrade. That upgrade enables the end-to-end PoC v2 flow.
+
+Commitment depth can stay equal or grow, up to 32, when a later nonce needs a wider tree. Deploy the DAPI that stores and verifies each commitment's own depth before activating that chain admission change. Upgrade DAPI outside the interval between a stage's early capture and its validation; otherwise backfill the checkpoint heights from an archive node before validation. A validator still on the old DAPI verifies early inclusion proofs against the final tree depth, so after a host grows from depth 24 to 25 that old DAPI treats the 24-element early proof as invalid.
 
 If issues arise during migration, `api` fixes can be deployed off-chain without requiring a governance vote, as long as they don't change protocol behavior.
 

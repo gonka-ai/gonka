@@ -404,7 +404,7 @@ func TestEarlyDepthPreparationCachesReadyStages(t *testing.T) {
 	require.Error(t, g.PrepareDepths(context.Background(), nil, 100))
 }
 
-// TestRestartPrepareDepthsTreatsPersistedInvalidDepthAsReady is L14: after a
+// TestRestartPrepareDepthsTreatsPersistedInvalidDepthAsReady checks that after a
 // restart, a captured stage that holds one persisted depth-0 row must mark
 // preparation complete. The second MaybeCapture on the done-path must not
 // re-read checkpoints. Evaluate still classifies that participant as invalid.
