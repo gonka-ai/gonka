@@ -81,15 +81,14 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 			return count, err
 		}
 		for _, grant := range page.Grants {
-			if grant.Expiration != nil && grant.Expiration.Before(now) {
+			if authzGrantExpired(grant.Expiration, now) {
 				continue
 			}
 			var auth authz.Authorization
 			if err := k.cdc.UnpackAny(grant.Authorization, &auth); err != nil {
 				return count, err
 			}
-			generic, ok := auth.(*authz.GenericAuthorization)
-			if !ok || !IsWarmKeyMarker(generic.Msg) {
+			if !IsWarmKeyMarker(auth.MsgTypeURL()) {
 				continue
 			}
 			grantee, err := sdk.AccAddressFromBech32(grant.Grantee)

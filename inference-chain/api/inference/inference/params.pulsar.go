@@ -34238,6 +34238,8 @@ type DevshardApprovedVersion struct {
 	// How settlement host stats become SPRT passes. Omitted JSON is UNSPECIFIED:
 	// keep the stored policy, DERIVED for an already-approved name with no
 	// policy row, or SAMPLED for a new name. An explicit value overwrites.
+	// Write-only: Put stamps this field from the policy store. Settlement
+	// scoring reads PassCountFor, which consults the version-policy row.
 	PassCount DevshardPassCount `protobuf:"varint,4,opt,name=pass_count,json=passCount,proto3,enum=inference.inference.DevshardPassCount" json:"pass_count,omitempty"`
 }
 
@@ -34376,13 +34378,14 @@ type DevshardEscrowParams struct {
 	// SAMPLED names keep derived for SPRT punishment and log sampled
 	// (warn if derived exceeds the SPRT cap). When true, SAMPLED names apply
 	// sampled for SPRT. Per-name pass_count still selects settlement
-	// verification. MsgUpdateParams does not change this field; use
-	// MsgSetApplySampledPassCount.
+	// verification. MsgUpdateParams preserves this field and rejects a
+	// differing value; governance uses MsgSetApplySampledPassCount.
 	ApplySampledPassCount bool `protobuf:"varint,19,opt,name=apply_sampled_pass_count,json=applySampledPassCount,proto3" json:"apply_sampled_pass_count,omitempty"`
 	// When true, new escrows use stamp/header-time timeout clocks.
 	// When false (default), refusal and execution use wall started_at /
 	// confirmed_at. Frozen onto DevshardEscrow at create. MsgUpdateParams
-	// does not change this field; use MsgSetHeightsyncTimeoutClock.
+	// preserves this field and rejects a differing value; governance uses
+	// MsgSetHeightsyncTimeoutClock.
 	HeightsyncTimeoutClock bool `protobuf:"varint,20,opt,name=heightsync_timeout_clock,json=heightsyncTimeoutClock,proto3" json:"heightsync_timeout_clock,omitempty"`
 	// chat_frame_join is how many content tokens share one gzip chunk after the
 	// first chunk. Snapshotted onto DevshardEscrow at create. 0 = compiled default.

@@ -313,3 +313,42 @@ func TestPassCountFor_MissingIsDerived(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got)
 }
+
+func TestPassCountFor_SurvivesDeleteWithEmptyAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		passCount types.DevshardPassCount
+	}{
+		{"sampled", types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED},
+		{"derived", types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ms, ctx := setupMsgServer(t)
+			wctx := sdk.UnwrapSDKContext(ctx)
+
+			v := validApprovedVersion("X")
+			v.PassCount = tc.passCount
+			_, err := ms.PutDevshardApprovedVersion(wctx, &types.MsgPutDevshardApprovedVersion{
+				Authority: k.GetAuthority(),
+				Version:   v,
+			})
+			require.NoError(t, err)
+
+			_, err = ms.DeleteDevshardApprovedVersion(wctx, &types.MsgDeleteDevshardApprovedVersion{
+				Authority: k.GetAuthority(),
+				Name:      "X",
+			})
+			require.NoError(t, err)
+
+			_, found := k.GetApprovedVersion(wctx, "X")
+			require.False(t, found)
+			approved, err := k.GetApprovedVersions(wctx)
+			require.NoError(t, err)
+			require.Empty(t, approved)
+
+			got, err := k.PassCountFor(wctx, "X")
+			require.NoError(t, err)
+			require.Equal(t, tc.passCount, got)
+		})
+	}
+}

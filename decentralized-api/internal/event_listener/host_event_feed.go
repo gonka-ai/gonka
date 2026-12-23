@@ -27,13 +27,27 @@ const (
 	escrowLookupParallel      = 8
 	hostEventRetryMin         = 200 * time.Millisecond
 	hostEventRetryMax         = 5 * time.Second
-	hostEventBootTimeout      = 30 * time.Second
 	hostEventChainFailRetries = 3
 	hostEventEarliestRefresh  = 30 * time.Second
 	hostEventHeaderBatch      = 20
+	hostEventStoreDeadline    = 15 * time.Second
+	hostEventBootDeadline     = 30 * time.Second
 	blockModeBegin            = "BeginBlock"
 	blockModeEnd              = "EndBlock"
 )
+
+// hostEventRPCDeadline bounds one chain read. Tests shorten it.
+var hostEventRPCDeadline = 10 * time.Second
+
+// syncStatusPollInterval is how often the sync checker polls Status. Tests shorten it.
+var syncStatusPollInterval = 5 * time.Second
+
+func chainQueryCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, hostEventRPCDeadline)
+}
 
 // blockResultsCache shares recent BlockResults between the handler walk and
 // the host-event feed. A height in flight is fetched once.
@@ -135,6 +149,8 @@ func (el *EventListener) latestEpoch() (uint64, int64, bool) {
 }
 
 func (el *EventListener) epochStart(ctx context.Context, index uint64) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, hostEventRPCDeadline)
+	defer cancel()
 	qc := el.transactionRecorder.NewInferenceQueryClient()
 	if qc == nil {
 		return 0, fmt.Errorf("epoch %d: no query client", index)
@@ -153,9 +169,10 @@ func (el *EventListener) epochStart(ctx context.Context, index uint64) (int64, e
 }
 
 type epochBook struct {
-	src    epochSource
-	mu     sync.Mutex
-	starts map[uint64]int64
+	src      epochSource
+	mu       sync.Mutex
+	starts   map[uint64]int64
+	negative map[uint64]int64
 }
 
 func (b *epochBook) start(ctx context.Context, index uint64) (int64, error) {
@@ -177,7 +194,7 @@ func (b *epochBook) start(ctx context.Context, index uint64) (int64, error) {
 // epoch N when the chain has already started N+1. A missing next epoch means
 // this one contains the height. Any other failure is returned so the height
 // is retried instead of stored under N.
-func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
+func (b *epochBook) label(ctx context.Context, height, tip int64) (uint64, error) {
 	if b == nil || b.src == nil {
 		return 0, fmt.Errorf("epoch label: no source")
 	}
@@ -187,7 +204,7 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 	}
 	b.put(idx, start)
 	for {
-		st, err := b.ensureStart(ctx, idx)
+		st, err := b.ensureStart(ctx, idx, height, tip)
 		if err != nil {
 			return 0, err
 		}
@@ -198,7 +215,7 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 			idx--
 			continue
 		}
-		next, err := b.ensureStart(ctx, idx+1)
+		next, err := b.ensureStart(ctx, idx+1, height, tip)
 		if err != nil {
 			if epochMissing(err) {
 				return idx, nil
@@ -215,12 +232,18 @@ func (b *epochBook) label(ctx context.Context, height int64) (uint64, error) {
 	}
 }
 
-func (b *epochBook) ensureStart(ctx context.Context, index uint64) (int64, error) {
+func (b *epochBook) ensureStart(ctx context.Context, index uint64, height, tip int64) (int64, error) {
 	if st, found := b.get(index); found {
 		return st, nil
 	}
+	if b.missingAt(index, height) {
+		return 0, fmt.Errorf("epoch %d: %w", index, status.Errorf(codes.NotFound, "missing epoch %d", index))
+	}
 	st, err := b.src.EpochStart(ctx, index)
 	if err != nil {
+		if epochMissing(err) {
+			b.putNegative(index, tip)
+		}
 		return 0, fmt.Errorf("epoch %d: %w", index, err)
 	}
 	b.put(index, st)
@@ -253,6 +276,26 @@ func (b *epochBook) get(index uint64) (int64, bool) {
 	return st, ok
 }
 
+// missingAt reports a NotFound already observed at a tip that covers height.
+// A miss at tip T is final for every height ≤ T.
+func (b *epochBook) missingAt(index uint64, height int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tip, ok := b.negative[index]
+	return ok && height <= tip
+}
+
+func (b *epochBook) putNegative(index uint64, tip int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.negative == nil {
+		b.negative = make(map[uint64]int64)
+	}
+	if prev, ok := b.negative[index]; !ok || tip > prev {
+		b.negative[index] = tip
+	}
+}
+
 // HostEventFeed is the only writer of the host-event ring. It walks heights
 // in order on its own cursor, emittedHeight, and appends each height with
 // BLOCK(H) last.
@@ -270,17 +313,37 @@ type HostEventFeed struct {
 	writer         string
 	markerPath     string
 	writeHead      func(headMarker) error
+	markerHeight   int64
 	stalled        atomic.Bool
+	statusStalled  atomic.Bool
+	statusFails    atomic.Int32
+	statusFailTip  atomic.Int64
 	bootPending    atomic.Bool
 	failHeight     int64
 	failCount      int
 	pruned         bool
 	prunedEpoch    uint64
 	built          *builtHeight
-	hdrs           map[int64]*cmttypes.Header
+	hdrs           map[int64]cachedHeader
 	earliestMaxAge time.Duration
 	retryMin       time.Duration
 	retryMax       time.Duration
+	rpcDeadline    time.Duration
+}
+
+func (f *HostEventFeed) rpcCallCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := hostEventRPCDeadline
+	if f != nil && f.rpcDeadline > 0 {
+		d = f.rpcDeadline
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func storeCallCtx(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		d = hostEventStoreDeadline
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // builtHeight is one height whose chain reads already succeeded. A failed
@@ -313,9 +376,8 @@ func newHostEventFeed(el *EventListener) *HostEventFeed {
 		return writeHeadMarkerFile(f.markerPath, m)
 	}
 	if f.store != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), hostEventBootTimeout)
-		bootHostEventFeed(ctx, f)
-		cancel()
+		f.bootPending.Store(true)
+		f.stalled.Store(true)
 	}
 	return f
 }
@@ -400,13 +462,64 @@ func (f *HostEventFeed) Run(ctx context.Context) {
 	}
 }
 
-// Stalled reports that the feed is waiting on the store, its writer lock, or
-// chain reads for the same height.
+// Stalled reports that the feed is waiting on the store, its writer lock,
+// chain reads for the same height, or repeated Status failures while the tip
+// has not moved.
 func (f *HostEventFeed) Stalled() bool {
 	if f == nil {
 		return false
 	}
-	return f.stalled.Load()
+	return f.stalled.Load() || f.statusStalled.Load()
+}
+
+// NoteStatusFailure records one failed sync-checker Status poll. After
+// hostEventChainFailRetries failures with the tip unchanged, the feed is
+// stalled and GetHostEvents waiters are woken. A tip that moved during the
+// streak means NewBlock is still arriving, so the streak is dropped.
+func (f *HostEventFeed) NoteStatusFailure() {
+	if f == nil {
+		return
+	}
+	tip := f.TipHeight()
+	if f.statusFails.Load() == 0 {
+		f.statusFailTip.Store(tip)
+	} else if tip > f.statusFailTip.Load() {
+		f.statusFails.Store(0)
+		f.statusFailTip.Store(tip)
+		return
+	}
+	n := f.statusFails.Add(1)
+	if n < hostEventChainFailRetries {
+		return
+	}
+	if n == hostEventChainFailRetries {
+		logging.Warn("host_event_feed: status polls stalled", types.EventProcessing, "tip", tip, "failures", n)
+	}
+	if f.statusStalled.CompareAndSwap(false, true) {
+		f.wakeReaders()
+	}
+}
+
+// NoteStatusOK clears the idle Status-failure stall. A store or chain-read
+// stall is left in place.
+func (f *HostEventFeed) NoteStatusOK() {
+	f.clearStatusStall()
+}
+
+func (f *HostEventFeed) clearStatusStall() {
+	if f == nil {
+		return
+	}
+	f.statusFails.Store(0)
+	f.statusFailTip.Store(0)
+	f.statusStalled.Store(false)
+}
+
+func (f *HostEventFeed) wakeReaders() {
+	if f == nil || f.ring == nil {
+		return
+	}
+	f.ring.WakeAll()
 }
 
 // EmittedHeight is the last height this feed committed, or 0 before the first one.
@@ -478,7 +591,7 @@ func (f *HostEventFeed) drainNotify() {
 // new generation at the tip. An unfinished boot runs again before the first
 // append. The 500-block handler jump is not used.
 func (f *HostEventFeed) walk(ctx context.Context) bool {
-	if f == nil || f.bo == nil || f.ring == nil || !f.bo.caughtUp.Load() {
+	if f == nil || f.bo == nil || f.ring == nil {
 		return false
 	}
 	tip := f.bo.currentBlockHeight.Load()
@@ -490,10 +603,15 @@ func (f *HostEventFeed) walk(ctx context.Context) bool {
 		return true
 	}
 	if f.bootPending.Load() {
-		bootHostEventFeed(ctx, f)
+		bootCtx, cancel := storeCallCtx(ctx, hostEventBootDeadline)
+		bootHostEventFeed(bootCtx, f)
+		cancel()
 		if f.bootPending.Load() {
 			return true
 		}
+	}
+	if !f.bo.caughtUp.Load() {
+		return false
 	}
 	if f.emitted.Load() == 0 {
 		f.emitted.Store(tip - 1)
@@ -557,6 +675,7 @@ func (f *HostEventFeed) jumpToTip(ctx context.Context, tip int64) bool {
 		return false
 	}
 	f.built = nil
+	f.hdrs = nil
 	f.emitted.Store(tip - 1)
 	return true
 }
@@ -576,7 +695,11 @@ func (f *HostEventFeed) catchUpTooOld(ctx context.Context, height int64) (bool, 
 	if current == 0 || height >= currentStart {
 		return false, nil
 	}
-	prevStart, err := f.epochs.start(ctx, current-1)
+	oldest := oldestRetainedEpoch(current)
+	if oldest >= current {
+		return false, nil
+	}
+	prevStart, err := f.epochs.start(ctx, oldest)
 	if err != nil {
 		return false, err
 	}
@@ -594,6 +717,8 @@ func (f *HostEventFeed) earliest(ctx context.Context) (int64, error) {
 	if f.bo.tmClient == nil {
 		return 0, fmt.Errorf("no tendermint client")
 	}
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	st, err := f.bo.tmClient.Status(ctx)
 	if err != nil || st == nil {
 		if err == nil {
@@ -634,20 +759,20 @@ func (f *HostEventFeed) emitHeight(ctx context.Context, height int64) bool {
 		f.noteChainFail(height)
 		return false
 	}
-	hdr, err := f.headerFor(ctx, height, f.bo.currentBlockHeight.Load())
+	hdr, hash, err := f.headerFor(ctx, height, f.bo.currentBlockHeight.Load())
 	if err != nil || hdr == nil {
 		logging.Warn("host_event_feed: Header", types.EventProcessing, "height", height, "error", err)
 		f.noteChainFail(height)
 		return false
 	}
-	epoch, err := f.epochs.label(ctx, height)
+	epoch, err := f.epochs.label(ctx, height, f.TipHeight())
 	if err != nil {
 		logging.Warn("host_event_feed: epoch", types.EventProcessing, "height", height, "error", err)
 		f.noteChainFail(height)
 		return false
 	}
 	events := f.eventsForHeight(ctx, res)
-	blockEv, err := blockHostEvent(hdr, epoch)
+	blockEv, err := blockHostEvent(hdr, hash, epoch)
 	if err != nil {
 		logging.Warn("host_event_feed: block payload", types.EventProcessing, "height", height, "error", err)
 		return false
@@ -666,7 +791,9 @@ func (f *HostEventFeed) holdWriter(ctx context.Context) bool {
 	if f.store == nil {
 		return true
 	}
-	if err := f.store.HoldWriter(ctx); err != nil {
+	storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+	defer cancel()
+	if err := f.store.HoldWriter(storeCtx); err != nil {
 		logging.Warn("host_event_feed: writer lock", types.EventProcessing, "error", err)
 		f.noteWriterLost(err)
 		return false
@@ -683,10 +810,15 @@ func (f *HostEventFeed) noteWriterLost(err error) {
 	}
 }
 
-func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmttypes.Header, error) {
+type cachedHeader struct {
+	hdr  *cmttypes.Header
+	hash []byte
+}
+
+func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmttypes.Header, []byte, error) {
 	if h, ok := f.hdrs[height]; ok {
 		delete(f.hdrs, height)
-		return h, nil
+		return h.hdr, h.hash, nil
 	}
 	if tip > height {
 		hi := height + hostEventHeaderBatch - 1
@@ -694,24 +826,28 @@ func (f *HostEventFeed) headerFor(ctx context.Context, height, tip int64) (*cmtt
 			hi = tip
 		}
 		if hi > height {
-			res, err := f.bo.tmClient.BlockchainInfo(ctx, height, hi)
+			callCtx, cancel := f.rpcCallCtx(ctx)
+			res, err := f.bo.tmClient.BlockchainInfo(callCtx, height, hi)
+			cancel()
 			if err == nil {
 				f.rememberHeaders(res)
 				if h, ok := f.hdrs[height]; ok {
 					delete(f.hdrs, height)
-					return h, nil
+					return h.hdr, h.hash, nil
 				}
 			}
 		}
 	}
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	hdrRes, err := f.bo.tmClient.Header(ctx, &height)
 	if err != nil || hdrRes == nil || hdrRes.Header == nil {
 		if err == nil {
 			err = fmt.Errorf("empty header")
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return hdrRes.Header, nil
+	return hdrRes.Header, hdrRes.Header.Hash(), nil
 }
 
 func (f *HostEventFeed) rememberHeaders(res *coretypes.ResultBlockchainInfo) {
@@ -719,18 +855,20 @@ func (f *HostEventFeed) rememberHeaders(res *coretypes.ResultBlockchainInfo) {
 		return
 	}
 	if f.hdrs == nil {
-		f.hdrs = make(map[int64]*cmttypes.Header, len(res.BlockMetas))
+		f.hdrs = make(map[int64]cachedHeader, len(res.BlockMetas))
 	}
 	for _, meta := range res.BlockMetas {
 		if meta == nil || meta.Header.Height == 0 {
 			continue
 		}
 		hdr := meta.Header
-		f.hdrs[hdr.Height] = &hdr
+		f.hdrs[hdr.Height] = cachedHeader{hdr: &hdr, hash: append([]byte(nil), meta.BlockID.Hash...)}
 	}
 }
 
 func (f *HostEventFeed) blockResults(ctx context.Context, height int64) (*coretypes.ResultBlockResults, error) {
+	ctx, cancel := f.rpcCallCtx(ctx)
+	defer cancel()
 	if f.results != nil {
 		return f.results.Get(ctx, height)
 	}
@@ -767,7 +905,9 @@ func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.Resu
 		}
 		pending = append(pending, f.parseABCI(ev)...)
 	}
-	f.filterEscrow(ctx, pending)
+	if len(pending) > 0 {
+		f.filterEscrow(ctx, pending)
+	}
 	out := make([]apiconfig.HostEvent, 0, len(pending))
 	for _, p := range pending {
 		if p.ev.Kind == 0 {
@@ -779,11 +919,11 @@ func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.Resu
 }
 
 func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
-	attrs := attrsOf(ev)
 	var parsed []apiconfig.HostEvent
 	var err error
 	switch ev.Type {
 	case escrowCreatedEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseEscrowCreated(attrs)
@@ -791,6 +931,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case escrowSettledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseEscrowSettled(attrs)
@@ -798,6 +939,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case maintenanceScheduledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseMaintenanceScheduled(attrs)
@@ -805,6 +947,7 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case maintenanceCanceledEvent:
+		attrs := attrsOf(ev)
 		var one apiconfig.HostEvent
 		var ok bool
 		one, ok, err = parseMaintenanceCanceled(attrs)
@@ -812,9 +955,9 @@ func (f *HostEventFeed) parseABCI(ev abcitypes.Event) []pendingEvent {
 			parsed = []apiconfig.HostEvent{one}
 		}
 	case warmKeyGrantedEvent:
-		parsed, err = parseWarmKeyEvents(attrs, warmKeyGrantedEvent, apiconfig.HostEventKindWarmKeyGranted)
+		parsed, err = parseWarmKeyEvents(attrsOf(ev), warmKeyGrantedEvent, apiconfig.HostEventKindWarmKeyGranted)
 	case warmKeyRevokedEvent:
-		parsed, err = parseWarmKeyEvents(attrs, warmKeyRevokedEvent, apiconfig.HostEventKindWarmKeyRevoked)
+		parsed, err = parseWarmKeyEvents(attrsOf(ev), warmKeyRevokedEvent, apiconfig.HostEventKindWarmKeyRevoked)
 	default:
 		return nil
 	}
@@ -927,17 +1070,16 @@ func attrsOf(ev abcitypes.Event) map[string][]string {
 	return out
 }
 
-func blockHostEvent(hdr *cmttypes.Header, epoch uint64) (apiconfig.HostEvent, error) {
+func blockHostEvent(hdr *cmttypes.Header, hash []byte, epoch uint64) (apiconfig.HostEvent, error) {
 	raw, err := gogoproto.Marshal(hdr.ToProto())
 	if err != nil {
 		return apiconfig.HostEvent{}, err
 	}
-	sum := hdr.Hash()
 	return apiconfig.HostEvent{
 		Kind: apiconfig.HostEventKindBlock,
 		Block: &apiconfig.BlockPayload{
 			Height:           hdr.Height,
-			Hash:             append([]byte(nil), sum...),
+			Hash:             append([]byte(nil), hash...),
 			HeaderTimeUnixMs: hdr.Time.UnixMilli(),
 			EpochIndex:       epoch,
 			Header:           raw,

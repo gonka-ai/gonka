@@ -209,6 +209,21 @@ func (r *HostEventRing) Subscribe(subscribe []HostEventKind) (<-chan struct{}, f
 	}
 }
 
+// WakeAll wakes every registered waiter without appending an event. A stall
+// that starts while the feed is idle does not append, so GetHostEvents uses
+// this to leave the long-poll and report Unavailable.
+func (r *HostEventRing) WakeAll() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for w := range r.waiters {
+		close(w.ch)
+		delete(r.waiters, w)
+	}
+}
+
 // Append stores a copy of ev with an assigned seq (and ObservedAtUnix if zero),
 // drops the oldest entry when at capacity, and wakes every registered waiter
 // whose subscribe set includes ev.Kind (each such waiter is woken once and

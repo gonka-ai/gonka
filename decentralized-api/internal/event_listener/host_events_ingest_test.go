@@ -2,6 +2,7 @@ package event_listener
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -152,6 +153,12 @@ func TestHostEvents_ParsersReadPayloads(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestHandleMaintenanceLifecycleEventsStubGone(t *testing.T) {
+	src, err := os.ReadFile("maintenance_events.go")
+	require.NoError(t, err)
+	require.NotContains(t, string(src), "func (el *EventListener) handleMaintenanceLifecycleEvents")
+}
+
 func TestHostEvents_HandlersAndNewBlockDoNotAppend(t *testing.T) {
 	el, ring := testListenerWithRing(t, WithParticipantAddress("host-a"))
 	el.configManager = &apiconfig.ConfigManager{}
@@ -200,15 +207,6 @@ func TestHostEvents_HandlersAndNewBlockDoNotAppend(t *testing.T) {
 			}
 		}
 	}
-	el.handleMaintenanceLifecycleEvents(&chainevents.JSONRPCResponse{
-		Result: chainevents.Result{
-			Data: chainevents.Data{Type: newBlockEventType},
-			Events: map[string][]string{
-				"maintenance_canceled.reservation_id": {"11"},
-				"maintenance_canceled.participant":    {"host-a"},
-			},
-		},
-	}, "test")
 	require.NoError(t, (&WarmKeyGrantedEventHandler{}).Handle(txEvent(map[string][]string{
 		"warm_key_granted.grant_id": {"x"},
 		"warm_key_granted.granter":  {"gonka1cold"},
@@ -252,6 +250,88 @@ func TestHostEvents_IngestVisibleViaGetHostEvents(t *testing.T) {
 	require.Equal(t, uint64(6), resp.Events[0].Escrow.EscrowId)
 }
 
+func TestHostEventFeed_IdleStatusFailuresStallRPC(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	ring := apiconfig.NewHostEventRing(64, 1)
+	feed := &HostEventFeed{bo: bo, ring: ring}
+	feed.emitted.Store(10)
+
+	for i := 0; i < hostEventChainFailRetries-1; i++ {
+		feed.NoteStatusFailure()
+		require.False(t, feed.Stalled(), "failure %d", i+1)
+	}
+	feed.NoteStatusFailure()
+	require.True(t, feed.Stalled())
+	require.Equal(t, int64(10), feed.TipHeight())
+	require.Equal(t, int64(10), feed.EmittedHeight())
+
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(feed),
+	)
+	start := time.Now()
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+		Generation:     1,
+		MaxWaitSeconds: 5,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "height 11")
+	require.Less(t, time.Since(start), time.Second)
+
+	feed.NoteStatusOK()
+	require.False(t, feed.Stalled())
+}
+
+func TestHostEventFeed_StatusFailuresIgnoredWhileTipMoves(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	feed := &HostEventFeed{bo: bo}
+
+	feed.NoteStatusFailure()
+	bo.currentBlockHeight.Store(11)
+	feed.NoteStatusFailure()
+	feed.NoteStatusFailure()
+	require.False(t, feed.Stalled())
+}
+
+func TestHostEventFeed_IdleStatusStallWakesLongPoll(t *testing.T) {
+	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
+	bo.currentBlockHeight.Store(10)
+	ring := apiconfig.NewHostEventRing(64, 1)
+	feed := &HostEventFeed{bo: bo, ring: ring}
+	feed.emitted.Store(10)
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(feed),
+	)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+			Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+			Generation:     1,
+			MaxWaitSeconds: 5,
+		})
+		done <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for feed.Stalled() == false && time.Now().Before(deadline) {
+		feed.NoteStatusFailure()
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.True(t, feed.Stalled())
+
+	select {
+	case err := <-done:
+		require.Equal(t, codes.Unavailable, status.Code(err))
+	case <-time.After(2 * time.Second):
+		t.Fatal("long-poll stayed blocked after the idle status stall")
+	}
+}
+
 func TestHostEventFeed_SyncStatusWithoutNewBlockStallsRPC(t *testing.T) {
 	bo := NewBlockObserverWithClient(&apiconfig.ConfigManager{}, newMockTmHTTPClient(0))
 	bo.currentBlockHeight.Store(5)
@@ -278,5 +358,38 @@ func TestHostEventFeed_SyncStatusWithoutNewBlockStallsRPC(t *testing.T) {
 	})
 	require.Equal(t, codes.Unavailable, status.Code(err))
 	require.Contains(t, err.Error(), "height 6")
+	require.Less(t, time.Since(start), time.Second)
+}
+
+func TestHostEventFeed_HungBlockResultsStallMakesGetHostEventsUnavailable(t *testing.T) {
+	const height int64 = 10
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	f, ring := newHangFeed(t, hang)
+	f.bo.updateStatus(height, true)
+	f.emitted.Store(height - 1)
+
+	bound := 2 * time.Second
+	for i := 1; i <= hostEventChainFailRetries; i++ {
+		walkStart := time.Now()
+		require.True(t, f.walk(t.Context()))
+		require.Less(t, time.Since(walkStart), bound, "walk %d", i)
+	}
+	require.True(t, f.Stalled())
+	require.Equal(t, height-1, f.EmittedHeight())
+	require.Equal(t, height, f.TipHeight())
+
+	srv := nodemanager.NewServer(nil, nil, nil,
+		nodemanager.WithHostEventRing(ring),
+		nodemanager.WithHostEventStatus(f),
+	)
+	start := time.Now()
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:      []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK},
+		Generation:     ring.Generation(),
+		MaxWaitSeconds: 5,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "height 10")
 	require.Less(t, time.Since(start), time.Second)
 }

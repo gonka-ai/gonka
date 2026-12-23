@@ -50,6 +50,9 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		hasMarker = true
 		marker = headMarker{}
 	}
+	if hasMarker && mErr == nil {
+		f.markerHeight = marker.Height
+	}
 	if !hasMarker && head.Empty {
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
@@ -109,7 +112,9 @@ func (f *HostEventFeed) finishGeneration(ctx context.Context, generation uint64)
 func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 	next := nextGeneration(f.ring.Generation())
 	if f.store != nil {
-		head, err := f.store.Head(ctx)
+		storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+		defer cancel()
+		head, err := f.store.Head(storeCtx)
 		if err != nil {
 			f.stalled.Store(true)
 			logging.Warn("host_event_feed: head before new generation", types.EventProcessing, "error", err)
@@ -119,7 +124,7 @@ func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 			if head.Generation >= next {
 				next = nextGeneration(head.Generation)
 			}
-			if err := f.store.Reset(ctx, next); err != nil {
+			if err := f.store.Reset(storeCtx, next); err != nil {
 				f.stalled.Store(true)
 				logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
 				return false
@@ -133,6 +138,7 @@ func (f *HostEventFeed) startNewGeneration(ctx context.Context) bool {
 		}
 	}
 	f.ring.ResetGeneration(next)
+	f.hdrs = nil
 	f.stalled.Store(false)
 	return true
 }
@@ -147,11 +153,13 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 		f.stalled.Store(false)
 		return true
 	}
-	stored, err := f.store.AppendHeight(ctx, height, epoch, events, AppendExpect{
+	storeCtx, cancel := storeCallCtx(ctx, hostEventStoreDeadline)
+	stored, err := f.store.AppendHeight(storeCtx, height, epoch, events, AppendExpect{
 		Generation: f.ring.Generation(),
 		NextSeq:    f.ring.Head() + 1,
 		PrevHeight: height - 1,
 	})
+	cancel()
 	if errors.Is(err, ErrFeedDiverged) {
 		logging.Warn("host_event_feed: store diverged from ring; new generation", types.EventProcessing, "height", height, "error", err)
 		if !f.startNewGeneration(ctx) {
@@ -173,14 +181,20 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	if n := len(stored); n > 0 {
 		seq = stored[n-1].Seq
 	}
-	if err := f.writeMarker(f.ring.Generation(), seq, height); err != nil {
-		logging.Warn("host_event_feed: head marker", types.EventProcessing, "height", height, "error", err)
-		f.stalled.Store(true)
-		return false
+	if f.markerDue(height) {
+		if err := f.writeMarker(f.ring.Generation(), seq, height); err != nil {
+			logging.Warn("host_event_feed: head marker", types.EventProcessing, "height", height, "error", err)
+			f.stalled.Store(true)
+			return false
+		}
 	}
 	// Ring rows at H imply emitted ≥ H when Bounds is read. Append the
-	// height in one lock so head is never inside H.
+	// height in one lock so head is never inside H. Clear stalled before
+	// the append so a reader that sees the new head does not also see
+	// Stalled() from the previous failure.
 	f.emitted.Store(height)
+	f.stalled.Store(false)
+	f.clearStatusStall()
 	f.ring.AppendBatch(stored)
 	if f.epochs != nil && f.epochs.src != nil {
 		if idx, _, ok := f.epochs.src.LatestEpoch(); ok && (!f.pruned || idx != f.prunedEpoch) {
@@ -188,27 +202,33 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 			// reached the ring. On failure, boot restores the durable tail before
 			// the next write; do not keep serving the stale ring prefix.
 			f.bootPending.Store(true)
-			if err := f.store.Prune(ctx, idx); err != nil {
+			pruneCtx, pruneCancel := storeCallCtx(ctx, hostEventStoreDeadline)
+			if err := f.store.Prune(pruneCtx, idx); err != nil {
+				pruneCancel()
 				logging.Warn("host_event_feed: prune", types.EventProcessing, "error", err)
 				f.stalled.Store(true)
 				return false
+			}
+			oldest, empty, gen, err := f.store.Oldest(pruneCtx)
+			if err != nil {
+				pruneCancel()
+				logging.Warn("host_event_feed: pruned window", types.EventProcessing, "error", err)
+				f.stalled.Store(true)
+				return false
+			}
+			if empty {
+				f.ring.DropBefore(gen, f.ring.Head()+1)
 			} else {
-				if oldest, empty, gen, err := f.store.Oldest(ctx); err != nil {
-					logging.Warn("host_event_feed: pruned window", types.EventProcessing, "error", err)
-					f.stalled.Store(true)
-					return false
-				} else if empty {
-					f.ring.DropBefore(gen, f.ring.Head()+1)
-				} else {
-					f.ring.DropBefore(gen, oldest)
-				}
-				f.pruned = true
-				f.prunedEpoch = idx
-				f.bootPending.Store(false)
-				if head, err := f.store.Head(ctx); err == nil && head.Seq < seq {
-					if err := f.writeMarker(f.ring.Generation(), head.Seq, head.Height); err != nil {
-						logging.Warn("host_event_feed: head marker after prune", types.EventProcessing, "error", err)
-					}
+				f.ring.DropBefore(gen, oldest)
+			}
+			f.pruned = true
+			f.prunedEpoch = idx
+			f.bootPending.Store(false)
+			head, err := f.store.Head(pruneCtx)
+			pruneCancel()
+			if err == nil && head.Seq < seq {
+				if err := f.writeMarker(f.ring.Generation(), head.Seq, head.Height); err != nil {
+					logging.Warn("host_event_feed: head marker after prune", types.EventProcessing, "error", err)
 				}
 			}
 		}
@@ -217,15 +237,40 @@ func (f *HostEventFeed) commitHeight(ctx context.Context, height int64, epoch ui
 	return true
 }
 
+// hostEventMarkerEvery is how many committed heights may pass between head
+// marker writes while the walk is still behind the tip.
+const hostEventMarkerEvery int64 = 64
+
+// markerDue reports whether this committed height must persist the head
+// marker: the walk is caught up, or K heights have passed since the last write.
+func (f *HostEventFeed) markerDue(height int64) bool {
+	if f.bo != nil {
+		if tip := f.bo.currentBlockHeight.Load(); tip > 0 && height >= tip {
+			return true
+		}
+	}
+	if f.markerHeight <= 0 {
+		return height >= hostEventMarkerEvery
+	}
+	return height-f.markerHeight >= hostEventMarkerEvery
+}
+
 func (f *HostEventFeed) writeMarker(generation, seq uint64, height int64) error {
 	if f.store == nil {
 		return nil
 	}
 	m := headMarker{Writer: f.writer, Generation: generation, Seq: seq, Height: height}
+	var err error
 	if f.writeHead != nil {
-		return f.writeHead(m)
+		err = f.writeHead(m)
+	} else {
+		err = writeHeadMarkerFile(f.markerPath, m)
 	}
-	return writeHeadMarkerFile(f.markerPath, m)
+	if err != nil {
+		return err
+	}
+	f.markerHeight = height
+	return nil
 }
 
 func bindGeneration(store HostEventStore, generation uint64) {

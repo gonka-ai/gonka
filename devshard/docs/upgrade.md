@@ -163,17 +163,12 @@ log sampled. The flag only changes **SAMPLED** names:
 
 Per-name `pass_count` still selects settlement **verification**.
 
-Governance can turn it **on** with `MsgUpdateParams`. That message replaces
-the full `Params` object, so copy every existing `devshard_escrow_params`
-field from the current chain query. Proto3 omits `false`; an omitted
-`apply_sampled_pass_count` stays off.
-
-```json
-"devshard_escrow_params": {
-  "...all existing escrow fields...": "...",
-  "apply_sampled_pass_count": true
-}
-```
+Governance turns it **on** or **off** with
+`MsgSetApplySampledPassCount`. The signer is the module governance account.
+`MsgUpdateParams` preserves the two switches (`apply_sampled_pass_count` and
+`heightsync_timeout_clock`); a request whose values differ from stored is
+rejected. Each flip emits `apply_sampled_pass_count_set` or
+`heightsync_timeout_clock_set`.
 
 The policy row is keyed by name and survives delete, so a later re-approval
 with omitted `pass_count` cannot silently flip scoring. Chain upgrades stamp
@@ -284,6 +279,10 @@ Only the devshard binary. dapi is not managed by versiond.
 
 `devshardctl` is a client-side CLI shipped alongside each release for protocol
 compatibility. versiond does not manage it.
+
+dapi requires a host-event store at startup. `DAPI_HOST_EVENTS_STORE` selects
+`sqlite` (the default, under `/root/.dapi/data`) or `postgres` (standard `PG*`
+connection variables). Startup fails if the store cannot be opened.
 
 ## Temporary first release
 
