@@ -161,6 +161,7 @@ func TestCommitWorker_ChallengeCommitCarriesArtifactsTheLastPeriodicFlushMissed(
 		recorder:               recorder,
 		tracker:                tracker,
 		participantAddress:     addr,
+		epochModels:            map[string]bool{"model-a": true},
 		challengeLastCommitted: make(map[commitKey]commitState),
 		challengePending:       make(map[commitKey]pendingCommit),
 		lastCommitted:          make(map[commitKey]commitState),
