@@ -575,7 +575,12 @@ func (s *Server) getPocArtifactsState(ctx echo.Context) error {
 
 	store, err := s.artifactStore.GetStoreForServing(height, modelID)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "not found for height (may be pruned or not yet created)")
+		if errors.Is(err, artifacts.ErrStoreNotFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "not found for height (may be pruned or not yet created)")
+		}
+		logging.Error("Failed to open artifact store for state", types.Validation,
+			"pocStageStartBlockHeight", height, "modelId", modelID, "error", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to open artifact store")
 	}
 
 	count, rootHash, treeDepth, err := store.GetFlushedSnapshot()

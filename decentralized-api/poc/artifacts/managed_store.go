@@ -22,6 +22,9 @@ import (
 // not the currently activated stage (or when no stage is active).
 var ErrStageNotActive = errors.New("poc artifact stage is not active")
 
+// ErrStoreNotFound is returned when the model store directory is absent.
+var ErrStoreNotFound = errors.New("poc artifact store not found")
+
 // ManagedArtifactStore wraps per-(stage, model) ArtifactStores with stage-based pruning.
 // The large retention buffer ensures pruned stores are "cold" with no active use.
 //
@@ -384,7 +387,7 @@ func (m *ManagedArtifactStore) GetStore(pocStageStartHeight int64, modelID strin
 	// Try to open from disk (may exist from previous run)
 	storeDir := m.modelDir(pocStageStartHeight, modelID)
 	if _, err := os.Stat(storeDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("store for stage %d model %q not found", pocStageStartHeight, modelID)
+		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
 	store, err = OpenSMST(storeDir)
@@ -424,7 +427,7 @@ func (m *ManagedArtifactStore) GetStoreForServing(pocStageStartHeight int64, mod
 
 	storeDir := m.modelDir(pocStageStartHeight, modelID)
 	if _, err := os.Stat(storeDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("store for stage %d model %q not found", pocStageStartHeight, modelID)
+		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
 	store, err := OpenSMST(storeDir)

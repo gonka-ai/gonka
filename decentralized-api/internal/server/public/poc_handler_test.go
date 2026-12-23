@@ -12,6 +12,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -436,6 +439,47 @@ func TestGetPocArtifactsState_MissingFlushedSnapshotReturns500(t *testing.T) {
 	e.ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_RestartEmptyArtifactsDataReturns500(t *testing.T) {
+	dir := t.TempDir()
+	store := artifacts.NewManagedArtifactStore(dir, 3)
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-a"), ""))
+	assert.NoError(t, modelStore.Flush())
+	assert.NoError(t, store.Close())
+
+	dataPath := filepath.Join(dir, "100", url.PathEscape("org/model-a"), "artifacts.data")
+	assert.NoError(t, os.Truncate(dataPath, 0))
+
+	restarted := artifacts.NewManagedArtifactStore(dir, 3)
+	defer restarted.Close()
+
+	server := &Server{artifactStore: restarted}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_MissingModelDirectoryReturns404(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmissing-model", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func deletePublishedFlushedRoot(t *testing.T, store *artifacts.SMSTArtifactStore) {
