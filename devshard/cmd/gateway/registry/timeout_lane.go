@@ -219,7 +219,7 @@ func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Sessi
 	}
 }
 
-func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, every time.Duration, shared bool) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
+func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
 	now := r.voteNow()
 	finish = func() {}
 	if ctx.Err() != nil {
@@ -240,23 +240,15 @@ func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, ever
 	handle, isHandle := session.(sessionHandle)
 	locked := false
 	if isHandle && !timeouts.Flushing(ctx) {
-		if shared {
-			locked = handle.finalizing.TryShare()
-		} else {
-			locked = handle.finalizing.TryLock()
-		}
-		if !locked {
+		if !handle.finalizing.TryShare() {
 			release()
 			return nil, nil, finish, waitAgain(now, every), false
 		}
+		locked = true
 	}
 	finish = func() {
 		if locked {
-			if shared {
-				handle.finalizing.Unshare()
-			} else {
-				handle.finalizing.Unlock()
-			}
+			handle.finalizing.Unshare()
 		}
 		release()
 	}
@@ -265,7 +257,7 @@ func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, ever
 
 func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64, kind types.TimeoutReason, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
 	now := r.voteNow()
-	session, live, finish, stop, ready = r.acquireVoteSession(ctx, escrowID, every, true)
+	session, live, finish, stop, ready = r.acquireVoteSession(ctx, escrowID, every)
 	if !ready {
 		return nil, nil, finish, stop, false
 	}

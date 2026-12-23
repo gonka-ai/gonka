@@ -69,7 +69,7 @@ func (r *Registry) settlesTemporarily(escrowID string) bool {
 
 func (p *usageChallengePolling) run(ctx context.Context) timeouts.Result {
 	registry := p.lane.registry
-	_, live, finish, stop, ready := registry.acquireVoteSession(ctx, p.escrowID, registry.retryEvery(), false)
+	_, live, finish, stop, ready := registry.acquireVoteSession(ctx, p.escrowID, registry.retryEvery())
 	if !ready {
 		return stop
 	}

@@ -139,16 +139,8 @@ func (l finalizeLock) LockContext(ctx context.Context) error {
 	return nil
 }
 
-// TryShare admits a vote unless a finalize or sweep holds or awaits the whole lock.
+// TryShare admits a vote or poll unless a finalize or sweep holds or awaits the whole lock.
 func (l finalizeLock) TryShare() bool { return l.weight.TryAcquire(voteWeight) }
-
-func (l finalizeLock) TryLock() bool {
-	if !l.weight.TryAcquire(finalizeLockWeight) {
-		return false
-	}
-	l.heldWhole.Store(true)
-	return true
-}
 
 func (l finalizeLock) Unshare() { l.weight.Release(voteWeight) }
 

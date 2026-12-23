@@ -63,7 +63,7 @@ The schedule is memory and dies with the process, together with every race and c
 | `racesFromNonce`, `adoptRecoveredNonces`, `TimeoutSweep.GraceSeconds` | `Schedule.Claim`, held by the race from commit to settle. `GraceSeconds` stays readable as a deprecated no-op. |
 | `SweepBeforeFinalize` | `Schedule.Flush`. |
 | `TimeoutSweep.BudgetPerTick` | The limit of one pre-finalize `Flush`. The tick does not read it. |
-| `Engine.MaxConcurrentTimeoutVotes` | Unchanged. The schedule's `Limit`, read before each start. The schedule gives each escrow at most half the limit, rounded down (32 of 64 by default), with one vote allowed at 1 and no cap at 0. |
+| `Engine.MaxConcurrentTimeoutVotes` | Unchanged. The schedule's `Limit`, read before each start. See the [posting limit](configuration.md#the-knobs-that-decide-behaviour). |
 
 ---
 
@@ -145,7 +145,7 @@ func Flushing(ctx context.Context) bool
 
 **Lanes.** Each escrow has a lane: its floor, a heap of actions ordered by mark, and its `Drive` and `Hold`. `Register` for an escrow without a lane returns false and calls nothing. `FloorMoved` pops that lane's crossed actions only, oldest first. A floor of zero or less is unknown, and nothing crosses.
 
-**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Votes on different nonces of one escrow can run together. They share its [finalize lock](../registry/README.md#votes). CPU usage challenge steps take the whole lock. A queued or active `Finalize` or `SweepBeforeFinalize` blocks new shares and polls. Actions for the same nonce run in sequence, even across kinds. One timer is set to the earliest wall gate, retry, or floor push.
+**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Timeout votes and CPU poll steps on different nonces of one escrow can run together under the same per-escrow limit (see the [finalize lock](../registry/README.md#votes)). Actions for the same nonce run in sequence, even across kinds, and a canceled action keeps its slot until `Run` returns. One timer is set to the earliest wall gate, retry, or floor push.
 
 **Claims.** `Claim(escrow, nonce)` keeps every action of that nonce from starting until the returned release is called. A crossed action waits beside the heaps, still holding its escrow, and joins the ready heap on the last release. Claims nest and release is idempotent. Claims live on the schedule, not on a lane, so a claim taken before the session registers still applies. `Flush` and `Stop` ignore claims, as `SweepBeforeFinalize` ignores the grace today.
 
@@ -350,7 +350,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Record `Finished` or `TimedOut` | Not selected | Not registered for a timeout vote |
 | Nonce cap reached | Sweep and vote skip | `TimeoutReady` skip, `Done` |
 | Chain max nonce unknown | Sweep selects nothing | `Wait` with a retry time, hold kept |
-| `Finalize` or `SweepBeforeFinalize` waits for or holds the lock | The sweep skips a busy escrow | A failed `TryShare` returns `Wait` with a retry time. Synchronous votes in `Flush` use the sweep's exclusive lock |
+| `Finalize` or `SweepBeforeFinalize` waits for or holds the lock | The sweep skips a busy escrow | A failed `TryShare` returns `Wait` with a retry time. Synchronous actions in `Flush` use the sweep's exclusive lock |
 | Settlement about to finalize | `SweepBeforeFinalize`, no grace, backoff ignored | `Flush`, retry delays and claims ignored, `BudgetPerTick` per pass |
 | Settlement rehydrates a session | Sweep finds its records on the next tick | Session open registers them before `Flush` runs |
 | Escrow retired while a vote waits for its first try | The race registration or the sweep hold keeps it draining | The lane hold keeps it draining; the vote posts from the open lane |
