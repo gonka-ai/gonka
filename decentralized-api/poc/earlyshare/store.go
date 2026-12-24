@@ -12,6 +12,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
+	"strconv"
 )
 
 // Checkpoint is one early commitment captured for a (stage, participant, model).
@@ -21,6 +23,7 @@ type Checkpoint struct {
 	ModelID               string
 	EarlyCount            uint32
 	EarlyRootHash         []byte
+	EarlyTreeDepth        *uint32
 	CheckpointBlockHeight int64
 	CapturedAtBlockHeight int64
 }
@@ -81,7 +84,33 @@ CREATE TABLE IF NOT EXISTS poc_early_capture_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_poc_early_checkpoints_stage ON poc_early_checkpoints(stage_height);
 CREATE INDEX IF NOT EXISTS idx_poc_early_capture_runs_stage ON poc_early_capture_runs(stage_height);`
-	_, err := s.db.ExecContext(ctx, stmt)
+	if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+		return err
+	}
+
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info(poc_early_checkpoints)")
+	if err != nil {
+		return err
+	}
+	found := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var def sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		found = found || name == "early_tree_depth"
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if !found {
+		_, err = s.db.ExecContext(ctx, "ALTER TABLE poc_early_checkpoints ADD COLUMN early_tree_depth INTEGER")
+	}
 	return err
 }
 
@@ -110,13 +139,14 @@ func (s *Store) UpsertCheckpoints(ctx context.Context, checkpoints []Checkpoint)
 
 	q := `INSERT INTO poc_early_checkpoints (
   stage_height, participant_address, model_id, early_count, early_root_hash,
-  checkpoint_block_height, captured_at_block_height
-) VALUES (?, ?, ?, ?, ?, ?, ?)
+  checkpoint_block_height, captured_at_block_height, early_tree_depth
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(stage_height, participant_address, model_id) DO UPDATE SET
   early_count = excluded.early_count,
   early_root_hash = excluded.early_root_hash,
   checkpoint_block_height = excluded.checkpoint_block_height,
-  captured_at_block_height = excluded.captured_at_block_height`
+  captured_at_block_height = excluded.captured_at_block_height,
+  early_tree_depth = excluded.early_tree_depth`
 	stmt, err := tx.PrepareContext(ctx, q)
 	if err != nil {
 		return err
@@ -132,6 +162,7 @@ ON CONFLICT(stage_height, participant_address, model_id) DO UPDATE SET
 			c.EarlyRootHash,
 			c.CheckpointBlockHeight,
 			c.CapturedAtBlockHeight,
+			c.EarlyTreeDepth,
 		); err != nil {
 			return err
 		}
@@ -146,7 +177,7 @@ func (s *Store) GetCheckpoints(ctx context.Context, stageHeight int64) ([]Checkp
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT stage_height, participant_address, model_id, early_count, early_root_hash,
-       checkpoint_block_height, captured_at_block_height
+       checkpoint_block_height, captured_at_block_height, early_tree_depth
 FROM poc_early_checkpoints WHERE stage_height = ?`, stageHeight)
 	if err != nil {
 		return nil, err
@@ -156,6 +187,7 @@ FROM poc_early_checkpoints WHERE stage_height = ?`, stageHeight)
 	var out []Checkpoint
 	for rows.Next() {
 		var c Checkpoint
+		var depth scannedEarlyTreeDepth
 		if err := rows.Scan(
 			&c.StageHeight,
 			&c.ParticipantAddress,
@@ -164,12 +196,69 @@ FROM poc_early_checkpoints WHERE stage_height = ?`, stageHeight)
 			&c.EarlyRootHash,
 			&c.CheckpointBlockHeight,
 			&c.CapturedAtBlockHeight,
+			&depth,
 		); err != nil {
 			return nil, err
 		}
+		c.EarlyTreeDepth = depth.ptr()
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// scannedEarlyTreeDepth reads early_tree_depth as sql.NullInt64 when the SQLite
+// value is an integer, and marks non-integer values so GetCheckpoints can still
+// return the row.
+type scannedEarlyTreeDepth struct {
+	null sql.NullInt64
+	bad  bool
+}
+
+func (s *scannedEarlyTreeDepth) Scan(src any) error {
+	s.null = sql.NullInt64{}
+	s.bad = false
+	if src == nil {
+		return nil
+	}
+	switch v := src.(type) {
+	case int64:
+		s.null = sql.NullInt64{Int64: v, Valid: true}
+	case float64:
+		if v != math.Trunc(v) || v < math.MinInt64 || v > math.MaxInt64 {
+			s.bad = true
+			return nil
+		}
+		s.null = sql.NullInt64{Int64: int64(v), Valid: true}
+	case []byte:
+		return s.Scan(string(v))
+	case string:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			s.bad = true
+			return nil
+		}
+		s.null = sql.NullInt64{Int64: n, Valid: true}
+	default:
+		var n sql.NullInt64
+		if err := n.Scan(src); err != nil {
+			s.bad = true
+			return nil
+		}
+		s.null = n
+	}
+	return nil
+}
+
+func (s scannedEarlyTreeDepth) ptr() *uint32 {
+	if s.bad || (s.null.Valid && (s.null.Int64 < 0 || s.null.Int64 > math.MaxUint32)) {
+		invalid := uint32(0)
+		return &invalid
+	}
+	if !s.null.Valid {
+		return nil
+	}
+	depth := uint32(s.null.Int64)
+	return &depth
 }
 
 // HasCompletedCapture reports whether a completed capture run exists for the

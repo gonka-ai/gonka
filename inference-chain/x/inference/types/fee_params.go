@@ -19,13 +19,51 @@ const (
 	// legacy uncapped rates down to these rather than persisting an invalid tree.
 	MaxPeriodBaseGas = uint64(10_000_000) // 20× default StoreCommit 500k
 	MaxGasPerUnit    = uint64(10_000)     // 100× default StoreCommit 100
+	// StoreCommitGasPerNewKey is the v0.2.17 activation gas for one new
+	// (stage, participant, model) store-commit key. updateEpochFeeGroup
+	// writes it on a StoreCommit static rule. It is not part of
+	// DefaultFeeParams: module migration 14 copies that tree, and the
+	// v0.2.16 result must stay a single stored_delta rule.
+	// The handler multiplies it by the number of ids that are not stored
+	// yet for that stage.
+	//
+	// At the epoch minimum gas price of 1 ngonka, one key costs 100_000
+	// ngonka (0.0001 gonka). 10_000 new keys cost 1 gonka. This is an
+	// economic throttle, not a hard workload bound. Raise it with
+	// governance up to MaxPeriodBaseGas.
+	StoreCommitGasPerNewKey uint64 = 100_000
+	// NewParticipantGas is the one-time surcharge when MsgSubmitNewParticipant
+	// creates an account. It matches the StoreCommit period-base amount and
+	// is a separate parameter. At 1 ngonka per gas this is 0.0005 gonka.
+	// Updating an existing participant does not pay it.
+	NewParticipantGas uint64 = 500_000
+	// MaxGroupGas is the compiled safety maximum for one fee group's
+	// declared-gas ceiling and its per-block declared-gas budget.
+	// WASM and IBC must be from 1 through this value. Any other group may
+	// set a value in that range, or keep max_gas at 0, which adds no ceiling.
+	MaxGroupGas uint64 = 10_000_000
+
+	// The vesting fee group as the v0.2.17 upgrade and a new genesis write it.
+	// Every byte of a vesting-create message costs VestingGasPerMsgByte gas,
+	// whatever it holds: periods, coins, denoms or amounts. With
+	// VestingMaxGas as the declared-gas ceiling, that limits the message, and
+	// so the account it creates, which stays below
+	// DefaultMaxSignerAccountBytes. The three values and that limit depend on
+	// each other: see TxAdmissionParams.
+	VestingMinGasPriceNgonka uint64 = 100
+	VestingMaxGas            uint64 = 4_000_000
+	VestingGasPerMsgByte     uint64 = 1_000
 
 	StoredBytesUnitB  = "b"
 	StoredBytesUnitKB = "kb"
 	StoredBytesUnitMB = "mb"
 )
 
-// DefaultFeeParams returns the default fee parameters.
+// DefaultFeeParams returns the fee tree module migration 14 installs.
+// The StoreCommit new-key price is added later by the v0.2.17 upgrade.
+// WASM and IBC carry their declared-gas ceiling here, so a chain started
+// from this tree accepts contract and IBC transactions without running that
+// upgrade. Neither group is enabled or priced here: the upgrade does both.
 func DefaultFeeParams() *FeeParams {
 	storeCommitURL := sdk.MsgTypeURL(&MsgPoCV2StoreCommit{})
 	hdURL := sdk.MsgTypeURL(&MsgSubmitHardwareDiff{})
@@ -62,8 +100,41 @@ func DefaultFeeParams() *FeeParams {
 				},
 			},
 			{Name: FeeGroupCosmos, MinGasPrice: 1},
+			{Name: FeeGroupWasm, MaxGas: MaxGroupGas},
+			{Name: FeeGroupIBC, MaxGas: MaxGroupGas},
 		},
 	}
+}
+
+// VestingFeeGroup returns the vesting fee group with its price, its
+// declared-gas ceiling and a msg_bytes rule on each vesting-create message.
+func VestingFeeGroup() *FeeGroup {
+	group := &FeeGroup{
+		Name:        FeeGroupVesting,
+		MinGasPrice: VestingMinGasPriceNgonka,
+		MaxGas:      VestingMaxGas,
+	}
+	for _, typeURL := range VestingCreateMsgTypeURLs {
+		group.Msgs = append(group.Msgs, &MsgGasRule{
+			TypeUrl: typeURL,
+			Func:    &MsgGasRule_MsgBytes{MsgBytes: &MsgBytesParams{GasPerUnit: VestingGasPerMsgByte}},
+		})
+	}
+	return group
+}
+
+// GenesisFeeParams returns the fee tree of a chain started from genesis:
+// DefaultFeeParams plus the vesting group, enabled. DefaultFeeParams stays
+// the tree module migration 14 installs, and the v0.2.17 upgrade adds the
+// vesting group to a chain that has that tree. A chain started from genesis
+// runs neither, and it gets the signer account limit from
+// DefaultTxAdmissionParams, so it needs the group that keeps new vesting
+// accounts below that limit.
+func GenesisFeeParams() *FeeParams {
+	fp := DefaultFeeParams()
+	fp.Groups = append(fp.Groups, VestingFeeGroup())
+	fp.EnabledFeeGroups = append(fp.EnabledFeeGroups, FeeGroupVesting)
+	return fp
 }
 
 // Validate checks that the fee parameters are well-formed.
@@ -76,7 +147,8 @@ func (fp *FeeParams) Validate() error {
 	}
 
 	groupNames := make(map[string]struct{}, len(fp.Groups))
-	seenTypeURLs := make(map[string]struct{})
+	seenRuleFuncs := make(map[string]struct{})
+	seenPeriodBase := make(map[string]struct{})
 	for i, g := range fp.Groups {
 		if g == nil {
 			return fmt.Errorf("groups[%d] is nil", i)
@@ -94,6 +166,9 @@ func (fp *FeeParams) Validate() error {
 		if g.MinGasPrice > maxMinGasPrice {
 			return fmt.Errorf("groups[%q].min_gas_price %d exceeds safety limit of %d", g.Name, g.MinGasPrice, maxMinGasPrice)
 		}
+		if err := validateGroupMaxGas(g); err != nil {
+			return err
+		}
 		if err := validatePeriodBase(g.Base, fmt.Sprintf("groups[%q].base", g.Name)); err != nil {
 			return err
 		}
@@ -107,10 +182,18 @@ func (fp *FeeParams) Validate() error {
 			if rule.TypeUrl == "" {
 				return fmt.Errorf("groups[%q].msgs[%d].type_url is empty", g.Name, j)
 			}
-			if _, dup := seenTypeURLs[rule.TypeUrl]; dup {
-				return fmt.Errorf("duplicate type_url %q in fee groups", rule.TypeUrl)
+			funcKind := feeFuncKind(rule)
+			ruleKey := rule.TypeUrl + "\x00" + funcKind
+			if _, dup := seenRuleFuncs[ruleKey]; dup {
+				return fmt.Errorf("duplicate fee func %q for type_url %q", funcKind, rule.TypeUrl)
 			}
-			seenTypeURLs[rule.TypeUrl] = struct{}{}
+			seenRuleFuncs[ruleKey] = struct{}{}
+			if rule.Base != nil {
+				if _, dup := seenPeriodBase[rule.TypeUrl]; dup {
+					return fmt.Errorf("duplicate period base for type_url %q", rule.TypeUrl)
+				}
+				seenPeriodBase[rule.TypeUrl] = struct{}{}
+			}
 			compiled := CompiledFeeGroupForTypeURL(rule.TypeUrl)
 			if compiled == "" {
 				return fmt.Errorf("groups[%q].msgs[%d].type_url %q is not a fee-grouped message", g.Name, j, rule.TypeUrl)
@@ -142,6 +225,74 @@ func (fp *FeeParams) Validate() error {
 		}
 	}
 	return nil
+}
+
+// RequireCappedGroups rejects a tree with no WASM or IBC group, and a nil
+// tree. MsgUpdateParams replaces the whole tree, and a WASM or IBC
+// transaction is refused when its group has no ceiling, so an update that
+// drops either group would switch those transactions off.
+//
+// Validate does not call this. The v0.2.16 upgrade handler and a genesis
+// exported before v0.2.17 validate a tree that has neither group.
+func (fp *FeeParams) RequireCappedGroups() error {
+	for _, name := range []string{FeeGroupWasm, FeeGroupIBC} {
+		if fp.GroupByName(name) == nil {
+			return fmt.Errorf("fee_params.groups[%q] is required: it carries the declared-gas ceiling", name)
+		}
+	}
+	return nil
+}
+
+// validateGroupMaxGas requires a ceiling on WASM and IBC and allows one on
+// any other group. No ceiling may be above MaxGroupGas.
+func validateGroupMaxGas(g *FeeGroup) error {
+	if IsRequiredCappedFeeGroup(g.Name) && g.MaxGas == 0 {
+		return fmt.Errorf("groups[%q].max_gas %d must be between 1 and %d", g.Name, g.MaxGas, MaxGroupGas)
+	}
+	if g.MaxGas > MaxGroupGas {
+		return fmt.Errorf("groups[%q].max_gas %d must be between 1 and %d", g.Name, g.MaxGas, MaxGroupGas)
+	}
+	return nil
+}
+
+// GroupGasExceeds reports whether adding gas to used crosses max.
+// The subtraction form avoids a uint64 overflow.
+func GroupGasExceeds(used, gas, max uint64) bool {
+	return used > max || gas > max-used
+}
+
+// CappedGroups returns each stored group with a non-zero max_gas that msgs
+// touch, once. A transaction's whole declared gas is attributed to every
+// capped group it touches. A required WASM or IBC message whose group is
+// missing, or whose max_gas is 0, fails closed.
+func (fp *FeeParams) CappedGroups(msgs []sdk.Msg) ([]*FeeGroup, error) {
+	if fp == nil {
+		return nil, fmt.Errorf("fee params are missing")
+	}
+	seen := make(map[string]struct{}, 2)
+	var out []*FeeGroup
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
+		}
+		name := FeeGroupOf(msg)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		group := fp.GroupByName(name)
+		if IsRequiredCappedFeeGroup(name) && (group == nil || group.MaxGas == 0) {
+			return nil, fmt.Errorf("%s fee group ceiling is missing", name)
+		}
+		if group == nil || group.MaxGas == 0 {
+			continue
+		}
+		out = append(out, group)
+	}
+	return out, nil
 }
 
 func validatePeriodBase(base *PeriodBase, loc string) error {
@@ -234,6 +385,12 @@ func ClampFeeTreeSafetyLimits(fp *FeeParams) bool {
 			if r := rule.GetRepeatedLen(); r != nil {
 				clamp(&r.GasPerUnit, MaxGasPerUnit)
 			}
+			if s := rule.GetStatic(); s != nil {
+				clamp(&s.Gas, MaxPeriodBaseGas)
+			}
+			if m := rule.GetMsgBytes(); m != nil {
+				clamp(&m.GasPerUnit, MaxGasPerUnit)
+			}
 		}
 	}
 	return changed
@@ -325,6 +482,19 @@ func validateMsgGasRuleFunc(rule *MsgGasRule) error {
 			return fmt.Errorf("repeated_len.field %q is not a repeated field on %s", f.RepeatedLen.Field, rule.TypeUrl)
 		}
 		return nil
+	case *MsgGasRule_Static:
+		if f.Static == nil {
+			return fmt.Errorf("static is nil")
+		}
+		if f.Static.Gas > MaxPeriodBaseGas {
+			return fmt.Errorf("static.gas %d exceeds safety limit of %d", f.Static.Gas, MaxPeriodBaseGas)
+		}
+		return nil
+	case *MsgGasRule_MsgBytes:
+		if f.MsgBytes == nil {
+			return fmt.Errorf("msg_bytes is nil")
+		}
+		return validateGasPerUnit(f.MsgBytes.GasPerUnit, "msg_bytes.gas_per_unit")
 	default:
 		return fmt.Errorf("unknown gas rule func")
 	}
@@ -531,22 +701,58 @@ func (fp *FeeParams) GroupByName(name string) *FeeGroup {
 	return nil
 }
 
-// RuleForTypeURL returns the group and msg rule for typeURL, or (nil, nil).
-func (fp *FeeParams) RuleForTypeURL(typeURL string) (*FeeGroup, *MsgGasRule) {
+// RulesForTypeURL returns every rule for typeURL and the group of the first
+// match. One message can carry more than one func. StoreCommit uses
+// stored_delta for the count and static for each new id.
+func (fp *FeeParams) RulesForTypeURL(typeURL string) (*FeeGroup, []*MsgGasRule) {
 	if fp == nil {
 		return nil, nil
 	}
+	var group *FeeGroup
+	var rules []*MsgGasRule
 	for _, g := range fp.Groups {
 		if g == nil {
 			continue
 		}
 		for _, rule := range g.Msgs {
 			if rule != nil && rule.TypeUrl == typeURL {
-				return g, rule
+				if group == nil {
+					group = g
+				}
+				rules = append(rules, rule)
 			}
 		}
 	}
-	return nil, nil
+	return group, rules
+}
+
+// RuleForTypeURL returns the group and the first msg rule for typeURL, or (nil, nil).
+func (fp *FeeParams) RuleForTypeURL(typeURL string) (*FeeGroup, *MsgGasRule) {
+	group, rules := fp.RulesForTypeURL(typeURL)
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	return group, rules[0]
+}
+
+func feeFuncKind(rule *MsgGasRule) string {
+	if rule == nil {
+		return ""
+	}
+	switch rule.GetFunc().(type) {
+	case *MsgGasRule_StoredDelta:
+		return "stored_delta"
+	case *MsgGasRule_StoredBytes:
+		return "stored_bytes"
+	case *MsgGasRule_RepeatedLen:
+		return "repeated_len"
+	case *MsgGasRule_Static:
+		return "static"
+	case *MsgGasRule_MsgBytes:
+		return "msg_bytes"
+	default:
+		return ""
+	}
 }
 
 // EnabledPayingPrice returns the max min_gas_price of enabled groups that
