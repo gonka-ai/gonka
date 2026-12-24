@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -83,6 +84,8 @@ type metricsCollector struct {
 	collect   func(context.Context) []MetricsSample
 	stopOnce  sync.Once
 	outputDir string
+
+	artifactError error
 }
 
 var runtimeMetricNames = []string{
@@ -392,6 +395,7 @@ func (c *metricsCollector) sample() {
 		sample.Phase = phase
 		if err := c.encoder.Encode(sample); err != nil {
 			c.summary.CollectionErrors = append(c.summary.CollectionErrors, err.Error())
+			c.artifactError = errors.Join(c.artifactError, err)
 			c.cancel()
 			return
 		}
@@ -520,6 +524,7 @@ func (c *metricsCollector) stop(finalContexts ...context.Context) MetricsSummary
 		c.sample()
 		if err := c.file.Close(); err != nil {
 			c.summary.CollectionErrors = append(c.summary.CollectionErrors, err.Error())
+			c.artifactError = errors.Join(c.artifactError, err)
 		}
 		c.summary.FinishedAt = time.Now().UTC()
 		for _, s := range c.processes {
@@ -539,4 +544,16 @@ func (c *metricsCollector) stop(finalContexts ...context.Context) MetricsSummary
 		}
 	})
 	return c.summary
+}
+
+// recordAttributionMetricsBoundary verifies the captured prefix after closing the writer and records write or close failures before evaluation.
+func (c *metricsCollector) recordAttributionMetricsBoundary(end *invariantEndState) {
+	if info, err := os.Stat(c.file.Name()); err != nil {
+		c.artifactError = errors.Join(c.artifactError, err)
+	} else if info.Size() < end.MetricsBytes {
+		c.artifactError = errors.Join(c.artifactError, fmt.Errorf("metrics artifact shrank to %d bytes before saved boundary %d", info.Size(), end.MetricsBytes))
+	}
+	if c.artifactError != nil {
+		end.Attribution.MetricsError = strings.TrimSpace(end.Attribution.MetricsError + " " + c.artifactError.Error())
+	}
 }

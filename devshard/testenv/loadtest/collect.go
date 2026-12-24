@@ -200,7 +200,7 @@ func residentIDs(devshards []GatewayDevshard) []string {
 	return ids
 }
 
-func getJSON(ctx context.Context, url, apiKey string, out any) error {
+func getJSON(ctx context.Context, url, apiKey string, out any, responseLimit ...int64) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -217,7 +217,21 @@ func getJSON(ctx context.Context, url, apiKey string, out any) error {
 		reply, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
 		return fmt.Errorf("GET %s returned %s: %s", url, response.Status, strings.TrimSpace(string(reply)))
 	}
+	if len(responseLimit) != 0 {
+		return decodeBoundedJSON(response.Body, out, responseLimit[0])
+	}
 	return json.NewDecoder(response.Body).Decode(out)
+}
+
+func decodeBoundedJSON(reader io.Reader, out any, limit int64) error {
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(body)) > limit {
+		return fmt.Errorf("JSON response exceeds %d bytes", limit)
+	}
+	return json.Unmarshal(body, out)
 }
 
 // PendingSample is one resident escrow's open work, read from /v1/state and /v1/debug/inferences.
@@ -240,6 +254,7 @@ type PendingSample struct {
 // DebugInference is the subset of a /v1/debug/inferences record the
 // invariants read.
 type DebugInference struct {
+	VotesInvalid uint32 `json:"votes_invalid,omitempty"`
 	Status       string `json:"status"`
 	ExecutorSlot uint32 `json:"executor_slot"`
 	Model        string `json:"model"`

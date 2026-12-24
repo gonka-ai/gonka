@@ -83,6 +83,8 @@ func logLineFields(line string) map[string]string {
 				fields[key] = v
 			case float64:
 				fields[key] = strconv.FormatFloat(v, 'f', -1, 64)
+			case bool:
+				fields[key] = strconv.FormatBool(v)
 			}
 		}
 	} else {

@@ -440,6 +440,11 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	if invariants != nil {
 		log.Printf("loadtest: stage=invariants")
 		end := invariants.collectEndState(ctx, rotationModels, filepath.Join(opts.OutputDir, "compose-pre-drain.log"))
+		if end.Attribution != nil {
+			end.Attribution.RequestCount = summary.Requests
+			result.Metrics = collector.stop(ctx)
+			collector.recordAttributionMetricsBoundary(&end)
+		}
 		inputs.Invariants = &end
 	}
 	if inputs.Invariants == nil {
@@ -462,7 +467,9 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 		assertionErr = errors.Join(assertionErr, &assertionFailures{Checks: failures})
 	}
 	log.Printf("loadtest: stage=artifacts_collection")
-	if err := writeComposeLogs(ctx, opts.OutputDir, opts.TestenvDir, project, composePath, scenario.Diagnostics.LogTail()); err != nil {
+	if err := collectFinalComposeLogs(inputs.Invariants, func() error {
+		return writeComposeLogs(ctx, opts.OutputDir, opts.TestenvDir, project, composePath, scenario.Diagnostics.LogTail())
+	}); err != nil {
 		if assertionErr == nil {
 			return result, err
 		}
@@ -646,6 +653,7 @@ func writeRunnerConfig(testenvDir, workDir string, scenario Scenario, profiles m
 		cfg.Escrows[i].Amount = scenario.Topology.Chain.EscrowAmount
 	}
 	cfg.MockOpenAI.Nodes = make([]config.MockOpenAINodeCfg, 0, len(scenario.Topology.MockML.Nodes))
+	cfg.MockOpenAI.ClientErrors = scenario.Topology.MockML.ClientErrors
 	cfg.MockOpenAI.ReplayFile = ""
 	if replayEnabled {
 		cfg.MockOpenAI.ReplayFile = "/fixtures/replay.jsonl"
@@ -1547,6 +1555,14 @@ func writeGatewayInferences(ctx context.Context, gatewayURL, apiKey, outputDir s
 		return err
 	}
 	return os.WriteFile(filepath.Join(outputDir, "gateway-inferences.json"), append(body, '\n'), 0o644)
+}
+
+// The attribution collector already captured compose.log; preserve the raw artifact used by the saved evidence.
+func collectFinalComposeLogs(end *invariantEndState, capture func() error) error {
+	if end != nil && end.Attribution != nil {
+		return nil
+	}
+	return capture()
 }
 
 func writeComposeLogs(ctx context.Context, outputDir, testenvDir, project, composePath, tail string) error {

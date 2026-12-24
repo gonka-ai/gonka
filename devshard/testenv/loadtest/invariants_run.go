@@ -2,13 +2,19 @@ package loadtest
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"devshard/gatewayprotocol/settlement"
 	"devshard/testenv/config"
+	"devshard/testenv/mockchain/ledgerface"
 	"devshard/testenv/mockopenai"
 )
 
@@ -142,21 +148,38 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 		end.ReconcileTicks = ticks
 	}
 	var err error
+	penaltySelected := collectPenaltyEvidence(r.scenario.Assertions.Invariants.Checks)
+	var stateError, metricError string
+	reads := map[string]attributionInferenceRead{}
 	if end.MetricsBytes, err = completeLinesSize(filepath.Join(r.opts.OutputDir, "metrics.jsonl")); err != nil {
 		log.Printf("loadtest: invariants read metrics.jsonl: %v", err)
+		metricError = err.Error()
 	}
 	if devshards, err := fetchGatewayDevshards(ctx, r.gatewayURL, r.apiKey); err != nil {
 		log.Printf("loadtest: invariants gateway devshards: %v", err)
+		stateError = err.Error()
 	} else {
 		end.Devshards = devshards
 		end.Inferences = map[string]map[string]DebugInference{}
 		for _, d := range devshards {
+			read := attributionInferenceRead{At: time.Now().UTC(), Nonce: d.Nonce}
 			inferences, err := fetchDebugInferences(ctx, scopedGatewayURL(r.gatewayURL, d.ID), r.apiKey)
 			if err != nil {
 				log.Printf("loadtest: invariants inferences for %s: %v", d.ID, err)
+				read.Error = err.Error()
+				reads[d.ID] = read
 				continue
 			}
 			end.Inferences[d.ID] = inferences
+			if penaltySelected && d.Resident {
+				nonce, err := fetchEscrowNonce(ctx, scopedGatewayURL(r.gatewayURL, d.ID), r.apiKey)
+				if err != nil {
+					read.Error = err.Error()
+				} else if nonce != d.Nonce {
+					read.Error = "escrow nonce changed during inference read"
+				}
+			}
+			reads[d.ID] = read
 		}
 	}
 	end.LastLiveInferences = listsNotServed(r.liveInferences, end.Inferences)
@@ -178,6 +201,24 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 			end.LeasesError = err.Error()
 		}
 	}
+	if penaltySelected {
+		end.Attribution = r.collectAttribution(ctx)
+		end.Attribution.StateError = stateError
+		if metricError != "" {
+			end.Attribution.MetricsError = strings.TrimSpace(end.Attribution.MetricsError + " " + metricError)
+		}
+		if len(r.dapiHosts.errs) > 0 {
+			end.Attribution.BindingError = strings.TrimSpace(end.Attribution.BindingError + " " + strings.Join(r.dapiHosts.errs, "; "))
+		}
+		end.Attribution.InferenceReads = reads
+		r.collectAttributionFinality(ctx, &end)
+		// Freeze the artifact prefix only after the final attribution observations.
+		if size, err := completeLinesSize(filepath.Join(r.opts.OutputDir, "metrics.jsonl")); err != nil {
+			end.Attribution.MetricsError = err.Error()
+		} else {
+			end.MetricsBytes = size
+		}
+	}
 	if count, err := countLogLines(logPath, "did not compress"); err == nil {
 		end.DidNotCompress = count
 	}
@@ -189,6 +230,151 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 		end.PayloadFiles[host] = samplePayloadFiles(ctx, r.opts.TestenvDir, r.project, r.compose, host, r.cfg.Versiond.VersionName, dest)
 	}
 	return end
+}
+
+// collectAttributionFinality reads signed resident state after the journal cutoff and verifies sealed records against committed settlements.
+func (r *invariantRun) collectAttributionFinality(ctx context.Context, end *invariantEndState) {
+	evidence := end.Attribution
+	if evidence.InferenceReads == nil {
+		evidence.InferenceReads = map[string]attributionInferenceRead{}
+	}
+	evidence.SealedInferences = map[string]map[string]DebugInference{}
+	evidence.CurrentInferences = map[string]map[string]DebugInference{}
+	for _, escrow := range end.Devshards {
+		if !escrow.Resident {
+			continue
+		}
+		inferences, read := r.readCurrentPenaltyState(ctx, escrow.ID)
+		if read.Error == "" {
+			evidence.CurrentInferences[escrow.ID] = inferences
+		}
+		evidence.InferenceReads[escrow.ID] = read
+	}
+	settlements := map[uint64][]ledgerface.TxView{}
+	for _, tx := range end.SettleTxs {
+		if tx.Settle != nil {
+			settlements[tx.Settle.EscrowID] = append(settlements[tx.Settle.EscrowID], tx)
+		}
+	}
+	var retained int
+	for _, escrow := range end.Escrows {
+		if !escrow.Settled {
+			continue
+		}
+		id := strconv.FormatUint(escrow.ID, 10)
+		read := attributionInferenceRead{At: time.Now().UTC()}
+		transactions := settlements[escrow.ID]
+		if len(transactions) != 1 || transactions[0].Error != "" {
+			read.Error = "settled escrow has no unique committed settlement record"
+			evidence.InferenceReads[id] = read
+			continue
+		}
+		base := scopedGatewayURL(r.gatewayURL, id)
+		inferences, err := readSealedInferenceList(id, *transactions[0].Settle, func(path string, out any) error {
+			return getJSON(ctx, base+path, r.apiKey, out, attributionResponseLimit)
+		})
+		if err == nil {
+			read.Source = "gateway_diagnostics"
+		} else if !evidence.DroppedEscrows[id].IsZero() {
+			// The production inspection path cannot resolve a dropped registry
+			// row. Its retained storage is the same source the route would use.
+			original := err
+			inferences, err = r.readDroppedInferenceList(ctx, id, *transactions[0].Settle)
+			if err == nil {
+				read.Source = "gateway_retained_storage"
+			} else {
+				err = fmt.Errorf("%v; retained session: %w", original, err)
+			}
+		}
+		if err == nil && len(inferences) > attributionRecordLimit-retained {
+			err = fmt.Errorf("sealed inference evidence exceeds the %d record limit", attributionRecordLimit)
+		}
+		if err != nil {
+			read.Error = err.Error()
+		} else {
+			retained += len(inferences)
+			read.Nonce, read.Sealed = transactions[0].Settle.Nonce, true
+			evidence.SealedInferences[id] = inferences
+		}
+		evidence.InferenceReads[id] = read
+	}
+}
+
+const (
+	attributionFinalizePath   = "/v1/finalize"
+	attributionStatePath      = "/v1/debug/state"
+	attributionInferencesPath = "/v1/debug/inferences"
+	attributionSettledPhase   = "settlement"
+)
+
+func readSealedInferenceList(id string, committed ledgerface.SettleTxView, read func(string, any) error) (map[string]DebugInference, error) {
+	var final struct {
+		settlement.File
+		Phase         string `json:"phase"`
+		FinalizeNonce uint64 `json:"finalize_nonce"`
+	}
+	if err := read(attributionFinalizePath, &final); err != nil {
+		return nil, err
+	}
+	if err := matchCommittedSettlement(final.File, committed); err != nil {
+		return nil, err
+	}
+	if final.Phase != attributionSettledPhase || final.FinalizeNonce == 0 {
+		return nil, fmt.Errorf("finalize endpoint did not return finalized state")
+	}
+	var state struct {
+		EscrowID         string `json:"escrow_id"`
+		Phase            string `json:"phase"`
+		Nonce            uint64 `json:"nonce"`
+		LiveInferences   int    `json:"live_inferences"`
+		SealedInferences int    `json:"sealed_inferences"`
+		Pending          int    `json:"pending"`
+	}
+	if err := read(attributionStatePath, &state); err != nil {
+		return nil, err
+	}
+	var list struct {
+		EscrowID   string          `json:"escrow_id"`
+		Inferences json.RawMessage `json:"inferences"`
+	}
+	if err := read(attributionInferencesPath, &list); err != nil {
+		return nil, err
+	}
+	inferences, err := decodeInferenceRecords(list.Inferences)
+	if err != nil {
+		return nil, err
+	}
+	if state.EscrowID != id || list.EscrowID != id || state.Phase != attributionSettledPhase || state.Nonce != final.Nonce || state.Pending != 0 || state.LiveInferences != 0 || len(inferences) != state.SealedInferences {
+		return nil, fmt.Errorf("sealed inference list does not match finalized state")
+	}
+	return inferences, nil
+}
+
+// matchCommittedSettlement compares the read-only local settlement file with the chain's committed transaction.
+func matchCommittedSettlement(file settlement.File, committed ledgerface.SettleTxView) error {
+	root, rootErr := base64.StdEncoding.DecodeString(file.StateRoot)
+	rest, restErr := base64.StdEncoding.DecodeString(file.RestHash)
+	if rootErr != nil || restErr != nil || len(root) != 32 || len(rest) != 32 || file.EscrowID != strconv.FormatUint(committed.EscrowID, 10) || file.Nonce != committed.Nonce || file.Version != committed.StateRootAndProtocolVersion || file.Fees != committed.Fees || hex.EncodeToString(root) != committed.StateRoot || hex.EncodeToString(rest) != committed.RestHash {
+		return fmt.Errorf("local finalization does not match the committed settlement")
+	}
+	if len(file.HostStats) != len(committed.HostStats) || len(file.HostStats) == 0 {
+		return fmt.Errorf("local and committed settlement slot counts differ")
+	}
+	localSlots := map[uint32]settlement.FileHostStat{}
+	for _, row := range file.HostStats {
+		if _, exists := localSlots[row.SlotID]; exists {
+			return fmt.Errorf("duplicate local settlement slot %d", row.SlotID)
+		}
+		localSlots[row.SlotID] = row
+	}
+	for _, row := range committed.HostStats {
+		local, exists := localSlots[row.SlotID]
+		if !exists || local.Missed != row.Missed || local.Invalid != row.Invalid || local.Cost != row.Cost || local.RequiredValidations != row.RequiredValidations || local.CompletedValidations != row.CompletedValidations {
+			return fmt.Errorf("local and committed settlement slot %d differ", row.SlotID)
+		}
+		delete(localSlots, row.SlotID)
+	}
+	return nil
 }
 
 // settlementDisabledModels mirrors the gateway rule: a per-model override
