@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"testing"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
@@ -334,9 +335,9 @@ func TestModelRollingWindows_PerBlockUpdateDoesNotIterate(t *testing.T) {
 	require.NoError(t, k.UpdateModelRollingWindowsForActiveModels(goCtx, models, nil, 60))
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
-	require.NoError(t, k.UpdateModelRollingWindowsForActiveModels(goCtx, models, nil, 60))
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Start(ctx, &trace)
+	require.NoError(t, k.UpdateModelRollingWindowsForActiveModels(ctx, models, nil, 60))
+	ctx = storetrace.Stop(ctx)
 
 	for _, line := range bytes.Split(trace.Bytes(), []byte("\n")) {
 		var op struct {
@@ -825,9 +826,9 @@ func TestUpdateDynamicPricing_SkipsUnchangedPriceWrite(t *testing.T) {
 	require.NoError(t, k.SetModelCurrentPrice(goCtx, "model-floor", 1))
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
-	require.NoError(t, k.UpdateDynamicPricing(goCtx))
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Start(ctx, &trace)
+	require.NoError(t, k.UpdateDynamicPricing(ctx))
+	ctx = storetrace.Stop(ctx)
 
 	written := map[string]int{}
 	for _, line := range bytes.Split(trace.Bytes(), []byte("\n")) {
@@ -900,14 +901,14 @@ func TestModelRollingWindows_SkipsUnchangedWrite(t *testing.T) {
 	}
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	require.NoError(t, k.UpdateModelRollingWindowsForActiveModels(
-		goCtx,
+		ctx,
 		models,
 		map[string]uint64{"model-busy": 100},
 		60,
 	))
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 
 	written := map[string]int{}
 	for _, line := range bytes.Split(trace.Bytes(), []byte("\n")) {

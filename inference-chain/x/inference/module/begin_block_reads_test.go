@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -23,9 +24,9 @@ func TestBeginBlockReadsEachKeyOnce(t *testing.T) {
 		blockCtx := ctx.WithBlockHeight(1100)
 
 		var trace bytes.Buffer
-		blockCtx.MultiStore().SetTracer(&trace)
+		blockCtx = storetrace.Start(blockCtx, &trace)
 		require.NoError(t, NewAppModule(nil, k, nil, nil, nil, nil).BeginBlock(blockCtx))
-		blockCtx.MultiStore().SetTracer(nil)
+		blockCtx = storetrace.Stop(blockCtx)
 
 		reads := func(key []byte) int {
 			enc := base64.StdEncoding.EncodeToString(key)

@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
 	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/bls/types"
 )
 
@@ -25,14 +25,8 @@ type kvOp struct {
 // tracedOps runs f with the bls store traced and returns the operations.
 func tracedOps(t *testing.T, ctx sdk.Context, f func(sdk.Context)) []kvOp {
 	t.Helper()
-	ms, ok := ctx.MultiStore().(interface {
-		SetTracer(io.Writer) storetypes.MultiStore
-	})
-	require.True(t, ok)
 	var buf bytes.Buffer
-	ms.SetTracer(&buf)
-	defer ms.SetTracer(nil)
-	f(ctx)
+	f(storetrace.Start(ctx, &buf))
 
 	var ops []kvOp
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {

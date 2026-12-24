@@ -11,22 +11,23 @@ import (
 	"math/big"
 	"strings"
 
-	ibcante "github.com/cosmos/ibc-go/v8/modules/core/ante"
-	"github.com/cosmos/ibc-go/v8/modules/core/keeper"
+	ibcante "github.com/cosmos/ibc-go/v11/modules/core/ante"
+	"github.com/cosmos/ibc-go/v11/modules/core/keeper"
 
+	"cosmossdk.io/collections"
 	corestoretypes "cosmossdk.io/core/store"
-	storetypes "cosmossdk.io/store/types"
-	circuitante "cosmossdk.io/x/circuit/ante"
-	circuitkeeper "cosmossdk.io/x/circuit/keeper"
-	"cosmossdk.io/x/feegrant"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/codec"
+	circuitante "github.com/cosmos/cosmos-sdk/contrib/x/circuit/ante"
+	circuitkeeper "github.com/cosmos/cosmos-sdk/contrib/x/circuit/keeper"
 	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/feegrant"
+	feegrantkeeper "github.com/cosmos/cosmos-sdk/x/feegrant/keeper"
 
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
@@ -40,16 +41,16 @@ import (
 type HandlerOptions struct {
 	ante.HandlerOptions
 
-	IBCKeeper            *keeper.Keeper
-	NodeConfig           *wasmtypes.NodeConfig
-	WasmKeeper           *wasmkeeper.Keeper
-	TXCounterStoreKey    storetypes.StoreKey
-	FeegrantStoreService corestoretypes.KVStoreService
-	CircuitKeeper        *circuitkeeper.Keeper
-	InferenceKeeper      *inferencemodulekeeper.Keeper
-	BlsKeeper            BlsDealerAttemptKeeper
-	Codec                codec.Codec
-	AuthzKeeper          AuthzAuthorizationKeeper
+	IBCKeeper         *keeper.Keeper
+	NodeConfig        *wasmtypes.NodeConfig
+	WasmKeeper        *wasmkeeper.Keeper
+	TXCounterStoreKey storetypes.StoreKey
+	AuthStoreService  corestoretypes.KVStoreService
+	CircuitKeeper     *circuitkeeper.Keeper
+	InferenceKeeper   *inferencemodulekeeper.Keeper
+	BlsKeeper         BlsDealerAttemptKeeper
+	Codec             codec.Codec
+	AuthzKeeper       AuthzAuthorizationKeeper
 }
 
 // Gas is still charged against the tx's gas limit; this only bypasses fee checks.
@@ -327,6 +328,12 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 	if options.TXCounterStoreKey == nil {
 		return nil, errors.New("tx counter store key is required for ante builder")
 	}
+	if options.AuthStoreService == nil {
+		return nil, errors.New("auth store service is required for ante builder")
+	}
+	if options.InferenceKeeper == nil {
+		return nil, errors.New("inference keeper is required for ante builder")
+	}
 	if options.CircuitKeeper == nil {
 		return nil, errors.New("circuit keeper is required for ante builder")
 	}
@@ -337,13 +344,15 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		wasmkeeper.NewLimitSimulationGasDecorator(options.NodeConfig.SimulationGasLimit), // after setup context to enforce limits early
 		// The fee checker does not run in Simulate; this applies a capped fee group's max_gas there.
 		SimulationGroupGasDecorator{InferenceKeeper: options.InferenceKeeper},
-		// After the decorator above: its off-meter params read must not fill the cache.
-		TxParamsCacheDecorator{},                       // inference params, auth params and signer accounts read once per tx
 		NewCountTXDecorator(options.TXCounterStoreKey), // wasm env.transaction.index from a transient counter
 		wasmkeeper.NewGasRegisterDecorator(options.WasmKeeper.GetGasRegister()),
 		circuitante.NewCircuitBreakerDecorator(options.CircuitKeeper),
 		ante.NewExtensionOptionsDecorator(options.ExtensionOptionChecker),
 		ante.NewValidateBasicDecorator(),
+		// Before every decorator that loads a signer, fee payer or fee granter account.
+		NewSignerAccountSizeDecorator(options.AuthStoreService, options.AccountKeeper, options.InferenceKeeper),
+		// After the decorators above: their off-meter params reads must not fill the cache.
+		TxParamsCacheDecorator{}, // inference params, auth params and signer accounts read once per tx
 		MaxTxFeeDecorator{},
 		ante.NewTxTimeoutHeightDecorator(),
 		ante.NewValidateMemoDecorator(ak),
@@ -356,6 +365,7 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		},
 		NetworkDutyFeeBypassDecorator{
 			InferenceKeeper: options.InferenceKeeper,
+			Codec:           options.Codec,
 			// Cap for fee-exempt duty transactions. Sized at 3x the DAPI's
 			// BatchGasLimit (1B, see decentralized-api/cosmosclient/tx_manager/
 			// tx_manager.go:58) to accommodate the largest legitimate batched
@@ -370,7 +380,7 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 			// before discretionary swap traffic.
 			Priority: 10_000_000,
 		},
-		ante.NewDeductFeeDecorator(ak, options.BankKeeper, wrapFeegrantKeeper(options.FeegrantKeeper, options.FeegrantStoreService, options.Codec), GonkaFeeChecker(options.InferenceKeeper)),
+		ante.NewDeductFeeDecorator(ak, options.BankKeeper, wrapFeegrantKeeper(options.FeegrantKeeper, options.Codec), GonkaFeeChecker(options.InferenceKeeper, options.Codec)),
 		FeeGroupRepeatedLenDecorator{InferenceKeeper: options.InferenceKeeper},
 		// Cheap mempool filters before signature verification (avoid crypto work on
 		// obviously invalid PoC txs). CheckTx ante failures discard
@@ -470,30 +480,26 @@ func (k txAuthKeeper) SetAccount(ctx context.Context, acc sdk.AccountI) {
 // txFeegrantKeeper is Keeper.UseGrantedFees with one grant read instead of two (UpdateAllowance re-reads)
 // and no write when Accept leaves the grant unchanged (zero-fee duty txs).
 type txFeegrantKeeper struct {
-	ante.FeegrantKeeper
-	store corestoretypes.KVStoreService
-	cdc   codec.BinaryCodec
+	feegrantkeeper.Keeper
+	cdc codec.BinaryCodec
 }
 
-func wrapFeegrantKeeper(k ante.FeegrantKeeper, store corestoretypes.KVStoreService, cdc codec.BinaryCodec) ante.FeegrantKeeper {
-	if k == nil || store == nil || cdc == nil {
+func wrapFeegrantKeeper(k ante.FeegrantKeeper, cdc codec.BinaryCodec) ante.FeegrantKeeper {
+	sdkKeeper, ok := k.(feegrantkeeper.Keeper)
+	if !ok || cdc == nil {
 		return k
 	}
-	return txFeegrantKeeper{FeegrantKeeper: k, store: store, cdc: cdc}
+	return txFeegrantKeeper{Keeper: sdkKeeper, cdc: cdc}
 }
 
 func (k txFeegrantKeeper) UseGrantedFees(ctx context.Context, granter, grantee sdk.AccAddress, fee sdk.Coins, msgs []sdk.Msg) error {
-	store := k.store.OpenKVStore(ctx)
-	key := feegrant.FeeAllowanceKey(granter, grantee)
-	bz, err := store.Get(key)
+	key := collections.Join(grantee, granter)
+	grant, err := k.FeeAllowance.Get(ctx, key)
 	if err != nil {
 		return err
 	}
-	if len(bz) == 0 {
-		return sdkerrors.ErrNotFound.Wrap("fee-grant not found")
-	}
-	var grant feegrant.Grant
-	if err := k.cdc.Unmarshal(bz, &grant); err != nil {
+	before, err := k.cdc.Marshal(&grant)
+	if err != nil {
 		return err
 	}
 	allowance, err := grant.GetGrant()
@@ -503,7 +509,7 @@ func (k txFeegrantKeeper) UseGrantedFees(ctx context.Context, granter, grantee s
 	remove, err := allowance.Accept(ctx, fee, msgs)
 	if remove {
 		// revocation (grant and expiry-queue entry) stays with the SDK keeper
-		return k.FeegrantKeeper.UseGrantedFees(ctx, granter, grantee, fee, msgs)
+		return k.Keeper.UseGrantedFees(ctx, granter, grantee, fee, msgs)
 	}
 	if err != nil {
 		return err
@@ -513,7 +519,7 @@ func (k txFeegrantKeeper) UseGrantedFees(ctx context.Context, granter, grantee s
 	if err != nil {
 		return err
 	}
-	out, err := k.cdc.Marshal(&updated)
+	after, err := k.cdc.Marshal(&updated)
 	if err != nil {
 		return err
 	}
@@ -523,8 +529,8 @@ func (k txFeegrantKeeper) UseGrantedFees(ctx context.Context, granter, grantee s
 		sdk.NewAttribute(feegrant.AttributeKeyGranter, granter.String()),
 		sdk.NewAttribute(feegrant.AttributeKeyGrantee, grantee.String()),
 	))
-	if !bytes.Equal(out, bz) {
-		if err := store.Set(key, out); err != nil {
+	if !bytes.Equal(before, after) {
+		if err := k.FeeAllowance.Set(ctx, key, updated); err != nil {
 			return err
 		}
 	}
@@ -548,16 +554,16 @@ func (app *App) setAnteHandler(txConfig client.TxConfig, nodeConfig wasmtypes.No
 					ante.WithUnorderedTxGasCost(0),
 				},
 			},
-			IBCKeeper:            app.IBCKeeper,
-			NodeConfig:           &nodeConfig,
-			WasmKeeper:           &app.WasmKeeper,
-			InferenceKeeper:      &app.InferenceKeeper,
-			BlsKeeper:            &app.BlsKeeper,
-			Codec:                app.appCodec,
-			AuthzKeeper:          &app.AuthzKeeper,
-			TXCounterStoreKey:    txCounterStoreKey,
-			FeegrantStoreService: runtime.NewKVStoreService(app.GetKey(feegrant.StoreKey)),
-			CircuitKeeper:        &app.CircuitBreakerKeeper,
+			IBCKeeper:         app.IBCKeeper,
+			NodeConfig:        &nodeConfig,
+			WasmKeeper:        &app.WasmKeeper,
+			InferenceKeeper:   &app.InferenceKeeper,
+			BlsKeeper:         &app.BlsKeeper,
+			Codec:             app.appCodec,
+			AuthzKeeper:       &app.AuthzKeeper,
+			TXCounterStoreKey: txCounterStoreKey,
+			AuthStoreService:  runtime.NewKVStoreService(app.GetKey(authtypes.StoreKey)),
+			CircuitKeeper:     &app.CircuitBreakerKeeper,
 		},
 	)
 	if err != nil {

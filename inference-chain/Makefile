@@ -166,12 +166,12 @@ build-docker:
 	$(eval GOOS=$(DOCKER_GOOS))
 	$(eval GOARCH=$(DOCKER_GOARCH))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/inferenced:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/inferenced:$(VERSION))
 	$(eval GENESIS_OVERRIDES_FILE=$(GENESIS_OVERRIDES_FILE))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
     	echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/inferenced:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 
@@ -180,13 +180,13 @@ clean-state:
 
 docker-push:
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/inferenced:$(VERSION)
+	@docker push ghcr.io/gonka-ai/inferenced:$(VERSION)
 
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		@echo "Setting latest tag..."; \
-		@docker tag ghcr.io/product-science/inferenced:$(VERSION) ghcr.io/product-science/inferenced:latest; \
+		@docker tag ghcr.io/gonka-ai/inferenced:$(VERSION) ghcr.io/gonka-ai/inferenced:latest; \
 		@echo "Pushing latest tag to GitHub Container Registry"; \
-		@docker push ghcr.io/product-science/inferenced:latest; \
+		@docker push ghcr.io/gonka-ai/inferenced:latest; \
 	fi
 
 build-for-upgrade:
@@ -235,7 +235,7 @@ build-windows-docker:
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-bullseye \
+		golang:1.25.9-bookworm \
 		bash -c '\
 			echo "Installing mingw-w64..." && \
 			apt-get update -qq && apt-get install -y -qq gcc-mingw-w64 && \
@@ -250,7 +250,7 @@ build-linux-docker:
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-alpine \
+		golang:1.25.9-alpine \
 		sh -c '\
 			echo "Installing dependencies..." && \
 			apk add --no-cache gcc musl-dev curl && \
@@ -267,7 +267,7 @@ build-linux-docker:
 	@docker run --rm --platform linux/arm64 \
 		-v "$(PWD)":/workspace \
 		-w /workspace \
-		golang:1.24-alpine \
+		golang:1.25.9-alpine \
 		sh -c '\
 			echo "Installing dependencies..." && \
 			apk add --no-cache gcc musl-dev curl && \

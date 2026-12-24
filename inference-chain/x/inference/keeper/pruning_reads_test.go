@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -19,9 +20,9 @@ func TestPruneWithParamsReadsStateOnce(t *testing.T) {
 	require.NoError(t, err)
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	require.NoError(t, k.PruneWithParams(ctx, params, 0))
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 
 	reads := func(key []byte) int {
 		enc := base64.StdEncoding.EncodeToString(key)

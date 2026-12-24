@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -81,9 +82,9 @@ func addEpochMembersRun(t *testing.T, n int) addEpochMembersResult {
 	prefix := fixture.keeper.EpochGroupDataMap.GetPrefix()
 	var trace bytes.Buffer
 	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	fixture.module.addEpochMembers(ctx, eg, participants)
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	res.gas = ctx.GasMeter().GasConsumed()
 
 	for _, line := range strings.Split(trace.String(), "\n") {

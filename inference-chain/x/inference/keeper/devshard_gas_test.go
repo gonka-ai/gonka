@@ -8,13 +8,14 @@ import (
 
 	"cosmossdk.io/collections"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	dcrdsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -250,10 +251,10 @@ func TestSettleDevshardEscrow_WaivesMissesOfChallengedHostOnly(t *testing.T) {
 		Return(nil).AnyTimes()
 	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	_, err = ms.SettleDevshardEscrow(ctx, msg)
 	require.NoError(t, err)
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	require.Equal(t, 0, pointReadsOfPrefix(t, trace.Bytes(), types.PoCChallengePrefix), "no challenge lookup per host")
 
 	h0, found := k.GetDevshardHostEpochStats(ctx, 5, sdk.MustAccAddressFromBech32(addrs[0]))

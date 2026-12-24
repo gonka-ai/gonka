@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	inference "github.com/productscience/inference/x/inference/module"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -62,9 +63,9 @@ func TestComputeNewWeightsReadsParticipantStateOncePerAddress(t *testing.T) {
 	}
 	var trace bytes.Buffer
 	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	am.ComputeNewWeights(ctx, types.Epoch{Index: 1, PocStartBlockHeight: 100})
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 
 	reads := map[string]int{}
 	for _, line := range strings.Split(trace.String(), "\n") {

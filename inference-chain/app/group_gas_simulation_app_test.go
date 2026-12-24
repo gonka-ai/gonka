@@ -7,10 +7,10 @@ import (
 	"time"
 
 	sdkmath "cosmossdk.io/math"
-	storetypes "cosmossdk.io/store/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	"github.com/CosmWasm/wasmd/x/wasm/keeper/testdata"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
@@ -191,7 +191,8 @@ func TestSimulationGroupGas_CallUnderTheLimitReturnsItsEstimate(t *testing.T) {
 }
 
 // Simulate and the block charge the same ante gas. TxParamsCacheDecorator must follow
-// SimulationGroupGasDecorator, or the latter's off-meter params read fills the cache.
+// SimulationGroupGasDecorator and SignerAccountSizeDecorator, or their off-meter params
+// reads fill the cache.
 func TestSimulationGroupGas_AppAnteChargesTheSameGasAsTheBlock(t *testing.T) {
 	f := setupGroupGasBlock(t, 2)
 	acc := f.testApp.AccountKeeper.GetAccount(f.committed(), f.addrs[0])
@@ -217,4 +218,21 @@ func TestSimulationGroupGas_AppAnteChargesTheSameGasAsTheBlock(t *testing.T) {
 	block := anteGas(false)
 	require.NotZero(t, block)
 	require.Equal(t, block, anteGas(true))
+
+	// SignerAccountSizeDecorator reads the params off the meter too: a tx still pays for one read.
+	paramsRead := func() storetypes.Gas {
+		ctx := f.committed().WithGasMeter(storetypes.NewInfiniteGasMeter())
+		_, err := f.testApp.InferenceKeeper.GetParams(ctx)
+		require.NoError(t, err)
+		return ctx.GasMeter().GasConsumed()
+	}
+	small := paramsRead()
+	for i := 0; i < 20; i++ {
+		params.DevshardEscrowParams.AllowedCreatorAddresses = append(params.DevshardEscrowParams.AllowedCreatorAddresses, f.addrs[1].String())
+	}
+	require.NoError(t, f.testApp.InferenceKeeper.SetParams(f.committed(), params))
+	f.commitBlock(t, nil)
+	grown := paramsRead() - small
+	require.NotZero(t, grown)
+	require.Equal(t, block+grown, anteGas(false))
 }

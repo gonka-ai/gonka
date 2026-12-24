@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"cosmossdk.io/collections"
+	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-
-	"cosmossdk.io/log"
 	"github.com/productscience/inference/testutil"
 	"go.uber.org/mock/gomock"
 
 	keeper2 "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	inference "github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -532,9 +532,9 @@ func TestSettleAccountsReadsParticipantsOnce(t *testing.T) {
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	_, err := k.SettleAccounts(ctx, 10, 0)
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	require.NoError(t, err)
 
 	snap := base64.StdEncoding.EncodeToString(types.DelegationRewardTransferSnapshotPrefix)

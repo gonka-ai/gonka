@@ -12,6 +12,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
@@ -693,7 +694,7 @@ func TestSubmitPoCChallengeValidations_ReadsEffectiveEpochIndexOnce(t *testing.T
 	voteCtx := ctx.WithBlockHeight(upcoming.StartOfPoCValidation() + 1)
 
 	var trace bytes.Buffer
-	voteCtx.MultiStore().SetTracer(&trace)
+	voteCtx = storetrace.Start(voteCtx, &trace)
 	_, err := keeper.NewMsgServerImpl(k).SubmitPoCChallengeValidations(voteCtx, &types.MsgSubmitPoCChallengeValidations{
 		Creator:                  testutil.Validator,
 		PocStageStartBlockHeight: 50,
@@ -739,7 +740,7 @@ func TestSubmitPoCChallengeValidations_ReadsConfirmationEventOnce(t *testing.T) 
 	voteCtx := ctx.WithBlockHeight(event.GetValidationStart(params.EpochParams))
 
 	var trace bytes.Buffer
-	voteCtx.MultiStore().SetTracer(&trace)
+	voteCtx = storetrace.Start(voteCtx, &trace)
 	_, err = keeper.NewMsgServerImpl(k).SubmitPoCChallengeValidations(voteCtx, &types.MsgSubmitPoCChallengeValidations{
 		Creator:                  testutil.Validator,
 		PocStageStartBlockHeight: 50,

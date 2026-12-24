@@ -4,13 +4,13 @@ import (
 	"testing"
 
 	"cosmossdk.io/math"
-	"cosmossdk.io/store/rootmulti"
-	storetypes "cosmossdk.io/store/types"
+	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
-	ibctransfertypes "github.com/cosmos/ibc-go/v8/modules/apps/transfer/types"
+	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	"github.com/stretchr/testify/require"
 
 	keepertest "github.com/productscience/inference/testutil/keeper"
@@ -318,7 +318,10 @@ func commitTransientStore(t *testing.T, ctx sdk.Context) {
 	require.True(t, ok, "the transient store must be mounted")
 	_, isTransient := key.(*storetypes.TransientStoreKey)
 	require.True(t, isTransient)
-	root.GetCommitStore(key).Commit()
+	// store/v2 no longer exports GetCommitStore; GetStoreByName returns the same commit store.
+	committer, ok := root.GetStoreByName(key.Name()).(storetypes.Committer)
+	require.True(t, ok, "the transient store must be a committer")
+	committer.Commit()
 }
 
 func paidWasmTx(gas uint64) testFeeTx {
@@ -348,7 +351,7 @@ func TestGonkaFeeChecker_SecondTxOfBlockRefusedAndBudgetClearsAtCommit(t *testin
 	params.FeeParams = cappedFeeParams(t)
 	require.NoError(t, k.SetParams(baseCtx, params))
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	tx := paidWasmTx(sixMillionGas)
 
 	// CheckTx admits both: the mempool applies the ceiling only.
@@ -401,7 +404,7 @@ func TestGonkaFeeChecker_ReservationIsWrittenBeforeTheFeeIsChecked(t *testing.T)
 	params.FeeParams = cappedFeeParams(t)
 	require.NoError(t, k.SetParams(baseCtx, params))
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	underpaid := testFeeTx{msgs: wasmMsgs(), gas: sixMillionGas, fee: sdk.NewCoins()}
 
 	// In an ante branch that is dropped: nothing reaches the block counter.

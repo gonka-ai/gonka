@@ -15,6 +15,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -71,9 +72,9 @@ func TestClaimRewards_PaidClaimDoesNotRewriteSettleRecord(t *testing.T) {
 	_, ms, ctx := setupClaim(t, nil)
 	var trace bytes.Buffer
 	ctx = ctx.WithBlockHeight(100)
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	resp, err := ms.ClaimRewards(ctx, &types.MsgClaimRewards{Creator: testutil.Creator, EpochIndex: 100, Seed: 1})
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "Rewards claimed successfully", resp.Result)
 

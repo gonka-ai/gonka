@@ -14,7 +14,6 @@ import (
 	reflect "reflect"
 
 	math "cosmossdk.io/math"
-	types "cosmossdk.io/x/upgrade/types"
 	types0 "github.com/CosmWasm/wasmd/x/wasm/types"
 	types1 "github.com/cosmos/cosmos-sdk/types"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
@@ -22,6 +21,7 @@ import (
 	group "github.com/cosmos/cosmos-sdk/x/group"
 	keeper "github.com/cosmos/cosmos-sdk/x/staking/keeper"
 	types3 "github.com/cosmos/cosmos-sdk/x/staking/types"
+	types "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	types4 "github.com/productscience/inference/x/bls/types"
 	types5 "github.com/productscience/inference/x/inference/types"
 	types6 "github.com/productscience/inference/x/streamvesting/types"
@@ -156,6 +156,20 @@ func NewMockBankKeeper(ctrl *gomock.Controller) *MockBankKeeper {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockBankKeeper) EXPECT() *MockBankKeeperMockRecorder {
 	return m.recorder
+}
+
+// BlockedAddr mocks base method.
+func (m *MockBankKeeper) BlockedAddr(addr types1.AccAddress) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockedAddr", addr)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// BlockedAddr indicates an expected call of BlockedAddr.
+func (mr *MockBankKeeperMockRecorder) BlockedAddr(addr any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockedAddr", reflect.TypeOf((*MockBankKeeper)(nil).BlockedAddr), addr)
 }
 
 // GetAllBalances mocks base method.
@@ -1329,6 +1343,20 @@ func (m *MockBlsKeeper) EXPECT() *MockBlsKeeperMockRecorder {
 	return m.recorder
 }
 
+// CancelThresholdSignature mocks base method.
+func (m *MockBlsKeeper) CancelThresholdSignature(ctx types1.Context, requestID []byte) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelThresholdSignature", ctx, requestID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelThresholdSignature indicates an expected call of CancelThresholdSignature.
+func (mr *MockBlsKeeperMockRecorder) CancelThresholdSignature(ctx, requestID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelThresholdSignature", reflect.TypeOf((*MockBlsKeeper)(nil).CancelThresholdSignature), ctx, requestID)
+}
+
 // GetActiveEpochID mocks base method.
 func (m *MockBlsKeeper) GetActiveEpochID(ctx types1.Context) (uint64, bool) {
 	m.ctrl.T.Helper()
@@ -1431,20 +1459,6 @@ func (m *MockBlsKeeper) ListActiveSigningRequests(ctx types1.Context, currentEpo
 func (mr *MockBlsKeeperMockRecorder) ListActiveSigningRequests(ctx, currentEpochID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListActiveSigningRequests", reflect.TypeOf((*MockBlsKeeper)(nil).ListActiveSigningRequests), ctx, currentEpochID)
-}
-
-// CancelThresholdSignature mocks base method.
-func (m *MockBlsKeeper) CancelThresholdSignature(ctx types1.Context, requestID []byte) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CancelThresholdSignature", ctx, requestID)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// CancelThresholdSignature indicates an expected call of CancelThresholdSignature.
-func (mr *MockBlsKeeperMockRecorder) CancelThresholdSignature(ctx, requestID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelThresholdSignature", reflect.TypeOf((*MockBlsKeeper)(nil).CancelThresholdSignature), ctx, requestID)
 }
 
 // RequestThresholdSignature mocks base method.

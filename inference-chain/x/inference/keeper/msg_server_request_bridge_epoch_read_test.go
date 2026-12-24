@@ -13,6 +13,7 @@ import (
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/testutil/storetrace"
 	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	blstypes "github.com/productscience/inference/x/bls/types"
 	"github.com/productscience/inference/x/inference/keeper"
@@ -63,7 +64,7 @@ func TestRequestBridgeMint_DoesNotReadRootGroupData(t *testing.T) {
 	k.SetBridgeContractAddress(ctx, types.BridgeContractAddress{ChainId: "ethereum", Address: bridge})
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	gasBefore := ctx.GasMeter().GasConsumed()
 	resp, err := ms.RequestBridgeMint(ctx, &types.MsgRequestBridgeMint{
 		Creator:                  testutil.Creator,
@@ -73,7 +74,7 @@ func TestRequestBridgeMint_DoesNotReadRootGroupData(t *testing.T) {
 		DestinationBridgeAddress: bridge,
 	})
 	t.Logf("gas %d", ctx.GasMeter().GasConsumed()-gasBefore)
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	require.NoError(t, err)
 	require.Equal(t, bridgeTestEpoch, resp.EpochIndex)
 	require.Equal(t, 0, strings.Count(trace.String(), readOp))
@@ -98,7 +99,7 @@ func TestRequestBridgeWithdrawal_DoesNotReadRootGroupData(t *testing.T) {
 	k.SetBridgeContractAddress(ctx, types.BridgeContractAddress{ChainId: "ethereum", Address: bridge})
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
+	ctx = storetrace.Start(ctx, &trace)
 	gasBefore := ctx.GasMeter().GasConsumed()
 	resp, err := ms.RequestBridgeWithdrawal(ctx, &types.MsgRequestBridgeWithdrawal{
 		Creator:                  creator,
@@ -108,7 +109,7 @@ func TestRequestBridgeWithdrawal_DoesNotReadRootGroupData(t *testing.T) {
 		DestinationBridgeAddress: bridge,
 	})
 	t.Logf("gas %d", ctx.GasMeter().GasConsumed()-gasBefore)
-	ctx.MultiStore().SetTracer(nil)
+	ctx = storetrace.Stop(ctx)
 	require.NoError(t, err)
 	require.Equal(t, bridgeTestEpoch, resp.EpochIndex)
 	require.Equal(t, 0, strings.Count(trace.String(), readOp))

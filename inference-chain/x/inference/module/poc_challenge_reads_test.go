@@ -7,10 +7,9 @@ import (
 	"testing"
 
 	"cosmossdk.io/collections"
-	"cosmossdk.io/store/tracekv"
-	storetypes "cosmossdk.io/store/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +19,7 @@ func TestDecideCurrentChallengeSegmentReadsTargetOnce(t *testing.T) {
 		{id: "m1", weight: 100, count: 80, accept: true},
 	})
 	var trace bytes.Buffer
-	traced := ctx.WithMultiStore(tracedMultiStore{ctx.MultiStore(), &trace})
+	traced := storetrace.Start(ctx, &trace)
 	require.NoError(t, am.decideCurrentChallengeSegments(traced, 2, 500, 180, false))
 
 	p, ok := k.GetParticipant(ctx, testutil.Executor)
@@ -38,34 +37,4 @@ func TestDecideCurrentChallengeSegmentReadsTargetOnce(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, reads)
-}
-
-// tracedMultiStore traces every KVStore access, including reads a cache layer
-// below would answer and those made through a CacheContext.
-type tracedMultiStore struct {
-	storetypes.MultiStore
-	w *bytes.Buffer
-}
-
-func (m tracedMultiStore) GetKVStore(key storetypes.StoreKey) storetypes.KVStore {
-	return tracekv.NewStore(m.MultiStore.GetKVStore(key), m.w, nil)
-}
-
-func (m tracedMultiStore) CacheMultiStore() storetypes.CacheMultiStore {
-	return tracedCacheMultiStore{m.MultiStore.CacheMultiStore(), m.w}
-}
-
-type innerCacheMultiStore = storetypes.CacheMultiStore
-
-type tracedCacheMultiStore struct {
-	innerCacheMultiStore
-	w *bytes.Buffer
-}
-
-func (m tracedCacheMultiStore) GetKVStore(key storetypes.StoreKey) storetypes.KVStore {
-	return tracekv.NewStore(m.innerCacheMultiStore.GetKVStore(key), m.w, nil)
-}
-
-func (m tracedCacheMultiStore) CacheMultiStore() storetypes.CacheMultiStore {
-	return tracedCacheMultiStore{m.innerCacheMultiStore.CacheMultiStore(), m.w}
 }
