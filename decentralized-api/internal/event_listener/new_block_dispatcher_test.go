@@ -1,16 +1,20 @@
 package event_listener
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
 	"decentralized-api/internal/event_listener/chainevents"
 	"decentralized-api/poc"
 
+	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestOnNewBlockDispatcher_ShouldTriggerReconciliation(t *testing.T) {
@@ -168,4 +172,92 @@ func TestParseNewBlockInfo(t *testing.T) {
 	assert.Equal(t, "ABCDEF123456", blockInfo.Hash)
 	assert.Equal(t, "gonka-test", blockInfo.ChainID)
 	assert.Equal(t, time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), blockInfo.Time.UTC())
+}
+
+type hangQueryClient struct {
+	hangEpoch  bool
+	hangParams bool
+}
+
+func (c hangQueryClient) EpochInfo(ctx context.Context, _ *types.QueryEpochInfoRequest, _ ...grpc.CallOption) (*types.QueryEpochInfoResponse, error) {
+	if c.hangEpoch {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &types.QueryEpochInfoResponse{
+		Params:      types.Params{EpochParams: &types.EpochParams{}},
+		LatestEpoch: types.Epoch{Index: 1, PocStartBlockHeight: 1},
+		BlockHeight: 10,
+	}, nil
+}
+
+func (c hangQueryClient) Params(ctx context.Context, _ *types.QueryParamsRequest, _ ...grpc.CallOption) (*types.QueryParamsResponse, error) {
+	if c.hangParams {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return &types.QueryParamsResponse{Params: types.Params{}}, nil
+}
+
+func (c hangQueryClient) DevshardApprovedVersions(context.Context, *types.QueryDevshardApprovedVersionsRequest, ...grpc.CallOption) (*types.QueryDevshardApprovedVersionsResponse, error) {
+	return &types.QueryDevshardApprovedVersionsResponse{}, nil
+}
+
+func (c hangQueryClient) ListRandomSeeds(context.Context, *types.QueryRandomSeedsRequest, ...grpc.CallOption) (*types.QueryRandomSeedsResponse, error) {
+	return &types.QueryRandomSeedsResponse{}, nil
+}
+
+func (c hangQueryClient) OpenPoCChallenges(context.Context, *types.QueryOpenPoCChallengesRequest, ...grpc.CallOption) (*types.QueryOpenPoCChallengesResponse, error) {
+	return &types.QueryOpenPoCChallengesResponse{}, nil
+}
+
+func TestOnNewBlockDispatcher_HungEpochInfoReturnsWithinDeadline(t *testing.T) {
+	orig := hostEventRPCDeadline
+	hostEventRPCDeadline = 80 * time.Millisecond
+	t.Cleanup(func() { hostEventRPCDeadline = orig })
+
+	d := &OnNewBlockDispatcher{
+		queryClient: hangQueryClient{hangEpoch: true},
+		getStatusFunc: func() (*coretypes.ResultStatus, error) {
+			return &coretypes.ResultStatus{SyncInfo: coretypes.SyncInfo{CatchingUp: false}}, nil
+		},
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- d.ProcessNewBlock(context.Background(), chainphase.BlockInfo{Height: 10, Hash: "abc"})
+	}()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("ProcessNewBlock hung on EpochInfo")
+	}
+}
+
+func TestOnNewBlockDispatcher_HungParamsReturnsWithinDeadline(t *testing.T) {
+	orig := hostEventRPCDeadline
+	hostEventRPCDeadline = 80 * time.Millisecond
+	t.Cleanup(func() { hostEventRPCDeadline = orig })
+
+	d := &OnNewBlockDispatcher{
+		queryClient:   hangQueryClient{hangParams: true},
+		phaseTracker:  &chainphase.ChainPhaseTracker{},
+		configManager: &apiconfig.ConfigManager{},
+		getStatusFunc: func() (*coretypes.ResultStatus, error) {
+			return &coretypes.ResultStatus{SyncInfo: coretypes.SyncInfo{CatchingUp: true}}, nil
+		},
+		setHeightFunc: func(int64) error { return nil },
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- d.ProcessNewBlock(context.Background(), chainphase.BlockInfo{Height: 10, Hash: "abc"})
+	}()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("ProcessNewBlock hung on Params")
+	}
 }

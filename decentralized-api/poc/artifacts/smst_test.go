@@ -405,7 +405,10 @@ func TestSMSTVerifyProof(t *testing.T) {
 	}
 	store.Flush()
 
-	count, rootHash := store.GetFlushedRoot()
+	count, rootHash, _, err := store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot: %v", err)
+	}
 
 	for i := uint32(0); i < count; i++ {
 		nonce, vector, proof, err := store.GetArtifactAndProof(i, count)
@@ -741,7 +744,7 @@ func TestSMSTStoreRootsSurviveReopen(t *testing.T) {
 	}
 }
 
-func TestSMSTStoreGetFlushedRoot(t *testing.T) {
+func TestSMSTStoreGetFlushedSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	store, err := OpenSMST(dir)
 	if err != nil {
@@ -749,7 +752,10 @@ func TestSMSTStoreGetFlushedRoot(t *testing.T) {
 	}
 	defer store.Close()
 
-	count, root := store.GetFlushedRoot()
+	count, root, _, err := store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot empty: %v", err)
+	}
 	if count != 0 {
 		t.Errorf("expected count 0, got %d", count)
 	}
@@ -761,13 +767,19 @@ func TestSMSTStoreGetFlushedRoot(t *testing.T) {
 		store.Add(i, []byte{byte(i)})
 	}
 
-	count, root = store.GetFlushedRoot()
+	count, root, _, err = store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot before flush: %v", err)
+	}
 	if count != 0 {
 		t.Errorf("expected flushed count 0 before flush, got %d", count)
 	}
 
 	store.Flush()
-	count, root = store.GetFlushedRoot()
+	count, root, _, err = store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot after flush: %v", err)
+	}
 	if count != 5 {
 		t.Errorf("expected flushed count 5 after flush, got %d", count)
 	}
@@ -1110,8 +1122,8 @@ func TestSMSTStoreConcurrentReadsWhileWriting(t *testing.T) {
 					// Prove at the latest committed (flushed) count — the only
 					// count the protocol ever proves. A transient live count is
 					// not a committed root, so it is not a servable snapshot.
-					count, _ := store.GetFlushedRoot()
-					if count == 0 {
+					count, _, _, err := store.GetFlushedSnapshot()
+					if err != nil || count == 0 {
 						continue
 					}
 					idx := uint32(gid) % count
@@ -1549,7 +1561,10 @@ func TestSMSTMalformedProofRejection(t *testing.T) {
 	}
 	store.Flush()
 
-	count, rootHash := store.GetFlushedRoot()
+	count, rootHash, _, err := store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot: %v", err)
+	}
 	nonce, vector, _, _ := store.GetArtifactAndProof(2, count)
 	leafData := encodeLeaf(nonce, vector)
 
@@ -1602,7 +1617,10 @@ func TestSMSTIndexBindingVerification(t *testing.T) {
 		t.Fatalf("Flush failed: %v", err)
 	}
 
-	count, rootHash := store.GetFlushedRoot()
+	count, rootHash, _, err := store.GetFlushedSnapshot()
+	if err != nil {
+		t.Fatalf("GetFlushedSnapshot: %v", err)
+	}
 
 	// Test each artifact at its correct dense index
 	for expectedIndex := uint32(0); expectedIndex < count; expectedIndex++ {

@@ -351,7 +351,7 @@ func TestGonkaFeeChecker_SecondTxOfBlockRefusedAndBudgetClearsAtCommit(t *testin
 	params.FeeParams = cappedFeeParams(t)
 	require.NoError(t, k.SetParams(baseCtx, params))
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	tx := paidWasmTx(sixMillionGas)
 
 	// CheckTx admits both: the mempool applies the ceiling only.
@@ -404,7 +404,7 @@ func TestGonkaFeeChecker_ReservationIsWrittenBeforeTheFeeIsChecked(t *testing.T)
 	params.FeeParams = cappedFeeParams(t)
 	require.NoError(t, k.SetParams(baseCtx, params))
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	underpaid := testFeeTx{msgs: wasmMsgs(), gas: sixMillionGas, fee: sdk.NewCoins()}
 
 	// In an ante branch that is dropped: nothing reaches the block counter.

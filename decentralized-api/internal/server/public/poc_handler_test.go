@@ -12,10 +12,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"decentralized-api/cosmosclient"
 	"decentralized-api/internal/authzcache"
@@ -381,6 +386,130 @@ func TestGetPocArtifactsState_UsesModelScopedStore(t *testing.T) {
 	assert.NotEmpty(t, resp.RootHash)
 }
 
+func TestGetPocArtifactsState_ReportsTreeDepth25(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-prefill"), ""))
+	assert.NoError(t, modelStore.AddWithNode(1<<24, []byte("artifact-depth-25"), ""))
+	assert.NoError(t, modelStore.Flush())
+
+	_, _, depth, err := modelStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
+	assert.Equal(t, uint32(25), depth)
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+
+	err = server.getPocArtifactsState(e.NewContext(req, rec))
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var resp PocArtifactsStateResponse
+	assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, uint32(25), resp.TreeDepth)
+}
+
+func TestGetPocArtifactsState_MissingFlushedSnapshotReturns500(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-a"), ""))
+	assert.NoError(t, modelStore.Flush())
+
+	smstStore, ok := modelStore.(*artifacts.SMSTArtifactStore)
+	assert.True(t, ok)
+	deletePublishedFlushedRoot(t, smstStore)
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_RestartEmptyArtifactsDataReturns500(t *testing.T) {
+	dir := t.TempDir()
+	store := artifacts.NewManagedArtifactStore(dir, 3)
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-a"), ""))
+	assert.NoError(t, modelStore.Flush())
+	assert.NoError(t, store.Close())
+
+	dataPath := filepath.Join(dir, "100", url.PathEscape("org/model-a"), "artifacts.data")
+	assert.NoError(t, os.Truncate(dataPath, 0))
+
+	restarted := artifacts.NewManagedArtifactStore(dir, 3)
+	defer restarted.Close()
+
+	server := &Server{artifactStore: restarted}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_MissingModelDirectoryReturns404(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmissing-model", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func deletePublishedFlushedRoot(t *testing.T, store *artifacts.SMSTArtifactStore) {
+	t.Helper()
+	v := reflect.ValueOf(store).Elem()
+
+	publishedField := v.FieldByName("publishedCount")
+	if !publishedField.IsValid() {
+		t.Fatal("publishedCount field missing")
+	}
+	publishedCount := *(*uint32)(unsafe.Pointer(publishedField.UnsafeAddr()))
+	if publishedCount == 0 {
+		t.Fatal("publishedCount is 0; nothing to delete")
+	}
+
+	rootsField := v.FieldByName("flushedRoots")
+	if !rootsField.IsValid() {
+		t.Fatal("flushedRoots field missing")
+	}
+	roots := reflect.NewAt(rootsField.Type(), unsafe.Pointer(rootsField.UnsafeAddr())).Elem()
+	key := reflect.ValueOf(publishedCount)
+	if !roots.MapIndex(key).IsValid() {
+		t.Fatalf("flushedRoots[%d] missing before delete", publishedCount)
+	}
+	roots.SetMapIndex(key, reflect.Value{})
+	if roots.MapIndex(key).IsValid() {
+		t.Fatalf("flushedRoots[%d] still present after delete", publishedCount)
+	}
+}
+
 func TestPostPocProofs_UsesModelScopedStore(t *testing.T) {
 	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
 	defer store.Close()
@@ -391,13 +520,15 @@ func TestPostPocProofs_UsesModelScopedStore(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, modelAStore.AddWithNode(1, []byte{1, 2, 3, 4}, ""))
 	assert.NoError(t, modelAStore.Flush())
-	modelACount, modelARoot := modelAStore.GetFlushedRoot()
+	modelACount, modelARoot, _, err := modelAStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 
 	modelBStore, err := store.GetOrCreateStore(100, "model-b")
 	assert.NoError(t, err)
 	assert.NoError(t, modelBStore.AddWithNode(2, []byte{5, 6, 7, 8}, ""))
 	assert.NoError(t, modelBStore.Flush())
-	_, modelBRoot := modelBStore.GetFlushedRoot()
+	_, modelBRoot, _, err := modelBStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 	assert.False(t, bytes.Equal(modelARoot, modelBRoot))
 
 	privKey := secp256k1.GenPrivKey()
@@ -461,13 +592,15 @@ func TestPostPocProofsByNonce_UsesModelScopedStore(t *testing.T) {
 	assert.NoError(t, modelAStore.AddWithNode(10, []byte{1, 2, 3, 4}, ""))
 	assert.NoError(t, modelAStore.AddWithNode(30, []byte{5, 6, 7, 8}, ""))
 	assert.NoError(t, modelAStore.Flush())
-	modelACount, modelARoot := modelAStore.GetFlushedRoot()
+	modelACount, modelARoot, _, err := modelAStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 
 	modelBStore, err := store.GetOrCreateStore(100, "model-b")
 	assert.NoError(t, err)
 	assert.NoError(t, modelBStore.AddWithNode(10, []byte{9, 10, 11, 12}, ""))
 	assert.NoError(t, modelBStore.Flush())
-	_, modelBRoot := modelBStore.GetFlushedRoot()
+	_, modelBRoot, _, err := modelBStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 	assert.False(t, bytes.Equal(modelARoot, modelBRoot))
 
 	privKey := secp256k1.GenPrivKey()
