@@ -1,4 +1,4 @@
-//go:build ingressintegration
+//go:build ingressintegration && devshard_test
 
 // These tests render the production entrypoints and run real nginx/HAProxy.
 // Only listen ports, DNS membership and filesystem paths are adapted to an

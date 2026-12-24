@@ -6,7 +6,7 @@ release/
 .vscode/
 /.claude
 .cursor/
-/.claude
+.agents/
 .DS_Store
 *.dot
 *.log

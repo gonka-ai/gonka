@@ -38,7 +38,7 @@ func ModifyRequestBodyWithLogprobsMode(requestBytes []byte, defaultSeed int32, l
 		return nil, err
 	}
 
-	asksForLogprobs := logprobsAsked(requestMap)
+	asksForLogprobs := RequestMapAsksForLogprobs(requestMap)
 	// Pin both fields: anything the engine reads as logprobs-off leaves the inference unvalidatable.
 	requestMap["logprobs"] = true
 	requestMap["top_logprobs"] = ForcedTopLogprobs
@@ -334,8 +334,10 @@ func LogprobsAsked(logprobs bool, topLogprobs float64) bool {
 	return logprobs && topLogprobs > 0
 }
 
-// Only an explicit boolean asks; the forcing above then overwrites whatever the caller wrote.
-func logprobsAsked(requestMap map[string]interface{}) bool {
+// RequestMapAsksForLogprobs reports whether requestMap asks for logprobs the
+// way ModifyRequestBodyWithLogprobsMode does: the exact keys "logprobs" and
+// "top_logprobs", a boolean, and a numeric width above zero.
+func RequestMapAsksForLogprobs(requestMap map[string]interface{}) bool {
 	asked, isBool := requestMap["logprobs"].(bool)
 	width, isNumber := requestMap["top_logprobs"].(float64)
 	return isBool && isNumber && LogprobsAsked(asked, width)

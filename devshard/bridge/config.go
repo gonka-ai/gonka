@@ -21,5 +21,7 @@ func SessionConfigAtBind(groupSize int, escrow *EscrowInfo) types.SessionConfig 
 		MainnetAnchorHeight:       escrow.MainnetAnchorHeight,
 		MainnetAnchorHash:         append([]byte(nil), escrow.MainnetAnchorHash...),
 		HeightsyncTimeoutClock:    escrow.HeightsyncTimeoutClock,
+		ChatFrameJoin:             escrow.ChatFrameJoin,
+		ChatFrameSignEvery:        escrow.ChatFrameSignEvery,
 	})
 }

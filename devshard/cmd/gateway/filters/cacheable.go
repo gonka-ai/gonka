@@ -10,6 +10,7 @@ import (
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/internal/sseclass"
 )
 
 // UpstreamError is the OpenAI-compatible error shape extracted from a response body or SSE event.
@@ -64,7 +65,6 @@ func UpstreamFailure(payload []byte) (UpstreamError, bool) {
 	return scan.upstream, scan.failed
 }
 
-// Read on its own, so a host cannot hide its failure behind a sibling field it typed wrongly. See README.md, "Cacheability".
 type scannedError struct {
 	Error     json.RawMessage `json:"error"`
 	ErrorType string          `json:"error_type"`
@@ -74,7 +74,6 @@ type scannedError struct {
 	Message   string          `json:"message"`
 }
 
-// The reasons stay raw: a wrong type in one would otherwise fail the decode that also finds the error.
 type scannedEvent struct {
 	scannedError
 	Choices []scannedChoice `json:"choices"`
@@ -95,12 +94,9 @@ type responseScan struct {
 	finish     answerFinish
 }
 
-// Events, not `data:` lines: a client joins the lines of one event, so an object split across two of them
-// must reach the decoder whole. judgeAnswer false skips the choices, for a caller that needs only the failure.
 func scanResponse(body []byte, judgeAnswer bool) responseScan {
 	var scan responseScan
 	if event, ok := decodeScannedEvent(body, judgeAnswer); ok {
-		// Nothing later can carry the error, so an empty one is still the answer this body gave.
 		if details, held := event.upstreamError(); held {
 			scan.upstream, scan.failed = details, true
 		}
@@ -108,14 +104,13 @@ func scanResponse(body []byte, judgeAnswer bool) responseScan {
 		return scan
 	}
 	framed := false
-	forEachSSEEvent(body, func(raw []byte) bool {
-		_, payload, held := eventPayload(raw)
-		payload = bytes.TrimSpace(payload)
-		if !held {
+	ForEachSSEEvent(body, func(raw []byte) bool {
+		eventFramed, payload, heldPayload := framedDecodedEvent(raw)
+		if !eventFramed {
 			return false
 		}
 		framed = true
-		if len(payload) == 0 || bytes.Equal(payload, sseDoneMarker) {
+		if !heldPayload {
 			return false
 		}
 		event, ok := decodeScannedEvent(payload, judgeAnswer)
@@ -126,12 +121,10 @@ func scanResponse(body []byte, judgeAnswer bool) responseScan {
 		scan.note(event)
 		return false
 	})
-	// An event or a body nobody can read says nothing about what the reply carried, so nothing replays it.
 	scan.unreadable = scan.unreadable || !framed
 	return scan
 }
 
-// note keeps the first failure: an empty {"error":{}} carries none, so it must not stop the walk.
 func (scan *responseScan) note(event scannedEvent) {
 	if !scan.failed {
 		if details, held := event.upstreamError(); held && details != (UpstreamError{}) {
@@ -165,14 +158,16 @@ func decodeScannedEvent(payload []byte, judgeAnswer bool) (scannedEvent, bool) {
 
 // DecodeUpstreamError accepts every error shape a host in this fleet answers with. See README.md, "Cacheability".
 func DecodeUpstreamError(payload []byte) (UpstreamError, bool) {
-	if !mayCarryUpstreamError(payload) {
+	if !sseclass.PayloadIsError(payload) {
 		return UpstreamError{}, false
 	}
 	event, ok := decodeScannedEvent(payload, false)
-	if !ok {
-		return UpstreamError{}, false
+	if ok {
+		if failure, named := event.upstreamError(); named {
+			return failure, true
+		}
 	}
-	return event.upstreamError()
+	return UpstreamError{}, true
 }
 
 func mayCarryUpstreamError(payload []byte) bool {
@@ -198,20 +193,22 @@ func plainStringOtherThan(value []byte, excluded string) bool {
 		return false
 	}
 	literal := value[1:closing]
-	return value[closing] == '"' && bytes.IndexByte(literal, '\\') < 0 && string(literal) != excluded
+	return value[closing] == '"' && bytes.IndexByte(literal, '\\') < 0 && !strings.EqualFold(string(literal), excluded)
 }
 
 func (event scannedError) upstreamError() (UpstreamError, bool) {
 	if failure, named := event.namedError(); named {
 		return failure, true
 	}
-	if event.Object == "error" {
+	if strings.EqualFold(event.Object, errorObject) {
+		return UpstreamError{Type: event.Type, Code: codeString(event.Code), Message: event.Message}, true
+	}
+	if sseclass.ErrorValuePresent(event.Error) {
 		return UpstreamError{Type: event.Type, Code: codeString(event.Code), Message: event.Message}, true
 	}
 	return UpstreamError{}, false
 }
 
-// namedError reads an "error" field in both shapes the fleet sends it in. See README.md, "Cacheability".
 func (event scannedError) namedError() (UpstreamError, bool) {
 	raw := bytes.TrimSpace(event.Error)
 	if len(raw) == 0 || bytes.Equal(raw, jsonNullLiteral) {
@@ -240,7 +237,6 @@ func (event scannedError) namedError() (UpstreamError, bool) {
 
 var jsonNullLiteral = []byte("null")
 
-// codeString treats a JSON null code as absent rather than the literal text "<nil>".
 func codeString(code any) string {
 	if code == nil {
 		return ""
@@ -252,8 +248,6 @@ func isCacheableErrorDetails(details UpstreamError) bool {
 	if strings.TrimSpace(details.Message) == "" || isCapabilityRefusal(details.Message) {
 		return false
 	}
-	// A numeric code is the status the host would have answered with. 400 and 422 are about the request;
-	// 404 names a model another host may still serve, and 408, 429 and 5xx are about the moment.
 	if status, err := strconv.Atoi(strings.TrimSpace(details.Code)); err == nil {
 		return status == http.StatusBadRequest || status == http.StatusUnprocessableEntity
 	}
@@ -295,7 +289,6 @@ func namesMomentaryFailure(class string) bool {
 	return false
 }
 
-// isCapabilityRefusal keeps a refusal out of the cache: it is one host's unverified word on what it can run, and a replay would answer for hosts that never refused.
 func isCapabilityRefusal(message string) bool {
 	contextLimit, _ := CapabilityLimits(message)
 	return strings.Contains(message, ToolChoiceUnsupportedMessage) || contextLimit > 0

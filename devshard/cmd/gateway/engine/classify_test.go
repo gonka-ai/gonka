@@ -75,6 +75,18 @@ func TestContentSource(t *testing.T) {
 			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[]},"index":0}]}` + "\n\n",
 		},
 		{
+			name: "delta_tool_calls_null_element",
+			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[null]},"index":0}]}` + "\n\n",
+		},
+		{
+			name: "delta_tool_calls_empty_object",
+			body: `data: {"id":"a","choices":[{"delta":{"tool_calls":[{}]},"index":0}]}` + "\n\n",
+		},
+		{
+			name: "hybrid_error_and_choices_not_content",
+			body: `data: {"error":{"code":500,"message":"x"},"choices":[{"delta":{"content":"a"}}]}` + "\n\n",
+		},
+		{
 			name:       "delta_content_precedence_over_reasoning",
 			body:       `data: {"choices":[{"delta":{"content":"hi","reasoning_content":"think"}}]}` + "\n\n",
 			wantSource: "delta.content",
@@ -141,28 +153,185 @@ func TestContentSource(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build one SSE chunk whose payload carries both delta content and an error object.
-//  2. Classify the chunk with `classifyChunk`.
-//  3. Assert the signal's ContentSource is non-empty.
-//  4. Assert the signal's Error.Message is the error that rode with the content.
+//  1. Classify a hybrid error+choices payload and a write that carries a
+//     content event then a later error event.
+//  2. Assert hybrid does not crown and is 0 ContentEvents; error is still seen.
+//  3. Assert separate events still crown from the content event.
 func TestAnErrorIsSeenEvenInAChunkThatAlsoCarriedContent(t *testing.T) {
 	t.Parallel()
-	chunk := []byte(`data: {"choices":[{"delta":{"content":"hi"}}],"error":{"message":"boom","type":"server_error"}}` + "\n\n")
-
-	signal := classifyChunk(chunk, false)
-
-	if signal.ContentSource == "" {
-		t.Fatal("the content in the chunk was not seen")
+	hybrid := []byte(`data: {"choices":[{"delta":{"content":"hi"}}],"error":{"message":"boom","type":"server_error","code":500}}` + "\n\n")
+	signal := classifyChunk(hybrid, false)
+	if signal.ContentSource != "" || signal.crownsWinner() || signal.ContentEvents != 0 {
+		t.Fatalf("hybrid content=%q crown=%v events=%d, want none", signal.ContentSource, signal.crownsWinner(), signal.ContentEvents)
 	}
 	if signal.Error.Message != "boom" {
-		t.Fatalf("Error.Message = %q, want the failure that rode with the content", signal.Error.Message)
+		t.Fatalf("Error.Message = %q, want boom", signal.Error.Message)
+	}
+	outcome := AttemptOutcome{Terminal: TerminalErrorStream, ContentSource: signal.ContentSource, ErrorCode: signal.Error.Code, ErrorType: signal.Error.Type}
+	if !errorBlamesHost(outcome) {
+		t.Fatal("hybrid 500 must blame the host")
+	}
+
+	split := []byte(`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" + `data: {"error":{"message":"boom"}}` + "\n\n")
+	both := classifyChunk(split, false)
+	if !both.crownsWinner() || both.ContentEvents != 1 {
+		t.Fatalf("content then error: crown=%v events=%d", both.crownsWinner(), both.ContentEvents)
+	}
+	if both.Error.Message != "boom" {
+		t.Fatalf("later error unseen: %q", both.Error.Message)
+	}
+}
+
+// Test flow:
+//  1. Classify content beside "error":0 and beside "object":"Error".
+//  2. Assert neither crowns and neither increments ContentEvents.
+func TestOddErrorSpellingsDoNotCrown(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`data: {"choices":[{"delta":{"content":"hi"}}],"error":0}` + "\n\n",
+		`data: {"choices":[{"delta":{"content":"hi"}}],"object":"Error"}` + "\n\n",
+		`data: {"error":0}` + "\n\n",
+		`data: {"object":"Error","message":"boom"}` + "\n\n",
+	} {
+		signal := classifyChunk([]byte(body), false)
+		if signal.crownsWinner() || signal.ContentEvents != 0 {
+			t.Fatalf("%s crown=%v events=%d, want neither", body, signal.crownsWinner(), signal.ContentEvents)
+		}
+	}
+}
+
+// Test flow:
+//  1. Classify a protocol envelope that also carries choices content, and a form-feed-prefixed content object.
+//  2. Assert neither crowns and neither increments ContentEvents.
+func TestProtocolAndFormFeedDoNotCrown(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"data: {\"devshard_receipt\":{},\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+		"data: \f{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+	} {
+		signal := classifyChunk([]byte(body), false)
+		if signal.crownsWinner() || signal.ContentEvents != 0 {
+			t.Fatalf("%q crown=%v events=%d, want neither", body, signal.crownsWinner(), signal.ContentEvents)
+		}
+	}
+}
+
+// Test flow:
+//  1. Scan a content object whose data payload begins with space, tab, carriage return, or a mix of those.
+//  2. Assert each of those events stays readable and counts one content event.
+//  3. Scan the same object after a form-feed and assert ContentEvents stays 0.
+func TestAContentObjectAfterJSONWhitespaceStaysReadable(t *testing.T) {
+	t.Parallel()
+	object := `{"choices":[{"delta":{"content":"hi"}}]}`
+	readable := []string{" ", "\t", "\r", " \t\r"}
+	for _, prefix := range readable {
+		body := "data: " + prefix + object + "\n\n"
+		scan := scanChunk([]byte(body), false)
+		if scan.UnreadablePayloads != 0 || scan.ContentEvents != 1 {
+			t.Errorf("scanChunk(%q) unreadable=%d events=%d, want 0 and 1", body, scan.UnreadablePayloads, scan.ContentEvents)
+		}
+	}
+	formFeed := "data: \f" + object + "\n\n"
+	if scan := scanChunk([]byte(formFeed), false); scan.ContentEvents != 0 {
+		t.Errorf("scanChunk(%q) events=%d, want 0", formFeed, scan.ContentEvents)
+	}
+}
+
+// Test flow:
+//  1. Scan data: not-json, data: NaN, and a broken { object, each as its own finished event.
+//  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
+//  3. Assert a real content event, exact [DONE] with and without a space, and a role-only delta do not set UnreadablePayloads.
+func TestUnreadableDataDoesNotCrown(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"data: not-json\n\n",
+		"data: NaN\n\n",
+		"data: {not-json\n\n",
+	}
+	for _, body := range cases {
+		scan := scanChunk([]byte(body), false)
+		if scan.ContentSource != "" || scan.ContentEvents != 0 || scan.UnreadablePayloads != 1 {
+			t.Errorf("%q content=%q events=%d unreadable=%d, want no crown and one unreadable payload",
+				body, scan.ContentSource, scan.ContentEvents, scan.UnreadablePayloads)
+		}
+		if classifyChunk([]byte(body), false).crownsWinner() {
+			t.Errorf("%q crowned", body)
+		}
+	}
+	readable := []string{
+		`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n",
+		"data: [DONE]\n\n",
+		"data:[DONE]\n\n",
+		`data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n",
+	}
+	for _, body := range readable {
+		if scan := scanChunk([]byte(body), false); scan.UnreadablePayloads != 0 {
+			t.Errorf("%q unreadable=%d, want 0", body, scan.UnreadablePayloads)
+		}
+	}
+}
+
+// Test flow:
+//  1. Scan ten content data lines packed into one finished event.
+//  2. Assert the event counts one content event and still crowns.
+//  3. Scan a content line written as data: with no space after the colon.
+//  4. Assert that line counts one content event and can crown.
+//  5. Scan a missing-space payload that is not a JSON object.
+//  6. Assert UnreadablePayloads is 1 and the host does not crown.
+func TestPackedDataLinesAndMissingSpace(t *testing.T) {
+	t.Parallel()
+	line := []byte(`data: {"choices":[{"delta":{"content":"a"}}]}` + "\n")
+	packed := make([]byte, 0, len(line)*10+1)
+	for range 10 {
+		packed = append(packed, line...)
+	}
+	packed = append(packed, '\n')
+	scan := scanChunk(packed, false)
+	if scan.ContentEvents != 1 {
+		t.Fatalf("packed ContentEvents=%d want 1", scan.ContentEvents)
+	}
+	if !classifyChunk(packed, false).crownsWinner() {
+		t.Fatal("packed real content must still crown once")
+	}
+	missing := []byte(`data:{"choices":[{"delta":{"content":"x"}}]}` + "\n\n")
+	missingScan := scanChunk(missing, false)
+	if missingScan.ContentEvents != 1 {
+		t.Fatal("missing-space data: must count")
+	}
+	if !classifyChunk(missing, false).crownsWinner() {
+		t.Fatal("missing-space content must crown")
+	}
+	unreadable := []byte("data:not-json\n\n")
+	unreadableScan := scanChunk(unreadable, false)
+	if unreadableScan.UnreadablePayloads != 1 || unreadableScan.ContentEvents != 0 {
+		t.Fatalf("missing-space junk unreadable=%d events=%d, want 1 and 0", unreadableScan.UnreadablePayloads, unreadableScan.ContentEvents)
+	}
+	if classifyChunk(unreadable, false).crownsWinner() {
+		t.Fatal("missing-space junk must not crown")
+	}
+}
+
+// Test flow:
+//  1. Scan a padded [DONE] marker, a tab-padded marker, and a form-feed-padded marker, each as its own finished event.
+//  2. Assert none crowns, ContentEvents stays 0, and UnreadablePayloads is 1.
+func TestPaddedDoneIsUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{"data:  [DONE]\n\n", "data:\t[DONE]\n\n", "data: \f[DONE]\n\n"} {
+		scan := scanChunk([]byte(body), false)
+		if scan.ContentSource != "" || scan.ContentEvents != 0 || scan.UnreadablePayloads != 1 {
+			t.Errorf("%q content=%q events=%d unreadable=%d, want no crown and one unreadable payload",
+				body, scan.ContentSource, scan.ContentEvents, scan.UnreadablePayloads)
+		}
+		if classifyChunk([]byte(body), false).crownsWinner() {
+			t.Errorf("%q crowned", body)
+		}
 	}
 }
 
 // Test flow:
 //  1. Build a table of SSE chunk bodies covering OpenAI-shaped errors (nested and flat, with and without a type, a null or string code, a bare-string message, a bare string with a sibling error_type), non-error inputs, and an error riding alongside content.
-//  2. Run `errorPayload` on each case's body.
-//  3. Assert ok is true exactly when the case names a wantSource.
+//  2. Run `scanChunk` on each case's body and read its Error.
+//  3. Assert Error.present is true exactly when the case names a wantSource.
 //  4. Assert the returned failure's Source, Code, Type, and Message match the case's expectations.
 func TestErrorPayload(t *testing.T) {
 	t.Parallel()
@@ -253,9 +422,9 @@ func TestErrorPayload(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			failure, ok := errorPayload([]byte(testCase.body))
-			if ok != (testCase.wantSource != "") {
-				t.Fatalf("errorPayload ok = %v, want %v", ok, testCase.wantSource != "")
+			failure := scanChunk([]byte(testCase.body), false).Error
+			if failure.present() != (testCase.wantSource != "") {
+				t.Fatalf("Error.present = %v, want %v", failure.present(), testCase.wantSource != "")
 			}
 			if failure.Source != testCase.wantSource {
 				t.Errorf("Source = %q, want %q", failure.Source, testCase.wantSource)
@@ -275,17 +444,17 @@ func TestErrorPayload(t *testing.T) {
 
 // Test flow:
 //  1. Build one SSE chunk carrying an error event.
-//  2. Extract its failure with `errorPayload`.
+//  2. Extract its failure with `scanChunk`.
 //  3. Overwrite every byte of the original chunk buffer.
 //  4. Assert the extracted Payload still reads the original error text, unaffected by the mutation.
 func TestErrorPayloadCopiesTheEventBytes(t *testing.T) {
 	t.Parallel()
 	body := []byte(`data: {"error":{"message":"boom","type":"server_error"}}` + "\n\n")
 
-	failure, ok := errorPayload(body)
+	failure := scanChunk(body, false).Error
 
-	if !ok {
-		t.Fatal("errorPayload found nothing")
+	if !failure.present() {
+		t.Fatal("scanChunk found no error")
 	}
 	want := `{"error":{"message":"boom","type":"server_error"}}`
 	if failure.Payload != want {

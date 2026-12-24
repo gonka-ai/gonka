@@ -13,8 +13,6 @@ const (
 	ProbeMinOutputTokens = config.ProbeMinOutputTokens
 	ProbeMaxOutputTokens = 1024
 	maxCaptureBytes      = 64 << 10
-	dataPrefix           = "data:"
-	doneMarker           = "[DONE]"
 
 	fieldMaxTokens           = "max_tokens"
 	fieldMaxCompletionTokens = "max_completion_tokens"

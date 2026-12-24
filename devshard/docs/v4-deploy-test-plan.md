@@ -1698,7 +1698,9 @@ long-polled by v4 `devshardd`, which prefetches escrow metadata into
 mock-chain `DevshardEscrow` query faulted (`POST /testenv/escrow-query-fault`).
 It wires the previously-unwired consumer side: `devshardd` now starts
 `devshard/hostevents.Run` with a sink that writes `escrow_cache`, and lazy bind
-reads through a `CachingEscrowBridge` (chain-first, cache fallback).
+reads through a `CachingEscrowBridge` (chain-first, cache fallback). A cache
+bind copies that row’s `model_id` into `SessionConfig.Model`. This path is cache
+fallback, not session recovery.
 
 Automation notes vs. the manual matrix: the citest runs against the single mock
 NodeManager producer rather than the two real dapi images (matrix rows A/B); the

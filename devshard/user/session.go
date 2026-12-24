@@ -283,6 +283,23 @@ type InferenceParams struct {
 	Stream                       bool
 	ForceHeightSyncAnchor        bool
 	LogprobsOptimizationOverride *bool
+	// ChatFramesEnabled is the process default after the request header.
+	// Advance turns it into ChatFrames once the escrow's session is known.
+	ChatFramesEnabled bool
+	// ChatFrames is the frame schedule the executor is asked for. Nil
+	// disables join/sign for this request. The API leaves it nil; Advance fills it.
+	ChatFrames *host.ChatFrameSchedule
+}
+
+type warmCheckKey struct {
+	warm string
+	cold string
+}
+
+type warmCheckResult struct {
+	done    chan struct{}
+	valid   bool
+	retryAt time.Time
 }
 
 type cachedSignatureSigner struct {
@@ -293,12 +310,18 @@ type cachedSignatureSigner struct {
 // Session manages the user side of the devshard protocol.
 type Session struct {
 	mu          sync.Mutex
-	sm          *state.StateMachine
-	signer      signing.Signer
-	verifier    signing.Verifier
-	escrowID    string
-	group       []types.SlotAssignment
-	addrToSlots map[string][]uint32 // validator address -> slot IDs
+	warmCheckMu sync.Mutex
+	warmChecks  map[warmCheckKey]*warmCheckResult
+	// onWarmCheckWait, when set, runs after this caller has committed to
+	// waiting on an in-flight warm-key check and before that wait. Tests
+	// cancel from it so the cancel cannot win the race ahead of the wait.
+	onWarmCheckWait func()
+	sm              *state.StateMachine
+	signer          signing.Signer
+	verifier        signing.Verifier
+	escrowID        string
+	group           []types.SlotAssignment
+	addrToSlots     map[string][]uint32 // validator address -> slot IDs
 	// participantKeys[i] is the canonical participant identifier for
 	// slot i: always the slot's gonka validator address (bech32). This
 	// matches the keying used by chain-side state and by the transport
@@ -1418,9 +1441,10 @@ func (s *Session) ProcessResponse(hostIdx int, resp *host.HostResponse, inferenc
 
 // PreparedInference holds the data prepared under lock for an inference send.
 type PreparedInference struct {
-	diff    types.Diff
-	hostIdx int
-	catchUp []types.Diff
+	diff       types.Diff
+	hostIdx    int
+	promptHash []byte
+	catchUp    []types.Diff
 	// farBehind marks a host more than one catch-up chunk behind. SendOnly
 	// builds its catch-up with catchUpForSend instead of using catchUp.
 	farBehind bool
@@ -2190,7 +2214,7 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 	// Stopping the quiet settle here is what keeps that from becoming its
 	// own nonce while another inference is still arriving.
 	s.stopQuietSettleLocked()
-	chat := (&PreparedInference{params: params}).chatRequest(s.heightSyncK == 0)
+	chat := (&PreparedInference{params: params, promptHash: prompt.Hash}).chatRequest(s.heightSyncK == 0)
 	diff, composedIdx, err := s.composeDiffLockedInclude(persistCtx, txsForDiff, nil, chat, false)
 	if err != nil {
 		if !probe {
@@ -2218,12 +2242,13 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		s.validateCatchUp(catchUp, nonce, hostIdx)
 	}
 	return &PreparedInference{
-		diff:      diff,
-		hostIdx:   hostIdx,
-		catchUp:   catchUp,
-		farBehind: !inline,
-		params:    params,
-		isProbe:   probe,
+		diff:       diff,
+		hostIdx:    hostIdx,
+		promptHash: prompt.Hash,
+		catchUp:    catchUp,
+		farBehind:  !inline,
+		params:     params,
+		isProbe:    probe,
 	}, nil
 }
 
@@ -2255,6 +2280,8 @@ func (p *PreparedInference) chatRequest(legacyHeightSync bool) host.HostRequest 
 		ForceHeightSyncAnchor:        p.params.ForceHeightSyncAnchor && legacyHeightSync,
 		Payload:                      p.Payload(),
 		LogprobsOptimizationOverride: p.params.LogprobsOptimizationOverride,
+		ChatFrames:                   p.params.ChatFrames,
+		PromptHash:                   p.promptHash,
 	}
 }
 
@@ -2307,6 +2334,7 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 	req := p.chatRequest(s.heightSyncK == 0)
 	req.Diffs = catchUp
 	req.HeightSyncEscrow = s.heightSyncEscrowHints()
+	s.setFrameSigners(&req, p.hostIdx)
 	resp, err := s.clients[p.hostIdx].Send(ctx, req, stream, func(partial *host.HostResponse) {
 		s.advanceCursorOnReceipt(p.hostIdx, partial)
 		if s.confirmStartOnReceipt(p.diff.Nonce, partial) && receiptHandler != nil {
@@ -3726,6 +3754,248 @@ func (s *Session) verifiedStateSignatureAddress(nonce uint64, postRoot, signatur
 // covering that nonce's authenticated checkpoint.
 func (s *Session) warmKeyAuthorizedAt(nonce uint64, warm, cold string) bool {
 	return s.sm.HostSignerAllowedAddrAt(cold, warm, nonce)
+}
+
+func (s *Session) setFrameSigners(req *host.HostRequest, hostIdx int) {
+	if !types.RequiresMainnetHeightProof(s.sm.ProtocolVersion()) {
+		req.FrameSignerAllowed = s.frameSignerAllowed(hostIdx)
+		req.FrameSignerAllowedAny = s.frameSignerAllowedAny(hostIdx)
+		return
+	}
+
+	// A cached legacy verdict can outlive a rotation. Pin authorization to this request.
+	slot, nonce := s.group[hostIdx], req.Nonce
+	actors := sync.OnceValue(func() signing.SlotActors { return s.sm.HostSlotActorsAt(nonce) })
+	allowed := func(address string) bool {
+		return address == slot.ValidatorAddress || actors().Allows(slot.SlotID, address)
+	}
+	req.FrameSignerAllowed = allowed
+	req.FrameSignerAllowedAny = func(ctx context.Context, addresses []string) bool {
+		if slices.Contains(addresses, slot.ValidatorAddress) {
+			return true
+		}
+		return ctx.Err() == nil && slices.ContainsFunc(addresses, allowed)
+	}
+}
+
+const (
+	warmCheckNegativeTTL  = 30 * time.Second
+	maxWarmCheckNegatives = 256
+)
+
+// frameSignerAllowed reports whether an address may sign the Chat frames
+// that hostIdx sends: its cold key or a warm key bound to it, the same rule
+// the gateway applies to that host's state signatures.
+func (s *Session) frameSignerAllowed(hostIdx int) func(string) bool {
+	if hostIdx < 0 || hostIdx >= len(s.group) {
+		return nil
+	}
+	expected := s.group[hostIdx].ValidatorAddress
+	return func(recovered string) bool {
+		return recovered == expected || s.warmKeyAuthorized(recovered, expected)
+	}
+}
+
+// frameSignerAllowedAny reports whether any candidate address may sign the Chat
+// frames that hostIdx sends. Checking every candidate locally first avoids
+// spurious CheckWarmKey RPCs for the non-signing recovery-id candidate on
+// single-signature streams, and Pass 2 skips remote lookups on a cancelled ctx.
+func (s *Session) frameSignerAllowedAny(hostIdx int) func(context.Context, []string) bool {
+	if hostIdx < 0 || hostIdx >= len(s.group) {
+		return nil
+	}
+	expected := s.group[hostIdx].ValidatorAddress
+	return func(ctx context.Context, addrs []string) bool {
+		if len(addrs) == 0 {
+			return false
+		}
+		// Pass 1 (local-only, zero network/allocation): cold key, bound warm
+		// key in SM state, or an already-cached positive warmCheck.
+		for _, addr := range addrs {
+			if addr == expected || (s.sm != nil && s.sm.HostSignerBoundAddr(expected, addr)) {
+				return true
+			}
+		}
+		if s.warmCheckCachedValidAny(addrs, expected) {
+			return true
+		}
+		// Pass 2 (remote fallback): never start a blocking CheckWarmKey on an
+		// already-cancelled attempt; skip negatively cached candidates.
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		for _, addr := range addrs {
+			if ctx != nil && ctx.Err() != nil {
+				return false
+			}
+			if s.warmKeyAuthorizedContext(ctx, addr, expected) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (s *Session) warmCheckCachedValidAny(addrs []string, cold string) bool {
+	s.warmCheckMu.Lock()
+	defer s.warmCheckMu.Unlock()
+	if len(s.warmChecks) == 0 {
+		return false
+	}
+	for _, addr := range addrs {
+		if check := s.warmChecks[warmCheckKey{warm: addr, cold: cold}]; check != nil && check.done == nil && check.valid {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) warmKeyAuthorized(warm, cold string) bool {
+	return s.warmKeyAuthorizedContext(context.Background(), warm, cold)
+}
+
+func (s *Session) warmKeyAuthorizedContext(ctx context.Context, warm, cold string) bool {
+	if s.sm == nil {
+		return false
+	}
+	if s.sm.HostSignerBoundAddr(cold, warm) {
+		return true
+	}
+	key := warmCheckKey{warm: warm, cold: cold}
+	for {
+		now := time.Now()
+		s.warmCheckMu.Lock()
+		check := s.warmChecks[key]
+		if check != nil {
+			if check.done != nil {
+				done := check.done
+				s.warmCheckMu.Unlock()
+				if s.onWarmCheckWait != nil {
+					s.onWarmCheckWait()
+				}
+				if ctx != nil {
+					select {
+					case <-done:
+					case <-ctx.Done():
+						return false
+					}
+				} else {
+					<-done
+				}
+				continue
+			}
+			if check.valid || now.Before(check.retryAt) {
+				valid := check.valid
+				s.warmCheckMu.Unlock()
+				return valid
+			}
+		}
+		if ctx != nil && ctx.Err() != nil {
+			s.warmCheckMu.Unlock()
+			return false
+		}
+		if s.warmChecks == nil {
+			s.warmChecks = make(map[warmCheckKey]*warmCheckResult)
+		}
+		check = &warmCheckResult{done: make(chan struct{})}
+		s.warmChecks[key] = check
+		done := check.done
+		s.warmCheckMu.Unlock()
+
+		// A caller that cannot be cancelled runs the lookup itself; otherwise
+		// the lookup outlives the caller so its answer is still cached.
+		if ctx == nil || ctx.Done() == nil {
+			s.finishWarmCheck(key, check)
+		} else {
+			go s.finishWarmCheck(key, check)
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return false
+			}
+		}
+		s.warmCheckMu.Lock()
+		accepted := check.valid
+		s.warmCheckMu.Unlock()
+		return accepted
+	}
+}
+
+// finishWarmCheck runs the chain lookup for an in-flight warmCheck and
+// publishes its answer. A lookup error is not a denial, so it is not cached.
+func (s *Session) finishWarmCheck(key warmCheckKey, check *warmCheckResult) {
+	valid, err := s.sm.CheckWarmKeyResult(key.warm, key.cold)
+	doneAt := time.Now()
+	s.warmCheckMu.Lock()
+	defer s.warmCheckMu.Unlock()
+	close(check.done)
+	check.done = nil
+	if err != nil {
+		if s.warmChecks[key] == check {
+			delete(s.warmChecks, key)
+		}
+		return
+	}
+	check.valid = valid
+	if !check.valid {
+		check.retryAt = doneAt.Add(warmCheckNegativeTTL)
+		s.pruneWarmCheckNegativesLocked(doneAt, key)
+	}
+}
+
+// pruneWarmCheckNegativesLocked bounds completed negative entries in
+// s.warmChecks to maxWarmCheckNegatives. Expired entries are swept first; if
+// still over cap, the oldest negative entries (excluding keep) are evicted.
+// Positive (valid == true) and in-flight (done != nil) entries are never evicted.
+// Caller must hold s.warmCheckMu.
+func (s *Session) pruneWarmCheckNegativesLocked(now time.Time, keep warmCheckKey) {
+	if len(s.warmChecks) <= maxWarmCheckNegatives {
+		return
+	}
+	negCount := 0
+	var oldestKey warmCheckKey
+	var oldestAt time.Time
+	hasOldest := false
+	for k, c := range s.warmChecks {
+		if c == nil || c.done != nil || c.valid {
+			continue
+		}
+		if k != keep && !now.Before(c.retryAt) {
+			delete(s.warmChecks, k)
+			continue
+		}
+		negCount++
+		if k != keep && (!hasOldest || c.retryAt.Before(oldestAt)) {
+			oldestKey = k
+			oldestAt = c.retryAt
+			hasOldest = true
+		}
+	}
+	if negCount <= maxWarmCheckNegatives {
+		return
+	}
+	if negCount-maxWarmCheckNegatives == 1 && hasOldest {
+		delete(s.warmChecks, oldestKey)
+		return
+	}
+	type negEntry struct {
+		key     warmCheckKey
+		retryAt time.Time
+	}
+	negatives := make([]negEntry, 0, negCount)
+	for k, c := range s.warmChecks {
+		if c == nil || c.done != nil || c.valid || k == keep {
+			continue
+		}
+		negatives = append(negatives, negEntry{key: k, retryAt: c.retryAt})
+	}
+	slices.SortFunc(negatives, func(a, b negEntry) int {
+		return a.retryAt.Compare(b.retryAt)
+	})
+	excess := negCount - maxWarmCheckNegatives
+	for i := 0; i < excess && i < len(negatives); i++ {
+		delete(s.warmChecks, negatives[i].key)
+	}
 }
 
 func (s *Session) recoverStateSignatureAddress(nonce uint64, postRoot, signature []byte) (string, error) {

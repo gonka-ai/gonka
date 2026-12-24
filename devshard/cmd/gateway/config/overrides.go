@@ -23,6 +23,8 @@ type Overrides struct {
 	HostCutoffMS            *int64                       `json:"host_cutoff_ms,omitempty"`
 	HostCutoffMaxMS         *int64                       `json:"host_cutoff_max_ms,omitempty"`
 	Access                  *string                      `json:"access,omitempty"`
+	ChatFramesEnabled       *bool                        `json:"chat_frames_enabled,omitempty"`
+	ChatFramesSamplePercent *int64                       `json:"chat_frames_sample_percent,omitempty"`
 	Models                  map[string]ModelSettings     `json:"models,omitempty"`
 	ModelLimits             map[string]LegacyModelLimits `json:"model_limits,omitempty"`
 	ModelAccess             LegacyModelAccess            `json:"model_access,omitempty"`

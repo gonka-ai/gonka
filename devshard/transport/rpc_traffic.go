@@ -973,8 +973,3 @@ func RecordPeerReconnect(peer, reason string) {
 func SnapshotPeerReconnects(now time.Time) []RPCStatsReconnect {
 	return processReconnects.snapshot(now)
 }
-
-// ResetPeerReconnectsForTest clears outbound reconnect buckets.
-func ResetPeerReconnectsForTest() {
-	processReconnects = newReconnectStore()
-}
