@@ -497,6 +497,23 @@ run_update env FAKE_CONTAINERS="versiond versiond2 devshard-postgres" \
     fail "HA dry run failed: $(cat "$tmpdir/err")"
 [[ -z $(mutations) ]] || fail "HA dry run replaced services"
 
+# A config.env that names a preset by its path before the move to
+# node-configs/ is rewritten; --dry-run only reports it.
+# TODO: remove after devshard v8 release
+mkdir -p "$script_dir/node-configs"
+: >"$script_dir/node-configs/node-config-test-H200.json"
+printf 'export KEY_NAME=test\nexport NODE_CONFIG=./node-config-test-H200.json\n' >"$tmpdir/legacy.env"
+UPDATE_ARGS=(--dry-run)
+run_update env FAKE_CONTAINERS="" GONKA_CONFIG_ENV="$tmpdir/legacy.env" || \
+    fail "legacy preset dry run failed: $(cat "$tmpdir/err")"
+grep -qx 'export NODE_CONFIG=./node-config-test-H200.json' "$tmpdir/legacy.env" || \
+    fail "--dry-run rewrote config.env"
+UPDATE_ARGS=()
+run_update env FAKE_CONTAINERS="" GONKA_CONFIG_ENV="$tmpdir/legacy.env" || \
+    fail "legacy preset update failed: $(cat "$tmpdir/err")"
+grep -qx 'export NODE_CONFIG=./node-configs/node-config-test-H200.json' "$tmpdir/legacy.env" || \
+    fail "legacy preset path was not rewritten: $(cat "$tmpdir/legacy.env")"
+
 # COMPOSE_FILE wins over container labels.
 UPDATE_ARGS=(--dry-run)
 run_update env FAKE_CONTAINERS="versiond" FAKE_CONFIG_FILES="docker-compose.yml" \
