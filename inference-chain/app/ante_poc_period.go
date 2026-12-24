@@ -436,13 +436,53 @@ func (ppd PocPeriodValidationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, s
 		return next(ctx, tx, simulate)
 	}
 
-	for _, msg := range tx.GetMsgs() {
+	msgs := tx.GetMsgs()
+	if n := countPocMessages(msgs); n > MaxPocMessagesPerTx {
+		return ctx, sdkerrors.ErrInvalidRequest.Wrapf("too many PoC messages in one tx: %d > %d", n, MaxPocMessagesPerTx)
+	}
+	for _, msg := range msgs {
 		if err := ppd.checkMessage(ctx, msg); err != nil {
 			return ctx, err
 		}
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// MaxPocMessagesPerTx bounds the PoC messages one tx may carry, counting those
+// inside MsgExec. dapi sends one per tx, or one per stage height for batched
+// validations, so the bound only stops a tx that multiplies CheckTx work.
+const MaxPocMessagesPerTx = 8
+
+var pocMessageTypeURLs = map[string]struct{}{
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPocBatch{}):                {},
+	sdk.MsgTypeURL(&inferencetypes.MsgPoCV2StoreCommit{}):              {},
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPocValidationsV2{}):        {},
+	sdk.MsgTypeURL(&inferencetypes.MsgMLNodeWeightDistribution{}):      {},
+	sdk.MsgTypeURL(&inferencetypes.MsgPoCChallengeStoreCommit{}):       {},
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPoCChallengeValidations{}): {},
+}
+
+// countPocMessages counts by type URL, so it needs no unpacking and no store.
+func countPocMessages(msgs []sdk.Msg) int {
+	n := 0
+	for _, msg := range msgs {
+		if exec, ok := msg.(*authztypes.MsgExec); ok {
+			for _, inner := range exec.Msgs {
+				if inner == nil {
+					continue
+				}
+				if _, ok := pocMessageTypeURLs[inner.TypeUrl]; ok {
+					n++
+				}
+			}
+			continue
+		}
+		if _, ok := pocMessageTypeURLs[sdk.MsgTypeURL(msg)]; ok {
+			n++
+		}
+	}
+	return n
 }
 
 func (ppd PocPeriodValidationDecorator) msgCodec() (codec.Codec, error) {
