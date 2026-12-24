@@ -16,6 +16,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keyring"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
@@ -389,4 +390,20 @@ func TestFeeDeductSimGas_VestingPayerWithMostlyLockedCoinsFits(t *testing.T) {
 
 	simulated := f.simulateCLI(t, msgs, "1ngonka")
 	requireTightEstimate(t, simulated, f.finalize(t, msgs, simulated, "1ngonka"), estimateSlack)
+}
+
+func TestFeeDeductSimGas_UnreadableParamsFail(t *testing.T) {
+	f := setupSimFeeFixture(t)
+	_, builder := f.rawBuilder(t, f.voteMsg(), nil, 0)
+	ctx := f.nextBlockContext()
+	ctx.KVStore(f.app.GetKey(inferencetypes.StoreKey)).Set(inferencetypes.ParamsKey, []byte{0xff})
+	_, err := f.app.InferenceKeeper.GetParams(ctx)
+	require.Error(t, err)
+
+	d := app.NewFeeDeductSimGasDecorator(&f.app.InferenceKeeper, f.app.AccountKeeper, f.app.BankKeeper)
+	_, err = d.AnteHandle(ctx, builder.GetTx(), true, func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
+		t.Error("the next decorator must not be called")
+		return ctx, nil
+	})
+	require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
 }

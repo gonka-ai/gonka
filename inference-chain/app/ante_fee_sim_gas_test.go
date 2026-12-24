@@ -10,15 +10,19 @@ import (
 
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
+	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/store/v2"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 
 	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	inferencemodulekeeper "github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
@@ -96,6 +100,24 @@ func runSimFee(t *testing.T, d FeeDeductSimGasDecorator, ctx sdk.Context, tx sdk
 	return ctx.GasMeter().GasConsumed()
 }
 
+func simFeeError(t *testing.T, d FeeDeductSimGasDecorator, ctx sdk.Context, tx sdk.Tx) error {
+	t.Helper()
+	_, err := d.AnteHandle(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), tx, true, func(ctx sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) {
+		t.Error("the next decorator must not be called")
+		return ctx, nil
+	})
+	return err
+}
+
+func paramsReadGas(t *testing.T, k *inferencemodulekeeper.Keeper, ctx sdk.Context) storetypes.Gas {
+	t.Helper()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	_, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.NotZero(t, ctx.GasMeter().GasConsumed())
+	return ctx.GasMeter().GasConsumed()
+}
+
 func zeroFeeTx(fee sdk.Coins) simPayerTx {
 	return simPayerTx{payer: simTestPayer, testFeeTx: testFeeTx{fee: fee}}
 }
@@ -108,7 +130,7 @@ func TestFeeDeductSimGasDecorator_ZeroCoinFeeChargesTransferAndPadding(t *testin
 	require.Equal(t, simTestPayer, bank.sends[0].from)
 	require.Equal(t, ante.FeeRecipientModule, bank.sends[0].module)
 	require.Equal(t, sdk.NewCoins(sdk.NewInt64Coin(inferencetypes.BaseCoin, 1)), bank.sends[0].amt)
-	require.Equal(t, storetypes.Gas(12*10+7*30), gas)
+	require.Equal(t, storetypes.Gas(16*10+7*30), gas)
 }
 
 func TestFeeDeductSimGasDecorator_PaddingGrowsWithBalanceDigits(t *testing.T) {
@@ -169,12 +191,77 @@ func TestFeeDeductSimGasDecorator_ChargesGranterWhenSet(t *testing.T) {
 	require.Equal(t, simTestGranter, bank.sends[0].from)
 }
 
-func TestFeeDeductSimGasDecorator_EmptyFeeWithoutPayingGroupIsFree(t *testing.T) {
+func TestFeeDeductSimGasDecorator_EmptyFeeFollowsFeeGroup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		msgs  []sdk.Msg
+		sends int
+		extra storetypes.Gas
+	}{
+		"paying group":   {msgs: bankMsgs(), sends: 1, extra: 29*10 + 7*30},
+		"paying in exec": {msgs: []sdk.Msg{execOf(bankMsgs()...)}, sends: 1, extra: 29*10 + 7*30},
+		"free group":     {msgs: []sdk.Msg{&govv1.MsgVote{}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, ctx := simulationKeeper(t, inferencetypes.DefaultFeeParams())
+			bank := &recordingBank{balances: millionNgonka}
+			d := newSimFeeDecorator(bank)
+			d.ik = k
+			tx := zeroFeeTx(nil)
+			tx.msgs = tc.msgs
+			gas := runSimFee(t, d, ctx, tx, true)
+
+			require.Len(t, bank.sends, tc.sends)
+			require.Equal(t, paramsReadGas(t, k, ctx)+tc.extra, gas)
+		})
+	}
+}
+
+func TestFeeDeductSimGasDecorator_UnclassifiableMsgExecFails(t *testing.T) {
+	k, ctx := simulationKeeper(t, inferencetypes.DefaultFeeParams())
 	bank := &recordingBank{balances: millionNgonka}
-	gas := runSimFee(t, newSimFeeDecorator(bank), simFeeContext(t), zeroFeeTx(nil), true)
+	d := newSimFeeDecorator(bank)
+	d.ik = k
+	tx := zeroFeeTx(nil)
+	tx.msgs = []sdk.Msg{execOf()}
+
+	err := simFeeError(t, d, ctx, tx)
+	require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+	require.ErrorContains(t, err, "empty MsgExec")
+	require.Empty(t, bank.sends)
+}
+
+func TestFeeDeductSimGasDecorator_LiquidityPoolBypassChargesOnlyParamsRead(t *testing.T) {
+	k, ctx := simulationKeeper(t, inferencetypes.DefaultFeeParams())
+	require.NoError(t, k.SetLiquidityPool(ctx, inferencetypes.LiquidityPool{Address: testPoolAddress, CodeId: 2}))
+	require.NoError(t, k.SetWrappedTokenCodeID(ctx, 1))
+	require.NoError(t, k.SetIBCTradeApprovedToken(ctx, inferencetypes.BridgeTokenReference{
+		ChainId:         "cosmoshub-4",
+		ContractAddress: "ibc/USDT",
+	}))
+	require.NoError(t, k.SetIBCTokenMetadata(ctx, "cosmoshub-4", "ibc/USDT", inferencetypes.BridgeTokenMetadata{
+		Name: "Tether", Symbol: "USDT", Decimals: 6,
+	}))
+	bank := &recordingBank{balances: millionNgonka}
+	d := newSimFeeDecorator(bank)
+	d.ik = k
+	tx := zeroFeeTx(zeroNgonkaFee)
+	tx.msgs = []sdk.Msg{&wasmtypes.MsgExecuteContract{
+		Sender:   "gonka1sender",
+		Contract: testPoolAddress,
+		Msg:      []byte(`{"purchase_with_native":{}}`),
+		Funds:    ibcCoins(1_000),
+	}}
+
+	var gas storetypes.Gas
+	_, err := LiquidityPoolFeeBypassDecorator{InferenceKeeper: k}.AnteHandle(ctx, tx, true, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
+		require.True(t, IsNetworkDutyBypassed(ctx))
+		gas = runSimFee(t, d, ctx, tx, simulate)
+		return ctx, nil
+	})
+	require.NoError(t, err)
 
 	require.Empty(t, bank.sends)
-	require.Zero(t, gas)
+	require.Equal(t, paramsReadGas(t, k, ctx), gas)
 }
 
 func TestFeeDeductSimGasDecorator_NonZeroFeeIsLeftToSDK(t *testing.T) {
@@ -235,12 +322,12 @@ func TestFeeDeductSimGasDecorator_BypassedDutyMatchesFeeCheckerGas(t *testing.T)
 	require.Equal(t, checkerCtx.GasMeter().GasConsumed(), simulated)
 }
 
-func TestFeeDeductSimGasDecorator_FailedTransferIsNotRetriedOrPadded(t *testing.T) {
+func TestFeeDeductSimGasDecorator_FailedTransferFails(t *testing.T) {
 	bank := &recordingBank{balances: millionNgonka, fail: true}
-	gas := runSimFee(t, newSimFeeDecorator(bank), simFeeContext(t), zeroFeeTx(zeroNgonkaFee), true)
+	err := simFeeError(t, newSimFeeDecorator(bank), simFeeContext(t), zeroFeeTx(zeroNgonkaFee))
 
+	require.ErrorIs(t, err, sdkerrors.ErrInsufficientFunds)
 	require.Len(t, bank.sends, 1)
-	require.Equal(t, storetypes.Gas(12*10), gas)
 }
 
 func TestNewFeeDeductSimGasDecorator_RejectsBankWithoutSpendableCoin(t *testing.T) {

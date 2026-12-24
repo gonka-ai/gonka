@@ -2,11 +2,12 @@ package app
 
 import (
 	"context"
-	stdmath "math"
 
+	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -44,9 +45,11 @@ func (d FeeDeductSimGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulat
 	}
 	var feeParams *inferencetypes.FeeParams
 	if d.ik != nil {
-		if params, err := d.ik.GetParams(ctx); err == nil {
-			feeParams = params.FeeParams
+		params, err := d.ik.GetParams(ctx)
+		if err != nil {
+			return ctx, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
 		}
+		feeParams = params.FeeParams
 	}
 	if IsNetworkDutyBypassed(ctx) {
 		return next(ctx, tx, simulate)
@@ -55,7 +58,10 @@ func (d FeeDeductSimGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulat
 	if !ok || !feeTx.GetFee().IsZero() || d.bank == nil {
 		return next(ctx, tx, simulate)
 	}
-	denoms := d.expectedFeeDenoms(tx, feeTx, feeParams)
+	denoms, err := d.expectedFeeDenoms(tx, feeTx, feeParams)
+	if err != nil {
+		return ctx, err
+	}
 	if len(denoms) == 0 {
 		return next(ctx, tx, simulate)
 	}
@@ -76,42 +82,47 @@ func (d FeeDeductSimGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulat
 		spendable = append(spendable, coin)
 	}
 	d.consumeFeeTxSize(ctx, unmetered, feeTx, spendable)
-	d.meterFeeTransfer(ctx, deductFrom, spendable)
+	if err := d.meterFeeTransfer(ctx, deductFrom, spendable); err != nil {
+		return ctx, err
+	}
 	return next(ctx, tx, simulate)
 }
 
-func (d FeeDeductSimGasDecorator) expectedFeeDenoms(tx sdk.Tx, feeTx sdk.FeeTx, feeParams *inferencetypes.FeeParams) []string {
+func (d FeeDeductSimGasDecorator) expectedFeeDenoms(tx sdk.Tx, feeTx sdk.FeeTx, feeParams *inferencetypes.FeeParams) ([]string, error) {
 	fee := feeTx.GetFee()
 	if len(fee) > 0 && feeTx.GetGas() == 0 {
 		denoms := make([]string, 0, len(fee))
 		seen := make(map[string]struct{}, len(fee))
 		for _, c := range fee {
 			if sdk.ValidateDenom(c.Denom) != nil {
-				return nil
+				return nil, nil
 			}
 			if _, dup := seen[c.Denom]; dup {
-				return nil
+				return nil, nil
 			}
 			seen[c.Denom] = struct{}{}
 			denoms = append(denoms, c.Denom)
 		}
-		return denoms
+		return denoms, nil
 	}
 	if feeParams == nil {
-		return nil
+		return nil, nil
 	}
 	inners, err := unwrapFeeMsgs(tx.GetMsgs(), d.ik)
-	if err != nil || feeParams.EnabledPayingPrice(inners, inferencetypes.IsNetworkDuty) == 0 {
-		return nil
+	if err != nil {
+		return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
 	}
-	return []string{inferencetypes.BaseCoin}
+	if feeParams.EnabledPayingPrice(inners, inferencetypes.IsNetworkDuty) == 0 {
+		return nil, nil
+	}
+	return []string{inferencetypes.BaseCoin}, nil
 }
 
 func (d FeeDeductSimGasDecorator) consumeFeeTxSize(ctx, unmetered sdk.Context, feeTx sdk.FeeTx, spendable sdk.Coins) {
 	if d.auth == nil {
 		return
 	}
-	simulated := txtypes.Fee{Amount: sdk.NewCoins(spendable...), GasLimit: stdmath.MaxUint32}
+	simulated := txtypes.Fee{Amount: sdk.NewCoins(spendable...), GasLimit: txtypes.MaxGasWanted}
 	current := txtypes.Fee{Amount: feeTx.GetFee(), GasLimit: feeTx.GetGas()}
 	extra := simulated.Size() - current.Size()
 	if extra <= 0 {
@@ -121,7 +132,7 @@ func (d FeeDeductSimGasDecorator) consumeFeeTxSize(ctx, unmetered sdk.Context, f
 	ctx.GasMeter().ConsumeGas(params.TxSizeCostPerByte*storetypes.Gas(extra), "simulated fee tx size")
 }
 
-func (d FeeDeductSimGasDecorator) meterFeeTransfer(ctx sdk.Context, deductFrom sdk.AccAddress, spendable sdk.Coins) {
+func (d FeeDeductSimGasDecorator) meterFeeTransfer(ctx sdk.Context, deductFrom sdk.AccAddress, spendable sdk.Coins) error {
 	standIn := make(sdk.Coins, 0, len(spendable))
 	var digits uint64
 	for _, c := range spendable {
@@ -130,7 +141,8 @@ func (d FeeDeductSimGasDecorator) meterFeeTransfer(ctx sdk.Context, deductFrom s
 	}
 	cacheCtx, _ := ctx.CacheContext()
 	if err := d.bank.SendCoinsFromAccountToModule(cacheCtx, deductFrom, ante.FeeRecipientModule, sdk.NewCoins(standIn...)); err != nil {
-		return
+		return errorsmod.Wrap(sdkerrors.ErrInsufficientFunds, err.Error())
 	}
 	ctx.GasMeter().ConsumeGas(ctx.KVGasConfig().WriteCostPerByte*digits, "simulated fee balance size")
+	return nil
 }
