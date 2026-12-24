@@ -13,7 +13,7 @@ level keep their names and location.
 | `pool-postgres.env.template` | Reference PostgreSQL connection for `update-devshard.sh --check-storage`. |
 | `versiond-endpoints.example.json` | Example of the file named by `VERSIOND_POOL_ENDPOINTS_FILE`. |
 | `node-config.json` | Default MLNode list, mounted through `NODE_CONFIG`. |
-| `node-config-<model>-<gpu>[-<profile>].json` | MLNode presets per model, GPU and PoC profile. See [docs/mlnode-configs.md](../../docs/mlnode-configs.md). |
+| `node-configs/node-config-<model>-<gpu>[-<profile>].json` | MLNode presets per model, GPU and PoC profile. See [docs/mlnode-configs.md](../../docs/mlnode-configs.md). |
 | `nginx.conf` | Config of the `inference` nginx in `docker-compose.mlnode.yml`. |
 
 ## Compose files

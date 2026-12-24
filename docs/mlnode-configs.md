@@ -1,6 +1,6 @@
 # MLNode PoC configuration
 
-The presets are in `deploy/join/`. Choose one for your model, GPUs, and PoC
+The presets are in `deploy/join/node-configs/`. Choose one for your model, GPUs, and PoC
 scheme. Changing a preset requires an MLNode restart. Set the environment
 variables below in the `.env` used by `deploy/join/docker-compose.mlnode.yml`.
 
