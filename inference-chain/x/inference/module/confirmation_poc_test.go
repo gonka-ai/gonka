@@ -69,7 +69,9 @@ func TestEvaluateConfirmation_InsufficientModelVotingPower(t *testing.T) {
 				Index:        testutil.Validator,
 				Weight:       60,
 				CapWeight:    60,
+				Models:       []string{"model-a"},
 				VotingPowers: []*types.ModelVotingPower{{ModelId: "model-a", VotingPower: 60}},
+				MlNodes:      []*types.ModelMLNodes{{MlNodes: []*types.MLNodeInfo{{NodeId: "validator-node-a", PocWeight: 60}}}},
 			}
 			formationParticipants := []*types.ActiveParticipant{host, modelAValidator}
 			rootWeights := []*types.ValidationWeight{
@@ -146,19 +148,21 @@ func TestEvaluateConfirmation_InsufficientModelVotingPower(t *testing.T) {
 				Participants:     formationParticipants,
 			}))
 
-			require.NoError(t, k.SetParticipant(ctx, types.Participant{
-				Index:             testutil.Executor,
-				Address:           testutil.Executor,
-				ValidatorKey:      "validator-key",
-				InferenceUrl:      "http://executor.example.com",
-				Status:            types.ParticipantStatus_ACTIVE,
-				CurrentEpochStats: types.NewCurrentEpochStats(),
-			}))
-			k.SetRandomSeed(ctx, types.RandomSeed{
-				Participant: testutil.Executor,
-				EpochIndex:  epoch,
-				Signature:   "seed-signature",
-			})
+			for _, address := range []string{host.Index, modelAValidator.Index} {
+				require.NoError(t, k.SetParticipant(ctx, types.Participant{
+					Index:             address,
+					Address:           address,
+					ValidatorKey:      "validator-key-" + address,
+					InferenceUrl:      "http://" + address + ".example.com",
+					Status:            types.ParticipantStatus_ACTIVE,
+					CurrentEpochStats: types.NewCurrentEpochStats(),
+				}))
+				k.SetRandomSeed(ctx, types.RandomSeed{
+					Participant: address,
+					EpochIndex:  epoch,
+					Signature:   "seed-signature",
+				})
+			}
 
 			if tt.modelBHadVotingPower {
 				currentGroup, err := k.GetCurrentEpochGroup(ctx)
@@ -192,47 +196,46 @@ func TestEvaluateConfirmation_InsufficientModelVotingPower(t *testing.T) {
 				require.Zero(t, modelBVotingPower)
 			}
 
-			for _, model := range []struct {
-				id     string
-				nodeID string
-				weight int64
+			modelAVoters := []string{modelAValidator.Index, host.Index}
+			modelBVoters := []string{modelAValidator.Index}
+			for _, commit := range []struct {
+				address string
+				modelID string
+				nodeID  string
+				weight  int64
+				voters  []string
 			}{
-				{id: "model-a", nodeID: "node-a", weight: 40},
-				{id: "model-b", nodeID: "node-b", weight: 60},
+				{address: host.Index, modelID: "model-a", nodeID: "node-a", weight: 40, voters: modelAVoters},
+				{address: host.Index, modelID: "model-b", nodeID: "node-b", weight: 60, voters: modelBVoters},
+				{address: modelAValidator.Index, modelID: "model-a", nodeID: "validator-node-a", weight: 60, voters: modelAVoters},
 			} {
 				require.NoError(t, k.SetPoCV2StoreCommit(ctx, types.PoCV2StoreCommit{
-					ParticipantAddress:       testutil.Executor,
+					ParticipantAddress:       commit.address,
 					PocStageStartBlockHeight: triggerHeight,
-					Count:                    uint32(model.weight),
+					Count:                    uint32(commit.weight),
 					RootHash:                 make([]byte, 32),
 					CommitBlockHeight:        triggerHeight,
-					ModelId:                  model.id,
+					ModelId:                  commit.modelID,
 				}))
 				require.NoError(t, k.SetMLNodeWeightDistribution(ctx, types.MLNodeWeightDistribution{
-					ParticipantAddress:       testutil.Executor,
+					ParticipantAddress:       commit.address,
 					PocStageStartBlockHeight: triggerHeight,
-					ModelId:                  model.id,
+					ModelId:                  commit.modelID,
 					Weights: []*types.MLNodeWeight{{
-						NodeId: model.nodeID,
-						Weight: uint32(model.weight),
+						NodeId: commit.nodeID,
+						Weight: uint32(commit.weight),
 					}},
 				}))
-				require.NoError(t, k.SetPocValidationV2(ctx, types.PoCValidationV2{
-					ParticipantAddress:          testutil.Executor,
-					ValidatorParticipantAddress: testutil.Validator,
-					PocStageStartBlockHeight:    triggerHeight,
-					ValidatedWeight:             model.weight,
-					ModelId:                     model.id,
-				}))
+				for _, voter := range commit.voters {
+					require.NoError(t, k.SetPocValidationV2(ctx, types.PoCValidationV2{
+						ParticipantAddress:          commit.address,
+						ValidatorParticipantAddress: voter,
+						PocStageStartBlockHeight:    triggerHeight,
+						ValidatedWeight:             commit.weight,
+						ModelId:                     commit.modelID,
+					}))
+				}
 			}
-
-			require.NoError(t, k.SetPocValidationV2(ctx, types.PoCValidationV2{
-				ParticipantAddress:          testutil.Executor,
-				ValidatorParticipantAddress: testutil.Executor,
-				PocStageStartBlockHeight:    triggerHeight,
-				ValidatedWeight:             40,
-				ModelId:                     "model-a",
-			}))
 
 			require.NoError(t, am.updateConfirmationWeights(ctx, &types.ConfirmationPoCEvent{
 				EpochIndex:    epoch,

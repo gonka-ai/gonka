@@ -24,11 +24,11 @@ const (
 
 // confirmationVoidReason returns why the event must not be applied to the live epoch group, or confirmationNotVoid when it counts.
 // Members in skipAddrs (in maintenance or under a PoC challenge) are left out, because the event does not judge them.
+// The others are judged by their measured nodes only: preserved nodes pass even when the event fails for everyone.
 func (am AppModule) confirmationVoidReason(
 	ctx context.Context,
 	measured, preserved, totalExpected map[string]int64,
 	skipAddrs map[string]struct{},
-	ratios map[string]*types.Decimal,
 ) (string, error) {
 	params, err := am.keeper.GetParams(ctx)
 	if err != nil {
@@ -39,8 +39,7 @@ func (am AppModule) confirmationVoidReason(
 		return confirmationNotVoid, fmt.Errorf("get live epoch group members: %w", err)
 	}
 
-	hasWeightToMeasure, hasAcceptedWeight := false, false
-	hasFailingMember, hasPassingMember := false, false
+	hasWeightToMeasure, hasAcceptedWeight, hasPassingMember := false, false, false
 	for _, member := range rootGroup.ValidationWeights {
 		if member == nil || !liveMembers[member.MemberAddress] {
 			continue
@@ -49,16 +48,16 @@ func (am AppModule) confirmationVoidReason(
 		if _, isSkipped := skipAddrs[address]; isSkipped {
 			continue
 		}
-		if preserved[address] < totalExpected[address] {
-			hasWeightToMeasure = true
+		weightToMeasure := totalExpected[address] - preserved[address]
+		if weightToMeasure <= 0 {
+			continue
 		}
+		hasWeightToMeasure = true
 		if measured[address] > 0 {
 			hasAcceptedWeight = true
 		}
-		stats := &types.CurrentEpochStats{ConfirmationPoCRatio: ratios[address]}
-		if calculations.ConfirmationPoCStatus(stats, params.ConfirmationPocParams) == calculations.Fail {
-			hasFailingMember = true
-		} else {
+		stats := &types.CurrentEpochStats{ConfirmationPoCRatio: computeRatio(measured[address], weightToMeasure)}
+		if calculations.ConfirmationPoCStatus(stats, params.ConfirmationPocParams) != calculations.Fail {
 			hasPassingMember = true
 		}
 	}
@@ -66,7 +65,7 @@ func (am AppModule) confirmationVoidReason(
 	switch {
 	case hasWeightToMeasure && !hasAcceptedWeight:
 		return confirmationVoidNoAcceptedWeight, nil
-	case hasFailingMember && !hasPassingMember:
+	case hasWeightToMeasure && !hasPassingMember:
 		return confirmationVoidNoPassingMember, nil
 	default:
 		return confirmationNotVoid, nil

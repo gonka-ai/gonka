@@ -503,7 +503,7 @@ func (am AppModule) evaluateConfirmation(
 	}
 
 	updated, ratios := foldEventReadings(epochGroupData, measured, preserved, totalExpected, skipAddrs)
-	voidReason, err := am.confirmationVoidReason(ctx, measured, preserved, totalExpected, skipAddrs, ratios)
+	voidReason, err := am.confirmationVoidReason(ctx, measured, preserved, totalExpected, skipAddrs)
 	if err != nil {
 		return fmt.Errorf("evaluateConfirmation: failed to check whether the event is void: %w", err)
 	}

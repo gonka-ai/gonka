@@ -12,15 +12,16 @@ import (
 )
 
 type confirmationRound struct {
-	submittedWeights  map[string]int64
-	isValidated       bool
-	preservedMembers  []string
-	challengedMembers []string
-	raisedAlpha       float64
+	submittedWeights       map[string]int64
+	isValidated            bool
+	preservedMembers       []string
+	mostlyPreservedMembers []string
+	challengedMembers      []string
+	raisedAlpha            float64
 }
 
 // Test flow:
-//  1. Epoch 1 has a veteran (weight 100, all model-a voting power) and a delegator (weight 49), each with one node.
+//  1. Epoch 1 has a veteran (weight 100, all model-a voting power) and a delegator (weight 49), each with a large and a small node.
 //  2. Run the confirmation PoC rounds of the case. A void round must leave members, weights and ratios as they were.
 //  3. Run the next PoC: voting powers come from the live group, a newcomer submits nonces and the veteran votes them valid.
 //  4. Form epoch 2. It must succeed and seat the newcomer.
@@ -32,6 +33,9 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 	veteranPasses := confirmationRound{submittedWeights: map[string]int64{veteran: veteranWeight}, isValidated: true}
 	delegatorPasses := confirmationRound{submittedWeights: map[string]int64{delegator: delegatorWeight}, isValidated: true}
 	lowWeights := map[string]int64{veteran: veteranWeight / 10, delegator: delegatorWeight / 10}
+	lowVeteranFullDelegator := map[string]int64{veteran: veteranWeight / 10, delegator: delegatorWeight}
+	delegatorLowWeight := map[string]int64{delegator: delegatorWeight / 10}
+	veteranSmallNodeWeight := map[string]int64{veteran: smallNodeWeight(veteranWeight)}
 	reducedWeights := map[string]int64{veteran: veteranWeight * 6 / 10, delegator: delegatorWeight * 6 / 10}
 
 	for _, testCase := range []struct {
@@ -87,9 +91,27 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 		},
 		{
 			name:              "every member falls below alpha except a challenged one",
-			rounds:            []confirmationRound{{submittedWeights: lowWeights, isValidated: true, challengedMembers: []string{delegator}}},
+			rounds:            []confirmationRound{{submittedWeights: lowVeteranFullDelegator, isValidated: true, challengedMembers: []string{delegator}}},
 			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
 			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "every measured member falls below alpha while another member is preserved",
+			rounds:            []confirmationRound{{submittedWeights: delegatorLowWeight, isValidated: true, preservedMembers: []string{veteran}}},
+			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "every member falls below alpha on its measured nodes while one is mostly preserved",
+			rounds:            []confirmationRound{{submittedWeights: lowWeights, isValidated: true, mostlyPreservedMembers: []string{veteran}}},
+			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
+			name:              "one member fails while a mostly preserved one passes on its measured node",
+			rounds:            []confirmationRound{{submittedWeights: veteranSmallNodeWeight, isValidated: true, mostlyPreservedMembers: []string{veteran}}},
+			wantVoidReasons:   []string{confirmationNotVoid},
+			wantActiveMembers: []string{veteran},
 		},
 		{
 			name:              "the last member fails while a removed member passes",
@@ -148,7 +170,7 @@ func (f *formationRecoveryFixture) enableConfirmationPoC(t *testing.T, weights m
 			Weight:    weights[address],
 			CapWeight: weights[address],
 			Models:    []string{f.modelID},
-			MlNodes:   []*types.ModelMLNodes{{MlNodes: []*types.MLNodeInfo{{NodeId: confirmationNodeID(address), PocWeight: weights[address]}}}},
+			MlNodes:   []*types.ModelMLNodes{{MlNodes: confirmationNodes(address, weights[address])}},
 		})
 	}
 	require.NoError(t, f.keeper.SetActiveParticipants(f.ctx, active))
@@ -176,7 +198,13 @@ func (f *formationRecoveryFixture) runConfirmationRound(t *testing.T, sequence u
 	for _, address := range round.preservedMembers {
 		preservedNodes.Participants = append(preservedNodes.Participants, &types.ParticipantPreservedNodes{
 			ParticipantId: address,
-			NodeIds:       []string{confirmationNodeID(address)},
+			NodeIds:       []string{largeNodeID(address), smallNodeID(address)},
+		})
+	}
+	for _, address := range round.mostlyPreservedMembers {
+		preservedNodes.Participants = append(preservedNodes.Participants, &types.ParticipantPreservedNodes{
+			ParticipantId: address,
+			NodeIds:       []string{largeNodeID(address)},
 		})
 	}
 	require.NoError(t, f.keeper.SetPreservedNodesSnapshot(eventContext, types.PreservedNodesSnapshot{
@@ -195,7 +223,7 @@ func (f *formationRecoveryFixture) runConfirmationRound(t *testing.T, sequence u
 			ParticipantAddress:       address,
 			PocStageStartBlockHeight: triggerHeight,
 			ModelId:                  f.modelID,
-			Weights:                  []*types.MLNodeWeight{{NodeId: confirmationNodeID(address), Weight: uint32(weight)}},
+			Weights:                  []*types.MLNodeWeight{{NodeId: smallNodeID(address), Weight: uint32(weight)}},
 		}))
 		if round.isValidated {
 			require.NoError(t, f.keeper.SetPocValidationV2(eventContext, types.PoCValidationV2{
@@ -242,8 +270,23 @@ func (f *formationRecoveryFixture) confirmationState(t *testing.T) confirmationS
 	}
 }
 
-func confirmationNodeID(address string) string {
-	return address + "-confirmation-node"
+func confirmationNodes(address string, weight int64) []*types.MLNodeInfo {
+	return []*types.MLNodeInfo{
+		{NodeId: largeNodeID(address), PocWeight: weight - smallNodeWeight(weight)},
+		{NodeId: smallNodeID(address), PocWeight: smallNodeWeight(weight)},
+	}
+}
+
+func smallNodeWeight(weight int64) int64 {
+	return weight * 4 / 10
+}
+
+func largeNodeID(address string) string {
+	return address + "-large-node"
+}
+
+func smallNodeID(address string) string {
+	return address + "-small-node"
 }
 
 type noopBookkeepingBankKeeper struct {
