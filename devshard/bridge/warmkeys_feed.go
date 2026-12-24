@@ -143,20 +143,19 @@ func (c *WarmKeyLogCopy) coverageLocked(g *granterLog, height int64) bool {
 	if g == nil || !g.complete || g.confirmedHeight <= 0 {
 		return false
 	}
-	return height <= g.coveredHeight ||
-		(c.feed.last >= height && c.feed.first <= g.coveredHeight+1)
+	return c.feed.covers(g.coveredHeight, height)
+}
+
+func (feed *warmKeyFeed) covers(through, height int64) bool {
+	return height <= through || (feed.last >= height && feed.first <= through+1)
 }
 
 func (c *WarmKeyLogCopy) historicalLocked(granter string, g *granterLog, height int64) map[uint64]WarmKeyEntry {
 	out := &granterLog{entries: make(map[uint64]WarmKeyEntry, len(g.confirmed))}
 	for id, entry := range g.confirmed {
-		if entry.GrantedAtHeight > height {
-			continue
+		if projected, exists := entry.atHeight(height); exists {
+			out.entries[id] = projected
 		}
-		if entry.RevokedAtHeight > height {
-			entry.RevokedAtHeight, entry.End = 0, ""
-		}
-		out.entries[id] = entry
 	}
 	for h := g.coveredHeight; h < height; {
 		h++

@@ -188,3 +188,41 @@ func TestSlotHistoryLimitStillAllowsRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, history.Bind(0, "later", 3, 999), signing.ErrWarmKeyLimit)
 }
+
+type partialLog struct {
+	offline, warm string
+	reads         map[string]int
+}
+
+func (l partialLog) WarmKeyLogAtHeight(cold string, height int64) (map[uint64]bridge.WarmKeyEntry, error) {
+	l.reads[cold]++
+	if cold == l.offline {
+		return nil, bridge.ErrWarmKeyViewBehind
+	}
+	return map[uint64]bridge.WarmKeyEntry{1: {ID: 1, Granter: cold, Grantee: l.warm, GrantedAtHeight: height}}, nil
+}
+
+func TestPlanAtSkipsEverySlotOfUnavailableParticipant(t *testing.T) {
+	offline, healthy := key(t).Address(), key(t).Address()
+	src := partialLog{offline: offline, warm: key(t).Address(), reads: map[string]int{}}
+	group := []types.SlotAssignment{
+		{SlotID: 0, ValidatorAddress: offline},
+		{SlotID: 1, ValidatorAddress: healthy},
+		{SlotID: 2, ValidatorAddress: offline},
+	}
+	history := make(signing.WarmKeyHistory)
+	require.NoError(t, history.Bind(2, key(t).Address(), 1, 1))
+	at := time.Unix(100, 0)
+	changes, unavailable, err := PlanAt(src, "escrow", group, 2, 10, at, history)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{offline: 1, healthy: 1}, src.reads)
+	require.Len(t, unavailable, 1)
+	require.ErrorIs(t, unavailable[offline], bridge.ErrWarmKeyViewBehind)
+	require.Len(t, changes, 1)
+	require.Equal(t, uint32(1), changes[0].GetWarmKeyBind().SlotId)
+	require.Equal(t, src.warm, changes[0].GetWarmKeyBind().Address)
+
+	// A partial view is only safe for proposal discovery.
+	_, err = At(src, "escrow", group, 2, 10, at)
+	require.ErrorIs(t, err, bridge.ErrWarmKeyViewBehind)
+}

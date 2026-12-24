@@ -145,30 +145,40 @@ func (f *ChainWarmKeyFetcher) FetchWarmKeyLogWithHeight(ctx context.Context, gra
 			out = append(out, warmKeyEntryFromQuery(e))
 		}
 	}
-	var height int64
+	return out, warmKeyResponseHeight(headers), nil
+}
+
+func warmKeyResponseHeight(headers metadata.MD) int64 {
 	if values := headers.Get("x-cosmos-block-height"); len(values) == 1 {
 		if n, err := strconv.ParseInt(values[0], 10, 64); err == nil && n > 0 {
-			height = n
+			return n
 		}
 	}
-	return out, height, nil
+	return 0
 }
 
 func (f *ChainWarmKeyFetcher) FetchWarmKeyEntry(ctx context.Context, granter string, id uint64) (WarmKeyEntry, bool, error) {
+	entry, found, _, err := f.FetchWarmKeyEntryWithHeight(ctx, granter, id)
+	return entry, found, err
+}
+
+// FetchWarmKeyEntryWithHeight returns the SDK query height for this grant alone.
+func (f *ChainWarmKeyFetcher) FetchWarmKeyEntryWithHeight(ctx context.Context, granter string, id uint64) (WarmKeyEntry, bool, int64, error) {
 	if f == nil || f.client == nil {
-		return WarmKeyEntry{}, false, fmt.Errorf("warm-key log: chain client is nil")
+		return WarmKeyEntry{}, false, 0, fmt.Errorf("warm-key log: chain client is nil")
 	}
-	resp, err := f.client.WarmKeyEntry(ctx, &inferencetypes.QueryWarmKeyEntryRequest{Granter: granter, Id: id})
+	var headers metadata.MD
+	resp, err := f.client.WarmKeyEntry(ctx, &inferencetypes.QueryWarmKeyEntryRequest{Granter: granter, Id: id}, grpc.Header(&headers))
 	if status.Code(err) == codes.NotFound {
-		return WarmKeyEntry{}, false, nil
+		return WarmKeyEntry{}, false, warmKeyResponseHeight(headers), nil
 	}
 	if err != nil {
-		return WarmKeyEntry{}, false, ClassifyQueryError(fmt.Errorf("WarmKeyEntry %s/%d: %w", granter, id, err))
+		return WarmKeyEntry{}, false, 0, ClassifyQueryError(fmt.Errorf("WarmKeyEntry %s/%d: %w", granter, id, err))
 	}
 	if resp.GetEntry() == nil {
-		return WarmKeyEntry{}, false, nil
+		return WarmKeyEntry{}, false, 0, nil
 	}
-	return warmKeyEntryFromQuery(resp.GetEntry()), true, nil
+	return warmKeyEntryFromQuery(resp.GetEntry()), true, warmKeyResponseHeight(headers), nil
 }
 
 func warmKeyEntryFromQuery(e *inferencetypes.WarmKeyLogEntry) WarmKeyEntry {
@@ -247,6 +257,7 @@ type granterLog struct {
 	// Events and individual entry fetches never raise this completeness bound.
 	confirmedHeight int64
 	confirmed       map[uint64]WarmKeyEntry
+	points          map[uint64]warmKeyPoint
 	coveredHeight   int64
 	// attemptedAt is the start of the last reload, successful or not, so a
 	// failing chain does not turn misses into a reload per request.
@@ -366,6 +377,7 @@ func (c *WarmKeyLogCopy) resetLocked() {
 	c.feed = warmKeyFeed{}
 	for _, g := range c.granters {
 		g.complete = false
+		g.points = nil
 		g.attemptedAt = time.Time{}
 	}
 }
@@ -448,7 +460,11 @@ func (g *granterLog) apply(e WarmKeyEntry) {
 }
 
 func mergeWarmKeyEntry(entries map[uint64]WarmKeyEntry, e WarmKeyEntry) {
-	if have, ok := entries[e.ID]; ok {
+	entries[e.ID] = mergeWarmKeyChange(entries[e.ID], e)
+}
+
+func mergeWarmKeyChange(have, e WarmKeyEntry) WarmKeyEntry {
+	if have.ID != 0 {
 		if e.Ended() && e.GrantedAtHeight == 0 {
 			// End events omit the original grant height and expiration. They
 			// update the end only, not the immutable grant identity/metadata.
@@ -460,7 +476,7 @@ func mergeWarmKeyEntry(entries map[uint64]WarmKeyEntry, e WarmKeyEntry) {
 			e.RevokedAtHeight, e.End = have.RevokedAtHeight, have.End
 		}
 	}
-	entries[e.ID] = e
+	return e
 }
 
 func (c *WarmKeyLogCopy) cached(granter string, id uint64) (WarmKeyEntry, bool) {

@@ -52,18 +52,6 @@ func CheckWarmKeyAtHeight(src WarmKeyGrantSource, cold, warm string, id uint64, 
 	return e.LiveAtHeight(height, blockTime), nil
 }
 
-// WarmKeyEntryAtHeight uses the authoritative granter log and the trusted
-// feed only through height. A later revoke is evaluated against height by
-// the caller.
-func (c *WarmKeyLogCopy) WarmKeyEntryAtHeight(granter string, id uint64, height int64) (WarmKeyEntry, bool, error) {
-	entries, err := c.WarmKeyLogAtHeight(granter, height)
-	if err != nil {
-		return WarmKeyEntry{}, false, err
-	}
-	entry, found := entries[id]
-	return entry, found, nil
-}
-
 func (c *WarmKeyLogCopy) WarmKeyLogAtHeight(granter string, height int64) (map[uint64]WarmKeyEntry, error) {
 	if c == nil || granter == "" || height <= 0 {
 		return nil, ErrWarmKeyViewBehind

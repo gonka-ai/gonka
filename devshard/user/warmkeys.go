@@ -31,29 +31,66 @@ func (s *Session) SetWarmKeyGrantSource(src bridge.WarmKeyGrantSource) {
 	installWarmHeightChecker(s.sm, src)
 }
 
-// A v7 receipt may be the first message from a newly granted key. If the
-// log is behind, do not let best-effort apply discard it as unbound.
-func (s *Session) warmKeyProposalsAtLocked(nonce uint64, checkpoint *types.MsgMainnetHeight) ([]*types.DevshardTx, error) {
+func (s *Session) warmKeyProposalsAtLocked(nonce uint64, checkpoint *types.MsgMainnetHeight) ([]*types.DevshardTx, map[uint32]error, error) {
 	if checkpoint == nil {
-		return s.warmKeyProposalsLocked(nonce), nil
+		return s.warmKeyProposalsLocked(nonce), nil, nil
 	}
 	if s.warmKeySource == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	src, ok := s.warmKeySource.(bridge.WarmKeyLogHeightSource)
 	if !ok {
-		return nil, fmt.Errorf("%w: warm-key source cannot read grant history", types.ErrHeaderPending)
+		return nil, nil, fmt.Errorf("%w: warm-key source cannot read grant history", types.ErrHeaderPending)
 	}
-	view, err := warmkeys.At(src, s.escrowID, s.group, nonce, checkpoint.Height, time.Unix(0, checkpoint.TimeUnixNano))
-	if err == nil {
-		var changes []*types.DevshardTx
-		changes, err = view.Plan(s.sm.WarmKeyHistory())
-		if err == nil {
-			return changes, nil
+	changes, failures, err := warmkeys.PlanAt(src, s.escrowID, s.group, nonce, checkpoint.Height, time.Unix(0, checkpoint.TimeUnixNano), s.sm.WarmKeyHistory())
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: plan warm-key rotation at height %d: %w", types.ErrHeaderPending, checkpoint.Height, err)
+	}
+	if len(failures) == 0 {
+		return changes, nil, nil
+	}
+	unavailable := make(map[uint32]error)
+	for cold, failure := range failures {
+		slog.Warn("warm keys: deferring participant rotation", "escrow_id", s.escrowID, "height", checkpoint.Height, "cold", cold, "error", failure)
+		for _, slot := range s.addrToSlots[cold] {
+			unavailable[slot] = fmt.Errorf("%w: warm-key log for %s at height %d: %w", types.ErrHeaderPending, cold, checkpoint.Height, failure)
 		}
 	}
-	slog.Warn("warm keys: cannot plan rotation", "escrow_id", s.escrowID, "height", checkpoint.Height, "error", err)
-	return nil, fmt.Errorf("%w: plan warm-key rotation at height %d: %w", types.ErrHeaderPending, checkpoint.Height, err)
+	return changes, unavailable, nil
+}
+
+func (s *Session) warmKeyDependency(tx *types.DevshardTx, unavailable map[uint32]error) error {
+	switch {
+	case tx.GetStartInference() != nil:
+		idx := tx.GetStartInference().InferenceId % uint64(len(s.group))
+		return unavailable[s.group[idx].SlotID]
+	case tx.GetConfirmStart() != nil, tx.GetFinishInference() != nil:
+		id, _ := hostTxInferenceID(tx)
+		if slot, ok := s.sm.InferenceExecutorSlot(id); ok {
+			return unavailable[slot]
+		}
+	case tx.GetValidation() != nil:
+		return unavailable[tx.GetValidation().ValidatorSlot]
+	case tx.GetValidationVote() != nil:
+		return unavailable[tx.GetValidationVote().VoterSlot]
+	case tx.GetHeightAck() != nil:
+		return unavailable[tx.GetHeightAck().SlotId]
+	case tx.GetRevealSeed() != nil:
+		return unavailable[tx.GetRevealSeed().SlotId]
+	case tx.GetErrorMiss() != nil:
+		for _, vote := range tx.GetErrorMiss().Votes {
+			if err := unavailable[vote.GetVoterSlot()]; err != nil {
+				return err
+			}
+		}
+	case tx.GetTimeoutInference() != nil:
+		for _, vote := range tx.GetTimeoutInference().Votes {
+			if err := unavailable[vote.GetVoterSlot()]; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Legacy sessions use the live view and skip individual unavailable keys.

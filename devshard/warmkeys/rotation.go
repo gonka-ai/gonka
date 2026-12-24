@@ -31,6 +31,21 @@ type View struct {
 // At loads each distinct participant once. Read failures leave the decision
 // pending: the absence of a log is not evidence that a grant ended.
 func At(src bridge.WarmKeyLogHeightSource, escrowID string, group []types.SlotAssignment, nonce uint64, height int64, at time.Time) (*View, error) {
+	return readView(src, escrowID, group, nonce, height, at, nil)
+}
+
+// PlanAt isolates unavailable logs during discovery without exposing a partial verification view.
+func PlanAt(src bridge.WarmKeyLogHeightSource, escrowID string, group []types.SlotAssignment, nonce uint64, height int64, at time.Time, history signing.WarmKeyHistory) ([]*types.DevshardTx, map[string]error, error) {
+	unavailable := make(map[string]error)
+	view, err := readView(src, escrowID, group, nonce, height, at, unavailable)
+	if err != nil {
+		return nil, nil, err
+	}
+	changes, err := view.Plan(history)
+	return changes, unavailable, err
+}
+
+func readView(src bridge.WarmKeyLogHeightSource, escrowID string, group []types.SlotAssignment, nonce uint64, height int64, at time.Time, unavailable map[string]error) (*View, error) {
 	if err := types.ValidateGroup(group); err != nil {
 		return nil, err
 	}
@@ -49,12 +64,16 @@ func At(src bridge.WarmKeyLogHeightSource, escrowID string, group []types.SlotAs
 			return nil, types.ErrInvalidGroup
 		}
 		v.cold[slot.SlotID] = cold
-		if _, ok := v.grants[cold]; ok {
+		if _, ok := v.grants[cold]; ok || unavailable[cold] != nil {
 			continue
 		}
 		entries, err := src.WarmKeyLogAtHeight(cold, height)
 		if err != nil {
-			return nil, fmt.Errorf("warm keys: read %s at %d: %w", cold, height, err)
+			if unavailable == nil {
+				return nil, fmt.Errorf("warm keys: read %s at %d: %w", cold, height, err)
+			}
+			unavailable[cold] = err
+			continue
 		}
 		v.grants[cold] = entries
 		seen := make(map[string]bool)
@@ -101,6 +120,9 @@ func (v *View) Plan(history signing.WarmKeyHistory) ([]*types.DevshardTx, error)
 	for i := range len(v.cold) {
 		slot := uint32(i)
 		cold := v.cold[slot]
+		if _, loaded := v.grants[cold]; !loaded {
+			continue
+		}
 		// A live grant can have been explicitly revoked by the participant.
 		// Only a newer grant may rebind that address.
 		last := make(map[string]uint64)

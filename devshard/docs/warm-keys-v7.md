@@ -44,17 +44,29 @@ an overflow discards pending events and invalidates feed coverage. During
 the block penalty, only chain queries can establish historical coverage.
 A missing or invalid response height produces a warning once per log copy.
 
+For a known grant ID, the reader looks up that entry in the confirmed
+map and applies matching changes from the bounded feed window. It hides
+grants and revocations that happened after the requested height. If the
+local view falls behind, the reader can query `WarmKeyEntry` directly.
+The response must include a single valid `x-cosmos-block-height` at least
+as high as the checkpoint. This establishes coverage for that ID alone.
+A feed reset invalidates these cached point reads.
+
 ## Using the rotation package
 
 1. Authenticate the diff's mainnet height and time against the escrow's trust
-   anchor. Pass both values and the diff nonce to `warmkeys.At`. Never use an
-   unchecked value from the gateway.
-2. On the gateway, `View.Plan` proposes changes in slot and grant order.
+   anchor. Use this checkpoint and the diff nonce for planning and verification.
+2. On the gateway, `warmkeys.PlanAt` proposes changes in slot and grant order.
    A replacement retires the old grant before binding its successor.
-   If a configured log cannot establish coverage, composition stops before
-   spending the nonce. The next attempt includes the same queued receipts.
-   This matters for a first receipt that needs a new binding in the same diff.
-3. The state machine applies the binding transactions in wire order.
+   If a participant's log cannot be read, the gateway skips rotation for
+   that participant and holds pending messages for its slots before preview.
+   A start assigned to one of those slots waits without spending the nonce.
+   Other slots and finalization can proceed. When the log becomes available,
+   the gateway can include the bind and the queued receipt in the same diff.
+3. The state machine checks every active binding and every proposed bind at
+   the authenticated height. If even one required grant cannot be checked,
+   the entire diff waits, including during finalization and replay.
+   The state machine applies the binding transactions in wire order.
    A still-live grant requires consent signed by the participant or its
    bound key. The signature covers the escrow, slot, address and grant ID.
    A grant which the chain has ended or allowed to expire needs no consent.

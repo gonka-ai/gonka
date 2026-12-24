@@ -700,6 +700,7 @@ func NewSession(
 		escrowID:         escrowID,
 		group:            group,
 		addrToSlots:      addrToSlots,
+		warmChecks:       make(map[warmCheckKey]*warmCheckResult),
 		participantKeys:  make([]string, len(group)),
 		clients:          clients,
 		hostSyncNonce:    make(map[int]uint64),
@@ -1532,7 +1533,6 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		s.retainPendingLocked(append(held, pending...), nil)
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
-	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
 	sort.SliceStable(pending, func(i, j int) bool {
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
@@ -1549,9 +1549,31 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	if heightTx != nil {
 		prelude = []*types.DevshardTx{heightTx}
 	}
-	changes, err := s.warmKeyProposalsAtLocked(nonce, heightTx.GetMainnetHeight())
+	changes, unavailable, err := s.warmKeyProposalsAtLocked(nonce, heightTx.GetMainnetHeight())
 	if err != nil {
 		return types.Diff{}, 0, err
+	}
+	var deferred error
+	if len(unavailable) != 0 {
+		for _, tx := range extraTxs {
+			if err := s.warmKeyDependency(tx, unavailable); err != nil {
+				return types.Diff{}, 0, err
+			}
+		}
+		// Best-effort preview would discard a first receipt as unauthorized
+		// if the corresponding bind could not be planned yet.
+		pending = slices.DeleteFunc(pending, func(tx *types.DevshardTx) bool {
+			if err := s.warmKeyDependency(tx, unavailable); err != nil {
+				held = append(held, tx)
+				deferred = err
+				return true
+			}
+			return false
+		})
+	}
+	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
+	if deferred != nil && !pendingOnly && !s.composingFinalizeRound && len(changes)+len(extraTxs)+len(pending) == 0 && s.sm.Phase() == types.PhaseActive {
+		return types.Diff{}, 0, deferred
 	}
 	prelude = append(prelude, changes...)
 	budget := s.diffTxByteLimit
