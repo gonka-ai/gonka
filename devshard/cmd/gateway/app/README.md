@@ -15,7 +15,7 @@ The binary is [`../main.go`](../main.go): it copies the version the build stamps
 | `devshards.go`, `devshards_publish.go`, `devshards_republish.go`, `devshards_sessions.go`, `devshards_seeds.go` | turn stored rows into live escrow sessions |
 | `runtime_params.go` | binds an escrow's heartbeat schedule to the chain's operational governance |
 | `observers.go` | adapts one event into the several readers that want it |
-| `cache_invalidation.go` | carries negative validation verdicts to the response cache |
+| `cache_invalidation.go` | carries negative validation verdicts and [CPU invalidations](../api/README.md#the-response-cache) to the response cache |
 | `planner_wiring.go` | feeds the funding planner the registry's escrow money and money-short wakeups, and exports its decisions and unsettled counts as metrics |
 | `operations.go` | the admin operations behind [`api`](../api/README.md) |
 | `model_filters.go` | the operator's per-model filter settings |
@@ -38,15 +38,18 @@ Most of `compose` is a straight line. Six places are not:
 - **The journal and the nonce recorder are built around each other.** The journal takes the recorder as its ledger sink when it is built; the recorder receives the journal as an argument of `Start`, which `serve` calls once both exist; `diffJournal()` wraps it so a negative validation vote also reaches the response cache. `journalSettings` keeps a disabled recorder out of the journal's interface field.
 - **The capture and cache collectors are registered after the server**, which owns both sinks. Nothing evicts capture files, so the refusal count is the only signal that capture has turned itself off at its byte cap.
 
+The session factory is built before the API server that owns the reply cache. `replyInvalidationNotice` receives the server pointer after construction so a committed CPU invalidation can evict the cached reply for that escrow and nonce.
+
 ## Two readers of one fact
 
-Five small adapters exist because two subsystems want the same event for different reasons, and neither belongs inside the other:
+Six small adapters exist because two subsystems want the same event for different reasons, and neither belongs inside the other:
 
 - **`nonceAccountedRaces`** hands one race outcome to both readers of it. The metrics recorder asks how the fleet performed and is called on the spot; the ledger asks where each nonce went and receives the outcome through the [`journal`](../journal/), so the response path never takes the ledger's lock. The engine knows about neither. The warmup votes through the same poster the race uses and is counted by the same recorder, through `probeVotes`.
 - **`tracedDispatches`** counts dispatch events on the spot and hands a burn, a tripped burn budget and a nonce spent on a host its request excluded to the [`journal`](../journal/), which writes their lines and the burn's ledger fact; the excluded-host serve has no counter, so its line is its only record. It wraps rather than living inside [`metrics`](../metrics/) because counting and narrating are different jobs, and it keeps the scheduler free of a logger. A burned nonce is logged with its nonce and *never labelled with it* — a counter keyed by nonce would grow without end.
 - **`probeVotes`** counts a warmup's timeout vote like a race vote and hands it to the journal as a probe vote: it reaches the ledger without the race's `timeout vote failed` line, because the warmup writes its own.
 - **`shadowOutcomes`** hands a shadow probe's result to the shadow metrics recorder, which counts it and times the first token and the whole probe, and to the [`journal`](../journal/), which writes the `shadow probe served` or `shadow probe failed` line. The [`shadow`](../shadow/) package knows about neither.
 - **`phaseNarrator`** turns the observer's five-second poll into a chain change only when something an operator cares about actually moved — the epoch or its phase, or requests blocked or unblocked — and hands that change to the [`journal`](../journal/), which writes the line. Subscribing the journal without it would write the same snapshot twelve times a minute.
+- **`usageChallengeObservations`** sends the session's CPU challenge events to the served-binding and usage challenge counters and to the [journal](../docs/observability.md#usage-challenges).
 
 ## Relaxed mode, in one place
 
@@ -74,6 +77,7 @@ Boot has a matching budget: the concurrent-build limit and the idle connection p
 `chainBackedSessions` owns the chain connection because it is the only provider that needs one — an in-process provider dials nothing, which is what keeps a test from carrying a live gRPC client. `sessionSources` is a parameter rather than a constant so the transport an escrow is served over is chosen once, here; the chain access travels with the sessions because it rides the same connection, and `Reader` and `Transport` are interfaces so a provider that dials nothing can answer them in process.
 
 - **The bridge is one object for the process.** It holds the chain client every session reads escrow state through, so building one per session would open a connection per escrow and lose the client's cache.
+- **The usage allowance belongs to the routing session.** `servingSessions` reads it for the published model and escrow epoch when opening an [eligible routing session](../docs/configuration.md#a-new-version-of-a-model). A failed lookup gets one retry. If both attempts fail, the session can still serve and settle, with only a positive output cap available for the [byte checks](../../../docs/inference-lifecycle.md#gateway-byte-bounds). `TestRetiredEscrowSweepDoesNotWaitForUsageAllowance` follows retirement, a temporary settlement open that skips the lookup, and republication with a fresh routing session.
 - **Production does not use upstream's `NewGRPCBridgeFromURL`**, which is its test constructor. The bridge is built over a client carrying the CometBFT RPC fallback: every read survives the gRPC endpoint being unreachable, and the create, rotate and settle transactions broadcast once over the transport those reads selected ([`chain/README.md`](../chain/README.md), "The gRPC transport"). An empty RPC endpoint lets `common/chain` derive one from the gRPC host at the standard port, which is how a default deployment is laid out — a deployment that moved it has to say so, or the fallback resolves to a host nobody is listening on and dies silently.
 - **The runtime-params feed rides the same connection**, because it asks the chain the same questions the bridge does. It answers what schedule an escrow's heartbeat runs on, and it cannot starve one: a chain it cannot reach is not an error but an empty snapshot, and zero on the wire means keep the compiled schedule. It holds its own context rather than the boot one, so the shutdown step owns its lifetime and a signal does not cancel it before that step is reached — the same reason `heights` builds its block feed that way ([`app/runtime_params.go`](./runtime_params.go), [`docs/escrows.md`](../docs/escrows.md), "Height sync").
 - **Seeding leaves a devshard it already knows alone**, so a restart cannot resurrect one an operator deactivated. Settlement deletes the row of an escrow it settled, so the seed writes that escrow back on the next boot, and publication refuses it.

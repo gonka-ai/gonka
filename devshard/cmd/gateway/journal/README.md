@@ -115,6 +115,7 @@ A narrator method copies its arguments into a render closure and hands it to `em
 | `scheduler` dispatcher | `dispatchObserver.ExcludedHostServed`, through `tracedDispatches` | `KindExcludedHostServed` | money |
 | `scheduler` dispatcher | `dispatchObserver.ForcedSend`, through `tracedDispatches` | `KindForcedSend` | money |
 | `registry.Registry` | `escrowNarrator`, bound by `Deps.Narrator` | `KindEscrowTransition` | money |
+| `usageChallengeObservations` (`app/observers.go`) | `UsageChallengeOpening` and `UsageChallengePoll` | `KindEscrowTransition` | money |
 | `publishEscrows` (`app/devshards_publish.go`) | `unservable` and `unopened`, the journal's `EscrowUnservable` and `EscrowUnopened` | `KindEscrowTransition` | money |
 | `escrow.Manager` | `lifecycleNarrator`, bound by `Deps.Narrator` | `KindEscrowTransition` | money |
 | `chain.TxClient` | `settlementNarrator`, bound by `Config.Narrator` | `KindEscrowTransition` | money |
@@ -122,6 +123,8 @@ A narrator method copies its arguments into a render closure and hands it to `em
 | `chain.PhaseObserver` | `healthNarrator`, bound by `SetNarrator` | `KindChainTransition` | money |
 | `phaseNarrator` (`app/observers.go`) | none: the composition root may import `journal`, so it calls the chain methods directly | `KindChainTransition` | money |
 | `escrow.Manager` funding planner (`planner.go`) | `lifecycleNarrator`, bound by `Deps.Narrator` | `KindFundingTransition` | money |
+
+The journal renders [usage challenge events](../docs/observability.md#usage-challenges) as log lines. Replaying a diff does not emit these live events.
 
 Host, excluded-host and chain transitions ride the money lane, because operators read them exactly when the consumer lags. Host and chain transitions follow edges — the host count and the backoff, and the chain poll — while an excluded-host serve and a forced send follow served nonces, so they move with the request rate; a forced send at most once per run of burns; their volume stays far inside `MoneyCeiling`.
 
@@ -136,6 +139,8 @@ An error key is written only when there is an error. `escrow warmup found no non
 The chain observer and `phaseNarrator` keep deciding what moved, both on the observer's publishing goroutine: the observer keeps only whether the last publish was degraded — that is, carried a `LastError` — and narrates a turn to stale or recovered only when that flips, so one error followed by another is no turn; `phaseNarrator` compares epoch and phase, blocking state and reason. The journal only renders what it is handed. `publish` narrates health before it notifies subscribers, so the health line is queued before the epoch line of the same snapshot. `ChainEpoch` writes nothing for epoch 0, which only a poll that never read the epoch publishes — a silence rule decided inside its closure, like the ones `renderTimeoutVote` applies. `phaseNarrator` still records that snapshot, so the next one that carries an epoch is a change and is announced.
 
 ## Who may log directly
+
+The timeout scheduler sits outside the lifecycle narrator guard. It logs a recovered poll panic directly from `timeouts/schedule_run.go`. The journal records the [terminal poll event](../docs/observability.md#usage-challenges) separately.
 
 Lifecycle packages — `engine`, `scheduler`, `registry`, `escrow`, `perf`, `limits`, `chain`, `warmup`, `api` and `app/observers.go` — write no line themselves: a line written around the journal leaves out of order with the trace it belongs to and skips the lane that counts what was dropped. `guard_test.go` fails on any `logging.Info`, `Warn`, `Error` or `Debug` call there, under any import alias. `api/admin.go` and `api/errors.go` stay plain, because an operator's own action and a refused admin call belong to no lifecycle. Outside those packages `app/compose.go`, `app/lifecycle.go`, `app/devshards_sessions.go`, `app/runtime_params.go`, `app/session_retention.go`, `env/`, `nonces/` and `accounting/` log directly, none of them a lifecycle line — the refused warmup probe reaches the log through the journal's `renderProbeRefused`, not through `nonces` — and `internal/logkey/logkey_test.go` keeps checking their literal keys.
 

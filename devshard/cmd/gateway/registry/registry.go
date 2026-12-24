@@ -41,6 +41,9 @@ type Deps struct {
 	// Timeouts is the process schedule. Votes post through it.
 	Timeouts   *timeouts.Schedule
 	DriveEvery time.Duration
+
+	UsageChallengePoC user.UsageChallengePoC
+	UsageChallenges   func(user.UsageChallengeEvent)
 }
 
 type peerRPCAdoption interface {
@@ -51,6 +54,11 @@ type peerRPCAdoption interface {
 type servedBindingObserver func(escrowID, model, participant string, nonce uint64, verdict user.ServedBinding)
 
 type escrowObserver func(escrowID string, session EscrowSession)
+
+type ephemeralSession struct {
+	session EscrowSession
+	users   sync.WaitGroup
+}
 
 // Registry owns the live escrow set: live is written only under mu and read without it. See routing.md, "The escrow registry".
 type Registry struct {
@@ -71,7 +79,10 @@ type Registry struct {
 	schedule         *timeouts.Schedule
 	driveEvery       time.Duration
 	timeoutSink      user.TimeoutSink
-	ephemeral        map[string]EscrowSession
+	ephemeral        map[string]*ephemeralSession
+
+	usageChallengePoC user.UsageChallengePoC
+	usageChallenges   func(user.UsageChallengeEvent)
 
 	live          atomic.Pointer[liveSet]
 	drainingView  atomic.Pointer[[]*escrowEntry]
@@ -112,7 +123,10 @@ func New(deps Deps) *Registry {
 		driveEvery:       deps.DriveEvery,
 		draining:         map[*escrowEntry]struct{}{},
 		listings:         map[*Listing]struct{}{},
-		ephemeral:        map[string]EscrowSession{},
+		ephemeral:        map[string]*ephemeralSession{},
+
+		usageChallengePoC: deps.UsageChallengePoC,
+		usageChallenges:   deps.UsageChallenges,
 	}
 	if deps.Timeouts != nil {
 		registry.timeoutSink = &timeoutLane{schedule: deps.Timeouts, registry: registry}
@@ -191,6 +205,16 @@ type entryFlags struct {
 	isReserve bool
 }
 
+type openingModelKey struct{}
+
+// OpeningModel returns the model selected for publication, or the stored model for a direct open.
+func OpeningModel(ctx context.Context, stored string) string {
+	if model, ok := ctx.Value(openingModelKey{}).(string); ok {
+		return model
+	}
+	return stored
+}
+
 func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryFlags, listing *Listing) error {
 	switch {
 	case escrowID == "":
@@ -214,7 +238,7 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 		return nil
 	}
 
-	session, err := r.openServingSession(ctx, escrowID)
+	session, err := r.openServingSession(context.WithValue(ctx, openingModelKey{}, model), escrowID)
 	if err != nil {
 		return fmt.Errorf("opening serving session for escrow %s: %w", escrowID, err)
 	}
@@ -225,6 +249,7 @@ func (r *Registry) add(ctx context.Context, escrowID, model string, flags entryF
 	defer func() {
 		r.mu.Unlock()
 		if published {
+			pruneUsageChallengePolls(session)
 			r.ensureTimeoutHold(escrowID)
 		}
 	}()

@@ -73,6 +73,31 @@ type answerHolds struct {
 	mu       sync.Mutex
 	held     map[deferralKey]answerEntry
 	mismatch map[deferralKey]struct{}
+	usage    int
+}
+
+func (a *answerHolds) atCapacityLocked() bool {
+	held := a.usage
+	for _, entry := range a.held {
+		if entry.mark == answerHeld {
+			held++
+		}
+	}
+	return held >= maxConcurrentAnswers
+}
+
+func (a *answerHolds) tryHoldUsageChallenge() (func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.atCapacityLocked() {
+		return nil, ErrAnswerBusy
+	}
+	a.usage++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.usage--
+	}, nil
 }
 
 func (a *answerHolds) tryHold(inferenceID uint64, reason types.TimeoutReason) (func(bool), error) {
@@ -86,13 +111,7 @@ func (a *answerHolds) tryHold(inferenceID uint64, reason types.TimeoutReason) (f
 		warnDuplicateChallenge(inferenceID, reason, entry.mark == answerVoted)
 		return nil, ErrDuplicateChallenge
 	}
-	held := 0
-	for _, e := range a.held {
-		if e.mark == answerHeld {
-			held++
-		}
-	}
-	if held >= maxConcurrentAnswers {
+	if a.atCapacityLocked() {
 		return nil, ErrAnswerBusy
 	}
 	a.held[key] = answerEntry{mark: answerHeld}

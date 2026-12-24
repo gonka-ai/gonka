@@ -68,7 +68,7 @@ func TestAFinishAppliedAfterTheStreamIsCheckedAgainstIt(t *testing.T) {
 			var reports []servedBindingReport
 			session := bindingSession(&reports)
 
-			session.BindReceivedStream(5, [][32]byte{testCase.received})
+			session.BindServedStream(5, ServedStreamFacts{Hashes: [][32]byte{testCase.received}}, UsageChallengeEligible)
 			require.Empty(t, reports, "no Finish is known yet, so nothing can be judged")
 			applyFinish(session, 5)
 
@@ -87,7 +87,7 @@ func TestAStreamEndingAfterItsFinishIsCheckedAtOnce(t *testing.T) {
 
 	applyFinish(session, 4)
 	require.Empty(t, reports, "no stream is known yet, so nothing can be judged")
-	session.BindReceivedStream(4, [][32]byte{tamperedSum})
+	session.BindServedStream(4, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
 
 	require.Equal(t, []servedBindingReport{{nonce: 4, hostIndex: 1, participantKey: "host-one", verdict: ServedBindingMismatch}}, reports)
 }
@@ -100,7 +100,7 @@ func TestAStreamWithNothingReceivedIsNotJudged(t *testing.T) {
 	var reports []servedBindingReport
 	session := bindingSession(&reports)
 
-	session.BindReceivedStream(3, nil)
+	session.BindServedStream(3, ServedStreamFacts{}, UsageChallengeEligible)
 	applyFinish(session, 3)
 
 	require.Empty(t, reports)
@@ -117,14 +117,18 @@ func TestServedBindingForgetsEntriesPastTwiceTheExecutionDeadline(t *testing.T) 
 		completeWaiter func(session *Session)
 	}{
 		{
-			name:           "a stream waiting for its Finish",
-			leaveWaiting:   func(session *Session) { session.BindReceivedStream(1, [][32]byte{tamperedSum}) },
+			name: "a stream waiting for its Finish",
+			leaveWaiting: func(session *Session) {
+				session.BindServedStream(1, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
+			},
 			completeWaiter: func(session *Session) { applyFinish(session, 1) },
 		},
 		{
-			name:           "a Finish waiting for its stream",
-			leaveWaiting:   func(session *Session) { applyFinish(session, 1) },
-			completeWaiter: func(session *Session) { session.BindReceivedStream(1, [][32]byte{tamperedSum}) },
+			name:         "a Finish waiting for its stream",
+			leaveWaiting: func(session *Session) { applyFinish(session, 1) },
+			completeWaiter: func(session *Session) {
+				session.BindServedStream(1, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
+			},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -135,7 +139,7 @@ func TestServedBindingForgetsEntriesPastTwiceTheExecutionDeadline(t *testing.T) 
 
 			testCase.leaveWaiting(session)
 			now = now.Add(servedBindingRetention(0) + time.Second)
-			session.BindReceivedStream(99, [][32]byte{tamperedSum})
+			session.BindServedStream(99, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
 			applyFinish(session, 98)
 			testCase.completeWaiter(session)
 
@@ -159,9 +163,9 @@ func TestServedBindingKeepsAStreamWhileItsFinishCanStillApply(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	session.clock = func() time.Time { return now }
 
-	session.BindReceivedStream(1, [][32]byte{tamperedSum})
+	session.BindServedStream(1, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
 	now = now.Add(servedBindingRetention(session.sm.Config().ExecutionTimeout) + time.Second)
-	session.BindReceivedStream(99, [][32]byte{tamperedSum})
+	session.BindServedStream(99, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
 	applyFinish(session, 1)
 
 	require.Equal(t, []servedBindingReport{{nonce: 1, hostIndex: 1, participantKey: "host-one", verdict: ServedBindingMismatch}}, reports)
@@ -176,7 +180,7 @@ func TestOnlyTheFinishThatAppliesIsJudged(t *testing.T) {
 	var reports []servedBindingReport
 	session := bindingSession(&reports)
 
-	session.BindReceivedStream(6, [][32]byte{tamperedSum})
+	session.BindServedStream(6, ServedStreamFacts{Hashes: [][32]byte{tamperedSum}}, UsageChallengeEligible)
 	session.mu.Lock()
 	session.addPendingTx(finishTransaction(6, tamperedSum))
 	session.mu.Unlock()

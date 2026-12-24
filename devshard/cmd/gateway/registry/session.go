@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/scheduler"
@@ -14,6 +18,11 @@ import (
 	"devshard/state"
 	"devshard/types"
 	"devshard/user"
+)
+
+const (
+	finalizeLockWeight = math.MaxInt64
+	voteWeight         = 1
 )
 
 // See README.md, "Nonces and ghost burns".
@@ -58,6 +67,7 @@ type EscrowSession interface {
 	SnapshotState() types.EscrowState
 	SnapshotStateNoInferences() types.EscrowState
 	VoteThreshold() uint32
+	UsageAllowance() types.UsageAllowance
 	AllInferences() map[uint64]types.InferenceRecord
 	Inference(id uint64) (types.InferenceRecord, bool)
 	SealedInference(id uint64) (types.InferenceRecord, bool)
@@ -83,6 +93,7 @@ type sessionHandle struct {
 	finalizing      finalizeLock
 	protocolVersion string
 	chatGated       bool
+	usageAllowance  types.UsageAllowance
 }
 
 // NewSessionHandle takes the protocol version once. See README.md, "The two session kinds".
@@ -107,36 +118,33 @@ func (h sessionHandle) Finalize(ctx context.Context) error {
 	return h.Session.Finalize(ctx)
 }
 
-type finalizeLock chan struct{}
-
-func newFinalizeLock() finalizeLock { return make(finalizeLock, 1) }
-
-func (l finalizeLock) Lock() { l <- struct{}{} }
-
-func (l finalizeLock) Unlock() {
-	select {
-	case <-l:
-	default:
-	}
+type finalizeLock struct {
+	weight    *semaphore.Weighted
+	heldWhole *atomic.Bool
 }
 
-func (l finalizeLock) TryLock() bool {
-	select {
-	case l <- struct{}{}:
-		return true
-	default:
-		return false
+func newFinalizeLock() finalizeLock {
+	return finalizeLock{weight: semaphore.NewWeighted(finalizeLockWeight), heldWhole: new(atomic.Bool)}
+}
+
+func (l finalizeLock) Unlock() {
+	if l.heldWhole.CompareAndSwap(true, false) {
+		l.weight.Release(finalizeLockWeight)
 	}
 }
 
 func (l finalizeLock) LockContext(ctx context.Context) error {
-	select {
-	case l <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := l.weight.Acquire(ctx, finalizeLockWeight); err != nil {
+		return err
 	}
+	l.heldWhole.Store(true)
+	return nil
 }
+
+// TryShare admits a vote or poll unless a finalize or sweep holds or awaits the whole lock.
+func (l finalizeLock) TryShare() bool { return l.weight.TryAcquire(voteWeight) }
+
+func (l finalizeLock) Unshare() { l.weight.Release(voteWeight) }
 
 func (h sessionHandle) Phase() types.SessionPhase        { return h.machine.Phase() }
 func (h sessionHandle) SnapshotState() types.EscrowState { return h.machine.SnapshotState() }
@@ -147,6 +155,10 @@ func (h sessionHandle) VoteThreshold() uint32      { return h.machine.VoteThresh
 func (h sessionHandle) ProtocolVersion() string    { return h.protocolVersion }
 func (h sessionHandle) SealedInferences() int      { return len(h.machine.ExportSealedNonces()) }
 func (h sessionHandle) UserSession() *user.Session { return h.Session }
+
+func (h sessionHandle) UsageAllowance() types.UsageAllowance {
+	return h.usageAllowance
+}
 
 func (h sessionHandle) LiveInferences() (types.SessionConfig, []types.InferenceRecord) {
 	ids := h.machine.LiveInferenceIDs()

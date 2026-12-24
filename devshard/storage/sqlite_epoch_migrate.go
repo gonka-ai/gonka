@@ -139,6 +139,17 @@ CREATE TABLE IF NOT EXISTS inference_validation_obs (
 		Name:       "diffs_header_times",
 		Statements: []string{`ALTER TABLE diffs ADD COLUMN header_times_json TEXT`},
 	},
+	{
+		ID:   10,
+		Name: "usage_challenge_votes",
+		Statements: []string{`
+CREATE TABLE IF NOT EXISTS usage_challenge_votes (
+    escrow_id    TEXT    NOT NULL REFERENCES sessions (escrow_id),
+    inference_id INTEGER NOT NULL,
+    data         BLOB    NOT NULL,
+    PRIMARY KEY (escrow_id, inference_id)
+)`},
+	},
 }
 
 // MigrateEpochPool applies schema migrations for a per-epoch SQLite file.

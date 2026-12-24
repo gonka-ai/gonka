@@ -14,3 +14,5 @@ credits. Claims are model-agnostic, so a mixed-model session can still claim and
 release exhausted models while looking for credited work. A deferred row does
 not stop that search. Availability checks do not reserve credits; each ML attempt
 still reserves atomically before node acquisition.
+
+[CPU usage checks](inference-lifecycle.md#7-cpu-usage-challenges) are outside this budget.

@@ -350,6 +350,7 @@ func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 		"devshard_sessions_epoch_100", "devshard_sessions_epoch_101", "devshard_sessions_epoch_102",
 		"devshard_signatures_epoch_100", "devshard_signatures_epoch_101", "devshard_signatures_epoch_102",
 		"devshard_snapshots_epoch_100", "devshard_snapshots_epoch_101", "devshard_snapshots_epoch_102",
+		"devshard_usage_challenge_votes_epoch_100", "devshard_usage_challenge_votes_epoch_101", "devshard_usage_challenge_votes_epoch_102",
 	}, listDevshardPartitions(t, pg.pool))
 
 	// Drop the middle epoch.
@@ -363,6 +364,7 @@ func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 		"devshard_sessions_epoch_100", "devshard_sessions_epoch_102",
 		"devshard_signatures_epoch_100", "devshard_signatures_epoch_102",
 		"devshard_snapshots_epoch_100", "devshard_snapshots_epoch_102",
+		"devshard_usage_challenge_votes_epoch_100", "devshard_usage_challenge_votes_epoch_102",
 	}, listDevshardPartitions(t, pg.pool))
 
 	// And the surviving epochs still have their data accessible.
@@ -394,6 +396,7 @@ func TestPostgres_PruneBefore_DropsOnlyExistingOldPartitions(t *testing.T) {
 		"devshard_sessions_epoch_105",
 		"devshard_signatures_epoch_105",
 		"devshard_snapshots_epoch_105",
+		"devshard_usage_challenge_votes_epoch_105",
 	}, listDevshardPartitions(t, pg.pool))
 	require.Equal(t, 0, countSessionIndexRows(t, pg.pool, 100))
 	require.Equal(t, 0, countSessionIndexRows(t, pg.pool, 101))
@@ -1031,7 +1034,7 @@ func listDevshardPartitions(t *testing.T, pool *pgxpool.Pool) []string {
 		FROM pg_class c
 		JOIN pg_inherits i ON i.inhrelid = c.oid
 		JOIN pg_class p ON p.oid = i.inhparent
-		WHERE p.relname IN ('devshard_sessions', 'devshard_diffs', 'devshard_signatures', 'devshard_snapshots', 'devshard_sealed_inferences')
+		WHERE p.relname IN ('devshard_sessions', 'devshard_diffs', 'devshard_signatures', 'devshard_snapshots', 'devshard_sealed_inferences', 'devshard_usage_challenge_votes')
 		ORDER BY c.relname
 	`)
 	require.NoError(t, err)

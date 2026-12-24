@@ -20,7 +20,6 @@ import (
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // virtualTime is a fake clock and timer in one, so a deadline fires only when a test advances it.
@@ -303,9 +302,9 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 		return false
 	}
 	refusal := kind == ScheduleRefusal
-	reason := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	reason := timeouts.Execution
 	if refusal {
-		reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		reason = timeouts.Refused
 	}
 	return p.schedule.Register(timeouts.Action{
 		EscrowID:    step.Event.EscrowID,

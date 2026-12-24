@@ -22,6 +22,7 @@ func layerImports() map[string][]string {
 		"settlementwire": {"devshard/gatewayprotocol/settlement", "github.com/productscience/inference/x/inference/types"},
 		"streamevidence": {"common/completionapi"},
 		"timeoutclaim":   {"devshard/host", "devshard/types"},
+		"usagechallenge": {"devshard/types"},
 	}
 }
 

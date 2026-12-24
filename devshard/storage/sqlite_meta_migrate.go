@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS escrow_cache (
 			`CREATE INDEX IF NOT EXISTS escrow_cache_by_epoch ON escrow_cache(epoch_id)`,
 		},
 	},
+	{
+		ID:   5,
+		Name: "usage_challenge_participant",
+		Statements: []string{`
+CREATE TABLE IF NOT EXISTS usage_challenge_participant (
+    singleton   INTEGER PRIMARY KEY CHECK (singleton = 1),
+    participant TEXT NOT NULL
+)`},
+	},
 }
 
 // MigrateMeta applies schema migrations for _meta.db.

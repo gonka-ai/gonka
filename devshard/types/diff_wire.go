@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -15,7 +16,7 @@ import (
 const MaxDecodedTxs = 1 << 16
 
 // MaxDecodedTxEntries bounds the repeated entries inside those txs (timeout
-// and error-miss votes, heartbeat sync_vector), summed the same way. A full
+// and error-miss votes, heartbeat sync_vector, usage challenge lists), summed the same way. A full
 // challenge page of heartbeat diffs honestly carries 8192 x MaxGroupSize.
 const MaxDecodedTxEntries = 1 << 20
 
@@ -92,13 +93,15 @@ func (c *TxCount) limits() DecodeLimits {
 	return c.Limits
 }
 
-// txEntryFields maps a DevshardTx field to the repeated field of the message
+// txEntryFields maps a DevshardTx field to the repeated fields of the message
 // it wraps; these are the only repeated fields under DevshardTx. Numbers, not
 // descriptors: package vars initialize before the generated file descriptors.
-var txEntryFields = map[protowire.Number]protowire.Number{
-	4:  3, // timeout_inference: MsgTimeoutInference.votes
-	14: 2, // error_miss: MsgErrorMiss.votes
-	10: 6, // heartbeat: MsgHeartbeat.sync_vector
+var txEntryFields = map[protowire.Number][]protowire.Number{
+	4:  {3},    // timeout_inference: MsgTimeoutInference.votes
+	14: {2},    // error_miss: MsgErrorMiss.votes
+	10: {6},    // heartbeat: MsgHeartbeat.sync_vector
+	16: {3},    // usage_challenge_vote: MsgUsageChallengeVote.rpc_failures
+	17: {2, 3}, // usage_challenge_votes: MsgUsageChallengeVotes.votes, rpc_failures
 }
 
 // AddDiffContent counts a DiffContent encoding. It fails once either cap is
@@ -113,24 +116,33 @@ func (c *TxCount) AddDiffContent(b []byte) error {
 }
 
 // AddTx counts one DevshardTx encoding. A single votes or sync_vector list
-// holds one entry per slot, so it is refused above MaxGroupSize.
+// holds one entry per slot, so it is refused above MaxGroupSize; so is each usage challenge list.
 func (c *TxCount) AddTx(b []byte) error {
 	lim := c.limits()
 	if c.Txs++; c.Txs > lim.Txs {
 		return fmt.Errorf("%w: more than %d txs", ErrDecodeLimit, lim.Txs)
 	}
 	// A message field repeated on the wire is merged, its lists appended.
-	perList := map[protowire.Number]int{}
+	perList := map[[2]protowire.Number]int{}
 	return eachField(b, func(num protowire.Number, v []byte) error {
 		inner, ok := txEntryFields[num]
 		if !ok {
 			return nil
 		}
 		return eachField(v, func(n protowire.Number, _ []byte) error {
-			if n != inner {
+			if !slices.Contains(inner, n) {
 				return nil
 			}
-			if perList[num]++; perList[num] > MaxGroupSize {
+			list := [2]protowire.Number{num, n}
+			const (
+				usageChallengeVoteField  = 16
+				usageChallengeVotesField = 17
+				rpcFailuresField         = 3
+			)
+			if num == usageChallengeVotesField && n == rpcFailuresField {
+				list[0] = usageChallengeVoteField
+			}
+			if perList[list]++; perList[list] > MaxGroupSize {
 				return fmt.Errorf("%w: more than %d entries in one vote or sync_vector list", ErrDecodeLimit, MaxGroupSize)
 			}
 			if c.Entries++; c.Entries > lim.Entries {

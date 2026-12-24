@@ -16,6 +16,10 @@ import (
 const (
 	finishReasonStop      = "stop"
 	maxLoggedFinishReason = 64
+	primaryChoiceIndex    = 0
+	jsonNullMarker        = "null"
+	noErrorSource         = ""
+	noContentSource       = ""
 )
 
 var (
@@ -53,17 +57,23 @@ type chunkScan struct {
 	ContentEvents         int
 	UnreadablePayloads    int
 	Error                 sseError
+	ChoiceZeroContent     bool
+	Unmeasured            bool
+	servedBytes           uint64
+	toolFragments         []toolCallFragment
 }
 
 type streamedEvent struct {
-	Choices []streamedChoice `json:"choices"`
-	Usage   *streamedUsage   `json:"usage"`
+	Choices   []streamedChoice `json:"choices"`
+	Usage     *streamedUsage   `json:"usage"`
+	usageLost bool
 }
 
 type streamedChoice struct {
+	Index        json.RawMessage  `json:"index"`
 	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
-	Message      renderedParts    `json:"message"`
+	Message      *renderedParts   `json:"message"`
 	Logprobs     streamedLogprobs `json:"logprobs"`
 }
 
@@ -83,9 +93,10 @@ type streamedUsage struct {
 
 type looseEvent struct {
 	Choices []struct {
+		Index        json.RawMessage `json:"index"`
 		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        renderedParts   `json:"delta"`
-		Message      renderedParts   `json:"message"`
+		Message      *renderedParts  `json:"message"`
 		Logprobs     json.RawMessage `json:"logprobs"`
 	} `json:"choices"`
 	Usage json.RawMessage `json:"usage"`
@@ -97,8 +108,9 @@ func (loose looseEvent) tighten() streamedEvent {
 	if len(loose.Usage) > 0 && strictjson.Unmarshal(loose.Usage, &usage) == nil {
 		event.Usage = &usage
 	}
+	event.usageLost = len(loose.Usage) > 0 && event.Usage == nil
 	for _, choice := range loose.Choices {
-		tightened := streamedChoice{FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
+		tightened := streamedChoice{Index: choice.Index, FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
 		if len(choice.Logprobs) > 0 {
 			_ = strictjson.Unmarshal(choice.Logprobs, &tightened.Logprobs)
 		}
@@ -142,13 +154,16 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 			}
 			if !sseclass.OpensAsJSONObject(payload) {
 				scan.UnreadablePayloads++
+				scan.Unmeasured = true
 				return false
 			}
 			decodedEvent, decoded := decodeEvent(payload)
 			if !decoded {
 				scan.UnreadablePayloads++
+				scan.Unmeasured = true
 				return false
 			}
+			scan.Unmeasured = scan.Unmeasured || emptyAnswerCountsTokens && decodedEvent.usageLost
 			tokens, prompt := int64(0), int64(0)
 			if decodedEvent.Usage != nil {
 				tokens, prompt = decodedEvent.Usage.CompletionTokens, decodedEvent.Usage.PromptTokens
@@ -160,14 +175,36 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 				scan.UsagePromptTokens = prompt
 			}
 			counts := class.Kind == sseclass.Content || class.Kind == sseclass.Finish
+			converted := false
+			for _, choice := range decodedEvent.Choices {
+				if choice.Message != nil {
+					converted = filters.ConvertsCompletion(payload)
+					break
+				}
+			}
 			for _, choice := range decodedEvent.Choices {
 				finishReason := finishReasonString(choice.FinishReason)
 				if finishReason != "" {
 					scan.FinishReason = finishReason
 				}
+				index, err := choice.index()
+				scan.Unmeasured = scan.Unmeasured || err != nil || index < primaryChoiceIndex
+				primary := err == nil && index == primaryChoiceIndex
+				var message renderedParts
+				if choice.Message != nil {
+					message = *choice.Message
+				}
+				if primary {
+					served := choice.Delta
+					if converted {
+						served = message
+					}
+					scan.recordServedParts(served)
+				}
 				if counts {
-					source := choiceSource(choice.Delta, choice.Message, finishReason, emptyAnswerCountsTokens && tokens > 0)
-					if scan.ContentSource == "" {
+					source := choiceSource(choice.Delta, message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != noContentSource && source != sourceStopWithTokens
+					if scan.ContentSource == noContentSource {
 						scan.ContentSource = source
 					}
 				}
@@ -181,6 +218,13 @@ func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 		return false
 	})
 	return scan
+}
+
+func (c streamedChoice) index() (int, error) {
+	if len(c.Index) == 0 {
+		return primaryChoiceIndex, nil
+	}
+	return strconv.Atoi(string(c.Index))
 }
 
 func choiceSource(delta, message renderedParts, finishReason string, stopStandsInForContent bool) string {
@@ -282,4 +326,9 @@ func sseErrorFromPayload(payload []byte) (sseError, bool) {
 
 func jsonArrayHasElements(raw json.RawMessage) bool {
 	return sseclass.JSONArrayHasElements(raw)
+}
+
+func toolCallsReadable(raw json.RawMessage) bool {
+	value := bytes.TrimSpace(raw)
+	return len(value) == 0 || value[0] == '[' || bytes.Equal(value, []byte(jsonNullMarker))
 }

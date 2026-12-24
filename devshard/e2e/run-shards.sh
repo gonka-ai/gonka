@@ -32,6 +32,7 @@ timeout='
 TestE2E_TimeoutProtocolEndToEnd
 TestE2E_ExecutionTimeoutProtocolEndToEnd
 TestE2E_AllHostsExecutionHangSurfaces5xx
+TestE2E_UsageChallengeClosesWithASignedAnswer
 '
 
 require_listed() {

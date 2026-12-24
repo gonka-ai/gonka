@@ -19,4 +19,25 @@ message Model {
   uint64 v_ram = 11;
   uint64 throughput_per_nonce = 12;
   Decimal validation_threshold = 13;
+  // Token allowances for devshard's usage checks. Unset keeps the values built
+  // into devshard; a model without either is not counted.
+  UsageAllowance usage_allowance = 16;
+}
+
+// UsageAllowance is how many tokens an honest answer of a model may count past
+// what a devshard gateway and its CPU verifiers can see of it.
+message UsageAllowance {
+  // Generated tokens no client sees: the stop token and the markup around a turn.
+  uint32 service_tokens = 1;
+  // Markup a tool parser strips from each call.
+  uint32 tool_call_header = 2;
+  // Markup a tool parser strips from each top-level argument of a call.
+  uint32 argument_header = 3;
+  // Prompt tokens the chat template adds to a request.
+  uint32 prompt_template = 4;
+  // Prompt tokens by which honest builds may differ on one request.
+  uint32 input_spread = 5;
+  // Chat template option that turns reasoning on, for a model whose builds
+  // differ in their default. Empty for other models.
+  string thinking_kwarg = 6;
 }

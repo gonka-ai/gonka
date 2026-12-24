@@ -245,8 +245,11 @@ type EscrowStateProto struct {
 	HeightSyncTurnK               uint64 `protobuf:"varint,18,opt,name=height_sync_turn_k,json=heightSyncTurnK,proto3" json:"height_sync_turn_k,omitempty"`
 	HeightSyncTurnSlots           uint64 `protobuf:"varint,19,opt,name=height_sync_turn_slots,json=heightSyncTurnSlots,proto3" json:"height_sync_turn_slots,omitempty"`
 	HeightSyncTurnReason          string `protobuf:"bytes,20,opt,name=height_sync_turn_reason,json=heightSyncTurnReason,proto3" json:"height_sync_turn_reason,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// Restore metadata derived from the applied prefix, outside the state root.
+	LastDiffRoot                []byte            `protobuf:"bytes,21,opt,name=last_diff_root,json=lastDiffRoot,proto3" json:"last_diff_root,omitempty"`
+	UsageChallengeOpeningNonces map[uint64]uint64 `protobuf:"bytes,22,rep,name=usage_challenge_opening_nonces,json=usageChallengeOpeningNonces,proto3" json:"usage_challenge_opening_nonces,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *EscrowStateProto) Reset() {
@@ -417,6 +420,20 @@ func (x *EscrowStateProto) GetHeightSyncTurnReason() string {
 		return x.HeightSyncTurnReason
 	}
 	return ""
+}
+
+func (x *EscrowStateProto) GetLastDiffRoot() []byte {
+	if x != nil {
+		return x.LastDiffRoot
+	}
+	return nil
+}
+
+func (x *EscrowStateProto) GetUsageChallengeOpeningNonces() map[uint64]uint64 {
+	if x != nil {
+		return x.UsageChallengeOpeningNonces
+	}
+	return nil
 }
 
 // FloorIndexProto is the derived height-sync floor. It is not hashed into the
@@ -655,7 +672,7 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"\x15chat_frame_sign_every\x18\r \x01(\rR\x12chatFrameSignEvery\"[\n" +
 	"\x13SlotAssignmentProto\x12\x17\n" +
 	"\aslot_id\x18\x01 \x01(\rR\x06slotId\x12+\n" +
-	"\x11validator_address\x18\x02 \x01(\tR\x10validatorAddress\"\xf9\t\n" +
+	"\x11validator_address\x18\x02 \x01(\tR\x10validatorAddress\"\xf5\v\n" +
 	"\x10EscrowStateProto\x12\x1b\n" +
 	"\tescrow_id\x18\x01 \x01(\tR\bescrowId\x12D\n" +
 	"\x1fstate_root_and_protocol_version\x18\x02 \x01(\tR\x1bstateRootAndProtocolVersion\x127\n" +
@@ -681,7 +698,9 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"\x16height_sync_swallow_fe\x18\x11 \x01(\x04R\x13heightSyncSwallowFe\x12+\n" +
 	"\x12height_sync_turn_k\x18\x12 \x01(\x04R\x0fheightSyncTurnK\x123\n" +
 	"\x16height_sync_turn_slots\x18\x13 \x01(\x04R\x13heightSyncTurnSlots\x125\n" +
-	"\x17height_sync_turn_reason\x18\x14 \x01(\tR\x14heightSyncTurnReason\x1a`\n" +
+	"\x17height_sync_turn_reason\x18\x14 \x01(\tR\x14heightSyncTurnReason\x12$\n" +
+	"\x0elast_diff_root\x18\x15 \x01(\fR\flastDiffRoot\x12\x83\x01\n" +
+	"\x1eusage_challenge_opening_nonces\x18\x16 \x03(\v2>.devshard.v1.EscrowStateProto.UsageChallengeOpeningNoncesEntryR\x1busageChallengeOpeningNonces\x1a`\n" +
 	"\x0fInferencesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x04R\x03key\x127\n" +
 	"\x05value\x18\x02 \x01(\v2!.devshard.v1.InferenceRecordProtoR\x05value:\x028\x01\x1aY\n" +
@@ -690,7 +709,10 @@ const file_devshard_v1_snapshot_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2\x1b.devshard.v1.HostStatsProtoR\x05value:\x028\x01\x1a;\n" +
 	"\rWarmKeysEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x89\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aN\n" +
+	" UsageChallengeOpeningNoncesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x04R\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\x89\x01\n" +
 	"\x14FloorIndexEntryProto\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\x04R\x05nonce\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x12\n" +
@@ -728,7 +750,7 @@ func file_devshard_v1_snapshot_proto_rawDescGZIP() []byte {
 	return file_devshard_v1_snapshot_proto_rawDescData
 }
 
-var file_devshard_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_devshard_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_devshard_v1_snapshot_proto_goTypes = []any{
 	(*SessionConfigProto)(nil),   // 0: devshard.v1.SessionConfigProto
 	(*SlotAssignmentProto)(nil),  // 1: devshard.v1.SlotAssignmentProto
@@ -739,11 +761,12 @@ var file_devshard_v1_snapshot_proto_goTypes = []any{
 	nil,                          // 6: devshard.v1.EscrowStateProto.InferencesEntry
 	nil,                          // 7: devshard.v1.EscrowStateProto.HostStatsEntry
 	nil,                          // 8: devshard.v1.EscrowStateProto.WarmKeysEntry
-	nil,                          // 9: devshard.v1.StateSnapshotProto.CommittedEntriesEntry
-	nil,                          // 10: devshard.v1.StateSnapshotProto.SealedNoncesEntry
-	nil,                          // 11: devshard.v1.StateSnapshotProto.HostSyncNonceEntry
-	(*InferenceRecordProto)(nil), // 12: devshard.v1.InferenceRecordProto
-	(*HostStatsProto)(nil),       // 13: devshard.v1.HostStatsProto
+	nil,                          // 9: devshard.v1.EscrowStateProto.UsageChallengeOpeningNoncesEntry
+	nil,                          // 10: devshard.v1.StateSnapshotProto.CommittedEntriesEntry
+	nil,                          // 11: devshard.v1.StateSnapshotProto.SealedNoncesEntry
+	nil,                          // 12: devshard.v1.StateSnapshotProto.HostSyncNonceEntry
+	(*InferenceRecordProto)(nil), // 13: devshard.v1.InferenceRecordProto
+	(*HostStatsProto)(nil),       // 14: devshard.v1.HostStatsProto
 }
 var file_devshard_v1_snapshot_proto_depIdxs = []int32{
 	0,  // 0: devshard.v1.EscrowStateProto.config:type_name -> devshard.v1.SessionConfigProto
@@ -751,19 +774,20 @@ var file_devshard_v1_snapshot_proto_depIdxs = []int32{
 	6,  // 2: devshard.v1.EscrowStateProto.inferences:type_name -> devshard.v1.EscrowStateProto.InferencesEntry
 	7,  // 3: devshard.v1.EscrowStateProto.host_stats:type_name -> devshard.v1.EscrowStateProto.HostStatsEntry
 	8,  // 4: devshard.v1.EscrowStateProto.warm_keys:type_name -> devshard.v1.EscrowStateProto.WarmKeysEntry
-	3,  // 5: devshard.v1.FloorIndexProto.entries:type_name -> devshard.v1.FloorIndexEntryProto
-	2,  // 6: devshard.v1.StateSnapshotProto.state:type_name -> devshard.v1.EscrowStateProto
-	9,  // 7: devshard.v1.StateSnapshotProto.committed_entries:type_name -> devshard.v1.StateSnapshotProto.CommittedEntriesEntry
-	10, // 8: devshard.v1.StateSnapshotProto.sealed_nonces:type_name -> devshard.v1.StateSnapshotProto.SealedNoncesEntry
-	11, // 9: devshard.v1.StateSnapshotProto.host_sync_nonce:type_name -> devshard.v1.StateSnapshotProto.HostSyncNonceEntry
-	4,  // 10: devshard.v1.StateSnapshotProto.height_sync_floor:type_name -> devshard.v1.FloorIndexProto
-	12, // 11: devshard.v1.EscrowStateProto.InferencesEntry.value:type_name -> devshard.v1.InferenceRecordProto
-	13, // 12: devshard.v1.EscrowStateProto.HostStatsEntry.value:type_name -> devshard.v1.HostStatsProto
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	9,  // 5: devshard.v1.EscrowStateProto.usage_challenge_opening_nonces:type_name -> devshard.v1.EscrowStateProto.UsageChallengeOpeningNoncesEntry
+	3,  // 6: devshard.v1.FloorIndexProto.entries:type_name -> devshard.v1.FloorIndexEntryProto
+	2,  // 7: devshard.v1.StateSnapshotProto.state:type_name -> devshard.v1.EscrowStateProto
+	10, // 8: devshard.v1.StateSnapshotProto.committed_entries:type_name -> devshard.v1.StateSnapshotProto.CommittedEntriesEntry
+	11, // 9: devshard.v1.StateSnapshotProto.sealed_nonces:type_name -> devshard.v1.StateSnapshotProto.SealedNoncesEntry
+	12, // 10: devshard.v1.StateSnapshotProto.host_sync_nonce:type_name -> devshard.v1.StateSnapshotProto.HostSyncNonceEntry
+	4,  // 11: devshard.v1.StateSnapshotProto.height_sync_floor:type_name -> devshard.v1.FloorIndexProto
+	13, // 12: devshard.v1.EscrowStateProto.InferencesEntry.value:type_name -> devshard.v1.InferenceRecordProto
+	14, // 13: devshard.v1.EscrowStateProto.HostStatsEntry.value:type_name -> devshard.v1.HostStatsProto
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_devshard_v1_snapshot_proto_init() }
@@ -778,7 +802,7 @@ func file_devshard_v1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_v1_snapshot_proto_rawDesc), len(file_devshard_v1_snapshot_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

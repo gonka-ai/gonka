@@ -25,17 +25,13 @@ import (
 
 // RPCClient is the dual-stack peer client. Named endpoints go over Connect
 // via PeerConn; everything else delegates to HTTPClient. Default config
-// (empty EndpointSet) never constructs this type.
+// (empty EndpointSet) never constructs this type. For sessionLarge, see devshard/docs/grpc-transport-connection.md.
 type RPCClient struct {
 	*HTTPClient
 	conn         *PeerConn
 	endpoints    EndpointSet
 	session      rpcpbconnect.SessionServiceClient
 	sessionQuery rpcpbconnect.SessionServiceClient
-	// sessionLarge is a third SessionServiceClient with the 10 MiB dispute
-	// read cap (VerifyTimeout, VerifyErrorMiss, and a decoded
-	// ChallengeReceipt). Catch-up pages use challengeLarge with the same
-	// gzip options.
 	sessionLarge rpcpbconnect.SessionServiceClient
 	// challengeLarge sends ChallengeReceipt: a nil-payload catch-up page and
 	// the page that carries the payload. The codec writes the page into
@@ -310,7 +306,7 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 		}
 	}
 	attempt := 0
-	err := rpcRetry(ctx, func() error {
+	send := func() error {
 		attempt++
 		// The 200ms pause already ran. If Watch cleared the token during
 		// that pause, wait for the replacement Attach instead of failing
@@ -321,7 +317,14 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 			}
 		}
 		return c.withPeerBudget(ctx, procedure, fn)
-	})
+	}
+	var err error
+	if procedure == rpcpbconnect.SessionServiceVerifyUsageChallengeProcedure {
+		// The caller schedules further polls after observing this result.
+		err = send()
+	} else {
+		err = rpcRetry(ctx, send)
+	}
 	if c != nil && c.HTTPClient != nil {
 		if err != nil {
 			c.observeConnect(path, err)

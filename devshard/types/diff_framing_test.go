@@ -131,3 +131,67 @@ func TestCheckDiffContentFramingAllocsIgnoreTxCount(t *testing.T) {
 	require.Zero(t, oneAllocs)
 	require.Zero(t, manyAllocs)
 }
+
+// Test flow:
+//  1. Build challenge transactions with different list sizes.
+//  2. Check the diff framing budget.
+func TestUsageChallengeDiffListBudgets(t *testing.T) {
+	tests := []struct {
+		name   string
+		makeTx func(int) *DevshardTx
+	}{
+		{"individual RPC failures", func(entries int) *DevshardTx {
+			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVote{UsageChallengeVote: &MsgUsageChallengeVote{
+				RpcFailures: make([]*UsageChallengeRPCFailure, entries),
+			}}}
+		}},
+		{"batch RPC failures", func(entries int) *DevshardTx {
+			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &MsgUsageChallengeVotes{
+				RpcFailures: make([]*UsageChallengeRPCFailure, entries),
+			}}}
+		}},
+		{"batch votes", func(entries int) *DevshardTx {
+			return &DevshardTx{Tx: &DevshardTx_UsageChallengeVotes{UsageChallengeVotes: &MsgUsageChallengeVotes{
+				Votes: make([]*UsageChallengeVote, entries),
+			}}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			atLimit := tt.makeTx(MaxGroupSize)
+			overLimit := tt.makeTx(MaxGroupSize + 1)
+			oneMore := tt.makeTx(1)
+			t.Run("receive", func(t *testing.T) {
+				atLimitWire, err := proto.Marshal(&DiffContent{Txs: []*DevshardTx{atLimit}})
+				require.NoError(t, err)
+				count := TxCount{Limits: DecodeLimits{Txs: 2, Entries: MaxGroupSize}}
+				require.NoError(t, count.AddDiffContent(atLimitWire))
+				require.Equal(t, MaxGroupSize, count.Entries)
+				oneMoreWire, err := proto.Marshal(&DiffContent{Txs: []*DevshardTx{oneMore}})
+				require.NoError(t, err)
+				require.ErrorIs(t, count.AddDiffContent(oneMoreWire), ErrDecodeLimit)
+
+				overLimitWire, err := proto.Marshal(&DiffContent{Txs: []*DevshardTx{overLimit}})
+				require.NoError(t, err)
+				count = TxCount{}
+				require.ErrorIs(t, count.AddDiffContent(overLimitWire), ErrDecodeLimit)
+				_, err = DecodeDiffTransactions(overLimitWire)
+				require.ErrorIs(t, err, ErrDecodeLimit)
+			})
+			t.Run("compose", func(t *testing.T) {
+				budget := NewDiffTxBudget(PeerRequestWireLimit)
+				fits, err := budget.TryAdd(overLimit)
+				require.ErrorIs(t, err, ErrDecodeLimit)
+				require.False(t, fits)
+				for range maxDiffEntries / MaxGroupSize {
+					fits, err := budget.TryAdd(atLimit)
+					require.NoError(t, err)
+					require.True(t, fits)
+				}
+				fits, err = budget.TryAdd(oneMore)
+				require.NoError(t, err)
+				require.False(t, fits)
+			})
+		})
+	}
+}

@@ -20,6 +20,7 @@ var (
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceRepairHeightSyncProcedure),
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceVerifyTimeoutProcedure),
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceVerifyErrorMissProcedure),
+		transport.RPCEndpointName(rpcpbconnect.SessionServiceVerifyUsageChallengeProcedure),
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceChallengeReceiptProcedure),
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceGetDiffsProcedure),
 		transport.RPCEndpointName(rpcpbconnect.SessionServiceGetMempoolProcedure),

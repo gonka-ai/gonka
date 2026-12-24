@@ -62,10 +62,7 @@ const (
 	// diffs/mempool is still unbounded (io.ReadAll); Connect needs a cap.
 	DefaultRPCQueryReadMaxBytes = 10 << 20
 
-	// DefaultRPCLargeReadMaxBytes is the Connect read cap for dispute
-	// unaries (VerifyTimeout, VerifyErrorMiss, ChallengeReceipt) and Gossip
-	// Txs. Same floor as JSON POSTs (DefaultMaxBodySize): those bodies
-	// carry prompts, response payloads, and tx batches.
+	// DefaultRPCLargeReadMaxBytes caps dispute RPCs and gossip transactions at the JSON body limit. See devshard/docs/grpc-transport-connection.md.
 	DefaultRPCLargeReadMaxBytes = 10 << 20
 
 	// DefaultRPCPayloadMaxBytes is the Connect GetPayload **client** read
@@ -915,6 +912,11 @@ func (s *Server) ServeVerifyErrorMiss(ctx context.Context, req VerifyErrorMissRe
 		resp.Mempool = mempoolBytes
 	}
 	return resp, nil
+}
+
+// ServeVerifyUsageChallenge delegates an authorized request to this session's host.
+func (s *Server) ServeVerifyUsageChallenge(ctx context.Context, inferenceID uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+	return s.host.VerifyUsageChallenge(ctx, inferenceID, diffs, failures)
 }
 
 func (s *Server) HandleChallengeReceipt(c echo.Context) (err error) {

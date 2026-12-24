@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	commonchain "common/chain"
 	cmtservice "github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
@@ -26,8 +27,11 @@ import (
 const (
 	NoMaxModelLen uint64 = 0
 
-	maxModelLenFlag = "--max-model-len"
-	txNotFoundText  = "tx not found"
+	grpcReceiveBytes             = 4 << 20
+	minimumEncodedChallengeBytes = 2
+	maxPoCRecords                = grpcReceiveBytes / minimumEncodedChallengeBytes
+	maxModelLenFlag              = "--max-model-len"
+	txNotFoundText               = "tx not found"
 )
 
 // Reader is the chain state the observer polls, an interface so tests answer it without a connection.
@@ -95,11 +99,19 @@ type PreservedParticipant struct {
 	NodeIDs       []string
 }
 
+type pocChallengeRead struct {
+	done    chan struct{}
+	records []*inferencetypes.OpenPoCChallenge
+	err     error
+}
+
 // GRPCChain answers both interfaces over the one connection the gateway dials. See README.md, "The gRPC transport".
 type GRPCChain struct {
-	client   *commonchain.Client
-	registry codectypes.InterfaceRegistry
-	chainID  string
+	client        *commonchain.Client
+	registry      codectypes.InterfaceRegistry
+	chainID       string
+	challengeMu   sync.Mutex
+	challengeRead *pocChallengeRead
 }
 
 func NewGRPCChain(client *commonchain.Client, chainID string) *GRPCChain {
@@ -250,6 +262,49 @@ func (g *GRPCChain) Models(ctx context.Context) (map[string]ModelParams, error) 
 		models[model.GetId()] = ModelParams{ContextWindow: model.GetContextWindow(), MaxModelLen: maxModelLenOf(model.GetModelArgs())}
 	}
 	return models, nil
+}
+
+// ParticipantUnderPoCChallenge uses the chain's active flag because the query also returns decided records.
+func (g *GRPCChain) ParticipantUnderPoCChallenge(ctx context.Context, participant string) (bool, error) {
+	g.challengeMu.Lock()
+	read := g.challengeRead
+	start := read == nil
+	if start {
+		read = &pocChallengeRead{done: make(chan struct{})}
+		g.challengeRead = read
+	}
+	g.challengeMu.Unlock()
+	if start {
+		client := inferencetypes.NewQueryClient(g.queryConn())
+		response, err := client.OpenPoCChallenges(ctx, &inferencetypes.QueryOpenPoCChallengesRequest{}, grpc.MaxCallRecvMsgSize(grpcReceiveBytes))
+		switch {
+		case err != nil:
+			read.err = fmt.Errorf("fetch open PoC challenges: %w", err)
+		case len(response.GetChallenges()) > maxPoCRecords:
+			read.err = fmt.Errorf("open PoC challenges exceed %d records", maxPoCRecords)
+		default:
+			read.records = response.GetChallenges()
+		}
+		g.challengeMu.Lock()
+		g.challengeRead = nil
+		close(read.done)
+		g.challengeMu.Unlock()
+	} else {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-read.done:
+		}
+	}
+	if read.err != nil {
+		return false, read.err
+	}
+	for _, entry := range read.records {
+		if entry.GetGenerating() && entry.GetChallenge().GetTarget() == participant {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // maxModelLenOf reads vLLM's --max-model-len from governance model_args; NoMaxModelLen when the args carry no plain number for it.

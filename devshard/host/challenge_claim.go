@@ -237,7 +237,7 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			return nil, err
 		}
 		for _, d := range decoded {
-			if err := h.checkDiffNonceLimitLocked(d); err != nil {
+			if err := h.checkDiffNonceLimitLocked(d, false); err != nil {
 				h.endClaimLocked(claim, err)
 				flush()
 				return nil, err

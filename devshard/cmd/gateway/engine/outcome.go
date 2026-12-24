@@ -144,7 +144,7 @@ func (a AttemptOutcome) emptyStream() bool {
 }
 
 func (a AttemptOutcome) claimsMiss() bool {
-	return a.Terminal == TerminalErrorStream && a.MissProof != nil
+	return (a.Terminal == TerminalErrorStream || a.Terminal == TerminalStreamTruncated) && a.MissProof != nil
 }
 
 func (a AttemptOutcome) errorStream() bool {

@@ -286,6 +286,24 @@ func TestVerifyRefused_PayloadMismatch_Rejects(t *testing.T) {
 	require.False(t, accept, "should reject: payload mismatch")
 }
 
+// Test flow:
+//  1. Commit a pending request with a valid reservation, matching hash and explicit reasoning suppression.
+//  2. Verify a refusal claim is declined before the verifier contacts the executor.
+func TestVerifyRefusedRejectsUnsupportedUsageControl(t *testing.T) {
+	prompt := []byte(`{"model":"llama","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"include_reasoning":false}`)
+	hash, err := devshard.CanonicalPromptHash(prompt)
+	require.NoError(t, err)
+	session := stateWithPendingFull(1, 1)
+	record := session.Inferences[1]
+	record.PromptHash, record.InputLength, record.MaxTokens = hash, uint64(len(prompt)), 8
+	payload := &InferencePayload{Prompt: prompt, Model: record.Model, InputLength: record.InputLength, MaxTokens: record.MaxTokens, StartedAt: record.StartedAt}
+	executor := &mockExecutorClient{}
+	accept, err := VerifyRefusedTimeout(t.Context(), session, 1, record, payload, nil, executor, nil, due(newEvidenceGroup(t).sm))
+	require.NoError(t, err)
+	require.False(t, accept)
+	require.Nil(t, executor.challengePayload)
+}
+
 func TestVerifyRefused_StartedAtMismatch_Rejects(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
 	executor := &mockExecutorClient{challengeReceipt: []byte("would-return-receipt")}

@@ -115,6 +115,7 @@ type Cache struct {
 
 	observed    bool // at least one successful ListNodeCapacity
 	unsupported bool // Unimplemented seen; rare retry only
+	pollFailed  bool
 }
 
 // NewCache returns a capacity cache. Call Start to begin polling.
@@ -214,6 +215,7 @@ func (c *Cache) pollOnce(ctx context.Context) {
 func (c *Cache) markStale() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.pollFailed = true
 	for _, n := range c.nodes {
 		n.source = SourceStale
 	}
@@ -249,6 +251,7 @@ func (c *Cache) applyPoll(entries []*gen.NodeCapacityEntry) {
 	c.nodes = next
 	c.observed = true
 	c.unsupported = false
+	c.pollFailed = false
 	c.pruneInFlightLocked()
 }
 
@@ -261,6 +264,27 @@ func (c *Cache) HasObservedCapacity() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.observed && !c.unsupported
+}
+
+// Serves reports whether the latest successful poll lists the model regardless of free slots, deferring to Acquire when capacity is unknown or stale.
+func (c *Cache) Serves(model string) bool {
+	if model == "" {
+		return false
+	}
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.observed || c.unsupported || c.pollFailed {
+		return true
+	}
+	for _, node := range c.nodes {
+		if _, ok := node.models[model]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Get returns a copy of the capacity row for nodeID, if present.

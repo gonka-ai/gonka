@@ -92,6 +92,11 @@ func NewEngine(
 	}
 }
 
+// SetHTTPTransportForTest routes ML calls to an in-process handler before the engine starts.
+func (e *Engine) SetHTTPTransportForTest(transport http.RoundTripper) {
+	e.httpClient.Transport = transport
+}
+
 // Execute runs an inference on an ML node acquired via NodeManager gRPC.
 //
 // Flow: ModifyRequestBody -> POST to /v1/chat/completions -> processor ->

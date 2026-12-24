@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 	"devshard/user"
 )
 
@@ -70,10 +69,10 @@ func (p *refusalPoster) VoteKind(step TimeoutStep) ScheduledVote {
 func (p *refusalPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay func()) bool {
 	kind := p.VoteKind(step)
 	prompt := []byte(nil)
-	actionKind := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	actionKind := timeouts.Execution
 	if kind == ScheduleRefusal {
 		prompt = append([]byte(nil), p.prompt...)
-		actionKind = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		actionKind = timeouts.Refused
 	}
 	p.kinds = append(p.kinds, kind)
 	p.prompts = append(p.prompts, prompt)
@@ -234,7 +233,7 @@ func TestStopDropsAnUnpostedRefusalAndLeavesTheBookOwed(t *testing.T) {
 	require.True(t, schedule.Register(timeouts.Action{
 		EscrowID: "escrow-1",
 		Nonce:    7,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:     timeouts.Refused,
 		MarkMs:   5_000,
 		Run: func(context.Context) timeouts.Result {
 			ran = true
@@ -261,10 +260,10 @@ func TestARefusalWithAQueuedConfirmHandsOffAndItsCallbacksFireAfterTheExecutionT
 	registration := races.admit()
 	var executionRan atomic.Bool
 	poster.run = func(step TimeoutStep) timeouts.Result {
-		require.True(t, schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, timeouts.Action{
+		require.True(t, schedule.Handoff(timeouts.Refused, timeouts.Action{
 			EscrowID: "escrow-1",
 			Nonce:    step.Nonce,
-			Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+			Kind:     timeouts.Execution,
 			Run: func(context.Context) timeouts.Result {
 				require.False(t, registration.released.Load(), "the race's callbacks wait for the execution try")
 				executionRan.Store(true)

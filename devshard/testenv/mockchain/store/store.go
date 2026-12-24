@@ -57,6 +57,8 @@ type Store struct {
 	// participantModes overrides the Participant query per address; a missing
 	// entry means ParticipantModeOK.
 	participantModes map[string]ParticipantMode
+
+	openPoCChallenges map[string]bool
 }
 
 // Account holds Cosmos auth sequence state for LCD tx signing (Phase 3c).
@@ -99,6 +101,7 @@ func (s *Store) Replace(other *Store) {
 	s.Params = other.Params
 	s.Epoch = other.Epoch
 	s.Participants = cloneParticipantMap(other.Participants)
+	s.openPoCChallenges = nil
 	s.Escrows = cloneEscrowMap(other.Escrows)
 	s.Grantees = cloneGranteeMap(other.Grantees)
 	s.EpochGroupData = cloneEpochGroupMap(other.EpochGroupData)

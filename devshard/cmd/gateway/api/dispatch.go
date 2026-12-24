@@ -33,7 +33,7 @@ func (s Sessions) Target(escrowID string) (engine.DispatchTarget, func(), bool) 
 	if !held {
 		return nil, nil, false
 	}
-	return escrowTarget{session: session.UserSession()}, release, true
+	return escrowTarget{session: session.UserSession(), allowance: session.UsageAllowance()}, release, true
 }
 
 // dispatchSession is one escrow's session as a race spends it; *user.Session satisfies it.
@@ -41,7 +41,7 @@ type dispatchSession interface {
 	CatchUpBeforeSend(ctx context.Context, prepared *user.PreparedInference) error
 	SendOnly(ctx context.Context, prepared *user.PreparedInference, stream io.Writer, onReceipt func()) (*host.HostResponse, error)
 	ProcessResponse(hostIdx int, reply *host.HostResponse, inferenceNonce uint64) error
-	BindReceivedStream(nonce uint64, received [][32]byte)
+	BindServedStream(nonce uint64, facts user.ServedStreamFacts, decision user.UsageChallengeDecision)
 	PinPendingFinish(inferenceID uint64)
 	UnpinPendingFinish(inferenceID uint64)
 	ArmQuietSettle()
@@ -52,7 +52,10 @@ type dispatchSession interface {
 	RewindHostCatchUp(hostIdx int, cause string) bool
 }
 
-type escrowTarget struct{ session dispatchSession }
+type escrowTarget struct {
+	session   dispatchSession
+	allowance types.UsageAllowance
+}
 
 var _ engine.DispatchTarget = escrowTarget{}
 
@@ -66,6 +69,10 @@ func (t escrowTarget) NonceFinished(nonce uint64) bool { return t.session.IsNonc
 
 func (t escrowTarget) NonceCanonicalFinished(nonce uint64) bool {
 	return t.session.IsNonceCanonicalFinished(nonce)
+}
+
+func (t escrowTarget) BindAttemptStream(nonce uint64, facts user.ServedStreamFacts, decision user.UsageChallengeDecision) {
+	t.session.BindServedStream(nonce, facts, decision)
 }
 
 func (t escrowTarget) CatchUp(ctx context.Context, nonce scheduler.Prepared, onFault func()) error {
@@ -98,7 +105,6 @@ func (t escrowTarget) Send(ctx context.Context, nonce scheduler.Prepared, stream
 		if applyErr := t.session.ProcessResponse(prepared.HostIdx(), reply, prepared.Nonce()); applyErr != nil {
 			err = errors.Join(err, applyErr)
 		}
-		t.session.BindReceivedStream(prepared.Nonce(), reply.ReceivedResponseHashes)
 	}
 	switch {
 	case divergedState(err):
@@ -110,7 +116,7 @@ func (t escrowTarget) Send(ctx context.Context, nonce scheduler.Prepared, stream
 		return nil, err
 	}
 	inferenceID := prepared.Nonce()
-	return hostReply{reply: reply, nonce: inferenceID, releaseFinish: sync.OnceFunc(func() {
+	return hostReply{reply: reply, nonce: inferenceID, prompt: prepared.Payload().Prompt, allowance: t.allowance, bindStream: t.session.BindServedStream, releaseFinish: sync.OnceFunc(func() {
 		t.session.UnpinPendingFinish(inferenceID)
 		t.session.ArmQuietSettle()
 	})}, err
@@ -124,6 +130,9 @@ func divergedState(err error) bool {
 type hostReply struct {
 	reply         *host.HostResponse
 	nonce         uint64
+	prompt        []byte
+	allowance     types.UsageAllowance
+	bindStream    func(uint64, user.ServedStreamFacts, user.UsageChallengeDecision)
 	releaseFinish func()
 }
 
@@ -138,3 +147,21 @@ func (r hostReply) ReleaseFinish() { r.releaseFinish() }
 func (r hostReply) FinishTx() []byte { return user.MarshalFinishTx(r.reply.Mempool, r.nonce) }
 
 func (r hostReply) ChatFrames() host.ChatFrameCheck { return r.reply.ChatFrames }
+
+func (r hostReply) ReceivedStreamTail() []byte {
+	if len(r.reply.ReceivedResponseHashes) != 0 {
+		return nil
+	}
+	return r.reply.ReceivedStreamTail
+}
+
+func (r hostReply) BindServedStream(facts engine.ServedStreamFacts, decision user.UsageChallengeDecision) {
+	facts.Hashes = r.reply.ReceivedResponseHashes
+	if decision == user.UsageChallengeEligible && (facts.Text.Measured || facts.Text.Unmeasured) {
+		text, terms, allowance := facts.Text, readRequestTextTerms(r.prompt), r.allowance
+		facts.JudgeUsage = func(record *types.InferenceRecord, inputTokens, outputTokens uint64) user.UsageChallengeComparison {
+			return compareServedUsageBytes(record, inputTokens, outputTokens, text, terms, allowance)
+		}
+	}
+	r.bindStream(r.nonce, facts.ServedStreamFacts, decision)
+}

@@ -15,6 +15,7 @@ import (
 
 	"devshard/host"
 	"devshard/internal/testutil"
+	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
 func TestSkipCatalogQuarantine(t *testing.T) {
@@ -292,4 +293,24 @@ func TestHTTPClient_Inference503IsNotRetried(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load())
 	require.Len(t, admission.observed, 1)
 	require.Contains(t, admission.observed[0], ":503")
+}
+
+// Test flow:
+//  1. Reject a verification attempt at the local participant budget.
+//  2. Check the escrow-specific admission path and that the request never reaches the host.
+func TestUsageChallengeAdmissionPath(t *testing.T) {
+	const participant = "shared-host"
+	refusal := errors.New("participant request budget exhausted")
+	admission := &stubAdmissionController{err: refusal}
+	config := DefaultClientConfig()
+	config.ParticipantKey, config.Admission = participant, admission
+	client := &RPCClient{HTTPClient: NewHTTPClient("http://session.test", "escrow-1", testutil.MustGenerateKey(t), config)}
+	called := false
+	err := client.rpcAttempt(t.Context(), rpcpbconnect.SessionServiceVerifyUsageChallengeProcedure, func() error {
+		called = true
+		return nil
+	})
+	require.ErrorIs(t, err, refusal)
+	require.False(t, called)
+	require.Equal(t, []string{participant + ":/sessions/escrow-1/verify-usage-challenge"}, admission.calls)
 }

@@ -80,6 +80,15 @@ type ValidateRequest struct {
 	EscrowID        string // Session escrow ID for building the payload URL path
 	EpochID         uint64 // Epoch when the executor stored the payload
 	ExecutorAddress string // Executor's validator address for signature verification
+
+	// Verified keeps the body between the attempts of one usage check. Nil keeps nothing.
+	Verified *VerifiedPayloads
+}
+
+// VerifiedPayloads holds the stored prompt and response that matched the executor's signature and the committed hashes.
+type VerifiedPayloads struct {
+	Prompt   []byte
+	Response []byte
 }
 
 // ValidateResult contains the outcome of a validation.

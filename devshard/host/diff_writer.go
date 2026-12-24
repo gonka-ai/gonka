@@ -92,7 +92,7 @@ func (h *Host) applyDiffsLocked(ctx context.Context, diffs []types.Diff) ([]type
 	latest := h.sm.LatestNonce()
 	var pending []types.Diff
 	for _, diff := range diffs {
-		if err := h.checkDiffNonceLimitLocked(diff); err != nil {
+		if err := h.checkDiffNonceLimitLocked(diff, false); err != nil {
 			return nil, err
 		}
 		if diff.Nonce > latest {
@@ -302,6 +302,20 @@ func (h *Host) applyRunLocked(ctx context.Context, run []types.Diff, applied map
 		n := len(run)
 		if n > applyChunkNonces {
 			n = applyChunkNonces
+		}
+		for index, diff := range run[:n] {
+			if err := h.checkDiffNonceLimitLocked(diff, true); err != nil {
+				if index > 0 {
+					if applyErr := h.applyChunkLocked(ctx, run[:index], applied); applyErr != nil {
+						return applyErr
+					}
+				}
+				return err
+			}
+			if slices.ContainsFunc(diff.Txs, func(transaction *types.DevshardTx) bool { return transaction.GetFinalizeRound() != nil }) {
+				n = index + 1
+				break
+			}
 		}
 		if err := h.applyChunkLocked(ctx, run[:n], applied); err != nil {
 			return err

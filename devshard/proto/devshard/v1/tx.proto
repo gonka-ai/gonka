@@ -86,6 +86,114 @@ message ErrorMissVote {
   bytes  signature = 3;
 }
 
+enum UsageChallengeReason {
+  USAGE_CHALLENGE_REASON_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_REASON_STREAM_UNBOUND = 1;
+  USAGE_CHALLENGE_REASON_EMPTY_STREAM = 2;
+  USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES = 3;
+  USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES = 4;
+  USAGE_CHALLENGE_REASON_UNMEASURED = 5;
+}
+
+message MsgUsageChallenge {
+  uint64 inference_id = 1;
+  UsageChallengeReason reason = 2;
+}
+
+enum UsageChallengeMethod {
+  USAGE_CHALLENGE_METHOD_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_METHOD_CPU = 1;
+}
+
+enum UsageChallengeOutcome {
+  USAGE_CHALLENGE_OUTCOME_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_OUTCOME_VALID = 1;
+  USAGE_CHALLENGE_OUTCOME_VIOLATION = 2;
+  // Another verifier may still complete the check.
+  USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER = 3;
+  // No verifier can complete the CPU check on this record.
+  USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD = 4;
+}
+
+enum UsageChallengeFault {
+  USAGE_CHALLENGE_FAULT_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_FAULT_PAYLOAD_UNAVAILABLE = 1;
+  USAGE_CHALLENGE_FAULT_HASH_MISMATCH = 2;
+  USAGE_CHALLENGE_FAULT_EMPTY_STREAM = 3;
+  USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD = 4;
+  USAGE_CHALLENGE_FAULT_USAGE_INFLATED = 5;
+}
+
+// UsageChallengeInconclusiveReason is why a verifier could not give a verdict.
+enum UsageChallengeInconclusiveReason {
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED = 0;
+  // The verifier failed to obtain the payload for a reason of its own.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH = 1;
+  // The verifier is configured not to blame the executor for fetch failures.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED = 2;
+  // The payload is past its retention.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED = 3;
+  // The payload records an ML node error and the Finish claims no tokens.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR = 4;
+  // No ML node of the verifier renders this model's prompts.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER = 5;
+  // No ML node was free to render before the check ran out of time.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY = 6;
+  // The verifier could not reach its node manager.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE = 7;
+  // The render route answered 403 or 404 without saying why.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS = 8;
+  // The render call failed or timed out.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED = 9;
+  // The answer contains a tool call whose generated arguments may have been partly withheld.
+  // The returned text cannot establish the output token count.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT = 10;
+  // The verifier could not read the model's token allowance from the chain.
+  USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE = 11;
+}
+
+// UsageChallengeVote carries the host signature over UsageChallengeVoteContent.
+message UsageChallengeVote {
+  uint32 voter_slot = 1;
+  UsageChallengeMethod method = 2;
+  UsageChallengeOutcome outcome = 3;
+  UsageChallengeFault fault = 4;
+  // The claimed count minus the measured count, when applicable.
+  int64 deviation = 5;
+  // Set only with an inconclusive outcome.
+  UsageChallengeInconclusiveReason reason = 6;
+  bytes signature = 7;
+}
+
+enum UsageChallengeRPCCode {
+  USAGE_CHALLENGE_RPC_CODE_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_RPC_CODE_INVALID_ARGUMENT = 3;
+  USAGE_CHALLENGE_RPC_CODE_UNIMPLEMENTED = 12;
+}
+
+// UsageChallengeRPCFailure is the gateway's report of a failed call.
+message UsageChallengeRPCFailure {
+  string address = 1;
+  UsageChallengeRPCCode code = 2;
+  // The applied prefix at the time of the failure ends at floor_as_of_nonce - 1.
+  uint64 floor_as_of_nonce = 3;
+  int64 floor_time_ms = 4;
+}
+
+message MsgUsageChallengeVote {
+  uint64 inference_id = 1;
+  UsageChallengeVote vote = 2;
+  repeated UsageChallengeRPCFailure rpc_failures = 3;
+}
+
+message MsgUsageChallengeVotes {
+  uint64 inference_id = 1;
+  repeated UsageChallengeVote votes = 2;
+  repeated UsageChallengeRPCFailure rpc_failures = 3;
+  // After ML closure the batch records history without changing the outcome.
+  bool closed_by_ml = 4;
+}
+
 message MsgValidation {
   // Proposer_sig is over CanonicalSignedBytes with domain
   // "devshard.validation.v1". Field layout matches MsgValidationVote; the

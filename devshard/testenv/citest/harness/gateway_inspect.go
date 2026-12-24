@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"devshard/types"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,12 +62,15 @@ type GatewayLedgerSnapshot struct {
 
 // GatewayDebugInference is one record from GET /devshard/{id}/v1/debug/inferences.
 type GatewayDebugInference struct {
-	Status       string
-	ExecutorSlot uint32
-	ReservedCost uint64
-	ActualCost   uint64
-	VotesValid   uint32
-	VotesInvalid uint32
+	Status          string
+	ExecutorSlot    uint32
+	ReservedCost    uint64
+	ActualCost      uint64
+	VotesValid      uint32
+	VotesInvalid    uint32
+	UsageChallenged bool
+	UsageClosure    types.UsageChallengeClosure
+	UsageQueue      []string
 }
 
 type gatewayEscrowStateBody struct {
@@ -92,11 +97,14 @@ type gatewayInferenceEntry struct {
 	Nonce  uint64 `json:"nonce"`
 	Status string `json:"status"`
 	Record struct {
-		ExecutorSlot uint32 `json:"executor_slot"`
-		ReservedCost uint64 `json:"reserved_cost"`
-		ActualCost   uint64 `json:"actual_cost"`
-		VotesValid   uint32 `json:"votes_valid"`
-		VotesInvalid uint32 `json:"votes_invalid"`
+		ExecutorSlot    uint32                      `json:"executor_slot"`
+		ReservedCost    uint64                      `json:"reserved_cost"`
+		ActualCost      uint64                      `json:"actual_cost"`
+		VotesValid      uint32                      `json:"votes_valid"`
+		VotesInvalid    uint32                      `json:"votes_invalid"`
+		UsageChallenged bool                        `json:"usage_challenged"`
+		UsageClosure    types.UsageChallengeClosure `json:"usage_challenge_closure"`
+		UsageQueue      []string                    `json:"usage_challenge_queue"`
 	} `json:"record"`
 }
 
@@ -200,12 +208,15 @@ func GetGatewayDebugInferences(t *testing.T, client *http.Client, gatewayURL, ad
 	records := make(map[string]GatewayDebugInference, len(body.Inferences))
 	for _, entry := range body.Inferences {
 		records[strconv.FormatUint(entry.Nonce, 10)] = GatewayDebugInference{
-			Status:       entry.Status,
-			ExecutorSlot: entry.Record.ExecutorSlot,
-			ReservedCost: entry.Record.ReservedCost,
-			ActualCost:   entry.Record.ActualCost,
-			VotesValid:   entry.Record.VotesValid,
-			VotesInvalid: entry.Record.VotesInvalid,
+			Status:          entry.Status,
+			ExecutorSlot:    entry.Record.ExecutorSlot,
+			ReservedCost:    entry.Record.ReservedCost,
+			ActualCost:      entry.Record.ActualCost,
+			VotesValid:      entry.Record.VotesValid,
+			VotesInvalid:    entry.Record.VotesInvalid,
+			UsageChallenged: entry.Record.UsageChallenged,
+			UsageClosure:    entry.Record.UsageClosure,
+			UsageQueue:      entry.Record.UsageQueue,
 		}
 	}
 	return records

@@ -286,6 +286,14 @@ func marshalInferenceEntry(id uint64, r *types.InferenceRecord) ([]byte, error) 
 		VotesValid:           r.VotesValid,
 		VotesInvalid:         r.VotesInvalid,
 		ValidatedBy:          r.ValidatedBy.Bytes(),
+
+		UsageChallenged:                 r.UsageChallenged,
+		UsageChallengeReason:            r.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        r.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             r.UsageChallengeQueue,
+		UsageChallengeYields:            types.UsageChallengeYieldsToProto(r.UsageChallengeYields),
+		UsageChallengeGroupAdmittedAtMs: r.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           r.UsageChallengeClosure,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal inference %d: %w", id, err)
@@ -322,6 +330,14 @@ func unmarshalInferenceEntry(data []byte) (uint64, *types.InferenceRecord, error
 		VotesValid:   msg.VotesValid,
 		VotesInvalid: msg.VotesInvalid,
 		ValidatedBy:  types.Bitmap128FromBytes(msg.ValidatedBy),
+
+		UsageChallenged:                 msg.UsageChallenged,
+		UsageChallengeReason:            msg.UsageChallengeReason,
+		UsageChallengeOpenedAtMs:        msg.UsageChallengeOpenedAtMs,
+		UsageChallengeQueue:             msg.UsageChallengeQueue,
+		UsageChallengeYields:            types.UsageChallengeYieldsFromProto(msg.UsageChallengeYields),
+		UsageChallengeGroupAdmittedAtMs: msg.UsageChallengeGroupAdmittedAtMs,
+		UsageChallengeClosure:           msg.UsageChallengeClosure,
 	}
 	return msg.InferenceId, rec, nil
 }

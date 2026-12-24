@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"devshard/types"
 )
 
 // ErrValidationAlreadyLeased is returned when a validation lease row already
@@ -145,6 +147,40 @@ type InferenceEngine interface {
 // Implemented by dapi using existing broker + completionapi.
 type ValidationEngine interface {
 	Validate(ctx context.Context, req ValidateRequest) (*ValidateResult, error)
+}
+
+// UsageChallengeEngine optionally checks the committed payload on the CPU.
+// An error leaves the check retryable.
+// On retry expiry the host signs the last verifier-inconclusive reason returned with an error.
+type UsageChallengeEngine interface {
+	CheckUsageChallenge(ctx context.Context, req ValidateRequest) (UsageChallengeResult, error)
+}
+
+// UsageChallengeRetryError carries an executor availability verdict to use only at the check cutoff.
+// An unspecified CutoffResult preserves earlier availability evidence if payload retrieval was interrupted.
+type UsageChallengeRetryError struct {
+	Cause        error
+	CutoffResult UsageChallengeResult
+}
+
+// Error reports the underlying fetch failure.
+func (failure *UsageChallengeRetryError) Error() string { return failure.Cause.Error() }
+
+// Unwrap exposes the underlying fetch failure.
+func (failure *UsageChallengeRetryError) Unwrap() error { return failure.Cause }
+
+// UsageChallengeEngineProvider exposes the capability through a validator wrapper.
+// It returns nil when the wrapped validator lacks the capability.
+type UsageChallengeEngineProvider interface {
+	UsageChallengeEngine() UsageChallengeEngine
+}
+
+// UsageChallengeResult carries the CPU verdict and its applicable fault or inconclusive reason.
+type UsageChallengeResult struct {
+	Outcome   types.UsageChallengeOutcome
+	Fault     types.UsageChallengeFault
+	Deviation int64
+	Reason    types.UsageChallengeInconclusiveReason
 }
 
 // ValidationAvailability optionally lets schedulers avoid work without credits.

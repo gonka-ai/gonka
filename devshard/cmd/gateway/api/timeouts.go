@@ -114,7 +114,7 @@ func (v escrowVotes) registerExecution(step engine.TimeoutStep, onTry func()) bo
 	return v.schedule.Register(timeouts.Action{
 		EscrowID: v.escrowOf(step),
 		Nonce:    step.Nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		Run:      v.registry.ExecutionRun(v.escrowOf(step), step.Nonce, nil),
 		Tried:    onTry,
 	})
@@ -135,7 +135,7 @@ func (v escrowVotes) registerRefusal(step engine.TimeoutStep, escrowMissing bool
 	return v.schedule.Register(timeouts.Action{
 		EscrowID:    escrowID,
 		Nonce:       step.Nonce,
-		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:        timeouts.Refused,
 		HoldRetries: true,
 		Run: func(ctx context.Context) timeouts.Result {
 			result := run(ctx)

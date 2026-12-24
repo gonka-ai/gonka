@@ -108,6 +108,32 @@ func (s *attemptSink) Flush() {
 
 func (s *attemptSink) releasePrefix() { s.winner.releasePrefix() }
 
+func (s *attemptSink) bindFoldedReply(escrowID string, bind func([]byte)) bool {
+	client, ok := s.winner.client.(clientStream)
+	if !ok {
+		return false
+	}
+	folder, ok := client.client.(interface {
+		BindFoldedReply(string, func([]byte)) bool
+	})
+	if !ok {
+		return false
+	}
+	select {
+	case <-client.gone:
+		return false
+	default:
+	}
+	return folder.BindFoldedReply(escrowID, func(body []byte) {
+		select {
+		case <-client.gone:
+			body = nil
+		default:
+		}
+		bind(body)
+	})
+}
+
 // contentGate hands the sink the one fact an io.Writer signature cannot carry, for the Write that follows.
 type contentGate struct {
 	streamClassifier
@@ -119,6 +145,8 @@ func (g contentGate) Classify(chunk []byte) chunkFacts {
 	g.sink.hasContent = facts.Content
 	return facts
 }
+
+func (g contentGate) measureServedText() ServedText { return readServedText(g.streamClassifier) }
 
 func (g contentGate) missProof() (MissProof, bool) {
 	prover, holds := g.asMissProver()

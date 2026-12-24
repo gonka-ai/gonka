@@ -87,7 +87,7 @@ dev-logs: ## Follow dev overlay logs.
 	docker compose $(DEV_OVERLAY) logs -f
 
 .PHONY: citest-images citest-stack citest-baseline-smoke citest-stack-build list-citest-targets
-.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-block-feed citest-timeout-evidence
+.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-block-feed citest-timeout-evidence citest-usage-challenge
 .PHONY: citest-unjoined-router-fleet
 .PHONY: citest-versiond-rolling-update citest-versiond-host-evacuation citest-adversarial citest-payload-withholding
 .PHONY: citest-observability citest-dapi-correlation citest-ml-nodes citest-grpc-transport citest-force-upstream-streaming citest-height-sync citest-height-sync-dapi-compat citest-host-ping citest-retired-session-http citest-peerrpc-chat citest-peerrpc-ha-session citest-proxy-h2-idle citest-peerrpc-overlay citest-peerrpc-parity citest-peerrpc-limits citest-mixed-fleet citest-peerrpc-cross-version-compat test-gateway-smoke
@@ -200,6 +200,19 @@ citest-payload-withholding: citest-images ## Executor payload 500 → challenge/
 citest-timeout-evidence: citest-images ## Refusal and execution timeouts against honest and forging executors.
 	$(MAKE) build-devshardd
 	$(CITEST_RPC_RUN) -run '^TestTimeoutEvidence$$' -count=1 -v -timeout 45m
+
+USAGE_CHALLENGE_TESTS ?= TestUsageChallenge TestUsageChallengeCutStream TestUsageChallengeSilentVerifiers \
+	TestUsageChallengeMLCloses TestUsageChallengeEpochBodyRetained TestUsageChallengeEpochPayloadNotFound
+
+citest-usage-challenge: ## Run the v7 CPU usage challenge through the public H2 proxy.
+	$(MAKE) -C ../.. devshardd-build DEVSHARD_VERSION=v7 DEVSHARD_BINARY_VERSION=0.2.18-v7-usage-citest \
+		DEVSHARD_BUILD_TAGS='$(TESTENV_BUILD_TAGS)'
+	env -u TESTENV_VERSIOND_IMAGE -u TESTENV_VERSIOND_ROUTER_IMAGE -u DEVSHARD_RPC_H2_UPGRADE \
+		DEVSHARD_RPC_ENDPOINTS=$(PEER_RPC_ENDPOINTS),state,verify-usage-challenge DEVSHARD_RPC_GRPC=true \
+		TESTENV_PROXY_OVERLAY=1 PROXY_ROUTER_STREAM_IDLE_SECONDS=1200 TESTENV_CITEST=1 \
+		timeout 60m sh -c 'status=0; for test in "$$@"; do \
+			go test -tags=testenvci ./citest/ -run "^$$test$$" -count=1 -v -timeout 25m || status=1; \
+		done; exit "$$status"' sh $(USAGE_CHALLENGE_TESTS)
 
 citest-escrow-longpoll: citest-images ## Escrow long-poll warm; first inference without live escrow fetch (v4-deploy-test-plan §6).
 	$(MAKE) build-devshardd

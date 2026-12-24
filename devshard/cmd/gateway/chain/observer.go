@@ -65,6 +65,8 @@ type PhaseObserver struct {
 	lifecycleMu sync.Mutex
 	cancel      context.CancelFunc
 	doneCh      chan struct{}
+	pocWatchRun *pocWatchRun
+	pocPhases   pocPhases
 }
 
 // NewPhaseObserver validates cfg and applies defaults for unset fields; it errors only when PublicAPIBaseURL is blank.
@@ -117,12 +119,20 @@ func (o *PhaseObserver) Start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	o.cancel, o.doneCh = cancel, done
+	pocRun := &pocWatchRun{ctx: ctx}
+	o.pocWatchRun = pocRun
 
 	var running sync.WaitGroup
 	running.Go(func() { o.run(ctx) })
 	running.Go(func() { o.versions.Run(ctx, o.versionsPollInterval) })
 	go func() {
 		running.Wait()
+		o.lifecycleMu.Lock()
+		if o.pocWatchRun == pocRun {
+			o.pocWatchRun = nil
+		}
+		o.lifecycleMu.Unlock()
+		pocRun.watches.Wait()
 		close(done)
 	}()
 }
@@ -166,6 +176,7 @@ func (o *PhaseObserver) refreshBounded(ctx context.Context) {
 func (o *PhaseObserver) refresh(ctx context.Context) {
 	previous := o.Snapshot()
 
+	startedAt := o.now()
 	epoch, err := o.fetchEpochInfo(ctx)
 	if err != nil {
 		previous.LastError = fmt.Sprintf("fetch epoch info: %v", err)
@@ -185,6 +196,7 @@ func (o *PhaseObserver) refresh(ctx context.Context) {
 		BlockReason:            reason,
 		LastUpdatedAt:          o.now(),
 	}
+	o.pocPhases.observe(startedAt, snapshot)
 
 	if models, fetched, modelsErr := o.fetchModels(ctx); fetched {
 		snapshot.Models = models

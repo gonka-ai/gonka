@@ -11,6 +11,8 @@ import (
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/host"
+	"devshard/transport"
+	"devshard/user"
 )
 
 const maxUpstreamBodyLogged = 256
@@ -63,6 +65,8 @@ type chunkFacts struct {
 	FinishReason          string
 	ContentEvents         int
 	UnreadablePayloads    int
+	ChoiceZeroContent     bool
+	Unmeasured            bool
 }
 
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.
@@ -85,11 +89,12 @@ type AttemptSpec struct {
 
 	Nonce scheduler.Prepared
 
-	Dispatch    dispatcher
-	ReleaseSlot func()
-	Classifier  streamClassifier
-	Sink        io.Writer
-	Now         func() time.Time
+	Dispatch      dispatcher
+	ReleaseSlot   func()
+	Classifier    streamClassifier
+	Sink          io.Writer
+	Now           func() time.Time
+	PoCGenerating func() bool
 
 	Events   chan<- AttemptEvent
 	Reported <-chan struct{}
@@ -169,9 +174,23 @@ type attemptState struct {
 
 	upstreamStatus int
 	upstreamBody   string
+
+	servedChoiceZeroContent bool
+	servedUnmeasured        bool
+	servedTokensBurned      bool
+	servedError             bool
+	provesExecutorError     bool
 }
 
 type prefixHolder interface{ releasePrefix() }
+
+type servedStreamBinder interface {
+	BindServedStream(ServedStreamFacts, user.UsageChallengeDecision)
+}
+
+type attemptStreamBinder interface {
+	BindAttemptStream(uint64, user.ServedStreamFacts, user.UsageChallengeDecision)
+}
 
 func runAttempt(ctx context.Context, spec AttemptSpec) {
 	defer spec.Classifier.Release()
@@ -186,6 +205,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	if sink, ok := spec.Sink.(*attemptSink); ok {
 		sink.bindClientHold(spec.Now, func(held time.Duration) { state.clientHold += held })
 	}
+	startedInInference := spec.PoCGenerating != nil && !spec.PoCGenerating()
 	spec.emit(AttemptEvent{Kind: AttemptDispatched, Nonce: nonce, At: state.sendTime})
 
 	var response Response
@@ -210,10 +230,22 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		state.chatFrames = response.ChatFrames()
 	}
 	state.classify(ctx, spec, err)
+	if err != nil && (response != nil || !state.receiptTime.IsZero()) {
+		if reply, ok := response.(interface{ ReceivedStreamTail() []byte }); ok {
+			if tail := reply.ReceivedStreamTail(); len(tail) > 0 && !state.hostTerminated {
+				state.recordServed(spec.Classifier.Classify(tail))
+			}
+		}
+		state.recordServed(spec.Classifier.Flush())
+		state.servedUnmeasured = state.servedUnmeasured || errors.Is(err, transport.ErrSSEEventTooLarge) ||
+			errors.Is(err, transport.ErrSSEStreamTooLarge) || errors.Is(err, transport.ErrResponseBodyTooLarge)
+	}
 
 	releaseSlot()
 	outcome := state.outcome(spec)
-	holdFinishForClaim(response, outcome)
+	if !state.bindServedStream(spec, response, *outcome, startedInInference) {
+		holdFinishForClaim(response, outcome)
+	}
 	spec.finish(AttemptEvent{
 		Kind:      AttemptDone,
 		Nonce:     nonce,
@@ -221,6 +253,51 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		Outcome:   outcome,
 		Lifecycle: state.lifecycle,
 	})
+}
+
+func (s *attemptState) bindServedStream(spec AttemptSpec, response Response, disposition AttemptOutcome, startedInInference bool) (deferred bool) {
+	var bind func(ServedStreamFacts, user.UsageChallengeDecision)
+	if reply, ok := response.(servedStreamBinder); ok {
+		bind = reply.BindServedStream
+	} else if target, ok := spec.Dispatch.(attemptStreamBinder); ok && !s.receiptTime.IsZero() {
+		bind = func(facts ServedStreamFacts, decision user.UsageChallengeDecision) {
+			target.BindAttemptStream(spec.Nonce.Nonce(), facts.ServedStreamFacts, decision)
+		}
+	} else {
+		return false
+	}
+	decision := user.UsageChallengeEligible
+	switch {
+	case s.receiptTime.IsZero():
+		decision = user.UsageChallengeNoReceipt
+	case startedInInference && spec.PoCGenerating():
+		if target, ok := spec.Dispatch.(interface{ NonceFinished(uint64) bool }); ok {
+			disposition.NonceFinished = target.NonceFinished(spec.Nonce.Nonce())
+		}
+		if phaseAborted(disposition, startedInInference, true) {
+			decision = user.UsageChallengePhaseAborted
+		}
+	}
+	text := readServedText(spec.Classifier)
+	text.Unmeasured = text.Unmeasured || s.servedUnmeasured
+	facts := ServedStreamFacts{Text: text, ServedStreamFacts: user.ServedStreamFacts{
+		Empty:               !s.servedChoiceZeroContent && !s.servedUnmeasured,
+		TokensBurned:        s.servedTokensBurned,
+		ProvesExecutorError: s.provesExecutorError,
+		StartedAt:           s.sendTime,
+		CompletedAt:         s.completed,
+	}}
+	if sink, ok := spec.Sink.(*attemptSink); ok && response != nil && disposition.Terminal == TerminalLost {
+		if sink.bindFoldedReply(spec.Escrow, func(body []byte) {
+			defer response.ReleaseFinish()
+			facts.Text = measureFoldedText(body, text)
+			bind(facts, decision)
+		}) {
+			return true
+		}
+	}
+	bind(facts, decision)
+	return false
 }
 
 func holdFinishForClaim(response Response, outcome *AttemptOutcome) {
@@ -327,6 +404,7 @@ func (s *attemptState) meanChunkGap() time.Duration {
 }
 
 func (s *attemptState) record(facts chunkFacts) {
+	s.recordServed(facts)
 	if facts.Content || facts.Error {
 		s.contentChunks++
 	}
@@ -356,6 +434,13 @@ func (s *attemptState) record(facts chunkFacts) {
 	s.tokensBurned = s.tokensBurned || facts.TokensBurned
 	s.logprobsDecoded = s.logprobsDecoded || facts.LogprobsDecoded
 	s.unreadablePayloads += facts.UnreadablePayloads
+}
+
+func (s *attemptState) recordServed(facts chunkFacts) {
+	s.servedChoiceZeroContent = s.servedChoiceZeroContent || facts.ChoiceZeroContent
+	s.servedUnmeasured = s.servedUnmeasured || facts.Unmeasured
+	s.servedTokensBurned = s.servedTokensBurned || facts.TokensBurned
+	s.servedError = s.servedError || facts.ErrorSource != noErrorSource
 }
 
 func (spec AttemptSpec) emit(event AttemptEvent) bool {
