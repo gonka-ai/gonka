@@ -20,6 +20,10 @@ certificate_matches_key() {
   [ -n "$cert_digest" ] && [ "$cert_digest" = "$key_digest" ]
 }
 
+certificate_fingerprint() {
+  openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null
+}
+
 mkdir -p "$SSL_DIR"
 rm -f "$SSL_DIR"/cert.pem.tmp.* \
   "$SSL_DIR"/private.key.tmp.* \
@@ -90,6 +94,7 @@ publish_certificate() {
 
 # Return 0 after recovery, 1 for a transient issuer failure, and 2 when the
 # stored order cannot recover the local key and a complete issuance is needed.
+# 1 also means that the order's certificate is the installed one.
 recover_certificate_from_order() {
   local order_id recovery_tmp http_status
 
@@ -110,7 +115,11 @@ recover_certificate_from_order() {
     rm -f "$recovery_tmp"
     return 2
   fi
-  mv -f "$recovery_tmp" "$CERT_FILE"
+  if [ "$(certificate_fingerprint "$recovery_tmp")" = "$(certificate_fingerprint "$CERT_FILE")" ]; then
+    rm -f "$recovery_tmp"
+    return 1
+  fi
+  mv -f "$recovery_tmp" "$CERT_FILE" || return 1
   echo "Recovered SSL certificate for order $order_id"
 }
 
@@ -179,6 +188,12 @@ elif [ "$MODE" = "renew" ] || [ "$MODE" = "renew-if-needed" ]; then
     FALLBACK_TO_ISSUE=true
     # Fall through to the default "issue" logic below
   elif [ "$HTTP_STATUS" != "200" ]; then
+    # proxy-ssl also refuses an order it has just renewed. If an earlier run
+    # stopped waiting before that renewal finished, its certificate is still
+    # only in the order.
+    if recover_certificate_from_order; then
+      exit 10
+    fi
     echo "ERROR: Failed to initiate renewal. HTTP status: $HTTP_STATUS"
     exit 1
   else
