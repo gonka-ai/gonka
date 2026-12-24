@@ -34,6 +34,14 @@ message DevshardEscrow {
   // Frozen at create from DevshardEscrowParams.chat_frame_sign_every.
   // Content tokens between signatures, not chunks.
   uint32 chat_frame_sign_every = 23;
+
+  // Storage form set by the keeper: each distinct slot host once as address
+  // bytes, one byte per slot indexing it, creator and app hash as raw bytes.
+  // Reads restore the strings; queries never return these.
+  repeated bytes slot_hosts = 40;
+  bytes slot_index = 41;
+  bytes creator_addr = 42;
+  bytes app_hash_raw = 43;
 }
 
 message DevshardHostEpochStats {

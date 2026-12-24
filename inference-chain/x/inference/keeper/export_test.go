@@ -49,9 +49,31 @@ func SetConfirmationCleanupFailAfterForTest(n int) {
 	confirmationCleanupFailAfter = n
 }
 
+func SetInferenceRawBytesForTesting(k Keeper, ctx sdk.Context, id string, bz []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.InferencesPrefix, collections.StringKey, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
+}
+
+// PruneEpochZeroInferencesForTesting runs the epoch-0 pass alone with remove in place of
+// Inferences.Remove.
+func PruneEpochZeroInferencesForTesting(k Keeper, ctx sdk.Context, currentEpochIndex int64, remove func(ctx context.Context, id string) error) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	p := k.GetEpochZeroInferencePruner(params)
+	p.remove = remove
+	return p.prune(ctx, k, currentEpochIndex, nil)
+}
+
 func (k Keeper) RemoveFromEpochGroupsForTesting(ctx sdk.Context, participant *types.Participant, reason calculations.ParticipantStatusReason) error {
 	return k.removeFromEpochGroups(ctx, participant, reason)
 }
+
+func SetLoggerForTesting(k *Keeper, l log.Logger) { k.logger = l }
 
 // PlantActiveParticipantsForTest writes an active-participant record without
 // the cache address check, so a test can store a legacy invalid index.
@@ -64,6 +86,14 @@ func PlantActiveParticipantsForTest(k Keeper, ctx context.Context, record types.
 	}
 	store.Set(types.ActiveParticipantsFullKey(record.EpochId), bz)
 	return nil
+}
+
+func RawParamsForTesting(k Keeper, ctx sdk.Context) []byte {
+	return runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)).Get(types.ParamsKey)
+}
+
+func SetRawParamsForTesting(k Keeper, ctx sdk.Context, bz []byte) {
+	runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)).Set(types.ParamsKey, bz)
 }
 
 func (k Keeper) SetRawDevshardEscrowForTest(ctx context.Context, id uint64, data []byte) error {

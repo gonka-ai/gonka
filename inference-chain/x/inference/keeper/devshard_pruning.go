@@ -59,7 +59,7 @@ func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[ui
 	}
 
 	cache, commit := sdk.UnwrapSDKContext(ctx).CacheContext()
-	escrow, err := k.DevshardEscrows.Get(cache, key.K2())
+	escrow, err := k.loadDevshardEscrow(cache, key.K2())
 	if err != nil && !errors.Is(err, collections.ErrNotFound) {
 		return keepEscrow(err)
 	}
@@ -69,6 +69,9 @@ func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[ui
 		}
 	}
 	if err := k.DevshardEscrows.Remove(cache, key.K2()); err != nil {
+		return keepEscrow(err)
+	}
+	if err := k.DevshardSettledEscrows.Remove(cache, key.K2()); err != nil {
 		return keepEscrow(err)
 	}
 	if err := k.DevshardEscrowsByEpoch.Remove(cache, key); err != nil {

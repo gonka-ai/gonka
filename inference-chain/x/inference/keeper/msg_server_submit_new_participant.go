@@ -25,6 +25,7 @@ func (k msgServer) SubmitNewParticipant(goCtx context.Context, msg *types.MsgSub
 	// Check if participant already exists. If it does, restrict updates to only
 	// ValidatorKey, WorkerKey, and Url as per requirements.
 	if existing, found := k.GetParticipant(ctx, canonical); found {
+		storedStats := existing.CurrentEpochStats.StoredCopy()
 		// Preserve all existing fields and update only the allowed ones
 		// Whitespace follows the empty-string rule: it must not erase a live address.
 		if trimmed := strings.TrimSpace(msg.Url); trimmed != "" {
@@ -36,7 +37,7 @@ func (k msgServer) SubmitNewParticipant(goCtx context.Context, msg *types.MsgSub
 		if msg.WorkerKey != "" {
 			existing.WorkerPublicKey = msg.WorkerKey
 		}
-		if err := k.SetParticipant(ctx, existing); err != nil {
+		if err := k.SetParticipantFromStored(ctx, existing, storedStats); err != nil {
 			return nil, err
 		}
 		return &types.MsgSubmitNewParticipantResponse{}, nil
@@ -48,7 +49,7 @@ func (k msgServer) SubmitNewParticipant(goCtx context.Context, msg *types.MsgSub
 		return nil, err
 	}
 	newParticipant := createNewParticipant(ctx, msg, addr)
-	if err := k.SetParticipant(ctx, newParticipant); err != nil {
+	if err := k.setParticipantAsRead(ctx, newParticipant, nil, false); err != nil {
 		return nil, err
 	}
 	return &types.MsgSubmitNewParticipantResponse{}, nil

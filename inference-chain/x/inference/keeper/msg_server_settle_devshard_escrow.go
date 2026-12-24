@@ -46,13 +46,9 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	if devshardParams == nil {
 		return nil, fmt.Errorf("devshard escrow params not configured")
 	}
-	stored, err := k.GetApprovedVersions(goCtx)
+	approved, err := k.settlementApprovedVersions(goCtx, msg.StateRootAndProtocolVersion)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get approved devshard versions: %w", err)
-	}
-	approved := make([]*types.DevshardApprovedVersion, len(stored))
-	for i := range stored {
-		approved[i] = &stored[i]
 	}
 	// Policy store selects verification. DERIVED names always credit
 	// assigned-missed-invalid and never log sampled, even when
@@ -89,6 +85,8 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	slices.Sort(uniqueAddrs)
 
 	participantByAddr := make(map[string]*types.Participant, len(uniqueAddrs))
+	// Stats as read, so SetParticipant below need not read each participant again.
+	storedStatsByAddr := make(map[string]*types.CurrentEpochStats, len(uniqueAddrs))
 	treatAsCurrentEpochSettle := make(map[string]bool, len(uniqueAddrs))
 	for _, addr := range uniqueAddrs {
 		participant, found := k.GetParticipant(goCtx, addr)
@@ -96,17 +94,22 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 			return nil, fmt.Errorf("participant %s not found", addr)
 		}
 		participantByAddr[addr] = &participant
+		storedStatsByAddr[addr] = participant.CurrentEpochStats.StoredCopy()
 		if escrow.EpochIndex != currentEpochIndex {
-			treatAsCurrentEpochSettle[addr] = false
-			continue
-		}
-		if _, accountsSettled := k.GetEpochPerformanceSummary(goCtx, currentEpochIndex, addr); accountsSettled {
 			treatAsCurrentEpochSettle[addr] = false
 			continue
 		}
 		participantAddr, err := sdk.AccAddressFromBech32(addr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid participant address %s: %w", addr, err)
+		}
+		accountsSettled, err := k.EpochPerformanceSummaries.Has(ctx, collections.Join(participantAddr, currentEpochIndex))
+		if err != nil {
+			return nil, fmt.Errorf("failed to check epoch performance summary for %s: %w", addr, err)
+		}
+		if accountsSettled {
+			treatAsCurrentEpochSettle[addr] = false
+			continue
 		}
 		active, err := k.ActiveParticipantsSet.Has(ctx, collections.Join(currentEpochIndex, participantAddr))
 		if err != nil {
@@ -216,36 +219,33 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	if err != nil {
 		return nil, err
 	}
-	// Aggregate host stats per validator per epoch (deterministic: iterate msg.HostStats by slot_id order)
-	seenValidators := make(map[string]bool)
+	// Aggregate host stats per validator per epoch (deterministic: iterate msg.HostStats by slot_id order).
+	// A validator may hold several slots: its epoch stats are summed here and written once below.
+	hostDeltas := make(map[string]*devshardHostStatsDelta)
+	hostOrder := make([]string, 0, len(uniqueAddrs))
+	activeChallenge := make(map[string]bool, len(uniqueAddrs))
+	challenged := k.activeChallengeRecords(goCtx, currentEpochIndex)
 	for _, hs := range msg.HostStats {
 		addr := escrow.Slots[hs.SlotId]
-		participantAddr, err := sdk.AccAddressFromBech32(addr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid participant address %s: %w", addr, err)
+		delta, seen := hostDeltas[addr]
+		if !seen {
+			delta = &devshardHostStatsDelta{}
+			hostDeltas[addr] = delta
+			hostOrder = append(hostOrder, addr)
+			activeChallenge[addr] = isChallengedAddress(challenged, addr)
 		}
-		_, seen := seenValidators[addr]
-		firstForValidator := !seen
 		adjusted := *hs
 		assignedToSlot := uint64(0)
 		if treatAsCurrentEpochSettle[addr] {
 			var err error
-			if recordWork && hs.Cost > 0 {
-				key := additionalWorkKey(escrow.EpochIndex, escrow.ModelId, msg.StateRootAndProtocolVersion, addr)
-				if err := k.addWorkValue(goCtx, key, hs.Cost); err != nil {
-					return nil, err
-				}
-			}
 			assignedToSlot, err = types.DevshardAssignedForSettlement(msg.StateRootAndProtocolVersion, msg.Nonce, totalSlots, hs)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve assigned count for slot %d: %w", hs.SlotId, err)
 			}
 		}
 		// TODO: waive only challenge-window misses. Host stats are epoch totals, so all misses are waived for now.
-		adjusted, assignedToSlot = k.WaiveDevshardMissesForActiveChallenge(goCtx, addr, adjusted, assignedToSlot)
-		if err := k.UpdateDevshardHostEpochStats(goCtx, escrow.EpochIndex, participantAddr, adjusted, firstForValidator); err != nil {
-			return nil, fmt.Errorf("failed to aggregate host stats: %w", err)
-		}
+		adjusted, assignedToSlot = waiveDevshardMisses(activeChallenge[addr], adjusted, assignedToSlot)
+		delta.add(adjusted)
 		if treatAsCurrentEpochSettle[addr] {
 			participant, found := participantByAddr[addr]
 			if !found {
@@ -256,8 +256,20 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 			}
 			touchedParticipants[addr] = true
 		}
-		if firstForValidator {
-			seenValidators[addr] = true
+	}
+	for _, addr := range hostOrder {
+		participantAddr, err := sdk.AccAddressFromBech32(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant address %s: %w", addr, err)
+		}
+		if err := k.applyDevshardHostStatsDelta(goCtx, escrow.EpochIndex, participantAddr, *hostDeltas[addr], true); err != nil {
+			return nil, fmt.Errorf("failed to aggregate host stats: %w", err)
+		}
+		if cost := hostDeltas[addr].cost; recordWork && treatAsCurrentEpochSettle[addr] && cost > 0 {
+			key := additionalWorkKey(escrow.EpochIndex, escrow.ModelId, msg.StateRootAndProtocolVersion, addr)
+			if err := k.addWorkValue(goCtx, key, cost); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -268,13 +280,12 @@ func (k msgServer) SettleDevshardEscrow(goCtx context.Context, msg *types.MsgSet
 	slices.Sort(touchedAddrs)
 	for _, addr := range touchedAddrs {
 		participant := participantByAddr[addr]
-		if err := k.SetParticipant(goCtx, *participant); err != nil {
+		if err := k.SetParticipantFromStored(goCtx, *participant, storedStatsByAddr[addr]); err != nil {
 			return nil, fmt.Errorf("failed to update participant %s: %w", addr, err)
 		}
 	}
 
-	escrow.Settled = true
-	if err := k.SetDevshardEscrow(goCtx, escrow); err != nil {
+	if err := k.MarkDevshardEscrowSettled(goCtx, escrow.Id); err != nil {
 		return nil, fmt.Errorf("failed to update escrow: %w", err)
 	}
 
