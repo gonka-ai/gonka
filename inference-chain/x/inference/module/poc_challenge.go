@@ -185,20 +185,12 @@ func (am AppModule) evaluatePunishableChallengeSegment(
 		return evaluationError("target participant not found")
 	}
 
-	measured := map[string]int64{ch.Target: 0}
 	calculatorResult, calcErr := am.challengeCalculatorResult(ctx, ch, finish, snapshot, params)
 	if calcErr != nil {
 		return calcErr
 	}
-	calculatorResult = restrictToEpochModels(calculatorResult, participants.Participants)
-	if len(calculatorResult) > 0 {
-		fullMeasured := weightByParticipant(calculatorResult, presentScales)
-		measured[ch.Target] = fullMeasured[ch.Target]
-	}
-	fullExpected := weightByParticipant(participants.Participants, presentScales)
-	totalExpected := map[string]int64{ch.Target: fullExpected[ch.Target]}
-
-	updated, ratios := foldEventReadings(&epochGroupData, measured, map[string]int64{}, totalExpected, nil)
+	target := findParticipantByAddress(participants.Participants, ch.Target)
+	updated, ratios := foldConfirmation(&epochGroupData, []*types.ActiveParticipant{target}, calculatorResult, nil, presentScales, nil)
 	if updated {
 		am.keeper.SetEpochGroupData(ctx, epochGroupData)
 	}
