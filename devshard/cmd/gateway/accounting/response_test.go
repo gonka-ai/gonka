@@ -20,9 +20,8 @@ func responseModelOf(t *testing.T, epoch EpochSummary, model string) ModelRespon
 	return ModelResponse{}
 }
 
-func assertResponse(t *testing.T, level string, timing ResponseTiming, total, attempts, tokens uint64) {
+func assertResponse(t *testing.T, level string, timing, want ResponseTiming) {
 	t.Helper()
-	want := ResponseTiming{ResponseMillisecondsTotal: total, ResponseAttempts: attempts, ResponseOutputTokens: tokens}
 	if timing != want {
 		t.Fatalf("%s response = %+v, want %+v", level, timing, want)
 	}
@@ -30,7 +29,7 @@ func assertResponse(t *testing.T, level string, timing ResponseTiming, total, at
 
 func assertResponseModel(t *testing.T, entry ModelResponse, timing ResponseTiming, buckets string, percentiles [3]uint64) {
 	t.Helper()
-	assertResponse(t, entry.Model, entry.ResponseTiming, timing.ResponseMillisecondsTotal, timing.ResponseAttempts, timing.ResponseOutputTokens)
+	assertResponse(t, entry.Model, entry.ResponseTiming, timing)
 	if got := mustJSON(t, entry.ResponseBuckets); got != buckets {
 		t.Fatalf("%s response_buckets = %s, want %s", entry.Model, got, buckets)
 	}
@@ -44,11 +43,16 @@ func responseOf(total, attempts, tokens uint64) ResponseTiming {
 	return ResponseTiming{ResponseMillisecondsTotal: total, ResponseAttempts: attempts, ResponseOutputTokens: tokens}
 }
 
+func withFirstContent(timing ResponseTiming, total, attempts uint64) ResponseTiming {
+	timing.ResponseFirstContentMillisecondsTotal, timing.ResponseFirstContentAttempts = total, attempts
+	return timing
+}
+
 func respondedBook(t *testing.T) *Book {
 	t.Helper()
 	book := newTestBook(t, 4)
 	recordOn(t, book, testEscrow,
-		Attempt{Nonce: 5, ResponseDuration: 2 * time.Second, OutputTokens: 100},
+		Attempt{Nonce: 5, FirstContentDelay: 500 * time.Millisecond, ResponseDuration: 2 * time.Second, OutputTokens: 100},
 		Attempt{Nonce: 9, ResponseDuration: 30 * time.Second, OutputTokens: 600},
 		Attempt{Nonce: 6, OutputTokens: 50},
 		Attempt{Nonce: 13, FirstContentDelay: 300 * time.Millisecond},
@@ -57,21 +61,21 @@ func respondedBook(t *testing.T) *Book {
 }
 
 // Test flow:
-//  1. Record two finished attempts on slot 1 lasting 2 s with 100 tokens and 30 s with 600 tokens, and one attempt on slot 2 with 50 tokens and no duration.
-//  2. Assert slot 1's participant record and the epoch summary carry 32000 ms over 2 attempts and 700 tokens, and slot 2's record carries none of the three fields while still counting its 50 output tokens.
+//  1. Record two finished attempts on slot 1, lasting 2 s with 100 tokens and first content at 500 ms and 30 s with 600 tokens and no first content, one on slot 1 with first content and no duration, and one on slot 2 with 50 tokens and no duration.
+//  2. Assert slot 1's participant record and the epoch summary carry 32000 ms over 2 attempts, 700 tokens and 500 ms to first content over 1 attempt, and slot 2's record carries no response field while still counting its 50 output tokens.
 //  3. Assert the epoch's entry for the model carries the same sums, the 2274 ms and 33087 ms buckets, p50 2274, p95 33087 and p99 33087.
 func TestTheResponseReachesTheParticipantTheEpochAndTheModel(t *testing.T) {
 	book := respondedBook(t)
 
-	assertResponse(t, "slot 1", recordOf(t, book, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+	assertResponse(t, "slot 1", recordOf(t, book, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(32000, 2, 700), 500, 1))
 	untimed := recordOf(t, book, participantFor(2), testModel)
-	assertResponse(t, "slot 2", untimed.ResponseTiming, 0, 0, 0)
+	assertResponse(t, "slot 2", untimed.ResponseTiming, responseOf(0, 0, 0))
 	if untimed.OutputTokens != 50 {
 		t.Fatalf("slot 2 output_tokens = %d, want the 50 its untimed attempt produced", untimed.OutputTokens)
 	}
 	epoch := onlyEpoch(t, book)
-	assertResponse(t, "epoch", epoch.ResponseTiming, 32000, 2, 700)
-	assertResponseModel(t, responseModelOf(t, epoch, testModel), responseOf(32000, 2, 700),
+	assertResponse(t, "epoch", epoch.ResponseTiming, withFirstContent(responseOf(32000, 2, 700), 500, 1))
+	assertResponseModel(t, responseModelOf(t, epoch, testModel), withFirstContent(responseOf(32000, 2, 700), 500, 1),
 		`{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
 }
 
@@ -79,7 +83,7 @@ func TestTheResponseReachesTheParticipantTheEpochAndTheModel(t *testing.T) {
 //  1. Record one attempt with a duration and tokens, one with tokens and no duration, and one with neither.
 //  2. Assert the response fields count the first attempt only.
 //  3. Assert the participant's output_tokens still counts the attempt that had no duration.
-func TestAnAttemptWithoutADurationContributesToNoneOfTheThreeFields(t *testing.T) {
+func TestAnAttemptWithoutADurationContributesToNoneOfTheResponseFields(t *testing.T) {
 	book := newTestBook(t, 4)
 	recordOn(t, book, testEscrow,
 		Attempt{Nonce: 5, ResponseDuration: time.Second, OutputTokens: 40},
@@ -89,7 +93,7 @@ func TestAnAttemptWithoutADurationContributesToNoneOfTheThreeFields(t *testing.T
 
 	record := recordOf(t, book, participantFor(1), testModel)
 
-	assertResponse(t, "participant", record.ResponseTiming, 1000, 1, 40)
+	assertResponse(t, "participant", record.ResponseTiming, responseOf(1000, 1, 40))
 	if record.OutputTokens != 100 {
 		t.Fatalf("participant output_tokens = %d, want 100 including the attempt with no duration", record.OutputTokens)
 	}
@@ -98,23 +102,33 @@ func TestAnAttemptWithoutADurationContributesToNoneOfTheThreeFields(t *testing.T
 
 // Test flow:
 //  1. Record one attempt with a 1 s duration and 40 tokens.
-//  2. Record an attempt with a 3 s duration and no token count, and one with a 3 s duration and a negative token count.
+//  2. Record two attempts with a 3 s duration and a first content delay, one with no token count and one with a negative token count.
 //  3. Assert the participant and the model still carry 1000 ms over 1 attempt and 40 tokens in one bucket.
-//  4. Record the 3 s attempt again with 20 tokens and assert it is then timed, so a skipped report does not mark the attempt as timed.
-func TestAnAttemptWithADurationAndNoReportedTokensContributesToNoneOfTheThreeFields(t *testing.T) {
+//  4. Record the first of them again with 20 tokens and assert it is then timed with its first content, so a skipped report does not mark the attempt as timed.
+func TestAnAttemptWithADurationAndNoReportedTokensContributesToNoneOfTheResponseFields(t *testing.T) {
 	book := newTestBook(t, 4)
 	recordOn(t, book, testEscrow, Attempt{Nonce: 5, ResponseDuration: time.Second, OutputTokens: 40})
 	recordOn(t, book, testEscrow,
-		Attempt{Nonce: 9, ResponseDuration: 3 * time.Second},
-		Attempt{Nonce: 13, ResponseDuration: 3 * time.Second, OutputTokens: -1},
+		Attempt{Nonce: 9, FirstContentDelay: 400 * time.Millisecond, ResponseDuration: 3 * time.Second},
+		Attempt{Nonce: 13, FirstContentDelay: 600 * time.Millisecond, ResponseDuration: 3 * time.Second, OutputTokens: -1},
 	)
 
-	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, 1000, 1, 40)
+	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, responseOf(1000, 1, 40))
 	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, book), testModel), responseOf(1000, 1, 40), `{"1164":1}`, [3]uint64{1164, 1164, 1164})
 
-	recordOn(t, book, testEscrow, Attempt{Nonce: 9, ResponseDuration: 3 * time.Second, OutputTokens: 20})
+	recordOn(t, book, testEscrow, Attempt{Nonce: 9, FirstContentDelay: 400 * time.Millisecond, ResponseDuration: 3 * time.Second, OutputTokens: 20})
 
-	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, 4000, 2, 60)
+	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(4000, 2, 60), 400, 1))
+}
+
+// Test flow:
+//  1. Record one finished attempt with its first content at 500.6 ms.
+//  2. Assert its participant carries 500 ms to first content, truncated as first_content_ms_total is.
+func TestAResponseFirstContentDelayIsTruncatedToTheMillisecond(t *testing.T) {
+	book := newTestBook(t, 4)
+	recordOn(t, book, testEscrow, Attempt{Nonce: 5, FirstContentDelay: 500600 * time.Microsecond, ResponseDuration: 2 * time.Second, OutputTokens: 10})
+
+	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(2000, 1, 10), 500, 1))
 }
 
 // Test flow:
@@ -129,7 +143,7 @@ func TestAResponseDurationIsKeptInTheNearestMillisecond(t *testing.T) {
 	)
 
 	for slot, want := range map[int]uint64{1: 1, 2: 2, 3: 3} {
-		assertResponse(t, "slot", recordOf(t, book, participantFor(slot), testModel).ResponseTiming, want, 1, 10)
+		assertResponse(t, "slot", recordOf(t, book, participantFor(slot), testModel).ResponseTiming, responseOf(want, 1, 10))
 	}
 }
 
@@ -188,42 +202,45 @@ func TestTheResponseBucketsRollUpIntoTheModelOfTheirEscrow(t *testing.T) {
 	}
 	assertResponseModel(t, epoch.ResponseByModel[0], responseOf(4000, 2, 20), `{"1164":1,"3553":1}`, [3]uint64{1164, 3553, 3553})
 	assertResponseModel(t, epoch.ResponseByModel[1], responseOf(10000, 1, 10), `{"10842":1}`, [3]uint64{10842, 10842, 10842})
-	assertResponse(t, "epoch", epoch.ResponseTiming, 28000, 17, 170)
+	assertResponse(t, "epoch", epoch.ResponseTiming, responseOf(28000, 17, 170))
 }
 
 // Test flow:
-//  1. Record the same attempt with a 2 s duration and 100 tokens twice.
-//  2. Assert its participant and its model carry 2000 ms over 1 attempt and 100 tokens in one bucket.
+//  1. Report an attempt with its first content at 500 ms and no duration yet, then twice with a 2 s duration and 100 tokens.
+//  2. Assert its participant and its model carry 2000 ms over 1 attempt, 100 tokens and 500 ms to first content over 1 attempt, in one bucket.
 func TestAnAttemptReportedTwiceHasItsResponseTimedOnce(t *testing.T) {
 	book := newTestBook(t, 4)
 
+	recordOn(t, book, testEscrow, Attempt{Nonce: 5, FirstContentDelay: 500 * time.Millisecond})
 	for range 2 {
-		recordOn(t, book, testEscrow, Attempt{Nonce: 5, ResponseDuration: 2 * time.Second, OutputTokens: 100})
+		recordOn(t, book, testEscrow, Attempt{Nonce: 5, FirstContentDelay: 500 * time.Millisecond, ResponseDuration: 2 * time.Second, OutputTokens: 100})
 	}
 
-	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, 2000, 1, 100)
-	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, book), testModel), responseOf(2000, 1, 100), `{"2274":1}`, [3]uint64{2274, 2274, 2274})
+	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(2000, 1, 100), 500, 1))
+	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, book), testModel), withFirstContent(responseOf(2000, 1, 100), 500, 1), `{"2274":1}`, [3]uint64{2274, 2274, 2274})
 }
 
 // Test flow:
 //  1. Time two attempts on slot 1 of a model-a escrow and two 2 s attempts and one 30 minute attempt on a model-b escrow.
 //  2. Save and reload the book.
-//  3. Assert the participant keeps its sums and each model keeps its own tokens, buckets and percentiles, the overflow bucket included.
+//  3. Assert the participant keeps its sums, each model keeps its own tokens, time to first content, buckets and percentiles, the overflow bucket included, and the epoch sums both models.
 func TestTheResponseSurvivesARestart(t *testing.T) {
 	book := respondedBook(t)
 	openModelEscrow(t, book, otherEscrow, otherModel, testEpoch, 4, 0)
 	recordOn(t, book, otherEscrow,
-		Attempt{Nonce: 5, ResponseDuration: 2 * time.Second, OutputTokens: 7},
+		Attempt{Nonce: 5, FirstContentDelay: 200 * time.Millisecond, ResponseDuration: 2 * time.Second, OutputTokens: 7},
 		Attempt{Nonce: 9, ResponseDuration: 2 * time.Second, OutputTokens: 8},
 		Attempt{Nonce: 13, ResponseDuration: 30 * time.Minute, OutputTokens: 9},
 	)
 
 	restored := saveAndReload(t, book, openTestStore(t))
 
-	assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+	assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(32000, 2, 700), 500, 1))
 	epoch := onlyEpoch(t, restored)
-	assertResponseModel(t, responseModelOf(t, epoch, testModel), responseOf(32000, 2, 700), `{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
-	assertResponseModel(t, responseModelOf(t, epoch, otherModel), responseOf(4000+uint64((30*time.Minute).Milliseconds()), 3, 24),
+	overflowed := uint64((30 * time.Minute).Milliseconds())
+	assertResponse(t, "epoch", epoch.ResponseTiming, withFirstContent(responseOf(36000+overflowed, 5, 724), 700, 2))
+	assertResponseModel(t, responseModelOf(t, epoch, testModel), withFirstContent(responseOf(32000, 2, 700), 500, 1), `{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
+	assertResponseModel(t, responseModelOf(t, epoch, otherModel), withFirstContent(responseOf(4000+overflowed, 3, 24), 200, 1),
 		`{"`+OverflowBound+`":1,"2274":2}`, [3]uint64{2274, 1469368, 1469368})
 }
 
@@ -260,13 +277,13 @@ func TestAnEscrowLeavingTheBookTakesItsResponseRowsWithIt(t *testing.T) {
 
 func assertUnresponded(t *testing.T, book *Book) {
 	t.Helper()
-	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, 0, 0, 0)
+	assertResponse(t, "participant", recordOf(t, book, participantFor(1), testModel).ResponseTiming, responseOf(0, 0, 0))
 	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, book), testModel), responseOf(0, 0, 0), `null`, [3]uint64{})
 }
 
 func assertFirstContentKept(t *testing.T, book *Book) {
 	t.Helper()
-	assertTiming(t, "participant", recordOf(t, book, participantFor(1), testModel).FirstContentTiming, 300, 1)
+	assertTiming(t, "participant", recordOf(t, book, participantFor(1), testModel).FirstContentTiming, 800, 2)
 }
 
 // Test flow:
@@ -285,6 +302,40 @@ func TestAStoreWrittenBeforeTheResponseTablesIsKeptRatherThanDropped(t *testing.
 
 	assertUnresponded(t, restored)
 	assertFirstContentKept(t, restored)
+}
+
+// Test flow:
+//  1. Save a book with responses, then leave the response rows as a store without the first-content columns holds them, or as an older build writes them into a store this build made or upgraded in place.
+//  2. Reopen and load the store.
+//  3. Assert the three sums are kept and the two first-content fields read zero.
+func TestResponseRowsWithoutTheFirstContentColumnsKeepTheirSumsAndReadZero(t *testing.T) {
+	const olderColumns = `escrow_id, slot_id, total_milliseconds, attempts, output_tokens`
+	dropColumns := []string{
+		`ALTER TABLE accounting_response DROP COLUMN first_content_total_milliseconds`,
+		`ALTER TABLE accounting_response DROP COLUMN first_content_attempts`,
+	}
+	olderInsert := []string{
+		`CREATE TABLE older_rows AS SELECT ` + olderColumns + ` FROM accounting_response`, `DELETE FROM accounting_response`,
+		`INSERT INTO accounting_response (` + olderColumns + `) SELECT ` + olderColumns + ` FROM older_rows`, `DROP TABLE older_rows`,
+	}
+	for name, build := range map[string]func(t *testing.T, path string){
+		"a store without the columns":                  func(t *testing.T, path string) { rewriteStore(t, path, dropColumns...) },
+		"an older build writing into this one's store": func(t *testing.T, path string) { rewriteStore(t, path, olderInsert...) },
+		"an older build writing into a store upgraded in place": func(t *testing.T, path string) {
+			rewriteStore(t, path, dropColumns...)
+			reopenStore(t, path)
+			rewriteStore(t, path, olderInsert...)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := saveStore(t, respondedBook(t))
+			build(t, path)
+
+			_, restored := reopenStore(t, path)
+
+			assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, responseOf(32000, 2, 700))
+		})
+	}
 }
 
 // Test flow:
@@ -327,17 +378,18 @@ func TestAResponseBucketIndexPastTheOverflowBucketIsSkippedOnLoad(t *testing.T) 
 
 	_, restored := reopenStore(t, path)
 
-	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, restored), testModel), responseOf(32000, 2, 700),
+	assertResponseModel(t, responseModelOf(t, onlyEpoch(t, restored), testModel), withFirstContent(responseOf(32000, 2, 700), 500, 1),
 		`{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
 }
 
 // Test flow:
 //  1. Record the two timed attempts of a responded book and request the current-epoch participants route.
-//  2. Assert slot 1's participant object and each of its slot objects carry the three sums and no distribution.
-//  3. Request the epochs route and assert the epoch object carries the three sums and one response_by_model entry with exactly the model, the three sums, the buckets and the three percentiles.
+//  2. Assert slot 1's participant object and each of its slot objects carry the five sums and no distribution.
+//  3. Request the epochs route and assert the epoch object carries the five sums and one response_by_model entry with exactly the model, the five sums, the buckets and the three percentiles.
 func TestTheSurfaceServesTheResponseDistributionPerModelAndOnlyTheSumsPerParticipant(t *testing.T) {
 	book := respondedBook(t)
-	timing := map[string]any{"response_ms_total": 32000, "response_attempts": 2, "response_output_tokens": 700}
+	timing := map[string]any{"response_ms_total": 32000, "response_attempts": 2, "response_output_tokens": 700,
+		"response_first_content_ms_total": 500, "response_first_content_attempts": 1}
 
 	var participants struct {
 		Participants []map[string]any `json:"participants"`
@@ -368,7 +420,8 @@ func TestTheSurfaceServesTheResponseDistributionPerModelAndOnlyTheSumsPerPartici
 	}
 	assertServed(t, "epoch", epochs.Epochs[0], timing)
 	byModel := mustJSON(t, epochs.Epochs[0]["response_by_model"])
-	want := `[{"model":"model-a","response_attempts":2,"response_buckets":{"2274":1,"33087":1},"response_ms_total":32000,` +
+	want := `[{"model":"model-a","response_attempts":2,"response_buckets":{"2274":1,"33087":1},"response_first_content_attempts":1,` +
+		`"response_first_content_ms_total":500,"response_ms_total":32000,` +
 		`"response_output_tokens":700,"response_p50_ms":2274,"response_p95_ms":33087,"response_p99_ms":33087}]`
 	if byModel != want {
 		t.Fatalf("response_by_model = %s, want %s", byModel, want)
