@@ -34,8 +34,9 @@ func (msg *MsgSubmitNewUnfundedParticipant) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid address (%s)", err)
 	}
 	// URL optional; if provided, must be valid format with SSRF protection
-	if strings.TrimSpace(msg.Url) != "" {
-		if err := utils.ValidateURLWithSSRFProtection("url", msg.Url); err != nil {
+	// Same rule as MsgSubmitNewParticipant: validate the trimmed value.
+	if url := strings.TrimSpace(msg.Url); url != "" {
+		if err := utils.ValidateURLWithSSRFProtection("url", url); err != nil {
 			return err
 		}
 	}
@@ -56,6 +57,9 @@ func (msg *MsgSubmitNewUnfundedParticipant) ValidateBasic() error {
 		}
 	}
 	// WorkerKey is optional: if provided (non-empty after trim), must be SECP256K1 compressed
+	if msg.WorkerKey != "" && strings.TrimSpace(msg.WorkerKey) == "" {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidPubKey, "invalid worker key: empty or whitespace")
+	}
 	if strings.TrimSpace(msg.WorkerKey) != "" {
 		if _, err := utils.SafeCreateED25519ValidatorKey(msg.WorkerKey); err != nil {
 			return errorsmod.Wrapf(sdkerrors.ErrInvalidPubKey, "invalid worker key: %s", err)

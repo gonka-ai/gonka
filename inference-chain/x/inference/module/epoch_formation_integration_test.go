@@ -4,9 +4,12 @@ import (
 	"context"
 	"testing"
 
+	"cosmossdk.io/collections"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/authz"
 	"github.com/stretchr/testify/require"
 
 	"github.com/productscience/inference/testutil"
@@ -24,7 +27,7 @@ func setFrozenCoefficientConfig(
 ) {
 	t.Helper()
 
-	frozen, err := coefficient.Freeze(pocParams)
+	frozen, err := coefficient.Freeze(pocParams, nil)
 	require.NoError(t, err)
 	data, found := k.GetEpochGroupData(ctx, epochIndex, "")
 	if !found {
@@ -348,6 +351,16 @@ func newFormationRecoveryFixture(
 		PocStartBlockHeight: uint64(upcomingEpoch.PocStartBlockHeight),
 		SubGroupModels:      []string{modelID},
 	})
+	setFrozenCoefficientConfig(t, k, ctx, currentEpoch.Index, params.PocParams)
+	currentRoot, _ := k.GetEpochGroupData(ctx, currentEpoch.Index, "")
+	for _, scale := range currentRoot.ConfirmationWeightScales {
+		scale.EffectiveCoefficient = types.DecimalFromFloat(1)
+		scale.WeightScaleFactor = types.DecimalFromFloat(1)
+	}
+	for _, weight := range currentRoot.ValidationWeights {
+		weight.ConfirmationWeight = weight.Weight
+	}
+	k.SetEpochGroupData(ctx, currentRoot)
 	setFrozenCoefficientConfig(t, k, ctx, upcomingEpoch.Index, params.PocParams)
 
 	for _, participant := range []string{veteran, delegator, newcomer} {
@@ -485,6 +498,16 @@ func requireNoFormationOutput(t *testing.T, fixture formationRecoveryFixture) {
 
 func TestOnEndOfPoCValidationStage_RecoversZeroEligibilityWeight(t *testing.T) {
 	fixture := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 1, 2)
+	// The delegator has confirmed prior weight, but cannot join the fallback set.
+	sub, _ := fixture.keeper.GetEpochGroupData(fixture.ctx, 1, fixture.modelID)
+	sub.ValidationWeights = append(sub.ValidationWeights, &types.ValidationWeight{
+		MemberAddress: fixture.delegator, Weight: 49,
+		MlNodes: []*types.MLNodeInfo{{NodeId: "delegator-node", PocWeight: 49}},
+	})
+	fixture.keeper.SetEpochGroupData(fixture.ctx, sub)
+	delegator, _ := fixture.keeper.GetParticipant(fixture.ctx, fixture.delegator)
+	delegator.Status = types.ParticipantStatus_INACTIVE
+	require.NoError(t, fixture.keeper.SetParticipant(fixture.ctx, delegator))
 	fixture.addFreshPoC(t, 100)
 
 	require.NoError(t, fixture.module.onEndOfPoCValidationStage(fixture.ctx, 250, 1_000))
@@ -612,3 +635,87 @@ func TestOnEndOfPoCValidationStage_PreviousWeightReadErrorHalts(t *testing.T) {
 
 var _ types.CollateralKeeper = selectiveCollateralKeeper{}
 var _ types.AccountKeeper = (*formationAccountKeeper)(nil)
+
+func TestFailedDecodeTransitionRetainsProvenanceAndRetries(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	require.NoError(t, f.keeper.RetainedPocStageRecipe.Set(f.ctx, types.PocStageRecipe{StageHeight: 100, Scheme: types.PocScheme_POC_SCHEME_PREFILL}))
+	require.NoError(t, f.keeper.LatestPocStageRecipe.Set(f.ctx, types.PocStageRecipe{StageHeight: 200, Scheme: types.PocScheme_POC_SCHEME_DECODE}))
+	changed, err := f.module.regularSchemeChanged(f.ctx, f.upcomingEpoch.Index, f.upcomingEpoch.PocStartBlockHeight)
+	require.NoError(t, err)
+	require.True(t, changed)
+	oldRoot, _ := f.keeper.GetEpochGroupData(f.ctx, 1, "")
+
+	// No fresh PoC: carry PREFILL weights despite the attempted DECODE round.
+	require.NoError(t, f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000))
+	stored, found := f.keeper.GetActiveParticipants(f.ctx, 2)
+	require.True(t, found)
+	require.Equal(t, int64(100), stored.PocStartBlockHeight)
+	epoch, found := f.keeper.GetEpoch(f.ctx, 2)
+	require.True(t, found)
+	require.Equal(t, int64(200), epoch.PocStartBlockHeight, "round identity stays separate from carried measurements")
+	recipe, found, err := f.keeper.GetEpochPocRecipe(f.ctx, 2)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, types.PocScheme_POC_SCHEME_PREFILL, recipe.Scheme)
+	root, _ := f.keeper.GetEpochGroupData(f.ctx, 2, "")
+	require.Equal(t, oldRoot.DynamicCoefficientParams, root.DynamicCoefficientParams)
+
+	// The next regular attempt still sees a scheme change and excludes preservation.
+	require.NoError(t, f.keeper.LatestPocStageRecipe.Set(f.ctx, types.PocStageRecipe{StageHeight: 300, Scheme: types.PocScheme_POC_SCHEME_DECODE}))
+	changed, err = f.module.regularSchemeChanged(f.ctx, 3, 300)
+	require.NoError(t, err)
+	require.True(t, changed)
+}
+
+type formationWarmKeyGrants struct {
+	noopAuthzKeeper
+	grants  map[string][]*authz.GrantAuthorization
+	queried []string
+	err     error
+}
+
+func (g *formationWarmKeyGrants) GranterGrants(_ context.Context, req *authz.QueryGranterGrantsRequest) (*authz.QueryGranterGrantsResponse, error) {
+	g.queried = append(g.queried, req.Granter)
+	if g.err != nil {
+		return nil, g.err
+	}
+	return &authz.QueryGranterGrantsResponse{Grants: g.grants[req.Granter]}, nil
+}
+
+func TestOnEndOfPoCValidationStage_SeedsWarmKeysForNewParticipants(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	f.addFreshPoC(t, 100)
+	veteran, err := sdk.AccAddressFromBech32(f.veteran)
+	require.NoError(t, err)
+	require.NoError(t, f.keeper.ActiveParticipantsSet.Set(f.ctx, collections.Join(f.currentEpoch.Index, veteran)))
+	marker, err := codectypes.NewAnyWithValue(authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL))
+	require.NoError(t, err)
+	source := &formationWarmKeyGrants{grants: map[string][]*authz.GrantAuthorization{
+		f.newcomer: {{Grantee: f.delegator, Authorization: marker}},
+	}}
+	f.module.keeper.AuthzKeeper = source
+	require.NoError(t, f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000))
+	require.Contains(t, source.queried, f.newcomer)
+	require.NotContains(t, source.queried, f.veteran)
+	newcomer, err := sdk.AccAddressFromBech32(f.newcomer)
+	require.NoError(t, err)
+	entries, err := f.keeper.WarmKeyLogEntries(f.ctx, newcomer)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, f.delegator, entries[0].Grantee)
+}
+
+func TestOnEndOfPoCValidationStage_WarmKeySeedErrorFailsBlock(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	f.addFreshPoC(t, 100)
+	veteran, err := sdk.AccAddressFromBech32(f.veteran)
+	require.NoError(t, err)
+	require.NoError(t, f.keeper.ActiveParticipantsSet.Set(f.ctx, collections.Join(f.currentEpoch.Index, veteran)))
+	source := &formationWarmKeyGrants{err: context.Canceled}
+	f.module.keeper.AuthzKeeper = source
+
+	err = f.module.onEndOfPoCValidationStage(f.ctx, 250, 1_000)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "seed warm keys")
+	require.Contains(t, source.queried, f.newcomer)
+}

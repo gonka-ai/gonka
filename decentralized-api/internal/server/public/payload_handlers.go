@@ -7,6 +7,7 @@ import (
 	"decentralized-api/payloadstorage"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -66,48 +67,41 @@ func (s *Server) getInferencePayloads(ctx echo.Context) error {
 		return err
 	}
 
-	// First, query the inference to get its actual epoch ID for authorization
-	queryClient := s.recorder.NewInferenceQueryClient()
-	inferenceResp, err := queryClient.Inference(ctx.Request().Context(), &types.QueryGetInferenceRequest{Index: inferenceId})
-	if err != nil {
-		logging.Error("Failed to query inference for epochId verification", types.Validation,
-			"inferenceId", inferenceId, "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to verify inference")
+	if err := s.requireCachedEpochMembers(ctx, epochId); err != nil {
+		return err
 	}
 
-	// Security: Use the inference's actual epoch ID for authorization, not the header value
-	// This prevents authorization bypass where attacker provides epoch where they are active
-	// but inference belongs to a different epoch
-	inferenceEpochId := inferenceResp.Inference.EpochId
+	if err := s.verifyActiveParticipant(ctx, validatorAddress, epochId); err != nil {
+		logging.Warn("Validator not active at requested epoch", types.Validation,
+			"validatorAddress", validatorAddress, "epochId", epochId, "error", err)
+		return err
+	}
+
+	validatorPubkeys, err := s.getAllowedPubKeys(ctx, validatorAddress)
+	if err != nil {
+		return s.signerLookupError(ctx, err, validatorAddress)
+	}
+
+	// Validator signs: inferenceId + timestamp + validatorAddress + epochId
+	if err := validatePayloadRequestSignature(inferenceId, timestamp, validatorAddress, epochId, validatorPubkeys, signature); err != nil {
+		logging.Warn("Invalid payload request signature", types.Validation,
+			"inferenceId", inferenceId, "validatorAddress", validatorAddress, "error", err)
+		return echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
+	}
+
+	// The chain is queried only for authenticated callers.
+	inferenceEpochId, err := s.inferenceEpoch(ctx, inferenceId)
+	if err != nil {
+		return err
+	}
+
+	// The signed epoch must be the inference's own epoch.
 	if inferenceEpochId != epochId {
 		logging.Warn("EpochId mismatch: header epochId doesn't match inference's epoch", types.Validation,
 			"inferenceId", inferenceId,
 			"headerEpochId", epochId,
 			"inferenceEpochId", inferenceEpochId)
-		// Use inference's epoch for authorization check
-		epochId = inferenceEpochId
-	}
-
-	// Verify validator is active participant at the INFERENCE's epoch (not header epoch)
-	if err := s.verifyActiveParticipant(ctx, validatorAddress, epochId); err != nil {
-		logging.Warn("Validator not active at inference epoch", types.Validation,
-			"validatorAddress", validatorAddress, "epochId", epochId, "error", err)
-		return err
-	}
-
-	// Get validator's pubkeys (including grantees/warm keys) for signature verification
-	validatorPubkeys, err := s.getAllowedPubKeys(ctx, validatorAddress)
-	if err != nil {
-		logging.Error("Failed to get validator pubkeys", types.Validation,
-			"validatorAddress", validatorAddress, "error", err)
-		return echo.NewHTTPError(http.StatusUnauthorized, "validator not found")
-	}
-
-	// Verify signature (validator signs: inferenceId + timestamp + validatorAddress + epochId)
-	if err := validatePayloadRequestSignature(inferenceId, timestamp, validatorAddress, epochId, validatorPubkeys, signature); err != nil {
-		logging.Warn("Invalid payload request signature", types.Validation,
-			"inferenceId", inferenceId, "validatorAddress", validatorAddress, "error", err)
-		return echo.NewHTTPError(http.StatusUnauthorized, "invalid signature")
+		return echo.NewHTTPError(http.StatusUnauthorized, "epoch mismatch")
 	}
 
 	promptPayload, responsePayload, actualEpochId, err := s.retrievePayloadsWithAdjacentEpochs(ctx.Request().Context(), inferenceId, epochId)
@@ -165,17 +159,69 @@ func (s *Server) validatePayloadRequestTimestamp(timestamp int64) error {
 	return nil
 }
 
+// inferenceEpoch reads the inference's epoch; a hung query keeps its slot, the caller does not wait.
+func (s *Server) inferenceEpoch(ctx echo.Context, inferenceId string) (uint64, error) {
+	hold := s.inferenceReads.acquire(ctx.Request().Context().Done())
+	if hold == nil {
+		return 0, chainBusy(ctx)
+	}
+	type result struct {
+		epochId uint64
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer hold.release()
+		queryClient := s.recorder.NewInferenceQueryClient()
+		resp, err := queryClient.Inference(context.Background(), &types.QueryGetInferenceRequest{Index: inferenceId})
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		done <- result{epochId: resp.Inference.EpochId}
+	}()
+
+	timeout := time.NewTimer(chainReadTimeout)
+	defer timeout.Stop()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			logging.Error("Failed to query inference for epochId verification", types.Validation,
+				"inferenceId", inferenceId, "error", res.err)
+			return 0, echo.NewHTTPError(http.StatusInternalServerError, "failed to verify inference")
+		}
+		return res.epochId, nil
+	case <-timeout.C:
+		return 0, chainBusy(ctx)
+	case <-ctx.Request().Context().Done():
+		return 0, echo.NewHTTPError(http.StatusServiceUnavailable, "request cancelled")
+	}
+}
+
+// requireCachedEpochMembers keeps requests from triggering epoch lookups on the chain.
+func (s *Server) requireCachedEpochMembers(ctx echo.Context, epochId uint64) error {
+	if s.epochGroupDataCache.HasEpochMembers(epochId) {
+		return nil
+	}
+	if recent := s.recentEpochs(); recent != nil && !slices.Contains(recent, epochId) {
+		return echo.NewHTTPError(http.StatusBadRequest, "epoch not available")
+	}
+	s.warmEpochMembers()
+	ctx.Response().Header().Set(echo.HeaderRetryAfter, "1")
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "epoch members not loaded")
+}
+
 // verifyActiveParticipant checks if address is active participant at given epoch.
 // Uses cached EpochGroupData.ValidationWeights for efficiency.
 func (s *Server) verifyActiveParticipant(ctx echo.Context, address string, epochId uint64) error {
-	isActive, err := s.epochGroupDataCache.IsActiveParticipant(ctx.Request().Context(), epochId, address)
-	if err != nil {
-		logging.Error("Failed to check active participant", types.Validation,
-			"address", address, "epochId", epochId, "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to verify participant")
+	// Cached-only: if the warmer pruned the epoch since requireCachedEpochMembers,
+	// retry rather than query the chain before the signature is verified.
+	active, cached := s.epochGroupDataCache.LookupActiveParticipant(epochId, address)
+	if !cached {
+		ctx.Response().Header().Set(echo.HeaderRetryAfter, "1")
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "epoch members not loaded")
 	}
-
-	if !isActive {
+	if !active {
 		return echo.NewHTTPError(http.StatusUnauthorized, "not an active participant")
 	}
 	return nil

@@ -5,7 +5,8 @@ import (
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/core/store"
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
+	sdkmath "cosmossdk.io/math"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -42,9 +43,10 @@ type (
 		PoCBatches     collections.Map[collections.Triple[int64, sdk.AccAddress, string], types.PoCBatch]
 		PoCValidations collections.Map[collections.Triple[int64, sdk.AccAddress, sdk.AccAddress], types.PoCValidation]
 		// PoC v2 collections
-		PoCValidationsV2          collections.Map[collections.Triple[int64, sdk.AccAddress, collections.Pair[string, sdk.AccAddress]], types.PoCValidationV2]
-		PoCV2StoreCommits         collections.Map[collections.Triple[int64, sdk.AccAddress, string], types.PoCV2StoreCommit]
-		MLNodeWeightDistributions collections.Map[collections.Triple[int64, sdk.AccAddress, string], types.MLNodeWeightDistribution]
+		PoCValidationsV2             collections.Map[collections.Triple[int64, sdk.AccAddress, collections.Pair[string, sdk.AccAddress]], types.PoCValidationV2]
+		ConfirmationPoCCleanupCursor collections.Item[confirmationCleanupCursor]
+		PoCV2StoreCommits            collections.Map[collections.Triple[int64, sdk.AccAddress, string], types.PoCV2StoreCommit]
+		MLNodeWeightDistributions    collections.Map[collections.Triple[int64, sdk.AccAddress, string], types.MLNodeWeightDistribution]
 		// Dynamic pricing collections
 		ModelCurrentPriceMap                collections.Map[string, uint64]
 		ModelCapacityMap                    collections.Map[string, uint64]
@@ -80,6 +82,8 @@ type (
 		ActiveConfirmationPoCEventItem collections.Item[types.ConfirmationPoCEvent]
 		LastUpgradeHeightItem          collections.Item[int64]
 		PocV2EnabledEpoch              collections.Item[uint64]
+		LatestPocStageRecipe           collections.Item[types.PocStageRecipe]
+		RetainedPocStageRecipe         collections.Item[types.PocStageRecipe]
 		// Bridge & Wrapped Token collections
 		BridgeContractAddresses collections.Map[collections.Pair[string, string], types.BridgeContractAddress]
 		BridgeTransactionsMap   collections.Map[collections.Triple[string, string, string], types.BridgeTransaction]
@@ -91,7 +95,14 @@ type (
 		// right sub-keys. Split off BridgeTransaction.Validators so the Nth
 		// validator's confirmation tx doesn't pay gas proportional to the
 		// first N-1.
-		BridgeTransactionValidators    collections.KeySet[collections.Quad[string, string, string, string]]
+		BridgeTransactionValidators collections.KeySet[collections.Quad[string, string, string, string]]
+		// BridgeKeyLinks maps the address derived from an Ethereum public key
+		// to the Gonka account that should receive that key's bridge credits.
+		// The value includes the nonce of the Ethereum authorization.
+		BridgeKeyLinks                 collections.Map[string, types.BridgeKeyLink]
+		BridgePendingByEpoch           collections.KeySet[collections.Pair[uint64, string]]
+		BridgeRecheckEpochs            collections.Map[uint64, string]
+		BridgeRecheckRestart           collections.KeySet[uint64]
 		BridgeMintRefundsMap           collections.Map[string, types.MsgRequestBridgeMint]
 		BridgeWithdrawalRefundsMap     collections.Map[string, types.MsgRequestBridgeWithdrawal]
 		BridgeWithdrawalTokenRefsMap   collections.Map[string, types.BridgeTokenReference]
@@ -108,12 +119,15 @@ type (
 		PunishmentGraceEpochs collections.Map[uint64, types.GraceEpochParams]
 		ActiveParticipantsSet collections.KeySet[collections.Pair[uint64, sdk.AccAddress]]
 		// Devshard escrow collections
-		DevshardEscrows           collections.Map[uint64, types.DevshardEscrow]
-		DevshardEscrowCounter     collections.Item[uint64]
-		DevshardEscrowEpochCount  collections.Map[uint64, uint64]
-		DevshardHostEpochStatsMap collections.Map[collections.Pair[uint64, sdk.AccAddress], types.DevshardHostEpochStats]
-		DevshardEscrowsByEpoch    collections.Map[collections.Pair[uint64, uint64], collections.NoValue]
+		DevshardEscrows             collections.Map[uint64, types.DevshardEscrow]
+		DevshardEscrowCounter       collections.Item[uint64]
+		DevshardEscrowEpochCount    collections.Map[uint64, uint64]
+		AdditionalWork              collections.Map[workKey, sdkmath.Int]
+		WorkOpenEpoch               collections.Item[uint64]
+		DevshardHostEpochStatsMap   collections.Map[collections.Pair[uint64, sdk.AccAddress], types.DevshardHostEpochStats]
+		DevshardEscrowsByEpoch      collections.Map[collections.Pair[uint64, uint64], collections.NoValue]
 		DevshardApprovedVersionsMap collections.Map[string, types.DevshardApprovedVersion]
+		DevshardVersionPoliciesMap  collections.Map[string, types.DevshardVersionPolicy]
 		// Maintenance window collections
 		MaintenanceReservations       collections.Map[uint64, types.MaintenanceReservation]
 		MaintenanceReservationCounter collections.Item[uint64]
@@ -142,10 +156,15 @@ type (
 		ClaimRecipients collections.Map[collections.Pair[sdk.AccAddress, uint64], string]
 		// Secondary index for pruning stale recipient overrides by epoch.
 		// Must be updated atomically with ClaimRecipients.
-		ClaimRecipientsByEpoch collections.KeySet[collections.Pair[uint64, sdk.AccAddress]]
-		PoCChallenges          collections.Map[sdk.AccAddress, types.PoCChallenge]
-		PoCChallengeCommits    collections.Map[collections.Pair[sdk.AccAddress, string], types.PoCV2StoreCommit]
+		ClaimRecipientsByEpoch  collections.KeySet[collections.Pair[uint64, sdk.AccAddress]]
+		PoCChallenges           collections.Map[sdk.AccAddress, types.PoCChallenge]
+		PoCChallengeCommits     collections.Map[collections.Pair[sdk.AccAddress, string], types.PoCV2StoreCommit]
 		PoCChallengeValidations collections.Map[collections.Triple[sdk.AccAddress, string, sdk.AccAddress], types.PoCValidationV2]
+		// Warm-key log: append-only record of warm-key grants per granter.
+		// See warm_key_log.go.
+		WarmKeyLogEntriesMap collections.Map[collections.Pair[sdk.AccAddress, uint64], types.WarmKeyLogEntry]
+		WarmKeyLogNextID     collections.Map[sdk.AccAddress, uint64]
+		WarmKeyLive          collections.Map[collections.Pair[sdk.AccAddress, sdk.AccAddress], uint64]
 	}
 )
 
@@ -233,6 +252,12 @@ func NewKeeper(
 			"poc_validation_v2",
 			collections.TripleKeyCodec(collections.Int64Key, sdk.AccAddressKey, collections.PairKeyCodec(collections.StringKey, sdk.AccAddressKey)),
 			codec.CollValue[types.PoCValidationV2](cdc),
+		),
+		ConfirmationPoCCleanupCursor: collections.NewItem(
+			sb,
+			types.ConfirmationPoCCleanupCursorPrefix,
+			"confirmation_poc_cleanup_cursor",
+			confirmationCleanupCursorCodec{},
 		),
 		PoCV2StoreCommits: collections.NewMap(
 			sb,
@@ -447,6 +472,18 @@ func NewKeeper(
 			"poc_v2_enabled_epoch",
 			collections.Uint64Value,
 		),
+		LatestPocStageRecipe: collections.NewItem(
+			sb,
+			types.LatestPocStageRecipePrefix,
+			"latest_poc_stage_recipe",
+			codec.CollValue[types.PocStageRecipe](cdc),
+		),
+		RetainedPocStageRecipe: collections.NewItem(
+			sb,
+			types.RetainedPocStageRecipePrefix,
+			"retained_poc_stage_recipe",
+			codec.CollValue[types.PocStageRecipe](cdc),
+		),
 		BridgeContractAddresses: collections.NewMap(
 			sb,
 			types.BridgeContractAddressesPrefix,
@@ -466,6 +503,32 @@ func NewKeeper(
 			types.BridgeTransactionValidatorsPrefix,
 			"bridge_transaction_validators",
 			collections.QuadKeyCodec(collections.StringKey, collections.StringKey, collections.StringKey, collections.StringKey),
+		),
+		BridgeKeyLinks: collections.NewMap(
+			sb,
+			types.BridgeKeyLinksPrefix,
+			"bridge_key_links",
+			collections.StringKey,
+			codec.CollValue[types.BridgeKeyLink](cdc),
+		),
+		BridgePendingByEpoch: collections.NewKeySet(
+			sb,
+			types.BridgePendingByEpochPrefix,
+			"bridge_pending_by_epoch",
+			collections.PairKeyCodec(collections.Uint64Key, collections.StringKey),
+		),
+		BridgeRecheckEpochs: collections.NewMap(
+			sb,
+			types.BridgeRecheckEpochsPrefix,
+			"bridge_recheck_epochs",
+			collections.Uint64Key,
+			collections.StringValue,
+		),
+		BridgeRecheckRestart: collections.NewKeySet(
+			sb,
+			types.BridgeRecheckRestartPrefix,
+			"bridge_recheck_restart",
+			collections.Uint64Key,
 		),
 		BridgeMintRefundsMap: collections.NewMap(
 			sb,
@@ -575,6 +638,8 @@ func NewKeeper(
 			collections.Uint64Key,
 			collections.Uint64Value,
 		),
+		AdditionalWork: collections.NewMap(sb, types.AdditionalWorkPrefix, "additional_work", collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey), sdk.IntValue),
+		WorkOpenEpoch:  collections.NewItem(sb, types.WorkOpenEpochPrefix, "work_open_epoch", collections.Uint64Value),
 		DevshardHostEpochStatsMap: collections.NewMap(
 			sb,
 			types.DevshardHostEpochStatsPrefix,
@@ -595,6 +660,13 @@ func NewKeeper(
 			"devshard_approved_versions",
 			collections.StringKey,
 			codec.CollValue[types.DevshardApprovedVersion](cdc),
+		),
+		DevshardVersionPoliciesMap: collections.NewMap(
+			sb,
+			types.DevshardVersionPoliciesPrefix,
+			"devshard_version_policies",
+			collections.StringKey,
+			codec.CollValue[types.DevshardVersionPolicy](cdc),
 		),
 		// Maintenance window collections
 		MaintenanceReservations: collections.NewMap(
@@ -707,6 +779,27 @@ func NewKeeper(
 			"poc_challenge_validation",
 			collections.TripleKeyCodec(sdk.AccAddressKey, collections.StringKey, sdk.AccAddressKey),
 			codec.CollValue[types.PoCValidationV2](cdc),
+		),
+		WarmKeyLogEntriesMap: collections.NewMap(
+			sb,
+			types.WarmKeyLogPrefix,
+			"warm_key_log",
+			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
+			codec.CollValue[types.WarmKeyLogEntry](cdc),
+		),
+		WarmKeyLogNextID: collections.NewMap(
+			sb,
+			types.WarmKeyLogNextIDPrefix,
+			"warm_key_log_next_id",
+			sdk.AccAddressKey,
+			collections.Uint64Value,
+		),
+		WarmKeyLive: collections.NewMap(
+			sb,
+			types.WarmKeyLivePrefix,
+			"warm_key_live",
+			collections.PairKeyCodec(sdk.AccAddressKey, sdk.AccAddressKey),
+			collections.Uint64Value,
 		),
 	}
 

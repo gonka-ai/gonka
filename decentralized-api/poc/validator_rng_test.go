@@ -2,6 +2,7 @@ package poc
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -78,7 +79,7 @@ func (s *stubNodeBroker) GetNodes() ([]broker.NodeResponse, error) {
 
 // runValidateParticipant is a helper that runs validateParticipant with fixed
 // test fixtures and returns the captured GenerateV2 request.
-func runValidateParticipant(t *testing.T, pocStrongerRng bool) *mlnodeclient.PoCGenerateRequestV2 {
+func runValidateParticipant(t *testing.T, pocParams *types.PocParams, artifact VerifiedArtifact) *mlnodeclient.PoCGenerateRequestV2 {
 	t.Helper()
 	mockClient := mlnodeclient.NewMockClient()
 
@@ -100,7 +101,7 @@ func runValidateParticipant(t *testing.T, pocStrongerRng bool) *mlnodeclient.PoC
 
 	// Stub returns one artifact; nonce=1, count=100 -> porosity=0.01, well below threshold.
 	stub := &stubProofFetcher{
-		artifacts: []VerifiedArtifact{{LeafIndex: 0, Nonce: 1, VectorB64: ""}},
+		artifacts: []VerifiedArtifact{artifact},
 	}
 
 	work := participantWork{
@@ -109,18 +110,6 @@ func runValidateParticipant(t *testing.T, pocStrongerRng bool) *mlnodeclient.PoC
 		pubKey:  "testpubkey",
 		count:   100,
 		url:     "http://participant",
-	}
-
-	pocParams := &types.PocParams{
-		PocStrongerRngEnabled: pocStrongerRng,
-		Models: []*types.PoCModelConfig{
-			{
-				ModelId:           "test-model",
-				SeqLen:            256,
-				StatTest:          types.DefaultPoCStatTestParams(),
-				WeightScaleFactor: types.DecimalFromFloat(1.0),
-			},
-		},
 	}
 
 	nodeCounter := 0
@@ -148,14 +137,71 @@ func runValidateParticipant(t *testing.T, pocStrongerRng bool) *mlnodeclient.PoC
 // This is the validation (validator.go) path, analogous to
 // TestStartPoCNodeCommandV2_StrongerRngPropagated for the broker (InitGenerateV2) path.
 func TestValidateParticipant_StrongerRngPropagated(t *testing.T) {
+	artifact := VerifiedArtifact{LeafIndex: 0, Nonce: 1, VectorB64: ""}
 	t.Run("enabled", func(t *testing.T) {
-		req := runValidateParticipant(t, true)
+		params := testModelPocParams()
+		params.PocStrongerRngEnabled = true
+		req := runValidateParticipant(t, params, artifact)
 		assert.True(t, req.PocStrongerRng, "PocStrongerRng must be forwarded to GenerateV2 when enabled")
 	})
 
 	t.Run("disabled", func(t *testing.T) {
-		req := runValidateParticipant(t, false)
+		req := runValidateParticipant(t, testModelPocParams(), artifact)
 		assert.False(t, req.PocStrongerRng, "PocStrongerRng must be forwarded to GenerateV2 when disabled")
+	})
+}
+
+// TestValidateParticipant_DecodeSchemePropagated asserts that a frozen DECODE
+// scheme unpacks the stored trajectory; N set under PREFILL does not.
+func TestValidateParticipant_DecodeSchemePropagated(t *testing.T) {
+	packed := base64.StdEncoding.EncodeToString([]byte{1, 2, 3})
+	artifact := VerifiedArtifact{LeafIndex: 0, Nonce: 1, VectorB64: packed}
+
+	t.Run("decode", func(t *testing.T) {
+		params := testModelPocParams()
+		params.PocScheme = types.PocScheme_POC_SCHEME_DECODE
+		params.Models[0].Schemes = []*types.PocSchemeParams{{
+			Scheme:      types.PocScheme_POC_SCHEME_DECODE,
+			SeqLen:      128,
+			DecodeSteps: 64,
+			StatTest: &types.PoCStatTestParams{
+				DistThreshold:   types.DecimalFromFloat(0.03),
+				PMismatch:       types.DecimalFromFloat(0.1),
+				PValueThreshold: types.DecimalFromFloat(0.05),
+			},
+		}}
+		req := runValidateParticipant(t, params, artifact)
+		assert.True(t, req.Params.Decode)
+		assert.Equal(t, int64(128), req.Params.SeqLen)
+		assert.Equal(t, int64(64), req.Params.MaxTokens)
+		require.Len(t, req.Validation.Artifacts, 1)
+		assert.Equal(t, []int{1, 2, 3}, req.Validation.Artifacts[0].KPointsSteps)
+		assert.Equal(t, "", req.Validation.Artifacts[0].VectorB64)
+		assert.InDelta(t, 0.03, req.StatTest.DistThreshold, 1e-9)
+	})
+
+	t.Run("prefill ignores the decode block", func(t *testing.T) {
+		params := testModelPocParams()
+		params.Models[0].Schemes = []*types.PocSchemeParams{
+			{Scheme: types.PocScheme_POC_SCHEME_PREFILL, SeqLen: 128},
+			{Scheme: types.PocScheme_POC_SCHEME_DECODE, SeqLen: 256, DecodeSteps: 64},
+		}
+		req := runValidateParticipant(t, params, artifact)
+		assert.False(t, req.Params.Decode)
+		assert.Equal(t, int64(128), req.Params.SeqLen)
+		assert.Equal(t, int64(0), req.Params.MaxTokens)
+		require.Len(t, req.Validation.Artifacts, 1)
+		assert.Nil(t, req.Validation.Artifacts[0].KPointsSteps)
+		assert.Equal(t, packed, req.Validation.Artifacts[0].VectorB64)
+	})
+
+	t.Run("prefill", func(t *testing.T) {
+		req := runValidateParticipant(t, testModelPocParams(), artifact)
+		assert.False(t, req.Params.Decode)
+		assert.Equal(t, int64(0), req.Params.MaxTokens)
+		require.Len(t, req.Validation.Artifacts, 1)
+		assert.Nil(t, req.Validation.Artifacts[0].KPointsSteps)
+		assert.Equal(t, packed, req.Validation.Artifacts[0].VectorB64)
 	})
 }
 
@@ -616,6 +662,7 @@ func TestWorkerAbstainsOnEarlyGuardLocalFailure(t *testing.T) {
 				requireInclusion: true,
 				earlyCount:       10,
 				earlyRoot:        earlyRoot,
+				earlyDepth:       24,
 				finalCount:       work.count,
 			},
 		},
@@ -659,4 +706,51 @@ func TestWorkerAbstainsOnEarlyGuardLocalFailure(t *testing.T) {
 	require.Equal(t, 0, pendingCount)
 	require.GreaterOrEqual(t, fetcher.calls, 2, "main proof fetch and early inclusion fetch must both run")
 	recorder.AssertNotCalled(t, "SubmitPocValidationsV2", mock.Anything)
+}
+
+func TestWorkerEarlyMetadataFailureRespectsGuardMode(t *testing.T) {
+	for _, mode := range []earlyshare.Mode{earlyshare.ModeObserve, earlyshare.ModeEnforce} {
+		for _, reason := range []string{"early checkpoint depth unknown", "early checkpoint depth invalid"} {
+			t.Run(string(mode)+"/"+reason, func(t *testing.T) {
+				recorder := &cosmosclient.MockCosmosMessageClient{}
+				client := mlnodeclient.NewMockClient()
+				v := &OffChainValidator{recorder: recorder, nodeBroker: &stubNodeBroker{client: client}, callbackUrl: "http://callback", config: ValidationConfig{MaxRetries: 1, RetryBackoff: time.Millisecond}}
+				work := testWork()
+				guard := NewEarlyShareGuard(earlyshare.Config{Mode: mode, RequireInclusionProof: true}, newFakeStore())
+				gr := &guardRuntime{guard: guard, decisions: map[string]earlyDecision{earlyShareKey(work.address, work.modelId): {metadataError: reason}}, stage: 1000, validatorPubKey: "pub", samplingBlockHash: "sampling-hash"}
+				queue := make(chan participantWork, 1)
+				queue <- work
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var dispatched, failed, abstained int
+				pending := 1
+				var mu sync.Mutex
+				v.worker(ctx, cancel, 0, queue, validArtifactFetcher(), []broker.NodeResponse{nodeForModel("test-model")}, 1000, "sampling-hash", "start-hash", testModelPocParams(), 1, gr, &mu, &dispatched, &failed, &abstained, &pending)
+				require.Zero(t, failed)
+				require.Zero(t, pending)
+				if mode == earlyshare.ModeObserve {
+					require.Equal(t, 1, dispatched)
+					require.Zero(t, abstained)
+				} else {
+					require.Zero(t, dispatched)
+					require.Equal(t, 1, abstained)
+				}
+				recorder.AssertNotCalled(t, "SubmitPocValidationsV2", mock.Anything)
+			})
+		}
+	}
+}
+
+func TestInvalidFinalProofIsNotHiddenByEarlyMetadataError(t *testing.T) {
+	for _, mode := range []earlyshare.Mode{earlyshare.ModeObserve, earlyshare.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			work := testWork()
+			guard := NewEarlyShareGuard(earlyshare.Config{Mode: mode}, newFakeStore())
+			gr := &guardRuntime{guard: guard, decisions: map[string]earlyDecision{earlyShareKey(work.address, work.modelId): {metadataError: "early checkpoint depth unknown"}}}
+			v := &OffChainValidator{}
+			result, passed := v.checkValidateeProofs(context.Background(), &work, &failingProofFetcher{err: ErrProofVerificationFailed}, 1000, "hash", 1, gr)
+			require.False(t, passed)
+			require.Equal(t, validateFailPermanent, result)
+		})
+	}
 }

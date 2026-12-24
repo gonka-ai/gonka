@@ -31,11 +31,11 @@ all: build-docker
 build-docker:
 	$(eval PLATFORM=$(DOCKER_PLATFORM))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/proxy-ssl:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/proxy-ssl:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/proxy-ssl:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/proxy-ssl:latest; \
 	fi
 
 release:
@@ -45,6 +45,6 @@ release:
 	@docker buildx build \
 		--platform $(PLATFORMS) \
 		-f $(DOCKER_FILE) \
-		-t ghcr.io/product-science/proxy-ssl:$(VERSION) \
+		-t ghcr.io/gonka-ai/proxy-ssl:$(VERSION) \
 		--push \
 		.

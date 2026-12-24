@@ -3,6 +3,7 @@ package inference_test
 import (
 	"testing"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
 	"github.com/productscience/inference/testutil/nullify"
@@ -101,6 +102,48 @@ func TestGenesis_BridgePendingRefundsRoundTrip(t *testing.T) {
 	require.Equal(t, "0xtoken", pendingWithdrawal.ContractAddress)
 }
 
+func TestGenesis_BridgeKeyLinksRoundTrip(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonkapub")
+
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	mocks.StubForInitGenesis(ctx)
+
+	genesisState := mocks.StubGenesisState()
+	genesisState.Bridge = &types.Bridge{
+		KeyLinks: []*types.BridgeKeyLink{
+			{OwnerAddress: testutil.Requester, RecipientAddress: testutil.Executor, Nonce: 4},
+			{OwnerAddress: testutil.Creator, RecipientAddress: testutil.Validator, Nonce: 2},
+		},
+	}
+
+	inference.InitGenesis(ctx, k, genesisState)
+	linked, err := k.ResolveBridgeRecipient(ctx, testutil.Requester)
+	require.NoError(t, err)
+	require.Equal(t, testutil.Executor, linked)
+
+	exported := inference.ExportGenesis(ctx, k)
+	require.Len(t, exported.Bridge.KeyLinks, 2)
+	require.Equal(t, testutil.Creator, exported.Bridge.KeyLinks[0].OwnerAddress)
+	require.Equal(t, testutil.Validator, exported.Bridge.KeyLinks[0].RecipientAddress)
+	require.Equal(t, uint64(2), exported.Bridge.KeyLinks[0].Nonce)
+	require.Equal(t, testutil.Requester, exported.Bridge.KeyLinks[1].OwnerAddress)
+	require.Equal(t, testutil.Executor, exported.Bridge.KeyLinks[1].RecipientAddress)
+	require.Equal(t, uint64(4), exported.Bridge.KeyLinks[1].Nonce)
+
+	k2, ctx2, mocks2 := keepertest.InferenceKeeperReturningMocks(t)
+	mocks2.StubForInitGenesis(ctx2)
+	imported := mocks2.StubGenesisState()
+	imported.Bridge = exported.Bridge
+	inference.InitGenesis(ctx2, k2, imported)
+	again := inference.ExportGenesis(ctx2, k2)
+	require.Equal(t, exported.Bridge.KeyLinks[0].OwnerAddress, again.Bridge.KeyLinks[0].OwnerAddress)
+	require.Equal(t, exported.Bridge.KeyLinks[0].RecipientAddress, again.Bridge.KeyLinks[0].RecipientAddress)
+	require.Equal(t, exported.Bridge.KeyLinks[0].Nonce, again.Bridge.KeyLinks[0].Nonce)
+	require.Equal(t, exported.Bridge.KeyLinks[1].OwnerAddress, again.Bridge.KeyLinks[1].OwnerAddress)
+	require.Equal(t, exported.Bridge.KeyLinks[1].RecipientAddress, again.Bridge.KeyLinks[1].RecipientAddress)
+	require.Equal(t, exported.Bridge.KeyLinks[1].Nonce, again.Bridge.KeyLinks[1].Nonce)
+}
+
 func TestGenesis_ApprovedVersionsRoundTrip(t *testing.T) {
 	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
 	mocks.StubForInitGenesis(ctx)
@@ -111,19 +154,51 @@ func TestGenesis_ApprovedVersionsRoundTrip(t *testing.T) {
 		Sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	v2 := &types.DevshardApprovedVersion{
-		Name:   "v2",
-		Binary: "https://example.com/v2.zip",
-		Sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		Name:      "v2",
+		Binary:    "https://example.com/v2.zip",
+		Sha256:    "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
 	}
 	genesisState := mocks.StubGenesisState()
 	genesisState.DevshardApprovedVersions = []*types.DevshardApprovedVersion{v2, v1}
+	genesisState.DevshardVersionPolicies = []*types.DevshardVersionPolicy{
+		{Name: "v1", PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED},
+		{Name: "v2", PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED},
+	}
 
 	inference.InitGenesis(ctx, k, genesisState)
 	got := inference.ExportGenesis(ctx, k)
 	require.Len(t, got.DevshardApprovedVersions, 2)
 	require.Equal(t, "v1", got.DevshardApprovedVersions[0].Name)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED, got.DevshardApprovedVersions[0].PassCount)
 	require.Equal(t, "v2", got.DevshardApprovedVersions[1].Name)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardApprovedVersions[1].PassCount)
 	require.Empty(t, got.Params.DevshardEscrowParams.ApprovedVersions)
+	require.Len(t, got.DevshardVersionPolicies, 2)
+	require.Equal(t, "v1", got.DevshardVersionPolicies[0].Name)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED, got.DevshardVersionPolicies[0].PassCount)
+}
+
+// A genesis exported before pass_count existed has approved versions but no
+// policies, and omitted pass_count is UNSPECIFIED. Import records DERIVED,
+// the 0.2.16 formula, so already-working settlements keep settling.
+func TestGenesis_ApprovedVersionsWithoutPoliciesAreDerived(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	mocks.StubForInitGenesis(ctx)
+
+	genesisState := mocks.StubGenesisState()
+	genesisState.DevshardApprovedVersions = []*types.DevshardApprovedVersion{{
+		Name:   "v1",
+		Binary: "https://example.com/v1.zip",
+		Sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}}
+
+	inference.InitGenesis(ctx, k, genesisState)
+	got := inference.ExportGenesis(ctx, k)
+	require.Len(t, got.DevshardApprovedVersions, 1)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardApprovedVersions[0].PassCount)
+	require.Len(t, got.DevshardVersionPolicies, 1)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardVersionPolicies[0].PassCount)
 }
 
 func TestGenesis_LegacyParamsApprovedVersionsMigrated(t *testing.T) {
@@ -143,7 +218,10 @@ func TestGenesis_LegacyParamsApprovedVersionsMigrated(t *testing.T) {
 	got := inference.ExportGenesis(ctx, k)
 	require.Len(t, got.DevshardApprovedVersions, 1)
 	require.Equal(t, "v-legacy", got.DevshardApprovedVersions[0].Name)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardApprovedVersions[0].PassCount)
 	require.Empty(t, got.Params.DevshardEscrowParams.ApprovedVersions)
+	require.Len(t, got.DevshardVersionPolicies, 1)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardVersionPolicies[0].PassCount)
 }
 
 func TestGenesis_ExportPromotesLeftoverParamsApprovedVersions(t *testing.T) {
@@ -164,5 +242,29 @@ func TestGenesis_ExportPromotesLeftoverParamsApprovedVersions(t *testing.T) {
 	got := inference.ExportGenesis(ctx, k)
 	require.Len(t, got.DevshardApprovedVersions, 1)
 	require.Equal(t, "v-legacy", got.DevshardApprovedVersions[0].Name)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardApprovedVersions[0].PassCount)
 	require.Empty(t, got.Params.DevshardEscrowParams.ApprovedVersions)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED, got.DevshardVersionPolicies[0].PassCount)
+}
+
+func TestGenesis_ExplicitPassCountOverwritesPolicy(t *testing.T) {
+	k, ctx, mocks := keepertest.InferenceKeeperReturningMocks(t)
+	mocks.StubForInitGenesis(ctx)
+
+	genesisState := mocks.StubGenesisState()
+	genesisState.DevshardApprovedVersions = []*types.DevshardApprovedVersion{{
+		Name:      "v1",
+		Binary:    "https://example.com/v1.zip",
+		Sha256:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED,
+	}}
+	genesisState.DevshardVersionPolicies = []*types.DevshardVersionPolicy{{
+		Name:      "v1",
+		PassCount: types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED,
+	}}
+
+	inference.InitGenesis(ctx, k, genesisState)
+	got := inference.ExportGenesis(ctx, k)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED, got.DevshardApprovedVersions[0].PassCount)
+	require.Equal(t, types.DevshardPassCount_DEVSHARD_PASS_COUNT_SAMPLED, got.DevshardVersionPolicies[0].PassCount)
 }
