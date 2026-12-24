@@ -4,13 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	dcrdsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -19,8 +18,8 @@ func TestSettleDevshardEscrow_PreviousEpochGasIndependentOfParticipantSize(t *te
 	gasFor := func(url string) storetypes.Gas {
 		k, ms, ctx, mocks := setupDevshardEscrowTest(t)
 		sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
-		keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-		slots := make([]string, keeper.DevshardGroupSize)
+		keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+		slots := make([]string, int(types.DefaultDevshardGroupSize))
 		for i := range keys {
 			key, err := dcrdsecp.GeneratePrivateKey()
 			require.NoError(t, err)
@@ -39,7 +38,7 @@ func TestSettleDevshardEscrow_PreviousEpochGasIndependentOfParticipantSize(t *te
 		escrow := types.DevshardEscrow{Id: 1, Creator: creator.String(), Amount: 7_000_000_000, Slots: slots, EpochIndex: 5}
 		_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 		require.NoError(t, err)
-		msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, 100_000_000), 200_000_000)
+		msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000), 200_000_000)
 		mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
@@ -57,8 +56,8 @@ func TestSettleDevshardEscrow_PreviousEpochGasIndependentOfParticipantSize(t *te
 func TestSettleDevshardEscrow_PreviousEpochUnknownParticipantRejected(t *testing.T) {
 	k, ms, ctx, _ := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
-	keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
-	slots := make([]string, keeper.DevshardGroupSize)
+	keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range keys {
 		key, err := dcrdsecp.GeneratePrivateKey()
 		require.NoError(t, err)
@@ -74,7 +73,7 @@ func TestSettleDevshardEscrow_PreviousEpochUnknownParticipantRejected(t *testing
 	escrow := types.DevshardEscrow{Id: 1, Creator: creator.String(), Amount: 7_000_000_000, Slots: slots, EpochIndex: 5}
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
-	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, 100_000_000), 200_000_000)
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000), 200_000_000)
 	_, err = ms.SettleDevshardEscrow(ctx, msg)
 	require.ErrorContains(t, err, "participant "+slots[0]+" not found")
 }

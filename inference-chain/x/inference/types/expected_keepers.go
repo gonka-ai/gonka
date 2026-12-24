@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"cosmossdk.io/math"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
@@ -12,7 +11,9 @@ import (
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/cosmos/cosmos-sdk/x/staking/keeper"
 	"github.com/cosmos/cosmos-sdk/x/staking/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	blstypes "github.com/productscience/inference/x/bls/types"
+	streamvestingtypes "github.com/productscience/inference/x/streamvesting/types"
 )
 
 // AccountKeeper defines the expected interface for the account module.
@@ -27,6 +28,7 @@ type AccountKeeper interface {
 
 // BankKeeper defines the expected interface for the Bank module.
 type BankKeeper interface {
+	BlockedAddr(addr sdk.AccAddress) bool
 	SpendableCoins(context.Context, sdk.AccAddress) sdk.Coins
 	SpendableCoin(ctx context.Context, addr sdk.AccAddress, denom string) sdk.Coin
 	GetDenomMetaData(ctx context.Context, denom string) (banktypes.Metadata, bool)
@@ -94,6 +96,7 @@ type CollateralKeeper interface {
 // StreamVestingKeeper defines the expected interface for the StreamVesting module.
 type StreamVestingKeeper interface {
 	AddVestedRewards(ctx context.Context, participantAddress string, fundingModule string, amount sdk.Coins, vestingEpochs *uint64, memo string) error
+	AddVestedRewardsBatch(ctx context.Context, participantAddress string, fundingModule string, rewards []streamvestingtypes.VestedReward) error
 	AdvanceEpoch(ctx context.Context, completedEpoch uint64) error
 }
 
@@ -147,7 +150,7 @@ type BlsKeeper interface {
 	// ActiveEpochID tracks the epoch that is currently undergoing the DKG process
 	SetActiveEpochID(ctx sdk.Context, epochID uint64)
 	GetActiveEpochID(ctx sdk.Context) (uint64, bool)
-	
+
 	// CurrentSigningEpochID tracks the active epoch used for threshold signing requests
 	SetCurrentSigningEpochID(ctx sdk.Context, epochID uint64)
 	GetCurrentSigningEpochID(ctx sdk.Context) (uint64, bool)

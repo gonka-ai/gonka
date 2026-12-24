@@ -61,7 +61,7 @@ func (k msgServer) RequestBridgeWithdrawal(goCtx context.Context, msg *types.Msg
 	requestIdHash := keccak256Hash([]byte(requestID))
 
 	// 6. Get current epoch for BLS signature
-	currentEpochIndex, err := k.GetCurrentEpochGroupIndex(goCtx)
+	currentEpochIndex, err := k.GetCurrentEpochIndexWithGroup(goCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get current epoch group: %v", err)
 	}

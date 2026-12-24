@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"math/bits"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/collections"
+	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 	"github.com/productscience/inference/x/inference/calculations"
@@ -73,14 +74,7 @@ func (k *Keeper) loadBitcoinRewardInputs(ctx context.Context, epochIndex uint64)
 	}
 
 	participantMLNodes := k.AggregateMLNodesFromModelSubgroups(ctx, epochIndex, data.ValidationWeights)
-	rewardTransfers, err := k.GetDelegationRewardTransfersForEpoch(ctx, epochIndex)
-	if err != nil {
-		return nil, true, err
-	}
-	rewardPenalties, err := k.GetDelegationRewardPenaltiesForEpoch(ctx, epochIndex)
-	if err != nil {
-		return nil, true, err
-	}
+	rewardTransfers, rewardPenalties := k.GetDelegationRewardsForEpoch(ctx, epochIndex)
 	validationParams := params.ValidationParams
 	if validationParams == nil {
 		validationParams = types.DefaultValidationParams()
@@ -146,13 +140,17 @@ func CheckAndPunishForDowntime(total, missed, reward uint64, p0 *types.Decimal) 
 // Model identity is preserved so callers can apply per-model coefficients.
 func (k *Keeper) AggregateMLNodesFromModelSubgroups(ctx context.Context, epochIndex uint64, validationWeights []*types.ValidationWeight) map[string]map[string][]*types.MLNodeInfo {
 	participantMLNodes := make(map[string]map[string][]*types.MLNodeInfo)
-	allEpochGroups := k.GetAllEpochGroupData(ctx)
+	// Only this epoch's groups: the map is keyed by (epoch, model) and never pruned.
+	var epochGroups []types.EpochGroupData
+	if iter, err := k.EpochGroupDataMap.Iterate(ctx, collections.NewPrefixedPairRange[uint64, string](epochIndex)); err == nil {
+		epochGroups, _ = iter.Values()
+	}
 
 	for _, vw := range validationWeights {
 		modelNodes := make(map[string][]*types.MLNodeInfo)
-		for _, subgroup := range allEpochGroups {
-			if subgroup.EpochIndex != epochIndex || subgroup.ModelId == "" {
-				continue // Skip wrong epoch or parent group
+		for _, subgroup := range epochGroups {
+			if subgroup.ModelId == "" {
+				continue // Skip parent group
 			}
 			for _, subVw := range subgroup.ValidationWeights {
 				if subVw.MemberAddress == vw.MemberAddress {
@@ -176,6 +174,12 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		return nil, nil
 	}
 
+	// Close funding even if settlement fails and the chain advances.
+	closeErr := k.WorkOpenEpoch.Remove(ctx)
+	if closeErr != nil {
+		k.LogError("Failed to close work funding", types.Settle, "epoch", currentEpochIndex, "error", closeErr)
+	}
+
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	blockHeight := sdkCtx.BlockHeight()
@@ -189,6 +193,11 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		return nil, err
 	}
 	allParticipants := inputs.Participants
+	// Stats as read, so the final SetParticipant does not read each participant again.
+	storedStats := make([]*types.CurrentEpochStats, len(allParticipants))
+	for i, participant := range allParticipants {
+		storedStats[i] = participant.CurrentEpochStats.StoredCopy()
+	}
 
 	k.LogInfo("Block height", types.Settle, "height", blockHeight)
 	k.LogInfo("Got all participants", types.Settle, "participants", len(allParticipants))
@@ -235,11 +244,16 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	rewardAmount = bitcoinResult.Amount
 	governanceRewardAmount = bitcoinResult.GovernanceAmount
 
-	// Use CacheContext so all current-epoch state mutations are atomic.
-	// If any step fails (minting, balance resets, settle writes),
-	// nothing is committed and the caller sees a clean error with no partial state.
-	// Old settle cleanup runs after commit on the real context.
+	// Commit payouts and balance resets together.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
+	if closeErr == nil {
+		if err := k.applyAdditionalWorkCoins(
+			cacheCtx, currentEpochIndex, allParticipants, amounts,
+			params.TokenomicsParams.GetWorkCoinsBurnRateBps(),
+		); err != nil {
+			k.LogError("Failed to distribute additional work coins", types.Settle, "epoch", currentEpochIndex, "error", err)
+		}
+	}
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
 	if err != nil {
@@ -268,6 +282,7 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 
 	k.LogInfo("Checking downtime for participants", types.Settle, "participants", len(allParticipants))
 
+	settled := make(map[string]struct{}, len(allParticipants))
 	for i, participant := range allParticipants {
 		// amount should have the same order as participants
 		amount := amounts[i]
@@ -295,10 +310,15 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 			return nil, err
 		}
 		participant.CurrentEpochStats = types.NewCurrentEpochStats()
-		err := k.SetParticipant(cacheCtx, participant)
+		if _, dup := settled[participant.Address]; dup {
+			err = k.SetParticipant(cacheCtx, participant)
+		} else {
+			err = k.SetParticipantFromStored(cacheCtx, participant, storedStats[i])
+		}
 		if err != nil {
 			return nil, err
 		}
+		settled[participant.Address] = struct{}{}
 	}
 
 	for _, amount := range amounts {

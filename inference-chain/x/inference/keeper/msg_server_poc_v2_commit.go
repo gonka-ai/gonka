@@ -252,7 +252,7 @@ func (k msgServer) buildPoCV2CommitUpdate(
 	if modelID == "" {
 		return pocV2CommitUpdate{}, sdkerrors.Wrap(types.ErrIllegalState, "model_id must not be empty")
 	}
-	if _, found := k.GetGovernanceModel(ctx, modelID); !found {
+	if !k.IsValidGovernanceModel(ctx, modelID) {
 		return pocV2CommitUpdate{}, sdkerrors.Wrap(types.ErrInvalidModel, fmt.Sprintf("model_id %q is not a governance model", modelID))
 	}
 
@@ -269,10 +269,10 @@ func (k msgServer) buildPoCV2CommitUpdate(
 				fmt.Sprintf("count must increase: got %d, last recorded %d", entry.Count, existing.Count),
 			)
 		}
-		if entry.TreeDepth != existing.TreeDepth {
+		if entry.TreeDepth < existing.TreeDepth {
 			return pocV2CommitUpdate{}, sdkerrors.Wrap(
 				types.ErrIllegalState,
-				fmt.Sprintf("tree_depth must stay %d, got %d", existing.TreeDepth, entry.TreeDepth),
+				fmt.Sprintf("tree_depth must not decrease from %d, got %d", existing.TreeDepth, entry.TreeDepth),
 			)
 		}
 		countDelta = uint64(entry.Count - existing.Count)
@@ -332,14 +332,6 @@ func checkedMul(a, b uint64) (uint64, bool) {
 	return result, false
 }
 
-// checkedAdd returns a+b and true if the addition overflows uint64.
-func checkedAdd(a, b uint64) (uint64, bool) {
-	if a > ^uint64(0)-b {
-		return 0, true
-	}
-	return a + b, false
-}
-
 // MLNodeWeightDistribution handles submission of per-node weight distribution.
 func (k msgServer) MLNodeWeightDistribution(goCtx context.Context, msg *types.MsgMLNodeWeightDistribution) (*types.MsgMLNodeWeightDistributionResponse, error) {
 	// Bound the decoded message before permission, window, or store lookups.
@@ -388,21 +380,13 @@ func (k msgServer) MLNodeWeightDistribution(goCtx context.Context, msg *types.Ms
 			return nil, sdkerrors.Wrap(types.ErrPocWrongStartBlockHeight,
 				fmt.Sprintf("confirmation PoC: start block height %d doesn't match event trigger %d", startBlockHeight, activeEvent.TriggerHeight))
 		}
-		confirmParams, err := k.GetParams(ctx)
-		if err != nil {
-			return nil, err
-		}
-		epochParams := confirmParams.EpochParams
+		epochParams := params.EpochParams
 		validationEnd := activeEvent.GetValidationEnd(epochParams)
 		if currentBlockHeight > validationEnd {
 			return nil, sdkerrors.Wrap(types.ErrPocTooLate, "confirmation PoC validation window closed")
 		}
 	} else {
-		regularParams, err := k.Keeper.GetParams(goCtx)
-		if err != nil {
-			return nil, err
-		}
-		epochParams := regularParams.EpochParams
+		epochParams := params.EpochParams
 		upcomingEpoch, found := k.Keeper.GetUpcomingEpoch(ctx)
 		if !found {
 			return nil, sdkerrors.Wrap(types.ErrUpcomingEpochNotFound, "failed to get upcoming epoch")
@@ -470,7 +454,7 @@ func (k Keeper) CanonicalMLNodeWeightDistribution(
 	}
 	limit := params.GetEpochValidationParams().PositiveDistributionRowLimit()
 	for _, entry := range canonical {
-		if _, found := k.GetGovernanceModel(ctx, entry.ModelId); !found {
+		if !k.IsValidGovernanceModel(ctx, entry.ModelId) {
 			return nil, sdkerrors.Wrap(types.ErrInvalidModel, fmt.Sprintf("model_id %q is not a governance model", entry.ModelId))
 		}
 		if len(entry.Weights) > limit {

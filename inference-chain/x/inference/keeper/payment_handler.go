@@ -6,7 +6,10 @@ import (
 
 	sdkerrors "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrtypes "github.com/cosmos/cosmos-sdk/types/errors"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/productscience/inference/x/inference/types"
+	streamvestingtypes "github.com/productscience/inference/x/streamvesting/types"
 )
 
 func (k *Keeper) PutPaymentInEscrow(ctx context.Context, inference *types.Inference, cost int64) (int64, error) {
@@ -91,6 +94,35 @@ func (k *Keeper) PayParticipantFromModule(ctx context.Context, address string, a
 	return k.BankKeeper.SendCoinsFromModuleToAccount(ctx, moduleName, participantAddress, coins, memo)
 }
 
+type vestedPayment struct {
+	amount         int64
+	memo           string
+	vestingPeriods *uint64
+}
+
+// payParticipantVested pays several vested amounts into one schedule; a failed payment
+// comes back as *streamvestingtypes.VestedRewardError with its index.
+func (k *Keeper) payParticipantVested(ctx context.Context, address string, payments []vestedPayment) error {
+	if _, err := sdk.AccAddressFromBech32(address); err != nil {
+		return err
+	}
+	rewards := make([]streamvestingtypes.VestedReward, len(payments))
+	for i, p := range payments {
+		coins, err := types.GetCoins(p.amount)
+		if err != nil {
+			return &streamvestingtypes.VestedRewardError{Index: i, Err: err}
+		}
+		k.LogInfo("Paying participant", types.Payments, "amount", p.amount, "address", address, "vestingPeriods", p.vestingPeriods)
+		rewards[i] = streamvestingtypes.VestedReward{Amount: coins, VestingEpochs: p.vestingPeriods, Memo: p.memo + "_vested"}
+	}
+	cacheCtx, writeFn := sdk.UnwrapSDKContext(ctx).CacheContext()
+	if err := k.GetStreamVestingKeeper().AddVestedRewardsBatch(cacheCtx, address, types.ModuleName, rewards); err != nil {
+		return err
+	}
+	writeFn()
+	return nil
+}
+
 func (k *Keeper) BurnModuleCoins(ctx context.Context, burnCoins int64, memo string) error {
 	if burnCoins <= 0 {
 		k.LogInfo("No coins to burn", types.Payments, "coins", burnCoins)
@@ -101,13 +133,15 @@ func (k *Keeper) BurnModuleCoins(ctx context.Context, burnCoins int64, memo stri
 	if err != nil {
 		return err
 	}
-	err = k.BankKeeper.BurnCoins(ctx, types.ModuleName, coins, memo)
-	if err == nil {
-		if err := k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: uint64(burnCoins)}); err != nil {
-			k.LogError("Failed to update tokenomics data after burn", types.Payments, "error", err)
-		}
+	// The SDK panics if the module is missing or has no burner permission.
+	account := k.AccountKeeper.GetModuleAccount(ctx, types.ModuleName)
+	if account == nil || !account.HasPermission(authtypes.Burner) {
+		return sdkerrors.Wrap(sdkerrtypes.ErrUnauthorized, "inference module cannot burn coins")
 	}
-	return err
+	if err := k.BankKeeper.BurnCoins(ctx, types.ModuleName, coins, memo); err != nil {
+		return err
+	}
+	return k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: uint64(burnCoins)})
 }
 
 func (k *Keeper) IssueRefund(ctx context.Context, refundAmount int64, address string, memo string) error {

@@ -22,11 +22,11 @@ class ParticipantPowerTests : TestermintTest() {
         zeroParticipant.node.waitForNextBlock(1)
         logSection("Confirming ${zeroParticipant.name} is removed from validators")
         val validatorsAfter = genesis.node.getValidators()
-        val zeroValidator = validatorsAfter.validators.first {
+        // cosmos-sdk v0.55.0-ps1 deletes a zero-power validator from x/staking
+        // (DeleteZeroPowerValidators) instead of keeping it UNBONDING with zero tokens.
+        assertThat(validatorsAfter.validators).noneMatch {
             it.consensusPubkey.value == zeroParticipantKey.key
         }
-        assertThat(zeroValidator.tokens).isZero
-        assertThat(zeroValidator.status).contains("UNBONDING")
         val cometValidators = genesis.node.getCometValidators()
         assertThat(cometValidators.validators).noneMatch {
             it.pubKey.key == zeroParticipantKey.key
@@ -54,11 +54,11 @@ class ParticipantPowerTests : TestermintTest() {
         zeroParticipant.node.waitForNextBlock(1)
         logSection("Confirming ${zeroParticipant.name} is removed from validators")
         val validatorsAfter = genesis.node.getValidators()
-        val zeroValidator = validatorsAfter.validators.first {
+        // cosmos-sdk v0.55.0-ps1 deletes a zero-power validator from x/staking
+        // (DeleteZeroPowerValidators) instead of keeping it UNBONDING with zero tokens.
+        assertThat(validatorsAfter.validators).noneMatch {
             it.consensusPubkey.value == zeroParticipantKey.key
         }
-        assertThat(zeroValidator.tokens).isZero
-        assertThat(zeroValidator.status).contains("UNBONDING")
         // Ideally just add here smth like "wait for 1 block?"
         val cometValidators = genesis.node.getCometValidators()
         assertThat(cometValidators.validators).noneMatch {

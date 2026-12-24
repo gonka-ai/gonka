@@ -24,6 +24,7 @@ const (
 	FeeGroupIBC        = "ibc"
 	FeeGroupOnboarding = "onboarding"
 	FeeGroupGovernance = "governance"
+	FeeGroupVesting    = "vesting"
 )
 
 // KnownFeeGroups is the compiled set of fee-group names. It is
@@ -39,6 +40,7 @@ var KnownFeeGroups = map[string]struct{}{
 	FeeGroupIBC:        {},
 	FeeGroupOnboarding: {},
 	FeeGroupGovernance: {},
+	FeeGroupVesting:    {},
 }
 
 // MessageFeeGroups maps explicit gonka message types to a fee group.
@@ -73,9 +75,12 @@ var MessageFeeGroups = map[reflect.Type]string{
 	reflect.TypeOf((*blstypes.MsgSubmitPartialSignature)(nil)):            FeeGroupBLS,
 
 	// devshard
+	reflect.TypeOf((*MsgFundAdditionalWorkCoins)(nil)):    FeeGroupDevshard,
 	reflect.TypeOf((*MsgCreateDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSettleDevshardEscrow)(nil)):       FeeGroupDevshard,
 	reflect.TypeOf((*MsgSetDevshardRequestsEnabled)(nil)): FeeGroupDevshard,
+	reflect.TypeOf((*MsgSetApplySampledPassCount)(nil)):   FeeGroupDevshard,
+	reflect.TypeOf((*MsgSetHeightsyncTimeoutClock)(nil)):  FeeGroupDevshard,
 
 	// bridge (authority-only siblings are in the governance group)
 	reflect.TypeOf((*MsgBridgeExchange)(nil)):               FeeGroupBridge,
@@ -129,17 +134,31 @@ var cosmosTypeURLPrefixes = []string{
 	"/cosmos.authz.",
 	"/cosmos.feegrant.",
 	"/cosmos.group.",
-	"/cosmos.vesting.",
-	"/cosmos.auth.vesting.",
 	"/cosmos.evidence.",
 	"/cosmos.nft.",
 	"/cosmos.circuit.",
 	"/cosmos.crisis.",
 }
 
+// vestingTypeURLPrefixes are the SDK messages that create a vesting account.
+// They have their own group so that it can carry its own price, gas rules and
+// declared-gas ceiling.
+var vestingTypeURLPrefixes = []string{
+	"/cosmos.vesting.",
+	"/cosmos.auth.vesting.",
+}
+
+// VestingCreateMsgTypeURLs are the three messages that create a vesting
+// account. Each carries a msg_bytes rule in the vesting fee group.
+var VestingCreateMsgTypeURLs = []string{
+	"/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+	"/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+	"/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+}
+
 // governanceTypeURLPrefixes are authority-module SDK messages that are not
 // in cosmosTypeURLPrefixes. /cosmos.auth.v1beta1. is narrower than
-// /cosmos.auth. so vesting accounts stay in the cosmos group.
+// /cosmos.auth. so vesting accounts stay in the vesting group.
 var governanceTypeURLPrefixes = []string{
 	"/cosmos.gov.",
 	"/cosmos.upgrade.",
@@ -200,6 +219,11 @@ func feeGroupByTypeURL(typeURL string) string {
 			return FeeGroupGovernance
 		}
 	}
+	for _, p := range vestingTypeURLPrefixes {
+		if strings.HasPrefix(typeURL, p) {
+			return FeeGroupVesting
+		}
+	}
 	for _, p := range cosmosTypeURLPrefixes {
 		if strings.HasPrefix(typeURL, p) {
 			return FeeGroupCosmos
@@ -242,7 +266,7 @@ func IsRequiredCappedFeeGroup(name string) bool {
 // customer and not a host, so it is priced by the devshard fee group like
 // MsgCreateDevshardEscrow.
 //
-// The same set is what a contract may not send (app/wasm_network_duty_filter.go).
+// The same set is what a contract may not send (app/wasm_contract_message_filter.go).
 // Adding a type here also blocks it for contracts.
 func IsNetworkDuty(msg sdk.Msg) bool {
 	switch msg.(type) {

@@ -5,6 +5,8 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
+	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
@@ -52,8 +54,9 @@ func IsNetworkDutyBypassed(ctx sdk.Context) bool {
 // Follows the same pattern as LiquidityPoolFeeBypassDecorator.
 type NetworkDutyFeeBypassDecorator struct {
 	InferenceKeeper *inferencemodulekeeper.Keeper
-	GasCap          uint64 // maximum gas for bypassed txs to prevent block-space abuse
-	Priority        int64  // priority boost so zero-fee duty txs aren't starved
+	Codec           codec.Codec // resolves message signers for the participant check
+	GasCap          uint64      // maximum gas for bypassed txs to prevent block-space abuse
+	Priority        int64       // priority boost so zero-fee duty txs aren't starved
 }
 
 func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
@@ -72,6 +75,17 @@ func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, si
 	}
 
 	if !allExempt {
+		return next(ctx, tx, simulate)
+	}
+
+	// The bypass is a participant privilege, not a property of the message
+	// type. A duty tx from a non-participant falls through to GonkaFeeChecker,
+	// which rejects it.
+	isParticipant, err := d.signersAreParticipants(ctx, tx)
+	if err != nil {
+		return ctx, err
+	}
+	if !isParticipant {
 		return next(ctx, tx, simulate)
 	}
 
@@ -95,6 +109,91 @@ func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, si
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// signersAreParticipants reports whether every message in the tx is signed by a
+// registered participant. Fails closed on any error.
+func (d NetworkDutyFeeBypassDecorator) signersAreParticipants(ctx sdk.Context, tx sdk.Tx) (bool, error) {
+	if d.InferenceKeeper == nil || d.Codec == nil {
+		return false, nil // fail closed
+	}
+	for _, msg := range tx.GetMsgs() {
+		ok, err := d.msgSignerIsParticipant(ctx, msg)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// msgSignerIsParticipant unwraps one level of authz MsgExec (nested MsgExec fails
+// closed, as in isNetworkDuty) and checks the signer of each resulting message.
+func (d NetworkDutyFeeBypassDecorator) msgSignerIsParticipant(ctx sdk.Context, msg sdk.Msg) (bool, error) {
+	if execMsg, ok := msg.(*authztypes.MsgExec); ok {
+		if len(execMsg.Msgs) == 0 {
+			return false, nil
+		}
+		for _, innerAny := range execMsg.Msgs {
+			var inner sdk.Msg
+			if err := d.Codec.UnpackAny(innerAny, &inner); err != nil {
+				return false, err // fail closed
+			}
+			if _, nested := inner.(*authztypes.MsgExec); nested {
+				return false, nil // one level only
+			}
+			if ok, err := d.participantSigner(ctx, inner); err != nil || !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	return d.participantSigner(ctx, msg)
+}
+
+func (d NetworkDutyFeeBypassDecorator) participantSigner(ctx sdk.Context, msg sdk.Msg) (bool, error) {
+	return dutySignerIsParticipant(ctx, d.InferenceKeeper, d.Codec, msg)
+}
+
+// dutySignerIsParticipant reports whether msg has exactly one signer and that
+// signer is a registered participant. Shared by the bypass decorator and
+// GonkaFeeChecker.
+func dutySignerIsParticipant(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, cdc codec.Codec, msg sdk.Msg) (bool, error) {
+	signers, _, err := cdc.GetMsgV1Signers(msg)
+	if err != nil {
+		return false, err
+	}
+	if len(signers) != 1 {
+		return false, nil
+	}
+	// Unmetered: charging this read would change gas_used of every duty tx and
+	// break consensus against nodes without the check.
+	unmetered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	return ik.Participants.Has(unmetered, sdk.AccAddress(signers[0]))
+}
+
+// rejectNonParticipantDuties fails when any message is a network duty whose
+// signer is not a registered participant. Duty types are fee-exempt by type, so
+// without this a non-participant denied the bypass would still ride for free.
+func rejectNonParticipantDuties(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, cdc codec.Codec, msgs []sdk.Msg) error {
+	for _, msg := range msgs {
+		if !inferencetypes.IsNetworkDuty(msg) {
+			continue
+		}
+		if cdc == nil { // fail closed
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest,
+				"network-duty message %s: codec is required for the participant check", sdk.MsgTypeURL(msg))
+		}
+		ok, err := dutySignerIsParticipant(ctx, ik, cdc, msg)
+		if err != nil {
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest,
+				"network-duty message %s: resolving signer: %s", sdk.MsgTypeURL(msg), err)
+		}
+		if !ok {
+			return errorsmod.Wrapf(sdkerrors.ErrUnauthorized,
+				"network-duty message %s must be signed by a registered participant", sdk.MsgTypeURL(msg))
+		}
+	}
+	return nil
 }
 
 // isNetworkDuty checks if a message is a fee-exempt network duty. It unwraps
@@ -187,8 +286,10 @@ func (d FeeGroupRepeatedLenDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 	if err != nil {
 		return ctx, err
 	}
-	if err := d.InferenceKeeper.ChargeMessageRulesGas(ctx, inners); err != nil {
-		return ctx, err
+	for _, msg := range inners {
+		if err := d.InferenceKeeper.ChargeMessageRuleGas(ctx, msg); err != nil {
+			return ctx, err
+		}
 	}
 	return next(ctx, tx, simulate)
 }
@@ -197,9 +298,10 @@ func (d FeeGroupRepeatedLenDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 
 // GonkaFeeChecker returns a TxFeeChecker that enforces a consensus-level minimum
 // gas price read from on-chain FeeParams. It respects the bypass flag set by
-// NetworkDutyFeeBypassDecorator. This checker runs inside DeductFeeDecorator
-// during both CheckTx and DeliverTx.
-func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper) ante.TxFeeChecker {
+// NetworkDutyFeeBypassDecorator and rejects network-duty messages that did not
+// get the bypass because their signer is not a registered participant. This
+// checker runs inside DeductFeeDecorator during both CheckTx and DeliverTx.
+func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper, cdc codec.Codec) ante.TxFeeChecker {
 	return func(ctx sdk.Context, tx sdk.Tx) (sdk.Coins, int64, error) {
 		feeTx, ok := tx.(sdk.FeeTx)
 		if !ok {
@@ -228,6 +330,14 @@ func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper) ante.TxFeeCh
 		// applies to a bypassed transaction.
 		if IsNetworkDutyBypassed(ctx) {
 			return sdk.Coins{}, ctx.Priority(), nil
+		}
+
+		// Bypass was not granted: reject duty messages from non-participants,
+		// which are price-exempt by type and would otherwise pass fee-free.
+		if inferenceKeeper != nil {
+			if err := rejectNonParticipantDuties(ctx, inferenceKeeper, cdc, inners); err != nil {
+				return nil, 0, err
+			}
 		}
 
 		feeCoins := feeTx.GetFee()

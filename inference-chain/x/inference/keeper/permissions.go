@@ -120,9 +120,12 @@ var MessagePermissions = map[reflect.Type][]Permission{
 	reflect.TypeOf((*types.MsgSubmitSeed)(nil)):                       {ParticipantPermission},
 	reflect.TypeOf((*types.MsgSubmitUnitOfComputePriceProposal)(nil)): {ActiveParticipantPermission},
 
+	reflect.TypeOf((*types.MsgFundAdditionalWorkCoins)(nil)):    {AccountPermission},
 	reflect.TypeOf((*types.MsgCreateDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSettleDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSetDevshardRequestsEnabled)(nil)): {GuardianPermission},
+	reflect.TypeOf((*types.MsgSetApplySampledPassCount)(nil)):   {GovernancePermission},
+	reflect.TypeOf((*types.MsgSetHeightsyncTimeoutClock)(nil)):  {GovernancePermission},
 
 	reflect.TypeOf((*types.MsgScheduleMaintenance)(nil)): {AccountPermission},
 	reflect.TypeOf((*types.MsgCancelMaintenance)(nil)):   {AccountPermission},
@@ -206,7 +209,7 @@ func (k msgServer) checkCurrentActiveParticipantPermission(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	currentEpoch, err := k.EffectiveEpochIndex.Get(ctx)
+	currentEpoch, err := k.effectiveEpochIndex(ctx)
 	if err != nil {
 		return err
 	}

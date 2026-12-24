@@ -3,8 +3,8 @@ package keeper
 import (
 	"context"
 
-	"cosmossdk.io/store/prefix"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -43,7 +43,11 @@ func (k Keeper) AddTokenomicsData(ctx context.Context, tokenomicsData *types.Tok
 	if !found {
 		k.LogError("Tokenomics data not found", types.Tokenomics)
 	}
-	current.TotalBurned = current.TotalBurned + tokenomicsData.TotalBurned
+	totalBurned, overflow := checkedAdd(current.TotalBurned, tokenomicsData.TotalBurned)
+	if overflow {
+		return types.ErrArithmeticOverflow
+	}
+	current.TotalBurned = totalBurned
 	current.TotalFees = current.TotalFees + tokenomicsData.TotalFees
 	current.TotalSubsidies = current.TotalSubsidies + tokenomicsData.TotalSubsidies
 	current.TotalRefunded = current.TotalRefunded + tokenomicsData.TotalRefunded
@@ -51,7 +55,6 @@ func (k Keeper) AddTokenomicsData(ctx context.Context, tokenomicsData *types.Tok
 	if err != nil {
 		return err
 	}
-	newData, _ := k.GetTokenomicsData(ctx)
-	k.LogInfo("Tokenomics data added", types.Tokenomics, "tokenomicsData", newData)
+	k.LogInfo("Tokenomics data added", types.Tokenomics, "tokenomicsData", current)
 	return nil
 }

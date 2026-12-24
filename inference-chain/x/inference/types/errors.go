@@ -106,4 +106,5 @@ var (
 	ErrInvalidBridgeKeyLink                  = sdkerrors.Register(ModuleName, 1205, "invalid bridge key link")
 	ErrPoCChallengeCPoCCommit                = sdkerrors.Register(ModuleName, 1206, "same-epoch PoC challenge target cannot submit a confirmation PoC commit")
 	ErrFeeGroupBlockGasExceeded              = sdkerrors.Register(ModuleName, 1207, "fee group block gas budget exceeded")
+	ErrBridgeTransactionVoided               = sdkerrors.Register(ModuleName, 1208, "bridge transaction is voided")
 )

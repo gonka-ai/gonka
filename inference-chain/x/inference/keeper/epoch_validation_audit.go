@@ -7,8 +7,8 @@ import (
 
 	"cosmossdk.io/collections"
 	sdkerrors "cosmossdk.io/errors"
-	"cosmossdk.io/store/prefix"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -372,6 +372,7 @@ func (k Keeper) auditEpochGroupMLNodes(ctx context.Context, stats *weightAuditSt
 		if err := k.EpochGroupDataMap.Set(ctx, key, group); err != nil {
 			return err
 		}
+		k.forgetEpochGroupData(ctx, key.K1(), key.K2())
 		stats.epochGroupsRewritten++
 	}
 	return nil

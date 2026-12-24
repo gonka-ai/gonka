@@ -6,10 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -45,9 +46,7 @@ func TestSubmitPocValidationsV2DoesNotReadTargetParticipant(t *testing.T) {
 	}
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
-	_, err := keeper.NewMsgServerImpl(k).SubmitPocValidationsV2(ctx, msg)
-	ctx.MultiStore().SetTracer(nil)
+	_, err := keeper.NewMsgServerImpl(k).SubmitPocValidationsV2(storetrace.Start(ctx, &trace), msg)
 	require.NoError(t, err)
 
 	for _, target := range targets {
@@ -89,9 +88,7 @@ func TestSubmitPocValidationsV2SkipsGuardianLookupForVoter(t *testing.T) {
 	}
 
 	var trace bytes.Buffer
-	ctx.MultiStore().SetTracer(&trace)
-	_, err := keeper.NewMsgServerImpl(k).SubmitPocValidationsV2(ctx, msg)
-	ctx.MultiStore().SetTracer(nil)
+	_, err := keeper.NewMsgServerImpl(k).SubmitPocValidationsV2(storetrace.Start(ctx, &trace), msg)
 	require.NoError(t, err)
 
 	key := append(types.KeyPrefix(types.GenesisOnlyDataKey), 0)

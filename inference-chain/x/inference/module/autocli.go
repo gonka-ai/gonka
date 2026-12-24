@@ -316,6 +316,18 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "id"}},
 				},
 				{
+					RpcMethod:      "WarmKeyLog",
+					Use:            "warm-key-log [granter]",
+					Short:          "Query a participant's warm-key log (live and ended grants, in id order)",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "granter"}},
+				},
+				{
+					RpcMethod:      "WarmKeyEntry",
+					Use:            "warm-key-entry [granter] [id]",
+					Short:          "Query one entry of a participant's warm-key log",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "granter"}, {ProtoField: "id"}},
+				},
+				{
 					RpcMethod:      "MaintenanceCredit",
 					Use:            "maintenance-credit [participant]",
 					Short:          "Query maintenance credit for a participant",
@@ -466,6 +478,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					Use:            "request-bridge-mint [amount] [destination-address] [target-chain-id]",
 					Short:          "Request minting of WGNK tokens on Ethereum by bridging native Gonka",
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "amount"}, {ProtoField: "destination_address"}, {ProtoField: "chain_id"}},
+				},
+				{
+					RpcMethod:      "FundAdditionalWorkCoins",
+					Use:            "fund-additional-work-coins [model-id] [protocol-version] [epoch] [amount]",
+					Short:          "Fund additional DevShard work coins in ngonka",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "model_id"}, {ProtoField: "protocol_version"}, {ProtoField: "epoch"}, {ProtoField: "amount"}},
 				},
 				{
 					RpcMethod:      "CreateDevshardEscrow",

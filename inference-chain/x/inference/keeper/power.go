@@ -18,15 +18,18 @@ func (k Keeper) GetCurrentEpochGroup(ctx context.Context) (*epochgroup.EpochGrou
 	return k.GetEpochGroup(ctx, effectiveEpochIndex, "")
 }
 
-// GetCurrentEpochGroupIndex is GetCurrentEpochGroup for callers that need only the
-// index: same errors, but a Has on the root record instead of decoding it.
-func (k Keeper) GetCurrentEpochGroupIndex(ctx context.Context) (uint64, error) {
+// GetCurrentEpochIndexWithGroup returns the effective epoch index once its root
+// group data exists, without decoding the group data.
+func (k Keeper) GetCurrentEpochIndexWithGroup(ctx context.Context) (uint64, error) {
 	effectiveEpochIndex, found := k.GetEffectiveEpochIndex(ctx)
 	if !found {
 		return 0, types.ErrEffectiveEpochNotFound
 	}
 	has, err := k.EpochGroupDataMap.Has(ctx, collections.Join(effectiveEpochIndex, ""))
-	if err != nil || !has {
+	if err != nil {
+		return 0, err
+	}
+	if !has {
 		return 0, types.ErrEpochGroupDataNotFound
 	}
 	return effectiveEpochIndex, nil
@@ -142,14 +145,16 @@ func (k Keeper) GetLiveSubGroupsForCurrentEpoch(ctx context.Context) (
 }
 
 func (k Keeper) epochGroupFromData(data types.EpochGroupData) *epochgroup.EpochGroup {
+	// One pointer for all five roles: each Keeper value boxed into an interface is a ~7 KB heap copy.
+	kp := &k
 	return epochgroup.NewEpochGroup(
 		k.group,
-		k,
-		k,
-		k,
+		kp,
+		kp,
+		kp,
 		k.GetAuthority(),
-		k,
-		k,
+		kp,
+		kp,
 		&data,
 	)
 }

@@ -2,8 +2,9 @@ package keeper
 
 import (
 	sdkerrors "cosmossdk.io/errors"
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -29,6 +30,7 @@ func (k Keeper) ChargeExtraGas(ctx sdk.Context, signer sdk.AccAddress, msg sdk.M
 	return k.chargeExtraGas(ctx, params.FeeParams, signer, msg, qty, firstOfPeriod)
 }
 
+// chargeExtraGas is ChargeExtraGas on fee params the caller has read.
 func (k Keeper) chargeExtraGas(ctx sdk.Context, fp *types.FeeParams, signer sdk.AccAddress, msg sdk.Msg, qty uint64, firstOfPeriod bool) error {
 	if fp == nil {
 		return nil
@@ -107,28 +109,47 @@ func extraGasQty(rule *types.MsgGasRule, msg sdk.Msg, handlerQty uint64) (uint64
 }
 
 // ChargeMessageRuleGas applies extra gas that can be computed from the
-// message alone (repeated_len). stored_* rules no-op here because they
-// need handler-provided canonical-state quantities.
+// message alone (repeated_len and msg_bytes). stored_* rules no-op here
+// because they need handler-provided canonical-state quantities. The params
+// are read once for both, as before msg_bytes existed, so a message without a
+// msg_bytes rule costs the same gas here as it did.
 func (k Keeper) ChargeMessageRuleGas(ctx sdk.Context, msg sdk.Msg) error {
-	return k.ChargeExtraGas(ctx, nil, msg, 0, false)
-}
-
-// ChargeMessageRulesGas is ChargeMessageRuleGas over msgs with one params read.
-func (k Keeper) ChargeMessageRulesGas(ctx sdk.Context, msgs []sdk.Msg) error {
-	if len(msgs) == 0 {
+	if msg == nil {
 		return nil
 	}
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
 	}
-	for _, msg := range msgs {
-		if msg == nil {
+	if err := k.chargeExtraGas(ctx, params.FeeParams, nil, msg, 0, false); err != nil {
+		return err
+	}
+	return chargeMsgBytesGas(ctx, params.FeeParams, msg)
+}
+
+// chargeMsgBytesGas consumes gas_per_unit for every byte of the encoded
+// message when its type has a msg_bytes rule. The rule is found wherever it
+// sits among the rules of that type.
+func chargeMsgBytesGas(ctx sdk.Context, fp *types.FeeParams, msg sdk.Msg) error {
+	if fp == nil {
+		return nil
+	}
+	_, rules := fp.RulesForTypeURL(sdk.MsgTypeURL(msg))
+	for _, rule := range rules {
+		byBytes := rule.GetMsgBytes()
+		if byBytes == nil || byBytes.GasPerUnit == 0 {
 			continue
 		}
-		if err := k.chargeExtraGas(ctx, params.FeeParams, nil, msg, 0, false); err != nil {
-			return err
+		size := proto.Size(msg)
+		if size <= 0 {
+			return nil
 		}
+		gas, overflow := checkedMul(uint64(size), byBytes.GasPerUnit)
+		if overflow {
+			return sdkerrors.Wrap(types.ErrIllegalState, "msg_bytes size * rate overflow")
+		}
+		ctx.GasMeter().ConsumeGas(storetypes.Gas(gas), "fee_group_extra")
+		return nil
 	}
 	return nil
 }

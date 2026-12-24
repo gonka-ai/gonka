@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	"github.com/stretchr/testify/require"
 
 	"cosmossdk.io/math"
