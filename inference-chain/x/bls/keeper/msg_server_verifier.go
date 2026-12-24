@@ -18,13 +18,9 @@ import (
 func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.MsgSubmitVerificationVector) (*types.MsgSubmitVerificationVectorResponse, error) {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 
-	// Base record only; the dealer data this verifier needs is loaded below.
+	// Phase, deadline, and the participant list live on the base record. The
+	// dealer parts, submissions, and complaints are loaded after these checks.
 	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
-	// A record that still inlines split fields (written before the split) is read in full.
-	legacy := err == nil && (len(epochBLSData.DealerParts) > 0 || len(epochBLSData.VerificationSubmissions) > 0 || len(epochBLSData.DealerComplaints) > 0)
-	if legacy {
-		epochBLSData, err = ms.GetEpochBLSData(sdkCtx, msg.EpochId)
-	}
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
 			return nil, status.Error(codes.NotFound, fmt.Sprintf("no DKG data found for epoch %d", msg.EpochId))
@@ -56,16 +52,18 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 		return nil, status.Error(codes.PermissionDenied, fmt.Sprintf("address %s is not a participant in epoch %d", msg.Creator, msg.EpochId))
 	}
 
-	if !legacy {
-		own, err := ms.GetVerificationSubmission(sdkCtx, msg.EpochId, uint32(participantIndex))
-		if err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to read verification submission for epoch %d: %v", msg.EpochId, err))
-		}
-		epochBLSData.VerificationSubmissions = make([]*types.VerificationVectorSubmission, len(epochBLSData.Participants))
-		if own == nil {
-			own = &types.VerificationVectorSubmission{DealerValidity: []bool{}}
-		}
-		epochBLSData.VerificationSubmissions[participantIndex] = own
+	// A repeat is rejected on the sender's own sub-key, before the scans.
+	ownSubmission, err := ms.GetVerificationSubmission(sdkCtx, msg.EpochId, uint32(participantIndex))
+	if err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get verification submission for epoch %d: %v", msg.EpochId, err))
+	}
+	if ownSubmission != nil && len(ownSubmission.DealerValidity) > 0 {
+		return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("participant %s has already submitted verification vector for epoch %d", msg.Creator, msg.EpochId))
+	}
+
+	epochBLSData, err = ms.loadEpochBLSDataSubKeys(sdkCtx, msg.EpochId, epochBLSData)
+	if err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
 	}
 
 	// Verify participant has not already submitted verification using dealer_validity length
@@ -78,13 +76,8 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 		return nil, status.Error(codes.InvalidArgument, fmt.Sprintf("dealer_validity length %d does not match participants count %d", len(msg.DealerValidity), len(epochBLSData.Participants)))
 	}
 
-	if !legacy {
-		if err := ms.loadVerifierDealerData(sdkCtx, msg, &epochBLSData, participantIndex); err != nil {
-			return nil, status.Error(codes.Internal, err.Error())
-		}
-	}
-
-	if err := ms.validateDealerValidityProofs(msg, &epochBLSData, participantIndex); err != nil {
+	effectiveValidity, objectiveDealerFaults, err := ms.resolveAndValidateDealerValidityProofs(msg, &epochBLSData, participantIndex)
+	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
@@ -96,33 +89,18 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 		complaintsByDealer[complaint.DealerIndex] = complaint
 	}
 
-	// Persist the verification submission to its own sub-key. Write cost is
-	// bounded by this participant's own DealerValidity payload, independent
-	// of how many other verifiers have landed — the split prevents the
-	// N^2 write-per-byte growth that caused later verifiers to hit
-	// simulated-vs-actual out-of-gas in a full-sized round. The in-memory
-	// epochBLSData is still updated below so the complaint-persistence
-	// loop sees a consistent view of the current submission.
-	submission := &types.VerificationVectorSubmission{
-		DealerValidity: msg.DealerValidity,
-	}
-	if err := ms.SetVerificationSubmission(sdkCtx, msg.EpochId, uint32(participantIndex), submission); err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to persist verification submission for epoch %d: %v", msg.EpochId, err))
-	}
-	epochBLSData.VerificationSubmissions[participantIndex] = submission
-
-	// Persist complaint evidence alongside verification vote. One complaint per (dealer, complainer).
-	for dealerIndex, dealerValid := range msg.DealerValidity {
+	var complaintsToPersist []types.DealerComplaint
+	for dealerIndex, dealerValid := range effectiveValidity {
 		if dealerValid {
 			continue
 		}
 
 		complaint, hasComplaint := complaintsByDealer[uint32(dealerIndex)]
+		if objectiveDealerFaults[dealerIndex] && !hasComplaint {
+			continue
+		}
+
 		requiresEvidence := false
-		// Defense-in-depth: these shape checks should already hold after SubmitDealerPart +
-		// MsgSubmitDealerPart.ValidateBasic. We re-check persisted epoch state here before
-		// making complaint evidence mandatory, so inconsistent/legacy state does not cause
-		// panics or force evidence requirements for malformed dealer entries.
 		if dealerIndex < len(epochBLSData.DealerParts) {
 			dealerPart := epochBLSData.DealerParts[dealerIndex]
 			expectedCommitmentsCount := int(epochBLSData.TSlotsDegree) + 1
@@ -148,20 +126,29 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 
-		// O(1) duplicate check via direct (dealer, complainer) sub-key
-		// lookup, replacing the prior O(N) scan through the inline slice.
 		if ms.HasDealerComplaint(sdkCtx, msg.EpochId, uint32(dealerIndex), uint32(participantIndex)) {
 			return nil, status.Error(codes.AlreadyExists, fmt.Sprintf("complaint already exists for dealer %d by participant %s", dealerIndex, msg.Creator))
 		}
 
-		newComplaint := types.DealerComplaint{
+		complaintsToPersist = append(complaintsToPersist, types.DealerComplaint{
 			DealerIndex:             uint32(dealerIndex),
 			ComplainerIndex:         uint32(participantIndex),
 			DisputedSlotIndex:       complaint.DisputedSlotIndex,
 			DisputedCiphertextIndex: complaint.DisputedCiphertextIndex,
-		}
-		if err := ms.SetDealerComplaint(sdkCtx, msg.EpochId, &newComplaint); err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to persist dealer complaint (%d,%d): %v", dealerIndex, participantIndex, err))
+		})
+	}
+
+	submission := &types.VerificationVectorSubmission{
+		DealerValidity: effectiveValidity,
+	}
+	if err := ms.SetVerificationSubmission(sdkCtx, msg.EpochId, uint32(participantIndex), submission); err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to persist verification submission for epoch %d: %v", msg.EpochId, err))
+	}
+	epochBLSData.VerificationSubmissions[participantIndex] = submission
+
+	for i := range complaintsToPersist {
+		if err := ms.SetDealerComplaint(sdkCtx, msg.EpochId, &complaintsToPersist[i]); err != nil {
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to persist dealer complaint (%d,%d): %v", complaintsToPersist[i].DealerIndex, participantIndex, err))
 		}
 	}
 
@@ -172,14 +159,11 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 	// earlier tx). Null them out here so SetEpochBLSData's sync loops
 	// don't redundantly rewrite every sub-key on every verifier's tx,
 	// which would reintroduce O(N) writes per submission.
-	// The base record itself is unchanged, so only a legacy record is rewritten.
-	if legacy {
-		epochBLSData.DealerParts = nil
-		epochBLSData.VerificationSubmissions = nil
-		epochBLSData.DealerComplaints = nil
-		if err := ms.SetEpochBLSData(sdkCtx, epochBLSData); err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to store updated epoch %d BLS data: %v", msg.EpochId, err))
-		}
+	epochBLSData.DealerParts = nil
+	epochBLSData.VerificationSubmissions = nil
+	epochBLSData.DealerComplaints = nil
+	if err := ms.SetEpochBLSData(sdkCtx, epochBLSData); err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to store updated epoch %d BLS data: %v", msg.EpochId, err))
 	}
 
 	// Emit EventVerificationVectorSubmitted
@@ -202,37 +186,11 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 	return &types.MsgSubmitVerificationVectorResponse{}, nil
 }
 
-// loadVerifierDealerData fills epochBLSData.DealerParts with what the
-// verifier reads: commitments of dealers voted valid (for their proofs) and
-// the full part of dealers voted invalid (for complaint evidence).
-func (ms msgServer) loadVerifierDealerData(ctx sdk.Context, msg *types.MsgSubmitVerificationVector, epochBLSData *types.EpochBLSData, participantIndex int) error {
-	parts := make([]*types.DealerPartStorage, len(epochBLSData.Participants))
-	for dealerIndex, valid := range msg.DealerValidity {
-		switch {
-		case valid && dealerIndex == participantIndex:
-			// Self vote carries no proof check.
-		case valid:
-			commitments, err := ms.GetDealerCommitments(ctx, msg.EpochId, uint32(dealerIndex))
-			if err != nil {
-				return fmt.Errorf("failed to read dealer %d commitments for epoch %d: %w", dealerIndex, msg.EpochId, err)
-			}
-			parts[dealerIndex] = &types.DealerPartStorage{Commitments: commitments}
-		default:
-			dp, err := ms.GetDealerPart(ctx, msg.EpochId, uint32(dealerIndex))
-			if err != nil {
-				return fmt.Errorf("failed to read dealer %d part for epoch %d: %w", dealerIndex, msg.EpochId, err)
-			}
-			parts[dealerIndex] = dp
-		}
-		if parts[dealerIndex] == nil {
-			parts[dealerIndex] = &types.DealerPartStorage{}
-		}
-	}
-	epochBLSData.DealerParts = parts
-	return nil
-}
-
-func (ms msgServer) validateDealerValidityProofs(msg *types.MsgSubmitVerificationVector, epochBLSData *types.EpochBLSData, participantIndex int) error {
+func (ms msgServer) resolveAndValidateDealerValidityProofs(
+	msg *types.MsgSubmitVerificationVector,
+	epochBLSData *types.EpochBLSData,
+	participantIndex int,
+) ([]bool, map[int]bool, error) {
 	trueNonSelfDealerCount := 0
 	selfMarkedTrue := participantIndex >= 0 && participantIndex < len(msg.DealerValidity) && msg.DealerValidity[participantIndex]
 	for dealerIndex, isValid := range msg.DealerValidity {
@@ -248,14 +206,14 @@ func (ms msgServer) validateDealerValidityProofs(msg *types.MsgSubmitVerificatio
 	}
 	if len(msg.DealerValidityProofs) < trueNonSelfDealerCount || len(msg.DealerValidityProofs) > maxProofCount {
 		if selfMarkedTrue {
-			return fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"dealer_validity_proofs count %d is invalid: expected %d (without self proof) or %d (with optional self proof)",
 				len(msg.DealerValidityProofs),
 				trueNonSelfDealerCount,
 				maxProofCount,
 			)
 		}
-		return fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"dealer_validity_proofs count %d does not match true non-self dealer count %d",
 			len(msg.DealerValidityProofs),
 			trueNonSelfDealerCount,
@@ -267,25 +225,29 @@ func (ms msgServer) validateDealerValidityProofs(msg *types.MsgSubmitVerificatio
 	for i := range msg.DealerValidityProofs {
 		proof := &msg.DealerValidityProofs[i]
 		if proof.DealerIndex >= uint32(len(epochBLSData.Participants)) {
-			return fmt.Errorf("dealer_validity_proofs[%d].dealer_index %d out of range", i, proof.DealerIndex)
+			return nil, nil, fmt.Errorf("dealer_validity_proofs[%d].dealer_index %d out of range", i, proof.DealerIndex)
 		}
 		if len(proof.ProofSignature) == 0 {
-			return fmt.Errorf("dealer_validity_proofs[%d].proof_signature must be non-empty", i)
+			return nil, nil, fmt.Errorf("dealer_validity_proofs[%d].proof_signature must be non-empty", i)
 		}
 		dealerIndex := int(proof.DealerIndex)
 		if dealerIndex >= len(msg.DealerValidity) || !msg.DealerValidity[dealerIndex] {
-			return fmt.Errorf("proof provided for dealer %d that is marked false", proof.DealerIndex)
+			return nil, nil, fmt.Errorf("proof provided for dealer %d that is marked false", proof.DealerIndex)
 		}
 		if proofsByDealer[dealerIndex] != nil {
-			return fmt.Errorf("duplicate proof for dealer %d", proof.DealerIndex)
+			return nil, nil, fmt.Errorf("duplicate proof for dealer %d", proof.DealerIndex)
 		}
 		proofsByDealer[dealerIndex] = proof
 	}
 
 	slotIndices, err := participantSlotIndices(epochBLSData, participantIndex)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
+
+	effectiveValidity := make([]bool, len(msg.DealerValidity))
+	copy(effectiveValidity, msg.DealerValidity)
+	objectiveDealerFaults := make(map[int]bool)
 
 	// Deterministic iteration: walk dealer_validity by index
 	for dealerIndex, isValid := range msg.DealerValidity {
@@ -298,14 +260,61 @@ func (ms msgServer) validateDealerValidityProofs(msg *types.MsgSubmitVerificatio
 
 		proof := proofsByDealer[dealerIndex]
 		if proof == nil {
-			return fmt.Errorf("missing proof for dealer %d", dealerIndex)
+			return nil, nil, fmt.Errorf("missing proof for dealer %d", dealerIndex)
 		}
-		if err := ms.verifyDealerValidityProof(epochBLSData, dealerIndex, slotIndices, proof.ProofSignature); err != nil {
-			return fmt.Errorf("invalid proof for dealer %d: %w", dealerIndex, err)
+
+		// The dealer's keys for the verifier's slots are built once and used
+		// for both the fault check and the proof check.
+		slotPublicKeys, ok := nonIdentityDealerSlotPublicKeys(epochBLSData, dealerIndex, slotIndices)
+		if !ok {
+			// Objective fault in the dealer's own public commitments (e.g., missing commitments
+			// or polynomial root / G2 identity at a verifier slot). Do not revert the verifier's
+			// submission or drop complaints against other dealers; downgrade this dealer vote to false.
+			effectiveValidity[dealerIndex] = false
+			objectiveDealerFaults[dealerIndex] = true
+			continue
+		}
+
+		if err := ms.verifyDealerValidityProof(epochBLSData, dealerIndex, slotPublicKeys, slotIndices, proof.ProofSignature); err != nil {
+			return nil, nil, fmt.Errorf("invalid proof for dealer %d: %w", dealerIndex, err)
 		}
 	}
 
-	return nil
+	return effectiveValidity, objectiveDealerFaults, nil
+}
+
+// nonIdentityDealerSlotPublicKeys builds the dealer's public keys for
+// slotIndices. The result is indexed by absolute slot and has an entry only
+// for those slots. ok is false when the dealer's own commitments are at fault:
+// they are missing or malformed, or one of the keys is the identity.
+func nonIdentityDealerSlotPublicKeys(epochBLSData *types.EpochBLSData, dealerIndex int, slotIndices []uint32) (slotPublicKeys [][]byte, ok bool) {
+	if dealerIndex < 0 || dealerIndex >= len(epochBLSData.Participants) {
+		return nil, false
+	}
+	if dealerIndex >= len(epochBLSData.DealerParts) ||
+		epochBLSData.DealerParts[dealerIndex] == nil ||
+		len(epochBLSData.DealerParts[dealerIndex].Commitments) == 0 {
+		return nil, false
+	}
+
+	slotPublicKeys, err := buildDealerSlotPublicKeysForSlots(
+		epochBLSData.DealerParts[dealerIndex].Commitments,
+		epochBLSData.ITotalSlots,
+		slotIndices,
+	)
+	if err != nil {
+		return nil, false
+	}
+	for _, slotIndex := range slotIndices {
+		if int(slotIndex) >= len(slotPublicKeys) {
+			return nil, false
+		}
+		pk := new(blst.P2Affine).Uncompress(slotPublicKeys[slotIndex])
+		if pk == nil || !pk.KeyValidate() {
+			return nil, false
+		}
+	}
+	return slotPublicKeys, true
 }
 
 func participantSlotIndices(epochBLSData *types.EpochBLSData, participantIndex int) ([]uint32, error) {
@@ -372,23 +381,10 @@ func validateComplaintIndices(epochBLSData *types.EpochBLSData, dealerIndex, com
 	return nil
 }
 
-func (ms msgServer) verifyDealerValidityProof(epochBLSData *types.EpochBLSData, dealerIndex int, slotIndices []uint32, proofSignature []byte) error {
-	if dealerIndex < 0 || dealerIndex >= len(epochBLSData.Participants) {
-		return fmt.Errorf("dealer index %d out of range", dealerIndex)
-	}
-	if dealerIndex >= len(epochBLSData.DealerParts) || epochBLSData.DealerParts[dealerIndex] == nil || len(epochBLSData.DealerParts[dealerIndex].Commitments) == 0 {
-		return fmt.Errorf("dealer %d has no commitments", dealerIndex)
-	}
-
+// verifyDealerValidityProof checks the verifier's proof for one dealer against
+// slotPublicKeys, the dealer's keys from nonIdentityDealerSlotPublicKeys.
+func (ms msgServer) verifyDealerValidityProof(epochBLSData *types.EpochBLSData, dealerIndex int, slotPublicKeys [][]byte, slotIndices []uint32, proofSignature []byte) error {
 	epochForProof := *epochBLSData
-	slotPublicKeys, err := buildDealerSlotPublicKeysForSlots(
-		epochBLSData.DealerParts[dealerIndex].Commitments,
-		epochBLSData.ITotalSlots,
-		slotIndices,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to precompute dealer slot public keys: %w", err)
-	}
 	epochForProof.SlotPublicKeys = slotPublicKeys
 
 	proofHash := types.BuildDealerValidityProofHash(epochBLSData.EpochId, uint32(dealerIndex))

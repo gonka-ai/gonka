@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+
 	"cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/telemetry"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -10,7 +12,8 @@ import (
 
 // GonkaMintFn is DefaultMintFn without the BondedRatio scan of all validators when
 // InflationMin == InflationMax: the rate is clamped to that value whatever the ratio.
-func GonkaMintFn() mintkeeper.MintFn {
+// getSupply is the bank keeper's; it is read only when params set MaxSupply.
+func GonkaMintFn(getSupply func(ctx context.Context, denom string) sdk.Coin) mintkeeper.MintFn {
 	return func(ctx sdk.Context, k *mintkeeper.Keeper) error {
 		minter, err := k.Minter.Get(ctx)
 		if err != nil {
@@ -44,6 +47,10 @@ func GonkaMintFn() mintkeeper.MintFn {
 		}
 
 		mintedCoin := minter.BlockProvision(params)
+		if !params.MaxSupply.IsZero() {
+			left := params.MaxSupply.Sub(getSupply(ctx, params.MintDenom).Amount)
+			mintedCoin.Amount = math.MaxInt(math.ZeroInt(), math.MinInt(mintedCoin.Amount, left))
+		}
 		mintedCoins := sdk.NewCoins(mintedCoin)
 		if err = k.MintCoins(ctx, mintedCoins); err != nil {
 			return err

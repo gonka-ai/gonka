@@ -3,9 +3,11 @@ package v0_2_17
 import (
 	"testing"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	icahosttypes "github.com/cosmos/ibc-go/v11/modules/apps/27-interchain-accounts/host/types"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +31,10 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 			model.StatTest = prefill.StatTest
 			model.DynamicCoefficient = prefill.DynamicCoefficient
 			model.Schemes = nil
+			// A chain before this upgrade has neither the vesting fee group
+			// nor the transaction admission params.
+			params.FeeParams = types.DefaultFeeParams()
+			params.TxAdmissionParams = nil
 			require.NoError(t, k.SetParams(ctx, params))
 			require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 5, PocStartBlockHeight: 100}))
 			require.NoError(t, k.EffectiveEpochIndex.Set(ctx, 5))
@@ -41,9 +47,22 @@ func TestUpgradeFreezesActiveEpochRecipe(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, found)
 
-			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k)
+			disabled := fakeDisableList{}
+			icaHost := &fakeICAHost{params: icahosttypes.NewParams(true, []string{"*"})}
+			handler := CreateUpgradeHandler(module.NewManager(), module.NewConfigurator(nil, nil, nil), k, k.BlsKeeper.(blskeeper.Keeper), disabled, icaHost)
 			_, err = handler(ctx, upgradetypes.Plan{Name: UpgradeName}, module.VersionMap{"capability": 1})
 			require.NoError(t, err)
+			upgraded, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			require.Equal(t, types.MaxGroupGas, upgraded.FeeParams.GroupByName(types.FeeGroupWasm).MaxGas)
+			require.Equal(t, types.MaxGroupGas, upgraded.FeeParams.GroupByName(types.FeeGroupIBC).MaxGas)
+			require.Contains(t, upgraded.FeeParams.EnabledFeeGroups, types.FeeGroupIBC)
+			require.Len(t, disabled, len(GroupProposalMsgTypes))
+			require.Equal(t, ICAHostAllowMessages, icaHost.params.AllowMessages)
+			require.Equal(t, uint64(ibcMinGasPriceNgonka), upgraded.FeeParams.GroupByName(types.FeeGroupIBC).MinGasPrice)
+			require.Equal(t, types.VestingFeeGroup(), upgraded.FeeParams.GroupByName(types.FeeGroupVesting))
+			require.Contains(t, upgraded.FeeParams.EnabledFeeGroups, types.FeeGroupVesting)
+			require.Equal(t, types.DefaultTxAdmissionParams(), upgraded.TxAdmissionParams)
 			recipe, found, err := k.GetEpochPocRecipe(ctx, 5)
 			require.NoError(t, err)
 			require.True(t, found)

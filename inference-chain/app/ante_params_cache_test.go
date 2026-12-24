@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"cosmossdk.io/math"
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -27,7 +27,7 @@ func TestTxParamsCacheDecorator_OneReadPerTx(t *testing.T) {
 		fee:  sdk.NewCoins(sdk.NewCoin("ngonka", math.NewInt(1_000_000_000))),
 		gas:  1_000_000,
 	}
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, nil)
 	handler := func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
 		if _, _, err := checker(ctx, tx); err != nil {
 			return ctx, err

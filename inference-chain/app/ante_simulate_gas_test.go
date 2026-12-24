@@ -8,10 +8,9 @@ import (
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/log"
-	"cosmossdk.io/store"
-	storemetrics "cosmossdk.io/store/metrics"
-	storetypes "cosmossdk.io/store/types"
+	"cosmossdk.io/log/v2"
+	"github.com/cosmos/cosmos-sdk/store/v2"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
@@ -28,7 +27,7 @@ import (
 func newCountTXTestStore(t *testing.T) (storetypes.CommitMultiStore, *storetypes.TransientStoreKey) {
 	key := storetypes.NewTransientStoreKey(inferencetypes.TransientStoreKey)
 	db := dbm.NewMemDB()
-	ms := store.NewCommitMultiStore(db, log.NewTestLogger(t), storemetrics.NewNoOpMetrics())
+	ms := store.NewCommitMultiStore(db, log.NewTestLogger(t))
 	ms.MountStoreWithDB(key, storetypes.StoreTypeTransient, nil)
 	require.NoError(t, ms.LoadLatestVersion())
 	return ms, key
@@ -92,7 +91,7 @@ func TestCountTXDecorator_Gas(t *testing.T) {
 
 	keyWasm := storetypes.NewKVStoreKey(wasmtypes.StoreKey)
 	db := dbm.NewMemDB()
-	wms := store.NewCommitMultiStore(db, log.NewTestLogger(t), storemetrics.NewNoOpMetrics())
+	wms := store.NewCommitMultiStore(db, log.NewTestLogger(t))
 	wms.MountStoreWithDB(keyWasm, storetypes.StoreTypeIAVL, db)
 	require.NoError(t, wms.LoadLatestVersion())
 	wctx := sdk.NewContext(wms.CacheMultiStore(), cmtproto.Header{Height: 100}, false, log.NewNopLogger()).

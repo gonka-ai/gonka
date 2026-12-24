@@ -1,6 +1,4 @@
-# syntax=docker/dockerfile:1.4
-
-FROM golang:1.25.9-alpine3.23 AS devshardctl-builder
+FROM golang:1.26.12-alpine3.24 AS devshardctl-builder
 
 ARG DEVSHARD_VERSION=dev
 
@@ -12,9 +10,10 @@ COPY common/ /app/common
 WORKDIR /app/devshard
 COPY devshard/go.mod devshard/go.sum ./
 
+ENV GOPROXY=https://proxy.golang.org,direct
 RUN --mount=type=cache,id=devshard-go-build,target=/root/.cache/go-build \
     --mount=type=cache,id=devshard-go-mod,target=/go/pkg/mod \
-    go mod download
+    sh -c 'n=0; until go mod download; do n=$((n+1)); [ "$n" -ge 8 ] && exit 1; echo "go mod download retry $n"; sleep $((n*8)); done'
 
 COPY devshard/. .
 
@@ -32,7 +31,7 @@ COPY --from=devshardctl-builder /devshardctl /usr/local/bin/devshardctl
 EXPOSE 8080
 ENTRYPOINT ["devshardctl"]
 
-FROM golang:1.25.9-alpine3.23 AS builder
+FROM golang:1.26.12-alpine3.24 AS builder
 
 ARG GOOS
 ARG GOARCH=amd64
@@ -56,16 +55,8 @@ ENV GOOS=${GOOS} \
 
 RUN apk add --no-cache make gcc musl-dev git
 
-# wasmvm musl static lib — same version and checksums as decentralized-api/Dockerfile.
-RUN if [ "$GOARCH" = "arm64" ]; then \
-        wget -O /lib/libwasmvm_muslc.aarch64.a https://github.com/CosmWasm/wasmvm/releases/download/v2.2.10/libwasmvm_muslc.aarch64.a \
-        && echo "a3c782f5d429e0f36d6b4a66cdf74cfdaa85e7b82ac1919795e2134a2288b3e6 /lib/libwasmvm_muslc.aarch64.a" | sha256sum -c \
-        && ln -s /lib/libwasmvm_muslc.aarch64.a /lib/libwasmvm_muslc.a; \
-    else \
-        wget -O /lib/libwasmvm_muslc.x86_64.a https://github.com/CosmWasm/wasmvm/releases/download/v2.2.10/libwasmvm_muslc.x86_64.a \
-        && echo "6d3d8db96889dcba185f7debb23e132fe72ffd170d7043633401a34532dcafe4 /lib/libwasmvm_muslc.x86_64.a" | sha256sum -c \
-        && ln -s /lib/libwasmvm_muslc.x86_64.a /lib/libwasmvm_muslc.a; \
-    fi
+COPY scripts/fetch-libwasmvm.sh /tmp/fetch-libwasmvm.sh
+RUN sh /tmp/fetch-libwasmvm.sh
 
 COPY inference-chain/ /app/inference-chain
 COPY common/ /app/common

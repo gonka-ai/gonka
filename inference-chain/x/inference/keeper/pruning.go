@@ -46,6 +46,7 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 		k.GetDevshardPruner(params),
 		k.GetClaimRecipientPruner(params),
 		k.GetEpochZeroInferencePruner(params),
+		confirmationPoCPruner{params: params},
 		k.GetRandomSeedPruner(),
 		k.GetConfirmationPoCEventPruner(),
 	}
@@ -57,10 +58,6 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 		if err := p.prune(ctx, k, currentEpochIndex, &budget); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	// Completed confirmation triggers, on their own PocPruningMax budget.
-	if err := k.pruneConfirmationPoCWithParams(ctx, params, currentEpochIndex); err != nil {
-		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -78,7 +75,7 @@ func (k Keeper) GetEpochZeroInferencePruner(params types.Params) epochZeroInfere
 }
 
 func (p epochZeroInferencePruner) prune(ctx context.Context, k Keeper, currentEpochIndex int64, budget *int64) error {
-	if currentEpochIndex < int64(p.params.EpochParams.InferencePruningEpochThreshold) {
+	if currentEpochIndex < 0 || uint64(currentEpochIndex) < p.params.EpochParams.InferencePruningEpochThreshold {
 		return nil
 	}
 	limit := int64(EpochZeroInferencePruningMaxPerBlock)
@@ -326,8 +323,14 @@ func (k Keeper) GetInferencePruner(params types.Params) Pruner[collections.Pair[
 			state.InferencePrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[int64, string]) error {
-			inference, found := k.GetInference(ctx, key.K2())
-			if found && (inference.Status == types.InferenceStatus_VOTING || inference.Status == types.InferenceStatus_STARTED) {
+			inference, err := k.Inferences.Get(ctx, key.K2())
+			if errors.Is(err, collections.ErrNotFound) {
+				return k.InferencesToPrune.Remove(ctx, key)
+			}
+			if err != nil {
+				return fmt.Errorf("read inference %q before pruning: %w", key.K2(), err)
+			}
+			if inference.Status == types.InferenceStatus_VOTING || inference.Status == types.InferenceStatus_STARTED {
 				retryEpoch, retryFound := k.GetEffectiveEpochIndex(ctx)
 				if !retryFound {
 					return fmt.Errorf("cannot defer pruning inference %q: effective epoch not found", key.K2())
@@ -349,7 +352,7 @@ func (k Keeper) GetInferencePruner(params types.Params) Pruner[collections.Pair[
 			}
 			// A status update can re-add the inference under its original epoch
 			// after an active record was deferred. Remove that stale index too.
-			if found && int64(inference.EpochId) != key.K1() {
+			if int64(inference.EpochId) != key.K1() {
 				if err := k.InferencesToPrune.Remove(ctx, collections.Join(int64(inference.EpochId), key.K2())); err != nil {
 					return err
 				}
@@ -396,43 +399,17 @@ func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[u
 			state.DevshardPrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[uint64, uint64]) error {
-			epochIndex := key.K1()
-			escrowID := key.K2()
-
-			escrow, found := k.GetDevshardEscrow(ctx, escrowID)
-			if found && !escrow.Settled {
-				if err := k.distributeUnsettledEscrow(ctx, escrow); err != nil {
-					k.LogError("failed to distribute unsettled escrow", types.Pruning,
-						"escrow_id", escrowID, "error", err)
-				}
-			}
-
-			// Delete escrow and index entry
-			if err := k.DevshardEscrows.Remove(ctx, escrowID); err != nil {
-				k.LogError("failed to remove devshard escrow", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			if err := k.DevshardEscrowsByEpoch.Remove(ctx, collections.Join(epochIndex, escrowID)); err != nil {
-				k.LogError("failed to remove devshard escrow index", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			if err := k.DevshardSettledEscrows.Remove(ctx, escrowID); err != nil {
-				k.LogError("failed to remove devshard settled mark", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			return nil
+			return k.pruneDevshardEscrow(ctx, key, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
 		},
 		PostPruneEpoch: func(ctx context.Context, epoch int64) error {
 			epochIndex := uint64(epoch)
 			// Clear DevshardHostEpochStats for this epoch
 			statsRng := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epochIndex)
-			err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng)
-			if err != nil {
-				k.LogError("failed to clear devshard host epoch stats", types.Pruning, "epoch", epochIndex, "error", err)
+			if err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng); err != nil {
+				return fmt.Errorf("clear devshard host epoch stats: %w", err)
 			}
 			// Delete epoch count
-			err = k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
-			if err != nil {
-				k.LogError("failed to remove devshard escrow epoch count", types.Pruning, "epoch", epochIndex, "error", err)
-			}
-			return nil
+			return k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
 		},
 		Logger: k,
 	}
@@ -443,6 +420,11 @@ func (k Keeper) GetClaimRecipientPruner(params types.Params) Pruner[collections.
 		Threshold:  ClaimRecipientPruningThreshold,
 		PruningMax: ClaimRecipientPruningMaxPerBlock,
 		List:       collections.Map[collections.Pair[uint64, sdk.AccAddress], collections.NoValue](k.ClaimRecipientsByEpoch),
+		// An unsettled escrow still needs its epoch's recipient. Retention alone
+		// cannot account for a backlog or for this pruner running first.
+		PruneThrough: func(state types.PruningState) int64 {
+			return state.DevshardPrunedEpoch
+		},
 		Ranger: func(ctx context.Context, epoch int64) collections.Ranger[collections.Pair[uint64, sdk.AccAddress]] {
 			return collections.NewPrefixedPairRange[uint64, sdk.AccAddress](uint64(epoch))
 		},
@@ -536,6 +518,7 @@ type Pruner[K any, V any] struct {
 	SetLastPruned  func(pruningState *types.PruningState, epoch int64)
 	Remover        func(ctx context.Context, key K) error
 	PostPruneEpoch func(ctx context.Context, epoch int64) error
+	PruneThrough   func(types.PruningState) int64 // optional inclusive bound from another pruner
 }
 
 func (p Pruner[K, V]) PruneEpoch(ctx context.Context, currentEpochIndex int64, prunesLeft int64) (int64, error) {
@@ -594,6 +577,9 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 		return err
 	}
 	startEpoch, endEpoch := getEpochsToPrune(p.Threshold, currentEpochIndex, p.GetLastPruned(pruningState))
+	if p.PruneThrough != nil {
+		endEpoch = min(endEpoch, p.PruneThrough(pruningState))
+	}
 	if startEpoch > endEpoch {
 		p.Logger.LogDebug("No epochs to prune", types.Pruning)
 		return nil
@@ -633,7 +619,9 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 			)
 			return nil
 		}
-		if prunedForEpoch == 0 {
+		// With budget left, PruneEpoch reached the end of the range. Run any
+		// cleanup hook now, before a later empty epoch can advance the marker.
+		if prunedForEpoch == 0 || p.PostPruneEpoch != nil {
 			p.Logger.LogInfo("Pruning epoch complete", types.Pruning, "epoch", epoch, "list", p.List.GetName())
 
 			if p.PostPruneEpoch != nil {
@@ -642,6 +630,7 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 						"epoch", epoch,
 						"error", err,
 					)
+					return err
 				}
 			}
 
@@ -663,6 +652,7 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 						"error", err,
 						"list", p.List.GetName(),
 					)
+					return err
 				}
 			}
 		} else {
@@ -674,12 +664,10 @@ func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int
 
 func getEpochsToPrune(pruningThreshold uint64, currentEpochIndex int64, lastPrunedEpoch int64) (int64, int64) {
 	startEpoch := lastPrunedEpoch + 1
-	//if lastPrunedEpoch+1 > startEpoch {
-	//	startEpoch = lastPrunedEpoch + 1
-	//}
-	endEpoch := currentEpochIndex - int64(pruningThreshold)
-	if endEpoch < 0 {
-		endEpoch = 0
+	// Compare before converting: a uint64 threshold above MaxInt64 would
+	// otherwise become negative and make the current epoch eligible.
+	if currentEpochIndex <= 0 || pruningThreshold >= uint64(currentEpochIndex) {
+		return startEpoch, 0
 	}
-	return startEpoch, endEpoch
+	return startEpoch, currentEpochIndex - int64(pruningThreshold)
 }

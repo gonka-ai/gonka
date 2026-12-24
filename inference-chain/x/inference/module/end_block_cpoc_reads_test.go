@@ -10,10 +10,11 @@ import (
 	"testing"
 
 	"cosmossdk.io/core/header"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -49,9 +50,9 @@ func TestEndBlockConfirmationPoCReadsEachKeyOnce(t *testing.T) {
 		blockCtx := ctx.WithBlockHeight(height)
 
 		var trace bytes.Buffer
-		blockCtx.MultiStore().SetTracer(&trace)
+		blockCtx = storetrace.Start(blockCtx, &trace)
 		_ = NewAppModule(nil, k, nil, nil, nil, nil).EndBlock(blockCtx)
-		blockCtx.MultiStore().SetTracer(nil)
+		blockCtx = storetrace.Stop(blockCtx)
 
 		reads := func(key []byte) int {
 			enc := base64.StdEncoding.EncodeToString(key)

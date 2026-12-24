@@ -11,6 +11,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -28,9 +29,9 @@ func TestEndBlockEpochFormationReadsParamsOnce(t *testing.T) {
 	blockCtx := fixture.ctx.WithBlockHeight(height)
 
 	var trace bytes.Buffer
-	blockCtx.MultiStore().SetTracer(&trace)
+	blockCtx = storetrace.Start(blockCtx, &trace)
 	require.NoError(t, fixture.module.EndBlock(blockCtx))
-	blockCtx.MultiStore().SetTracer(nil)
+	blockCtx = storetrace.Stop(blockCtx)
 
 	stored, found := fixture.keeper.GetActiveParticipants(blockCtx, fixture.upcomingEpoch.Index)
 	require.True(t, found, "the epoch was formed")
@@ -69,9 +70,9 @@ func TestEndBlockSetNewValidatorsReadsParticipantsOnce(t *testing.T) {
 
 	blockCtx := fixture.ctx.WithBlockHeight(ec.SetNewValidators())
 	var trace bytes.Buffer
-	blockCtx.MultiStore().SetTracer(&trace)
+	blockCtx = storetrace.Start(blockCtx, &trace)
 	require.NoError(t, fixture.module.EndBlock(blockCtx))
-	blockCtx.MultiStore().SetTracer(nil)
+	blockCtx = storetrace.Stop(blockCtx)
 
 	m := fixture.keeper.Participants
 	for _, p := range active.Participants {
@@ -138,9 +139,9 @@ func TestEndBlockValidationStartReadsStageInputsOnce(t *testing.T) {
 	commitPrefix := fixture.keeper.PoCV2StoreCommits.GetPrefix()
 	traced := func(run func()) (apReads, commitIters int) {
 		var trace bytes.Buffer
-		blockCtx.MultiStore().SetTracer(&trace)
+		blockCtx = storetrace.Start(blockCtx, &trace)
 		run()
-		blockCtx.MultiStore().SetTracer(nil)
+		blockCtx = storetrace.Stop(blockCtx)
 		apKey := base64.StdEncoding.EncodeToString(types.ActiveParticipantsFullKey(fixture.currentEpoch.Index))
 		for _, line := range strings.Split(trace.String(), "\n") {
 			if strings.Contains(line, `"operation":"read"`) && strings.Contains(line, `"key":"`+apKey+`"`) {

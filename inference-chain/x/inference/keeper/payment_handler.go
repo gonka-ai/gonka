@@ -6,6 +6,8 @@ import (
 
 	sdkerrors "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrtypes "github.com/cosmos/cosmos-sdk/types/errors"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/productscience/inference/x/inference/types"
 	streamvestingtypes "github.com/productscience/inference/x/streamvesting/types"
 )
@@ -131,13 +133,15 @@ func (k *Keeper) BurnModuleCoins(ctx context.Context, burnCoins int64, memo stri
 	if err != nil {
 		return err
 	}
-	err = k.BankKeeper.BurnCoins(ctx, types.ModuleName, coins, memo)
-	if err == nil {
-		if err := k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: uint64(burnCoins)}); err != nil {
-			k.LogError("Failed to update tokenomics data after burn", types.Payments, "error", err)
-		}
+	// The SDK panics if the module is missing or has no burner permission.
+	account := k.AccountKeeper.GetModuleAccount(ctx, types.ModuleName)
+	if account == nil || !account.HasPermission(authtypes.Burner) {
+		return sdkerrors.Wrap(sdkerrtypes.ErrUnauthorized, "inference module cannot burn coins")
 	}
-	return err
+	if err := k.BankKeeper.BurnCoins(ctx, types.ModuleName, coins, memo); err != nil {
+		return err
+	}
+	return k.AddTokenomicsData(ctx, &types.TokenomicsData{TotalBurned: uint64(burnCoins)})
 }
 
 func (k *Keeper) IssueRefund(ctx context.Context, refundAmount int64, address string, memo string) error {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -35,7 +36,7 @@ func TestBeginBlockDoesNotReadEpochGroupData(t *testing.T) {
 			}
 		}
 		var trace bytes.Buffer
-		ctx.MultiStore().SetTracer(&trace)
+		ctx = storetrace.Start(ctx, &trace)
 		require.NoError(t, NewAppModule(nil, k, nil, nil, nil, nil).BeginBlock(ctx))
 		return bytes.Count(trace.Bytes(), []byte("\n"))
 	}

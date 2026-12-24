@@ -23,13 +23,7 @@ type ArtifactStore interface {
 	// Returns nil if snapshotCount is 0, error if snapshotCount exceeds current count.
 	GetRootAt(snapshotCount uint32) ([]byte, error)
 
-	// GetFlushedRoot returns the root and count of ONLY persisted artifacts.
-	// Safe to report externally - survives process crashes.
-	GetFlushedRoot() (count uint32, root []byte)
-
-	// FlushedDepth is the SMST depth that produced the flushed root.
-	// 0 if nothing has been flushed.
-	FlushedDepth() uint32
+	GetFlushedSnapshot() (count uint32, root []byte, depth uint32, err error)
 
 	// GetNodeDistributionAt returns node distribution at a specific count.
 	// Returns exact=true if found in history, exact=false if simulated.

@@ -58,49 +58,49 @@ func (x *_DevshardEscrow_4_list) IsValid() bool {
 	return x.list != nil
 }
 
-var _ protoreflect.List = (*_DevshardEscrow_20_list)(nil)
+var _ protoreflect.List = (*_DevshardEscrow_40_list)(nil)
 
-type _DevshardEscrow_20_list struct {
+type _DevshardEscrow_40_list struct {
 	list *[][]byte
 }
 
-func (x *_DevshardEscrow_20_list) Len() int {
+func (x *_DevshardEscrow_40_list) Len() int {
 	if x.list == nil {
 		return 0
 	}
 	return len(*x.list)
 }
 
-func (x *_DevshardEscrow_20_list) Get(i int) protoreflect.Value {
+func (x *_DevshardEscrow_40_list) Get(i int) protoreflect.Value {
 	return protoreflect.ValueOfBytes((*x.list)[i])
 }
 
-func (x *_DevshardEscrow_20_list) Set(i int, value protoreflect.Value) {
+func (x *_DevshardEscrow_40_list) Set(i int, value protoreflect.Value) {
 	valueUnwrapped := value.Bytes()
 	concreteValue := valueUnwrapped
 	(*x.list)[i] = concreteValue
 }
 
-func (x *_DevshardEscrow_20_list) Append(value protoreflect.Value) {
+func (x *_DevshardEscrow_40_list) Append(value protoreflect.Value) {
 	valueUnwrapped := value.Bytes()
 	concreteValue := valueUnwrapped
 	*x.list = append(*x.list, concreteValue)
 }
 
-func (x *_DevshardEscrow_20_list) AppendMutable() protoreflect.Value {
+func (x *_DevshardEscrow_40_list) AppendMutable() protoreflect.Value {
 	panic(fmt.Errorf("AppendMutable can not be called on message DevshardEscrow at list field SlotHosts as it is not of Message kind"))
 }
 
-func (x *_DevshardEscrow_20_list) Truncate(n int) {
+func (x *_DevshardEscrow_40_list) Truncate(n int) {
 	*x.list = (*x.list)[:n]
 }
 
-func (x *_DevshardEscrow_20_list) NewElement() protoreflect.Value {
+func (x *_DevshardEscrow_40_list) NewElement() protoreflect.Value {
 	var v []byte
 	return protoreflect.ValueOfBytes(v)
 }
 
-func (x *_DevshardEscrow_20_list) IsValid() bool {
+func (x *_DevshardEscrow_40_list) IsValid() bool {
 	return x.list != nil
 }
 
@@ -124,6 +124,11 @@ var (
 	fd_DevshardEscrow_vote_threshold_factor        protoreflect.FieldDescriptor
 	fd_DevshardEscrow_refusal_timeout              protoreflect.FieldDescriptor
 	fd_DevshardEscrow_execution_timeout            protoreflect.FieldDescriptor
+	fd_DevshardEscrow_heightsync_timeout_clock     protoreflect.FieldDescriptor
+	fd_DevshardEscrow_mainnet_anchor_height        protoreflect.FieldDescriptor
+	fd_DevshardEscrow_mainnet_anchor_hash          protoreflect.FieldDescriptor
+	fd_DevshardEscrow_chat_frame_join              protoreflect.FieldDescriptor
+	fd_DevshardEscrow_chat_frame_sign_every        protoreflect.FieldDescriptor
 	fd_DevshardEscrow_slot_hosts                   protoreflect.FieldDescriptor
 	fd_DevshardEscrow_slot_index                   protoreflect.FieldDescriptor
 	fd_DevshardEscrow_creator_addr                 protoreflect.FieldDescriptor
@@ -151,6 +156,11 @@ func init() {
 	fd_DevshardEscrow_vote_threshold_factor = md_DevshardEscrow.Fields().ByName("vote_threshold_factor")
 	fd_DevshardEscrow_refusal_timeout = md_DevshardEscrow.Fields().ByName("refusal_timeout")
 	fd_DevshardEscrow_execution_timeout = md_DevshardEscrow.Fields().ByName("execution_timeout")
+	fd_DevshardEscrow_heightsync_timeout_clock = md_DevshardEscrow.Fields().ByName("heightsync_timeout_clock")
+	fd_DevshardEscrow_mainnet_anchor_height = md_DevshardEscrow.Fields().ByName("mainnet_anchor_height")
+	fd_DevshardEscrow_mainnet_anchor_hash = md_DevshardEscrow.Fields().ByName("mainnet_anchor_hash")
+	fd_DevshardEscrow_chat_frame_join = md_DevshardEscrow.Fields().ByName("chat_frame_join")
+	fd_DevshardEscrow_chat_frame_sign_every = md_DevshardEscrow.Fields().ByName("chat_frame_sign_every")
 	fd_DevshardEscrow_slot_hosts = md_DevshardEscrow.Fields().ByName("slot_hosts")
 	fd_DevshardEscrow_slot_index = md_DevshardEscrow.Fields().ByName("slot_index")
 	fd_DevshardEscrow_creator_addr = md_DevshardEscrow.Fields().ByName("creator_addr")
@@ -330,8 +340,38 @@ func (x *fastReflection_DevshardEscrow) Range(f func(protoreflect.FieldDescripto
 			return
 		}
 	}
+	if x.HeightsyncTimeoutClock != false {
+		value := protoreflect.ValueOfBool(x.HeightsyncTimeoutClock)
+		if !f(fd_DevshardEscrow_heightsync_timeout_clock, value) {
+			return
+		}
+	}
+	if x.MainnetAnchorHeight != int64(0) {
+		value := protoreflect.ValueOfInt64(x.MainnetAnchorHeight)
+		if !f(fd_DevshardEscrow_mainnet_anchor_height, value) {
+			return
+		}
+	}
+	if len(x.MainnetAnchorHash) != 0 {
+		value := protoreflect.ValueOfBytes(x.MainnetAnchorHash)
+		if !f(fd_DevshardEscrow_mainnet_anchor_hash, value) {
+			return
+		}
+	}
+	if x.ChatFrameJoin != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.ChatFrameJoin)
+		if !f(fd_DevshardEscrow_chat_frame_join, value) {
+			return
+		}
+	}
+	if x.ChatFrameSignEvery != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.ChatFrameSignEvery)
+		if !f(fd_DevshardEscrow_chat_frame_sign_every, value) {
+			return
+		}
+	}
 	if len(x.SlotHosts) != 0 {
-		value := protoreflect.ValueOfList(&_DevshardEscrow_20_list{list: &x.SlotHosts})
+		value := protoreflect.ValueOfList(&_DevshardEscrow_40_list{list: &x.SlotHosts})
 		if !f(fd_DevshardEscrow_slot_hosts, value) {
 			return
 		}
@@ -405,6 +445,16 @@ func (x *fastReflection_DevshardEscrow) Has(fd protoreflect.FieldDescriptor) boo
 		return x.RefusalTimeout != int64(0)
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		return x.ExecutionTimeout != int64(0)
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		return x.HeightsyncTimeoutClock != false
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		return x.MainnetAnchorHeight != int64(0)
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		return len(x.MainnetAnchorHash) != 0
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		return x.ChatFrameJoin != uint32(0)
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		return x.ChatFrameSignEvery != uint32(0)
 	case "inference.inference.DevshardEscrow.slot_hosts":
 		return len(x.SlotHosts) != 0
 	case "inference.inference.DevshardEscrow.slot_index":
@@ -465,6 +515,16 @@ func (x *fastReflection_DevshardEscrow) Clear(fd protoreflect.FieldDescriptor) {
 		x.RefusalTimeout = int64(0)
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		x.ExecutionTimeout = int64(0)
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		x.HeightsyncTimeoutClock = false
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		x.MainnetAnchorHeight = int64(0)
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		x.MainnetAnchorHash = nil
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		x.ChatFrameJoin = uint32(0)
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		x.ChatFrameSignEvery = uint32(0)
 	case "inference.inference.DevshardEscrow.slot_hosts":
 		x.SlotHosts = nil
 	case "inference.inference.DevshardEscrow.slot_index":
@@ -546,11 +606,26 @@ func (x *fastReflection_DevshardEscrow) Get(descriptor protoreflect.FieldDescrip
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		value := x.ExecutionTimeout
 		return protoreflect.ValueOfInt64(value)
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		value := x.HeightsyncTimeoutClock
+		return protoreflect.ValueOfBool(value)
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		value := x.MainnetAnchorHeight
+		return protoreflect.ValueOfInt64(value)
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		value := x.MainnetAnchorHash
+		return protoreflect.ValueOfBytes(value)
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		value := x.ChatFrameJoin
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		value := x.ChatFrameSignEvery
+		return protoreflect.ValueOfUint32(value)
 	case "inference.inference.DevshardEscrow.slot_hosts":
 		if len(x.SlotHosts) == 0 {
-			return protoreflect.ValueOfList(&_DevshardEscrow_20_list{})
+			return protoreflect.ValueOfList(&_DevshardEscrow_40_list{})
 		}
-		listValue := &_DevshardEscrow_20_list{list: &x.SlotHosts}
+		listValue := &_DevshardEscrow_40_list{list: &x.SlotHosts}
 		return protoreflect.ValueOfList(listValue)
 	case "inference.inference.DevshardEscrow.slot_index":
 		value := x.SlotIndex
@@ -619,9 +694,19 @@ func (x *fastReflection_DevshardEscrow) Set(fd protoreflect.FieldDescriptor, val
 		x.RefusalTimeout = value.Int()
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		x.ExecutionTimeout = value.Int()
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		x.HeightsyncTimeoutClock = value.Bool()
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		x.MainnetAnchorHeight = value.Int()
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		x.MainnetAnchorHash = value.Bytes()
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		x.ChatFrameJoin = uint32(value.Uint())
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		x.ChatFrameSignEvery = uint32(value.Uint())
 	case "inference.inference.DevshardEscrow.slot_hosts":
 		lv := value.List()
-		clv := lv.(*_DevshardEscrow_20_list)
+		clv := lv.(*_DevshardEscrow_40_list)
 		x.SlotHosts = *clv.list
 	case "inference.inference.DevshardEscrow.slot_index":
 		x.SlotIndex = value.Bytes()
@@ -659,7 +744,7 @@ func (x *fastReflection_DevshardEscrow) Mutable(fd protoreflect.FieldDescriptor)
 		if x.SlotHosts == nil {
 			x.SlotHosts = [][]byte{}
 		}
-		value := &_DevshardEscrow_20_list{list: &x.SlotHosts}
+		value := &_DevshardEscrow_40_list{list: &x.SlotHosts}
 		return protoreflect.ValueOfList(value)
 	case "inference.inference.DevshardEscrow.id":
 		panic(fmt.Errorf("field id of message inference.inference.DevshardEscrow is not mutable"))
@@ -695,6 +780,16 @@ func (x *fastReflection_DevshardEscrow) Mutable(fd protoreflect.FieldDescriptor)
 		panic(fmt.Errorf("field refusal_timeout of message inference.inference.DevshardEscrow is not mutable"))
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		panic(fmt.Errorf("field execution_timeout of message inference.inference.DevshardEscrow is not mutable"))
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		panic(fmt.Errorf("field heightsync_timeout_clock of message inference.inference.DevshardEscrow is not mutable"))
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		panic(fmt.Errorf("field mainnet_anchor_height of message inference.inference.DevshardEscrow is not mutable"))
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		panic(fmt.Errorf("field mainnet_anchor_hash of message inference.inference.DevshardEscrow is not mutable"))
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		panic(fmt.Errorf("field chat_frame_join of message inference.inference.DevshardEscrow is not mutable"))
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		panic(fmt.Errorf("field chat_frame_sign_every of message inference.inference.DevshardEscrow is not mutable"))
 	case "inference.inference.DevshardEscrow.slot_index":
 		panic(fmt.Errorf("field slot_index of message inference.inference.DevshardEscrow is not mutable"))
 	case "inference.inference.DevshardEscrow.creator_addr":
@@ -751,9 +846,19 @@ func (x *fastReflection_DevshardEscrow) NewField(fd protoreflect.FieldDescriptor
 		return protoreflect.ValueOfInt64(int64(0))
 	case "inference.inference.DevshardEscrow.execution_timeout":
 		return protoreflect.ValueOfInt64(int64(0))
+	case "inference.inference.DevshardEscrow.heightsync_timeout_clock":
+		return protoreflect.ValueOfBool(false)
+	case "inference.inference.DevshardEscrow.mainnet_anchor_height":
+		return protoreflect.ValueOfInt64(int64(0))
+	case "inference.inference.DevshardEscrow.mainnet_anchor_hash":
+		return protoreflect.ValueOfBytes(nil)
+	case "inference.inference.DevshardEscrow.chat_frame_join":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardEscrow.chat_frame_sign_every":
+		return protoreflect.ValueOfUint32(uint32(0))
 	case "inference.inference.DevshardEscrow.slot_hosts":
 		list := [][]byte{}
-		return protoreflect.ValueOfList(&_DevshardEscrow_20_list{list: &list})
+		return protoreflect.ValueOfList(&_DevshardEscrow_40_list{list: &list})
 	case "inference.inference.DevshardEscrow.slot_index":
 		return protoreflect.ValueOfBytes(nil)
 	case "inference.inference.DevshardEscrow.creator_addr":
@@ -889,6 +994,22 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 		if x.ExecutionTimeout != 0 {
 			n += 2 + runtime.Sov(uint64(x.ExecutionTimeout))
 		}
+		if x.HeightsyncTimeoutClock {
+			n += 3
+		}
+		if x.MainnetAnchorHeight != 0 {
+			n += 2 + runtime.Sov(uint64(x.MainnetAnchorHeight))
+		}
+		l = len(x.MainnetAnchorHash)
+		if l > 0 {
+			n += 2 + l + runtime.Sov(uint64(l))
+		}
+		if x.ChatFrameJoin != 0 {
+			n += 2 + runtime.Sov(uint64(x.ChatFrameJoin))
+		}
+		if x.ChatFrameSignEvery != 0 {
+			n += 2 + runtime.Sov(uint64(x.ChatFrameSignEvery))
+		}
 		if len(x.SlotHosts) > 0 {
 			for _, b := range x.SlotHosts {
 				l = len(b)
@@ -941,27 +1062,27 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 			copy(dAtA[i:], x.AppHashRaw)
 			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.AppHashRaw)))
 			i--
-			dAtA[i] = 0x1
+			dAtA[i] = 0x2
 			i--
-			dAtA[i] = 0xba
+			dAtA[i] = 0xda
 		}
 		if len(x.CreatorAddr) > 0 {
 			i -= len(x.CreatorAddr)
 			copy(dAtA[i:], x.CreatorAddr)
 			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.CreatorAddr)))
 			i--
-			dAtA[i] = 0x1
+			dAtA[i] = 0x2
 			i--
-			dAtA[i] = 0xb2
+			dAtA[i] = 0xd2
 		}
 		if len(x.SlotIndex) > 0 {
 			i -= len(x.SlotIndex)
 			copy(dAtA[i:], x.SlotIndex)
 			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.SlotIndex)))
 			i--
-			dAtA[i] = 0x1
+			dAtA[i] = 0x2
 			i--
-			dAtA[i] = 0xaa
+			dAtA[i] = 0xca
 		}
 		if len(x.SlotHosts) > 0 {
 			for iNdEx := len(x.SlotHosts) - 1; iNdEx >= 0; iNdEx-- {
@@ -969,10 +1090,52 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 				copy(dAtA[i:], x.SlotHosts[iNdEx])
 				i = runtime.EncodeVarint(dAtA, i, uint64(len(x.SlotHosts[iNdEx])))
 				i--
-				dAtA[i] = 0x1
+				dAtA[i] = 0x2
 				i--
-				dAtA[i] = 0xa2
+				dAtA[i] = 0xc2
 			}
+		}
+		if x.ChatFrameSignEvery != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.ChatFrameSignEvery))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xb8
+		}
+		if x.ChatFrameJoin != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.ChatFrameJoin))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xb0
+		}
+		if len(x.MainnetAnchorHash) > 0 {
+			i -= len(x.MainnetAnchorHash)
+			copy(dAtA[i:], x.MainnetAnchorHash)
+			i = runtime.EncodeVarint(dAtA, i, uint64(len(x.MainnetAnchorHash)))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xaa
+		}
+		if x.MainnetAnchorHeight != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.MainnetAnchorHeight))
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0xa0
+		}
+		if x.HeightsyncTimeoutClock {
+			i--
+			if x.HeightsyncTimeoutClock {
+				dAtA[i] = 1
+			} else {
+				dAtA[i] = 0
+			}
+			i--
+			dAtA[i] = 0x1
+			i--
+			dAtA[i] = 0x98
 		}
 		if x.ExecutionTimeout != 0 {
 			i = runtime.EncodeVarint(dAtA, i, uint64(x.ExecutionTimeout))
@@ -1529,7 +1692,118 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 						break
 					}
 				}
+			case 19:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field HeightsyncTimeoutClock", wireType)
+				}
+				var v int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					v |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				x.HeightsyncTimeoutClock = bool(v != 0)
 			case 20:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field MainnetAnchorHeight", wireType)
+				}
+				x.MainnetAnchorHeight = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.MainnetAnchorHeight |= int64(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 21:
+				if wireType != 2 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field MainnetAnchorHash", wireType)
+				}
+				var byteLen int
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					byteLen |= int(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+				if byteLen < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				postIndex := iNdEx + byteLen
+				if postIndex < 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrInvalidLength
+				}
+				if postIndex > l {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+				}
+				x.MainnetAnchorHash = append(x.MainnetAnchorHash[:0], dAtA[iNdEx:postIndex]...)
+				if x.MainnetAnchorHash == nil {
+					x.MainnetAnchorHash = []byte{}
+				}
+				iNdEx = postIndex
+			case 22:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field ChatFrameJoin", wireType)
+				}
+				x.ChatFrameJoin = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.ChatFrameJoin |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 23:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field ChatFrameSignEvery", wireType)
+				}
+				x.ChatFrameSignEvery = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.ChatFrameSignEvery |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 40:
 				if wireType != 2 {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field SlotHosts", wireType)
 				}
@@ -1561,7 +1835,7 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 				x.SlotHosts = append(x.SlotHosts, make([]byte, postIndex-iNdEx))
 				copy(x.SlotHosts[len(x.SlotHosts)-1], dAtA[iNdEx:postIndex])
 				iNdEx = postIndex
-			case 21:
+			case 41:
 				if wireType != 2 {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field SlotIndex", wireType)
 				}
@@ -1595,7 +1869,7 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 					x.SlotIndex = []byte{}
 				}
 				iNdEx = postIndex
-			case 22:
+			case 42:
 				if wireType != 2 {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field CreatorAddr", wireType)
 				}
@@ -1629,7 +1903,7 @@ func (x *fastReflection_DevshardEscrow) ProtoMethods() *protoiface.Methods {
 					x.CreatorAddr = []byte{}
 				}
 				iNdEx = postIndex
-			case 23:
+			case 43:
 				if wireType != 2 {
 					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field AppHashRaw", wireType)
 				}
@@ -1708,6 +1982,8 @@ var (
 	fd_DevshardHostEpochStats_required_validations  protoreflect.FieldDescriptor
 	fd_DevshardHostEpochStats_completed_validations protoreflect.FieldDescriptor
 	fd_DevshardHostEpochStats_escrow_count          protoreflect.FieldDescriptor
+	fd_DevshardHostEpochStats_validated             protoreflect.FieldDescriptor
+	fd_DevshardHostEpochStats_finished              protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -1721,6 +1997,8 @@ func init() {
 	fd_DevshardHostEpochStats_required_validations = md_DevshardHostEpochStats.Fields().ByName("required_validations")
 	fd_DevshardHostEpochStats_completed_validations = md_DevshardHostEpochStats.Fields().ByName("completed_validations")
 	fd_DevshardHostEpochStats_escrow_count = md_DevshardHostEpochStats.Fields().ByName("escrow_count")
+	fd_DevshardHostEpochStats_validated = md_DevshardHostEpochStats.Fields().ByName("validated")
+	fd_DevshardHostEpochStats_finished = md_DevshardHostEpochStats.Fields().ByName("finished")
 }
 
 var _ protoreflect.Message = (*fastReflection_DevshardHostEpochStats)(nil)
@@ -1836,6 +2114,18 @@ func (x *fastReflection_DevshardHostEpochStats) Range(f func(protoreflect.FieldD
 			return
 		}
 	}
+	if x.Validated != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Validated)
+		if !f(fd_DevshardHostEpochStats_validated, value) {
+			return
+		}
+	}
+	if x.Finished != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Finished)
+		if !f(fd_DevshardHostEpochStats_finished, value) {
+			return
+		}
+	}
 }
 
 // Has reports whether a field is populated.
@@ -1867,6 +2157,10 @@ func (x *fastReflection_DevshardHostEpochStats) Has(fd protoreflect.FieldDescrip
 		return x.CompletedValidations != uint32(0)
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
 		return x.EscrowCount != uint32(0)
+	case "inference.inference.DevshardHostEpochStats.validated":
+		return x.Validated != uint32(0)
+	case "inference.inference.DevshardHostEpochStats.finished":
+		return x.Finished != uint32(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardHostEpochStats"))
@@ -1899,6 +2193,10 @@ func (x *fastReflection_DevshardHostEpochStats) Clear(fd protoreflect.FieldDescr
 		x.CompletedValidations = uint32(0)
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
 		x.EscrowCount = uint32(0)
+	case "inference.inference.DevshardHostEpochStats.validated":
+		x.Validated = uint32(0)
+	case "inference.inference.DevshardHostEpochStats.finished":
+		x.Finished = uint32(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardHostEpochStats"))
@@ -1939,6 +2237,12 @@ func (x *fastReflection_DevshardHostEpochStats) Get(descriptor protoreflect.Fiel
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
 		value := x.EscrowCount
 		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardHostEpochStats.validated":
+		value := x.Validated
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardHostEpochStats.finished":
+		value := x.Finished
+		return protoreflect.ValueOfUint32(value)
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardHostEpochStats"))
@@ -1975,6 +2279,10 @@ func (x *fastReflection_DevshardHostEpochStats) Set(fd protoreflect.FieldDescrip
 		x.CompletedValidations = uint32(value.Uint())
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
 		x.EscrowCount = uint32(value.Uint())
+	case "inference.inference.DevshardHostEpochStats.validated":
+		x.Validated = uint32(value.Uint())
+	case "inference.inference.DevshardHostEpochStats.finished":
+		x.Finished = uint32(value.Uint())
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardHostEpochStats"))
@@ -2011,6 +2319,10 @@ func (x *fastReflection_DevshardHostEpochStats) Mutable(fd protoreflect.FieldDes
 		panic(fmt.Errorf("field completed_validations of message inference.inference.DevshardHostEpochStats is not mutable"))
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
 		panic(fmt.Errorf("field escrow_count of message inference.inference.DevshardHostEpochStats is not mutable"))
+	case "inference.inference.DevshardHostEpochStats.validated":
+		panic(fmt.Errorf("field validated of message inference.inference.DevshardHostEpochStats is not mutable"))
+	case "inference.inference.DevshardHostEpochStats.finished":
+		panic(fmt.Errorf("field finished of message inference.inference.DevshardHostEpochStats is not mutable"))
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardHostEpochStats"))
@@ -2039,6 +2351,10 @@ func (x *fastReflection_DevshardHostEpochStats) NewField(fd protoreflect.FieldDe
 	case "inference.inference.DevshardHostEpochStats.completed_validations":
 		return protoreflect.ValueOfUint32(uint32(0))
 	case "inference.inference.DevshardHostEpochStats.escrow_count":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardHostEpochStats.validated":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardHostEpochStats.finished":
 		return protoreflect.ValueOfUint32(uint32(0))
 	default:
 		if fd.IsExtension() {
@@ -2134,6 +2450,12 @@ func (x *fastReflection_DevshardHostEpochStats) ProtoMethods() *protoiface.Metho
 		if x.EscrowCount != 0 {
 			n += 1 + runtime.Sov(uint64(x.EscrowCount))
 		}
+		if x.Validated != 0 {
+			n += 1 + runtime.Sov(uint64(x.Validated))
+		}
+		if x.Finished != 0 {
+			n += 1 + runtime.Sov(uint64(x.Finished))
+		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
 		}
@@ -2162,6 +2484,16 @@ func (x *fastReflection_DevshardHostEpochStats) ProtoMethods() *protoiface.Metho
 		if x.unknownFields != nil {
 			i -= len(x.unknownFields)
 			copy(dAtA[i:], x.unknownFields)
+		}
+		if x.Finished != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Finished))
+			i--
+			dAtA[i] = 0x50
+		}
+		if x.Validated != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Validated))
+			i--
+			dAtA[i] = 0x48
 		}
 		if x.EscrowCount != 0 {
 			i = runtime.EncodeVarint(dAtA, i, uint64(x.EscrowCount))
@@ -2419,6 +2751,44 @@ func (x *fastReflection_DevshardHostEpochStats) ProtoMethods() *protoiface.Metho
 						break
 					}
 				}
+			case 9:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Validated", wireType)
+				}
+				x.Validated = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Validated |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 10:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Finished", wireType)
+				}
+				x.Finished = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Finished |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
 			default:
 				iNdEx = preIndex
 				skippy, err := runtime.Skip(dAtA[iNdEx:])
@@ -2462,6 +2832,11 @@ var (
 	fd_DevshardSettlementHostStats_cost                  protoreflect.FieldDescriptor
 	fd_DevshardSettlementHostStats_required_validations  protoreflect.FieldDescriptor
 	fd_DevshardSettlementHostStats_completed_validations protoreflect.FieldDescriptor
+	fd_DevshardSettlementHostStats_validated             protoreflect.FieldDescriptor
+	fd_DevshardSettlementHostStats_finished              protoreflect.FieldDescriptor
+	fd_DevshardSettlementHostStats_cancelled             protoreflect.FieldDescriptor
+	fd_DevshardSettlementHostStats_failed                protoreflect.FieldDescriptor
+	fd_DevshardSettlementHostStats_assigned              protoreflect.FieldDescriptor
 )
 
 func init() {
@@ -2473,6 +2848,11 @@ func init() {
 	fd_DevshardSettlementHostStats_cost = md_DevshardSettlementHostStats.Fields().ByName("cost")
 	fd_DevshardSettlementHostStats_required_validations = md_DevshardSettlementHostStats.Fields().ByName("required_validations")
 	fd_DevshardSettlementHostStats_completed_validations = md_DevshardSettlementHostStats.Fields().ByName("completed_validations")
+	fd_DevshardSettlementHostStats_validated = md_DevshardSettlementHostStats.Fields().ByName("validated")
+	fd_DevshardSettlementHostStats_finished = md_DevshardSettlementHostStats.Fields().ByName("finished")
+	fd_DevshardSettlementHostStats_cancelled = md_DevshardSettlementHostStats.Fields().ByName("cancelled")
+	fd_DevshardSettlementHostStats_failed = md_DevshardSettlementHostStats.Fields().ByName("failed")
+	fd_DevshardSettlementHostStats_assigned = md_DevshardSettlementHostStats.Fields().ByName("assigned")
 }
 
 var _ protoreflect.Message = (*fastReflection_DevshardSettlementHostStats)(nil)
@@ -2576,6 +2956,36 @@ func (x *fastReflection_DevshardSettlementHostStats) Range(f func(protoreflect.F
 			return
 		}
 	}
+	if x.Validated != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Validated)
+		if !f(fd_DevshardSettlementHostStats_validated, value) {
+			return
+		}
+	}
+	if x.Finished != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Finished)
+		if !f(fd_DevshardSettlementHostStats_finished, value) {
+			return
+		}
+	}
+	if x.Cancelled != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Cancelled)
+		if !f(fd_DevshardSettlementHostStats_cancelled, value) {
+			return
+		}
+	}
+	if x.Failed != uint32(0) {
+		value := protoreflect.ValueOfUint32(x.Failed)
+		if !f(fd_DevshardSettlementHostStats_failed, value) {
+			return
+		}
+	}
+	if x.Assigned != uint64(0) {
+		value := protoreflect.ValueOfUint64(x.Assigned)
+		if !f(fd_DevshardSettlementHostStats_assigned, value) {
+			return
+		}
+	}
 }
 
 // Has reports whether a field is populated.
@@ -2603,6 +3013,16 @@ func (x *fastReflection_DevshardSettlementHostStats) Has(fd protoreflect.FieldDe
 		return x.RequiredValidations != uint32(0)
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		return x.CompletedValidations != uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		return x.Validated != uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		return x.Finished != uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		return x.Cancelled != uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		return x.Failed != uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		return x.Assigned != uint64(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2631,6 +3051,16 @@ func (x *fastReflection_DevshardSettlementHostStats) Clear(fd protoreflect.Field
 		x.RequiredValidations = uint32(0)
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		x.CompletedValidations = uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		x.Validated = uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		x.Finished = uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		x.Cancelled = uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		x.Failed = uint32(0)
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		x.Assigned = uint64(0)
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2665,6 +3095,21 @@ func (x *fastReflection_DevshardSettlementHostStats) Get(descriptor protoreflect
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		value := x.CompletedValidations
 		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		value := x.Validated
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		value := x.Finished
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		value := x.Cancelled
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		value := x.Failed
+		return protoreflect.ValueOfUint32(value)
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		value := x.Assigned
+		return protoreflect.ValueOfUint64(value)
 	default:
 		if descriptor.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2697,6 +3142,16 @@ func (x *fastReflection_DevshardSettlementHostStats) Set(fd protoreflect.FieldDe
 		x.RequiredValidations = uint32(value.Uint())
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		x.CompletedValidations = uint32(value.Uint())
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		x.Validated = uint32(value.Uint())
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		x.Finished = uint32(value.Uint())
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		x.Cancelled = uint32(value.Uint())
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		x.Failed = uint32(value.Uint())
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		x.Assigned = value.Uint()
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2729,6 +3184,16 @@ func (x *fastReflection_DevshardSettlementHostStats) Mutable(fd protoreflect.Fie
 		panic(fmt.Errorf("field required_validations of message inference.inference.DevshardSettlementHostStats is not mutable"))
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		panic(fmt.Errorf("field completed_validations of message inference.inference.DevshardSettlementHostStats is not mutable"))
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		panic(fmt.Errorf("field validated of message inference.inference.DevshardSettlementHostStats is not mutable"))
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		panic(fmt.Errorf("field finished of message inference.inference.DevshardSettlementHostStats is not mutable"))
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		panic(fmt.Errorf("field cancelled of message inference.inference.DevshardSettlementHostStats is not mutable"))
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		panic(fmt.Errorf("field failed of message inference.inference.DevshardSettlementHostStats is not mutable"))
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		panic(fmt.Errorf("field assigned of message inference.inference.DevshardSettlementHostStats is not mutable"))
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2754,6 +3219,16 @@ func (x *fastReflection_DevshardSettlementHostStats) NewField(fd protoreflect.Fi
 		return protoreflect.ValueOfUint32(uint32(0))
 	case "inference.inference.DevshardSettlementHostStats.completed_validations":
 		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardSettlementHostStats.validated":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardSettlementHostStats.finished":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardSettlementHostStats.cancelled":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardSettlementHostStats.failed":
+		return protoreflect.ValueOfUint32(uint32(0))
+	case "inference.inference.DevshardSettlementHostStats.assigned":
+		return protoreflect.ValueOfUint64(uint64(0))
 	default:
 		if fd.IsExtension() {
 			panic(fmt.Errorf("proto3 declared messages do not support extensions: inference.inference.DevshardSettlementHostStats"))
@@ -2841,6 +3316,21 @@ func (x *fastReflection_DevshardSettlementHostStats) ProtoMethods() *protoiface.
 		if x.CompletedValidations != 0 {
 			n += 1 + runtime.Sov(uint64(x.CompletedValidations))
 		}
+		if x.Validated != 0 {
+			n += 1 + runtime.Sov(uint64(x.Validated))
+		}
+		if x.Finished != 0 {
+			n += 1 + runtime.Sov(uint64(x.Finished))
+		}
+		if x.Cancelled != 0 {
+			n += 1 + runtime.Sov(uint64(x.Cancelled))
+		}
+		if x.Failed != 0 {
+			n += 1 + runtime.Sov(uint64(x.Failed))
+		}
+		if x.Assigned != 0 {
+			n += 1 + runtime.Sov(uint64(x.Assigned))
+		}
 		if x.unknownFields != nil {
 			n += len(x.unknownFields)
 		}
@@ -2869,6 +3359,31 @@ func (x *fastReflection_DevshardSettlementHostStats) ProtoMethods() *protoiface.
 		if x.unknownFields != nil {
 			i -= len(x.unknownFields)
 			copy(dAtA[i:], x.unknownFields)
+		}
+		if x.Assigned != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Assigned))
+			i--
+			dAtA[i] = 0x58
+		}
+		if x.Failed != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Failed))
+			i--
+			dAtA[i] = 0x50
+		}
+		if x.Cancelled != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Cancelled))
+			i--
+			dAtA[i] = 0x48
+		}
+		if x.Finished != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Finished))
+			i--
+			dAtA[i] = 0x40
+		}
+		if x.Validated != 0 {
+			i = runtime.EncodeVarint(dAtA, i, uint64(x.Validated))
+			i--
+			dAtA[i] = 0x38
 		}
 		if x.CompletedValidations != 0 {
 			i = runtime.EncodeVarint(dAtA, i, uint64(x.CompletedValidations))
@@ -3059,6 +3574,101 @@ func (x *fastReflection_DevshardSettlementHostStats) ProtoMethods() *protoiface.
 					b := dAtA[iNdEx]
 					iNdEx++
 					x.CompletedValidations |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 7:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Validated", wireType)
+				}
+				x.Validated = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Validated |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 8:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Finished", wireType)
+				}
+				x.Finished = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Finished |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 9:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Cancelled", wireType)
+				}
+				x.Cancelled = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Cancelled |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 10:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Failed", wireType)
+				}
+				x.Failed = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Failed |= uint32(b&0x7F) << shift
+					if b < 0x80 {
+						break
+					}
+				}
+			case 11:
+				if wireType != 0 {
+					return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, fmt.Errorf("proto: wrong wireType = %d for field Assigned", wireType)
+				}
+				x.Assigned = 0
+				for shift := uint(0); ; shift += 7 {
+					if shift >= 64 {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, runtime.ErrIntOverflow
+					}
+					if iNdEx >= l {
+						return protoiface.UnmarshalOutput{NoUnkeyedLiterals: input.NoUnkeyedLiterals, Flags: input.Flags}, io.ErrUnexpectedEOF
+					}
+					b := dAtA[iNdEx]
+					iNdEx++
+					x.Assigned |= uint64(b&0x7F) << shift
 					if b < 0x80 {
 						break
 					}
@@ -3604,13 +4214,24 @@ type DevshardEscrow struct {
 	VoteThresholdFactor       uint32   `protobuf:"varint,16,opt,name=vote_threshold_factor,json=voteThresholdFactor,proto3" json:"vote_threshold_factor,omitempty"`
 	RefusalTimeout            int64    `protobuf:"varint,17,opt,name=refusal_timeout,json=refusalTimeout,proto3" json:"refusal_timeout,omitempty"`
 	ExecutionTimeout          int64    `protobuf:"varint,18,opt,name=execution_timeout,json=executionTimeout,proto3" json:"execution_timeout,omitempty"`
+	// Snapshot of DevshardEscrowParams.heightsync_timeout_clock at create.
+	// False (default) = legacy wall started_at / confirmed_at timeouts.
+	HeightsyncTimeoutClock bool `protobuf:"varint,19,opt,name=heightsync_timeout_clock,json=heightsyncTimeoutClock,proto3" json:"heightsync_timeout_clock,omitempty"`
+	// Height and hash of the consensus block that created this escrow.
+	MainnetAnchorHeight int64  `protobuf:"varint,20,opt,name=mainnet_anchor_height,json=mainnetAnchorHeight,proto3" json:"mainnet_anchor_height,omitempty"`
+	MainnetAnchorHash   []byte `protobuf:"bytes,21,opt,name=mainnet_anchor_hash,json=mainnetAnchorHash,proto3" json:"mainnet_anchor_hash,omitempty"`
+	// Frozen at create from DevshardEscrowParams.chat_frame_join.
+	ChatFrameJoin uint32 `protobuf:"varint,22,opt,name=chat_frame_join,json=chatFrameJoin,proto3" json:"chat_frame_join,omitempty"`
+	// Frozen at create from DevshardEscrowParams.chat_frame_sign_every.
+	// Content tokens between signatures, not chunks.
+	ChatFrameSignEvery uint32 `protobuf:"varint,23,opt,name=chat_frame_sign_every,json=chatFrameSignEvery,proto3" json:"chat_frame_sign_every,omitempty"`
 	// Storage form set by the keeper: each distinct slot host once as address
 	// bytes, one byte per slot indexing it, creator and app hash as raw bytes.
 	// Reads restore the strings; queries never return these.
-	SlotHosts   [][]byte `protobuf:"bytes,20,rep,name=slot_hosts,json=slotHosts,proto3" json:"slot_hosts,omitempty"`
-	SlotIndex   []byte   `protobuf:"bytes,21,opt,name=slot_index,json=slotIndex,proto3" json:"slot_index,omitempty"`
-	CreatorAddr []byte   `protobuf:"bytes,22,opt,name=creator_addr,json=creatorAddr,proto3" json:"creator_addr,omitempty"`
-	AppHashRaw  []byte   `protobuf:"bytes,23,opt,name=app_hash_raw,json=appHashRaw,proto3" json:"app_hash_raw,omitempty"`
+	SlotHosts   [][]byte `protobuf:"bytes,40,rep,name=slot_hosts,json=slotHosts,proto3" json:"slot_hosts,omitempty"`
+	SlotIndex   []byte   `protobuf:"bytes,41,opt,name=slot_index,json=slotIndex,proto3" json:"slot_index,omitempty"`
+	CreatorAddr []byte   `protobuf:"bytes,42,opt,name=creator_addr,json=creatorAddr,proto3" json:"creator_addr,omitempty"`
+	AppHashRaw  []byte   `protobuf:"bytes,43,opt,name=app_hash_raw,json=appHashRaw,proto3" json:"app_hash_raw,omitempty"`
 }
 
 func (x *DevshardEscrow) Reset() {
@@ -3759,6 +4380,41 @@ func (x *DevshardEscrow) GetExecutionTimeout() int64 {
 	return 0
 }
 
+func (x *DevshardEscrow) GetHeightsyncTimeoutClock() bool {
+	if x != nil {
+		return x.HeightsyncTimeoutClock
+	}
+	return false
+}
+
+func (x *DevshardEscrow) GetMainnetAnchorHeight() int64 {
+	if x != nil {
+		return x.MainnetAnchorHeight
+	}
+	return 0
+}
+
+func (x *DevshardEscrow) GetMainnetAnchorHash() []byte {
+	if x != nil {
+		return x.MainnetAnchorHash
+	}
+	return nil
+}
+
+func (x *DevshardEscrow) GetChatFrameJoin() uint32 {
+	if x != nil {
+		return x.ChatFrameJoin
+	}
+	return 0
+}
+
+func (x *DevshardEscrow) GetChatFrameSignEvery() uint32 {
+	if x != nil {
+		return x.ChatFrameSignEvery
+	}
+	return 0
+}
+
 func (x *DevshardEscrow) GetSlotHosts() [][]byte {
 	if x != nil {
 		return x.SlotHosts
@@ -3800,6 +4456,8 @@ type DevshardHostEpochStats struct {
 	RequiredValidations  uint32 `protobuf:"varint,6,opt,name=required_validations,json=requiredValidations,proto3" json:"required_validations,omitempty"`
 	CompletedValidations uint32 `protobuf:"varint,7,opt,name=completed_validations,json=completedValidations,proto3" json:"completed_validations,omitempty"`
 	EscrowCount          uint32 `protobuf:"varint,8,opt,name=escrow_count,json=escrowCount,proto3" json:"escrow_count,omitempty"`
+	Validated            uint32 `protobuf:"varint,9,opt,name=validated,proto3" json:"validated,omitempty"`
+	Finished             uint32 `protobuf:"varint,10,opt,name=finished,proto3" json:"finished,omitempty"`
 }
 
 func (x *DevshardHostEpochStats) Reset() {
@@ -3878,6 +4536,20 @@ func (x *DevshardHostEpochStats) GetEscrowCount() uint32 {
 	return 0
 }
 
+func (x *DevshardHostEpochStats) GetValidated() uint32 {
+	if x != nil {
+		return x.Validated
+	}
+	return 0
+}
+
+func (x *DevshardHostEpochStats) GetFinished() uint32 {
+	if x != nil {
+		return x.Finished
+	}
+	return 0
+}
+
 type DevshardSettlementHostStats struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -3889,6 +4561,12 @@ type DevshardSettlementHostStats struct {
 	Cost                 uint64 `protobuf:"varint,4,opt,name=cost,proto3" json:"cost,omitempty"`
 	RequiredValidations  uint32 `protobuf:"varint,5,opt,name=required_validations,json=requiredValidations,proto3" json:"required_validations,omitempty"`
 	CompletedValidations uint32 `protobuf:"varint,6,opt,name=completed_validations,json=completedValidations,proto3" json:"completed_validations,omitempty"`
+	Validated            uint32 `protobuf:"varint,7,opt,name=validated,proto3" json:"validated,omitempty"`
+	Finished             uint32 `protobuf:"varint,8,opt,name=finished,proto3" json:"finished,omitempty"`
+	Cancelled            uint32 `protobuf:"varint,9,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
+	Failed               uint32 `protobuf:"varint,10,opt,name=failed,proto3" json:"failed,omitempty"`
+	// Cumulative accepted starts, including misses; numeric v7+ only.
+	Assigned uint64 `protobuf:"varint,11,opt,name=assigned,proto3" json:"assigned,omitempty"`
 }
 
 func (x *DevshardSettlementHostStats) Reset() {
@@ -3953,6 +4631,41 @@ func (x *DevshardSettlementHostStats) GetCompletedValidations() uint32 {
 	return 0
 }
 
+func (x *DevshardSettlementHostStats) GetValidated() uint32 {
+	if x != nil {
+		return x.Validated
+	}
+	return 0
+}
+
+func (x *DevshardSettlementHostStats) GetFinished() uint32 {
+	if x != nil {
+		return x.Finished
+	}
+	return 0
+}
+
+func (x *DevshardSettlementHostStats) GetCancelled() uint32 {
+	if x != nil {
+		return x.Cancelled
+	}
+	return 0
+}
+
+func (x *DevshardSettlementHostStats) GetFailed() uint32 {
+	if x != nil {
+		return x.Failed
+	}
+	return 0
+}
+
+func (x *DevshardSettlementHostStats) GetAssigned() uint64 {
+	if x != nil {
+		return x.Assigned
+	}
+	return 0
+}
+
 type DevshardSlotSignature struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -4003,7 +4716,7 @@ var file_inference_inference_devshard_escrow_proto_rawDesc = []byte{
 	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2f, 0x64, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x5f, 0x65,
 	0x73, 0x63, 0x72, 0x6f, 0x77, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x12, 0x13, 0x69, 0x6e, 0x66,
 	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
-	0x22, 0xbc, 0x06, 0x0a, 0x0e, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x45, 0x73, 0x63,
+	0x22, 0xb5, 0x08, 0x0a, 0x0e, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x45, 0x73, 0x63,
 	0x72, 0x6f, 0x77, 0x12, 0x0e, 0x0a, 0x02, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x04, 0x52,
 	0x02, 0x69, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x63, 0x72, 0x65, 0x61, 0x74, 0x6f, 0x72, 0x18, 0x02,
 	0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x63, 0x72, 0x65, 0x61, 0x74, 0x6f, 0x72, 0x12, 0x16, 0x0a,
@@ -4046,67 +4759,94 @@ var file_inference_inference_devshard_escrow_proto_rawDesc = []byte{
 	0x0e, 0x72, 0x65, 0x66, 0x75, 0x73, 0x61, 0x6c, 0x54, 0x69, 0x6d, 0x65, 0x6f, 0x75, 0x74, 0x12,
 	0x2b, 0x0a, 0x11, 0x65, 0x78, 0x65, 0x63, 0x75, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x74, 0x69, 0x6d,
 	0x65, 0x6f, 0x75, 0x74, 0x18, 0x12, 0x20, 0x01, 0x28, 0x03, 0x52, 0x10, 0x65, 0x78, 0x65, 0x63,
-	0x75, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x6f, 0x75, 0x74, 0x12, 0x1d, 0x0a, 0x0a,
-	0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x18, 0x14, 0x20, 0x03, 0x28, 0x0c,
-	0x52, 0x09, 0x73, 0x6c, 0x6f, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x73, 0x12, 0x1d, 0x0a, 0x0a, 0x73,
-	0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x6e, 0x64, 0x65, 0x78, 0x18, 0x15, 0x20, 0x01, 0x28, 0x0c, 0x52,
-	0x09, 0x73, 0x6c, 0x6f, 0x74, 0x49, 0x6e, 0x64, 0x65, 0x78, 0x12, 0x21, 0x0a, 0x0c, 0x63, 0x72,
-	0x65, 0x61, 0x74, 0x6f, 0x72, 0x5f, 0x61, 0x64, 0x64, 0x72, 0x18, 0x16, 0x20, 0x01, 0x28, 0x0c,
-	0x52, 0x0b, 0x63, 0x72, 0x65, 0x61, 0x74, 0x6f, 0x72, 0x41, 0x64, 0x64, 0x72, 0x12, 0x20, 0x0a,
-	0x0c, 0x61, 0x70, 0x70, 0x5f, 0x68, 0x61, 0x73, 0x68, 0x5f, 0x72, 0x61, 0x77, 0x18, 0x17, 0x20,
-	0x01, 0x28, 0x0c, 0x52, 0x0a, 0x61, 0x70, 0x70, 0x48, 0x61, 0x73, 0x68, 0x52, 0x61, 0x77, 0x22,
-	0xac, 0x02, 0x0a, 0x16, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x48, 0x6f, 0x73, 0x74,
-	0x45, 0x70, 0x6f, 0x63, 0x68, 0x53, 0x74, 0x61, 0x74, 0x73, 0x12, 0x20, 0x0a, 0x0b, 0x70, 0x61,
-	0x72, 0x74, 0x69, 0x63, 0x69, 0x70, 0x61, 0x6e, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x63, 0x69, 0x70, 0x61, 0x6e, 0x74, 0x12, 0x1f, 0x0a, 0x0b,
-	0x65, 0x70, 0x6f, 0x63, 0x68, 0x5f, 0x69, 0x6e, 0x64, 0x65, 0x78, 0x18, 0x02, 0x20, 0x01, 0x28,
-	0x04, 0x52, 0x0a, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x49, 0x6e, 0x64, 0x65, 0x78, 0x12, 0x16, 0x0a,
-	0x06, 0x6d, 0x69, 0x73, 0x73, 0x65, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x06, 0x6d,
-	0x69, 0x73, 0x73, 0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64,
-	0x18, 0x04, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x12,
-	0x12, 0x0a, 0x04, 0x63, 0x6f, 0x73, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x04, 0x52, 0x04, 0x63,
-	0x6f, 0x73, 0x74, 0x12, 0x31, 0x0a, 0x14, 0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x5f,
-	0x76, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28,
-	0x0d, 0x52, 0x13, 0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64,
-	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x33, 0x0a, 0x15, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65,
-	0x74, 0x65, 0x64, 0x5f, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18,
-	0x07, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x14, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64,
-	0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x65,
-	0x73, 0x63, 0x72, 0x6f, 0x77, 0x5f, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x18, 0x08, 0x20, 0x01, 0x28,
-	0x0d, 0x52, 0x0b, 0x65, 0x73, 0x63, 0x72, 0x6f, 0x77, 0x43, 0x6f, 0x75, 0x6e, 0x74, 0x22, 0xe4,
-	0x01, 0x0a, 0x1b, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x53, 0x65, 0x74, 0x74, 0x6c,
-	0x65, 0x6d, 0x65, 0x6e, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x53, 0x74, 0x61, 0x74, 0x73, 0x12, 0x17,
-	0x0a, 0x07, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0d, 0x52,
-	0x06, 0x73, 0x6c, 0x6f, 0x74, 0x49, 0x64, 0x12, 0x16, 0x0a, 0x06, 0x6d, 0x69, 0x73, 0x73, 0x65,
-	0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x06, 0x6d, 0x69, 0x73, 0x73, 0x65, 0x64, 0x12,
-	0x18, 0x0a, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x0d,
-	0x52, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x12, 0x12, 0x0a, 0x04, 0x63, 0x6f, 0x73,
-	0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x04, 0x52, 0x04, 0x63, 0x6f, 0x73, 0x74, 0x12, 0x31, 0x0a,
-	0x14, 0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x5f, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x13, 0x72, 0x65, 0x71,
-	0x75, 0x69, 0x72, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73,
-	0x12, 0x33, 0x0a, 0x15, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x5f, 0x76, 0x61,
-	0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0d, 0x52,
-	0x14, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61,
-	0x74, 0x69, 0x6f, 0x6e, 0x73, 0x22, 0x4e, 0x0a, 0x15, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72,
-	0x64, 0x53, 0x6c, 0x6f, 0x74, 0x53, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x17,
-	0x0a, 0x07, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0d, 0x52,
-	0x06, 0x73, 0x6c, 0x6f, 0x74, 0x49, 0x64, 0x12, 0x1c, 0x0a, 0x09, 0x73, 0x69, 0x67, 0x6e, 0x61,
-	0x74, 0x75, 0x72, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x09, 0x73, 0x69, 0x67, 0x6e,
-	0x61, 0x74, 0x75, 0x72, 0x65, 0x42, 0xc1, 0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e,
-	0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
-	0x65, 0x42, 0x13, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x45, 0x73, 0x63, 0x72, 0x6f,
-	0x77, 0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73,
-	0x73, 0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72,
-	0x65, 0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02,
-	0x03, 0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
-	0x2e, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xca, 0x02, 0x13, 0x49, 0x6e, 0x66,
-	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
-	0xe2, 0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66,
-	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61,
-	0x74, 0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a,
-	0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f,
-	0x33,
+	0x75, 0x74, 0x69, 0x6f, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x6f, 0x75, 0x74, 0x12, 0x38, 0x0a, 0x18,
+	0x68, 0x65, 0x69, 0x67, 0x68, 0x74, 0x73, 0x79, 0x6e, 0x63, 0x5f, 0x74, 0x69, 0x6d, 0x65, 0x6f,
+	0x75, 0x74, 0x5f, 0x63, 0x6c, 0x6f, 0x63, 0x6b, 0x18, 0x13, 0x20, 0x01, 0x28, 0x08, 0x52, 0x16,
+	0x68, 0x65, 0x69, 0x67, 0x68, 0x74, 0x73, 0x79, 0x6e, 0x63, 0x54, 0x69, 0x6d, 0x65, 0x6f, 0x75,
+	0x74, 0x43, 0x6c, 0x6f, 0x63, 0x6b, 0x12, 0x32, 0x0a, 0x15, 0x6d, 0x61, 0x69, 0x6e, 0x6e, 0x65,
+	0x74, 0x5f, 0x61, 0x6e, 0x63, 0x68, 0x6f, 0x72, 0x5f, 0x68, 0x65, 0x69, 0x67, 0x68, 0x74, 0x18,
+	0x14, 0x20, 0x01, 0x28, 0x03, 0x52, 0x13, 0x6d, 0x61, 0x69, 0x6e, 0x6e, 0x65, 0x74, 0x41, 0x6e,
+	0x63, 0x68, 0x6f, 0x72, 0x48, 0x65, 0x69, 0x67, 0x68, 0x74, 0x12, 0x2e, 0x0a, 0x13, 0x6d, 0x61,
+	0x69, 0x6e, 0x6e, 0x65, 0x74, 0x5f, 0x61, 0x6e, 0x63, 0x68, 0x6f, 0x72, 0x5f, 0x68, 0x61, 0x73,
+	0x68, 0x18, 0x15, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x11, 0x6d, 0x61, 0x69, 0x6e, 0x6e, 0x65, 0x74,
+	0x41, 0x6e, 0x63, 0x68, 0x6f, 0x72, 0x48, 0x61, 0x73, 0x68, 0x12, 0x26, 0x0a, 0x0f, 0x63, 0x68,
+	0x61, 0x74, 0x5f, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x5f, 0x6a, 0x6f, 0x69, 0x6e, 0x18, 0x16, 0x20,
+	0x01, 0x28, 0x0d, 0x52, 0x0d, 0x63, 0x68, 0x61, 0x74, 0x46, 0x72, 0x61, 0x6d, 0x65, 0x4a, 0x6f,
+	0x69, 0x6e, 0x12, 0x31, 0x0a, 0x15, 0x63, 0x68, 0x61, 0x74, 0x5f, 0x66, 0x72, 0x61, 0x6d, 0x65,
+	0x5f, 0x73, 0x69, 0x67, 0x6e, 0x5f, 0x65, 0x76, 0x65, 0x72, 0x79, 0x18, 0x17, 0x20, 0x01, 0x28,
+	0x0d, 0x52, 0x12, 0x63, 0x68, 0x61, 0x74, 0x46, 0x72, 0x61, 0x6d, 0x65, 0x53, 0x69, 0x67, 0x6e,
+	0x45, 0x76, 0x65, 0x72, 0x79, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x68, 0x6f,
+	0x73, 0x74, 0x73, 0x18, 0x28, 0x20, 0x03, 0x28, 0x0c, 0x52, 0x09, 0x73, 0x6c, 0x6f, 0x74, 0x48,
+	0x6f, 0x73, 0x74, 0x73, 0x12, 0x1d, 0x0a, 0x0a, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x6e, 0x64,
+	0x65, 0x78, 0x18, 0x29, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x09, 0x73, 0x6c, 0x6f, 0x74, 0x49, 0x6e,
+	0x64, 0x65, 0x78, 0x12, 0x21, 0x0a, 0x0c, 0x63, 0x72, 0x65, 0x61, 0x74, 0x6f, 0x72, 0x5f, 0x61,
+	0x64, 0x64, 0x72, 0x18, 0x2a, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0b, 0x63, 0x72, 0x65, 0x61, 0x74,
+	0x6f, 0x72, 0x41, 0x64, 0x64, 0x72, 0x12, 0x20, 0x0a, 0x0c, 0x61, 0x70, 0x70, 0x5f, 0x68, 0x61,
+	0x73, 0x68, 0x5f, 0x72, 0x61, 0x77, 0x18, 0x2b, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x0a, 0x61, 0x70,
+	0x70, 0x48, 0x61, 0x73, 0x68, 0x52, 0x61, 0x77, 0x22, 0xe6, 0x02, 0x0a, 0x16, 0x44, 0x65, 0x76,
+	0x73, 0x68, 0x61, 0x72, 0x64, 0x48, 0x6f, 0x73, 0x74, 0x45, 0x70, 0x6f, 0x63, 0x68, 0x53, 0x74,
+	0x61, 0x74, 0x73, 0x12, 0x20, 0x0a, 0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x63, 0x69, 0x70, 0x61,
+	0x6e, 0x74, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x70, 0x61, 0x72, 0x74, 0x69, 0x63,
+	0x69, 0x70, 0x61, 0x6e, 0x74, 0x12, 0x1f, 0x0a, 0x0b, 0x65, 0x70, 0x6f, 0x63, 0x68, 0x5f, 0x69,
+	0x6e, 0x64, 0x65, 0x78, 0x18, 0x02, 0x20, 0x01, 0x28, 0x04, 0x52, 0x0a, 0x65, 0x70, 0x6f, 0x63,
+	0x68, 0x49, 0x6e, 0x64, 0x65, 0x78, 0x12, 0x16, 0x0a, 0x06, 0x6d, 0x69, 0x73, 0x73, 0x65, 0x64,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x06, 0x6d, 0x69, 0x73, 0x73, 0x65, 0x64, 0x12, 0x18,
+	0x0a, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0d, 0x52,
+	0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x12, 0x12, 0x0a, 0x04, 0x63, 0x6f, 0x73, 0x74,
+	0x18, 0x05, 0x20, 0x01, 0x28, 0x04, 0x52, 0x04, 0x63, 0x6f, 0x73, 0x74, 0x12, 0x31, 0x0a, 0x14,
+	0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x5f, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x18, 0x06, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x13, 0x72, 0x65, 0x71, 0x75,
+	0x69, 0x72, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12,
+	0x33, 0x0a, 0x15, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x5f, 0x76, 0x61, 0x6c,
+	0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x14,
+	0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x65, 0x73, 0x63, 0x72, 0x6f, 0x77, 0x5f, 0x63,
+	0x6f, 0x75, 0x6e, 0x74, 0x18, 0x08, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x0b, 0x65, 0x73, 0x63, 0x72,
+	0x6f, 0x77, 0x43, 0x6f, 0x75, 0x6e, 0x74, 0x12, 0x1c, 0x0a, 0x09, 0x76, 0x61, 0x6c, 0x69, 0x64,
+	0x61, 0x74, 0x65, 0x64, 0x18, 0x09, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x09, 0x76, 0x61, 0x6c, 0x69,
+	0x64, 0x61, 0x74, 0x65, 0x64, 0x12, 0x1a, 0x0a, 0x08, 0x66, 0x69, 0x6e, 0x69, 0x73, 0x68, 0x65,
+	0x64, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x08, 0x66, 0x69, 0x6e, 0x69, 0x73, 0x68, 0x65,
+	0x64, 0x22, 0xf0, 0x02, 0x0a, 0x1b, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x53, 0x65,
+	0x74, 0x74, 0x6c, 0x65, 0x6d, 0x65, 0x6e, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x53, 0x74, 0x61, 0x74,
+	0x73, 0x12, 0x17, 0x0a, 0x07, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01,
+	0x28, 0x0d, 0x52, 0x06, 0x73, 0x6c, 0x6f, 0x74, 0x49, 0x64, 0x12, 0x16, 0x0a, 0x06, 0x6d, 0x69,
+	0x73, 0x73, 0x65, 0x64, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x06, 0x6d, 0x69, 0x73, 0x73,
+	0x65, 0x64, 0x12, 0x18, 0x0a, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x0d, 0x52, 0x07, 0x69, 0x6e, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x12, 0x12, 0x0a, 0x04,
+	0x63, 0x6f, 0x73, 0x74, 0x18, 0x04, 0x20, 0x01, 0x28, 0x04, 0x52, 0x04, 0x63, 0x6f, 0x73, 0x74,
+	0x12, 0x31, 0x0a, 0x14, 0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x5f, 0x76, 0x61, 0x6c,
+	0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x05, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x13,
+	0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x64, 0x56, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69,
+	0x6f, 0x6e, 0x73, 0x12, 0x33, 0x0a, 0x15, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64,
+	0x5f, 0x76, 0x61, 0x6c, 0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x06, 0x20, 0x01,
+	0x28, 0x0d, 0x52, 0x14, 0x63, 0x6f, 0x6d, 0x70, 0x6c, 0x65, 0x74, 0x65, 0x64, 0x56, 0x61, 0x6c,
+	0x69, 0x64, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x12, 0x1c, 0x0a, 0x09, 0x76, 0x61, 0x6c, 0x69,
+	0x64, 0x61, 0x74, 0x65, 0x64, 0x18, 0x07, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x09, 0x76, 0x61, 0x6c,
+	0x69, 0x64, 0x61, 0x74, 0x65, 0x64, 0x12, 0x1a, 0x0a, 0x08, 0x66, 0x69, 0x6e, 0x69, 0x73, 0x68,
+	0x65, 0x64, 0x18, 0x08, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x08, 0x66, 0x69, 0x6e, 0x69, 0x73, 0x68,
+	0x65, 0x64, 0x12, 0x1c, 0x0a, 0x09, 0x63, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x6c, 0x65, 0x64, 0x18,
+	0x09, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x09, 0x63, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x6c, 0x65, 0x64,
+	0x12, 0x16, 0x0a, 0x06, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x18, 0x0a, 0x20, 0x01, 0x28, 0x0d,
+	0x52, 0x06, 0x66, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x12, 0x1a, 0x0a, 0x08, 0x61, 0x73, 0x73, 0x69,
+	0x67, 0x6e, 0x65, 0x64, 0x18, 0x0b, 0x20, 0x01, 0x28, 0x04, 0x52, 0x08, 0x61, 0x73, 0x73, 0x69,
+	0x67, 0x6e, 0x65, 0x64, 0x22, 0x4e, 0x0a, 0x15, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64,
+	0x53, 0x6c, 0x6f, 0x74, 0x53, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x17, 0x0a,
+	0x07, 0x73, 0x6c, 0x6f, 0x74, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0d, 0x52, 0x06,
+	0x73, 0x6c, 0x6f, 0x74, 0x49, 0x64, 0x12, 0x1c, 0x0a, 0x09, 0x73, 0x69, 0x67, 0x6e, 0x61, 0x74,
+	0x75, 0x72, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x09, 0x73, 0x69, 0x67, 0x6e, 0x61,
+	0x74, 0x75, 0x72, 0x65, 0x42, 0xc1, 0x01, 0x0a, 0x17, 0x63, 0x6f, 0x6d, 0x2e, 0x69, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x42, 0x13, 0x44, 0x65, 0x76, 0x73, 0x68, 0x61, 0x72, 0x64, 0x45, 0x73, 0x63, 0x72, 0x6f, 0x77,
+	0x50, 0x72, 0x6f, 0x74, 0x6f, 0x50, 0x01, 0x5a, 0x24, 0x63, 0x6f, 0x73, 0x6d, 0x6f, 0x73, 0x73,
+	0x64, 0x6b, 0x2e, 0x69, 0x6f, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65,
+	0x6e, 0x63, 0x65, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xa2, 0x02, 0x03,
+	0x49, 0x49, 0x58, 0xaa, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e,
+	0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xca, 0x02, 0x13, 0x49, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0xe2,
+	0x02, 0x1f, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x49, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x5c, 0x47, 0x50, 0x42, 0x4d, 0x65, 0x74, 0x61, 0x64, 0x61, 0x74,
+	0x61, 0xea, 0x02, 0x14, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x3a, 0x3a, 0x49,
+	0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (

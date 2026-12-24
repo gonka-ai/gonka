@@ -6,10 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/productscience/inference/testutil"
+	"github.com/productscience/inference/testutil/storetrace"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -375,12 +376,12 @@ func TestBridgeExchange_ChecksActiveSetOnce(t *testing.T) {
 
 			sdkCtx := keeper.WithTxParamsCache(sdk.UnwrapSDKContext(ctx).WithGasMeter(storetypes.NewInfiniteGasMeter()))
 			var trace bytes.Buffer
-			sdkCtx.MultiStore().SetTracer(&trace)
+			sdkCtx = storetrace.Start(sdkCtx, &trace)
 			_, err := ms.BridgeExchange(sdkCtx, &types.MsgBridgeExchange{
 				OriginChain: "ethereum", ContractAddress: "0x123", OwnerAddress: "0xabc", Amount: "100",
 				BlockNumber: "1000", ReceiptIndex: "1", Validator: validator,
 			})
-			sdkCtx.MultiStore().SetTracer(nil)
+			sdkCtx = storetrace.Stop(sdkCtx)
 			require.NoError(t, err)
 			t.Logf("BridgeExchange %s gas: %d", tc.name, sdkCtx.GasMeter().GasConsumed())
 

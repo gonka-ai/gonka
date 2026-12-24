@@ -3,11 +3,13 @@ package broker
 import (
 	"common/logging"
 	"context"
+	"crypto/sha256"
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
 	"decentralized-api/mlnodeclient"
 	"decentralized-api/participant"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -85,12 +87,14 @@ func (b *BrokerChainBridgeImpl) GetBlockHash(height int64) (string, error) {
 		return "", err
 	}
 
-	block, err := client.Block(context.Background(), &height)
+	// Header, not Block: the hash comes from the header alone, and /block makes
+	// the node load and send every transaction in it.
+	res, err := client.Header(context.Background(), &height)
 	if err != nil {
 		return "", err
 	}
 
-	return block.Block.Hash().String(), err
+	return res.Header.Hash().String(), nil
 }
 
 func (b *BrokerChainBridgeImpl) GetGovernanceModels() (*types.QueryModelsAllResponse, error) {
@@ -158,12 +162,14 @@ type Broker struct {
 	afterSnapshot        func()
 	staleApplied         map[string]struct{}
 	ownEpochModels       map[string]bool
+	prefixCapacity       int
 }
 
 type lockEntry struct {
 	nodeID          string
 	registrationSeq uint64
 	createdAt       time.Time
+	prefixHashes    []uint64
 }
 
 // GetParticipantAddress returns the current participant's address if available.
@@ -244,6 +250,8 @@ func (n *Node) PoCUrlWithVersion(version string) string {
 type NodeWithState struct {
 	Node  Node
 	State NodeState
+	// prefixes is created on the first successful release that carried prefix hashes and dies with the node entry. Guarded by b.mu: read in getLeastBusyNode, written in releaseNode.
+	prefixes *prefixIndex
 }
 
 // AdminState tracks administrative enable/disable status
@@ -389,6 +397,7 @@ func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhas
 		statusQueryTrigger:   make(chan statusQuerySignal, 1),
 		configManager:        configManager,
 		lockMap:              make(map[string]lockEntry),
+		prefixCapacity:       prefixIndexCapacityFromEnv(),
 	}
 
 	// Initialize NodeWorkGroup
@@ -625,28 +634,110 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 		}
 	}
 
+	ranked := command.SessionKey != "" || len(command.PrefixHashes) > 0
 	var leastBusyNode *NodeWithState = nil
+	var candidates []rankedNode
 	for _, node := range b.nodes {
 		if _, shouldSkip := skip[node.Node.Id]; shouldSkip {
 			logging.Info("Node skipped by LockAvailableNode skip list", types.Nodes, "node_id", node.Node.Id)
 			continue
 		}
 		// TODO: log some kind of a reason as to why the node is not available
-		if available, reason := b.nodeAvailable(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase); available {
-			if leastBusyNode == nil || node.State.LockCount < leastBusyNode.State.LockCount {
-				leastBusyNode = node
-			}
-		} else {
+		eligible, reason := b.nodeEligible(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase)
+		if !eligible {
 			logging.Info("Node not available", types.Nodes, "node_id", node.Node.Id, "reason", reason)
+			continue
+		}
+		if reason := nodeCapacityReason(node); reason != "" {
+			logging.Info("Node not available", types.Nodes, "node_id", node.Node.Id, "reason", reason)
+			continue
+		}
+		if leastBusyNode == nil || node.State.LockCount < leastBusyNode.State.LockCount {
+			leastBusyNode = node
+		}
+		if ranked {
+			var score uint64
+			if command.SessionKey != "" {
+				score = rendezvousScore(command.SessionKey, node.Node.Id)
+			}
+			candidates = append(candidates, rankedNode{node, node.prefixes.matchedPrefix(command.PrefixHashes), score})
 		}
 	}
 
-	return leastBusyNode
+	if !ranked || leastBusyNode == nil {
+		return leastBusyNode
+	}
+	best := highestRankedWithinLead(candidates, leastBusyNode.State.LockCount+affinityMaxLead)
+	if command.SessionKey == "" && best.matched == 0 {
+		return leastBusyNode
+	}
+	return best.node
+}
+
+// affinityMaxLead is how many locks a key's chosen node may hold above the least busy node. Without
+// it a hot key would fill one node up to MaxConcurrent (500 in shipped configs) while others idle.
+const affinityMaxLead = 8
+
+// maxPrefixHashes is the most hashes a request may carry, a longer list is ignored.
+const maxPrefixHashes = 512
+
+type rankedNode struct {
+	node    *NodeWithState
+	matched int
+	score   uint64
+}
+
+// highestRankedWithinLead returns the best candidate whose lock count is at most maxLockCount: longest matched prefix, then highest score, then fewer locks, then smaller node id.
+// Without a session key every score is 0. The least busy node is always a candidate, so the result is never nil.
+func highestRankedWithinLead(candidates []rankedNode, maxLockCount int) *rankedNode {
+	var best *rankedNode
+	for i := range candidates {
+		c := &candidates[i]
+		if c.node.State.LockCount > maxLockCount {
+			continue
+		}
+		if best == nil || outranks(c, best) {
+			best = c
+		}
+	}
+	return best
+}
+
+func outranks(a, b *rankedNode) bool {
+	if a.matched != b.matched {
+		return a.matched > b.matched
+	}
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.node.State.LockCount != b.node.State.LockCount {
+		return a.node.State.LockCount < b.node.State.LockCount
+	}
+	return a.node.Node.Id < b.node.Node.Id
+}
+
+// rendezvousScore ranks a node for a session key (highest random weight hashing). It is
+// stateless, so the same key ranks the same eligible nodes the same way after a restart.
+func rendezvousScore(sessionKey, nodeID string) uint64 {
+	h := sha256.New()
+	h.Write([]byte(sessionKey))
+	h.Write([]byte{0})
+	h.Write([]byte(nodeID))
+	return binary.BigEndian.Uint64(h.Sum(nil))
 }
 
 type NodeNotAvailableReason = string
 
-func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason) {
+// nodeCapacityReason is empty when the node has a free lock slot.
+func nodeCapacityReason(node *NodeWithState) NodeNotAvailableReason {
+	if node.State.LockCount >= node.Node.MaxConcurrent {
+		return fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, node.Node.MaxConcurrent)
+	}
+	return ""
+}
+
+// nodeEligible reports whether the node can serve the model now, ignoring its lock count.
+func (b *Broker) nodeEligible(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason) {
 	servesInferenceDuringValidation := node.State.ServesInferenceDuringValidation()
 	if servesInferenceDuringValidation {
 		logging.Info("nodeAvailable. Node can serve INFERENCE during PoC validation", types.Nodes, "nodeId", node.Node.Id, "intendedStatus", node.State.IntendedStatus, "PoCValidationInference", node.State.PoCValidationInference)
@@ -666,11 +757,6 @@ func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentE
 		return false, fmt.Sprintf("Node is currently reconciling: %s", node.State.ReconcileInfo.Status)
 	}
 	logging.Info("nodeAvailable. Node is not being reconciled, ReconcileInfo == nil", types.Nodes, "nodeId", node.Node.Id)
-
-	if node.State.LockCount >= node.Node.MaxConcurrent {
-		return false, fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, node.Node.MaxConcurrent)
-	}
-	logging.Info("nodeAvailable. Node is not locked too many times", types.Nodes, "nodeId", node.Node.Id, "lockCount", node.State.LockCount, "maxConcurrent", node.Node.MaxConcurrent)
 
 	// Check admin state using provided epoch and phase
 	if !node.State.ShouldBeOperational(currentEpoch, currentPhase) {
@@ -704,6 +790,12 @@ func (b *Broker) releaseNode(command ReleaseNode) {
 		} else {
 			node.State.LockCount--
 			released = true
+			if command.Outcome.IsSuccess() && len(command.PrefixHashes) > 0 {
+				if node.prefixes == nil {
+					node.prefixes = newPrefixIndex(b.prefixCapacity)
+				}
+				node.prefixes.add(command.PrefixHashes)
+			}
 		}
 	}
 	b.mu.Unlock()

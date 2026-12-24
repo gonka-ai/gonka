@@ -23,14 +23,25 @@ message DevshardEscrow {
   uint32 vote_threshold_factor = 16;
   int64 refusal_timeout = 17;
   int64 execution_timeout = 18;
+  // Snapshot of DevshardEscrowParams.heightsync_timeout_clock at create.
+  // False (default) = legacy wall started_at / confirmed_at timeouts.
+  bool heightsync_timeout_clock = 19;
+  // Height and hash of the consensus block that created this escrow.
+  int64 mainnet_anchor_height = 20;
+  bytes mainnet_anchor_hash = 21;
+  // Frozen at create from DevshardEscrowParams.chat_frame_join.
+  uint32 chat_frame_join = 22;
+  // Frozen at create from DevshardEscrowParams.chat_frame_sign_every.
+  // Content tokens between signatures, not chunks.
+  uint32 chat_frame_sign_every = 23;
 
   // Storage form set by the keeper: each distinct slot host once as address
   // bytes, one byte per slot indexing it, creator and app hash as raw bytes.
   // Reads restore the strings; queries never return these.
-  repeated bytes slot_hosts = 20;
-  bytes slot_index = 21;
-  bytes creator_addr = 22;
-  bytes app_hash_raw = 23;
+  repeated bytes slot_hosts = 40;
+  bytes slot_index = 41;
+  bytes creator_addr = 42;
+  bytes app_hash_raw = 43;
 }
 
 message DevshardHostEpochStats {
@@ -42,6 +53,8 @@ message DevshardHostEpochStats {
   uint32 required_validations = 6;
   uint32 completed_validations = 7;
   uint32 escrow_count = 8;
+  uint32 validated = 9;
+  uint32 finished = 10;
 }
 
 message DevshardSettlementHostStats {
@@ -51,6 +64,12 @@ message DevshardSettlementHostStats {
   uint64 cost = 4;
   uint32 required_validations = 5;
   uint32 completed_validations = 6;
+  uint32 validated = 7;
+  uint32 finished = 8;
+  uint32 cancelled = 9;
+  uint32 failed = 10;
+  // Cumulative accepted starts, including misses; numeric v7+ only.
+  uint64 assigned = 11;
 }
 
 message DevshardSlotSignature {

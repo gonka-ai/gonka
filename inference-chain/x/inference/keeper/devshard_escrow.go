@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"math"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -38,19 +39,29 @@ func (k Keeper) storeDevshardEscrow(ctx context.Context, escrow *types.DevshardE
 }
 
 func (k Keeper) GetDevshardEscrow(ctx context.Context, id uint64) (types.DevshardEscrow, bool) {
-	v, err := k.DevshardEscrows.Get(ctx, id)
+	v, err := k.loadDevshardEscrow(ctx, id)
 	if err != nil {
 		return types.DevshardEscrow{}, false
 	}
+	return v, true
+}
+
+// loadDevshardEscrow restores the stored form and the settled mark; a missing
+// escrow is collections.ErrNotFound.
+func (k Keeper) loadDevshardEscrow(ctx context.Context, id uint64) (types.DevshardEscrow, error) {
+	v, err := k.DevshardEscrows.Get(ctx, id)
+	if err != nil {
+		return types.DevshardEscrow{}, err
+	}
 	if v, err = restoredDevshardEscrow(v); err != nil {
-		return types.DevshardEscrow{}, false
+		return types.DevshardEscrow{}, err
 	}
 	if !v.Settled {
 		if v.Settled, err = k.DevshardSettledEscrows.Has(ctx, id); err != nil {
-			return types.DevshardEscrow{}, false
+			return types.DevshardEscrow{}, err
 		}
 	}
-	return v, true
+	return v, nil
 }
 
 // MarkDevshardEscrowSettled records settlement in a key-only set instead of
@@ -149,4 +160,40 @@ func (k Keeper) GetDevshardEscrowEpochCount(ctx context.Context, epochIndex uint
 func (k Keeper) IncrementDevshardEscrowEpochCount(ctx context.Context, epochIndex uint64) error {
 	count := k.GetDevshardEscrowEpochCount(ctx, epochIndex)
 	return k.DevshardEscrowEpochCount.Set(ctx, epochIndex, count+1)
+}
+
+func (k Keeper) applyWorkCoinsBurn(ctx context.Context, gross map[string]uint64, rateBps uint32) (map[string]uint64, error) {
+	if rateBps == 0 {
+		return gross, nil
+	}
+	net, burn, err := CalculateWorkCoinsDistribution(gross, rateBps)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.BurnModuleCoins(ctx, int64(burn), "devshard_work_coins"); err != nil {
+		return nil, err
+	}
+	return net, nil
+}
+
+func (k Keeper) payDevshardParticipant(ctx context.Context, participant string, epoch, payout uint64, memo string) error {
+	if payout > math.MaxInt64 {
+		return types.ErrArithmeticOverflow
+	}
+	recipient, err := k.ResolveClaimRecipientAddress(ctx, participant, epoch)
+	if err != nil {
+		return err
+	}
+	// A blocked override would prevent settlement and the developer refund.
+	if k.BankView.BlockedAddr(recipient) {
+		recipient, err = sdk.AccAddressFromBech32(participant)
+		if err != nil {
+			return err
+		}
+	}
+	coins, err := types.GetCoins(int64(payout))
+	if err != nil {
+		return err
+	}
+	return k.BankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, recipient, coins, memo)
 }

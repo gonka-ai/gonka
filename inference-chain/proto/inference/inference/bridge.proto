@@ -28,6 +28,7 @@ message BridgeTokenReference {
 enum BridgeTransactionStatus {
   BRIDGE_PENDING = 0;
   BRIDGE_COMPLETED = 1;
+  BRIDGE_VOIDED = 2;
 }
 
 message BridgeTransaction {

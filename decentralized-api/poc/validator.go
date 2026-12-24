@@ -503,8 +503,10 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 			assigned[earlyShareKey(item.address, item.modelId)] = true
 		}
 		// Only a passing CPoC clears the miss streak. Challenge targets are not
-		// part of ordinary CPoC, so do not let legacy/pre-filter commits affect
-		// the guard either.
+		// part of ordinary CPoC, so the guard sees the filtered stage commits.
+		if err := v.guard.PrepareDepths(context.Background(), v.recorder.NewInferenceQueryClient(), pocStageStartBlockHeight); err != nil {
+			logging.Warn("EarlyShareGuard: stage not ready for depth growth; checkpoint preparation incomplete", types.PoC, "stage", pocStageStartBlockHeight, "error", err)
+		}
 		decisions := v.guard.Evaluate(context.Background(), pocStageStartBlockHeight, isConfirmation, stageCommits, modelVotingPowers, assigned)
 		if len(decisions) > 0 {
 			gr = &guardRuntime{
@@ -1162,13 +1164,15 @@ func (v *OffChainValidator) getSamplingBlockHash(epochState *chainphase.EpochSta
 		return ""
 	}
 
-	block, err := client.Block(context.Background(), &freshBlockHeight)
+	// Header, not Block: the hash comes from the header alone, and /block makes
+	// the node load and send every transaction in it.
+	res, err := client.Header(context.Background(), &freshBlockHeight)
 	if err != nil {
-		logging.Error("OffChainValidator: failed to get block", types.PoC, "height", freshBlockHeight, "error", err)
+		logging.Error("OffChainValidator: failed to get block header", types.PoC, "height", freshBlockHeight, "error", err)
 		return ""
 	}
 
-	return block.Block.Hash().String()
+	return res.Header.Hash().String()
 }
 
 func (v *OffChainValidator) PrepareValidationNodes() {

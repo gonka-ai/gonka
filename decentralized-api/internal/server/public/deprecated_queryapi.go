@@ -167,12 +167,12 @@ var _ gen.ServerInterface = deprecatedQueryAPI{}
 // are served by common/queryapi and marked Deprecation: true.
 func (s *Server) mountDeprecatedQueryAPIRoutes(e *echo.Echo) {
 	handlers := deprecatedQueryAPI{inner: queryapi.NewHandlers(recorderChainClient{recorder: s.recorder})}
-	gen.RegisterHandlers(e, handlers)
+	gen.RegisterHandlers(gatedRouter{Echo: e, gate: gateMiddleware(s.chainReadGate)}, handlers)
 
 	// Not part of edge-api Tier A, but still required by legacy bridge/clients
 	// that call dapi directly.
 	e.GET("/v1/bridge/block/latest", deprecatedHandler(s.getLatestBridgeBlock))
-	e.GET("/v1/supply/total", deprecatedHandler(s.getTotalSupply))
+	e.GET("/v1/supply/total", deprecatedHandler(s.getTotalSupply), gateMiddleware(s.chainReadGate))
 }
 
 func deprecatedHandler(next echo.HandlerFunc) echo.HandlerFunc {

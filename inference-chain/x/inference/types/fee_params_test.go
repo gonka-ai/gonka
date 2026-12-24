@@ -144,6 +144,30 @@ func TestFeeParamsValidate(t *testing.T) {
 	fp.Groups[0].Msgs[0].Base.PeriodLength = 0
 	require.NoError(t, fp.Validate(), "omitted period_length is valid (resolved as 1)")
 	require.Equal(t, uint64(0), fp.Groups[0].Msgs[0].Base.PeriodLength, "Validate must not rewrite governance message contents")
+
+	fp = types.DefaultFeeParams()
+	fp.GroupByName(types.FeeGroupWasm).MaxGas = 0
+	require.ErrorContains(t, fp.Validate(), `groups["wasm"].max_gas`, "wasm max_gas cannot be zero")
+
+	fp = types.DefaultFeeParams()
+	fp.GroupByName(types.FeeGroupWasm).MaxGas = types.MaxGroupGas + 1
+	require.ErrorContains(t, fp.Validate(), `groups["wasm"].max_gas`, "wasm max_gas cannot exceed the safety maximum")
+
+	fp = types.DefaultFeeParams()
+	fp.GroupByName(types.FeeGroupIBC).MaxGas = 0
+	require.ErrorContains(t, fp.Validate(), `groups["ibc"].max_gas`, "ibc max_gas cannot be zero")
+
+	fp = types.DefaultFeeParams()
+	fp.GroupByName(types.FeeGroupEpoch).MaxGas = 1
+	require.NoError(t, fp.Validate(), "any group may set max_gas")
+	fp.GroupByName(types.FeeGroupCosmos).MaxGas = 1
+	require.NoError(t, fp.Validate(), "any group may set max_gas")
+	fp.GroupByName(types.FeeGroupCosmos).MaxGas = types.MaxGroupGas + 1
+	require.ErrorContains(t, fp.Validate(), `groups["cosmos"].max_gas`, "no max_gas may exceed the safety maximum")
+
+	fp = types.DefaultFeeParams()
+	fp.Groups = append(fp.Groups, &types.FeeGroup{Name: types.FeeGroupVesting, MinGasPrice: 1, MaxGas: 1_500_000})
+	require.NoError(t, fp.Validate(), "vesting may set max_gas")
 }
 
 func TestRepeatedFieldLen(t *testing.T) {
@@ -172,13 +196,16 @@ func TestFeeGroupOf(t *testing.T) {
 	require.Equal(t, types.FeeGroupEpoch, types.FeeGroupOf(&types.MsgSubmitUnitOfComputePriceProposal{}))
 	require.Equal(t, types.FeeGroupGovernance, types.CompiledFeeGroupForTypeURL("/cosmos.gov.v1.MsgVote"))
 	require.Equal(t, types.FeeGroupCosmos, types.CompiledFeeGroupForTypeURL("/cosmos.bank.v1beta1.MsgSend"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreateVestingAccount"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount"))
+	require.Equal(t, types.FeeGroupVesting, types.CompiledFeeGroupForTypeURL("/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount"))
 	require.Equal(t, "", types.FeeGroupOf(&types.MsgSubmitPocBatch{}))
 }
 
 func TestIsNetworkDuty(t *testing.T) {
 	require.True(t, types.IsNetworkDuty(&types.MsgSubmitPocBatch{}))
 	require.True(t, types.IsNetworkDuty(&types.MsgSubmitSeed{}))
-	require.True(t, types.IsNetworkDuty(&types.MsgSettleDevshardEscrow{}))
+	require.False(t, types.IsNetworkDuty(&types.MsgSettleDevshardEscrow{}))
 	require.False(t, types.IsNetworkDuty(&types.MsgPoCV2StoreCommit{}))
 	require.False(t, types.IsNetworkDuty(&types.MsgSubmitHardwareDiff{}))
 	require.False(t, types.IsNetworkDuty(&banktypes.MsgSend{}))
@@ -187,6 +214,16 @@ func TestIsNetworkDuty(t *testing.T) {
 func TestDefaultFeeParamsTree(t *testing.T) {
 	fp := types.DefaultFeeParams()
 	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos}, fp.EnabledFeeGroups)
+	// WASM and IBC carry a ceiling in the default tree, with no price, and
+	// are not enabled. A chain started from it accepts their transactions.
+	require.NoError(t, fp.Validate())
+	for _, name := range []string{types.FeeGroupWasm, types.FeeGroupIBC} {
+		group := fp.GroupByName(name)
+		require.NotNil(t, group, name)
+		require.Equal(t, types.MaxGroupGas, group.MaxGas, name)
+		require.Zero(t, group.MinGasPrice, name)
+		require.False(t, fp.IsGroupEnabled(name), name)
+	}
 	g, rule := fp.RuleForTypeURL(sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{}))
 	require.NotNil(t, g)
 	require.Equal(t, types.FeeGroupEpoch, g.Name)

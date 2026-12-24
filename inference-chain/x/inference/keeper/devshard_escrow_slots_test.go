@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	dcrdsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
@@ -17,7 +17,7 @@ import (
 // mainnetShapeEscrow is a mainnet-shaped escrow: 16 slots over `hosts` distinct
 // bech32 hosts, 64-char app hash, model id.
 func mainnetShapeEscrow(hosts []string) types.DevshardEscrow {
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = hosts[(i*7)%len(hosts)]
 	}
@@ -55,7 +55,7 @@ func TestDevshardEscrow_SlotsStoredOncePerHost(t *testing.T) {
 	require.Nil(t, raw.Slots)
 	require.Len(t, raw.SlotHosts, 6)
 	require.Len(t, raw.SlotHosts[0], 20)
-	require.Len(t, raw.SlotIndex, keeper.DevshardGroupSize)
+	require.Len(t, raw.SlotIndex, int(types.DefaultDevshardGroupSize))
 	require.Empty(t, raw.Creator)
 	require.Len(t, raw.CreatorAddr, 20)
 	require.Empty(t, raw.AppHash)
@@ -85,8 +85,8 @@ func TestDevshardEscrow_SlotsStoredOncePerHost(t *testing.T) {
 func TestDevshardEscrow_DistinctSlotsStoredAsBytes(t *testing.T) {
 	k, _, ctx, _ := setupDevshardEscrowTest(t)
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
-	escrow := mainnetShapeEscrow(makeDevshardAddrs(1, keeper.DevshardGroupSize))
-	escrow.Slots = makeDevshardAddrs(1, keeper.DevshardGroupSize)
+	escrow := mainnetShapeEscrow(makeDevshardAddrs(1, int(types.DefaultDevshardGroupSize)))
+	escrow.Slots = makeDevshardAddrs(1, int(types.DefaultDevshardGroupSize))
 	want := escrow
 	_, err := k.StoreDevshardEscrow(ctx, &escrow, 1)
 	require.NoError(t, err)
@@ -95,7 +95,7 @@ func TestDevshardEscrow_DistinctSlotsStoredAsBytes(t *testing.T) {
 	raw, err := k.DevshardEscrows.Get(ctx, 1)
 	require.NoError(t, err)
 	require.Nil(t, raw.Slots)
-	require.Len(t, raw.SlotHosts, keeper.DevshardGroupSize)
+	require.Len(t, raw.SlotHosts, int(types.DefaultDevshardGroupSize))
 	got, found := k.GetDevshardEscrow(ctx, 1)
 	require.True(t, found)
 	require.Equal(t, want, got)
@@ -176,7 +176,7 @@ func TestSettleDevshardEscrow_CompactSlots(t *testing.T) {
 
 		escrow := mainnetShapeEscrow(hosts)
 		escrow.AppHash, escrow.ModelId = "", ""
-		keys := make([]*dcrdsecp.PrivateKey, keeper.DevshardGroupSize)
+		keys := make([]*dcrdsecp.PrivateKey, int(types.DefaultDevshardGroupSize))
 		for i, addr := range escrow.Slots {
 			for j, h := range hosts {
 				if h == addr {
@@ -196,7 +196,7 @@ func TestSettleDevshardEscrow_CompactSlots(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, compact, raw.Slots == nil)
 
-		msg := buildSettlementTestData(t, escrow, keys, makeHostStats(keeper.DevshardGroupSize, 100_000_000), 200_000_000)
+		msg := buildSettlementTestData(t, escrow, keys, makeHostStats(int(types.DefaultDevshardGroupSize), 100_000_000), 200_000_000)
 		mocks.BankKeeper.EXPECT().SendCoinsFromModuleToAccount(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 

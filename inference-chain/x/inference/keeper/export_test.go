@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"cosmossdk.io/collections"
-	"cosmossdk.io/log"
-	"cosmossdk.io/store/prefix"
+	"cosmossdk.io/log/v2"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
@@ -20,6 +20,14 @@ func GetMustBeValidatedInferencesForTesting(ms types.MsgServer, ctx sdk.Context,
 
 func CheckPoCV2StoreCommitRecheckOverlapForTesting(k Keeper, ctx sdk.Context, msg *types.MsgPoCV2StoreCommit) error {
 	return k.checkPoCV2StoreCommitRecheckOverlap(ctx, msg)
+}
+
+func (k *Keeper) SetLoggerForTesting(logger log.Logger) {
+	k.logger = logger
+}
+
+func SetRawStoreBytesForTesting(k Keeper, ctx context.Context, key, bz []byte) error {
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
 }
 
 func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeight int64, addr sdk.AccAddress, modelID string, bz []byte) error {
@@ -39,6 +47,14 @@ func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeigh
 // removal. The hook clears itself when it fires.
 func SetConfirmationCleanupFailAfterForTest(n int) {
 	confirmationCleanupFailAfter = n
+}
+
+func SetInferenceRawBytesForTesting(k Keeper, ctx sdk.Context, id string, bz []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.InferencesPrefix, collections.StringKey, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
 }
 
 // PruneEpochZeroInferencesForTesting runs the epoch-0 pass alone with remove in place of
@@ -78,4 +94,12 @@ func RawParamsForTesting(k Keeper, ctx sdk.Context) []byte {
 
 func SetRawParamsForTesting(k Keeper, ctx sdk.Context, bz []byte) {
 	runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)).Set(types.ParamsKey, bz)
+}
+
+func (k Keeper) SetRawDevshardEscrowForTest(ctx context.Context, id uint64, data []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.DevshardEscrowsPrefix, collections.Uint64Key, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, data)
 }

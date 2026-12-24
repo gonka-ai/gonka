@@ -2,6 +2,11 @@ package keeper
 
 import (
 	"context"
+	"errors"
+	"fmt"
+
+	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -9,12 +14,8 @@ import (
 const DevshardPruningThreshold = uint64(2)
 const DevshardPruningMax = int64(100)
 
-// distributeUnsettledEscrow splits the escrowed funds across the group's slots: each slot
-// receives an equal share, so a validator occupying N slots receives N shares. This matches
-// how settlement pays per slot; distributing per unique address instead under-pays
-// validators that hold more than one slot in the group.
-// Integer division remainder stays in the module account.
-func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.DevshardEscrow) error {
+// The division remainder stays in the module account.
+func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.DevshardEscrow, rateBps uint32) error {
 	slotCount := uint64(len(escrow.Slots))
 	if slotCount == 0 {
 		return nil
@@ -25,34 +26,57 @@ func (k Keeper) distributeUnsettledEscrow(ctx context.Context, escrow types.Devs
 		return nil
 	}
 
-	// Aggregate the per-slot share by recipient (a validator in N slots is owed N shares),
-	// preserving deterministic slot order for the first appearance of each address.
-	amountByAddr := make(map[string]uint64)
-	order := make([]string, 0, len(escrow.Slots))
+	grossByAddr := make(map[string]uint64)
+	participants := make([]string, 0, len(escrow.Slots))
 	for _, addr := range escrow.Slots {
-		if _, seen := amountByAddr[addr]; !seen {
-			order = append(order, addr)
+		if _, seen := grossByAddr[addr]; !seen {
+			participants = append(participants, addr)
 		}
-		amountByAddr[addr] += share
+		grossByAddr[addr] += share
 	}
 
-	for _, addr := range order {
-		recipient, err := k.ResolveClaimRecipientAddress(ctx, addr, escrow.EpochIndex)
-		if err != nil {
-			k.LogError("failed to resolve unsettled escrow recipient", types.Pruning,
-				"escrow_id", escrow.Id, "address", addr, "epoch", escrow.EpochIndex, "error", err)
+	netByAddr, err := k.applyWorkCoinsBurn(ctx, grossByAddr, rateBps)
+	if err != nil {
+		return err
+	}
+	for _, addr := range participants {
+		payout := netByAddr[addr]
+		if payout == 0 {
 			continue
 		}
-		coins, err := types.GetCoins(int64(amountByAddr[addr]))
-		if err != nil {
-			continue
-		}
-		err = k.BankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, recipient, coins, "devshard_escrow_unsettled_distribution")
-		if err != nil {
-			k.LogError("failed to distribute unsettled escrow funds", types.Pruning,
-				"escrow_id", escrow.Id, "address", addr, "error", err)
+		if err := k.payDevshardParticipant(ctx, addr, escrow.EpochIndex, payout, "devshard_escrow_unsettled_distribution"); err != nil {
+			return fmt.Errorf("pay participant %s for epoch %d: %w", addr, escrow.EpochIndex, err)
 		}
 	}
+	return nil
+}
 
+func (k Keeper) pruneDevshardEscrow(ctx context.Context, key collections.Pair[uint64, uint64], rateBps uint32) error {
+	// Discard cached changes and retain the escrow for recovery.
+	keepEscrow := func(err error) error {
+		k.LogError("DevShard escrow pruning failed", types.Pruning, "escrow_id", key.K2(), "error", err)
+		return k.DevshardEscrowsByEpoch.Remove(ctx, key)
+	}
+
+	cache, commit := sdk.UnwrapSDKContext(ctx).CacheContext()
+	escrow, err := k.loadDevshardEscrow(cache, key.K2())
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return keepEscrow(err)
+	}
+	if err == nil && !escrow.Settled {
+		if err := k.distributeUnsettledEscrow(cache, escrow, rateBps); err != nil {
+			return keepEscrow(err)
+		}
+	}
+	if err := k.DevshardEscrows.Remove(cache, key.K2()); err != nil {
+		return keepEscrow(err)
+	}
+	if err := k.DevshardSettledEscrows.Remove(cache, key.K2()); err != nil {
+		return keepEscrow(err)
+	}
+	if err := k.DevshardEscrowsByEpoch.Remove(cache, key); err != nil {
+		return err
+	}
+	commit()
 	return nil
 }

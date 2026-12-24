@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"cosmossdk.io/math"
-	storetypes "cosmossdk.io/store/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	mintkeeper "github.com/cosmos/cosmos-sdk/x/mint/keeper"
 	minttypes "github.com/cosmos/cosmos-sdk/x/mint/types"
@@ -51,27 +51,38 @@ func TestGonkaMintFn_MatchesDefault(t *testing.T) {
 		name          string
 		max, min, cur math.LegacyDec
 		skipsScan     bool
+		headroom      int64 // MaxSupply above the current supply; 0 leaves the supply uncapped
 	}{
-		{"zeroed since v0.2.14", math.LegacyZeroDec(), math.LegacyZeroDec(), math.LegacyZeroDec(), true},
-		{"pinned non-zero", math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(9, 2), true},
-		{"range", math.LegacyNewDecWithPrec(20, 2), math.LegacyNewDecWithPrec(7, 2), math.LegacyNewDecWithPrec(13, 2), false},
+		{"zeroed since v0.2.14", math.LegacyZeroDec(), math.LegacyZeroDec(), math.LegacyZeroDec(), true, 0},
+		{"pinned non-zero", math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(9, 2), true, 0},
+		{"pinned, capped to 1", math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(9, 2), true, 1},
+		{"pinned, over the cap", math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(5, 2), math.LegacyNewDecWithPrec(9, 2), true, -1},
+		{"range", math.LegacyNewDecWithPrec(20, 2), math.LegacyNewDecWithPrec(7, 2), math.LegacyNewDecWithPrec(13, 2), false, 0},
+		{"range, capped to 1", math.LegacyNewDecWithPrec(20, 2), math.LegacyNewDecWithPrec(7, 2), math.LegacyNewDecWithPrec(13, 2), false, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			params := base
 			params.InflationMax, params.InflationMin = tc.max, tc.min
+			supply := testApp.BankKeeper.GetSupply(ctx, params.MintDenom).Amount
+			if tc.headroom != 0 {
+				params.MaxSupply = supply.AddRaw(tc.headroom)
+			}
 			require.NoError(t, k.Params.Set(ctx, params))
 			require.NoError(t, k.Minter.Set(ctx, minttypes.NewMinter(tc.cur, math.LegacyZeroDec())))
 
 			want := runMint(t, ctx, k, defaultFn, testApp.BankKeeper, params.MintDenom)
-			gotDirect := runMint(t, ctx, k, app.GonkaMintFn(), testApp.BankKeeper, params.MintDenom)
+			gotDirect := runMint(t, ctx, k, app.GonkaMintFn(testApp.BankKeeper.GetSupply), testApp.BankKeeper, params.MintDenom)
 			gotWired := runMint(t, ctx, k, func(ctx sdk.Context, k *mintkeeper.Keeper) error { return k.MintFn(ctx) }, testApp.BankKeeper, params.MintDenom)
 
 			for _, got := range []mintRun{gotDirect, gotWired} {
 				require.True(t, want.minter.Inflation.Equal(got.minter.Inflation), "inflation %s vs %s", want.minter.Inflation, got.minter.Inflation)
 				require.True(t, want.minter.AnnualProvisions.Equal(got.minter.AnnualProvisions))
 				require.True(t, want.supply.Equal(got.supply))
-				if tc.skipsScan {
+				if tc.headroom != 0 {
+					require.Equal(t, max(tc.headroom, 0), got.supply.Sub(supply).Int64())
+				}
+				if tc.skipsScan || tc.headroom == 0 { // no validator scan, or no supply read without a cap
 					require.Less(t, got.gas, want.gas)
 				} else {
 					require.Equal(t, want.gas, got.gas)
@@ -93,7 +104,17 @@ func TestGonkaMintFn_ZeroInflationSkipsMinterWrite(t *testing.T) {
 	require.NoError(t, k.Minter.Set(ctx, minttypes.NewMinter(math.LegacyZeroDec(), math.LegacyZeroDec())))
 
 	mintHash := func() []byte {
-		return testApp.CommitMultiStore().GetCommitKVStore(testApp.GetKey(minttypes.StoreKey)).LastCommitID().Hash
+		info, err := testApp.CommitMultiStore().(interface {
+			GetCommitInfo(int64) (*storetypes.CommitInfo, error)
+		}).GetCommitInfo(testApp.LastBlockHeight())
+		require.NoError(t, err)
+		for _, si := range info.StoreInfos {
+			if si.Name == minttypes.StoreKey {
+				return si.CommitId.Hash
+			}
+		}
+		t.Fatal("no mint store in the commit info")
+		return nil
 	}
 	commit := func(h int64) {
 		_, err := testApp.FinalizeBlock(&abci.RequestFinalizeBlock{Height: h})
