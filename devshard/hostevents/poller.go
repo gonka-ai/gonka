@@ -472,6 +472,9 @@ func (p *Poller) installFloor() {
 	if p.Source == nil {
 		return
 	}
+	if p.EpochFloor == nil {
+		p.epochs.Seed(p.Source.StoredEpochStarts())
+	}
 	p.Source.SetFloorHeight(p.bootFloor())
 }
 
@@ -740,12 +743,22 @@ func (p *Poller) noteEpoch(epoch, height uint64) {
 }
 
 // epochWindow tracks the current and previous epoch starts from BLOCK
-// payloads. Floor is the first height of epoch current−1.
+// payloads, seeded at boot from the epochs already stored. Floor is the
+// first height of epoch current−1, or 0 while that is unknown; applyBlock
+// does not move the map's floor on 0. currentStart counts as the current
+// epoch's first height only when the window saw the move into it: the
+// seeded rows show it, or the window noted a BLOCK of the epoch it moved
+// from. Otherwise the next advance leaves previousStart at 0. A BLOCK of
+// epoch current−1 still lowers previousStart, or sets it when it is 0, but
+// never above the height the window took as that epoch's start.
 type epochWindow struct {
 	mu            sync.Mutex
 	current       uint64
 	currentStart  uint64
 	previousStart uint64
+	previousCap   uint64
+	startSeen     bool
+	notedCurrent  bool
 }
 
 func (w *epochWindow) Note(epoch, height uint64) {
@@ -756,23 +769,48 @@ func (w *epochWindow) Note(epoch, height uint64) {
 	defer w.mu.Unlock()
 	if epoch > w.current {
 		if w.current > 0 {
-			w.previousStart = w.currentStart
+			w.previousStart = 0
+			if w.startSeen {
+				w.previousStart = w.currentStart
+			}
+			w.previousCap = w.currentStart
 		}
+		w.startSeen = w.notedCurrent
+		w.notedCurrent = true
 		w.current = epoch
 		w.currentStart = height
 		return
 	}
 	if epoch == w.current {
+		w.notedCurrent = true
 		if w.currentStart == 0 || height < w.currentStart {
 			w.currentStart = height
 		}
 		return
 	}
 	if epoch+1 == w.current {
+		if w.previousCap != 0 && height > w.previousCap {
+			height = w.previousCap
+		}
 		if w.previousStart == 0 || height < w.previousStart {
 			w.previousStart = height
 		}
 	}
+}
+
+func (w *epochWindow) Seed(epoch, start, previousStart uint64) {
+	if w == nil || epoch == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.current != 0 {
+		return
+	}
+	w.current = epoch
+	w.currentStart = start
+	w.previousStart = previousStart
+	w.startSeen = start != 0
 }
 
 func (w *epochWindow) Floor() uint64 {
