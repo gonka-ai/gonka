@@ -153,15 +153,14 @@ func (ppd PocPeriodValidationDecorator) checkPocMessageSender(ctx sdk.Context, m
 		return err
 	}
 
-	signers, _, err := cdc.GetMsgV1Signers(msg)
+	granter, ok, err := dutySigner(cdc, msg)
 	if err != nil {
 		return err
 	}
-	if len(signers) != 1 {
+	if !ok {
 		return authztypes.ErrAuthorizationNumOfSigners
 	}
 
-	granter := sdk.AccAddress(signers[0])
 	found, err := ppd.inferenceKeeper.Participants.Has(ctx, granter)
 	if err != nil {
 		return err
