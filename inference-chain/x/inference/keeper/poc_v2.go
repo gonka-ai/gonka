@@ -42,6 +42,27 @@ func (k Keeper) HasPoCV2StoreCommit(ctx context.Context, pocStageStartBlockHeigh
 
 type PocStageVoterEligibility struct {
 	eligibleModels map[string]bool
+	activeModels   map[string]bool
+	guardian       *lazyGuardian
+}
+
+// lazyGuardian defers the genesis guardian lookup (GenesisOnly + Params reads)
+// until a row names an active model the signer has no voting power in.
+type lazyGuardian struct {
+	check  func() bool
+	done   bool
+	result bool
+}
+
+func (g *lazyGuardian) is() bool {
+	if g == nil {
+		return false
+	}
+	if !g.done {
+		g.result = g.check()
+		g.done = true
+	}
+	return g.result
 }
 
 func (k Keeper) IsGenesisGuardianAccAddress(ctx context.Context, validatorAddr string) bool {
@@ -67,18 +88,13 @@ func (k Keeper) BuildPocStageVoterEligibility(
 		return PocStageVoterEligibility{}, false, err
 	}
 
-	isGuardian := k.IsGenesisGuardianAccAddress(ctx, validatorAddr)
 	eligibleModels := make(map[string]bool, len(snapshot.ModelVotingPowers))
-	hasActiveModel := false
+	activeModels := make(map[string]bool, len(snapshot.ModelVotingPowers))
 	for _, mvw := range snapshot.ModelVotingPowers {
 		if mvw == nil || mvw.ModelId == "" || len(mvw.VotingPowers) == 0 {
 			continue
 		}
-		hasActiveModel = true
-		if isGuardian {
-			eligibleModels[mvw.ModelId] = true
-			continue
-		}
+		activeModels[mvw.ModelId] = true
 		for _, e := range mvw.VotingPowers {
 			if e != nil && e.Address == validatorAddr && e.VotingPower > 0 {
 				eligibleModels[mvw.ModelId] = true
@@ -86,12 +102,16 @@ func (k Keeper) BuildPocStageVoterEligibility(
 			}
 		}
 	}
-	if !hasActiveModel {
+	if len(activeModels) == 0 {
 		return PocStageVoterEligibility{}, false, nil
 	}
 
 	return PocStageVoterEligibility{
 		eligibleModels: eligibleModels,
+		activeModels:   activeModels,
+		guardian: &lazyGuardian{check: func() bool {
+			return k.IsGenesisGuardianAccAddress(ctx, validatorAddr)
+		}},
 	}, true, nil
 }
 
@@ -99,7 +119,10 @@ func (k Keeper) BuildPocStageVoterEligibility(
 // object has positive voting power for modelID in the stage snapshot, or is an
 // enabled genesis guardian for a model present in the snapshot.
 func (e PocStageVoterEligibility) CanValidateModel(modelID string) bool {
-	return e.eligibleModels[modelID]
+	if e.eligibleModels[modelID] {
+		return true
+	}
+	return e.activeModels[modelID] && e.guardian.is()
 }
 
 // SetPocValidationV2 stores a PoC v2 validation. Returns error on invalid addresses or storage failure.

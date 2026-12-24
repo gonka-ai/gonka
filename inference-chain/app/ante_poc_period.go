@@ -153,15 +153,14 @@ func (ppd PocPeriodValidationDecorator) checkPocMessageSender(ctx sdk.Context, m
 		return err
 	}
 
-	signers, _, err := cdc.GetMsgV1Signers(msg)
+	granter, ok, err := dutySigner(cdc, msg)
 	if err != nil {
 		return err
 	}
-	if len(signers) != 1 {
+	if !ok {
 		return authztypes.ErrAuthorizationNumOfSigners
 	}
 
-	granter := sdk.AccAddress(signers[0])
 	found, err := ppd.inferenceKeeper.Participants.Has(ctx, granter)
 	if err != nil {
 		return err
@@ -260,15 +259,22 @@ func (ppd PocPeriodValidationDecorator) checkPocValidationShape(ctx sdk.Context,
 	if _, err := inferencetypes.CanonicalAccAddress(msg.Creator); err != nil {
 		return err
 	}
+	governanceModels := make(map[string]struct{})
 	for _, validation := range msg.Validations {
-		if validation == nil || validation.ModelId == "" || !ppd.inferenceKeeper.IsValidGovernanceModel(ctx, validation.ModelId) {
+		if validation == nil || validation.ModelId == "" {
 			return inferencetypes.ErrInvalidModel
+		}
+		if _, seen := governanceModels[validation.ModelId]; !seen {
+			if !ppd.inferenceKeeper.IsValidGovernanceModel(ctx, validation.ModelId) {
+				return inferencetypes.ErrInvalidModel
+			}
+			governanceModels[validation.ModelId] = struct{}{}
 		}
 		target, err := inferencetypes.CanonicalAccAddress(validation.ParticipantAddress)
 		if err != nil {
 			return sdkerrors.ErrInvalidAddress.Wrap("validation target is not canonical")
 		}
-		if _, found := ppd.inferenceKeeper.GetParticipant(ctx, target.String()); !found {
+		if found, err := ppd.inferenceKeeper.Participants.Has(ctx, target); err != nil || !found {
 			return inferencetypes.ErrParticipantNotFound
 		}
 		hasCommit, err := ppd.inferenceKeeper.HasPoCV2StoreCommit(ctx, msg.PocStageStartBlockHeight, target.String(), validation.ModelId)
@@ -395,7 +401,7 @@ func (d PocVoterEligibilityDecorator) checkVoterEligibility(
 		if validation == nil {
 			return inferencetypes.ErrInvalidModel
 		}
-		if eligibility.CanValidateModel(validation.ModelId) {
+		if !hasEligibleRow && eligibility.CanValidateModel(validation.ModelId) {
 			hasEligibleRow = true
 		}
 	}
@@ -429,13 +435,53 @@ func (ppd PocPeriodValidationDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, s
 		return next(ctx, tx, simulate)
 	}
 
-	for _, msg := range tx.GetMsgs() {
+	msgs := tx.GetMsgs()
+	if n := countPocMessages(msgs); n > MaxPocMessagesPerTx {
+		return ctx, sdkerrors.ErrInvalidRequest.Wrapf("too many PoC messages in one tx: %d > %d", n, MaxPocMessagesPerTx)
+	}
+	for _, msg := range msgs {
 		if err := ppd.checkMessage(ctx, msg); err != nil {
 			return ctx, err
 		}
 	}
 
 	return next(ctx, tx, simulate)
+}
+
+// MaxPocMessagesPerTx bounds the PoC messages one tx may carry, counting those
+// inside MsgExec. dapi sends one per tx, or one per stage height for batched
+// validations, so the bound only stops a tx that multiplies CheckTx work.
+const MaxPocMessagesPerTx = 8
+
+var pocMessageTypeURLs = map[string]struct{}{
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPocBatch{}):                {},
+	sdk.MsgTypeURL(&inferencetypes.MsgPoCV2StoreCommit{}):              {},
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPocValidationsV2{}):        {},
+	sdk.MsgTypeURL(&inferencetypes.MsgMLNodeWeightDistribution{}):      {},
+	sdk.MsgTypeURL(&inferencetypes.MsgPoCChallengeStoreCommit{}):       {},
+	sdk.MsgTypeURL(&inferencetypes.MsgSubmitPoCChallengeValidations{}): {},
+}
+
+// countPocMessages counts by type URL, so it needs no unpacking and no store.
+func countPocMessages(msgs []sdk.Msg) int {
+	n := 0
+	for _, msg := range msgs {
+		if exec, ok := msg.(*authztypes.MsgExec); ok {
+			for _, inner := range exec.Msgs {
+				if inner == nil {
+					continue
+				}
+				if _, ok := pocMessageTypeURLs[inner.TypeUrl]; ok {
+					n++
+				}
+			}
+			continue
+		}
+		if _, ok := pocMessageTypeURLs[sdk.MsgTypeURL(msg)]; ok {
+			n++
+		}
+	}
+	return n
 }
 
 func (ppd PocPeriodValidationDecorator) msgCodec() (codec.Codec, error) {

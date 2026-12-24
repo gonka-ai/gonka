@@ -160,7 +160,11 @@ var (
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	AdditionalWorkPrefix = collections.NewPrefix(147)
 	WorkOpenEpochPrefix  = collections.NewPrefix(148)
-	ParamsKey            = []byte("p_inference")
+	// (epoch, participant) -> that participant's epoch models. PR 1929 uses 149.
+	ActiveParticipantModelsPrefix = collections.NewPrefix(150)
+	ParamsKey                     = []byte("p_inference")
+
+	ReputationAggregatesPrefix = collections.NewPrefix(145)
 )
 
 func KeyPrefix(p string) []byte {
@@ -183,4 +187,6 @@ var (
 	// Per-block declared gas already reserved for one capped fee group.
 	// The transient store drops this at commit.
 	TransientFeeGroupGasPrefix = collections.NewPrefix(6)
+	// TransientTxCounterKey holds the app ante's tx position in the block (wasm env.transaction.index).
+	TransientTxCounterKey = collections.NewPrefix(7)
 )

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	keepertest "github.com/productscience/inference/testutil/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -44,6 +45,7 @@ func TestVoidedBridgeTransaction_RefusesVotesAndNeverCompletes(t *testing.T) {
 	require.NoError(t, k.SetActiveParticipants(ctx, types.ActiveParticipants{EpochId: epochIndex, Participants: parts}))
 
 	removed := map[string]bool{}
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(context.Context, *group.QueryGroupMembersRequest) (*group.QueryGroupMembersResponse, error) {
 			var out []*group.GroupMember

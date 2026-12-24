@@ -158,17 +158,30 @@ func (d NetworkDutyFeeBypassDecorator) participantSigner(ctx sdk.Context, msg sd
 // signer is a registered participant. Shared by the bypass decorator and
 // GonkaFeeChecker.
 func dutySignerIsParticipant(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, cdc codec.Codec, msg sdk.Msg) (bool, error) {
-	signers, _, err := cdc.GetMsgV1Signers(msg)
-	if err != nil {
+	signer, ok, err := dutySigner(cdc, msg)
+	if err != nil || !ok {
 		return false, err
-	}
-	if len(signers) != 1 {
-		return false, nil
 	}
 	// Unmetered: charging this read would change gas_used of every duty tx and
 	// break consensus against nodes without the check.
 	unmetered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
-	return ik.Participants.Has(unmetered, sdk.AccAddress(signers[0]))
+	return ik.Participants.Has(unmetered, signer)
+}
+
+// dutySigner returns the single signer of msg. Every network duty is signed by
+// its creator, so the field is read directly: GetMsgV1Signers re-encodes and
+// decodes the whole message, and this runs before signature verification.
+func dutySigner(cdc codec.Codec, msg sdk.Msg) (sdk.AccAddress, bool, error) {
+	if duty, ok := msg.(interface{ GetCreator() string }); ok && inferencetypes.IsNetworkDuty(msg) {
+		// The codec's address codec, so an invalid creator fails with the same error code.
+		addr, err := cdc.InterfaceRegistry().SigningContext().AddressCodec().StringToBytes(duty.GetCreator())
+		return addr, err == nil, err
+	}
+	signers, _, err := cdc.GetMsgV1Signers(msg)
+	if err != nil || len(signers) != 1 {
+		return nil, false, err
+	}
+	return signers[0], true, nil
 }
 
 // rejectNonParticipantDuties fails when any message is a network duty whose

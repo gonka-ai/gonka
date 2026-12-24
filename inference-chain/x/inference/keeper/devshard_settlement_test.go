@@ -615,6 +615,45 @@ func TestVerifyDevshardSettlement_SignatureLimit(t *testing.T) {
 		"too many signatures: got 7, maximum 6")
 }
 
+// Mainnet hosts hold several slots and sign every one with the same warm key.
+func TestVerifyDevshardSettlement_WarmKeyGrantCheckedOncePerHost(t *testing.T) {
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+
+	const hosts, groupSize = 4, int(types.DefaultDevshardGroupSize)
+	warm, _ := generateDevshardKeys(t, hosts)
+	_, cold := generateDevshardKeys(t, hosts)
+	slots := make([]string, groupSize)
+	keys := make([]*dcrdsecp.PrivateKey, groupSize)
+	for i := range slots {
+		slots[i], keys[i] = cold[i%hosts], warm[i%hosts]
+	}
+	escrow := types.DevshardEscrow{Id: 1, Creator: "gonka1creator", Amount: 7_000_000_000, Slots: slots}
+	msg := buildSettlementTestData(t, escrow, keys, makeHostStats(groupSize, 100_000_000), 0)
+
+	granted := map[[2]string]bool{}
+	for i := 0; i < hosts; i++ {
+		granted[[2]string{cold[i], cosmosAddressFromDcrdKey(warm[i]).String()}] = true
+	}
+	calls := 0
+	checker := func(granter, grantee string) (bool, error) {
+		calls++
+		return granted[[2]string{granter, grantee}], nil
+	}
+	require.NoError(t, keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, checker, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED))
+	require.Equal(t, hosts, calls)
+
+	// The grant is per host: host 1 signing with host 0's warm key gets no votes, checked once too.
+	for i := 1; i < groupSize; i += hosts {
+		keys[i] = warm[0]
+	}
+	msg = buildSettlementTestData(t, escrow, keys, makeHostStats(groupSize, 100_000_000), 0)
+	msg.Signatures = msg.Signatures[1 : groupSize-1]
+	calls = 0
+	err := keeper.VerifyDevshardSettlement(escrow, msg, testDevshardEscrowParams(), nil, checker, types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED)
+	require.ErrorContains(t, err, "insufficient quorum: 10 slot votes, need 11")
+	require.Equal(t, hosts, calls)
+}
+
 func TestVerifyDevshardSettlement_DuplicateSignerMultiSlot(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 

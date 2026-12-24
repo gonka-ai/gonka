@@ -53,6 +53,8 @@ func (k Keeper) RemoveFromEpochGroupsForTesting(ctx sdk.Context, participant *ty
 	return k.removeFromEpochGroups(ctx, participant, reason)
 }
 
+func SetLoggerForTesting(k *Keeper, l log.Logger) { k.logger = l }
+
 // PlantActiveParticipantsForTest writes an active-participant record without
 // the cache address check, so a test can store a legacy invalid index.
 func PlantActiveParticipantsForTest(k Keeper, ctx context.Context, record types.ActiveParticipants) error {

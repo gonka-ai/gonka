@@ -70,6 +70,7 @@ type (
 		TopMiners                 collections.Map[sdk.AccAddress, types.TopMiner]
 		PartialUpgrades           collections.Map[uint64, types.PartialUpgrade]
 		EpochPerformanceSummaries collections.Map[collections.Pair[sdk.AccAddress, uint64], types.EpochPerformanceSummary]
+		ReputationAggregates      collections.Map[sdk.AccAddress, types.ReputationAggregate]
 		TrainingExecAllowListSet  collections.KeySet[sdk.AccAddress]
 		TrainingStartAllowListSet collections.KeySet[sdk.AccAddress]
 		ParticipantAllowListSet   collections.KeySet[sdk.AccAddress]
@@ -118,6 +119,8 @@ type (
 		// Punishment grace epochs for upgrade protection
 		PunishmentGraceEpochs collections.Map[uint64, types.GraceEpochParams]
 		ActiveParticipantsSet collections.KeySet[collections.Pair[uint64, sdk.AccAddress]]
+		// Only Models is set; lets a commit check one participant without the full blob.
+		ActiveParticipantModels collections.Map[collections.Pair[uint64, sdk.AccAddress], types.ActiveParticipant]
 		// Devshard escrow collections
 		DevshardEscrows             collections.Map[uint64, types.DevshardEscrow]
 		DevshardEscrowCounter       collections.Item[uint64]
@@ -403,6 +406,13 @@ func NewKeeper(
 			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
 			codec.CollValue[types.EpochPerformanceSummary](cdc),
 		),
+		ReputationAggregates: collections.NewMap(
+			sb,
+			types.ReputationAggregatesPrefix,
+			"reputation_aggregate",
+			sdk.AccAddressKey,
+			codec.CollValue[types.ReputationAggregate](cdc),
+		),
 		TrainingExecAllowListSet: collections.NewKeySet(
 			sb,
 			types.TrainingExecAllowListPrefix,
@@ -616,6 +626,13 @@ func NewKeeper(
 			types.ActiveParticipantsCachePrefix,
 			"active_participants_cache",
 			collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey),
+		),
+		ActiveParticipantModels: collections.NewMap(
+			sb,
+			types.ActiveParticipantModelsPrefix,
+			"active_participant_models",
+			collections.PairKeyCodec(collections.Uint64Key, sdk.AccAddressKey),
+			codec.CollValue[types.ActiveParticipant](cdc),
 		),
 		// Devshard escrow collections
 		DevshardEscrows: collections.NewMap(

@@ -119,24 +119,36 @@ func VerifyDevshardSettlement(escrow types.DevshardEscrow, msg *types.MsgSettleD
 
 	// Verify signatures and count slot votes
 	seenSlots := make(map[uint32]bool, len(escrow.Slots))
+	// A host holding several slots signs each with the same key: recover and check its grant once.
+	recoveredBySig := make(map[string]string, len(msg.Signatures))
+	warmKeyGranted := make(map[[2]string]bool)
 	for _, sig := range msg.Signatures {
 		if uint64(sig.SlotId) >= uint64(len(escrow.Slots)) {
 			return fmt.Errorf("slot_id %d out of range", sig.SlotId)
 		}
 		expectedAddr := escrow.Slots[sig.SlotId]
 
-		recovered, err := recoverCosmosAddress(sigHash[:], sig.Signature)
-		if err != nil {
-			return fmt.Errorf("failed to recover address for slot %d: %w", sig.SlotId, err)
+		recoveredAddr, ok := recoveredBySig[string(sig.Signature)]
+		if !ok {
+			recovered, err := recoverCosmosAddress(sigHash[:], sig.Signature)
+			if err != nil {
+				return fmt.Errorf("failed to recover address for slot %d: %w", sig.SlotId, err)
+			}
+			recoveredAddr = recovered.String()
+			recoveredBySig[string(sig.Signature)] = recoveredAddr
 		}
-		signer := recovered.String()
-		if signer != expectedAddr {
+		if recoveredAddr != expectedAddr {
 			if isWarmKey == nil {
 				continue
 			}
-			granted, err := isWarmKey(expectedAddr, signer)
-			if err != nil {
-				return fmt.Errorf("failed to check warm-key grant for slot %d: %w", sig.SlotId, err)
+			pair := [2]string{expectedAddr, recoveredAddr}
+			granted, checked := warmKeyGranted[pair]
+			if !checked {
+				granted, err = isWarmKey(expectedAddr, recoveredAddr)
+				if err != nil {
+					return fmt.Errorf("failed to check warm-key grant for slot %d: %w", sig.SlotId, err)
+				}
+				warmKeyGranted[pair] = granted
 			}
 			if !granted {
 				continue

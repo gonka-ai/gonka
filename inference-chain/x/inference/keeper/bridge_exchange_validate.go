@@ -9,6 +9,7 @@ import (
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
+	"github.com/productscience/inference/x/inference/epochgroup"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -33,7 +34,7 @@ type ValidatedBridgeExchange struct {
 // ActiveParticipantsSet for the current epoch or the previous epoch.
 // Matches MsgBridgeExchange permission OR of Active | PreviousActive.
 func (k Keeper) RequireActiveOrPreviousActiveParticipant(ctx sdk.Context, addr sdk.AccAddress) error {
-	currentEpoch, err := k.EffectiveEpochIndex.Get(ctx)
+	currentEpoch, err := k.effectiveEpochIndex(ctx)
 	if err != nil {
 		return err
 	}
@@ -59,7 +60,7 @@ func (k Keeper) RequireActiveOrPreviousActiveParticipant(ctx sdk.Context, addr s
 // RequireActiveParticipantAtOffset returns nil if addr is active in
 // currentEpoch - epochOffset. Used by the permission framework.
 func (k Keeper) RequireActiveParticipantAtOffset(ctx sdk.Context, addr sdk.AccAddress, epochOffset uint64) error {
-	currentEpoch, err := k.EffectiveEpochIndex.Get(ctx)
+	currentEpoch, err := k.effectiveEpochIndex(ctx)
 	if err != nil {
 		return err
 	}
@@ -78,6 +79,12 @@ func (k Keeper) RequireActiveParticipantAtOffset(ctx sdk.Context, addr sdk.AccAd
 
 // ValidateBridgeExchange is read-only. No writes to bridge state, balances, or sequences.
 func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExchange) (*ValidatedBridgeExchange, error) {
+	return k.validateBridgeExchange(ctx, msg, true)
+}
+
+// validateBridgeExchange skips the active-set check when the caller's
+// CheckPermission(Active, PreviousActive) already ran it for msg.Validator.
+func (k Keeper) validateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExchange, checkActive bool) (*ValidatedBridgeExchange, error) {
 	addr, err := sdk.AccAddressFromBech32(msg.Validator)
 	if err != nil {
 		k.LogError(
@@ -87,8 +94,10 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 		return nil, fmt.Errorf("invalid validator address: %v", err)
 	}
 
-	if err := k.RequireActiveOrPreviousActiveParticipant(ctx, addr); err != nil {
-		return nil, err
+	if checkActive {
+		if err := k.RequireActiveOrPreviousActiveParticipant(ctx, addr); err != nil {
+			return nil, err
+		}
 	}
 
 	_, ok := new(big.Int).SetString(msg.Amount, 10)
@@ -107,7 +116,7 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 		ReceiptsRoot:    msg.ReceiptsRoot,
 	}
 
-	existingTx, found := k.GetBridgeTransactionByContent(ctx, proposedTx)
+	existingTx, found := k.getBridgeTransactionRecord(ctx, proposedTx)
 	if found {
 		if !bridgeTransactionsEqual(existingTx, proposedTx) {
 			k.LogError("Bridge exchange: Content mismatch for existing transaction", types.Messages,
@@ -137,14 +146,14 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 			return nil, fmt.Errorf("unable to get epoch group for existing transaction: %v", err)
 		}
 
-		epochGroupMembers, err := epochGroup.GetGroupMembers(ctx)
+		weights, err := k.bridgeGroupWeights(ctx, epochGroup, addr)
 		if err != nil {
 			k.LogError("Bridge exchange: unable to get epoch group members", types.Messages,
 				"epochIndex", existingTx.EpochIndex, "error", err)
 			return nil, fmt.Errorf("unable to get epoch group members: %v", err)
 		}
 
-		validatorPower, isInEpochGroup := memberPowerInGroup(addr, epochGroupMembers)
+		validatorPower, isInEpochGroup := weights.voterPower, weights.voterInGroup
 		if !isInEpochGroup {
 			k.LogError("Bridge exchange: Validator not in transaction's epoch group", types.Messages,
 				"validator", msg.Validator, "epochIndex", existingTx.EpochIndex)
@@ -162,12 +171,12 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 			return nil, types.ErrBridgeAlreadyValidated
 		}
 
-		liveWeight := liveGroupWeight(epochGroupMembers)
+		liveWeight := weights.liveWeight
 		votedPower := validatorPower + existingTx.TotalValidationPower
 		if liveWeight != epochGroup.GroupData.TotalWeight {
 			// A member left the group: list the voters to drop its vote.
 			k.hydrateBridgeTransactionValidators(ctx, existingTx)
-			votedPower = validatorPower + liveVotedPower(existingTx.Validators, epochGroupMembers)
+			votedPower = validatorPower + liveVotedPower(existingTx.Validators, weights.members)
 		}
 		return &ValidatedBridgeExchange{
 			ValidatorAddress: addr,
@@ -188,14 +197,14 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 		return nil, fmt.Errorf("unable to get current epoch group: %v", err)
 	}
 
-	currentEpochMembers, err := currentEpochGroup.GetGroupMembers(ctx)
+	currentWeights, err := k.bridgeGroupWeights(ctx, currentEpochGroup, addr)
 	if err != nil {
 		k.LogError("Bridge exchange: unable to get current epoch group members", types.Messages,
 			"epochIndex", currentEpochGroup.GroupData.EpochIndex, "error", err)
 		return nil, fmt.Errorf("unable to get current epoch group members: %v", err)
 	}
 
-	validatorPower, isActive := memberPowerInGroup(addr, currentEpochMembers)
+	validatorPower, isActive := currentWeights.voterPower, currentWeights.voterInGroup
 	if !isActive {
 		k.LogError("Bridge exchange: Validator not in active participants", types.Messages, "validator", msg.Validator)
 		return nil, types.ErrBridgeValidatorNotInActiveGroup
@@ -206,10 +215,67 @@ func (k Keeper) ValidateBridgeExchange(ctx sdk.Context, msg *types.MsgBridgeExch
 		ProposedTx:       proposedTx,
 		ExistingTx:       nil,
 		ValidatorPower:   validatorPower,
-		TotalEpochPower:  liveGroupWeight(currentEpochMembers),
+		TotalEpochPower:  currentWeights.liveWeight,
 		IsCreate:         true,
 		EpochIndex:       currentEpochGroup.GroupData.EpochIndex,
 	}, nil
+}
+
+type bridgeWeights struct {
+	voterPower   int64
+	voterInGroup bool
+	liveWeight   int64
+	members      []*group.GroupMember // set whenever liveWeight differs from the epoch-start weight
+}
+
+// bridgeGroupWeights finds the voter's x/group weight and the live group weight.
+// While nobody has left the group, x/group holds exactly the epoch-start
+// ValidationWeights, so the voter is looked up there instead of listing every
+// member; anything unusual falls back to the member list.
+func (k Keeper) bridgeGroupWeights(ctx sdk.Context, eg *epochgroup.EpochGroup, addr sdk.AccAddress) (bridgeWeights, error) {
+	liveWeight, err := eg.LiveTotalWeight(ctx)
+	if err == nil && liveWeight == eg.GroupData.TotalWeight {
+		if power, ok := k.epochStartWeight(ctx, eg.GroupData, addr); ok {
+			return bridgeWeights{voterPower: power, voterInGroup: true, liveWeight: liveWeight}, nil
+		}
+	}
+	members, err := eg.GetGroupMembers(ctx)
+	if err != nil {
+		return bridgeWeights{}, err
+	}
+	power, inGroup := memberPowerInGroup(addr, members)
+	return bridgeWeights{voterPower: power, voterInGroup: inGroup, liveWeight: liveGroupWeight(members), members: members}, nil
+}
+
+// epochStartWeight returns ok=false unless addr has exactly one positive
+// ValidationWeights entry and was not excluded in that epoch.
+func (k Keeper) epochStartWeight(ctx sdk.Context, data *types.EpochGroupData, addr sdk.AccAddress) (int64, bool) {
+	var power int64
+	found := false
+	for _, vw := range data.ValidationWeights {
+		if vw == nil {
+			return 0, false
+		}
+		vwAddr, err := sdk.AccAddressFromBech32(vw.MemberAddress)
+		if err != nil {
+			return 0, false
+		}
+		if !vwAddr.Equals(addr) {
+			continue
+		}
+		if found || vw.Weight <= 0 {
+			return 0, false
+		}
+		power, found = vw.Weight, true
+	}
+	if !found {
+		return 0, false
+	}
+	excluded, err := k.ExcludedParticipantsMap.Has(ctx, collections.Join(data.EpochIndex, addr))
+	if err != nil || excluded {
+		return 0, false
+	}
+	return power, true
 }
 
 // liveGroupWeight sums the x/group weights of the members still in the group.

@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -122,22 +123,31 @@ func (k Keeper) CheckEpochModelCommit(
 	participant sdk.AccAddress,
 	entries []*types.PoCV2CommitEntry,
 ) error {
-	participants, found := k.GetActiveParticipants(ctx, epochIndex)
-	if !found {
-		return sdkerrors.Wrap(types.ErrIllegalState, fmt.Sprintf("active participants not found for epoch %d", epochIndex))
-	}
 	index := participant.String()
 	var epochModels []string
-	member := false
-	for _, p := range participants.Participants {
-		if p != nil && p.Index == index {
-			epochModels = p.Models
-			member = true
-			break
+	stored, err := k.ActiveParticipantModels.Get(ctx, collections.Join(epochIndex, participant))
+	switch {
+	case err == nil:
+		epochModels = stored.Models
+	case errors.Is(err, collections.ErrNotFound):
+		// Epochs written before ActiveParticipantModels, and non-members.
+		participants, found := k.GetActiveParticipants(ctx, epochIndex)
+		if !found {
+			return sdkerrors.Wrap(types.ErrIllegalState, fmt.Sprintf("active participants not found for epoch %d", epochIndex))
 		}
-	}
-	if !member {
-		return sdkerrors.Wrap(types.ErrParticipantNotFound, fmt.Sprintf("%s is not an active participant of epoch %d", index, epochIndex))
+		member := false
+		for _, p := range participants.Participants {
+			if p != nil && p.Index == index {
+				epochModels = p.Models
+				member = true
+				break
+			}
+		}
+		if !member {
+			return sdkerrors.Wrap(types.ErrParticipantNotFound, fmt.Sprintf("%s is not an active participant of epoch %d", index, epochIndex))
+		}
+	default:
+		return sdkerrors.Wrap(types.ErrIllegalState, fmt.Sprintf("failed to read epoch models: %v", err))
 	}
 	for _, entry := range entries {
 		if entry == nil {
@@ -242,7 +252,7 @@ func (k msgServer) buildPoCV2CommitUpdate(
 	if modelID == "" {
 		return pocV2CommitUpdate{}, sdkerrors.Wrap(types.ErrIllegalState, "model_id must not be empty")
 	}
-	if _, found := k.GetGovernanceModel(ctx, modelID); !found {
+	if !k.IsValidGovernanceModel(ctx, modelID) {
 		return pocV2CommitUpdate{}, sdkerrors.Wrap(types.ErrInvalidModel, fmt.Sprintf("model_id %q is not a governance model", modelID))
 	}
 
@@ -370,21 +380,13 @@ func (k msgServer) MLNodeWeightDistribution(goCtx context.Context, msg *types.Ms
 			return nil, sdkerrors.Wrap(types.ErrPocWrongStartBlockHeight,
 				fmt.Sprintf("confirmation PoC: start block height %d doesn't match event trigger %d", startBlockHeight, activeEvent.TriggerHeight))
 		}
-		confirmParams, err := k.GetParams(ctx)
-		if err != nil {
-			return nil, err
-		}
-		epochParams := confirmParams.EpochParams
+		epochParams := params.EpochParams
 		validationEnd := activeEvent.GetValidationEnd(epochParams)
 		if currentBlockHeight > validationEnd {
 			return nil, sdkerrors.Wrap(types.ErrPocTooLate, "confirmation PoC validation window closed")
 		}
 	} else {
-		regularParams, err := k.Keeper.GetParams(goCtx)
-		if err != nil {
-			return nil, err
-		}
-		epochParams := regularParams.EpochParams
+		epochParams := params.EpochParams
 		upcomingEpoch, found := k.Keeper.GetUpcomingEpoch(ctx)
 		if !found {
 			return nil, sdkerrors.Wrap(types.ErrUpcomingEpochNotFound, "failed to get upcoming epoch")
@@ -452,7 +454,7 @@ func (k Keeper) CanonicalMLNodeWeightDistribution(
 	}
 	limit := params.GetEpochValidationParams().PositiveDistributionRowLimit()
 	for _, entry := range canonical {
-		if _, found := k.GetGovernanceModel(ctx, entry.ModelId); !found {
+		if !k.IsValidGovernanceModel(ctx, entry.ModelId) {
 			return nil, sdkerrors.Wrap(types.ErrInvalidModel, fmt.Sprintf("model_id %q is not a governance model", entry.ModelId))
 		}
 		if len(entry.Weights) > limit {

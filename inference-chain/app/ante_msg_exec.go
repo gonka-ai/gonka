@@ -95,15 +95,14 @@ func (d MsgExecAuthorizationDecorator) checkFeeExemptMsgExec(ctx sdk.Context, ex
 }
 
 func (d MsgExecAuthorizationDecorator) checkInnerGrant(ctx sdk.Context, grantee sdk.AccAddress, inner sdk.Msg) error {
-	signers, _, err := d.cdc.GetMsgV1Signers(inner)
+	granter, ok, err := dutySigner(d.cdc, inner)
 	if err != nil {
 		return err
 	}
-	if len(signers) != 1 {
+	if !ok {
 		return authz.ErrAuthorizationNumOfSigners
 	}
 
-	granter := sdk.AccAddress(signers[0])
 	if granter.Equals(grantee) {
 		return nil
 	}

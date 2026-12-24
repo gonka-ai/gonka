@@ -20,12 +20,17 @@ func (ms msgServer) SubmitVerificationVector(ctx context.Context, msg *types.Msg
 
 	// Phase, deadline, and the participant list live on the base record. The
 	// dealer parts, submissions, and complaints are loaded after these checks.
-	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
-	if err != nil {
-		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
-			return nil, status.Error(codes.NotFound, fmt.Sprintf("no DKG data found for epoch %d", msg.EpochId))
+	// The ante decorator already read it for this message; reuse that read.
+	epochBLSData, cached := types.TakeEpochBase(sdkCtx, msg.EpochId)
+	if !cached {
+		var err error
+		epochBLSData, err = ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
+		if err != nil {
+			if errors.Is(err, types.ErrEpochBLSDataNotFound) {
+				return nil, status.Error(codes.NotFound, fmt.Sprintf("no DKG data found for epoch %d", msg.EpochId))
+			}
+			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
 		}
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
 	}
 
 	// Verify current DKG phase is VERIFYING

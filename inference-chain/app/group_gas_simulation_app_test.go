@@ -6,12 +6,15 @@ import (
 	"testing"
 	"time"
 
+	sdkmath "cosmossdk.io/math"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	"github.com/CosmWasm/wasmd/x/wasm/keeper/testdata"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/stretchr/testify/require"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
@@ -185,4 +188,51 @@ func TestSimulationGroupGas_CallUnderTheLimitReturnsItsEstimate(t *testing.T) {
 	require.NoError(t, result.err)
 	require.NotZero(t, result.gas.GasUsed)
 	require.Less(t, result.gas.GasUsed, inferencetypes.MaxGroupGas)
+}
+
+// Simulate and the block charge the same ante gas. TxParamsCacheDecorator must follow
+// SimulationGroupGasDecorator and SignerAccountSizeDecorator, or their off-meter params
+// reads fill the cache.
+func TestSimulationGroupGas_AppAnteChargesTheSameGasAsTheBlock(t *testing.T) {
+	f := setupGroupGasBlock(t, 2)
+	acc := f.testApp.AccountKeeper.GetAccount(f.committed(), f.addrs[0])
+	send := banktypes.NewMsgSend(f.addrs[0], f.addrs[1], sdk.NewCoins(sdk.NewInt64Coin(inferencetypes.BaseCoin, 1)))
+	params, err := f.testApp.InferenceKeeper.GetParams(f.committed())
+	require.NoError(t, err)
+	const gas = 1_000_000
+	price := params.FeeParams.EnabledPayingPrice([]sdk.Msg{send}, inferencetypes.IsNetworkDuty)
+	fee := sdk.NewCoins(sdk.NewCoin(inferencetypes.BaseCoin, sdkmath.NewIntFromUint64(gas*price)))
+	signed, err := simtestutil.GenSignedMockTx(rand.New(rand.NewSource(1)), f.testApp.TxConfig(),
+		[]sdk.Msg{send}, fee, gas, TallyTestChainID,
+		[]uint64{acc.GetAccountNumber()}, []uint64{acc.GetSequence()}, f.keys[0])
+	require.NoError(t, err)
+
+	anteGas := func(simulate bool) storetypes.Gas {
+		ctx, _ := f.committed().CacheContext()
+		cp, err := f.testApp.ConsensusParamsKeeper.ParamsStore.Get(ctx)
+		require.NoError(t, err)
+		ctx, err = f.testApp.AnteHandler()(ctx.WithConsensusParams(cp), signed, simulate)
+		require.NoError(t, err)
+		return ctx.GasMeter().GasConsumed()
+	}
+	block := anteGas(false)
+	require.NotZero(t, block)
+	require.Equal(t, block, anteGas(true))
+
+	// SignerAccountSizeDecorator reads the params off the meter too: a tx still pays for one read.
+	paramsRead := func() storetypes.Gas {
+		ctx := f.committed().WithGasMeter(storetypes.NewInfiniteGasMeter())
+		_, err := f.testApp.InferenceKeeper.GetParams(ctx)
+		require.NoError(t, err)
+		return ctx.GasMeter().GasConsumed()
+	}
+	small := paramsRead()
+	for i := 0; i < 20; i++ {
+		params.DevshardEscrowParams.AllowedCreatorAddresses = append(params.DevshardEscrowParams.AllowedCreatorAddresses, f.addrs[1].String())
+	}
+	require.NoError(t, f.testApp.InferenceKeeper.SetParams(f.committed(), params))
+	f.commitBlock(t, nil)
+	grown := paramsRead() - small
+	require.NotZero(t, grown)
+	require.Equal(t, block+grown, anteGas(false))
 }

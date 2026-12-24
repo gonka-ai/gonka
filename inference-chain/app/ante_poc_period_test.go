@@ -581,3 +581,51 @@ func TestPocPeriodValidationDecorator_StoreCommitRecheckModelOverlap(t *testing.
 	require.NoError(t, err)
 	require.True(t, nextCalled)
 }
+
+func TestPocPeriodValidationDecorator_AllowsPocMessagesUpToLimit(t *testing.T) {
+	k, ctx, decorator := setupPocPeriodAnte(t)
+	signer := testutil.Creator
+	seedLiveValidationShape(t, k, ctx, signer)
+
+	msgs := make([]sdk.Msg, MaxPocMessagesPerTx)
+	for i := range msgs {
+		msgs[i] = pocValidationsMsg(signer)
+	}
+	nextCalled, err := runPocPeriodAnte(t, decorator, ctx, msgs...)
+	require.NoError(t, err)
+	require.True(t, nextCalled)
+}
+
+func TestPocPeriodValidationDecorator_RejectsTooManyPocMessages(t *testing.T) {
+	k, ctx, decorator := setupPocPeriodAnte(t)
+	signer := testutil.Creator
+	seedLiveValidationShape(t, k, ctx, signer)
+
+	inner := make([]*codectypes.Any, 0, 6000)
+	for i := 0; i < 6000; i++ {
+		a, err := codectypes.NewAnyWithValue(pocValidationsMsg(signer))
+		require.NoError(t, err)
+		inner = append(inner, a)
+	}
+	challenge := make([]sdk.Msg, MaxPocMessagesPerTx+1)
+	for i := range challenge {
+		challenge[i] = &inferencetypes.MsgSubmitPoCChallengeValidations{Creator: signer}
+	}
+	cases := map[string][]sdk.Msg{
+		"challenge":   challenge,
+		"top level":   {pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer), pocValidationsMsg(signer)},
+		"inside exec": {&authztypes.MsgExec{Grantee: testutil.Executor, Msgs: inner}},
+		"mixed":       {pocValidationsMsg(signer), &authztypes.MsgExec{Grantee: testutil.Executor, Msgs: inner[:MaxPocMessagesPerTx]}},
+	}
+	for name, msgs := range cases {
+		t.Run(name, func(t *testing.T) {
+			// The cap is checked before any store read, so no gas is metered.
+			gasCtx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			nextCalled, err := runPocPeriodAnte(t, decorator, gasCtx, msgs...)
+			require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+			require.Contains(t, err.Error(), "too many PoC messages")
+			require.False(t, nextCalled)
+			require.Zero(t, gasCtx.GasMeter().GasConsumed())
+		})
+	}
+}

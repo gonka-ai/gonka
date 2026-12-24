@@ -1,8 +1,10 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
+	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -10,6 +12,7 @@ import (
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
@@ -824,5 +827,43 @@ func TestNetworkDutyParticipantCheck_ConsumesNoGas(t *testing.T) {
 			_ = rejectNonParticipantDuties(ctx, &k, cdc, []sdk.Msg{msg}) // outcome covered elsewhere; only gas matters here
 			require.Zero(t, ctx.GasMeter().GasConsumed(), "fee checker must not meter the participant lookup")
 		})
+	}
+}
+
+// dutySigner reads the creator field instead of resolving the signer option;
+// both must name the same account for every network duty.
+func TestDutySigner_MatchesSignerOption(t *testing.T) {
+	cdc := testMsgCodec(t)
+	_, bz, err := bech32.DecodeAndConvert(testutil.Creator)
+	require.NoError(t, err)
+	foreign, err := bech32.ConvertAndEncode("cosmos", bz)
+	require.NoError(t, err)
+	for _, c := range []string{testutil.Creator, strings.ToUpper(testutil.Creator), foreign, "", "not-an-address"} {
+		for _, msg := range []sdk.Msg{
+			&inferencetypes.MsgSubmitPocBatch{Creator: c},
+			&inferencetypes.MsgSubmitPocValidationsV2{Creator: c},
+			&inferencetypes.MsgSubmitPoCChallengeValidations{Creator: c},
+			&inferencetypes.MsgMLNodeWeightDistribution{Creator: c},
+			&inferencetypes.MsgSubmitSeed{Creator: c},
+			&inferencetypes.MsgClaimRewards{Creator: c},
+			&blstypes.MsgSubmitDealerPart{Creator: c},
+			&blstypes.MsgSubmitVerificationVector{Creator: c},
+			&blstypes.MsgRespondDealerComplaints{Creator: c},
+			&blstypes.MsgSubmitGroupKeyValidationSignature{Creator: c},
+			&blstypes.MsgSubmitPartialSignature{Creator: c},
+		} {
+			require.True(t, inferencetypes.IsNetworkDuty(msg))
+			want, _, wantErr := cdc.GetMsgV1Signers(msg)
+			got, ok, err := dutySigner(cdc, msg)
+			wantSpace, wantCode, _ := errorsmod.ABCIInfo(wantErr, false)
+			space, code, _ := errorsmod.ABCIInfo(err, false)
+			require.Equal(t, wantSpace, space, "%T creator %q", msg, c)
+			require.Equal(t, wantCode, code, "%T creator %q", msg, c)
+			require.Equal(t, wantErr == nil, ok)
+			if wantErr == nil {
+				require.Equal(t, [][]byte{want[0]}, want)
+				require.Equal(t, want[0], []byte(got), "%T", msg)
+			}
+		}
 	}
 }

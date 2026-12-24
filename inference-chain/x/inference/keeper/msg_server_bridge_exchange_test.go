@@ -1,12 +1,18 @@
 package keeper_test
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/group"
 	"github.com/productscience/inference/testutil"
+	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/testutil/storetrace"
+	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -56,6 +62,7 @@ func TestBridgeExchange_DoubleVoteCaseBypass(t *testing.T) {
 		},
 	}
 
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(ctx, gomock.Any()).Return(
 		&group.QueryGroupMembersResponse{
 			Members: []*group.GroupMember{member},
@@ -149,6 +156,7 @@ func TestBridgeExchange_EligibleVoteRecords(t *testing.T) {
 	}))
 	mocks.AccountKeeper.EXPECT().HasAccount(ctx, addr).Return(true).AnyTimes()
 	mocks.AccountKeeper.EXPECT().HasAccount(ctx, other).Return(true).AnyTimes()
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).Return(
 		&group.QueryGroupMembersResponse{
 			Members: []*group.GroupMember{
@@ -210,6 +218,7 @@ func TestBridgeExchange_EligibleCreateStores(t *testing.T) {
 		Participants: []*types.ActiveParticipant{{Index: validator}},
 	}))
 	mocks.AccountKeeper.EXPECT().HasAccount(ctx, addr).Return(true).AnyTimes()
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).Return(
 		&group.QueryGroupMembersResponse{
 			Members: []*group.GroupMember{
@@ -264,6 +273,7 @@ func TestBridgeExchange_NotInTxEpochGroup(t *testing.T) {
 		Participants: []*types.ActiveParticipant{{Index: validator}},
 	}))
 	mocks.AccountKeeper.EXPECT().HasAccount(ctx, addr).Return(true).AnyTimes()
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).Return(
 		&group.QueryGroupMembersResponse{Members: nil}, nil,
 	).AnyTimes()
@@ -312,6 +322,7 @@ func TestBridgeExchange_CreateNotInActiveGroup(t *testing.T) {
 		Participants: []*types.ActiveParticipant{{Index: validator}},
 	}))
 	mocks.AccountKeeper.EXPECT().HasAccount(ctx, addr).Return(true).AnyTimes()
+	keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
 	mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).Return(
 		&group.QueryGroupMembersResponse{Members: nil}, nil,
 	).AnyTimes()
@@ -328,4 +339,61 @@ func TestBridgeExchange_CreateNotInActiveGroup(t *testing.T) {
 	_, err := ms.BridgeExchange(ctx, msg)
 	require.ErrorIs(t, err, types.ErrBridgeValidatorNotInActiveGroup)
 	require.Contains(t, err.Error(), types.ErrBridgeValidatorNotInActiveGroup.Error())
+}
+
+// The vote reads the active set once: CheckPermission already ran the
+// Active|PreviousActive check that ValidateBridgeExchange used to repeat.
+func TestBridgeExchange_ChecksActiveSetOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		activeIn   uint64
+		create     bool
+		epochReads int
+	}{
+		{"current epoch voter", 2, false, 1},
+		{"previous epoch voter", 1, false, 1}, // Active miss, then PreviousActive
+		{"first voter creates the tx", 2, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ms, ctx, mocks := setupKeeperWithMocks(t)
+			validator := testutil.Validator
+			addr := sdk.MustAccAddressFromBech32(validator)
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+			k.SetEpochGroupData(ctx, types.EpochGroupData{EpochIndex: 1, EpochGroupId: 1, TotalWeight: 100})
+			k.SetEpochGroupData(ctx, types.EpochGroupData{EpochIndex: 2, EpochGroupId: 1, TotalWeight: 100})
+			require.NoError(t, k.SetActiveParticipants(ctx, types.ActiveParticipants{
+				EpochId:      tc.activeIn,
+				Participants: []*types.ActiveParticipant{{Index: validator}},
+			}))
+			mocks.AccountKeeper.EXPECT().HasAccount(gomock.Any(), addr).Return(true).AnyTimes()
+			keepertest.ExpectLiveGroupInfo(mocks.GroupKeeper)
+			mocks.GroupKeeper.EXPECT().GroupMembers(gomock.Any(), gomock.Any()).Return(
+				&group.QueryGroupMembersResponse{Members: []*group.GroupMember{
+					{GroupId: 1, Member: &group.Member{Address: validator, Weight: "10"}},
+				}}, nil,
+			).AnyTimes()
+			btx := &types.BridgeTransaction{
+				ChainId: "ethereum", ContractAddress: "0x123", OwnerAddress: "0xabc", Amount: "100",
+				BlockNumber: "1000", ReceiptIndex: "1", EpochIndex: 1,
+				Status: types.BridgeTransactionStatus_BRIDGE_PENDING,
+			}
+			if !tc.create {
+				k.SetBridgeTransaction(ctx, btx)
+			}
+
+			sdkCtx := keeper.WithTxParamsCache(sdk.UnwrapSDKContext(ctx).WithGasMeter(storetypes.NewInfiniteGasMeter()))
+			var trace bytes.Buffer
+			sdkCtx = storetrace.Start(sdkCtx, &trace)
+			_, err := ms.BridgeExchange(sdkCtx, &types.MsgBridgeExchange{
+				OriginChain: "ethereum", ContractAddress: "0x123", OwnerAddress: "0xabc", Amount: "100",
+				BlockNumber: "1000", ReceiptIndex: "1", Validator: validator,
+			})
+			sdkCtx = storetrace.Stop(sdkCtx)
+			require.NoError(t, err)
+			t.Logf("BridgeExchange %s gas: %d", tc.name, sdkCtx.GasMeter().GasConsumed())
+
+			enc := base64.StdEncoding.EncodeToString(types.EffectiveEpochIndexPrefix)
+			require.Equal(t, tc.epochReads, strings.Count(trace.String(), `"operation":"read","key":"`+enc+`"`))
+		})
+	}
 }
