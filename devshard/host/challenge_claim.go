@@ -36,12 +36,18 @@ type nonceClaim struct {
 // ChallengeReceiptWire is ChallengeReceipt for encoded diffs. Only the claimed
 // run is decoded. predecoded, when non-nil, supplies that run without a second
 // decode; a nil entry falls back to DecodeDiffWire.
+// A nil payload with no diffs is an execution vote: the call returns once a finish this host lost to a restart is queued again or cannot be rebuilt from storage.
 func (h *Host) ChallengeReceiptWire(ctx context.Context, inferenceID uint64, payload *InferencePayload, wires []types.DiffWire, predecoded []types.Diff) ([]byte, int64, error) {
 	receipt, confirmedAt, job, err := h.challengeReceiptLocked(ctx, inferenceID, payload, wires, predecoded)
-	if err != nil || job == nil {
+	if err != nil {
 		return receipt, confirmedAt, err
 	}
-	h.executeAsync(ctx, job)
+	switch {
+	case job != nil:
+		h.executeAsync(ctx, job)
+	case payload == nil && len(wires) == 0 && h.storedResponse != nil:
+		h.awaitStoredFinish(ctx, inferenceID)
+	}
 	return receipt, confirmedAt, nil
 }
 

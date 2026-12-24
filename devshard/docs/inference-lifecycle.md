@@ -272,7 +272,7 @@ governance defaults only affects newly created sessions.
   finished before a snapshot are not Tier-C-eligible after recovery
   from that snapshot — Tier A, Tier B, and the epoch partition drop
   remain the backstops.
-- **Storage layering.** Three independent retention paths:
+- **Storage layering.** Four independent retention paths:
   - **devshardd payload storage** (`common/storage/payloads`) — epoch
     partition drop on new block (`DropEpoch` at `currentEpoch - 3`).
   - **dapi payload storage** (`decentralized-api/payloadstorage/`) —
@@ -281,6 +281,9 @@ governance defaults only affects newly created sessions.
     signatures, and the sealed `inferences` index. Sealing writes
     one row to the index and removes the live `Mutable.Inferences`
     entry from future snapshots; payload bytes are untouched.
+  - **devshardd videos** (`<data-dir>/videos`) — files on the replica that
+    made them, removed `DEVSHARD_VIDEO_RETENTION` after they were finished
+    ([video-generation.md](./video-generation.md)).
   Epoch-level partition drops in payload storage and `PruneEpoch` in
   session storage remain the long-tail reclamation path for everything
   else.
@@ -350,3 +353,52 @@ lands. Rejected verifier votes increment
 (`cause` is `no_finish_tx` / `no_payload` / `sig` / `hash_mismatch` /
 `not_error_body`; `completeness` is `cancelled` / `drift` /
 `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.
+
+## 7. A refused request finishes at zero cost
+
+A request that no host can run is not the executor's fault: an image the model cannot decode, a prompt over the context length, a malformed body. An executor without a finish for it would be charged a miss at the execution timeout.
+
+The executor signs a finish with zero input and output tokens in three cases:
+
+- **Its ML node refused the request.** The whole stored response is an error object with `code` 400 or 422 and no choices, as a JSON body or as a stream. Tokens the error body reports are ignored. Any other code (401, 404, 429, 5xx) is the host's own failure and still leaves no finish, except in the next case.
+- **The engine of its ML node failed on a request with files**, a picture, a clip or audio: an ML node answered with a 5xx other than 502, 503 or 504, no other node served the request, and there is still time. An engine can answer 500 for a file it cannot decode, so the executor cannot tell a bad file from a bad node. The host stores one fixed error object with code 500 and never the engine's text. 502, 503 and 504 are what the ML node's proxy sends when it has no engine to ask. They stay a miss, like a refused connection, a timeout, a stream that breaks off, a 500 inside a 200 answer and any 5xx on a text request.
+- **The request fails a check every host makes** before the ML node is called: the body does not parse as a chat request, its `model` is not the one the inference is signed for, `stop_token_ids` holds an id outside the model's vocabulary, or a message part links to media ([attacks.md](./attacks.md#media-links-in-a-request)). The host answers with the same 400 error body and asks no ML node. When the vocabulary size is unknown the check cannot be made, and the execution fails.
+
+The executor makes these checks on the canonical prompt, which is the form it stores and validators read. A key that is escaped or given twice in the raw body therefore means the same to both.
+
+The wire format, the state root and settlement do not change, and the user gets the whole reservation back. The refusal is stored and hashed as the single error object, also when the ML node sent it as a stream. `IsTerminalErrorResponse` accepts only a streamed body, so a refusal cannot become `MsgErrorMiss` (§6). A stream that carried content before the error is no refusal and can still become a miss.
+
+vLLM 0.25.1 sends the 400 inside the stream for what its engine checks only once the stream is open, such as a `logit_bias` id outside the vocabulary or a structured-output request its grammar backend rejects. A prompt over the context length fails before the stream opens.
+
+A validator that samples a refusal or an engine failure repeats the request instead of comparing logprobs:
+
+| What the validator finds | Vote |
+| --- | --- |
+| The finish claims any tokens | invalid |
+| Its own check refuses the request, or its ML node answers 400 or 422 | valid |
+| The finish is an engine failure, the request has files, and the engine of its own ML node fails too | valid |
+| Its ML node generates an answer | invalid |
+| Its ML node fails in another way, also with an error inside a 200 or a stream that breaks off | none, the validation is retried |
+
+The vote's log line carries `validation_reason`: `refusal_claims_tokens`, `refused_request_is_servable`, or `linked_media_was_served` for an answer to a request with a media link.
+
+The replay is the body the executor's ML node got, without a forced `stream` and without enforced tokens, because a request can be refused for exactly those fields.
+
+The gateway and every host of a group run one version, so executor and validators always apply the same checks. A build without the engine-failure case votes invalid on such a finish without asking its ML node when it votes on payload faults, so the two must not run under one version name.
+
+An engine failure costs the executor nothing unless a validator samples it. A sampled one is invalid when a majority of the group can serve the request, even if the executor's node failed only for a moment.
+
+A video request has rules of its own: every failure is a finish at zero cost, and validators check only the tokens it claims, with the reason `false_video_claim` ([video-generation.md](./video-generation.md)).
+
+## 8. A restarted executor rebuilds a lost finish
+
+A signed finish waits in the executor's memory until a diff carries it. A restart loses it, while the response stays in payload storage.
+
+An execution-timeout vote challenges the executor once, with no payload and no diffs, and reads the mempool of that one answer. The executor therefore rebuilds the finish before it answers. The stored prompt must match the inference's prompt hash; the response hash, the served hash and the tokens come from the stored bytes, so they are those of the lost finish. The model does not run. The voter checks the finish like any other, rejects the timeout and returns the finish to the user, who sequences it.
+
+- It works the same for chats and videos. A stored video failure or engine failure (§7) gives its finish at zero cost.
+- It also works while the executor has not applied the `MsgConfirmStart` of the inference, because the voter checks the finish against its own record.
+- With nothing stored the answer has no finish and the timeout stands. The same holds when storage fails three reads in a row or the rebuild takes longer than a minute.
+- A challenge does not wait for a run that a request with the prompt started, because that run may take as long as the model needs.
+
+[attacks.md](./attacks.md#challenges-that-make-a-host-read-storage) states how much storage work a peer can cause.

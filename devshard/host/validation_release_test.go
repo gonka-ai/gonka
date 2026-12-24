@@ -245,6 +245,14 @@ func TestHost_ValidateAsync_ReleasesOnNonSubmitPaths(t *testing.T) {
 			wantCooldown: true,
 		},
 		{
+			name:             "answer not comparable",
+			status:           types.StatusFinished,
+			validator:        scriptedValidationEngine{err: devshard.ErrValidationNotComparable},
+			wantRelease:      1,
+			wantCooldown:     true,
+			wantCooldownHold: true,
+		},
+		{
 			name:         "already leased",
 			status:       types.StatusFinished,
 			validator:    scriptedValidationEngine{err: devshard.ErrValidationAlreadyLeased},

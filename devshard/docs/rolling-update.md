@@ -581,7 +581,9 @@ old pod: preStop (drop from endpoints + sleep) → SIGTERM → finish in-flight
   and new pods can overlap safely. SQLite is not supported for pod replacement
   with concurrent overlap.
 - Keep pods otherwise stateless: `cfg.DataDir` holds only routing markers
-  (e.g. `.pg-bound`), not session data.
+  (e.g. `.pg-bound`) and the videos this pod made, not session data. A pod
+  replaced without its volume loses those videos
+  ([video-generation.md](./video-generation.md#restarts)).
 
 ### 2.5 What carries over from Part 1
 

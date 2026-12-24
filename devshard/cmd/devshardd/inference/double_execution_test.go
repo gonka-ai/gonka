@@ -13,7 +13,7 @@ import (
 	devshardpkg "devshard"
 )
 
-const doubleExecutionPrompt = `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+const doubleExecutionPrompt = recoverPrompt
 
 func doubleExecutionRequest(t *testing.T, epoch uint64) devshardpkg.ExecuteRequest {
 	t.Helper()

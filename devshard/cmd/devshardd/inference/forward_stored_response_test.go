@@ -78,6 +78,10 @@ func TestTheGatewaysChoiceOverridesTheExecutorDefault(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Execute a streaming request against an ML node that answers with a JSON error body.
+//  2. Assert a node failure without usage leaves no finish, and a refusal or a body with usage commits one.
+//  3. Assert the relayed envelope does not rehash to the committed response hash.
 func TestAJSONErrorRelayedToAStreamingClientCannotBeRehashed(t *testing.T) {
 	for _, testCase := range []struct {
 		name        string
@@ -86,9 +90,14 @@ func TestAJSONErrorRelayedToAStreamingClientCannotBeRehashed(t *testing.T) {
 		wantErrorIs string
 	}{
 		{
-			name:        "no usage, the inference never finishes",
-			body:        `{"error":{"code":400,"message":"context length exceeded","type":"BadRequestError"}}`,
+			name:        "a node failure without usage, the inference never finishes",
+			body:        `{"error":{"code":404,"message":"no such model","type":"NotFoundError"}}`,
 			wantErrorIs: "no usage found",
+		},
+		{
+			name:       "a refusal without usage, a finish is committed",
+			body:       `{"error":{"code":400,"message":"context length exceeded","type":"BadRequestError"}}`,
+			wantFinish: true,
 		},
 		{
 			name:       "usage present, a finish is committed",

@@ -248,7 +248,7 @@ func TapeOfReplay(settings TapeSettings, inferenceID string, promptPayload, resp
 	if len(replayResponse) == 0 {
 		return nil, unjudged("the logprob comparison kept no replay response")
 	}
-	replay, err := parseReplayResponse(replayResponse)
+	replay, err := ParseReplayResponse(replayResponse)
 	if err != nil {
 		return nil, unjudged("replay response: %v", err)
 	}

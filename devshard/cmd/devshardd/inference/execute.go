@@ -3,7 +3,6 @@ package inference
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"common/completionapi"
 	"common/storage/payloads"
 	devshardpkg "devshard"
+	"devshard/logging"
 	"devshard/observability"
 )
 
@@ -34,47 +34,25 @@ func executeInference(
 	logprobsOptimizationEnabled bool,
 	vocabularySize func() int,
 ) (*devshardpkg.ExecuteResult, error) {
-	seed := int32(req.InferenceID)
-	inferenceID := fmt.Sprintf("devshard-%s-%d", req.EscrowID, req.InferenceID)
-
-	modified, err := completionapi.ModifyRequestBodyWithLogprobsMode(req.Prompt, seed, chainParams.LogprobsMode())
-	if err != nil {
-		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, fmt.Errorf("modify request body: %w", err))
-	}
-	// The executor does not trust the gateway's check: an out-of-range stop id crashes the node.
-	if err := checkStopTokenIDs(modified.NewBody, vocabularySize); err != nil {
-		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, err)
-	}
-
-	resp, err := execute(ctx, req.Model, modified.NewBody)
+	processed, err := answerRequest(ctx, req, execute, chainParams.LogprobsMode(), logprobsOptimizationEnabled, vocabularySize)
 	if err != nil {
 		return nil, err
-	}
-	defer resp.Body.Close()
-
-	processor := completionapi.NewExecutorResponseProcessor(inferenceID, modified.AsksForLogprobs)
-	processor.SetLogprobsOptimization(req.LogprobsOptimizationOverride, logprobsOptimizationEnabled)
-
-	processed, err := processExecutionHTTPResponse(req, resp, inferenceID, processor)
-	if err != nil {
-		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, err)
 	}
 	observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindPrompt, processed.inputTokens)
 	observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindCompletion, processed.outputTokens)
 
-	promptPayload, err := devshardpkg.CanonicalizeJSON(req.Prompt)
-	if err != nil {
-		return nil, observability.Classify(observability.ReasonCanonicalizePromptErr, observability.WhereRuntimeExecute, fmt.Errorf("canonicalize prompt: %w", err))
-	}
+	return storeAnswer(ctx, req, store, payloadEpoch, processed)
+}
 
-	err = store.Store(
-		ctx,
-		req.EscrowID,
-		req.InferenceID,
-		payloadEpoch,
-		promptPayload,
-		processed.responseBody,
-	)
+// storeAnswer keeps the answer for the validators and builds the result the finish commits to.
+func storeAnswer(
+	ctx context.Context,
+	req devshardpkg.ExecuteRequest,
+	store PayloadStore,
+	payloadEpoch uint64,
+	processed *processedExecutionResponse,
+) (*devshardpkg.ExecuteResult, error) {
+	err := store.Store(ctx, req.EscrowID, req.InferenceID, payloadEpoch, req.Prompt, processed.responseBody)
 	if errors.Is(err, payloads.ErrAlreadyStored) {
 		// An earlier run of this inference stored first; validators fetch
 		// those bytes, so the finish commits their hashes.
@@ -92,6 +70,44 @@ func executeInference(
 		OutputTokens: processed.outputTokens,
 		ResponseBody: processed.responseBody,
 	}, nil
+}
+
+func answerRequest(
+	ctx context.Context,
+	req devshardpkg.ExecuteRequest,
+	execute mlRequestExecutor,
+	logprobsMode string,
+	logprobsOptimizationEnabled bool,
+	vocabularySize func() int,
+) (*processedExecutionResponse, error) {
+	modified, err := prepareNodeRequest(req.Prompt, req.Model, req.InferenceID, logprobsMode, vocabularySize)
+	if errors.Is(err, errRequestRefused) {
+		return refuseRequest(req, err)
+	}
+	if err != nil {
+		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, err)
+	}
+
+	resp, err := execute(ctx, req.Model, modified.NewBody)
+	if errors.Is(err, errEngineFailed) && hasFiles(req.Prompt) {
+		logging.Warn("the ML node failed on a request with files, finishing the inference at zero cost",
+			"escrow_id", req.EscrowID, "inference_id", req.InferenceID, "error", err)
+		return answerWithError(req, engineFailureAnswer)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	inferenceID := fmt.Sprintf("devshard-%s-%d", req.EscrowID, req.InferenceID)
+	processor := completionapi.NewExecutorResponseProcessor(inferenceID, modified.AsksForLogprobs)
+	processor.SetLogprobsOptimization(req.LogprobsOptimizationOverride, logprobsOptimizationEnabled)
+
+	processed, err := processExecutionHTTPResponse(req, resp, inferenceID, processor)
+	if err != nil {
+		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, err)
+	}
+	return processed, nil
 }
 
 func processExecutionHTTPResponse(
@@ -129,13 +145,18 @@ func processExecutionHTTPResponse(
 		}
 	}
 
+	// A stored stream with an error proves a miss, and a refusal is none. A stream of one error line still binds to these hashes at the gateway.
+	if refusal, ok := completionapi.StreamedRefusal(bodyBytes); ok {
+		return refusedResponse(refusal)
+	}
+
 	// The processor slimmed each chunk as it parsed it, so what it hands back is already what is stored.
 	hash := sha256.Sum256(bodyBytes)
 	servedHash, err := processor.GetServedHash()
 	if err != nil {
 		return nil, fmt.Errorf("get served hash: %w", err)
 	}
-	usage, err := processor.GetUsage()
+	usage, err := finishUsage(bodyBytes, processor.GetUsage)
 	if err != nil {
 		return nil, fmt.Errorf("get usage: %w", err)
 	}
@@ -149,14 +170,10 @@ func processExecutionHTTPResponse(
 	}, nil
 }
 
-// checkStopTokenIDs resolves vocabularySize only for a request with stop ids: the lookup can block on the chain.
-func checkStopTokenIDs(body []byte, vocabularySize func() int) error {
-	var requestMap map[string]interface{}
-	if err := json.Unmarshal(body, &requestMap); err != nil {
-		return fmt.Errorf("modify request body: %w", err)
+// finishUsage is what the finish claims: nothing for a refused request, whatever the error body reports.
+func finishUsage(response []byte, reported func() (*completionapi.Usage, error)) (*completionapi.Usage, error) {
+	if completionapi.IsRequestRefusal(response) {
+		return &completionapi.Usage{}, nil
 	}
-	if !completionapi.HasStopTokenIDs(requestMap) {
-		return nil
-	}
-	return completionapi.ValidateStopTokenIDs(requestMap, vocabularySize())
+	return reported()
 }

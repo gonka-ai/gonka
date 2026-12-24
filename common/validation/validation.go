@@ -261,13 +261,14 @@ func NormalizeReplayStream(statusCode int, body []byte) (int, []byte, error) {
 	if replayDataPayload(lines[len(lines)-1]) != "[DONE]" {
 		return 0, nil, errReplayStreamIncomplete
 	}
-	if _, err := parseReplayResponse(body); err != nil {
+	if _, err := ParseReplayResponse(body); err != nil {
 		return 0, nil, err
 	}
 	return statusCode, body, nil
 }
 
-func parseReplayResponse(body []byte) (completionapi.CompletionResponse, error) {
+// ParseReplayResponse reads a validator node's answer, plain or streamed. A stream without usage is an error: it broke off.
+func ParseReplayResponse(body []byte) (completionapi.CompletionResponse, error) {
 	lines, isStream := replayDataLines(body)
 	if !isStream {
 		return completionapi.NewCompletionResponseFromBytes(body)
@@ -550,7 +551,7 @@ func ExecuteValidationWithPolicy(
 	}
 
 	logging.Debug("responseValidation", types.Validation, "validation", string(respBodyBytes))
-	responseValidation, err := parseReplayResponse(respBodyBytes)
+	responseValidation, err := ParseReplayResponse(respBodyBytes)
 	if err != nil {
 		logging.Error("Failed to unmarshal responseValidation", types.Validation, "id", inferenceID, "error", err)
 		return nil, err

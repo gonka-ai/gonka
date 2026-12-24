@@ -15,7 +15,7 @@ import (
 
 // Test flow:
 // 1. Execute requests with in-vocab, out-of-range and unknown-vocab stop ids, and with a caller min_tokens.
-// 2. Refused stop ids never reach the ML node and fail with ErrStopTokenIDs.
+// 2. Refused stop ids never reach the ML node: out-of-range ids finish at zero cost, an unknown vocab fails with ErrStopTokenIDs.
 // 3. Sent requests keep max_tokens 8, the caller's min_tokens and in-vocab stop ids.
 func TestExecuteInferenceShortOutput(t *testing.T) {
 	request := func(prompt string) devshardpkg.ExecuteRequest {
@@ -29,19 +29,27 @@ func TestExecuteInferenceShortOutput(t *testing.T) {
 		wantSent       bool
 		wantMin        any
 		wantStopID     bool
+		wantFinish     bool
 	}{
-		"in-vocab stop ids reach the node": {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[7],"messages":[{"role":"user","content":"hi"}]}`, 1000, true, nil, true},
-		"out-of-range stop id refused":     {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[1000],"messages":[{"role":"user","content":"hi"}]}`, 1000, false, nil, false},
-		"unknown vocab refused":            {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[7],"messages":[{"role":"user","content":"hi"}]}`, 0, false, nil, false},
-		"caller min_tokens kept":           {`{"model":"m","stream":true,"max_tokens":8,"min_tokens":4,"messages":[{"role":"user","content":"hi"}]}`, 0, true, float64(4), false},
+		"in-vocab stop ids reach the node": {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[7],"messages":[{"role":"user","content":"hi"}]}`, 1000, true, nil, true, false},
+		"out-of-range stop id refused":     {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[1000],"messages":[{"role":"user","content":"hi"}]}`, 1000, false, nil, false, true},
+		"unknown vocab refused":            {`{"model":"m","stream":true,"max_tokens":8,"stop_token_ids":[7],"messages":[{"role":"user","content":"hi"}]}`, 0, false, nil, false, false},
+		"caller min_tokens kept":           {`{"model":"m","stream":true,"max_tokens":8,"min_tokens":4,"messages":[{"role":"user","content":"hi"}]}`, 0, true, float64(4), false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sent map[string]any
-			_, err := executeInference(context.Background(), request(tc.prompt), &recordingPayloadStore{}, 1,
+			result, err := executeInference(context.Background(), request(tc.prompt), &recordingPayloadStore{}, 1,
 				func(_ context.Context, _ string, body []byte) (*http.Response, error) {
 					require.NoError(t, json.Unmarshal(body, &sent))
 					return nil, refused
 				}, fixedChainParams{}, true, fixedVocabularySize(tc.vocabularySize))
+			if tc.wantFinish {
+				require.NoError(t, err)
+				require.Nil(t, sent, "the ML node must not see the request")
+				require.Zero(t, result.InputTokens+result.OutputTokens)
+				require.Contains(t, string(result.ResponseBody), completionapi.ErrStopTokenIDs.Error())
+				return
+			}
 			require.Error(t, err)
 			if !tc.wantSent {
 				require.Nil(t, sent, "the ML node must not see the request")

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -234,6 +235,40 @@ func TestLoadRuntimeConfig_TapeValidationMode(t *testing.T) {
 			if cfg.TapeValidation != tt.want {
 				t.Fatalf("TapeValidation got %q, want %q", cfg.TapeValidation, tt.want)
 			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Load the configuration with video settings unset, set, and out of range.
+//  2. Assert the defaults, the values, and an error that names the variable.
+func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		running, retention string
+		wantRunning        int
+		wantRetention      time.Duration
+		wantErr            string
+	}{
+		"defaults":             {wantRunning: 2, wantRetention: 24 * time.Hour},
+		"set":                  {running: "5", retention: "3h", wantRunning: 5, wantRetention: 3 * time.Hour},
+		"no videos":            {running: "0", wantRunning: 0, wantRetention: 24 * time.Hour},
+		"negative":             {running: "-1", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
+		"not a number":         {running: "two", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
+		"shorter than a run":   {retention: "59m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+		"retention is no time": {retention: "day", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("DEVSHARD_MAX_RUNNING_VIDEOS", testCase.running)
+			t.Setenv("DEVSHARD_VIDEO_RETENTION", testCase.retention)
+			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
+			config, err := loadRuntimeConfig(nil, "v6", "v6")
+			if testCase.wantErr != "" {
+				require.ErrorContains(t, err, testCase.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, testCase.wantRunning, config.MaxRunningVideos)
+			require.Equal(t, testCase.wantRetention, config.VideoRetention)
 		})
 	}
 }

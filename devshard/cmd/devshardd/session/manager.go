@@ -30,6 +30,7 @@ import (
 	"common/chainoracle/blocks"
 	devshardpkg "devshard"
 	"devshard/bridge"
+	"devshard/cmd/devshardd/video"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/observability"
@@ -99,6 +100,8 @@ type HostManager struct {
 	statsRPCCachedMinute int64
 
 	binaryVersion string
+
+	videos *video.Library
 
 	// Testenv-only payload withholding (DEVSHARD_TESTENV_PAYLOAD_*). Zero status is off.
 	payloadFaultStatus int
@@ -1549,6 +1552,9 @@ func (m *HostManager) Register(g *echo.Group) {
 		))
 	}
 	devshardserver.RegisterLazySessionRoutes(g, m, m, m, opts...)
+	if m.videos != nil {
+		video.NewHandler(m.videos, m, m.verifier).Register(g)
+	}
 }
 
 func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {

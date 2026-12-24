@@ -135,6 +135,9 @@ var ErrValidationDeferred = errors.New("validation deferred: no credit")
 // quiet no-op rather than a validation failure.
 var ErrValidationSkipped = errors.New("devshard validation skipped")
 
+// ErrValidationNotComparable is a skip that no retry changes: two honest runs of the inference differ, so no replay can judge it.
+var ErrValidationNotComparable = fmt.Errorf("%w: the answer cannot be compared", ErrValidationSkipped)
+
 // InferenceEngine executes inference on an ML node.
 // Implemented by dapi using existing broker + completionapi.
 type InferenceEngine interface {

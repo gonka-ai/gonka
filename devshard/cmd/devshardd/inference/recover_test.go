@@ -9,9 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"common/storage/payloads"
 	devshardpkg "devshard"
+	"devshard/cmd/devshardd/video"
+
+	"github.com/stretchr/testify/require"
 )
 
 type memoryPayloads struct {
@@ -49,7 +53,7 @@ func (m *memoryPayloads) Retrieve(_ context.Context, _ string, _, epochID uint64
 	return row[0], row[1], nil
 }
 
-const recoverPrompt = `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+const recoverPrompt = `{"messages":[{"content":"hi","role":"user"}],"model":"m","stream":true}`
 
 func streamedExecution(t *testing.T, store PayloadStore, epoch uint64) *devshardpkg.ExecuteResult {
 	t.Helper()
@@ -227,5 +231,85 @@ func TestRecoveryEpochs(t *testing.T) {
 				t.Fatalf("recoveryEpochs(%d, %d) = %v, want %v", c.escrow, c.phase, got, c.want)
 			}
 		}
+	}
+}
+
+// Test flow:
+//  1. Store a streamed chat, a video and a video no host had a place for, the way their first runs do.
+//  2. Recover each with the prompt's hash and no prompt.
+//  3. Assert the hashes and the tokens of the first run, and that no node was asked again.
+func TestAStoredResponseIsRecoveredWithoutThePrompt(t *testing.T) {
+	withoutPrompt := func(req devshardpkg.ExecuteRequest) devshardpkg.ExecuteRequest {
+		req.Prompt, req.ResponseWriter = nil, nil
+		return req
+	}
+	for name, firstRun := range map[string]func(t *testing.T) (*Engine, *devshardpkg.ExecuteResult, devshardpkg.ExecuteRequest){
+		"chat": func(t *testing.T) (*Engine, *devshardpkg.ExecuteResult, devshardpkg.ExecuteRequest) {
+			engine, _ := videoTestEngine(t, http.NotFoundHandler(), 1)
+			result := streamedExecution(t, engine.payloadStore, 5)
+			return engine, result, recoveryRequest(t, devshardpkg.RecoveryStoredOnly, 5)
+		},
+		"video": func(t *testing.T) (*Engine, *devshardpkg.ExecuteResult, devshardpkg.ExecuteRequest) {
+			engine, _ := videoTestEngine(t, finishedVideoNode(), 1)
+			result, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryNone))
+			require.NoError(t, err)
+			require.EqualValues(t, videoCostTokens, result.OutputTokens)
+			return engine, result, videoRequest(t, nil, devshardpkg.RecoveryStoredOnly)
+		},
+		"failed video": func(t *testing.T) (*Engine, *devshardpkg.ExecuteResult, devshardpkg.ExecuteRequest) {
+			engine, _ := videoTestEngine(t, finishedVideoNode(), 0)
+			result, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryNone))
+			require.NoError(t, err)
+			require.Zero(t, result.OutputTokens)
+			return engine, result, videoRequest(t, nil, devshardpkg.RecoveryStoredOnly)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, first, req := firstRun(t)
+			engine.mlClient = nil
+
+			again, err := engine.Execute(runContext(t), withoutPrompt(req))
+
+			require.NoError(t, err)
+			require.Equal(t, first.ResponseHash, again.ResponseHash)
+			require.Equal(t, first.ServedHash, again.ServedHash)
+			require.Equal(t, first.InputTokens, again.InputTokens)
+			require.Equal(t, first.OutputTokens, again.OutputTokens)
+		})
+	}
+}
+
+// Test flow:
+//  1. Ask for a result without the prompt when nothing is stored, when the stored prompt is another one, and when the request has no prompt hash.
+//  2. Assert each fails, only the first as nothing stored, and the host keeps no video job for it.
+func TestARecoveryWithoutThePromptProvesTheStoredBytes(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		isStored        bool
+		promptHash      []byte
+		isNothingStored bool
+	}{
+		"nothing stored": {promptHash: []byte("hash"), isNothingStored: true},
+		"another prompt": {isStored: true, promptHash: []byte("another prompt")},
+		"no prompt hash": {isStored: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, _ := videoTestEngine(t, http.NotFoundHandler(), 1)
+			library, err := video.NewLibrary(t.TempDir(), 1, time.Hour)
+			require.NoError(t, err)
+			engine.UseVideos(video.NewRunner(library, http.DefaultClient))
+			if testCase.isStored {
+				streamedExecution(t, engine.payloadStore, 5)
+			}
+
+			result, err := engine.Execute(runContext(t), devshardpkg.ExecuteRequest{
+				InferenceID: 1, EscrowID: "e", EpochID: 5, PromptHash: testCase.promptHash, Recovery: devshardpkg.RecoveryStoredOnly,
+			})
+
+			require.Nil(t, result)
+			require.Error(t, err)
+			require.Equal(t, testCase.isNothingStored, errors.Is(err, devshardpkg.ErrNoStoredResponse))
+			_, err = library.State("e", 1)
+			require.ErrorIs(t, err, video.ErrNotFound)
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 
 // Recovery tells the engine whether a response for this inference may
 // already be stored, written by an earlier execution that lost its finish.
+// RecoveryStoredOnly with an empty Prompt reads only storage and requires PromptHash.
 type Recovery uint8
 
 const (
@@ -18,7 +19,8 @@ const (
 	// never see.
 	RecoveryStoredFirst
 	// RecoveryStoredOnly rebuilds the result from a stored response and fails
-	// with ErrNoStoredResponse instead of running the model.
+	// with ErrNoStoredResponse instead of running the model. A video that its
+	// ML node already works on is taken up again, since it runs only once.
 	RecoveryStoredOnly
 )
 

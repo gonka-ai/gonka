@@ -24,6 +24,7 @@ import (
 	"devshard/cmd/devshardd/inference"
 	"devshard/cmd/devshardd/session"
 	chaintx "devshard/cmd/devshardd/tx"
+	"devshard/cmd/devshardd/video"
 	"devshard/host"
 	"devshard/hostevents"
 	"devshard/runtimeparams"
@@ -36,7 +37,11 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-const sessionEpochRetain = devshardstorage.DefaultEpochRetain
+const (
+	sessionEpochRetain = devshardstorage.DefaultEpochRetain
+	videoDirectory     = "videos"
+	noClientTimeout    = 0
+)
 
 type chainEventsRunner interface {
 	Start(context.Context) error
@@ -292,6 +297,12 @@ func buildHostManager(
 	mlNodeCapacity := buildMLNodeCapacityCache(ctx, mlClient)
 	vocabularySizes := vocabulary.NewResolver(chainBridge)
 	eng := inference.NewEngine(mlClient, mlNodeMgr, mlNodeCapacity, payloadStore, chainParams, phase, cfg.LogprobsOptimizationEnabled, vocabularySizes)
+	videos, err := video.NewLibrary(filepath.Join(cfg.DataDir, videoDirectory), cfg.MaxRunningVideos, cfg.VideoRetention)
+	if err != nil {
+		return nil, err
+	}
+	videoRunner := video.NewRunner(videos, inference.NewNoRedirectClient(noClientTimeout))
+	eng.UseVideos(videoRunner)
 
 	instanceAddr := chainRuntime.identity.GetSignerAddress()
 	leaseOwner, err := newLeaseOwner(instanceAddr)
@@ -358,6 +369,7 @@ func buildHostManager(
 	manager.SetMaxNonceProvider(runtimeparams.MaxNonceFromSnapshot(chainParams))
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))
 	manager.SetBinaryVersion(cfg.BinaryLogVersion)
+	manager.SetVideos(videos)
 	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient()); err != nil {
 		return nil, fmt.Errorf("height sync oracle: %w", err)
 	}
@@ -395,6 +407,9 @@ func buildHostManager(
 			if err := payloadStore.DropEpoch(ctx, expiredPayloadEpoch); err != nil {
 				logCleanupError("payload epoch cleanup failed", err)
 			}
+		}
+		if err := videoRunner.RemoveExpired(ctx, time.Now()); err != nil {
+			logCleanupError("video cleanup failed", err)
 		}
 	}
 	if cancel := chainParams.OnEpochChange(func(_, newEpoch uint64) {

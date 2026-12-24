@@ -1,8 +1,10 @@
 package completionapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -50,6 +52,70 @@ func IsTerminalErrorResponse(responsePayload []byte) (details ErrorDetails, ok b
 		return ErrorDetails{}, true
 	}
 	return ErrorDetails{}, false
+}
+
+// IsRequestRefusal reports a stored response that is only a 400 or 422 error: the request was refused and nothing was generated.
+// Executor and validators read it from the same stored bytes.
+func IsRequestRefusal(responsePayload []byte) bool {
+	_, _, isRefusal := parseRefusal(responsePayload)
+	return isRefusal
+}
+
+// StreamedRefusal returns the error object of a refusal stored as a stream. ok is false for every other payload, a plain refusal included.
+func StreamedRefusal(responsePayload []byte) (plain []byte, ok bool) {
+	plain, isStream, isRefusal := parseRefusal(responsePayload)
+	if !isStream || !isRefusal {
+		return nil, false
+	}
+	return plain, true
+}
+
+// parseRefusal returns the first error object of a stored refusal.
+func parseRefusal(responsePayload []byte) (refusal []byte, isStream, isRefusal bool) {
+	// Quotes inside a stored stream are escaped, so only the opening one is matched.
+	if !bytes.Contains(responsePayload, []byte(`"error`)) {
+		return nil, false, false
+	}
+	var stored SerializedStreamedResponse
+	if err := json.Unmarshal(responsePayload, &stored); err != nil {
+		return nil, false, false
+	}
+	isStream = stored.Events != nil
+	payloads := [][]byte{responsePayload}
+	if isStream {
+		payloads = make([][]byte, 0, len(stored.Events))
+		for _, line := range stored.Events {
+			if payload, ok := sseDataJSON(line); ok {
+				payloads = append(payloads, payload)
+			}
+		}
+	}
+	for _, payload := range payloads {
+		var answer struct {
+			Error *struct {
+				Code json.Number `json:"code"`
+			} `json:"error"`
+			Choices []json.RawMessage `json:"choices"`
+		}
+		if err := json.Unmarshal(payload, &answer); err != nil || len(answer.Choices) > 0 {
+			return nil, isStream, false
+		}
+		if answer.Error == nil {
+			continue
+		}
+		if code, err := answer.Error.Code.Int64(); err != nil || !IsRefusalStatus(int(code)) {
+			return nil, isStream, false
+		}
+		if refusal == nil {
+			refusal = payload
+		}
+	}
+	return refusal, isStream, refusal != nil
+}
+
+// IsRefusalStatus reports the statuses that blame the request, and neither the node nor its load.
+func IsRefusalStatus(statusCode int) bool {
+	return statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity
 }
 
 func terminalErrorFromLines(lines []string) (ErrorDetails, bool) {

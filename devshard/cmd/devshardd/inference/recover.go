@@ -14,6 +14,7 @@ import (
 	"common/logging"
 	"common/storage/payloads"
 	devshardpkg "devshard"
+	"devshard/cmd/devshardd/video"
 	"devshard/observability"
 
 	"github.com/productscience/inference/x/inference/types"
@@ -60,6 +61,40 @@ func recoverStoredExecution(
 	return result, nil
 }
 
+func executeWithRecovery(
+	ctx context.Context,
+	req devshardpkg.ExecuteRequest,
+	reader PayloadReader,
+	phaseEpoch uint64,
+	run func(context.Context) (*devshardpkg.ExecuteResult, error),
+) (*devshardpkg.ExecuteResult, error) {
+	if req.Recovery == devshardpkg.RecoveryNone {
+		return run(ctx)
+	}
+	result, err := recoverStoredExecution(ctx, req, reader, phaseEpoch)
+	if err != nil {
+		return nil, err
+	}
+	if result != nil {
+		observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindPrompt, result.InputTokens)
+		observability.ObserveTokens(observability.PathExecute, "", observability.TokenKindCompletion, result.OutputTokens)
+		return result, nil
+	}
+	if req.Recovery == devshardpkg.RecoveryStoredOnly {
+		return nil, devshardpkg.ErrNoStoredResponse
+	}
+	return run(ctx)
+}
+
+// recoverWithoutPrompt rebuilds a result for a caller that has no prompt, and asks no ML node. PromptHash is required, because only the stored prompt ties the stored bytes to the inference.
+func (e *Engine) recoverWithoutPrompt(ctx context.Context, req devshardpkg.ExecuteRequest) (*devshardpkg.ExecuteResult, error) {
+	if len(req.PromptHash) == 0 {
+		return nil, observability.Classify(observability.ReasonPayloadFetchErr, observability.WhereRuntimeExecute,
+			errors.New("a recovery without the prompt needs its hash"))
+	}
+	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), nil)
+}
+
 // storedExecutionResult is the result of a run whose Store lost to an earlier
 // execution of the same inference. This run has already streamed its own
 // response, so nothing is written to the client.
@@ -92,7 +127,11 @@ func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, erro
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("parse stored response: %w", err))
 	}
-	usage, err := parsed.GetUsage()
+	reportedUsage := parsed.GetUsage
+	if video.IsFailure(response) || bytes.Equal(response, engineFailureAnswer) {
+		reportedUsage = func() (*completionapi.Usage, error) { return &completionapi.Usage{}, nil }
+	}
+	usage, err := finishUsage(response, reportedUsage)
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonProcessResponseErr, observability.WhereRuntimeExecute, fmt.Errorf("stored response usage: %w", err))
 	}

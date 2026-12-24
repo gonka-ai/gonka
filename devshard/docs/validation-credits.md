@@ -2,9 +2,11 @@
 
 Each devshard binary has a credit balance per model, shared across its escrows.
 
-- A successful, non-partial normal inference earns one credit. Replaying a stored response earns none.
+- A successful, non-partial normal inference earns one credit. Replaying a stored response earns none, and neither does a request the host refuses without asking an ML node.
+- A video earns one credit when it was made, and none when it was not.
 - Each validation attempt reserves a credit before node acquisition. Dispatch spends it, including retries; failures before dispatch return it with its original expiry.
 - Without credits, scheduling skips the model. Queued jobs and the lease wrapper recheck before starting work; the obligation is kept.
+- Checking what a video claims needs a credit to be scheduled and spends none, because it asks no ML node.
 - Unused credits expire after **60 minutes**, a compiled setting.
 - Restart resets credits to zero. Different binaries have separate balances.
 

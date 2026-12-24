@@ -250,7 +250,10 @@ compose service). It runs the per-escrow session protocol:
   `POST /sessions/:id/chat/completions` (**owner bind**), `verify-timeout`,
   `challenge-receipt`, `gossip/*`,
   `GET /sessions/:id/{diffs,mempool,signatures}` (observability — never binds),
-  `GET /sessions/:id/payloads` (validator protocol)
+  `GET /sessions/:id/payloads` (validator protocol),
+  `GET|DELETE /sessions/:id/videos/:nonce` and
+  `GET /sessions/:id/videos/:nonce/content` (escrow owner; each replica keeps
+  its own videos, see [video-generation.md](./video-generation.md))
   (`devshard/cmd/devshardd/server.go`, `devshard/server/routes.go`).
   Public observability is also reachable versionless via the join proxy /
   versiond (see [versionless-observability-plan.md](./versionless-observability-plan.md)).

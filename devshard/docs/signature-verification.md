@@ -48,6 +48,7 @@ Canonical bytes are built by these helpers, one per message family:
 | Executor receipt | deterministic proto of `ExecutorReceiptContent` | (none) |
 | State / gossip / settlement | deterministic proto of `StateSignatureContent` | (none) |
 | User diffs | deterministic proto of `DiffContent` | (none) |
+| Owner's request for a video | `transport.SignRequest` over `video.SignedTarget` ([video-generation.md](./video-generation.md#reading-a-video)) | (none; bound to method and path) |
 
 Protobuf does not encode the message type name. Two messages with the same field numbers and wire types marshal to identical bytes, so a signature over one verifies as the other. `types.CanonicalSignedBytes` prefixes a unique domain tag for families that share a layout (`MsgValidation` / `MsgValidationVote`) or a proto3-omissible prefix (`TimeoutVoteContent` / `ErrorMissVoteContent`). Height-sync messages already had tags.
 

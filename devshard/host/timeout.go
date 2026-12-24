@@ -129,7 +129,8 @@ type ExecutorClient interface {
 	// it has not bound the escrow, then applies missing diffs. With a payload
 	// it verifies the payload, returns a signed receipt, and triggers
 	// execution. A nil payload only binds and catches up: no receipt, no
-	// execution. mempool is the executor pool after that (ConfirmStart and
+	// execution. With no diffs either, the executor first rebuilds a finish it
+	// lost to a restart from its stored response. mempool is the executor pool after that (ConfirmStart and
 	// FinishInference for this inference). A refused vote copies a ConfirmStart
 	// only after the receipt verifies for this escrow, this inference, and
 	// this executor. VerifyRefusedProgress sends the diffs after a verified
@@ -338,7 +339,8 @@ func judgeRefusedChallenge(
 //     when it is for this escrow and this inference and would apply to the
 //     started record. That finish is copied into ingest so the reject reply
 //     carries it and the user can sequence it. The nil payload does not sign
-//     a receipt or start execution.
+//     a receipt or run the model; an executor that restarted rebuilds its lost
+//     finish from the stored response before it answers.
 //  5. If the executor is unreachable, or the finish does not verify -> accept.
 func VerifyExecutionTimeout(
 	ctx context.Context,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -161,4 +162,44 @@ func TestJsonErrorBodyGetUsageFails(t *testing.T) {
 	require.NoError(t, err)
 	_, err = resp.GetUsage()
 	require.Error(t, err, "client-fault JSON errors must fail GetUsage so no Finish is signed")
+}
+
+// Test flow:
+//  1. Classify stored answers: refusals as JSON and as a stream, other errors, a completion and broken input.
+//  2. Assert only an answer that is nothing but a 400 or 422 counts, whatever service lines surround it in a stream.
+//  3. Assert only a refusal stored as a stream has a plain form to take out, and that it is the error object.
+func TestIsRequestRefusal(t *testing.T) {
+	const refusal = `{"error":{"message":"bad image","type":"BadRequestError","code":400}}`
+	stream := func(lines ...string) string {
+		encoded, err := json.Marshal(SerializedStreamedResponse{Events: lines})
+		require.NoError(t, err)
+		return string(encoded)
+	}
+	for name, testCase := range map[string]struct {
+		stored string
+		want   bool
+	}{
+		"400":                        {refusal, true},
+		"422":                        {strings.Replace(refusal, "400", "422", 1), true},
+		"404":                        {strings.Replace(refusal, "400", "404", 1), false},
+		"503":                        {strings.Replace(refusal, "400", "503", 1), false},
+		"a code in words":            {strings.Replace(refusal, "400", `"bad"`, 1), false},
+		"a stream of one 400":        {stream("data: "+refusal, "data: [DONE]"), true},
+		"service lines around a 400": {stream(": ping", "event: error", "data: "+refusal, "data: [DONE]"), true},
+		"a 400 after content":        {stream(`data: {"choices":[{"index":0}]}`, "data: "+refusal), false},
+		"a stream without an error":  {stream(`data: {"choices":[],"note":"no \"error\" here"}`, "data: [DONE]"), false},
+		"an empty stream":            {`{"events":[],"error":"none"}`, false},
+		"a completion":               {`{"choices":[{"index":0}],"error":{"code":400}}`, false},
+		"broken":                     {`{"error":`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, testCase.want, IsRequestRefusal([]byte(testCase.stored)))
+
+			plain, isStreamed := StreamedRefusal([]byte(testCase.stored))
+			require.Equal(t, testCase.want && strings.HasPrefix(testCase.stored, `{"events"`), isStreamed)
+			if isStreamed {
+				require.Equal(t, refusal, string(plain))
+			}
+		})
+	}
 }

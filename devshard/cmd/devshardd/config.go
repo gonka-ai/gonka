@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,12 @@ import (
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/app"
+)
+
+const (
+	defaultMaxRunningVideos = 2
+	defaultVideoRetention   = 24 * time.Hour
+	minVideoRetention       = time.Hour
 )
 
 var sdkConfigOnce sync.Once
@@ -51,6 +58,8 @@ type runtimeConfig struct {
 	TapeValidation          string
 	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
+	MaxRunningVideos        int
+	VideoRetention          time.Duration
 	Node                    ChainNodeConfig
 }
 
@@ -162,6 +171,18 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, err
 	}
 
+	maxRunningVideos, err := parseCountEnv("DEVSHARD_MAX_RUNNING_VIDEOS", defaultMaxRunningVideos)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	videoRetention, err := parseDurationEnv("DEVSHARD_VIDEO_RETENTION", defaultVideoRetention)
+	if err != nil {
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %w", err)
+	}
+	if videoRetention < minVideoRetention {
+		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, which a running video may need", videoRetention, minVideoRetention)
+	}
+
 	return runtimeConfig{
 		Port:                        *port,
 		AdminAddr:                   strings.TrimSpace(os.Getenv("DEVSHARD_ADMIN_ADDR")),
@@ -180,6 +201,8 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		TapeValidation:              tapeMode,
 		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
+		MaxRunningVideos:            maxRunningVideos,
+		VideoRetention:              videoRetention,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }
@@ -319,6 +342,18 @@ func loadTapeSettings() (inference.TapeSettings, error) {
 		}
 	}
 	return settings, nil
+}
+
+func parseCountEnv(key string, fallback int) (int, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 0 {
+		return 0, fmt.Errorf("%s: %q is not a count", key, value)
+	}
+	return count, nil
 }
 
 func envOr(key, fallback string) string {

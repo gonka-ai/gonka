@@ -6,7 +6,8 @@
 #
 # For a fourth replica copy this file, replace every "3" with "4", and give it
 # ./devshards4/data. HA versions keep their state in the shared PostgreSQL; the
-# per-replica directory only holds downloaded artifacts and pinned SQLite data.
+# per-replica directory only holds downloaded artifacts, pinned SQLite data and
+# the videos that replica generated.
 services:
   versiond3:
     extends:

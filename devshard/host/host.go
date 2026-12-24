@@ -165,6 +165,7 @@ type Host struct {
 
 	sortedSlots []uint32            // deterministic slot order for this host
 	executing   map[uint64]struct{} // inference IDs with in-flight execution
+	rebuilds    storedFinishRebuilds
 	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
@@ -297,6 +298,7 @@ func NewHost(
 		addrToSlots:        addrToSlots,
 		sortedSlots:        sortedSlots,
 		executing:          make(map[uint64]struct{}),
+		rebuilds:           newStoredFinishRebuilds(),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
 		finishObs:          make(map[uint64]inferenceFinishObs),
@@ -535,9 +537,14 @@ func (h *Host) settledRecoveryTxLocked(tx *types.DevshardTx) (uint64, bool) {
 	}
 	if fi := tx.GetFinishInference(); fi != nil {
 		rec, ok := h.sm.GetInference(fi.InferenceId)
-		return fi.InferenceId, !ok || (rec.Status != types.StatusPending && rec.Status != types.StatusStarted)
+		return fi.InferenceId, !ok || !takesFinish(rec.Status)
 	}
 	return 0, false
+}
+
+// takesFinish reports whether a record in this status can still apply a finish.
+func takesFinish(status types.InferenceStatus) bool {
+	return status == types.StatusPending || status == types.StatusStarted
 }
 
 func (h *Host) EscrowID() string { return h.escrowID }
@@ -1119,7 +1126,8 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		case h.storedResponse != nil && rec.Status == types.StatusStarted:
 			// Started with no finish anywhere here: an earlier process ran
 			// the model and lost its finish. Publish it from storage. The
-			// model never runs for a started inference.
+			// model never runs again for a started inference; a video its
+			// ML node still works on is waited for.
 			job := h.newExecuteRequest(inferenceID, rec, req.Payload)
 			job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
 			job.Recovery = devshard.RecoveryStoredOnly
@@ -1305,13 +1313,12 @@ func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Unlock()
 }
 
-// RunExecution executes an inference job and adds MsgFinishInference to the mempool.
+// RunExecution executes an inference job and adds MsgFinishInference to the mempool. A finish that is no longer owed is dropped.
 // This is the deferred execution path -- used when DeferExecution=true in HandleRequest.
 // The caller typically streams results to the client before calling this.
 func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
 	// Find the internal job metadata for cleanup/mempool.
 	inferenceID := job.InferenceID
-	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
 	diffNonce := h.LatestNonce()
 
 	defer h.ReleaseExecution(inferenceID)
@@ -1330,10 +1337,35 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 			observability.StageFinished, "execute failed", err, "inference_id", inferenceID)
 	}
 
-	obsH, obsHash := h.observedTip(ctx)
-	if job != nil {
-		obsH, obsHash = heightsync.FinishObserved(job.ResponseEnvelopeHeight, job.ResponseEnvelopeHash, obsH, obsHash)
+	finish, err := h.signFinish(ctx, job, result, diffNonce)
+	if err != nil {
+		return result, observability.FailReceiptOrphan(ctx, h.escrowID,
+			observability.ReasonSignFinishErr, observability.WhereHostPublishFinish,
+			observability.StageFinished, "sign finish msg failed", err, "inference_id", inferenceID)
 	}
+	h.mu.Lock()
+	h.queueFinishLocked(finish)
+	h.mu.Unlock()
+	if result.PartialResponse {
+		reason := observability.Reason(result.PartialResponseReason)
+		if reason == "" {
+			reason = observability.ReasonPartialResponseInterrupted
+		}
+		partialWhere := result.PartialResponseWhere
+		observability.Log(ctx, observability.LevelWarn, "finish published from partial response", observability.StageFinished, observability.WhereHostPublishFinish, h.escrowID, reason, nil,
+			"inference_id", inferenceID,
+			"partial_where", partialWhere)
+	}
+
+	return result, nil
+}
+
+// signFinish signs the finish that result proves for job. The caller queues it.
+func (h *Host) signFinish(ctx context.Context, job *devshard.ExecuteRequest, result *devshard.ExecuteResult, proposedAt uint64) (MempoolEntry, error) {
+	inferenceID := job.InferenceID
+	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
+	obsH, obsHash := h.observedTip(ctx)
+	obsH, obsHash = heightsync.FinishObserved(job.ResponseEnvelopeHeight, job.ResponseEnvelopeHash, obsH, obsHash)
 	obsH, obsHash = h.referenceStamp(inferenceID, obsH, obsHash)
 	finishMsg := &types.MsgFinishInference{
 		InferenceId:       inferenceID,
@@ -1348,31 +1380,15 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 	}
 	proposerSig, err := h.signProposer(finishMsg)
 	if err != nil {
-		return result, observability.FailReceiptOrphan(ctx, h.escrowID,
-			observability.ReasonSignFinishErr, observability.WhereHostPublishFinish,
-			observability.StageFinished, "sign finish msg failed", err, "inference_id", inferenceID)
+		return MempoolEntry{}, err
 	}
 	finishMsg.ProposerSig = proposerSig
-
-	h.mempool.Add(MempoolEntry{
+	return MempoolEntry{
 		Tx: &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
 			FinishInference: finishMsg,
 		}},
-		ProposedAt: diffNonce,
-	})
-	if result.PartialResponse {
-		reason := observability.Reason(result.PartialResponseReason)
-		if reason == "" {
-			reason = observability.ReasonPartialResponseInterrupted
-		}
-		partialWhere := result.PartialResponseWhere
-		observability.Log(ctx, observability.LevelWarn, "finish published from partial response", observability.StageFinished, observability.WhereHostPublishFinish, h.escrowID, reason, nil,
-			"inference_id", inferenceID,
-			"partial_where", partialWhere)
-	}
-	observability.SetMempoolSize(h.escrowID, h.mempool.Len())
-
-	return result, nil
+		ProposedAt: proposedAt,
+	}, nil
 }
 
 // validateJob captures data needed to run validateAsync outside the mutex.
@@ -1684,7 +1700,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			// A skipped row is terminal for this epoch, so the hold lasts until
 			// the inference leaves the validatable set.
 			switch {
-			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped:
+			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped,
+				errors.Is(err, devshard.ErrValidationNotComparable):
 				h.holdValidationCooldown(job.inferenceID)
 			case !leased || conflict == nil || !conflict.ReleasedBeforeRead():
 				h.stampValidationCooldown(job.inferenceID)
@@ -1699,12 +1716,13 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 				"inference_id", job.inferenceID, "model", job.model)
 			return // Keep the obligation eligible after cooldown.
 		}
-		// Payload already pruned on the executor: the validation window is
-		// effectively over for us. Drop silently -- no MsgValidation, no
-		// challenge, no error in the executor receipt path.
+		// Payload already pruned on the executor, or an answer no replay can
+		// judge. Drop silently -- no MsgValidation, no challenge, no error in
+		// the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
-			logging.Info("validation skipped: payload pruned",
+			logging.Info("validation skipped",
 				"subsystem", "host",
+				"cause", err,
 				"inference_id", job.inferenceID,
 				"executor_address", job.executorAddress,
 				"epoch_id", job.epochID,
