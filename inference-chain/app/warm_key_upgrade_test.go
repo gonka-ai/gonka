@@ -15,6 +15,7 @@ import (
 	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/productscience/inference/app/upgrades/v0_2_18"
+	"github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -93,7 +94,7 @@ func testWarmKeyLogV7ChainUpgrade(t *testing.T, withHook bool) {
 	require.Equal(t, entries, after)
 }
 
-func TestWarmKeyLogUpgradeWithPreparedEpochAndPaginatedGrants(t *testing.T) {
+func TestWarmKeyLogUpgradeLimitsExistingGrants(t *testing.T) {
 	testApp := createTestApp(t)
 	k := testApp.InferenceKeeper
 	ctx := warmKeyCtx(testApp).WithBlockHeight(500)
@@ -101,8 +102,7 @@ func TestWarmKeyLogUpgradeWithPreparedEpochAndPaginatedGrants(t *testing.T) {
 	require.NoError(t, err)
 	owner := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
-	// Use more than two SDK pages and no hooks before selection.
-	for i := 1; i <= 201; i++ {
+	for i := 1; i <= keeper.MaxLiveWarmKeysPerParticipant+1; i++ {
 		grantee := make(sdk.AccAddress, 20)
 		grantee[0] = byte(i)
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, grantee, owner, marker, nil))
@@ -110,10 +110,12 @@ func TestWarmKeyLogUpgradeWithPreparedEpochAndPaginatedGrants(t *testing.T) {
 	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+1, owner)))
 	n, err := k.SeedWarmKeyLog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 201, n)
+	require.Equal(t, keeper.MaxLiveWarmKeysPerParticipant, n)
 	entries, err := k.WarmKeyLogEntries(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, entries, 201)
+	require.Len(t, entries, keeper.MaxLiveWarmKeysPerParticipant)
+	events := ctx.EventManager().Events()
+	require.Equal(t, "warm_key_seed_limited", events[len(events)-1].Type)
 	for i, entry := range entries {
 		grantee := make(sdk.AccAddress, 20)
 		grantee[0] = byte(i + 1)
@@ -151,4 +153,46 @@ func TestWarmKeyLogUpgradeGasIgnoresUnrelatedGrants(t *testing.T) {
 	withUnrelated := measure()
 	t.Logf("seed gas before and after 400 unrelated grants: %d / %d", baseline, withUnrelated)
 	require.Equal(t, baseline, withUnrelated)
+}
+
+func TestWarmKeyPartialSeedPreservesKnownGrantAndAllowsReissue(t *testing.T) {
+	testApp := createTestApp(t)
+	k := testApp.InferenceKeeper
+	ctx := warmKeyCtx(testApp).WithBlockHeight(500)
+	epoch, err := k.EffectiveEpochIndex.Get(ctx)
+	require.NoError(t, err)
+	addr := func(b byte) sdk.AccAddress {
+		a := make(sdk.AccAddress, 20)
+		a[0] = b
+		return a
+	}
+	owner, kept, late := addr(250), addr(210), addr(211)
+	marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
+	other := authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend")
+	for i := 1; i <= 200; i++ {
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, addr(byte(i)), owner, other, nil))
+	}
+	for _, key := range []sdk.AccAddress{kept, late} {
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, nil))
+	}
+	first, err := k.RecordWarmKeyGrant(ctx, owner, kept, nil)
+	require.NoError(t, err)
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+1, owner)))
+	n, err := k.SeedNewWarmKeys(ctx, epoch)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	events := ctx.EventManager().Events()
+	require.Equal(t, "warm_key_seed_limited", events[len(events)-1].Type)
+	entries, err := k.WarmKeyLogEntries(ctx, owner)
+	require.NoError(t, err)
+	require.Equal(t, []inferencetypes.WarmKeyLogEntry{first}, entries)
+
+	ctx = ctx.WithBlockHeight(501)
+	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, late, owner, marker, nil))
+	entries, err = k.WarmKeyLogEntries(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.Equal(t, first, entries[0])
+	require.Equal(t, late.String(), entries[1].Grantee)
+	require.EqualValues(t, 501, entries[1].GrantedAtHeight)
 }

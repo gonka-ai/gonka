@@ -2,14 +2,18 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/cosmos/cosmos-sdk/x/authz"
+
+	"github.com/productscience/inference/x/inference/types"
 )
 
 // SeedWarmKeyLog runs at upgrade. An incoming set may already have been
@@ -70,15 +74,19 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 		return 0, err
 	}
 
-	count := 0
+	type candidate struct {
+		grantee    sdk.AccAddress
+		expiration *time.Time
+	}
+	var pending []candidate
 	req := &authz.QueryGranterGrantsRequest{
 		Granter:    granter.String(),
 		Pagination: &query.PageRequest{Limit: 100},
 	}
-	for {
+	for range 2 {
 		page, err := k.AuthzKeeper.GranterGrants(ctx, req)
 		if err != nil {
-			return count, err
+			return 0, err
 		}
 		for _, grant := range page.Grants {
 			if authzGrantExpired(grant.Expiration, now) {
@@ -86,44 +94,65 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 			}
 			var auth authz.Authorization
 			if err := k.cdc.UnpackAny(grant.Authorization, &auth); err != nil {
-				return count, err
+				return 0, err
 			}
 			if !IsWarmKeyMarker(auth.MsgTypeURL()) {
 				continue
 			}
 			grantee, err := sdk.AccAddressFromBech32(grant.Grantee)
 			if err != nil {
-				return count, err
+				return 0, err
 			}
 			delete(missing, string(grantee))
 			entry, found, err := k.liveWarmKeyEntry(ctx, granter, grantee)
 			if err != nil {
-				return count, err
+				return 0, err
 			}
 			if found && !warmKeyExpired(entry, now) {
 				continue
 			}
-			expires, err := warmKeyExpiryUnixNano(grant.Expiration)
-			if err != nil {
-				return count, err
-			}
-			if _, err := k.appendWarmKeyGrant(ctx, granter, grantee, expires); err != nil {
-				return count, err
-			}
-			count++
+			pending = append(pending, candidate{grantee, grant.Expiration})
 		}
-		if page.Pagination == nil || len(page.Pagination.NextKey) == 0 {
+		req.Pagination.Key = page.GetPagination().GetNextKey()
+		if len(req.Pagination.Key) == 0 {
 			break
 		}
-		req.Pagination.Key = page.Pagination.NextKey
 	}
 
-	// Only a complete read proves absence. End stale grants in address
-	// order so every node emits the same sequence of events.
+	// A partial scan cannot prove absence. Free stale slots before admitting new keys.
+	limited := len(req.Pagination.Key) != 0
 	for _, addr := range slices.Sorted(maps.Keys(missing)) {
-		if _, err := k.RecordWarmKeyRevoke(ctx, granter, sdk.AccAddress(addr)); err != nil {
+		key := sdk.AccAddress(addr)
+		if limited {
+			live, err := k.HasWarmKeyGrant(ctx, granter.String(), key.String())
+			if err != nil {
+				return 0, err
+			}
+			if live {
+				continue
+			}
+		}
+		if _, err := k.RecordWarmKeyRevoke(ctx, granter, key); err != nil {
+			return 0, err
+		}
+	}
+
+	count := 0
+	for _, grant := range pending {
+		_, err := k.applyWarmKeyGrant(ctx, granter, grant.grantee, grant.expiration, false, true)
+		if errors.Is(err, types.ErrWarmKeyLiveLimit) || errors.Is(err, types.ErrWarmKeyEpochLimit) {
+			limited = true
+			break
+		}
+		if err != nil {
 			return count, err
 		}
+		count++
+	}
+	if limited {
+		// Participants can reissue a skipped grant after selection through the authz hook.
+		sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent("warm_key_seed_limited",
+			sdk.NewAttribute(AttributeKeyWarmKeyGranter, granter.String())))
 	}
 	return count, nil
 }
