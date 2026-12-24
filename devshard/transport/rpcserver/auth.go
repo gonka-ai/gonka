@@ -90,6 +90,16 @@ const (
 // the same way JSON sessionHTTPError does, never as a rejected peer.
 type AllowPeer func(ctx context.Context, address string) (bool, error)
 
+type ChatOwnerVerdict int
+
+const (
+	ChatOwnerStranger ChatOwnerVerdict = iota
+	ChatOwnerYes
+	ChatOwnerNo
+)
+
+type ChatOwnerCheck func(escrowID, peer string) ChatOwnerVerdict
+
 // PeerAuthConfig tunes session lifetime. Zero values use defaults.
 type PeerAuthConfig struct {
 	SessionTTL        time.Duration
@@ -125,7 +135,8 @@ type PeerAuthConfig struct {
 	// Nil uses defaults (not process env — production passes LoadChannelLimitConfig).
 	Limits *transport.ChannelLimitConfig
 	// Allow is the URL-escrow roster check at Attach. Nil skips (tests).
-	Allow AllowPeer
+	Allow     AllowPeer
+	ChatOwner ChatOwnerCheck
 	// LiveSession is whether this child already has a local session for
 	// the URL escrow. Shard rows in RPCTraffic are created only when this
 	// is true. It must not CreateSession, recover from store, or GetEscrow
@@ -425,6 +436,13 @@ func (h *PeerAuthHandler) Watch(ctx context.Context, req *connect.Request[rpcpb.
 			}
 		}
 	}
+}
+
+func (h *PeerAuthHandler) chatOwner(escrowID, peer string) ChatOwnerVerdict {
+	if h == nil || h.cfg.ChatOwner == nil || escrowID == "" || peer == "" {
+		return ChatOwnerStranger
+	}
+	return h.cfg.ChatOwner(escrowID, peer)
 }
 
 func (h *PeerAuthHandler) openToken(token []byte) (string, time.Time, error) {
