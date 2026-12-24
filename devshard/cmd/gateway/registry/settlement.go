@@ -31,6 +31,18 @@ func (r *Registry) Finalize(ctx context.Context, escrowID string) error {
 	})
 }
 
+// CollectSpareSignatures asks each host missing from the escrow's stored signature set once, past local quorum, so the next settle can carry more. See ../escrow/README.md, "Reconciling a settle that may already have landed".
+func (r *Registry) CollectSpareSignatures(ctx context.Context, escrowID string) error {
+	return r.withServingSession(ctx, escrowID, func(session EscrowSession) error {
+		served := session.UserSession()
+		if served == nil {
+			return fmt.Errorf("escrow %s: no user session to collect signatures from", escrowID)
+		}
+		served.CollectSpareSignatures(ctx, session.Nonce())
+		return nil
+	})
+}
+
 // FinalizeForced finalizes without waiting on the completion journal and returns the nonces it finalized past while unresolved.
 func (r *Registry) FinalizeForced(ctx context.Context, escrowID string) ([]uint64, error) {
 	var unresolved []uint64
