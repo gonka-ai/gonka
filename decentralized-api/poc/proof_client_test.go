@@ -442,7 +442,8 @@ func TestFetchAndVerifyProofsByNonce_Success(t *testing.T) {
 	vector := make([]byte, DefaultKDim*2)
 	require.NoError(t, store.AddWithNode(42, vector, ""))
 	require.NoError(t, store.Flush())
-	count, rootHash := store.GetFlushedRoot()
+	count, rootHash, treeDepth, err := store.GetFlushedSnapshot()
+	require.NoError(t, err)
 	denseIndex, vector, proof, err := store.GetArtifactAndProofByNonce(42, count)
 	require.NoError(t, err)
 
@@ -481,7 +482,7 @@ func TestFetchAndVerifyProofsByNonce_Success(t *testing.T) {
 		ModelId:                  "model-a",
 		RootHash:                 rootHash,
 		Count:                    count,
-		TreeDepth:                store.FlushedDepth(),
+		TreeDepth:                treeDepth,
 		Nonces:                   []int32{42},
 		ParticipantAddress:       "participant",
 	})
@@ -557,4 +558,29 @@ func proofStrings(proof [][]byte) []string {
 		out[i] = base64.StdEncoding.EncodeToString(hash)
 	}
 	return out
+}
+
+// A decode leaf is the packed trajectory, decode_steps+1 bytes, not an FP16 vector.
+func TestVerifyProofItem_DecodeTrajectoryShape(t *testing.T) {
+	item := ProofItem{LeafIndex: 0, NonceValue: 1, VectorBytes: base64.StdEncoding.EncodeToString(make([]byte, 33))}
+	_, err := verifyProofItem([]byte{}, 1, 0, "p", item, 0)
+	require.ErrorIs(t, err, ErrInvalidVectorData, "33 bytes are not an FP16 vector under the prefill scheme")
+	_, err = verifyProofItem([]byte{}, 1, 0, "p", item, 32)
+	require.NotErrorIs(t, err, ErrInvalidVectorData, "33 bytes are a valid 32-step trajectory")
+	_, err = verifyProofItem([]byte{}, 1, 0, "p", item, 16)
+	require.ErrorIs(t, err, ErrInvalidVectorData, "trajectory length must match decode_steps+1")
+}
+
+func TestVerifyProofItem_DecodeRejectsOutOfRangeBytes(t *testing.T) {
+	ok := ProofItem{LeafIndex: 0, NonceValue: 1, VectorBytes: base64.StdEncoding.EncodeToString([]byte{0, 15, 7})}
+	_, err := verifyProofItem([]byte{}, 1, 0, "p", ok, 2)
+	require.NotErrorIs(t, err, ErrInvalidVectorData)
+
+	high := ProofItem{LeafIndex: 0, NonceValue: 1, VectorBytes: base64.StdEncoding.EncodeToString([]byte{16, 0, 0})}
+	_, err = verifyProofItem([]byte{}, 1, 0, "p", high, 2)
+	require.ErrorIs(t, err, ErrInvalidVectorData)
+
+	wide := ProofItem{LeafIndex: 0, NonceValue: 1, VectorBytes: base64.StdEncoding.EncodeToString([]byte{255, 0, 0})}
+	_, err = verifyProofItem([]byte{}, 1, 0, "p", wide, 2)
+	require.ErrorIs(t, err, ErrInvalidVectorData)
 }

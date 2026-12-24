@@ -16,7 +16,9 @@ import (
 func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgRespondDealerComplaints) (*types.MsgRespondDealerComplaintsResponse, error) {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 
-	epochBLSData, err := ms.GetEpochBLSData(sdkCtx, msg.EpochId)
+	// Phase, deadline, and the participant list live on the base record. The
+	// complaints are loaded after the sender is known to be the dealer.
+	epochBLSData, err := ms.GetEpochBLSDataBase(sdkCtx, msg.EpochId)
 	if err != nil {
 		if errors.Is(err, types.ErrEpochBLSDataNotFound) {
 			return nil, status.Error(codes.NotFound, fmt.Sprintf("no DKG data found for epoch %d", msg.EpochId))
@@ -40,6 +42,11 @@ func (ms msgServer) RespondDealerComplaints(ctx context.Context, msg *types.MsgR
 	dealerParticipant := epochBLSData.Participants[msg.DealerIndex]
 	if dealerParticipant.Address != msg.Creator {
 		return nil, status.Error(codes.PermissionDenied, fmt.Sprintf("address %s is not dealer index %d for epoch %d", msg.Creator, msg.DealerIndex, msg.EpochId))
+	}
+
+	epochBLSData, err = ms.loadEpochBLSDataSubKeys(sdkCtx, msg.EpochId, epochBLSData)
+	if err != nil {
+		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get epoch %d BLS data: %v", msg.EpochId, err))
 	}
 
 	if len(msg.Responses) == 0 {

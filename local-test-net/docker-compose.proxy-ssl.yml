@@ -9,7 +9,7 @@ services:
 
   proxy-ssl:
     container_name: ${KEY_NAME}-proxy-ssl
-    image: ghcr.io/product-science/proxy-ssl:latest
+    image: ghcr.io/gonka-ai/proxy-ssl:latest
     build:
       context: ../proxy-ssl
       dockerfile: Dockerfile

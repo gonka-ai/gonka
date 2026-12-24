@@ -4,6 +4,9 @@ import (
 	"context"
 
 	"cosmossdk.io/collections"
+	"cosmossdk.io/log/v2"
+	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/calculations"
 	"github.com/productscience/inference/x/inference/types"
@@ -19,6 +22,14 @@ func CheckPoCV2StoreCommitRecheckOverlapForTesting(k Keeper, ctx sdk.Context, ms
 	return k.checkPoCV2StoreCommitRecheckOverlap(ctx, msg)
 }
 
+func (k *Keeper) SetLoggerForTesting(logger log.Logger) {
+	k.logger = logger
+}
+
+func SetRawStoreBytesForTesting(k Keeper, ctx context.Context, key, bz []byte) error {
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
+}
+
 func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeight int64, addr sdk.AccAddress, modelID string, bz []byte) error {
 	pk := pocV2StoreCommitKey(startHeight, addr, modelID)
 	keyBz, err := collections.EncodeKeyWithPrefix(
@@ -30,6 +41,12 @@ func SetPoCV2StoreCommitRawBytesForTesting(k Keeper, ctx sdk.Context, startHeigh
 		return err
 	}
 	return k.storeService.OpenKVStore(ctx).Set(keyBz, bz)
+}
+
+// SetConfirmationCleanupFailAfterForTest fails the Nth confirmation-prefix
+// removal. The hook clears itself when it fires.
+func SetConfirmationCleanupFailAfterForTest(n int) {
+	confirmationCleanupFailAfter = n
 }
 
 func SetInferenceRawBytesForTesting(k Keeper, ctx sdk.Context, id string, bz []byte) error {
@@ -54,4 +71,25 @@ func PruneEpochZeroInferencesForTesting(k Keeper, ctx sdk.Context, currentEpochI
 
 func (k Keeper) RemoveFromEpochGroupsForTesting(ctx sdk.Context, participant *types.Participant, reason calculations.ParticipantStatusReason) error {
 	return k.removeFromEpochGroups(ctx, participant, reason)
+}
+
+// PlantActiveParticipantsForTest writes an active-participant record without
+// the cache address check, so a test can store a legacy invalid index.
+func PlantActiveParticipantsForTest(k Keeper, ctx context.Context, record types.ActiveParticipants) error {
+	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	store := prefix.NewStore(storeAdapter, []byte{})
+	bz, err := k.cdc.Marshal(&record)
+	if err != nil {
+		return err
+	}
+	store.Set(types.ActiveParticipantsFullKey(record.EpochId), bz)
+	return nil
+}
+
+func (k Keeper) SetRawDevshardEscrowForTest(ctx context.Context, id uint64, data []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.DevshardEscrowsPrefix, collections.Uint64Key, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, data)
 }

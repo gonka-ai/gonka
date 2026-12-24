@@ -54,6 +54,7 @@ func TestCommitWorker_ChallengeStoreCommitWhileUnfrozen(t *testing.T) {
 		recorder:               recorder,
 		tracker:                tracker,
 		participantAddress:     addr,
+		epochModels:            map[string]bool{"model-a": true},
 		challengeLastCommitted: make(map[commitKey]commitState),
 		challengePending:       make(map[commitKey]pendingCommit),
 		lastCommitted:          make(map[commitKey]commitState),
@@ -96,6 +97,7 @@ func TestCommitWorker_ChallengeStoreCommitStopsAfterFinish(t *testing.T) {
 		recorder:               recorder,
 		tracker:                tracker,
 		participantAddress:     addr,
+		epochModels:            map[string]bool{"model-a": true},
 		challengeLastCommitted: make(map[commitKey]commitState),
 	}
 	worker.tick()
@@ -136,6 +138,7 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 		recorder:               recorder,
 		tracker:                tracker,
 		participantAddress:     addr,
+		epochModels:            map[string]bool{"model-a": true},
 		challengeLastCommitted: make(map[commitKey]commitState),
 		challengePending:       make(map[commitKey]pendingCommit),
 		lastCommitted:          make(map[commitKey]commitState),
@@ -156,12 +159,14 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 	worker.tick()
 	recorder.AssertNumberOfCalls(t, "SubmitPoCChallengeStoreCommitWithTimeout", 1)
 
-	count, root := artifactStore.GetFlushedRoot()
+	count, root, treeDepth, err := artifactStore.GetFlushedSnapshot()
+	require.NoError(t, err)
 	ch.Commits = []*types.PoCV2StoreCommit{{
 		ParticipantAddress: addr,
 		ModelId:            "model-a",
 		Count:              count,
 		RootHash:           root,
+		TreeDepth:          treeDepth,
 	}}
 	OpenChallenges.Replace(addr, []*types.OpenPoCChallenge{ch}, 0)
 	tracker.Update(
@@ -178,6 +183,6 @@ func TestCommitWorker_ChallengeCommitPendingUntilConfirmed(t *testing.T) {
 
 func TestChallengeCommitTimeoutHeight(t *testing.T) {
 	require.Equal(t, uint64(803), challengeCommitTimeoutHeight(800, 2000))
-	require.Equal(t, uint64(1999), challengeCommitTimeoutHeight(1997, 2000))
+	require.Equal(t, uint64(1996), challengeCommitTimeoutHeight(1995, 2000), "never past the last block before the final window")
 	require.Equal(t, uint64(0), challengeCommitTimeoutHeight(800, 1))
 }

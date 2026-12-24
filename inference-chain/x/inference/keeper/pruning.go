@@ -43,6 +43,7 @@ func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 		k.GetDevshardPruner(params),
 		k.GetClaimRecipientPruner(params),
 		k.GetEpochZeroInferencePruner(params),
+		confirmationPoCPruner{params: params},
 	}
 	budget := PruneWorkPerBlock
 	first := int(uint64(sdk.UnwrapSDKContext(ctx).BlockHeight()) % uint64(len(pruners)))
@@ -389,21 +390,7 @@ func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[u
 			state.DevshardPrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[uint64, uint64]) error {
-			escrowID := key.K2()
-
-			escrow, found := k.GetDevshardEscrow(ctx, escrowID)
-			if found && !escrow.Settled {
-				if err := k.distributeUnsettledEscrow(ctx, escrow); err != nil {
-					k.LogError("failed to distribute unsettled escrow", types.Pruning,
-						"escrow_id", escrowID, "error", err)
-				}
-			}
-
-			// Delete escrow and index entry
-			if err := k.DevshardEscrows.Remove(ctx, escrowID); err != nil {
-				k.LogError("failed to remove devshard escrow", types.Pruning, "escrow_id", escrowID, "error", err)
-			}
-			return k.DevshardEscrowsByEpoch.Remove(ctx, key)
+			return k.pruneDevshardEscrow(ctx, key, params.TokenomicsParams.GetWorkCoinsBurnRateBps())
 		},
 		PostPruneEpoch: func(ctx context.Context, epoch int64) error {
 			epochIndex := uint64(epoch)

@@ -5,6 +5,7 @@ import (
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -45,8 +46,6 @@ func TestPruneDevshardData_DeletesOldEscrows(t *testing.T) {
 	require.True(t, found)
 
 	// Prune at epoch 5 (threshold=2, so epoch 3 should be pruned)
-	// First call removes the escrow, second call marks the epoch complete.
-	require.NoError(t, pruneDevshard(k, ctx, 5))
 	require.NoError(t, pruneDevshard(k, ctx, 5))
 
 	// Escrow should be deleted
@@ -133,7 +132,7 @@ func TestPruneDevshardData_UnsettledEscrowDistributesFunds(t *testing.T) {
 	addr4 := sdk.AccAddress(make([]byte, 20))
 	addr4[0] = 0x04
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := 0; i < 4; i++ {
 		slots[i] = addr1.String()
 	}
@@ -182,7 +181,7 @@ func TestPruneDevshardData_UnsettledDistributionAmounts(t *testing.T) {
 		addrs[i][0] = byte(i + 1)
 	}
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := 0; i < 4; i++ {
 		slots[i] = addrs[0].String()
 	}
@@ -229,7 +228,7 @@ func TestPruneDevshardData_UnsettledDistributionUsesClaimRecipient(t *testing.T)
 	recipient := sdk.AccAddress(make([]byte, 20))
 	recipient[0] = 0x09
 
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = participant.String()
 	}
@@ -254,6 +253,76 @@ func TestPruneDevshardData_UnsettledDistributionUsesClaimRecipient(t *testing.T)
 	require.NoError(t, pruneDevshard(k, ctx, 5))
 }
 
+func TestPruneDevshardData_UnsettledDistributionBlockedClaimRecipientPaysParticipant(t *testing.T) {
+	k, ctx, mock := keepertest.InferenceKeeperReturningMocks(t)
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+
+	participant := sdk.AccAddress(make([]byte, 20))
+	participant[0] = 0x01
+	blocked := authtypes.NewModuleAddress(authtypes.FeeCollectorName)
+
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := range slots {
+		slots[i] = participant.String()
+	}
+
+	escrow := &types.DevshardEscrow{
+		Creator:    "gonka1creator",
+		Amount:     8_000_000_000,
+		Slots:      slots,
+		EpochIndex: 3,
+		Settled:    false,
+	}
+	_, err := k.StoreDevshardEscrow(ctx, escrow, 1)
+	require.NoError(t, err)
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, participant, escrow.EpochIndex, blocked.String()))
+
+	expectedShare, err := types.GetCoins(8_000_000_000)
+	require.NoError(t, err)
+	mock.BankKeeper.EXPECT().
+		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, participant, expectedShare, gomock.Eq("devshard_escrow_unsettled_distribution")).
+		Return(nil)
+
+	require.NoError(t, pruneDevshard(k, ctx, 5))
+}
+
+func TestPruneDevshardData_UnsettledDistributionOverriddenBlockedRecipientPaysParticipant(t *testing.T) {
+	k, ctx, mock := keepertest.InferenceKeeperReturningMocks(t)
+	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+
+	participant := sdk.AccAddress(make([]byte, 20))
+	participant[0] = 0x01
+	recipient := sdk.AccAddress(make([]byte, 20))
+	recipient[0] = 0x09
+	mock.BlockedAddrs.Set(recipient, true)
+
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
+	for i := range slots {
+		slots[i] = participant.String()
+	}
+
+	escrow := &types.DevshardEscrow{
+		Creator:    "gonka1creator",
+		Amount:     8_000_000_000,
+		Slots:      slots,
+		EpochIndex: 3,
+		Settled:    false,
+	}
+	_, err := k.StoreDevshardEscrow(ctx, escrow, 1)
+	require.NoError(t, err)
+	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, participant, escrow.EpochIndex, recipient.String()))
+
+	expectedShare, err := types.GetCoins(8_000_000_000)
+	require.NoError(t, err)
+	mock.BankKeeper.EXPECT().
+		SendCoinsFromModuleToAccount(gomock.Any(), types.ModuleName, participant, expectedShare, gomock.Eq("devshard_escrow_unsettled_distribution")).
+		Return(nil)
+
+	require.NoError(t, pruneDevshard(k, ctx, 5))
+}
+
 func TestPruningPreservesRecipientUntilEscrowEpochCompletes(t *testing.T) {
 	k, ctx, mock := keepertest.InferenceKeeperReturningMocks(t)
 	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
@@ -261,7 +330,7 @@ func TestPruningPreservesRecipientUntilEscrowEpochCompletes(t *testing.T) {
 	recipient := sdk.AccAddress([]byte("recipient___________"))
 	const epoch = uint64(3)
 	require.NoError(t, k.SetClaimRecipientForEpoch(ctx, host, epoch, recipient.String()))
-	slots := make([]string, keeper.DevshardGroupSize)
+	slots := make([]string, int(types.DefaultDevshardGroupSize))
 	for i := range slots {
 		slots[i] = host.String()
 	}
@@ -354,11 +423,11 @@ func TestPruneDevshardData_UnequalSlotsPaidPerSlot(t *testing.T) {
 	addrB := sdk.AccAddress(make([]byte, 20))
 	addrB[0] = 0x0B
 
-	slots := make([]string, keeper.DevshardGroupSize) // 16
+	slots := make([]string, int(types.DefaultDevshardGroupSize)) // 16
 	for i := 0; i < 12; i++ {
 		slots[i] = addrA.String()
 	}
-	for i := 12; i < keeper.DevshardGroupSize; i++ {
+	for i := 12; i < int(types.DefaultDevshardGroupSize); i++ {
 		slots[i] = addrB.String()
 	}
 
