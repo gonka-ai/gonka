@@ -8,6 +8,7 @@
 - **Security**: requests must be authorized with a JWT (`CERT_ISSUER_JWT_SECRET`). Only subdomains listed in `CERT_ISSUER_ALLOWED_SUBDOMAINS` under `CERT_ISSUER_DOMAIN` are allowed.
 - **Storage**: issued bundles are written under `cert_storage_path` (default `/app/certs`).
   - In compose, this path is bind-mounted from the host at `./secrets/nginx-ssl`.
+- **Renewal**: a renewal that fails, or that a restart interrupts, leaves its order `failed` with the reason in `last_error`. The next renewal request for that order tries again.
 - **Providers**: Route53, Cloudflare, Google Cloud DNS, Azure DNS, DigitalOcean DNS, Hetzner DNS.
 
 If configuration is missing/invalid, the container runs in a disabled mode and serves only `/health` for liveness checks.
