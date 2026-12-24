@@ -21,7 +21,8 @@ type EpochGroupKey struct {
 
 // Store is the shared in-memory chain state for mock-chain (3a/3b/3c).
 type Store struct {
-	mu sync.RWMutex
+	mu                sync.RWMutex
+	preservedSnapshot *inferencetypes.PreservedNodesSnapshot
 
 	ChainID     string
 	BlockHeight int64
@@ -100,6 +101,7 @@ func (s *Store) Replace(other *Store) {
 	s.NextPocStartBlockHeight = other.NextPocStartBlockHeight
 	s.Params = other.Params
 	s.Epoch = other.Epoch
+	s.preservedSnapshot = clonePreservedSnapshot(other.preservedSnapshot)
 	s.Participants = cloneParticipantMap(other.Participants)
 	s.openPoCChallenges = nil
 	s.Escrows = cloneEscrowMap(other.Escrows)
