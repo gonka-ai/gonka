@@ -132,7 +132,9 @@ func CreateUpgradeHandler(
 		k.LogInfo("starting upgrade", types.Upgrades, "version", UpgradeName)
 
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		if err := setDevshardEscrowParams(ctx, k); err != nil {

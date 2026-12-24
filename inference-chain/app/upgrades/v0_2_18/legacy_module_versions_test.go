@@ -4,14 +4,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"cosmossdk.io/log/v2"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
-	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
-	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
-	store "github.com/cosmos/cosmos-sdk/store/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
@@ -20,6 +16,8 @@ import (
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
 	"github.com/stretchr/testify/require"
+
+	keepertest "github.com/productscience/inference/testutil/keeper"
 )
 
 func TestSetLegacyModuleVersions(t *testing.T) {
@@ -60,9 +58,7 @@ func TestSetLegacyModuleVersions(t *testing.T) {
 //  2. Run the handler on a version map that has no entry for that module, as on a chain that has never run an upgrade.
 //  3. Check that both migrations ran and the genesis initialiser did not.
 func TestHandlerMigratesLegacyModuleWithoutRecordedVersion(t *testing.T) {
-	db := dbm.NewMemDB()
-	ms := store.NewCommitMultiStore(db, log.NewNopLogger())
-	ctx := sdk.NewContext(ms, cmtproto.Header{Height: 1}, false, log.NewNopLogger())
+	k, ctx := keepertest.InferenceKeeper(t)
 	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
 	cfg := module.NewConfigurator(cdc, nil, nil)
 
@@ -83,7 +79,7 @@ func TestHandlerMigratesLegacyModuleWithoutRecordedVersion(t *testing.T) {
 
 	fromVM := productionVersionMap()
 	delete(fromVM, ibcexported.ModuleName)
-	handler := CreateUpgradeHandler(manager, cfg, discardLogger{}, &fakeChannelKeeper{}, emptyStoreService(ibcexported.StoreKey), emptyStoreService(transfertypes.StoreKey), &fakeBank{}, &fakeDistr{}, &fakeFeeParams{})
+	handler := CreateUpgradeHandler(manager, cfg, k, &fakeChannelKeeper{}, emptyStoreService(ibcexported.StoreKey), emptyStoreService(transfertypes.StoreKey), &fakeBank{}, &fakeDistr{}, &fakeFeeParams{})
 
 	toVM, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, fromVM)
 

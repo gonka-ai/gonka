@@ -1,203 +1,263 @@
 package inference
 
 import (
-	"maps"
-	"math"
+	"context"
+	"encoding/base64"
+	"fmt"
 	"slices"
+	"strconv"
 
 	mathsdk "cosmossdk.io/math"
-	"github.com/productscience/inference/x/inference/keeper"
-	"github.com/productscience/inference/x/inference/modelshare"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/x/inference/types"
+	"github.com/productscience/inference/x/inference/utils"
 )
 
-// Keep the host/model split only while forming a limited epoch. Raw node
-// weights still measure compute for the controller and confirmation PoC.
-type modelAllocation struct {
-	combined uint64
-	reduced  bool
-	limits   map[string]uint32
-	rows     map[string]map[string]uint64 // model -> host -> credited weight
+func (am AppModule) formationRecipe(ctx context.Context, epoch types.Epoch) (types.PocStageRecipe, error) {
+	recipe, found, err := am.keeper.GetPocStageRecipe(ctx, epoch.PocStartBlockHeight)
+	if err != nil || found {
+		return recipe, err
+	}
+	params, err := am.keeper.GetParams(ctx)
+	if err != nil {
+		return recipe, err
+	}
+	recipe.Models = params.GetPocParams().GetModels()
+	return recipe, nil
 }
 
-func newModelAllocation(models []*types.PoCModelConfig) *modelAllocation {
+func modelLimits(models []*types.PoCModelConfig) map[string]uint32 {
 	limits := map[string]uint32{}
 	for _, m := range models {
-		if b := m.GetMaxWeightShareBps(); b > 0 && b < modelshare.Basis {
-			limits[m.ModelId] = b
+		if m.HasWeightLimit() {
+			limits[m.ModelId] = m.MaxWeightShareBps
 		}
 	}
-	if len(limits) == 0 {
-		return nil
-	}
-	return &modelAllocation{limits: limits, rows: make(map[string]map[string]uint64)}
+	return limits
 }
 
-// addGroup applies the existing absolute group cap before model share limits.
-func (a *modelAllocation) addGroup(id string, g *GroupData, cap int64) (int64, mathsdk.LegacyDec, bool) {
-	row := make(map[string]uint64, len(g.Members))
-	var sum uint64
-	scale := mathsdk.LegacyOneDec()
-	for _, host := range g.Members {
-		value := g.ConsensusKoeff.MulInt64(g.MemberPocWeights[host]).TruncateInt()
-		if !value.IsUint64() {
-			return 0, scale, false
+// The group stores the validator key as bounded metadata. Re-encode stored
+// keys before seating so line breaks cannot cause a late membership failure.
+func eligibleLimitParticipants(participants []*types.ActiveParticipant) []*types.ActiveParticipant {
+	return slices.DeleteFunc(participants, func(p *types.ActiveParticipant) bool {
+		if p == nil || p.Seed == nil {
+			return true
 		}
-		row[host] = value.Uint64()
-		if row[host] > math.MaxInt64-sum {
-			return 0, scale, false
+		key, err := utils.SafeCreateED25519ValidatorKey(p.ValidatorKey)
+		if err != nil {
+			return true
 		}
-		sum += row[host]
-	}
-	if cap >= 0 && sum > uint64(cap) {
-		scale = mathsdk.LegacyNewDec(cap).Quo(mathsdk.LegacyNewDec(int64(sum)))
-		for host, w := range row {
-			row[host] = uint64(scale.MulInt64(int64(w)).TruncateInt64())
-		}
-	}
-	for _, w := range row {
-		if w > math.MaxInt64-a.combined {
-			return 0, scale, false
-		}
-		a.combined += w
-	}
-	a.rows[id] = row
-	return int64(sum), scale, true
+		p.ValidatorKey = base64.StdEncoding.EncodeToString(key.Bytes())
+		return false
+	})
 }
 
-func (a *modelAllocation) modelTotal() uint64 {
-	totals := map[string]uint64{}
-	for id, row := range a.rows {
-		for _, w := range row {
-			totals[id] += w
-		}
+func emitModelLimit(ctx context.Context, epoch uint64, stage string, result modelLimitResult) {
+	if !result.Reduced {
+		return
 	}
-	return modelshare.Total(totals, a.limits)
+	sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent("model_weight_limited",
+		sdk.NewAttribute("epoch", strconv.FormatUint(epoch, 10)),
+		sdk.NewAttribute("stage", stage),
+		sdk.NewAttribute("ordinary", fmt.Sprint(result.Ordinary)),
+		sdk.NewAttribute("unrestricted", fmt.Sprint(result.Base)),
+		sdk.NewAttribute("selected", fmt.Sprint(result.Total))))
 }
 
-func (a *modelAllocation) capModels(total uint64) (map[string]int64, map[string]uint32) {
-	weights := map[string]int64{}
-	cut := map[string]uint32{}
-	for id, row := range a.rows {
-		if b := a.limits[id]; b != 0 {
-			budget := modelshare.Fraction(total, uint64(b), modelshare.Basis)
-			if modelshare.Reduce(row, budget) {
-				cut[id] = b
-				a.reduced = true
+// Each stage can tighten a model's scale, never increase it.
+type modelLimitResult struct {
+	Models                []GroupSummary
+	Weights               map[string]int64
+	Total, Ordinary, Base int64
+	Reduced               bool
+}
+
+// The budget is floor(base * p / (1-p)). For aggregate PoC, p = q.
+// Host adjustments can reduce the denominator. Reserve q^2/4 for that loss.
+func modelWeightBudget(base, bps int64, adjusted bool) mathsdk.Int {
+	const d = types.ModelWeightShareBpsScale
+	numerator, denominator := bps, int64(d)
+	if adjusted {
+		// p = q - q^2/4, with q = bps/d. Keep the fraction exact.
+		numerator = bps * (4*d - bps)
+		denominator = 4 * d * d
+	}
+	return mathsdk.NewInt(base).MulRaw(numerator).QuoRaw(denominator - numerator)
+}
+
+// Evaluate the incoming weights, the unrestricted models and at most one reduction.
+func limitModelWeights(groups []GroupSummary, ordinaryWeights map[string]int64, adjust func(map[string]int64) error) (modelLimitResult, error) {
+	evaluate := func(models []GroupSummary) (modelLimitResult, error) {
+		r := modelLimitResult{Models: models, Weights: map[string]int64{}}
+		for _, g := range models {
+			for id, w := range g.WeightByParticipant {
+				r.Weights[id] += g.Scale.MulInt64(w).TruncateInt64()
 			}
 		}
-		for host, w := range row {
-			weights[host] += int64(w)
-		}
-	}
-	return weights, cut
-}
-
-// A host cut and a model cut can alternate for thousands of rounds near
-// complementary ceilings. Bound the next total by counting each unit once:
-// either against a model just reduced, or against its host.
-func (a *modelAllocation) nextTotal(cut map[string]uint32, positive int) uint64 {
-	if len(cut) == 0 {
-		return a.modelTotal()
-	}
-	hostLimit := keeper.IndividualPowerBps(positive)
-	totals := map[string]uint64{}
-	limits := map[string]uint32{}
-	for id, row := range a.rows {
-		for host, w := range row {
-			key, b := "m"+id, cut[id]
-			if b == 0 {
-				key, b = "h"+host, hostLimit
+		if adjust != nil {
+			if err := adjust(r.Weights); err != nil {
+				return r, err
 			}
-			totals[key] += w
-			limits[key] = b
+		}
+		for _, w := range r.Weights {
+			r.Total += w
+		}
+		return r, nil
+	}
+	ordinary := modelLimitResult{Models: groups, Weights: ordinaryWeights}
+	for _, w := range ordinaryWeights {
+		ordinary.Total += w
+	}
+	unrestricted := slices.Clone(groups)
+	for i, g := range unrestricted {
+		if g.MaxWeightShareBps != 0 {
+			unrestricted[i].Scale = mathsdk.LegacyZeroDec()
 		}
 	}
-	if total := modelshare.Total(totals, limits); total > 0 {
-		return total
+	base, err := evaluate(unrestricted)
+	if err != nil {
+		return base, err
 	}
-	// Removing the tightest binding models can reduce the host count
-	// and relax the individual ceiling for the surviving hosts.
-	tightest := slices.Min(slices.Collect(maps.Values(cut)))
-	for id, b := range cut {
-		if b == tightest {
-			clear(a.rows[id])
+	ordinary.Ordinary, ordinary.Base = ordinary.Total, base.Total
+	// A zero base has no budget. Keep the incoming allocation only if it
+	// already satisfies every limit. PoC can also accept it directly.
+	if (adjust == nil || base.Total == 0) && ordinary.withinLimits() {
+		return ordinary, nil
+	}
+	base.Ordinary, base.Base, base.Reduced = ordinary.Total, base.Total, true
+	if base.Total == 0 {
+		return base, nil
+	}
+
+	reduced := slices.Clone(groups)
+	changed := false
+	for i, g := range groups {
+		bps := int64(g.MaxWeightShareBps)
+		if bps == 0 || g.RawTotal == 0 {
+			continue
+		}
+		budget := modelWeightBudget(base.Total, bps, adjust != nil)
+		scale := mathsdk.LegacyNewDecFromInt(budget).QuoInt64(g.RawTotal)
+		if scale.LT(g.Scale) {
+			reduced[i].Scale = scale
+			changed = true
 		}
 	}
-	return a.modelTotal()
+	candidate := ordinary
+	if changed {
+		candidate, err = evaluate(reduced)
+		if err != nil {
+			return candidate, err
+		}
+		candidate.Ordinary, candidate.Base, candidate.Reduced = ordinary.Total, base.Total, true
+	}
+	// The budget proof requires this floor for each host. Adding a host
+	// can lower the individual cap even when the total increases.
+	for id, weight := range base.Weights {
+		if candidate.Weights[id] < weight {
+			return base, nil
+		}
+	}
+	return candidate, nil
 }
 
-// Share collateral and trust reductions proportionally. For a subsequent
-// individual cap, spend the cut on overlapping limited work first.
-func (a *modelAllocation) capHosts(ps []*types.ActiveParticipant, cut map[string]uint32) {
-	for _, p := range ps {
-		budget := uint64(max(p.Weight, 0))
-		row, overlap := map[string]uint64{}, map[string]uint64{}
-		for id, contributions := range a.rows {
-			w := contributions[p.Index]
-			if w == 0 {
+// Attribute each host's final weight proportionally. Rounding up prevents
+// an ordinary allocation just above the limit from passing.
+func (r modelLimitResult) withinLimits() bool {
+	raw := map[string]int64{}
+	for _, g := range r.Models {
+		for id, w := range g.WeightByParticipant {
+			raw[id] += g.Scale.MulInt64(w).TruncateInt64()
+		}
+	}
+	for _, g := range r.Models {
+		if g.MaxWeightShareBps == 0 {
+			continue
+		}
+		// Add equal denominators before rounding so 1/3 + 2/3 stays 1.
+		numerators := map[int64]mathsdk.LegacyDec{}
+		for id, w := range g.WeightByParticipant {
+			if raw[id] == 0 || r.Weights[id] == 0 {
 				continue
 			}
-			if cut[id] != 0 {
-				overlap[id] = w
-			} else {
-				row[id] = w
-				budget -= min(budget, w)
+			credit := g.Scale.MulInt64(w).TruncateDec()
+			term := credit.MulInt64(r.Weights[id])
+			if sum, ok := numerators[raw[id]]; ok {
+				term = term.Add(sum)
 			}
+			numerators[raw[id]] = term
 		}
-		modelshare.Reduce(overlap, budget)
-		modelshare.Reduce(row, uint64(max(p.Weight, 0)))
-		maps.Copy(row, overlap)
-		for id, w := range row {
-			a.rows[id][p.Index] = w
+		used := mathsdk.LegacyZeroDec()
+		for denominator, sum := range numerators {
+			used = used.Add(sum.QuoRoundUp(mathsdk.LegacyNewDec(denominator)))
+		}
+		if used.MulInt64(types.ModelWeightShareBpsScale).GT(mathsdk.LegacyNewDec(r.Total).MulInt64(int64(g.MaxWeightShareBps))) {
+			return false
 		}
 	}
+	return true
 }
 
-func (a *modelAllocation) adjust(ps []*types.ActiveParticipant, checkPower bool) {
-	powers := ps
-	// Every pass either finishes or removes at least one unit. A host
-	// cut can tighten a model ceiling and vice versa.
-	var cut map[string]uint32
-	for {
-		a.capHosts(powers, cut)
-		positive := 0
-		for _, p := range powers {
-			if p.Weight > 0 {
-				positive++
+// Only retry candidates need temporary participants. The ordinary result
+// comes directly from the epoch pipeline, including its host cap.
+func (am AppModule) limitParticipantWeights(ctx context.Context, epoch uint64, groups []GroupSummary, participants []*types.ActiveParticipant, ceiling map[string]int64) (modelLimitResult, error) {
+	stage := "real"
+	ordinary := make(map[string]int64, len(participants))
+	for _, p := range participants {
+		ordinary[p.Index] = p.Weight
+		if ceiling != nil {
+			stage = "trusted"
+			ordinary[p.Index] = p.CapWeight
+		}
+	}
+	result, err := limitModelWeights(groups, ordinary, func(weights map[string]int64) error {
+		candidate := make([]*types.ActiveParticipant, len(participants))
+		for i, p := range participants {
+			candidate[i] = &types.ActiveParticipant{Index: p.Index, Weight: weights[p.Index]}
+		}
+		if err := am.keeper.AdjustWeightsByCollateral(ctx, candidate); err != nil {
+			return err
+		}
+		if ceiling != nil {
+			for _, p := range candidate {
+				p.Weight = min(p.Weight, ceiling[p.Index])
 			}
 		}
-		weights, reduced := a.capModels(a.nextTotal(cut, positive))
-		changed := false
-		for _, p := range powers {
-			changed = changed || p.Weight != weights[p.Index]
-			p.Weight = weights[p.Index]
+		for _, p := range ApplyPowerCapping(ctx, am.keeper, candidate).CappedParticipants {
+			weights[p.Index] = p.Weight
 		}
-		if !checkPower || !changed {
-			break
-		}
-		powers, _ = keeper.ApplyPowerCappingForWeights(powers)
-		cut = reduced
-	}
-	for i, p := range ps {
-		p.Weight = powers[i].Weight
-	}
-}
-
-func (a *modelAllocation) snapshot() []*types.ModelWeightLimit {
-	if a == nil {
 		return nil
+	})
+	if err != nil {
+		return result, err
 	}
-	var result []*types.ModelWeightLimit
-	for _, id := range slices.Sorted(maps.Keys(a.limits)) {
-		limit := &types.ModelWeightLimit{ModelId: id, ShareBps: a.limits[id]}
-		row := a.rows[id]
-		for _, host := range slices.Sorted(maps.Keys(row)) {
-			if row[host] > 0 {
-				limit.Contributions = append(limit.Contributions, &types.ModelWeightContribution{Participant: host, Weight: int64(row[host])})
-			}
+	emitModelLimit(ctx, epoch, stage, result)
+	for _, p := range participants {
+		if ceiling == nil {
+			p.Weight = result.Weights[p.Index]
+		} else {
+			p.CapWeight = result.Weights[p.Index]
 		}
-		result = append(result, limit)
 	}
-	return result
+	return result, nil
+}
+
+// A cut that removes all confirmed power must not promote unconfirmed hosts.
+func (am AppModule) hadConfirmedBeforeLimits(ctx context.Context, r weightPipelineResult, previous *previousConfirmedWeights) (bool, error) {
+	var prior []*types.ActiveParticipant
+	for _, p := range r.participants {
+		if p.CapWeight > 0 {
+			return true, nil
+		}
+		if previous.weights[p.Index] > 0 && r.consensusWeights[p.Index] > 0 {
+			prior = append(prior, &types.ActiveParticipant{Index: p.Index, Weight: r.consensusWeights[p.Index]})
+		}
+	}
+	if len(prior) == 0 {
+		return false, nil
+	}
+	if err := am.keeper.AdjustWeightsByCollateral(ctx, prior); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(prior, func(p *types.ActiveParticipant) bool { return p.Weight > 0 }), nil
 }

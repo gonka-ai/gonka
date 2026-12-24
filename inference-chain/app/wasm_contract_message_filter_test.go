@@ -191,6 +191,64 @@ func TestContractMessageFilter_SeesThroughNestedMsgExec(t *testing.T) {
 	require.False(t, dispatched)
 }
 
+// The message limit is one budget for the whole MsgExec tree.
+func TestContractMessageFilter_BoundsMsgExecBeforeDecode(t *testing.T) {
+	// The outer MsgExec takes one sub-call.
+	limit := codectypes.MaxUnpackAnySubCalls - 1
+	const innerExecs = 3
+	sendsPerInnerExec := (limit - innerExecs) / innerExecs
+	require.Equal(t, limit, innerExecs+innerExecs*sendsPerInnerExec)
+
+	execOf := func(inner sdk.Msg, count int) *authz.MsgExec {
+		exec := wrapExec(t, "grantee", inner)
+		for len(exec.Msgs) < count {
+			exec.Msgs = append(exec.Msgs, exec.Msgs[0])
+		}
+		return exec
+	}
+	send := &banktypes.MsgSend{FromAddress: "from", ToAddress: "to"}
+	execMsg := func(exec *authz.MsgExec) wasmvmtypes.CosmosMsg {
+		return anyCosmosMsg(t, exec)
+	}
+
+	atLimitNested := execOf(execOf(send, sendsPerInnerExec), innerExecs)
+	// One send over budget, with no single level over it.
+	overLimitNested := execOf(execOf(send, sendsPerInnerExec), innerExecs)
+	overLimitNested.Msgs[innerExecs-1] = wrapExec(t, "grantee", execOf(send, sendsPerInnerExec+1)).Msgs[0]
+
+	testCases := []struct {
+		name    string
+		msg     wasmvmtypes.CosmosMsg
+		refused string
+	}{
+		{name: "flat MsgExec at the limit", msg: execMsg(execOf(send, limit))},
+		{name: "flat MsgExec over the limit", msg: execMsg(execOf(send, limit+1)), refused: "messages, more than"},
+		{name: "nested MsgExec with the total at the limit", msg: execMsg(atLimitNested)},
+		{name: "nested MsgExec with every level under the limit and the total over it", msg: execMsg(overLimitNested), refused: "messages, more than"},
+		{
+			name: "value over the size limit",
+			msg: wasmvmtypes.CosmosMsg{Any: &wasmvmtypes.AnyMsg{
+				TypeURL: sdk.MsgTypeURL(&authz.MsgExec{}),
+				Value:   make([]byte, wasmkeeper.MaxAnyMsgValueSize+1),
+			}},
+			refused: "bytes, more than",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dispatched, err := dispatchThroughDutyFilter(t, tc.msg)
+			if tc.refused != "" {
+				require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+				require.ErrorContains(t, err, tc.refused)
+				require.False(t, dispatched)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, dispatched)
+		})
+	}
+}
+
 func TestContractMessageFilter_PassesNonChainMessages(t *testing.T) {
 	passes := map[string]wasmvmtypes.CosmosMsg{
 		"bank send":              {Bank: &wasmvmtypes.BankMsg{Send: &wasmvmtypes.SendMsg{ToAddress: "gonka1recipient"}}},

@@ -40,7 +40,20 @@ func EffectiveConfirmedWeight(weight, confirmationWeight, rawConfirmationTotal i
 	return ew.Int64()
 }
 
-func ConfirmationWeightCoefficients(scales []*ConfirmationWeightScale) map[string]mathsdk.LegacyDec {
+type ConfirmationCoefficient struct {
+	coefficient mathsdk.LegacyDec
+	scale       mathsdk.LegacyDec
+}
+
+func (c ConfirmationCoefficient) Credit(rawWeight int64) int64 {
+	if rawWeight <= 0 {
+		return 0
+	}
+	amount := c.coefficient.MulInt64(rawWeight).TruncateInt64()
+	return c.scale.MulInt64(amount).TruncateInt64()
+}
+
+func ConfirmationWeightCoefficients(scales []*ConfirmationWeightScale) map[string]ConfirmationCoefficient {
 	return confirmationCoefficients(scales)
 }
 
@@ -50,7 +63,7 @@ func ConfirmationWeightOfParticipant(p *ActiveParticipant, scales []*Confirmatio
 
 func ConfirmationWeightOfParticipantWithCoefficients(
 	p *ActiveParticipant,
-	coefficients map[string]mathsdk.LegacyDec,
+	coefficients map[string]ConfirmationCoefficient,
 ) int64 {
 	if p == nil {
 		return 0
@@ -71,7 +84,7 @@ func ConfirmationWeightOfModelNodes(modelNodes map[string][]*MLNodeInfo, scales 
 
 func ConfirmationWeightOfModelNodesWithCoefficients(
 	modelNodes map[string][]*MLNodeInfo,
-	coefficients map[string]mathsdk.LegacyDec,
+	coefficients map[string]ConfirmationCoefficient,
 ) int64 {
 	total := int64(0)
 
@@ -92,18 +105,26 @@ func ConfirmationWeightOfModelNodesWithCoefficients(
 				rawModel += node.PocWeight
 			}
 		}
-		total += coeff.MulInt64(rawModel).TruncateInt64()
+		total += coeff.Credit(rawModel)
 	}
 	return total
 }
 
-func confirmationCoefficients(scales []*ConfirmationWeightScale) map[string]mathsdk.LegacyDec {
-	coefficients := make(map[string]mathsdk.LegacyDec, len(scales))
+func confirmationCoefficients(scales []*ConfirmationWeightScale) map[string]ConfirmationCoefficient {
+	coefficients := make(map[string]ConfirmationCoefficient, len(scales))
 	for _, scale := range scales {
 		if scale == nil || scale.ModelId == "" || scale.ExcludeFromConfirmation {
 			continue
 		}
-		coefficients[scale.ModelId] = confirmationScaleFactor(scale)
+		credit := mathsdk.LegacyOneDec()
+		if scale.CreditScale != nil {
+			d, err := scale.CreditScale.ToLegacyDec()
+			if err != nil || d.IsNegative() || d.GT(mathsdk.LegacyOneDec()) {
+				continue
+			}
+			credit = d
+		}
+		coefficients[scale.ModelId] = ConfirmationCoefficient{confirmationScaleFactor(scale), credit}
 	}
 	return coefficients
 }

@@ -6,6 +6,7 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/pkg/errors"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/shopspring/decimal"
 )
 
@@ -94,12 +95,20 @@ const (
 	DefaultDevshardTokenPrice          uint64 = 1
 	DefaultDevshardMaxNonce            uint32 = 1_000_000
 	DefaultDevshardRequestsEnabled     bool   = true
-	DefaultDevshardCreateDevshardFee   uint64 = 10_000
-	DefaultDevshardFeePerNonce         uint64 = 1_000
+	DefaultDevshardCreateDevshardFee   uint64 = devshardfees.DefaultCreateFee
+	DefaultDevshardFeePerNonce         uint64 = devshardfees.DefaultFeePerNonce
 	DefaultDevshardRefusalTimeout      int64  = 60
 	DefaultDevshardExecutionTimeout    int64  = 32 * 60
 	DefaultDevshardValidationRate      uint32 = 1000
 	DefaultDevshardVoteThresholdFactor uint32 = 50
+	// Must match devshard/types.DefaultChatFrameJoin / SignEvery.
+	// SignEvery is content tokens between signatures. 61 is the old
+	// "every 13 chunks at Join 5" cadence (1 + 12×5), stored as tokens.
+	DefaultDevshardChatFrameJoin      uint32 = 5
+	DefaultDevshardChatFrameSignEvery uint32 = 61
+	// Caps must match devshard/transport MaxChatFrameJoin / SignEvery.
+	MaxDevshardChatFrameJoin      uint32 = 64
+	MaxDevshardChatFrameSignEvery uint32 = 4096
 
 	DefaultMaintenanceEnabled                         = false
 	DefaultMaintenanceMinScheduleLeadBlocks    uint64 = 100
@@ -567,6 +576,10 @@ func DefaultDevshardEscrowParams() *DevshardEscrowParams {
 		ExecutionTimeout:                 DefaultDevshardExecutionTimeout,
 		ValidationRate:                   DefaultDevshardValidationRate,
 		VoteThresholdFactor:              DefaultDevshardVoteThresholdFactor,
+		ApplySampledPassCount:            false,
+		HeightsyncTimeoutClock:           false,
+		ChatFrameJoin:                    DefaultDevshardChatFrameJoin,
+		ChatFrameSignEvery:               DefaultDevshardChatFrameSignEvery,
 	}
 }
 
@@ -688,6 +701,12 @@ func (p *DevshardEscrowParams) Validate() error {
 	}
 	if p.VoteThresholdFactor == 0 || p.VoteThresholdFactor > 100 {
 		return fmt.Errorf("devshard escrow vote_threshold_factor (%d) must be in (0, 100]", p.VoteThresholdFactor)
+	}
+	if p.ChatFrameJoin > MaxDevshardChatFrameJoin {
+		return fmt.Errorf("devshard escrow chat_frame_join (%d) must be <= %d", p.ChatFrameJoin, MaxDevshardChatFrameJoin)
+	}
+	if p.ChatFrameSignEvery > MaxDevshardChatFrameSignEvery {
+		return fmt.Errorf("devshard escrow chat_frame_sign_every (%d) must be <= %d", p.ChatFrameSignEvery, MaxDevshardChatFrameSignEvery)
 	}
 	return nil
 }
@@ -882,7 +901,6 @@ func validateParamDecimalExponents(p Params) error {
 	}
 	return nil
 }
-
 func validateEpochParams(i interface{}) error {
 	return nil
 }
@@ -925,6 +943,28 @@ func (p *EpochParams) Validate() error {
 	}
 	if p.ConfirmationPocSafetyWindow < 0 {
 		return fmt.Errorf("safety window cannot be negative")
+	}
+	return nil
+}
+
+const ModelWeightShareBpsScale = 10_000
+
+func (m *PoCModelConfig) HasWeightLimit() bool {
+	bps := m.GetMaxWeightShareBps()
+	return bps > 0 && bps < ModelWeightShareBpsScale
+}
+
+func (d *DelegationParams) ValidateModelLimits(models []*PoCModelConfig) error {
+	for _, m := range models {
+		if !m.HasWeightLimit() {
+			continue
+		}
+		if d.GetVMin() <= 0 {
+			return fmt.Errorf("model limits require positive v_min")
+		}
+		if d.GetInitialModelId() == "" || d.InitialModelId == m.ModelId {
+			return fmt.Errorf("initial model must remain uncapped and have a model_id")
+		}
 	}
 	return nil
 }
@@ -1013,6 +1053,9 @@ func (p Params) Validate() error {
 		}
 	}
 
+	if err := p.DelegationParams.ValidateModelLimits(p.PocParams.GetModelConfigs()); err != nil {
+		return err
+	}
 	if p.DelegationParams != nil {
 		if p.DelegationParams.DeployWindow < 0 {
 			return fmt.Errorf("delegation deploy_window cannot be negative")
@@ -1041,9 +1084,6 @@ func (p Params) Validate() error {
 		found := false
 		for _, model := range p.PocParams.GetModelConfigs() {
 			if model != nil && model.ModelId == p.DelegationParams.InitialModelId {
-				if model.MaxWeightShareBps > 0 && model.MaxWeightShareBps < 10000 {
-					return fmt.Errorf("initial model must remain uncapped")
-				}
 				found = true
 				break
 			}
@@ -1105,10 +1145,10 @@ func (p *PocParams) Validate() error {
 		if model == nil {
 			return fmt.Errorf("poc_params.models cannot contain nil entries")
 		}
-		if model.MaxWeightShareBps > 10000 {
-			return fmt.Errorf("model %q max_weight_share_bps exceeds 10000", model.ModelId)
+		if model.MaxWeightShareBps > ModelWeightShareBpsScale {
+			return fmt.Errorf("model %q max_weight_share_bps exceeds %d", model.ModelId, ModelWeightShareBpsScale)
 		}
-		if model.MaxWeightShareBps == 0 || model.MaxWeightShareBps == 10000 {
+		if !model.HasWeightLimit() {
 			hasBase = hasBase || model.ModelId != ""
 		} else if model.ModelId == "" {
 			return fmt.Errorf("a limited model requires a model_id")

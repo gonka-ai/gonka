@@ -1,10 +1,11 @@
 package inference
 
 import (
+	"fmt"
 	"slices"
 
 	mathsdk "cosmossdk.io/math"
-
+	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 )
 
@@ -304,29 +305,26 @@ func (wc *DelegationWeightCalculator) EligibleGroups() []string {
 }
 
 type GroupSummary struct {
-	ModelID  string
-	Coeff    mathsdk.LegacyDec
-	RawTotal int64
-	Cap      int64
-	Scale    mathsdk.LegacyDec
+	MaxWeightShareBps   uint32
+	WeightByParticipant map[string]int64 // floor(PoC weight * consensus coefficient), before group capping
+	ModelID             string
+	Coeff               mathsdk.LegacyDec
+	RawTotal            int64
+	Cap                 int64
+	Scale               mathsdk.LegacyDec
 }
 
-// ComputeConsensusWeights produces final ActiveParticipant.Weight for each
-// participant across all eligible models, applying coefficients and caps.
-// Returns the per-participant weight and a per-group summary for diagnostics.
-func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []string) (map[string]int64, []GroupSummary) {
-	return wc.computeConsensusWeights(eligibleModels, nil)
-}
+// Keep coefficient-rounded inputs only when a model limit applies.
+func (wc *DelegationWeightCalculator) ComputeConsensusWeights(eligibleModels []string, limits map[string]uint32) (map[string]int64, []GroupSummary, error) {
 
-func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []string, allocation *modelAllocation) (map[string]int64, []GroupSummary) {
+	var combined int64
+	var overflow bool
+	result := make(map[string]int64)
 	summaries := make([]GroupSummary, 0, len(eligibleModels))
 
 	// A sole eligible group has nothing to cap against; treating it as capped
 	// collapses its weight to 0 when N-1 was also single-group.
 	soleGroup := len(eligibleModels) == 1
-	if allocation == nil {
-		allocation = &modelAllocation{rows: map[string]map[string]uint64{}}
-	}
 
 	for _, modelID := range eligibleModels {
 		g := wc.Groups[modelID]
@@ -334,26 +332,54 @@ func (wc *DelegationWeightCalculator) computeConsensusWeights(eligibleModels []s
 			continue
 		}
 
+		rawContributions := make(map[string]int64)
+		rawTotal := int64(0)
+		for _, m := range g.Members {
+			// TruncateInt64 panics if the coefficient pushes the weight outside the int64 range.
+			contrib := g.ConsensusKoeff.MulInt64(g.MemberPocWeights[m]).TruncateInt()
+			if !contrib.IsUint64() {
+				return nil, nil, fmt.Errorf("invalid model weight for %s", modelID)
+			}
+			rawTotal, overflow = keeper.CheckedAddInt64(rawTotal, contrib.Uint64())
+			if overflow {
+				return nil, nil, fmt.Errorf("invalid model weight for %s", modelID)
+			}
+			rawContributions[m] = contrib.Int64()
+		}
+
 		cap := int64(-1)
 		if !soleGroup {
 			cap = wc.ComputeGroupCap(modelID)
 		}
-		rawTotal, scaleFactor, ok := allocation.addGroup(modelID, g, cap)
-		if !ok {
-			clear(allocation.rows)
-			return nil, nil
+		scaleFactor := mathsdk.LegacyOneDec()
+		if cap >= 0 && rawTotal > cap && rawTotal > 0 {
+			scaleFactor = mathsdk.LegacyNewDec(cap).Quo(mathsdk.LegacyNewDec(rawTotal))
+		}
+
+		for _, m := range sortedKeys(rawContributions) {
+			scaled := scaleFactor.MulInt64(rawContributions[m]).TruncateInt64()
+			combined, overflow = keeper.CheckedAddInt64(combined, uint64(scaled))
+			if overflow {
+				return nil, nil, fmt.Errorf("combined model weight overflow")
+			}
+			result[m] += scaled
+		}
+
+		if len(limits) == 0 {
+			rawContributions = nil
 		}
 		summaries = append(summaries, GroupSummary{
-			ModelID:  modelID,
-			Coeff:    g.ConsensusKoeff,
-			RawTotal: rawTotal,
-			Cap:      cap,
-			Scale:    scaleFactor,
+			WeightByParticipant: rawContributions,
+			MaxWeightShareBps:   limits[modelID],
+			ModelID:             modelID,
+			Coeff:               g.ConsensusKoeff,
+			RawTotal:            rawTotal,
+			Cap:                 cap,
+			Scale:               scaleFactor,
 		})
 	}
 
-	weights, _ := allocation.capModels(allocation.modelTotal())
-	return weights, summaries
+	return result, summaries, nil
 }
 
 // ComputeGroupVotingPowers resolves delegation for one model group and returns

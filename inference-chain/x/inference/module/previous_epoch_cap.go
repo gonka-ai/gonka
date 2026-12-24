@@ -105,7 +105,6 @@ func (am AppModule) applyPreviousConfirmedWeightCap(
 func (am AppModule) applyTrustPowerCapping(
 	ctx context.Context,
 	activeParticipants []*types.ActiveParticipant,
-	allocation *modelAllocation,
 ) {
 	trustParticipants := make([]*types.ActiveParticipant, 0, len(activeParticipants))
 	for _, participant := range activeParticipants {
@@ -118,7 +117,7 @@ func (am AppModule) applyTrustPowerCapping(
 		})
 	}
 
-	result := applyPowerCapping(ctx, am.keeper, trustParticipants, allocation)
+	result := ApplyPowerCapping(ctx, am.keeper, trustParticipants)
 	cappedByAddress := make(map[string]int64, len(result.CappedParticipants))
 	for _, participant := range result.CappedParticipants {
 		if participant != nil {
